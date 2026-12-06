@@ -1047,6 +1047,10 @@ impl ApplicationHandler<UserEvent> for App {
             s.window.request_redraw();
             el.set_control_flow(ControlFlow::Wait);
         } else {
+            WindowEvent::DroppedFile(path) => {
+                s.window.focus_window();
+                s.key(Key::Text(ui::input::path_text(&path)));
+            }
             el.set_control_flow(ControlFlow::WaitUntil(next));
         }
     }

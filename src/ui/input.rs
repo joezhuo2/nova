@@ -2,6 +2,7 @@ use super::{Font, Key, Rect, Src, Ui, attrs};
 use glam::Vec2;
 use glyphon::cosmic_text::{BufferRef, Motion, Selection};
 use glyphon::{Action, Buffer, Cursor, Edit, Editor, FontSystem, Metrics, Shaping};
+use std::path::Path;
 use winit::keyboard::NamedKey;
 
 const BLINK_SECONDS: f32 = 0.53;
@@ -14,6 +15,25 @@ pub struct TextInput {
 
 pub(super) fn clipboard() -> Option<arboard::Clipboard> {
     arboard::Clipboard::new().ok()
+}
+
+pub fn path_text(path: &Path) -> String {
+    let p = path.to_string_lossy();
+    if p.contains(char::is_whitespace) { format!("\"{p}\" ") } else { format!("{p} ") }
+}
+
+fn pasted() -> Option<String> {
+    let mut clip = clipboard()?;
+    if let Ok(text) = clip.get_text() {
+        return Some(text.replace("\r\n", "\n"));
+    }
+    if let Ok(files) = clip.get().file_list() {
+        return Some(files.iter().map(|f| path_text(f)).collect());
+    }
+    let shot = clip.get_image().ok()?;
+    let path = crate::config::scratch_dir().ok()?.join("paste.png");
+    image::save_buffer(&path, &shot.bytes, shot.width as u32, shot.height as u32, image::ExtendedColorType::Rgba8).ok()?;
+    Some(path_text(&path))
 }
 
 impl TextInput {
@@ -101,8 +121,8 @@ impl TextInput {
                     }
                 }
                 "v" => {
-                    if let Some(text) = clipboard().and_then(|mut clip| clip.get_text().ok()) {
-                        self.editor.insert_string(&text.replace("\r\n", "\n"), None);
+                    if let Some(text) = pasted() {
+                        self.editor.insert_string(&text, None);
                     }
                 }
                 _ => {}
@@ -180,6 +200,12 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_are_quoted_only_when_they_hold_spaces() {
+        assert_eq!(path_text(Path::new("C:\\clips\\a.mp4")), "C:\\clips\\a.mp4 ");
+        assert_eq!(path_text(Path::new("C:\\my clips\\a.png")), "\"C:\\my clips\\a.png\" ");
+    }
 
     #[test]
     fn enter_continues_a_bullet_and_long_text_scrolls_to_the_caret() {
