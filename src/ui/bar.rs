@@ -21,6 +21,7 @@ const FOLDER_ICON: &str = "\u{E8B7}";
 const CHEVRON_UP: &str = "\u{E70E}";
 const CHEVRON_DOWN: &str = "\u{E70D}";
 const PROMPT_LINES: usize = 6;
+const PRESS_SECONDS: f32 = 0.22;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Pick {
@@ -51,6 +52,7 @@ pub struct Shell {
     pub latest_commands: Vec<String>,
     pub notice: Option<String>,
     pub card: Option<Rect>,
+    pressed: Option<(String, bool, f32)>,
     prompt: usize,
     open: bool,
     open_t: f32,
@@ -108,6 +110,7 @@ impl Shell {
             latest_commands: Vec::new(),
             notice: None,
             card: None,
+            pressed: None,
             prompt: ui.new_input(),
             open: false,
             open_t: 0.0,
@@ -119,6 +122,10 @@ impl Shell {
             pick: None,
             complete: Menu::default(),
         }
+    }
+
+    fn pressing(&self, id: &str) -> Option<(bool, f32)> {
+        self.pressed.as_ref().filter(|p| p.0 == id).map(|p| (p.1, p.2))
     }
 
     pub fn prompt_open(&self) -> bool {
@@ -144,6 +151,14 @@ impl Shell {
 
     pub fn build(&mut self, ui: &mut Ui, v: View) -> Option<Action> {
         let mut action = None;
+        if let Some((id, allow, t)) = self.pressed.take() {
+            let t = t + ui.dt / PRESS_SECONDS;
+            if t >= 1.0 {
+                action = Some(Action::Answer(id, allow));
+            } else {
+                self.pressed = Some((id, allow, t));
+            }
+        }
         self.card = None;
         self.bar(ui, v.store.usage, v.now);
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
@@ -177,9 +192,9 @@ impl Shell {
             action = self.prompt(ui, &v).or(action);
         } else if let Some((a, anchor)) = v.hover.and_then(|(id, at)| Some((v.store.get(id)?, at))) {
             let subagents = v.store.agents.iter().filter(|s| s.parent.as_deref() == Some(a.id.as_str())).count();
-            let (rect, answer) = inspect::card(ui, a, subagents, anchor);
+            let (rect, answer) = inspect::card(ui, a, subagents, anchor, self.pressing(&a.id));
             self.card = Some(rect);
-            action = answer.map(|allow| Action::Answer(a.id.clone(), allow)).or(action);
+            self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
         }
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
             (self.open, self.pick) = (false, None);
@@ -263,7 +278,7 @@ impl Shell {
             let status = a.status.label();
             let status_x = chevron.x - ui.px(10.0) - ui.measure(status, small, Font::Text);
             let title = Rect { x: x + dot + ui.px(8.0), w: status_x - ui.px(18.0) - x - dot, ..row };
-            ui.text_in(&inspect::short(&a.title, 90), title, small, TEXT, Font::Text, Some(title));
+            ui.text_in(&inspect::short(&a.title, 90), title, ui.px(14.0), TEXT, Font::Title, Some(title));
             ui.text_in(status, Rect { x: status_x, ..row }, small, inspect::status_color(a.status), Font::Text, None);
             if ui.button(chevron) {
                 self.expanded = !self.expanded;
@@ -292,7 +307,8 @@ impl Shell {
                 y += history;
             }
             if let Some(p) = &a.pending_permission {
-                action = inspect::permission(ui, p, Rect::new(x, y, inner_w, ask)).map(|allow| Action::Answer(a.id.clone(), allow));
+                let answer = inspect::permission(ui, p, Rect::new(x, y, inner_w, ask), self.pressing(&a.id));
+                self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             }
         }
 
@@ -355,6 +371,22 @@ mod tests {
 
     fn frame(ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>) -> Option<Action> {
         frame_with(ui, shell, keys, &Store::default(), true)
+    }
+
+    #[test]
+    fn allow_click_answers_after_its_animation() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
+        let p = crate::agents::Permission { request_id: "r".into(), tool: "Write".into(), description: "x".into(), input: serde_json::json!({}) };
+        store.apply("a", AgentEvent::Permission(Some(p)));
+        shell.open_aimed(&mut ui, "a".into());
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(893.0, 444.0)), true);
+        assert!(frame_with(&mut ui, &mut shell, Vec::new(), &store, true).is_none(), "the press plays first");
+        let answer = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
+        assert!(matches!(answer, Some(Action::Answer(id, true)) if id == "a"));
     }
 
     #[test]

@@ -13,7 +13,8 @@ pub const TEXT: [u8; 4] = [236, 238, 244, 255];
 pub const DIM: [u8; 4] = [236, 238, 244, 135];
 pub const AMBER: [u8; 4] = [255, 184, 77, 255];
 pub const RED: [u8; 4] = [255, 110, 98, 255];
-const GLASS: [f32; 4] = [0.012, 0.014, 0.022, 0.62];
+const GLASS: [f32; 4] = [0.03, 0.034, 0.045, 0.34];
+const CARD: [f32; 4] = [0.05, 0.05, 0.056, 0.62];
 const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.28];
 const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
 pub const LINE: f32 = 1.3;
@@ -22,12 +23,15 @@ const MENU_ROWS: usize = 8;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Font {
     Text,
+    Title,
     Icon,
 }
 
 pub fn attrs(font: Font) -> Attrs<'static> {
     Attrs::new().family(Family::Name(match font {
-        Font::Text => "Segoe UI",
+        // shortcut: Noto fonts installed with Windows stand in for Open Sans and Lora, bundle those to match exactly
+        Font::Text => "Noto Sans",
+        Font::Title => "Noto Serif",
         // shortcut: Windows 11 system icon font, bundle Phosphor when other platforms are built
         Font::Icon => "Segoe Fluent Icons",
     }))
@@ -260,6 +264,11 @@ impl Ui {
     pub fn panel(&mut self, rect: Rect, radius: f32, opacity: f32) {
         let params = [radius, self.px(1.0), 1.0, opacity];
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: GLASS, border: BORDER, params });
+        self.hits.push(rect);
+    }
+
+    pub fn card(&mut self, rect: Rect, radius: f32, opacity: f32) {
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: CARD, border: [0.0; 4], params: [radius, 0.0, 1.0, opacity] });
         self.hits.push(rect);
     }
 

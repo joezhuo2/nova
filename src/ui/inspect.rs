@@ -9,6 +9,9 @@ pub const TABS: [&str; 3] = ["Messages", "Tool calls", "Files"];
 const EMPTY: [&str; 3] = ["No messages yet", "No tool calls yet", "No files changed"];
 const YOU: [u8; 4] = [255, 196, 150, 255];
 const ALLOW: [f32; 4] = [0.2, 0.75, 0.4, 0.28];
+const ALLOW_ICON: &str = "\u{E73E}";
+const DENY_ICON: &str = "\u{E711}";
+const BUBBLE: [f32; 4] = [0.11, 0.11, 0.12, 0.5];
 const DENY: [f32; 4] = [1.0, 0.3, 0.25, 0.24];
 
 pub struct Tip {
@@ -72,29 +75,42 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>) {
     }
 }
 
-fn pill(ui: &mut Ui, rect: Rect, label: &str, color: [f32; 4]) -> bool {
-    let size = ui.px(12.5);
-    let alpha = if ui.hovered(rect) { color[3] * 1.7 } else { color[3] };
-    ui.fill(rect, rect.h * 0.5, [color[0], color[1], color[2], alpha]);
-    let w = ui.measure(label, size, Font::Text);
-    ui.text_in(label, Rect { x: rect.x + ((rect.w - w) * 0.5).round(), ..rect }, size, TEXT, Font::Text, None);
-    ui.clicked(rect)
+fn icon_button(ui: &mut Ui, rect: Rect, icon: &str, color: [f32; 4], press: Option<f32>) -> bool {
+    let size = ui.px(13.0);
+    let bump = press.map_or(0.0, |t| 1.0 - (2.0 * t - 1.0).powi(2));
+    if let Some(t) = press {
+        let grow = ui.px(9.0) * t;
+        let halo = Rect::new(rect.x - grow, rect.y - grow, rect.w + grow * 2.0, rect.h + grow * 2.0);
+        ui.fill(halo, halo.h * 0.5, [color[0], color[1], color[2], color[3] * (1.0 - t)]);
+    }
+    let shrink = rect.w * 0.09 * bump;
+    let body = Rect::new(rect.x + shrink, rect.y + shrink, rect.w - shrink * 2.0, rect.h - shrink * 2.0);
+    let alpha = color[3] * if press.is_some() { 1.7 + bump } else if ui.hovered(rect) { 1.7 } else { 1.0 };
+    ui.fill(body, body.h * 0.5, [color[0], color[1], color[2], alpha]);
+    let w = ui.measure(icon, size, Font::Icon);
+    ui.text_in(icon, Rect { x: rect.x + ((rect.w - w) * 0.5).round(), ..rect }, size, TEXT, Font::Icon, None);
+    press.is_none() && ui.clicked(rect)
 }
 
-pub fn permission(ui: &mut Ui, p: &Permission, row: Rect) -> Option<bool> {
-    let (bw, bh, gap) = (ui.px(64.0), ui.px(28.0), ui.px(6.0));
-    let deny = Rect::new(row.x + row.w - bw, row.y + ((row.h - bh) * 0.5).round(), bw, bh);
-    let allow = Rect { x: deny.x - gap - bw, ..deny };
+/// `pressed` is the answer being animated and its progress; no new click is taken until it ends.
+pub fn permission(ui: &mut Ui, p: &Permission, row: Rect, pressed: Option<(bool, f32)>) -> Option<bool> {
+    let (side, gap) = (ui.px(30.0), ui.px(8.0));
+    let deny = Rect::new(row.x + row.w - side, row.y + ((row.h - side) * 0.5).round(), side, side);
+    let allow = Rect { x: deny.x - gap - side, ..deny };
     let ask = format!("Allow {} {}?", p.tool, short(&p.description, 60));
     let clip = Rect { w: allow.x - gap - row.x, ..row };
     ui.text_in(&ask, row, ui.px(13.0), AMBER, Font::Text, Some(clip));
-    if pill(ui, allow, "Allow", ALLOW) {
-        return Some(true);
+    let press = |allow: bool| pressed.filter(|p| p.0 == allow).map(|p| p.1);
+    let allowed = icon_button(ui, allow, ALLOW_ICON, ALLOW, press(true));
+    let denied = icon_button(ui, deny, DENY_ICON, DENY, press(false));
+    match (pressed, allowed, denied) {
+        (None, true, _) => Some(true),
+        (None, _, true) => Some(false),
+        _ => None,
     }
-    pill(ui, deny, "Deny", DENY).then_some(false)
 }
 
-pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2) -> (Rect, Option<bool>) {
+pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>) -> (Rect, Option<bool>) {
     let (size, pad) = (ui.px(13.0), ui.px(12.0));
     let row = (size * LINE).round() + ui.px(3.0);
     let folder = a.folder.file_name().map_or("none".into(), |n| n.to_string_lossy().into_owned());
@@ -119,18 +135,19 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2) -> (Rect, Op
     let recent = a.steps.len().saturating_sub(5);
     rows.extend(a.steps.iter().skip(recent).map(|s| (format!("{} {}", s.tool, short(&s.arg, 48)), DIM)));
 
-    let widest = rows.iter().map(|(t, _)| ui.measure(t, size, Font::Text)).fold(0.0, f32::max);
+    let font = |i: usize| if i == 0 { Font::Title } else { Font::Text };
+    let widest = rows.iter().enumerate().map(|(i, (t, _))| ui.measure(t, size, font(i))).fold(0.0, f32::max);
     let ask = if a.pending_permission.is_some() { ui.px(40.0) } else { 0.0 };
     let w = widest.clamp(ui.px(if ask > 0.0 { 320.0 } else { 220.0 }), ui.px(400.0)) + pad * 2.0;
     let h = rows.len() as f32 * row + pad * 2.0 + ask;
     let rect = Rect::new(anchor.x.min(ui.size.x - w - pad).max(pad), anchor.y.min(ui.size.y - h - pad).max(pad), w, h);
-    ui.panel(rect, ui.px(12.0), 1.0);
+    ui.card(rect, ui.px(12.0), 1.0);
     let inner = Rect::new(rect.x + pad, rect.y, w - pad * 2.0, h);
     for (i, (text, color)) in rows.iter().enumerate() {
-        ui.text_in(text, Rect::new(inner.x, rect.y + pad + i as f32 * row, inner.w, row), size, *color, Font::Text, Some(inner));
+        ui.text_in(text, Rect::new(inner.x, rect.y + pad + i as f32 * row, inner.w, row), size, *color, font(i), Some(inner));
     }
     let asked = Rect::new(inner.x, rect.y + h - pad - ask + ui.px(6.0), inner.w, ask - ui.px(6.0));
-    (rect, a.pending_permission.as_ref().and_then(|p| permission(ui, p, asked)))
+    (rect, a.pending_permission.as_ref().and_then(|p| permission(ui, p, asked, pressed)))
 }
 
 pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, view: Rect) {
@@ -148,11 +165,16 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, view: Re
         ui.text(EMPTY[tab.min(2)], Vec2::new(view.x, view.y), size, DIM, Font::Text, Some(view));
         return;
     }
-    let heights: Vec<f32> = rows.iter().map(|(text, _)| ui.wrapped_height(text, size, view.w) + gap).collect();
+    let pad = if tab == 0 { Vec2::new(ui.px(10.0), ui.px(7.0)) } else { Vec2::ZERO };
+    let wrap = view.w - pad.x * 2.0;
+    let heights: Vec<f32> = rows.iter().map(|(text, _)| ui.wrapped_height(text, size, wrap) + pad.y * 2.0 + gap).collect();
     let mut y = ui.scroll(scroll, view, heights.iter().sum());
     for ((text, color), h) in rows.iter().zip(heights) {
         if y + h > view.y && y < view.y + view.h {
-            ui.wrapped(text, Vec2::new(view.x, y), size, *color, Font::Text, view.w, Some(view));
+            if tab == 0 {
+                ui.fill(Rect::new(view.x, y, view.w, h - gap).intersect(&view), ui.px(10.0), BUBBLE);
+            }
+            ui.wrapped(text, Vec2::new(view.x, y) + pad, size, *color, Font::Text, wrap, Some(view));
         }
         y += h;
     }
@@ -191,11 +213,13 @@ mod tests {
     fn permission_buttons_answer() {
         let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}) };
         let row = Rect::new(100.0, 100.0, 400.0, 40.0);
-        let click = |x: f32, pressed| permission(&mut ui_at(Vec2::new(x, 120.0), pressed), &p, row);
-        assert_eq!(click(500.0 - 32.0, true), Some(false));
-        assert_eq!(click(500.0 - 64.0 - 6.0 - 32.0, true), Some(true));
-        assert_eq!(click(500.0 - 32.0, false), None);
+        let click = |x: f32, pressed| permission(&mut ui_at(Vec2::new(x, 120.0), pressed), &p, row, None);
+        assert_eq!(click(485.0, true), Some(false));
+        assert_eq!(click(447.0, true), Some(true));
+        assert_eq!(click(485.0, false), None);
         assert_eq!(click(150.0, true), None);
+        let busy = permission(&mut ui_at(Vec2::new(485.0, 120.0), true), &p, row, Some((true, 0.5)));
+        assert_eq!(busy, None, "no second answer while one is animating");
     }
 
     #[test]
@@ -203,14 +227,14 @@ mod tests {
         let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}) };
         let store = agent(vec![AgentEvent::Step(Step { tool: "Read".into(), arg: "main.rs".into() })]);
         let mut ui = ui_at(Vec2::new(1270.0, 790.0), true);
-        let (rect, answer) = card(&mut ui, store.get("a").unwrap(), 2, Vec2::new(1270.0, 790.0));
+        let (rect, answer) = card(&mut ui, store.get("a").unwrap(), 2, Vec2::new(1270.0, 790.0), None);
         assert!(rect.x + rect.w <= 1280.0 && rect.y + rect.h <= 800.0);
         assert_eq!(answer, None);
 
         let store = agent(vec![AgentEvent::Permission(Some(p))]);
-        let (asking, _) = card(&mut ui, store.get("a").unwrap(), 0, Vec2::new(100.0, 100.0));
+        let (asking, _) = card(&mut ui, store.get("a").unwrap(), 0, Vec2::new(100.0, 100.0), None);
         let deny = Vec2::new(asking.x + asking.w - 30.0, asking.y + asking.h - 28.0);
-        let (_, answer) = card(&mut ui_at(deny, true), store.get("a").unwrap(), 0, Vec2::new(100.0, 100.0));
+        let (_, answer) = card(&mut ui_at(deny, true), store.get("a").unwrap(), 0, Vec2::new(100.0, 100.0), None);
         assert_eq!(answer, Some(false));
     }
 

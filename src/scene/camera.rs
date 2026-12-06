@@ -29,7 +29,7 @@ impl Camera {
         let k = 1.0 - (-12.0 * dt).exp();
         self.yaw += (self.target_yaw - self.yaw) * k;
         self.pitch += (self.target_pitch - self.pitch) * k;
-        self.dist += (self.target_dist - self.dist) * k;
+        self.dist += (self.target_dist - self.dist) * (1.0 - (-6.0 * dt).exp());
     }
 
     pub fn settled(&self) -> bool {

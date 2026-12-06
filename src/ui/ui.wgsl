@@ -48,7 +48,7 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
     var a = q.color.a;
     if (q.params.z > 0.5) {
         let blur = textureSampleLevel(backdrop, samp, i.pos.xy / g.viewport.xy, 0.0).rgb;
-        rgb = mix(aces(blur * 0.6), q.color.rgb, q.color.a);
+        rgb = mix(aces(blur * 0.9), q.color.rgb, q.color.a);
         a = 1.0;
     }
     let top = 1.0 - 0.65 * clamp(i.local.y / half.y * 0.5 + 0.5, 0.0, 1.0);
