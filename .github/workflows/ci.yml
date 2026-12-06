@@ -1,12 +1,10 @@
-name: Release
+name: CI
 
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
-    inputs:
-      release:
-        description: Create a draft release after the build passes
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -17,17 +15,22 @@ jobs:
     defaults:
       run:
         shell: bash
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      unreleased: ${{ steps.version.outputs.unreleased }}
     steps:
       - uses: actions/checkout@v7
       - name: Version
+        id: version
         run: |
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          if [ "${{ inputs.release }}" = true ] && git ls-remote --exit-code --tags origin "v$version" > /dev/null; then
-            echo "::error::tag v$version already exists; bump Cargo.toml"
-            exit 1
-          fi
-          if [ "${{ inputs.release }}" = true ] && ! grep -qF "## [$version]" CHANGELOG.md; then
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "v$version" > /dev/null; then
+            echo "unreleased=false" >> "$GITHUB_OUTPUT"
+          elif grep -qF "## [$version]" CHANGELOG.md; then
+            echo "unreleased=true" >> "$GITHUB_OUTPUT"
+          else
             echo "::error::CHANGELOG.md has no section for $version"
             exit 1
           fi
@@ -48,11 +51,13 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: inputs.release
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build.outputs.unreleased == 'true'
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -61,15 +66,14 @@ jobs:
           merge-multiple: true
       - name: Release notes from CHANGELOG.md
         run: |
-          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          echo "TAG=v$version" >> "$GITHUB_ENV"
-          awk -v heading="## [$version]" '
+          awk -v heading="## [$VERSION]" '
             index($0, heading) == 1 { found = 1; next }
             found && /^## \[/ { exit }
             found' CHANGELOG.md | sed -e '/./,$!d' > notes.md
+          printf '\n[Full changelog](https://github.com/%s/blob/v%s/CHANGELOG.md)\n' "$GITHUB_REPOSITORY" "$VERSION" >> notes.md
           cat notes.md
       - run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - run: gh release create "$TAG" dist/* --draft --title "$TAG" --notes-file notes.md --target "$GITHUB_SHA"
+      - run: gh release create "v$VERSION" dist/* --latest --title "v$VERSION" --notes-file notes.md --target "$GITHUB_SHA"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
