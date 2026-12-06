@@ -39,6 +39,8 @@ Picking, hover card, tip labels, alert glow, pulse on tool calls, length from co
 
 Exit: a full task with a subagent and a permission prompt can be followed and steered without leaving Nova.
 
+Done. Checked with a scripted run against a real agent: the permission was allowed from the aimed bar, the subagent branched off its parent, and a follow-up message was sent. Left for later: the bottom bar does not yet show or change the aimed agent's model and mode, selecting a strand does not move the camera, the error glow blinks like the permission glow, and hidden tip labels disappear at once instead of fading.
+
 ## M5. External sessions and lifecycle
 
 External sessions as strands, resume when idle, folder clusters with labels, 10-minute fade, rebuild on launch.

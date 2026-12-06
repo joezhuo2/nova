@@ -81,7 +81,16 @@ As built in M3 (`src/ui/`):
 - `input.rs`: `TextInput` over the `cosmic-text` editor: selection by keyboard and mouse, word motion, clipboard, wrapping. IME text arrives as commits only; the preedit string is not drawn yet.
 - `render.rs` and `ui.wgsl`: one instanced pipeline for quads (rounded-box SDF, border highlight, glass fill sampled from bloom mip 3) and `glyphon` for text, both drawn in the composite pass. All quads draw before all text, so overlapping panels are not layered.
 - `bar.rs`: `Shell` builds the bottom bar, its pickers and the prompt bar from `Config`, and returns `Launch(prompt)` or `ChooseFolder` to `main.rs`. Slash commands come from each agent's init message, cached per folder, with the latest list as the fallback.
-- Tabs, tip labels, the hover card and AccessKit nodes are not built yet (M4 and M6).
+- AccessKit nodes are not built yet (M6).
+
+As built in M4:
+
+- `scene/mod.rs`: `Scene::pick` measures the cursor against each strand's undisturbed curve in screen space. A subagent strand stores its parent's id and the parent's length when it was spawned, and its root follows that point on the parent every frame. `scene/live.rs` sets the tip glow colour from the status (amber for a permission request, red for an error); the blink is computed in `render.rs`.
+- `agents/`: each agent keeps its last 64 messages (`AgentEvent::Text`). The stream does not echo prompts, so `main.rs` records what the user sends; transcripts carry them already.
+- `ui/inspect.rs`: tip labels (nearest first, hidden when they overlap a nearer label or a panel), the hover card, the Allow and Deny row, and the Messages, Tool calls and Files lists.
+- `ui/bar.rs`: a strand click opens the prompt bar aimed at that agent. Enter sends to it and keeps the bar open; Tab or the chevron expands the history. Subagents and ended sessions show the reason instead of an input. `Shell::build` takes a `View` (store, hover, live drivers, tips) and returns `Launch`, `Send`, `Answer` or `ChooseFolder`.
+- `ui/mod.rs`: labels can wrap to a width, and `Ui::scroll` gives an eased list that keeps the newest rows in view.
+- `main.rs`: the hover card stays for 0.4 s after the cursor leaves the strand so the cursor can reach its buttons. Script steps `strand:N` (point at strand N) and `await:<status>` (hold until an agent has that status) make a real session checkable without frame counting.
 
 ## Frame pacing
 
