@@ -7,7 +7,7 @@ src/
   agents/    agent model, CLI driver, transcript watcher, usage   (no GPU, unit-tested)
   scene/     camera, strand simulation, stars, nucleus, picking
   ui/        glass panels, text, text input, lists, popups, bar, prompt bar, hover card
-  platform/  window chrome, tray, toasts, taskbar flash, paths    (Windows first)
+  platform.rs  tray, toasts, taskbar flash, job object, console    (Windows only for now)
   config.rs  defaults and recent folders in config.toml, scratch directories
   main.rs    winit event loop, app state, agent launch, frame pacing
 ```
@@ -26,8 +26,7 @@ src/
 | Folder dialog | `rfd` |
 | Clipboard | `arboard` (text only) |
 | Settings file | `toml` |
-| Tray | `tray-icon` |
-| Toasts, taskbar flash, job objects | `windows` |
+| Tray, toasts, taskbar flash, job object | `windows-sys` (Shell_NotifyIcon, FlashWindowEx, job objects) |
 | Accessibility | `accesskit`, `accesskit_winit` |
 | Icons | Segoe Fluent Icons (Windows 11 system font) through the text renderer; Phosphor once other platforms are built |
 
@@ -81,7 +80,6 @@ As built in M3 (`src/ui/`):
 - `input.rs`: `TextInput` over the `cosmic-text` editor: selection by keyboard and mouse, word motion, clipboard, wrapping. IME text arrives as commits only; the preedit string is not drawn yet.
 - `render.rs` and `ui.wgsl`: one instanced pipeline for quads (rounded-box SDF, border highlight, glass fill sampled from bloom mip 3) and `glyphon` for text, both drawn in the composite pass. All quads draw before all text, so overlapping panels are not layered.
 - `bar.rs`: `Shell` builds the bottom bar, its pickers and the prompt bar from `Config`, and returns `Launch(prompt)` or `ChooseFolder` to `main.rs`. Slash commands come from each agent's init message, cached per folder, with the latest list as the fallback.
-- AccessKit nodes are not built yet (M6).
 
 As built in M4:
 
@@ -99,6 +97,16 @@ As built in M5:
 - Resume: sending to a root agent with no live driver starts `claude --resume <id> --fork-session` in the agent's folder with its model, effort and mode. The fork is a new spawned agent with the old history; the prompt bar moves to it. An external session that is still busy shows the reason instead of an input.
 - `scene/live.rs`: `Scene::sync` sets each strand's brightness from the fade (never below 0.1) and drops strands whose agent is gone. `main.rs` draws a faint folder name just past the longest strand of each folder's cluster; agents without a folder are labelled `no folder`.
 - Script step `strand:<text>` also accepts part of an agent's title.
+
+As built in M6:
+
+- Window: undecorated `winit` window with the native shadow and DWM rounded corners. `Shell::chrome` draws minimise, maximise and close at the top right; a press in the top 32 px drags the window (`drag_window`, so Aero snap works) and a double press maximises; within 6 px of an edge the cursor changes and a press resizes (`drag_resize_window`). Close hides to the tray; Ctrl+Q or the tray menu quits, asking first when agents are busy.
+- `platform.rs` (Windows only): the tray icon is a hidden window on the winit thread (winit's message loop dispatches it) with `Shell_NotifyIconW`; left click shows Nova, right click opens Show Nova / Quit, and it is re-added on `TaskbarCreated`. Toasts are tray balloons (Windows 11 shows them as toasts); clicking one opens the aimed prompt bar on that agent. No AUMID or COM activator, so a toast click does nothing once Nova has quit. `FlashWindowEx` flashes the taskbar button. At start Nova puts itself in a job object with `KILL_ON_JOB_CLOSE`, so every `claude` child and its own children end with Nova, even on a crash or a forced kill.
+- Alerts: `main.rs` remembers each agent's last status; a new permission request, or a root agent going from working to waiting, done or error, raises a toast and a flash when Nova is not focused. `alert_permission` and `alert_finished` in `config.toml` turn each kind off.
+- Settings file: `config.toml` also holds `window = [x, y, w, h]` (physical pixels of the last normal size) and `maximized`, saved when the window hides or Nova quits. A saved position on a monitor that is gone is ignored.
+- Accessibility: widgets call `Ui::describe(key, role, label, rect)`; `main.rs` turns the list into one AccessKit tree per frame (only while a screen reader is active, through `accesskit_winit`). Nodes: window controls, bar pickers and usage, menu items, the prompt input with its text, Allow and Deny, and one button per strand. A Click action replays a pointer click at the node's centre through the script queue.
+- Keyboard: Tab and Shift+Tab cycle strands (the hover card follows the selection), Enter opens the selected strand or a new prompt, Escape clears the selection, F6 moves focus into the bottom bar (Left and Right walk the pickers, Enter or Space opens one, Escape or F6 leaves). Script steps `click:<label>` (press the access node whose label contains the text) and keys `F6`, `ArrowLeft`, `ArrowRight` exercise this.
+- Release build: `windows_subsystem = "windows"`, with the parent's console attached when Nova gets arguments; `claude` is started with `CREATE_NO_WINDOW`. `build.rs` embeds `assets/nova.ico` with `winresource`. `installer/nova.iss` (Inno Setup, per-user) and `.github/workflows/release.yml` (dispatch; build, test, installer, and a draft release with `-f release=true`).
 
 ## Frame pacing
 

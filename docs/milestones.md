@@ -54,3 +54,5 @@ Done. Checked against the real `~/.claude`: running terminal sessions showed up 
 Frameless chrome, tray, toasts, taskbar flash, settings file, AccessKit tree and full keyboard navigation, job object cleanup, release build, installer, GitHub release.
 
 Exit: installed build survives a day of normal use with no orphaned `claude` processes.
+
+Built, not yet released. Checked by running the release build: the frameless window with its controls, the F6 focus ring and a picker opened from the keyboard, and the job object (a forced kill of Nova ended the spawned `claude` and all its children). Not checked: toasts and the tray menu by hand, a screen reader against the AccessKit tree, the installer (it is built only by the release workflow, which has not run), and a day of normal use. Left for later: Windows 11 snap layouts on hover over maximise, a second launch opens a second Nova instead of showing the first, and toasts cannot open Nova once it has quit.

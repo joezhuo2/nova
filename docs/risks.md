@@ -15,7 +15,7 @@ Ordered by how much each could change the plan.
 | 9 | Orphaned `claude` processes on Windows | Children can outlive a crashed parent and keep spending usage. | One job object with kill-on-close for all children. |
 | 10 | Many parallel agents drain the 5h limit quickly | Launching is one click. | Usage is always visible and the nucleus changes colour. A concurrency cap is left out for now. |
 | 11 | Permission handling is a trust boundary | A click approves real file and shell actions. | Show each request verbatim; never approve automatically; Manual is the default mode; no bypass mode in the picker. |
-| 12 | Frameless window quirks | Resize borders, snap layouts and DPI changes need manual handling with `winit`. | Handle in M6; a standard title bar is the fallback. |
+| 12 | Frameless window quirks | Resize borders, snap layouts and DPI changes need manual handling with `winit`. | Handled in M6 with `drag_window` and `drag_resize_window`; snap layouts on hover over maximise are not built. |
 
 ## Settled in M0
 
