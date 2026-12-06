@@ -5,8 +5,8 @@ pub mod render;
 pub mod strand;
 
 use camera::Camera;
-use glam::Vec3;
-use strand::Strand;
+use glam::{Vec2, Vec3};
+use strand::{POINTS, Strand};
 
 const STARS: usize = 3000;
 
@@ -78,12 +78,70 @@ impl Scene {
         self.breath += dt * (0.6 + 0.15 * working);
         self.flare *= (-3.0 * dt).exp();
         fake::tick(&mut self.strands, dt, &mut self.rng);
-        for s in &mut self.strands {
+        for i in 0..self.strands.len() {
+            let fork = self.strands[i].branch.as_ref().and_then(|(parent, at)| {
+                let p = self.strands.iter().find(|p| p.id == *parent)?;
+                Some(p.point_at(at / p.length.max(1e-3)))
+            });
+            let s = &mut self.strands[i];
+            s.origin = fork.unwrap_or(s.origin);
             s.step(dt, self.time, cursor_ray);
         }
     }
 
+    pub fn pick(&self, cursor: Vec2, size: Vec2, radius: f32) -> Option<usize> {
+        let mut best = (radius, None);
+        for (i, s) in self.strands.iter().enumerate() {
+            let mut last: Option<Vec2> = None;
+            for k in 0..POINTS {
+                let p = self.camera.project(s.rest(k, self.time), size).map(|p| p.0);
+                if let (Some(a), Some(b)) = (last, p) {
+                    let ab: Vec2 = b - a;
+                    let t = ((cursor - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                    let d = cursor.distance(a + ab * t);
+                    if d < best.0 {
+                        best = (d, Some(i));
+                    }
+                }
+                last = p;
+            }
+        }
+        best.1
+    }
+
     pub fn animating(&self) -> bool {
         self.flare > 0.01 || !self.camera.settled() || self.strands.iter().any(Strand::animating)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_finds_the_strand_under_the_cursor_only() {
+        let mut scene = Scene::new(0, false);
+        scene.strands.push(Strand::new(Vec3::X, 1.0, Vec3::ONE, 0.5));
+        scene.strands.push(Strand::new(Vec3::NEG_X, 2.0, Vec3::ONE, 0.5));
+        let size = Vec2::new(1280.0, 800.0);
+        for i in 0..2 {
+            let on = scene.camera.project(scene.strands[i].rest(30, 0.0), size).unwrap().0;
+            assert_eq!(scene.pick(on + Vec2::new(2.0, 2.0), size, 9.0), Some(i));
+        }
+        assert_eq!(scene.pick(Vec2::new(5.0, 5.0), size, 9.0), None);
+    }
+
+    #[test]
+    fn a_branch_leaves_from_its_parent() {
+        let mut scene = Scene::new(0, false);
+        let mut parent = Strand::new(Vec3::X, 1.0, Vec3::ONE, 0.5);
+        parent.id = "p".into();
+        let mut child = Strand::new(Vec3::Y, 2.0, Vec3::ONE, 0.0);
+        child.branch = Some(("p".into(), parent.length * 0.5));
+        scene.strands.extend([parent, child]);
+        scene.update(0.016, None);
+        let fork = scene.strands[0].point_at(0.5);
+        assert!(scene.strands[1].origin.distance(fork) < 1e-3);
+        assert!(scene.strands[1].rest(0, scene.time).distance(fork) < 1e-3);
     }
 }

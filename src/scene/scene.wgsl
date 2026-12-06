@@ -10,6 +10,7 @@ struct Globals {
 struct Strand {
     color: vec4<f32>,  // linear rgb, intensity
     params: vec4<f32>, // pulse position (<0 none), width px, filament spread, seed
+    alert: vec4<f32>,  // linear rgb of the tip glow, strength (0 none)
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -155,7 +156,8 @@ fn vs_strand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
         lum += 5.0 * exp(-d * d);
     }
     o.pos = clip;
-    o.col = st.color.rgb * st.color.a * lum;
+    let tip = (t - 0.93) / 0.05;
+    o.col = st.color.rgb * st.color.a * lum + st.alert.rgb * (st.alert.a * 7.0 * exp(-tip * tip));
     o.across = c.y;
     return o;
 }

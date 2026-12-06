@@ -1,5 +1,5 @@
 use glam::camera::rh;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
 pub struct Camera {
     yaw: f32,
@@ -46,6 +46,11 @@ impl Camera {
 
     pub fn view(&self) -> Mat4 {
         rh::view::look_at_mat4(self.eye(), Vec3::ZERO, Vec3::Y)
+    }
+
+    pub fn project(&self, world: Vec3, size: Vec2) -> Option<(Vec2, f32)> {
+        let c = self.view_proj(size.x / size.y) * world.extend(1.0);
+        (c.w > 0.01).then(|| (Vec2::new((c.x / c.w * 0.5 + 0.5) * size.x, (0.5 - c.y / c.w * 0.5) * size.y), c.w))
     }
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {

@@ -41,6 +41,7 @@ struct Globals {
 struct StrandGpu {
     color: [f32; 4],
     params: [f32; 4],
+    alert: [f32; 4],
 }
 
 struct Targets {
@@ -368,9 +369,12 @@ impl Renderer {
             self.scratch_points.extend(s.pts.iter().map(|p| p.extend(0.0).to_array()));
             let pulse = s.pulse.unwrap_or(-1.0);
             let intensity = if s.working { 1.0 } else { 0.7 };
+            let thin = if s.branch.is_some() { 0.6 } else { 1.0 };
+            let blink = 0.55 + 0.45 * (scene.time * 5.0).sin();
             self.scratch_strands.push(StrandGpu {
                 color: s.color.extend(intensity).to_array(),
-                params: [pulse, 1.4, 0.12 + 0.01 * s.length, s.seed],
+                params: [pulse, 1.4 * thin, (0.12 + 0.01 * s.length) * thin, s.seed],
+                alert: s.alert.map_or([0.0; 4], |a| a.extend(blink).to_array()),
             });
         }
         if !strands.is_empty() {

@@ -6,10 +6,14 @@ const OMEGA: f32 = 7.0;
 const MIN_LEN: f32 = 3.0;
 const MAX_LEN: f32 = 15.0;
 const PULSE_SECONDS: f32 = 0.9;
+const BRANCH_LENGTH: f32 = 0.45;
 
 pub struct Strand {
     pub id: String,
     pub steps_seen: u32,
+    pub branch: Option<(String, f32)>,
+    pub alert: Option<Vec3>,
+    pub origin: Vec3,
     pub dir: Vec3,
     n1: Vec3,
     n2: Vec3,
@@ -36,6 +40,9 @@ impl Strand {
         let mut s = Strand {
             id: String::new(),
             steps_seen: 0,
+            branch: None,
+            alert: None,
+            origin: dir * ROOT_RADIUS,
             dir,
             n1,
             n2,
@@ -58,14 +65,14 @@ impl Strand {
 
     pub fn rest(&self, i: usize, time: f32) -> Vec3 {
         let t = i as f32 / (POINTS - 1) as f32;
-        let r = ROOT_RADIUS + self.length * t;
         let bend = self.n1 * (t * 2.0 + self.seed + time * 0.05).sin()
             + self.n2 * (t * 1.3 + self.seed * 1.7 + time * 0.04).cos();
-        self.dir * r + bend * (0.18 * self.length * t)
+        self.origin + self.dir * (self.length * t) + bend * (0.18 * self.length * t)
     }
 
     pub fn step(&mut self, dt: f32, time: f32, ray: Option<(Vec3, Vec3)>) {
-        self.length += (length_for(self.context) - self.length) * (1.0 - (-3.0 * dt).exp());
+        let goal = length_for(self.context) * if self.branch.is_some() { BRANCH_LENGTH } else { 1.0 };
+        self.length += (goal - self.length) * (1.0 - (-3.0 * dt).exp());
         let mut max_err = 0.0f32;
         for i in 0..POINTS {
             let r = self.rest(i, time);
@@ -78,6 +85,12 @@ impl Strand {
             let p = p + dt / PULSE_SECONDS;
             self.pulse = (p < 1.15).then_some(p);
         }
+    }
+
+    pub fn point_at(&self, t: f32) -> Vec3 {
+        let f = t.clamp(0.0, 1.0) * (POINTS - 1) as f32;
+        let i = (f as usize).min(POINTS - 2);
+        self.pts[i].lerp(self.pts[i + 1], f - i as f32)
     }
 
     pub fn animating(&self) -> bool {

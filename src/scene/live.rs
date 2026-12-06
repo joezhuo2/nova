@@ -33,20 +33,34 @@ pub fn folder_dir(folder: &Path) -> Vec3 {
 
 impl Scene {
     pub fn sync(&mut self, store: &Store) {
-        for a in store.agents.iter().filter(|a| a.parent.is_none()) {
+        for a in &store.agents {
             if !self.strands.iter().any(|s| s.id == a.id) {
                 let h = hash_of(a.id.as_str());
-                let dir = folder_dir(&a.folder) + Rng::new(h).unit_vec() * 0.35;
+                let spread = Rng::new(h).unit_vec();
+                let parent = a.parent.as_ref().and_then(|p| self.strands.iter().find(|s| s.id == *p));
+                let (dir, branch) = match (&a.parent, parent) {
+                    (Some(id), Some(p)) => (p.dir + spread * 0.8, Some((id.clone(), p.length))),
+                    (Some(_), None) => continue,
+                    (None, _) => (folder_dir(&a.folder) + spread * 0.35, None),
+                };
                 let mut s = Strand::new(dir, (h % 10_000) as f32 / 100.0, model_color(&a.model), 0.0);
                 s.id = a.id.clone();
                 s.length = 0.0;
+                if branch.is_none() {
+                    self.flare = 1.0;
+                }
+                s.branch = branch;
                 self.strands.push(s);
-                self.flare = 1.0;
             }
             if let Some(s) = self.strands.iter_mut().find(|s| s.id == a.id) {
                 s.color = model_color(&a.model);
                 s.context = a.context_pct() / 100.0;
                 s.working = a.status == Status::Working;
+                s.alert = match a.status {
+                    Status::NeedsPermission => Some(srgb(0xFFB020)),
+                    Status::Error => Some(srgb(0xFF3B30)),
+                    _ => None,
+                };
                 if a.steps_total > s.steps_seen {
                     s.pulse = Some(0.0);
                     s.steps_seen = a.steps_total;
@@ -86,15 +100,17 @@ mod tests {
         store.apply("a", AgentEvent::Subagent { id: "child".into(), title: "t".into(), model: None });
         let mut scene = Scene::new(0, false);
         scene.sync(&store);
-        assert_eq!(scene.strands.len(), 1);
+        assert_eq!(scene.strands.len(), 2);
         assert_eq!(scene.strands[0].id, "a");
+        assert_eq!(scene.strands[1].branch.as_ref().map(|b| b.0.as_str()), Some("a"));
+        assert!(scene.strands[0].branch.is_none());
         assert_eq!(scene.strands[0].color, srgb(0xFF8A3C));
         assert_eq!(scene.flare, 1.0);
         assert!(scene.strands[0].pulse.is_none());
 
         scene.flare = 0.0;
         scene.sync(&store);
-        assert_eq!((scene.strands.len(), scene.flare), (1, 0.0));
+        assert_eq!((scene.strands.len(), scene.flare), (2, 0.0));
 
         store.apply("a", AgentEvent::Step(Step { tool: "Read".into(), arg: "x".into() }));
         scene.sync(&store);
@@ -102,5 +118,9 @@ mod tests {
         scene.strands[0].pulse = None;
         scene.sync(&store);
         assert!(scene.strands[0].pulse.is_none());
+
+        store.apply("a", AgentEvent::Status(Status::Error));
+        scene.sync(&store);
+        assert_eq!(scene.strands[0].alert, Some(srgb(0xFF3B30)));
     }
 }
