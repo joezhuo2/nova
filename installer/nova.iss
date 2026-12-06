@@ -32,3 +32,4 @@ Name: "{autoprograms}\Nova"; Filename: "{app}\nova.exe"
 
 [Run]
 Filename: "{app}\nova.exe"; Description: "Launch Nova"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\nova.exe"; Flags: nowait skipifnotsilent

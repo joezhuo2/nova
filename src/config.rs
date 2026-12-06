@@ -12,6 +12,11 @@ pub struct Config {
     pub recent: Vec<PathBuf>,
     pub alert_permission: bool,
     pub alert_finished: bool,
+    pub reduced_motion: Option<bool>,
+    pub adaptive_frame_rate: bool,
+    pub alert_sound: bool,
+    pub tray_notice: bool,
+    pub auto_update: bool,
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
 }
@@ -26,6 +31,11 @@ impl Default for Config {
             recent: Vec::new(),
             alert_permission: true,
             alert_finished: true,
+            reduced_motion: None,
+            adaptive_frame_rate: true,
+            alert_sound: true,
+            tray_notice: false,
+            auto_update: true,
             window: None,
             maximized: false,
         }
@@ -49,6 +59,9 @@ fn parse(text: &str) -> Config {
     }
     let flag = |k: &str, default| t.get(k).and_then(Value::as_bool).unwrap_or(default);
     (c.alert_permission, c.alert_finished, c.maximized) = (flag("alert_permission", true), flag("alert_finished", true), flag("maximized", false));
+    c.reduced_motion = t.get("reduced_motion").and_then(Value::as_bool);
+    (c.adaptive_frame_rate, c.alert_sound, c.tray_notice) = (flag("adaptive_frame_rate", true), flag("alert_sound", true), flag("tray_notice", false));
+    c.auto_update = flag("auto_update", true);
     let numbers: Option<Vec<i32>> = t.get("window").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_integer()?.try_into().ok()).collect());
     c.window = numbers.and_then(|n| n.try_into().ok());
     c
@@ -66,6 +79,13 @@ fn render(c: &Config) -> String {
     t.insert("recent".into(), Value::Array(c.recent.iter().map(path).collect()));
     t.insert("alert_permission".into(), Value::Boolean(c.alert_permission));
     t.insert("alert_finished".into(), Value::Boolean(c.alert_finished));
+    if let Some(on) = c.reduced_motion {
+        t.insert("reduced_motion".into(), Value::Boolean(on));
+    }
+    t.insert("adaptive_frame_rate".into(), Value::Boolean(c.adaptive_frame_rate));
+    t.insert("alert_sound".into(), Value::Boolean(c.alert_sound));
+    t.insert("tray_notice".into(), Value::Boolean(c.tray_notice));
+    t.insert("auto_update".into(), Value::Boolean(c.auto_update));
     if let Some(w) = c.window {
         t.insert("window".into(), Value::Array(w.iter().map(|&n| Value::Integer(n.into())).collect()));
     }
@@ -121,7 +141,8 @@ mod tests {
         let mut c = Config::default();
         c.model = "claude-opus-4".into();
         c.set_folder(Some(PathBuf::from("C:\\Users\\Joe's Stuff\\my project")));
-        (c.alert_finished, c.window, c.maximized) = (false, Some([-1200, 40, 1280, 800]), true);
+        (c.alert_finished, c.reduced_motion, c.window, c.maximized) = (false, Some(true), Some([-1200, 40, 1280, 800]), true);
+        (c.adaptive_frame_rate, c.alert_sound, c.tray_notice) = (false, false, true);
         assert_eq!(parse(&render(&c)), c);
         assert_eq!(parse("window = [1, 2, 3]").window, None, "a short window list is ignored");
     }

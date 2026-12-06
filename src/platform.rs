@@ -1,21 +1,24 @@
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use std::sync::atomic::{AtomicBool, Ordering};
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
+use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
+use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_RESPECT_QUIET_TIME, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_NOSOUND, NIIF_RESPECT_QUIET_TIME, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
     NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
-    FlashWindowEx, GetCursorPos, GetSystemMetrics, HICON, IDI_APPLICATION, IMAGE_ICON, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING,
+    AppendMenuW, CreateIcon, CreatePopupMenu, FindWindowW, MF_CHECKED, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
+    FlashWindowEx, GetCursorPos, GetSystemMetrics, HICON, MF_GRAYED, MF_SEPARATOR, MF_STRING,
     PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WNDCLASSW, WS_OVERLAPPED,
 };
@@ -26,19 +29,39 @@ use winit::window::Window;
 pub enum TrayEvent {
     Show,
     Quit,
+    ReduceMotion,
+    AdaptiveFrameRate,
+    AlertSound,
     ToastClicked,
+    Update,
+    AutoUpdate,
+    Checked { manual: bool, ok: bool },
+    Downloaded(bool),
 }
 
 const CALLBACK: u32 = WM_APP + 1;
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
 const SHOW: i32 = 1;
 const QUIT: i32 = 2;
+const REDUCE: i32 = 3;
+const ADAPT: i32 = 4;
+const SOUND_ITEM: i32 = 5;
+const UPDATE: i32 = 6;
+const AUTO_UPDATE_ITEM: i32 = 7;
+const LOGIN: i32 = 8;
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const TRAY_CLASS: &str = "NovaTray";
+
+pub static REDUCED: AtomicBool = AtomicBool::new(false);
+pub static ADAPTIVE: AtomicBool = AtomicBool::new(true);
+pub static SOUND: AtomicBool = AtomicBool::new(true);
+pub static AUTO_UPDATE: AtomicBool = AtomicBool::new(true);
 
 type Sink = Box<dyn Fn(TrayEvent) + Send + Sync>;
 static SINK: OnceLock<Sink> = OnceLock::new();
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
-fn wide(s: &str) -> Vec<u16> {
+pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
@@ -64,7 +87,7 @@ pub fn end_children_with_nova() {
             return;
         }
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
         SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as _, size);
         AssignProcessToJobObject(job, GetCurrentProcess());
@@ -80,6 +103,54 @@ pub fn attach_console() {
     }
 }
 
+pub fn reduced_motion() -> bool {
+    let mut animations: i32 = 1;
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut animations as *mut _ as _, 0) };
+    animations == 0
+}
+
+pub fn high_contrast() -> bool {
+    let mut hc: HIGHCONTRASTW = unsafe { std::mem::zeroed() };
+    hc.cbSize = size_of::<HIGHCONTRASTW>() as u32;
+    unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, &mut hc as *mut _ as _, 0) };
+    hc.dwFlags & HCF_HIGHCONTRASTON != 0
+}
+
+pub fn text_scale() -> f32 {
+    let (mut percent, mut size) = (100u32, size_of::<u32>() as u32);
+    let (key, value) = (wide("Software\\Microsoft\\Accessibility"), wide("TextScaleFactor"));
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut percent as *mut _ as _, &mut size) };
+    percent.clamp(100, 225) as f32 / 100.0
+}
+
+fn launches_at_login() -> bool {
+    let (key, value) = (wide(RUN_KEY), wide("Nova"));
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) == 0 }
+}
+
+fn toggle_launch_at_login() {
+    let (key, value) = (wide(RUN_KEY), wide("Nova"));
+    unsafe {
+        if launches_at_login() {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr());
+        } else if let Ok(exe) = std::env::current_exe() {
+            let command = wide(&format!("\"{}\"", exe.display()));
+            RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), REG_SZ, command.as_ptr() as _, (command.len() * 2) as u32);
+        }
+    }
+}
+
+pub fn show_running_nova() -> bool {
+    unsafe {
+        CreateMutexW(null(), 0, wide("NovaSingleInstance").as_ptr());
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            return false;
+        }
+        let tray = FindWindowW(wide(TRAY_CLASS).as_ptr(), null());
+        !tray.is_null() && PostMessageW(tray, CALLBACK, 0, WM_LBUTTONUP as LPARAM) != 0
+    }
+}
+
 pub fn round_corners(hwnd: HWND) {
     let round = DWMWCP_ROUND;
     unsafe { DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &round as *const _ as _, size_of_val(&round) as u32) };
@@ -90,11 +161,47 @@ pub fn flash(hwnd: HWND) {
     unsafe { FlashWindowEx(&info) };
 }
 
+// shortcut: the starburst is drawn here, embed the artwork as a second icon resource once it exists as a file
+fn star(size: usize) -> Vec<u8> {
+    let half = size as f32 * 0.5;
+    let width = (0.8 / half).max(0.05);
+    let mut bgra = Vec::with_capacity(size * size * 4);
+    for i in 0..size * size {
+        let (x, y) = (((i % size) as f32 + 0.5) / half - 1.0, ((i / size) as f32 + 0.5) / half - 1.0);
+        let (r, angle) = ((x * x + y * y).sqrt(), y.atan2(x));
+        let mut glow = (-(r / 0.32).powi(2)).exp();
+        for k in 0..16 {
+            let length = [1.15, 0.55, 0.8, 0.55][k % 4];
+            let across = r * (angle - k as f32 * std::f32::consts::TAU / 16.0).sin().abs();
+            let along = r * (angle - k as f32 * std::f32::consts::TAU / 16.0).cos();
+            let taper = (1.0 - along / length).clamp(0.0, 1.0);
+            if along > 0.0 {
+                glow += taper.sqrt() * (-(across / (width * (0.7 + 0.5 * taper))).powi(2)).exp();
+            }
+        }
+        let (alpha, heat) = ((glow * 1.6).min(1.0), (glow - 0.7).clamp(0.0, 1.0));
+        let rgb = [255.0, 150.0 + 105.0 * heat, 40.0 + 200.0 * heat];
+        bgra.extend([rgb[2], rgb[1], rgb[0], 255.0].map(|c| (c * alpha) as u8));
+    }
+    bgra
+}
+
 fn icon() -> HICON {
     unsafe {
-        let (w, h) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-        let loaded = LoadImageW(GetModuleHandleW(null()), 1 as _, IMAGE_ICON, w, h, 0);
-        if loaded.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { loaded as HICON }
+        let size = GetSystemMetrics(SM_CXSMICON).max(GetSystemMetrics(SM_CYSMICON)).max(16) as usize;
+        let mask = vec![0u8; size.div_ceil(16) * 2 * size];
+        CreateIcon(GetModuleHandleW(null()), size as i32, size as i32, 1, 32, mask.as_ptr(), star(size).as_ptr())
+    }
+}
+
+// shortcut: uxtheme ordinal 135 (SetPreferredAppMode) is undocumented, switch to an owner-drawn menu if Windows drops it
+fn menus_follow_system_theme() {
+    unsafe {
+        let uxtheme = LoadLibraryW(wide("uxtheme.dll").as_ptr());
+        if let Some(set) = GetProcAddress(uxtheme, 135 as _) {
+            let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set);
+            set(1);
+        }
     }
 }
 
@@ -119,7 +226,7 @@ fn add(hwnd: HWND) {
     }
 }
 
-fn send(e: TrayEvent) {
+pub fn send(e: TrayEvent) {
     if let Some(sink) = SINK.get() {
         sink(e);
     }
@@ -129,6 +236,16 @@ unsafe fn menu(hwnd: HWND) {
     unsafe {
         let m = CreatePopupMenu();
         AppendMenuW(m, MF_STRING, SHOW as usize, wide("Show Nova").as_ptr());
+        AppendMenuW(m, MF_SEPARATOR, 0, null());
+        let load = |on: &AtomicBool| on.load(Ordering::Relaxed);
+        let toggles = [(load(&REDUCED), REDUCE, "Reduce motion"), (load(&ADAPTIVE), ADAPT, "Adaptive frame rate"), (load(&SOUND), SOUND_ITEM, "Alert sound")];
+        let system = [(load(&AUTO_UPDATE), AUTO_UPDATE_ITEM, "Auto update"), (launches_at_login(), LOGIN, "Launch at login")];
+        let tick = |m, (on, id, name): (bool, i32, &str)| AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { 0 }, id as usize, wide(name).as_ptr());
+        toggles.into_iter().for_each(|t| _ = tick(m, t));
+        AppendMenuW(m, MF_SEPARATOR, 0, null());
+        let busy = if crate::update::busy() { MF_GRAYED } else { 0 };
+        AppendMenuW(m, MF_STRING | busy, UPDATE as usize, wide(&crate::update::label()).as_ptr());
+        system.into_iter().for_each(|t| _ = tick(m, t));
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         AppendMenuW(m, MF_STRING, QUIT as usize, wide("Quit").as_ptr());
         let mut p = POINT { x: 0, y: 0 };
@@ -140,6 +257,12 @@ unsafe fn menu(hwnd: HWND) {
         match picked {
             SHOW => send(TrayEvent::Show),
             QUIT => send(TrayEvent::Quit),
+            REDUCE => send(TrayEvent::ReduceMotion),
+            ADAPT => send(TrayEvent::AdaptiveFrameRate),
+            SOUND_ITEM => send(TrayEvent::AlertSound),
+            UPDATE => send(TrayEvent::Update),
+            AUTO_UPDATE_ITEM => send(TrayEvent::AutoUpdate),
+            LOGIN => toggle_launch_at_login(),
             _ => {}
         }
     }
@@ -169,9 +292,10 @@ impl Tray {
         if SINK.set(Box::new(sink)).is_err() {
             return None;
         }
-        let class = wide("NovaTray");
+        let class = wide(TRAY_CLASS);
         unsafe {
             TASKBAR_CREATED.get_or_init(|| RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
+            menus_follow_system_theme();
             let instance = GetModuleHandleW(null());
             let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
             RegisterClassW(&wc);
@@ -187,7 +311,7 @@ impl Tray {
     pub fn notify(&self, title: &str, text: &str) {
         let mut d = data(self.hwnd);
         d.uFlags = NIF_INFO;
-        d.dwInfoFlags = NIIF_RESPECT_QUIET_TIME;
+        d.dwInfoFlags = NIIF_RESPECT_QUIET_TIME | if SOUND.load(Ordering::Relaxed) { 0 } else { NIIF_NOSOUND };
         fill(&mut d.szInfoTitle, title);
         fill(&mut d.szInfo, text);
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
@@ -205,6 +329,15 @@ impl Drop for Tray {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tray_star_reaches_the_edges_of_its_square() {
+        let px = super::star(16);
+        let alpha = |x: usize, y: usize| px[(y * 16 + x) * 4 + 3];
+        assert!(alpha(8, 8) == 255 && alpha(8, 5) == 255, "solid core");
+        assert!(alpha(8, 1) > 100 && alpha(1, 8) > 100 && alpha(14, 8) > 100, "the long rays run to the edge");
+        assert!(alpha(0, 0) < 30 && alpha(4, 1) < 30, "clear between the rays");
+    }
+
     #[test]
     fn fill_truncates_and_terminates() {
         let mut buf = [7u16; 5];
