@@ -29,7 +29,7 @@ pub fn spawn(n: usize, working: bool, rng: &mut Rng) -> Vec<Strand> {
 }
 
 pub fn tick(strands: &mut [Strand], dt: f32, rng: &mut Rng) {
-    for s in strands.iter_mut().filter(|s| s.working) {
+    for s in strands.iter_mut().filter(|s| s.id.is_empty() && s.working) {
         s.next_tool -= dt;
         if s.next_tool <= 0.0 {
             s.pulse = Some(0.0);

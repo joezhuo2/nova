@@ -106,6 +106,7 @@ pub struct Agent {
     pub ended: Option<SystemTime>,
     pub files: BTreeMap<String, FileStat>,
     pub steps: VecDeque<Step>,
+    pub steps_total: u32,
     pub pending_permission: Option<Permission>,
     last_message: String,
 }
@@ -130,6 +131,7 @@ impl Agent {
             ended: None,
             files: BTreeMap::new(),
             steps: VecDeque::new(),
+            steps_total: 0,
             pending_permission: None,
             last_message: String::new(),
         }
@@ -175,6 +177,7 @@ impl Agent {
                     self.steps.pop_front();
                 }
                 self.steps.push_back(s);
+                self.steps_total += 1;
             }
             AgentEvent::File { path, added, removed } => {
                 let f = self.files.entry(path).or_default();

@@ -4,7 +4,7 @@ struct Globals {
     cam_up: vec4<f32>,
     viewport: vec4<f32>, // width px, height px, scale factor, time
     cursor: vec4<f32>,   // x px, y px, inside window, unused
-    misc: vec4<f32>,     // nucleus breath, unused...
+    misc: vec4<f32>,     // nucleus breath, flare, 5h usage, unused
 };
 
 struct Strand {
@@ -94,13 +94,14 @@ fn vs_nucleus(@builtin(vertex_index) vi: u32) -> NucleusOut {
 
 @fragment
 fn fs_nucleus(i: NucleusOut) -> @location(0) vec4<f32> {
-    let r = length(i.uv);
+    let flare = g.misc.y;
+    let r = length(i.uv) / (1.0 + 0.35 * flare);
     let breath = 1.0 + 0.12 * sin(g.misc.x * 6.2831853);
-    let orange = vec3<f32>(1.0, 0.195, 0.010);
+    let orange = mix(vec3<f32>(1.0, 0.195, 0.010), vec3<f32>(1.0, 0.04, 0.008), g.misc.z);
     let hot = exp(-pow(r / 0.07, 2.0)) * 9.0;
     let body = exp(-pow(r / 0.16, 2.0)) * 2.2;
     let halo = exp(-r / 0.12) * 0.6 * breath * (1.0 - smoothstep(0.7, 1.0, r));
-    let col = vec3<f32>(1.0, 0.93, 0.82) * hot + orange * (body + halo);
+    let col = (vec3<f32>(1.0, 0.93, 0.82) * hot + orange * (body + halo)) * (1.0 + 0.8 * flare);
     return vec4<f32>(col, 1.0);
 }
 
