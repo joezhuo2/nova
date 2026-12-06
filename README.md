@@ -79,8 +79,12 @@ Get the latest installer from
 - Permission requests appear on the card with Allow and Deny.
 - Click a strand to send that agent a message. Expand the bar for Messages,
   Tool calls and Files.
-- Pin a chat to keep it open while you open others. Drag a chat by its title.
-  Click a chat to type in it, and press `Esc` to close it.
+- Pin a chat to keep it open while you open others. Drag a chat by its title,
+  and drag its edges to resize it. Click a chat to type in it, and press `Esc`
+  to close it.
+- Drop files on the window, or paste copied files or a screenshot with
+  `Ctrl+V`, to put their paths in the message box. A pasted image is saved as
+  a PNG first.
 - In the message box, `Shift+Enter` starts a new line and continues a `- ` or
   `* ` list. Double-click a word in a card to select it.
 
@@ -88,7 +92,8 @@ Get the latest installer from
 
 - Claude Code sessions started in a terminal show up as strands, read-only
   while they run.
-- Once idle, send a message to resume one inside Nova.
+- Once idle, send a message to resume one inside Nova. A message sent while it is
+  still busy is queued and sent once it is idle.
 
 > [!NOTE]
 > Resuming forks the session. The original transcript is left untouched.
@@ -101,7 +106,8 @@ Get the latest installer from
 
 ### Usage and tray
 
-- The bottom bar shows the 5h and 7d usage with time to reset.
+- The bottom bar shows the 5h and 7d usage with time to reset. Each turns
+  frost blue past 60%, pale orange past 75% and red past 90%.
 - Close hides Nova to the tray, and agents keep running. Quit asks first if
   agents are running.
 - Opening Nova again while it runs shows the window that is already open.
@@ -110,12 +116,13 @@ Get the latest installer from
     the installer, closes Nova and installs it.
   - **Auto update** checks for a new release each time Nova starts.
   - **Launch at login** starts Nova when you sign in to Windows.
-- The tray menu also has three ticked settings:
+- The tray menu also has four ticked settings:
   - **Reduce motion** holds the strands still and drops the decorative
     animation. It follows the Windows animation setting until you change it.
   - **Adaptive frame rate** drops to 15 fps while nothing moves. Untick it to
     always draw at the display rate.
   - **Alert sound** plays the Windows sound with each toast.
+  - **Hover tooltips** shows the card when you point at a strand.
 - Nova follows the Windows text size and contrast theme settings.
 
 > [!TIP]
