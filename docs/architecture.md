@@ -92,6 +92,14 @@ As built in M4:
 - `ui/mod.rs`: labels can wrap to a width, and `Ui::scroll` gives an eased list that keeps the newest rows in view.
 - `main.rs`: the hover card stays for 0.4 s after the cursor leaves the strand so the cursor can reach its buttons. Script steps `strand:N` (point at strand N) and `await:<status>` (hold until an agent has that status) make a real session checkable without frame counting.
 
+As built in M5:
+
+- `agents/watch.rs`: besides the registry, the watcher lists transcripts written in the last 10 minutes (`projects/*/<session>.jsonl`) and shows the ones that are neither registered nor spawned by Nova. Such a session counts as working while its tail says so and the file was written in the last 5 minutes; otherwise it is done, ended at the file's modification time. This is also the rebuild on launch. Walking hundreds of project folders takes about 0.1 s, so that walk runs on its own thread (`Watcher::background`) and the one-second poll on the UI thread only reads the registry and the tails (about 2 ms).
+- `agents/mod.rs`: `Agent::fade` goes from 1 to 0 over `FADE` (10 minutes) after an agent ends; `Store::expire` removes agents at 0 together with their subagents, `Store::touch` restarts the fade (a strand click), `Store::fork` copies an agent's history under a new id.
+- Resume: sending to a root agent with no live driver starts `claude --resume <id> --fork-session` in the agent's folder with its model, effort and mode. The fork is a new spawned agent with the old history; the prompt bar moves to it. An external session that is still busy shows the reason instead of an input.
+- `scene/live.rs`: `Scene::sync` sets each strand's brightness from the fade (never below 0.1) and drops strands whose agent is gone. `main.rs` draws a faint folder name just past the longest strand of each folder's cluster; agents without a folder are labelled `no folder`.
+- Script step `strand:<text>` also accepts part of an agent's title.
+
 ## Frame pacing
 
 - Interaction or working agents: display refresh rate.

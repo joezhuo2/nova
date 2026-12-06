@@ -47,6 +47,8 @@ External sessions as strands, resume when idle, folder clusters with labels, 10-
 
 Exit: a session started in a terminal appears within a few seconds, and can be resumed once idle.
 
+Done. Checked against the real `~/.claude`: running terminal sessions showed up as strands with their folder labels, and a finished headless session was resumed from its strand (the fork answered and kept the old history). Not checked: resuming a session that is idle in an open terminal, and a full 10-minute fade to removal (covered by tests only). Left for later: a remote (ssh) session is listed but cannot be resumed because its folder is not on this machine, folder directions can land close together, and a resumed session starts a new strand rather than continuing the old one.
+
 ## M6. Desktop integration
 
 Frameless chrome, tray, toasts, taskbar flash, settings file, AccessKit tree and full keyboard navigation, job object cleanup, release build, installer, GitHub release.
