@@ -10,11 +10,25 @@ pub struct Config {
     pub mode: String,
     pub folder: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
+    pub alert_permission: bool,
+    pub alert_finished: bool,
+    pub window: Option<[i32; 4]>,
+    pub maximized: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { model: "claude-fable-5-2".into(), effort: "high".into(), mode: "auto".into(), folder: None, recent: Vec::new() }
+        Config {
+            model: "claude-fable-5-2".into(),
+            effort: "high".into(),
+            mode: "auto".into(),
+            folder: None,
+            recent: Vec::new(),
+            alert_permission: true,
+            alert_finished: true,
+            window: None,
+            maximized: false,
+        }
     }
 }
 
@@ -33,6 +47,10 @@ fn parse(text: &str) -> Config {
     if let Some(list) = t.get("recent").and_then(Value::as_array) {
         c.recent = list.iter().filter_map(Value::as_str).map(PathBuf::from).take(RECENT_MAX).collect();
     }
+    let flag = |k: &str, default| t.get(k).and_then(Value::as_bool).unwrap_or(default);
+    (c.alert_permission, c.alert_finished, c.maximized) = (flag("alert_permission", true), flag("alert_finished", true), flag("maximized", false));
+    let numbers: Option<Vec<i32>> = t.get("window").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_integer()?.try_into().ok()).collect());
+    c.window = numbers.and_then(|n| n.try_into().ok());
     c
 }
 
@@ -46,6 +64,12 @@ fn render(c: &Config) -> String {
         t.insert("folder".into(), path(f));
     }
     t.insert("recent".into(), Value::Array(c.recent.iter().map(path).collect()));
+    t.insert("alert_permission".into(), Value::Boolean(c.alert_permission));
+    t.insert("alert_finished".into(), Value::Boolean(c.alert_finished));
+    if let Some(w) = c.window {
+        t.insert("window".into(), Value::Array(w.iter().map(|&n| Value::Integer(n.into())).collect()));
+    }
+    t.insert("maximized".into(), Value::Boolean(c.maximized));
     t.to_string()
 }
 
@@ -97,7 +121,9 @@ mod tests {
         let mut c = Config::default();
         c.model = "claude-opus-4".into();
         c.set_folder(Some(PathBuf::from("C:\\Users\\Joe's Stuff\\my project")));
+        (c.alert_finished, c.window, c.maximized) = (false, Some([-1200, 40, 1280, 800]), true);
         assert_eq!(parse(&render(&c)), c);
+        assert_eq!(parse("window = [1, 2, 3]").window, None, "a short window list is ignored");
     }
 
     #[test]
