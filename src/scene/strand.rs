@@ -8,6 +8,8 @@ const MAX_LEN: f32 = 15.0;
 const PULSE_SECONDS: f32 = 0.9;
 
 pub struct Strand {
+    pub id: String,
+    pub steps_seen: u32,
     pub dir: Vec3,
     n1: Vec3,
     n2: Vec3,
@@ -32,6 +34,8 @@ impl Strand {
         let dir = dir.normalize();
         let (n1, n2) = dir.any_orthonormal_pair();
         let mut s = Strand {
+            id: String::new(),
+            steps_seen: 0,
             dir,
             n1,
             n2,
