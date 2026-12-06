@@ -1,4 +1,4 @@
-use super::{AgentEvent, Permission, Source, Status, Step, Usage, Window};
+use super::{AgentEvent, Message, Permission, Source, Status, Step, Usage, Window};
 use serde_json::Value;
 
 fn text(v: &Value) -> String {
@@ -104,7 +104,13 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             if context > 0 {
                 emit(own, AgentEvent::Message { id: text(&m["id"]), context, output: u["output_tokens"].as_u64().unwrap_or(0) });
             }
-            for b in m["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
+            for b in m["content"].as_array().into_iter().flatten() {
+                if let Some(said) = b["text"].as_str().filter(|t| b["type"] == "text" && !t.trim().is_empty()) {
+                    emit(own, AgentEvent::Text(Message { user: false, text: said.trim().into() }));
+                }
+                if b["type"] != "tool_use" {
+                    continue;
+                }
                 let (name, input) = (b["name"].as_str().unwrap_or_default(), &b["input"]);
                 emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input) }));
                 if name == "Agent" || name == "Task" {
@@ -118,6 +124,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             let content = &line["message"]["content"];
             if content.as_str().is_some_and(|c| c.starts_with("<local-command") || c.starts_with("<command-")) {
                 return out;
+            }
+            if let Some(said) = content.as_str().filter(|_| line["isReplay"] != true) {
+                emit(own, AgentEvent::Text(Message { user: true, text: said.trim().into() }));
             }
             if let Some(mode) = line["permissionMode"].as_str() {
                 emit(own, AgentEvent::Mode(mode.into()));

@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-const STEPS: usize = 32;
+const STEPS: usize = 200;
+const MESSAGES: usize = 64;
+const MESSAGE_CHARS: usize = 4000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Status {
@@ -50,6 +52,12 @@ pub struct Step {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub user: bool,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Permission {
     pub request_id: String,
     pub tool: String,
@@ -79,6 +87,7 @@ pub enum AgentEvent {
     Status(Status),
     Message { id: String, context: u64, output: u64 },
     Step(Step),
+    Text(Message),
     File { path: String, added: u32, removed: u32 },
     Subagent { id: String, title: String, model: Option<String> },
     Permission(Option<Permission>),
@@ -107,6 +116,7 @@ pub struct Agent {
     pub files: BTreeMap<String, FileStat>,
     pub steps: VecDeque<Step>,
     pub steps_total: u32,
+    pub messages: VecDeque<Message>,
     pub pending_permission: Option<Permission>,
     last_message: String,
 }
@@ -132,6 +142,7 @@ impl Agent {
             files: BTreeMap::new(),
             steps: VecDeque::new(),
             steps_total: 0,
+            messages: VecDeque::new(),
             pending_permission: None,
             last_message: String::new(),
         }
@@ -178,6 +189,16 @@ impl Agent {
                 }
                 self.steps.push_back(s);
                 self.steps_total += 1;
+            }
+            AgentEvent::Text(mut m) => {
+                if self.messages.len() == MESSAGES {
+                    self.messages.pop_front();
+                }
+                if let Some((at, _)) = m.text.char_indices().nth(MESSAGE_CHARS) {
+                    m.text.truncate(at);
+                    m.text.push('…');
+                }
+                self.messages.push_back(m);
             }
             AgentEvent::File { path, added, removed } => {
                 let f = self.files.entry(path).or_default();
@@ -306,6 +327,8 @@ mod tests {
         assert_eq!((c.parent.as_deref(), c.status), (Some(SESSION), Status::Done));
         assert_eq!((c.title.as_str(), c.model.as_str(), c.duration_ms), ("Reply pong", "claude-sonnet-5-5", 2137));
         assert!(c.ended.is_some());
+        let said: Vec<_> = a.messages.iter().map(|m| (m.user, m.text.as_str())).collect();
+        assert_eq!(&said[..2], [(false, "Done."), (false, "Denied.")]);
 
         let u = store.usage.unwrap();
         assert_eq!((u.five_hour.used, u.seven_day.used, u.five_hour.resets_at), (0.17, 0.41, 1796571000));
