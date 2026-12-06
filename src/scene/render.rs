@@ -164,7 +164,7 @@ impl Renderer {
         let info = adapter.get_info();
         eprintln!("adapter {} ({:?}, {:?})", info.name, info.backend, info.device_type);
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default())
+            .request_device(&wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() })
             .await
             .expect("no GPU device");
 
