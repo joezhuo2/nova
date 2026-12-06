@@ -1,0 +1,131 @@
+use super::{AgentEvent as E, Message, Permission, Source, Status, Step, Store, Usage, Window};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Working,
+    Waiting,
+    Asking,
+    Done,
+    Error,
+}
+
+const REPLY: &str = r#"Rate limiting is in place. Each key gets a **token bucket** that refills once a second.
+
+- `limits.rs` holds the bucket and its tests
+- the middleware answers `429` with a `Retry-After` header
+
+```rust
+pub fn allow(&mut self, now: Instant) -> bool {
+    self.refill(now);
+    let ok = self.tokens >= 1.0;
+    self.tokens -= if ok { 1.0 } else { 0.0 };
+    ok
+}
+```
+
+| Plan | Requests per minute |
+|---|---|
+| Free | 60 |
+| Pro | 600 |"#;
+
+type Row = (&'static str, &'static str, &'static str, &'static str, u64, &'static str, &'static str, State);
+
+const AGENTS: [Row; 9] = [
+    ("orbit-api", "claude-fable-5-2", "high", "Add rate limiting to the API", 412_000, "Add per-key rate limiting to the public API.", REPLY, State::Working),
+    ("orbit-api", "claude-sonnet-5-5", "medium", "Fix the flaky checkout test", 96_000, "The checkout test fails about one run in five. Find out why.", "The test raced the payment mock. It now waits for the mock to be ready.", State::Waiting),
+    ("orbit-api", "claude-opus-5-5", "high", "Review the auth middleware", 268_000, "Review the auth middleware for missing checks.", "I want to run the test suite before I report.", State::Asking),
+    ("lumen-web", "claude-opus-5-5", "high", "Move the settings page to design tokens", 540_000, "Replace the hard-coded colours on the settings page with tokens.", "Replacing the colours in `settings.css` with the theme tokens now.", State::Working),
+    ("lumen-web", "claude-haiku-5-5", "low", "Write the release notes", 38_000, "Write release notes for 2.4 from the merged pull requests.", "The notes are in `CHANGELOG.md` under **2.4.0**.", State::Done),
+    ("lumen-web", "claude-sonnet-5-5", "medium", "Add keyboard shortcuts to the editor", 131_000, "Add shortcuts for bold, italic and link.", "Shortcuts are registered. Writing the tests for them now.", State::Working),
+    ("tide-cli", "claude-fable-5-2", "high", "Profile the cold start", 655_000, "Find out why the first command takes two seconds.", "Most of the time goes to loading every plugin up front. Measuring a lazy load.", State::Working),
+    ("tide-cli", "claude-sonnet-5-5", "medium", "Refactor the config loader", 74_000, "Split the config loader into parse and validate steps.", "The build failed: `validate` is missing a case for nested tables.", State::Error),
+    ("field-notes", "claude-haiku-5-5", "low", "Tidy the reading list", 22_000, "Sort the reading list by topic and remove duplicates.", "Sorted into six topics. Four duplicates were removed.", State::Waiting),
+];
+
+const TOOLS: [(&str, &str); 6] = [
+    ("Read", "src/limits.rs"),
+    ("Grep", "retry_after"),
+    ("Edit", "src/middleware.rs"),
+    ("Bash", "cargo test limits"),
+    ("Read", "tests/limits.rs"),
+    ("Edit", "src/limits.rs"),
+];
+
+const FILES: [(&str, u32, u32); 4] = [("src/limits.rs", 118, 0), ("src/middleware.rs", 34, 9), ("tests/limits.rs", 76, 0), ("src/config.rs", 12, 3)];
+
+const SUBAGENTS: [(usize, &str, &str); 3] = [
+    (0, "Survey the existing middleware", "claude-haiku-5-5"),
+    (0, "Write the bucket tests", "claude-sonnet-5-5"),
+    (6, "Time each plugin load", "claude-haiku-5-5"),
+];
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+pub fn store() -> Store {
+    let mut store = Store::default();
+    for (i, &(folder, model, effort, title, context, ask, reply, state)) in AGENTS.iter().enumerate() {
+        let id = format!("demo-{i}");
+        let mut on = |e| store.apply(&id, e);
+        on(E::Init { source: Source::Spawned, folder: format!("C:\\dev\\{folder}").into(), model: model.into(), mode: "auto".into() });
+        on(E::Effort(effort.into()));
+        on(E::Title(title.into()));
+        on(E::Text(Message { user: true, text: ask.into() }));
+        on(E::Message { id: "m".into(), context, output: context / 40 });
+        for &(tool, arg) in &TOOLS[..3 + i % 4] {
+            on(E::Step(Step { tool: tool.into(), arg: arg.into() }));
+        }
+        for &(path, added, removed) in &FILES[i % 3..i % 3 + 2] {
+            on(E::File { path: path.into(), added, removed });
+        }
+        on(E::Text(Message { user: false, text: reply.into() }));
+        on(E::TurnEnd { duration_ms: 95_000 + 41_000 * i as u64, windows: Vec::new(), error: state == State::Error });
+        match state {
+            State::Working => on(E::Status(Status::Working)),
+            State::Waiting | State::Error => {}
+            State::Done => on(E::Exited),
+            State::Asking => on(E::Permission(Some(Permission {
+                request_id: "demo".into(),
+                tool: "Bash".into(),
+                description: "Run the test suite".into(),
+                input: serde_json::json!({ "command": "cargo test --workspace" }),
+            }))),
+        }
+    }
+    for (n, &(parent, title, model)) in SUBAGENTS.iter().enumerate() {
+        store.apply(&format!("demo-{parent}"), E::Subagent { id: format!("demo-sub-{n}"), title: title.into(), model: Some(model.into()) });
+    }
+    let window = |used, left| Window { used, resets_at: now() + left };
+    store.usage = Some(Usage { five_hour: window(0.34, 8_100), seven_day: window(0.62, 281_000) });
+    store
+}
+
+pub fn tick(store: &mut Store) {
+    let t = now() as usize;
+    let (tool, arg) = TOOLS[t % TOOLS.len()];
+    let due = |(i, a): (usize, &super::Agent)| (a.status == Status::Working && (t + i * 2) % 3 == 0).then(|| a.id.clone());
+    for id in store.agents.iter().enumerate().filter_map(due).collect::<Vec<_>>() {
+        store.apply(&id, E::Step(Step { tool: tool.into(), arg: arg.into() }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placeholder_agents_cover_every_status_and_keep_stepping() {
+        let mut store = store();
+        assert_eq!(store.agents.len(), AGENTS.len() + SUBAGENTS.len());
+        for s in [Status::Working, Status::Waiting, Status::NeedsPermission, Status::Done, Status::Error] {
+            assert!(store.agents.iter().any(|a| a.status == s), "no agent is {}", s.label());
+        }
+        assert!(store.agents.iter().all(|a| a.folder.starts_with("C:\\dev")));
+        let steps = |s: &Store| s.agents.iter().map(|a| a.steps_total).sum::<u32>();
+        let before = steps(&store);
+        tick(&mut store);
+        assert!(steps(&store) > before);
+    }
+}

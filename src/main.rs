@@ -116,6 +116,7 @@ struct Args {
     working: bool,
     stats: bool,
     hidden: bool,
+    demo: bool,
     script: VecDeque<String>,
 }
 
@@ -125,7 +126,7 @@ impl Args {
     }
 
     fn parse() -> Self {
-        let mut a = Args { strands: 0, working: true, stats: false, hidden: false, script: VecDeque::new() };
+        let mut a = Args { strands: 0, working: true, stats: false, hidden: false, demo: false, script: VecDeque::new() };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
             match arg.as_str() {
@@ -133,6 +134,7 @@ impl Args {
                 "--idle" => a.working = false,
                 "--stats" => a.stats = true,
                 "--hidden" => a.hidden = true,
+                "--demo" => a.demo = true,
                 "--script" => a.script = it.next().unwrap_or_default().split(';').map(Into::into).collect(),
                 _ => eprintln!("unknown argument {arg}"),
             }
@@ -183,6 +185,7 @@ struct State {
     ime: bool,
     script: VecDeque<String>,
     scripted: bool,
+    demo: bool,
     hold: u32,
     last_frame: Instant,
     last_input: Instant,
@@ -344,6 +347,9 @@ impl State {
         self.polled = Some(Instant::now());
         if let Some(watcher) = &mut self.watcher {
             watcher.poll(&mut self.store);
+        }
+        if self.demo {
+            agents::demo::tick(&mut self.store);
         }
         self.store.expire(SystemTime::now());
         let store = &self.store;
@@ -978,9 +984,9 @@ impl ApplicationHandler<UserEvent> for App {
             scene,
             ui,
             shell,
-            store: Store::default(),
+            store: if self.args.demo { agents::demo::store() } else { Store::default() },
             drivers: Vec::new(),
-            watcher: (self.args.strands == 0).then(|| Watcher::background(std::env::home_dir().expect("home directory").join(".claude"))),
+            watcher: (self.args.strands == 0 && !self.args.demo).then(|| Watcher::background(std::env::home_dir().expect("home directory").join(".claude"))),
             polled: None,
             lines: channel(),
             proxy: self.proxy.clone(),
@@ -1004,6 +1010,7 @@ impl ApplicationHandler<UserEvent> for App {
             hover_out: 0.0,
             ime: false,
             scripted: !self.args.script.is_empty(),
+            demo: self.args.demo,
             script: std::mem::take(&mut self.args.script),
             hold: 0,
             last_frame: now,
