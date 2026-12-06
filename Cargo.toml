@@ -3,6 +3,7 @@ name = "nova"
 version = "0.1.0"
 edition = "2024"
 description = "Native visual client for Claude Code"
+license = "MIT"
 
 [dependencies]
 accesskit = "0.23"
@@ -16,7 +17,7 @@ rfd = "0.18.0"
 serde_json = "1"
 toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse", "display"] }
 wgpu = "30"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_System_Console", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_System_Console", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Registry", "Win32_UI_Accessibility"] }
 winit = "0.30"
 
 [build-dependencies]

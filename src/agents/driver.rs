@@ -89,6 +89,10 @@ impl Driver {
         self.control(json!({"subtype": "set_permission_mode", "mode": mode}))
     }
 
+    pub fn interrupt(&mut self) -> io::Result<()> {
+        self.control(json!({"subtype": "interrupt"}))
+    }
+
     pub fn answer(&mut self, permission: &Permission, allow: bool) -> io::Result<()> {
         let response = if allow {
             json!({"behavior": "allow", "updatedInput": permission.input})

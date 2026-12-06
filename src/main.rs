@@ -4,7 +4,9 @@ mod agents;
 mod config;
 mod platform;
 mod scene;
+mod splash;
 mod ui;
+mod update;
 
 use agents::driver::{Driver, Launch};
 use agents::watch::Watcher;
@@ -37,12 +39,24 @@ use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowId};
 const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 const INPUT_ACTIVE: Duration = Duration::from_millis(1500);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
-const HOVER_LINGER: f32 = 0.4;
+const HOVER_LINGER: f32 = 0.12;
 const PICK_RADIUS: f32 = 9.0;
 const POLL: Duration = Duration::from_secs(1);
 const FOLDER_LABEL_GAP: f32 = 1.2;
 const DRAG_STRIP: f32 = 32.0;
 const RESIZE_EDGE: f32 = 6.0;
+const LENS_FOLLOW: f32 = 6.0;
+const LENS_FADE: f32 = 2.0;
+const GROUPS: [(&str, Role, &str); 8] = [
+    ("strand", Role::Group, "Agents"),
+    ("chrome", Role::Group, "Window controls"),
+    ("usage", Role::Group, "Usage"),
+    ("bar", Role::Toolbar, "Launch settings"),
+    ("menu", Role::Menu, "Menu"),
+    ("tab", Role::TabList, "History tabs"),
+    ("row", Role::List, "History"),
+    ("card", Role::Group, "Agent details"),
+];
 
 enum UserEvent {
     Lines,
@@ -71,6 +85,13 @@ fn alert_for(was: Status, now: Status, root: bool) -> Option<Alert> {
         (Working | NeedsPermission, Error) if root => Some(Alert::Failed),
         _ => None,
     }
+}
+
+fn root_of<'a>(store: &'a Store, mut id: &'a str) -> &'a str {
+    while let Some(parent) = store.get(id).and_then(|a| a.parent.as_deref()) {
+        id = parent;
+    }
+    id
 }
 
 fn node_id(key: &str) -> NodeId {
@@ -143,6 +164,9 @@ struct State {
     normal: Option<[i32; 4]>,
     edge: Option<ResizeDirection>,
     cursor: Option<Vec2>,
+    lens: Vec2,
+    lens_on: f32,
+    text_scale: f32,
     dragging: bool,
     press_at: Option<Vec2>,
     last_press: Instant,
@@ -170,7 +194,7 @@ impl State {
     }
 
     fn cursor_ray(&self) -> Option<(Vec3, Vec3)> {
-        let c = self.cursor.filter(|_| !self.over_ui())?;
+        let c = Some(self.lens).filter(|_| self.lens_on > 0.5)?;
         let size = self.renderer.size();
         let inv = self.scene.camera.view_proj(size.x / size.y).inverse();
         let ndc = Vec2::new(c.x / size.x * 2.0 - 1.0, 1.0 - c.y / size.y * 2.0);
@@ -225,6 +249,37 @@ impl State {
                     self.hover = None;
                 }
             }
+        }
+    }
+
+    fn bend(&mut self, dt: f32) {
+        let at = self.cursor.filter(|_| !self.over_ui() && !self.scene.reduced);
+        if let Some(p) = at {
+            if self.lens_on < 0.01 {
+                self.lens = p;
+            }
+            ui::ease(&mut self.lens.x, p.x, LENS_FOLLOW, dt);
+            ui::ease(&mut self.lens.y, p.y, LENS_FOLLOW, dt);
+        }
+        ui::ease(&mut self.lens_on, at.is_some() as u8 as f32, if at.is_some() { LENS_FOLLOW } else { LENS_FADE }, dt);
+    }
+
+    fn apply_settings(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let c = &self.shell.config;
+        let reduced = c.reduced_motion.unwrap_or_else(platform::reduced_motion);
+        platform::REDUCED.store(reduced, Relaxed);
+        platform::ADAPTIVE.store(c.adaptive_frame_rate, Relaxed);
+        platform::SOUND.store(c.alert_sound, Relaxed);
+        platform::AUTO_UPDATE.store(c.auto_update, Relaxed);
+        (self.ui.reduced, self.scene.reduced) = (reduced, reduced);
+        (self.text_scale, self.ui.contrast) = (platform::text_scale(), platform::high_contrast());
+    }
+
+    fn stop(&mut self, id: &str) {
+        let root = root_of(&self.store, id);
+        if let Some(Err(e)) = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.interrupt()) {
+            self.shell.notice = Some(format!("Could not stop: {e}"));
         }
     }
 
@@ -324,6 +379,10 @@ impl State {
     }
 
     fn hide(&mut self) {
+        if let (false, Some(tray)) = (self.shell.config.tray_notice, &self.tray) {
+            tray.notify("Nova is still running", "Agents keep working. Click the tray icon to reopen Nova, right-click it to quit.");
+            self.shell.config.tray_notice = true;
+        }
         self.save_window();
         self.window.set_visible(false);
         self.hidden = true;
@@ -393,6 +452,41 @@ impl State {
         match e {
             TrayEvent::Show => self.show(),
             TrayEvent::Quit => return self.may_quit(),
+            TrayEvent::Update if matches!(update::state(), update::State::Found { .. }) => update::download(),
+            TrayEvent::Update => update::check(true),
+            TrayEvent::Checked { manual, ok } => {
+                let note = match update::state() {
+                    update::State::Found { version, .. } => Some(("Update found", format!("Nova v{version} is ready. Install it from the tray menu."))),
+                    _ if !manual => None,
+                    _ if ok => Some(("Nova is up to date", format!("v{} is the latest version.", env!("CARGO_PKG_VERSION")))),
+                    _ => Some(("Could not check for updates", "GitHub could not be reached, or Nova has no release yet.".into())),
+                };
+                if let (Some((title, text)), Some(tray)) = (note, &self.tray) {
+                    tray.notify(title, &text);
+                }
+            }
+            TrayEvent::Downloaded(true) if self.may_quit() => match update::run_installer() {
+                Ok(()) => return true,
+                Err(e) => self.shell.notice = Some(format!("Could not start the update: {e}")),
+            },
+            TrayEvent::Downloaded(true) => {}
+            TrayEvent::Downloaded(false) => {
+                if let Some(tray) = &self.tray {
+                    tray.notify("Update failed", "The download did not finish. Try again from the tray menu.");
+                }
+            }
+            TrayEvent::ReduceMotion | TrayEvent::AdaptiveFrameRate | TrayEvent::AlertSound | TrayEvent::AutoUpdate => {
+                let c = &mut self.shell.config;
+                match e {
+                    TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
+                    TrayEvent::AutoUpdate => c.auto_update ^= true,
+                    TrayEvent::AdaptiveFrameRate => c.adaptive_frame_rate ^= true,
+                    _ => c.alert_sound ^= true,
+                }
+                c.save();
+                self.apply_settings();
+                self.window.request_redraw();
+            }
             TrayEvent::ToastClicked => {
                 self.show();
                 if let Some(id) = self.toast_for.take().filter(|id| self.store.get(id).is_some()) {
@@ -411,10 +505,11 @@ impl State {
     fn tree_of(ui: &Ui, shell: &Shell, selected: &Option<String>) -> TreeUpdate {
         let root = NodeId(0);
         let mut nodes = vec![(root, Node::new(Role::Window))];
-        let mut kids = Vec::new();
+        let (mut kids, mut seen) = (Vec::new(), Vec::new());
+        let mut groups: [Vec<NodeId>; 8] = Default::default();
         for a in &ui.access {
             let id = node_id(&a.key);
-            if kids.contains(&id) {
+            if seen.contains(&id) {
                 continue;
             }
             let mut n = Node::new(a.role);
@@ -424,15 +519,28 @@ impl State {
             }
             let r = a.rect;
             n.set_bounds(accesskit::Rect { x0: r.x as f64, y0: r.y as f64, x1: (r.x + r.w) as f64, y1: (r.y + r.h) as f64 });
-            if matches!(a.role, Role::Button | Role::MenuItem) {
+            if matches!(a.role, Role::Button | Role::MenuItem | Role::Tab) {
                 n.add_action(accesskit::Action::Click);
             }
+            nodes.push((id, n));
+            seen.push(id);
+            let prefix = a.key.split_once(':').map_or("", |k| k.0);
+            match GROUPS.iter().position(|g| g.0 == prefix) {
+                Some(g) => groups[g].push(id),
+                None => kids.push(id),
+            }
+        }
+        for ((prefix, role, label), members) in GROUPS.into_iter().zip(groups).filter(|g| !g.1.is_empty()) {
+            let id = node_id(&format!("group:{prefix}"));
+            let mut n = Node::new(role);
+            n.set_label(label);
+            n.set_children(members);
             nodes.push((id, n));
             kids.push(id);
         }
         nodes[0].1.set_label("Nova");
         let focus = shell.focus_key().or(selected.as_ref().map(|id| format!("strand:{id}"))).map(|k| node_id(&k));
-        let focus = focus.filter(|f| kids.contains(f)).unwrap_or(root);
+        let focus = focus.filter(|f| seen.contains(f)).unwrap_or(root);
         nodes[0].1.set_children(kids);
         TreeUpdate { nodes, tree: Some(Tree::new(root)), tree_id: TreeId::ROOT, focus }
     }
@@ -476,10 +584,7 @@ impl State {
 
     fn answer(&mut self, id: &str, allow: bool) {
         let Some(permission) = self.store.get(id).and_then(|a| a.pending_permission.clone()) else { return };
-        let mut root = id;
-        while let Some(parent) = self.store.get(root).and_then(|a| a.parent.as_deref()) {
-            root = parent;
-        }
+        let root = root_of(&self.store, id);
         let answered = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.answer(&permission, allow));
         match answered {
             Some(Ok(())) => {
@@ -541,6 +646,7 @@ impl State {
             self.scene.camera.orbit(d.x, d.y);
         }
         (self.cursor, self.ui.input.cursor, self.ui.input.moved) = (p, p, true);
+        self.selected = None;
         self.dragging &= p.is_some();
         let edge = p.filter(|_| !self.dragging && !self.scripted).and_then(|p| self.edge_at(p));
         if edge != self.edge {
@@ -552,6 +658,8 @@ impl State {
     fn button(&mut self, pressed: bool) {
         let free = !self.over_ui();
         let now = Instant::now();
+        let strip = DRAG_STRIP * self.window.scale_factor() as f32;
+        let caption = free && !self.scripted && self.cursor.is_some_and(|p| p.y < strip && !self.over_nucleus(p) && self.strand_at(p).is_none());
         let i = &mut self.ui.input;
         if pressed {
             let double = now - self.last_press < DOUBLE_CLICK;
@@ -559,8 +667,7 @@ impl State {
                 let _ = self.window.drag_resize_window(edge);
                 return;
             }
-            let strip = DRAG_STRIP * self.window.scale_factor() as f32;
-            if free && !self.scripted && self.cursor.is_some_and(|p| p.y < strip) {
+            if caption {
                 if double {
                     self.window.set_maximized(!self.window.is_maximized());
                 } else {
@@ -572,7 +679,7 @@ impl State {
             (i.down, i.pressed, i.double) = (true, true, double);
             self.last_press = now;
             self.dragging = free;
-            self.press_at = self.cursor.filter(|_| free && !self.shell.wants_keys());
+            self.press_at = self.cursor.filter(|_| free && !self.shell.holds_clicks());
             return;
         }
         (i.down, self.dragging) = (false, false);
@@ -632,6 +739,7 @@ impl State {
             "await" if !self.store.agents.iter().any(|a| a.status.label() == arg) => self.script.push_front(step.clone()),
             "await" => {}
             "text" => arg.chars().for_each(|c| self.key(Key::Text(c.into()))),
+            "ctrl" => self.key(Key::Shortcut(arg.into())),
             "click" => {
                 if let Some(a) = self.ui.access.iter().find(|a| a.label.contains(arg)) {
                     let target = node_id(&a.key);
@@ -668,6 +776,7 @@ impl State {
             Key::Named(NamedKey::F6) => self.shell.focus_bar(),
             Key::Text(t) if t == "+" || t == "=" => cam.zoom(1.0),
             Key::Text(t) if t == "-" => cam.zoom(-1.0),
+            Key::Text(t) if !t.trim().is_empty() && !t.chars().any(char::is_control) => self.shell.open_prompt(&mut self.ui, &t),
             Key::Named(NamedKey::ArrowLeft) => cam.orbit(-40.0, 0.0),
             Key::Named(NamedKey::ArrowRight) => cam.orbit(40.0, 0.0),
             Key::Named(NamedKey::ArrowUp) => cam.orbit(0.0, -40.0),
@@ -685,11 +794,12 @@ impl State {
             self.poll();
         }
         self.step();
+        self.bend(dt);
         let ray = self.cursor_ray();
         self.scene.update(dt, ray);
         self.update_hover(dt);
         let (scale, size) = (self.window.scale_factor() as f32, self.renderer.size());
-        self.ui.begin(size, scale, dt);
+        self.ui.begin(size, scale * self.text_scale, dt);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut tips = Vec::new();
         for s in &self.scene.strands {
@@ -698,7 +808,7 @@ impl State {
             let r = 12.0 * scale;
             let title = if a.title.is_empty() { "Untitled agent" } else { a.title.as_str() };
             self.ui.describe(format!("strand:{}", a.id), Role::Button, format!("{title}, {}", a.status.label()), ui::Rect::new(pos.x - r, pos.y - r, r * 2.0, r * 2.0));
-            tips.push(Tip { pos, depth, title: a.title.clone(), status: a.status });
+            tips.push(Tip { pos, depth, fade: s.fade, title: a.title.clone(), status: a.status, selected: self.selected.as_ref() == Some(&a.id) });
         }
         let mut folders: Vec<(Vec2, String)> = Vec::new();
         let mut seen = Vec::new();
@@ -730,6 +840,7 @@ impl State {
             Some(Action::Launch(prompt)) => self.launch(&prompt),
             Some(Action::Send(id, text)) => self.send(&id, &text),
             Some(Action::Answer(id, allow)) => self.answer(&id, allow),
+            Some(Action::Stop(id)) => self.stop(&id),
             Some(Action::ChooseFolder) => self.choose_folder(),
             Some(Action::Minimize) => self.window.set_minimized(true),
             Some(Action::Maximize) => self.window.set_maximized(!self.window.is_maximized()),
@@ -743,7 +854,7 @@ impl State {
             self.ime = !self.ime;
             self.window.set_ime_allowed(self.ime);
         }
-        let waited = self.renderer.render(&self.scene, &mut self.ui, scale, self.cursor);
+        let waited = self.renderer.render(&self.scene, &mut self.ui, scale, (self.lens, self.lens_on));
         self.ui.end();
         if !report {
             return;
@@ -770,7 +881,7 @@ impl ApplicationHandler<UserEvent> for App {
         let config = Config::load();
         let mut attrs = Window::default_attributes()
             .with_title("Nova")
-            .with_inner_size(LogicalSize::new(1280.0, 800.0))
+            .with_min_inner_size(LogicalSize::new(640.0, 420.0))
             .with_decorations(false)
             .with_undecorated_shadow(true)
             .with_visible(false)
@@ -780,17 +891,25 @@ impl ApplicationHandler<UserEvent> for App {
             let (p, s) = (m.position(), m.size());
             x >= p.x && y >= p.y && x < p.x + s.width as i32 && y < p.y + s.height as i32
         });
-        if let Some([x, y, w, h]) = config.window.filter(|&[x, y, w, h]| w > 200 && h > 150 && on_screen(x + 40, y + 16)) {
+        let saved = config.window.filter(|&[x, y, w, h]| w > 200 && h > 150 && on_screen(x + 40, y + 16) && on_screen(x + w - 40, y + h - 16));
+        let centred = el.primary_monitor().or_else(|| el.available_monitors().next()).map(|m| {
+            let (p, s, k) = (m.position(), m.size(), m.scale_factor());
+            let (w, h) = (((1280.0 * k) as u32).min(s.width * 4 / 5), ((800.0 * k) as u32).min(s.height * 4 / 5));
+            [p.x + (s.width - w) as i32 / 2, p.y + (s.height - h) as i32 / 2, w as i32, h as i32]
+        });
+        let scale = el.primary_monitor().map_or(1.0, |m| m.scale_factor() as f32);
+        let still = config.reduced_motion.unwrap_or_else(platform::reduced_motion);
+        let splash = saved.or(centred).map(|at| splash::Splash::show(at, scale, still));
+        if let Some([x, y, w, h]) = saved.or(centred) {
             attrs = attrs.with_position(PhysicalPosition::new(x, y)).with_inner_size(PhysicalSize::new(w as u32, h as u32));
         }
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.proxy.clone());
         platform::round_corners(platform::hwnd(&window));
-        window.set_visible(true);
         let scene = Scene::new(self.args.strands, self.args.working);
         let renderer = pollster::block_on(Renderer::new(window.clone(), &scene));
         let mut ui = Ui::new();
-        let normal = config.window;
+        let normal = saved;
         let shell = Shell::new(&mut ui, config);
         let proxy = Mutex::new(self.proxy.clone());
         let tray = Tray::new(move |e| {
@@ -818,6 +937,9 @@ impl ApplicationHandler<UserEvent> for App {
             normal,
             edge: None,
             cursor: None,
+            lens: Vec2::ZERO,
+            lens_on: 0.0,
+            text_scale: 1.0,
             dragging: false,
             press_at: None,
             last_press: now,
@@ -832,6 +954,16 @@ impl ApplicationHandler<UserEvent> for App {
             hidden: false,
             stats: Stats::default(),
         });
+        if let Some(s) = &mut self.state {
+            if s.shell.config.auto_update && std::env::args().len() == 1 {
+                update::check(false);
+            }
+            s.apply_settings();
+            s.frame(false);
+            s.window.set_visible(true);
+            s.window.focus_window();
+        }
+        drop(splash);
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, e: UserEvent) {
@@ -866,7 +998,12 @@ impl ApplicationHandler<UserEvent> for App {
                 s.track_window();
             }
             WindowEvent::Moved(_) => s.track_window(),
-            WindowEvent::Focused(focused) => s.focused = focused,
+            WindowEvent::Focused(focused) => {
+                s.focused = focused;
+                if focused {
+                    s.apply_settings();
+                }
+            }
             WindowEvent::Occluded(occluded) => s.hidden = occluded,
             WindowEvent::CursorMoved { position, .. } => s.pointer(Some(Vec2::new(position.x as f32, position.y as f32))),
             WindowEvent::CursorLeft { .. } => s.pointer(None),
@@ -905,7 +1042,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let now = Instant::now();
         let active = s.scene.animating() || now - s.last_input < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0;
-        let next = if active { now } else { s.last_frame + AMBIENT_FRAME };
+        let next = if active || !s.shell.config.adaptive_frame_rate { now } else { s.last_frame + AMBIENT_FRAME };
         if next <= now {
             s.window.request_redraw();
             el.set_control_flow(ControlFlow::Wait);
@@ -916,6 +1053,9 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 fn main() {
+    if std::env::args().len() == 1 && platform::show_running_nova() {
+        return;
+    }
     platform::end_children_with_nova();
     if std::env::args().len() > 1 {
         platform::attach_console();
