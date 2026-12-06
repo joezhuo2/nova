@@ -79,14 +79,21 @@ Get the latest installer from
 - Permission requests appear on the card with Allow and Deny.
 - Click a strand to send that agent a message. Expand the bar for Messages,
   Tool calls and Files.
-- Pin a chat to keep it open while you open others. Drag a chat by its title,
-  and drag its edges to resize it. Click a chat to type in it, and press `Esc`
-  to close it.
+- Agent messages are drawn from their Markdown: headings, bold, italic, lists,
+  tables and inline code. A code block gets its own card with a copy button.
+  LaTeX maths is shown as one line of Unicode, so `\frac{a}{b}` reads `a/b`.
+- Pin a chat with its pin button or `Ctrl+P` to keep it open while you open
+  others. Drag a chat by its title, and drag its edges to resize it. Click a
+  chat to type in it, and press `Esc` to close it.
+- Rest the cursor on the status icon, the pin or the chevron of a chat for a
+  tooltip.
 - Drop files on the window, or paste copied files or a screenshot with
-  `Ctrl+V`, to put their paths in the message box. A pasted image is saved as
-  a PNG first.
+  `Ctrl+V`, to put their paths in the message box. While you hold files over
+  the window, a dashed box marks the chat they will land in; with no chat
+  open, the prompt bar opens for them. A pasted image is saved as a PNG first.
 - In the message box, `Shift+Enter` starts a new line and continues a `- ` or
-  `* ` list. Double-click a word in a card to select it.
+  `* ` list. Double-click a word in a card to select it, and keep dragging to
+  select word by word.
 
 ### External sessions
 
@@ -102,7 +109,7 @@ Get the latest installer from
 
 - Windows toast and taskbar flash for `needs permission` and `finished`. Click
   a toast to focus that strand.
-- Turn each kind off in the settings file.
+- Untick **Notifications** in the tray menu to turn them off.
 
 ### Usage and tray
 
@@ -111,16 +118,19 @@ Get the latest installer from
 - Close hides Nova to the tray, and agents keep running. Quit asks first if
   agents are running.
 - Opening Nova again while it runs shows the window that is already open.
+- `Ctrl+Alt+N` shows or hides Nova from anywhere in Windows.
 - Right-click the tray icon to update Nova:
   - **Up to date** checks GitHub for a new release. **Update found** downloads
     the installer, closes Nova and installs it.
   - **Auto update** checks for a new release each time Nova starts.
-  - **Launch at login** starts Nova when you sign in to Windows.
-- The tray menu also has four ticked settings:
+  - **Launch at login** starts Nova in the tray when you sign in to Windows.
+- The tray menu also has five ticked settings:
   - **Reduce motion** holds the strands still and drops the decorative
     animation. It follows the Windows animation setting until you change it.
-  - **Adaptive frame rate** drops to 15 fps while nothing moves. Untick it to
-    always draw at the display rate.
+  - **Adaptive frame rate** draws at 60 fps while agents work and 15 fps while
+    nothing moves. Untick it to always draw at the display rate.
+  - **Notifications** shows a toast and flashes the taskbar when an agent
+    needs permission or finishes.
   - **Alert sound** plays the Windows sound with each toast.
   - **Hover tooltips** shows the card when you point at a strand.
 - Nova follows the Windows text size and contrast theme settings.
@@ -140,11 +150,13 @@ Get the latest installer from
 | Expand the bar | Chevron, or `Tab` |
 | Messages, Tool calls, Files | `Ctrl+1`, `Ctrl+2`, `Ctrl+3` |
 | Send | `Enter` |
+| Pin or unpin the chat | `Ctrl+P` |
 | Close the chat | `Esc`, or click outside it unless it is pinned |
 | Allow a permission | `Ctrl+Y` |
 | Deny a permission | `Ctrl+N` |
 | Stop a working agent | `Ctrl+.` |
 | Move the window | Drag the top strip, away from strands |
+| Show or hide Nova | `Ctrl+Alt+N`, from any app |
 
 ## Build from source
 
@@ -163,6 +175,7 @@ The binary is `target/release/nova.exe`.
 | Flag | Effect |
 |---|---|
 | `--stats` | Print frames per second and CPU per frame each second |
+| `--hidden` | Start in the tray with no window |
 | `--strands N` | Show N fake strands (default 30) |
 | `--idle` | Fake strands rest instead of working |
 | `--agents` | Print live agent state with no window |
@@ -190,8 +203,9 @@ nova --agents --prompt "list the files here" --cwd . --model sonnet --mode plan
   Nova.
 - **External sessions**: Nova reads Claude's session registry and transcripts
   once a second, using the same event model as launched agents.
-- **Rendering**: wgpu with HDR bloom and an adaptive frame rate, about 15 fps
-  when nothing moves and nothing at all while minimised or hidden.
+- **Rendering**: wgpu with HDR bloom and an adaptive frame rate: the display
+  rate while you interact, 60 fps while agents work, 15 fps when nothing
+  moves and nothing at all while minimised or hidden.
 
 ## Privacy
 

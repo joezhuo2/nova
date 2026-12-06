@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.1] - 2026-12-06
+
+- Agent messages are drawn from their Markdown: headings, bold, italic, lists, tables and inline code. Code blocks get their own card with a copy button, and LaTeX maths is shown as one line of Unicode.
+- `Ctrl+Alt+N` shows or hides Nova from anywhere in Windows.
+- `Ctrl+P` pins or unpins the chat you are typing in.
+- The status icon, the pin and the chevron of a chat show a tooltip.
+- While files are held over the window, a dashed box marks the chat they will land in. With no chat open, the prompt bar opens for them.
+- The tray menu has a Notifications item that turns toasts and the taskbar flash on or off.
+- Launch at login now starts Nova in the tray instead of opening the window. `--hidden` does the same from a command line.
+- The tray icon and the app icon fill more of their space.
+- Your own messages are frost blue instead of pale orange.
+- Nova uses much less of the computer: frames are paced at 60 fps while agents work (the swap chain was drawing over 400 a second), and the GPU keeps smaller memory blocks. Measured on a Radeon 890M with 8 working strands: GPU 83% to 11%, CPU 2.9% to 0.3%, memory 291 MB to 191 MB.
+- Fixed: after a double click selects a word, dragging now extends the selection word by word.
+- Fixed: with the cursor over the nucleus, strands no longer bend away from it at the root.
+
 ## [0.1.0] - 2026-12-06
 
 First release.
