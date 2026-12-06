@@ -1,5 +1,6 @@
 pub mod bar;
 pub mod input;
+pub mod inspect;
 pub mod render;
 
 use glam::Vec2;
@@ -10,10 +11,12 @@ use winit::keyboard::{ModifiersState, NamedKey};
 
 pub const TEXT: [u8; 4] = [236, 238, 244, 255];
 pub const DIM: [u8; 4] = [236, 238, 244, 135];
+pub const AMBER: [u8; 4] = [255, 184, 77, 255];
+pub const RED: [u8; 4] = [255, 110, 98, 255];
 const GLASS: [f32; 4] = [0.012, 0.014, 0.022, 0.62];
 const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.28];
 const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
-const LINE: f32 = 1.3;
+pub const LINE: f32 = 1.3;
 const MENU_ROWS: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,6 +55,11 @@ impl Rect {
         let (r, b) = ((self.x + self.w).min(o.x + o.w), (self.y + self.h).min(o.y + o.h));
         Rect::new(x, y, (r - x).max(0.0), (b - y).max(0.0))
     }
+
+    pub fn overlaps(&self, o: &Rect) -> bool {
+        let i = self.intersect(o);
+        i.w > 0.0 && i.h > 0.0
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -82,11 +90,11 @@ pub struct Quad {
     params: [f32; 4],
 }
 
-type TextKey = (String, u32, Font);
+type TextKey = (String, u32, Font, u32);
 
 struct Cached {
     buffer: Buffer,
-    width: f32,
+    size: Vec2,
     used: bool,
 }
 
@@ -100,6 +108,12 @@ struct TextItem {
     pos: Vec2,
     clip: Rect,
     color: [u8; 4],
+}
+
+#[derive(Default)]
+pub struct Scroll {
+    pos: f32,
+    target: f32,
 }
 
 #[derive(Default)]
@@ -189,30 +203,49 @@ impl Ui {
         self.inputs[input].set_text(&mut self.fonts, text);
     }
 
-    fn cached(&mut self, text: &str, size: f32, font: Font) -> (TextKey, f32) {
-        let key = (text.to_string(), (size * 16.0) as u32, font);
+    // shortcut: every lookup copies and hashes the text, cache by id if long histories show up in a profile
+    fn cached(&mut self, text: &str, size: f32, font: Font, wrap: f32) -> (TextKey, Vec2) {
+        let key = (text.to_string(), (size * 16.0) as u32, font, wrap as u32);
         let fonts = &mut self.fonts;
         let c = self.cache.entry(key.clone()).or_insert_with(|| {
-            let mut buffer = Buffer::new(fonts, Metrics::new(size, (size * LINE).round()));
-            buffer.set_size(None, None);
+            let line = (size * LINE).round();
+            let mut buffer = Buffer::new(fonts, Metrics::new(size, line));
+            buffer.set_size((wrap > 0.0).then_some(wrap), None);
             buffer.set_text(text, &attrs(font), Shaping::Advanced, None);
             buffer.shape_until_scroll(fonts, false);
-            let width = buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
-            Cached { buffer, width, used: true }
+            let (width, lines) = buffer.layout_runs().fold((0.0, 0), |(w, n), r| (f32::max(w, r.line_w), n + 1));
+            Cached { buffer, size: Vec2::new(width, lines.max(1) as f32 * line), used: true }
         });
         c.used = true;
-        (key, c.width)
+        (key, c.size)
     }
 
     pub fn measure(&mut self, text: &str, size: f32, font: Font) -> f32 {
-        self.cached(text, size, font).1
+        self.cached(text, size, font, 0.0).1.x
+    }
+
+    pub fn wrapped_height(&mut self, text: &str, size: f32, width: f32) -> f32 {
+        self.cached(text, size, Font::Text, width).1.y
     }
 
     pub fn text(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], font: Font, clip: Option<Rect>) -> f32 {
-        let (key, width) = self.cached(text, size, font);
+        self.wrapped(text, pos, size, color, font, 0.0, clip).x
+    }
+
+    pub fn wrapped(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], font: Font, wrap: f32, clip: Option<Rect>) -> Vec2 {
+        let (key, extent) = self.cached(text, size, font, wrap);
         let clip = clip.unwrap_or(Rect::new(0.0, 0.0, self.size.x, self.size.y));
         self.texts.push(TextItem { src: Src::Label(key), pos, clip, color });
-        width
+        extent
+    }
+
+    /// Top of a list of `content` height inside `view`: wheel input eased, newest rows kept at the bottom.
+    pub fn scroll(&mut self, s: &mut Scroll, view: Rect, content: f32) -> f32 {
+        let wheel = if self.hovered(view) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
+        let over = (content - view.h).max(0.0);
+        s.target = (s.target + wheel * self.px(60.0)).clamp(0.0, over);
+        ease(&mut s.pos, s.target, 18.0, self.dt);
+        if over == 0.0 { view.y } else { view.y + view.h - content + s.pos.min(over) }
     }
 
     pub fn text_in(&mut self, text: &str, row: Rect, size: f32, color: [u8; 4], font: Font, clip: Option<Rect>) -> f32 {
@@ -335,5 +368,30 @@ mod tests {
         assert_eq!(a.intersect(&Rect::new(5.0, 5.0, 10.0, 10.0)), Rect::new(5.0, 5.0, 5.0, 5.0));
         assert_eq!(a.intersect(&Rect::new(20.0, 0.0, 5.0, 5.0)).w, 0.0);
         assert!(a.contains(Vec2::new(9.9, 0.0)) && !a.contains(Vec2::new(10.0, 0.0)));
+        assert!(a.overlaps(&Rect::new(9.0, 9.0, 5.0, 5.0)) && !a.overlaps(&Rect::new(10.0, 0.0, 5.0, 5.0)));
     }
+
+    #[test]
+    fn scroll_keeps_the_newest_rows_in_view_and_eases_back() {
+        let mut ui = Ui::new();
+        let view = Rect::new(0.0, 100.0, 200.0, 50.0);
+        let mut s = Scroll::default();
+        ui.begin(Vec2::new(400.0, 400.0), 1.0, 0.016);
+        assert_eq!(ui.scroll(&mut s, view, 30.0), 100.0);
+        assert_eq!(ui.scroll(&mut s, view, 120.0), 100.0 + 50.0 - 120.0);
+        (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(10.0, 110.0)), 10.0);
+        for _ in 0..200 {
+            ui.scroll(&mut s, view, 120.0);
+        }
+        assert!((ui.scroll(&mut s, view, 120.0) - 100.0).abs() < 0.5, "wheel up stops at the first row");
+    }
+
+    #[test]
+    fn wrapped_text_is_taller_than_one_line() {
+        let mut ui = Ui::new();
+        let one = ui.wrapped_height("short", 14.0, 400.0);
+        let many = ui.wrapped_height(&"several words that will not fit ".repeat(8), 14.0, 120.0);
+        assert!(many >= one * 3.0, "{one} vs {many}");
+    }
+
 }

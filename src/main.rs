@@ -4,17 +4,19 @@ mod scene;
 mod ui;
 
 use agents::driver::{Driver, Launch};
-use agents::{AgentEvent, Source, Status, Store};
+use agents::{AgentEvent, Message, Source, Status, Store};
 use config::Config;
 use glam::{Vec2, Vec3, Vec4Swizzles};
 use scene::Scene;
 use scene::render::Renderer;
+use scene::strand::POINTS;
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use ui::bar::{Action, Shell};
+use ui::bar::{Action, Shell, View};
+use ui::inspect::Tip;
 use ui::{Key, Ui};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -26,6 +28,8 @@ use winit::window::{Window, WindowId};
 const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 const INPUT_ACTIVE: Duration = Duration::from_millis(1500);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+const HOVER_LINGER: f32 = 0.4;
+const PICK_RADIUS: f32 = 9.0;
 
 struct Args {
     strands: usize,
@@ -74,6 +78,8 @@ struct State {
     dragging: bool,
     press_at: Option<Vec2>,
     last_press: Instant,
+    hover: Option<(String, Vec2)>,
+    hover_out: f32,
     ime: bool,
     script: VecDeque<String>,
     scripted: bool,
@@ -108,16 +114,73 @@ impl State {
     }
 
     fn over_nucleus(&self, p: Vec2) -> bool {
-        let size = self.renderer.size();
         let cam = &self.scene.camera;
-        let vp = cam.view_proj(size.x / size.y);
-        let project = |w: Vec3| {
-            let c = vp * w.extend(1.0);
-            Vec2::new((c.x / c.w * 0.5 + 0.5) * size.x, (0.5 - c.y / c.w * 0.5) * size.y)
-        };
+        let project = |w: Vec3| cam.project(w, self.renderer.size()).map_or(Vec2::ZERO, |p| p.0);
         let centre = project(Vec3::ZERO);
         let radius = (project(cam.view().row(0).truncate() * 0.9) - centre).length();
         (p - centre).length() <= radius.max(24.0 * self.window.scale_factor() as f32)
+    }
+
+    fn strand_at(&self, p: Vec2) -> Option<String> {
+        let radius = PICK_RADIUS * self.window.scale_factor() as f32;
+        let id = &self.scene.strands[self.scene.pick(p, self.renderer.size(), radius)?].id;
+        self.store.get(id).map(|a| a.id.clone())
+    }
+
+    fn update_hover(&mut self, dt: f32) {
+        if self.dragging || self.shell.wants_keys() {
+            self.hover = None;
+            return;
+        }
+        let on_card = matches!((self.cursor, self.shell.card), (Some(p), Some(card)) if card.contains(p));
+        let picked = self.cursor.filter(|_| !self.over_ui()).and_then(|p| Some((self.strand_at(p)?, p)));
+        match picked {
+            Some((id, p)) => {
+                if self.hover.as_ref().is_none_or(|h| h.0 != id) {
+                    self.hover = Some((id, p + Vec2::splat(14.0 * self.window.scale_factor() as f32)));
+                }
+                self.hover_out = 0.0;
+            }
+            None if on_card => self.hover_out = 0.0,
+            None => {
+                self.hover_out += dt;
+                if self.hover_out > HOVER_LINGER {
+                    self.hover = None;
+                }
+            }
+        }
+    }
+
+    fn said(&mut self, id: &str, text: &str) {
+        self.store.apply(id, AgentEvent::Text(Message { user: true, text: text.into() }));
+        self.store.apply(id, AgentEvent::Status(Status::Working));
+        self.scene.sync(&self.store);
+    }
+
+    fn send(&mut self, id: &str, text: &str) {
+        let sent = self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.prompt(text));
+        match sent {
+            Some(Ok(())) => self.said(id, text),
+            Some(Err(e)) => self.shell.notice = Some(format!("Could not send: {e}")),
+            None => {}
+        }
+    }
+
+    fn answer(&mut self, id: &str, allow: bool) {
+        let Some(permission) = self.store.get(id).and_then(|a| a.pending_permission.clone()) else { return };
+        let mut root = id;
+        while let Some(parent) = self.store.get(root).and_then(|a| a.parent.as_deref()) {
+            root = parent;
+        }
+        let answered = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.answer(&permission, allow));
+        match answered {
+            Some(Ok(())) => {
+                self.store.apply(id, AgentEvent::Permission(None));
+                self.scene.sync(&self.store);
+            }
+            Some(Err(e)) => self.shell.notice = Some(format!("Could not answer: {e}")),
+            None => {}
+        }
     }
 
     fn launch(&mut self, prompt: &str) {
@@ -143,9 +206,8 @@ impl State {
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder, model: c.model, mode: c.mode });
         self.store.apply(&id, AgentEvent::Effort(c.effort));
         self.store.apply(&id, AgentEvent::Title(prompt.chars().take(60).collect()));
-        self.store.apply(&id, AgentEvent::Status(Status::Working));
         self.drivers.push(driver);
-        self.scene.sync(&self.store);
+        self.said(&id, prompt);
     }
 
     fn pump(&mut self) {
@@ -196,8 +258,11 @@ impl State {
         }
         (i.down, self.dragging) = (false, false);
         if let (Some(a), Some(p)) = (self.press_at.take(), self.cursor) {
-            if a.distance(p) < 5.0 && self.over_nucleus(p) {
+            if a.distance(p) >= 5.0 {
+            } else if self.over_nucleus(p) {
                 self.shell.open_prompt(&mut self.ui, "");
+            } else if let Some(id) = self.strand_at(p) {
+                self.shell.open_aimed(&mut self.ui, id);
             }
         }
     }
@@ -224,10 +289,17 @@ impl State {
                 let p = Vec2::new(v.next().unwrap_or(0.5), v.next().unwrap_or(0.5));
                 self.pointer(Some(p * self.renderer.size()));
             }
+            "strand" => {
+                let s = self.scene.strands.get(arg.parse().unwrap_or(0usize));
+                let at = s.and_then(|s| self.scene.camera.project(s.rest(POINTS * 2 / 3, self.scene.time), self.renderer.size()));
+                self.pointer(at.map(|p| p.0));
+            }
             "down" => self.button(true),
             "up" => self.button(false),
             "wheel" => self.wheel(arg.parse().unwrap_or(0.0)),
             "wait" => self.hold = arg.parse().unwrap_or(0),
+            "await" if !self.store.agents.iter().any(|a| a.status.label() == arg) => self.script.push_front(step.clone()),
+            "await" => {}
             "text" => arg.chars().for_each(|c| self.key(Key::Text(c.into()))),
             "key" => match named.into_iter().find(|n| format!("{n:?}") == arg) {
                 Some(n) => self.key(Key::Named(n)),
@@ -261,11 +333,27 @@ impl State {
         self.step();
         let ray = self.cursor_ray();
         self.scene.update(dt, ray);
-        let scale = self.window.scale_factor() as f32;
-        self.ui.begin(self.renderer.size(), scale, dt);
+        self.update_hover(dt);
+        let (scale, size) = (self.window.scale_factor() as f32, self.renderer.size());
+        self.ui.begin(size, scale, dt);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        match self.shell.build(&mut self.ui, self.store.usage, now) {
+        let tips = self.scene.strands.iter().filter_map(|s| {
+            let a = self.store.get(&s.id)?;
+            let (pos, depth) = self.scene.camera.project(s.pts[POINTS - 1], size)?;
+            Some(Tip { pos, depth, title: a.title.clone(), status: a.status })
+        });
+        let drivers = &self.drivers;
+        let view = View {
+            store: &self.store,
+            now,
+            hover: self.hover.as_ref().map(|(id, at)| (id.as_str(), *at)),
+            live: &|id| drivers.iter().any(|d| d.id == id),
+            tips: tips.collect(),
+        };
+        match self.shell.build(&mut self.ui, view) {
             Some(Action::Launch(prompt)) => self.launch(&prompt),
+            Some(Action::Send(id, text)) => self.send(&id, &text),
+            Some(Action::Answer(id, allow)) => self.answer(&id, allow),
             Some(Action::ChooseFolder) => self.choose_folder(),
             None => {}
         }
@@ -318,6 +406,8 @@ impl ApplicationHandler for App {
             dragging: false,
             press_at: None,
             last_press: now,
+            hover: None,
+            hover_out: 0.0,
             ime: false,
             scripted: !self.args.script.is_empty(),
             script: std::mem::take(&mut self.args.script),

@@ -1,6 +1,8 @@
-use super::{DIM, Font, Menu, Rect, TEXT, Ui, ease};
-use crate::agents::{Usage, Window};
+use super::inspect::{self, Tip};
+use super::{DIM, Font, HOVER, LINE, Menu, Rect, Scroll, TEXT, Ui, ease};
+use crate::agents::{Store, Usage, Window};
 use crate::config::Config;
+use crate::scene::live::model_color;
 use glam::Vec2;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,6 +18,8 @@ const MODELS: &Choices = &[
 const EFFORTS: &Choices = &[("Low", "low"), ("Medium", "medium"), ("High", "high"), ("Extra high", "xhigh"), ("Max", "max")];
 const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept Edits", "acceptEdits"), ("Plan", "plan")];
 const FOLDER_ICON: &str = "\u{E8B7}";
+const CHEVRON_UP: &str = "\u{E70E}";
+const CHEVRON_DOWN: &str = "\u{E70D}";
 const PROMPT_LINES: usize = 6;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -28,7 +32,17 @@ enum Pick {
 
 pub enum Action {
     Launch(String),
+    Send(String, String),
+    Answer(String, bool),
     ChooseFolder,
+}
+
+pub struct View<'a> {
+    pub store: &'a Store,
+    pub now: u64,
+    pub hover: Option<(&'a str, Vec2)>,
+    pub live: &'a dyn Fn(&str) -> bool,
+    pub tips: Vec<Tip>,
 }
 
 pub struct Shell {
@@ -36,15 +50,29 @@ pub struct Shell {
     pub commands: HashMap<PathBuf, Vec<String>>,
     pub latest_commands: Vec<String>,
     pub notice: Option<String>,
+    pub card: Option<Rect>,
     prompt: usize,
     open: bool,
     open_t: f32,
+    aim: Option<String>,
+    expanded: bool,
+    expand_t: f32,
+    tab: usize,
+    scroll: Scroll,
     pick: Option<(Pick, Rect, Menu)>,
     complete: Menu,
 }
 
 fn label(choices: &Choices, id: &str) -> String {
     choices.iter().find(|c| c.1 == id).map_or(id, |c| c.0).to_string()
+}
+
+pub fn model_label(id: &str) -> String {
+    label(MODELS, id)
+}
+
+pub fn effort_label(id: &str) -> String {
+    label(EFFORTS, id)
 }
 
 fn remaining(secs: u64) -> String {
@@ -79,9 +107,15 @@ impl Shell {
             commands: HashMap::new(),
             latest_commands: Vec::new(),
             notice: None,
+            card: None,
             prompt: ui.new_input(),
             open: false,
             open_t: 0.0,
+            aim: None,
+            expanded: false,
+            expand_t: 0.0,
+            tab: 0,
+            scroll: Scroll::default(),
             pick: None,
             complete: Menu::default(),
         }
@@ -96,15 +130,22 @@ impl Shell {
     }
 
     pub fn open_prompt(&mut self, ui: &mut Ui, text: &str) {
-        (self.open, self.open_t, self.pick, self.notice) = (true, 0.0, None, None);
+        (self.open, self.open_t, self.pick, self.notice, self.aim) = (true, 0.0, None, None, None);
         self.complete = Menu::default();
         ui.set_input(self.prompt, text);
         ui.input.pressed = false;
     }
 
-    pub fn build(&mut self, ui: &mut Ui, usage: Option<Usage>, now: u64) -> Option<Action> {
+    pub fn open_aimed(&mut self, ui: &mut Ui, id: String) {
+        self.open_prompt(ui, "");
+        self.aim = Some(id);
+        (self.expanded, self.expand_t, self.tab, self.scroll) = (false, 0.0, 0, Scroll::default());
+    }
+
+    pub fn build(&mut self, ui: &mut Ui, v: View) -> Option<Action> {
         let mut action = None;
-        self.bar(ui, usage, now);
+        self.card = None;
+        self.bar(ui, v.store.usage, v.now);
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
             let recent = self.config.recent.iter().map(|p| p.display().to_string());
             let labels = |c: &Choices| c.iter().map(|c| c.0.to_string()).collect();
@@ -133,11 +174,17 @@ impl Shell {
             }
         }
         if self.open {
-            action = self.prompt(ui).or(action);
+            action = self.prompt(ui, &v).or(action);
+        } else if let Some((a, anchor)) = v.hover.and_then(|(id, at)| Some((v.store.get(id)?, at))) {
+            let subagents = v.store.agents.iter().filter(|s| s.parent.as_deref() == Some(a.id.as_str())).count();
+            let (rect, answer) = inspect::card(ui, a, subagents, anchor);
+            self.card = Some(rect);
+            action = answer.map(|allow| Action::Answer(a.id.clone(), allow)).or(action);
         }
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
             (self.open, self.pick) = (false, None);
         }
+        inspect::labels(ui, v.tips);
         action
     }
 
@@ -185,37 +232,109 @@ impl Shell {
         }
     }
 
-    fn prompt(&mut self, ui: &mut Ui) -> Option<Action> {
-        let (size, pad) = (ui.px(15.0), ui.px(14.0));
-        let line = (size * super::LINE).round();
+    fn prompt(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
+        let (size, small, pad) = (ui.px(15.0), ui.px(13.0), ui.px(14.0));
+        let line = (size * LINE).round();
         let w = ui.px(640.0).min(ui.size.x - ui.px(48.0));
-        let lines = ui.inputs[self.prompt].lines().min(PROMPT_LINES) as f32;
-        let rect = Rect::new(((ui.size.x - w) * 0.5).round(), (ui.size.y * 0.58).round(), w, lines * line + pad * 2.0);
+        let agent = self.aim.as_deref().and_then(|id| v.store.get(id));
+        let blocked = agent.and_then(|a| match a.parent {
+            Some(_) => Some("Subagents take no messages"),
+            None if !(v.live)(&a.id) => Some("This session has ended"),
+            None => None,
+        });
+        let lines = if blocked.is_some() { 1 } else { ui.inputs[self.prompt].lines().min(PROMPT_LINES) };
         ease(&mut self.open_t, 1.0, 20.0, ui.dt);
+        ease(&mut self.expand_t, if self.expanded { 1.0 } else { 0.0 }, 20.0, ui.dt);
+        let input_y = (ui.size.y * 0.58).round();
+        let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(40.0));
+        let list = ui.px(240.0).min(input_y - ui.px(150.0)).max(0.0);
+        let history = ((tabs + list) * self.expand_t).round();
+        let above = agent.map_or(0.0, |a| head + history + if a.pending_permission.is_some() { ask } else { 0.0 });
+        let rect = Rect::new(((ui.size.x - w) * 0.5).round(), input_y - above, w, above + lines as f32 * line + pad * 2.0);
         ui.panel(rect, ui.px(16.0), self.open_t);
 
+        let (x, inner_w) = (rect.x + pad, rect.w - pad * 2.0);
+        let mut action = None;
+        if let Some(a) = agent {
+            let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
+            let dot = ui.px(8.0);
+            ui.fill(Rect::new(x, row.y + ((head - dot) * 0.5).round(), dot, dot), dot, model_color(&a.model).extend(1.0).to_array());
+            let chevron = Rect::new(x + inner_w - ui.px(30.0), row.y + ui.px(4.0), ui.px(30.0), head - ui.px(8.0));
+            let status = a.status.label();
+            let status_x = chevron.x - ui.px(10.0) - ui.measure(status, small, Font::Text);
+            let title = Rect { x: x + dot + ui.px(8.0), w: status_x - ui.px(18.0) - x - dot, ..row };
+            ui.text_in(&inspect::short(&a.title, 90), title, small, TEXT, Font::Text, Some(title));
+            ui.text_in(status, Rect { x: status_x, ..row }, small, inspect::status_color(a.status), Font::Text, None);
+            if ui.button(chevron) {
+                self.expanded = !self.expanded;
+            }
+            let icon = if self.expanded { CHEVRON_DOWN } else { CHEVRON_UP };
+            ui.text_in(icon, Rect { x: chevron.x + ui.px(8.0), ..chevron }, small, DIM, Font::Icon, None);
+
+            let mut y = row.y + head;
+            if history > 1.0 {
+                let area = Rect::new(x, y, inner_w, history);
+                let mut tx = x;
+                for (i, name) in inspect::TABS.iter().enumerate() {
+                    let tw = ui.measure(name, small, Font::Text) + ui.px(20.0);
+                    let r = Rect::new(tx, y, tw, tabs - ui.px(6.0)).intersect(&area);
+                    if i == self.tab {
+                        ui.fill(r, ui.px(7.0), HOVER);
+                    }
+                    if ui.button(r) && i != self.tab {
+                        (self.tab, self.scroll) = (i, Scroll::default());
+                    }
+                    ui.text_in(name, Rect { x: tx + ui.px(10.0), ..r }, small, if i == self.tab { TEXT } else { DIM }, Font::Text, Some(area));
+                    tx += tw + ui.px(2.0);
+                }
+                let view = Rect::new(x, y + tabs, inner_w, (history - tabs - ui.px(6.0)).max(0.0));
+                inspect::history(ui, a, self.tab, &mut self.scroll, view);
+                y += history;
+            }
+            if let Some(p) = &a.pending_permission {
+                action = inspect::permission(ui, p, Rect::new(x, y, inner_w, ask)).map(|allow| Action::Answer(a.id.clone(), allow));
+            }
+        }
+
         let text = ui.inputs[self.prompt].text();
-        let folder = self.config.folder.clone().unwrap_or_default();
-        let found = matches(self.commands.get(&folder).unwrap_or(&self.latest_commands), &text);
+        let folder = agent.map(|a| a.folder.clone()).or(self.config.folder.clone()).unwrap_or_default();
+        let found = match blocked {
+            Some(_) => Vec::new(),
+            None => matches(self.commands.get(&folder).unwrap_or(&self.latest_commands), &text),
+        };
+        let tab = ui.key(NamedKey::Tab);
         if !found.is_empty() {
-            let tab = ui.key(NamedKey::Tab);
             let picked = ui.menu(&mut self.complete, rect, true, rect.w, &found);
             if let Some(i) = picked.or(tab.then_some(self.complete.sel)) {
                 ui.set_input(self.prompt, &format!("{} ", found[i]));
             }
+        } else if tab && agent.is_some() {
+            self.expanded = !self.expanded;
         }
-        let mut action = None;
         if ui.key(NamedKey::Escape) {
             self.open = false;
-        } else if !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !text.trim().is_empty() {
-            action = Some(Action::Launch(text.trim().to_string()));
-            self.open = false;
+        } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !text.trim().is_empty() {
+            let prompt = text.trim().to_string();
+            action = Some(match agent {
+                Some(a) => {
+                    ui.set_input(self.prompt, "");
+                    Action::Send(a.id.clone(), prompt)
+                }
+                None => {
+                    self.open = false;
+                    Action::Launch(prompt)
+                }
+            });
         }
-        let inner = Rect::new(rect.x + pad, rect.y + pad, rect.w - pad * 2.0, PROMPT_LINES as f32 * line);
-        if text.is_empty() {
-            ui.text("Ask a new agent, or type / for commands", Vec2::new(inner.x, inner.y), size, DIM, Font::Text, None);
+        let inner = Rect::new(x, input_y + pad, inner_w, PROMPT_LINES as f32 * line);
+        let hint = blocked.unwrap_or(if agent.is_some() { "Message this agent, Tab shows its history" } else { "Ask a new agent, or type / for commands" });
+        if blocked.is_some() || text.is_empty() {
+            ui.text(hint, Vec2::new(inner.x, inner.y), size, DIM, Font::Text, None);
         }
-        ui.input_field(self.prompt, inner, size);
+        match blocked {
+            Some(_) => ui.input.keys.clear(),
+            None => ui.input_field(self.prompt, inner, size),
+        }
         action
     }
 }
@@ -223,14 +342,39 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::{AgentEvent, Source};
     use crate::ui::Key;
 
-    fn frame(ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>) -> Option<Action> {
+    fn frame_with(ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>, store: &Store, live: bool) -> Option<Action> {
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         ui.input.keys = keys;
-        let action = shell.build(ui, None, 0);
+        let action = shell.build(ui, View { store, now: 0, hover: None, live: &|_| live, tips: Vec::new() });
         ui.end();
         action
+    }
+
+    fn frame(ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>) -> Option<Action> {
+        frame_with(ui, shell, keys, &Store::default(), true)
+    }
+
+    #[test]
+    fn aimed_prompt_sends_stays_open_and_expands() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        assert!(frame_with(&mut ui, &mut shell, vec![Key::Text("go on".into())], &store, true).is_none());
+        let action = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
+        assert!(matches!(action, Some(Action::Send(id, text)) if id == "a" && text == "go on"));
+        assert!(shell.prompt_open() && ui.inputs[shell.prompt].text().is_empty());
+
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Tab)], &store, true);
+        assert!(shell.expanded);
+
+        let keys = vec![Key::Text("ignored".into()), Key::Named(NamedKey::Enter)];
+        assert!(frame_with(&mut ui, &mut shell, keys, &store, false).is_none(), "an ended session takes no message");
+        assert!(ui.inputs[shell.prompt].text().is_empty());
     }
 
     #[test]
