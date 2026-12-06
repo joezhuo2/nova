@@ -1,5 +1,6 @@
 pub mod camera;
 pub mod fake;
+pub mod live;
 pub mod render;
 pub mod strand;
 

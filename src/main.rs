@@ -1,5 +1,7 @@
 mod agents;
+mod config;
 mod scene;
+mod ui;
 
 use glam::{Vec2, Vec3, Vec4Swizzles};
 use scene::Scene;
