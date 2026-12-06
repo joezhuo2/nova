@@ -16,6 +16,7 @@
   <a href="#controls-and-shortcuts">Controls</a> •
   <a href="#command-line">Command line</a> •
   <a href="#how-it-works">How it works</a> •
+  <a href="#performance">Performance</a> •
   <a href="#privacy">Privacy</a> •
   <a href="#project-layout">Layout</a>
 </p>
@@ -25,6 +26,18 @@
 > quality-of-life features. Every agent is a strand of light leaving an orange
 > nucleus: launch agents, watch them work, answer permission requests and
 > resume sessions, all from one window.
+
+<p align="center">
+  <img src="assets/demo.gif" alt="Nova demo: orbiting the strands, answering a permission request, and reading a chat with its tool calls and files" width="720">
+</p>
+
+<p align="center">
+  <img src="assets/constellation.webp" alt="Strands for twelve agents in four project folders" width="32%">
+  <img src="assets/card.webp" alt="A strand's card with a permission request and Allow and Deny buttons" width="32%">
+  <img src="assets/chat.webp" alt="A chat showing a Markdown message with a code block and a table" width="32%">
+</p>
+
+<p align="center"><sub>The demo and screenshots show placeholder agents from <code>nova --demo</code>.</sub></p>
 
 > [!IMPORTANT]
 > Nova drives the Claude Code CLI. Install it and sign in before you start Nova.
@@ -176,6 +189,7 @@ The binary is `target/release/nova.exe`.
 |---|---|
 | `--stats` | Print frames per second and CPU per frame each second |
 | `--hidden` | Start in the tray with no window |
+| `--demo` | Show placeholder agents instead of your sessions |
 | `--strands N` | Show N fake strands (default 30) |
 | `--idle` | Fake strands rest instead of working |
 | `--agents` | Print live agent state with no window |
@@ -206,6 +220,28 @@ nova --agents --prompt "list the files here" --cwd . --model sonnet --mode plan
 - **Rendering**: wgpu with HDR bloom and an adaptive frame rate: the display
   rate while you interact, 60 fps while agents work, 15 fps when nothing
   moves and nothing at all while minimised or hidden.
+
+## Performance
+
+Nova is built to stay out of the way while agents run. These numbers are from
+v0.1.1 on a laptop with a Radeon 890M integrated GPU, in a 2560x1600 window
+with 8 agents working:
+
+| State | Frame rate | GPU | CPU | Memory |
+|---|---|---|---|---|
+| Agents working | 60 fps | 11 to 15% | 0.3% | 193 MB |
+| Nothing moving | 15 fps | 3 to 4% | 0.1% | 194 MB |
+| You move the mouse or type | Display rate (126 fps here) | 24% | | |
+| Minimised or in the tray | Nothing drawn | | | |
+
+CPU is the share of all cores, and memory is the private working set.
+
+- **Frame pacing**: Nova draws only as often as the scene needs. Before this,
+  the same scene ran at about 460 fps and used 83% of the GPU.
+- **Memory**: the renderer asks the GPU allocator for small memory blocks,
+  which cut about 100 MB.
+- **Measure it yourself**: `nova --stats --strands 8` prints frames per second
+  and CPU time per frame each second.
 
 ## Privacy
 
