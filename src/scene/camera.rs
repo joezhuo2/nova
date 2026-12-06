@@ -1,0 +1,54 @@
+use glam::camera::rh;
+use glam::{Mat4, Vec3};
+
+pub struct Camera {
+    yaw: f32,
+    pitch: f32,
+    dist: f32,
+    target_yaw: f32,
+    target_pitch: f32,
+    target_dist: f32,
+}
+
+impl Camera {
+    pub fn new() -> Self {
+        let (yaw, pitch, dist) = (0.6, 0.35, 34.0);
+        Camera { yaw, pitch, dist, target_yaw: yaw, target_pitch: pitch, target_dist: dist }
+    }
+
+    pub fn orbit(&mut self, dx: f32, dy: f32) {
+        self.target_yaw -= dx * 0.006;
+        self.target_pitch = (self.target_pitch + dy * 0.006).clamp(-1.45, 1.45);
+    }
+
+    pub fn zoom(&mut self, steps: f32) {
+        self.target_dist = (self.target_dist * (-steps * 0.15).exp()).clamp(8.0, 90.0);
+    }
+
+    pub fn update(&mut self, dt: f32) {
+        let k = 1.0 - (-12.0 * dt).exp();
+        self.yaw += (self.target_yaw - self.yaw) * k;
+        self.pitch += (self.target_pitch - self.pitch) * k;
+        self.dist += (self.target_dist - self.dist) * k;
+    }
+
+    pub fn settled(&self) -> bool {
+        (self.target_yaw - self.yaw).abs() < 1e-4
+            && (self.target_pitch - self.pitch).abs() < 1e-4
+            && (self.target_dist - self.dist).abs() < 1e-3
+    }
+
+    pub fn eye(&self) -> Vec3 {
+        let (sp, cp) = self.pitch.sin_cos();
+        let (sy, cy) = self.yaw.sin_cos();
+        Vec3::new(cp * sy, sp, cp * cy) * self.dist
+    }
+
+    pub fn view(&self) -> Mat4 {
+        rh::view::look_at_mat4(self.eye(), Vec3::ZERO, Vec3::Y)
+    }
+
+    pub fn view_proj(&self, aspect: f32) -> Mat4 {
+        rh::proj::directx::perspective(45f32.to_radians(), aspect, 0.1, 2000.0) * self.view()
+    }
+}
