@@ -11,6 +11,7 @@ struct Strand {
     color: vec4<f32>,  // linear rgb, intensity
     params: vec4<f32>, // pulse position (<0 none), width px, filament spread, seed
     alert: vec4<f32>,  // linear rgb of the tip glow, strength (0 none)
+    normal: vec4<f32>, // fixed unit normal of the strand's direction
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -129,9 +130,8 @@ fn vs_strand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     let tan = normalize(nxt - prv + vec3<f32>(1e-6));
     let t = f32(i) / f32(PTS - 1u);
 
-    let helper = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(tan.y) > 0.9);
-    let n = normalize(cross(tan, helper));
-    let b = cross(tan, n);
+    let b = normalize(cross(tan, st.normal.xyz));
+    let n = cross(b, tan);
     let ff = f32(f);
     let phase = ff * 2.39996 + st.params.w;
     let wob = 0.65 + 0.35 * sin(t * 9.0 + g.viewport.w * 0.5 + ff * 1.7);

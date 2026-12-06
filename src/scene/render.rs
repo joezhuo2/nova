@@ -43,6 +43,7 @@ struct StrandGpu {
     color: [f32; 4],
     params: [f32; 4],
     alert: [f32; 4],
+    normal: [f32; 4],
 }
 
 struct Targets {
@@ -376,6 +377,7 @@ impl Renderer {
                 color: s.color.extend(intensity * s.fade).to_array(),
                 params: [pulse, 1.4 * thin, (0.12 + 0.01 * s.length) * thin, s.seed],
                 alert: s.alert.map_or([0.0; 4], |a| a.extend(blink).to_array()),
+                normal: s.n1.extend(0.0).to_array(),
             });
         }
         if !strands.is_empty() {

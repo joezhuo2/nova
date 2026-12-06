@@ -17,7 +17,7 @@ pub struct Strand {
     pub fade: f32,
     pub origin: Vec3,
     pub dir: Vec3,
-    n1: Vec3,
+    pub n1: Vec3,
     n2: Vec3,
     pub seed: f32,
     pub color: Vec3,
