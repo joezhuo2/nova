@@ -1,7 +1,7 @@
 use super::inspect::{self, Tip};
-use super::{DIM, Font, HOVER, Key, LINE, Menu, Rect, Scroll, TEXT, Ui, ease};
+use super::{CLOSE_HOVER, DIM, Font, GLOW, HOVER, Key, LINE, Menu, RED, Rect, STOP, Scroll, TEXT, Ui, ease};
 use accesskit::Role;
-use crate::agents::{Source, Store, Usage, Window};
+use crate::agents::{Agent, Source, Store, Usage, Window};
 use crate::config::Config;
 use crate::scene::live::model_color;
 use glam::Vec2;
@@ -27,7 +27,8 @@ const MINIMIZE: &str = "\u{E921}";
 const MAXIMIZE: &str = "\u{E922}";
 const RESTORE: &str = "\u{E923}";
 const CLOSE: &str = "\u{E8BB}";
-const CLOSE_HOVER: [f32; 4] = [0.77, 0.17, 0.12, 0.9];
+const PIN: &str = "\u{E718}";
+const PINNED: &str = "\u{E840}";
 const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -42,6 +43,7 @@ pub enum Action {
     Launch(String),
     Send(String, String),
     Answer(String, bool),
+    Stop(String),
     ChooseFolder,
     Minimize,
     Maximize,
@@ -65,21 +67,31 @@ pub struct Shell {
     pub notice: Option<String>,
     pub card: Option<Rect>,
     pressed: Option<(String, bool, f32)>,
-    prompt: usize,
+    panels: Vec<Panel>,
+    spare: Vec<usize>,
     open: bool,
-    open_t: f32,
-    aim: Option<String>,
-    expanded: bool,
-    expand_t: f32,
-    tab: usize,
-    scroll: Scroll,
-    offset: Vec2,
-    grab: Option<Vec2>,
-    handle: Rect,
     pick: Option<(Pick, Rect, Menu)>,
     focus: Option<usize>,
     complete: Menu,
     shown: Vec<String>,
+}
+
+#[derive(Default)]
+struct Panel {
+    aim: Option<String>,
+    input: usize,
+    closing: bool,
+    pinned: bool,
+    open_t: f32,
+    expanded: bool,
+    expand_t: f32,
+    tab: usize,
+    tab_pos: f32,
+    scroll: Scroll,
+    offset: Vec2,
+    grab: Option<Vec2>,
+    handle: Rect,
+    rect: Rect,
 }
 
 fn label(choices: &Choices, id: &str) -> String {
@@ -119,6 +131,19 @@ fn matches(commands: &[String], text: &str) -> Vec<String> {
     }
 }
 
+fn shortcut(ui: &mut Ui, c: &str) -> bool {
+    let found = ui.input.keys.iter().position(|k| *k == Key::Shortcut(c.into()));
+    found.map(|i| ui.input.keys.remove(i)).is_some()
+}
+
+fn stoppable(v: &View, a: &Agent) -> bool {
+    let mut root = a;
+    while let Some(p) = root.parent.as_deref().and_then(|p| v.store.get(p)) {
+        root = p;
+    }
+    a.busy() && (v.live)(&root.id)
+}
+
 impl Shell {
     pub fn new(ui: &mut Ui, config: Config) -> Self {
         Shell {
@@ -128,17 +153,9 @@ impl Shell {
             notice: None,
             card: None,
             pressed: None,
-            prompt: ui.new_input(),
+            panels: Vec::new(),
+            spare: vec![ui.new_input()],
             open: false,
-            open_t: 0.0,
-            aim: None,
-            expanded: false,
-            expand_t: 0.0,
-            tab: 0,
-            scroll: Scroll::default(),
-            offset: Vec2::ZERO,
-            grab: None,
-            handle: Rect::default(),
             pick: None,
             focus: None,
             complete: Menu::default(),
@@ -169,22 +186,45 @@ impl Shell {
         self.focus.map(|i| format!("bar:{i}"))
     }
 
-    pub fn open_prompt(&mut self, ui: &mut Ui, text: &str) {
-        (self.open, self.open_t, self.pick, self.notice, self.aim, self.focus) = (true, 0.0, None, None, None, None);
+    pub fn holds_clicks(&self) -> bool {
+        self.wants_keys() && !(self.open && self.panels.last().is_some_and(|p| p.pinned))
+    }
+
+    fn dismiss(&mut self) {
+        self.panels.iter_mut().for_each(|p| p.closing |= !p.pinned);
+    }
+
+    fn focus_on(&mut self, ui: &mut Ui, aim: Option<String>, text: &str) {
+        self.dismiss();
+        (self.open, self.pick, self.notice, self.focus) = (true, None, None, None);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
-        ui.set_input(self.prompt, text);
+        match self.panels.iter().position(|p| aim.is_some() && p.aim == aim) {
+            Some(i) => {
+                let top = self.panels.remove(i);
+                self.panels.push(Panel { closing: false, ..top });
+            }
+            None => {
+                let input = self.spare.pop().unwrap_or_else(|| ui.new_input());
+                ui.set_input(input, text);
+                let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
+                self.panels.push(Panel { aim, input, offset: Vec2::splat(ui.px(28.0) * stacked), ..Panel::default() });
+            }
+        }
         ui.input.pressed = false;
     }
 
+    pub fn open_prompt(&mut self, ui: &mut Ui, text: &str) {
+        self.focus_on(ui, None, text);
+    }
+
     pub fn open_aimed(&mut self, ui: &mut Ui, id: String) {
-        self.open_prompt(ui, "");
-        self.aim = Some(id);
-        (self.expanded, self.expand_t, self.tab, self.scroll) = (false, 0.0, 0, Scroll::default());
-        (self.grab, self.handle) = (None, Rect::default());
+        self.focus_on(ui, Some(id), "");
     }
 
     pub fn aim_at(&mut self, id: String) {
-        self.aim = Some(id);
+        if let Some(p) = self.panels.last_mut() {
+            p.aim = Some(id);
+        }
     }
 
     pub fn build(&mut self, ui: &mut Ui, v: View) -> Option<Action> {
@@ -198,6 +238,33 @@ impl Shell {
             }
         }
         self.card = None;
+        let (keep, gone): (Vec<Panel>, Vec<Panel>) = std::mem::take(&mut self.panels)
+            .into_iter()
+            .partition(|p| !(p.closing && p.open_t < 0.02) && p.aim.as_deref().is_none_or(|id| v.store.get(id).is_some()));
+        self.spare.extend(gone.iter().map(|p| p.input));
+        self.panels = keep;
+        if let Some(c) = ui.input.cursor.filter(|_| ui.input.pressed) {
+            let last = self.panels.len().saturating_sub(1);
+            let hit = self.panels.iter().rposition(|p| !p.closing && p.rect.contains(c));
+            if let Some(i) = hit.filter(|i| *i != last || !self.open) {
+                let top = self.panels.remove(i);
+                self.dismiss();
+                self.panels.push(top);
+                (self.open, self.complete, self.shown) = (true, Menu::default(), Vec::new());
+            }
+        }
+        self.open &= self.panels.last().is_some_and(|p| !p.closing);
+        ui.cover = self.panels.iter().map(|p| p.rect).collect();
+        let focus = if self.open { self.panels.last().and_then(|p| p.aim.as_deref()) } else { v.hover.map(|h| h.0) }.and_then(|id| v.store.get(id));
+        let asking = focus.filter(|a| a.pending_permission.is_some()).or_else(|| v.store.agents.iter().find(|a| a.pending_permission.is_some()));
+        for (key, allow) in [(inspect::ALLOW_KEY.1, true), (inspect::DENY_KEY.1, false)] {
+            if let (true, None, Some(a)) = (shortcut(ui, key), &self.pressed, asking) {
+                self.pressed = Some((a.id.clone(), allow, 0.0));
+            }
+        }
+        if let (true, Some(a)) = (shortcut(ui, inspect::STOP_KEY.1), focus.filter(|a| stoppable(&v, a))) {
+            action = Some(Action::Stop(a.id.clone()));
+        }
         action = self.chrome(ui, v.maximized).or(action);
         self.bar(ui, v.store.usage, v.now);
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
@@ -232,16 +299,35 @@ impl Shell {
                 self.pick = Some((kind, anchor, menu));
             }
         }
-        if self.open {
-            action = self.prompt(ui, &v).or(action);
-        } else if let Some((a, anchor)) = v.hover.and_then(|(id, at)| Some((v.store.get(id)?, at))) {
+        if let Some((a, anchor)) = v.hover.filter(|_| !self.open).and_then(|(id, at)| Some((v.store.get(id)?, at))) {
             let subagents = v.store.agents.iter().filter(|s| s.parent.as_deref() == Some(a.id.as_str())).count();
             let (rect, answer) = inspect::card(ui, a, subagents, anchor, self.pressing(&a.id));
             self.card = Some(rect);
             self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
         }
+        for i in 0..self.panels.len() {
+            let mut p = std::mem::take(&mut self.panels[i]);
+            let focused = self.open && i + 1 == self.panels.len();
+            ui.cover = self.panels[i + 1..].iter().map(|q| q.rect).collect();
+            let cursor = ui.input.cursor;
+            if p.closing || cursor.is_some_and(|c| ui.cover.iter().any(|r| r.contains(c))) {
+                ui.input.cursor = None;
+            }
+            let first = ui.access.len();
+            action = self.panel(ui, &v, &mut p, focused).or(action);
+            ui.input.cursor = cursor;
+            if p.closing {
+                ui.access.truncate(first);
+            } else if !focused {
+                let aim = p.aim.as_deref().unwrap_or_default();
+                ui.access[first..].iter_mut().for_each(|a| a.key = format!("{}@{aim}", a.key));
+            }
+            self.panels[i] = p;
+        }
+        ui.cover.clear();
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
             (self.open, self.focus) = (false, None);
+            self.dismiss();
             if let Some(p) = &mut self.pick {
                 p.2.closing = true;
             }
@@ -321,7 +407,9 @@ impl Shell {
         ui.panel(bar, ui.px(11.0), 1.0);
         if let Some(notice) = &self.notice {
             let w = ui.measure(notice, size, Font::Text);
-            ui.text(notice, Vec2::new(((ui.size.x - w) * 0.5).round(), bar.y - ui.px(28.0)), size, [255, 150, 120, 255], Font::Text, None);
+            let at = Rect::new(((ui.size.x - w) * 0.5).round(), bar.y - ui.px(28.0), w, (size * LINE).round());
+            ui.text(notice, Vec2::new(at.x, at.y), size, RED, Font::Text, None);
+            ui.describe("notice", Role::Alert, notice.clone(), at);
         }
         let mut x = bar.x + gap;
         let mut segs = [Rect::default(); 4];
@@ -361,41 +449,47 @@ impl Shell {
         self.bar_keys(ui, &segs);
     }
 
-    fn prompt(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
+    fn panel(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, focused: bool) -> Option<Action> {
         let (size, small, pad) = (ui.px(15.0), ui.px(13.0), ui.px(14.0));
         let line = (size * LINE).round();
         let w = ui.px(640.0).min(ui.size.x - ui.px(48.0));
-        let agent = self.aim.as_deref().and_then(|id| v.store.get(id));
+        let agent = p.aim.as_deref().and_then(|id| v.store.get(id));
         let blocked = agent.and_then(|a| match a.parent {
             Some(_) => Some("Subagents take no messages"),
             None if !(v.live)(&a.id) && a.source == Source::External && a.busy() => Some("Running elsewhere, it can be resumed here once idle"),
             None => None,
         });
         let resumes = blocked.is_none() && agent.is_some_and(|a| !(v.live)(&a.id));
-        let lines = if blocked.is_some() { 1 } else { ui.inputs[self.prompt].lines().min(PROMPT_LINES) };
-        ease(&mut self.open_t, 1.0, 20.0, ui.dt);
-        ease(&mut self.expand_t, if self.expanded { 1.0 } else { 0.0 }, 20.0, ui.dt);
+        let lines = if blocked.is_some() { 1 } else { ui.inputs[p.input].lines().min(PROMPT_LINES) };
+        let motion = ui.motion_dt();
+        ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 22.0 } else { 14.0 }, motion);
+        ease(&mut p.expand_t, if p.expanded { 1.0 } else { 0.0 }, 20.0, motion);
+        ease(&mut p.tab_pos, p.tab as f32, 16.0, motion);
         let base_y = (ui.size.y * 0.58).round();
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(40.0));
         let list = ui.px(240.0).min(base_y - ui.px(150.0)).max(0.0);
-        let history = ((tabs + list) * self.expand_t).round();
-        let above = agent.map_or(0.0, |a| head + history + if a.pending_permission.is_some() { ask } else { 0.0 });
+        let history = ((tabs + list) * p.expand_t).round();
+        let above = head + agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 });
         let height = above + lines as f32 * line + pad * 2.0;
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), base_y - above);
         let mut at = home;
         if agent.is_some() {
-            match (self.grab, ui.input.cursor) {
-                (Some(grab), Some(p)) if ui.input.down => self.offset = p - grab,
-                (None, Some(p)) if ui.input.pressed && self.handle.contains(p) => self.grab = Some(p - self.offset),
-                (Some(_), _) if !ui.input.down => self.grab = None,
+            match (p.grab, ui.input.cursor) {
+                (Some(grab), Some(c)) if ui.input.down => p.offset = c - grab,
+                (None, Some(c)) if ui.input.pressed && p.handle.contains(c) => p.grab = Some(c - p.offset),
+                (Some(_), _) if !ui.input.down => p.grab = None,
                 _ => {}
             }
-            at = (home + self.offset).min(ui.size - Vec2::new(w, height)).max(Vec2::ZERO).round();
-            self.offset = at - home;
+            at = (home + p.offset).min(ui.size - Vec2::new(w, height)).max(Vec2::ZERO).round();
+            p.offset = at - home;
         }
-        let rect = Rect::new(at.x, at.y, w, height);
+        let settle = 1.0 - p.open_t;
+        let rect = Rect::new(at.x, (at.y - ui.px(14.0) * settle).round().max(0.0), w, height);
+        p.rect = rect;
         let input_y = rect.y + above;
-        ui.panel(rect, ui.px(12.0), self.open_t);
+        let inset = (w * 0.02 * settle).round();
+        ui.panel(Rect { x: rect.x + inset, w: w - inset * 2.0, ..rect }, ui.px(12.0), p.open_t);
+        ui.alpha = p.open_t;
 
         let (x, inner_w) = (rect.x + pad, rect.w - pad * 2.0);
         let mut action = None;
@@ -404,89 +498,137 @@ impl Shell {
             let dot = ui.px(8.0);
             ui.fill(Rect::new(x, row.y + ((head - dot) * 0.5).round(), dot, dot), dot, model_color(&a.model).extend(1.0).to_array());
             let chevron = Rect::new(x + inner_w - ui.px(30.0), row.y + ui.px(4.0), ui.px(30.0), head - ui.px(8.0));
-            let status = a.status.label();
-            let status_x = chevron.x - ui.px(10.0) - ui.measure(status, small, Font::Text);
+            let pin = Rect { x: chevron.x - ui.px(32.0), ..chevron };
+            let status = inspect::status_icon(a.status);
+            let mut right = pin.x - ui.px(10.0);
+            if stoppable(v, a) {
+                let (stop, clicked) = inspect::key_button(ui, right, row, "Stop", inspect::STOP_KEY.0, STOP, None);
+                ui.describe("stop", Role::Button, format!("Stop this agent, {}", inspect::STOP_KEY.0), stop);
+                if clicked {
+                    action = Some(Action::Stop(a.id.clone()));
+                }
+                right = stop.x - ui.px(12.0);
+            }
+            let status_x = right - ui.measure(status, small, Font::Icon);
             let title = Rect { x: x + dot + ui.px(8.0), w: status_x - ui.px(18.0) - x - dot, ..row };
             let (shown, big) = (inspect::short(&a.title, 90), ui.px(14.0));
             ui.text_in(&shown, title, big, TEXT, Font::Title, Some(title));
             if a.status == crate::agents::Status::Working {
                 let y = title.y + (title.h - (big * LINE).round()) * 0.5;
-                ui.ripple(&shown, Vec2::new(title.x, y), big, inspect::GLOW, Font::Title, 0.0, title);
+                ui.ripple(&shown, Vec2::new(title.x, y), big, GLOW, Font::Title, 0.0, title);
             }
-            self.handle = Rect { w: chevron.x - x, ..row };
-            ui.text_in(status, Rect { x: status_x, ..row }, small, inspect::status_color(a.status), Font::Text, None);
+            p.handle = Rect { w: status_x - x, ..row };
+            ui.text_in(status, Rect { x: status_x, ..row }, small, inspect::status_color(a.status), Font::Icon, None);
+            if p.pinned {
+                ui.fill(pin, ui.px(7.0), HOVER);
+            }
+            if ui.button(pin) {
+                p.pinned = !p.pinned;
+            }
+            let node = ui.access.len();
+            ui.describe("pin", Role::Button, if p.pinned { "Unpin this chat" } else { "Pin this chat so it stays open" }, pin);
+            ui.access[node].value = p.pinned.then(|| "pinned".into());
+            ui.text_in(if p.pinned { PINNED } else { PIN }, Rect { x: pin.x + ui.px(8.0), ..pin }, small, if p.pinned { TEXT } else { DIM }, Font::Icon, None);
             if ui.button(chevron) {
-                self.expanded = !self.expanded;
+                p.expanded = !p.expanded;
             }
-            let icon = if self.expanded { CHEVRON_DOWN } else { CHEVRON_UP };
+            ui.describe("history", Role::Button, if p.expanded { "Hide history, Tab" } else { "Show history, Tab" }, chevron);
+            for i in 0..inspect::TABS.len() {
+                if focused && shortcut(ui, &(i + 1).to_string()) {
+                    (p.expanded, p.tab, p.scroll) = (true, i, Scroll::default());
+                }
+            }
+            let icon = if p.expanded { CHEVRON_DOWN } else { CHEVRON_UP };
             ui.text_in(icon, Rect { x: chevron.x + ui.px(8.0), ..chevron }, small, DIM, Font::Icon, None);
 
             let mut y = row.y + head;
             if history > 1.0 {
                 let area = Rect::new(x, y, inner_w, history);
+                let mut spans = [Rect::default(); inspect::TABS.len()];
                 let mut tx = x;
-                for (i, name) in inspect::TABS.iter().enumerate() {
-                    let tw = ui.measure(name, small, Font::Text) + ui.px(20.0);
-                    let r = Rect::new(tx, y, tw, tabs - ui.px(6.0)).intersect(&area);
-                    if i == self.tab {
-                        ui.fill(r, ui.px(7.0), HOVER);
+                for (span, name) in spans.iter_mut().zip(inspect::TABS) {
+                    *span = Rect::new(tx, y, ui.measure(name, small, Font::Text) + ui.px(20.0), tabs - ui.px(6.0));
+                    tx += span.w + ui.px(2.0);
+                }
+                let from = (p.tab_pos as usize).min(spans.len() - 2);
+                let (a0, a1, f) = (spans[from], spans[from + 1], p.tab_pos - from as f32);
+                ui.fill(Rect { x: a0.x + (a1.x - a0.x) * f, w: a0.w + (a1.w - a0.w) * f, ..a0 }.intersect(&area), ui.px(7.0), HOVER);
+                for (i, (span, name)) in spans.into_iter().zip(inspect::TABS).enumerate() {
+                    let r = span.intersect(&area);
+                    if ui.button(r) && i != p.tab {
+                        (p.tab, p.scroll) = (i, Scroll::default());
                     }
-                    if ui.button(r) && i != self.tab {
-                        (self.tab, self.scroll) = (i, Scroll::default());
-                    }
-                    ui.text_in(name, Rect { x: tx + ui.px(10.0), ..r }, small, if i == self.tab { TEXT } else { DIM }, Font::Text, Some(area));
-                    tx += tw + ui.px(2.0);
+                    let node = ui.access.len();
+                    ui.describe(format!("tab:{i}"), Role::Tab, format!("{name}, Ctrl+{}", i + 1), r);
+                    ui.access[node].value = (i == p.tab).then(|| "selected".into());
+                    ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, small, if i == p.tab { TEXT } else { DIM }, Font::Text, Some(area));
                 }
                 let view = Rect::new(x, y + tabs, inner_w, (history - tabs - ui.px(6.0)).max(0.0));
-                inspect::history(ui, a, self.tab, &mut self.scroll, view);
+                let slide = p.tab as f32 - p.tab_pos;
+                ui.alpha = p.open_t * (1.0 - slide.abs().min(1.0));
+                inspect::history(ui, a, p.tab, &mut p.scroll, view, slide * ui.px(28.0));
+                ui.alpha = p.open_t;
                 y += history;
             }
-            if let Some(p) = &a.pending_permission {
-                let answer = inspect::permission(ui, p, Rect::new(x, y, inner_w, ask), self.pressing(&a.id));
+            if let Some(ask_for) = &a.pending_permission {
+                let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask), self.pressing(&a.id));
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             }
+        } else {
+            let c = &self.config;
+            let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
+            let place = c.folder.as_ref().and_then(|f| f.file_name()).map_or("a scratch folder".into(), |n| n.to_string_lossy().into_owned());
+            let target = format!("New agent in {place}");
+            let settings = format!("{} · {} · {}", label(MODELS, &c.model), label(EFFORTS, &c.effort), label(MODES, &c.mode));
+            let sw = ui.measure(&settings, small, Font::Text);
+            let title = Rect { w: inner_w - sw - ui.px(12.0), ..row };
+            ui.text_in(&target, title, ui.px(14.0), TEXT, Font::Title, Some(title));
+            ui.text_in(&settings, Rect { x: x + inner_w - sw, ..row }, small, DIM, Font::Text, None);
+            ui.describe("target", Role::Label, format!("{target}, {settings}"), row);
         }
 
-        let text = ui.inputs[self.prompt].text();
-        let folder = agent.map(|a| a.folder.clone()).or(self.config.folder.clone()).unwrap_or_default();
-        let found = match blocked {
-            Some(_) => Vec::new(),
-            None => matches(self.commands.get(&folder).unwrap_or(&self.latest_commands), &text),
-        };
-        let tab = ui.key(NamedKey::Tab);
-        if !found.is_empty() {
-            self.complete.closing = false;
-            let picked = ui.menu(&mut self.complete, rect, true, rect.w, &found);
-            if let Some(i) = picked.or(tab.then_some(self.complete.sel)) {
-                ui.set_input(self.prompt, &format!("{} ", found[i]));
-            }
-            self.shown = found;
-        } else {
-            if tab && agent.is_some() {
-                self.expanded = !self.expanded;
-            }
-            if !self.shown.is_empty() {
-                self.complete.closing = true;
-                ui.menu(&mut self.complete, rect, true, rect.w, &self.shown);
-                if self.complete.done() {
-                    (self.complete, self.shown) = (Menu::default(), Vec::new());
+        let text = ui.inputs[p.input].text();
+        if focused {
+            let folder = agent.map(|a| a.folder.clone()).or(self.config.folder.clone()).unwrap_or_default();
+            let found = match blocked {
+                Some(_) => Vec::new(),
+                None => matches(self.commands.get(&folder).unwrap_or(&self.latest_commands), &text),
+            };
+            let tab = ui.key(NamedKey::Tab);
+            if !found.is_empty() {
+                self.complete.closing = false;
+                let picked = ui.menu(&mut self.complete, rect, true, rect.w, &found);
+                if let Some(i) = picked.or(tab.then_some(self.complete.sel)) {
+                    ui.set_input(p.input, &format!("{} ", found[i]));
+                }
+                self.shown = found;
+            } else {
+                if tab && agent.is_some() {
+                    p.expanded = !p.expanded;
+                }
+                if !self.shown.is_empty() {
+                    self.complete.closing = true;
+                    ui.menu(&mut self.complete, rect, true, rect.w, &self.shown);
+                    if self.complete.done() {
+                        (self.complete, self.shown) = (Menu::default(), Vec::new());
+                    }
                 }
             }
-        }
-        if ui.key(NamedKey::Escape) {
-            self.open = false;
-        } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !text.trim().is_empty() {
-            let prompt = text.trim().to_string();
-            action = Some(match agent {
-                Some(a) => {
-                    ui.set_input(self.prompt, "");
-                    Action::Send(a.id.clone(), prompt)
-                }
-                None => {
-                    self.open = false;
-                    Action::Launch(prompt)
-                }
-            });
+            if ui.key(NamedKey::Escape) {
+                (p.closing, self.open) = (true, false);
+            } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !text.trim().is_empty() {
+                let prompt = text.trim().to_string();
+                action = Some(match agent {
+                    Some(a) => {
+                        ui.set_input(p.input, "");
+                        Action::Send(a.id.clone(), prompt)
+                    }
+                    None => {
+                        (p.closing, self.open) = (true, false);
+                        Action::Launch(prompt)
+                    }
+                });
+            }
         }
         let inner = Rect::new(x, input_y + pad, inner_w, PROMPT_LINES as f32 * line);
         let hint = blocked.unwrap_or(match agent {
@@ -500,11 +642,19 @@ impl Shell {
         let access = ui.access.len();
         ui.describe("prompt", if blocked.is_some() { Role::Label } else { Role::MultilineTextInput }, hint, inner);
         ui.access[access].value = Some(text);
-        match blocked {
-            Some(_) => ui.input.keys.clear(),
-            None => ui.input_field(self.prompt, inner, size),
+        match (blocked, focused) {
+            (Some(_), true) => ui.input.keys.clear(),
+            (None, true) => ui.input_field(p.input, inner, size),
+            (None, false) => ui.input_text(p.input, inner),
+            (Some(_), false) => {}
         }
+        ui.alpha = 1.0;
         action
+    }
+
+    #[cfg(test)]
+    fn top(&self) -> &Panel {
+        self.panels.last().unwrap()
     }
 }
 
@@ -537,10 +687,21 @@ mod tests {
         store.apply("a", AgentEvent::Permission(Some(p)));
         shell.open_aimed(&mut ui, "a".into());
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
-        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(893.0, 444.0)), true);
+        let allow = ui.access.iter().find(|a| a.key == "allow").map(|a| a.rect).unwrap();
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(allow.x + allow.w * 0.5, allow.y + allow.h * 0.5)), true);
         assert!(frame_with(&mut ui, &mut shell, Vec::new(), &store, true).is_none(), "the press plays first");
         let answer = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
         assert!(matches!(answer, Some(Action::Answer(id, true)) if id == "a"));
+
+        store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
+        ui.input.cursor = None;
+        let deny = vec![Key::Shortcut("n".into())];
+        assert!(frame_with(&mut ui, &mut shell, deny, &store, true).is_none());
+        let answer = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
+        assert!(matches!(answer, Some(Action::Answer(id, false)) if id == "a"), "Ctrl+N denies");
+        let stop = frame_with(&mut ui, &mut shell, vec![Key::Shortcut(".".into())], &store, true);
+        assert!(matches!(stop, Some(Action::Stop(id)) if id == "a"), "Ctrl+. stops a live agent");
+        assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut(".".into())], &store, false).is_none(), "nothing to stop without a driver");
     }
 
     #[test]
@@ -551,17 +712,17 @@ mod tests {
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
         shell.open_aimed(&mut ui, "a".into());
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
-        let grab = Vec2::new(shell.handle.x + 40.0, shell.handle.y + 10.0);
+        let grab = Vec2::new(shell.top().handle.x + 40.0, shell.top().handle.y + 10.0);
         (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(grab), true, true);
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         ui.input.cursor = Some(grab + Vec2::new(-120.0, 60.0));
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
-        assert_eq!(shell.offset, Vec2::new(-120.0, 60.0));
+        assert_eq!(shell.top().offset, Vec2::new(-120.0, 60.0));
         assert!(shell.prompt_open());
         ui.input.cursor = Some(Vec2::new(-5000.0, -5000.0));
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
-        assert!(shell.handle.x >= 0.0 && shell.handle.y >= 0.0, "the panel stays in the window");
+        assert!(shell.top().handle.x >= 0.0 && shell.top().handle.y >= 0.0, "the panel stays in the window");
     }
 
     #[test]
@@ -574,10 +735,10 @@ mod tests {
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Text("go on".into())], &store, true).is_none());
         let action = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
         assert!(matches!(action, Some(Action::Send(id, text)) if id == "a" && text == "go on"));
-        assert!(shell.prompt_open() && ui.inputs[shell.prompt].text().is_empty());
+        assert!(shell.prompt_open() && ui.inputs[shell.top().input].text().is_empty());
 
         frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Tab)], &store, true);
-        assert!(shell.expanded);
+        assert!(shell.top().expanded);
 
         let mut say = |store: &Store| {
             frame_with(&mut ui, &mut shell, vec![Key::Text("again".into())], store, false);
@@ -601,7 +762,7 @@ mod tests {
         shell.open_prompt(&mut ui, "/");
         assert!(frame(&mut ui, &mut shell, vec![Key::Text("cl".into())]).is_none());
         assert!(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Tab)]).is_none());
-        assert_eq!(ui.inputs[shell.prompt].text(), "/clear ");
+        assert_eq!(ui.inputs[shell.top().input].text(), "/clear ");
         assert!(frame(&mut ui, &mut shell, vec![Key::Text("now".into())]).is_none());
         let action = frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         assert!(matches!(action, Some(Action::Launch(p)) if p == "/clear now"));
@@ -619,6 +780,45 @@ mod tests {
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(5.0, 5.0)), true);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!shell.prompt_open());
+    }
+
+    #[test]
+    fn a_pinned_chat_stays_open_beside_another_and_closing_fades_out() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        for id in ["a", "b"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        }
+        let centre = |r: Rect| Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5);
+        let click = |ui: &mut Ui, shell: &mut Shell, at: Vec2| {
+            (ui.input.cursor, ui.input.pressed) = (Some(at), true);
+            frame_with(ui, shell, Vec::new(), &store, true);
+        };
+        shell.open_aimed(&mut ui, "a".into());
+        frame_with(&mut ui, &mut shell, vec![Key::Text("draft".into())], &store, true);
+        let pin = ui.access.iter().find(|a| a.key == "pin").map(|a| centre(a.rect)).unwrap();
+        click(&mut ui, &mut shell, pin);
+        click(&mut ui, &mut shell, Vec2::new(5.0, 5.0));
+        assert!(!shell.prompt_open() && !shell.holds_clicks() && !shell.top().closing, "pinned, it only loses focus");
+
+        shell.open_aimed(&mut ui, "b".into());
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert_eq!(shell.panels.len(), 2);
+        assert!(shell.top().offset != Vec2::ZERO, "the second chat opens beside the first");
+        assert!(ui.access.iter().any(|a| a.key == "prompt@a") && ui.access.iter().any(|a| a.key == "prompt"));
+
+        click(&mut ui, &mut shell, Vec2::new(5.0, 5.0));
+        assert!(shell.top().closing && shell.panels.len() == 2, "the unpinned chat plays its exit");
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert_eq!(shell.panels.len(), 1);
+
+        let a = shell.top().rect;
+        click(&mut ui, &mut shell, Vec2::new(a.x + a.w * 0.5, a.y + a.h - 6.0));
+        assert!(shell.prompt_open(), "a click focuses the pinned chat");
+        assert_eq!(ui.inputs[shell.top().input].text(), "draft");
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
+        assert!(shell.top().closing, "Escape closes even a pinned chat");
     }
 
     #[test]
@@ -643,5 +843,18 @@ mod tests {
         assert!(matches(&commands, "/clear").is_empty());
         assert!(matches(&commands, "/c x").is_empty());
         assert!(matches(&commands, "hello").is_empty());
+    }
+
+    #[test]
+    fn ctrl_number_opens_a_history_tab() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("2".into())], &store, true);
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let tab = ui.access.iter().find(|a| a.key == "tab:1").expect("tabs are described once open");
+        assert_eq!(tab.value.as_deref(), Some("selected"));
     }
 }
