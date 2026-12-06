@@ -29,6 +29,7 @@ const RESTORE: &str = "\u{E923}";
 const CLOSE: &str = "\u{E8BB}";
 const PIN: &str = "\u{E718}";
 const PINNED: &str = "\u{E840}";
+const PIN_KEY: (&str, &str) = ("Ctrl+P", "p");
 const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -77,6 +78,7 @@ pub struct Shell {
     shown: Vec<String>,
     queued: HashMap<String, String>,
     labels: Vec<(Rect, String)>,
+    drop: Option<bool>,
 }
 
 #[derive(Default)]
@@ -172,6 +174,7 @@ impl Shell {
             shown: Vec::new(),
             queued: HashMap::new(),
             labels: Vec::new(),
+            drop: None,
         }
     }
 
@@ -233,6 +236,37 @@ impl Shell {
         self.focus_on(ui, Some(id), "");
     }
 
+    fn raise(&mut self, c: Vec2, dismiss: bool) {
+        let last = self.panels.len().saturating_sub(1);
+        let hit = self.panels.iter().rposition(|p| !p.closing && p.rect.contains(c));
+        if let Some(i) = hit.filter(|i| *i != last || !self.open) {
+            let top = self.panels.remove(i);
+            if dismiss {
+                self.dismiss();
+            }
+            self.panels.push(top);
+            (self.open, self.complete, self.shown) = (true, Menu::default(), Vec::new());
+        }
+    }
+
+    /// Files are held over the window: the chat under them, or a new prompt, shows where they will land.
+    pub fn drag_over(&mut self, ui: &mut Ui, at: Option<Vec2>) {
+        if let Some(c) = at {
+            self.raise(c, false);
+        }
+        let opened = !self.open;
+        if opened {
+            self.open_prompt(ui, "");
+        }
+        self.drop = Some(self.drop.unwrap_or(opened));
+    }
+
+    pub fn drag_end(&mut self, dropped: bool) {
+        if let (Some(true), false, Some(p)) = (self.drop.take(), dropped, self.panels.last_mut().filter(|p| p.aim.is_none())) {
+            (p.closing, self.open) = (true, false);
+        }
+    }
+
     pub fn aim_at(&mut self, id: String) {
         if let Some(p) = self.panels.last_mut() {
             p.aim = Some(id);
@@ -256,14 +290,7 @@ impl Shell {
         self.spare.extend(gone.iter().map(|p| p.input));
         self.panels = keep;
         if let Some(c) = ui.input.cursor.filter(|_| ui.input.pressed) {
-            let last = self.panels.len().saturating_sub(1);
-            let hit = self.panels.iter().rposition(|p| !p.closing && p.rect.contains(c));
-            if let Some(i) = hit.filter(|i| *i != last || !self.open) {
-                let top = self.panels.remove(i);
-                self.dismiss();
-                self.panels.push(top);
-                (self.open, self.complete, self.shown) = (true, Menu::default(), Vec::new());
-            }
+            self.raise(c, true);
         }
         self.open &= self.panels.last().is_some_and(|p| !p.closing);
         ui.cover = self.panels.iter().map(|p| p.rect).collect();
@@ -349,6 +376,7 @@ impl Shell {
             action = v.store.get(&id).map(|_| Action::Send(id, text));
         }
         self.labels = inspect::labels(ui, v.tips, v.folders);
+        ui.hints();
         action
     }
 
@@ -562,20 +590,24 @@ impl Shell {
             }
             p.handle = Rect { w: status_x - x, ..row };
             ui.text_in(status, Rect { x: status_x, ..row }, small, inspect::status_color(a.status), Font::Icon, None);
+            let state = a.status.label();
+            ui.hint(Rect::new(status_x - ui.px(6.0), pin.y, right - status_x + ui.px(12.0), pin.h), &format!("{}{}", state[..1].to_uppercase(), &state[1..]));
             if p.pinned {
                 ui.fill(pin, ui.px(7.0), HOVER);
             }
-            if ui.button(pin) {
+            if ui.button(pin) | (focused && shortcut(ui, PIN_KEY.1)) {
                 p.pinned = !p.pinned;
             }
+            ui.hint(pin, &format!("{} ({})", if p.pinned { "Unpin chat" } else { "Pin chat" }, PIN_KEY.0));
             let node = ui.access.len();
-            ui.describe("pin", Role::Button, if p.pinned { "Unpin this chat" } else { "Pin this chat so it stays open" }, pin);
+            ui.describe("pin", Role::Button, format!("{}, {}", if p.pinned { "Unpin this chat" } else { "Pin this chat so it stays open" }, PIN_KEY.0), pin);
             ui.access[node].value = p.pinned.then(|| "pinned".into());
             ui.text_in(if p.pinned { PINNED } else { PIN }, Rect { x: pin.x + ui.px(8.0), ..pin }, small, if p.pinned { TEXT } else { DIM }, Font::Icon, None);
             if ui.button(chevron) {
                 p.expanded = !p.expanded;
             }
             ui.describe("history", Role::Button, if p.expanded { "Hide history, Tab" } else { "Show history, Tab" }, chevron);
+            ui.hint(chevron, if p.expanded { "Hide history (Tab)" } else { "Show history (Tab)" });
             for i in 0..inspect::TABS.len() {
                 if focused && shortcut(ui, &(i + 1).to_string()) {
                     (p.expanded, p.tab, p.scroll) = (true, i, Scroll::default());
@@ -685,7 +717,13 @@ impl Shell {
         let text = ui.inputs[p.input].text();
         let inner = Rect::new(x, input_y + pad, inner_w, PROMPT_LINES as f32 * line);
         let queued = agent.and_then(|a| self.queued.get(&a.id)).map(|q| format!("Queued until idle: {}. Backspace edits it", inspect::short(&q.replace('\n', " "), 48)));
+        let dropping = focused && blocked.is_none() && self.drop.is_some();
+        if dropping {
+            let half = (pad * 0.5).round();
+            ui.dashed(Rect::new(inner.x - half, inner.y - half, inner.w + half * 2.0, lines as f32 * line + half * 2.0));
+        }
         let hint = queued.as_deref().or(blocked).unwrap_or(match agent {
+            _ if dropping => "Drop the files to add them to this message",
             Some(_) if waits => "Running elsewhere, Enter queues a message until it is idle",
             Some(_) if resumes => "Message to resume this session in Nova",
             Some(_) => "Message this agent, Tab shows its history",
@@ -900,6 +938,30 @@ mod tests {
         let (tiny, _) = drag(corner - Vec2::new(900.0, 900.0), false, true);
         assert!(tiny.w >= 360.0 && tiny.h < was.h && (tiny.x, tiny.y) == (was.x, was.y), "it stops at a least size");
         assert_eq!(drag(corner, false, false).1, Vec2::ZERO, "letting go ends the resize");
+    }
+
+    #[test]
+    fn held_files_open_a_prompt_and_ctrl_p_pins_a_chat() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        shell.drag_over(&mut ui, None);
+        let idle = ui.quads.len();
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(shell.prompt_open() && ui.quads.len() > idle + 20, "held files open the prompt with a dashed drop zone");
+        shell.drag_end(false);
+        assert!(!shell.prompt_open(), "taking the files away closes it again");
+        shell.drag_over(&mut ui, None);
+        shell.drag_end(true);
+        frame_with(&mut ui, &mut shell, vec![Key::Text("C:\\a.png ".into())], &store, true);
+        assert!(shell.prompt_open() && ui.inputs[shell.top().input].text().ends_with("a.png "), "a drop keeps it open with the path");
+
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("p".into())], &store, true);
+        assert!(shell.top().pinned, "Ctrl+P pins the focused chat");
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("p".into())], &store, true);
+        assert!(!shell.top().pinned);
     }
 
     #[test]

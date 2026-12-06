@@ -1,4 +1,5 @@
 use super::bar::{effort_label, model_label};
+use super::markdown;
 use super::{ADDED, ALLOW, AMBER, BUBBLE, DENY, DIM, FOLDER, Font, GLOW, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
 use crate::agents::{Agent, Permission, Status};
 use glam::Vec2;
@@ -213,7 +214,7 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
         rows.push((join(&work), DIM));
         split.push((rows.len() - 1, work));
     }
-    rows.extend(a.messages.back().map(|m| (short(m.text.trim(), 64), if m.user { YOU } else { DIM })));
+    rows.extend(a.messages.back().map(|m| if m.user { (short(m.text.trim(), 64), YOU) } else { (short(markdown::plain(&m.text).trim(), 64), DIM) }));
 
     let font = |i: usize| if i == 0 { Font::Title } else { Font::Text };
     let widest = rows.iter().enumerate().map(|(i, (t, _))| ui.measure(t, size, font(i))).fold(0.0, f32::max);
@@ -259,7 +260,8 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, card: Re
     let working = tab == 0 && a.status == Status::Working;
     let current = a.messages.iter().rev().find(|m| m.user).filter(|_| working).map(|m| m.text.as_str());
     let wrap = view.w - indent;
-    let heights: Vec<f32> = rows.iter().map(|(text, _)| ui.wrapped_height(text, size, wrap) + gap).collect();
+    let rich = |color: [u8; 4]| tab == 0 && color != YOU;
+    let heights: Vec<f32> = rows.iter().map(|(text, color)| if rich(*color) { ui.markdown_height(text, size, wrap) } else { ui.wrapped_height(text, size, wrap) } + gap).collect();
     let mut y = ui.scroll(scroll, view, heights.iter().sum::<f32>() - gap);
     let x = view.x + shift;
     for (i, ((text, color), h)) in rows.iter().zip(heights).enumerate() {
@@ -274,7 +276,11 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, card: Re
                 ui.text(added, Vec2::new(x, y), size, ADDED, Font::Text, Some(view));
                 ui.text(removed, Vec2::new(x + plus + space, y), size, REMOVED, Font::Text, Some(view));
             }
-            ui.selectable(text, Vec2::new(x + indent, y), size, *color, Font::Text, wrap, Some(view));
+            if rich(*color) {
+                ui.markdown(text, Vec2::new(x + indent, y), size, *color, wrap, view);
+            } else {
+                ui.selectable(text, Vec2::new(x + indent, y), size, *color, Font::Text, wrap, Some(view));
+            }
             if let Some(s) = a.steps.get(i).filter(|_| tab == 1) {
                 ui.text(&s.tool, Vec2::new(x, y), size, ADDED, Font::Text, Some(view));
             }

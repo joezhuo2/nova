@@ -1,6 +1,7 @@
 pub mod bar;
 pub mod input;
 pub mod inspect;
+pub mod markdown;
 pub mod render;
 
 use glam::Vec2;
@@ -15,7 +16,7 @@ pub const DIM: [u8; 4] = [236, 238, 244, 160];
 pub const AMBER: [u8; 4] = [255, 184, 77, 255];
 pub const RED: [u8; 4] = [255, 110, 98, 255];
 const LABEL: [u8; 4] = [236, 238, 244, 200];
-const YOU: [u8; 4] = [255, 196, 150, 255];
+const YOU: [u8; 4] = [170, 210, 255, 255];
 const ADDED: [u8; 4] = [170, 210, 255, 255];
 const REMOVED: [u8; 4] = [255, 200, 160, 255];
 const GLOW: [u8; 3] = [170, 210, 255];
@@ -32,6 +33,9 @@ const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
 const SELECTED: [f32; 4] = [0.35, 0.55, 1.0, 0.35];
 const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
 const RING: [f32; 4] = [1.0, 0.72, 0.45, 0.85];
+const CODE: [f32; 4] = [0.0, 0.0, 0.0, 0.32];
+const DROP: [f32; 4] = [0.67, 0.82, 1.0, 0.8];
+const HINT_DELAY: f32 = 0.45;
 pub const LINE: f32 = 1.3;
 const MENU_ROWS: usize = 8;
 
@@ -40,6 +44,7 @@ pub enum Font {
     Text,
     Title,
     Icon,
+    Mono,
 }
 
 pub fn attrs(font: Font) -> Attrs<'static> {
@@ -49,6 +54,8 @@ pub fn attrs(font: Font) -> Attrs<'static> {
         Font::Title => "Noto Serif",
         // shortcut: Windows 11 system icon font, bundle Phosphor when other platforms are built
         Font::Icon => "Segoe Fluent Icons",
+        // shortcut: Windows 11 terminal font, the default font stands in where it is missing
+        Font::Mono => "Cascadia Mono",
     }))
 }
 
@@ -147,6 +154,7 @@ enum Src {
     Input(usize),
 }
 
+#[derive(Clone, Copy)]
 struct TextItem {
     src: Src,
     pos: Vec2,
@@ -159,6 +167,7 @@ struct Selection {
     anchor: Cursor,
     head: Cursor,
     dragging: bool,
+    word: Option<(Cursor, Cursor)>,
 }
 
 #[derive(Default)]
@@ -188,6 +197,10 @@ pub struct Ui {
     pub contrast: bool,
     pub alpha: f32,
     pub cover: Vec<Rect>,
+    hint: Option<(Rect, String)>,
+    hint_from: Option<(Rect, f32)>,
+    docs: HashMap<TextKey, (std::rc::Rc<Vec<markdown::Piece>>, bool)>,
+    copied: Option<(TextKey, f32)>,
     typed_at: f32,
     selection: Option<Selection>,
     fonts: FontSystem,
@@ -228,6 +241,10 @@ fn word_at(text: &str, at: usize) -> (usize, usize) {
     (start, end)
 }
 
+fn extent(buffer: &Buffer, line: f32) -> Vec2 {
+    buffer.layout_runs().fold(Vec2::new(0.0, line), |e, r| Vec2::new(e.x.max(r.line_w), e.y.max(r.line_top + r.line_height)))
+}
+
 pub fn ease(value: &mut f32, target: f32, rate: f32, dt: f32) {
     *value += (target - *value) * (1.0 - (-rate * dt).exp());
 }
@@ -246,6 +263,10 @@ impl Ui {
             contrast: false,
             alpha: 1.0,
             cover: Vec::new(),
+            hint: None,
+            hint_from: None,
+            docs: HashMap::new(),
+            copied: None,
             typed_at: 0.0,
             selection: None,
             fonts: FontSystem::new(),
@@ -279,6 +300,7 @@ impl Ui {
 
     pub fn end(&mut self) {
         self.cache.retain(|_, c| std::mem::take(&mut c.used));
+        self.docs.retain(|_, d| std::mem::take(&mut d.1));
         let i = &mut self.input;
         (i.pressed, i.double, i.moved, i.scroll) = (false, false, false, 0.0);
         i.keys.clear();
@@ -351,8 +373,7 @@ impl Ui {
             buffer.set_size((wrap > 0.0).then_some(wrap), None);
             buffer.set_text(text, &attrs(font), Shaping::Advanced, None);
             buffer.shape_until_scroll(fonts, false);
-            let (width, lines) = buffer.layout_runs().fold((0.0, 0), |(w, n), r| (f32::max(w, r.line_w), n + 1));
-            Cached { buffer, size: Vec2::new(width, lines.max(1) as f32 * line), used: true }
+            Cached { size: extent(&buffer, line), buffer, used: true }
         });
         c.used = true;
         (key, c.size)
@@ -382,31 +403,43 @@ impl Ui {
     pub fn selectable(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], font: Font, wrap: f32, clip: Option<Rect>) -> Vec2 {
         let (key, extent) = self.cached(text, size, font, wrap);
         let clip = clip.unwrap_or(Rect::new(0.0, 0.0, self.size.x, self.size.y));
+        self.select(key, extent, pos, color, clip);
+        extent
+    }
+
+    fn select(&mut self, key: TextKey, extent: Vec2, pos: Vec2, color: [u8; 4], clip: Rect) {
         let area = Rect::new(pos.x, pos.y, extent.x.max(1.0), extent.y).intersect(&clip);
         let buffer = &self.cache[&key].buffer;
         if let Some(p) = self.input.cursor {
             let hit = buffer.hit(p.x - pos.x, p.y - pos.y);
+            let word = |c: Cursor| buffer.lines.get(c.line).map_or((c, c), |l| {
+                let (a, b) = word_at(l.text(), c.index);
+                (Cursor::new(c.line, a), Cursor::new(c.line, b))
+            });
             if self.input.pressed && area.contains(p) {
                 let double = self.input.double;
-                self.selection = hit.map(|c| match buffer.lines.get(c.line).filter(|_| double) {
-                    Some(l) => {
-                        let (a, b) = word_at(l.text(), c.index);
-                        Selection { key, anchor: Cursor::new(c.line, a), head: Cursor::new(c.line, b), dragging: false }
-                    }
-                    None => Selection { key, anchor: c, head: c, dragging: true },
+                self.selection = hit.map(|c| {
+                    let (anchor, head) = if double { word(c) } else { (c, c) };
+                    Selection { key, anchor, head, dragging: true, word: double.then_some((anchor, head)) }
                 });
             } else if let Some(s) = self.selection.as_mut().filter(|s| s.dragging && s.key == key) {
                 s.dragging = self.input.down;
-                s.head = hit.filter(|_| self.input.down).unwrap_or(s.head);
+                match (hit.filter(|_| self.input.down), s.word) {
+                    (Some(c), Some((from, to))) => {
+                        let (a, b) = word(c);
+                        (s.anchor, s.head) = if (c.line, c.index) < (from.line, from.index) { (to, a) } else { (from, b) };
+                    }
+                    (Some(c), None) => s.head = c,
+                    _ => {}
+                }
             }
         }
         if let Some(s) = self.selection.as_ref().filter(|s| s.key == key && s.anchor != s.head) {
             let at = |c: Cursor| (c.line, c.index);
             let (a, b) = if at(s.anchor) <= at(s.head) { (s.anchor, s.head) } else { (s.head, s.anchor) };
-            let line = (size * LINE).round();
             for run in buffer.layout_runs() {
                 for (x, w) in run.highlight(a, b) {
-                    let r = Rect::new(pos.x + x, pos.y + run.line_top, w, line).intersect(&clip);
+                    let r = Rect::new(pos.x + x, pos.y + run.line_top, w, run.line_height).intersect(&clip);
                     if r.w > 0.0 && r.h > 0.0 && run.line_i >= a.line && run.line_i <= b.line {
                         self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], color: SELECTED, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0] });
                     }
@@ -422,7 +455,59 @@ impl Ui {
         }
         let color = self.faded(color);
         self.push_text(Src::Label(key), pos, clip, color);
-        extent
+    }
+
+    /// A themed tooltip for the control at `rect`, drawn by `hints` once the cursor has rested on it.
+    pub fn hint(&mut self, rect: Rect, text: &str) {
+        if self.hovered(rect) {
+            self.hint = Some((rect, text.into()));
+        }
+    }
+
+    /// Draws the pending tooltip above everything drawn so far; call it last in a frame.
+    pub fn hints(&mut self) {
+        let Some((anchor, text)) = self.hint.take().filter(|_| !self.input.down) else {
+            self.hint_from = None;
+            return;
+        };
+        let from = self.hint_from.filter(|h| h.0 == anchor).map_or(self.time, |h| h.1);
+        self.hint_from = Some((anchor, from));
+        let shown = if self.reduced { 1.0 } else { ((self.time - from - HINT_DELAY) / 0.12).min(1.0) };
+        if self.time - from < HINT_DELAY {
+            return;
+        }
+        let (size, pad) = (self.px(12.0), Vec2::new(self.px(9.0), self.px(5.0)));
+        let w = self.measure(&text, size, Font::Text) + pad.x * 2.0;
+        let h = (size * LINE).round() + pad.y * 2.0;
+        let x = (anchor.x + (anchor.w - w) * 0.5).min(self.size.x - w - pad.y).max(pad.y).round();
+        let above = anchor.y - h - self.px(6.0);
+        let rect = Rect::new(x, if above < 0.0 { anchor.y + anchor.h + self.px(6.0) } else { above }, w, h);
+        let texts = std::mem::take(&mut self.texts);
+        self.texts = texts.into_iter().flat_map(|t| t.clip.minus(&rect).into_iter().map(move |clip| TextItem { clip, ..t })).collect();
+        let border = if self.contrast { [1.0; 4] } else { BORDER };
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border, params: [self.px(7.0), self.px(1.0), 1.0, shown] });
+        let alpha = std::mem::replace(&mut self.alpha, shown);
+        self.text(&text, Vec2::new(rect.x + pad.x, rect.y + pad.y), size, TEXT, Font::Text, None);
+        self.alpha = alpha;
+    }
+
+    /// A dashed outline, the mark of a place that takes a dropped file.
+    pub fn dashed(&mut self, rect: Rect) {
+        let (dash, gap, thick) = (self.px(7.0), self.px(5.0), self.px(1.5).max(1.0));
+        let color = [DROP[0], DROP[1], DROP[2], DROP[3] * self.alpha];
+        self.fill(rect, self.px(6.0), [DROP[0], DROP[1], DROP[2], 0.07]);
+        for wide in [true, false] {
+            let (len, across) = if wide { (rect.w, rect.h) } else { (rect.h, rect.w) };
+            let count = ((len + gap) / (dash + gap)).floor().max(1.0);
+            let step = (len + gap) / count;
+            for i in 0..count as usize {
+                let at = i as f32 * step;
+                for far in [0.0, across - thick] {
+                    let r = if wide { [rect.x + at, rect.y + far, step - gap, thick] } else { [rect.x + far, rect.y + at, thick, step - gap] };
+                    self.quads.push(Quad { rect: r, color, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0] });
+                }
+            }
+        }
     }
 
     /// Bands of `glow` sweeping left to right over a label that is already drawn.
@@ -623,7 +708,31 @@ mod tests {
         draw(&mut ui, 100.0 + extent.x * 0.25, true, true);
         let s = ui.selection.as_ref().unwrap();
         assert_eq!((s.anchor.index, s.head.index), (0, 5), "a double click selects the word");
+        ui.input.double = false;
+        draw(&mut ui, 100.0 + extent.x * 0.8, false, true);
+        let s = ui.selection.as_ref().unwrap();
+        assert_eq!((s.anchor.index, s.head.index), (0, 11), "dragging on from a double click selects by word");
         assert_eq!(word_at("go to src/main.rs now", 8), (6, 9));
+    }
+
+    #[test]
+    fn a_hint_shows_once_the_cursor_rests_on_its_control() {
+        let mut ui = Ui::new();
+        let target = Rect::new(100.0, 100.0, 30.0, 30.0);
+        let frame = |ui: &mut Ui, at: Vec2| {
+            ui.input.cursor = Some(at);
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.1);
+            ui.text("under the hint", Vec2::new(80.0, 70.0), 12.0, TEXT, Font::Text, None);
+            ui.hint(target, "Pin chat (Ctrl+P)");
+            ui.hints();
+            (ui.quads.len(), ui.texts.len())
+        };
+        assert_eq!(frame(&mut ui, Vec2::new(110.0, 110.0)), (0, 1), "not at once");
+        let shown = (0..6).map(|_| frame(&mut ui, Vec2::new(110.0, 110.0))).last().unwrap();
+        assert!(shown.0 == 1 && shown.1 > 2, "a card, its text, and the label under it cut around the card: {shown:?}");
+        assert_eq!(frame(&mut ui, Vec2::new(300.0, 300.0)), (0, 1), "gone when the cursor leaves");
+        ui.dashed(Rect::new(0.0, 0.0, 120.0, 60.0));
+        assert!(ui.quads.len() > 20, "a dashed outline is many short quads");
     }
 
     #[test]
