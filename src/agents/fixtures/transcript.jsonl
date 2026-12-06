@@ -1,0 +1,37 @@
+{"type":"attachment"}
+{"type":"user","isSidechain":false,"permissionMode":"default","cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","message":{"role":"user","content":"Use the Write tool to create hello.txt containing 'hi'. Reply with one word."}}
+{"type":"attachment"}
+{"type":"assistant","isSidechain":false,"cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","effort":"medium","message":{"id":"msg_011ChkVeVSYg1GHt5RauN9BH","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"toolu_01MeDErovzuvNg1f46TCkU5q","name":"Write","input":{"file_path":"C:\\work\\hello.txt","content":"hi"}}],"stop_reason":"tool_use","usage":{"input_tokens":2,"cache_creation_input_tokens":28307,"cache_read_input_tokens":28028,"output_tokens":109}}}
+{"type":"attachment"}
+{"type":"user","isSidechain":false,"cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","message":{"role":"user","content":[{"tool_use_id":"toolu_01MeDErovzuvNg1f46TCkU5q","type":"tool_result","content":"File created successfully at: C:\\work\\hello.txt (file state is current in your context — no need to "}]},"toolUseResult":{"type":"create","filePath":"C:\\work\\hello.txt","content":"hi","structuredPatch":[]}}
+{"type":"attachment"}
+{"type":"assistant","isSidechain":false,"cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","effort":"medium","message":{"id":"msg_011ChkVeeWFg7adFRQmMMvsk","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"Done."}],"stop_reason":"end_turn","usage":{"input_tokens":2,"cache_creation_input_tokens":202,"cache_read_input_tokens":56335,"output_tokens":5}}}
+{"type":"attachment"}
+{"type":"system","subtype":"stop_hook_summary","isSidechain":false}
+{"type":"user","isSidechain":false,"permissionMode":"default","cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","message":{"role":"user","content":"Now use the Write tool to create nope.txt containing 'x'. Reply with one word."}}
+{"type":"attachment"}
+{"type":"assistant","isSidechain":false,"cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","effort":"medium","message":{"id":"msg_011ChkVenwWN3rGxy9Y3hape","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"toolu_01KBirrj6jYcoZvgTDfbUJJ4","name":"Write","input":{"file_path":"C:\\work\\nope.txt","content":"x"}}],"stop_reason":"tool_use","usage":{"input_tokens":2,"cache_creation_input_tokens":910,"cache_read_input_tokens":56537,"output_tokens":108}}}
+{"type":"attachment"}
+{"type":"user","isSidechain":false,"cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","message":{"role":"user","content":[{"type":"tool_result","content":"Denied by the Nova spike.","is_error":true,"tool_use_id":"toolu_01KBirrj6jYcoZvgTDfbUJJ4"}]},"toolUseResult":"Error: Denied by the Nova spike."}
+{"type":"attachment"}
+{"type":"assistant","isSidechain":false,"cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","effort":"medium","message":{"id":"msg_011ChkVes53sVVrw4P8uNwW2","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"Denied."}],"stop_reason":"end_turn","usage":{"input_tokens":2,"cache_creation_input_tokens":154,"cache_read_input_tokens":57447,"output_tokens":6}}}
+{"type":"attachment"}
+{"type":"system","subtype":"stop_hook_summary","isSidechain":false}
+{"type":"user","isSidechain":false,"cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","message":{"role":"user","content":"<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a reques"}}
+{"type":"user","isSidechain":false,"cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","message":{"role":"user","content":"<command-name>/model</command-name>\n            <command-message>model</command-message>\n           "}}
+{"type":"user","isSidechain":false,"cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","message":{"role":"user","content":"<local-command-stdout>Set model to `sonnet (claude-sonnet-5-5)`</local-command-stdout>"}}
+{"type":"user","isSidechain":false,"permissionMode":"acceptEdits","cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","message":{"role":"user","content":"Use the Agent tool once with a general-purpose subagent whose only job is to reply 'pong' without us"}}
+{"type":"attachment"}
+{"type":"assistant","isSidechain":false,"cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","effort":"medium","message":{"id":"msg_011ChkVezZkLG5a9BjMWzYsW","role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"tool_use","id":"toolu_01CGkCSyV9ofxZnU4CGXKa91","name":"Agent","input":{"description":"Reply pong","subagent_type":"general-purpose","prompt":"Reply with exactly the single word 'pong'. Do not use any tools."}}],"stop_reason":"tool_use","usage":{"input_tokens":2,"cache_creation_input_tokens":30740,"cache_read_input_tokens":28028,"output_tokens":126}}}
+{"type":"attachment"}
+{"type":"user","isSidechain":false,"cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","message":{"role":"user","content":[{"tool_use_id":"toolu_01CGkCSyV9ofxZnU4CGXKa91","type":"tool_result","content":[{"type":"text","text":"Async agent launched successfully. (This tool result is internal metadata — never quote or paste any"}]}]},"toolUseResult":{}}
+{"type":"attachment"}
+{"type":"assistant","isSidechain":false,"cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","effort":"medium","message":{"id":"msg_011ChkVfDPBU4fUGoYtHGUWx","role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"thinking","thinking":""}],"stop_reason":"end_turn","usage":{"input_tokens":2,"cache_creation_input_tokens":4530,"cache_read_input_tokens":58768,"output_tokens":105}}}
+{"type":"assistant","isSidechain":false,"cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","effort":"medium","message":{"id":"msg_011ChkVfDPBU4fUGoYtHGUWx","role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"text","text":"Waiting."}],"stop_reason":"end_turn","usage":{"input_tokens":2,"cache_creation_input_tokens":4530,"cache_read_input_tokens":58768,"output_tokens":105}}}
+{"type":"attachment"}
+{"type":"system","subtype":"stop_hook_summary","isSidechain":false}
+{"type":"user","isSidechain":false,"permissionMode":"acceptEdits","cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","message":{"role":"user","content":"<task-notification>\n<task-id>a0cf3fdb8305466a2</task-id>\n<tool-use-id>toolu_01CGkCSyV9ofxZnU4CGXKa91"}}
+{"type":"attachment"}
+{"type":"assistant","isSidechain":false,"cwd":"C:\\work","sessionId":"11111111-1111-4111-8111-111111111111","effort":"medium","message":{"id":"msg_011ChkVfS2gfYCPLX3DNrQ82","role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"text","text":"Pong."}],"stop_reason":"end_turn","usage":{"input_tokens":4,"cache_creation_input_tokens":601,"cache_read_input_tokens":63298,"output_tokens":6}}}
+{"type":"attachment"}
+{"type":"system","subtype":"stop_hook_summary","isSidechain":false}

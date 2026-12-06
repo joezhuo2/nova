@@ -1,0 +1,173 @@
+use super::{AgentEvent, Permission, Source, Status, Step, Usage, Window};
+use serde_json::Value;
+
+fn text(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_string()
+}
+
+fn main_arg(input: &Value) -> String {
+    if let Some(path) = input["file_path"].as_str() {
+        return path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
+    }
+    let arg = ["command", "pattern", "description", "query", "url", "skill", "prompt"].iter().find_map(|k| input[*k].as_str());
+    arg.and_then(|a| a.lines().next()).unwrap_or_default().chars().take(80).collect()
+}
+
+fn line_counts(result: &Value) -> (u32, u32) {
+    let hunks = result["structuredPatch"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if hunks.is_empty() {
+        return (result["content"].as_str().map_or(0, |c| c.lines().count() as u32), 0);
+    }
+    let count = |sign: &str| {
+        let lines = hunks.iter().flat_map(|h| h["lines"].as_array().into_iter().flatten());
+        lines.filter(|l| l.as_str().is_some_and(|l| l.starts_with(sign))).count() as u32
+    };
+    (count("+"), count("-"))
+}
+
+fn window(v: &Value) -> Option<Window> {
+    Some(Window { used: v["utilization"].as_f64()?, resets_at: v["resetsAt"].as_u64()? })
+}
+
+pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
+    let own = line["parent_tool_use_id"].as_str().unwrap_or(id);
+    let mut out = Vec::new();
+    let mut emit = |to: &str, e: AgentEvent| out.push((to.to_string(), e));
+    let kind = line["type"].as_str().unwrap_or_default();
+    let subtype = line["subtype"].as_str().unwrap_or_default();
+    match (kind, subtype) {
+        ("system", "init") => {
+            let init = AgentEvent::Init {
+                source: Source::Spawned,
+                folder: text(&line["cwd"]).into(),
+                model: text(&line["model"]),
+                mode: text(&line["permissionMode"]),
+            };
+            emit(own, init);
+            emit(own, AgentEvent::Status(Status::Working));
+        }
+        ("system", "status") => {
+            if let Some(mode) = line["permissionMode"].as_str() {
+                emit(own, AgentEvent::Mode(mode.into()));
+            }
+        }
+        ("system", "task_notification") => {
+            let end = AgentEvent::TurnEnd {
+                duration_ms: line["usage"]["duration_ms"].as_u64().unwrap_or(0),
+                windows: Vec::new(),
+                error: line["status"] != "completed",
+            };
+            emit(line["tool_use_id"].as_str().unwrap_or_default(), end);
+        }
+        ("system", "stop_hook_summary") => emit(own, AgentEvent::Status(Status::Waiting)),
+        ("system", "turn_duration") => {
+            let duration_ms = line["durationMs"].as_u64().unwrap_or(0);
+            emit(own, AgentEvent::TurnEnd { duration_ms, windows: Vec::new(), error: false });
+        }
+        ("ai-title", _) => emit(own, AgentEvent::Title(text(&line["aiTitle"]))),
+        ("custom-title", _) => emit(own, AgentEvent::Title(text(&line["customTitle"]))),
+        ("rate_limit_event", _) => {
+            let w = &line["rate_limit_info"]["unifiedWindows"];
+            if let (Some(five_hour), Some(seven_day)) = (window(&w["five_hour"]), window(&w["seven_day"])) {
+                emit(own, AgentEvent::Usage(Usage { five_hour, seven_day }));
+            }
+        }
+        ("control_request", _) if line["request"]["subtype"] == "can_use_tool" => {
+            let r = &line["request"];
+            let permission = Permission {
+                request_id: text(&line["request_id"]),
+                tool: text(&r["tool_name"]),
+                description: text(&r["description"]),
+                input: r["input"].clone(),
+            };
+            emit(own, AgentEvent::Permission(Some(permission)));
+        }
+        ("result", _) => {
+            let models = line["modelUsage"].as_object().into_iter().flatten();
+            let end = AgentEvent::TurnEnd {
+                duration_ms: line["duration_ms"].as_u64().unwrap_or(0),
+                windows: models.filter_map(|(m, v)| Some((m.clone(), v["contextWindow"].as_u64()?))).collect(),
+                error: line["is_error"] == true,
+            };
+            emit(own, end);
+        }
+        ("assistant", _) => {
+            let m = &line["message"];
+            if let Some(model) = m["model"].as_str().filter(|m| *m != "<synthetic>") {
+                emit(own, AgentEvent::Model(model.into()));
+            }
+            if let Some(effort) = line["effort"].as_str() {
+                emit(own, AgentEvent::Effort(effort.into()));
+            }
+            let u = &m["usage"];
+            let context: u64 = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|k| u[*k].as_u64()).sum();
+            if context > 0 {
+                emit(own, AgentEvent::Message { id: text(&m["id"]), context, output: u["output_tokens"].as_u64().unwrap_or(0) });
+            }
+            for b in m["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
+                let (name, input) = (b["name"].as_str().unwrap_or_default(), &b["input"]);
+                emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input) }));
+                if name == "Agent" || name == "Task" {
+                    let model = input["model"].as_str().map(Into::into);
+                    emit(own, AgentEvent::Subagent { id: text(&b["id"]), title: text(&input["description"]), model });
+                }
+            }
+            emit(own, AgentEvent::Status(if m["stop_reason"] == "end_turn" { Status::Waiting } else { Status::Working }));
+        }
+        ("user", _) => {
+            let content = &line["message"]["content"];
+            if content.as_str().is_some_and(|c| c.starts_with("<local-command") || c.starts_with("<command-")) {
+                return out;
+            }
+            if let Some(mode) = line["permissionMode"].as_str() {
+                emit(own, AgentEvent::Mode(mode.into()));
+            }
+            let result = if line["toolUseResult"].is_null() { &line["tool_use_result"] } else { &line["toolUseResult"] };
+            if let Some(path) = result["filePath"].as_str() {
+                let (added, removed) = line_counts(result);
+                emit(own, AgentEvent::File { path: path.into(), added, removed });
+            }
+            for b in content.as_array().into_iter().flatten() {
+                let to = b["tool_use_id"].as_str().unwrap_or_default();
+                if b["is_error"] == true {
+                    emit(to, AgentEvent::Status(Status::Error));
+                } else if result["status"] == "completed" && result["agentId"].is_string() {
+                    emit(to, AgentEvent::Status(Status::Done));
+                }
+            }
+            emit(own, AgentEvent::Status(Status::Working));
+        }
+        _ => {}
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn edit_counts_come_from_the_patch() {
+        let line = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]},
+            "toolUseResult": {"filePath": "a.rs", "structuredPatch": [
+                {"lines": [" keep", "-old", "+new", "+more"]}, {"lines": ["-gone"]}]}});
+        let events = parse(&line, "s");
+        assert!(events.contains(&("s".into(), AgentEvent::File { path: "a.rs".into(), added: 2, removed: 2 })));
+    }
+
+    #[test]
+    fn titles_and_local_commands() {
+        let title = parse(&json!({"type": "ai-title", "aiTitle": "Fix the bar"}), "s");
+        assert_eq!(title, [("s".to_string(), AgentEvent::Title("Fix the bar".into()))]);
+        let local = json!({"type": "user", "message": {"content": "<local-command-stdout>Set model</local-command-stdout>"}});
+        assert!(parse(&local, "s").is_empty());
+    }
+
+    #[test]
+    fn steps_show_the_main_argument() {
+        assert_eq!(main_arg(&json!({"file_path": "C:\\work\\src\\main.rs"})), "main.rs");
+        assert_eq!(main_arg(&json!({"command": "cargo test\necho done"})), "cargo test");
+        assert_eq!(main_arg(&json!({"other": 1})), "");
+    }
+}

@@ -1,0 +1,343 @@
+pub mod parse;
+
+use serde_json::Value;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+const STEPS: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Status {
+    Working,
+    Waiting,
+    NeedsPermission,
+    Done,
+    Error,
+}
+
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Working => "working",
+            Status::Waiting => "waiting",
+            Status::NeedsPermission => "needs permission",
+            Status::Done => "done",
+            Status::Error => "error",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    Spawned,
+    External,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FileStat {
+    pub added: u32,
+    pub removed: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub tool: String,
+    pub arg: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Permission {
+    pub request_id: String,
+    pub tool: String,
+    pub description: String,
+    pub input: Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Window {
+    pub used: f64,
+    pub resets_at: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Usage {
+    pub five_hour: Window,
+    pub seven_day: Window,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AgentEvent {
+    Init { source: Source, folder: PathBuf, model: String, mode: String },
+    Model(String),
+    Mode(String),
+    Effort(String),
+    Title(String),
+    Status(Status),
+    Message { id: String, context: u64, output: u64 },
+    Step(Step),
+    File { path: String, added: u32, removed: u32 },
+    Subagent { id: String, title: String, model: Option<String> },
+    Permission(Option<Permission>),
+    TurnEnd { duration_ms: u64, windows: Vec<(String, u64)>, error: bool },
+    Exited,
+    Usage(Usage),
+}
+
+#[derive(Clone, Debug)]
+pub struct Agent {
+    pub id: String,
+    pub parent: Option<String>,
+    pub source: Source,
+    pub folder: PathBuf,
+    pub model: String,
+    pub effort: Option<String>,
+    pub mode: String,
+    pub status: Status,
+    pub title: String,
+    pub context_tokens: u64,
+    pub context_window: u64,
+    pub tokens: u64,
+    pub duration_ms: u64,
+    pub started: SystemTime,
+    pub ended: Option<SystemTime>,
+    pub files: BTreeMap<String, FileStat>,
+    pub steps: VecDeque<Step>,
+    pub pending_permission: Option<Permission>,
+    last_message: String,
+}
+
+impl Agent {
+    fn new(id: &str, parent: Option<&str>, source: Source, folder: PathBuf) -> Self {
+        Agent {
+            id: id.into(),
+            parent: parent.map(Into::into),
+            source,
+            folder,
+            model: String::new(),
+            effort: None,
+            mode: String::new(),
+            status: Status::Waiting,
+            title: String::new(),
+            context_tokens: 0,
+            context_window: 0,
+            tokens: 0,
+            duration_ms: 0,
+            started: SystemTime::now(),
+            ended: None,
+            files: BTreeMap::new(),
+            steps: VecDeque::new(),
+            pending_permission: None,
+            last_message: String::new(),
+        }
+    }
+
+    pub fn context_pct(&self) -> f32 {
+        let window = match self.context_window {
+            0 if self.context_tokens > 200_000 => 1_000_000,
+            0 => 200_000,
+            w => w,
+        };
+        self.context_tokens as f32 / window as f32 * 100.0
+    }
+
+    fn set_status(&mut self, status: Status) {
+        let status = match status {
+            Status::Waiting if self.parent.is_some() => Status::Done,
+            Status::Working if self.pending_permission.is_some() => Status::NeedsPermission,
+            s => s,
+        };
+        if status != self.status {
+            self.status = status;
+            self.ended = matches!(status, Status::Done | Status::Error).then(SystemTime::now);
+        }
+    }
+
+    fn apply(&mut self, event: AgentEvent) {
+        match event {
+            AgentEvent::Model(m) => self.model = m,
+            AgentEvent::Mode(m) => self.mode = m,
+            AgentEvent::Effort(e) => self.effort = Some(e),
+            AgentEvent::Title(t) => self.title = t,
+            AgentEvent::Status(s) => self.set_status(s),
+            AgentEvent::Message { id, context, output } => {
+                self.context_tokens = context;
+                if id != self.last_message {
+                    self.tokens += context + output;
+                    self.last_message = id;
+                }
+            }
+            AgentEvent::Step(s) => {
+                if self.steps.len() == STEPS {
+                    self.steps.pop_front();
+                }
+                self.steps.push_back(s);
+            }
+            AgentEvent::File { path, added, removed } => {
+                let f = self.files.entry(path).or_default();
+                f.added += added;
+                f.removed += removed;
+            }
+            AgentEvent::Permission(p) => {
+                let waiting = p.is_some();
+                self.pending_permission = p;
+                self.set_status(if waiting { Status::NeedsPermission } else { Status::Working });
+            }
+            AgentEvent::TurnEnd { duration_ms, windows, error } => {
+                self.duration_ms += duration_ms;
+                if let Some((_, w)) = windows.iter().find(|(m, _)| *m == self.model) {
+                    self.context_window = *w;
+                }
+                self.pending_permission = None;
+                self.set_status(if error { Status::Error } else { Status::Waiting });
+            }
+            AgentEvent::Exited => {
+                let busy = matches!(self.status, Status::Working | Status::NeedsPermission);
+                self.pending_permission = None;
+                self.set_status(if busy { Status::Error } else { Status::Done });
+            }
+            AgentEvent::Init { .. } | AgentEvent::Subagent { .. } | AgentEvent::Usage(_) => {}
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Store {
+    pub agents: Vec<Agent>,
+    pub usage: Option<Usage>,
+}
+
+impl Store {
+    pub fn get(&self, id: &str) -> Option<&Agent> {
+        self.agents.iter().find(|a| a.id == id)
+    }
+
+    pub fn apply(&mut self, id: &str, event: AgentEvent) {
+        match event {
+            AgentEvent::Usage(u) => self.usage = Some(u),
+            AgentEvent::Init { source, folder, model, mode } => {
+                if self.get(id).is_none() {
+                    self.agents.push(Agent::new(id, None, source, folder.clone()));
+                }
+                let a = self.agents.iter_mut().find(|a| a.id == id).unwrap();
+                a.folder = folder;
+                if !model.is_empty() {
+                    a.model = model;
+                }
+                if !mode.is_empty() {
+                    a.mode = mode;
+                }
+            }
+            AgentEvent::Subagent { id: child, title, model } => {
+                let Some(parent) = self.get(id) else { return };
+                if self.get(&child).is_some() {
+                    return;
+                }
+                let mut a = Agent::new(&child, Some(id), parent.source, parent.folder.clone());
+                a.model = model.unwrap_or_else(|| parent.model.clone());
+                a.mode = parent.mode.clone();
+                a.title = title;
+                a.status = Status::Working;
+                self.agents.push(a);
+            }
+            other => {
+                if let Some(a) = self.agents.iter_mut().find(|a| a.id == id) {
+                    a.apply(other);
+                }
+            }
+        }
+    }
+
+    pub fn apply_line(&mut self, id: &str, line: &Value) {
+        for (to, event) in parse::parse(line, id) {
+            self.apply(&to, event);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub const SESSION: &str = "11111111-1111-4111-8111-111111111111";
+    pub const CHILD: &str = "toolu_01CGkCSyV9ofxZnU4CGXKa91";
+
+    fn lines(text: &str) -> impl Iterator<Item = Value> + '_ {
+        text.lines().map(|l| serde_json::from_str(l).unwrap())
+    }
+
+    #[test]
+    fn stream_replay() {
+        let mut store = Store::default();
+        let mut asked = 0;
+        for line in lines(include_str!("fixtures/stream.jsonl")) {
+            store.apply_line(SESSION, &line);
+            if line["type"] == "control_request" {
+                asked += 1;
+                let a = store.get(SESSION).unwrap();
+                assert_eq!(a.status, Status::NeedsPermission);
+                assert_eq!(a.pending_permission.as_ref().unwrap().tool, "Write");
+            }
+        }
+        assert_eq!(asked, 2);
+
+        let a = store.get(SESSION).unwrap();
+        assert_eq!((a.source, a.status, a.parent.as_deref()), (Source::Spawned, Status::Waiting, None));
+        assert_eq!((a.model.as_str(), a.mode.as_str()), ("claude-sonnet-5-5", "acceptEdits"));
+        assert_eq!(a.folder, PathBuf::from("C:\\work"));
+        assert!(a.pending_permission.is_none());
+        assert_eq!(a.files.len(), 1, "the denied write must not count");
+        assert_eq!(a.files["C:\\work\\hello.txt"], FileStat { added: 1, removed: 0 });
+        assert_eq!(a.steps.iter().map(|s| s.tool.as_str()).collect::<Vec<_>>(), ["Write", "Write", "Agent"]);
+        assert_eq!(a.steps[0].arg, "hello.txt");
+        assert_eq!(a.context_window, 1_000_000);
+        assert_eq!(a.context_tokens, 4 + 601 + 63298);
+        assert!((a.context_pct() - 6.39).abs() < 0.01);
+        assert_eq!(a.duration_ms, 3936 + 2331 + 5745 + 1851);
+        assert!(a.tokens > a.context_tokens);
+
+        let c = store.get(CHILD).unwrap();
+        assert_eq!((c.parent.as_deref(), c.status), (Some(SESSION), Status::Done));
+        assert_eq!((c.title.as_str(), c.model.as_str(), c.duration_ms), ("Reply pong", "claude-sonnet-5-5", 2137));
+        assert!(c.ended.is_some());
+
+        let u = store.usage.unwrap();
+        assert_eq!((u.five_hour.used, u.seven_day.used, u.five_hour.resets_at), (0.17, 0.41, 1796571000));
+    }
+
+    #[test]
+    fn transcript_replay_matches_stream() {
+        let mut live = Store::default();
+        for line in lines(include_str!("fixtures/stream.jsonl")) {
+            live.apply_line(SESSION, &line);
+        }
+        let mut disk = Store::default();
+        disk.apply(SESSION, AgentEvent::Init { source: Source::External, folder: "C:\\work".into(), model: String::new(), mode: String::new() });
+        for line in lines(include_str!("fixtures/transcript.jsonl")) {
+            disk.apply_line(SESSION, &line);
+        }
+        for line in lines(include_str!("fixtures/subagent.jsonl")) {
+            disk.apply_line(CHILD, &line);
+        }
+        for id in [SESSION, CHILD] {
+            let (a, b) = (live.get(id).unwrap(), disk.get(id).unwrap());
+            assert_eq!((a.status, &a.model, &a.parent, &a.title), (b.status, &b.model, &b.parent, &b.title));
+            assert_eq!((&a.files, &a.steps, a.context_tokens), (&b.files, &b.steps, b.context_tokens));
+        }
+        let b = disk.get(SESSION).unwrap();
+        assert_eq!((b.source, b.mode.as_str(), b.effort.as_deref()), (Source::External, "acceptEdits", Some("medium")));
+    }
+
+    #[test]
+    fn exit_while_working_is_an_error() {
+        let mut store = Store::default();
+        let init = AgentEvent::Init { source: Source::Spawned, folder: ".".into(), model: "m".into(), mode: "auto".into() };
+        store.apply("a", init);
+        store.apply("a", AgentEvent::Status(Status::Working));
+        store.apply("a", AgentEvent::Exited);
+        assert_eq!(store.get("a").unwrap().status, Status::Error);
+        store.apply("a", AgentEvent::Status(Status::Waiting));
+        store.apply("a", AgentEvent::Exited);
+        assert_eq!(store.get("a").unwrap().status, Status::Done);
+    }
+}
