@@ -37,6 +37,11 @@ Get the latest installer from
 - Run the installer, then open Nova from the Start menu.
 - Nova adds a tray icon.
 
+> [!IMPORTANT]
+> Closing the window does not quit Nova. It hides to the tray and agents keep
+> running. Click the tray icon to bring it back, or right-click it and pick
+> Quit. Nova tells you this once, the first time you close it.
+
 > [!NOTE]
 > Nova is Windows only for now. The OS-specific code sits behind one module.
 
@@ -70,10 +75,14 @@ Get the latest installer from
 ### Inspect and talk
 
 - Hover a strand for its card: model, effort, folder, status, context, tokens,
-  duration, files changed with lines added and removed, and the last five steps.
+  duration, files changed with lines added and removed, and the latest message.
 - Permission requests appear on the card with Allow and Deny.
 - Click a strand to send that agent a message. Expand the bar for Messages,
   Tool calls and Files.
+- Pin a chat to keep it open while you open others. Drag a chat by its title.
+  Click a chat to type in it, and press `Esc` to close it.
+- In the message box, `Shift+Enter` starts a new line and continues a `- ` or
+  `* ` list. Double-click a word in a card to select it.
 
 ### External sessions
 
@@ -95,6 +104,19 @@ Get the latest installer from
 - The bottom bar shows the 5h and 7d usage with time to reset.
 - Close hides Nova to the tray, and agents keep running. Quit asks first if
   agents are running.
+- Opening Nova again while it runs shows the window that is already open.
+- Right-click the tray icon to update Nova:
+  - **Up to date** checks GitHub for a new release. **Update found** downloads
+    the installer, closes Nova and installs it.
+  - **Auto update** checks for a new release each time Nova starts.
+  - **Launch at login** starts Nova when you sign in to Windows.
+- The tray menu also has three ticked settings:
+  - **Reduce motion** holds the strands still and drops the decorative
+    animation. It follows the Windows animation setting until you change it.
+  - **Adaptive frame rate** drops to 15 fps while nothing moves. Untick it to
+    always draw at the display rate.
+  - **Alert sound** plays the Windows sound with each toast.
+- Nova follows the Windows text size and contrast theme settings.
 
 > [!TIP]
 > Usage numbers refresh while an agent launched from Nova is running.
@@ -105,13 +127,17 @@ Get the latest installer from
 |---|---|
 | Orbit | Drag, or arrow keys |
 | Zoom | Scroll, or `+` and `-` |
-| Open prompt bar | Click the nucleus, or `/` |
+| Open prompt bar | Click the nucleus, start typing, or `/` |
 | Open a strand | Click it, or Tab to select and Enter |
 | Cycle strands | `Tab` and `Shift+Tab` |
 | Expand the bar | Chevron, or `Tab` |
+| Messages, Tool calls, Files | `Ctrl+1`, `Ctrl+2`, `Ctrl+3` |
 | Send | `Enter` |
-| Close the bar | `Esc` |
-| Move the window | Drag the top strip |
+| Close the chat | `Esc`, or click outside it unless it is pinned |
+| Allow a permission | `Ctrl+Y` |
+| Deny a permission | `Ctrl+N` |
+| Stop a working agent | `Ctrl+.` |
+| Move the window | Drag the top strip, away from strands |
 
 ## Build from source
 
