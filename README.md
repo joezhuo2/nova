@@ -20,10 +20,11 @@
   <a href="#project-layout">Layout</a>
 </p>
 
-> Nova is a native Windows app that shows every Claude Code agent as a strand
-> of light leaving an orange nucleus. Watch agents work, launch new ones,
-> answer their permission requests and resume idle sessions, all from one
-> window.
+> Nova is a native Windows app for working with Claude Code, built to replace
+> the desktop app and the terminal with something easier to navigate and more
+> quality-of-life features. Every agent is a strand of light leaving an orange
+> nucleus: launch agents, watch them work, answer permission requests and
+> resume sessions, all from one window.
 
 > [!IMPORTANT]
 > Nova drives the Claude Code CLI. Install it and sign in before you start Nova.
