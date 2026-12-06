@@ -7,12 +7,26 @@ use glam::Vec2;
 use glyphon::{Attrs, Buffer, Color, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache, TextArea, TextBounds};
 use input::TextInput;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use winit::keyboard::{ModifiersState, NamedKey};
 
 pub const TEXT: [u8; 4] = [236, 238, 244, 255];
-pub const DIM: [u8; 4] = [236, 238, 244, 135];
+pub const DIM: [u8; 4] = [236, 238, 244, 160];
 pub const AMBER: [u8; 4] = [255, 184, 77, 255];
 pub const RED: [u8; 4] = [255, 110, 98, 255];
+const LABEL: [u8; 4] = [236, 238, 244, 200];
+const YOU: [u8; 4] = [255, 196, 150, 255];
+const ADDED: [u8; 4] = [170, 210, 255, 255];
+const REMOVED: [u8; 4] = [255, 200, 160, 255];
+const GLOW: [u8; 3] = [255, 176, 96];
+const SHINE: [u8; 3] = [255, 255, 255];
+const ALLOW: [f32; 4] = [0.2, 0.75, 0.4, 0.28];
+const DENY: [f32; 4] = [1.0, 0.3, 0.25, 0.24];
+const STOP: [f32; 4] = [1.0, 1.0, 1.0, 0.07];
+const BUBBLE: [f32; 4] = [0.11, 0.11, 0.12, 0.5];
+const CLOSE_HOVER: [f32; 4] = [0.77, 0.17, 0.12, 0.9];
+const CARET: [f32; 4] = [1.0, 0.62, 0.28, 1.0];
+const FOLDER: [u8; 4] = [236, 238, 244, 130];
 const GLASS: [f32; 4] = [0.03, 0.034, 0.045, 0.34];
 const CARD: [f32; 4] = [0.05, 0.05, 0.056, 0.62];
 const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
@@ -66,6 +80,21 @@ impl Rect {
         let i = self.intersect(o);
         i.w > 0.0 && i.h > 0.0
     }
+
+    pub fn minus(&self, o: &Rect) -> Vec<Rect> {
+        let i = self.intersect(o);
+        if i.w <= 0.0 || i.h <= 0.0 {
+            return vec![*self];
+        }
+        let (r, b) = (self.x + self.w, self.y + self.h);
+        let parts = [
+            Rect::new(self.x, self.y, self.w, i.y - self.y),
+            Rect::new(self.x, i.y + i.h, self.w, b - i.y - i.h),
+            Rect::new(self.x, i.y, i.x - self.x, i.h),
+            Rect::new(i.x + i.w, i.y, r - i.x - i.w, i.h),
+        ];
+        parts.into_iter().filter(|p| p.w > 0.0 && p.h > 0.0).collect()
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -105,7 +134,7 @@ pub struct Quad {
     params: [f32; 4],
 }
 
-type TextKey = (String, u32, Font, u32);
+type TextKey = u64;
 
 struct Cached {
     buffer: Buffer,
@@ -113,6 +142,7 @@ struct Cached {
     used: bool,
 }
 
+#[derive(Clone, Copy)]
 enum Src {
     Label(TextKey),
     Input(usize),
@@ -155,6 +185,11 @@ pub struct Ui {
     pub time: f32,
     pub inputs: Vec<TextInput>,
     pub access: Vec<Access>,
+    pub reduced: bool,
+    pub contrast: bool,
+    pub alpha: f32,
+    pub cover: Vec<Rect>,
+    typed_at: f32,
     selection: Option<Selection>,
     fonts: FontSystem,
     swash: SwashCache,
@@ -184,6 +219,16 @@ fn selected_text(buffer: &Buffer, a: (usize, usize), b: (usize, usize)) -> Strin
     out
 }
 
+fn word_at(text: &str, at: usize) -> (usize, usize) {
+    if !text.is_char_boundary(at) {
+        return (at, at);
+    }
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let start = text[..at].char_indices().rev().take_while(|c| word(c.1)).last().map_or(at, |c| c.0);
+    let end = at + text[at..].char_indices().find(|c| !word(c.1)).map_or(text.len() - at, |c| c.0);
+    (start, end)
+}
+
 pub fn ease(value: &mut f32, target: f32, rate: f32, dt: f32) {
     *value += (target - *value) * (1.0 - (-rate * dt).exp());
 }
@@ -198,6 +243,11 @@ impl Ui {
             time: 0.0,
             inputs: Vec::new(),
             access: Vec::new(),
+            reduced: false,
+            contrast: false,
+            alpha: 1.0,
+            cover: Vec::new(),
+            typed_at: 0.0,
             selection: None,
             fonts: FontSystem::new(),
             swash: SwashCache::new(),
@@ -235,6 +285,30 @@ impl Ui {
         i.keys.clear();
     }
 
+    pub fn motion_dt(&self) -> f32 {
+        if self.reduced { 1.0 } else { self.dt }
+    }
+
+    fn faded(&self, c: [u8; 4]) -> [u8; 4] {
+        let a = if self.contrast { 255.0 } else { c[3] as f32 };
+        [c[0], c[1], c[2], (a * self.alpha) as u8]
+    }
+
+    fn push_text(&mut self, src: Src, pos: Vec2, clip: Rect, color: [u8; 4]) {
+        if self.cover.is_empty() {
+            return self.texts.push(TextItem { src, pos, clip, color });
+        }
+        let mut parts = vec![clip];
+        for c in &self.cover {
+            parts = parts.iter().flat_map(|r| r.minus(c)).collect();
+        }
+        self.texts.extend(parts.into_iter().map(|clip| TextItem { src, pos, clip, color }));
+    }
+
+    fn solid(&self, c: [f32; 4]) -> [f32; 4] {
+        if self.contrast { [0.0, 0.0, 0.0, 1.0] } else { c }
+    }
+
     pub fn px(&self, logical: f32) -> f32 {
         (logical * self.scale).round()
     }
@@ -263,13 +337,16 @@ impl Ui {
 
     pub fn set_input(&mut self, input: usize, text: &str) {
         self.inputs[input].set_text(&mut self.fonts, text);
+        self.typed_at = self.time;
     }
 
-    // shortcut: every lookup copies and hashes the text, cache by id if long histories show up in a profile
+    // shortcut: a 64-bit hash stands in for the text, key by the text itself if two labels ever collide
     fn cached(&mut self, text: &str, size: f32, font: Font, wrap: f32) -> (TextKey, Vec2) {
-        let key = (text.to_string(), (size * 16.0) as u32, font, wrap as u32);
+        let mut hasher = DefaultHasher::new();
+        (text, (size * 16.0) as u32, font, wrap as u32).hash(&mut hasher);
+        let key = hasher.finish();
         let fonts = &mut self.fonts;
-        let c = self.cache.entry(key.clone()).or_insert_with(|| {
+        let c = self.cache.entry(key).or_insert_with(|| {
             let line = (size * LINE).round();
             let mut buffer = Buffer::new(fonts, Metrics::new(size, line));
             buffer.set_size((wrap > 0.0).then_some(wrap), None);
@@ -297,7 +374,8 @@ impl Ui {
     pub fn wrapped(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], font: Font, wrap: f32, clip: Option<Rect>) -> Vec2 {
         let (key, extent) = self.cached(text, size, font, wrap);
         let clip = clip.unwrap_or(Rect::new(0.0, 0.0, self.size.x, self.size.y));
-        self.texts.push(TextItem { src: Src::Label(key), pos, clip, color });
+        let color = self.faded(color);
+        self.push_text(Src::Label(key), pos, clip, color);
         extent
     }
 
@@ -310,7 +388,14 @@ impl Ui {
         if let Some(p) = self.input.cursor {
             let hit = buffer.hit(p.x - pos.x, p.y - pos.y);
             if self.input.pressed && area.contains(p) {
-                self.selection = hit.map(|c| Selection { key: key.clone(), anchor: c, head: c, dragging: true });
+                let double = self.input.double;
+                self.selection = hit.map(|c| match buffer.lines.get(c.line).filter(|_| double) {
+                    Some(l) => {
+                        let (a, b) = word_at(l.text(), c.index);
+                        Selection { key, anchor: Cursor::new(c.line, a), head: Cursor::new(c.line, b), dragging: false }
+                    }
+                    None => Selection { key, anchor: c, head: c, dragging: true },
+                });
             } else if let Some(s) = self.selection.as_mut().filter(|s| s.dragging && s.key == key) {
                 s.dragging = self.input.down;
                 s.head = hit.filter(|_| self.input.down).unwrap_or(s.head);
@@ -336,12 +421,16 @@ impl Ui {
                 }
             }
         }
-        self.texts.push(TextItem { src: Src::Label(key), pos, clip, color });
+        let color = self.faded(color);
+        self.push_text(Src::Label(key), pos, clip, color);
         extent
     }
 
     /// Bands of `glow` sweeping left to right over a label that is already drawn.
     pub fn ripple(&mut self, text: &str, pos: Vec2, size: f32, glow: [u8; 3], font: Font, wrap: f32, clip: Rect) {
+        if self.reduced {
+            return;
+        }
         let extent = self.cached(text, size, font, wrap).1;
         let centre = pos.x + extent.x * (1.5 * (self.time * 0.5).fract() - 0.25);
         for (width, alpha) in [(0.36, 80), (0.22, 150), (0.09, 255)] {
@@ -368,17 +457,18 @@ impl Ui {
     }
 
     pub fn fill(&mut self, rect: Rect, radius: f32, color: [f32; 4]) {
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color, border: [0.0; 4], params: [radius, 0.0, 0.0, 1.0] });
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color, border: [0.0; 4], params: [radius, 0.0, 0.0, self.alpha] });
     }
 
     pub fn panel(&mut self, rect: Rect, radius: f32, opacity: f32) {
         let params = [radius, self.px(1.0), 1.0, opacity];
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: GLASS, border: BORDER, params });
+        let border = if self.contrast { [1.0; 4] } else { BORDER };
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(GLASS), border, params });
         self.hits.push(rect);
     }
 
     pub fn card(&mut self, rect: Rect, radius: f32, opacity: f32) {
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: CARD, border: [0.0; 4], params: [radius, 0.0, 1.0, opacity] });
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border: [0.0; 4], params: [radius, 0.0, 1.0, opacity] });
         self.hits.push(rect);
     }
 
@@ -392,10 +482,11 @@ impl Ui {
     /// A closing menu shrinks back to its anchor and takes no input; drop it once `Menu::done`.
     pub fn menu(&mut self, m: &mut Menu, anchor: Rect, above: bool, width: f32, items: &[String]) -> Option<usize> {
         let (row, pad, size) = (self.px(30.0), self.px(6.0), self.px(13.0));
-        let shown = items.len().min(MENU_ROWS);
+        let room = if above { anchor.y } else { self.size.y - anchor.y - anchor.h } - self.px(8.0) - pad * 3.0;
+        let shown = items.len().min(MENU_ROWS).min((room / row).max(1.0) as usize);
         let full = shown as f32 * row + pad * 2.0;
         let live = !m.closing;
-        ease(&mut m.t, if live { 1.0 } else { 0.0 }, 20.0, self.dt);
+        ease(&mut m.t, if live { 1.0 } else { 0.0 }, 20.0, self.motion_dt());
         let h = (full * m.t).round();
         let x = anchor.x.min(self.size.x - width - pad).max(pad);
         let top = if above { anchor.y - self.px(8.0) - full } else { anchor.y + anchor.h + self.px(8.0) };
@@ -529,6 +620,11 @@ mod tests {
         assert_eq!(ui.quads.len(), 1, "one highlight for the selected line");
         draw(&mut ui, 5.0, true, true);
         assert!(ui.selection.is_none(), "a press elsewhere clears it");
+        ui.input.double = true;
+        draw(&mut ui, 100.0 + extent.x * 0.25, true, true);
+        let s = ui.selection.as_ref().unwrap();
+        assert_eq!((s.anchor.index, s.head.index), (0, 5), "a double click selects the word");
+        assert_eq!(word_at("go to src/main.rs now", 8), (6, 9));
     }
 
     #[test]
@@ -538,6 +634,9 @@ mod tests {
         assert_eq!(a.intersect(&Rect::new(20.0, 0.0, 5.0, 5.0)).w, 0.0);
         assert!(a.contains(Vec2::new(9.9, 0.0)) && !a.contains(Vec2::new(10.0, 0.0)));
         assert!(a.overlaps(&Rect::new(9.0, 9.0, 5.0, 5.0)) && !a.overlaps(&Rect::new(10.0, 0.0, 5.0, 5.0)));
+        assert_eq!(a.minus(&Rect::new(20.0, 0.0, 5.0, 5.0)), [a]);
+        let left = a.minus(&Rect::new(4.0, 2.0, 3.0, 20.0));
+        assert_eq!(left, [Rect::new(0.0, 0.0, 10.0, 2.0), Rect::new(0.0, 2.0, 4.0, 8.0), Rect::new(7.0, 2.0, 3.0, 8.0)]);
     }
 
     #[test]

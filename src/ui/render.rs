@@ -3,7 +3,7 @@ use crate::scene::render::pipeline;
 use glam::Vec2;
 use glyphon::{Cache, Resolution, TextAtlas, TextRenderer, Viewport};
 
-const MAX_QUADS: usize = 512;
+const MAX_QUADS: usize = 2048;
 
 pub struct UiRenderer {
     pipe: wgpu::RenderPipeline,

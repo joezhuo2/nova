@@ -1,15 +1,15 @@
-use super::{Font, Key, Rect, Src, TextItem, Ui, attrs};
+use super::{Font, Key, Rect, Src, Ui, attrs};
 use glam::Vec2;
 use glyphon::cosmic_text::{BufferRef, Motion, Selection};
 use glyphon::{Action, Buffer, Cursor, Edit, Editor, FontSystem, Metrics, Shaping};
 use winit::keyboard::NamedKey;
 
-const SELECTION: [f32; 4] = [0.35, 0.55, 1.0, 0.35];
-const CARET: [f32; 4] = [1.0, 0.62, 0.28, 1.0];
+const BLINK_SECONDS: f32 = 0.53;
 
 pub struct TextInput {
     editor: Editor<'static>,
     dragging: bool,
+    scroll: f32,
 }
 
 pub(super) fn clipboard() -> Option<arboard::Clipboard> {
@@ -18,7 +18,7 @@ pub(super) fn clipboard() -> Option<arboard::Clipboard> {
 
 impl TextInput {
     pub fn new(fonts: &mut FontSystem) -> Self {
-        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false }
+        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0 }
     }
 
     pub fn buffer(&self) -> &Buffer {
@@ -59,7 +59,20 @@ impl TextInput {
         let word = |plain, word| if ctrl { word } else { plain };
         match key {
             Key::Text(t) => self.editor.insert_string(t, None),
-            Key::Named(NamedKey::Enter) => self.editor.action(fonts, Action::Enter),
+            Key::Named(NamedKey::Enter) => {
+                let c = self.editor.cursor();
+                let line = self.buffer().lines.get(c.line).map_or(String::new(), |l| l.text().to_string());
+                let indent = line.len() - line.trim_start().len();
+                let bullet = line[indent..].get(..2).filter(|b| matches!(*b, "- " | "* ") && c.index >= indent + 2);
+                match bullet {
+                    Some(_) if line.len() == indent + 2 => {
+                        self.editor.set_selection(Selection::Normal(Cursor::new(c.line, 0)));
+                        self.editor.delete_selection();
+                    }
+                    Some(b) => self.editor.insert_string(&format!("\n{}{b}", &line[..indent]), None),
+                    None => self.editor.action(fonts, Action::Enter),
+                }
+            }
             Key::Named(n @ (NamedKey::Backspace | NamedKey::Delete)) if ctrl => {
                 if self.editor.selection() == Selection::None {
                     self.motion(fonts, if *n == NamedKey::Backspace { Motion::LeftWord } else { Motion::RightWord }, true);
@@ -108,11 +121,16 @@ impl Ui {
             b.set_metrics(Metrics::new(size, line));
             b.set_size(Some(rect.w), None);
         });
+        let typed = !self.input.keys.is_empty();
+        if typed || (self.input.pressed && self.input.cursor.is_some_and(|p| rect.contains(p))) {
+            self.typed_at = self.time;
+        }
         for key in std::mem::take(&mut self.input.keys) {
             inp.key(&mut self.fonts, &key, shift, ctrl);
         }
+        let hovered = self.input.cursor.is_some_and(|p| rect.contains(p));
         if let Some(p) = self.input.cursor {
-            let (x, y) = ((p.x - rect.x) as i32, (p.y - rect.y) as i32);
+            let (x, y) = ((p.x - rect.x) as i32, (p.y - rect.y + inp.scroll) as i32);
             if self.input.pressed && rect.contains(p) {
                 inp.dragging = true;
                 let action = if self.input.double { Action::DoubleClick { x, y } } else { Action::Click { x, y } };
@@ -123,21 +141,64 @@ impl Ui {
         }
         inp.dragging &= self.input.down;
         inp.editor.shape_as_needed(&mut self.fonts, false);
+        if hovered {
+            inp.scroll -= std::mem::take(&mut self.input.scroll) * line * 2.0;
+        }
+        if let Some((_, y)) = inp.editor.cursor_position().filter(|_| typed || inp.dragging) {
+            let y = y as f32;
+            inp.scroll = inp.scroll.clamp(y + line - rect.h, y.max(y + line - rect.h));
+        }
+        let over = (inp.buffer().layout_runs().count() as f32 * line - rect.h).max(0.0);
+        inp.scroll = inp.scroll.clamp(0.0, over).round();
+        let scroll = inp.scroll;
 
-        let quad = |x: f32, y: f32, w: f32, color| super::Quad {
-            rect: [rect.x + x, rect.y + y, w, line],
-            color,
-            border: [0.0; 4],
-            params: [0.0, 0.0, 0.0, 1.0],
+        let quad = |x: f32, y: f32, w: f32, color| {
+            let r = Rect::new(rect.x + x, rect.y + y - scroll, w, line).intersect(&rect);
+            (r.h > 0.0).then_some(super::Quad { rect: [r.x, r.y, r.w, r.h], color, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0] })
         };
         if let Some((start, end)) = inp.editor.selection_bounds() {
             for run in inp.buffer().layout_runs() {
-                self.quads.extend(run.highlight(start, end).map(|(x, w)| quad(x, run.line_top, w, SELECTION)));
+                self.quads.extend(run.highlight(start, end).filter_map(|(x, w)| quad(x, run.line_top, w, super::SELECTED)));
             }
         }
-        if let Some((x, y)) = inp.editor.cursor_position() {
-            self.quads.push(quad(x as f32, y as f32, (self.scale * 1.5).round().max(1.0), CARET));
+        let idle = (self.time - self.typed_at) / BLINK_SECONDS;
+        let lit = self.reduced || idle as u32 % 2 == 0;
+        if let Some((x, y)) = inp.editor.cursor_position().filter(|_| lit) {
+            self.quads.extend(quad(x as f32, y as f32, (self.scale * 1.5).round().max(1.0), super::CARET));
         }
-        self.texts.push(TextItem { src: Src::Input(input), pos: Vec2::new(rect.x, rect.y), clip: rect, color: super::TEXT });
+        let color = self.faded(super::TEXT);
+        self.push_text(Src::Input(input), Vec2::new(rect.x, rect.y - scroll), rect, color);
+    }
+
+    pub fn input_text(&mut self, input: usize, rect: Rect) {
+        let color = self.faded(super::DIM);
+        let scroll = self.inputs[input].scroll;
+        self.push_text(Src::Input(input), Vec2::new(rect.x, rect.y - scroll), rect, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enter_continues_a_bullet_and_long_text_scrolls_to_the_caret() {
+        let mut ui = Ui::new();
+        let input = ui.new_input();
+        let rect = Rect::new(0.0, 0.0, 300.0, 60.0);
+        let press = |ui: &mut Ui, keys: Vec<Key>| {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.input.keys = keys;
+            ui.input_field(input, rect, 14.0);
+            ui.inputs[input].text()
+        };
+        let enter = || vec![Key::Named(NamedKey::Enter)];
+        assert_eq!(press(&mut ui, vec![Key::Text("  - one".into()), Key::Named(NamedKey::Enter), Key::Text("two".into())]), "  - one\n  - two");
+        assert_eq!(press(&mut ui, enter()), "  - one\n  - two\n  - ");
+        assert_eq!(press(&mut ui, enter()), "  - one\n  - two\n", "Enter on an empty bullet ends the list");
+        assert_eq!(press(&mut ui, vec![Key::Text("plain".into()), Key::Named(NamedKey::Enter)]), "  - one\n  - two\nplain\n");
+        (0..6).for_each(|_| drop(press(&mut ui, enter())));
+        let caret = ui.quads.last().unwrap().rect;
+        assert!(ui.inputs[input].scroll > 0.0 && caret[1] + caret[3] <= 60.0, "the caret stays inside the field");
     }
 }
