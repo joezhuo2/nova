@@ -1,14 +1,22 @@
-use super::{AgentEvent, Source, Status, Store};
+use super::{AgentEvent, FADE, Source, Status, Store};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::time::{Duration, SystemTime};
+
+type Recent = Vec<(PathBuf, SystemTime)>;
+
+const STALL: Duration = Duration::from_secs(300);
 
 pub struct Watcher {
     home: PathBuf,
     tails: HashMap<PathBuf, (String, u64)>,
     live: Vec<String>,
+    scans: Option<Receiver<Recent>>,
+    recent: Recent,
 }
 
 #[cfg(windows)]
@@ -36,9 +44,40 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }
 
+fn cwd_of(path: &Path) -> Option<PathBuf> {
+    let lines = BufReader::new(fs::File::open(path).ok()?).lines().map_while(Result::ok).take(50);
+    let cwd = |line: String| Some(serde_json::from_str::<Value>(&line).ok()?["cwd"].as_str()?.into());
+    lines.filter_map(cwd).next()
+}
+
+fn scan(home: &Path) -> Recent {
+    let now = SystemTime::now();
+    let projects = fs::read_dir(home.join("projects")).into_iter().flatten().flatten();
+    let files = projects.flat_map(|dir| fs::read_dir(dir.path()).into_iter().flatten().flatten());
+    let recent = files.filter_map(|file| {
+        let name = file.file_name();
+        name.to_str()?.strip_suffix(".jsonl").filter(|id| !id.starts_with("agent-"))?;
+        let written = file.metadata().and_then(|m| m.modified()).ok()?;
+        (now.duration_since(written).unwrap_or_default() < FADE).then(|| (file.path(), written))
+    });
+    recent.collect()
+}
+
 impl Watcher {
     pub fn new(home: PathBuf) -> Self {
-        Watcher { home, tails: HashMap::new(), live: Vec::new() }
+        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new() }
+    }
+
+    /// Walks the project folders on its own thread: hundreds of them cost about 0.1 s, too long for a frame.
+    pub fn background(home: PathBuf) -> Self {
+        let (tx, rx) = sync_channel(1);
+        let dir = home.clone();
+        std::thread::spawn(move || {
+            while tx.send(scan(&dir)).is_ok() {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+        Watcher { scans: Some(rx), ..Watcher::new(home) }
     }
 
     pub fn poll(&mut self, store: &mut Store) {
@@ -54,8 +93,7 @@ impl Watcher {
                 continue;
             }
             if store.get(id).is_none() {
-                let folder = session["cwd"].as_str().unwrap_or_default().into();
-                store.apply(id, AgentEvent::Init { source: Source::External, folder, model: String::new(), mode: String::new() });
+                self.admit(store, id, session["cwd"].as_str().unwrap_or_default().into());
             }
             self.tail_session(store, id);
             if let Some(name) = session["name"].as_str() {
@@ -67,7 +105,45 @@ impl Watcher {
         for id in self.live.iter().filter(|id| !live.contains(id)) {
             store.apply(id, AgentEvent::Status(Status::Done));
         }
+        self.recent(store, &live);
         self.live = live;
+    }
+
+    fn admit(&mut self, store: &mut Store, id: &str, folder: PathBuf) {
+        self.tails.retain(|path, _| !path.to_string_lossy().contains(id));
+        store.apply(id, AgentEvent::Init { source: Source::External, folder, model: String::new(), mode: String::new() });
+    }
+
+    fn recent(&mut self, store: &mut Store, live: &[String]) {
+        match &self.scans {
+            Some(scans) => self.recent = scans.try_iter().last().unwrap_or(std::mem::take(&mut self.recent)),
+            None => self.recent = scan(&self.home),
+        }
+        let now = SystemTime::now();
+        for (path, written) in self.recent.clone() {
+            let Some(id) = path.file_stem().and_then(|n| n.to_str()) else { continue };
+            let age = now.duration_since(written).unwrap_or_default();
+            if age >= FADE || live.iter().any(|l| l == id) || store.get(id).is_some_and(|a| a.source == Source::Spawned) {
+                continue;
+            }
+            if store.get(id).is_none() {
+                let Some(folder) = cwd_of(&path) else { continue };
+                self.admit(store, id, folder);
+            }
+            self.tails.entry(path.clone()).or_insert((id.into(), 0));
+            self.tail_session(store, id);
+            let Some(a) = store.agents.iter_mut().find(|a| a.id == id) else { continue };
+            if a.title.is_empty() {
+                a.title = a.messages.iter().find(|m| m.user).map_or(String::new(), |m| m.text.chars().take(60).collect());
+            }
+            if a.ended.is_none() && !(a.status == Status::Working && age < STALL) {
+                a.set_status(Status::Done);
+                a.ended = Some(written);
+                for child in store.agents.iter_mut().filter(|c| c.parent.as_deref() == Some(id) && c.busy()) {
+                    child.set_status(Status::Done);
+                }
+            }
+        }
     }
 
     fn transcript(&mut self, id: &str) -> Option<PathBuf> {
@@ -88,7 +164,7 @@ impl Watcher {
             let Some(stem) = meta.to_str().and_then(|p| p.strip_suffix(".meta.json")) else { continue };
             let path = PathBuf::from(format!("{stem}.jsonl"));
             let known = self.tails.get(&path).map(|tail| tail.0.clone());
-            let open = known.as_ref().is_none_or(|id| store.get(id).is_none_or(|a| a.ended.is_none()));
+            let open = known.as_ref().is_none_or(|id| store.get(id).is_some_and(|a| a.ended.is_none()));
             let info = if open { read_json(&meta) } else { None };
             let Some(child) = known.or_else(|| Some(info.as_ref()?["toolUseId"].as_str()?.to_string())) else { continue };
             self.tails.entry(path.clone()).or_insert((child.clone(), 0));
@@ -167,6 +243,37 @@ mod tests {
         fs::remove_file(&registry).unwrap();
         watcher.poll(&mut store);
         assert_eq!(store.get(SESSION).unwrap().status, Status::Done);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn rebuilds_recent_sessions_that_are_not_registered() {
+        let home = std::env::temp_dir().join(format!("nova-recent-{}", std::process::id()));
+        let project = home.join("projects").join("C--work");
+        fs::create_dir_all(&project).unwrap();
+        let transcript = include_str!("fixtures/transcript.jsonl");
+        let file = project.join(format!("{SESSION}.jsonl"));
+        fs::write(&file, transcript).unwrap();
+        let old = project.join("22222222-2222-4222-8222-222222222222.jsonl");
+        fs::write(&old, transcript).unwrap();
+        let stale = SystemTime::now() - FADE - Duration::from_secs(5);
+        fs::File::options().write(true).open(&old).unwrap().set_modified(stale).unwrap();
+
+        let mut store = Store::default();
+        let mut watcher = Watcher::new(home.clone());
+        watcher.poll(&mut store);
+        let roots: Vec<_> = store.agents.iter().filter(|a| a.parent.is_none()).collect();
+        assert_eq!(roots.len(), 1, "only the session written in the last ten minutes");
+        let a = roots[0];
+        assert_eq!((a.id.as_str(), a.source, a.status), (SESSION, Source::External, Status::Done));
+        assert_eq!(a.folder, PathBuf::from("C:\\work"));
+        assert!(a.ended.is_some() && !a.title.is_empty() && a.steps.len() == 3);
+
+        store.touch(SESSION);
+        let touched = store.get(SESSION).unwrap().ended;
+        watcher.poll(&mut store);
+        let a = store.get(SESSION).unwrap();
+        assert_eq!((a.ended, a.steps.len()), (touched, 3), "a second poll neither replays nor resets the fade");
         fs::remove_dir_all(&home).unwrap();
     }
 }

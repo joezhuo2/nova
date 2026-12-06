@@ -5,6 +5,9 @@ use glam::Vec3;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::time::SystemTime;
+
+const FADE_FLOOR: f32 = 0.1;
 
 fn hash_of<T: Hash + ?Sized>(v: &T) -> u64 {
     let mut h = DefaultHasher::new();
@@ -33,6 +36,8 @@ pub fn folder_dir(folder: &Path) -> Vec3 {
 
 impl Scene {
     pub fn sync(&mut self, store: &Store) {
+        let now = SystemTime::now();
+        self.strands.retain(|s| s.id.is_empty() || store.get(&s.id).is_some());
         for a in &store.agents {
             if !self.strands.iter().any(|s| s.id == a.id) {
                 let h = hash_of(a.id.as_str());
@@ -56,6 +61,7 @@ impl Scene {
                 s.color = model_color(&a.model);
                 s.context = a.context_pct() / 100.0;
                 s.working = a.status == Status::Working;
+                s.fade = a.fade(now).max(FADE_FLOOR);
                 s.alert = match a.status {
                     Status::NeedsPermission => Some(srgb(0xFFB020)),
                     Status::Error => Some(srgb(0xFF3B30)),
@@ -122,5 +128,10 @@ mod tests {
         store.apply("a", AgentEvent::Status(Status::Error));
         scene.sync(&store);
         assert_eq!(scene.strands[0].alert, Some(srgb(0xFF3B30)));
+        assert!(scene.strands[0].fade > 0.99 && scene.strands[1].fade > 0.99);
+
+        store.expire(SystemTime::now() + crate::agents::FADE);
+        scene.sync(&store);
+        assert!(scene.strands.is_empty(), "expired agents lose their strands");
     }
 }

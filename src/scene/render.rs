@@ -372,7 +372,7 @@ impl Renderer {
             let thin = if s.branch.is_some() { 0.6 } else { 1.0 };
             let blink = 0.55 + 0.45 * (scene.time * 5.0).sin();
             self.scratch_strands.push(StrandGpu {
-                color: s.color.extend(intensity).to_array(),
+                color: s.color.extend(intensity * s.fade).to_array(),
                 params: [pulse, 1.4 * thin, (0.12 + 0.01 * s.length) * thin, s.seed],
                 alert: s.alert.map_or([0.0; 4], |a| a.extend(blink).to_array()),
             });

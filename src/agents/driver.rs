@@ -10,6 +10,7 @@ pub struct Launch {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub mode: Option<String>,
+    pub resume: Option<String>,
 }
 
 pub struct Driver {
@@ -42,6 +43,9 @@ impl Driver {
             if let Some(value) = value {
                 cmd.args([flag, value]);
             }
+        }
+        if let Some(from) = &launch.resume {
+            cmd.args(["--resume", from, "--fork-session"]);
         }
         let mut child = cmd.current_dir(&launch.folder).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let stdout = child.stdout.take().expect("piped stdout");

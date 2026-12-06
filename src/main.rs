@@ -4,10 +4,12 @@ mod scene;
 mod ui;
 
 use agents::driver::{Driver, Launch};
+use agents::watch::Watcher;
 use agents::{AgentEvent, Message, Source, Status, Store};
 use config::Config;
 use glam::{Vec2, Vec3, Vec4Swizzles};
 use scene::Scene;
+use scene::live::folder_dir;
 use scene::render::Renderer;
 use scene::strand::POINTS;
 use serde_json::Value;
@@ -30,6 +32,8 @@ const INPUT_ACTIVE: Duration = Duration::from_millis(1500);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const HOVER_LINGER: f32 = 0.4;
 const PICK_RADIUS: f32 = 9.0;
+const POLL: Duration = Duration::from_secs(1);
+const FOLDER_LABEL_GAP: f32 = 1.2;
 
 struct Args {
     strands: usize,
@@ -72,6 +76,8 @@ struct State {
     shell: Shell,
     store: Store,
     drivers: Vec<Driver>,
+    watcher: Option<Watcher>,
+    polled: Option<Instant>,
     lines: (Sender<Line>, Receiver<Line>),
     proxy: EventLoopProxy<()>,
     cursor: Option<Vec2>,
@@ -162,8 +168,49 @@ impl State {
         match sent {
             Some(Ok(())) => self.said(id, text),
             Some(Err(e)) => self.shell.notice = Some(format!("Could not send: {e}")),
-            None => {}
+            None => self.resume(id, text),
         }
+    }
+
+    fn resume(&mut self, from: &str, text: &str) {
+        let Some(a) = self.store.get(from).filter(|a| a.parent.is_none() && !(a.source == Source::External && a.busy())) else { return };
+        let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
+        let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()) };
+        let Some(id) = self.start(&launch, text) else { return };
+        self.store.fork(from, &id);
+        self.shell.aim_at(id.clone());
+        self.said(&id, text);
+    }
+
+    fn start(&mut self, launch: &Launch, prompt: &str) -> Option<String> {
+        let (tx, proxy) = (self.lines.0.clone(), self.proxy.clone());
+        let on_line = move |id: &str, line| {
+            let _ = tx.send((id.to_string(), line));
+            let _ = proxy.send_event(());
+        };
+        let started = Driver::spawn(launch, on_line).and_then(|mut driver| driver.prompt(prompt).map(|()| driver));
+        match started {
+            Ok(driver) => {
+                let id = driver.id.clone();
+                self.drivers.push(driver);
+                Some(id)
+            }
+            Err(e) => {
+                self.shell.notice = Some(format!("Could not start claude: {e}"));
+                None
+            }
+        }
+    }
+
+    fn poll(&mut self) {
+        self.polled = Some(Instant::now());
+        if let Some(watcher) = &mut self.watcher {
+            watcher.poll(&mut self.store);
+        }
+        self.store.expire(SystemTime::now());
+        let store = &self.store;
+        self.drivers.retain(|d| store.get(&d.id).is_some());
+        self.scene.sync(&self.store);
     }
 
     fn answer(&mut self, id: &str, allow: bool) {
@@ -185,28 +232,18 @@ impl State {
 
     fn launch(&mut self, prompt: &str) {
         let c = self.shell.config.clone();
-        let (tx, proxy) = (self.lines.0.clone(), self.proxy.clone());
-        let started = c.folder.clone().map_or_else(config::scratch_dir, Ok).and_then(|folder| {
-            let launch = Launch { folder, model: Some(c.model.clone()), effort: Some(c.effort.clone()), mode: Some(c.mode.clone()) };
-            let mut driver = Driver::spawn(&launch, move |id, line| {
-                let _ = tx.send((id.to_string(), line));
-                let _ = proxy.send_event(());
-            })?;
-            driver.prompt(prompt)?;
-            Ok((driver, launch.folder))
-        });
-        let (driver, folder) = match started {
-            Ok(started) => started,
+        let folder = match c.folder.clone().map_or_else(config::scratch_dir, Ok) {
+            Ok(folder) => folder,
             Err(e) => {
                 self.shell.notice = Some(format!("Could not start claude: {e}"));
                 return;
             }
         };
-        let id = driver.id.clone();
-        self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder, model: c.model, mode: c.mode });
+        let launch = Launch { folder, model: Some(c.model.clone()), effort: Some(c.effort.clone()), mode: Some(c.mode.clone()), resume: None };
+        let Some(id) = self.start(&launch, prompt) else { return };
+        self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: launch.folder, model: c.model, mode: c.mode });
         self.store.apply(&id, AgentEvent::Effort(c.effort));
         self.store.apply(&id, AgentEvent::Title(prompt.chars().take(60).collect()));
-        self.drivers.push(driver);
         self.said(&id, prompt);
     }
 
@@ -262,6 +299,8 @@ impl State {
             } else if self.over_nucleus(p) {
                 self.shell.open_prompt(&mut self.ui, "");
             } else if let Some(id) = self.strand_at(p) {
+                self.store.touch(&id);
+                self.scene.sync(&self.store);
                 self.shell.open_aimed(&mut self.ui, id);
             }
         }
@@ -290,7 +329,8 @@ impl State {
                 self.pointer(Some(p * self.renderer.size()));
             }
             "strand" => {
-                let s = self.scene.strands.get(arg.parse().unwrap_or(0usize));
+                let titled = || self.scene.strands.iter().position(|s| self.store.get(&s.id).is_some_and(|a| a.title.contains(arg)));
+                let s = arg.parse().ok().or_else(titled).and_then(|i: usize| self.scene.strands.get(i));
                 let at = s.and_then(|s| self.scene.camera.project(s.rest(POINTS * 2 / 3, self.scene.time), self.renderer.size()));
                 self.pointer(at.map(|p| p.0));
             }
@@ -331,6 +371,9 @@ impl State {
         let start = Instant::now();
         let dt = (start - self.last_frame).as_secs_f32().min(0.05);
         self.last_frame = start;
+        if self.polled.is_none_or(|t| t.elapsed() >= POLL) {
+            self.poll();
+        }
         self.step();
         let ray = self.cursor_ray();
         self.scene.update(dt, ray);
@@ -343,6 +386,22 @@ impl State {
             let (pos, depth) = self.scene.camera.project(s.pts[POINTS - 1], size)?;
             Some(Tip { pos, depth, title: a.title.clone(), status: a.status })
         });
+        let mut folders: Vec<(Vec2, String)> = Vec::new();
+        let mut seen = Vec::new();
+        for a in self.store.agents.iter().filter(|a| a.parent.is_none()) {
+            if seen.contains(&&a.folder) {
+                continue;
+            }
+            seen.push(&a.folder);
+            let scratch = a.folder.parent().is_some_and(|p| p.ends_with("nova/scratch"));
+            let name = a.folder.file_name().filter(|_| !scratch).map_or("no folder".into(), |n| n.to_string_lossy().into_owned());
+            let dir = folder_dir(&a.folder);
+            let in_cluster = self.scene.strands.iter().filter(|s| s.branch.is_none() && s.dir.dot(dir) > 0.8);
+            let reach = in_cluster.map(|s| s.length).fold(0.0, f32::max) + FOLDER_LABEL_GAP;
+            if let Some((pos, _)) = self.scene.camera.project(dir * reach, size) {
+                folders.push((pos, name));
+            }
+        }
         let drivers = &self.drivers;
         let view = View {
             store: &self.store,
@@ -350,6 +409,7 @@ impl State {
             hover: self.hover.as_ref().map(|(id, at)| (id.as_str(), *at)),
             live: &|id| drivers.iter().any(|d| d.id == id),
             tips: tips.collect(),
+            folders,
         };
         match self.shell.build(&mut self.ui, view) {
             Some(Action::Launch(prompt)) => self.launch(&prompt),
@@ -401,6 +461,8 @@ impl ApplicationHandler for App {
             shell,
             store: Store::default(),
             drivers: Vec::new(),
+            watcher: (self.args.strands == 0).then(|| Watcher::background(std::env::home_dir().expect("home directory").join(".claude"))),
+            polled: None,
             lines: channel(),
             proxy: self.proxy.clone(),
             cursor: None,

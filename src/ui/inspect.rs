@@ -14,6 +14,7 @@ const DENY_ICON: &str = "\u{E711}";
 const BUBBLE: [f32; 4] = [0.11, 0.11, 0.12, 0.5];
 pub const GLOW: [u8; 3] = [255, 176, 96];
 const DENY: [f32; 4] = [1.0, 0.3, 0.25, 0.24];
+const FOLDER: [u8; 4] = [236, 238, 244, 130];
 
 pub struct Tip {
     pub pos: Vec2,
@@ -56,7 +57,7 @@ fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>) {
+pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) {
     tips.sort_by(|a, b| a.depth.total_cmp(&b.depth));
     let (size, gap) = (ui.px(12.0), ui.px(6.0));
     let mut placed: Vec<Rect> = Vec::new();
@@ -76,6 +77,13 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>) {
         }
         ui.text(status, Vec2::new(rect.x + tw + gap, rect.y), size, status_color(t.status), Font::Text, None);
         placed.push(rect);
+    }
+    for (pos, name) in folders {
+        let w = ui.measure(&name, size, Font::Text);
+        let rect = Rect::new((pos.x - w * 0.5).round(), pos.y - size * 0.6, w, (size * LINE).round());
+        if !placed.iter().chain(&ui.hits).any(|r| r.overlaps(&rect)) {
+            ui.text(&name, Vec2::new(rect.x, rect.y), size, FOLDER, Font::Text, None);
+        }
     }
 }
 
@@ -252,8 +260,9 @@ mod tests {
     fn labels_hide_behind_nearer_ones_and_history_draws_every_tab() {
         let mut ui = ui_at(Vec2::ZERO, false);
         let tip = |depth| Tip { pos: Vec2::new(300.0, 300.0), depth, title: "Fix the bar".into(), status: Status::Waiting };
-        labels(&mut ui, vec![tip(9.0), tip(4.0)]);
-        assert_eq!(ui.texts.len(), 2, "one title and one status, the farther label is hidden");
+        let folders = vec![(Vec2::new(320.0, 300.0), "nova".to_string()), (Vec2::new(900.0, 500.0), "halo".to_string())];
+        labels(&mut ui, vec![tip(9.0), tip(4.0)], folders);
+        assert_eq!(ui.texts.len(), 3, "one title, one status and the folder label that is clear of them");
 
         let said = |user, text: &str| AgentEvent::Text(Message { user, text: text.into() });
         let store = agent(vec![said(true, "hi"), said(false, "hello"), AgentEvent::File { path: "C:\\work\\src\\a.rs".into(), added: 3, removed: 1 }]);

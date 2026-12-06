@@ -1,6 +1,6 @@
 use super::inspect::{self, Tip};
 use super::{DIM, Font, HOVER, LINE, Menu, Rect, Scroll, TEXT, Ui, ease};
-use crate::agents::{Store, Usage, Window};
+use crate::agents::{Source, Store, Usage, Window};
 use crate::config::Config;
 use crate::scene::live::model_color;
 use glam::Vec2;
@@ -44,6 +44,7 @@ pub struct View<'a> {
     pub hover: Option<(&'a str, Vec2)>,
     pub live: &'a dyn Fn(&str) -> bool,
     pub tips: Vec<Tip>,
+    pub folders: Vec<(Vec2, String)>,
 }
 
 pub struct Shell {
@@ -158,6 +159,10 @@ impl Shell {
         (self.grab, self.handle) = (None, Rect::default());
     }
 
+    pub fn aim_at(&mut self, id: String) {
+        self.aim = Some(id);
+    }
+
     pub fn build(&mut self, ui: &mut Ui, v: View) -> Option<Action> {
         let mut action = None;
         if let Some((id, allow, t)) = self.pressed.take() {
@@ -216,7 +221,7 @@ impl Shell {
                 p.2.closing = true;
             }
         }
-        inspect::labels(ui, v.tips);
+        inspect::labels(ui, v.tips, v.folders);
         action
     }
 
@@ -273,9 +278,10 @@ impl Shell {
         let agent = self.aim.as_deref().and_then(|id| v.store.get(id));
         let blocked = agent.and_then(|a| match a.parent {
             Some(_) => Some("Subagents take no messages"),
-            None if !(v.live)(&a.id) => Some("This session has ended"),
+            None if !(v.live)(&a.id) && a.source == Source::External && a.busy() => Some("Running elsewhere, it can be resumed here once idle"),
             None => None,
         });
+        let resumes = blocked.is_none() && agent.is_some_and(|a| !(v.live)(&a.id));
         let lines = if blocked.is_some() { 1 } else { ui.inputs[self.prompt].lines().min(PROMPT_LINES) };
         ease(&mut self.open_t, 1.0, 20.0, ui.dt);
         ease(&mut self.expand_t, if self.expanded { 1.0 } else { 0.0 }, 20.0, ui.dt);
@@ -393,7 +399,11 @@ impl Shell {
             });
         }
         let inner = Rect::new(x, input_y + pad, inner_w, PROMPT_LINES as f32 * line);
-        let hint = blocked.unwrap_or(if agent.is_some() { "Message this agent, Tab shows its history" } else { "Ask a new agent, or type / for commands" });
+        let hint = blocked.unwrap_or(match agent {
+            Some(_) if resumes => "Message to resume this session in Nova",
+            Some(_) => "Message this agent, Tab shows its history",
+            None => "Ask a new agent, or type / for commands",
+        });
         if blocked.is_some() || text.is_empty() {
             ui.text(hint, Vec2::new(inner.x, inner.y), size, DIM, Font::Text, None);
         }
@@ -414,7 +424,7 @@ mod tests {
     fn frame_with(ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>, store: &Store, live: bool) -> Option<Action> {
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         ui.input.keys = keys;
-        let action = shell.build(ui, View { store, now: 0, hover: None, live: &|_| live, tips: Vec::new() });
+        let action = shell.build(ui, View { store, now: 0, hover: None, live: &|_| live, tips: Vec::new(), folders: Vec::new() });
         ui.end();
         action
     }
@@ -475,9 +485,18 @@ mod tests {
         frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Tab)], &store, true);
         assert!(shell.expanded);
 
-        let keys = vec![Key::Text("ignored".into()), Key::Named(NamedKey::Enter)];
-        assert!(frame_with(&mut ui, &mut shell, keys, &store, false).is_none(), "an ended session takes no message");
-        assert!(ui.inputs[shell.prompt].text().is_empty());
+        let mut say = |store: &Store| {
+            frame_with(&mut ui, &mut shell, vec![Key::Text("again".into())], store, false);
+            frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], store, false)
+        };
+        assert!(matches!(say(&store), Some(Action::Send(id, text)) if id == "a" && text == "again"), "an ended session resumes");
+
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::External, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
+        assert!(say(&store).is_none(), "a session busy elsewhere takes no message");
+        store.apply("a", AgentEvent::Status(crate::agents::Status::Waiting));
+        assert!(matches!(say(&store), Some(Action::Send(_, text)) if text == "again"), "once idle it can be resumed");
     }
 
     #[test]

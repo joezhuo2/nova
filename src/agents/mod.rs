@@ -6,7 +6,9 @@ pub mod watch;
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
+
+pub const FADE: Duration = Duration::from_secs(600);
 
 const STEPS: usize = 200;
 const MESSAGES: usize = 64;
@@ -157,6 +159,15 @@ impl Agent {
         self.context_tokens as f32 / window as f32 * 100.0
     }
 
+    pub fn busy(&self) -> bool {
+        matches!(self.status, Status::Working | Status::NeedsPermission)
+    }
+
+    pub fn fade(&self, now: SystemTime) -> f32 {
+        let age = self.ended.map_or(Duration::ZERO, |e| now.duration_since(e).unwrap_or_default());
+        (1.0 - age.as_secs_f32() / FADE.as_secs_f32()).max(0.0)
+    }
+
     fn set_status(&mut self, status: Status) {
         let status = match status {
             Status::Waiting if self.parent.is_some() => Status::Done,
@@ -237,6 +248,24 @@ pub struct Store {
 impl Store {
     pub fn get(&self, id: &str) -> Option<&Agent> {
         self.agents.iter().find(|a| a.id == id)
+    }
+
+    pub fn touch(&mut self, id: &str) {
+        if let Some(ended) = self.agents.iter_mut().find(|a| a.id == id).and_then(|a| a.ended.as_mut()) {
+            *ended = SystemTime::now();
+        }
+    }
+
+    pub fn expire(&mut self, now: SystemTime) {
+        self.agents.retain(|a| a.fade(now) > 0.0);
+        let roots: Vec<String> = self.agents.iter().filter(|a| a.parent.is_none()).map(|a| a.id.clone()).collect();
+        self.agents.retain(|a| a.parent.as_ref().is_none_or(|p| roots.contains(p)));
+    }
+
+    pub fn fork(&mut self, from: &str, to: &str) {
+        let Some(mut a) = self.get(from).cloned() else { return };
+        (a.id, a.source, a.status, a.ended, a.pending_permission) = (to.into(), Source::Spawned, Status::Waiting, None, None);
+        self.agents.push(a);
     }
 
     pub fn apply(&mut self, id: &str, event: AgentEvent) {
@@ -355,6 +384,31 @@ mod tests {
         }
         let b = disk.get(SESSION).unwrap();
         assert_eq!((b.source, b.mode.as_str(), b.effort.as_deref()), (Source::External, "acceptEdits", Some("medium")));
+    }
+
+    #[test]
+    fn ended_agents_fade_expire_with_their_subagents_and_fork() {
+        let mut store = Store::default();
+        let init = || AgentEvent::Init { source: Source::External, folder: ".".into(), model: "m".into(), mode: "auto".into() };
+        store.apply("a", init());
+        store.apply("a", AgentEvent::Subagent { id: "child".into(), title: "t".into(), model: None });
+        store.apply("b", init());
+        store.apply("a", AgentEvent::Status(Status::Done));
+        let now = SystemTime::now();
+        assert_eq!(store.get("b").unwrap().fade(now + FADE * 2), 1.0);
+        let half = store.get("a").unwrap().fade(now + FADE / 2);
+        assert!((half - 0.5).abs() < 0.01, "{half}");
+
+        store.fork("a", "c");
+        let c = store.get("c").unwrap();
+        assert_eq!((c.source, c.status, c.ended, c.model.as_str()), (Source::Spawned, Status::Waiting, None, "m"));
+
+        store.expire(now + FADE / 2);
+        assert_eq!(store.agents.len(), 4);
+        store.touch("a");
+        store.expire(now + FADE * 2);
+        let left: Vec<_> = store.agents.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(left, ["b", "c"], "the ended root goes with its subagent");
     }
 
     #[test]

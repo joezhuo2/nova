@@ -64,7 +64,7 @@ fn input(driver: &mut Driver, store: &mut Store, text: &str) -> io::Result<()> {
 }
 
 pub fn run(mut args: impl Iterator<Item = String>) {
-    let mut launch = Launch { folder: ".".into(), model: None, effort: None, mode: None };
+    let mut launch = Launch { folder: ".".into(), model: None, effort: None, mode: None, resume: None };
     let mut prompt = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
