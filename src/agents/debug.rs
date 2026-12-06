@@ -1,0 +1,141 @@
+use super::driver::{Driver, Launch};
+use super::watch::Watcher;
+use super::{Agent, AgentEvent, Source, Store};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::io;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+enum Msg {
+    Line(String, Option<Value>),
+    Input(String),
+}
+
+fn summary(a: &Agent) -> String {
+    let (added, removed) = a.files.values().fold((0, 0), |(x, y), f| (x + f.added, y + f.removed));
+    let mut line = format!(
+        "{}{} [{}] {} {} {} \"{}\" in {} | ctx {:.1}% tok {} turns {:.1}s | files {} +{} -{}",
+        if a.parent.is_some() { "  └ " } else { "" },
+        &a.id[..a.id.len().min(8)],
+        a.status.label(),
+        if a.source == Source::Spawned { "spawned" } else { "external" },
+        a.model,
+        a.effort.as_deref().unwrap_or("-"),
+        a.title,
+        a.folder.display(),
+        a.context_pct(),
+        a.tokens,
+        a.duration_ms as f64 / 1000.0,
+        a.files.len(),
+        added,
+        removed,
+    );
+    if !a.mode.is_empty() {
+        line += &format!(" | mode {}", a.mode);
+    }
+    if let Some(step) = a.steps.back() {
+        line += &format!(" | {} {}", step.tool, step.arg);
+    }
+    if let Some(ended) = a.ended {
+        line += &format!(" | ended after {}s", ended.duration_since(a.started).unwrap_or_default().as_secs());
+    }
+    if let Some(p) = &a.pending_permission {
+        line += &format!(" | allow {} {}? (y/n)", p.tool, p.description);
+    }
+    line
+}
+
+fn input(driver: &mut Driver, store: &mut Store, text: &str) -> io::Result<()> {
+    let pending = store.get(&driver.id).and_then(|a| a.pending_permission.clone());
+    if let (Some(p), "y" | "n") = (&pending, text) {
+        driver.answer(p, text == "y")?;
+        store.apply(&driver.id, AgentEvent::Permission(None));
+        Ok(())
+    } else if let Some(model) = text.strip_prefix("/model ") {
+        driver.set_model(model)
+    } else if let Some(mode) = text.strip_prefix("/mode ") {
+        driver.set_mode(mode)
+    } else if text.is_empty() {
+        Ok(())
+    } else {
+        driver.prompt(text)
+    }
+}
+
+pub fn run(mut args: impl Iterator<Item = String>) {
+    let mut launch = Launch { folder: ".".into(), model: None, effort: None, mode: None };
+    let mut prompt = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--prompt" => prompt = args.next(),
+            "--cwd" => launch.folder = args.next().unwrap_or_default().into(),
+            "--model" => launch.model = args.next(),
+            "--effort" => launch.effort = args.next(),
+            "--mode" => launch.mode = args.next(),
+            _ => eprintln!("unknown argument {arg}"),
+        }
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let mut store = Store::default();
+    let mut driver = prompt.map(|prompt| {
+        let lines = tx.clone();
+        let mut d = Driver::spawn(&launch, move |id, line| drop(lines.send(Msg::Line(id.into(), line)))).expect("start claude");
+        let init = AgentEvent::Init {
+            source: Source::Spawned,
+            folder: launch.folder.clone(),
+            model: launch.model.clone().unwrap_or_default(),
+            mode: launch.mode.clone().unwrap_or_default(),
+        };
+        store.apply(&d.id, init);
+        if let Some(effort) = launch.effort.clone() {
+            store.apply(&d.id, AgentEvent::Effort(effort));
+        }
+        store.apply(&d.id, AgentEvent::Title(prompt.chars().take(60).collect()));
+        d.prompt(&prompt).expect("send prompt");
+        d
+    });
+    let inputs = tx.clone();
+    std::thread::spawn(move || {
+        for line in io::stdin().lines().map_while(Result::ok) {
+            drop(inputs.send(Msg::Input(line)));
+        }
+    });
+
+    println!("y/n answers a permission, /model <m>, /mode <m>, /quit; any other line is a follow-up prompt");
+    let home = std::env::home_dir().expect("home directory").join(".claude");
+    let mut watcher = Watcher::new(home);
+    let mut shown = HashMap::new();
+    let mut polled: Option<Instant> = None;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(Msg::Line(id, Some(line))) => store.apply_line(&id, &line),
+            Ok(Msg::Line(id, None)) => {
+                store.apply(&id, AgentEvent::Exited);
+                driver = None;
+            }
+            Ok(Msg::Input(text)) if text.trim() == "/quit" => break,
+            Ok(Msg::Input(text)) => {
+                if let Some(d) = &mut driver {
+                    input(d, &mut store, text.trim()).unwrap_or_else(|e| eprintln!("send failed: {e}"));
+                }
+            }
+            Err(_) => {}
+        }
+        if polled.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            watcher.poll(&mut store);
+            polled = Some(Instant::now());
+        }
+        let usage = store.usage.map(|u| {
+            let pct = |w: super::Window| format!("{:.0}% (resets {})", w.used * 100.0, w.resets_at);
+            ("usage".to_string(), format!("usage 5h {} 7d {}", pct(u.five_hour), pct(u.seven_day)))
+        });
+        for (key, line) in store.agents.iter().map(|a| (a.id.clone(), summary(a))).chain(usage) {
+            if shown.get(&key) != Some(&line) {
+                println!("{line}");
+                shown.insert(key, line);
+            }
+        }
+    }
+}

@@ -1,3 +1,4 @@
+mod agents;
 mod scene;
 
 use glam::{Vec2, Vec3, Vec4Swizzles};
@@ -179,6 +180,9 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--agents") {
+        return agents::debug::run(std::env::args().skip(2));
+    }
     let el = EventLoop::new().expect("event loop");
     let mut app = App { args: Args::parse(), state: None };
     el.run_app(&mut app).expect("event loop failed");

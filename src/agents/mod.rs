@@ -1,4 +1,7 @@
+pub mod debug;
+pub mod driver;
 pub mod parse;
+pub mod watch;
 
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
