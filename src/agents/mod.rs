@@ -151,11 +151,8 @@ impl Agent {
     }
 
     pub fn context_pct(&self) -> f32 {
-        let window = match self.context_window {
-            0 if self.context_tokens > 200_000 => 1_000_000,
-            0 => 200_000,
-            w => w,
-        };
+        let wide = self.context_tokens > 200_000 || ["fable", "mythos", "opus", "[1m]"].iter().any(|m| self.model.contains(m));
+        let window = self.context_window.max(if wide { 1_000_000 } else { 200_000 });
         self.context_tokens as f32 / window as f32 * 100.0
     }
 
