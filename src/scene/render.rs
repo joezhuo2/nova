@@ -1,0 +1,418 @@
+use super::Scene;
+use super::strand::POINTS;
+use glam::Vec2;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use wgpu::util::DeviceExt;
+use winit::window::Window;
+
+const MAX_STRANDS: usize = 256;
+const FILAMENTS: u32 = 7;
+const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const BLOOM_LEVELS: u32 = 6;
+const ADD: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Globals {
+    view_proj: [[f32; 4]; 4],
+    cam_right: [f32; 4],
+    cam_up: [f32; 4],
+    viewport: [f32; 4],
+    cursor: [f32; 4],
+    misc: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct StrandGpu {
+    color: [f32; 4],
+    params: [f32; 4],
+}
+
+struct Targets {
+    hdr: wgpu::TextureView,
+    mips: Vec<wgpu::TextureView>,
+    down: Vec<wgpu::BindGroup>,
+    up: Vec<wgpu::BindGroup>,
+    composite: wgpu::BindGroup,
+}
+
+pub struct Renderer {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    globals: wgpu::Buffer,
+    points: wgpu::Buffer,
+    strands: wgpu::Buffer,
+    star_count: u32,
+    star_pipe: wgpu::RenderPipeline,
+    nucleus_pipe: wgpu::RenderPipeline,
+    strand_pipe: wgpu::RenderPipeline,
+    star_bg: wgpu::BindGroup,
+    nucleus_bg: wgpu::BindGroup,
+    strand_bg: wgpu::BindGroup,
+    down_first: wgpu::RenderPipeline,
+    down: wgpu::RenderPipeline,
+    up: wgpu::RenderPipeline,
+    composite: wgpu::RenderPipeline,
+    post_bgl: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    targets: Targets,
+    scratch_points: Vec<[f32; 4]>,
+    scratch_strands: Vec<StrandGpu>,
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    layout: Option<&wgpu::PipelineLayout>,
+    module: &wgpu::ShaderModule,
+    vs: &str,
+    fs: &str,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(fs),
+        layout,
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(vs),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fs),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindingResource]) -> wgpu::BindGroup {
+    let entries: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, r)| wgpu::BindGroupEntry { binding: i as u32, resource: r.clone() })
+        .collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
+}
+
+fn pass<'e>(enc: &'e mut wgpu::CommandEncoder, view: &wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>) -> wgpu::RenderPass<'e> {
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+impl Renderer {
+    pub async fn new(window: Arc<Window>, scene: &Scene) -> Self {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+            desc.backends = wgpu::Backends::DX12;
+        }
+        let instance = wgpu::Instance::new(desc);
+        let surface = instance.create_surface(window.clone()).expect("create surface");
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower),
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await
+            .expect("no GPU adapter");
+        let info = adapter.get_info();
+        eprintln!("adapter {} ({:?}, {:?})", info.name, info.backend, info.device_type);
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor::default())
+            .await
+            .expect("no GPU device");
+
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .expect("surface unsupported");
+        let caps = surface.get_capabilities(&adapter);
+        config.format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
+        config.present_mode = wgpu::PresentMode::AutoVsync;
+        surface.configure(&device, &config);
+
+        let scene_mod = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
+        let post_mod = device.create_shader_module(wgpu::include_wgsl!("post.wgsl"));
+
+        let globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globals"),
+            size: size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let stars = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("stars"),
+            contents: bytemuck::cast_slice(&scene.stars),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let storage = |label, bytes: usize| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: bytes as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let points = storage("points", MAX_STRANDS * POINTS * 16);
+        let strands = storage("strands", MAX_STRANDS * size_of::<StrandGpu>());
+
+        let star_pipe = pipeline(&device, None, &scene_mod, "vs_star", "fs_star", HDR, Some(ADD));
+        let nucleus_pipe = pipeline(&device, None, &scene_mod, "vs_nucleus", "fs_nucleus", HDR, Some(ADD));
+        let strand_pipe = pipeline(&device, None, &scene_mod, "vs_strand", "fs_strand", HDR, Some(ADD));
+        let g = globals.as_entire_binding();
+        let star_bg = bind_group(&device, &star_pipe.get_bind_group_layout(0), &[g.clone(), stars.as_entire_binding()]);
+        let nucleus_bg = bind_group(&device, &nucleus_pipe.get_bind_group_layout(0), &[g.clone()]);
+        let strand_layout = strand_pipe.get_bind_group_layout(0);
+        let strand_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &strand_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: g },
+                wgpu::BindGroupEntry { binding: 2, resource: points.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: strands.as_entire_binding() },
+            ],
+        });
+
+        let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("post"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let post_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("post"),
+            bind_group_layouts: &[Some(&post_bgl)],
+            immediate_size: 0,
+        });
+        let down_first = pipeline(&device, Some(&post_layout), &post_mod, "vs_full", "fs_down_first", HDR, None);
+        let down = pipeline(&device, Some(&post_layout), &post_mod, "vs_full", "fs_down", HDR, None);
+        let up = pipeline(&device, Some(&post_layout), &post_mod, "vs_full", "fs_up", HDR, Some(ADD));
+        let composite = pipeline(&device, None, &post_mod, "vs_full", "fs_composite", config.format, None);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let targets = Self::targets(&device, &config, &post_bgl, &composite, &sampler);
+        Renderer {
+            surface,
+            device,
+            queue,
+            config,
+            globals,
+            points,
+            strands,
+            star_count: scene.stars.len() as u32,
+            star_pipe,
+            nucleus_pipe,
+            strand_pipe,
+            star_bg,
+            nucleus_bg,
+            strand_bg,
+            down_first,
+            down,
+            up,
+            composite,
+            post_bgl,
+            sampler,
+            targets,
+            scratch_points: Vec::new(),
+            scratch_strands: Vec::new(),
+        }
+    }
+
+    fn targets(
+        device: &wgpu::Device,
+        config: &wgpu::SurfaceConfiguration,
+        post_bgl: &wgpu::BindGroupLayout,
+        composite: &wgpu::RenderPipeline,
+        sampler: &wgpu::Sampler,
+    ) -> Targets {
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let texture = |label, w: u32, h: u32, mips: u32| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: mips,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HDR,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let hdr = texture("hdr", config.width, config.height, 1).create_view(&Default::default());
+        let (bw, bh) = ((config.width / 2).max(1), (config.height / 2).max(1));
+        let levels = BLOOM_LEVELS.min(32 - bw.min(bh).leading_zeros());
+        let bloom = texture("bloom", bw, bh, levels);
+        let mips: Vec<_> = (0..levels)
+            .map(|m| {
+                bloom.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level: m,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let s = wgpu::BindingResource::Sampler(sampler);
+        let tex = |v| wgpu::BindingResource::TextureView(v);
+        let down = (0..levels as usize)
+            .map(|m| {
+                let src = if m == 0 { &hdr } else { &mips[m - 1] };
+                bind_group(device, post_bgl, &[tex(src), s.clone()])
+            })
+            .collect();
+        let up = (1..levels as usize).map(|m| bind_group(device, post_bgl, &[tex(&mips[m]), s.clone()])).collect();
+        let composite = bind_group(device, &composite.get_bind_group_layout(0), &[tex(&hdr), s.clone(), tex(&mips[0])]);
+        Targets { hdr, mips, down, up, composite }
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+        self.targets = Self::targets(&self.device, &self.config, &self.post_bgl, &self.composite, &self.sampler);
+    }
+
+    pub fn size(&self) -> Vec2 {
+        Vec2::new(self.config.width as f32, self.config.height as f32)
+    }
+
+    /// Returns the time spent waiting for the swap chain, so callers can report CPU work alone.
+    pub fn render(&mut self, scene: &Scene, scale: f32, cursor: Option<Vec2>) -> Duration {
+        let size = self.size();
+        let vp = scene.camera.view_proj(size.x / size.y);
+        let view = scene.camera.view();
+        let (right, up) = (view.row(0).truncate(), view.row(1).truncate());
+        let c = cursor.unwrap_or(Vec2::splat(-1e4));
+        let globals = Globals {
+            view_proj: vp.to_cols_array_2d(),
+            cam_right: right.extend(0.0).to_array(),
+            cam_up: up.extend(0.0).to_array(),
+            viewport: [size.x, size.y, scale, scene.time],
+            cursor: [c.x, c.y, cursor.is_some() as u32 as f32, 0.0],
+            misc: [scene.breath, 0.0, 0.0, 0.0],
+        };
+        self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+
+        let strands = &scene.strands[..scene.strands.len().min(MAX_STRANDS)];
+        self.scratch_points.clear();
+        self.scratch_strands.clear();
+        for s in strands {
+            self.scratch_points.extend(s.pts.iter().map(|p| p.extend(0.0).to_array()));
+            let pulse = s.pulse.unwrap_or(-1.0);
+            let intensity = if s.working { 1.0 } else { 0.7 };
+            self.scratch_strands.push(StrandGpu {
+                color: s.color.extend(intensity).to_array(),
+                params: [pulse, 1.4, 0.12 + 0.01 * s.length, s.seed],
+            });
+        }
+        if !strands.is_empty() {
+            self.queue.write_buffer(&self.points, 0, bytemuck::cast_slice(&self.scratch_points));
+            self.queue.write_buffer(&self.strands, 0, bytemuck::cast_slice(&self.scratch_strands));
+        }
+
+        let wait = Instant::now();
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.device, &self.config);
+                return wait.elapsed();
+            }
+            _ => return wait.elapsed(),
+        };
+        let waited = wait.elapsed();
+        let out = frame.texture.create_view(&Default::default());
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        let t = &self.targets;
+        {
+            let space = wgpu::Color { r: 0.0012, g: 0.0014, b: 0.0022, a: 1.0 };
+            let mut p = pass(&mut enc, &t.hdr, wgpu::LoadOp::Clear(space));
+            p.set_pipeline(&self.star_pipe);
+            p.set_bind_group(0, &self.star_bg, &[]);
+            p.draw(0..6, 0..self.star_count);
+            p.set_pipeline(&self.nucleus_pipe);
+            p.set_bind_group(0, &self.nucleus_bg, &[]);
+            p.draw(0..6, 0..1);
+            if !strands.is_empty() {
+                p.set_pipeline(&self.strand_pipe);
+                p.set_bind_group(0, &self.strand_bg, &[]);
+                p.draw(0..(POINTS as u32 - 1) * 6, 0..strands.len() as u32 * FILAMENTS);
+            }
+        }
+        for (m, bg) in t.down.iter().enumerate() {
+            let mut p = pass(&mut enc, &t.mips[m], wgpu::LoadOp::Clear(wgpu::Color::BLACK));
+            p.set_pipeline(if m == 0 { &self.down_first } else { &self.down });
+            p.set_bind_group(0, bg, &[]);
+            p.draw(0..3, 0..1);
+        }
+        for m in (1..t.mips.len()).rev() {
+            let mut p = pass(&mut enc, &t.mips[m - 1], wgpu::LoadOp::Load);
+            p.set_pipeline(&self.up);
+            p.set_bind_group(0, &t.up[m - 1], &[]);
+            p.draw(0..3, 0..1);
+        }
+        {
+            let mut p = pass(&mut enc, &out, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
+            p.set_pipeline(&self.composite);
+            p.set_bind_group(0, &t.composite, &[]);
+            p.draw(0..3, 0..1);
+        }
+        self.queue.submit([enc.finish()]);
+        self.queue.present(frame);
+        waited
+    }
+}

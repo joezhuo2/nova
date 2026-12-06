@@ -1,0 +1,166 @@
+struct Globals {
+    view_proj: mat4x4<f32>,
+    cam_right: vec4<f32>,
+    cam_up: vec4<f32>,
+    viewport: vec4<f32>, // width px, height px, scale factor, time
+    cursor: vec4<f32>,   // x px, y px, inside window, unused
+    misc: vec4<f32>,     // nucleus breath, unused...
+};
+
+struct Strand {
+    color: vec4<f32>,  // linear rgb, intensity
+    params: vec4<f32>, // pulse position (<0 none), width px, filament spread, seed
+};
+
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var<storage, read> stars: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> points: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> strands: array<Strand>;
+
+const PTS: u32 = 48u;
+const FIL: u32 = 7u;
+const OFFSCREEN = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+
+fn to_px(c: vec4<f32>) -> vec2<f32> {
+    let n = c.xy / c.w;
+    return vec2<f32>((n.x * 0.5 + 0.5) * g.viewport.x, (0.5 - n.y * 0.5) * g.viewport.y);
+}
+
+fn px_to_ndc(d: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(d.x * 2.0 / g.viewport.x, -d.y * 2.0 / g.viewport.y);
+}
+
+fn quad_corner(vi: u32) -> vec2<f32> {
+    var c = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0),
+        vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0));
+    return c[vi];
+}
+
+struct StarOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) b: f32,
+};
+
+@vertex
+fn vs_star(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> StarOut {
+    let s = stars[ii];
+    var o: StarOut;
+    var clip = g.view_proj * vec4<f32>(s.xyz, 1.0);
+    if (clip.w <= 0.0) {
+        o.pos = OFFSCREEN;
+        return o;
+    }
+    let scale = g.viewport.z;
+    var lens = vec2<f32>(0.0);
+    if (g.cursor.z > 0.5) {
+        let d = to_px(clip) - g.cursor.xy;
+        let dist = length(d);
+        let r = 120.0 * scale;
+        lens = d / max(dist, 0.001) * (0.25 * r) * exp(-(dist * dist) / (r * r));
+    }
+    let c = quad_corner(vi);
+    let size = (0.7 + s.w * 1.1) * scale;
+    clip = vec4<f32>(clip.xy + px_to_ndc(lens + c * size) * clip.w, clip.zw);
+    o.pos = clip;
+    o.uv = c;
+    o.b = s.w;
+    return o;
+}
+
+@fragment
+fn fs_star(i: StarOut) -> @location(0) vec4<f32> {
+    let a = exp(-dot(i.uv, i.uv) * 2.5);
+    return vec4<f32>(vec3<f32>(0.86, 0.9, 1.0) * i.b * a * 1.3, 1.0);
+}
+
+struct NucleusOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+const NUCLEUS_QUAD: f32 = 3.0;
+
+@vertex
+fn vs_nucleus(@builtin(vertex_index) vi: u32) -> NucleusOut {
+    let c = quad_corner(vi);
+    let w = (g.cam_right.xyz * c.x + g.cam_up.xyz * c.y) * NUCLEUS_QUAD;
+    var o: NucleusOut;
+    o.pos = g.view_proj * vec4<f32>(w, 1.0);
+    o.uv = c;
+    return o;
+}
+
+@fragment
+fn fs_nucleus(i: NucleusOut) -> @location(0) vec4<f32> {
+    let r = length(i.uv);
+    let breath = 1.0 + 0.12 * sin(g.misc.x * 6.2831853);
+    let orange = vec3<f32>(1.0, 0.195, 0.010);
+    let hot = exp(-pow(r / 0.07, 2.0)) * 9.0;
+    let body = exp(-pow(r / 0.16, 2.0)) * 2.2;
+    let halo = exp(-r / 0.12) * 0.6 * breath * (1.0 - smoothstep(0.7, 1.0, r));
+    let col = vec3<f32>(1.0, 0.93, 0.82) * hot + orange * (body + halo);
+    return vec4<f32>(col, 1.0);
+}
+
+struct StrandOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) col: vec3<f32>,
+    @location(1) across: f32,
+};
+
+@vertex
+fn vs_strand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> StrandOut {
+    var ends = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, -1.0), vec2<f32>(0.0, 1.0), vec2<f32>(1.0, -1.0),
+        vec2<f32>(1.0, -1.0), vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0));
+    let s = ii / FIL;
+    let f = ii % FIL;
+    let st = strands[s];
+    let c = ends[vi % 6u];
+    let i = vi / 6u + u32(c.x);
+    let base = s * PTS;
+    let p = points[base + i].xyz;
+    let nxt = points[base + min(i + 1u, PTS - 1u)].xyz;
+    let prv = points[base + max(i, 1u) - 1u].xyz;
+    let tan = normalize(nxt - prv + vec3<f32>(1e-6));
+    let t = f32(i) / f32(PTS - 1u);
+
+    let helper = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(tan.y) > 0.9);
+    let n = normalize(cross(tan, helper));
+    let b = cross(tan, n);
+    let ff = f32(f);
+    let phase = ff * 2.39996 + st.params.w;
+    let wob = 0.65 + 0.35 * sin(t * 9.0 + g.viewport.w * 0.5 + ff * 1.7);
+    let spread = select(st.params.z, 0.0, f == 0u) * smoothstep(0.0, 0.3, t) * (0.5 + t) * wob;
+    let w = p + (n * cos(phase) + b * sin(phase)) * spread;
+
+    var o: StrandOut;
+    var clip = g.view_proj * vec4<f32>(w, 1.0);
+    let ahead = g.view_proj * vec4<f32>(w + tan * 0.05, 1.0);
+    if (clip.w <= 0.01 || ahead.w <= 0.01) {
+        o.pos = OFFSCREEN;
+        return o;
+    }
+    let sd = normalize(to_px(ahead) - to_px(clip) + vec2<f32>(1e-5, 0.0));
+    let perp = vec2<f32>(-sd.y, sd.x);
+    let hw = st.params.y * g.viewport.z * 0.5 + 1.0;
+    clip = vec4<f32>(clip.xy + px_to_ndc(perp * c.y * hw) * clip.w, clip.zw);
+
+    var lum = (1.0 - 0.5 * t) * (1.0 - smoothstep(0.8, 1.0, t)) * select(0.5, 1.0, f == 0u);
+    if (st.params.x >= 0.0) {
+        let d = (t - st.params.x) / 0.05;
+        lum += 5.0 * exp(-d * d);
+    }
+    o.pos = clip;
+    o.col = st.color.rgb * st.color.a * lum;
+    o.across = c.y;
+    return o;
+}
+
+@fragment
+fn fs_strand(i: StrandOut) -> @location(0) vec4<f32> {
+    let a = 1.0 - smoothstep(0.3, 1.0, abs(i.across));
+    return vec4<f32>(i.col * a, 1.0);
+}
