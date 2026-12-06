@@ -8,6 +8,7 @@ const MAX_LEN: f32 = 15.0;
 const PULSE_SECONDS: f32 = 0.9;
 const BRANCH_LENGTH: f32 = 0.45;
 const LENS: f32 = 0.1;
+const ROOT_HOLD: f32 = 0.3;
 
 pub struct Strand {
     pub id: String,
@@ -89,7 +90,9 @@ impl Strand {
         }
         for i in 0..POINTS {
             let bulge = lens.map_or(0.0, |l| 0.5 * l[i].1 * (1.0 - reach(l[i].0, l[i].1).powi(2)).max(0.0).powi(2));
-            let target = rest[i] + self.side * bulge;
+            // the root stays on the nucleus (or the parent strand) however hard the cursor pushes
+            let held = (i as f32 / (POINTS - 1) as f32 / ROOT_HOLD).min(1.0);
+            let target = rest[i] + self.side * bulge * held * held * (3.0 - 2.0 * held);
             spring(&mut self.pts[i], &mut self.vel[i], target, OMEGA, dt);
             max_err = max_err.max((self.pts[i] - target).length());
         }
@@ -172,5 +175,9 @@ mod tests {
         assert_eq!(reach(behind.0, behind.1), f32::MAX, "nothing behind the camera moves");
         (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, None));
         assert!((s.pts[POINTS / 2] - mid).length() < 0.01, "it springs back");
+        let over_nucleus = (Vec3::new(0.02, 0.05, 40.0), Vec3::NEG_Z);
+        (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, Some(over_nucleus)));
+        assert!(s.pts[0].distance(s.rest(0, 0.0)) < 1e-3, "the root stays on the nucleus");
+        assert!(s.pts[8].distance(s.rest(8, 0.0)) > 0.05, "the rest still bends");
     }
 }
