@@ -11,7 +11,7 @@ Ordered by how much each could change the plan.
 | 5 | Running versus idle detection for external sessions is a guess | A wrong `idle` would offer resume on a live session. | Resume always forks the session, so the original is never written by two processes. |
 | 6 | Cursor push fights hovering | A strand that moves away is hard to hover or click. | Pick against the undisturbed curve; keep the push small; highlight the picked strand. |
 | 7 | Legibility in full 3D | Labels overlap, far strands hide, Opus orange sits close to the nucleus colour and Haiku white close to the stars. | Depth-faded labels, hover highlight, model name in text, camera eases to the selected strand. Revisit the palette at M1 if two tiers are hard to tell apart. |
-| 8 | Resource estimates are unmeasured | 50-120 MB RAM and 1-3% CPU were estimates. | Measure at M1; bloom at half resolution; adaptive frame rate. |
+| 8 | RAM above estimate | Measured at M1: CPU under 1%, but about 300 MB RAM, nearly all of it the DX12 driver baseline ([spikes/3-wgpu-render.md](spikes/3-wgpu-render.md)). | Check the shader compiler and GL backend before M6; otherwise revise the estimate. |
 | 9 | Orphaned `claude` processes on Windows | Children can outlive a crashed parent and keep spending usage. | One job object with kill-on-close for all children. |
 | 10 | Many parallel agents drain the 5h limit quickly | Launching is one click. | Usage is always visible and the nucleus changes colour. A concurrency cap is left out for now. |
 | 11 | Permission handling is a trust boundary | A click approves real file and shell actions. | Show each request verbatim; never approve automatically; Manual is the default mode; no bypass mode in the picker. |
