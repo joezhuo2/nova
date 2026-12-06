@@ -37,6 +37,7 @@ use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
 use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowId};
 
 const AMBIENT_FRAME: Duration = Duration::from_millis(66);
+const ANIMATED_FRAME: Duration = Duration::from_millis(16);
 const INPUT_ACTIVE: Duration = Duration::from_millis(1500);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const HOVER_LINGER: f32 = 0.12;
@@ -114,18 +115,24 @@ struct Args {
     strands: usize,
     working: bool,
     stats: bool,
+    hidden: bool,
     script: VecDeque<String>,
 }
 
 impl Args {
+    fn plain() -> bool {
+        std::env::args().skip(1).all(|a| a == "--hidden")
+    }
+
     fn parse() -> Self {
-        let mut a = Args { strands: 0, working: true, stats: false, script: VecDeque::new() };
+        let mut a = Args { strands: 0, working: true, stats: false, hidden: false, script: VecDeque::new() };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
             match arg.as_str() {
                 "--strands" => a.strands = it.next().and_then(|n| n.parse().ok()).unwrap_or(a.strands),
                 "--idle" => a.working = false,
                 "--stats" => a.stats = true,
+                "--hidden" => a.hidden = true,
                 "--script" => a.script = it.next().unwrap_or_default().split(';').map(Into::into).collect(),
                 _ => eprintln!("unknown argument {arg}"),
             }
@@ -179,7 +186,9 @@ struct State {
     hold: u32,
     last_frame: Instant,
     last_input: Instant,
+    display_frame: Duration,
     hidden: bool,
+    dropping: bool,
     stats: Stats,
 }
 
@@ -274,6 +283,7 @@ impl State {
         platform::SOUND.store(c.alert_sound, Relaxed);
         platform::AUTO_UPDATE.store(c.auto_update, Relaxed);
         platform::TIPS.store(c.hover_tips, Relaxed);
+        platform::NOTIFY.store(c.alert_permission || c.alert_finished, Relaxed);
         (self.ui.reduced, self.scene.reduced) = (reduced, reduced);
         (self.text_scale, self.ui.contrast) = (platform::text_scale(), platform::high_contrast());
     }
@@ -392,6 +402,9 @@ impl State {
 
     fn track_window(&mut self) {
         let w = &self.window;
+        // the swap chain does not always hold frames to the display rate, so the loop paces them itself
+        let hertz = w.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60.0, |m| m as f64 / 1000.0);
+        self.display_frame = Duration::from_secs_f64(0.9 / hertz.max(30.0));
         if w.is_maximized() || w.is_minimized() == Some(true) || !w.is_visible().unwrap_or(true) {
             return;
         }
@@ -453,6 +466,8 @@ impl State {
     fn tray_event(&mut self, e: TrayEvent) -> bool {
         match e {
             TrayEvent::Show => self.show(),
+            TrayEvent::Toggle if self.hidden || !self.focused => self.show(),
+            TrayEvent::Toggle => self.hide(),
             TrayEvent::Quit => return self.may_quit(),
             TrayEvent::Update if matches!(update::state(), update::State::Found { .. }) => update::download(),
             TrayEvent::Update => update::check(true),
@@ -477,12 +492,13 @@ impl State {
                     tray.notify("Update failed", "The download did not finish. Try again from the tray menu.");
                 }
             }
-            TrayEvent::ReduceMotion | TrayEvent::AdaptiveFrameRate | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips => {
+            TrayEvent::ReduceMotion | TrayEvent::AdaptiveFrameRate | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
                     TrayEvent::AutoUpdate => c.auto_update ^= true,
                     TrayEvent::HoverTips => c.hover_tips ^= true,
+                    TrayEvent::Notifications => (c.alert_permission, c.alert_finished) = [!(c.alert_permission || c.alert_finished); 2].into(),
                     TrayEvent::AdaptiveFrameRate => c.adaptive_frame_rate ^= true,
                     _ => c.alert_sound ^= true,
                 }
@@ -632,7 +648,7 @@ impl State {
         }
         self.scene.sync(&self.store);
         self.alert();
-        self.last_input = Instant::now();
+        self.window.request_redraw();
     }
 
     fn choose_folder(&mut self) {
@@ -641,6 +657,14 @@ impl State {
             self.shell.config.save();
         }
         (self.ui.input.down, self.dragging) = (false, false);
+    }
+
+    fn dropped(&mut self, path: &std::path::Path) {
+        if std::mem::take(&mut self.dropping) {
+            self.shell.drag_end(true);
+        }
+        self.window.focus_window();
+        self.key(Key::Text(ui::input::path_text(path)));
     }
 
     fn pointer(&mut self, p: Option<Vec2>) {
@@ -757,6 +781,12 @@ impl State {
             "await" => {}
             "text" => arg.chars().for_each(|c| self.key(Key::Text(c.into()))),
             "ctrl" => self.key(Key::Shortcut(arg.into())),
+            "hoverfile" => self.dropping = true,
+            "leavefile" => {
+                self.dropping = false;
+                self.shell.drag_end(false);
+            }
+            "dropfile" => self.dropped(std::path::Path::new(arg)),
             "click" => {
                 if let Some(a) = self.ui.access.iter().find(|a| a.label.contains(arg)) {
                     let target = node_id(&a.key);
@@ -811,6 +841,14 @@ impl State {
             self.poll();
         }
         self.step();
+        if self.dropping {
+            // winit reports no cursor while files are dragged over the window
+            let at = if self.scripted { self.cursor } else { platform::cursor_in(platform::hwnd(&self.window)) };
+            if !self.scripted {
+                self.pointer(at);
+            }
+            self.shell.drag_over(&mut self.ui, at);
+        }
         self.bend(dt);
         let ray = self.cursor_ray();
         self.scene.update(dt, ray);
@@ -917,7 +955,7 @@ impl ApplicationHandler<UserEvent> for App {
         });
         let scale = el.primary_monitor().map_or(1.0, |m| m.scale_factor() as f32);
         let still = config.reduced_motion.unwrap_or_else(platform::reduced_motion);
-        let splash = saved.or(centred).map(|at| splash::Splash::show(at, scale, still));
+        let splash = saved.or(centred).filter(|_| !self.args.hidden).map(|at| splash::Splash::show(at, scale, still));
         if let Some([x, y, w, h]) = saved.or(centred) {
             attrs = attrs.with_position(PhysicalPosition::new(x, y)).with_inner_size(PhysicalSize::new(w as u32, h as u32));
         }
@@ -970,17 +1008,27 @@ impl ApplicationHandler<UserEvent> for App {
             hold: 0,
             last_frame: now,
             last_input: now,
+            display_frame: Duration::ZERO,
             hidden: false,
+            dropping: false,
             stats: Stats::default(),
         });
         if let Some(s) = &mut self.state {
-            if s.shell.config.auto_update && std::env::args().len() == 1 {
-                update::check(false);
+            if Args::plain() {
+                platform::login_starts_hidden();
+                if s.shell.config.auto_update {
+                    update::check(false);
+                }
             }
             s.apply_settings();
+            s.track_window();
             s.frame(false);
-            s.window.set_visible(true);
-            s.window.focus_window();
+            if self.args.hidden && s.tray.is_some() {
+                s.hidden = true;
+            } else {
+                s.window.set_visible(true);
+                s.window.focus_window();
+            }
         }
         drop(splash);
     }
@@ -1047,10 +1095,12 @@ impl ApplicationHandler<UserEvent> for App {
                     _ => {}
                 }
             }
-            WindowEvent::DroppedFile(path) => {
-                s.window.focus_window();
-                s.key(Key::Text(ui::input::path_text(&path)));
+            WindowEvent::HoveredFile(_) => s.dropping = true,
+            WindowEvent::HoveredFileCancelled => {
+                s.dropping = false;
+                s.shell.drag_end(false);
             }
+            WindowEvent::DroppedFile(path) => s.dropped(&path),
             WindowEvent::Ime(Ime::Commit(text)) if s.shell.wants_keys() => s.ui.input.keys.push(Key::Text(text)),
             WindowEvent::RedrawRequested => s.frame(self.args.stats),
             _ => {}
@@ -1064,8 +1114,13 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let now = Instant::now();
-        let active = s.scene.animating() || now - s.last_input < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0;
-        let next = if active || !s.shell.config.adaptive_frame_rate { now } else { s.last_frame + AMBIENT_FRAME };
+        let active = now - s.last_input < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping;
+        let frame = match (active || !s.shell.config.adaptive_frame_rate, s.scene.animating()) {
+            (true, _) => s.display_frame,
+            (false, true) => ANIMATED_FRAME.max(s.display_frame),
+            (false, false) => AMBIENT_FRAME,
+        };
+        let next = s.last_frame + frame;
         if next <= now {
             s.window.request_redraw();
             el.set_control_flow(ControlFlow::Wait);
@@ -1076,11 +1131,12 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 fn main() {
-    if std::env::args().len() == 1 && platform::show_running_nova() {
+    let hidden = std::env::args().any(|a| a == "--hidden");
+    if Args::plain() && platform::nova_is_running(!hidden) {
         return;
     }
     platform::end_children_with_nova();
-    if std::env::args().len() > 1 {
+    if !Args::plain() {
         platform::attach_console();
     }
     if std::env::args().nth(1).as_deref() == Some("--agents") {

@@ -2,6 +2,8 @@ use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{
@@ -20,7 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIcon, CreatePopupMenu, FindWindowW, MF_CHECKED, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
     FlashWindowEx, GetCursorPos, GetSystemMetrics, HICON, MF_GRAYED, MF_SEPARATOR, MF_STRING,
     PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WNDCLASSW, WS_OVERLAPPED,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WNDCLASSW, WS_OVERLAPPED,
 };
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -28,6 +30,8 @@ use winit::window::Window;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TrayEvent {
     Show,
+    Toggle,
+    Notifications,
     Quit,
     ReduceMotion,
     AdaptiveFrameRate,
@@ -51,6 +55,8 @@ const UPDATE: i32 = 6;
 const AUTO_UPDATE_ITEM: i32 = 7;
 const LOGIN: i32 = 8;
 const TIPS_ITEM: i32 = 9;
+const NOTIFY_ITEM: i32 = 10;
+pub const HOTKEY: &str = "Ctrl+Alt+N";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const TRAY_CLASS: &str = "NovaTray";
 
@@ -59,6 +65,7 @@ pub static ADAPTIVE: AtomicBool = AtomicBool::new(true);
 pub static SOUND: AtomicBool = AtomicBool::new(true);
 pub static AUTO_UPDATE: AtomicBool = AtomicBool::new(true);
 pub static TIPS: AtomicBool = AtomicBool::new(true);
+pub static NOTIFY: AtomicBool = AtomicBool::new(true);
 
 type Sink = Box<dyn Fn(TrayEvent) + Send + Sync>;
 static SINK: OnceLock<Sink> = OnceLock::new();
@@ -137,20 +144,43 @@ fn toggle_launch_at_login() {
         if launches_at_login() {
             RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr());
         } else if let Ok(exe) = std::env::current_exe() {
-            let command = wide(&format!("\"{}\"", exe.display()));
-            RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), REG_SZ, command.as_ptr() as _, (command.len() * 2) as u32);
+            set_login_command(&format!("\"{}\" --hidden", exe.display()));
         }
     }
 }
 
-pub fn show_running_nova() -> bool {
+fn set_login_command(command: &str) {
+    let (key, value, command) = (wide(RUN_KEY), wide("Nova"), wide(command));
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), REG_SZ, command.as_ptr() as _, (command.len() * 2) as u32) };
+}
+
+/// Launch at login set up by an older Nova opened the window; it now starts in the tray.
+pub fn login_starts_hidden() {
+    let (key, value) = (wide(RUN_KEY), wide("Nova"));
+    let (mut text, mut bytes) = ([0u16; 600], 1200u32);
+    let found = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, null_mut(), text.as_mut_ptr() as _, &mut bytes) == 0 };
+    let command = String::from_utf16_lossy(&text[..(bytes as usize / 2).min(600)]);
+    let command = command.trim_end_matches('\0');
+    if found && !command.is_empty() && !command.contains("--hidden") {
+        set_login_command(&format!("{command} --hidden"));
+    }
+}
+
+pub fn cursor_in(hwnd: HWND) -> Option<glam::Vec2> {
+    let mut p = POINT { x: 0, y: 0 };
+    let ok = unsafe { GetCursorPos(&mut p) != 0 && ScreenToClient(hwnd, &mut p) != 0 };
+    ok.then(|| glam::Vec2::new(p.x as f32, p.y as f32))
+}
+
+/// True when another Nova already runs; `show` brings its window up.
+pub fn nova_is_running(show: bool) -> bool {
     unsafe {
         CreateMutexW(null(), 0, wide("NovaSingleInstance").as_ptr());
         if GetLastError() != ERROR_ALREADY_EXISTS {
             return false;
         }
         let tray = FindWindowW(wide(TRAY_CLASS).as_ptr(), null());
-        !tray.is_null() && PostMessageW(tray, CALLBACK, 0, WM_LBUTTONUP as LPARAM) != 0
+        !show || (!tray.is_null() && PostMessageW(tray, CALLBACK, 0, WM_LBUTTONUP as LPARAM) != 0)
     }
 }
 
@@ -167,14 +197,14 @@ pub fn flash(hwnd: HWND) {
 // shortcut: the starburst is drawn here, embed the artwork as a second icon resource once it exists as a file
 fn star(size: usize) -> Vec<u8> {
     let half = size as f32 * 0.5;
-    let width = (0.8 / half).max(0.05);
+    let width = (1.0 / half).max(0.06);
     let mut bgra = Vec::with_capacity(size * size * 4);
     for i in 0..size * size {
         let (x, y) = (((i % size) as f32 + 0.5) / half - 1.0, ((i / size) as f32 + 0.5) / half - 1.0);
         let (r, angle) = ((x * x + y * y).sqrt(), y.atan2(x));
-        let mut glow = (-(r / 0.32).powi(2)).exp();
+        let mut glow = (-(r / 0.46).powi(2)).exp();
         for k in 0..16 {
-            let length = [1.15, 0.55, 0.8, 0.55][k % 4];
+            let length = [1.3, 0.8, 1.05, 0.8][k % 4];
             let across = r * (angle - k as f32 * std::f32::consts::TAU / 16.0).sin().abs();
             let along = r * (angle - k as f32 * std::f32::consts::TAU / 16.0).cos();
             let taper = (1.0 - along / length).clamp(0.0, 1.0);
@@ -238,10 +268,10 @@ pub fn send(e: TrayEvent) {
 unsafe fn menu(hwnd: HWND) {
     unsafe {
         let m = CreatePopupMenu();
-        AppendMenuW(m, MF_STRING, SHOW as usize, wide("Show Nova").as_ptr());
+        AppendMenuW(m, MF_STRING, SHOW as usize, wide(&format!("Show Nova\t{HOTKEY}")).as_ptr());
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         let load = |on: &AtomicBool| on.load(Ordering::Relaxed);
-        let toggles = [(load(&REDUCED), REDUCE, "Reduce motion"), (load(&ADAPTIVE), ADAPT, "Adaptive frame rate"), (load(&SOUND), SOUND_ITEM, "Alert sound"), (load(&TIPS), TIPS_ITEM, "Hover tooltips")];
+        let toggles = [(load(&REDUCED), REDUCE, "Reduce motion"), (load(&ADAPTIVE), ADAPT, "Adaptive frame rate"), (load(&NOTIFY), NOTIFY_ITEM, "Notifications"), (load(&SOUND), SOUND_ITEM, "Alert sound"), (load(&TIPS), TIPS_ITEM, "Hover tooltips")];
         let system = [(load(&AUTO_UPDATE), AUTO_UPDATE_ITEM, "Auto update"), (launches_at_login(), LOGIN, "Launch at login")];
         let tick = |m, (on, id, name): (bool, i32, &str)| AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { 0 }, id as usize, wide(name).as_ptr());
         toggles.into_iter().for_each(|t| _ = tick(m, t));
@@ -266,6 +296,7 @@ unsafe fn menu(hwnd: HWND) {
             UPDATE => send(TrayEvent::Update),
             AUTO_UPDATE_ITEM => send(TrayEvent::AutoUpdate),
             TIPS_ITEM => send(TrayEvent::HoverTips),
+            NOTIFY_ITEM => send(TrayEvent::Notifications),
             LOGIN => toggle_launch_at_login(),
             _ => {}
         }
@@ -280,6 +311,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             NIN_BALLOONUSERCLICK => send(TrayEvent::ToastClicked),
             _ => {}
         },
+        WM_HOTKEY => send(TrayEvent::Toggle),
         m if TASKBAR_CREATED.get() == Some(&m) => add(hwnd),
         _ => return unsafe { DefWindowProcW(hwnd, msg, w, l) },
     }
@@ -308,6 +340,7 @@ impl Tray {
                 return None;
             }
             add(hwnd);
+            RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'N' as u32);
             Some(Tray { hwnd })
         }
     }
