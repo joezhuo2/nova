@@ -1,0 +1,97 @@
+use super::{Quad, Ui};
+use crate::scene::render::pipeline;
+use glam::Vec2;
+use glyphon::{Cache, Resolution, TextAtlas, TextRenderer, Viewport};
+
+const MAX_QUADS: usize = 512;
+
+pub struct UiRenderer {
+    pipe: wgpu::RenderPipeline,
+    globals: wgpu::Buffer,
+    quads: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+    bind: Option<wgpu::BindGroup>,
+    count: u32,
+    viewport: Viewport,
+    atlas: TextAtlas,
+    text: TextRenderer,
+}
+
+impl UiRenderer {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let module = device.create_shader_module(wgpu::include_wgsl!("ui.wgsl"));
+        let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let pipe = pipeline(device, None, &module, "vs_quad", "fs_quad", format, blend);
+        let buffer = |label, size: usize, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size as u64,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let cache = Cache::new(device);
+        let mut atlas = TextAtlas::new(device, queue, &cache, format);
+        let text = TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
+        UiRenderer {
+            pipe,
+            globals: buffer("ui globals", 16, wgpu::BufferUsages::UNIFORM),
+            quads: buffer("ui quads", MAX_QUADS * size_of::<Quad>(), wgpu::BufferUsages::STORAGE),
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            bind: None,
+            count: 0,
+            viewport: Viewport::new(device, &cache),
+            atlas,
+            text,
+        }
+    }
+
+    pub fn set_backdrop(&mut self, device: &wgpu::Device, backdrop: &wgpu::TextureView) {
+        let resources = [
+            self.globals.as_entire_binding(),
+            self.quads.as_entire_binding(),
+            wgpu::BindingResource::TextureView(backdrop),
+            wgpu::BindingResource::Sampler(&self.sampler),
+        ];
+        let entries: Vec<_> = resources
+            .into_iter()
+            .enumerate()
+            .map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource })
+            .collect();
+        self.bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ui"),
+            layout: &self.pipe.get_bind_group_layout(0),
+            entries: &entries,
+        }));
+    }
+
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui, size: Vec2) {
+        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&[size.x, size.y, 0.0, 0.0]));
+        let quads = &ui.quads[..ui.quads.len().min(MAX_QUADS)];
+        self.count = quads.len() as u32;
+        if !quads.is_empty() {
+            queue.write_buffer(&self.quads, 0, bytemuck::cast_slice(quads));
+        }
+        self.viewport.update(queue, Resolution { width: size.x as u32, height: size.y as u32 });
+        let (fonts, swash, areas) = ui.text_areas();
+        if let Err(e) = self.text.prepare(device, queue, fonts, &mut self.atlas, &self.viewport, areas, swash) {
+            eprintln!("text prepare failed: {e}");
+        }
+    }
+
+    pub fn draw(&mut self, pass: &mut wgpu::RenderPass) {
+        if let (Some(bind), true) = (&self.bind, self.count > 0) {
+            pass.set_pipeline(&self.pipe);
+            pass.set_bind_group(0, bind, &[]);
+            pass.draw(0..6, 0..self.count);
+        }
+        if let Err(e) = self.text.render(&self.atlas, &self.viewport, pass) {
+            eprintln!("text render failed: {e}");
+        }
+        self.atlas.trim();
+    }
+}

@@ -3,35 +3,47 @@ mod config;
 mod scene;
 mod ui;
 
+use agents::driver::{Driver, Launch};
+use agents::{AgentEvent, Source, Status, Store};
+use config::Config;
 use glam::{Vec2, Vec3, Vec4Swizzles};
 use scene::Scene;
 use scene::render::Renderer;
+use serde_json::Value;
+use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use ui::bar::{Action, Shell};
+use ui::{Key, Ui};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::window::{Window, WindowId};
 
 const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 const INPUT_ACTIVE: Duration = Duration::from_millis(1500);
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 struct Args {
     strands: usize,
     working: bool,
     stats: bool,
+    script: VecDeque<String>,
 }
 
 impl Args {
     fn parse() -> Self {
-        let mut a = Args { strands: 30, working: true, stats: false };
+        let mut a = Args { strands: 0, working: true, stats: false, script: VecDeque::new() };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
             match arg.as_str() {
                 "--strands" => a.strands = it.next().and_then(|n| n.parse().ok()).unwrap_or(a.strands),
                 "--idle" => a.working = false,
                 "--stats" => a.stats = true,
+                "--script" => a.script = it.next().unwrap_or_default().split(';').map(Into::into).collect(),
                 _ => eprintln!("unknown argument {arg}"),
             }
         }
@@ -46,12 +58,26 @@ struct Stats {
     work: Duration,
 }
 
+type Line = (String, Option<Value>);
+
 struct State {
     window: Arc<Window>,
     renderer: Renderer,
     scene: Scene,
+    ui: Ui,
+    shell: Shell,
+    store: Store,
+    drivers: Vec<Driver>,
+    lines: (Sender<Line>, Receiver<Line>),
+    proxy: EventLoopProxy<()>,
     cursor: Option<Vec2>,
     dragging: bool,
+    press_at: Option<Vec2>,
+    last_press: Instant,
+    ime: bool,
+    script: VecDeque<String>,
+    scripted: bool,
+    hold: u32,
     last_frame: Instant,
     last_input: Instant,
     hidden: bool,
@@ -60,12 +86,17 @@ struct State {
 
 struct App {
     args: Args,
+    proxy: EventLoopProxy<()>,
     state: Option<State>,
 }
 
 impl State {
+    fn over_ui(&self) -> bool {
+        self.cursor.is_some_and(|p| self.ui.over_ui(p))
+    }
+
     fn cursor_ray(&self) -> Option<(Vec3, Vec3)> {
-        let c = self.cursor?;
+        let c = self.cursor.filter(|_| !self.over_ui())?;
         let size = self.renderer.size();
         let inv = self.scene.camera.view_proj(size.x / size.y).inverse();
         let ndc = Vec2::new(c.x / size.x * 2.0 - 1.0, 1.0 - c.y / size.y * 2.0);
@@ -76,13 +107,174 @@ impl State {
         Some((self.scene.camera.eye(), (unproject(1.0) - unproject(0.0)).normalize()))
     }
 
+    fn over_nucleus(&self, p: Vec2) -> bool {
+        let size = self.renderer.size();
+        let cam = &self.scene.camera;
+        let vp = cam.view_proj(size.x / size.y);
+        let project = |w: Vec3| {
+            let c = vp * w.extend(1.0);
+            Vec2::new((c.x / c.w * 0.5 + 0.5) * size.x, (0.5 - c.y / c.w * 0.5) * size.y)
+        };
+        let centre = project(Vec3::ZERO);
+        let radius = (project(cam.view().row(0).truncate() * 0.9) - centre).length();
+        (p - centre).length() <= radius.max(24.0 * self.window.scale_factor() as f32)
+    }
+
+    fn launch(&mut self, prompt: &str) {
+        let c = self.shell.config.clone();
+        let (tx, proxy) = (self.lines.0.clone(), self.proxy.clone());
+        let started = c.folder.clone().map_or_else(config::scratch_dir, Ok).and_then(|folder| {
+            let launch = Launch { folder, model: Some(c.model.clone()), effort: Some(c.effort.clone()), mode: Some(c.mode.clone()) };
+            let mut driver = Driver::spawn(&launch, move |id, line| {
+                let _ = tx.send((id.to_string(), line));
+                let _ = proxy.send_event(());
+            })?;
+            driver.prompt(prompt)?;
+            Ok((driver, launch.folder))
+        });
+        let (driver, folder) = match started {
+            Ok(started) => started,
+            Err(e) => {
+                self.shell.notice = Some(format!("Could not start claude: {e}"));
+                return;
+            }
+        };
+        let id = driver.id.clone();
+        self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder, model: c.model, mode: c.mode });
+        self.store.apply(&id, AgentEvent::Effort(c.effort));
+        self.store.apply(&id, AgentEvent::Title(prompt.chars().take(60).collect()));
+        self.store.apply(&id, AgentEvent::Status(Status::Working));
+        self.drivers.push(driver);
+        self.scene.sync(&self.store);
+    }
+
+    fn pump(&mut self) {
+        while let Ok((id, line)) = self.lines.1.try_recv() {
+            let Some(line) = line else {
+                self.store.apply(&id, AgentEvent::Exited);
+                self.drivers.retain(|d| d.id != id);
+                continue;
+            };
+            if let (Some(list), Some(agent)) = (line["slash_commands"].as_array(), self.store.get(&id)) {
+                let list: Vec<String> = list.iter().filter_map(|c| c.as_str().map(Into::into)).collect();
+                self.shell.commands.insert(agent.folder.clone(), list.clone());
+                self.shell.latest_commands = list;
+            }
+            self.store.apply_line(&id, &line);
+        }
+        self.scene.sync(&self.store);
+        self.last_input = Instant::now();
+    }
+
+    fn choose_folder(&mut self) {
+        if let Some(folder) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+            self.shell.config.set_folder(Some(folder));
+            self.shell.config.save();
+        }
+        (self.ui.input.down, self.dragging) = (false, false);
+    }
+
+    fn pointer(&mut self, p: Option<Vec2>) {
+        if let (true, Some(last), Some(p)) = (self.dragging, self.cursor, p) {
+            let d = p - last;
+            self.scene.camera.orbit(d.x, d.y);
+        }
+        (self.cursor, self.ui.input.cursor, self.ui.input.moved) = (p, p, true);
+        self.dragging &= p.is_some();
+    }
+
+    fn button(&mut self, pressed: bool) {
+        let free = !self.over_ui();
+        let now = Instant::now();
+        let i = &mut self.ui.input;
+        if pressed {
+            (i.down, i.pressed, i.double) = (true, true, now - self.last_press < DOUBLE_CLICK);
+            self.last_press = now;
+            self.dragging = free;
+            self.press_at = self.cursor.filter(|_| free && !self.shell.wants_keys());
+            return;
+        }
+        (i.down, self.dragging) = (false, false);
+        if let (Some(a), Some(p)) = (self.press_at.take(), self.cursor) {
+            if a.distance(p) < 5.0 && self.over_nucleus(p) {
+                self.shell.open_prompt(&mut self.ui, "");
+            }
+        }
+    }
+
+    fn wheel(&mut self, steps: f32) {
+        if self.over_ui() {
+            self.ui.input.scroll += steps;
+        } else {
+            self.scene.camera.zoom(steps);
+        }
+    }
+
+    fn step(&mut self) {
+        if self.hold > 0 {
+            self.hold -= 1;
+            return;
+        }
+        let Some(step) = self.script.pop_front() else { return };
+        let (op, arg) = step.split_once(':').unwrap_or((&step, ""));
+        let named = [NamedKey::Enter, NamedKey::Escape, NamedKey::Tab, NamedKey::ArrowDown, NamedKey::ArrowUp, NamedKey::Backspace];
+        match op {
+            "move" => {
+                let mut v = arg.split(',').filter_map(|v| v.parse().ok());
+                let p = Vec2::new(v.next().unwrap_or(0.5), v.next().unwrap_or(0.5));
+                self.pointer(Some(p * self.renderer.size()));
+            }
+            "down" => self.button(true),
+            "up" => self.button(false),
+            "wheel" => self.wheel(arg.parse().unwrap_or(0.0)),
+            "wait" => self.hold = arg.parse().unwrap_or(0),
+            "text" => arg.chars().for_each(|c| self.key(Key::Text(c.into()))),
+            "key" => match named.into_iter().find(|n| format!("{n:?}") == arg) {
+                Some(n) => self.key(Key::Named(n)),
+                None => eprintln!("unknown key {arg}"),
+            },
+            _ => eprintln!("unknown script step {step}"),
+        }
+    }
+
+    fn key(&mut self, key: Key) {
+        if self.shell.wants_keys() {
+            return self.ui.input.keys.push(key);
+        }
+        let cam = &mut self.scene.camera;
+        match key {
+            Key::Text(t) if t == "/" => self.shell.open_prompt(&mut self.ui, "/"),
+            Key::Text(t) if t == "+" || t == "=" => cam.zoom(1.0),
+            Key::Text(t) if t == "-" => cam.zoom(-1.0),
+            Key::Named(NamedKey::ArrowLeft) => cam.orbit(-40.0, 0.0),
+            Key::Named(NamedKey::ArrowRight) => cam.orbit(40.0, 0.0),
+            Key::Named(NamedKey::ArrowUp) => cam.orbit(0.0, -40.0),
+            Key::Named(NamedKey::ArrowDown) => cam.orbit(0.0, 40.0),
+            _ => {}
+        }
+    }
+
     fn frame(&mut self, report: bool) {
         let start = Instant::now();
         let dt = (start - self.last_frame).as_secs_f32().min(0.05);
         self.last_frame = start;
+        self.step();
         let ray = self.cursor_ray();
         self.scene.update(dt, ray);
-        let waited = self.renderer.render(&self.scene, self.window.scale_factor() as f32, self.cursor);
+        let scale = self.window.scale_factor() as f32;
+        self.ui.begin(self.renderer.size(), scale, dt);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        match self.shell.build(&mut self.ui, self.store.usage, now) {
+            Some(Action::Launch(prompt)) => self.launch(&prompt),
+            Some(Action::ChooseFolder) => self.choose_folder(),
+            None => {}
+        }
+        if self.ime != self.shell.prompt_open() {
+            self.ime = !self.ime;
+            self.window.set_ime_allowed(self.ime);
+        }
+        let waited = self.renderer.render(&self.scene, &mut self.ui, scale, self.cursor);
+        self.ui.end();
         if !report {
             return;
         }
@@ -109,13 +301,27 @@ impl ApplicationHandler for App {
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let scene = Scene::new(self.args.strands, self.args.working);
         let renderer = pollster::block_on(Renderer::new(window.clone(), &scene));
+        let mut ui = Ui::new();
+        let shell = Shell::new(&mut ui, Config::load());
         let now = Instant::now();
         self.state = Some(State {
             window,
             renderer,
             scene,
+            ui,
+            shell,
+            store: Store::default(),
+            drivers: Vec::new(),
+            lines: channel(),
+            proxy: self.proxy.clone(),
             cursor: None,
             dragging: false,
+            press_at: None,
+            last_press: now,
+            ime: false,
+            scripted: !self.args.script.is_empty(),
+            script: std::mem::take(&mut self.args.script),
+            hold: 0,
             last_frame: now,
             last_input: now,
             hidden: false,
@@ -123,8 +329,24 @@ impl ApplicationHandler for App {
         });
     }
 
+    fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
+        if let Some(s) = &mut self.state {
+            s.pump();
+        }
+    }
+
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(s) = &mut self.state else { return };
+        if !matches!(event, WindowEvent::RedrawRequested | WindowEvent::Resized(_) | WindowEvent::Occluded(_)) {
+            s.last_input = Instant::now();
+        }
+        let input = matches!(
+            event,
+            WindowEvent::CursorMoved { .. } | WindowEvent::CursorLeft { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::KeyboardInput { .. }
+        );
+        if input && s.scripted {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(size) => {
@@ -132,32 +354,25 @@ impl ApplicationHandler for App {
                 s.renderer.resize(size.width, size.height);
             }
             WindowEvent::Occluded(occluded) => s.hidden = occluded,
-            WindowEvent::CursorMoved { position, .. } => {
-                let p = Vec2::new(position.x as f32, position.y as f32);
-                if let (true, Some(last)) = (s.dragging, s.cursor) {
-                    let d = p - last;
-                    s.scene.camera.orbit(d.x, d.y);
+            WindowEvent::CursorMoved { position, .. } => s.pointer(Some(Vec2::new(position.x as f32, position.y as f32))),
+            WindowEvent::CursorLeft { .. } => s.pointer(None),
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => s.button(state == ElementState::Pressed),
+            WindowEvent::MouseWheel { delta, .. } => s.wheel(match delta {
+                MouseScrollDelta::LineDelta(_, y) => y,
+                MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
+            }),
+            WindowEvent::ModifiersChanged(m) => s.ui.input.mods = m.state(),
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                let mods = s.ui.input.mods;
+                match (&event.logical_key, &event.text) {
+                    (WinitKey::Character(c), _) if mods.control_key() && !mods.alt_key() => s.key(Key::Shortcut(c.to_lowercase())),
+                    (WinitKey::Named(NamedKey::Space), _) => s.key(Key::Text(" ".into())),
+                    (WinitKey::Named(n), _) => s.key(Key::Named(*n)),
+                    (_, Some(t)) => s.key(Key::Text(t.to_string())),
+                    _ => {}
                 }
-                s.cursor = Some(p);
-                s.last_input = Instant::now();
             }
-            WindowEvent::CursorLeft { .. } => {
-                s.cursor = None;
-                s.dragging = false;
-                s.last_input = Instant::now();
-            }
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                s.dragging = state == ElementState::Pressed;
-                s.last_input = Instant::now();
-            }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let steps = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
-                };
-                s.scene.camera.zoom(steps);
-                s.last_input = Instant::now();
-            }
+            WindowEvent::Ime(Ime::Commit(text)) if s.shell.wants_keys() => s.ui.input.keys.push(Key::Text(text)),
             WindowEvent::RedrawRequested => s.frame(self.args.stats),
             _ => {}
         }
@@ -170,7 +385,7 @@ impl ApplicationHandler for App {
             return;
         }
         let now = Instant::now();
-        let active = s.scene.animating() || now - s.last_input < INPUT_ACTIVE;
+        let active = s.scene.animating() || now - s.last_input < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0;
         let next = if active { now } else { s.last_frame + AMBIENT_FRAME };
         if next <= now {
             s.window.request_redraw();
@@ -185,7 +400,7 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--agents") {
         return agents::debug::run(std::env::args().skip(2));
     }
-    let el = EventLoop::new().expect("event loop");
-    let mut app = App { args: Args::parse(), state: None };
+    let el = EventLoop::with_user_event().build().expect("event loop");
+    let mut app = App { args: Args::parse(), proxy: el.create_proxy(), state: None };
     el.run_app(&mut app).expect("event loop failed");
 }

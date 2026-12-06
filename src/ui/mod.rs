@@ -1,0 +1,339 @@
+pub mod bar;
+pub mod input;
+pub mod render;
+
+use glam::Vec2;
+use glyphon::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, TextArea, TextBounds};
+use input::TextInput;
+use std::collections::HashMap;
+use winit::keyboard::{ModifiersState, NamedKey};
+
+pub const TEXT: [u8; 4] = [236, 238, 244, 255];
+pub const DIM: [u8; 4] = [236, 238, 244, 135];
+const GLASS: [f32; 4] = [0.012, 0.014, 0.022, 0.62];
+const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.28];
+const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
+const LINE: f32 = 1.3;
+const MENU_ROWS: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Font {
+    Text,
+    Icon,
+}
+
+pub fn attrs(font: Font) -> Attrs<'static> {
+    Attrs::new().family(Family::Name(match font {
+        Font::Text => "Segoe UI",
+        // shortcut: Windows 11 system icon font, bundle Phosphor when other platforms are built
+        Font::Icon => "Segoe Fluent Icons",
+    }))
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Rect { x, y, w, h }
+    }
+
+    pub fn contains(&self, p: Vec2) -> bool {
+        p.x >= self.x && p.x < self.x + self.w && p.y >= self.y && p.y < self.y + self.h
+    }
+
+    pub fn intersect(&self, o: &Rect) -> Rect {
+        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
+        let (r, b) = ((self.x + self.w).min(o.x + o.w), (self.y + self.h).min(o.y + o.h));
+        Rect::new(x, y, (r - x).max(0.0), (b - y).max(0.0))
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Key {
+    Named(NamedKey),
+    Shortcut(String),
+    Text(String),
+}
+
+#[derive(Default)]
+pub struct Input {
+    pub cursor: Option<Vec2>,
+    pub down: bool,
+    pub pressed: bool,
+    pub double: bool,
+    pub moved: bool,
+    pub scroll: f32,
+    pub keys: Vec<Key>,
+    pub mods: ModifiersState,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Quad {
+    rect: [f32; 4],
+    color: [f32; 4],
+    border: [f32; 4],
+    params: [f32; 4],
+}
+
+type TextKey = (String, u32, Font);
+
+struct Cached {
+    buffer: Buffer,
+    width: f32,
+    used: bool,
+}
+
+enum Src {
+    Label(TextKey),
+    Input(usize),
+}
+
+struct TextItem {
+    src: Src,
+    pos: Vec2,
+    clip: Rect,
+    color: [u8; 4],
+}
+
+#[derive(Default)]
+pub struct Menu {
+    pub sel: usize,
+    t: f32,
+    scroll: f32,
+    target: f32,
+}
+
+pub struct Ui {
+    pub input: Input,
+    pub size: Vec2,
+    pub scale: f32,
+    pub dt: f32,
+    pub inputs: Vec<TextInput>,
+    fonts: FontSystem,
+    swash: SwashCache,
+    cache: HashMap<TextKey, Cached>,
+    quads: Vec<Quad>,
+    texts: Vec<TextItem>,
+    hits: Vec<Rect>,
+}
+
+pub fn ease(value: &mut f32, target: f32, rate: f32, dt: f32) {
+    *value += (target - *value) * (1.0 - (-rate * dt).exp());
+}
+
+impl Ui {
+    pub fn new() -> Self {
+        Ui {
+            input: Input::default(),
+            size: Vec2::ONE,
+            scale: 1.0,
+            dt: 0.0,
+            inputs: Vec::new(),
+            fonts: FontSystem::new(),
+            swash: SwashCache::new(),
+            cache: HashMap::new(),
+            quads: Vec::new(),
+            texts: Vec::new(),
+            hits: Vec::new(),
+        }
+    }
+
+    pub fn begin(&mut self, size: Vec2, scale: f32, dt: f32) {
+        (self.size, self.scale, self.dt) = (size, scale, dt);
+        self.quads.clear();
+        self.texts.clear();
+        self.hits.clear();
+    }
+
+    pub fn end(&mut self) {
+        self.cache.retain(|_, c| std::mem::take(&mut c.used));
+        let i = &mut self.input;
+        (i.pressed, i.double, i.moved, i.scroll) = (false, false, false, 0.0);
+        i.keys.clear();
+    }
+
+    pub fn px(&self, logical: f32) -> f32 {
+        (logical * self.scale).round()
+    }
+
+    pub fn over_ui(&self, p: Vec2) -> bool {
+        self.hits.iter().any(|r| r.contains(p))
+    }
+
+    pub fn hovered(&self, rect: Rect) -> bool {
+        self.input.cursor.is_some_and(|p| rect.contains(p))
+    }
+
+    pub fn clicked(&self, rect: Rect) -> bool {
+        self.input.pressed && self.hovered(rect)
+    }
+
+    pub fn key(&mut self, named: NamedKey) -> bool {
+        let found = self.input.keys.iter().position(|k| *k == Key::Named(named));
+        found.map(|i| self.input.keys.remove(i)).is_some()
+    }
+
+    pub fn new_input(&mut self) -> usize {
+        self.inputs.push(TextInput::new(&mut self.fonts));
+        self.inputs.len() - 1
+    }
+
+    pub fn set_input(&mut self, input: usize, text: &str) {
+        self.inputs[input].set_text(&mut self.fonts, text);
+    }
+
+    fn cached(&mut self, text: &str, size: f32, font: Font) -> (TextKey, f32) {
+        let key = (text.to_string(), (size * 16.0) as u32, font);
+        let fonts = &mut self.fonts;
+        let c = self.cache.entry(key.clone()).or_insert_with(|| {
+            let mut buffer = Buffer::new(fonts, Metrics::new(size, (size * LINE).round()));
+            buffer.set_size(None, None);
+            buffer.set_text(text, &attrs(font), Shaping::Advanced, None);
+            buffer.shape_until_scroll(fonts, false);
+            let width = buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
+            Cached { buffer, width, used: true }
+        });
+        c.used = true;
+        (key, c.width)
+    }
+
+    pub fn measure(&mut self, text: &str, size: f32, font: Font) -> f32 {
+        self.cached(text, size, font).1
+    }
+
+    pub fn text(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], font: Font, clip: Option<Rect>) -> f32 {
+        let (key, width) = self.cached(text, size, font);
+        let clip = clip.unwrap_or(Rect::new(0.0, 0.0, self.size.x, self.size.y));
+        self.texts.push(TextItem { src: Src::Label(key), pos, clip, color });
+        width
+    }
+
+    pub fn text_in(&mut self, text: &str, row: Rect, size: f32, color: [u8; 4], font: Font, clip: Option<Rect>) -> f32 {
+        let y = row.y + (row.h - (size * LINE).round()) * 0.5;
+        self.text(text, Vec2::new(row.x, y), size, color, font, clip)
+    }
+
+    pub fn fill(&mut self, rect: Rect, radius: f32, color: [f32; 4]) {
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color, border: [0.0; 4], params: [radius, 0.0, 0.0, 1.0] });
+    }
+
+    pub fn panel(&mut self, rect: Rect, radius: f32, opacity: f32) {
+        let params = [radius, self.px(1.0), 1.0, opacity];
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: GLASS, border: BORDER, params });
+        self.hits.push(rect);
+    }
+
+    pub fn button(&mut self, rect: Rect) -> bool {
+        if self.hovered(rect) {
+            self.fill(rect, self.px(7.0), HOVER);
+        }
+        self.clicked(rect)
+    }
+
+    pub fn menu(&mut self, m: &mut Menu, anchor: Rect, above: bool, width: f32, items: &[String]) -> Option<usize> {
+        let (row, pad, size) = (self.px(30.0), self.px(6.0), self.px(13.0));
+        let shown = items.len().min(MENU_ROWS);
+        let h = shown as f32 * row + pad * 2.0;
+        ease(&mut m.t, 1.0, 20.0, self.dt);
+        let slide = (1.0 - m.t) * self.px(8.0);
+        let x = anchor.x.min(self.size.x - width - pad).max(pad);
+        let y = if above { anchor.y - self.px(8.0) - h + slide } else { anchor.y + anchor.h + self.px(8.0) - slide };
+        let panel = Rect::new(x, y, width, h);
+        let list = Rect::new(x, y + pad, width, h - pad * 2.0);
+        self.panel(panel, self.px(12.0), m.t);
+
+        let last = items.len().saturating_sub(1);
+        let before = m.sel.min(last);
+        m.sel = before;
+        if self.key(NamedKey::ArrowDown) {
+            m.sel = (m.sel + 1).min(last);
+        }
+        if self.key(NamedKey::ArrowUp) {
+            m.sel = m.sel.saturating_sub(1);
+        }
+        if m.sel != before || m.t < 0.5 {
+            m.target = m.target.clamp((m.sel + 1 - shown.min(m.sel + 1)) as f32 * row, m.sel as f32 * row);
+        }
+        let wheel = if self.hovered(panel) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
+        m.target = (m.target - wheel * row * 2.0).clamp(0.0, (items.len() - shown) as f32 * row);
+        ease(&mut m.scroll, m.target, 18.0, self.dt);
+
+        let mut picked = (!items.is_empty() && self.key(NamedKey::Enter)).then_some(m.sel);
+        let alpha = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * m.t) as u8];
+        for (i, item) in items.iter().enumerate() {
+            let r = Rect::new(x + pad, list.y + i as f32 * row - m.scroll, width - pad * 2.0, row);
+            let visible = r.intersect(&list);
+            if visible.h <= 0.0 {
+                continue;
+            }
+            if self.hovered(visible) {
+                if self.input.moved || wheel != 0.0 {
+                    m.sel = i;
+                }
+                if self.input.pressed {
+                    picked = Some(i);
+                }
+            }
+            if i == m.sel {
+                self.fill(visible, self.px(7.0), HOVER);
+            }
+            let label = Rect { x: r.x + self.px(10.0), ..r };
+            self.text_in(item, label, size, alpha(if i == m.sel { TEXT } else { DIM }), Font::Text, Some(visible));
+        }
+        picked
+    }
+
+    pub fn text_areas(&mut self) -> (&mut FontSystem, &mut SwashCache, Vec<TextArea<'_>>) {
+        let Ui { fonts, swash, texts, cache, inputs, .. } = self;
+        let areas = texts
+            .iter()
+            .filter_map(|t| {
+                let buffer = match &t.src {
+                    Src::Label(key) => &cache.get(key)?.buffer,
+                    Src::Input(i) => inputs[*i].buffer(),
+                };
+                let c = t.clip;
+                Some(TextArea {
+                    buffer,
+                    left: t.pos.x,
+                    top: t.pos.y,
+                    scale: 1.0,
+                    bounds: TextBounds { left: c.x as i32, top: c.y as i32, right: (c.x + c.w) as i32, bottom: (c.y + c.h) as i32 },
+                    default_color: Color::rgba(t.color[0], t.color[1], t.color[2], t.color[3]),
+                    custom_glyphs: &[],
+                })
+            })
+            .collect();
+        (fonts, swash, areas)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ease_reaches_target_without_overshoot() {
+        let mut v = 0.0;
+        for _ in 0..240 {
+            ease(&mut v, 1.0, 20.0, 1.0 / 60.0);
+            assert!(v <= 1.0);
+        }
+        assert!(v > 0.999);
+    }
+
+    #[test]
+    fn rect_intersection_clips_and_empties() {
+        let a = Rect::new(0.0, 0.0, 10.0, 10.0);
+        assert_eq!(a.intersect(&Rect::new(5.0, 5.0, 10.0, 10.0)), Rect::new(5.0, 5.0, 5.0, 5.0));
+        assert_eq!(a.intersect(&Rect::new(20.0, 0.0, 5.0, 5.0)).w, 0.0);
+        assert!(a.contains(Vec2::new(9.9, 0.0)) && !a.contains(Vec2::new(10.0, 0.0)));
+    }
+}

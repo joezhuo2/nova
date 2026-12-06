@@ -1,5 +1,7 @@
 use super::Scene;
 use super::strand::POINTS;
+use crate::ui::Ui;
+use crate::ui::render::UiRenderer;
 use glam::Vec2;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -73,9 +75,10 @@ pub struct Renderer {
     targets: Targets,
     scratch_points: Vec<[f32; 4]>,
     scratch_strands: Vec<StrandGpu>,
+    ui: UiRenderer,
 }
 
-fn pipeline(
+pub fn pipeline(
     device: &wgpu::Device,
     layout: Option<&wgpu::PipelineLayout>,
     module: &wgpu::ShaderModule,
@@ -130,6 +133,12 @@ fn pass<'e>(enc: &'e mut wgpu::CommandEncoder, view: &wgpu::TextureView, load: w
         occlusion_query_set: None,
         multiview_mask: None,
     })
+}
+
+impl Targets {
+    fn backdrop(&self) -> &wgpu::TextureView {
+        &self.mips[3.min(self.mips.len() - 1)]
+    }
 }
 
 impl Renderer {
@@ -244,6 +253,8 @@ impl Renderer {
         });
 
         let targets = Self::targets(&device, &config, &post_bgl, &composite, &sampler);
+        let mut ui = UiRenderer::new(&device, &queue, config.format);
+        ui.set_backdrop(&device, targets.backdrop());
         Renderer {
             surface,
             device,
@@ -268,6 +279,7 @@ impl Renderer {
             targets,
             scratch_points: Vec::new(),
             scratch_strands: Vec::new(),
+            ui,
         }
     }
 
@@ -325,6 +337,7 @@ impl Renderer {
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
         self.targets = Self::targets(&self.device, &self.config, &self.post_bgl, &self.composite, &self.sampler);
+        self.ui.set_backdrop(&self.device, self.targets.backdrop());
     }
 
     pub fn size(&self) -> Vec2 {
@@ -332,7 +345,7 @@ impl Renderer {
     }
 
     /// Returns the time spent waiting for the swap chain, so callers can report CPU work alone.
-    pub fn render(&mut self, scene: &Scene, scale: f32, cursor: Option<Vec2>) -> Duration {
+    pub fn render(&mut self, scene: &Scene, ui: &mut Ui, scale: f32, cursor: Option<Vec2>) -> Duration {
         let size = self.size();
         let vp = scene.camera.view_proj(size.x / size.y);
         let view = scene.camera.view();
@@ -344,7 +357,7 @@ impl Renderer {
             cam_up: up.extend(0.0).to_array(),
             viewport: [size.x, size.y, scale, scene.time],
             cursor: [c.x, c.y, cursor.is_some() as u32 as f32, 0.0],
-            misc: [scene.breath, 0.0, 0.0, 0.0],
+            misc: [scene.breath, scene.flare, scene.usage, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -375,6 +388,7 @@ impl Renderer {
             _ => return wait.elapsed(),
         };
         let waited = wait.elapsed();
+        self.ui.prepare(&self.device, &self.queue, ui, size);
         let out = frame.texture.create_view(&Default::default());
         let mut enc = self.device.create_command_encoder(&Default::default());
         let t = &self.targets;
@@ -410,6 +424,7 @@ impl Renderer {
             p.set_pipeline(&self.composite);
             p.set_bind_group(0, &t.composite, &[]);
             p.draw(0..3, 0..1);
+            self.ui.draw(&mut p);
         }
         self.queue.submit([enc.finish()]);
         self.queue.present(frame);

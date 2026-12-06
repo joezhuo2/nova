@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use super::strand::Strand;
 use super::{Rng, Scene, srgb};
 use crate::agents::{Status, Store};
@@ -33,7 +32,7 @@ pub fn folder_dir(folder: &Path) -> Vec3 {
 }
 
 impl Scene {
-    pub fn sync(&mut self, store: &crate::agents::Store) {
+    pub fn sync(&mut self, store: &Store) {
         for a in store.agents.iter().filter(|a| a.parent.is_none()) {
             if !self.strands.iter().any(|s| s.id == a.id) {
                 let h = hash_of(a.id.as_str());
