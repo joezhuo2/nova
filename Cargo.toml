@@ -2,8 +2,11 @@
 name = "nova"
 version = "0.1.0"
 edition = "2024"
+description = "Native visual client for Claude Code"
 
 [dependencies]
+accesskit = "0.23"
+accesskit_winit = { version = "0.31", default-features = false, features = ["rwh_06"] }
 arboard = { version = "3.7.0", default-features = false }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 glam = { version = "0.34.3", features = ["bytemuck"] }
@@ -13,4 +16,13 @@ rfd = "0.18.0"
 serde_json = "1"
 toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse", "display"] }
 wgpu = "30"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_System_Console", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security"] }
 winit = "0.30"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

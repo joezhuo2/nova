@@ -47,6 +47,8 @@ impl Driver {
         if let Some(from) = &launch.resume {
             cmd.args(["--resume", from, "--fork-session"]);
         }
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW: the release build has no console to share
         let mut child = cmd.current_dir(&launch.folder).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stdin = child.stdin.take().expect("piped stdin");
