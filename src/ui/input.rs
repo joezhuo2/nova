@@ -12,7 +12,7 @@ pub struct TextInput {
     dragging: bool,
 }
 
-fn clipboard() -> Option<arboard::Clipboard> {
+pub(super) fn clipboard() -> Option<arboard::Clipboard> {
     arboard::Clipboard::new().ok()
 }
 
@@ -60,6 +60,12 @@ impl TextInput {
         match key {
             Key::Text(t) => self.editor.insert_string(t, None),
             Key::Named(NamedKey::Enter) => self.editor.action(fonts, Action::Enter),
+            Key::Named(n @ (NamedKey::Backspace | NamedKey::Delete)) if ctrl => {
+                if self.editor.selection() == Selection::None {
+                    self.motion(fonts, if *n == NamedKey::Backspace { Motion::LeftWord } else { Motion::RightWord }, true);
+                }
+                self.editor.delete_selection();
+            }
             Key::Named(NamedKey::Backspace) => self.editor.action(fonts, Action::Backspace),
             Key::Named(NamedKey::Delete) => self.editor.action(fonts, Action::Delete),
             Key::Named(NamedKey::ArrowLeft) => self.motion(fonts, word(Motion::Left, Motion::LeftWord), shift),

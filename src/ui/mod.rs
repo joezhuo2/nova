@@ -4,7 +4,7 @@ pub mod inspect;
 pub mod render;
 
 use glam::Vec2;
-use glyphon::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, TextArea, TextBounds};
+use glyphon::{Attrs, Buffer, Color, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache, TextArea, TextBounds};
 use input::TextInput;
 use std::collections::HashMap;
 use winit::keyboard::{ModifiersState, NamedKey};
@@ -15,7 +15,8 @@ pub const AMBER: [u8; 4] = [255, 184, 77, 255];
 pub const RED: [u8; 4] = [255, 110, 98, 255];
 const GLASS: [f32; 4] = [0.03, 0.034, 0.045, 0.34];
 const CARD: [f32; 4] = [0.05, 0.05, 0.056, 0.62];
-const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.11];
+const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
+const SELECTED: [f32; 4] = [0.35, 0.55, 1.0, 0.35];
 const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
 pub const LINE: f32 = 1.3;
 const MENU_ROWS: usize = 8;
@@ -114,6 +115,13 @@ struct TextItem {
     color: [u8; 4],
 }
 
+struct Selection {
+    key: TextKey,
+    anchor: Cursor,
+    head: Cursor,
+    dragging: bool,
+}
+
 #[derive(Default)]
 pub struct Scroll {
     pos: f32,
@@ -134,7 +142,9 @@ pub struct Ui {
     pub size: Vec2,
     pub scale: f32,
     pub dt: f32,
+    pub time: f32,
     pub inputs: Vec<TextInput>,
+    selection: Option<Selection>,
     fonts: FontSystem,
     swash: SwashCache,
     cache: HashMap<TextKey, Cached>,
@@ -149,6 +159,20 @@ impl Menu {
     }
 }
 
+fn selected_text(buffer: &Buffer, a: (usize, usize), b: (usize, usize)) -> String {
+    let mut out = String::new();
+    for (i, l) in buffer.lines.iter().enumerate().skip(a.0).take(b.0 + 1 - a.0) {
+        let t = l.text();
+        let from = if i == a.0 { a.1.min(t.len()) } else { 0 };
+        let to = if i == b.0 { b.1.min(t.len()) } else { t.len() };
+        out.push_str(t.get(from..to).unwrap_or_default());
+        if i != b.0 {
+            out.push('\n');
+        }
+    }
+    out
+}
+
 pub fn ease(value: &mut f32, target: f32, rate: f32, dt: f32) {
     *value += (target - *value) * (1.0 - (-rate * dt).exp());
 }
@@ -160,7 +184,9 @@ impl Ui {
             size: Vec2::ONE,
             scale: 1.0,
             dt: 0.0,
+            time: 0.0,
             inputs: Vec::new(),
+            selection: None,
             fonts: FontSystem::new(),
             swash: SwashCache::new(),
             cache: HashMap::new(),
@@ -172,6 +198,10 @@ impl Ui {
 
     pub fn begin(&mut self, size: Vec2, scale: f32, dt: f32) {
         (self.size, self.scale, self.dt) = (size, scale, dt);
+        self.time += dt;
+        if self.input.pressed {
+            self.selection = None;
+        }
         self.quads.clear();
         self.texts.clear();
         self.hits.clear();
@@ -250,12 +280,64 @@ impl Ui {
         extent
     }
 
+    /// A label whose text can be selected by dragging and copied with Ctrl+C.
+    pub fn selectable(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], font: Font, wrap: f32, clip: Option<Rect>) -> Vec2 {
+        let (key, extent) = self.cached(text, size, font, wrap);
+        let clip = clip.unwrap_or(Rect::new(0.0, 0.0, self.size.x, self.size.y));
+        let area = Rect::new(pos.x, pos.y, extent.x.max(1.0), extent.y).intersect(&clip);
+        let buffer = &self.cache[&key].buffer;
+        if let Some(p) = self.input.cursor {
+            let hit = buffer.hit(p.x - pos.x, p.y - pos.y);
+            if self.input.pressed && area.contains(p) {
+                self.selection = hit.map(|c| Selection { key: key.clone(), anchor: c, head: c, dragging: true });
+            } else if let Some(s) = self.selection.as_mut().filter(|s| s.dragging && s.key == key) {
+                s.dragging = self.input.down;
+                s.head = hit.filter(|_| self.input.down).unwrap_or(s.head);
+            }
+        }
+        if let Some(s) = self.selection.as_ref().filter(|s| s.key == key && s.anchor != s.head) {
+            let at = |c: Cursor| (c.line, c.index);
+            let (a, b) = if at(s.anchor) <= at(s.head) { (s.anchor, s.head) } else { (s.head, s.anchor) };
+            let line = (size * LINE).round();
+            for run in buffer.layout_runs() {
+                for (x, w) in run.highlight(a, b) {
+                    let r = Rect::new(pos.x + x, pos.y + run.line_top, w, line).intersect(&clip);
+                    if r.w > 0.0 && r.h > 0.0 && run.line_i >= a.line && run.line_i <= b.line {
+                        self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], color: SELECTED, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0] });
+                    }
+                }
+            }
+            if let Some(i) = self.input.keys.iter().position(|k| *k == Key::Shortcut("c".into())) {
+                self.input.keys.remove(i);
+                let picked = selected_text(buffer, at(a), at(b));
+                if let Some(mut clip) = input::clipboard() {
+                    let _ = clip.set_text(picked);
+                }
+            }
+        }
+        self.texts.push(TextItem { src: Src::Label(key), pos, clip, color });
+        extent
+    }
+
+    /// Bands of `glow` sweeping left to right over a label that is already drawn.
+    pub fn ripple(&mut self, text: &str, pos: Vec2, size: f32, glow: [u8; 3], font: Font, wrap: f32, clip: Rect) {
+        let extent = self.cached(text, size, font, wrap).1;
+        let centre = pos.x + extent.x * (1.5 * (self.time * 0.5).fract() - 0.25);
+        for (width, alpha) in [(0.36, 80), (0.22, 150), (0.09, 255)] {
+            let half = extent.x.max(self.px(120.0)) * width * 0.5;
+            let band = Rect::new(centre - half, pos.y, half * 2.0, extent.y).intersect(&clip);
+            if band.w > 0.0 && band.h > 0.0 {
+                self.wrapped(text, pos, size, [glow[0], glow[1], glow[2], alpha], font, wrap, Some(band));
+            }
+        }
+    }
+
     /// Top of a list of `content` height inside `view`: wheel input eased, newest rows kept at the bottom.
     pub fn scroll(&mut self, s: &mut Scroll, view: Rect, content: f32) -> f32 {
         let wheel = if self.hovered(view) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
         let over = (content - view.h).max(0.0);
         s.target = (s.target + wheel * self.px(60.0)).clamp(0.0, over);
-        ease(&mut s.pos, s.target, 18.0, self.dt);
+        ease(&mut s.pos, s.target, 9.0, self.dt);
         if over == 0.0 { view.y } else { view.y + view.h - content + s.pos.min(over) }
     }
 
@@ -301,7 +383,7 @@ impl Ui {
         if h < 2.0 {
             return None;
         }
-        self.panel(panel, self.px(12.0), m.t.min(1.0));
+        self.panel(panel, self.px(9.0), m.t.min(1.0));
 
         let last = items.len().saturating_sub(1);
         let before = m.sel.min(last);
@@ -404,6 +486,25 @@ mod tests {
         assert!(!m.done());
         (0..60).for_each(|_| _ = frame(&mut ui, &mut m, Vec::new()));
         assert!(m.done());
+    }
+
+    #[test]
+    fn dragging_over_a_label_selects_its_text() {
+        let mut ui = Ui::new();
+        let draw = |ui: &mut Ui, x: f32, pressed: bool, down: bool| {
+            (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(Vec2::new(x, 108.0)), pressed, down);
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.selectable("hello world\nsecond line", Vec2::new(100.0, 100.0), 14.0, TEXT, Font::Text, 0.0, None)
+        };
+        let extent = draw(&mut ui, 100.0, true, true);
+        draw(&mut ui, 100.0 + extent.x + 20.0, false, true);
+        let s = ui.selection.as_ref().unwrap();
+        let picked = selected_text(&ui.cache[&s.key].buffer, (s.anchor.line, s.anchor.index), (s.head.line, s.head.index));
+        assert_eq!(picked, "hello world");
+        assert_eq!(selected_text(&ui.cache[&s.key].buffer, (0, 6), (1, 6)), "world\nsecond");
+        assert_eq!(ui.quads.len(), 1, "one highlight for the selected line");
+        draw(&mut ui, 5.0, true, true);
+        assert!(ui.selection.is_none(), "a press elsewhere clears it");
     }
 
     #[test]

@@ -26,10 +26,10 @@ impl Camera {
     }
 
     pub fn update(&mut self, dt: f32) {
-        let k = 1.0 - (-12.0 * dt).exp();
+        let k = 1.0 - (-4.5 * dt).exp();
         self.yaw += (self.target_yaw - self.yaw) * k;
         self.pitch += (self.target_pitch - self.pitch) * k;
-        self.dist += (self.target_dist - self.dist) * (1.0 - (-6.0 * dt).exp());
+        self.dist += (self.target_dist - self.dist) * (1.0 - (-3.5 * dt).exp());
     }
 
     pub fn settled(&self) -> bool {

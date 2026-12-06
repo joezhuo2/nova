@@ -61,6 +61,9 @@ pub struct Shell {
     expand_t: f32,
     tab: usize,
     scroll: Scroll,
+    offset: Vec2,
+    grab: Option<Vec2>,
+    handle: Rect,
     pick: Option<(Pick, Rect, Menu)>,
     complete: Menu,
     shown: Vec<String>,
@@ -120,6 +123,9 @@ impl Shell {
             expand_t: 0.0,
             tab: 0,
             scroll: Scroll::default(),
+            offset: Vec2::ZERO,
+            grab: None,
+            handle: Rect::default(),
             pick: None,
             complete: Menu::default(),
             shown: Vec::new(),
@@ -149,6 +155,7 @@ impl Shell {
         self.open_prompt(ui, "");
         self.aim = Some(id);
         (self.expanded, self.expand_t, self.tab, self.scroll) = (false, 0.0, 0, Scroll::default());
+        (self.grab, self.handle) = (None, Rect::default());
     }
 
     pub fn build(&mut self, ui: &mut Ui, v: View) -> Option<Action> {
@@ -164,7 +171,8 @@ impl Shell {
         self.card = None;
         self.bar(ui, v.store.usage, v.now);
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
-            let recent = self.config.recent.iter().map(|p| p.display().to_string());
+            let name = |p: &PathBuf| p.file_name().map_or(p.display().to_string(), |n| n.to_string_lossy().into_owned());
+            let recent = self.config.recent.iter().map(name);
             let labels = |c: &Choices| c.iter().map(|c| c.0.to_string()).collect();
             let items: Vec<String> = match kind {
                 Pick::Folder => ["Choose folder…".to_string(), "No folder".to_string()].into_iter().chain(recent).collect(),
@@ -232,7 +240,7 @@ impl Shell {
             .collect();
         let total = widths.iter().sum::<f32>() + gap * (segments.len() + 1) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
-        ui.panel(bar, ui.px(14.0), 1.0);
+        ui.panel(bar, ui.px(11.0), 1.0);
         if let Some(notice) = &self.notice {
             let w = ui.measure(notice, size, Font::Text);
             ui.text(notice, Vec2::new(((ui.size.x - w) * 0.5).round(), bar.y - ui.px(28.0)), size, [255, 150, 120, 255], Font::Text, None);
@@ -271,13 +279,27 @@ impl Shell {
         let lines = if blocked.is_some() { 1 } else { ui.inputs[self.prompt].lines().min(PROMPT_LINES) };
         ease(&mut self.open_t, 1.0, 20.0, ui.dt);
         ease(&mut self.expand_t, if self.expanded { 1.0 } else { 0.0 }, 20.0, ui.dt);
-        let input_y = (ui.size.y * 0.58).round();
+        let base_y = (ui.size.y * 0.58).round();
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(40.0));
-        let list = ui.px(240.0).min(input_y - ui.px(150.0)).max(0.0);
+        let list = ui.px(240.0).min(base_y - ui.px(150.0)).max(0.0);
         let history = ((tabs + list) * self.expand_t).round();
         let above = agent.map_or(0.0, |a| head + history + if a.pending_permission.is_some() { ask } else { 0.0 });
-        let rect = Rect::new(((ui.size.x - w) * 0.5).round(), input_y - above, w, above + lines as f32 * line + pad * 2.0);
-        ui.panel(rect, ui.px(16.0), self.open_t);
+        let height = above + lines as f32 * line + pad * 2.0;
+        let home = Vec2::new(((ui.size.x - w) * 0.5).round(), base_y - above);
+        let mut at = home;
+        if agent.is_some() {
+            match (self.grab, ui.input.cursor) {
+                (Some(grab), Some(p)) if ui.input.down => self.offset = p - grab,
+                (None, Some(p)) if ui.input.pressed && self.handle.contains(p) => self.grab = Some(p - self.offset),
+                (Some(_), _) if !ui.input.down => self.grab = None,
+                _ => {}
+            }
+            at = (home + self.offset).min(ui.size - Vec2::new(w, height)).max(Vec2::ZERO).round();
+            self.offset = at - home;
+        }
+        let rect = Rect::new(at.x, at.y, w, height);
+        let input_y = rect.y + above;
+        ui.panel(rect, ui.px(12.0), self.open_t);
 
         let (x, inner_w) = (rect.x + pad, rect.w - pad * 2.0);
         let mut action = None;
@@ -289,7 +311,13 @@ impl Shell {
             let status = a.status.label();
             let status_x = chevron.x - ui.px(10.0) - ui.measure(status, small, Font::Text);
             let title = Rect { x: x + dot + ui.px(8.0), w: status_x - ui.px(18.0) - x - dot, ..row };
-            ui.text_in(&inspect::short(&a.title, 90), title, ui.px(14.0), TEXT, Font::Title, Some(title));
+            let (shown, big) = (inspect::short(&a.title, 90), ui.px(14.0));
+            ui.text_in(&shown, title, big, TEXT, Font::Title, Some(title));
+            if a.status == crate::agents::Status::Working {
+                let y = title.y + (title.h - (big * LINE).round()) * 0.5;
+                ui.ripple(&shown, Vec2::new(title.x, y), big, inspect::GLOW, Font::Title, 0.0, title);
+            }
+            self.handle = Rect { w: chevron.x - x, ..row };
             ui.text_in(status, Rect { x: status_x, ..row }, small, inspect::status_color(a.status), Font::Text, None);
             if ui.button(chevron) {
                 self.expanded = !self.expanded;
@@ -409,6 +437,27 @@ mod tests {
         assert!(frame_with(&mut ui, &mut shell, Vec::new(), &store, true).is_none(), "the press plays first");
         let answer = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
         assert!(matches!(answer, Some(Action::Answer(id, true)) if id == "a"));
+    }
+
+    #[test]
+    fn dragging_the_header_moves_the_agent_panel() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        let grab = Vec2::new(shell.handle.x + 40.0, shell.handle.y + 10.0);
+        (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(grab), true, true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        ui.input.cursor = Some(grab + Vec2::new(-120.0, 60.0));
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert_eq!(shell.offset, Vec2::new(-120.0, 60.0));
+        assert!(shell.prompt_open());
+        ui.input.cursor = Some(Vec2::new(-5000.0, -5000.0));
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(shell.handle.x >= 0.0 && shell.handle.y >= 0.0, "the panel stays in the window");
     }
 
     #[test]

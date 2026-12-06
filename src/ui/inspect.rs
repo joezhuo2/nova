@@ -12,6 +12,7 @@ const ALLOW: [f32; 4] = [0.2, 0.75, 0.4, 0.28];
 const ALLOW_ICON: &str = "\u{E73E}";
 const DENY_ICON: &str = "\u{E711}";
 const BUBBLE: [f32; 4] = [0.11, 0.11, 0.12, 0.5];
+pub const GLOW: [u8; 3] = [255, 176, 96];
 const DENY: [f32; 4] = [1.0, 0.3, 0.25, 0.24];
 
 pub struct Tip {
@@ -70,6 +71,9 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>) {
             continue;
         }
         ui.text(&title, Vec2::new(rect.x, rect.y), size, [236, 238, 244, 200], Font::Text, None);
+        if t.status == Status::Working {
+            ui.ripple(&title, Vec2::new(rect.x, rect.y), size, GLOW, Font::Text, 0.0, rect);
+        }
         ui.text(status, Vec2::new(rect.x + tw + gap, rect.y), size, status_color(t.status), Font::Text, None);
         placed.push(rect);
     }
@@ -141,10 +145,11 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
     let w = widest.clamp(ui.px(if ask > 0.0 { 320.0 } else { 220.0 }), ui.px(400.0)) + pad * 2.0;
     let h = rows.len() as f32 * row + pad * 2.0 + ask;
     let rect = Rect::new(anchor.x.min(ui.size.x - w - pad).max(pad), anchor.y.min(ui.size.y - h - pad).max(pad), w, h);
-    ui.card(rect, ui.px(12.0), 1.0);
+    ui.card(rect, ui.px(9.0), 1.0);
     let inner = Rect::new(rect.x + pad, rect.y, w - pad * 2.0, h);
     for (i, (text, color)) in rows.iter().enumerate() {
-        ui.text_in(text, Rect::new(inner.x, rect.y + pad + i as f32 * row, inner.w, row), size, *color, font(i), Some(inner));
+        let y = rect.y + pad + i as f32 * row + (row - (size * LINE).round()) * 0.5;
+        ui.selectable(text, Vec2::new(inner.x, y), size, *color, font(i), 0.0, Some(inner));
     }
     let asked = Rect::new(inner.x, rect.y + h - pad - ask + ui.px(6.0), inner.w, ask - ui.px(6.0));
     (rect, a.pending_permission.as_ref().and_then(|p| permission(ui, p, asked, pressed)))
@@ -166,15 +171,20 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, view: Re
         return;
     }
     let pad = if tab == 0 { Vec2::new(ui.px(10.0), ui.px(7.0)) } else { Vec2::ZERO };
+    let working = tab == 0 && a.status == Status::Working;
+    let current = a.messages.iter().rev().find(|m| m.user).filter(|_| working).map(|m| m.text.as_str());
     let wrap = view.w - pad.x * 2.0;
     let heights: Vec<f32> = rows.iter().map(|(text, _)| ui.wrapped_height(text, size, wrap) + pad.y * 2.0 + gap).collect();
     let mut y = ui.scroll(scroll, view, heights.iter().sum());
     for ((text, color), h) in rows.iter().zip(heights) {
         if y + h > view.y && y < view.y + view.h {
             if tab == 0 {
-                ui.fill(Rect::new(view.x, y, view.w, h - gap).intersect(&view), ui.px(10.0), BUBBLE);
+                ui.fill(Rect::new(view.x, y, view.w, h - gap).intersect(&view), ui.px(8.0), BUBBLE);
             }
-            ui.wrapped(text, Vec2::new(view.x, y) + pad, size, *color, Font::Text, wrap, Some(view));
+            ui.selectable(text, Vec2::new(view.x, y) + pad, size, *color, Font::Text, wrap, Some(view));
+            if current == Some(text.as_ref()) {
+                ui.ripple(text, Vec2::new(view.x, y) + pad, size, [255, 255, 255], Font::Text, wrap, view);
+            }
         }
         y += h;
     }
@@ -241,7 +251,7 @@ mod tests {
     #[test]
     fn labels_hide_behind_nearer_ones_and_history_draws_every_tab() {
         let mut ui = ui_at(Vec2::ZERO, false);
-        let tip = |depth| Tip { pos: Vec2::new(300.0, 300.0), depth, title: "Fix the bar".into(), status: Status::Working };
+        let tip = |depth| Tip { pos: Vec2::new(300.0, 300.0), depth, title: "Fix the bar".into(), status: Status::Waiting };
         labels(&mut ui, vec![tip(9.0), tip(4.0)]);
         assert_eq!(ui.texts.len(), 2, "one title and one status, the farther label is hidden");
 

@@ -322,6 +322,7 @@ impl State {
             Key::Named(NamedKey::ArrowRight) => cam.orbit(40.0, 0.0),
             Key::Named(NamedKey::ArrowUp) => cam.orbit(0.0, -40.0),
             Key::Named(NamedKey::ArrowDown) => cam.orbit(0.0, 40.0),
+            copy @ Key::Shortcut(_) => self.ui.input.keys.push(copy),
             _ => {}
         }
     }
