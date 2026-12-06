@@ -112,6 +112,8 @@ pub fn permission(ui: &mut Ui, p: &Permission, row: Rect, pressed: Option<(bool,
     let ask = format!("Allow {} {}?", p.tool, short(&p.description, 60));
     let clip = Rect { w: allow.x - gap - row.x, ..row };
     ui.text_in(&ask, row, ui.px(13.0), AMBER, Font::Text, Some(clip));
+    ui.describe("allow", accesskit::Role::Button, format!("Allow {}", p.tool), allow);
+    ui.describe("deny", accesskit::Role::Button, format!("Deny {}", p.tool), deny);
     let press = |allow: bool| pressed.filter(|p| p.0 == allow).map(|p| p.1);
     let allowed = icon_button(ui, allow, ALLOW_ICON, ALLOW, press(true));
     let denied = icon_button(ui, deny, DENY_ICON, DENY, press(false));

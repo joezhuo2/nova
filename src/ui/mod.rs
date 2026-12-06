@@ -18,6 +18,7 @@ const CARD: [f32; 4] = [0.05, 0.05, 0.056, 0.62];
 const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
 const SELECTED: [f32; 4] = [0.35, 0.55, 1.0, 0.35];
 const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
+const RING: [f32; 4] = [1.0, 0.72, 0.45, 0.85];
 pub const LINE: f32 = 1.3;
 const MENU_ROWS: usize = 8;
 
@@ -72,6 +73,15 @@ pub enum Key {
     Named(NamedKey),
     Shortcut(String),
     Text(String),
+}
+
+/// One accessibility node, rebuilt every frame alongside the draw list.
+pub struct Access {
+    pub key: String,
+    pub role: accesskit::Role,
+    pub label: String,
+    pub value: Option<String>,
+    pub rect: Rect,
 }
 
 #[derive(Default)]
@@ -144,6 +154,7 @@ pub struct Ui {
     pub dt: f32,
     pub time: f32,
     pub inputs: Vec<TextInput>,
+    pub access: Vec<Access>,
     selection: Option<Selection>,
     fonts: FontSystem,
     swash: SwashCache,
@@ -186,6 +197,7 @@ impl Ui {
             dt: 0.0,
             time: 0.0,
             inputs: Vec::new(),
+            access: Vec::new(),
             selection: None,
             fonts: FontSystem::new(),
             swash: SwashCache::new(),
@@ -205,6 +217,15 @@ impl Ui {
         self.quads.clear();
         self.texts.clear();
         self.hits.clear();
+        self.access.clear();
+    }
+
+    pub fn describe(&mut self, key: impl Into<String>, role: accesskit::Role, label: impl Into<String>, rect: Rect) {
+        self.access.push(Access { key: key.into(), role, label: label.into(), value: None, rect });
+    }
+
+    pub fn ring(&mut self, rect: Rect, radius: f32) {
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [0.0; 4], border: RING, params: [radius, self.px(1.5), 0.0, 1.0] });
     }
 
     pub fn end(&mut self) {
@@ -419,6 +440,9 @@ impl Ui {
             }
             if i == m.sel {
                 self.fill(visible, self.px(7.0), HOVER);
+            }
+            if live {
+                self.describe(format!("menu:{i}:{item}"), accesskit::Role::MenuItem, item.clone(), visible);
             }
             let label = Rect { x: r.x + self.px(10.0), ..r };
             self.text_in(item, label, size, alpha(if i == m.sel { TEXT } else { DIM }), Font::Text, Some(visible));

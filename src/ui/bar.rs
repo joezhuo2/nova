@@ -1,5 +1,6 @@
 use super::inspect::{self, Tip};
-use super::{DIM, Font, HOVER, LINE, Menu, Rect, Scroll, TEXT, Ui, ease};
+use super::{DIM, Font, HOVER, Key, LINE, Menu, Rect, Scroll, TEXT, Ui, ease};
+use accesskit::Role;
 use crate::agents::{Source, Store, Usage, Window};
 use crate::config::Config;
 use crate::scene::live::model_color;
@@ -22,6 +23,12 @@ const CHEVRON_UP: &str = "\u{E70E}";
 const CHEVRON_DOWN: &str = "\u{E70D}";
 const PROMPT_LINES: usize = 6;
 const PRESS_SECONDS: f32 = 0.22;
+const MINIMIZE: &str = "\u{E921}";
+const MAXIMIZE: &str = "\u{E922}";
+const RESTORE: &str = "\u{E923}";
+const CLOSE: &str = "\u{E8BB}";
+const CLOSE_HOVER: [f32; 4] = [0.77, 0.17, 0.12, 0.9];
+const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Pick {
@@ -36,6 +43,9 @@ pub enum Action {
     Send(String, String),
     Answer(String, bool),
     ChooseFolder,
+    Minimize,
+    Maximize,
+    Close,
 }
 
 pub struct View<'a> {
@@ -45,6 +55,7 @@ pub struct View<'a> {
     pub live: &'a dyn Fn(&str) -> bool,
     pub tips: Vec<Tip>,
     pub folders: Vec<(Vec2, String)>,
+    pub maximized: bool,
 }
 
 pub struct Shell {
@@ -66,6 +77,7 @@ pub struct Shell {
     grab: Option<Vec2>,
     handle: Rect,
     pick: Option<(Pick, Rect, Menu)>,
+    focus: Option<usize>,
     complete: Menu,
     shown: Vec<String>,
 }
@@ -128,6 +140,7 @@ impl Shell {
             grab: None,
             handle: Rect::default(),
             pick: None,
+            focus: None,
             complete: Menu::default(),
             shown: Vec::new(),
         }
@@ -142,11 +155,22 @@ impl Shell {
     }
 
     pub fn wants_keys(&self) -> bool {
-        self.open || self.pick.as_ref().is_some_and(|p| !p.2.closing)
+        self.open || self.focus.is_some() || self.pick.as_ref().is_some_and(|p| !p.2.closing)
+    }
+
+    pub fn focus_bar(&mut self) {
+        self.focus = Some(0);
+    }
+
+    pub fn focus_key(&self) -> Option<String> {
+        if self.open {
+            return Some("prompt".into());
+        }
+        self.focus.map(|i| format!("bar:{i}"))
     }
 
     pub fn open_prompt(&mut self, ui: &mut Ui, text: &str) {
-        (self.open, self.open_t, self.pick, self.notice, self.aim) = (true, 0.0, None, None, None);
+        (self.open, self.open_t, self.pick, self.notice, self.aim, self.focus) = (true, 0.0, None, None, None, None);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
         ui.set_input(self.prompt, text);
         ui.input.pressed = false;
@@ -174,6 +198,7 @@ impl Shell {
             }
         }
         self.card = None;
+        action = self.chrome(ui, v.maximized).or(action);
         self.bar(ui, v.store.usage, v.now);
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
             let name = |p: &PathBuf| p.file_name().map_or(p.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -216,13 +241,61 @@ impl Shell {
             self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
         }
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
-            self.open = false;
+            (self.open, self.focus) = (false, None);
             if let Some(p) = &mut self.pick {
                 p.2.closing = true;
             }
         }
         inspect::labels(ui, v.tips, v.folders);
         action
+    }
+
+    fn chrome(&mut self, ui: &mut Ui, maximized: bool) -> Option<Action> {
+        let (w, h, size) = (ui.px(46.0), ui.px(32.0), ui.px(10.0));
+        let controls = [(MINIMIZE, "Minimise"), (if maximized { RESTORE } else { MAXIMIZE }, if maximized { "Restore" } else { "Maximise" }), (CLOSE, "Close to tray")];
+        let mut action = None;
+        for (i, (icon, name)) in controls.into_iter().enumerate() {
+            let r = Rect::new(ui.size.x - w * (3 - i) as f32, 0.0, w, h);
+            ui.hits.push(r);
+            let hovered = ui.hovered(r);
+            if hovered {
+                ui.fill(r, 0.0, if i == 2 { CLOSE_HOVER } else { HOVER });
+            }
+            let iw = ui.measure(icon, size, Font::Icon);
+            ui.text_in(icon, Rect { x: (r.x + (w - iw) * 0.5).round(), ..r }, size, if hovered { TEXT } else { DIM }, Font::Icon, None);
+            ui.describe(format!("chrome:{i}"), Role::Button, name, r);
+            if ui.clicked(r) {
+                action = Some([Action::Minimize, Action::Maximize, Action::Close].into_iter().nth(i)?);
+            }
+        }
+        action
+    }
+
+    fn bar_keys(&mut self, ui: &mut Ui, segs: &[Rect; 4]) {
+        let Some(f) = self.focus.filter(|_| self.pick.as_ref().is_none_or(|p| p.2.closing)) else { return };
+        if ui.key(NamedKey::Escape) || ui.key(NamedKey::F6) {
+            self.focus = None;
+            return;
+        }
+        let mut f = f;
+        if ui.key(NamedKey::ArrowLeft) {
+            f = f.saturating_sub(1);
+        }
+        if ui.key(NamedKey::ArrowRight) {
+            f = (f + 1).min(PICKS.len() - 1);
+        }
+        self.focus = Some(f);
+        let space = ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
+        if ui.key(NamedKey::Enter) || space {
+            let c = &self.config;
+            let index = match PICKS[f] {
+                Pick::Folder => 0,
+                Pick::Model => MODELS.iter().position(|m| m.1 == c.model).unwrap_or(0),
+                Pick::Effort => EFFORTS.iter().position(|m| m.1 == c.effort).unwrap_or(0),
+                Pick::Mode => MODES.iter().position(|m| m.1 == c.mode).unwrap_or(0),
+            };
+            self.pick = Some((PICKS[f], segs[f], Menu { sel: index, ..Menu::default() }));
+        }
     }
 
     fn bar(&mut self, ui: &mut Ui, usage: Option<Usage>, now: u64) {
@@ -251,9 +324,25 @@ impl Shell {
             ui.text(notice, Vec2::new(((ui.size.x - w) * 0.5).round(), bar.y - ui.px(28.0)), size, [255, 150, 120, 255], Font::Text, None);
         }
         let mut x = bar.x + gap;
+        let mut segs = [Rect::default(); 4];
         for ((pick, text, index), w) in segments.into_iter().zip(widths) {
             let seg = Rect::new(x, bar.y + gap, w, h - gap * 2.0);
             let mut tx = seg.x + pad;
+            let slot = pick.and_then(|k| PICKS.iter().position(|p| *p == k));
+            let name = match slot {
+                Some(i) => ["Folder", "Model", "Effort", "Permission mode"][i],
+                None => "Usage",
+            };
+            match slot {
+                Some(i) => {
+                    segs[i] = seg;
+                    ui.describe(format!("bar:{i}"), Role::Button, format!("{name}: {text}"), seg);
+                    if self.focus == Some(i) {
+                        ui.ring(seg, ui.px(7.0));
+                    }
+                }
+                None => ui.describe(format!("usage:{}", &text[..2]), Role::Label, text.clone(), seg),
+            }
             if let Some(kind) = pick {
                 if ui.button(seg) {
                     match &mut self.pick {
@@ -269,6 +358,7 @@ impl Shell {
             ui.text_in(&text, Rect { x: tx, ..seg }, size, if pick.is_some() { TEXT } else { DIM }, Font::Text, None);
             x += w + gap;
         }
+        self.bar_keys(ui, &segs);
     }
 
     fn prompt(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
@@ -407,6 +497,9 @@ impl Shell {
         if blocked.is_some() || text.is_empty() {
             ui.text(hint, Vec2::new(inner.x, inner.y), size, DIM, Font::Text, None);
         }
+        let access = ui.access.len();
+        ui.describe("prompt", if blocked.is_some() { Role::Label } else { Role::MultilineTextInput }, hint, inner);
+        ui.access[access].value = Some(text);
         match blocked {
             Some(_) => ui.input.keys.clear(),
             None => ui.input_field(self.prompt, inner, size),
@@ -424,7 +517,8 @@ mod tests {
     fn frame_with(ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>, store: &Store, live: bool) -> Option<Action> {
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         ui.input.keys = keys;
-        let action = shell.build(ui, View { store, now: 0, hover: None, live: &|_| live, tips: Vec::new(), folders: Vec::new() });
+        let view = View { store, now: 0, hover: None, live: &|_| live, tips: Vec::new(), folders: Vec::new(), maximized: false };
+        let action = shell.build(ui, view);
         ui.end();
         action
     }
