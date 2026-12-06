@@ -8,7 +8,8 @@ src/
   scene/     camera, strand simulation, stars, nucleus, picking
   ui/        glass panels, text, text input, lists, popups, bar, prompt bar, hover card
   platform/  window chrome, tray, toasts, taskbar flash, paths    (Windows first)
-  main.rs    winit event loop, app state, frame pacing
+  config.rs  defaults and recent folders in config.toml, scratch directories
+  main.rs    winit event loop, app state, agent launch, frame pacing
 ```
 
 ## Dependencies
@@ -23,10 +24,12 @@ src/
 | JSON | `serde_json` |
 | External sessions | one-second poll of the session registry and transcript tails, no watcher crate |
 | Folder dialog | `rfd` |
+| Clipboard | `arboard` (text only) |
+| Settings file | `toml` |
 | Tray | `tray-icon` |
 | Toasts, taskbar flash, job objects | `windows` |
 | Accessibility | `accesskit`, `accesskit_winit` |
-| Icons | Phosphor icon font, drawn through the text renderer |
+| Icons | Segoe Fluent Icons (Windows 11 system font) through the text renderer; Phosphor once other platforms are built |
 
 ## Agents
 
@@ -72,6 +75,14 @@ These flags exist in the installed CLI (2.1.337). Stdin stays open so further me
 
 A small immediate-mode kit, only the widgets Nova needs: panel (glass), label, icon button, text input, eased scrolling list, popup menu, tabs. Text input wraps `cosmic-text`'s editor and handles selection, clipboard and IME events from `winit`. Every widget also emits an AccessKit node, and all actions are reachable by keyboard.
 
+As built in M3 (`src/ui/`):
+
+- `mod.rs`: `Ui` holds the frame's input, the draw lists (rounded quads and text items), a cache of shaped labels and the text inputs. Widgets: `panel`, `button`, `text`, `menu` (popup list with eased open and eased scrolling, arrow keys, Enter, wheel).
+- `input.rs`: `TextInput` over the `cosmic-text` editor: selection by keyboard and mouse, word motion, clipboard, wrapping. IME text arrives as commits only; the preedit string is not drawn yet.
+- `render.rs` and `ui.wgsl`: one instanced pipeline for quads (rounded-box SDF, border highlight, glass fill sampled from bloom mip 3) and `glyphon` for text, both drawn in the composite pass. All quads draw before all text, so overlapping panels are not layered.
+- `bar.rs`: `Shell` builds the bottom bar, its pickers and the prompt bar from `Config`, and returns `Launch(prompt)` or `ChooseFolder` to `main.rs`. Slash commands come from each agent's init message, cached per folder, with the latest list as the fallback.
+- Tabs, tip labels, the hover card and AccessKit nodes are not built yet (M4 and M6).
+
 ## Frame pacing
 
 - Interaction or working agents: display refresh rate.
@@ -86,4 +97,5 @@ A small immediate-mode kit, only the widgets Nova needs: panel (glass), label, i
 
 - `agents/`: recorded stream and transcript fixtures replayed into the state model, asserting status, context %, file counts and subagent parenting.
 - `scene/`: picking and spring maths as plain unit tests.
-- Rendering and UI are checked by running the app.
+- `ui/`: prompt flow (typing, completion, Enter, Escape, outside click), usage text and easing as plain unit tests; they need fonts but no GPU.
+- Rendering and UI are checked by running the app. `nova --script "move:0.5,0.5;down;up;text:hello;key:Enter;wait:120"` feeds pointer and key steps one per frame (positions are fractions of the window) and ignores real input, so a run can be captured without touching the mouse. Synthetic Win32 messages do not work for this: posted key messages carry no text, and posted mouse moves are followed by a leave event.

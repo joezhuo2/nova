@@ -31,6 +31,8 @@ Text rendering and input, glass panels, popups, eased lists. Bottom bar with usa
 
 Exit: an agent can be launched in a chosen folder with a chosen model, effort and mode, entirely from the app. Decision gate: if the custom UI kit has overrun badly, switch the UI layer to egui here.
 
+Done. The custom kit is kept: it came to about 900 lines with tests on `glyphon` and held the frame cost of the bare scene. The native folder dialog was not exercised in the scripted check; recent folders were.
+
 ## M4. Inspect and talk
 
 Picking, hover card, tip labels, alert glow, pulse on tool calls, length from context, subagent branches. Strand click opens the aimed prompt bar with expandable Messages, Tool calls and Files. Permission requests answered from the card.
