@@ -1,4 +1,6 @@
-<h1 align="center">Nova</h1>
+<p align="center">
+  <img src="assets/banner.webp" alt="Nova">
+</p>
 
 <p align="center">
   <a href="https://github.com/joezhuo2/nova/releases/latest"><img src="https://img.shields.io/github/v/release/joezhuo2/nova?logo=github&color=orange" alt="release"></a>
@@ -31,8 +33,7 @@
 Get the latest installer from
 [Releases](https://github.com/joezhuo2/nova/releases/latest).
 
-- Run the installer.
-- Open Nova from the Start menu.
+- Run the installer, then open Nova from the Start menu.
 - Nova adds a tray icon.
 
 > [!NOTE]
@@ -40,46 +41,43 @@ Get the latest installer from
 
 ## What you see
 
-- Each agent is one strand leaving the nucleus.
-- Colour shows the model: Fable gold, Opus orange, Sonnet pale blue, Haiku ice white.
-- Grey means the model is unknown.
-- Length shows how much of the context window is used.
-- A bright pulse runs along the strand on each tool call.
-- The tip label shows a short title and a status.
-- Statuses are `working`, `waiting`, `needs permission`, `done` and `error`.
-- The tip glows amber when the agent needs you, and red on an error.
-- A subagent is a thinner strand branching off its parent.
-- Strands from the same project folder cluster together, with a faint label.
-- A finished strand dims and fades away after about 10 minutes.
-- The nucleus pulses with total activity.
-- The nucleus shifts toward red as the 5h limit fills.
-- The nucleus flares when you launch an agent.
-- Stars lens around the cursor, and strands bend away from it.
+- **Strands**: each agent is one strand leaving the nucleus. Colour shows the
+  model (Fable gold, Opus orange, Sonnet pale blue, Haiku ice white, grey if
+  unknown), and length shows how much of the context window is used.
+- **Activity**: a bright pulse runs along the strand on each tool call.
+- **Tip label**: a short title and a status: `working`, `waiting`,
+  `needs permission`, `done` or `error`. The tip glows amber when the agent
+  needs you, and red on an error.
+- **Grouping**: a subagent is a thinner strand branching off its parent.
+  Strands from the same project folder cluster together under a faint label.
+- **Lifetime**: a finished strand dims and fades away after about 10 minutes.
+- **Nucleus**: pulses with total activity, shifts toward red as the 5h limit
+  fills, and flares when you launch an agent.
+- **Cursor**: stars lens around it, and strands bend away from it.
 
 ## What you can do
 
 ### Launch agents
 
-- Click the nucleus to open the prompt bar, then press Enter to launch.
-- Press `/` to open the bar with slash command and skill autocomplete.
-- The bottom bar sets folder, model, effort and permission mode.
-- Pick a folder with the native folder dialog or the recent list.
-- With no folder, the agent runs in its own scratch directory.
-- Modes are Auto, Manual, Accept Edits and Plan.
+- Click the nucleus to open the prompt bar, then press Enter to launch. Press
+  `/` to open it with slash command and skill autocomplete.
+- The bottom bar sets folder, model, effort and permission mode (Auto, Manual,
+  Accept Edits or Plan).
+- Pick a folder with the native folder dialog or the recent list. With no
+  folder, the agent runs in its own scratch directory.
 
 ### Inspect and talk
 
-- Hover a strand for its card.
-- The card shows model, effort, folder, status, context and tokens.
-- It also shows duration, files changed with lines added and removed, and the last five steps.
-- Click a strand to send that agent a message.
-- Expand the bar for Messages, Tool calls and Files.
+- Hover a strand for its card: model, effort, folder, status, context, tokens,
+  duration, files changed with lines added and removed, and the last five steps.
 - Permission requests appear on the card with Allow and Deny.
+- Click a strand to send that agent a message. Expand the bar for Messages,
+  Tool calls and Files.
 
 ### External sessions
 
-- Claude Code sessions started in a terminal show up as strands.
-- They are read-only while they run.
+- Claude Code sessions started in a terminal show up as strands, read-only
+  while they run.
 - Once idle, send a message to resume one inside Nova.
 
 > [!NOTE]
@@ -87,15 +85,15 @@ Get the latest installer from
 
 ### Alerts
 
-- Windows toast and taskbar flash for `needs permission` and `finished`.
-- Click a toast to focus that strand.
+- Windows toast and taskbar flash for `needs permission` and `finished`. Click
+  a toast to focus that strand.
 - Turn each kind off in the settings file.
 
 ### Usage and tray
 
 - The bottom bar shows the 5h and 7d usage with time to reset.
-- Close hides Nova to the tray, and agents keep running.
-- Quit asks first if agents are running.
+- Close hides Nova to the tray, and agents keep running. Quit asks first if
+  agents are running.
 
 > [!TIP]
 > Usage numbers refresh while an agent launched from Nova is running.
@@ -151,22 +149,22 @@ nova --agents --prompt "list the files here" --cwd . --model sonnet --mode plan
 
 ## How it works
 
-- Each launched agent is a `claude` child process using stream-json.
-- Messages go in on stdin, events come out on stdout.
-- Permission requests come back on stdout and are answered on stdin.
-- Every child sits in one Windows job object, so none outlives Nova.
-- Nova reads Claude's session registry and transcripts once a second.
-- External sessions use the same event model as launched agents.
-- Rendering uses wgpu with HDR bloom and an adaptive frame rate.
-- The frame rate is about 15 fps when nothing moves.
-- Nothing is drawn while Nova is minimised or hidden.
+- **Launched agents**: each is a `claude` child process using stream-json.
+  Messages and permission answers go in on stdin; events and permission
+  requests come out on stdout.
+- **Lifetime**: every child sits in one Windows job object, so none outlives
+  Nova.
+- **External sessions**: Nova reads Claude's session registry and transcripts
+  once a second, using the same event model as launched agents.
+- **Rendering**: wgpu with HDR bloom and an adaptive frame rate, about 15 fps
+  when nothing moves and nothing at all while minimised or hidden.
 
 ## Privacy
 
-- Nova keeps no session data of its own.
-- On launch it rebuilds strands from Claude's transcripts.
-- Tokens are never logged or sent anywhere but Anthropic.
-- The session `.key` files are never read.
+- Nova keeps no session data of its own. On launch it rebuilds strands from
+  Claude's transcripts.
+- Tokens are never logged or sent anywhere but Anthropic, and the session
+  `.key` files are never read.
 - Settings live in `%APPDATA%/nova/config.toml`.
 
 ## Project layout
