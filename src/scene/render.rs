@@ -12,6 +12,7 @@ const MAX_STRANDS: usize = 256;
 const FILAMENTS: u32 = 7;
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const BLOOM_LEVELS: u32 = 6;
+const BLOOM_HEIGHT: u32 = 1200;
 const ADD: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
@@ -306,7 +307,8 @@ impl Renderer {
         };
         let hdr = texture("hdr", config.width, config.height, 1).create_view(&Default::default());
         let (bw, bh) = ((config.width / 2).max(1), (config.height / 2).max(1));
-        let levels = BLOOM_LEVELS.min(32 - bw.min(bh).leading_zeros());
+        let shorter = (BLOOM_HEIGHT / config.height.max(1)).checked_ilog2().unwrap_or(0);
+        let levels = BLOOM_LEVELS.saturating_sub(shorter).max(2).min(32 - bw.min(bh).leading_zeros());
         let bloom = texture("bloom", bw, bh, levels);
         let mips: Vec<_> = (0..levels)
             .map(|m| {
@@ -346,18 +348,17 @@ impl Renderer {
     }
 
     /// Returns the time spent waiting for the swap chain, so callers can report CPU work alone.
-    pub fn render(&mut self, scene: &Scene, ui: &mut Ui, scale: f32, cursor: Option<Vec2>) -> Duration {
+    pub fn render(&mut self, scene: &Scene, ui: &mut Ui, scale: f32, lens: (Vec2, f32)) -> Duration {
         let size = self.size();
         let vp = scene.camera.view_proj(size.x / size.y);
         let view = scene.camera.view();
         let (right, up) = (view.row(0).truncate(), view.row(1).truncate());
-        let c = cursor.unwrap_or(Vec2::splat(-1e4));
         let globals = Globals {
             view_proj: vp.to_cols_array_2d(),
             cam_right: right.extend(0.0).to_array(),
             cam_up: up.extend(0.0).to_array(),
             viewport: [size.x, size.y, scale, scene.time],
-            cursor: [c.x, c.y, cursor.is_some() as u32 as f32, 0.0],
+            cursor: [lens.0.x, lens.0.y, lens.1, 0.0],
             misc: [scene.breath, scene.flare, scene.usage, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -370,7 +371,7 @@ impl Renderer {
             let pulse = s.pulse.unwrap_or(-1.0);
             let intensity = if s.working { 1.0 } else { 0.7 };
             let thin = if s.branch.is_some() { 0.6 } else { 1.0 };
-            let blink = 0.55 + 0.45 * (scene.time * 5.0).sin();
+            let blink = if scene.reduced { 1.0 } else { 0.55 + 0.45 * (scene.time * 5.0).sin() };
             self.scratch_strands.push(StrandGpu {
                 color: s.color.extend(intensity * s.fade).to_array(),
                 params: [pulse, 1.4 * thin, (0.12 + 0.01 * s.length) * thin, s.seed],

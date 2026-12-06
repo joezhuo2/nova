@@ -55,6 +55,7 @@ pub struct Scene {
     pub breath: f32,
     pub flare: f32,
     pub usage: f32,
+    pub reduced: bool,
     rng: Rng,
 }
 
@@ -68,14 +69,15 @@ impl Scene {
             })
             .collect();
         let strands = fake::spawn(fake_strands, working, &mut rng);
-        Scene { camera: Camera::new(), strands, stars, time: 0.0, breath: 0.0, flare: 0.0, usage: 0.0, rng }
+        Scene { camera: Camera::new(), strands, stars, time: 0.0, breath: 0.0, flare: 0.0, usage: 0.0, reduced: false, rng }
     }
 
     pub fn update(&mut self, dt: f32, cursor_ray: Option<(Vec3, Vec3)>) {
-        self.time += dt;
+        let drift = if self.reduced { 0.0 } else { dt };
+        self.time += drift;
         self.camera.update(dt);
         let working = self.strands.iter().filter(|s| s.working).count().min(12) as f32;
-        self.breath += dt * (0.6 + 0.15 * working);
+        self.breath += drift * (0.6 + 0.15 * working);
         self.flare *= (-3.0 * dt).exp();
         fake::tick(&mut self.strands, dt, &mut self.rng);
         for i in 0..self.strands.len() {

@@ -1,6 +1,8 @@
 use glam::camera::rh;
 use glam::{Mat4, Vec2, Vec3};
 
+const ORBIT: f32 = 0.0035;
+
 pub struct Camera {
     yaw: f32,
     pitch: f32,
@@ -17,8 +19,8 @@ impl Camera {
     }
 
     pub fn orbit(&mut self, dx: f32, dy: f32) {
-        self.target_yaw -= dx * 0.006;
-        self.target_pitch = (self.target_pitch + dy * 0.006).clamp(-1.45, 1.45);
+        self.target_yaw -= dx * ORBIT;
+        self.target_pitch = (self.target_pitch + dy * ORBIT).clamp(-1.45, 1.45);
     }
 
     pub fn zoom(&mut self, steps: f32) {

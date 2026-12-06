@@ -3,7 +3,7 @@ struct Globals {
     cam_right: vec4<f32>,
     cam_up: vec4<f32>,
     viewport: vec4<f32>, // width px, height px, scale factor, time
-    cursor: vec4<f32>,   // x px, y px, inside window, unused
+    cursor: vec4<f32>,   // lens x px, y px, strength 0..1, unused
     misc: vec4<f32>,     // nucleus breath, flare, 5h usage, unused
 };
 
@@ -55,11 +55,11 @@ fn vs_star(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     }
     let scale = g.viewport.z;
     var lens = vec2<f32>(0.0);
-    if (g.cursor.z > 0.5) {
+    if (g.cursor.z > 0.001) {
         let d = to_px(clip) - g.cursor.xy;
         let dist = length(d);
         let r = 120.0 * scale;
-        lens = d / max(dist, 0.001) * (0.25 * r) * exp(-(dist * dist) / (r * r));
+        lens = d / max(dist, 0.001) * (0.25 * r * g.cursor.z) * exp(-(dist * dist) / (r * r));
     }
     let c = quad_corner(vi);
     let size = (0.7 + s.w * 1.1) * scale;

@@ -30,6 +30,10 @@ pub fn model_color(model: &str) -> Vec3 {
     })
 }
 
+fn token(c: [u8; 4]) -> Vec3 {
+    srgb(u32::from_be_bytes([0, c[0], c[1], c[2]]))
+}
+
 pub fn folder_dir(folder: &Path) -> Vec3 {
     Rng::new(hash_of(folder)).unit_vec()
 }
@@ -63,8 +67,8 @@ impl Scene {
                 s.working = a.status == Status::Working;
                 s.fade = a.fade(now).max(FADE_FLOOR);
                 s.alert = match a.status {
-                    Status::NeedsPermission => Some(srgb(0xFFB020)),
-                    Status::Error => Some(srgb(0xFF3B30)),
+                    Status::NeedsPermission => Some(token(crate::ui::AMBER)),
+                    Status::Error => Some(token(crate::ui::RED)),
                     _ => None,
                 };
                 if a.steps_total > s.steps_seen {
@@ -127,7 +131,7 @@ mod tests {
 
         store.apply("a", AgentEvent::Status(Status::Error));
         scene.sync(&store);
-        assert_eq!(scene.strands[0].alert, Some(srgb(0xFF3B30)));
+        assert_eq!(scene.strands[0].alert, Some(srgb(0xFF6E62)));
         assert!(scene.strands[0].fade > 0.99 && scene.strands[1].fade > 0.99);
 
         store.expire(SystemTime::now() + crate::agents::FADE);

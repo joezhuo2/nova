@@ -7,6 +7,7 @@ const MIN_LEN: f32 = 3.0;
 const MAX_LEN: f32 = 15.0;
 const PULSE_SECONDS: f32 = 0.9;
 const BRANCH_LENGTH: f32 = 0.45;
+const LENS: f32 = 0.1;
 
 pub struct Strand {
     pub id: String,
@@ -28,6 +29,7 @@ pub struct Strand {
     pub pts: [Vec3; POINTS],
     vel: [Vec3; POINTS],
     settling: bool,
+    side: Vec3,
 }
 
 pub fn length_for(context: f32) -> f32 {
@@ -58,6 +60,7 @@ impl Strand {
             pts: [Vec3::ZERO; POINTS],
             vel: [Vec3::ZERO; POINTS],
             settling: false,
+            side: Vec3::ZERO,
         };
         for i in 0..POINTS {
             s.pts[i] = s.rest(i, 0.0);
@@ -76,9 +79,17 @@ impl Strand {
         let goal = length_for(self.context) * if self.branch.is_some() { BRANCH_LENGTH } else { 1.0 };
         self.length += (goal - self.length) * (1.0 - (-3.0 * dt).exp());
         let mut max_err = 0.0f32;
+        let rest: [Vec3; POINTS] = std::array::from_fn(|i| self.rest(i, time));
+        let lens = ray.map(|(o, d)| rest.map(|r| offset(r, o, d)));
+        let near = lens.and_then(|l| l.into_iter().map(|(off, r)| (off, reach(off, r))).min_by(|a, b| a.1.total_cmp(&b.1)));
+        if let Some((off, u)) = near.filter(|n| n.1 < 1.0) {
+            if u > 0.1 || self.side == Vec3::ZERO {
+                self.side = off.normalize_or_zero();
+            }
+        }
         for i in 0..POINTS {
-            let r = self.rest(i, time);
-            let target = r + ray.map_or(Vec3::ZERO, |(o, d)| push(r, o, d));
+            let bulge = lens.map_or(0.0, |l| 0.5 * l[i].1 * (1.0 - reach(l[i].0, l[i].1).powi(2)).max(0.0).powi(2));
+            let target = rest[i] + self.side * bulge;
             spring(&mut self.pts[i], &mut self.vel[i], target, OMEGA, dt);
             max_err = max_err.max((self.pts[i] - target).length());
         }
@@ -108,19 +119,14 @@ pub fn spring(x: &mut Vec3, v: &mut Vec3, target: Vec3, w: f32, dt: f32) {
     *v = (*v - c * (w * dt)) * e;
 }
 
-pub fn push(p: Vec3, origin: Vec3, dir: Vec3) -> Vec3 {
+fn offset(p: Vec3, origin: Vec3, dir: Vec3) -> (Vec3, f32) {
     let w = p - origin;
     let along = w.dot(dir);
-    if along <= 0.0 {
-        return Vec3::ZERO;
-    }
-    let off = w - dir * along;
-    let d = off.length();
-    let radius = 0.07 * along;
-    if d >= radius || d < 1e-6 {
-        return Vec3::ZERO;
-    }
-    off / d * (0.5 * (radius - d) * (radius - d) / radius)
+    (w - dir * along, LENS * along)
+}
+
+fn reach(off: Vec3, radius: f32) -> f32 {
+    if radius > 0.0 { off.length() / radius } else { f32::MAX }
 }
 
 #[cfg(test)]
@@ -152,17 +158,19 @@ mod tests {
     }
 
     #[test]
-    fn push_moves_points_away_from_ray_and_keeps_order() {
-        let (o, d) = (Vec3::new(0.0, 0.0, 40.0), Vec3::NEG_Z);
-        assert_eq!(push(Vec3::new(5.0, 0.0, 0.0), o, d), Vec3::ZERO);
-        assert_eq!(push(Vec3::new(0.0, 0.0, 50.0), o, d), Vec3::ZERO);
-        let mut last = 0.0;
-        for k in 1..28 {
-            let p = Vec3::new(k as f32 * 0.1, 0.0, 0.0);
-            let moved = p + push(p, o, d);
-            assert!(moved.x > p.x);
-            assert!(moved.x >= last, "push folds points over at {k}");
-            last = moved.x;
-        }
+    fn cursor_bends_the_strand_to_one_side_without_a_kink() {
+        let mut s = Strand::new(Vec3::X, 0.0, Vec3::ONE, 0.5);
+        let mid = s.rest(POINTS / 2, 0.0);
+        let ray = (mid + Vec3::new(0.0, 0.05, 40.0), Vec3::NEG_Z);
+        let bend = |s: &Strand| (1..POINTS - 1).map(|i| (s.pts[i - 1] - 2.0 * s.pts[i] + s.pts[i + 1]).length()).fold(0.0, f32::max);
+        let straight = bend(&s);
+        (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, Some(ray)));
+        let moved = s.pts[POINTS / 2] - mid;
+        assert!(moved.length() > 1.0 && moved.y < 0.0, "the strand leaves the cursor: {moved}");
+        assert!(bend(&s) < straight + 0.08, "sharp bend: {} from {straight}", bend(&s));
+        let behind = offset(Vec3::new(0.0, 0.0, 50.0), ray.0, ray.1);
+        assert_eq!(reach(behind.0, behind.1), f32::MAX, "nothing behind the camera moves");
+        (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, None));
+        assert!((s.pts[POINTS / 2] - mid).length() < 0.01, "it springs back");
     }
 }
