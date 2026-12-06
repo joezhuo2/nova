@@ -63,6 +63,7 @@ pub struct Shell {
     scroll: Scroll,
     pick: Option<(Pick, Rect, Menu)>,
     complete: Menu,
+    shown: Vec<String>,
 }
 
 fn label(choices: &Choices, id: &str) -> String {
@@ -121,6 +122,7 @@ impl Shell {
             scroll: Scroll::default(),
             pick: None,
             complete: Menu::default(),
+            shown: Vec::new(),
         }
     }
 
@@ -133,12 +135,12 @@ impl Shell {
     }
 
     pub fn wants_keys(&self) -> bool {
-        self.open || self.pick.is_some()
+        self.open || self.pick.as_ref().is_some_and(|p| !p.2.closing)
     }
 
     pub fn open_prompt(&mut self, ui: &mut Ui, text: &str) {
         (self.open, self.open_t, self.pick, self.notice, self.aim) = (true, 0.0, None, None, None);
-        self.complete = Menu::default();
+        (self.complete, self.shown) = (Menu::default(), Vec::new());
         ui.set_input(self.prompt, text);
         ui.input.pressed = false;
     }
@@ -184,7 +186,11 @@ impl Shell {
                     Pick::Mode => self.config.mode = MODES[i].1.into(),
                 }
                 self.config.save();
-            } else if !ui.key(NamedKey::Escape) {
+                menu.closing = true;
+            } else if !menu.closing && ui.key(NamedKey::Escape) {
+                menu.closing = true;
+            }
+            if !menu.done() {
                 self.pick = Some((kind, anchor, menu));
             }
         }
@@ -197,7 +203,10 @@ impl Shell {
             self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
         }
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
-            (self.open, self.pick) = (false, None);
+            self.open = false;
+            if let Some(p) = &mut self.pick {
+                p.2.closing = true;
+            }
         }
         inspect::labels(ui, v.tips);
         action
@@ -234,8 +243,10 @@ impl Shell {
             let mut tx = seg.x + pad;
             if let Some(kind) = pick {
                 if ui.button(seg) {
-                    let open = self.pick.as_ref().is_some_and(|p| p.0 == kind);
-                    self.pick = (!open).then(|| (kind, seg, Menu { sel: index, ..Menu::default() }));
+                    match &mut self.pick {
+                        Some(p) if p.0 == kind => p.2.closing = !p.2.closing,
+                        _ => self.pick = Some((kind, seg, Menu { sel: index, ..Menu::default() })),
+                    }
                 }
                 if kind == Pick::Folder {
                     ui.text_in(FOLDER_ICON, Rect { x: tx, ..seg }, size, DIM, Font::Icon, None);
@@ -320,12 +331,23 @@ impl Shell {
         };
         let tab = ui.key(NamedKey::Tab);
         if !found.is_empty() {
+            self.complete.closing = false;
             let picked = ui.menu(&mut self.complete, rect, true, rect.w, &found);
             if let Some(i) = picked.or(tab.then_some(self.complete.sel)) {
                 ui.set_input(self.prompt, &format!("{} ", found[i]));
             }
-        } else if tab && agent.is_some() {
-            self.expanded = !self.expanded;
+            self.shown = found;
+        } else {
+            if tab && agent.is_some() {
+                self.expanded = !self.expanded;
+            }
+            if !self.shown.is_empty() {
+                self.complete.closing = true;
+                ui.menu(&mut self.complete, rect, true, rect.w, &self.shown);
+                if self.complete.done() {
+                    (self.complete, self.shown) = (Menu::default(), Vec::new());
+                }
+            }
         }
         if ui.key(NamedKey::Escape) {
             self.open = false;

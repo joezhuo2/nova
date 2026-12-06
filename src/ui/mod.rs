@@ -15,7 +15,7 @@ pub const AMBER: [u8; 4] = [255, 184, 77, 255];
 pub const RED: [u8; 4] = [255, 110, 98, 255];
 const GLASS: [f32; 4] = [0.03, 0.034, 0.045, 0.34];
 const CARD: [f32; 4] = [0.05, 0.05, 0.056, 0.62];
-const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.28];
+const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.11];
 const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
 pub const LINE: f32 = 1.3;
 const MENU_ROWS: usize = 8;
@@ -123,6 +123,7 @@ pub struct Scroll {
 #[derive(Default)]
 pub struct Menu {
     pub sel: usize,
+    pub closing: bool,
     t: f32,
     scroll: f32,
     target: f32,
@@ -140,6 +141,12 @@ pub struct Ui {
     quads: Vec<Quad>,
     texts: Vec<TextItem>,
     hits: Vec<Rect>,
+}
+
+impl Menu {
+    pub fn done(&self) -> bool {
+        self.closing && self.t < 0.02
+    }
 }
 
 pub fn ease(value: &mut f32, target: f32, rate: f32, dt: f32) {
@@ -279,43 +286,48 @@ impl Ui {
         self.clicked(rect)
     }
 
+    /// A closing menu shrinks back to its anchor and takes no input; drop it once `Menu::done`.
     pub fn menu(&mut self, m: &mut Menu, anchor: Rect, above: bool, width: f32, items: &[String]) -> Option<usize> {
         let (row, pad, size) = (self.px(30.0), self.px(6.0), self.px(13.0));
         let shown = items.len().min(MENU_ROWS);
-        let h = shown as f32 * row + pad * 2.0;
-        ease(&mut m.t, 1.0, 20.0, self.dt);
-        let slide = (1.0 - m.t) * self.px(8.0);
+        let full = shown as f32 * row + pad * 2.0;
+        let live = !m.closing;
+        ease(&mut m.t, if live { 1.0 } else { 0.0 }, 20.0, self.dt);
+        let h = (full * m.t).round();
         let x = anchor.x.min(self.size.x - width - pad).max(pad);
-        let y = if above { anchor.y - self.px(8.0) - h + slide } else { anchor.y + anchor.h + self.px(8.0) - slide };
-        let panel = Rect::new(x, y, width, h);
-        let list = Rect::new(x, y + pad, width, h - pad * 2.0);
-        self.panel(panel, self.px(12.0), m.t);
+        let top = if above { anchor.y - self.px(8.0) - full } else { anchor.y + anchor.h + self.px(8.0) };
+        let panel = Rect::new(x, if above { top + full - h } else { top }, width, h);
+        let list = Rect::new(x, top + pad, width, full - pad * 2.0).intersect(&panel);
+        if h < 2.0 {
+            return None;
+        }
+        self.panel(panel, self.px(12.0), m.t.min(1.0));
 
         let last = items.len().saturating_sub(1);
         let before = m.sel.min(last);
         m.sel = before;
-        if self.key(NamedKey::ArrowDown) {
+        if live && self.key(NamedKey::ArrowDown) {
             m.sel = (m.sel + 1).min(last);
         }
-        if self.key(NamedKey::ArrowUp) {
+        if live && self.key(NamedKey::ArrowUp) {
             m.sel = m.sel.saturating_sub(1);
         }
-        if m.sel != before || m.t < 0.5 {
+        if m.sel != before || (live && m.t < 0.5) {
             m.target = m.target.clamp((m.sel + 1 - shown.min(m.sel + 1)) as f32 * row, m.sel as f32 * row);
         }
-        let wheel = if self.hovered(panel) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
+        let wheel = if live && self.hovered(panel) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
         m.target = (m.target - wheel * row * 2.0).clamp(0.0, (items.len() - shown) as f32 * row);
         ease(&mut m.scroll, m.target, 18.0, self.dt);
 
-        let mut picked = (!items.is_empty() && self.key(NamedKey::Enter)).then_some(m.sel);
-        let alpha = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * m.t) as u8];
+        let mut picked = (live && !items.is_empty() && self.key(NamedKey::Enter)).then_some(m.sel);
+        let alpha = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * m.t.min(1.0)) as u8];
         for (i, item) in items.iter().enumerate() {
-            let r = Rect::new(x + pad, list.y + i as f32 * row - m.scroll, width - pad * 2.0, row);
+            let r = Rect::new(x + pad, top + pad + i as f32 * row - m.scroll, width - pad * 2.0, row);
             let visible = r.intersect(&list);
             if visible.h <= 0.0 {
                 continue;
             }
-            if self.hovered(visible) {
+            if live && self.hovered(visible) {
                 if self.input.moved || wheel != 0.0 {
                     m.sel = i;
                 }
@@ -369,6 +381,29 @@ mod tests {
             assert!(v <= 1.0);
         }
         assert!(v > 0.999);
+    }
+
+    #[test]
+    fn menu_grows_open_and_shrinks_closed_without_taking_input() {
+        let mut ui = Ui::new();
+        let mut m = Menu::default();
+        let items = ["one".to_string(), "two".to_string()];
+        let anchor = Rect::new(100.0, 300.0, 80.0, 30.0);
+        let frame = |ui: &mut Ui, m: &mut Menu, keys: Vec<Key>| {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.input.keys = keys;
+            let picked = ui.menu(m, anchor, true, 120.0, &items);
+            (picked, ui.hits.last().map_or(0.0, |r| r.h))
+        };
+        let (_, first) = frame(&mut ui, &mut m, Vec::new());
+        let open = (0..60).map(|_| frame(&mut ui, &mut m, Vec::new()).1).last().unwrap();
+        assert!(first < open && open == 72.0, "{first} then {open}");
+        assert_eq!(frame(&mut ui, &mut m, vec![Key::Named(NamedKey::Enter)]).0, Some(0));
+        m.closing = true;
+        assert_eq!(frame(&mut ui, &mut m, vec![Key::Named(NamedKey::Enter)]).0, None);
+        assert!(!m.done());
+        (0..60).for_each(|_| _ = frame(&mut ui, &mut m, Vec::new()));
+        assert!(m.done());
     }
 
     #[test]
