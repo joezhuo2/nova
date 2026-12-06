@@ -19,9 +19,9 @@ src/
 | GPU | `wgpu` |
 | Maths | `glam` |
 | Text shaping, rendering and editing | `glyphon` (`cosmic-text`) |
-| Async processes and files | `tokio` |
-| JSON | `serde`, `serde_json` |
-| File watching | `notify` |
+| Child processes | `std::process`, one reader thread per agent |
+| JSON | `serde_json` |
+| External sessions | one-second poll of the session registry and transcript tails, no watcher crate |
 | Folder dialog | `rfd` |
 | Tray | `tray-icon` |
 | Toasts, taskbar flash, job objects | `windows` |
@@ -45,13 +45,14 @@ These flags exist in the installed CLI (2.1.337). Stdin stays open so further me
 
 **Subagents.** Stream messages from a subagent carry the parent's tool-use id; the parent's Agent tool call gives the description, type and model. On disk they are `~/.claude/projects/<slug>/<session>/subagents/agent-<id>.jsonl` with a `.meta.json` holding `agentType`, `description`, `toolUseId` and `spawnDepth` (seen on this machine).
 
-**External sessions.** `notify` watches `~/.claude/projects/`. New lines in `<session>.jsonl` are parsed with the same event mapping. A session whose file has been written recently is `working`; one that ended its turn and has been quiet is `idle`. Session ids Nova spawned are skipped so nothing shows twice. Resuming an idle external session runs `claude -p --resume <id> --fork-session ...`, which leaves the original transcript untouched.
+**External sessions.** Once a second Nova reads the live-session registry `~/.claude/sessions/<pid>.json` (never the `.key` files), drops entries whose pid is gone, and tails each live session's `<session>.jsonl` and its `subagents/` files from the last read offset. New lines are parsed with the same event mapping. The registry's `busy` or `idle` sets the status and its `name` the title. Headless sessions that are not in the registry are picked up in M5. Session ids Nova spawned are skipped so nothing shows twice. Resuming an idle external session runs `claude -p --resume <id> --fork-session ...`, which leaves the original transcript untouched.
 
 **Per-strand numbers.**
-- Context %: input plus cache tokens of the latest assistant message, over the model's window.
+- Context %: input plus cache tokens of the latest assistant message, over the model's window. The window comes from the turn result (`modelUsage.<model>.contextWindow`); transcripts never state it, so external sessions assume 200k until the context outgrows that.
 - Files and lines: from Edit and Write tool calls and their results.
 - Steps: the last tool calls, each as tool name plus its main argument.
-- Tokens and duration: from the turn result message.
+- Tokens: summed per assistant message, so live streams and transcripts count the same way; a stream reports output tokens early, so spawned agents read slightly low. Duration: from the turn result message.
+- Debug: `nova --agents [--prompt <text> --cwd <dir> --model <m> --effort <e> --mode <m>]` prints live agent state with no window.
 
 **Usage (5h and 7d).** Source chosen in M0, tried in this order: rate-limit events in the stream output; a status line hook that writes its input JSON to a file Nova reads; the OAuth usage endpoint using the local Claude credentials. Whichever is used, the token is never logged or sent anywhere but Anthropic.
 
