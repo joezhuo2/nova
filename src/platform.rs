@@ -35,6 +35,7 @@ pub enum TrayEvent {
     ToastClicked,
     Update,
     AutoUpdate,
+    HoverTips,
     Checked { manual: bool, ok: bool },
     Downloaded(bool),
 }
@@ -49,6 +50,7 @@ const SOUND_ITEM: i32 = 5;
 const UPDATE: i32 = 6;
 const AUTO_UPDATE_ITEM: i32 = 7;
 const LOGIN: i32 = 8;
+const TIPS_ITEM: i32 = 9;
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const TRAY_CLASS: &str = "NovaTray";
 
@@ -56,6 +58,7 @@ pub static REDUCED: AtomicBool = AtomicBool::new(false);
 pub static ADAPTIVE: AtomicBool = AtomicBool::new(true);
 pub static SOUND: AtomicBool = AtomicBool::new(true);
 pub static AUTO_UPDATE: AtomicBool = AtomicBool::new(true);
+pub static TIPS: AtomicBool = AtomicBool::new(true);
 
 type Sink = Box<dyn Fn(TrayEvent) + Send + Sync>;
 static SINK: OnceLock<Sink> = OnceLock::new();
@@ -238,7 +241,7 @@ unsafe fn menu(hwnd: HWND) {
         AppendMenuW(m, MF_STRING, SHOW as usize, wide("Show Nova").as_ptr());
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         let load = |on: &AtomicBool| on.load(Ordering::Relaxed);
-        let toggles = [(load(&REDUCED), REDUCE, "Reduce motion"), (load(&ADAPTIVE), ADAPT, "Adaptive frame rate"), (load(&SOUND), SOUND_ITEM, "Alert sound")];
+        let toggles = [(load(&REDUCED), REDUCE, "Reduce motion"), (load(&ADAPTIVE), ADAPT, "Adaptive frame rate"), (load(&SOUND), SOUND_ITEM, "Alert sound"), (load(&TIPS), TIPS_ITEM, "Hover tooltips")];
         let system = [(load(&AUTO_UPDATE), AUTO_UPDATE_ITEM, "Auto update"), (launches_at_login(), LOGIN, "Launch at login")];
         let tick = |m, (on, id, name): (bool, i32, &str)| AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { 0 }, id as usize, wide(name).as_ptr());
         toggles.into_iter().for_each(|t| _ = tick(m, t));
@@ -262,6 +265,7 @@ unsafe fn menu(hwnd: HWND) {
             SOUND_ITEM => send(TrayEvent::AlertSound),
             UPDATE => send(TrayEvent::Update),
             AUTO_UPDATE_ITEM => send(TrayEvent::AutoUpdate),
+            TIPS_ITEM => send(TrayEvent::HoverTips),
             LOGIN => toggle_launch_at_login(),
             _ => {}
         }

@@ -66,6 +66,7 @@ pub struct Shell {
     pub latest_commands: Vec<String>,
     pub notice: Option<String>,
     pub card: Option<Rect>,
+    pub resize: Vec2,
     pressed: Option<(String, bool, f32)>,
     panels: Vec<Panel>,
     spare: Vec<usize>,
@@ -74,6 +75,8 @@ pub struct Shell {
     focus: Option<usize>,
     complete: Menu,
     shown: Vec<String>,
+    queued: HashMap<String, String>,
+    labels: Vec<(Rect, String)>,
 }
 
 #[derive(Default)]
@@ -90,6 +93,8 @@ struct Panel {
     scroll: Scroll,
     offset: Vec2,
     grab: Option<Vec2>,
+    grow: Vec2,
+    resize: Option<(Vec2, Vec2, Vec2, Vec2)>,
     handle: Rect,
     rect: Rect,
 }
@@ -122,6 +127,10 @@ fn usage_text(name: &str, window: Option<Window>, now: u64) -> String {
     }
 }
 
+fn usage_color(window: Option<Window>) -> [u8; 4] {
+    inspect::level(window.map_or(0.0, |w| (w.used * 100.0).round() as f32), [60.0, 75.0, 90.0], DIM)
+}
+
 fn matches(commands: &[String], text: &str) -> Vec<String> {
     match text.strip_prefix('/') {
         Some(q) if !q.contains(char::is_whitespace) => {
@@ -152,6 +161,7 @@ impl Shell {
             latest_commands: Vec::new(),
             notice: None,
             card: None,
+            resize: Vec2::ZERO,
             pressed: None,
             panels: Vec::new(),
             spare: vec![ui.new_input()],
@@ -160,6 +170,8 @@ impl Shell {
             focus: None,
             complete: Menu::default(),
             shown: Vec::new(),
+            queued: HashMap::new(),
+            labels: Vec::new(),
         }
     }
 
@@ -237,7 +249,7 @@ impl Shell {
                 self.pressed = Some((id, allow, t));
             }
         }
-        self.card = None;
+        (self.card, self.resize) = (None, Vec2::ZERO);
         let (keep, gone): (Vec<Panel>, Vec<Panel>) = std::mem::take(&mut self.panels)
             .into_iter()
             .partition(|p| !(p.closing && p.open_t < 0.02) && p.aim.as_deref().is_none_or(|id| v.store.get(id).is_some()));
@@ -299,7 +311,7 @@ impl Shell {
                 self.pick = Some((kind, anchor, menu));
             }
         }
-        if let Some((a, anchor)) = v.hover.filter(|_| !self.open).and_then(|(id, at)| Some((v.store.get(id)?, at))) {
+        if let Some((a, anchor)) = v.hover.filter(|_| !self.open && self.config.hover_tips).and_then(|(id, at)| Some((v.store.get(id)?, at))) {
             let subagents = v.store.agents.iter().filter(|s| s.parent.as_deref() == Some(a.id.as_str())).count();
             let (rect, answer) = inspect::card(ui, a, subagents, anchor, self.pressing(&a.id));
             self.card = Some(rect);
@@ -332,8 +344,16 @@ impl Shell {
                 p.2.closing = true;
             }
         }
-        inspect::labels(ui, v.tips, v.folders);
+        let due = self.queued.keys().find(|id| v.store.get(id).is_none_or(|a| !a.busy())).cloned();
+        if let Some((id, text)) = due.filter(|_| action.is_none()).and_then(|id| self.queued.remove_entry(&id)) {
+            action = v.store.get(&id).map(|_| Action::Send(id, text));
+        }
+        self.labels = inspect::labels(ui, v.tips, v.folders);
         action
+    }
+
+    pub fn label_at(&self, p: Vec2) -> Option<String> {
+        self.labels.iter().find(|l| l.0.contains(p)).map(|l| l.1.clone())
     }
 
     fn chrome(&mut self, ui: &mut Ui, maximized: bool) -> Option<Action> {
@@ -397,6 +417,7 @@ impl Shell {
             (Some(Pick::Effort), label(EFFORTS, &c.effort), current(EFFORTS, &c.effort)),
             (Some(Pick::Mode), label(MODES, &c.mode), current(MODES, &c.mode)),
         ];
+        let tones = [usage_color(usage.map(|u| u.five_hour)), usage_color(usage.map(|u| u.seven_day)), TEXT, TEXT, TEXT, TEXT];
         let icon = ui.measure(FOLDER_ICON, size, Font::Icon) + ui.px(7.0);
         let widths: Vec<f32> = segments
             .iter()
@@ -413,7 +434,7 @@ impl Shell {
         }
         let mut x = bar.x + gap;
         let mut segs = [Rect::default(); 4];
-        for ((pick, text, index), w) in segments.into_iter().zip(widths) {
+        for (((pick, text, index), w), tone) in segments.into_iter().zip(widths).zip(tones) {
             let seg = Rect::new(x, bar.y + gap, w, h - gap * 2.0);
             let mut tx = seg.x + pad;
             let slot = pick.and_then(|k| PICKS.iter().position(|p| *p == k));
@@ -443,7 +464,7 @@ impl Shell {
                     tx += icon;
                 }
             }
-            ui.text_in(&text, Rect { x: tx, ..seg }, size, if pick.is_some() { TEXT } else { DIM }, Font::Text, None);
+            ui.text_in(&text, Rect { x: tx, ..seg }, size, tone, Font::Text, None);
             x += w + gap;
         }
         self.bar_keys(ui, &segs);
@@ -452,31 +473,53 @@ impl Shell {
     fn panel(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, focused: bool) -> Option<Action> {
         let (size, small, pad) = (ui.px(15.0), ui.px(13.0), ui.px(14.0));
         let line = (size * LINE).round();
-        let w = ui.px(640.0).min(ui.size.x - ui.px(48.0));
         let agent = p.aim.as_deref().and_then(|id| v.store.get(id));
-        let blocked = agent.and_then(|a| match a.parent {
-            Some(_) => Some("Subagents take no messages"),
-            None if !(v.live)(&a.id) && a.source == Source::External && a.busy() => Some("Running elsewhere, it can be resumed here once idle"),
-            None => None,
-        });
-        let resumes = blocked.is_none() && agent.is_some_and(|a| !(v.live)(&a.id));
+        let base_y = (ui.size.y * 0.58).round();
+        let plain = Vec2::new(ui.px(640.0).min(ui.size.x - ui.px(48.0)), ui.px(240.0).min(base_y - ui.px(150.0)).max(0.0));
+        let least = plain.min(Vec2::new(ui.px(360.0), ui.px(80.0)));
+        let most = Vec2::new(ui.size.x - ui.px(48.0), ui.size.y - ui.px(270.0)).max(plain);
+        let fit = move |grow: Vec2| {
+            let s = (plain + grow).max(least).min(most);
+            Vec2::new((s.x * 0.5).round() * 2.0, s.y.round())
+        };
+        let (r, e) = (p.rect, ui.px(6.0));
+        let side = |v: f32, lo: f32, len: f32| if v < lo + e { -1.0 } else if v > lo + len - e { 1.0 } else { 0.0 };
+        let free = agent.is_some() && !p.closing && p.grab.is_none();
+        let near = ui.input.cursor.filter(|c| free && r.contains(*c)).map_or(Vec2::ZERO, |c| Vec2::new(side(c.x, r.x, r.w), if p.expanded { side(c.y, r.y, r.h) } else { 0.0 }));
+        match (p.resize, ui.input.cursor) {
+            (Some((dir, from, grow, _)), Some(c)) if ui.input.down => p.grow = grow + dir * (c - from),
+            (Some(_), _) if !ui.input.down => p.resize = None,
+            (None, Some(c)) if ui.input.pressed && near != Vec2::ZERO => p.resize = Some((near, c, p.grow, p.offset)),
+            _ => {}
+        }
+        let pull = p.resize.map_or(near, |r| r.0);
+        if pull != Vec2::ZERO {
+            self.resize = pull;
+        }
+        let fitted = fit(p.grow);
+        let (w, list) = (fitted.x, fitted.y);
+        let blocked = agent.and_then(|a| a.parent.as_ref().map(|_| "Subagents take no messages"));
+        let waits = agent.is_some_and(|a| a.parent.is_none() && !(v.live)(&a.id) && a.source == Source::External && a.busy());
+        let resumes = blocked.is_none() && !waits && agent.is_some_and(|a| !(v.live)(&a.id));
         let lines = if blocked.is_some() { 1 } else { ui.inputs[p.input].lines().min(PROMPT_LINES) };
         let motion = ui.motion_dt();
         ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 22.0 } else { 14.0 }, motion);
         ease(&mut p.expand_t, if p.expanded { 1.0 } else { 0.0 }, 20.0, motion);
         ease(&mut p.tab_pos, p.tab as f32, 16.0, motion);
-        let base_y = (ui.size.y * 0.58).round();
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(40.0));
-        let list = ui.px(240.0).min(base_y - ui.px(150.0)).max(0.0);
         let history = ((tabs + list) * p.expand_t).round();
-        let above = head + agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 });
+        let stats = if agent.is_some() { ui.px(24.0) } else { 0.0 };
+        let above = head + stats + agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 });
         let height = above + lines as f32 * line + pad * 2.0;
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), base_y - above);
         let mut at = home;
         if agent.is_some() {
+            if let Some((dir, _, grow, offset)) = p.resize {
+                p.offset = offset + Vec2::new(dir.x * 0.5, dir.y.max(0.0)) * (fitted - fit(grow));
+            }
             match (p.grab, ui.input.cursor) {
                 (Some(grab), Some(c)) if ui.input.down => p.offset = c - grab,
-                (None, Some(c)) if ui.input.pressed && p.handle.contains(c) => p.grab = Some(c - p.offset),
+                (None, Some(c)) if ui.input.pressed && p.resize.is_none() && p.handle.contains(c) => p.grab = Some(c - p.offset),
                 (Some(_), _) if !ui.input.down => p.grab = None,
                 _ => {}
             }
@@ -555,13 +598,14 @@ impl Shell {
                 ui.fill(Rect { x: a0.x + (a1.x - a0.x) * f, w: a0.w + (a1.w - a0.w) * f, ..a0 }.intersect(&area), ui.px(7.0), HOVER);
                 for (i, (span, name)) in spans.into_iter().zip(inspect::TABS).enumerate() {
                     let r = span.intersect(&area);
-                    if ui.button(r) && i != p.tab {
+                    let near = (1.0 - (p.tab_pos - i as f32).abs()).clamp(0.0, 1.0);
+                    if ui.clicked(r) && i != p.tab {
                         (p.tab, p.scroll) = (i, Scroll::default());
                     }
                     let node = ui.access.len();
                     ui.describe(format!("tab:{i}"), Role::Tab, format!("{name}, Ctrl+{}", i + 1), r);
                     ui.access[node].value = (i == p.tab).then(|| "selected".into());
-                    ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, small, if i == p.tab { TEXT } else { DIM }, Font::Text, Some(area));
+                    ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, small, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(area));
                 }
                 let view = Rect::new(x, y + tabs, inner_w, (history - tabs - ui.px(6.0)).max(0.0));
                 let slide = p.tab as f32 - p.tab_pos;
@@ -574,6 +618,7 @@ impl Shell {
                 let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask), self.pressing(&a.id));
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             }
+            inspect::stats(ui, a, Rect::new(x, input_y - stats, inner_w, stats));
         } else {
             let c = &self.config;
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
@@ -618,26 +663,36 @@ impl Shell {
                 (p.closing, self.open) = (true, false);
             } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !text.trim().is_empty() {
                 let prompt = text.trim().to_string();
-                action = Some(match agent {
+                match agent {
+                    Some(a) if waits => {
+                        ui.set_input(p.input, "");
+                        let q = self.queued.entry(a.id.clone()).or_default();
+                        *q = format!("{q}{}{prompt}", if q.is_empty() { "" } else { "\n\n" });
+                    }
                     Some(a) => {
                         ui.set_input(p.input, "");
-                        Action::Send(a.id.clone(), prompt)
+                        action = Some(Action::Send(a.id.clone(), prompt));
                     }
                     None => {
                         (p.closing, self.open) = (true, false);
-                        Action::Launch(prompt)
+                        action = Some(Action::Launch(prompt));
                     }
-                });
+                }
+            } else if text.is_empty() && agent.is_some_and(|a| self.queued.contains_key(&a.id)) && ui.key(NamedKey::Backspace) {
+                ui.set_input(p.input, &agent.and_then(|a| self.queued.remove(&a.id)).unwrap_or_default());
             }
         }
+        let text = ui.inputs[p.input].text();
         let inner = Rect::new(x, input_y + pad, inner_w, PROMPT_LINES as f32 * line);
-        let hint = blocked.unwrap_or(match agent {
+        let queued = agent.and_then(|a| self.queued.get(&a.id)).map(|q| format!("Queued until idle: {}. Backspace edits it", inspect::short(&q.replace('\n', " "), 48)));
+        let hint = queued.as_deref().or(blocked).unwrap_or(match agent {
+            Some(_) if waits => "Running elsewhere, Enter queues a message until it is idle",
             Some(_) if resumes => "Message to resume this session in Nova",
             Some(_) => "Message this agent, Tab shows its history",
             None => "Ask a new agent, or type / for commands",
         });
         if blocked.is_some() || text.is_empty() {
-            ui.text(hint, Vec2::new(inner.x, inner.y), size, DIM, Font::Text, None);
+            ui.text(hint, Vec2::new(inner.x, inner.y), size, DIM, Font::Text, Some(inner));
         }
         let access = ui.access.len();
         ui.describe("prompt", if blocked.is_some() { Role::Label } else { Role::MultilineTextInput }, hint, inner);
@@ -749,9 +804,11 @@ mod tests {
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::External, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
         store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
-        assert!(say(&store).is_none(), "a session busy elsewhere takes no message");
+        assert!(say(&store).is_none(), "a session busy elsewhere queues the message");
+        assert!(frame_with(&mut ui, &mut shell, vec![], &store, false).is_none(), "and holds it while busy");
         store.apply("a", AgentEvent::Status(crate::agents::Status::Waiting));
-        assert!(matches!(say(&store), Some(Action::Send(_, text)) if text == "again"), "once idle it can be resumed");
+        let sent = frame_with(&mut ui, &mut shell, vec![], &store, false);
+        assert!(matches!(sent, Some(Action::Send(_, text)) if text == "again"), "once idle the queued message is sent");
     }
 
     #[test]
@@ -822,6 +879,30 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_chat_edge_resizes_it_and_keeps_the_far_edge() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("1".into())], &store, true)));
+        let was = shell.top().rect;
+        let mut drag = |at: Vec2, pressed: bool, down: bool| {
+            (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(at), pressed, down);
+            frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+            (shell.top().rect, shell.resize)
+        };
+        let corner = Vec2::new(was.x + was.w - 2.0, was.y + was.h - 2.0);
+        assert_eq!(drag(corner, false, false), (was, Vec2::ONE), "hovering a corner offers a resize");
+        drag(corner, true, true);
+        let (now, _) = drag(corner + Vec2::new(100.0, 60.0), false, true);
+        assert_eq!((now.x, now.y, now.w, now.h), (was.x, was.y, was.w + 100.0, was.h + 60.0));
+        let (tiny, _) = drag(corner - Vec2::new(900.0, 900.0), false, true);
+        assert!(tiny.w >= 360.0 && tiny.h < was.h && (tiny.x, tiny.y) == (was.x, was.y), "it stops at a least size");
+        assert_eq!(drag(corner, false, false).1, Vec2::ZERO, "letting go ends the resize");
+    }
+
+    #[test]
     fn reset_times_read_like_the_design() {
         assert_eq!(remaining(2 * 3600 + 15 * 60), "2h15m");
         assert_eq!(remaining(3 * 86400 + 9 * 3600 + 59), "3d9h");
@@ -834,6 +915,9 @@ mod tests {
         let w = Window { used: 0.349, resets_at: 1000 + 8100 };
         assert_eq!(usage_text("5h", Some(w), 1000), "5h 35% ⟳ 2h15m");
         assert_eq!(usage_text("7d", None, 0), "7d –");
+        let tone = |used| usage_color(Some(Window { used, ..w }));
+        assert_eq!([0.6, 0.61, 0.76, 0.91].map(tone), [DIM, super::super::ADDED, super::super::REMOVED, RED]);
+        assert_eq!(usage_color(None), DIM);
     }
 
     #[test]

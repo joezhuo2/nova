@@ -1,5 +1,5 @@
 use super::bar::{effort_label, model_label};
-use super::{ADDED, ALLOW, AMBER, BUBBLE, DENY, DIM, FOLDER, Font, GLOW, LABEL, LINE, RED, REMOVED, Rect, SHINE, Scroll, TEXT, Ui, YOU};
+use super::{ADDED, ALLOW, AMBER, BUBBLE, DENY, DIM, FOLDER, Font, GLOW, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
 use crate::agents::{Agent, Permission, Status};
 use glam::Vec2;
 use std::borrow::Cow;
@@ -12,6 +12,7 @@ pub const DENY_KEY: (&str, &str) = ("Ctrl+N", "n");
 pub const STOP_KEY: (&str, &str) = ("Ctrl+.", ".");
 
 pub struct Tip {
+    pub id: String,
     pub pos: Vec2,
     pub depth: f32,
     pub fade: f32,
@@ -64,10 +65,11 @@ fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) {
+pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<(Rect, String)> {
     tips.sort_by(|a, b| a.depth.total_cmp(&b.depth));
     let (size, gap) = (ui.px(12.0), ui.px(6.0));
     let mut placed: Vec<Rect> = Vec::new();
+    let mut strands = Vec::new();
     for t in tips {
         if t.selected {
             let r = ui.px(9.0);
@@ -83,12 +85,13 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) {
         if placed.iter().chain(&ui.hits).any(|r| r.overlaps(&rect)) {
             continue;
         }
-        ui.text(&title, Vec2::new(rect.x, rect.y), size, faded(LABEL), Font::Title, None);
+        ui.text(&title, Vec2::new(rect.x, rect.y), size, faded(if ui.hovered(rect) { TEXT } else { LABEL }), Font::Title, None);
         if t.status == Status::Working {
             ui.ripple(&title, Vec2::new(rect.x, rect.y), size, GLOW, Font::Title, 0.0, rect);
         }
         ui.text_in(status, Rect { x: rect.x + tw + gap, ..rect }, size, faded(status_color(t.status)), Font::Icon, None);
         placed.push(rect);
+        strands.push((rect, t.id));
     }
     for (pos, name) in folders {
         let w = ui.measure(&name, size, Font::Title);
@@ -97,6 +100,7 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) {
             ui.text(&name, Vec2::new(rect.x, rect.y), size, FOLDER, Font::Title, None);
         }
     }
+    strands
 }
 
 pub fn key_button(ui: &mut Ui, right: f32, row: Rect, label: &str, hotkey: &str, color: [f32; 4], press: Option<f32>) -> (Rect, bool) {
@@ -139,16 +143,62 @@ pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool
     }
 }
 
+pub fn level(pct: f32, [blue, orange, red]: [f32; 3], base: [u8; 4]) -> [u8; 4] {
+    [(red, RED), (orange, REMOVED), (blue, ADDED)].into_iter().find(|t| pct > t.0).map_or(base, |t| t.1)
+}
+
+fn context_color(pct: f32, base: [u8; 4]) -> [u8; 4] {
+    level(pct, [40.0, 60.0, 80.0], base)
+}
+
+type Part = (String, [u8; 4]);
+
+fn join(parts: &[Part]) -> String {
+    parts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(" ")
+}
+
+fn segments(ui: &mut Ui, parts: &[Part], pos: Vec2, size: f32, clip: Rect) {
+    let space = ui.measure("a a", size, Font::Text) - ui.measure("aa", size, Font::Text);
+    let mut x = pos.x;
+    for (part, color) in parts {
+        x += ui.text(part, Vec2::new(x, pos.y), size, *color, Font::Text, Some(clip)) + space;
+    }
+}
+
+fn stat_parts(a: &Agent, full: bool) -> Vec<Part> {
+    let pct = a.context_pct();
+    let (added, removed) = a.files.values().fold((0, 0), |(x, y), f| (x + f.added, y + f.removed));
+    let dot = || ("·".to_string(), DIM);
+    let mut parts = vec![(format!("{pct:.0}% context"), context_color(pct, DIM)), dot(), (plural(a.steps_total as usize, "tool call"), DIM)];
+    if full {
+        parts.extend([dot(), (model_label(&a.model), DIM)]);
+        parts.extend(a.effort.iter().flat_map(|e| [dot(), (effort_label(e), DIM)]));
+    }
+    parts.extend([dot(), (format!("+{added}"), ADDED), (format!("−{removed}"), REMOVED)]);
+    parts
+}
+
+pub fn stats(ui: &mut Ui, a: &Agent, row: Rect) {
+    let size = ui.px(12.0);
+    let mut parts = stat_parts(a, true);
+    if ui.measure(&join(&parts), size, Font::Text) > row.w {
+        parts = stat_parts(a, false);
+    }
+    ui.describe("stats", accesskit::Role::Label, join(&parts), row);
+    segments(ui, &parts, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row);
+}
+
 pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>) -> (Rect, Option<bool>) {
     let (size, pad) = (ui.px(13.0), ui.px(12.0));
     let row = (size * LINE).round() + ui.px(3.0);
     let folder = a.folder.file_name().map_or("none".into(), |n| n.to_string_lossy().into_owned());
     let effort = a.effort.as_deref().map_or(String::new(), |e| format!(" · {}", effort_label(e)));
-    let state = format!("{} · {:.0}% context · {} tokens · {}", a.status.label(), a.context_pct(), count(a.tokens), duration(a.duration_ms));
+    let (tone, pct) = (status_color(a.status), a.context_pct());
+    let state = vec![(format!("{} ·", a.status.label()), tone), (format!("{pct:.0}% context"), context_color(pct, tone)), (format!("· {} tokens · {}", count(a.tokens), duration(a.duration_ms)), tone)];
     let mut rows = vec![
         (short(&a.title, 60), TEXT),
         (format!("{}{effort} · {folder}", model_label(&a.model)), DIM),
-        (state, status_color(a.status)),
+        (join(&state), tone),
     ];
     let (added, removed) = a.files.values().fold((0, 0), |(x, y), f| (x + f.added, y + f.removed));
     let mut work = Vec::new();
@@ -158,9 +208,10 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
     if subagents > 0 {
         work.push((format!("{}{}", if work.is_empty() { "" } else { "· " }, plural(subagents, "subagent")), DIM));
     }
-    let work_row = rows.len();
+    let mut split = vec![(2, state)];
     if !work.is_empty() {
-        rows.push((work.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" "), DIM));
+        rows.push((join(&work), DIM));
+        split.push((rows.len() - 1, work));
     }
     rows.extend(a.messages.back().map(|m| (short(m.text.trim(), 64), if m.user { YOU } else { DIM })));
 
@@ -174,12 +225,8 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
     let inner = Rect::new(rect.x + pad, rect.y, w - pad * 2.0, h);
     for (i, (text, color)) in rows.iter().enumerate() {
         let y = rect.y + pad + i as f32 * row + (row - (size * LINE).round()) * 0.5;
-        if i == work_row {
-            let space = ui.measure("a a", size, Font::Text) - ui.measure("aa", size, Font::Text);
-            let mut x = inner.x;
-            for (part, color) in &work {
-                x += ui.text(part, Vec2::new(x, y), size, *color, Font::Text, Some(inner)) + space;
-            }
+        if let Some((_, parts)) = split.iter().find(|s| s.0 == i) {
+            segments(ui, parts, Vec2::new(inner.x, y), size, inner);
         } else {
             ui.selectable(text, Vec2::new(inner.x, y), size, *color, font(i), 0.0, Some(inner));
         }
@@ -228,8 +275,11 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, card: Re
                 ui.text(removed, Vec2::new(x + plus + space, y), size, REMOVED, Font::Text, Some(view));
             }
             ui.selectable(text, Vec2::new(x + indent, y), size, *color, Font::Text, wrap, Some(view));
+            if let Some(s) = a.steps.get(i).filter(|_| tab == 1) {
+                ui.text(&s.tool, Vec2::new(x, y), size, ADDED, Font::Text, Some(view));
+            }
             if current == Some(text.as_ref()) {
-                ui.ripple(text, Vec2::new(x + indent, y), size, SHINE, Font::Text, wrap, view);
+                ui.ripple(text, Vec2::new(x + indent, y), size, GLOW, Font::Text, wrap, view);
             }
         }
         y += h;
@@ -302,14 +352,17 @@ mod tests {
     #[test]
     fn labels_hide_behind_nearer_ones_and_history_draws_every_tab() {
         let mut ui = ui_at(Vec2::ZERO, false);
-        let tip = |depth| Tip { pos: Vec2::new(300.0, 300.0), depth, fade: 1.0, title: "Fix the bar".into(), status: Status::Waiting, selected: false };
+        let tip = |depth| Tip { id: "a".into(), pos: Vec2::new(300.0, 300.0), depth, fade: 1.0, title: "Fix the bar".into(), status: Status::Waiting, selected: false };
         let folders = vec![(Vec2::new(320.0, 300.0), "nova".to_string()), (Vec2::new(900.0, 500.0), "halo".to_string())];
-        labels(&mut ui, vec![tip(9.0), tip(4.0)], folders);
+        assert_eq!(labels(&mut ui, vec![tip(9.0), tip(4.0)], folders).len(), 1, "only the label that shows can be clicked");
         assert_eq!(ui.texts.len(), 3, "one title, one status and the folder label that is clear of them");
 
         let said = |user, text: &str| AgentEvent::Text(Message { user, text: text.into() });
         let store = agent(vec![said(true, "hi"), said(false, "hello"), AgentEvent::File { path: "C:\\work\\src\\a.rs".into(), added: 3, removed: 1 }]);
         let view = Rect::new(0.0, 0.0, 400.0, 200.0);
+        assert_eq!([40.0, 41.0, 61.0, 81.0].map(|pct| context_color(pct, DIM)), [DIM, ADDED, REMOVED, RED]);
+        let a = store.get("a").unwrap();
+        assert_eq!((join(&stat_parts(a, true)), join(&stat_parts(a, false))), ("0% context · 0 tool calls · Opus 5.5 · +3 −1".into(), "0% context · 0 tool calls · +3 −1".into()));
         for (tab, drawn) in [(0, 2), (1, 1), (2, 3)] {
             let (before, quads) = (ui.texts.len(), ui.quads.len());
             history(&mut ui, store.get("a").unwrap(), tab, &mut Scroll::default(), view, 0.0);

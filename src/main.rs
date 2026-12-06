@@ -163,6 +163,7 @@ struct State {
     toast_for: Option<String>,
     normal: Option<[i32; 4]>,
     edge: Option<ResizeDirection>,
+    icon: CursorIcon,
     cursor: Option<Vec2>,
     lens: Vec2,
     lens_on: f32,
@@ -272,6 +273,7 @@ impl State {
         platform::ADAPTIVE.store(c.adaptive_frame_rate, Relaxed);
         platform::SOUND.store(c.alert_sound, Relaxed);
         platform::AUTO_UPDATE.store(c.auto_update, Relaxed);
+        platform::TIPS.store(c.hover_tips, Relaxed);
         (self.ui.reduced, self.scene.reduced) = (reduced, reduced);
         (self.text_scale, self.ui.contrast) = (platform::text_scale(), platform::high_contrast());
     }
@@ -475,11 +477,12 @@ impl State {
                     tray.notify("Update failed", "The download did not finish. Try again from the tray menu.");
                 }
             }
-            TrayEvent::ReduceMotion | TrayEvent::AdaptiveFrameRate | TrayEvent::AlertSound | TrayEvent::AutoUpdate => {
+            TrayEvent::ReduceMotion | TrayEvent::AdaptiveFrameRate | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
                     TrayEvent::AutoUpdate => c.auto_update ^= true,
+                    TrayEvent::HoverTips => c.hover_tips ^= true,
                     TrayEvent::AdaptiveFrameRate => c.adaptive_frame_rate ^= true,
                     _ => c.alert_sound ^= true,
                 }
@@ -649,9 +652,23 @@ impl State {
         self.selected = None;
         self.dragging &= p.is_some();
         let edge = p.filter(|_| !self.dragging && !self.scripted).and_then(|p| self.edge_at(p));
-        if edge != self.edge {
-            self.edge = edge;
-            self.window.set_cursor(edge.map_or(CursorIcon::Default, resize_cursor));
+        self.edge = edge;
+        self.show_cursor();
+    }
+
+    fn show_cursor(&mut self) {
+        let pull = self.shell.resize;
+        let card = match (pull.x != 0.0, pull.y != 0.0) {
+            (false, false) => CursorIcon::Default,
+            (true, false) => CursorIcon::EwResize,
+            (false, true) => CursorIcon::NsResize,
+            _ if pull.x == pull.y => CursorIcon::NwseResize,
+            _ => CursorIcon::NeswResize,
+        };
+        let icon = self.edge.map_or(card, resize_cursor);
+        if icon != self.icon {
+            self.icon = icon;
+            self.window.set_cursor(icon);
         }
     }
 
@@ -659,7 +676,7 @@ impl State {
         let free = !self.over_ui();
         let now = Instant::now();
         let strip = DRAG_STRIP * self.window.scale_factor() as f32;
-        let caption = free && !self.scripted && self.cursor.is_some_and(|p| p.y < strip && !self.over_nucleus(p) && self.strand_at(p).is_none());
+        let caption = free && !self.scripted && self.cursor.is_some_and(|p| p.y < strip && !self.over_nucleus(p) && self.strand_at(p).is_none() && self.shell.label_at(p).is_none());
         let i = &mut self.ui.input;
         if pressed {
             let double = now - self.last_press < DOUBLE_CLICK;
@@ -687,7 +704,7 @@ impl State {
             if a.distance(p) >= 5.0 {
             } else if self.over_nucleus(p) {
                 self.shell.open_prompt(&mut self.ui, "");
-            } else if let Some(id) = self.strand_at(p) {
+            } else if let Some(id) = self.strand_at(p).or_else(|| self.shell.label_at(p)) {
                 self.selected = None;
                 self.open_strand(id);
             }
@@ -808,7 +825,7 @@ impl State {
             let r = 12.0 * scale;
             let title = if a.title.is_empty() { "Untitled agent" } else { a.title.as_str() };
             self.ui.describe(format!("strand:{}", a.id), Role::Button, format!("{title}, {}", a.status.label()), ui::Rect::new(pos.x - r, pos.y - r, r * 2.0, r * 2.0));
-            tips.push(Tip { pos, depth, fade: s.fade, title: a.title.clone(), status: a.status, selected: self.selected.as_ref() == Some(&a.id) });
+            tips.push(Tip { id: a.id.clone(), pos, depth, fade: s.fade, title: a.title.clone(), status: a.status, selected: self.selected.as_ref() == Some(&a.id) });
         }
         let mut folders: Vec<(Vec2, String)> = Vec::new();
         let mut seen = Vec::new();
@@ -847,6 +864,7 @@ impl State {
             Some(Action::Close) => self.hide(),
             None => {}
         }
+        self.show_cursor();
         let access = &mut self.access;
         let (ui, shell, selected) = (&self.ui, &self.shell, &self.selected);
         access.update_if_active(|| State::tree_of(ui, shell, selected));
@@ -936,6 +954,7 @@ impl ApplicationHandler<UserEvent> for App {
             toast_for: None,
             normal,
             edge: None,
+            icon: CursorIcon::Default,
             cursor: None,
             lens: Vec2::ZERO,
             lens_on: 0.0,
@@ -1028,6 +1047,10 @@ impl ApplicationHandler<UserEvent> for App {
                     _ => {}
                 }
             }
+            WindowEvent::DroppedFile(path) => {
+                s.window.focus_window();
+                s.key(Key::Text(ui::input::path_text(&path)));
+            }
             WindowEvent::Ime(Ime::Commit(text)) if s.shell.wants_keys() => s.ui.input.keys.push(Key::Text(text)),
             WindowEvent::RedrawRequested => s.frame(self.args.stats),
             _ => {}
@@ -1047,10 +1070,6 @@ impl ApplicationHandler<UserEvent> for App {
             s.window.request_redraw();
             el.set_control_flow(ControlFlow::Wait);
         } else {
-            WindowEvent::DroppedFile(path) => {
-                s.window.focus_window();
-                s.key(Key::Text(ui::input::path_text(&path)));
-            }
             el.set_control_flow(ControlFlow::WaitUntil(next));
         }
     }
