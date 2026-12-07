@@ -100,6 +100,7 @@ pub fn store() -> Store {
                 tool: "Bash".into(),
                 description: "Run the test suite".into(),
                 input: serde_json::json!({ "command": "cargo test --workspace" }),
+                tool_use: String::new(),
             }))),
         }
     }

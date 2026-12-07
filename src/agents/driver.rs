@@ -42,6 +42,14 @@ fn hidden(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+pub fn verdict(permission: &Permission, allow: bool, input: Option<Value>) -> Value {
+    if allow {
+        json!({"behavior": "allow", "updatedInput": input.unwrap_or_else(|| permission.input.clone())})
+    } else {
+        json!({"behavior": "deny", "message": "Denied in Nova."})
+    }
+}
+
 /// Asks a claude that gets no prompt, so it costs no tokens, for its slash commands, and returns its session id.
 /// Hooks are off and nothing is saved, so plugins and transcripts never see it; `on_line` gets the answer or None.
 pub fn probe(folder: PathBuf, on_line: impl Fn(&str, Option<Value>) + Send + 'static) -> String {
@@ -151,12 +159,7 @@ impl Driver {
     }
 
     pub fn answer(&mut self, permission: &Permission, allow: bool, input: Option<Value>) -> io::Result<()> {
-        let response = if allow {
-            json!({"behavior": "allow", "updatedInput": input.unwrap_or_else(|| permission.input.clone())})
-        } else {
-            json!({"behavior": "deny", "message": "Denied in Nova."})
-        };
-        self.respond(&permission.request_id, response)
+        self.respond(&permission.request_id, verdict(permission, allow, input))
     }
 
     pub fn respond(&mut self, request_id: &str, response: Value) -> io::Result<()> {

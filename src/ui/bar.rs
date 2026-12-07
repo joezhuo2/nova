@@ -200,6 +200,7 @@ pub struct Shell {
     git_refs: Cache<PathBuf, Arc<Option<Refs>>>,
     diff_menu: Option<DiffMenu>,
     find_input: usize,
+    other_input: usize,
     claude_for: Option<PathBuf>,
     rewind_menu: Option<(String, String, Rect, Menu)>,
     accounts: (f32, Vec<crate::accounts::Account>),
@@ -644,6 +645,7 @@ impl Shell {
             git_refs: Cache::default(),
             diff_menu: None,
             find_input: ui.new_input(),
+            other_input: ui.new_input(),
             claude_for: None,
             rewind_menu: None,
             accounts: (f32::MIN, Vec::new()),
@@ -763,6 +765,7 @@ impl Shell {
     }
 
     fn step(&mut self, ui: &mut Ui, input: usize, p: &Permission, id: &str, s: Step, typed: &str) -> Option<Action> {
+        let other = self.other_input;
         let a = &mut self.asked;
         match s {
             Step::Approve(mode) => Some(Action::Respond(id.into(), ask::approve(p, mode))),
@@ -771,19 +774,13 @@ impl Shell {
                 let feedback = if typed.trim().is_empty() { "Keep planning." } else { typed.trim() };
                 Some(Action::Respond(id.into(), ask::deny(feedback)))
             }
-            Step::Back => {
-                a.page = a.page.saturating_sub(1);
-                ui.set_input(input, &a.other[a.page]);
+            Step::Back | Step::Next => {
+                a.page = if s == Step::Back { a.page.saturating_sub(1) } else { a.page + 1 };
+                a.typing = false;
+                ui.set_input(other, a.other.get(a.page).map_or("", String::as_str));
                 None
             }
-            Step::Next | Step::Submit => {
-                a.other[a.page] = typed.trim().to_string();
-                if s == Step::Next {
-                    a.page += 1;
-                }
-                ui.set_input(input, a.other.get(a.page).map_or("", String::as_str));
-                if s == Step::Submit { ask::answers(p, a).map(|r| Action::Respond(id.into(), r)) } else { None }
-            }
+            Step::Submit => ask::answers(p, a).map(|r| Action::Respond(id.into(), r)),
         }
     }
 
@@ -1776,8 +1773,10 @@ impl Shell {
         let history = ((tab_row + list) * bezier(EASE, p.expand_t)).round();
         let stats = if agent.is_some() { ui.px(24.0) } else { 0.0 };
         let card = agent.and_then(|a| a.pending_permission.as_ref()).filter(|q| ask::is_card(q));
-        if let Some(q) = card.filter(|q| q.request_id != self.asked.request) {
-            self.asked = Asked { request: q.request_id.clone(), ..Asked::default() };
+        let stamp = card.map(|q| if q.tool_use.is_empty() { q.request_id.clone() } else { q.tool_use.clone() });
+        if let Some(request) = stamp.filter(|s| *s != self.asked.request) {
+            self.asked = Asked { request, ..Asked::default() };
+            ui.set_input(self.other_input, "");
         }
         let ask = match card {
             Some(q) => ask::height(ui, q, &self.asked, w - pad * 2.0, list) + ui.px(8.0),
@@ -2032,21 +2031,10 @@ impl Shell {
             }
             if let Some(q) = a.pending_permission.as_ref().filter(|q| ask::is_card(q)) {
                 let typed = ui.inputs[p.input].text();
-                let enter = focused && !typed.trim().is_empty() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter);
-                let mut step = ask::card(ui, q, &mut self.asked, Rect::new(x, y, inner_w, ask - ui.px(8.0)), &typed);
+                let enter = focused && q.tool == "ExitPlanMode" && !typed.trim().is_empty() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter);
+                let mut step = ask::card(ui, q, &mut self.asked, Rect::new(x, y, inner_w, ask - ui.px(8.0)), self.other_input, focused);
                 if enter && step.is_none() {
-                    let page = self.asked.page;
-                    let other = ask::other(q, page);
-                    if let Some(picks) = self.asked.picks.get_mut(page).filter(|_| q.tool == "AskUserQuestion") {
-                        if q.input["questions"][page]["multiSelect"] != true {
-                            picks.clear();
-                        }
-                        if !picks.contains(&other) {
-                            picks.push(other);
-                        }
-                    }
-                    let last = page + 1 >= q.input["questions"].as_array().map_or(0, Vec::len);
-                    step = Some(if q.tool == "ExitPlanMode" { Step::Keep } else if last { Step::Submit } else { Step::Next });
+                    step = Some(Step::Keep);
                 }
                 if let Some(s) = step {
                     action = self.step(ui, p.input, q, &a.id, s, &typed).or(action);
@@ -2345,7 +2333,6 @@ impl Shell {
         let hint = queued.as_deref().or(blocked).or(commenting.as_deref()).unwrap_or(match agent {
             _ if dropping => "Drop the files to add them to this message",
             Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "ExitPlanMode") => "Feedback for Keep planning, Enter sends it",
-            Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion") => "Type another answer, Enter picks it",
             Some(_) if waits => "Running elsewhere, Enter queues a message until it is idle",
             Some(a) if stoppable(v, a) => "Enter steers it now, Ctrl+Enter queues until idle, Esc stops",
             Some(_) if resumes => "Message to resume this session in Nova",
@@ -2360,7 +2347,7 @@ impl Shell {
         ui.access[access].value = Some(text);
         match (blocked, focused) {
             (Some(_), true) => ui.input.keys.clear(),
-            (None, true) if !p.finding => {
+            (None, true) if !p.finding && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion"))) => {
                 let paste = ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+V".into()));
                 if let Some((k, (kept, found))) = paste.and_then(|k| Some((k, take_images(&super::input::pasted()?)))).filter(|f| !f.1.1.is_empty()) {
                     ui.input.keys[k] = Key::Text(kept);
@@ -3048,7 +3035,7 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
-        let p = crate::agents::Permission { request_id: "r".into(), tool: "Write".into(), description: "x".into(), input: serde_json::json!({}) };
+        let p = crate::agents::Permission { request_id: "r".into(), tool: "Write".into(), description: "x".into(), input: serde_json::json!({}), tool_use: String::new() };
         store.apply("a", AgentEvent::Permission(Some(p)));
         shell.open_aimed(&mut ui, "a".into());
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
@@ -3516,7 +3503,7 @@ mod tests {
         let old: String = (1..=20).map(|i| format!("line {i}\n")).collect();
         let new = old.replace("line 2\n", "line two\n").replace("line 18\n", "line eighteen\n");
         let input = serde_json::json!({"file_path": "Z:\\nowhere\\a.txt", "old_string": old, "new_string": new});
-        let ask = Permission { request_id: "r".into(), tool: "Edit".into(), description: "a.txt".into(), input };
+        let ask = Permission { request_id: "r".into(), tool: "Edit".into(), description: "a.txt".into(), input, tool_use: String::new() };
         store.apply("a", AgentEvent::Permission(Some(ask)));
         shell.open_aimed(&mut ui, "a".into());
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
@@ -3540,7 +3527,7 @@ mod tests {
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "plan".into() });
         let plan = serde_json::json!({"plan": "1. Split the loader\n2. Add tests"});
-        store.apply("a", AgentEvent::Permission(Some(Permission { request_id: "p".into(), tool: "ExitPlanMode".into(), description: String::new(), input: plan })));
+        store.apply("a", AgentEvent::Permission(Some(Permission { request_id: "p".into(), tool: "ExitPlanMode".into(), description: String::new(), input: plan, tool_use: String::new() })));
         shell.open_aimed(&mut ui, "a".into());
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         let press = |ui: &mut Ui, shell: &mut Shell, store: &Store, key: &str| {
@@ -3554,15 +3541,17 @@ mod tests {
         assert!(matches!(&approved, Some(Action::Respond(id, r)) if id == "a" && r["updatedPermissions"][0]["mode"] == "acceptEdits"));
 
         let questions = serde_json::json!({"questions": [{"question": "Which?", "header": "Pick", "options": [{"label": "A"}, {"label": "B"}]}]});
-        store.apply("a", AgentEvent::Permission(Some(Permission { request_id: "q".into(), tool: "AskUserQuestion".into(), description: String::new(), input: questions })));
+        store.apply("a", AgentEvent::Permission(Some(Permission { request_id: "q".into(), tool: "AskUserQuestion".into(), description: String::new(), input: questions, tool_use: String::new() })));
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         assert!(press(&mut ui, &mut shell, &store, "question:submit").is_none(), "nothing is sent before an answer");
         press(&mut ui, &mut shell, &store, "option:1");
         let sent = press(&mut ui, &mut shell, &store, "question:submit");
         assert!(matches!(&sent, Some(Action::Respond(_, r)) if r["updatedInput"]["answers"]["Which?"] == "B"));
+        press(&mut ui, &mut shell, &store, "option:2");
         frame_with(&mut ui, &mut shell, vec![Key::Text("C".into())], &store, true);
         let typed = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
-        assert!(matches!(&typed, Some(Action::Respond(_, r)) if r["updatedInput"]["answers"]["Which?"] == "C"), "Enter answers with the typed text");
+        assert!(matches!(&typed, Some(Action::Respond(_, r)) if r["updatedInput"]["answers"]["Which?"] == "C"), "Enter in the Other field answers with its text");
+        assert!(ui.inputs[shell.top().input].text().is_empty(), "the message box is left alone");
     }
 
     #[test]

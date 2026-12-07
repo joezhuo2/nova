@@ -182,6 +182,7 @@ struct State {
     polled: Option<Instant>,
     usage_asked: Option<Instant>,
     asked: HashMap<(String, String), (String, String, String)>,
+    early: Vec<(String, String, Value)>,
     login: Option<Receiver<bool>>,
     rewound: Option<Receiver<Result<(), String>>>,
     lines: (Sender<Line>, Receiver<Line>),
@@ -698,20 +699,17 @@ impl State {
 
     fn answer(&mut self, id: &str, allow: bool, input: Option<Value>) {
         let Some(permission) = self.store.get(id).and_then(|a| a.pending_permission.clone()) else { return };
-        let root = root_of(&self.store, id);
-        let answered = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.answer(&permission, allow, input));
-        match answered {
-            Some(Ok(())) => {
-                self.store.apply(id, AgentEvent::Permission(None));
-                self.scene.sync(&self.store);
-            }
-            Some(Err(e)) => self.shell.notice = Some(format!("Could not answer: {e}")),
-            None => {}
-        }
+        self.respond(id, agents::driver::verdict(&permission, allow, input));
     }
 
     fn respond(&mut self, id: &str, response: Value) {
         let Some(permission) = self.store.get(id).and_then(|a| a.pending_permission.clone()) else { return };
+        if permission.request_id.is_empty() {
+            self.early.push((id.into(), permission.tool_use, response));
+            self.store.apply(id, AgentEvent::Permission(None));
+            self.scene.sync(&self.store);
+            return;
+        }
         let root = root_of(&self.store, id);
         let mode = response["updatedPermissions"][0]["mode"].as_str().map(str::to_string);
         match self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.respond(&permission.request_id, response)) {
@@ -820,6 +818,13 @@ impl State {
             }
             let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
             self.store.apply_live(&id, &line);
+            let ready = |(a, t, _): &(String, String, Value)| self.store.get(a).and_then(|a| a.pending_permission.as_ref()).is_some_and(|p| !p.request_id.is_empty() && p.tool_use == *t);
+            if let Some((agent, _, response)) = self.early.iter().position(ready).map(|k| self.early.swap_remove(k)) {
+                self.respond(&agent, response);
+            }
+            if line["type"] == "result" {
+                self.early.retain(|e| e.0 != id);
+            }
             if turned && self.usage_asked.is_none_or(|t| t.elapsed() >= USAGE_EVERY) {
                 if let Some(d) = self.drivers.iter_mut().find(|d| d.id == id) {
                     self.usage_asked = d.usage().is_ok().then(Instant::now).or(self.usage_asked);
@@ -1339,6 +1344,7 @@ impl ApplicationHandler<UserEvent> for App {
             polled: None,
             usage_asked: None,
             asked: HashMap::new(),
+            early: Vec::new(),
             login: None,
             rewound: None,
             lines: channel(),

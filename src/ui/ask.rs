@@ -1,8 +1,9 @@
-use super::{DIM, Font, KEY, LINE, Rect, Scroll, TEXT, Ui, YOU};
+use super::{DIM, Font, KEY, LINE, Rect, Scroll, TEXT, Ui};
 use crate::agents::Permission;
 use accesskit::Role;
 use glam::Vec2;
 use serde_json::{Map, Value, json};
+use winit::keyboard::NamedKey;
 
 const PICKED: [f32; 4] = [0.35, 0.55, 1.0, 0.26];
 
@@ -12,6 +13,7 @@ pub struct Asked {
     pub page: usize,
     pub picks: Vec<Vec<usize>>,
     pub other: Vec<String>,
+    pub typing: bool,
     pub scroll: Scroll,
 }
 
@@ -30,10 +32,6 @@ pub fn is_card(p: &Permission) -> bool {
 
 fn questions(p: &Permission) -> &[Value] {
     p.input["questions"].as_array().map(Vec::as_slice).unwrap_or_default()
-}
-
-pub fn other(p: &Permission, page: usize) -> usize {
-    questions(p).get(page).and_then(|q| q["options"].as_array()).map_or(0, Vec::len)
 }
 
 pub fn approve(p: &Permission, mode: &str) -> Value {
@@ -87,7 +85,7 @@ fn button(ui: &mut Ui, right: f32, y: f32, label: &str, primary: bool, key: &str
     (r, clicked)
 }
 
-pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, typed: &str) -> Option<Step> {
+pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, input: usize, focused: bool) -> Option<Step> {
     let (size, row, gap) = (ui.px(13.0), ui.px(30.0), ui.px(8.0));
     let bottom = area.y + area.h - ui.px(32.0);
     let mut step = None;
@@ -124,12 +122,16 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, typed: &str)
     y += (size * LINE).round();
     let asked = q["question"].as_str().unwrap_or_default();
     y += ui.wrapped(asked, Vec2::new(area.x, y), ui.px(14.0), TEXT, Font::Text, area.w, Some(area)).y + ui.px(8.0);
-    let other = if typed.trim().is_empty() { "Other: type your answer in the message box".to_string() } else { format!("Other: {}", typed.trim()) };
+    let (other, typing, line) = (options.len(), a.typing && focused, (size * LINE).round());
+    let mut enter = false;
     for k in 0..=options.len() {
         let r = Rect::new(area.x, y, area.w, row).intersect(&area);
         y += row;
+        let mark = Rect::new(r.x + ui.px(4.0), r.y + ((row - ui.px(18.0)) * 0.5).round(), ui.px(18.0), ui.px(18.0));
+        let lx = mark.x + mark.w + ui.px(10.0);
+        let field = Rect::new(lx, r.y + ((row - line) * 0.5).round(), (r.x + r.w - lx - ui.px(8.0)).max(0.0), line).intersect(&r);
         let picked = a.picks[a.page].contains(&k);
-        if ui.button(r) {
+        if ui.button(r) && !(k == other && picked && ui.hovered(field)) {
             let picks = &mut a.picks[a.page];
             match (multi, picked) {
                 (true, true) => picks.retain(|&i| i != k),
@@ -137,28 +139,43 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, typed: &str)
                 (false, _) => *picks = vec![k],
             }
         }
-        let mark = Rect::new(r.x + ui.px(4.0), r.y + ((row - ui.px(18.0)) * 0.5).round(), ui.px(18.0), ui.px(18.0));
-        ui.checkbox(&format!("option:{}:{k}", a.page), mark, picked, !multi);
+        if k == other && ui.input.pressed {
+            a.typing = ui.hovered(r) && a.picks[a.page].contains(&k);
+        }
+        ui.checkbox(&format!("option:{}:{k}", a.page), mark, picked, false);
         let (label, about) = match options.get(k) {
             Some(o) => (o["label"].as_str().unwrap_or_default().to_string(), o["description"].as_str().unwrap_or_default()),
-            None => (other.clone(), ""),
+            None => (format!("Other: {}", a.other[a.page].trim()), ""),
         };
-        let lx = mark.x + mark.w + ui.px(10.0);
-        let lw = ui.text_in(&label, Rect { x: lx, ..r }, size, if options.get(k).is_some() { TEXT } else { YOU }, Font::Text, Some(r));
-        if !about.is_empty() {
-            ui.text_in(about, Rect { x: lx + lw + ui.px(10.0), ..r }, size, DIM, Font::Text, Some(r));
+        if k == other {
+            if typing {
+                enter = ui.key(NamedKey::Enter);
+                a.typing &= !ui.key(NamedKey::Escape);
+                ui.input_field(input, field, size);
+                a.other[a.page] = ui.inputs[input].text();
+            } else {
+                ui.input_text(input, field);
+            }
+            if a.other[a.page].trim().is_empty() {
+                ui.text_in("Other: type your own answer", field, size, DIM, Font::Text, Some(r));
+            }
+        } else {
+            let lw = ui.text_in(&label, Rect { x: lx, ..r }, size, TEXT, Font::Text, Some(r));
+            if !about.is_empty() {
+                ui.text_in(about, Rect { x: lx + lw + ui.px(10.0), ..r }, size, DIM, Font::Text, Some(r));
+            }
         }
         let node = ui.access.len();
         ui.describe(format!("option:{k}"), if multi { Role::CheckBox } else { Role::RadioButton }, format!("{label}. {about}"), r);
         ui.access[node].value = Some(if picked { "selected" } else { "not selected" }.into());
     }
     let last = a.page + 1 == qs.len();
-    let ready = !answer(q, &a.picks[a.page], typed).is_empty();
+    let ready = !answer(q, &a.picks[a.page], &a.other[a.page]).is_empty();
     let (next, go) = button(ui, area.x + area.w, bottom, if last { "Submit" } else { "Next" }, ready, if last { "question:submit" } else { "question:next" });
     if a.page > 0 && button(ui, next.x - gap, bottom, "Back", false, "question:back").1 {
         step = Some(Step::Back);
     }
-    if go && ready {
+    if (go || enter) && ready {
         step = Some(if last { Step::Submit } else { Step::Next });
     }
     step
@@ -173,7 +190,7 @@ mod tests {
         let input = json!({"questions": [
             {"question": "Which?", "header": "Pick", "multiSelect": true, "options": [{"label": "A"}, {"label": "B"}]},
             {"question": "Why?", "header": "Reason", "options": [{"label": "Speed"}]}]});
-        let p = Permission { request_id: "r".into(), tool: "AskUserQuestion".into(), description: String::new(), input };
+        let p = Permission { request_id: "r".into(), tool: "AskUserQuestion".into(), description: String::new(), input, tool_use: String::new() };
         let mut a = Asked { picks: vec![vec![0, 2], Vec::new()], other: vec!["C".into(), String::new()], ..Asked::default() };
         assert!(answers(&p, &a).is_none(), "the second question has no answer yet");
         a.picks[1] = vec![0];

@@ -911,7 +911,7 @@ mod tests {
 
     #[test]
     fn permission_buttons_answer() {
-        let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}) };
+        let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}), tool_use: String::new() };
         let row = Rect::new(100.0, 100.0, 400.0, 40.0);
         let mut ui = ui_at(Vec2::ZERO, false);
         permission(&mut ui, &p, row, None, KEYS);
@@ -929,7 +929,7 @@ mod tests {
 
     #[test]
     fn card_stays_inside_the_window_and_asks_only_when_pending() {
-        let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}) };
+        let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}), tool_use: String::new() };
         let store = agent(vec![AgentEvent::Step(Step { tool: "Read".into(), arg: "main.rs".into() })]);
         let mut ui = ui_at(Vec2::new(1270.0, 790.0), true);
         let (rect, answer) = card(&mut ui, store.get("a").unwrap(), 2, Vec2::new(1270.0, 790.0), None, KEYS);

@@ -108,6 +108,7 @@ pub struct Permission {
     pub tool: String,
     pub description: String,
     pub input: Value,
+    pub tool_use: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -428,6 +429,16 @@ impl Store {
             self.signed_out = false;
         }
         self.apply_line(id, line);
+        let pending = self.get(id).and_then(|a| a.pending_permission.as_ref());
+        let blocks = line["message"]["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if line["type"] == "assistant" && line["parent_tool_use_id"].is_null() && pending.is_none() {
+            if let Some(b) = blocks.iter().find(|b| b["type"] == "tool_use" && b["name"] == "AskUserQuestion") {
+                let early = Permission { request_id: String::new(), tool: "AskUserQuestion".into(), description: String::new(), input: b["input"].clone(), tool_use: b["id"].as_str().unwrap_or_default().into() };
+                self.apply(id, AgentEvent::Permission(Some(early)));
+            }
+        } else if line["type"] == "user" && pending.is_some_and(|p| p.request_id.is_empty() && blocks.iter().any(|b| b["tool_use_id"] == p.tool_use.as_str())) {
+            self.apply(id, AgentEvent::Permission(None));
+        }
     }
 
     pub fn apply_line(&mut self, id: &str, line: &Value) {
@@ -443,6 +454,23 @@ mod tests {
 
     pub const SESSION: &str = "11111111-1111-4111-8111-111111111111";
     pub const CHILD: &str = "toolu_01CGkCSyV9ofxZnU4CGXKa91";
+
+    #[test]
+    fn a_question_shows_from_its_tool_call_before_the_permission_request_arrives() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "default".into() });
+        let call = serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {"questions": []}}]}});
+        let pending = |store: &Store| store.get("a").unwrap().pending_permission.clone();
+        store.apply_live("a", &call);
+        assert_eq!(pending(&store).map(|p| (p.request_id, p.tool_use)), Some((String::new(), "t1".into())));
+        let request = serde_json::json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": []}, "tool_use_id": "t1"}});
+        store.apply_live("a", &request);
+        assert_eq!(pending(&store).map(|p| (p.request_id, p.tool_use)), Some(("r1".into(), "t1".into())));
+        store.apply("a", AgentEvent::Permission(None));
+        store.apply_live("a", &call);
+        store.apply_live("a", &serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": "Blocked by hook"}]}}));
+        assert!(pending(&store).is_none(), "a hook that settles the question clears the early card");
+    }
 
     #[test]
     fn a_rewind_fork_keeps_only_what_came_before_and_user_lines_keep_their_uuid() {
