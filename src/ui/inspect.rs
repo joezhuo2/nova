@@ -288,7 +288,12 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
                 "in_progress" => (status_icon(Status::Working), TEXT),
                 _ => (PENDING, DIM),
             };
-            ui.text(icon, Vec2::new(inner.x, y + ui.px(1.0)), ui.px(11.0), tone, Font::Icon, Some(inner));
+            if t.status == "in_progress" && a.status == Status::Working {
+                let s = ui.px(18.0);
+                ui.orb(Rect::new(inner.x - ui.px(4.0), y + ((size * LINE).round() - s) * 0.5, s, s), s);
+            } else {
+                ui.text(icon, Vec2::new(inner.x, y + ui.px(1.0)), ui.px(11.0), tone, Font::Icon, Some(inner));
+            }
             let at = Vec2::new(inner.x + tick, y);
             ui.text(text, at, size, *color, Font::Text, Some(inner));
             if t.status == "in_progress" && a.status == Status::Working {
@@ -484,6 +489,12 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 let copy = Rect::new(view.x + view.w - chip.x, top, chip.x, chip.y);
                 let fade = ui.transition(&format!("copy:{k}"), ui.hovered(row) || ui.hovered(copy) || since.is_some(), 0.15);
                 let shown = fade > 0.0 && view.h >= chip.y;
+                if current == Some(text.as_ref()) && fade < 1.0 && view.h >= chip.y {
+                    let alpha = ui.alpha;
+                    ui.alpha *= 1.0 - fade;
+                    ui.orb(copy, ui.px(18.0));
+                    ui.alpha = alpha;
+                }
                 if shown {
                     let alpha = ui.alpha;
                     ui.alpha *= fade;
