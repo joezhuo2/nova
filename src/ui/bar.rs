@@ -2667,14 +2667,13 @@ impl Shell {
                     let active = current == a.name;
                     let cross = Rect::new(label.x + label.w - ui.px(24.0), r.y, ui.px(24.0), row);
                     let confirm = self.removing.as_ref().is_some_and(|(n, t)| *n == a.name && ui.time - t < CONFIRM_SECS);
-                    if active {
-                        ui.text_in(CHECK, label, small, super::YOU, Font::Icon, Some(view));
-                    }
-                    let name_at = Rect { x: label.x + ui.px(22.0), w: label.w - ui.px(22.0), ..label };
                     if confirm {
-                        ui.text_in(&format!("Click × again to remove {}", a.name), name_at, size, RED, Font::Text, Some(view));
+                        ui.text_in(&format!("Click × again to remove {}", a.name), label, size, RED, Font::Text, Some(view));
                     } else {
-                        ui.text_in(&a.name, name_at, size, TEXT, Font::Text, Some(view));
+                        let w = ui.text_in(&a.name, label, size, TEXT, Font::Text, Some(view));
+                        if active {
+                            ui.text_in(CHECK, Rect { x: label.x + w + ui.px(8.0), ..label }, small, super::YOU, Font::Icon, Some(view));
+                        }
                         let right = label.x + label.w - if removable { ui.px(30.0) } else { 0.0 };
                         let cw = ui.measure(&a.kind, small, Font::Text) + ui.px(16.0);
                         let key = Rect::new(right - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
