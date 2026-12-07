@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.5] - 2026-12-07
+
+- Thinking blocks fold to one line. Click one to show or hide it.
+- The agent card shows TodoWrite and Task progress as a live checklist, and the current step shimmers.
+- Hover a message to copy all of it, or export the transcript to Markdown in Downloads. The copy and export buttons turn into a check or a cross, and export is hidden when there is no transcript.
+- The chat says when a hook blocked or changed a tool call.
+- `Esc` stops a running turn, and `Ctrl+Enter` queues a message until the agent is idle.
+- Notices in the chat fade after 3 seconds.
+- The tray menu no longer has the setting toggles, which are now in the Settings card.
+- Fixed: long lines in a message no longer run under the copy button.
+
 ## [0.1.4] - 2026-12-07
 
 - Max in the effort menu has a warning icon, with a tooltip about the extra time and token use.
