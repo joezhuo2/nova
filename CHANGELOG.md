@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.3] - 2026-12-07
+
+- A scene with hundreds of strands costs about half the CPU per frame. Strands nothing touches are simulated ten times a second, labels allocate nothing, and a frame no longer looks through every agent.
+- Old sessions load on a thread of their own, newest first, so the window stays smooth while they appear. About 500 sessions load in 20 seconds where 350 took a minute.
+- With a strand limit set, only as many sessions as the scene shows are read from disk, which saves memory. The hidden count includes the sessions left on disk.
+- The scene draws every strand; it stopped at 256 before. Past 150 strands each is drawn with fewer filaments at the same brightness, and past 48 labels each keeps a thinner dark edge.
+- Settings > General: each strand colour row ends in a swatch that opens a picker for any colour.
+- A chat's corners resize it diagonally from a wider zone: along both edges near the corner and just inside it.
+- Hovering a subagent strand bends that strand alone. Its siblings stay where they are and only their roots follow the parent.
+- `nova --stats` prints where a frame's CPU time goes.
+
 ## [0.2.2] - 2026-12-07
 
 - Text and labels use Inter and titles use Literata, the closest open fonts to the Claude app's sans and serif, in place of Open Sans and Lora.
