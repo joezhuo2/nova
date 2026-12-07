@@ -24,6 +24,32 @@ fn patch(result: &Value) -> Vec<Hunk> {
     hunks.iter().map(|h| Hunk { old_start: start(h, "oldStart"), new_start: start(h, "newStart"), lines: lines(h) }).collect()
 }
 
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let (open, close) = (format!("<{name}>"), format!("</{name}>"));
+    let start = text.find(&open)? + open.len();
+    Some(text[start..start + text[start..].find(&close)?].trim())
+}
+
+fn tidy(text: &str) -> String {
+    if text.contains("<task-notification>") {
+        return format!("Background task: {}", tag(text, "summary").or(tag(text, "status")).unwrap_or("finished"));
+    }
+    if let Some(name) = tag(text, "command-name") {
+        return format!("{name} {}", tag(text, "command-args").unwrap_or_default()).trim().to_string();
+    }
+    if let Some(out) = tag(text, "local-command-stdout") {
+        return out.to_string();
+    }
+    let mut text = text.to_string();
+    while let (Some(a), Some(b)) = (text.find("<system-reminder>"), text.find("</system-reminder>")) {
+        if b < a {
+            break;
+        }
+        text.replace_range(a..b + "</system-reminder>".len(), "");
+    }
+    text.trim().to_string()
+}
+
 fn window(v: &Value) -> Option<Window> {
     Some(Window { used: v["utilization"].as_f64()?, resets_at: v["resetsAt"].as_u64()? })
 }
@@ -131,8 +157,8 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             if content.as_str().is_some_and(|c| c.starts_with("<local-command") || c.starts_with("<command-")) {
                 return out;
             }
-            if let Some(said) = content.as_str().filter(|_| line["isReplay"] != true) {
-                emit(own, AgentEvent::Text(Message { user: true, text: said.trim().into() }));
+            if let Some(said) = content.as_str().filter(|_| line["isReplay"] != true).map(tidy).filter(|s| !s.is_empty()) {
+                emit(own, AgentEvent::Text(Message { user: true, text: said }));
             }
             if let Some(mode) = line["permissionMode"].as_str() {
                 emit(own, AgentEvent::Mode(mode.into()));
@@ -163,6 +189,15 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn tags_in_user_lines_read_as_plain_text() {
+        let note = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command \"Watch CI\" completed (exit code 0)</summary>\n</task-notification>";
+        assert_eq!(tidy(note), "Background task: Background command \"Watch CI\" completed (exit code 0)");
+        assert_eq!(tidy("<command-name>/compact</command-name><command-message>compact</command-message><command-args>keep tests</command-args>"), "/compact keep tests");
+        assert_eq!(tidy("fix it<system-reminder>ignore</system-reminder>"), "fix it");
+        assert_eq!(tidy("<system-reminder>only</system-reminder>"), "");
+    }
 
     #[test]
     fn edit_counts_come_from_the_patch() {
