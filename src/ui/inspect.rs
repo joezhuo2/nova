@@ -810,7 +810,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 let head = if shown { "Thinking" } else { "Thinking…" };
                 let (line, label) = (ui.wrapped_height(head, size, 0.0), ui.measure(head, size, Font::Text));
                 let chevron = Rect::new(x + indent + label + ui.px(4.0), y, ui.px(14.0), line);
-                let button = ui.reach(Rect::new(x + indent, y, chevron.x + chevron.w - x - indent, line)).intersect(&view);
+                let button = ui.reach(Rect::new(x + indent, y, chevron.x + chevron.w - x - indent, line)).intersect(&card);
                 let tone = if ui.hovered(button) { TEXT } else { DIM };
                 ui.text(head, Vec2::new(x + indent, y), size, tone, Font::Text, Some(view));
                 ui.morph(&format!("thinking:{k}"), (CHEVRON_DOWN, tone), (CHEVRON_UP, tone), shown, chevron, ui.px(10.0));
