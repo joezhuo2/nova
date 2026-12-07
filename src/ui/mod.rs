@@ -664,8 +664,8 @@ impl Ui {
         let extent = self.cached(&text, size, Font::Text, wrap).1;
         let (w, h) = (extent.x + pad.x * 2.0, extent.y + pad.y * 2.0);
         let x = (anchor.x + (anchor.w - w) * 0.5).min(self.size.x - w - pad.y).max(pad.y).round();
-        let above = anchor.y - h - self.px(6.0);
-        let rect = Rect::new(x, if above < 0.0 { anchor.y + anchor.h + self.px(6.0) } else { above }, w, h);
+        let above = anchor.y - h - self.px(8.0);
+        let rect = Rect::new(x, if above < 0.0 { anchor.y + anchor.h + self.px(8.0) } else { above }, w, h);
         self.occlude(rect);
         let border = if self.contrast { [1.0; 4] } else { BORDER };
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border, params: [self.px(7.0), self.px(1.0), 1.0, shown], extra: [0.0; 4] });
