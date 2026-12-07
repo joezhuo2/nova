@@ -69,6 +69,7 @@ const LAUNCH: [(&str, &str); 3] = [
     ("Fast mode", "New agents start with fast mode on"),
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
 ];
+const NUMBERS: [[&str; 2]; 2] = [["Finished strands fade after", "Type minutes; 0 means never"], ["Most strands in the scene", "Type a number; 0 means no limit"]];
 const ENV_FILE_HEAD: &str = "# One KEY=value per line, set for every agent Nova starts\n";
 const CHEVRON_UP: &str = "\u{E70E}";
 const CHEVRON_DOWN: &str = "\u{E70D}";
@@ -216,6 +217,7 @@ pub struct Shell {
     git_refs: Cache<PathBuf, Arc<Option<Refs>>>,
     diff_menu: Option<DiffMenu>,
     find_input: usize,
+    search_input: usize,
     other_input: usize,
     claude_for: Option<PathBuf>,
     rewind_menu: Option<(String, String, Rect, Menu)>,
@@ -685,6 +687,7 @@ impl Shell {
             git_refs: Cache::default(),
             diff_menu: None,
             find_input: ui.new_input(),
+            search_input: ui.new_input(),
             other_input: ui.new_input(),
             claude_for: None,
             rewind_menu: None,
@@ -720,6 +723,7 @@ impl Shell {
             return Some(match self.panels.last() {
                 Some(p) if p.settings && p.adding.is_some() => "account-field".into(),
                 Some(p) if p.settings && p.typing.is_some() => "number-field".into(),
+                Some(p) if p.settings && p.finding => "settings-search".into(),
                 Some(p) if p.settings => item_key(self.row.unwrap_or(0)),
                 Some(p) if p.claude && p.adding.is_some() => "claude-field".into(),
                 Some(p) if p.claude => format!("claude:{}", p.row.unwrap_or(0)),
@@ -834,6 +838,7 @@ impl Shell {
             (p.closing, self.open) = (true, false);
         } else {
             self.row = None;
+            ui.set_input(self.search_input, "");
             self.focus_on(ui, "", Panel { settings: true, ..Panel::default() });
         }
     }
@@ -2330,14 +2335,16 @@ impl Shell {
             let pin = self.header_buttons(ui, p, row, focused, "settings", "settings");
             ui.text_in(GEAR, row, small, DIM, Font::Icon, None);
             let title = Rect { x: x + ui.px(22.0), w: pin.x - x - ui.px(28.0), ..row };
-            ui.text_in("Settings", title, ui.px(14.0), TEXT, Font::Title, Some(title));
+            let tw = ui.text_in("Settings", title, ui.px(14.0), TEXT, Font::Title, Some(title));
             ui.describe("settings-title", Role::Label, "Settings", title);
-            p.handle = Rect { w: pin.x - x, ..row };
+            let fw = (pin.x - title.x - tw - ui.px(24.0)).min(ui.px(220.0));
+            let field = Rect::new(pin.x - ui.px(8.0) - fw, row.y + ui.px(3.0), fw, row.h - ui.px(6.0));
+            p.handle = Rect { w: if history > 1.0 { field.x } else { pin.x } - x, ..row };
             if focused && p.adding.is_none() && ui.key(NamedKey::Tab) {
                 p.expanded = !p.expanded;
             }
             if history > 1.0 {
-                action = self.settings(ui, p, Rect::new(x - ui.px(6.0), row.y + head, inner_w + ui.px(12.0), history), focused);
+                action = self.settings(ui, p, Rect::new(x - ui.px(6.0), row.y + head, inner_w + ui.px(12.0), history), field, focused);
             }
             if focused && ui.key(NamedKey::Escape) {
                 (p.closing, self.open) = (true, false);
@@ -2673,7 +2680,7 @@ impl Shell {
         (self.notice_ok, self.notice, self.accounts.0) = (true, Some(format!("New agents use {shown}")), f32::MIN);
     }
 
-    fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
+    fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, field: Rect, focused: bool) -> Option<Action> {
         let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
         let fade_row = HOTKEYS.len() + 1 + TOGGLES.len();
         let colors = fade_row + 2;
@@ -2706,42 +2713,65 @@ impl Shell {
             p.typing = None;
             ui.set_input(p.input, "");
         }
+        let query = ui.inputs[self.search_input].text();
+        if (focused && shortcut(ui, "Ctrl+F")) || (ui.input.pressed && ui.hovered(field)) {
+            (p.finding, p.typing, p.adding, self.binding) = (true, None, None, None);
+        }
+        if focused && p.adding.is_none() && p.typing.is_none() && ui.key(NamedKey::Escape) {
+            match query.is_empty() {
+                true => (p.closing, self.open) = (true, false),
+                false => ui.set_input(self.search_input, ""),
+            }
+        }
         let keyed = focused && self.binding.is_none() && p.adding.is_none() && p.typing.is_none();
+        let mut tab = None;
         for (i, hotkey) in TAB_KEYS.iter().take(SETTINGS_TABS.len()).enumerate() {
             if focused && shortcut(ui, self.config.key(hotkey)) {
-                (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
+                tab = Some(i);
             }
         }
         if let Some(step) = focused.then(|| self.tab_step(ui)).flatten() {
-            (self.settings_tab, self.row, p.scroll) = (cycle(self.settings_tab, step, SETTINGS_TABS.len()), None, Scroll::default());
+            tab = Some(cycle(self.settings_tab, step, SETTINGS_TABS.len()));
+        }
+        if let Some(i) = tab {
+            (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
+            ui.set_input(self.search_input, "");
         }
         let tab_h = ui.px(32.0);
         let tips: Vec<String> = SETTINGS_TABS.iter().zip(TAB_KEYS).map(|(name, k)| format!("{name}, {}", self.config.key(k))).collect();
         let pill = self.settings_pill.toward(self.settings_tab as f32, ui.motion_dt());
-        if let Some(i) = pills(ui, &SETTINGS_TABS, self.settings_tab, pill, view, "settings-tab", &tips) {
+        let q = query.trim().to_lowercase();
+        let searching = !q.is_empty();
+        let alpha = ui.alpha;
+        ui.alpha *= if searching { 0.5 } else { 1.0 };
+        if let Some(i) = pills(ui, &SETTINGS_TABS, if searching { usize::MAX } else { self.settings_tab }, pill, view, "settings-tab", &tips) {
             (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
+            ui.set_input(self.search_input, "");
         }
+        ui.alpha = alpha;
         let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
-        let section = match self.settings_tab {
-            0 => HOTKEYS.len() + 1..launch,
-            1 => launch..items,
-            2 => 0..HOTKEYS.len() + 1,
-            _ => items..accounts_end,
+        let sections = [HOTKEYS.len() + 1..launch, launch..items, 0..HOTKEYS.len() + 1, items..accounts_end];
+        let rows: Vec<usize> = match searching {
+            true => sections.iter().cloned().flatten().filter(|&i| self.setting_words(i, [colors, launch, items]).to_lowercase().contains(&q)).collect(),
+            false => sections[self.settings_tab].clone().collect(),
         };
-        let lo = section.start;
-        let top_of = |i: usize| (i - lo) as f32 * row;
+        let top_of = |k: usize| k as f32 * row;
         let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
-        if step != 0 {
-            let i = self.row.filter(|r| section.contains(r)).map_or(lo, |r| (r as i32 + step).clamp(lo as i32, section.end as i32 - 1) as usize);
-            self.row = Some(i);
-            p.scroll.target = p.scroll.target.clamp(top_of(i) + row - view.h, top_of(i));
+        if step != 0 && !rows.is_empty() {
+            let k = self.row.and_then(|r| rows.iter().position(|&x| x == r)).map_or(0, |k| (k as i32 + step).clamp(0, rows.len() as i32 - 1) as usize);
+            self.row = Some(rows[k]);
+            p.scroll.target = p.scroll.target.clamp(top_of(k) + row - view.h, top_of(k));
         }
-        let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
+        let space = keyed && !p.finding && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
         let activate = keyed && (space || ui.key(NamedKey::Enter));
-        let y0 = ui.scroll_top(&mut p.scroll, view, section.len() as f32 * row + inset);
+        let y0 = ui.scroll_top(&mut p.scroll, view, rows.len().max(1) as f32 * row + inset);
+        if rows.is_empty() {
+            ui.text_in("No settings match", Rect::new(view.x + inset, y0, view.w - inset * 2.0, row), size, DIM, Font::Text, Some(view));
+        }
+        let col = SETTINGS_TABS.iter().map(|t| ui.measure(t, small, Font::Text)).fold(0.0, f32::max) + ui.px(12.0);
         let mut action = None;
-        for i in section {
-            let r = Rect::new(view.x, y0 + top_of(i), view.w, row);
+        for (k, &i) in rows.iter().enumerate() {
+            let r = Rect::new(view.x, y0 + top_of(k), view.w, row);
             let shown = r.intersect(&view);
             if shown.h < 1.0 {
                 continue;
@@ -2751,7 +2781,12 @@ impl Shell {
             if hit {
                 self.row = None;
             }
-            let label = Rect { x: r.x + inset, w: r.w - inset * 2.0, ..r };
+            let mut label = Rect { x: r.x + inset, w: r.w - inset * 2.0, ..r };
+            if searching {
+                let t = sections.iter().position(|s| s.contains(&i)).unwrap_or(0);
+                ui.text_in(SETTINGS_TABS[t], label, small, DIM, Font::Text, Some(view));
+                (label.x, label.w) = (label.x + col, label.w - col);
+            }
             let node = ui.access.len();
             if let Some(&(id, name, _)) = HOTKEYS.get(i) {
                 let capturing = self.binding == Some(id);
@@ -2790,11 +2825,8 @@ impl Shell {
                 }
             } else if i == fade_row || i == fade_row + 1 {
                 let strands = i > fade_row;
-                let (name, n, zero, unit, tip) = if strands {
-                    ("Most strands in the scene", self.config.max_strands, "No limit", "", "Type a number; 0 means no limit")
-                } else {
-                    ("Finished strands fade after", self.config.fade_minutes, "Never", " min", "Type minutes; 0 means never")
-                };
+                let [name, tip] = NUMBERS[strands as usize];
+                let (n, zero, unit) = if strands { (self.config.max_strands, "No limit", "") } else { (self.config.fade_minutes, "Never", " min") };
                 if ui.hovered(shown) || p.typing == Some(i) {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
@@ -3075,7 +3107,59 @@ impl Shell {
             }
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
+        p.finding &= p.typing.is_none() && p.adding.is_none() && self.binding.is_none();
+        ui.fill(field, ui.px(7.0), if p.finding && focused { HOVER } else { super::KEY });
+        let icon_w = ui.measure(FIND, small, Font::Icon) + ui.px(8.0);
+        ui.text_in(FIND, Rect { x: field.x + ui.px(8.0), ..field }, small, DIM, Font::Icon, Some(field));
+        let line = (size * LINE).round();
+        let text = Rect::new(field.x + ui.px(8.0) + icon_w, field.y + ((field.h - line) * 0.5).round(), field.w - icon_w - ui.px(8.0) - field.h, line);
+        if !query.is_empty() {
+            let clear = Rect::new(field.x + field.w - field.h, field.y, field.h, field.h);
+            if ui.button(clear) {
+                ui.set_input(self.search_input, "");
+            }
+            let w = ui.measure(CROSS, small, Font::Icon);
+            ui.text_in(CROSS, Rect { x: (clear.x + (clear.w - w) * 0.5).round(), ..clear }, small, DIM, Font::Icon, Some(field));
+            ui.hint(clear, "Clear the search");
+            ui.describe("settings-clear", Role::Button, "Clear the search", clear);
+        }
+        if focused && p.finding {
+            ui.input_field(self.search_input, text, size);
+        } else {
+            ui.input_text(self.search_input, text);
+        }
+        if query.is_empty() {
+            ui.text_in("Search settings", text, size, DIM, Font::Text, Some(field));
+            ui.hint(text, "Search every tab (Ctrl+F)");
+        }
+        let n = ui.access.len();
+        ui.describe("settings-search", Role::SearchInput, "Search settings, Ctrl+F", field);
+        ui.access[n].value = Some(query);
         action
+    }
+
+    fn setting_words(&self, i: usize, [colors, launch, items]: [usize; 3]) -> String {
+        let k = i.saturating_sub(launch);
+        let dirs = self.config.add_dirs.len();
+        let known = self.accounts.1.len();
+        match HOTKEYS.get(i) {
+            Some(h) => format!("{} {}", h.1, self.config.key(h.0)),
+            None if i == HOTKEYS.len() => "Restore default hotkeys".into(),
+            None if i < colors - 2 => TOGGLES[i - HOTKEYS.len() - 1].0.into(),
+            None if i < colors => NUMBERS[i + 2 - colors].join(" "),
+            None if i < launch => format!("{} colour", MODEL_COLORS[i - colors].1),
+            None if i < items => match LAUNCH.get(k) {
+                Some(l) => format!("{} {}", l.0, l.1),
+                None if k < LAUNCH.len() + dirs => format!("{} extra folder", self.config.add_dirs[k - LAUNCH.len()].display()),
+                None if k == LAUNCH.len() + dirs => "Add a folder agents can use --add-dir".into(),
+                None => "Environment variables env.txt".into(),
+            },
+            None => match i - items {
+                a if a < known => format!("{} {}", self.accounts.1[a].name, self.accounts.1[a].kind),
+                a if a < known + ACCOUNT_ADDS.len() => format!("{} {}", ACCOUNT_ADDS[a - known].0, ACCOUNT_ADDS[a - known].1),
+                _ => "Open the accounts folder".into(),
+            },
+        }
     }
 
     fn claude_card(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) {
@@ -3829,6 +3913,27 @@ mod tests {
         assert!(shell.binding.is_none() && !shell.top().closing, "Escape cancels the capture before it closes the card");
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         assert!(shell.top().closing, "Ctrl+, closes it again");
+    }
+
+    #[test]
+    fn the_settings_search_lists_matching_rows_from_every_tab() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
+        assert_eq!(keys[..3], ["launch:0", "launch:3", "hotkey:folder"], "rows from New agents then Hotkeys, by label or tip, any case");
+        frame(&mut ui, &mut shell, vec![Key::Text("zzz".into())]);
+        frame(&mut ui, &mut shell, Vec::new());
+        assert!(!ui.access.iter().any(|a| a.key.starts_with("launch:") || a.key.starts_with("hotkey:")), "nothing matches");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        frame(&mut ui, &mut shell, Vec::new());
+        assert!(ui.inputs[shell.search_input].text().is_empty() && !shell.top().closing, "Escape clears the search first");
+        assert!(ui.access.iter().any(|a| a.key == "toggle:0"), "and General is back");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        assert!(shell.top().closing, "then closes the card");
     }
 
     #[test]
