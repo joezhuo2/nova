@@ -1,3 +1,4 @@
+use super::ask::{self, Asked, Step};
 use super::inspect::{self, Tip};
 use super::{CLOSE_HOVER, DIM, Font, GLOW, HOVER, Key, LINE, Menu, RED, Rect, STOP, Scroll, TEXT, Ui, ease};
 use accesskit::Role;
@@ -76,6 +77,7 @@ pub enum Action {
     Answer(String, bool, Option<Value>),
     Change(String, Pick, String),
     Tray(TrayEvent),
+    Respond(String, Value),
     Stop(String),
     ChooseFolder,
     Minimize,
@@ -116,6 +118,7 @@ pub struct Shell {
     flash: Option<(&'static str, f32)>,
     row: Option<usize>,
     review: Option<Review>,
+    asked: Asked,
 }
 
 struct Review {
@@ -253,6 +256,7 @@ impl Shell {
             flash: None,
             row: None,
             review: None,
+            asked: Asked::default(),
         }
     }
 
@@ -316,8 +320,18 @@ impl Shell {
         self.focus_on(ui, Some(id), "", false);
     }
 
-    fn answer(&self, v: &View, id: String, allow: bool) -> Action {
+    fn answer(&self, v: &View, id: String, allow: bool) -> Option<Action> {
         let p = v.store.get(&id).and_then(|a| a.pending_permission.as_ref());
+        match (p, allow) {
+            (Some(p), true) if p.tool == "ExitPlanMode" => return Some(Action::Respond(id, ask::approve(p, "default"))),
+            (Some(p), false) if p.tool == "ExitPlanMode" => return Some(Action::Respond(id, ask::deny("Keep planning."))),
+            (Some(p), true) if p.tool == "AskUserQuestion" => return ask::answers(p, &self.asked).map(|r| Action::Respond(id, r)),
+            _ => {}
+        }
+        Some(self.edited(p, id, allow))
+    }
+
+    fn edited(&self, p: Option<&Permission>, id: String, allow: bool) -> Action {
         let partial = self.review.as_ref().filter(|r| p.is_some_and(|p| p.request_id == r.request) && r.accepted.contains(&false));
         let (Some(r), Some(p), true) = (partial, p, allow) else { return Action::Answer(id, allow, None) };
         if !r.accepted.contains(&true) {
@@ -326,6 +340,31 @@ impl Shell {
         let mut input = p.input.clone();
         input[if p.tool == "Edit" { "new_string" } else { "content" }] = diff::apply(&r.old, &r.new, &r.accepted).into();
         Action::Answer(id, true, Some(input))
+    }
+
+    fn step(&mut self, ui: &mut Ui, input: usize, p: &Permission, id: &str, s: Step, typed: &str) -> Option<Action> {
+        let a = &mut self.asked;
+        match s {
+            Step::Approve(mode) => Some(Action::Respond(id.into(), ask::approve(p, mode))),
+            Step::Keep => {
+                ui.set_input(input, "");
+                let feedback = if typed.trim().is_empty() { "Keep planning." } else { typed.trim() };
+                Some(Action::Respond(id.into(), ask::deny(feedback)))
+            }
+            Step::Back => {
+                a.page = a.page.saturating_sub(1);
+                ui.set_input(input, &a.other[a.page]);
+                None
+            }
+            Step::Next | Step::Submit => {
+                a.other[a.page] = typed.trim().to_string();
+                if s == Step::Next {
+                    a.page += 1;
+                }
+                ui.set_input(input, a.other.get(a.page).map_or("", String::as_str));
+                if s == Step::Submit { ask::answers(p, a).map(|r| Action::Respond(id.into(), r)) } else { None }
+            }
+        }
     }
 
     fn toggle_settings(&mut self, ui: &mut Ui) {
@@ -407,7 +446,7 @@ impl Shell {
         if let Some((id, allow, t)) = self.pressed.take() {
             let t = t + ui.dt / PRESS_SECONDS;
             if t >= 1.0 {
-                action = Some(self.answer(&v, id, allow));
+                action = self.answer(&v, id, allow);
             } else {
                 self.pressed = Some((id, allow, t));
             }
@@ -717,6 +756,14 @@ impl Shell {
         let tab_row = if p.settings { 0.0 } else { tabs };
         let history = ((tab_row + list) * p.expand_t).round();
         let stats = if agent.is_some() { ui.px(24.0) } else { 0.0 };
+        let card = agent.and_then(|a| a.pending_permission.as_ref()).filter(|q| ask::is_card(q));
+        if let Some(q) = card.filter(|q| q.request_id != self.asked.request) {
+            self.asked = Asked { request: q.request_id.clone(), ..Asked::default() };
+        }
+        let ask = match card {
+            Some(q) => ask::height(ui, q, &self.asked, w - pad * 2.0, list) + ui.px(8.0),
+            None => ask,
+        };
         let body = if p.settings { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 }) };
         let above = head + stats + body;
         let height = above + if p.settings { ui.px(8.0) } else { lines as f32 * line + pad * 2.0 };
@@ -847,7 +894,28 @@ impl Shell {
                 ui.alpha = p.open_t;
                 y += history;
             }
-            if let Some(ask_for) = &a.pending_permission {
+            if let Some(q) = a.pending_permission.as_ref().filter(|q| ask::is_card(q)) {
+                let typed = ui.inputs[p.input].text();
+                let enter = focused && !typed.trim().is_empty() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter);
+                let mut step = ask::card(ui, q, &mut self.asked, Rect::new(x, y, inner_w, ask - ui.px(8.0)), &typed);
+                if enter && step.is_none() {
+                    let page = self.asked.page;
+                    let other = ask::other(q, page);
+                    if let Some(picks) = self.asked.picks.get_mut(page).filter(|_| q.tool == "AskUserQuestion") {
+                        if q.input["questions"][page]["multiSelect"] != true {
+                            picks.clear();
+                        }
+                        if !picks.contains(&other) {
+                            picks.push(other);
+                        }
+                    }
+                    let last = page + 1 >= q.input["questions"].as_array().map_or(0, Vec::len);
+                    step = Some(if q.tool == "ExitPlanMode" { Step::Keep } else if last { Step::Submit } else { Step::Next });
+                }
+                if let Some(s) = step {
+                    action = self.step(ui, p.input, q, &a.id, s, &typed).or(action);
+                }
+            } else if let Some(ask_for) = &a.pending_permission {
                 let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask), self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")]);
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             }
@@ -947,6 +1015,8 @@ impl Shell {
         }
         let hint = queued.as_deref().or(blocked).unwrap_or(match agent {
             _ if dropping => "Drop the files to add them to this message",
+            Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "ExitPlanMode") => "Feedback for Keep planning, Enter sends it",
+            Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion") => "Type another answer, Enter picks it",
             Some(_) if waits => "Running elsewhere, Enter queues a message until it is idle",
             Some(_) if resumes => "Message to resume this session in Nova",
             Some(_) => "Message this agent, Tab shows its history",
@@ -1469,5 +1539,37 @@ mod tests {
         let Some(Action::Answer(id, true, Some(sent))) = answer else { panic!("Allow sends an edited input") };
         let text = sent["new_string"].as_str().unwrap_or_default();
         assert!(id == "a" && text.contains("line 2\n") && text.contains("line eighteen\n"), "only the accepted hunk is applied");
+    }
+
+    #[test]
+    fn plan_and_question_cards_answer_from_the_chat() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "plan".into() });
+        let plan = serde_json::json!({"plan": "1. Split the loader\n2. Add tests"});
+        store.apply("a", AgentEvent::Permission(Some(Permission { request_id: "p".into(), tool: "ExitPlanMode".into(), description: String::new(), input: plan })));
+        shell.open_aimed(&mut ui, "a".into());
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let press = |ui: &mut Ui, shell: &mut Shell, store: &Store, key: &str| {
+            let r = ui.access.iter().find(|n| n.key == key).map(|n| n.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            let action = frame_with(ui, shell, Vec::new(), store, true);
+            (ui.input.cursor, ui.input.pressed) = (None, false);
+            action
+        };
+        let approved = press(&mut ui, &mut shell, &store, "plan:auto");
+        assert!(matches!(&approved, Some(Action::Respond(id, r)) if id == "a" && r["updatedPermissions"][0]["mode"] == "acceptEdits"));
+
+        let questions = serde_json::json!({"questions": [{"question": "Which?", "header": "Pick", "options": [{"label": "A"}, {"label": "B"}]}]});
+        store.apply("a", AgentEvent::Permission(Some(Permission { request_id: "q".into(), tool: "AskUserQuestion".into(), description: String::new(), input: questions })));
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert!(press(&mut ui, &mut shell, &store, "question:submit").is_none(), "nothing is sent before an answer");
+        press(&mut ui, &mut shell, &store, "option:1");
+        let sent = press(&mut ui, &mut shell, &store, "question:submit");
+        assert!(matches!(&sent, Some(Action::Respond(_, r)) if r["updatedInput"]["answers"]["Which?"] == "B"));
+        frame_with(&mut ui, &mut shell, vec![Key::Text("C".into())], &store, true);
+        let typed = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
+        assert!(matches!(&typed, Some(Action::Respond(_, r)) if r["updatedInput"]["answers"]["Which?"] == "C"), "Enter answers with the typed text");
     }
 }

@@ -625,6 +625,23 @@ impl State {
         }
     }
 
+    fn respond(&mut self, id: &str, response: Value) {
+        let Some(permission) = self.store.get(id).and_then(|a| a.pending_permission.clone()) else { return };
+        let root = root_of(&self.store, id);
+        let mode = response["updatedPermissions"][0]["mode"].as_str().map(str::to_string);
+        match self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.respond(&permission.request_id, response)) {
+            Some(Ok(())) => {
+                self.store.apply(id, AgentEvent::Permission(None));
+                if let Some(mode) = mode {
+                    self.store.apply(id, AgentEvent::Mode(mode));
+                }
+                self.scene.sync(&self.store);
+            }
+            Some(Err(e)) => self.shell.notice = Some(format!("Could not answer: {e}")),
+            None => {}
+        }
+    }
+
     fn change(&mut self, id: &str, what: Pick, value: &str) {
         let Some(driver) = self.drivers.iter_mut().find(|d| d.id == id) else { return };
         let (sent, event) = match what {
@@ -949,6 +966,7 @@ impl State {
             Some(Action::Answer(id, allow, input)) => self.answer(&id, allow, input),
             Some(Action::Change(id, what, value)) => self.change(&id, what, &value),
             Some(Action::Tray(e)) => _ = self.tray_event(e),
+            Some(Action::Respond(id, response)) => self.respond(&id, response),
             Some(Action::Stop(id)) => self.stop(&id),
             Some(Action::ChooseFolder) => self.choose_folder(),
             Some(Action::Minimize) => self.window.set_minimized(true),

@@ -132,7 +132,11 @@ impl Driver {
         } else {
             json!({"behavior": "deny", "message": "Denied in Nova."})
         };
-        let body = json!({"subtype": "success", "request_id": permission.request_id, "response": response});
+        self.respond(&permission.request_id, response)
+    }
+
+    pub fn respond(&mut self, request_id: &str, response: Value) -> io::Result<()> {
+        let body = json!({"subtype": "success", "request_id": request_id, "response": response});
         self.send(json!({"type": "control_response", "response": body}))
     }
 }

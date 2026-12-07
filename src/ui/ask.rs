@@ -1,0 +1,188 @@
+use super::{DIM, Font, HOVER, KEY, LINE, Rect, Scroll, TEXT, Ui, YOU};
+use crate::agents::Permission;
+use accesskit::Role;
+use glam::Vec2;
+use serde_json::{Map, Value, json};
+
+const PICKED: [f32; 4] = [0.35, 0.55, 1.0, 0.45];
+
+#[derive(Default)]
+pub struct Asked {
+    pub request: String,
+    pub page: usize,
+    pub picks: Vec<Vec<usize>>,
+    pub other: Vec<String>,
+    pub scroll: Scroll,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Approve(&'static str),
+    Keep,
+    Next,
+    Back,
+    Submit,
+}
+
+pub fn is_card(p: &Permission) -> bool {
+    matches!(p.tool.as_str(), "ExitPlanMode" | "AskUserQuestion")
+}
+
+fn questions(p: &Permission) -> &[Value] {
+    p.input["questions"].as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+pub fn other(p: &Permission, page: usize) -> usize {
+    questions(p).get(page).and_then(|q| q["options"].as_array()).map_or(0, Vec::len)
+}
+
+pub fn approve(p: &Permission, mode: &str) -> Value {
+    json!({"behavior": "allow", "updatedInput": p.input, "updatedPermissions": [{"type": "setMode", "mode": mode, "destination": "session"}]})
+}
+
+pub fn deny(message: &str) -> Value {
+    json!({"behavior": "deny", "message": message})
+}
+
+fn answer(q: &Value, picks: &[usize], other: &str) -> String {
+    let options = q["options"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let chosen = picks.iter().filter_map(|&k| if k == options.len() { Some(other.trim()) } else { options.get(k)?["label"].as_str() });
+    chosen.filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
+pub fn answers(p: &Permission, a: &Asked) -> Option<Value> {
+    let mut map = Map::new();
+    for (i, q) in questions(p).iter().enumerate() {
+        let said = answer(q, a.picks.get(i).map(Vec::as_slice).unwrap_or_default(), a.other.get(i).map_or("", String::as_str));
+        if said.is_empty() {
+            return None;
+        }
+        map.insert(q["question"].as_str()?.into(), said.into());
+    }
+    let mut input = p.input.clone();
+    input["answers"] = map.into();
+    Some(json!({"behavior": "allow", "updatedInput": input}))
+}
+
+pub fn height(ui: &mut Ui, p: &Permission, a: &Asked, w: f32, most: f32) -> f32 {
+    let (size, row, buttons) = (ui.px(13.0), ui.px(30.0), ui.px(40.0));
+    let body = match questions(p).get(a.page) {
+        Some(q) => {
+            let options = q["options"].as_array().map_or(0, Vec::len);
+            (size * LINE).round() + ui.wrapped_height(q["question"].as_str().unwrap_or_default(), ui.px(14.0), w) + ui.px(8.0) + (options + 1) as f32 * row
+        }
+        None => ui.markdown_height(p.input["plan"].as_str().unwrap_or_default(), size, w - ui.px(20.0)) + ui.px(16.0),
+    };
+    (body + buttons).min(most).max(ui.px(120.0)).round()
+}
+
+fn button(ui: &mut Ui, right: f32, y: f32, label: &str, primary: bool, key: &str) -> (Rect, bool) {
+    let (size, h) = (ui.px(13.0), ui.px(30.0));
+    let w = ui.measure(label, size, Font::Text) + ui.px(24.0);
+    let r = Rect::new((right - w).round(), y, w, h);
+    ui.fill(r, ui.px(7.0), if primary { PICKED } else { KEY });
+    let clicked = ui.button(r);
+    ui.text_in(label, Rect { x: r.x + ui.px(12.0), ..r }, size, TEXT, Font::Text, None);
+    ui.describe(key.to_string(), Role::Button, label, r);
+    (r, clicked)
+}
+
+pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, typed: &str) -> Option<Step> {
+    let (size, row, gap) = (ui.px(13.0), ui.px(30.0), ui.px(8.0));
+    let bottom = area.y + area.h - ui.px(32.0);
+    let mut step = None;
+    let qs = questions(p);
+    let Some(q) = qs.get(a.page) else {
+        let view = Rect::new(area.x, area.y, area.w, (bottom - area.y - gap).max(0.0));
+        ui.fill(view, ui.px(8.0), super::BUBBLE);
+        let inner = Rect::new(view.x + ui.px(10.0), view.y + ui.px(8.0), view.w - ui.px(20.0), (view.h - ui.px(16.0)).max(0.0));
+        let plan = p.input["plan"].as_str().unwrap_or_default();
+        let content = ui.markdown_height(plan, size, inner.w);
+        let y = ui.scroll_top(&mut a.scroll, inner, content);
+        ui.markdown(plan, Vec2::new(inner.x, y), size, TEXT, inner.w, inner);
+        let (keep, kept) = button(ui, area.x + area.w, bottom, "Keep planning", false, "plan:keep");
+        let (auto, auto_on) = button(ui, keep.x - gap, bottom, "Approve + auto-accept edits", false, "plan:auto");
+        let (_, approved) = button(ui, auto.x - gap, bottom, "Approve", true, "plan:approve");
+        ui.hint(keep, "Sends the message box text as feedback");
+        ui.hint(auto, "Approve, then accept edits without asking");
+        if approved {
+            step = Some(Step::Approve("default"));
+        } else if auto_on {
+            step = Some(Step::Approve("acceptEdits"));
+        } else if kept {
+            step = Some(Step::Keep);
+        }
+        return step;
+    };
+    let options = q["options"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let multi = q["multiSelect"] == true;
+    a.picks.resize(qs.len(), Vec::new());
+    a.other.resize(qs.len(), String::new());
+    let mut y = area.y;
+    let head = format!("Question {} of {} · {}", a.page + 1, qs.len(), q["header"].as_str().unwrap_or_default());
+    ui.text(&head, Vec2::new(area.x, y), size, DIM, Font::Text, Some(area));
+    y += (size * LINE).round();
+    let asked = q["question"].as_str().unwrap_or_default();
+    y += ui.wrapped(asked, Vec2::new(area.x, y), ui.px(14.0), TEXT, Font::Text, area.w, Some(area)).y + ui.px(8.0);
+    let other = if typed.trim().is_empty() { "Other: type your answer in the message box".to_string() } else { format!("Other: {}", typed.trim()) };
+    for k in 0..=options.len() {
+        let r = Rect::new(area.x, y, area.w, row).intersect(&area);
+        y += row;
+        let picked = a.picks[a.page].contains(&k);
+        if ui.button(r) {
+            let picks = &mut a.picks[a.page];
+            match (multi, picked) {
+                (true, true) => picks.retain(|&i| i != k),
+                (true, false) => picks.push(k),
+                (false, _) => *picks = vec![k],
+            }
+        }
+        let mark = Rect::new(r.x + ui.px(6.0), r.y + ((row - ui.px(14.0)) * 0.5).round(), ui.px(14.0), ui.px(14.0));
+        ui.fill(mark, if multi { ui.px(4.0) } else { mark.w }, if picked { PICKED } else { HOVER });
+        if picked {
+            let dot = Rect::new(mark.x + ui.px(4.0), mark.y + ui.px(4.0), ui.px(6.0), ui.px(6.0));
+            ui.fill(dot, if multi { ui.px(2.0) } else { dot.w }, [1.0; 4]);
+        }
+        let (label, about) = match options.get(k) {
+            Some(o) => (o["label"].as_str().unwrap_or_default().to_string(), o["description"].as_str().unwrap_or_default()),
+            None => (other.clone(), ""),
+        };
+        let lx = mark.x + mark.w + ui.px(10.0);
+        let lw = ui.text_in(&label, Rect { x: lx, ..r }, size, if options.get(k).is_some() { TEXT } else { YOU }, Font::Text, Some(r));
+        if !about.is_empty() {
+            ui.text_in(about, Rect { x: lx + lw + ui.px(10.0), ..r }, size, DIM, Font::Text, Some(r));
+        }
+        let node = ui.access.len();
+        ui.describe(format!("option:{k}"), if multi { Role::CheckBox } else { Role::RadioButton }, format!("{label}. {about}"), r);
+        ui.access[node].value = Some(if picked { "selected" } else { "not selected" }.into());
+    }
+    let last = a.page + 1 == qs.len();
+    let ready = !answer(q, &a.picks[a.page], typed).is_empty();
+    let (next, go) = button(ui, area.x + area.w, bottom, if last { "Submit" } else { "Next" }, ready, if last { "question:submit" } else { "question:next" });
+    if a.page > 0 && button(ui, next.x - gap, bottom, "Back", false, "question:back").1 {
+        step = Some(Step::Back);
+    }
+    if go && ready {
+        step = Some(if last { Step::Submit } else { Step::Next });
+    }
+    step
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_join_picks_and_other_and_wait_for_every_question() {
+        let input = json!({"questions": [
+            {"question": "Which?", "header": "Pick", "multiSelect": true, "options": [{"label": "A"}, {"label": "B"}]},
+            {"question": "Why?", "header": "Reason", "options": [{"label": "Speed"}]}]});
+        let p = Permission { request_id: "r".into(), tool: "AskUserQuestion".into(), description: String::new(), input };
+        let mut a = Asked { picks: vec![vec![0, 2], Vec::new()], other: vec!["C".into(), String::new()], ..Asked::default() };
+        assert!(answers(&p, &a).is_none(), "the second question has no answer yet");
+        a.picks[1] = vec![0];
+        let sent = answers(&p, &a).unwrap();
+        assert_eq!(sent["updatedInput"]["answers"], json!({"Which?": "A, C", "Why?": "Speed"}));
+        assert_eq!(approve(&p, "acceptEdits")["updatedPermissions"][0]["mode"], "acceptEdits");
+    }
+}
