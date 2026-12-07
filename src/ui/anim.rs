@@ -103,7 +103,7 @@ impl Ui {
             return;
         }
         let dt = self.dt.min(0.05);
-        if let Some(c) = self.input.cursor.filter(|_| self.input.moved && self.motes.len() < MOTES) {
+        if let Some(c) = self.input.cursor.filter(|&c| self.input.moved && self.motes.len() < MOTES && !self.over_ui(c)) {
             let mut r = || {
                 self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 (self.seed >> 8) as f32 / (1u32 << 24) as f32
@@ -117,6 +117,9 @@ impl Ui {
             m.pos += m.vel * dt;
             m.age < 1.0
         });
+        let hits = std::mem::take(&mut self.hits);
+        self.motes.retain(|m| !hits.iter().any(|r| r.contains(m.pos)));
+        self.hits = hits;
         for i in 0..self.motes.len() {
             let m = &self.motes[i];
             let a = (1.0 - m.age) * (0.65 + 0.35 * (m.phase + m.age * 18.0).sin());
@@ -148,6 +151,10 @@ mod tests {
         (ui.dt, ui.input.cursor, ui.input.moved) = (0.016, Some(Vec2::new(100.0, 100.0)), true);
         ui.stardust();
         assert_eq!((ui.motes.len(), ui.quads.len()), (1, 1));
+        ui.hits.push(Rect::new(0.0, 0.0, 50.0, 50.0));
+        ui.input.cursor = Some(Vec2::new(10.0, 10.0));
+        ui.stardust();
+        assert_eq!(ui.motes.len(), 1, "no stardust over a card");
         ui.input.moved = false;
         (0..80).for_each(|_| ui.stardust());
         assert!(ui.motes.is_empty(), "motes live about a second");
