@@ -42,7 +42,8 @@ Nova is a native desktop app that shows every working Claude agent as a strand o
 - **Subagent**: forks from the parent at the parent's length at spawn time, thinner, in its own model colour.
 - **Folder clusters**: each folder owns a stable direction on the sphere; its strands leave within a cone around it, with a faint folder label.
 - **Fade**: when an agent ends its strand loses brightness over 10 minutes, then is removed. Interacting with it resets the fade.
-- **Motion**: every spring is critically damped (no overshoot). Scroll input sets a target; the shown value eases toward it. The same easing drives camera zoom and list scrolling.
+- **Motion**: every spring is critically damped (no overshoot). Scroll input sets a target; the shown value eases toward it. The same easing drives camera zoom and list scrolling. Interface tweens use three durations on one ease-out curve: 120 ms for hovers, presses and fades, 200 ms for menus, tabs and small moves, 320 ms for folds and panels.
+- **Type**: Open Sans for text, in medium for labels; Lora for titles; Cascadia Mono for code and file paths. Both bundled fonts ship with the app. Markdown prose reads at 1.5 leading, interface rows at 1.3.
 
 ## Interface
 
