@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.4] - 2026-12-07
+
+- Max in the effort menu has a warning icon, with a tooltip about the extra time and token use.
+- Settings can set how long finished strands take to fade, from 5 minutes to never.
+- Task notifications, slash commands and command output show in the chat as plain text.
+- `Up` and `Down` in the message box recall prompts sent earlier.
+- Fixed: the pin draws its outline over the fill so the needle shows, and fades between pinned and unpinned.
+
 ## [0.1.3] - 2026-12-07
 
 - The slash command list shows skills, plugins and built-in commands before any agent starts, by name, with each description as a tooltip.
