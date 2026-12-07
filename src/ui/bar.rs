@@ -3,16 +3,17 @@ use super::inspect::{self, Tip};
 use super::{CLOSE_HOVER, DIM, Font, GLOW, HOVER, Key, LINE, Menu, RED, Rect, STOP, Scroll, TEXT, Ui, ease};
 use accesskit::Role;
 use crate::agents::diff::{self, Hunk};
-use crate::agents::git::Ci;
+use crate::agents::git::{self, Cache, Ci, DiffSource, Files, Refs};
 use crate::agents::{Agent, Permission, Source, Store, Usage, Window};
 use crate::config::{Config, HOTKEYS};
 use crate::platform::TrayEvent;
 use crate::scene::live::model_color;
 use glam::Vec2;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use winit::keyboard::NamedKey;
 
 type Choices = [(&'static str, &'static str)];
@@ -46,6 +47,8 @@ const FILES: usize = 20_000;
 const MENU_FILES: usize = 40;
 const SHELL_CHARS: usize = 8_000;
 const FROST: [f32; 4] = [0.5, 0.72, 1.0, 0.34];
+const FIND: &str = "\u{E721}";
+const REFS_EVERY: Duration = Duration::from_secs(30);
 const FADES: [u32; 6] = [5, 10, 30, 60, 240, 0];
 const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
@@ -176,6 +179,10 @@ pub struct Shell {
     row: Option<usize>,
     review: Option<Review>,
     asked: Asked,
+    git_diffs: Cache<(PathBuf, DiffSource), Arc<Result<Files, String>>>,
+    git_refs: Cache<PathBuf, Arc<Option<Refs>>>,
+    diff_menu: Option<DiffMenu>,
+    find_input: usize,
 }
 
 struct Review {
@@ -238,6 +245,27 @@ struct Panel {
     task: Option<(String, String)>,
     diff_file: Option<String>,
     tree_scroll: Scroll,
+    diff_source: DiffSource,
+    unfolded: HashSet<(String, u32)>,
+    texts: HashMap<String, Vec<String>>,
+    file_t: f32,
+    finding: bool,
+    find_sel: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Chip {
+    Source,
+    Base,
+    Head,
+    Commit,
+}
+
+struct DiffMenu {
+    aim: String,
+    chip: Chip,
+    anchor: Rect,
+    menu: Menu,
 }
 
 fn label(choices: &Choices, id: &str) -> String {
@@ -382,6 +410,82 @@ fn item_key(i: usize) -> String {
     }
 }
 
+/// The Diff tab's file tree, or while searching a field with the matching files below it; returns a picked file.
+fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&str, &[Hunk])], tree: Rect) -> Option<Option<String>> {
+    let (size, row, pad) = (ui.px(12.5), ui.px(28.0), ui.px(8.0));
+    let head = Rect { h: row, ..tree };
+    let rest = Rect { y: tree.y + row + ui.px(4.0), h: (tree.h - row - ui.px(4.0)).max(0.0), ..tree };
+    let rel = |path: &str| Path::new(path).strip_prefix(folder).map_or(path.to_string(), |r| r.display().to_string());
+    let iw = ui.measure(FIND, size, Font::Icon);
+    if !p.finding {
+        let icon = Rect::new(head.x + head.w - row, head.y, row, row);
+        if ui.button(icon) {
+            (p.finding, p.find_sel) = (true, 0);
+            ui.set_input(input, "");
+        }
+        ui.text_in(FIND, Rect { x: icon.x + (row - iw) * 0.5, ..icon }, size, DIM, Font::Icon, None);
+        ui.hint(icon, "Search the changed files");
+        ui.describe("find-files", Role::Button, "Search the changed files", icon);
+        ui.text_in("Changed files", Rect { x: head.x + pad, w: head.w - row - pad, ..head }, size, DIM, Font::Text, Some(head));
+        return inspect::file_tree(ui, all, folder, p.diff_file.as_deref(), &mut p.tree_scroll, rest);
+    }
+    let query = ui.inputs[input].text().to_lowercase();
+    let mut paths: Vec<&str> = all.iter().map(|f| f.0).collect();
+    paths.dedup();
+    let found: Vec<&str> = paths.into_iter().filter(|f| rel(f).to_lowercase().contains(query.trim())).collect();
+    p.find_sel = p.find_sel.min(found.len().saturating_sub(1));
+    let mut picked = None;
+    if ui.key(NamedKey::ArrowDown) {
+        p.find_sel = (p.find_sel + 1).min(found.len().saturating_sub(1));
+    }
+    if ui.key(NamedKey::ArrowUp) {
+        p.find_sel = p.find_sel.saturating_sub(1);
+    }
+    if ui.key(NamedKey::Enter) {
+        picked = found.get(p.find_sel).copied();
+    }
+    if ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.hovered(tree)) {
+        p.finding = false;
+    }
+    ui.fill(head, ui.px(7.0), HOVER);
+    ui.text_in(FIND, Rect { x: head.x + pad, ..head }, size, DIM, Font::Icon, Some(head));
+    let field = Rect::new(head.x + pad * 2.0 + iw, head.y + ((row - (size * LINE).round()) * 0.5).round(), head.w - pad * 3.0 - iw, (size * LINE).round());
+    ui.input_field(input, field, size);
+    if query.is_empty() {
+        ui.text_in("Search files", field, size, DIM, Font::Text, Some(head));
+    }
+    let node = ui.access.len();
+    ui.describe("find-field", Role::SearchInput, "Search the changed files", head);
+    ui.access[node].value = Some(query.clone());
+    ui.fill(rest, ui.px(8.0), super::BUBBLE);
+    let view = Rect::new(rest.x + ui.px(4.0), rest.y + ui.px(4.0), rest.w - ui.px(8.0), (rest.h - ui.px(8.0)).max(0.0));
+    if found.is_empty() {
+        ui.text_in("No files match", Rect { x: view.x + pad, h: row, ..view }, size, DIM, Font::Text, Some(view));
+    }
+    for (i, path) in found.iter().enumerate() {
+        let r = Rect::new(view.x, view.y + i as f32 * row, view.w, row);
+        let shown = r.intersect(&view);
+        if shown.h < 1.0 {
+            break;
+        }
+        if i == p.find_sel || ui.hovered(shown) {
+            ui.fill(shown, ui.px(6.0), HOVER);
+        }
+        let name = Path::new(path).file_name().map_or(path.to_string(), |n| n.to_string_lossy().into_owned());
+        let at = Rect { x: r.x + pad, w: r.w - pad * 2.0, ..r };
+        let nw = ui.text_in(&name, at, size, TEXT, Font::Text, Some(shown));
+        let dir = Path::new(&rel(path)).parent().map(|d| d.display().to_string()).unwrap_or_default();
+        ui.text_in(&dir, Rect { x: at.x + nw + pad, w: (at.w - nw - pad).max(0.0), ..at }, ui.px(11.5), DIM, Font::Text, Some(shown));
+        ui.describe(format!("found:{i}"), Role::ListItem, rel(path), shown);
+        if ui.clicked(shown) {
+            picked = Some(path);
+        }
+    }
+    let picked = picked?;
+    p.finding = false;
+    Some(Some(picked.to_string()))
+}
+
 fn stoppable(v: &View, a: &Agent) -> bool {
     let mut root = a;
     while let Some(p) = root.parent.as_deref().and_then(|p| v.store.get(p)) {
@@ -434,6 +538,10 @@ impl Shell {
             row: None,
             review: None,
             asked: Asked::default(),
+            git_diffs: Cache::default(),
+            git_refs: Cache::default(),
+            diff_menu: None,
+            find_input: ui.new_input(),
         }
     }
 
@@ -773,6 +881,7 @@ impl Shell {
         }
         ui.cover.clear();
         action = self.git_menu(ui, &v).or(action);
+        self.diff_menu(ui, &v);
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
             (self.open, self.focus) = (false, None);
             self.dismiss();
@@ -1056,6 +1165,110 @@ impl Shell {
             self.git_menu = Some((id, anchor, menu));
         }
         action
+    }
+
+    fn refs(&mut self, folder: &Path) -> Option<Arc<Option<Refs>>> {
+        let dir = folder.to_path_buf();
+        self.git_refs.get(&dir.clone(), REFS_EVERY, move || Arc::new(git::refs(&dir)))
+    }
+
+    /// The Diff tab's chips: what it compares, then the base and head branches or the commit.
+    fn diff_chips(&mut self, ui: &mut Ui, p: &Panel, a: &Agent, row: Rect) {
+        let small = ui.px(12.0);
+        let refs = self.refs(&a.folder);
+        let subject = |rev: &str| refs.as_deref().and_then(Option::as_ref).and_then(|r| r.commits.iter().find(|c| c.0 == rev)).map_or(String::new(), |c| inspect::short(&c.1, 48));
+        let chips: Vec<(Chip, String, &str)> = match &p.diff_source {
+            DiffSource::Session => vec![(Chip::Source, "Session edits".into(), "What the diff shows")],
+            DiffSource::Branches { base, head } => vec![
+                (Chip::Source, "Branches".into(), "What the diff shows"),
+                (Chip::Base, base.clone(), "Before: the base branch"),
+                (Chip::Head, head.clone().unwrap_or("Working tree".into()), "After: the working tree or another branch"),
+            ],
+            DiffSource::Commit(rev) => vec![(Chip::Source, "Commit".into(), "What the diff shows"), (Chip::Commit, format!("{rev} {}", subject(rev)).trim_end().to_string(), "The commit shown")],
+        };
+        let mut x = row.x;
+        for (i, (chip, label, tip)) in chips.iter().enumerate() {
+            if *chip == Chip::Head {
+                let w = ui.text_in("→", Rect { x, ..row }, small, DIM, Font::Text, Some(row));
+                x += w + ui.px(6.0);
+            }
+            let w = ui.measure(label, small, Font::Text) + ui.px(32.0);
+            let r = Rect::new(x, row.y, w, row.h).intersect(&row);
+            x += w + ui.px(6.0);
+            if r.w < 1.0 {
+                continue;
+            }
+            ui.fill(r, ui.px(6.0), super::KEY);
+            let open = self.diff_menu.as_ref().is_some_and(|m| m.aim == a.id && m.chip == *chip && !m.menu.closing);
+            if ui.button(r) {
+                match &mut self.diff_menu {
+                    Some(m) if open => m.menu.closing = true,
+                    _ => {
+                        self.git_refs.forget(&a.folder);
+                        self.diff_menu = Some(DiffMenu { aim: a.id.clone(), chip: *chip, anchor: r, menu: Menu::default() });
+                    }
+                }
+            }
+            ui.text_in(label, Rect { x: r.x + ui.px(9.0), w: r.w - ui.px(28.0), ..r }, small, TEXT, Font::Text, Some(r));
+            ui.text_in(CHEVRON_DOWN, Rect { x: r.x + r.w - ui.px(19.0), y: r.y + ui.px(1.0), ..r }, ui.px(10.0), DIM, Font::Icon, Some(r));
+            ui.hint(r, tip);
+            let node = ui.access.len();
+            ui.describe(format!("diff-chip:{i}"), Role::ComboBox, *tip, r);
+            ui.access[node].value = Some(label.clone());
+        }
+    }
+
+    fn diff_menu(&mut self, ui: &mut Ui, v: &View) {
+        let Some(mut m) = self.diff_menu.take() else { return };
+        let Some(a) = v.store.get(&m.aim) else { return };
+        let Some(current) = self.panels.iter().rev().find(|p| p.aim.as_deref() == Some(m.aim.as_str())).map(|p| p.diff_source.clone()) else { return };
+        let refs = self.refs(&a.folder);
+        let (base, head) = match &current {
+            DiffSource::Branches { base, head } => (base.clone(), head.clone()),
+            _ => (String::new(), None),
+        };
+        let mut items: Vec<(String, Option<DiffSource>)> = match (m.chip, refs.as_deref()) {
+            (Chip::Source, r) => {
+                let r = r.and_then(Option::as_ref);
+                let base = r.map_or("main".into(), |r| r.main.clone());
+                let rev = r.and_then(|r| r.commits.first()).map_or("HEAD".into(), |c| c.0.clone());
+                vec![
+                    ("Session edits\tThe edits this agent made in this session".into(), Some(DiffSource::Session)),
+                    ("Branches\tA base branch against the working tree or another branch".into(), Some(DiffSource::Branches { base, head: None })),
+                    ("Commit\tThe changes of one commit".into(), Some(DiffSource::Commit(rev))),
+                ]
+            }
+            (_, None) => vec![("Loading…".into(), None)],
+            (_, Some(None)) => vec![("Not a git repository".into(), None)],
+            (Chip::Base, Some(Some(r))) => r.branches.iter().map(|b| (b.clone(), Some(DiffSource::Branches { base: b.clone(), head: head.clone() }))).collect(),
+            (Chip::Head, Some(Some(r))) => std::iter::once(("Working tree\tCommitted and uncommitted changes".into(), Some(DiffSource::Branches { base: base.clone(), head: None })))
+                .chain(r.branches.iter().map(|b| (b.clone(), Some(DiffSource::Branches { base: base.clone(), head: Some(b.clone()) }))))
+                .collect(),
+            (Chip::Commit, Some(Some(r))) => r.commits.iter().map(|c| (format!("{}  {}", c.0, inspect::short(&c.1, 60)), Some(DiffSource::Commit(c.0.clone())))).collect(),
+        };
+        if items.is_empty() {
+            items.push(("No branches".into(), None));
+        }
+        let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
+        let size = ui.px(13.0);
+        let widest = labels.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or_default(), size, Font::Text)).fold(0.0, f32::max);
+        match ui.menu(&mut m.menu, m.anchor, false, widest.max(ui.px(160.0)) + ui.px(34.0), &labels) {
+            Some(i) => {
+                m.menu.closing = true;
+                if let (Some(source), Some(p)) = (items.swap_remove(i).1, self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(m.aim.as_str()))) {
+                    if p.diff_source != source {
+                        (p.diff_source, p.diff_file, p.scroll, p.file_t, p.finding) = (source, None, Scroll::default(), 0.0, false);
+                        p.unfolded.clear();
+                        p.texts.clear();
+                    }
+                }
+            }
+            None if !m.menu.closing && (ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.input.cursor.is_some_and(|c| ui.over_ui(c)))) => m.menu.closing = true,
+            None => {}
+        }
+        if !m.menu.done() {
+            self.diff_menu = Some(m);
+        }
     }
 
     pub fn label_at(&self, p: Vec2) -> Option<String> {
@@ -1519,12 +1732,39 @@ impl Shell {
                 let slide = p.tab as f32 - p.tab_pos;
                 ui.alpha = p.open_t * (1.0 - slide.abs().min(1.0));
                 if p.tab == 3 {
-                    let pending = self.review.as_ref().filter(|r| a.pending_permission.as_ref().is_some_and(|q| q.request_id == r.request));
+                    let reviewing = self.review.as_ref().is_some_and(|r| a.pending_permission.as_ref().is_some_and(|q| q.request_id == r.request));
+                    let source = p.diff_source.clone();
+                    let (mut view, mut git) = (view, None);
+                    if !reviewing {
+                        let chips = Rect { x: view.x + slide * ui.px(28.0), h: ui.px(26.0), ..view };
+                        self.diff_chips(ui, p, a, chips);
+                        view = Rect { y: view.y + chips.h + ui.px(6.0), h: (view.h - chips.h - ui.px(6.0)).max(0.0), ..view };
+                        if source != DiffSource::Session {
+                            let (dir, s) = (a.folder.clone(), source.clone());
+                            let every = Duration::from_secs(if matches!(source, DiffSource::Branches { head: None, .. }) { 5 } else { 60 });
+                            git = self.git_diffs.get(&(a.folder.clone(), source.clone()), every, move || Arc::new(git::diff(&dir, &s)));
+                        }
+                    }
+                    let empty = match (&source, git.as_deref()) {
+                        (DiffSource::Session, _) => "No edits yet",
+                        (_, None) => "Loading the diff…",
+                        (_, Some(Err(e))) => e.as_str(),
+                        (_, Some(Ok(_))) => "No changes",
+                    };
+                    let find_input = self.find_input;
+                    let pending = self.review.as_ref().filter(|_| reviewing);
                     let (files, accepted, area): (Vec<(&str, &[Hunk])>, _, _) = match pending {
                         Some(r) => (vec![(r.path.as_str(), r.hunks.as_slice())], Some(r.accepted.as_slice()), view),
                         None => {
-                            let mut all: Vec<(&str, &[Hunk])> = a.diffs.iter().map(|d| (d.path.as_str(), d.hunks.as_slice())).collect();
-                            all.sort_by_key(|d| d.0);
+                            let all: Vec<(&str, &[Hunk])> = match git.as_deref() {
+                                Some(Ok(files)) => files.iter().map(|f| (f.0.as_str(), f.1.as_slice())).collect(),
+                                _ if source == DiffSource::Session => {
+                                    let mut all: Vec<(&str, &[Hunk])> = a.diffs.iter().map(|d| (d.path.as_str(), d.hunks.as_slice())).collect();
+                                    all.sort_by_key(|d| d.0);
+                                    all
+                                }
+                                _ => Vec::new(),
+                            };
                             if p.diff_file.as_deref().is_some_and(|f| !all.iter().any(|d| d.0 == f)) {
                                 p.diff_file = None;
                             }
@@ -1533,22 +1773,38 @@ impl Shell {
                                 (all, None, view)
                             } else {
                                 let tree = Rect { x: view.x + slide * ui.px(28.0), w: tree_w, ..view };
-                                if let Some(file) = inspect::file_tree(ui, &all, &a.folder, p.diff_file.as_deref(), &mut p.tree_scroll, tree) {
-                                    (p.diff_file, p.scroll) = (file, Scroll::default());
+                                p.finding &= focused;
+                                if let Some(file) = find_files(ui, p, find_input, &a.folder, &all, tree).filter(|f| *f != p.diff_file) {
+                                    (p.diff_file, p.scroll, p.file_t) = (file, Scroll::default(), 0.0);
                                 }
                                 let shown = all.into_iter().filter(|d| p.diff_file.as_deref().is_none_or(|f| f == d.0)).collect();
                                 (shown, None, Rect { x: view.x + tree_w + ui.px(6.0), w: view.w - tree_w - ui.px(6.0), ..view })
                             }
                         }
                     };
+                    // only a session file's newest edit matches the file on disk that fills its folds
+                    let foldable: Vec<bool> = files.iter().enumerate().map(|(i, f)| source != DiffSource::Session || files.get(i + 1).is_none_or(|n| n.0 != f.0)).collect();
                     let notes = self.notes.get(&a.id).map_or(&[][..], Vec::as_slice);
-                    match inspect::diffs(ui, &files, &a.folder, accepted, self.config.diff_split, notes, &mut p.scroll, area, slide * ui.px(28.0)) {
+                    ease(&mut p.file_t, 1.0, 10.0, ui.motion_dt());
+                    let d = inspect::Diffs { files: &files, folder: &a.folder, accepted, split: self.config.diff_split, notes, unfolded: &p.unfolded, texts: &p.texts, foldable: &foldable, empty };
+                    let alpha = ui.alpha;
+                    ui.alpha *= p.file_t.clamp(0.0, 1.0);
+                    let picked = inspect::diffs(ui, &d, &mut p.scroll, area, slide * ui.px(28.0) + (1.0 - p.file_t) * ui.px(24.0));
+                    ui.alpha = alpha;
+                    match picked {
                         Some(inspect::DiffPick::Hunk(k, on)) => {
                             if let Some(r) = &mut self.review {
                                 r.accepted[k] = on;
                             }
                         }
                         Some(inspect::DiffPick::Line(path, line, sign)) => p.comment_on = Some((path, line, sign)),
+                        Some(inspect::DiffPick::Unfold(path, start)) => match git::text(&a.folder, &source, &path) {
+                            Some(text) => {
+                                p.texts.insert(path.clone(), text.lines().map(String::from).collect());
+                                p.unfolded.insert((path, start));
+                            }
+                            None => self.notice = Some("Could not read the file to show those lines".into()),
+                        },
                         None => {}
                     }
                 } else if p.tab == TERMINAL_TAB {
@@ -1868,8 +2124,8 @@ impl Shell {
         ui.access[access].value = Some(text);
         match (blocked, focused) {
             (Some(_), true) => ui.input.keys.clear(),
-            (None, true) => ui.input_field(p.input, inner, size),
-            (None, false) => ui.input_text(p.input, inner),
+            (None, true) if !p.finding => ui.input_field(p.input, inner, size),
+            (None, _) => ui.input_text(p.input, inner),
             (Some(_), false) => {}
         }
         ui.alpha = 1.0;

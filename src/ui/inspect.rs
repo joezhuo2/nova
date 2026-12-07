@@ -5,14 +5,15 @@ use crate::agents::diff::Hunk;
 use crate::agents::{Agent, Permission, Status};
 use glam::Vec2;
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 pub const TABS: [&str; 5] = ["Messages", "Tool calls", "Files", "Diff", "Terminal"];
 const FOLDER_GLYPH: &str = "\u{E8B7}";
 const COMMENT: &str = "\u{E90A}";
-const EMPTY: [&str; 4] = ["No messages yet", "No tool calls yet", "No files changed", "No edits yet"];
+const CHEVRON: &str = "\u{E76C}";
+const EMPTY: [&str; 3] = ["No messages yet", "No tool calls yet", "No files changed"];
 const ADD_BG: [f32; 4] = [0.35, 0.55, 1.0, 0.13];
 const DEL_BG: [f32; 4] = [1.0, 0.55, 0.35, 0.13];
 const ADD_ON: [f32; 4] = [0.35, 0.55, 1.0, 0.45];
@@ -325,8 +326,10 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
 type Side<'a> = Option<(char, &'a str, u32)>;
 
 enum Row<'a> {
+    Space,
     File(String),
     Head(usize, &'a Hunk),
+    Fold { file: usize, start: u32, count: u32 },
     Line(usize, Side<'a>, Side<'a>),
     Note(String),
 }
@@ -334,6 +337,36 @@ enum Row<'a> {
 pub enum DiffPick {
     Hunk(usize, bool),
     Line(String, u32, char),
+    /// The run of unmodified lines that starts at this new-side line.
+    Unfold(String, u32),
+}
+
+pub struct Diffs<'a> {
+    pub files: &'a [(&'a str, &'a [Hunk])],
+    pub folder: &'a Path,
+    /// Per hunk, while a pending edit is reviewed.
+    pub accepted: Option<&'a [bool]>,
+    pub split: bool,
+    pub notes: &'a [Note],
+    pub unfolded: &'a HashSet<(String, u32)>,
+    /// New-side lines of the files whose folds have been opened.
+    pub texts: &'a HashMap<String, Vec<String>>,
+    /// Per file entry, whether its folds can open.
+    pub foldable: &'a [bool],
+    pub empty: &'a str,
+}
+
+/// Rows for `count` unmodified new-side lines from `start`, as a fold or, once opened, as context lines.
+fn unmodified<'a>(rows: &mut Vec<Row<'a>>, (k, file, split): (usize, usize, bool), start: u32, count: u32, shift: i64, open: Option<&'a [String]>) {
+    if count == 0 {
+        return;
+    }
+    let Some(lines) = open else { return rows.push(Row::Fold { file, start, count }) };
+    for n in start..start + count {
+        let Some(text) = lines.get(n as usize - 1) else { break };
+        let o = (n as i64 + shift).max(0) as u32;
+        rows.push(Row::Line(k, Some((' ', text, if split { o } else { n })), split.then_some((' ', text.as_str(), n))));
+    }
 }
 
 pub struct Note {
@@ -354,14 +387,15 @@ fn pair<'a>(rows: &mut Vec<Row<'a>>, k: usize, dels: &mut Vec<Side<'a>>, adds: &
     adds.clear();
 }
 
-pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Option<&[bool]>, split: bool, notes: &[Note], scroll: &mut Scroll, card: Rect, shift: f32) -> Option<DiffPick> {
+pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32) -> Option<DiffPick> {
+    let (files, folder, accepted, split, notes) = (d.files, d.folder, d.accepted, d.split, d.notes);
     let size = ui.px(12.0);
     let lh = (size * LINE).round() + ui.px(2.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
     ui.fill(card, ui.px(8.0), BUBBLE);
     let view = Rect::new(card.x + pad.x, card.y + pad.y, card.w - pad.x * 2.0, (card.h - pad.y * 2.0).max(0.0));
     if files.is_empty() {
-        ui.text(EMPTY[3], Vec2::new(view.x + shift, view.y), ui.px(13.0), DIM, Font::Text, Some(view));
+        ui.text(d.empty, Vec2::new(view.x + shift, view.y), ui.px(13.0), DIM, Font::Text, Some(view));
         return None;
     }
     let mut rows = Vec::new();
@@ -369,10 +403,21 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
     let mut k = 0;
     for (f, (path, hunks)) in files.iter().enumerate() {
         if f == 0 || files[f - 1].0 != *path {
+            if f > 0 && accepted.is_none() {
+                rows.push(Row::Space);
+            }
             rows.push(Row::File(Path::new(path).strip_prefix(folder).map_or(path.to_string(), |p| p.display().to_string())));
         }
+        let text = d.texts.get(*path).filter(|_| d.foldable.get(f).copied().unwrap_or(false)).map(Vec::as_slice);
+        let open = |start: u32| text.filter(|_| d.unfolded.contains(&(path.to_string(), start)));
+        let mut end = (0u32, 0u32);
         for h in hunks.iter() {
-            rows.push(Row::Head(k, h));
+            if accepted.is_some() {
+                rows.push(Row::Head(k, h));
+            } else {
+                let start = end.1 + 1;
+                unmodified(&mut rows, (k, f, split), start, h.new_start.saturating_sub(start), h.old_start as i64 - h.new_start as i64, open(start));
+            }
             let (mut o, mut n, mut dels, mut adds) = (h.old_start, h.new_start, Vec::new(), Vec::new());
             for l in &h.lines {
                 let (sign, text) = l.split_at(l.chars().next().map_or(0, char::len_utf8));
@@ -393,7 +438,12 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
                 };
             }
             pair(&mut rows, k, &mut dels, &mut adds, split);
+            end = (o.saturating_sub(1).max(h.old_start), n.saturating_sub(1).max(h.new_start));
             k += 1;
+        }
+        if let Some(lines) = text.filter(|_| accepted.is_none()) {
+            let start = end.1 + 1;
+            unmodified(&mut rows, (k.saturating_sub(1), f, split), start, (lines.len() as u32 + 1).saturating_sub(start), end.0 as i64 - end.1 as i64, open(start));
         }
         owner.resize(rows.len(), f);
     }
@@ -426,15 +476,8 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
     let mut sel = None;
     for j in 0..1 + split as usize {
         let area = Rect { x: x + j as f32 * (half + gap), w: half, ..view }.intersect(&view);
-        let (range, tapped) = ui.grid_select(&format!("diff:{j}"), area, Vec2::new(text_x(j), top), Vec2::new(cw, lh));
+        let (range, _) = ui.grid_select(&format!("diff:{j}"), area, Vec2::new(text_x(j), top), Vec2::new(cw, lh));
         sel = sel.or(range.map(|r| (j, r)));
-        if let (None, Some((row, _))) = (accepted, tapped) {
-            if let Some(Row::Line(_, l, r)) = rows.get(row) {
-                if let Some((sign, _, no)) = [l, r][j] {
-                    picked = Some(DiffPick::Line(files[whose[row]].0.to_string(), *no, *sign));
-                }
-            }
-        }
     }
     if let Some((j, (from, to))) = sel.filter(|_| ui.copy_key()) {
         let lines: Vec<String> = (from.0..=to.0.min(rows.len().saturating_sub(1)))
@@ -453,9 +496,28 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
             continue;
         }
         match row {
+            Row::Space => {}
             Row::File(path) => {
                 ui.text_in(path, r, ui.px(13.0), TEXT, Font::Title, Some(view));
                 ui.describe(format!("diff:{i}"), accesskit::Role::Label, path.clone(), r.intersect(&view));
+            }
+            Row::Fold { file, start, count } => {
+                let clip = r.intersect(&view);
+                let live = d.foldable.get(*file).copied().unwrap_or(false);
+                let hot = live && ui.hovered(clip);
+                ui.fill(clip, ui.px(4.0), HOVER);
+                let tone = if hot { TEXT } else { DIM };
+                let at = Rect { x: r.x + number + gap, ..r };
+                ui.text_in(CHEVRON, Rect { y: r.y + ui.px(1.0), ..at }, ui.px(10.0), tone, Font::Icon, Some(clip));
+                let label = plural(*count as usize, "unmodified line");
+                ui.text_in(&label, Rect { x: at.x + ui.px(16.0), ..r }, size, tone, Font::Text, Some(clip));
+                if live {
+                    ui.hint(clip, "Click to show these lines");
+                    ui.describe(format!("fold:{i}"), accesskit::Role::Button, format!("Show {label}"), clip);
+                    if ui.clicked(clip) {
+                        picked = Some(DiffPick::Unfold(files[*file].0.to_string(), *start));
+                    }
+                }
             }
             Row::Head(k, h) => {
                 ui.text_in(&format!("@@ -{} +{} @@", h.old_start, h.new_start), r, size, DIM, Font::Mono, Some(view));
@@ -489,7 +551,6 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
                     }
                     if accepted.is_none() && ui.hovered(clip) {
                         ui.fill(clip, 0.0, HOVER);
-                        ui.hint(clip, "Click to comment on this line, drag to select");
                     }
                     if let Some((_, (from, to))) = sel.filter(|(sj, (f, t))| *sj == j && (f.0..=t.0).contains(&i)) {
                         let n = text.replace('\t', "    ").chars().count();
@@ -498,7 +559,19 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
                             ui.fill(Rect::new(text_x(j) + c0 as f32 * cw, r.y, (c1 - c0) as f32 * cw, lh).intersect(&clip), 0.0, super::SELECTED);
                         }
                     }
-                    ui.text_in(&no.to_string(), cell, size, DIM, Font::Mono, Some(clip));
+                    let num = Rect { w: number + gap * 0.5, ..cell }.intersect(&clip);
+                    if accepted.is_none() && ui.hovered(num) {
+                        ui.fill(num, ui.px(4.0), HOVER);
+                        let iw = ui.measure(COMMENT, size, Font::Icon);
+                        ui.text_in(COMMENT, Rect { x: num.x + (num.w - iw) * 0.5, y: cell.y + ui.px(2.0), ..cell }, size, AMBER, Font::Icon, Some(clip));
+                        ui.hint(num, "Comment on this line");
+                        ui.describe(format!("comment:{i}:{j}"), accesskit::Role::Button, format!("Comment on line {no}"), num);
+                        if ui.clicked(num) {
+                            picked = Some(DiffPick::Line(files[whose[i]].0.to_string(), *no, *sign));
+                        }
+                    } else {
+                        ui.text_in(&no.to_string(), cell, size, DIM, Font::Mono, Some(clip));
+                    }
                     let mark = match sign {
                         '+' => ADDED,
                         '-' => REMOVED,
@@ -593,7 +666,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
         _ => a.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
     if rows.is_empty() {
-        ui.text(EMPTY[tab.min(3)], Vec2::new(view.x + shift, view.y), size, DIM, Font::Text, Some(view));
+        ui.text(EMPTY[tab.min(2)],Vec2::new(view.x + shift, view.y), size, DIM, Font::Text, Some(view));
         return;
     }
     let counts: Vec<(String, String)> = if tab < 2 { Vec::new() } else { a.files.values().map(|f| (format!("+{}", f.added), format!("−{}", f.removed))).collect() };
@@ -697,6 +770,25 @@ mod tests {
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         (ui.input.cursor, ui.input.pressed) = (Some(cursor), pressed);
         ui
+    }
+
+    #[test]
+    fn unmodified_lines_fold_until_opened() {
+        let hunk = Hunk { old_start: 10, new_start: 10, lines: vec![" a".into(), "-b".into(), "+c".into(), " d".into()] };
+        let files = [("C:\\work\\x.rs", std::slice::from_ref(&hunk))];
+        let texts: HashMap<String, Vec<String>> = [(files[0].0.to_string(), (1..=20).map(|n| format!("line {n}")).collect())].into();
+        let mut unfolded = HashSet::new();
+        let card = Rect::new(0.0, 0.0, 600.0, 700.0);
+        let draw = |unfolded: &HashSet<(String, u32)>, foldable: bool| {
+            let mut ui = ui_at(Vec2::ZERO, false);
+            let d = Diffs { files: &files, folder: Path::new("C:\\work"), accepted: None, split: false, notes: &[], unfolded, texts: &texts, foldable: &[foldable], empty: "" };
+            diffs(&mut ui, &d, &mut Scroll::default(), card, 0.0);
+            ui.access.iter().filter(|a| a.key.starts_with("fold:")).map(|a| a.label.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(draw(&unfolded, true), ["Show 9 unmodified lines", "Show 8 unmodified lines"], "before the hunk, and after it to the end of the file");
+        assert!(draw(&unfolded, false).is_empty(), "a fold that cannot open is not a button");
+        unfolded.insert((files[0].0.to_string(), 1));
+        assert_eq!(draw(&unfolded, true), ["Show 8 unmodified lines"]);
     }
 
     #[test]

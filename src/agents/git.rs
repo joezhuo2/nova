@@ -1,6 +1,8 @@
+use super::diff::Hunk;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::hash::Hash;
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -59,13 +61,148 @@ impl Repos {
     }
 }
 
-fn run(folder: &Path, program: &str, args: &[&str]) -> Option<String> {
+fn output(folder: &Path, program: &str, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new(program);
     cmd.args(args).current_dir(folder);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-    let out = cmd.output().ok().filter(|o| o.status.success())?;
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+}
+
+fn run(folder: &Path, program: &str, args: &[&str]) -> Option<String> {
+    output(folder, program, args).ok().map(|s| s.trim().to_string())
+}
+
+/// What the Diff tab compares.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DiffSource {
+    #[default]
+    Session,
+    /// From where `head` (the working tree when None) left `base`.
+    Branches { base: String, head: Option<String> },
+    Commit(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Refs {
+    pub main: String,
+    pub branches: Vec<String>,
+    /// Short hash and subject of the latest commits on HEAD.
+    pub commits: Vec<(String, String)>,
+}
+
+pub type Files = Vec<(String, Vec<Hunk>)>;
+
+pub fn refs(folder: &Path) -> Option<Refs> {
+    let listed = run(folder, "git", &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads", "refs/remotes"])?;
+    let branches: Vec<String> = listed.lines().filter(|b| !b.is_empty() && !b.ends_with("/HEAD") && *b != "origin").map(String::from).collect();
+    let origin = run(folder, "git", &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).map(|r| r.trim_start_matches("origin/").to_string());
+    let main = origin.into_iter().chain(["main".into(), "master".into()]).find(|b| branches.contains(b)).or_else(|| branches.first().cloned()).unwrap_or_default();
+    let log = run(folder, "git", &["log", "-n", "40", "--format=%h%x09%s"]).unwrap_or_default();
+    let commits = log.lines().filter_map(|l| l.split_once('\t')).map(|(h, s)| (h.to_string(), s.to_string())).collect();
+    Some(Refs { main, branches, commits })
+}
+
+fn top(folder: &Path) -> Result<PathBuf, String> {
+    let top = run(folder, "git", &["rev-parse", "--show-toplevel"]).ok_or("Not a git repository")?;
+    Ok(PathBuf::from(top.replace('/', MAIN_SEPARATOR_STR)))
+}
+
+/// The files `source` changed, with absolute paths so they match the session's own edits.
+pub fn diff(folder: &Path, source: &DiffSource) -> Result<Files, String> {
+    let top = top(folder)?;
+    let git = |args: &[&str]| output(folder, "git", &[&["-c", "core.quotePath=false"][..], args].concat());
+    let text = match source {
+        DiffSource::Session => return Ok(Vec::new()),
+        DiffSource::Branches { base, head: None } => {
+            let from = run(folder, "git", &["merge-base", base, "HEAD"]).ok_or(format!("{base} shares no commit with HEAD"))?;
+            git(&["diff", "--no-color", "--no-ext-diff", "-U3", &from])?
+        }
+        DiffSource::Branches { base, head: Some(head) } => git(&["diff", "--no-color", "--no-ext-diff", "-U3", &format!("{base}...{head}")])?,
+        DiffSource::Commit(rev) => git(&["show", "--no-color", "--no-ext-diff", "-U3", "--format=", "--diff-merges=first-parent", rev])?,
+    };
+    Ok(parse_unified(&text).into_iter().map(|(path, hunks)| (top.join(path.replace('/', MAIN_SEPARATOR_STR)).to_string_lossy().into_owned(), hunks)).collect())
+}
+
+/// The new side of `path` as `source` sees it, to fill in the unmodified lines between hunks.
+pub fn text(folder: &Path, source: &DiffSource, path: &str) -> Option<String> {
+    let rev = match source {
+        DiffSource::Session | DiffSource::Branches { head: None, .. } => return std::fs::read_to_string(path).ok(),
+        DiffSource::Branches { head: Some(rev), .. } | DiffSource::Commit(rev) => rev,
+    };
+    let top = top(folder).ok()?;
+    let rel = Path::new(path).strip_prefix(&top).ok()?.to_string_lossy().replace('\\', "/");
+    output(folder, "git", &["show", &format!("{rev}:{rel}")]).ok()
+}
+
+pub fn parse_unified(text: &str) -> Files {
+    let name = |p: &str| {
+        let p = p.trim_end_matches('\t');
+        (p != "/dev/null").then(|| p.strip_prefix("a/").or_else(|| p.strip_prefix("b/")).unwrap_or(p).to_string())
+    };
+    let range = |r: &str| {
+        let (start, count) = r.split_once(',').unwrap_or((r, "1"));
+        (start.parse::<u32>().unwrap_or(0), count.parse::<u32>().unwrap_or(0))
+    };
+    let mut files: Files = Vec::new();
+    let (mut old_name, mut left) = (None, (0u32, 0u32));
+    for line in text.lines() {
+        if left != (0, 0) {
+            let Some(hunk) = files.last_mut().and_then(|f| f.1.last_mut()) else { break };
+            match line.as_bytes().first() {
+                Some(b'\\') => continue,
+                Some(b'-') => left.0 = left.0.saturating_sub(1),
+                Some(b'+') => left.1 = left.1.saturating_sub(1),
+                _ => left = (left.0.saturating_sub(1), left.1.saturating_sub(1)),
+            }
+            hunk.lines.push(if line.is_empty() { " ".into() } else { line.into() });
+        } else if let Some(rest) = line.strip_prefix("diff --git ") {
+            files.push((rest.rsplit_once(" b/").map_or(String::new(), |(_, b)| b.to_string()), Vec::new()));
+            old_name = None;
+        } else if let Some(p) = line.strip_prefix("--- ") {
+            old_name = name(p);
+        } else if let (Some(p), Some(file)) = (line.strip_prefix("+++ "), files.last_mut()) {
+            file.0 = name(p).or(old_name.take()).unwrap_or_default();
+        } else if let (Some(rest), Some(file)) = (line.strip_prefix("@@ -"), files.last_mut()) {
+            let mut parts = rest.split(' ');
+            let (old_start, old_count) = range(parts.next().unwrap_or_default());
+            let (new_start, new_count) = range(parts.next().unwrap_or_default().trim_start_matches('+'));
+            file.1.push(Hunk { old_start, new_start, lines: Vec::new() });
+            left = (old_count, new_count);
+        }
+    }
+    files.retain(|f| !f.0.is_empty());
+    files
+}
+
+/// Values loaded on a thread and kept per key, asked again once `every` has passed.
+pub struct Cache<K, V> {
+    slots: HashMap<K, (Instant, Arc<Mutex<Option<V>>>)>,
+}
+
+impl<K, V> Default for Cache<K, V> {
+    fn default() -> Self {
+        Cache { slots: HashMap::new() }
+    }
+}
+
+impl<K: Hash + Eq + Clone, V: Clone + Send + 'static> Cache<K, V> {
+    pub fn get(&mut self, key: &K, every: Duration, load: impl FnOnce() -> V + Send + 'static) -> Option<V> {
+        if self.slots.get(key).is_none_or(|s| s.0.elapsed() > every) {
+            let slot = self.slots.entry(key.clone()).or_insert_with(|| (Instant::now(), Arc::default()));
+            slot.0 = Instant::now();
+            let out = slot.1.clone();
+            if !cfg!(test) {
+                std::thread::spawn(move || *out.lock().unwrap() = Some(load()));
+            }
+        }
+        self.slots.get(key)?.1.lock().unwrap().clone()
+    }
+
+    pub fn forget(&mut self, key: &K) {
+        self.slots.remove(key);
+    }
 }
 
 fn read(folder: &Path) -> Option<Repo> {
@@ -114,6 +251,18 @@ pub fn remove_worktree(main_root: &Path, folder: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unified_diffs_parse_into_files_and_hunks() {
+        let text = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -3,3 +3,4 @@ fn x\n keep\n--- old dashes\n+new\n+++ two\n \n\\ No newline at end of file\ndiff --git a/gone.txt b/gone.txt\n--- a/gone.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\ndiff --git a/pic.png b/pic.png\nBinary files a/pic.png and b/pic.png differ\n";
+        let files = parse_unified(text);
+        assert_eq!(files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["src/a.rs", "gone.txt", "pic.png"]);
+        let h = &files[0].1[0];
+        assert_eq!((h.old_start, h.new_start), (3, 3));
+        assert_eq!(h.lines, [" keep", "--- old dashes", "+new", "+++ two", " "], "lines inside a hunk are never read as headers");
+        assert_eq!((files[1].1[0].old_start, files[1].1[0].new_start, files[1].1[0].lines.len()), (1, 0, 1));
+        assert!(files[2].1.is_empty());
+    }
 
     #[test]
     fn check_rollups_become_one_ci_state() {
