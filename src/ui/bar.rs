@@ -1007,6 +1007,14 @@ impl Shell {
                 action = self.choose(what, list[next].1, target).or(action);
             }
         }
+        if shortcut(ui, self.config.key("folder")) && target.is_none() {
+            let c = &mut self.config;
+            let next = c.folder.as_ref().and_then(|f| c.recent.iter().position(|r| r == f)).map_or(0, |i| (i + 1) % c.recent.len());
+            if let Some(f) = c.recent.get(next).cloned() {
+                c.folder = Some(f);
+                c.save();
+            }
+        }
         action = self.chrome(ui, v.maximized).or(action);
         let listed = self.sessions.open;
         if shortcut(ui, self.config.key("sessions")) {
@@ -1797,7 +1805,8 @@ impl Shell {
                 }
             }
             let hotkey = match kind {
-                Pick::Folder => String::new(),
+                Pick::Folder if fixed => String::new(),
+                Pick::Folder => format!(" ({})", self.config.key("folder")),
                 Pick::Model => format!(" ({})", self.config.key("model")),
                 Pick::Effort => format!(" ({})", self.config.key("effort")),
                 Pick::Mode => format!(" ({})", self.config.key("mode")),
@@ -3699,6 +3708,14 @@ mod tests {
         }
         let c = &shell.config;
         assert_eq!((c.model.as_str(), c.effort.as_str(), c.mode.as_str()), ("claude-opus-5-5", "xhigh", "manual"));
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Alt+F".into())]);
+        assert_eq!(shell.config.folder, None, "no recent folders, nothing to cycle");
+        shell.config.recent = vec![PathBuf::from("C:\\one"), PathBuf::from("C:\\two")];
+        let folders: Vec<_> = (0..3).map(|_| {
+            frame(&mut ui, &mut shell, vec![Key::Shortcut("Alt+F".into())]);
+            shell.config.folder.clone().unwrap_or_default()
+        }).collect();
+        assert_eq!(folders, ["C:\\one", "C:\\two", "C:\\one"].map(PathBuf::from), "Alt+F cycles the recent folders without reordering them");
 
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "default".into() });
