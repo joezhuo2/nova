@@ -47,6 +47,7 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const HOVER_LINGER: f32 = 0.12;
 const PICK_RADIUS: f32 = 9.0;
 const POLL: Duration = Duration::from_secs(1);
+const ROOTS_EVERY: Duration = Duration::from_secs(10);
 const FOLDER_LABEL_GAP: f32 = 1.2;
 const DRAG_STRIP: f32 = 32.0;
 const RESIZE_EDGE: f32 = 6.0;
@@ -175,7 +176,9 @@ struct State {
     drivers: Vec<Driver>,
     probes: HashMap<String, PathBuf>,
     show_key: String,
-    watcher: Option<Watcher>,
+    watch: bool,
+    watchers: Vec<Watcher>,
+    rooted: Option<Instant>,
     polled: Option<Instant>,
     usage_asked: Option<Instant>,
     asked: HashMap<(String, String), (String, String, String)>,
@@ -352,8 +355,7 @@ impl State {
             return (self.shell.notice_ok, self.shell.notice) = (false, Some("Stop the agent before restoring files".into()));
         }
         let env = self.shell.config.agent_env();
-        let roots: Vec<PathBuf> = env.iter().rev().filter(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| PathBuf::from(v)).chain(std::env::home_dir().map(|h| h.join(".claude"))).collect();
-        let Some(transcript) = roots.iter().find_map(|r| agents::export::find_in(r, from)) else {
+        let Some(transcript) = self.shell.roots.iter().find_map(|r| agents::export::find_in(r, from)) else {
             return (self.shell.notice_ok, self.shell.notice) = (false, Some("This session has no transcript to rewind".into()));
         };
         let parent = agents::export::parent_of(&transcript, at);
@@ -408,7 +410,22 @@ impl State {
 
     fn poll(&mut self) {
         self.polled = Some(Instant::now());
-        if let Some(watcher) = &mut self.watcher {
+        if self.rooted.is_none_or(|t| t.elapsed() >= ROOTS_EVERY) {
+            self.rooted = Some(Instant::now());
+            let roots = accounts::config_roots();
+            if self.watch {
+                let skip = self.watchers.first().map(|w| w.skip.clone()).unwrap_or_default();
+                self.watchers.retain(|w| roots.contains(&w.home));
+                let new: Vec<PathBuf> = roots.iter().filter(|r| !self.watchers.iter().any(|w| &w.home == *r)).cloned().collect();
+                for root in new {
+                    let mut w = Watcher::background(root);
+                    w.skip.clone_from(&skip);
+                    self.watchers.push(w);
+                }
+            }
+            self.shell.roots = roots;
+        }
+        for watcher in &mut self.watchers {
             watcher.poll(&mut self.store);
         }
         if self.demo {
@@ -745,7 +762,7 @@ impl State {
             let _ = tx.send((id.to_string(), line));
             let _ = proxy.send_event(UserEvent::Lines);
         });
-        if let Some(watcher) = &mut self.watcher {
+        for watcher in &mut self.watchers {
             watcher.skip.push(id.clone());
         }
         self.probes.insert(id, folder);
@@ -835,7 +852,7 @@ impl State {
             Some(Action::Rewind(id, at, restore)) => self.rewind(&id, &at, restore),
             Some(Action::Export(id, title)) => {
                 let home = std::env::home_dir().unwrap_or_default();
-                let saved = agents::export::save(&home, &id, &title);
+                let saved = agents::export::save(&home, &self.shell.roots, &id, &title);
                 self.shell.notice_ok = saved.is_ok();
                 self.shell.notice = Some(match saved {
                     Ok(path) => format!("Saved the transcript to {}", path.display()),
@@ -1307,7 +1324,9 @@ impl ApplicationHandler<UserEvent> for App {
             drivers: Vec::new(),
             probes: HashMap::new(),
             show_key: String::new(),
-            watcher: (self.args.strands == 0 && !self.args.demo).then(|| Watcher::background(std::env::home_dir().expect("home directory").join(".claude"))),
+            watch: self.args.strands == 0 && !self.args.demo,
+            watchers: Vec::new(),
+            rooted: None,
             polled: None,
             usage_asked: None,
             asked: HashMap::new(),

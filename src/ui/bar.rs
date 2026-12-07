@@ -161,6 +161,8 @@ pub struct Shell {
     pub repos: crate::agents::git::Repos,
     git_menu: Option<(String, Rect, Menu)>,
     card_menu: Option<(String, Rect, Menu)>,
+    /// Every Claude config folder, where transcripts are looked up.
+    pub roots: Vec<PathBuf>,
     settings_tab: usize,
     notes: HashMap<String, Vec<inspect::Note>>,
     pub task_output: HashMap<String, String>,
@@ -598,6 +600,7 @@ impl Shell {
             repos: Default::default(),
             git_menu: None,
             card_menu: None,
+            roots: Vec::new(),
             settings_tab: 0,
             notes: HashMap::new(),
             task_output: HashMap::new(),
@@ -1744,7 +1747,7 @@ impl Shell {
             let status = inspect::status_icon(a.status);
             let known = self.transcripts.get(&a.id).copied();
             if known.is_none_or(|(found, at)| !found && ui.time - at > RECHECK_SECS) {
-                let found = std::env::home_dir().is_some_and(|home| crate::agents::export::find(&home, &a.id).is_some());
+                let found = self.roots.iter().any(|r| crate::agents::export::find_in(r, &a.id).is_some());
                 self.transcripts.insert(a.id.clone(), (found, ui.time));
             }
             let more = Rect { x: pin.x - ui.px(32.0), ..pin };
@@ -1981,7 +1984,7 @@ impl Shell {
             let row = Rect::new(x, input_y - stats - thumbs, inner_w, stats);
             let used = inspect::stats(ui, a, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci)) + ui.px(18.0);
             let input = || {
-                let transcript = std::env::home_dir().and_then(|h| crate::agents::export::find(&h, &a.id));
+                let transcript = self.roots.iter().find_map(|r| crate::agents::export::find_in(r, &a.id));
                 let folder = a.folder.display().to_string();
                 serde_json::json!({
                     "session_id": a.id, "transcript_path": transcript, "cwd": folder,

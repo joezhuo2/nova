@@ -14,7 +14,7 @@ const STALL: Duration = Duration::from_secs(300);
 const ADMIT_BUDGET: Duration = Duration::from_millis(30);
 
 pub struct Watcher {
-    home: PathBuf,
+    pub home: PathBuf,
     tails: HashMap<PathBuf, (String, u64)>,
     live: Vec<String>,
     scans: Option<Receiver<Recent>>,

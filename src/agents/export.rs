@@ -37,10 +37,6 @@ pub fn markdown(title: &str, transcript: &str) -> String {
     out
 }
 
-pub fn find(home: &Path, id: &str) -> Option<PathBuf> {
-    find_in(&home.join(".claude"), id)
-}
-
 /// A session's transcript under a Claude config folder, such as `~/.claude`.
 pub fn find_in(root: &Path, id: &str) -> Option<PathBuf> {
     let projects = fs::read_dir(root.join("projects")).ok()?.flatten();
@@ -54,8 +50,9 @@ pub fn parent_of(transcript: &Path, uuid: &str) -> Option<String> {
     line["parentUuid"].as_str().map(Into::into)
 }
 
-pub fn save(home: &Path, id: &str, title: &str) -> io::Result<PathBuf> {
-    let source = find(home, id).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no transcript for this session yet"))?;
+/// Writes the session's transcript as Markdown to Downloads, looking for it under each Claude config folder in `roots`.
+pub fn save(home: &Path, roots: &[PathBuf], id: &str, title: &str) -> io::Result<PathBuf> {
+    let source = roots.iter().find_map(|r| find_in(r, id)).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no transcript for this session yet"))?;
     let name: String = title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { ' ' }).collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let name = if name.is_empty() { id.to_string() } else { name.chars().take(60).collect() };

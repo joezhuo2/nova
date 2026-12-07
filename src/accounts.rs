@@ -56,6 +56,19 @@ pub fn list() -> Vec<Account> {
     found
 }
 
+/// Every Claude config folder in use: `~/.claude`, then the CLAUDE_CONFIG_DIR of Nova's own environment and of each account.
+pub fn config_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = std::env::home_dir().map(|h| h.join(".claude")).into_iter().collect();
+    let accounts = list().into_iter().filter_map(|a| std::fs::read_to_string(file(&a.name)?).ok()).flat_map(|t| crate::config::env_vars(&t));
+    for (_, dir) in crate::config::launch_env().into_iter().chain(accounts).filter(|(k, _)| k == "CLAUDE_CONFIG_DIR") {
+        let dir = PathBuf::from(dir);
+        if !roots.contains(&dir) {
+            roots.push(dir);
+        }
+    }
+    roots
+}
+
 /// The variables an account sets for the agents Nova starts.
 pub fn env(name: Option<&str>) -> Vec<(String, String)> {
     let Some(name) = name.filter(|n| *n != DEFAULT) else { return Vec::new() };
