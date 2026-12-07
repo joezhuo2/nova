@@ -3875,4 +3875,19 @@ mod tests {
         store.apply("a", AgentEvent::Todos(vec![todo("in_progress", "")]));
         assert_eq!(current_step(store.get("a").unwrap()).as_deref(), Some("Split the parser"));
     }
+
+    #[test]
+    fn an_unsent_draft_comes_back_when_its_chat_reopens() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        frame_with(&mut ui, &mut shell, vec![Key::Text("half a thought".into())], &store, true);
+        shell.dismiss();
+        (0..60).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert!(shell.panels.is_empty());
+        shell.open_aimed(&mut ui, "a".into());
+        assert_eq!(ui.inputs[shell.top().input].text(), "half a thought");
+    }
 }
