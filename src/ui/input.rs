@@ -187,13 +187,15 @@ impl Ui {
                 self.quads.extend(run.highlight(start, end).filter_map(|(x, w)| quad(x, run.line_top, w, super::SELECTED)));
             }
         }
-        let idle = (self.time - self.typed_at) / BLINK_SECONDS;
-        let lit = self.reduced || idle as u32 % 2 == 0;
-        if let Some((x, y)) = inp.editor.cursor_position().filter(|_| lit) {
+        if let Some((x, y)) = inp.editor.cursor_position().filter(|_| self.caret_lit()) {
             self.quads.extend(quad(x as f32, y as f32, (self.scale * 1.5).round().max(1.0), super::CARET));
         }
         let color = self.faded(super::TEXT);
         self.push_text(Src::Input(input), Vec2::new(rect.x, rect.y - scroll), rect, color);
+    }
+
+    pub fn caret_lit(&self) -> bool {
+        self.reduced || ((self.time - self.typed_at) / BLINK_SECONDS) as u32 % 2 == 0
     }
 
     pub fn input_text(&mut self, input: usize, rect: Rect) {

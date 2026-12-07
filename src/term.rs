@@ -11,14 +11,18 @@ pub struct Cell {
     pub ch: char,
     pub fg: Option<[u8; 3]>,
     pub bold: bool,
+    pub faint: bool,
+    pub inverse: bool,
 }
 
-const BLANK: Cell = Cell { ch: ' ', fg: None, bold: false };
+const BLANK: Cell = Cell { ch: ' ', fg: None, bold: false, faint: false, inverse: false };
 
 const PALETTE: [[u8; 3]; 16] = [
-    [118, 118, 118], [231, 72, 86], [22, 198, 12], [229, 192, 60], [80, 140, 245], [190, 90, 200], [58, 170, 221], [204, 204, 204],
-    [150, 150, 150], [241, 100, 110], [80, 220, 70], [249, 241, 165], [110, 160, 255], [214, 110, 230], [97, 214, 214], [242, 242, 242],
+    [120, 124, 134], [255, 110, 98], [140, 214, 160], [255, 184, 77], [130, 175, 255], [205, 160, 245], [140, 205, 235], [214, 218, 226],
+    [150, 154, 164], [255, 140, 128], [170, 232, 186], [255, 208, 130], [170, 210, 255], [222, 190, 255], [175, 225, 245], [236, 238, 244],
 ];
+
+const THEME: &str = "& { try { $e = [char]27; $d = $e + '[39m'; Set-PSReadLineOption -Colors @{ Command = $d; Keyword = $d; Member = $d; Number = $d; Operator = $d; Parameter = $d; String = $d; Type = $d; Variable = $d; Default = $d; Selection = $e + '[7m' } } catch {} }";
 
 fn color256(n: u16) -> [u8; 3] {
     match n {
@@ -89,7 +93,10 @@ impl Screen {
             match values[i] {
                 0 => self.pen = BLANK,
                 1 => self.pen.bold = true,
-                22 => self.pen.bold = false,
+                2 => self.pen.faint = true,
+                22 => (self.pen.bold, self.pen.faint) = (false, false),
+                7 => self.pen.inverse = true,
+                27 => self.pen.inverse = false,
                 n @ 30..=37 => self.pen.fg = Some(PALETTE[(n - 30) as usize]),
                 n @ 90..=97 => self.pen.fg = Some(PALETTE[(n - 82) as usize]),
                 39 => self.pen.fg = None,
@@ -238,9 +245,9 @@ pub struct Term {
     process: windows_sys::Win32::Foundation::HANDLE,
 }
 
-fn shell() -> &'static str {
+fn shell() -> String {
     let found = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("pwsh.exe").is_file()));
-    if found { "pwsh.exe -NoLogo" } else { "powershell.exe -NoLogo" }
+    format!("{} -NoLogo -NoExit -Command \"{THEME}\"", if found { "pwsh.exe" } else { "powershell.exe" })
 }
 
 #[cfg(windows)]
@@ -348,6 +355,8 @@ mod tests {
         assert_eq!(s.lines[s.top()][3].fg, None);
         p.advance(&mut s, b"\x1b[2;3H\x1b[K\x1b[1;1HX\x1b[3;1H\x1b[2P");
         assert_eq!(text(&s), ["Xk done", "ab", ""]);
+        p.advance(&mut s, b"\x1b[7msel\x1b[27m\x1b[2mhint\x1b[0m");
+        assert!(s.lines[s.top() + 2][2].inverse && !s.lines[s.top() + 2][5].inverse && s.lines[s.top() + 2][5].faint);
         p.advance(&mut s, b"\x1b[2J\x1b[H$ ");
         assert_eq!(text(&s), ["$", "", ""]);
         assert_eq!(s.cursor, (0, 2));

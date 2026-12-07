@@ -197,6 +197,13 @@ struct TextItem {
     color: [u8; 4],
 }
 
+struct Grid {
+    key: String,
+    anchor: (usize, usize),
+    head: (usize, usize),
+    dragging: bool,
+}
+
 struct Selection {
     key: TextKey,
     anchor: Cursor,
@@ -239,6 +246,7 @@ pub struct Ui {
     copied: Option<(TextKey, f32)>,
     typed_at: f32,
     selection: Option<Selection>,
+    grid: Option<Grid>,
     fonts: FontSystem,
     swash: SwashCache,
     cache: HashMap<TextKey, Cached>,
@@ -309,6 +317,7 @@ impl Ui {
             copied: None,
             typed_at: 0.0,
             selection: None,
+            grid: None,
             fonts: FontSystem::new(),
             swash: SwashCache::new(),
             cache: HashMap::new(),
@@ -326,6 +335,7 @@ impl Ui {
         self.time += dt;
         if self.input.pressed {
             self.selection = None;
+            self.grid = None;
         }
         self.quads.clear();
         self.texts.clear();
@@ -444,6 +454,38 @@ impl Ui {
     pub fn key(&mut self, named: NamedKey) -> bool {
         let found = self.input.keys.iter().position(|k| *k == Key::Named(named));
         found.map(|i| self.input.keys.remove(i)).is_some()
+    }
+
+    pub fn copy_key(&mut self) -> bool {
+        let found = self.input.keys.iter().position(|k| matches!(k, Key::Shortcut(c) if c == "Ctrl+C" || c == "Ctrl+Shift+C"));
+        found.map(|i| self.input.keys.remove(i)).is_some()
+    }
+
+    pub fn copy(text: String) {
+        if let Some(mut clip) = input::clipboard() {
+            let _ = clip.set_text(text);
+        }
+    }
+
+    /// Drag selection over a monospace grid whose cell (0, 0) sits at `origin`: the ordered (row, col) range while one is
+    /// selected, and the cell of a press released without dragging.
+    pub fn grid_select(&mut self, key: &str, view: Rect, origin: Vec2, cell: Vec2) -> (Option<((usize, usize), (usize, usize))>, Option<(usize, usize)>) {
+        let at = |p: Vec2| (((p.y - origin.y) / cell.y).floor().max(0.0) as usize, ((p.x - origin.x) / cell.x).round().max(0.0) as usize);
+        let mut tapped = None;
+        if let Some(p) = self.input.cursor {
+            if self.input.pressed && view.contains(p) {
+                self.grid = Some(Grid { key: key.into(), anchor: at(p), head: at(p), dragging: true });
+            } else if let Some(g) = self.grid.as_mut().filter(|g| g.dragging && g.key == key) {
+                if self.input.down {
+                    g.head = at(p);
+                } else {
+                    g.dragging = false;
+                    tapped = (g.anchor == g.head).then_some(g.anchor);
+                }
+            }
+        }
+        let range = self.grid.as_ref().filter(|g| g.key == key && g.anchor != g.head).map(|g| (g.anchor.min(g.head), g.anchor.max(g.head)));
+        (range, tapped)
     }
 
     pub fn new_input(&mut self) -> usize {

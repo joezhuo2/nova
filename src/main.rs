@@ -34,7 +34,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key as WinitKey, NamedKey};
+use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
 use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowId};
 
@@ -1022,6 +1022,14 @@ impl State {
             "ctrl" => self.key(Key::Shortcut(format!("Ctrl+{}", arg.to_uppercase()))),
             "alt" => self.key(Key::Shortcut(format!("Alt+{}", arg.to_uppercase()))),
             "chord" => self.key(Key::Shortcut(arg.into())),
+            "mods" => {
+                let held = |name| arg.split('+').any(|m| m.eq_ignore_ascii_case(name));
+                let mut m = ModifiersState::empty();
+                m.set(ModifiersState::CONTROL, held("ctrl"));
+                m.set(ModifiersState::SHIFT, held("shift"));
+                m.set(ModifiersState::ALT, held("alt"));
+                self.ui.input.mods = m;
+            }
             "hoverfile" => self.dropping = true,
             "leavefile" => {
                 self.dropping = false;
