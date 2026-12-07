@@ -49,6 +49,12 @@ const TOGGLES: [(&str, TrayEvent); 7] = [
     ("Auto update", TrayEvent::AutoUpdate),
     ("Launch at login", TrayEvent::Login),
 ];
+const LAUNCH: [(&str, &str); 3] = [
+    ("Worktree per session", "New agents in a git folder work in their own git worktree"),
+    ("Fast mode", "New agents start with fast mode on"),
+    ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
+];
+const ENV_FILE_HEAD: &str = "# One KEY=value per line, set for every agent Nova starts\n";
 const CHEVRON_UP: &str = "\u{E70E}";
 const CHEVRON_DOWN: &str = "\u{E70D}";
 const PROMPT_LINES: usize = 6;
@@ -95,6 +101,7 @@ pub enum Action {
     Stop(String),
     Export(String, String),
     ChooseFolder,
+    AddDir,
     Minimize,
     Maximize,
     Close,
@@ -123,6 +130,7 @@ pub struct Shell {
     statuslines: crate::agents::statusline::Statuslines,
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
+    env_seen: (f32, usize),
     pub card: Option<Rect>,
     pub resize: Vec2,
     pressed: Option<(String, bool, f32)>,
@@ -205,7 +213,10 @@ fn label(choices: &Choices, id: &str) -> String {
 }
 
 pub fn model_label(id: &str) -> String {
-    label(MODELS, id)
+    match id.strip_suffix("[1m]") {
+        Some(base) => format!("{} 1M", label(MODELS, base)),
+        None => label(MODELS, id),
+    }
 }
 
 pub fn effort_label(id: &str) -> String {
@@ -291,6 +302,7 @@ fn item_key(i: usize) -> String {
         Some(h) => format!("hotkey:{}", h.0),
         None if i == HOTKEYS.len() => "restore".into(),
         None if i == HOTKEYS.len() + 1 + TOGGLES.len() => "fade".into(),
+        None if i > HOTKEYS.len() + 1 + TOGGLES.len() => format!("launch:{}", i - HOTKEYS.len() - 2 - TOGGLES.len()),
         None => format!("toggle:{}", i - HOTKEYS.len() - 1),
     }
 }
@@ -317,6 +329,7 @@ impl Shell {
             transcripts: HashMap::new(),
             files: HashMap::new(),
             shelled: Arc::default(),
+            env_seen: (f32::MIN, 0),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
             resize: Vec2::ZERO,
@@ -722,8 +735,13 @@ impl Shell {
         let folder = folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
         let current = |what: Pick| {
             let id = self.setting(what, target);
-            let shown = if id.is_empty() { "–".to_string() } else { label(what.choices(), &id) };
-            (Some(what), shown, what.choices().iter().position(|c| c.1 == id).unwrap_or(0))
+            let shown = match what {
+                _ if id.is_empty() => "–".to_string(),
+                Pick::Model => model_label(&id),
+                _ => label(what.choices(), &id),
+            };
+            let base = id.trim_end_matches("[1m]");
+            (Some(what), shown, what.choices().iter().position(|c| c.1 == base).unwrap_or(0))
         };
         let whose = if target.is_some() { "of this agent" } else { "for new agents" };
         let locked = if target.is_some() { DIM } else { TEXT };
@@ -1326,8 +1344,11 @@ impl Shell {
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
         let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
-        let items = HOTKEYS.len() + 2 + TOGGLES.len();
-        let top_of = |i: usize| (i + 1 + (i > HOTKEYS.len()) as usize) as f32 * row;
+        let fade_row = HOTKEYS.len() + 1 + TOGGLES.len();
+        let launch = fade_row + 1;
+        let dirs = self.config.add_dirs.len();
+        let items = launch + LAUNCH.len() + dirs + 2;
+        let top_of = |i: usize| (i + 1 + (i > HOTKEYS.len()) as usize + (i >= launch) as usize) as f32 * row;
         let keyed = focused && self.binding.is_none();
         let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
         if step != 0 {
@@ -1338,8 +1359,8 @@ impl Shell {
         }
         let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
         let activate = keyed && (space || ui.key(NamedKey::Enter));
-        let y0 = ui.scroll_top(&mut p.scroll, view, (items + 2) as f32 * row);
-        for (i, heading) in [(0, "Hotkeys"), (HOTKEYS.len() + 1, "General")] {
+        let y0 = ui.scroll_top(&mut p.scroll, view, (items + 3) as f32 * row);
+        for (i, heading) in [(0, "Hotkeys"), (HOTKEYS.len() + 1, "General"), (launch, "New agents")] {
             let r = Rect::new(view.x + inset, y0 + top_of(i) - row, view.w, row);
             ui.text_in(heading, r, small, DIM, Font::Title, Some(view));
         }
@@ -1390,7 +1411,7 @@ impl Shell {
                     self.config.hotkeys.clear();
                     self.config.save();
                 }
-            } else if i + 1 == items {
+            } else if i == fade_row {
                 let minutes = self.config.fade_minutes;
                 let value = match minutes {
                     0 => "Never".to_string(),
@@ -1412,6 +1433,71 @@ impl Shell {
                     self.config.fade_minutes = FADES[next];
                     self.config.save();
                     crate::agents::set_fade_minutes(FADES[next]);
+                }
+            } else if i >= launch {
+                let k = i - launch;
+                if ui.hovered(shown) {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                if let Some(&(name, tip)) = LAUNCH.get(k) {
+                    let c = &self.config;
+                    let on = [c.worktree, c.fast_mode, c.wide_context][k];
+                    ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
+                    let (tw, th) = (ui.px(30.0), ui.px(16.0));
+                    let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+                    if track.intersect(&view) == track {
+                        ui.switch(&format!("switch:{name}"), track, on, super::KEY);
+                    }
+                    ui.hint(shown, tip);
+                    ui.describe(item_key(i), Role::CheckBox, name, shown);
+                    ui.access[node].value = Some(if on { "on" } else { "off" }.into());
+                    if picked {
+                        let c = &mut self.config;
+                        match k {
+                            0 => c.worktree ^= true,
+                            1 => c.fast_mode ^= true,
+                            _ => c.wide_context ^= true,
+                        }
+                        c.save();
+                    }
+                } else if let Some(dir) = self.config.add_dirs.get(k - LAUNCH.len()).cloned() {
+                    let path = dir.display().to_string();
+                    ui.text_in(&path, Rect { w: label.w - ui.px(24.0), ..label }, size, TEXT, Font::Text, Some(view));
+                    let w = ui.measure(CROSS, small, Font::Icon);
+                    ui.text_in(CROSS, Rect { x: label.x + label.w - w, ..label }, small, DIM, Font::Icon, Some(view));
+                    ui.hint(shown, "Click to stop giving new agents this folder");
+                    ui.describe(item_key(i), Role::Button, format!("Remove extra folder {path}"), shown);
+                    if picked {
+                        self.config.add_dirs.retain(|d| *d != dir);
+                        self.config.save();
+                    }
+                } else if k == LAUNCH.len() + dirs {
+                    ui.text_in("Add a folder agents can use…", label, size, TEXT, Font::Text, Some(view));
+                    ui.hint(shown, "New agents get this folder with --add-dir");
+                    ui.describe(item_key(i), Role::Button, "Add a folder agents can use", shown);
+                    if picked {
+                        action = Some(Action::AddDir);
+                    }
+                } else {
+                    if ui.time - self.env_seen.0 > 2.0 {
+                        self.env_seen = (ui.time, crate::config::launch_env().len());
+                    }
+                    let value = format!("{} set", self.env_seen.1);
+                    ui.text_in("Environment variables", label, size, TEXT, Font::Text, Some(view));
+                    let cw = ui.measure(&value, small, Font::Text) + ui.px(16.0);
+                    let key = Rect::new(label.x + label.w - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
+                    ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
+                    ui.text_in(&value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+                    ui.hint(shown, "Opens env.txt: one KEY=value per line for every new agent");
+                    ui.describe(item_key(i), Role::Button, format!("Environment variables, {value}"), shown);
+                    if let Some(path) = crate::config::env_path().filter(|_| picked) {
+                        if !path.exists() {
+                            _ = path.parent().map(std::fs::create_dir_all);
+                            _ = std::fs::write(&path, ENV_FILE_HEAD);
+                        }
+                        self.env_seen.0 = f32::MIN;
+                        _ = std::process::Command::new("explorer").arg(&path).spawn();
+                    }
                 }
             } else {
                 let (name, event) = TOGGLES[i - HOTKEYS.len() - 1];
@@ -1859,14 +1945,26 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let card = shell.top().rect;
-        (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5)), -20.0);
+        (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5)), -10.0);
         (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let toggle = ui.access.iter().find(|a| a.key == "toggle:1").expect("the wheel scrolls down to the toggles");
         assert_eq!(toggle.value.as_deref(), Some("on"), "adaptive frame rate starts on");
         assert!(matches!(click(&mut ui, &mut shell, "toggle:1"), Some(Action::Tray(TrayEvent::AdaptiveFrameRate))));
         shell.config.hotkeys.insert("model".into(), "Alt+J".into());
+        for _ in 0..20 {
+            if ui.access.iter().any(|a| a.key == "restore") {
+                break;
+            }
+            ui.input.scroll = 1.0;
+            (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        }
         click(&mut ui, &mut shell, "restore");
         assert!(shell.config.hotkeys.is_empty());
+        ui.input.scroll = -40.0;
+        (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(click(&mut ui, &mut shell, "launch:1").is_none());
+        assert!(shell.config.fast_mode, "launch options flip in the config");
+        assert!(matches!(click(&mut ui, &mut shell, "launch:3"), Some(Action::AddDir)));
     }
 
     #[test]

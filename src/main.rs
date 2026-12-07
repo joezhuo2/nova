@@ -332,7 +332,7 @@ impl State {
         let Some(a) = self.store.get(from).filter(|a| a.parent.is_none() && !(a.source == Source::External && a.busy())) else { return };
         let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
         let fork = a.source == Source::External && a.ended.is_none();
-        let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork };
+        let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.shell.config.launch_args(None), env: config::launch_env() };
         let Some(id) = self.start(&launch, text) else { return };
         self.store.fork(from, &id);
         self.shell.aim_at(id.clone());
@@ -681,7 +681,8 @@ impl State {
                 return;
             }
         };
-        let launch = Launch { folder, model: Some(c.model.clone()), effort: Some(c.effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false };
+        let args = c.launch_args(Some(&folder));
+        let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(c.effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: config::launch_env() };
         let Some(id) = self.start(&launch, prompt) else { return };
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: launch.folder, model: c.model, mode: c.mode });
         self.store.apply(&id, AgentEvent::Effort(c.effort));
@@ -1004,6 +1005,16 @@ impl State {
                 });
             }
             Some(Action::ChooseFolder) => self.choose_folder(),
+            Some(Action::AddDir) => {
+                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+                    let c = &mut self.shell.config;
+                    if !c.add_dirs.contains(&dir) {
+                        c.add_dirs.push(dir);
+                        c.save();
+                    }
+                }
+                (self.ui.input.down, self.dragging) = (false, false);
+            }
             Some(Action::Minimize) => self.window.set_minimized(true),
             Some(Action::Maximize) => self.window.set_maximized(!self.window.is_maximized()),
             Some(Action::Close) => self.hide(),

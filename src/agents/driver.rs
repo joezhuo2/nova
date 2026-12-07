@@ -12,6 +12,8 @@ pub struct Launch {
     pub mode: Option<String>,
     pub resume: Option<String>,
     pub fork: bool,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
 }
 
 pub struct Driver {
@@ -80,6 +82,7 @@ impl Driver {
                 cmd.args([flag, value]);
             }
         }
+        cmd.args(&launch.args).envs(launch.env.iter().map(|(k, v)| (k, v)));
         if let Some(from) = &launch.resume {
             cmd.args(["--resume", from]);
             if launch.fork {

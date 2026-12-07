@@ -40,6 +40,10 @@ pub struct Config {
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
     pub hotkeys: BTreeMap<String, String>,
+    pub worktree: bool,
+    pub fast_mode: bool,
+    pub wide_context: bool,
+    pub add_dirs: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -63,6 +67,10 @@ impl Default for Config {
             window: None,
             maximized: false,
             hotkeys: BTreeMap::new(),
+            worktree: false,
+            fast_mode: false,
+            wide_context: true,
+            add_dirs: Vec::new(),
         }
     }
 }
@@ -91,6 +99,10 @@ fn parse(text: &str) -> Config {
     c.fade_minutes = t.get("fade_minutes").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(c.fade_minutes);
     c.window = numbers.and_then(|n| n.try_into().ok());
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
+    (c.worktree, c.fast_mode, c.wide_context) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true));
+    if let Some(list) = t.get("add_dirs").and_then(Value::as_array) {
+        c.add_dirs = list.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
+    }
     c.hotkeys = keys.filter(|(k, _)| HOTKEYS.iter().any(|h| h.0 == *k)).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
     c
 }
@@ -121,6 +133,10 @@ fn render(c: &Config) -> String {
         t.insert("window".into(), Value::Array(w.iter().map(|&n| Value::Integer(n.into())).collect()));
     }
     t.insert("maximized".into(), Value::Boolean(c.maximized));
+    t.insert("worktree".into(), Value::Boolean(c.worktree));
+    t.insert("fast_mode".into(), Value::Boolean(c.fast_mode));
+    t.insert("wide_context".into(), Value::Boolean(c.wide_context));
+    t.insert("add_dirs".into(), Value::Array(c.add_dirs.iter().map(path).collect()));
     if !c.hotkeys.is_empty() {
         t.insert("hotkeys".into(), Value::Table(c.hotkeys.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()));
     }
@@ -166,6 +182,28 @@ impl Config {
         }
     }
 
+    /// Extra `claude` arguments from the launch options; worktrees only for a fresh session in a git folder.
+    pub fn launch_args(&self, fresh_in: Option<&std::path::Path>) -> Vec<String> {
+        let mut args = Vec::new();
+        for dir in &self.add_dirs {
+            args.extend(["--add-dir".to_string(), dir.to_string_lossy().into_owned()]);
+        }
+        if self.fast_mode {
+            args.extend(["--settings".to_string(), r#"{"fastMode":true}"#.to_string()]);
+        }
+        if self.worktree && fresh_in.is_some_and(|f| f.join(".git").exists()) {
+            args.push("--worktree".into());
+        }
+        args
+    }
+
+    pub fn model_for(&self, model: &str) -> String {
+        match self.wide_context && model.contains("sonnet") && !model.ends_with("[1m]") {
+            true => format!("{model}[1m]"),
+            false => model.to_string(),
+        }
+    }
+
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
         if let Some(f) = &folder {
             self.recent.retain(|r| r != f);
@@ -174,6 +212,24 @@ impl Config {
         }
         self.folder = folder;
     }
+}
+
+pub fn env_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nova").join("env.txt"))
+}
+
+pub fn env_vars(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().trim_matches('"').to_string()))
+        .filter(|(k, _)| !k.is_empty() && !k.contains(char::is_whitespace))
+        .collect()
+}
+
+pub fn launch_env() -> Vec<(String, String)> {
+    env_path().and_then(|p| std::fs::read_to_string(p).ok()).map_or_else(Vec::new, |t| env_vars(&t))
 }
 
 pub fn scratch_dir() -> std::io::Result<PathBuf> {
@@ -187,6 +243,23 @@ pub fn scratch_dir() -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_options_become_claude_arguments() {
+        let mut c = parse("");
+        assert!(c.launch_args(None).is_empty());
+        assert_eq!(c.model_for("claude-sonnet-5-5"), "claude-sonnet-5-5[1m]");
+        assert_eq!(c.model_for("claude-fable-5-2"), "claude-fable-5-2");
+        (c.fast_mode, c.worktree, c.add_dirs) = (true, true, vec![PathBuf::from(r"C:\work")]);
+        let c = parse(&render(&c));
+        assert_eq!(c.launch_args(None), ["--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#]);
+        assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");
+        assert_eq!(env_vars("# note
+FOO=1
+ BAR = \"two words\" 
+bad line
+=x"), [("FOO".into(), "1".into()), ("BAR".into(), "two words".into())]);
+    }
 
     #[test]
     fn empty_text_gives_defaults() {
