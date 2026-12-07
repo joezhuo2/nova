@@ -187,7 +187,7 @@ pub struct View<'a> {
     pub now: u64,
     pub hover: Option<(&'a str, Vec2)>,
     pub live: &'a dyn Fn(&str) -> bool,
-    pub tips: Vec<Tip>,
+    pub tips: Vec<Tip<'a>>,
     pub folders: Vec<(Vec2, String)>,
     pub maximized: bool,
     /// The nucleus's centre and radius on screen, while the scene has no strands.

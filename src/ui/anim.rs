@@ -74,7 +74,10 @@ impl Ui {
     /// Progress of `key` toward `on`, moving at 1/`secs` per second and reversing from where it is.
     pub fn transition(&mut self, key: &str, on: bool, secs: f32) -> f32 {
         let step = if self.reduced { 1.0 } else { self.dt / secs.max(1e-3) };
-        let t = self.tweens.entry(key.to_string()).or_insert((on as u8 as f32, true));
+        if !self.tweens.contains_key(key) {
+            self.tweens.insert(key.to_string(), (on as u8 as f32, true));
+        }
+        let Some(t) = self.tweens.get_mut(key) else { return 0.0 };
         t.0 = (t.0 + if on { step } else { -step }).clamp(0.0, 1.0);
         t.1 = true;
         t.0

@@ -23,12 +23,12 @@ pub const NOTE: [f32; 4] = [1.0, 0.72, 0.3, 0.12];
 const ALLOW_ICON: &str = "\u{E73E}";
 const DENY_ICON: &str = "\u{E711}";
 
-pub struct Tip {
-    pub id: String,
+pub struct Tip<'a> {
+    pub id: &'a str,
     pub pos: Vec2,
     pub depth: f32,
     pub fade: f32,
-    pub title: String,
+    pub title: &'a str,
     pub status: Status,
     pub selected: bool,
 }
@@ -86,9 +86,13 @@ pub fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-fn halo(ui: &mut Ui, text: &str, at: Vec2, size: f32, alpha: f32, font: Font) {
-    for (reach, a) in [(4.5, 16.0), (3.0, 30.0), (1.5, 90.0)] {
-        let (d, shade) = (ui.px(reach), [0, 0, 0, (a * alpha) as u8]);
+// past this many labels each keeps only the dark edge nearest its text: the two soft rings are 16 more drawings of it
+const LEAN_LABELS: usize = 48;
+const HALO: [(f32, f32); 3] = [(4.5, 16.0), (3.0, 30.0), (1.5, 90.0)];
+
+fn halo(ui: &mut Ui, text: &str, at: Vec2, size: f32, alpha: f32, font: Font, lean: bool) {
+    for (reach, a) in &HALO[if lean { 2 } else { 0 }..] {
+        let (d, shade) = (ui.px(*reach), [0, 0, 0, (a * alpha) as u8]);
         for k in 0..8 {
             let turn = k as f32 * std::f32::consts::FRAC_PI_4;
             ui.text(text, at + Vec2::new(turn.cos(), turn.sin()) * d, size, shade, font, None);
@@ -98,29 +102,31 @@ fn halo(ui: &mut Ui, text: &str, at: Vec2, size: f32, alpha: f32, font: Font) {
 
 pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<(Rect, String)> {
     tips.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+    let lean = tips.len() > LEAN_LABELS;
     let (size, gap) = (ui.px(12.0), ui.px(6.0));
     let orb = (size * 1.4).round();
     let mut placed = vec![Rect::new(0.0, 0.0, ui.size.x, ui.px(super::CAPTION))];
-    let mut strands = Vec::new();
+    let (mut strands, mut key) = (Vec::new(), String::new());
     for t in tips {
         let r = ui.px(9.0);
         let ring = Rect::new(t.pos.x - r, t.pos.y - r, r * 2.0, r * 2.0);
         if t.selected && !ui.hits.iter().any(|h| h.overlaps(&ring)) {
             ui.ring(ring, r);
         }
-        let title = short(&t.title, 32);
+        let title = if t.title.len() <= 32 && !t.title.contains('\n') { std::borrow::Cow::Borrowed(t.title) } else { short(t.title, 32).into() };
         let (status, working) = (status_icon(t.status), t.status == Status::Working);
         let tw = ui.measure(&title, size, Font::Title);
         let w = tw + gap + if working { orb } else { ui.measure(status, size, Font::Icon) };
         let rect = Rect::new(t.pos.x + ui.px(10.0), t.pos.y - size * 0.6, w, (size * LINE).round());
-        let key = format!("label:{}", t.id);
+        key.clear();
+        key.extend(["label:", t.id]);
         if placed.iter().chain(&ui.hits).any(|r| r.overlaps(&rect)) {
             ui.transition(&key, false, 0.0);
             continue;
         }
         let k = (0.3 + 0.7 * t.fade.clamp(0.0, 1.0)) * ui.transition(&key, true, super::anim::BASE);
         let faded = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * k) as u8];
-        halo(ui, &title, Vec2::new(rect.x, rect.y), size, k, Font::Title);
+        halo(ui, &title, Vec2::new(rect.x, rect.y), size, k, Font::Title, lean);
         ui.text(&title, Vec2::new(rect.x, rect.y), size, faded(if ui.hovered(rect) { TEXT } else { LABEL }), Font::Title, None);
         if working {
             ui.ripple(&title, Vec2::new(rect.x, rect.y), size, GLOW, Font::Title, 0.0, rect);
@@ -128,17 +134,19 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
             ui.orb(Rect::new(rect.x + tw + gap, rect.y + ((rect.h - orb) * 0.5).round(), orb, orb), orb);
             ui.alpha = alpha;
         } else {
-            halo(ui, status, Vec2::new(rect.x + tw + gap, rect.y), size, k, Font::Icon);
+            if !lean {
+                halo(ui, status, Vec2::new(rect.x + tw + gap, rect.y), size, k, Font::Icon, lean);
+            }
             ui.text_in(status, Rect { x: rect.x + tw + gap, ..rect }, size, faded(status_color(t.status)), Font::Icon, None);
         }
         placed.push(rect);
-        strands.push((rect, t.id));
+        strands.push((rect, t.id.to_string()));
     }
     for (pos, name) in folders {
         let w = ui.measure(&name, size, Font::Title);
         let rect = Rect::new((pos.x - w * 0.5).round(), pos.y - size * 0.6, w, (size * LINE).round());
         if !placed.iter().chain(&ui.hits).any(|r| r.overlaps(&rect)) {
-            halo(ui, &name, Vec2::new(rect.x, rect.y), size, 0.5, Font::Title);
+            halo(ui, &name, Vec2::new(rect.x, rect.y), size, 0.5, Font::Title, lean);
             ui.text(&name, Vec2::new(rect.x, rect.y), size, FOLDER, Font::Title, None);
         }
     }

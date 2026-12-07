@@ -22,19 +22,24 @@ pub fn set_max_strands(n: u32) {
 /// then the root agents that fade least, newest first on a tie, each followed by its subagents.
 fn shown(store: &Store, max: usize, now: SystemTime) -> HashSet<&str> {
     let urgent = |a: &Agent| matches!(a.status, Status::NeedsPermission | Status::Error);
-    let mut roots: Vec<(usize, &Agent)> = store.agents.iter().enumerate().filter(|(_, a)| a.parent.is_none()).collect();
-    roots.sort_by(|(i, a), (j, b)| urgent(b).cmp(&urgent(a)).then(b.fade(now).total_cmp(&a.fade(now))).then(j.cmp(i)));
-    let room = |kept: &HashSet<&str>| max == 0 || kept.len() < max;
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut roots = Vec::new();
+    for (i, a) in store.agents.iter().enumerate() {
+        match a.parent.as_deref() {
+            Some(p) => children.entry(p).or_default().push(&a.id),
+            None => roots.push((urgent(a), a.fade(now), i, a.id.as_str())),
+        }
+    }
+    roots.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)).then(b.2.cmp(&a.2)));
     let mut kept = HashSet::new();
-    for (_, root) in roots {
-        if !room(&kept) && !urgent(root) {
+    for (urgent, _, _, root) in roots {
+        if max != 0 && kept.len() >= max && !urgent {
             break;
         }
-        kept.insert(root.id.as_str());
-        for a in &store.agents {
-            if room(&kept) && a.parent.as_deref().is_some_and(|p| kept.contains(p)) {
-                kept.insert(a.id.as_str());
-            }
+        let mut family = vec![root];
+        while let Some(id) = family.pop().filter(|id| *id == root || max == 0 || kept.len() < max) {
+            kept.insert(id);
+            family.extend(children.get(id).into_iter().flatten().rev());
         }
     }
     kept
@@ -94,7 +99,7 @@ impl Scene {
     fn sync_within(&mut self, store: &Store, max: usize) {
         let now = SystemTime::now();
         let kept = shown(store, max, now);
-        let agents: HashMap<&str, &Agent> = store.agents.iter().filter(|a| kept.contains(a.id.as_str())).map(|a| (a.id.as_str(), a)).collect();
+        let agents: HashMap<&str, (usize, &Agent)> = store.agents.iter().enumerate().filter(|(_, a)| kept.contains(a.id.as_str())).map(|(i, a)| (a.id.as_str(), (i, a))).collect();
         self.strands.retain(|s| s.id.is_empty() || agents.contains_key(s.id.as_str()));
         let have: HashSet<&str> = self.strands.iter().map(|s| s.id.as_str()).collect();
         let missing: Vec<&Agent> = store.agents.iter().filter(|a| kept.contains(a.id.as_str()) && !have.contains(a.id.as_str())).collect();
@@ -103,7 +108,7 @@ impl Scene {
             let spread = Rng::new(h).unit_vec();
             let parent = a.parent.as_ref().and_then(|p| self.strands.iter().find(|s| s.id == *p));
             let (dir, branch) = match (&a.parent, parent) {
-                (Some(id), Some(p)) => (p.dir + spread.reject_from_normalized(p.dir).normalize_or_zero() * 0.8, Some((id.clone(), agents.get(id.as_str()).map_or(p.length, |pa| length_for(pa.context_pct() / 100.0))))),
+                (Some(id), Some(p)) => (p.dir + spread.reject_from_normalized(p.dir).normalize_or_zero() * 0.8, Some((id.clone(), agents.get(id.as_str()).map_or(p.length, |pa| length_for(pa.1.context_pct() / 100.0))))),
                 (Some(_), None) => continue,
                 (None, _) => (folder_dir(&a.folder) + spread * 0.35, None),
             };
@@ -117,7 +122,8 @@ impl Scene {
             self.strands.push(s);
         }
         for s in &mut self.strands {
-            let Some(a) = agents.get(s.id.as_str()) else { continue };
+            let Some(&(at, a)) = agents.get(s.id.as_str()) else { continue };
+            s.agent = at;
             s.color = model_color(&a.model);
             s.context = a.context_pct() / 100.0;
             s.working = a.status == Status::Working;

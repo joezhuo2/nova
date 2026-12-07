@@ -22,7 +22,7 @@ use scene::live::folder_dir;
 use scene::render::Renderer;
 use scene::strand::POINTS;
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -162,6 +162,7 @@ struct Stats {
     since: Option<Instant>,
     frames: u32,
     work: Duration,
+    parts: [Duration; 4],
 }
 
 type Line = (String, Option<Value>);
@@ -216,6 +217,7 @@ struct State {
     hidden: bool,
     dropping: bool,
     stats: Stats,
+    read_aloud: bool,
 }
 
 struct App {
@@ -435,6 +437,7 @@ impl State {
             self.shell.roots = roots;
         }
         for watcher in &mut self.watchers {
+            watcher.limit = self.shell.config.max_strands as usize;
             watcher.poll(&mut self.store);
         }
         if self.demo {
@@ -450,13 +453,18 @@ impl State {
     fn alert(&mut self) {
         let mut fired = None;
         for a in &self.store.agents {
-            let was = self.seen.insert(a.id.clone(), a.status);
+            let was = match self.seen.get_mut(&a.id) {
+                Some(seen) => Some(std::mem::replace(seen, a.status)),
+                None => self.seen.insert(a.id.clone(), a.status),
+            };
             if let Some(kind) = was.and_then(|w| alert_for(w, a.status, a.parent.is_none())) {
                 fired = Some((a, kind));
             }
         }
-        let store = &self.store;
-        self.seen.retain(|id, _| store.get(id).is_some());
+        if self.seen.len() != self.store.agents.len() {
+            let ids: HashSet<&str> = self.store.agents.iter().map(|a| a.id.as_str()).collect();
+            self.seen.retain(|id, _| ids.contains(id.as_str()));
+        }
         let Some((a, kind)) = fired else { return };
         let c = &self.shell.config;
         let wanted = if kind == Alert::Permission { c.alert_permission } else { c.alert_finished };
@@ -668,6 +676,7 @@ impl State {
             accesskit_winit::WindowEvent::InitialTreeRequested => {
                 let tree = self.tree();
                 self.access.update_if_active(|| tree);
+                self.read_aloud = true;
             }
             accesskit_winit::WindowEvent::ActionRequested(req) if req.action == accesskit::Action::Click => {
                 let Some(a) = self.ui.access.iter().find(|a| node_id(&a.key) == req.target_node) else { return };
@@ -1194,6 +1203,7 @@ impl State {
         if self.polled.is_none_or(|t| t.elapsed() >= POLL) {
             self.poll();
         }
+        let polled = Instant::now();
         self.step();
         if self.dropping {
             // winit reports no cursor while files are dragged over the window
@@ -1207,40 +1217,45 @@ impl State {
         let ray = self.cursor_ray();
         self.scene.update(dt, ray);
         self.update_hover(dt);
+        let simulated = Instant::now();
         let (scale, size) = (self.window.scale_factor() as f32, self.renderer.size());
         self.ui.begin(size, scale * self.text_scale, dt);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut tips = Vec::new();
-        let agents: HashMap<&str, &agents::Agent> = self.store.agents.iter().map(|a| (a.id.as_str(), a)).collect();
-        for s in &self.scene.strands {
-            let Some(a) = agents.get(s.id.as_str()) else { continue };
-            let Some((pos, depth)) = self.scene.camera.project(s.pts[POINTS - 1], size) else { continue };
-            let r = 12.0 * scale;
-            let title = if a.title.is_empty() { "Untitled agent" } else { a.title.as_str() };
-            self.ui.describe(format!("strand:{}", a.id), Role::Button, format!("{title}, {}", a.status.label()), ui::Rect::new(pos.x - r, pos.y - r, r * 2.0, r * 2.0));
-            tips.push(Tip { id: a.id.clone(), pos, depth, fade: s.fade, title: a.title.clone(), status: a.status, selected: self.selected.as_ref() == Some(&a.id) });
-        }
+        let store = &self.store;
+        let agent_of = |s: &scene::strand::Strand| store.agents.get(s.agent).filter(|a| a.id == s.id).or_else(|| store.get(&s.id).filter(|_| !s.id.is_empty()));
+        let project = self.scene.camera.projector(size);
         let mut folders: Vec<(Vec2, String)> = Vec::new();
-        let mut seen = Vec::new();
-        let drawn = |a: &&agents::Agent| self.scene.strands.iter().any(|s| s.id == a.id);
-        let hidden = self.store.agents.iter().filter(|a| !drawn(a)).count();
+        let (mut seen, mut drawn) = (HashSet::new(), 0);
+        for s in &self.scene.strands {
+            let Some(a) = agent_of(s) else { continue };
+            drawn += 1;
+            if s.branch.is_none() && seen.insert(a.folder.as_os_str()) {
+                let scratch = a.folder.parent().is_some_and(|p| p.ends_with("nova/scratch"));
+                let name = a.folder.file_name().filter(|_| !scratch).map_or("no folder".into(), |n| n.to_string_lossy().into_owned());
+                let dir = folder_dir(&a.folder);
+                let in_cluster = self.scene.strands.iter().filter(|s| s.branch.is_none() && s.dir.dot(dir) > 0.8);
+                let reach = in_cluster.map(|s| s.length).fold(0.0, f32::max) + FOLDER_LABEL_GAP;
+                if let Some((pos, _)) = project(dir * reach) {
+                    folders.push((pos, name));
+                }
+            }
+            let Some((pos, depth)) = project(s.pts[POINTS - 1]) else { continue };
+            let r = 12.0 * scale;
+            if self.read_aloud || self.scripted {
+                let title = if a.title.is_empty() { "Untitled agent" } else { a.title.as_str() };
+                self.ui.describe(format!("strand:{}", a.id), Role::Button, format!("{title}, {}", a.status.label()), ui::Rect::new(pos.x - r, pos.y - r, r * 2.0, r * 2.0));
+            }
+            // a label reaches right of its tip, so only tips far outside the window have nothing to draw
+            if pos.x < -400.0 * scale || pos.x > size.x + r || pos.y < -r || pos.y > size.y + r {
+                continue;
+            }
+            tips.push(Tip { id: &a.id, pos, depth, fade: s.fade, title: &a.title, status: a.status, selected: self.selected.as_ref() == Some(&a.id) });
+        }
+        let hidden = self.store.agents.len().saturating_sub(drawn) + self.watchers.iter().map(|w| w.waiting).sum::<usize>();
         if hidden > 0 {
             let (centre, radius) = self.nucleus();
             folders.push((centre + Vec2::Y * (radius + 18.0 * scale), format!("{} hidden", ui::inspect::plural(hidden, "agent"))));
-        }
-        for a in self.store.agents.iter().filter(|a| a.parent.is_none()).filter(drawn) {
-            if seen.contains(&&a.folder) {
-                continue;
-            }
-            seen.push(&a.folder);
-            let scratch = a.folder.parent().is_some_and(|p| p.ends_with("nova/scratch"));
-            let name = a.folder.file_name().filter(|_| !scratch).map_or("no folder".into(), |n| n.to_string_lossy().into_owned());
-            let dir = folder_dir(&a.folder);
-            let in_cluster = self.scene.strands.iter().filter(|s| s.branch.is_none() && s.dir.dot(dir) > 0.8);
-            let reach = in_cluster.map(|s| s.length).fold(0.0, f32::max) + FOLDER_LABEL_GAP;
-            if let Some((pos, _)) = self.scene.camera.project(dir * reach, size) {
-                folders.push((pos, name));
-            }
         }
         let drivers = &self.drivers;
         let view = View {
@@ -1268,11 +1283,18 @@ impl State {
         self.show_cursor();
         let access = &mut self.access;
         let (ui, shell, selected) = (&self.ui, &self.shell, &self.selected);
-        access.update_if_active(|| State::tree_of(ui, shell, selected));
+        let mut read = false;
+        access.update_if_active(|| {
+            read = true;
+            State::tree_of(ui, shell, selected)
+        });
+        // strands are described only while a screen reader listens: two strings each, every frame
+        self.read_aloud = read;
         if self.ime != self.shell.prompt_open() {
             self.ime = !self.ime;
             self.window.set_ime_allowed(self.ime);
         }
+        let built = Instant::now();
         let waited = self.renderer.render(&self.scene, &mut self.ui, scale, (self.lens, self.lens_on));
         self.ui.end();
         if !report {
@@ -1282,11 +1304,15 @@ impl State {
         let since = *s.since.get_or_insert(start);
         s.frames += 1;
         s.work += start.elapsed().saturating_sub(waited);
+        for (part, spent) in s.parts.iter_mut().zip([polled - start, simulated - polled, built - simulated, built.elapsed().saturating_sub(waited)]) {
+            *part += spent;
+        }
         let elapsed = start.duration_since(since);
         if elapsed >= Duration::from_secs(1) {
             let fps = s.frames as f64 / elapsed.as_secs_f64();
             let ms = s.work.as_secs_f64() * 1000.0 / s.frames as f64;
-            println!("fps {fps:.1}  cpu/frame {ms:.2} ms  strands {}", self.scene.strands.len());
+            let [poll, scene, ui, render] = s.parts.map(|p| p.as_secs_f64() * 1000.0 / s.frames as f64);
+            println!("fps {fps:.1}  cpu/frame {ms:.2} ms (poll {poll:.2}, scene {scene:.2}, ui {ui:.2}, render {render:.2})  strands {}  agents {}", self.scene.strands.len(), self.store.agents.len());
             *s = Stats { since: Some(start), ..Default::default() };
         }
     }
@@ -1388,6 +1414,7 @@ impl ApplicationHandler<UserEvent> for App {
             hidden: false,
             dropping: false,
             stats: Stats::default(),
+            read_aloud: false,
         });
         if let Some(s) = &mut self.state {
             if Args::plain() {
