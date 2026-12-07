@@ -966,12 +966,15 @@ impl Shell {
             let recent = self.config.recent.iter().map(name);
             let items: Vec<String> = match kind {
                 Pick::Folder => ["Choose folder…".to_string(), "No folder".to_string()].into_iter().chain(recent).collect(),
-                other => other.choices().iter().map(|c| if c.1 == "max" { format!("{} {MAX_WARNING}\t{MAX_TIP}", c.0) } else { c.0.to_string() }).collect(),
+                other => other.choices().iter().map(|c| if c.1 == "max" { format!("{} {MAX_WARNING}", c.0) } else { c.0.to_string() }).collect(),
             };
             let size = ui.px(13.0);
             let widest = items.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or_default(), size, Font::Text)).fold(0.0, f32::max);
             let width = widest.max(ui.px(120.0)) + ui.px(34.0);
             let picked = ui.menu(&mut menu, anchor, true, width, &items);
+            if items.get(menu.sel).is_some_and(|i| i.ends_with(MAX_WARNING)) && ui.hovered(menu.rect) {
+                ui.hint(menu.rect, MAX_TIP);
+            }
             if let Some(i) = picked {
                 match kind {
                     Pick::Folder if i == 0 => action = Some(Action::ChooseFolder),
