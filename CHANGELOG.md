@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.3] - 2026-12-07
+
+- The slash command list shows skills, plugins and built-in commands before any agent starts, by name, with each description as a tooltip.
+- `Alt+M`, `Alt+E` and `Alt+P` cycle the model, effort and permission mode. While the chat of a running agent is focused, they change that agent mid-session.
+- A gear at the end of the bottom bar, or `Ctrl+,`, opens a Settings card with the tray toggles and every hotkey, which you can rebind by clicking its row and pressing new keys. The `[hotkeys]` table in config.toml can set them too.
+- A Diff tab (`Ctrl+4`) shows every Edit and Write as a unified or side-by-side diff. A pending Edit or Write opens there with Accept and Reject on each hunk, and Allow sends only the accepted hunks.
+- Plans and questions from an agent appear as cards in the chat: approve a plan or keep planning with feedback, and answer questions with option buttons, checkboxes or your own text.
+
 ## [0.1.2] - 2026-12-06
 
 - Glass panels bend the scene at their edges and have a lit rim, with a darker, less frosted body.
