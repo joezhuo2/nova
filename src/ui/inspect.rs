@@ -1,6 +1,6 @@
 use super::bar::{effort_label, model_label};
 use super::markdown;
-use super::{ADDED, ALLOW, AMBER, BUBBLE, DENY, DIM, FOLDER, Font, GLOW, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
+use super::{ADDED, AMBER, BUBBLE, DIM, FOLDER, Font, GLOW, KEY, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
 use crate::agents::{Agent, Permission, Status};
 use glam::Vec2;
 use std::borrow::Cow;
@@ -11,6 +11,8 @@ const EMPTY: [&str; 3] = ["No messages yet", "No tool calls yet", "No files chan
 pub const ALLOW_KEY: (&str, &str) = ("Ctrl+Y", "y");
 pub const DENY_KEY: (&str, &str) = ("Ctrl+N", "n");
 pub const STOP_KEY: (&str, &str) = ("Ctrl+.", ".");
+const ALLOW_ICON: &str = "\u{E73E}";
+const DENY_ICON: &str = "\u{E711}";
 
 pub struct Tip {
     pub id: String,
@@ -104,11 +106,7 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
     strands
 }
 
-pub fn key_button(ui: &mut Ui, right: f32, row: Rect, label: &str, hotkey: &str, color: [f32; 4], press: Option<f32>) -> (Rect, bool) {
-    let (size, small, pad, gap, h) = (ui.px(13.0), ui.px(11.0), ui.px(10.0), ui.px(7.0), ui.px(28.0));
-    let (lw, kw) = (ui.measure(label, size, Font::Text), ui.measure(hotkey, small, Font::Text));
-    let w = pad * 2.0 + lw + gap + kw;
-    let rect = Rect::new((right - w).round(), row.y + ((row.h - h) * 0.5).round(), w, h);
+fn pressable(ui: &mut Ui, rect: Rect, color: [f32; 4], press: Option<f32>) -> bool {
     let bump = press.map_or(0.0, |t| 1.0 - (2.0 * t - 1.0).powi(2));
     if let Some(t) = press {
         let grow = ui.px(7.0) * t;
@@ -119,9 +117,27 @@ pub fn key_button(ui: &mut Ui, right: f32, row: Rect, label: &str, hotkey: &str,
     let body = Rect::new(rect.x + shrink, rect.y + shrink, rect.w - shrink * 2.0, rect.h - shrink * 2.0);
     let alpha = color[3] * if press.is_some() { 1.7 + bump } else if ui.hovered(rect) { 1.7 } else { 1.0 };
     ui.fill(body, ui.px(7.0), [color[0], color[1], color[2], alpha]);
+    press.is_none() && ui.clicked(rect)
+}
+
+pub fn key_button(ui: &mut Ui, right: f32, row: Rect, label: &str, hotkey: &str, color: [f32; 4]) -> (Rect, bool) {
+    let (size, small, pad, gap, h) = (ui.px(13.0), ui.px(11.0), ui.px(10.0), ui.px(7.0), ui.px(28.0));
+    let (lw, kw) = (ui.measure(label, size, Font::Text), ui.measure(hotkey, small, Font::Text));
+    let w = pad * 2.0 + lw + gap + kw;
+    let rect = Rect::new((right - w).round(), row.y + ((row.h - h) * 0.5).round(), w, h);
+    let clicked = pressable(ui, rect, color, None);
     ui.text_in(label, Rect { x: rect.x + pad, ..rect }, size, TEXT, Font::Text, None);
     ui.text_in(hotkey, Rect { x: rect.x + pad + lw + gap, ..rect }, small, DIM, Font::Text, None);
-    (rect, press.is_none() && ui.clicked(rect))
+    (rect, clicked)
+}
+
+fn icon_button(ui: &mut Ui, right: f32, row: Rect, icon: &str, press: Option<f32>) -> (Rect, bool) {
+    let (size, w, h) = (ui.px(13.0), ui.px(36.0), ui.px(28.0));
+    let rect = Rect::new((right - w).round(), row.y + ((row.h - h) * 0.5).round(), w, h);
+    let clicked = pressable(ui, rect, KEY, press);
+    let iw = ui.measure(icon, size, Font::Icon);
+    ui.text_in(icon, Rect { x: (rect.x + (w - iw) * 0.5).round(), ..rect }, size, TEXT, Font::Icon, None);
+    (rect, clicked)
 }
 
 /// `pressed` is the answer being animated and its progress; no new click is taken until it ends.
@@ -130,8 +146,11 @@ pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool
     let stacked = area.h > h * 1.8;
     let buttons = if stacked { Rect { y: area.y + area.h - h, h, ..area } } else { area };
     let press = |allow: bool| pressed.filter(|p| p.0 == allow).map(|p| p.1);
-    let (deny, denied) = key_button(ui, buttons.x + buttons.w, buttons, "Deny", DENY_KEY.0, DENY, press(false));
-    let (allow, allowed) = key_button(ui, deny.x - gap, buttons, "Allow", ALLOW_KEY.0, ALLOW, press(true));
+    let (deny, denied) = icon_button(ui, buttons.x + buttons.w, buttons, DENY_ICON, press(false));
+    let (allow, allowed) = icon_button(ui, deny.x - gap, buttons, ALLOW_ICON, press(true));
+    ui.specular(allow, ui.px(7.0), press(true).map_or(0.0, |t| 1.0 - t));
+    ui.hint(allow, &format!("Allow ({})", ALLOW_KEY.0));
+    ui.hint(deny, &format!("Deny ({})", DENY_KEY.0));
     let ask = format!("Allow {} {}?", p.tool, short(&p.description, 60));
     let line = if stacked { Rect { h: area.h - h - gap, ..area } } else { Rect { w: allow.x - gap - area.x, ..area } };
     ui.text_in(&ask, line, ui.px(13.0), AMBER, Font::Text, Some(line));

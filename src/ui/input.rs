@@ -11,6 +11,7 @@ pub struct TextInput {
     editor: Editor<'static>,
     dragging: bool,
     scroll: f32,
+    target: f32,
 }
 
 pub(super) fn clipboard() -> Option<arboard::Clipboard> {
@@ -38,7 +39,7 @@ fn pasted() -> Option<String> {
 
 impl TextInput {
     pub fn new(fonts: &mut FontSystem) -> Self {
-        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0 }
+        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0 }
     }
 
     pub fn buffer(&self) -> &Buffer {
@@ -162,19 +163,24 @@ impl Ui {
         inp.dragging &= self.input.down;
         inp.editor.shape_as_needed(&mut self.fonts, false);
         if hovered {
-            inp.scroll -= std::mem::take(&mut self.input.scroll) * line * 2.0;
-        }
-        if let Some((_, y)) = inp.editor.cursor_position().filter(|_| typed || inp.dragging) {
-            let y = y as f32;
-            inp.scroll = inp.scroll.clamp(y + line - rect.h, y.max(y + line - rect.h));
+            inp.target -= std::mem::take(&mut self.input.scroll) * line * 2.0;
         }
         let over = (inp.buffer().layout_runs().count() as f32 * line - rect.h).max(0.0);
-        inp.scroll = inp.scroll.clamp(0.0, over).round();
-        let scroll = inp.scroll;
+        inp.target = inp.target.clamp(0.0, over).round();
+        super::ease(&mut inp.scroll, inp.target, super::SCROLL_RATE, if self.reduced { 1.0 } else { self.dt });
+        if let Some((_, y)) = inp.editor.cursor_position().filter(|_| typed || inp.dragging) {
+            let y = y as f32;
+            inp.target = inp.scroll.clamp(y + line - rect.h, y.max(y + line - rect.h)).clamp(0.0, over).round();
+            inp.scroll = inp.target;
+        }
+        if (inp.target - inp.scroll).abs() < 0.5 {
+            inp.scroll = inp.target;
+        }
+        let scroll = inp.scroll.round();
 
         let quad = |x: f32, y: f32, w: f32, color| {
             let r = Rect::new(rect.x + x, rect.y + y - scroll, w, line).intersect(&rect);
-            (r.h > 0.0).then_some(super::Quad { rect: [r.x, r.y, r.w, r.h], color, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0] })
+            (r.h > 0.0).then_some(super::Quad { rect: [r.x, r.y, r.w, r.h], color, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0], extra: [0.0; 4] })
         };
         if let Some((start, end)) = inp.editor.selection_bounds() {
             for run in inp.buffer().layout_runs() {
@@ -192,7 +198,7 @@ impl Ui {
 
     pub fn input_text(&mut self, input: usize, rect: Rect) {
         let color = self.faded(super::DIM);
-        let scroll = self.inputs[input].scroll;
+        let scroll = self.inputs[input].scroll.round();
         self.push_text(Src::Input(input), Vec2::new(rect.x, rect.y - scroll), rect, color);
     }
 }
@@ -226,5 +232,10 @@ mod tests {
         (0..6).for_each(|_| drop(press(&mut ui, enter())));
         let caret = ui.quads.last().unwrap().rect;
         assert!(ui.inputs[input].scroll > 0.0 && caret[1] + caret[3] <= 60.0, "the caret stays inside the field");
+        let before = ui.inputs[input].scroll;
+        (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(10.0, 10.0)), 1.0);
+        press(&mut ui, Vec::new());
+        let (now, target) = (ui.inputs[input].scroll, ui.inputs[input].target);
+        assert!(target < now && now < before, "the wheel eases the field instead of jumping: {target} {now} {before}");
     }
 }

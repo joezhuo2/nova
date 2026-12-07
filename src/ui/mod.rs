@@ -20,8 +20,10 @@ const YOU: [u8; 4] = [170, 210, 255, 255];
 const ADDED: [u8; 4] = [170, 210, 255, 255];
 const REMOVED: [u8; 4] = [255, 200, 160, 255];
 const GLOW: [u8; 3] = [170, 210, 255];
-const ALLOW: [f32; 4] = [0.2, 0.75, 0.4, 0.28];
-const DENY: [f32; 4] = [1.0, 0.3, 0.25, 0.24];
+const KEY: [f32; 4] = [1.0, 1.0, 1.0, 0.09];
+const HAIRLINE: [f32; 4] = [0.32, 0.32, 0.32, 0.0];
+const BEAM_TAIL: [f32; 4] = [0.35, 0.55, 1.0, 0.0];
+const BEAM_SECONDS: f32 = 3.0;
 const STOP: [f32; 4] = [1.0, 1.0, 1.0, 0.07];
 const BUBBLE: [f32; 4] = [0.11, 0.11, 0.12, 0.5];
 const CLOSE_HOVER: [f32; 4] = [0.77, 0.17, 0.12, 0.9];
@@ -36,6 +38,7 @@ const RING: [f32; 4] = [1.0, 0.72, 0.45, 0.85];
 const CODE: [f32; 4] = [0.0, 0.0, 0.0, 0.32];
 const DROP: [f32; 4] = [0.67, 0.82, 1.0, 0.8];
 const HINT_DELAY: f32 = 0.45;
+const SCROLL_RATE: f32 = 5.0;
 pub const LINE: f32 = 1.3;
 const MENU_ROWS: usize = 8;
 
@@ -138,6 +141,7 @@ pub struct Quad {
     color: [f32; 4],
     border: [f32; 4],
     params: [f32; 4],
+    extra: [f32; 4],
 }
 
 type TextKey = u64;
@@ -295,7 +299,24 @@ impl Ui {
     }
 
     pub fn ring(&mut self, rect: Rect, radius: f32) {
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [0.0; 4], border: RING, params: [radius, self.px(1.5), 0.0, 1.0] });
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [0.0; 4], border: RING, params: [radius, self.px(1.5), 0.0, 1.0], extra: [0.0; 4] });
+    }
+
+    /// A light running round the border of `rect`, the mark of an open chat whose agent is working.
+    pub fn beam(&mut self, rect: Rect, radius: f32, strength: f32) {
+        let phase = if self.reduced { -1.0 } else { (self.time / BEAM_SECONDS).fract() };
+        let head = [GLOW[0] as f32 / 255.0, GLOW[1] as f32 / 255.0, GLOW[2] as f32 / 255.0, strength];
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: BEAM_TAIL, border: head, params: [radius, self.px(1.5), 0.0, 1.0], extra: [1.0, phase, 0.0, 0.0] });
+    }
+
+    /// A frost blue highlight on the outline of `rect` that slides toward the cursor and brightens as it nears or on `press`.
+    pub fn specular(&mut self, rect: Rect, radius: f32, press: f32) {
+        let centre = Vec2::new(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+        let to = self.input.cursor.map_or(Vec2::new(-rect.w, -rect.h), |c| c - centre);
+        let t = if self.input.cursor.is_some() { (1.0 - to.length() / self.px(250.0)).max(0.0) } else { 0.0 };
+        let level = 0.35 + 0.65 * t * t * (3.0 - 2.0 * t) + 0.8 * press;
+        let line = [GLOW[0] as f32 / 255.0, GLOW[1] as f32 / 255.0, GLOW[2] as f32 / 255.0, 1.0];
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: HAIRLINE, border: line, params: [radius, self.px(1.2).max(1.0), 0.0, self.alpha], extra: [2.0, to.x, to.y, level] });
     }
 
     pub fn end(&mut self) {
@@ -441,7 +462,7 @@ impl Ui {
                 for (x, w) in run.highlight(a, b) {
                     let r = Rect::new(pos.x + x, pos.y + run.line_top, w, run.line_height).intersect(&clip);
                     if r.w > 0.0 && r.h > 0.0 && run.line_i >= a.line && run.line_i <= b.line {
-                        self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], color: SELECTED, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0] });
+                        self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], color: SELECTED, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0], extra: [0.0; 4] });
                     }
                 }
             }
@@ -485,7 +506,7 @@ impl Ui {
         let texts = std::mem::take(&mut self.texts);
         self.texts = texts.into_iter().flat_map(|t| t.clip.minus(&rect).into_iter().map(move |clip| TextItem { clip, ..t })).collect();
         let border = if self.contrast { [1.0; 4] } else { BORDER };
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border, params: [self.px(7.0), self.px(1.0), 1.0, shown] });
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border, params: [self.px(7.0), self.px(1.0), 1.0, shown], extra: [0.0; 4] });
         let alpha = std::mem::replace(&mut self.alpha, shown);
         self.text(&text, Vec2::new(rect.x + pad.x, rect.y + pad.y), size, TEXT, Font::Text, None);
         self.alpha = alpha;
@@ -504,7 +525,7 @@ impl Ui {
                 let at = i as f32 * step;
                 for far in [0.0, across - thick] {
                     let r = if wide { [rect.x + at, rect.y + far, step - gap, thick] } else { [rect.x + far, rect.y + at, thick, step - gap] };
-                    self.quads.push(Quad { rect: r, color, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0] });
+                    self.quads.push(Quad { rect: r, color, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0], extra: [0.0; 4] });
                 }
             }
         }
@@ -531,7 +552,7 @@ impl Ui {
         let wheel = if self.hovered(view) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
         let over = (content - view.h).max(0.0);
         s.target = (s.target + wheel * self.px(60.0)).clamp(0.0, over);
-        ease(&mut s.pos, s.target, 9.0, self.dt);
+        ease(&mut s.pos, s.target, SCROLL_RATE, self.dt);
         if over == 0.0 { view.y } else { view.y + view.h - content + s.pos.min(over) }
     }
 
@@ -541,18 +562,18 @@ impl Ui {
     }
 
     pub fn fill(&mut self, rect: Rect, radius: f32, color: [f32; 4]) {
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color, border: [0.0; 4], params: [radius, 0.0, 0.0, self.alpha] });
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color, border: [0.0; 4], params: [radius, 0.0, 0.0, self.alpha], extra: [0.0; 4] });
     }
 
     pub fn panel(&mut self, rect: Rect, radius: f32, opacity: f32) {
         let params = [radius, self.px(1.0), 1.0, opacity];
         let border = if self.contrast { [1.0; 4] } else { BORDER };
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(GLASS), border, params });
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(GLASS), border, params, extra: [0.0; 4] });
         self.hits.push(rect);
     }
 
     pub fn card(&mut self, rect: Rect, radius: f32, opacity: f32) {
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border: [0.0; 4], params: [radius, 0.0, 1.0, opacity] });
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border: if self.contrast { [0.0; 4] } else { BORDER }, params: [radius, self.px(1.0), 1.0, opacity], extra: [0.0; 4] });
         self.hits.push(rect);
     }
 

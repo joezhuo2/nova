@@ -70,7 +70,7 @@ impl UiRenderer {
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui, size: Vec2) {
-        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&[size.x, size.y, 0.0, 0.0]));
+        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&[size.x, size.y, ui.scale, 0.0]));
         let quads = &ui.quads[..ui.quads.len().min(MAX_QUADS)];
         self.count = quads.len() as u32;
         if !quads.is_empty() {

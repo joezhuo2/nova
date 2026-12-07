@@ -28,7 +28,7 @@ const MAXIMIZE: &str = "\u{E922}";
 const RESTORE: &str = "\u{E923}";
 const CLOSE: &str = "\u{E8BB}";
 const PIN: &str = "\u{E718}";
-const PINNED: &str = "\u{E840}";
+const PINNED: &str = "\u{E842}";
 const PIN_KEY: (&str, &str) = ("Ctrl+P", "p");
 const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
 
@@ -99,6 +99,7 @@ struct Panel {
     resize: Option<(Vec2, Vec2, Vec2, Vec2)>,
     handle: Rect,
     rect: Rect,
+    beam: f32,
 }
 
 fn label(choices: &Choices, id: &str) -> String {
@@ -449,7 +450,7 @@ impl Shell {
         let icon = ui.measure(FOLDER_ICON, size, Font::Icon) + ui.px(7.0);
         let widths: Vec<f32> = segments
             .iter()
-            .map(|(pick, text, _)| ui.measure(text, size, Font::Text) + pad * 2.0 + if *pick == Some(Pick::Folder) { icon } else { 0.0 })
+            .map(|(pick, text, _)| ui.measure(text, size, Font::Title) + pad * 2.0 + if *pick == Some(Pick::Folder) { icon } else { 0.0 })
             .collect();
         let total = widths.iter().sum::<f32>() + gap * (segments.len() + 1) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
@@ -492,7 +493,7 @@ impl Shell {
                     tx += icon;
                 }
             }
-            ui.text_in(&text, Rect { x: tx, ..seg }, size, tone, Font::Text, None);
+            ui.text_in(&text, Rect { x: tx, ..seg }, size, tone, Font::Title, None);
             x += w + gap;
         }
         self.bar_keys(ui, &segs);
@@ -559,7 +560,12 @@ impl Shell {
         p.rect = rect;
         let input_y = rect.y + above;
         let inset = (w * 0.02 * settle).round();
-        ui.panel(Rect { x: rect.x + inset, w: w - inset * 2.0, ..rect }, ui.px(12.0), p.open_t);
+        let glass = Rect { x: rect.x + inset, w: w - inset * 2.0, ..rect };
+        ui.panel(glass, ui.px(12.0), p.open_t);
+        ease(&mut p.beam, agent.is_some_and(|a| a.status == crate::agents::Status::Working) as u8 as f32, 6.0, motion);
+        if p.beam > 0.01 {
+            ui.beam(glass, ui.px(12.0), p.beam * p.open_t);
+        }
         ui.alpha = p.open_t;
 
         let (x, inner_w) = (rect.x + pad, rect.w - pad * 2.0);
@@ -573,7 +579,7 @@ impl Shell {
             let status = inspect::status_icon(a.status);
             let mut right = pin.x - ui.px(10.0);
             if stoppable(v, a) {
-                let (stop, clicked) = inspect::key_button(ui, right, row, "Stop", inspect::STOP_KEY.0, STOP, None);
+                let (stop, clicked) = inspect::key_button(ui, right, row, "Stop", inspect::STOP_KEY.0, STOP);
                 ui.describe("stop", Role::Button, format!("Stop this agent, {}", inspect::STOP_KEY.0), stop);
                 if clicked {
                     action = Some(Action::Stop(a.id.clone()));
@@ -592,9 +598,6 @@ impl Shell {
             ui.text_in(status, Rect { x: status_x, ..row }, small, inspect::status_color(a.status), Font::Icon, None);
             let state = a.status.label();
             ui.hint(Rect::new(status_x - ui.px(6.0), pin.y, right - status_x + ui.px(12.0), pin.h), &format!("{}{}", state[..1].to_uppercase(), &state[1..]));
-            if p.pinned {
-                ui.fill(pin, ui.px(7.0), HOVER);
-            }
             if ui.button(pin) | (focused && shortcut(ui, PIN_KEY.1)) {
                 p.pinned = !p.pinned;
             }
@@ -602,7 +605,7 @@ impl Shell {
             let node = ui.access.len();
             ui.describe("pin", Role::Button, format!("{}, {}", if p.pinned { "Unpin this chat" } else { "Pin this chat so it stays open" }, PIN_KEY.0), pin);
             ui.access[node].value = p.pinned.then(|| "pinned".into());
-            ui.text_in(if p.pinned { PINNED } else { PIN }, Rect { x: pin.x + ui.px(8.0), ..pin }, small, if p.pinned { TEXT } else { DIM }, Font::Icon, None);
+            ui.text_in(if p.pinned { PINNED } else { PIN }, Rect { x: pin.x + ui.px(8.0), ..pin }, small, if p.pinned { super::YOU } else { DIM }, Font::Icon, None);
             if ui.button(chevron) {
                 p.expanded = !p.expanded;
             }
@@ -781,6 +784,7 @@ mod tests {
         shell.open_aimed(&mut ui, "a".into());
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         let allow = ui.access.iter().find(|a| a.key == "allow").map(|a| a.rect).unwrap();
+        assert!(allow.w < 40.0 && !ui.quads.iter().any(|q| q.extra[0] == 1.0), "an icon button, and no beam while it waits");
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(allow.x + allow.w * 0.5, allow.y + allow.h * 0.5)), true);
         assert!(frame_with(&mut ui, &mut shell, Vec::new(), &store, true).is_none(), "the press plays first");
         let answer = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
@@ -795,6 +799,9 @@ mod tests {
         let stop = frame_with(&mut ui, &mut shell, vec![Key::Shortcut(".".into())], &store, true);
         assert!(matches!(stop, Some(Action::Stop(id)) if id == "a"), "Ctrl+. stops a live agent");
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut(".".into())], &store, false).is_none(), "nothing to stop without a driver");
+        store.apply("a", AgentEvent::Permission(None));
+        (0..10).for_each(|_| _ = frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
+        assert!(ui.quads.iter().any(|q| q.extra[0] == 1.0), "an open chat whose agent is working wears the beam");
     }
 
     #[test]
