@@ -576,7 +576,7 @@ impl Shell {
             }
         }
         action = self.chrome(ui, v.maximized).or(action);
-        self.bar(ui, v.store.usage, v.now, target);
+        action = self.bar(ui, v.store.usage, v.now, target).or(action);
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
             let name = |p: &PathBuf| p.file_name().map_or(p.display().to_string(), |n| n.to_string_lossy().into_owned());
             let recent = self.config.recent.iter().map(name);
@@ -707,7 +707,7 @@ impl Shell {
         }
     }
 
-    fn bar(&mut self, ui: &mut Ui, usage: Option<Usage>, now: u64, target: Option<&Agent>) {
+    fn bar(&mut self, ui: &mut Ui, usage: Option<Usage>, now: u64, target: Option<&Agent>) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(40.0), ui.px(10.0), ui.px(4.0));
         let folder = target.map(|a| Some(a.folder.clone())).unwrap_or(self.config.folder.clone());
         let folder = folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
@@ -733,7 +733,13 @@ impl Shell {
             .map(|(pick, text, _)| ui.measure(text, size, Font::Title) + pad * 2.0 + if *pick == Some(Pick::Folder) { icon } else { 0.0 })
             .collect();
         let gear_w = ui.measure(GEAR, size, Font::Icon) + pad * 2.0;
-        let total = widths.iter().sum::<f32>() + gear_w + gap * (segments.len() + 2) as f32;
+        let update = match crate::update::state() {
+            crate::update::State::Found { version, .. } => Some((version, false)),
+            crate::update::State::Downloading(version) => Some((version, true)),
+            _ => None,
+        };
+        let extra = if update.is_some() { gear_w + gap } else { 0.0 };
+        let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.panel(bar, ui.px(11.0), 1.0);
         if self.notice.as_ref().is_some_and(|n| *n != self.notice_at.0) {
@@ -807,6 +813,14 @@ impl Shell {
         ui.hint(gear, &format!("Settings ({key})"));
         ui.describe("gear", Role::Button, format!("Settings, {key}"), gear);
         self.bar_keys(ui, &segs, target);
+        let (version, downloading) = update?;
+        let at = Rect { x: gear.x + gear_w + gap, ..gear };
+        let clicked = !downloading && ui.button(at);
+        ui.morph("update", (EXPORT, super::YOU), (inspect::status_icon(crate::agents::Status::Working), DIM), downloading, at, size);
+        let tip = if downloading { format!("Downloading Nova v{version}…") } else { format!("Install Nova v{version}") };
+        ui.hint(at, &tip);
+        ui.describe("update", Role::Button, tip, at);
+        clicked.then_some(Action::Tray(TrayEvent::Update))
     }
 
     fn panel(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, focused: bool) -> Option<Action> {
