@@ -224,6 +224,7 @@ struct Grid {
 
 struct Selection {
     key: TextKey,
+    at: (i32, i32),
     anchor: Cursor,
     head: Cursor,
     dragging: bool,
@@ -267,6 +268,7 @@ pub struct Ui {
     copied: Option<(TextKey, f32)>,
     typed_at: f32,
     selection: Option<Selection>,
+    origin: Vec2,
     grid: Option<Grid>,
     fonts: FontSystem,
     swash: SwashCache,
@@ -343,6 +345,7 @@ impl Ui {
             copied: None,
             typed_at: 0.0,
             selection: None,
+            origin: Vec2::ZERO,
             grid: None,
             fonts: fonts(),
             swash: SwashCache::new(),
@@ -367,6 +370,7 @@ impl Ui {
         self.texts.clear();
         self.hits.clear();
         self.access.clear();
+        self.origin = Vec2::ZERO;
     }
 
     pub fn describe(&mut self, key: impl Into<String>, role: accesskit::Role, label: impl Into<String>, rect: Rect) {
@@ -572,6 +576,7 @@ impl Ui {
 
     fn select(&mut self, key: TextKey, extent: Vec2, pos: Vec2, color: [u8; 4], clip: Rect) {
         let area = Rect::new(pos.x, pos.y, extent.x.max(1.0), extent.y).intersect(&clip);
+        let at = ((pos.x - self.origin.x).round() as i32, (pos.y - self.origin.y).round() as i32);
         let buffer = &self.cache[&key].buffer;
         if let Some(p) = self.input.cursor {
             let hit = buffer.hit(p.x - pos.x, p.y - pos.y);
@@ -583,9 +588,9 @@ impl Ui {
                 let double = self.input.double;
                 self.selection = hit.map(|c| {
                     let (anchor, head) = if double { word(c) } else { (c, c) };
-                    Selection { key, anchor, head, dragging: true, word: double.then_some((anchor, head)) }
+                    Selection { key, at, anchor, head, dragging: true, word: double.then_some((anchor, head)) }
                 });
-            } else if let Some(s) = self.selection.as_mut().filter(|s| s.dragging && s.key == key) {
+            } else if let Some(s) = self.selection.as_mut().filter(|s| s.dragging && s.key == key && s.at == at) {
                 s.dragging = self.input.down;
                 match (hit.filter(|_| self.input.down), s.word) {
                     (Some(c), Some((from, to))) => {
@@ -597,7 +602,7 @@ impl Ui {
                 }
             }
         }
-        if let Some(s) = self.selection.as_ref().filter(|s| s.key == key && s.anchor != s.head) {
+        if let Some(s) = self.selection.as_ref().filter(|s| s.key == key && s.at == at && s.anchor != s.head) {
             let at = |c: Cursor| (c.line, c.index);
             let (a, b) = if at(s.anchor) <= at(s.head) { (s.anchor, s.head) } else { (s.head, s.anchor) };
             for run in buffer.layout_runs() {
@@ -710,14 +715,17 @@ impl Ui {
         let over = (content - view.h).max(0.0);
         s.target = (s.target + wheel * self.px(60.0)).clamp(0.0, over);
         ease(&mut s.pos, s.target, SCROLL_RATE, self.dt);
-        if over == 0.0 { view.y } else { view.y + view.h - content + s.pos.min(over) }
+        let top = if over == 0.0 { view.y } else { view.y + view.h - content + s.pos.min(over) };
+        self.origin = Vec2::new(view.x, top);
+        top
     }
 
     pub fn scroll_top(&mut self, s: &mut Scroll, view: Rect, content: f32) -> f32 {
         let wheel = if self.hovered(view) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
         s.target = (s.target - wheel * self.px(60.0)).clamp(0.0, (content - view.h).max(0.0));
         ease(&mut s.pos, s.target, SCROLL_RATE, self.dt);
-        view.y - s.pos.round()
+        self.origin = Vec2::new(view.x, view.y - s.pos.round());
+        self.origin.y
     }
 
     pub fn text_in(&mut self, text: &str, row: Rect, size: f32, color: [u8; 4], font: Font, clip: Option<Rect>) -> f32 {
@@ -934,6 +942,20 @@ mod tests {
         let s = ui.selection.as_ref().unwrap();
         assert_eq!((s.anchor.index, s.head.index), (0, 11), "dragging on from a double click selects by word");
         assert_eq!(word_at("go to src/main.rs now", 8), (6, 9));
+    }
+
+    #[test]
+    fn a_selection_stays_on_the_copy_it_was_made_on() {
+        let mut ui = Ui::new();
+        let draw = |ui: &mut Ui, x: f32, pressed: bool| {
+            (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(Vec2::new(x, 108.0)), pressed, true);
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.selectable("Hook changed Bash", Vec2::new(100.0, 100.0), 14.0, TEXT, Font::Text, 0.0, None);
+            ui.selectable("Hook changed Bash", Vec2::new(100.0, 200.0), 14.0, TEXT, Font::Text, 0.0, None);
+        };
+        draw(&mut ui, 100.0, true);
+        draw(&mut ui, 160.0, false);
+        assert_eq!(ui.quads.len(), 1, "only the dragged copy is highlighted");
     }
 
     #[test]
