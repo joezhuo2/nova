@@ -28,7 +28,6 @@ const EFFORTS: &Choices = &[("Low", "low"), ("Medium", "medium"), ("High", "high
 const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept Edits", "acceptEdits"), ("Plan", "plan")];
 const FOLDER_ICON: &str = "\u{E8B7}";
 const GEAR: &str = "\u{E713}";
-const MORE: &str = "\u{E712}";
 const EXPORT: &str = "\u{E896}";
 const IMAGE: &str = "\u{EB9F}";
 const ACTIVITY: &str = "\u{E9D9}";
@@ -181,7 +180,6 @@ pub struct Shell {
     spare: Vec<usize>,
     open: bool,
     pick: Option<(Pick, Rect, Menu)>,
-    more: Option<(Rect, Menu)>,
     focus: Option<usize>,
     complete: Menu,
     shown: Vec<String>,
@@ -616,7 +614,6 @@ impl Shell {
             spare: vec![ui.new_input()],
             open: false,
             pick: None,
-            more: None,
             focus: None,
             complete: Menu::default(),
             shown: Vec::new(),
@@ -968,31 +965,6 @@ impl Shell {
                 self.pick = Some((kind, anchor, menu));
             }
         }
-        if let Some((anchor, mut menu)) = self.more.take() {
-            let running = match tasks {
-                0 => self.config.key("tasks").to_string(),
-                n => format!("{n} running · {}", self.config.key("tasks")),
-            };
-            let items = [format!("Settings\t{}", self.config.key("settings")), "Claude settings\tEdit settings.json".into(), format!("Background tasks\t{running}")];
-            match ui.menu(&mut menu, anchor, true, ui.px(120.0), &items) {
-                Some(i) => {
-                    menu.closing = true;
-                    match i {
-                        0 => self.toggle_settings(ui),
-                        1 => match self.panels.last_mut().filter(|p| p.claude && self.open) {
-                            Some(p) => (p.closing, self.open) = (true, false),
-                            None => self.open_claude(ui, target.map(|a| a.folder.clone()).or(self.config.folder.clone()), false),
-                        },
-                        _ => self.toggle_tasks(ui),
-                    }
-                }
-                None if !menu.closing && ui.key(NamedKey::Escape) => menu.closing = true,
-                None => {}
-            }
-            if !menu.done() {
-                self.more = Some((anchor, menu));
-            }
-        }
         if let Some((a, anchor)) = v.hover.filter(|_| !self.open && self.config.hover_tips).and_then(|(id, at)| Some((v.store.get(id)?, at))) {
             let subagents = v.store.agents.iter().filter(|s| s.parent.as_deref() == Some(a.id.as_str())).count();
             let (rect, answer) = inspect::card(ui, a, subagents, anchor, self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")]);
@@ -1036,9 +1008,6 @@ impl Shell {
             self.dismiss();
             if let Some(p) = &mut self.pick {
                 p.2.closing = true;
-            }
-            if let Some(m) = &mut self.more {
-                m.1.closing = true;
             }
         }
         for (target, said) in std::mem::take(&mut *self.shelled.lock().unwrap()) {
@@ -1522,7 +1491,7 @@ impl Shell {
             crate::update::State::Downloading(version) => Some((version, true)),
             _ => None,
         };
-        let extra = (2 + update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
+        let extra = (4 + update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
         let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.panel(bar, ui.px(11.0), 1.0);
@@ -1585,26 +1554,41 @@ impl Shell {
             ui.text_in(&text, Rect { x: tx, ..seg }, size, if kind == Pick::Folder { locked } else { TEXT }, Font::Title, None);
             x += w + gap;
         }
-        let more = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
-        if ui.button(more) {
-            match &mut self.more {
-                Some(m) => m.1.closing = !m.1.closing,
-                None => self.more = Some((more, Menu::default())),
+        let gear = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
+        let key = self.config.key("settings").to_string();
+        if ui.button(gear) {
+            self.toggle_settings(ui);
+        }
+        let shown = self.panels.iter().any(|p| p.settings && !p.closing);
+        ui.text_in(GEAR, Rect { x: gear.x + pad, ..gear }, size, if shown { TEXT } else { DIM }, Font::Icon, None);
+        ui.hint(gear, &format!("Settings ({key})"));
+        ui.describe("gear", Role::Button, format!("Settings, {key}"), gear);
+        self.bar_keys(ui, &segs, target);
+        let mut at = Rect { x: gear.x + gear_w + gap, ..gear };
+        if ui.button(at) {
+            match self.panels.last_mut().filter(|p| p.claude && self.open) {
+                Some(p) => (p.closing, self.open) = (true, false),
+                None => self.open_claude(ui, target.map(|a| a.folder.clone()).or(self.config.folder.clone()), false),
             }
         }
-        let shown = self.more.as_ref().is_some_and(|m| !m.1.closing) || self.panels.iter().any(|p| (p.settings || p.claude || p.tasks) && !p.closing);
-        ui.text_in(MORE, Rect { x: more.x + pad, ..more }, size, if tasks > 0 { super::YOU } else if shown { TEXT } else { DIM }, Font::Icon, None);
-        let tip = match tasks {
-            0 => "Settings, Claude settings and background tasks".to_string(),
-            n => format!("Settings, Claude settings and background tasks ({n} running)"),
-        };
-        if self.more.is_none() {
-            ui.hint(more, &tip);
-        }
-        ui.describe("more", Role::Button, tip, more);
-        self.bar_keys(ui, &segs, target);
-        let mut at = Rect { x: more.x + gear_w + gap, ..more };
+        let open = self.panels.iter().any(|p| p.claude && !p.closing);
+        ui.text_in(CODE, Rect { x: at.x + pad, ..at }, size, if open { TEXT } else { DIM }, Font::Icon, None);
+        ui.hint(at, "Claude settings: settings.json");
+        ui.describe("claude-settings", Role::Button, "Claude settings, edit settings.json", at);
+        at.x += gear_w + gap;
         let mut action = None;
+        if ui.button(at) {
+            self.toggle_tasks(ui);
+        }
+        let open = self.panels.iter().any(|p| p.tasks && !p.closing);
+        ui.text_in(ACTIVITY, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
+        let tip = match tasks {
+            0 => "Background tasks".to_string(),
+            n => format!("Background tasks ({n} running)"),
+        };
+        ui.hint(at, &tip);
+        ui.describe("tasks", Role::Button, tip, at);
+        at.x += gear_w + gap;
         if signed_out {
             if ui.button(at) {
                 action = Some(Action::Slash(None, "login".into(), String::new()));
@@ -3303,9 +3287,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         frame(&mut ui, &mut shell, Vec::new());
-        click(&mut ui, &mut shell, "more");
-        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        click(&mut ui, &mut shell, "menu:0:Settings");
+        click(&mut ui, &mut shell, "gear");
         assert!(shell.top().settings && shell.prompt_open());
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(!ui.access.iter().any(|a| a.key == "hotkey:allow"), "settings open on General");
