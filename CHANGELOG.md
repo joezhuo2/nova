@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.1] - 2026-12-07
+
+- Nova bundles its fonts: Lora for titles and Open Sans for text, with a medium Open Sans for labels.
+- Motion settles without overshoot on shared 120, 200 and 320 ms timings. Menus and panels leave faster, panels rise into place, and buttons fade their hover and press in.
+- Colours are tuned for linear blending, glass keeps less of the colour behind it, and code blocks sit on a hairline instead of a dark well.
+- Slash commands, files in menus and diff file paths are set in mono.
+- Stop is an icon button with its hotkey in a tooltip.
+- Strand labels sit on a soft dark halo, fade back in once a panel or a nearer label clears them, and show the thinking orb while working, as does the chat header.
+- The thinking orb sits to the left of the message being answered, which slides aside for it.
+- The hover card fades in and out, with a larger serif title over smaller stats.
+- Bar pickers are set in medium sans and keep their tooltip hidden while their menu is open. Permission rows join with a dot.
+- A question from Claude shows as soon as it is asked, and an early answer is sent once the request lands. Options use rounded squares, and Other has its own field.
+- Markdown prose reads at 1.5 leading, and tables line up in columns under a medium header and a hairline. The message box uses the 13 px message size.
+- A chat's history hugs a short conversation and grows upward as messages come, up to its usual height.
+- Fixed: a pasted image goes straight to the attachments instead of flashing its path in the prompt, a text selection no longer highlights repeated lines or other cards, and card dropdowns close on Esc before their card, when the card closes or loses focus, and on any click outside them.
+
 ## [0.2.0] - 2026-12-07
 
 - Rewind: hover a message you sent to fork the chat from before it, with or without restoring the files changed since.
