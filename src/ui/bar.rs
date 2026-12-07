@@ -1011,11 +1011,13 @@ impl Shell {
         let listed = self.sessions.open;
         if shortcut(ui, self.config.key("sessions")) {
             self.sessions.toggle(ui);
+            self.sessions_top |= self.sessions.open;
         }
         let free = self.pick.as_ref().is_none_or(|p| p.2.closing) && self.focus.is_none() && !self.usage_open;
         if self.sessions.open && (self.sessions_top || !self.open) && free && ui.key(NamedKey::Escape) {
             self.sessions.escape(ui);
         }
+        self.sessions.searching &= self.sessions_top || !self.open;
         if !self.sessions_top {
             let rects: Vec<Rect> = self.panels.iter().map(|p| p.rect).collect();
             if let Some(id) = self.sessions.build(ui, v.store, &rects) {
@@ -3889,5 +3891,29 @@ mod tests {
         assert!(shell.panels.is_empty());
         shell.open_aimed(&mut ui, "a".into());
         assert_eq!(ui.inputs[shell.top().input].text(), "half a thought");
+    }
+
+    #[test]
+    fn escape_closes_whichever_of_the_session_list_and_a_card_opened_last() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let (list, esc) = (|s: &Shell| vec![Key::Shortcut(s.config.key("sessions").into())], || vec![Key::Named(NamedKey::Escape)]);
+        shell.toggle_settings(&mut ui);
+        frame(&mut ui, &mut shell, Vec::new());
+        let keys = list(&shell);
+        frame(&mut ui, &mut shell, keys);
+        assert!(shell.sessions.open && shell.sessions_top, "the list opened last draws on top");
+        frame(&mut ui, &mut shell, esc());
+        assert!(!shell.sessions.open && !shell.top().closing);
+        frame(&mut ui, &mut shell, esc());
+        assert!(shell.top().closing);
+        (0..60).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let keys = list(&shell);
+        frame(&mut ui, &mut shell, keys);
+        shell.toggle_settings(&mut ui);
+        frame(&mut ui, &mut shell, esc());
+        assert!(shell.sessions.open && shell.top().closing, "the card opened after the list closes first");
+        frame(&mut ui, &mut shell, esc());
+        assert!(!shell.sessions.open);
     }
 }

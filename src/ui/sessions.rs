@@ -15,7 +15,7 @@ pub struct Sessions {
     pub open: bool,
     pub rect: Option<Rect>,
     input: usize,
-    searching: bool,
+    pub searching: bool,
     sort: usize,
     sel: usize,
     scroll: Scroll,
