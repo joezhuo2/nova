@@ -25,7 +25,7 @@ const MODELS: &Choices = &[
     ("Haiku 5.5", "claude-haiku-5-5"),
 ];
 const EFFORTS: &Choices = &[("Low", "low"), ("Medium", "medium"), ("High", "high"), ("Extra high", "xhigh"), ("Max", "max")];
-const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept Edits", "acceptEdits"), ("Plan", "plan")];
+const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept edits", "acceptEdits"), ("Plan", "plan")];
 const FOLDER_ICON: &str = "\u{E8B7}";
 const GEAR: &str = "\u{E713}";
 const EXPORT: &str = "\u{E896}";
@@ -93,7 +93,7 @@ const ACCOUNT_ADDS: [(&str, &str); 4] = [
 const CHECK: &str = "\u{E73E}";
 const CONFIRM_SECS: f32 = 4.0;
 const CODE: &str = "\u{E943}";
-const JSON_MODES: &Choices = &[("Auto", "auto"), ("Manual", "default"), ("Accept Edits", "acceptEdits"), ("Plan", "plan")];
+const JSON_MODES: &Choices = &[("Auto", "auto"), ("Manual", "default"), ("Accept edits", "acceptEdits"), ("Plan", "plan")];
 const SECRET_WORDS: [&str; 4] = ["KEY", "TOKEN", "SECRET", "PASSWORD"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
