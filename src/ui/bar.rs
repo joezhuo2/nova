@@ -27,6 +27,7 @@ const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept Edits
 const FOLDER_ICON: &str = "\u{E8B7}";
 const GEAR: &str = "\u{E713}";
 const EXPORT: &str = "\u{E896}";
+const LOGIN: &str = "\u{E77B}";
 const BRANCH: &str = "\u{EA3C}";
 const CI_ICONS: [&str; 3] = ["\u{E930}", "\u{E90F}", "\u{E895}"];
 const FIX_CI: &str = "CI is failing on this branch's pull request. Run `gh pr checks`, read the failing logs with `gh run view --log-failed`, fix the cause, check it locally where you can, then commit and push the fix.";
@@ -627,7 +628,7 @@ impl Shell {
         if let Some(id) = self.sessions.build(ui, v.store, &key, &rects) {
             self.open_aimed(ui, id);
         }
-        action = self.bar(ui, v.store.usage, v.now, target).or(action);
+        action = self.bar(ui, v.store.usage, v.now, target, v.store.signed_out).or(action);
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
             let name = |p: &PathBuf| p.file_name().map_or(p.display().to_string(), |n| n.to_string_lossy().into_owned());
             let recent = self.config.recent.iter().map(name);
@@ -909,7 +910,7 @@ impl Shell {
         }
     }
 
-    fn bar(&mut self, ui: &mut Ui, usage: Option<Usage>, now: u64, target: Option<&Agent>) -> Option<Action> {
+    fn bar(&mut self, ui: &mut Ui, usage: Option<Usage>, now: u64, target: Option<&Agent>, signed_out: bool) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(40.0), ui.px(10.0), ui.px(4.0));
         let folder = target.map(|a| Some(a.folder.clone())).unwrap_or(self.config.folder.clone());
         let folder = folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
@@ -951,7 +952,7 @@ impl Shell {
             crate::update::State::Downloading(version) => Some((version, true)),
             _ => None,
         };
-        let extra = if update.is_some() { gear_w + gap } else { 0.0 };
+        let extra = (update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
         let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.panel(bar, ui.px(11.0), 1.0);
@@ -1026,14 +1027,25 @@ impl Shell {
         ui.hint(gear, &format!("Settings ({key})"));
         ui.describe("gear", Role::Button, format!("Settings, {key}"), gear);
         self.bar_keys(ui, &segs, target);
-        let (version, downloading) = update?;
-        let at = Rect { x: gear.x + gear_w + gap, ..gear };
+        let mut at = Rect { x: gear.x + gear_w + gap, ..gear };
+        let mut action = None;
+        if signed_out {
+            if ui.button(at) {
+                action = Some(Action::Slash(None, "login".into(), String::new()));
+            }
+            ui.text_in(LOGIN, Rect { x: at.x + pad, ..at }, size, super::AMBER, Font::Icon, None);
+            let tip = "Signed out of Claude: sign in again";
+            ui.hint(at, tip);
+            ui.describe("login", Role::Button, tip, at);
+            at.x += gear_w + gap;
+        }
+        let Some((version, downloading)) = update else { return action };
         let clicked = !downloading && ui.button(at);
         ui.morph("update", (EXPORT, super::YOU), (inspect::status_icon(crate::agents::Status::Working), DIM), downloading, at, size);
         let tip = if downloading { format!("Downloading Nova v{version}…") } else { format!("Install Nova v{version}") };
         ui.hint(at, &tip);
         ui.describe("update", Role::Button, tip, at);
-        clicked.then_some(Action::Tray(TrayEvent::Update))
+        clicked.then_some(Action::Tray(TrayEvent::Update)).or(action)
     }
 
     fn panel(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, focused: bool) -> Option<Action> {

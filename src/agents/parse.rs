@@ -32,7 +32,7 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 
 fn explain(error: &str) -> Option<&'static str> {
     Some(match error {
-        "authentication_failed" => "**Signed out of Claude.** Run `claude /login` in a terminal, then send your message again.",
+        "authentication_failed" => "**Signed out of Claude.** Sign in with the person button on the bar, then send your message again.",
         "oauth_org_not_allowed" => "**This sign-in is not allowed by the organization.** Run `claude /login` with another account.",
         "account_on_hold" => "**The account is on hold.** Check claude.ai for the reason.",
         "billing_error" => "**There is a billing problem on the account.** Check the billing settings on claude.ai.",
@@ -310,7 +310,12 @@ mod tests {
     fn errors_become_notes_retries_and_limits() {
         let said = |line: Value| parse(&line, "s").into_iter().map(|e| e.1).collect::<Vec<_>>();
         let signed_out = said(json!({"type": "assistant", "error": "authentication_failed", "message": {"content": []}}));
-        assert!(signed_out.iter().any(|e| matches!(e, AgentEvent::Text(m) if m.text.contains("claude /login"))));
+        assert!(signed_out.iter().any(|e| matches!(e, AgentEvent::Text(m) if m.text.contains("Sign in"))));
+        let mut store = super::super::Store::default();
+        store.apply_line("s", &json!({"type": "assistant", "error": "authentication_failed", "message": {"content": []}}));
+        assert!(store.signed_out, "the bar offers to sign in");
+        store.apply_line("s", &json!({"type": "result", "is_error": false}));
+        assert!(!store.signed_out, "until a turn succeeds");
         let retry = said(json!({"type": "system", "subtype": "api_retry", "attempt": 2, "max_retries": 10, "retry_delay_ms": 1500, "error": "overloaded"}));
         assert!(matches!(&retry[..], [AgentEvent::Retry { attempt: 2, max: 10, error, .. }] if error == "overloaded"));
         let limit = said(json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 99}}));

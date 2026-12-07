@@ -322,6 +322,7 @@ impl Agent {
 pub struct Store {
     pub agents: Vec<Agent>,
     pub usage: Option<Usage>,
+    pub signed_out: bool,
 }
 
 impl Store {
@@ -396,6 +397,11 @@ impl Store {
     }
 
     pub fn apply_line(&mut self, id: &str, line: &Value) {
+        if line["type"] == "assistant" && ["authentication_failed", "oauth_org_not_allowed"].iter().any(|e| line["error"] == *e) {
+            self.signed_out = true;
+        } else if line["type"] == "result" && line["is_error"] != true {
+            self.signed_out = false;
+        }
         for (to, event) in parse::parse(line, id) {
             self.apply(&to, event);
         }
