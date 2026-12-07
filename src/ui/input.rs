@@ -190,6 +190,7 @@ impl Ui {
         if let Some((x, y)) = inp.editor.cursor_position().filter(|_| self.caret_lit()) {
             self.quads.extend(quad(x as f32, y as f32, (self.scale * 1.5).round().max(1.0), super::CARET));
         }
+        self.scroll_cue(scroll, over + rect.h, rect);
         let color = self.faded(super::TEXT);
         self.push_text(Src::Input(input), Vec2::new(rect.x, rect.y - scroll), rect, color);
     }

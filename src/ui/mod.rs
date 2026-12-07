@@ -740,13 +740,13 @@ impl Ui {
     }
 
     /// A thin thumb just right of `view` while its list scrolls, sized and placed by what is in view.
-    pub fn scroll_cue(&mut self, s: &Scroll, view: Rect) {
-        let over = s.content - view.h;
+    pub fn scroll_cue(&mut self, pos: f32, content: f32, view: Rect) {
+        let over = content - view.h;
         if over < 1.0 || view.h < 1.0 {
             return;
         }
-        let h = (view.h * view.h / s.content).max(self.px(24.0)).min(view.h);
-        let y = view.y + (view.h - h) * (s.pos / over).clamp(0.0, 1.0);
+        let h = (view.h * view.h / content).max(self.px(24.0)).min(view.h);
+        let y = view.y + (view.h - h) * (pos / over).clamp(0.0, 1.0);
         self.fill(Rect::new(view.x + view.w + self.px(2.0), y, self.px(3.0), h), self.px(1.5), [1.0, 1.0, 1.0, 0.1]);
     }
 
@@ -814,10 +814,10 @@ impl Ui {
         let before = m.sel.min(last);
         m.sel = before;
         if live && self.key(NamedKey::ArrowDown) {
-            m.sel = (m.sel + 1).min(last);
+            m.sel = if m.sel == last { 0 } else { m.sel + 1 };
         }
         if live && self.key(NamedKey::ArrowUp) {
-            m.sel = m.sel.saturating_sub(1);
+            m.sel = if m.sel == 0 { last } else { m.sel - 1 };
         }
         if m.sel != before || (live && m.t < 0.5) {
             m.target = m.target.clamp((m.sel + 1 - shown.min(m.sel + 1)) as f32 * row, m.sel as f32 * row);
@@ -825,6 +825,9 @@ impl Ui {
         let wheel = if live && self.hovered(panel) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
         m.target = (m.target - wheel * row * 2.0).clamp(0.0, (items.len() - shown) as f32 * row);
         ease(&mut m.scroll, m.target, 18.0, self.dt);
+        if live {
+            self.scroll_cue(m.scroll, items.len() as f32 * row, Rect::new(x + pad, top + pad, width - pad * 2.0, full - pad * 2.0));
+        }
 
         let mut picked = (live && !items.is_empty() && self.key(NamedKey::Enter)).then_some(m.sel);
         let alpha = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * m.t.min(1.0)) as u8];

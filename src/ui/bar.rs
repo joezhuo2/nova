@@ -1275,7 +1275,7 @@ impl Shell {
             ui.hint(kill, "Stop this task");
             ui.describe(format!("stop-task:{}", t.id), Role::Button, format!("Stop {}", t.description), kill);
         }
-        ui.scroll_cue(&p.scroll, list);
+        ui.scroll_cue(p.scroll.pos, p.scroll.content, list);
         let Some((agent, task)) = p.task.clone() else { return action };
         if action.is_none() && ui.time - self.task_asked > 1.0 {
             self.task_asked = ui.time;
@@ -2791,7 +2791,7 @@ impl Shell {
                 ui.ring(shown, ui.px(7.0));
             }
         }
-        ui.scroll_cue(&p.scroll, view);
+        ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         action
     }
 
@@ -2996,7 +2996,7 @@ impl Shell {
                 ui.ring(shown, ui.px(7.0));
             }
         }
-        ui.scroll_cue(&p.scroll, view);
+        ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         if let Some(v) = doc.filter(|_| changed) {
             match if demo { Ok(()) } else { cs::save(&path, &v) } {
                 Ok(()) => p.doc = Some((path, Ok(v), ui.time)),
