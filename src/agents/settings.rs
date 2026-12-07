@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 pub const LEVELS: [&str; 3] = ["User", "Project", "Local"];
 pub const LISTS: [&str; 4] = ["allow", "ask", "deny", "env"];
 
-pub fn path(level: usize, folder: Option<&Path>) -> Option<PathBuf> {
+/// `user` is the account's CLAUDE_CONFIG_DIR, if it has one.
+pub fn path(level: usize, folder: Option<&Path>, user: Option<&Path>) -> Option<PathBuf> {
     match level {
-        0 => Some(std::env::home_dir()?.join(".claude").join("settings.json")),
+        0 => Some(user.map(Path::to_path_buf).or_else(|| Some(std::env::home_dir()?.join(".claude")))?.join("settings.json")),
         1 => Some(folder?.join(".claude").join("settings.json")),
         _ => Some(folder?.join(".claude").join("settings.local.json")),
     }

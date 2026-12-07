@@ -50,6 +50,7 @@ pub struct Config {
     pub fast_mode: bool,
     pub wide_context: bool,
     pub add_dirs: Vec<PathBuf>,
+    pub account: Option<String>,
 }
 
 impl Default for Config {
@@ -77,6 +78,7 @@ impl Default for Config {
             fast_mode: false,
             wide_context: true,
             add_dirs: Vec::new(),
+            account: None,
         }
     }
 }
@@ -109,6 +111,7 @@ fn parse(text: &str) -> Config {
     if let Some(list) = t.get("add_dirs").and_then(Value::as_array) {
         c.add_dirs = list.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
     }
+    c.account = text_of("account");
     c.hotkeys = keys.filter(|(k, _)| HOTKEYS.iter().any(|h| h.0 == *k)).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
     c
 }
@@ -143,6 +146,9 @@ fn render(c: &Config) -> String {
     t.insert("fast_mode".into(), Value::Boolean(c.fast_mode));
     t.insert("wide_context".into(), Value::Boolean(c.wide_context));
     t.insert("add_dirs".into(), Value::Array(c.add_dirs.iter().map(path).collect()));
+    if let Some(a) = &c.account {
+        t.insert("account".into(), Value::String(a.clone()));
+    }
     if !c.hotkeys.is_empty() {
         t.insert("hotkeys".into(), Value::Table(c.hotkeys.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()));
     }
@@ -208,6 +214,13 @@ impl Config {
             true => format!("{model}[1m]"),
             false => model.to_string(),
         }
+    }
+
+    /// env.txt, then the active account's variables, for every agent Nova starts.
+    pub fn agent_env(&self) -> Vec<(String, String)> {
+        let mut env = launch_env();
+        env.extend(crate::accounts::env(self.account.as_deref()));
+        env
     }
 
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
@@ -282,7 +295,7 @@ bad line
         c.set_folder(Some(PathBuf::from("C:\\Users\\Joe's Stuff\\my project")));
         (c.alert_finished, c.reduced_motion, c.window, c.maximized) = (false, Some(true), Some([-1200, 40, 1280, 800]), true);
         (c.adaptive_frame_rate, c.alert_sound, c.tray_notice, c.hover_tips) = (false, false, true, false);
-        (c.diff_split, c.fade_minutes) = (true, 0);
+        (c.diff_split, c.fade_minutes, c.account) = (true, 0, Some("Work key".into()));
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
         assert_eq!(parse(&render(&c)), c);
         assert_eq!((c.key("model"), c.key("allow"), c.key("nope")), ("Ctrl+Shift+M", "Ctrl+Y", ""));

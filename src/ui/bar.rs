@@ -82,7 +82,15 @@ const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
 const TAB_KEYS: [&str; 5] = ["messages", "tools", "files", "diff", "terminal"];
 const TERMINAL: &str = "\u{E756}";
 const TERMINAL_TAB: usize = 4;
-const SETTINGS_TABS: [&str; 3] = ["General", "New agents", "Hotkeys"];
+const SETTINGS_TABS: [&str; 4] = ["General", "New agents", "Hotkeys", "Accounts"];
+const ACCOUNT_ADDS: [(&str, &str); 4] = [
+    ("Add a Claude login…", "A separate Claude sign-in with its own folder; the sign-in opens next"),
+    ("Add an API key…", "Windows asks for the key and keeps it in Credential Manager"),
+    ("Add a Bedrock profile…", "Opens its file to set the AWS region and profile"),
+    ("Add a Vertex profile…", "Opens its file to set the region and project"),
+];
+const CHECK: &str = "\u{E73E}";
+const CONFIRM_SECS: f32 = 4.0;
 const CODE: &str = "\u{E943}";
 const JSON_MODES: &Choices = &[("Auto", "auto"), ("Manual", "default"), ("Accept Edits", "acceptEdits"), ("Plan", "plan")];
 const SECRET_WORDS: [&str; 4] = ["KEY", "TOKEN", "SECRET", "PASSWORD"];
@@ -187,6 +195,10 @@ pub struct Shell {
     diff_menu: Option<DiffMenu>,
     find_input: usize,
     claude_for: Option<PathBuf>,
+    accounts: (f32, Vec<crate::accounts::Account>),
+    removing: Option<(String, f32)>,
+    config_dir: Option<PathBuf>,
+    prompted: Arc<Mutex<Option<Result<Option<String>, String>>>>,
 }
 
 struct Review {
@@ -591,6 +603,10 @@ impl Shell {
             diff_menu: None,
             find_input: ui.new_input(),
             claude_for: None,
+            accounts: (f32::MIN, Vec::new()),
+            removing: None,
+            config_dir: None,
+            prompted: Arc::default(),
         }
     }
 
@@ -613,6 +629,7 @@ impl Shell {
     pub fn focus_key(&self) -> Option<String> {
         if self.open {
             return Some(match self.panels.last() {
+                Some(p) if p.settings && p.adding.is_some() => "account-field".into(),
                 Some(p) if p.settings => item_key(self.row.unwrap_or(0)),
                 Some(p) if p.claude && p.adding.is_some() => "claude-field".into(),
                 Some(p) if p.claude => format!("claude:{}", p.row.unwrap_or(0)),
@@ -940,6 +957,12 @@ impl Shell {
             self.panels[i] = p;
         }
         ui.cover.clear();
+        let prompted = self.prompted.lock().unwrap().take();
+        match prompted {
+            Some(Ok(Some(name))) => self.use_account(Some(name)),
+            Some(Err(e)) => (self.notice_ok, self.notice) = (false, Some(e)),
+            _ => {}
+        }
         if let Some(folder) = self.claude_for.take() {
             self.open_claude(ui, Some(folder), true);
         }
@@ -1977,7 +2000,7 @@ impl Shell {
             ui.text_in("Settings", title, ui.px(14.0), TEXT, Font::Title, Some(title));
             ui.describe("settings-title", Role::Label, "Settings", title);
             p.handle = Rect { w: pin.x - x, ..row };
-            if focused && ui.key(NamedKey::Tab) {
+            if focused && p.adding.is_none() && ui.key(NamedKey::Tab) {
                 p.expanded = !p.expanded;
             }
             if history > 1.0 {
@@ -2280,13 +2303,50 @@ impl Shell {
         }
     }
 
+    fn refresh_accounts(&mut self, ui: &Ui) {
+        if ui.time - self.accounts.0 > 2.0 {
+            self.accounts = (ui.time, crate::accounts::list());
+            self.config_dir = self.config.agent_env().into_iter().rev().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| PathBuf::from(v));
+        }
+    }
+
+    fn use_account(&mut self, name: Option<String>) {
+        let name = name.filter(|n| n != crate::accounts::DEFAULT);
+        let shown = name.clone().unwrap_or(crate::accounts::DEFAULT.into());
+        self.config.account = name;
+        self.config.save();
+        (self.notice_ok, self.notice, self.accounts.0) = (true, Some(format!("New agents use {shown}")), f32::MIN);
+    }
+
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
         let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
         let fade_row = HOTKEYS.len() + 1 + TOGGLES.len();
         let launch = fade_row + 1;
         let dirs = self.config.add_dirs.len();
         let items = launch + LAUNCH.len() + dirs + 2;
-        let keyed = focused && self.binding.is_none();
+        self.refresh_accounts(ui);
+        let known = self.accounts.1.len();
+        let accounts_end = items + known + ACCOUNT_ADDS.len() + 1;
+        if let Some(j) = p.adding.filter(|_| focused) {
+            if ui.key(NamedKey::Escape) {
+                p.adding = None;
+            } else if ui.key(NamedKey::Enter) {
+                let name = ui.inputs[p.input].text();
+                p.adding = None;
+                ui.set_input(p.input, "");
+                match crate::accounts::create(crate::accounts::KINDS[j], &name) {
+                    Ok((name, path)) => {
+                        self.use_account(Some(name));
+                        if j == 0 {
+                            return Some(Action::Slash(None, "login".into(), String::new()));
+                        }
+                        _ = std::process::Command::new("explorer").arg(&path).spawn();
+                    }
+                    Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
+                }
+            }
+        }
+        let keyed = focused && self.binding.is_none() && p.adding.is_none();
         for (i, hotkey) in TAB_KEYS.iter().take(SETTINGS_TABS.len()).enumerate() {
             if focused && shortcut(ui, self.config.key(hotkey)) {
                 (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
@@ -2304,7 +2364,8 @@ impl Shell {
         let section = match self.settings_tab {
             0 => HOTKEYS.len() + 1..launch,
             1 => launch..items,
-            _ => 0..HOTKEYS.len() + 1,
+            2 => 0..HOTKEYS.len() + 1,
+            _ => items..accounts_end,
         };
         let lo = section.start;
         let top_of = |i: usize| (i - lo) as f32 * row;
@@ -2386,6 +2447,92 @@ impl Shell {
                     self.config.fade_minutes = FADES[next];
                     self.config.save();
                     crate::agents::set_fade_minutes(FADES[next]);
+                }
+            } else if i >= items {
+                let k = i - items;
+                if ui.hovered(shown) || p.adding == k.checked_sub(known) {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                if let Some(a) = self.accounts.1.get(k).cloned() {
+                    let removable = k > 0;
+                    let current = self.config.account.as_deref().filter(|n| self.accounts.1.iter().any(|x| x.name == *n)).unwrap_or(crate::accounts::DEFAULT);
+                    let active = current == a.name;
+                    let cross = Rect::new(label.x + label.w - ui.px(24.0), r.y, ui.px(24.0), row);
+                    let confirm = self.removing.as_ref().is_some_and(|(n, t)| *n == a.name && ui.time - t < CONFIRM_SECS);
+                    if active {
+                        ui.text_in(CHECK, label, small, super::YOU, Font::Icon, Some(view));
+                    }
+                    let name_at = Rect { x: label.x + ui.px(22.0), w: label.w - ui.px(22.0), ..label };
+                    if confirm {
+                        ui.text_in(&format!("Click × again to remove {}", a.name), name_at, size, RED, Font::Text, Some(view));
+                    } else {
+                        ui.text_in(&a.name, name_at, size, TEXT, Font::Text, Some(view));
+                        let right = label.x + label.w - if removable { ui.px(30.0) } else { 0.0 };
+                        let cw = ui.measure(&a.kind, small, Font::Text) + ui.px(16.0);
+                        let key = Rect::new(right - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
+                        ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
+                        ui.text_in(&a.kind, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+                    }
+                    let on_cross = removable && ui.hovered(cross);
+                    if removable {
+                        let w = ui.measure(CROSS, small, Font::Icon);
+                        ui.text_in(CROSS, Rect { x: cross.x + (cross.w - w) * 0.5, ..cross }, small, if confirm || on_cross { RED } else { DIM }, Font::Icon, Some(view));
+                    }
+                    let tip = if on_cross { "Remove this account" } else if active { "New agents use this account" } else { "Click to use this account for new agents" };
+                    ui.hint(shown, tip);
+                    ui.describe(item_key(i), Role::RadioButton, format!("{}, {}", a.name, a.kind), shown);
+                    ui.access[node].value = Some(if active { "in use" } else { "not in use" }.into());
+                    if hit && on_cross && confirm {
+                        crate::accounts::remove(&a.name);
+                        self.removing = None;
+                        if active {
+                            self.use_account(None);
+                        }
+                        self.accounts.0 = f32::MIN;
+                    } else if hit && on_cross {
+                        self.removing = Some((a.name.clone(), ui.time));
+                    } else if picked && !active {
+                        self.use_account(Some(a.name.clone()));
+                    }
+                } else if let Some(&(text, tip)) = ACCOUNT_ADDS.get(k - known) {
+                    let j = k - known;
+                    if p.adding == Some(j) {
+                        let h = (size * LINE).round();
+                        let field = Rect::new(label.x, r.y + ((row - h) * 0.5).round(), label.w, h);
+                        if ui.input.pressed && !ui.hovered(shown) {
+                            p.adding = None;
+                        }
+                        let typed = ui.inputs[p.input].text();
+                        if typed.is_empty() {
+                            ui.text_in(["Name for this login", "", "Name for this Bedrock profile", "Name for this Vertex profile"][j], field, size, DIM, Font::Text, Some(view));
+                        }
+                        ui.describe("account-field", Role::TextInput, format!("{}, Enter adds it, Esc cancels", text.trim_end_matches('…')), shown);
+                        ui.access[node].value = Some(typed);
+                        if focused {
+                            ui.input_field(p.input, field, size);
+                        } else {
+                            ui.input_text(p.input, field);
+                        }
+                    } else {
+                        ui.text_in(text, label, size, TEXT, Font::Text, Some(view));
+                        ui.hint(shown, tip);
+                        ui.describe(item_key(i), Role::Button, text.trim_end_matches('…'), shown);
+                        if picked && j == 1 {
+                            let out = self.prompted.clone();
+                            std::thread::spawn(move || *out.lock().unwrap() = Some(crate::accounts::prompt_api_key()));
+                        } else if picked {
+                            (p.adding, self.row) = (Some(j), Some(i));
+                            ui.set_input(p.input, "");
+                        }
+                    }
+                } else {
+                    ui.text_in("Open the accounts folder…", label, size, TEXT, Font::Text, Some(view));
+                    ui.hint(shown, "Each account is a .env file of variables: edit one to change it");
+                    ui.describe(item_key(i), Role::Button, "Open the accounts folder", shown);
+                    if let Some(dir) = crate::accounts::folder().filter(|_| picked) {
+                        _ = std::fs::create_dir_all(&dir);
+                        _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                    }
                 }
             } else if i >= launch {
                 let k = i - launch;
@@ -2494,7 +2641,9 @@ impl Shell {
         let choices: [(&str, &[&str], &Choices); 3] = [("Model", &["model"], MODELS), ("Effort", &["effortLevel"], &EFFORTS[..4]), ("Permission mode", &["permissions", "defaultMode"], JSON_MODES)];
         let (size, small, row, inset, tab_h) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0), ui.px(30.0));
         let levels = if p.folder.is_some() { LEVELS.len() } else { 1 };
-        let Some(paths) = (0..levels).map(|l| cs::path(l, p.folder.as_deref())).collect::<Option<Vec<_>>>() else { return };
+        self.refresh_accounts(ui);
+        let user = self.config_dir.clone();
+        let Some(paths) = (0..levels).map(|l| cs::path(l, p.folder.as_deref(), user.as_deref())).collect::<Option<Vec<_>>>() else { return };
         p.tab = p.tab.min(paths.len() - 1);
         let tips: Vec<String> = paths.iter().zip(LEVELS).map(|(path, name)| format!("{name}: {}", path.display())).collect();
         let step = focused.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.tab, s, paths.len()));
@@ -3144,6 +3293,13 @@ mod tests {
         assert!(click(&mut ui, &mut shell, "launch:1").is_none());
         assert!(shell.config.fast_mode, "launch options flip in the config");
         assert!(matches!(click(&mut ui, &mut shell, "launch:3"), Some(Action::AddDir)));
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
+        (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+4 opens Accounts with the default first");
+        assert_eq!(default.value.as_deref(), Some("in use"));
+        for add in ["Add a Claude login", "Add an API key", "Add a Bedrock profile", "Add a Vertex profile"] {
+            assert!(ui.access.iter().any(|a| a.label == add), "{add} is offered");
+        }
     }
 
     #[test]
