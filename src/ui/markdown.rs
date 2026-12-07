@@ -11,6 +11,7 @@ const COPIED: &str = "\u{E73E}";
 const COPIED_SECONDS: f32 = 1.5;
 const RULE: &str = "────────────────";
 const GAP: u8 = 4;
+const PROSE: f32 = 1.5;
 const SCALES: [f32; 5] = [1.0, 1.08, 1.2, 1.38, 0.45];
 const SUPER: (&str, &str) = ("0123456789+-=()nixyabcdefghjklmoprstuvwzT", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱˣʸᵃᵇᶜᵈᵉᶠᵍʰʲᵏˡᵐᵒᵖʳˢᵗᵘᵛʷᶻᵀ");
 const SUB: (&str, &str) = ("0123456789+-=()aehijklmnoprstuvx", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ");
@@ -370,7 +371,7 @@ impl Ui {
         let key = hasher.finish();
         let fonts = &mut self.fonts;
         let c = self.cache.entry(key).or_insert_with(|| {
-            let line = (size * LINE).round();
+            let line = (size * PROSE).round();
             let mut buffer = Buffer::new(fonts, Metrics::new(size, line));
             buffer.set_size(Some(wrap), None);
             buffer.set_rich_text(runs.iter().map(|(t, s)| (t.as_str(), s.attrs(size))), &attrs(Font::Text), Shaping::Advanced, None);

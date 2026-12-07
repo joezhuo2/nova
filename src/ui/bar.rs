@@ -1733,7 +1733,7 @@ impl Shell {
     }
 
     fn panel(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, focused: bool) -> Option<Action> {
-        let (size, small, pad) = (ui.px(15.0), ui.px(13.0), ui.px(14.0));
+        let (size, small, pad) = (ui.px(13.0), ui.px(13.0), ui.px(14.0));
         let line = (size * LINE).round();
         let agent = p.aim.as_deref().and_then(|id| v.store.get(id));
         let base_y = (ui.size.y * 0.58).round();
