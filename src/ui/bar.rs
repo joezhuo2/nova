@@ -2282,7 +2282,7 @@ impl Shell {
             if let Some(c) = &chip {
                 let size = ui.px(12.0);
                 let cw = (ui.measure(c, size, Font::Text) + ui.px(16.0)).min(inner_w * 0.6);
-                let r = Rect::new(row.x + row.w - cw, row.y + ui.px(2.0), cw, row.h - ui.px(4.0));
+                let r = Rect { x: row.x + row.w - cw, w: cw, ..row };
                 ui.fill(r, ui.px(7.0), inspect::NOTE);
                 let shown = ui.fit(c, size, Font::Text, cw - ui.px(16.0));
                 ui.text_in(&shown, Rect { x: r.x + ui.px(8.0), ..r }, size, TEXT, Font::Text, Some(r));
