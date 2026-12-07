@@ -85,10 +85,13 @@ pub fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-fn halo(ui: &mut Ui, text: &str, at: Vec2, size: f32, alpha: f32) {
-    let (d, shade) = (ui.px(1.0), [0, 0, 0, (80.0 * alpha) as u8]);
-    for off in [Vec2::new(-d, -d), Vec2::new(d, -d), Vec2::new(-d, d), Vec2::new(d, d)] {
-        ui.text(text, at + off, size, shade, Font::Title, None);
+fn halo(ui: &mut Ui, text: &str, at: Vec2, size: f32, alpha: f32, font: Font) {
+    for (reach, a) in [(4.5, 16.0), (3.0, 30.0), (1.5, 90.0)] {
+        let (d, shade) = (ui.px(reach), [0, 0, 0, (a * alpha) as u8]);
+        for k in 0..8 {
+            let turn = k as f32 * std::f32::consts::FRAC_PI_4;
+            ui.text(text, at + Vec2::new(turn.cos(), turn.sin()) * d, size, shade, font, None);
+        }
     }
 }
 
@@ -115,7 +118,7 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
         }
         let k = (0.3 + 0.7 * t.fade.clamp(0.0, 1.0)) * ui.transition(&key, true, super::anim::BASE);
         let faded = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * k) as u8];
-        halo(ui, &title, Vec2::new(rect.x, rect.y), size, k);
+        halo(ui, &title, Vec2::new(rect.x, rect.y), size, k, Font::Title);
         ui.text(&title, Vec2::new(rect.x, rect.y), size, faded(if ui.hovered(rect) { TEXT } else { LABEL }), Font::Title, None);
         if working {
             ui.ripple(&title, Vec2::new(rect.x, rect.y), size, GLOW, Font::Title, 0.0, rect);
@@ -123,6 +126,7 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
             ui.orb(Rect::new(rect.x + tw + gap, rect.y + ((rect.h - orb) * 0.5).round(), orb, orb), orb);
             ui.alpha = alpha;
         } else {
+            halo(ui, status, Vec2::new(rect.x + tw + gap, rect.y), size, k, Font::Icon);
             ui.text_in(status, Rect { x: rect.x + tw + gap, ..rect }, size, faded(status_color(t.status)), Font::Icon, None);
         }
         placed.push(rect);
@@ -132,7 +136,7 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
         let w = ui.measure(&name, size, Font::Title);
         let rect = Rect::new((pos.x - w * 0.5).round(), pos.y - size * 0.6, w, (size * LINE).round());
         if !placed.iter().chain(&ui.hits).any(|r| r.overlaps(&rect)) {
-            halo(ui, &name, Vec2::new(rect.x, rect.y), size, 0.5);
+            halo(ui, &name, Vec2::new(rect.x, rect.y), size, 0.5, Font::Title);
             ui.text(&name, Vec2::new(rect.x, rect.y), size, FOLDER, Font::Title, None);
         }
     }
@@ -959,7 +963,7 @@ mod tests {
         let tip = |depth| Tip { id: "a".into(), pos: Vec2::new(300.0, 300.0), depth, fade: 1.0, title: "Fix the bar".into(), status: Status::Waiting, selected: false };
         let folders = vec![(Vec2::new(320.0, 300.0), "nova".to_string()), (Vec2::new(900.0, 500.0), "halo".to_string())];
         assert_eq!(labels(&mut ui, vec![tip(9.0), tip(4.0)], folders).len(), 1, "only the label that shows can be clicked");
-        assert_eq!(ui.texts.len(), 3 + 4 * 2, "one title, one status and the folder label that is clear of them, each name over a four-copy halo");
+        assert_eq!(ui.texts.len(), 3 * 25, "one title, one status and the folder label that is clear of them, each over a 24-copy halo");
 
         let said = |user, text: &str| AgentEvent::Text(Message { user, text: text.into(), thinking: false, id: None });
         let thought = AgentEvent::Text(Message { user: false, text: "hmm".into(), thinking: true, id: None });
