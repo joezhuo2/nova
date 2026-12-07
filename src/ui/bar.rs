@@ -1791,6 +1791,9 @@ impl Shell {
             ui.text_in(status, Rect { x: status_x, ..row }, small, inspect::status_color(a.status), Font::Icon, None);
             let state = a.status.label();
             ui.hint(Rect::new(status_x - ui.px(6.0), pin.y, right - status_x + ui.px(12.0), pin.h), &format!("{}{}", state[..1].to_uppercase(), &state[1..]));
+            if focused && shortcut(ui, self.config.key("export")) {
+                action = Some(Action::Export(a.id.clone(), a.title.clone()));
+            }
             for (i, hotkey) in TAB_KEYS.iter().take(inspect::TABS.len()).enumerate() {
                 if focused && shortcut(ui, self.config.key(hotkey)) {
                     (p.expanded, p.tab, p.scroll) = (true, i, Scroll::default());
