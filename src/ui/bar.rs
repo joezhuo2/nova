@@ -24,6 +24,7 @@ const EFFORTS: &Choices = &[("Low", "low"), ("Medium", "medium"), ("High", "high
 const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept Edits", "acceptEdits"), ("Plan", "plan")];
 const FOLDER_ICON: &str = "\u{E8B7}";
 const GEAR: &str = "\u{E713}";
+const PROMPTS: usize = 100;
 const FADES: [u32; 6] = [5, 10, 30, 60, 240, 0];
 const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
@@ -115,6 +116,7 @@ pub struct Shell {
     complete: Menu,
     shown: Vec<String>,
     queued: HashMap<String, String>,
+    prompts: Vec<String>,
     labels: Vec<(Rect, String)>,
     drop: Option<bool>,
     binding: Option<&'static str>,
@@ -173,6 +175,7 @@ struct Panel {
     rect: Rect,
     beam: f32,
     pin_t: f32,
+    recall: Option<usize>,
 }
 
 fn label(choices: &Choices, id: &str) -> String {
@@ -255,6 +258,7 @@ impl Shell {
             complete: Menu::default(),
             shown: Vec::new(),
             queued: HashMap::new(),
+            prompts: Vec::new(),
             labels: Vec::new(),
             drop: None,
             binding: None,
@@ -968,6 +972,17 @@ impl Shell {
                 None => matches(self.commands.get(&folder).filter(|l| !l.is_empty()).unwrap_or(&self.latest_commands), &text),
             };
             let tab = ui.key(NamedKey::Tab);
+            let recalled = p.recall.filter(|&i| self.prompts.get(i) == Some(&text));
+            if found.is_empty() && blocked.is_none() && (text.is_empty() || recalled.is_some()) && ui.key(NamedKey::ArrowUp) {
+                let at = recalled.unwrap_or(self.prompts.len());
+                if at > 0 {
+                    p.recall = Some(at - 1);
+                    ui.set_input(p.input, &self.prompts[at - 1]);
+                }
+            } else if let Some(i) = recalled.filter(|_| ui.key(NamedKey::ArrowDown)) {
+                p.recall = (i + 1 < self.prompts.len()).then_some(i + 1);
+                ui.set_input(p.input, p.recall.map_or("", |i| self.prompts[i].as_str()));
+            }
             if !found.is_empty() {
                 self.complete.closing = false;
                 let picked = ui.menu(&mut self.complete, rect, true, rect.w, &found);
@@ -991,6 +1006,12 @@ impl Shell {
                 (p.closing, self.open) = (true, false);
             } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !text.trim().is_empty() {
                 let prompt = text.trim().to_string();
+                self.prompts.retain(|old| *old != prompt);
+                self.prompts.push(prompt.clone());
+                if self.prompts.len() > PROMPTS {
+                    self.prompts.remove(0);
+                }
+                p.recall = None;
                 match agent {
                     Some(a) if waits => {
                         ui.set_input(p.input, "");
@@ -1274,6 +1295,29 @@ mod tests {
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         assert!(shell.top().handle.x >= 0.0 && shell.top().handle.y >= 0.0, "the panel stays in the window");
+    }
+
+    #[test]
+    fn up_arrow_recalls_sent_prompts() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        for said in ["first", "second"] {
+            frame_with(&mut ui, &mut shell, vec![Key::Text(said.into())], &store, true);
+            frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
+        }
+        let input = shell.top().input;
+        let mut press = |key| {
+            frame_with(&mut ui, &mut shell, vec![Key::Named(key)], &store, true);
+            ui.inputs[input].text()
+        };
+        assert_eq!(press(NamedKey::ArrowUp), "second");
+        assert_eq!(press(NamedKey::ArrowUp), "first");
+        assert_eq!(press(NamedKey::ArrowUp), "first");
+        assert_eq!(press(NamedKey::ArrowDown), "second");
+        assert_eq!(press(NamedKey::ArrowDown), "");
     }
 
     #[test]
