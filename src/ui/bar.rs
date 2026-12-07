@@ -290,6 +290,7 @@ impl Panel {
 #[derive(Clone, Copy, PartialEq)]
 enum Chip {
     Source,
+    Mode,
     Base,
     Head,
     Commit,
@@ -1382,7 +1383,7 @@ impl Shell {
         let small = ui.px(12.0);
         let refs = self.refs(&a.folder);
         let subject = |rev: &str| refs.as_deref().and_then(Option::as_ref).and_then(|r| r.commits.iter().find(|c| c.0 == rev)).map_or(String::new(), |c| inspect::short(&c.1, 48));
-        let chips: Vec<(Chip, String, &str)> = match &p.diff_source {
+        let mut chips: Vec<(Chip, String, &str)> = match &p.diff_source {
             DiffSource::Session => vec![(Chip::Source, "Session edits".into(), "What the diff shows")],
             DiffSource::Branches { base, head } => vec![
                 (Chip::Source, "Branches".into(), "What the diff shows"),
@@ -1391,6 +1392,8 @@ impl Shell {
             ],
             DiffSource::Commit(rev) => vec![(Chip::Source, "Commit".into(), "What the diff shows"), (Chip::Commit, format!("{rev} {}", subject(rev)).trim_end().to_string(), "The commit shown")],
         };
+        let mode = if self.config.diff_split { "Side by side" } else { "Unified" };
+        chips.insert(1, (Chip::Mode, mode.into(), "How the diff is laid out"));
         let mut x = row.x;
         for (i, (chip, label, tip)) in chips.iter().enumerate() {
             if *chip == Chip::Head {
@@ -1410,7 +1413,8 @@ impl Shell {
                     Some(m) if open => m.menu.closing = true,
                     _ => {
                         self.git_refs.forget(&a.folder);
-                        self.diff_menu = Some(DiffMenu { aim: a.id.clone(), chip: *chip, anchor: r, menu: Menu::default() });
+                        let sel = if *chip == Chip::Mode { self.config.diff_split as usize } else { 0 };
+                        self.diff_menu = Some(DiffMenu { aim: a.id.clone(), chip: *chip, anchor: r, menu: Menu { sel, ..Menu::default() } });
                     }
                 }
             }
@@ -1425,6 +1429,22 @@ impl Shell {
 
     fn diff_menu(&mut self, ui: &mut Ui, v: &View) {
         let Some(mut m) = self.diff_menu.take() else { return };
+        if m.chip == Chip::Mode {
+            let items = ["Unified\tOld and new lines in one column".to_string(), "Side by side\tOld on the left, new on the right".into()];
+            match ui.menu(&mut m.menu, m.anchor, false, ui.px(160.0), &items) {
+                Some(i) => {
+                    m.menu.closing = true;
+                    self.config.diff_split = i == 1;
+                    self.config.save();
+                }
+                None if !m.menu.closing && (ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.input.cursor.is_some_and(|c| ui.over_ui(c)))) => m.menu.closing = true,
+                None => {}
+            }
+            if !m.menu.done() {
+                self.diff_menu = Some(m);
+            }
+            return;
+        }
         let Some(a) = v.store.get(&m.aim) else { return };
         let Some(current) = self.panels.iter().rev().find(|p| p.aim.as_deref() == Some(m.aim.as_str())).map(|p| p.diff_source.clone()) else { return };
         let refs = self.refs(&a.folder);
@@ -1433,7 +1453,7 @@ impl Shell {
             _ => (String::new(), None),
         };
         let mut items: Vec<(String, Option<DiffSource>)> = match (m.chip, refs.as_deref()) {
-            (Chip::Source, r) => {
+            (Chip::Source | Chip::Mode, r) => {
                 let r = r.and_then(Option::as_ref);
                 let base = r.map_or("main".into(), |r| r.main.clone());
                 let rev = r.and_then(|r| r.commits.first()).map_or("HEAD".into(), |c| c.0.clone());
@@ -1851,14 +1871,10 @@ impl Shell {
                     ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, small, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(area));
                 }
                 if p.tab == 3 {
-                    let split = self.config.diff_split;
-                    let mode = if split { "Side by side" } else { "Unified" };
-                    let w = ui.measure(mode, small, Font::Text) + ui.px(20.0);
-                    let b = Rect::new(x + inner_w - w, y, w, tabs - ui.px(6.0)).intersect(&area);
                     if let Some(notes) = self.notes.get(&a.id).filter(|n| !n.is_empty()) {
                         let label = format!("Send {}", inspect::plural(notes.len(), "comment"));
                         let sw = ui.measure(&label, small, Font::Text) + ui.px(20.0);
-                        let send = Rect { x: b.x - sw - ui.px(6.0), w: sw, ..b }.intersect(&area);
+                        let send = Rect::new(x + inner_w - sw, y, sw, tabs - ui.px(6.0)).intersect(&area);
                         ui.fill(send, ui.px(7.0), FROST);
                         ui.text_in(&label, Rect { x: send.x + ui.px(10.0), ..send }, small, TEXT, Font::Text, Some(area));
                         ui.hint(send, "Send the comments to the agent as feedback");
@@ -1870,15 +1886,6 @@ impl Shell {
                             self.notes.remove(&a.id);
                         }
                     }
-                    ui.fill(b, ui.px(6.0), super::KEY);
-                    if ui.button(b) {
-                        self.config.diff_split = !split;
-                        self.config.save();
-                    }
-                    ui.text_in(mode, Rect { x: b.x + ui.px(10.0), ..b }, small, TEXT, Font::Text, Some(area));
-                    let other = if split { "Show the diff as one column" } else { "Show old and new side by side" };
-                    ui.hint(b, other);
-                    ui.describe("diff-mode", Role::Button, other, b);
                 }
                 let view = Rect::new(x, y + tabs, inner_w, (history - tabs - ui.px(6.0)).max(0.0));
                 let slide = p.tab_glide.left();
