@@ -165,6 +165,15 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             let tool = line["hook_name"].as_str().and_then(|n| n.split_once(':')).map_or("a tool", |n| n.1);
             emit(own, AgentEvent::Text(Message { user: false, text: format!("**Hook changed** `{tool}` before it ran"), thinking: false }));
         }
+        ("system", "background_tasks_changed") => {
+            let tasks = line["tasks"].as_array().into_iter().flatten().map(|t| super::Task {
+                id: text(&t["task_id"]),
+                kind: text(&t["task_type"]),
+                description: text(&t["description"]),
+                started_ms: t["start_time"].as_u64().unwrap_or(0),
+            });
+            emit(own, AgentEvent::Tasks(tasks.collect()));
+        }
         ("system", "api_retry") => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let wait = line["retry_delay_ms"].as_u64().unwrap_or(0).div_ceil(1000);
@@ -318,6 +327,8 @@ mod tests {
         assert!(!store.signed_out, "until a turn succeeds");
         let retry = said(json!({"type": "system", "subtype": "api_retry", "attempt": 2, "max_retries": 10, "retry_delay_ms": 1500, "error": "overloaded"}));
         assert!(matches!(&retry[..], [AgentEvent::Retry { attempt: 2, max: 10, error, .. }] if error == "overloaded"));
+        let tasks = said(json!({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "b1", "task_type": "local_bash", "description": "Run the tests", "start_time": 5}]}));
+        assert!(matches!(&tasks[..], [AgentEvent::Tasks(t)] if t[0].id == "b1" && t[0].description == "Run the tests" && t[0].started_ms == 5));
         let limit = said(json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 99}}));
         assert_eq!(limit.first(), Some(&AgentEvent::Limited(Some(99))));
     }

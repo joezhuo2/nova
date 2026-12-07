@@ -28,6 +28,7 @@ const FOLDER_ICON: &str = "\u{E8B7}";
 const GEAR: &str = "\u{E713}";
 const EXPORT: &str = "\u{E896}";
 const IMAGE: &str = "\u{EB9F}";
+const ACTIVITY: &str = "\u{E9D9}";
 const LOGIN: &str = "\u{E77B}";
 const BRANCH: &str = "\u{EA3C}";
 const CI_ICONS: [&str; 3] = ["\u{E930}", "\u{E90F}", "\u{E895}"];
@@ -115,6 +116,8 @@ pub enum Action {
     ChooseFolder,
     AddDir,
     Slash(Option<String>, String, String),
+    TaskOutput(String, String),
+    StopTask(String, String),
     RemoveWorktree(String, PathBuf, PathBuf),
     Minimize,
     Maximize,
@@ -146,6 +149,8 @@ pub struct Shell {
     git_menu: Option<(String, Rect, Menu)>,
     settings_tab: usize,
     notes: HashMap<String, Vec<inspect::Note>>,
+    pub task_output: HashMap<String, String>,
+    task_asked: f32,
     settings_pill: f32,
     terms: HashMap<String, Result<crate::term::Term, String>>,
     files: HashMap<PathBuf, Vec<String>>,
@@ -229,6 +234,8 @@ struct Panel {
     copied: Option<(u64, f32)>,
     images: Vec<PathBuf>,
     comment_on: Option<(String, u32, char)>,
+    tasks: bool,
+    task: Option<(String, String)>,
     diff_file: Option<String>,
     tree_scroll: Scroll,
 }
@@ -399,6 +406,8 @@ impl Shell {
             git_menu: None,
             settings_tab: 0,
             notes: HashMap::new(),
+            task_output: HashMap::new(),
+            task_asked: f32::MIN,
             settings_pill: 0.0,
             terms: HashMap::new(),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
@@ -456,11 +465,11 @@ impl Shell {
         self.panels.iter_mut().for_each(|p| p.closing |= !p.pinned);
     }
 
-    fn focus_on(&mut self, ui: &mut Ui, aim: Option<String>, text: &str, settings: bool) {
+    fn focus_on(&mut self, ui: &mut Ui, aim: Option<String>, text: &str, settings: bool, tasks: bool) {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus) = (true, None, None, None);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
-        match self.panels.iter().position(|p| (aim.is_some() && p.aim == aim) || (settings && p.settings)) {
+        match self.panels.iter().position(|p| (aim.is_some() && p.aim == aim) || (settings && p.settings) || (tasks && p.tasks)) {
             Some(i) => {
                 let top = self.panels.remove(i);
                 self.panels.push(Panel { closing: false, ..top });
@@ -469,19 +478,19 @@ impl Shell {
                 let input = self.spare.pop().unwrap_or_else(|| ui.new_input());
                 ui.set_input(input, text);
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
-                let grow = if settings { Vec2::new(-ui.px(200.0), ui.px(140.0)) } else { Vec2::ZERO };
-                self.panels.push(Panel { aim, input, settings, expanded: settings, grow, offset: Vec2::splat(ui.px(28.0) * stacked), ..Panel::default() });
+                let grow = if settings { Vec2::new(-ui.px(200.0), ui.px(140.0)) } else if tasks { Vec2::new(0.0, ui.px(60.0)) } else { Vec2::ZERO };
+                self.panels.push(Panel { aim, input, settings, tasks, expanded: settings || tasks, grow, offset: Vec2::splat(ui.px(28.0) * stacked), ..Panel::default() });
             }
         }
         ui.input.pressed = false;
     }
 
     pub fn open_prompt(&mut self, ui: &mut Ui, text: &str) {
-        self.focus_on(ui, None, text, false);
+        self.focus_on(ui, None, text, false, false);
     }
 
     pub fn open_aimed(&mut self, ui: &mut Ui, id: String) {
-        self.focus_on(ui, Some(id), "", false);
+        self.focus_on(ui, Some(id), "", false, false);
     }
 
     fn answer(&self, v: &View, id: String, allow: bool) -> Option<Action> {
@@ -536,7 +545,15 @@ impl Shell {
             (p.closing, self.open) = (true, false);
         } else {
             self.row = None;
-            self.focus_on(ui, None, "", true);
+            self.focus_on(ui, None, "", true, false);
+        }
+    }
+
+    pub fn toggle_tasks(&mut self, ui: &mut Ui) {
+        if let Some(p) = self.panels.last_mut().filter(|p| p.tasks && self.open) {
+            (p.closing, self.open) = (true, false);
+        } else {
+            self.focus_on(ui, None, "", false, true);
         }
     }
 
@@ -566,7 +583,7 @@ impl Shell {
     }
 
     pub fn drag_end(&mut self, dropped: bool) {
-        if let (Some(true), false, Some(p)) = (self.drop.take(), dropped, self.panels.last_mut().filter(|p| p.aim.is_none() && !p.settings)) {
+        if let (Some(true), false, Some(p)) = (self.drop.take(), dropped, self.panels.last_mut().filter(|p| p.aim.is_none() && !p.settings && !p.tasks)) {
             (p.closing, self.open) = (true, false);
         }
     }
@@ -677,7 +694,8 @@ impl Shell {
         if let Some(id) = self.sessions.build(ui, v.store, &key, &rects) {
             self.open_aimed(ui, id);
         }
-        action = self.bar(ui, v.store.usage, v.now, target, v.store.signed_out).or(action);
+        let tasks = v.store.agents.iter().map(|a| a.tasks.len()).sum();
+        action = self.bar(ui, v.store.usage, v.now, target, v.store.signed_out, tasks).or(action);
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
             let name = |p: &PathBuf| p.file_name().map_or(p.display().to_string(), |n| n.to_string_lossy().into_owned());
             let recent = self.config.recent.iter().map(name);
@@ -857,6 +875,81 @@ impl Shell {
         }
     }
 
+    fn tasks_card(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, area: Rect) -> Option<Action> {
+        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
+        let running: Vec<(&Agent, &crate::agents::Task)> = v.store.agents.iter().flat_map(|a| a.tasks.iter().map(move |t| (a, t))).collect();
+        if p.task.as_ref().is_some_and(|(_, id)| !running.iter().any(|(_, t)| t.id == *id)) {
+            p.task = None;
+        }
+        if p.task.is_none() {
+            p.task = running.first().map(|(a, t)| (a.id.clone(), t.id.clone()));
+        }
+        ui.fill(area, ui.px(8.0), super::BUBBLE);
+        let pad = ui.px(8.0);
+        let view = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
+        if running.is_empty() {
+            ui.text_in("No background tasks running", Rect { h: row, ..view }, size, DIM, Font::Text, Some(view));
+            return None;
+        }
+        let list_h = (running.len() as f32 * row).min(view.h * 0.45);
+        let list = Rect { h: list_h, ..view };
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let mut action = None;
+        let mut y = ui.scroll_top(&mut p.scroll, list, running.len() as f32 * row);
+        for (a, t) in &running {
+            let r = Rect::new(list.x, y, list.w, row);
+            y += row;
+            let shown = r.intersect(&list);
+            if shown.h < 1.0 {
+                continue;
+            }
+            let chosen = p.task.as_ref().is_some_and(|(_, id)| *id == t.id);
+            if chosen || ui.hovered(shown) {
+                ui.fill(shown, ui.px(7.0), HOVER);
+            }
+            let kill = Rect::new(r.x + r.w - ui.px(30.0), r.y + ui.px(4.0), ui.px(26.0), row - ui.px(8.0));
+            let icon = if t.kind.contains("bash") || t.kind.contains("shell") { TERMINAL } else { ACTIVITY };
+            let at = Rect { x: r.x + ui.px(8.0), w: r.w - ui.px(46.0), ..r };
+            ui.text_in(icon, at, small, DIM, Font::Icon, Some(shown));
+            let elapsed = inspect::duration(now_ms.saturating_sub(t.started_ms));
+            let owner = inspect::short(&a.title, 28);
+            let side = format!("{owner} · {elapsed}");
+            let sw = ui.measure(&side, small, Font::Text).min(at.w * 0.45);
+            let name = Rect { x: at.x + ui.px(22.0), w: at.w - ui.px(30.0) - sw, ..at };
+            ui.text_in(&t.description, name, size, TEXT, Font::Text, Some(name.intersect(&shown)));
+            let tail = Rect { x: at.x + at.w - sw, w: sw, ..at };
+            ui.text_in(&side, tail, small, DIM, Font::Text, Some(tail.intersect(&shown)));
+            ui.describe(format!("task:{}", t.id), Role::Button, format!("{}, from {owner}, running {elapsed}", t.description), shown);
+            if ui.button(kill) {
+                action = Some(Action::StopTask(a.id.clone(), t.id.clone()));
+            } else if ui.clicked(shown) {
+                p.task = Some((a.id.clone(), t.id.clone()));
+                self.task_asked = f32::MIN;
+            }
+            let w = ui.measure(CROSS, small, Font::Icon);
+            ui.text_in(CROSS, Rect { x: kill.x + (kill.w - w) * 0.5, ..kill }, small, DIM, Font::Icon, Some(shown));
+            ui.hint(kill, "Stop this task");
+            ui.describe(format!("stop-task:{}", t.id), Role::Button, format!("Stop {}", t.description), kill);
+        }
+        let Some((agent, task)) = p.task.clone() else { return action };
+        if action.is_none() && ui.time - self.task_asked > 1.0 {
+            self.task_asked = ui.time;
+            action = Some(Action::TaskOutput(agent, task.clone()));
+        }
+        let out = Rect { y: list.y + list.h + ui.px(8.0), h: (view.h - list.h - ui.px(8.0)).max(0.0), ..view };
+        ui.fill(out, ui.px(6.0), super::CODE);
+        let inner = Rect::new(out.x + ui.px(8.0), out.y + ui.px(6.0), out.w - ui.px(16.0), (out.h - ui.px(12.0)).max(0.0));
+        let text = self.task_output.get(&task).map_or("Waiting for output…", String::as_str);
+        let lh = (small * LINE).round();
+        let lines: Vec<&str> = text.lines().collect();
+        let fit = (inner.h / lh).floor().max(1.0) as usize;
+        for (i, l) in lines.iter().skip(lines.len().saturating_sub(fit)).enumerate() {
+            ui.text(l, Vec2::new(inner.x, inner.y + i as f32 * lh), small, TEXT, Font::Mono, Some(inner));
+        }
+        ui.describe("task-output", Role::Terminal, lines.iter().rev().take(fit).rev().copied().collect::<Vec<_>>().join("\n"), out);
+        action
+    }
+
     fn git_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
         let (id, anchor, mut menu) = self.git_menu.take()?;
         let (a, r) = (v.store.get(&id)?, self.repos.get(&v.store.get(&id)?.folder)?);
@@ -959,7 +1052,7 @@ impl Shell {
         }
     }
 
-    fn bar(&mut self, ui: &mut Ui, usage: Option<Usage>, now: u64, target: Option<&Agent>, signed_out: bool) -> Option<Action> {
+    fn bar(&mut self, ui: &mut Ui, usage: Option<Usage>, now: u64, target: Option<&Agent>, signed_out: bool, tasks: usize) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(40.0), ui.px(10.0), ui.px(4.0));
         let folder = target.map(|a| Some(a.folder.clone())).unwrap_or(self.config.folder.clone());
         let folder = folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
@@ -1001,7 +1094,7 @@ impl Shell {
             crate::update::State::Downloading(version) => Some((version, true)),
             _ => None,
         };
-        let extra = (update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
+        let extra = (1 + update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
         let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.panel(bar, ui.px(11.0), 1.0);
@@ -1078,6 +1171,18 @@ impl Shell {
         self.bar_keys(ui, &segs, target);
         let mut at = Rect { x: gear.x + gear_w + gap, ..gear };
         let mut action = None;
+        if ui.button(at) {
+            self.toggle_tasks(ui);
+        }
+        let open = self.panels.iter().any(|p| p.tasks && !p.closing);
+        ui.text_in(ACTIVITY, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
+        let tip = match tasks {
+            0 => "Background tasks".to_string(),
+            n => format!("Background tasks ({n} running)"),
+        };
+        ui.hint(at, &tip);
+        ui.describe("tasks", Role::Button, tip, at);
+        at.x += gear_w + gap;
         if signed_out {
             if ui.button(at) {
                 action = Some(Action::Slash(None, "login".into(), String::new()));
@@ -1111,7 +1216,7 @@ impl Shell {
         };
         let (r, e) = (p.rect, ui.px(6.0));
         let side = |v: f32, lo: f32, len: f32| if v < lo + e { -1.0 } else if v > lo + len - e { 1.0 } else { 0.0 };
-        let free = (agent.is_some() || p.settings) && !p.closing && p.grab.is_none();
+        let free = (agent.is_some() || p.settings || p.tasks) && !p.closing && p.grab.is_none();
         let near = ui.input.cursor.filter(|c| free && r.contains(*c)).map_or(Vec2::ZERO, |c| Vec2::new(side(c.x, r.x, r.w), if p.expanded { side(c.y, r.y, r.h) } else { 0.0 }));
         match (p.resize, ui.input.cursor) {
             (Some((dir, from, grow, _)), Some(c)) if ui.input.down => p.grow = grow + dir * (c - from),
@@ -1135,7 +1240,7 @@ impl Shell {
         ease(&mut p.tab_pos, p.tab as f32, 16.0, motion);
         ease(&mut p.tab_lag, p.tab as f32, 8.0, motion);
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(40.0));
-        let tab_row = if p.settings { 0.0 } else { tabs };
+        let tab_row = if p.settings || p.tasks { 0.0 } else { tabs };
         let history = ((tab_row + list) * p.expand_t).round();
         let stats = if agent.is_some() { ui.px(24.0) } else { 0.0 };
         let card = agent.and_then(|a| a.pending_permission.as_ref()).filter(|q| ask::is_card(q));
@@ -1146,13 +1251,13 @@ impl Shell {
             Some(q) => ask::height(ui, q, &self.asked, w - pad * 2.0, list) + ui.px(8.0),
             None => ask,
         };
-        let body = if p.settings { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 }) };
+        let body = if p.settings || p.tasks { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 }) };
         let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(68.0) };
         let above = head + stats + body + thumbs;
-        let height = above + if p.settings { ui.px(8.0) } else { lines as f32 * line + pad * 2.0 };
+        let height = above + if p.settings || p.tasks { ui.px(8.0) } else { lines as f32 * line + pad * 2.0 };
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), base_y - above);
         let mut at = home;
-        if agent.is_some() || p.settings {
+        if agent.is_some() || p.settings || p.tasks {
             if let Some((dir, _, grow, offset)) = p.resize {
                 p.offset = offset + Vec2::new(dir.x * 0.5, dir.y.max(0.0)) * (fitted - fit(grow));
             }
@@ -1439,6 +1544,25 @@ impl Shell {
                 ui.hint(at, &line);
                 ui.describe("statusline", Role::Label, line.clone(), at);
             }
+        } else if p.tasks {
+            let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
+            let pin = self.header_buttons(ui, p, row, focused, "panel", "tasks");
+            ui.text_in(ACTIVITY, row, small, DIM, Font::Icon, None);
+            let title = Rect { x: x + ui.px(22.0), w: pin.x - x - ui.px(28.0), ..row };
+            ui.text_in("Background tasks", title, ui.px(14.0), TEXT, Font::Title, Some(title));
+            ui.describe("tasks-title", Role::Label, "Background tasks", title);
+            p.handle = Rect { w: pin.x - x, ..row };
+            if focused && ui.key(NamedKey::Tab) {
+                p.expanded = !p.expanded;
+            }
+            if history > 1.0 {
+                action = self.tasks_card(ui, v, p, Rect::new(x, row.y + head, inner_w, history - ui.px(6.0)));
+            }
+            if focused && ui.key(NamedKey::Escape) {
+                (p.closing, self.open) = (true, false);
+            }
+            ui.alpha = 1.0;
+            return action;
         } else if p.settings {
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
             let pin = self.header_buttons(ui, p, row, focused, "settings", "settings");

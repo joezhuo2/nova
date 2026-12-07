@@ -730,9 +730,22 @@ impl State {
             }
             if line["type"] == "control_response" {
                 let reply = &line["response"];
-                if let Some((agent, name, args)) = reply["request_id"].as_str().and_then(|r| self.asked.remove(&(id.clone(), r.to_string()))) {
-                    let text = agents::slash::note(&name, &args, reply);
-                    self.store.apply(&agent, AgentEvent::Text(Message { user: false, text, thinking: false }));
+                match reply["request_id"].as_str().and_then(|r| self.asked.remove(&(id.clone(), r.to_string()))) {
+                    Some((_, name, task)) if name == "task_output" => {
+                        if let Some(out) = reply["response"]["output"].as_str() {
+                            self.shell.task_output.insert(task, out.to_string());
+                        }
+                    }
+                    Some((_, name, _)) if name == "stop_task" => {
+                        if reply["subtype"] == "error" {
+                            self.shell.notice = Some(format!("Could not stop the task: {}", reply["error"].as_str().unwrap_or("no reason given")));
+                        }
+                    }
+                    Some((agent, name, args)) => {
+                        let text = agents::slash::note(&name, &args, reply);
+                        self.store.apply(&agent, AgentEvent::Text(Message { user: false, text, thinking: false }));
+                    }
+                    None => {}
                 }
             }
             let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
@@ -773,6 +786,8 @@ impl State {
                 });
             }
             Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
+            Some(Action::TaskOutput(agent, task)) => self.ask_task(agent, "task_output", task),
+            Some(Action::StopTask(agent, task)) => self.ask_task(agent, "stop_task", task),
             Some(Action::RemoveWorktree(id, root, folder)) => {
                 let removed = if self.drivers.iter().any(|d| d.id == root_of(&self.store, &id)) {
                     Err("stop the agent first".to_string())
@@ -800,6 +815,14 @@ impl State {
             Some(Action::Maximize) => self.window.set_maximized(!self.window.is_maximized()),
             Some(Action::Close) => self.hide(),
             None => {}
+        }
+    }
+
+    fn ask_task(&mut self, agent: String, name: &str, task: String) {
+        let root = root_of(&self.store, &agent).to_string();
+        let request = serde_json::json!({"subtype": if name == "stop_task" { "stop_task" } else { "get_task_output" }, "task_id": task});
+        if let Some(Ok(id)) = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.ask(request)) {
+            self.asked.insert((root, id), (agent, name.into(), task));
         }
     }
 

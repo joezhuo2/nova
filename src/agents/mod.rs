@@ -85,6 +85,14 @@ pub struct Message {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct Task {
+    pub id: String,
+    pub kind: String,
+    pub description: String,
+    pub started_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Todo {
     pub id: String,
     pub text: String,
@@ -133,6 +141,7 @@ pub enum AgentEvent {
     Step(Step),
     Text(Message),
     Todos(Vec<Todo>),
+    Tasks(Vec<Task>),
     Limited(Option<u64>),
     Retry { attempt: u32, max: u32, at: u64, error: String },
     TodoAdd(Todo),
@@ -168,6 +177,7 @@ pub struct Agent {
     pub steps_total: u32,
     pub messages: VecDeque<Message>,
     pub todos: Vec<Todo>,
+    pub tasks: Vec<Task>,
     pub limited_until: Option<u64>,
     pub retry: Option<(u32, u32, u64, String)>,
     pub pending_permission: Option<Permission>,
@@ -198,6 +208,7 @@ impl Agent {
             steps_total: 0,
             messages: VecDeque::new(),
             todos: Vec::new(),
+            tasks: Vec::new(),
             limited_until: None,
             retry: None,
             pending_permission: None,
@@ -295,6 +306,7 @@ impl Agent {
                 self.set_status(if error { Status::Error } else { Status::Waiting });
             }
             AgentEvent::Todos(todos) => self.todos = todos,
+            AgentEvent::Tasks(tasks) => self.tasks = tasks,
             AgentEvent::TodoAdd(mut t) => {
                 if t.id.is_empty() {
                     t.id = (self.todos.iter().filter_map(|t| t.id.parse::<u32>().ok()).max().unwrap_or(0) + 1).to_string();
@@ -309,6 +321,7 @@ impl Agent {
                 }
             }
             AgentEvent::Exited => {
+                self.tasks.clear();
                 let busy = matches!(self.status, Status::Working | Status::NeedsPermission);
                 self.pending_permission = None;
                 self.set_status(if busy { Status::Error } else { Status::Done });
