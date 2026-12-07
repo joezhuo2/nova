@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.8] - 2026-12-07
+
+- A session list opens beside the bar with `Ctrl+B`, where you can search and sort every session.
+- Nova answers `/context`, `/status`, `/cost`, `/mcp` and other slash commands itself, and the slash menu lists them first.
+- Each card shows its branch, pull request and CI status. A git menu can commit, create a branch or open a PR, and failing CI can be sent to the agent to fix.
+- Each card has a Terminal tab (`Ctrl+5`) with a PowerShell in the project folder. It has a blinking caret, word keys, drag-to-select and copy, and colours that match Nova.
+- A sign-in button appears on the bar when the session is signed out.
+- Settings has tabs for General, New agents and Hotkeys.
+- Images in a prompt show as thumbnails above the message box. Click one to remove it.
+- The Diff tab shows every changed file in a tree. Click a line to comment on it, then send the comments to the agent. Drag to select code and copy it.
+- A Background tasks button on the bar lists each agent's running tasks, with their live output and a button to stop them.
+- Glass cards have one even tint from edge to edge.
+
 ## [0.1.7] - 2026-12-07
 
 - A download button appears beside the gear when an update is found, and turns into a spinner while it downloads.
