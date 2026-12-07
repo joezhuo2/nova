@@ -46,6 +46,7 @@ pub struct Config {
     pub diff_split: bool,
     pub fade_minutes: u32,
     pub empty_hint: bool,
+    pub cursor_trail: bool,
     pub max_strands: u32,
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
@@ -76,6 +77,7 @@ impl Default for Config {
             diff_split: false,
             fade_minutes: 10,
             empty_hint: true,
+            cursor_trail: true,
             max_strands: 0,
             window: None,
             maximized: false,
@@ -112,7 +114,7 @@ fn parse(text: &str) -> Config {
     let numbers: Option<Vec<i32>> = t.get("window").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_integer()?.try_into().ok()).collect());
     c.fade_minutes = t.get("fade_minutes").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(c.fade_minutes);
     c.max_strands = t.get("max_strands").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
-    c.empty_hint = flag("empty_hint", true);
+    (c.empty_hint, c.cursor_trail) = (flag("empty_hint", true), flag("cursor_trail", true));
     c.window = numbers.and_then(|n| n.try_into().ok());
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
     (c.worktree, c.fast_mode, c.wide_context) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true));
@@ -147,6 +149,7 @@ fn render(c: &Config) -> String {
     t.insert("diff_split".into(), Value::Boolean(c.diff_split));
     t.insert("fade_minutes".into(), Value::Integer(c.fade_minutes.into()));
     t.insert("empty_hint".into(), Value::Boolean(c.empty_hint));
+    t.insert("cursor_trail".into(), Value::Boolean(c.cursor_trail));
     t.insert("max_strands".into(), Value::Integer(c.max_strands.into()));
     if let Some(w) = c.window {
         t.insert("window".into(), Value::Array(w.iter().map(|&n| Value::Integer(n.into())).collect()));
@@ -306,7 +309,7 @@ bad line
         (c.alert_finished, c.reduced_motion, c.window, c.maximized) = (false, Some(true), Some([-1200, 40, 1280, 800]), true);
         (c.adaptive_frame_rate, c.alert_sound, c.tray_notice, c.hover_tips) = (false, false, true, false);
         (c.diff_split, c.fade_minutes, c.account) = (true, 0, Some("Work key".into()));
-        (c.empty_hint, c.max_strands) = (false, 12);
+        (c.empty_hint, c.max_strands, c.cursor_trail) = (false, 12, false);
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
         assert_eq!(parse(&render(&c)), c);
         assert_eq!((c.key("model"), c.key("allow"), c.key("nope")), ("Ctrl+Shift+M", "Ctrl+Y", ""));

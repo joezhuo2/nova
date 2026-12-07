@@ -53,13 +53,14 @@ const REFS_EVERY: Duration = Duration::from_secs(30);
 const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
-const TOGGLES: [(&str, TrayEvent); 8] = [
+const TOGGLES: [(&str, TrayEvent); 9] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Adaptive frame rate", TrayEvent::AdaptiveFrameRate),
     ("Notifications", TrayEvent::Notifications),
     ("Alert sound", TrayEvent::AlertSound),
     ("Hover tooltips", TrayEvent::HoverTips),
     ("Empty scene hint", TrayEvent::EmptyHint),
+    ("Cursor trail", TrayEvent::CursorTrail),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Launch at login", TrayEvent::Login),
 ];
@@ -1169,7 +1170,11 @@ impl Shell {
         }
         self.labels = inspect::labels(ui, v.tips, v.folders);
         ui.hints();
-        ui.stardust();
+        if self.config.cursor_trail {
+            ui.stardust();
+        } else {
+            ui.motes.clear();
+        }
         action
     }
 
@@ -2636,6 +2641,7 @@ impl Shell {
             TrayEvent::AlertSound => c.alert_sound,
             TrayEvent::HoverTips => c.hover_tips,
             TrayEvent::EmptyHint => c.empty_hint,
+            TrayEvent::CursorTrail => c.cursor_trail,
             TrayEvent::AutoUpdate => c.auto_update,
             _ => crate::platform::launches_at_login(),
         }

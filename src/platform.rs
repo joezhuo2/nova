@@ -41,6 +41,7 @@ pub enum TrayEvent {
     AutoUpdate,
     HoverTips,
     EmptyHint,
+    CursorTrail,
     Login,
     Checked { manual: bool, ok: bool },
     Downloaded(bool),

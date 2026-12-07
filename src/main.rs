@@ -587,13 +587,14 @@ impl State {
                     tray.notify("Update failed", "The download did not finish. Try again from the tray menu.");
                 }
             }
-            TrayEvent::ReduceMotion | TrayEvent::AdaptiveFrameRate | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AdaptiveFrameRate | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
                     TrayEvent::AutoUpdate => c.auto_update ^= true,
                     TrayEvent::HoverTips => c.hover_tips ^= true,
                     TrayEvent::EmptyHint => c.empty_hint ^= true,
+                    TrayEvent::CursorTrail => c.cursor_trail ^= true,
                     TrayEvent::Notifications => (c.alert_permission, c.alert_finished) = [!(c.alert_permission || c.alert_finished); 2].into(),
                     TrayEvent::AdaptiveFrameRate => c.adaptive_frame_rate ^= true,
                     _ => c.alert_sound ^= true,
