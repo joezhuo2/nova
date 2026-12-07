@@ -498,8 +498,9 @@ impl Ui {
             return;
         }
         let (size, pad) = (self.px(12.0), Vec2::new(self.px(9.0), self.px(5.0)));
-        let w = self.measure(&text, size, Font::Text) + pad.x * 2.0;
-        let h = (size * LINE).round() + pad.y * 2.0;
+        let wrap = if self.measure(&text, size, Font::Text) > self.px(380.0) { self.px(380.0) } else { 0.0 };
+        let extent = self.cached(&text, size, Font::Text, wrap).1;
+        let (w, h) = (extent.x + pad.x * 2.0, extent.y + pad.y * 2.0);
         let x = (anchor.x + (anchor.w - w) * 0.5).min(self.size.x - w - pad.y).max(pad.y).round();
         let above = anchor.y - h - self.px(6.0);
         let rect = Rect::new(x, if above < 0.0 { anchor.y + anchor.h + self.px(6.0) } else { above }, w, h);
@@ -508,7 +509,7 @@ impl Ui {
         let border = if self.contrast { [1.0; 4] } else { BORDER };
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border, params: [self.px(7.0), self.px(1.0), 1.0, shown], extra: [0.0; 4] });
         let alpha = std::mem::replace(&mut self.alpha, shown);
-        self.text(&text, Vec2::new(rect.x + pad.x, rect.y + pad.y), size, TEXT, Font::Text, None);
+        self.wrapped(&text, Vec2::new(rect.x + pad.x, rect.y + pad.y), size, TEXT, Font::Text, wrap, None);
         self.alpha = alpha;
     }
 
@@ -643,9 +644,9 @@ impl Ui {
                 self.describe(format!("menu:{i}:{name}"), accesskit::Role::MenuItem, said, visible);
             }
             let label = Rect { x: r.x + self.px(10.0), ..r };
-            let w = self.text_in(name, label, size, alpha(if i == m.sel { TEXT } else { DIM }), Font::Text, Some(visible));
-            if !about.is_empty() {
-                self.text_in(about, Rect { x: label.x + w + self.px(12.0), ..label }, size, alpha(DIM), Font::Text, Some(visible));
+            self.text_in(name, label, size, alpha(if i == m.sel { TEXT } else { DIM }), Font::Text, Some(visible));
+            if live && !about.is_empty() {
+                self.hint(visible, about);
             }
         }
         picked
