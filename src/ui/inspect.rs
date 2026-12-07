@@ -1,5 +1,6 @@
 use super::bar::{effort_label, model_label, remaining};
 use super::markdown;
+use super::anim::{bezier, EASE};
 use super::{ADDED, AMBER, BUBBLE, DIM, FOLDER, Font, GLOW, HOVER, KEY, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
 use crate::agents::diff::Hunk;
 use crate::agents::{Agent, Permission, Status};
@@ -720,10 +721,14 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
     let (plus, minus, space) = (column(ui, |c| &c.0), column(ui, |c| &c.1), ui.px(8.0));
     let indent = if counts.is_empty() { 0.0 } else { plus + minus + space * 2.0 };
     let working = tab == 0 && a.status == Status::Working;
-    let current = a.messages.iter().rev().find(|m| m.user).filter(|_| working).map(|m| m.text.as_str());
+    let last_user = a.messages.iter().rposition(|m| m.user).filter(|_| tab == 0);
+    let thinking = last_user.map_or(0.0, |i| ui.transition(&format!("orb:{}", key(&a.messages[i].text)), working, super::anim::BASE));
+    let orb = (size * LINE).round();
+    let lead = orb + ui.px(6.0);
+    let lead_at = |i: usize| if thinking > 0.0 && last_user == Some(i) { lead } else { 0.0 };
     let rewindable = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.user && m.id.is_some());
     let (wrap, chip_w) = (view.w - indent - if tab == 0 { ui.px(34.0) } else { 0.0 }, ui.px(32.0));
-    let wrap_at = |i: usize| wrap - if rewindable(i) { chip_w } else { 0.0 };
+    let wrap_at = |i: usize| wrap - lead_at(i) - if rewindable(i) { chip_w } else { 0.0 };
     let rich = |color: [u8; 4]| tab == 0 && color == TEXT;
     let folds: Vec<f32> = if tab == 0 { a.messages.iter().map(|m| if m.thinking { ui.collapse(&format!("thinking-fold:{}", key(&m.text)), open.contains(&key(&m.text))) } else { 0.0 }).collect() } else { Vec::new() };
     let heights: Vec<f32> = rows
@@ -783,7 +788,17 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
             } else if rich(*color) {
                 ui.markdown(text, Vec2::new(x + indent, y), size, *color, wrap, view);
             } else {
-                ui.selectable(text, Vec2::new(x + indent, y), size, *color, Font::Text, wrap, Some(view));
+                let shift = lead_at(i) * bezier(EASE, thinking);
+                if shift > 0.0 {
+                    let at = Rect::new(x + indent, y + ((size * LINE).round() - orb) * 0.5, orb, orb);
+                    if at.intersect(&view) == at {
+                        let alpha = ui.alpha;
+                        ui.alpha *= thinking;
+                        ui.orb(at, orb);
+                        ui.alpha = alpha;
+                    }
+                }
+                ui.selectable(text, Vec2::new(x + indent + shift, y), size, *color, Font::Text, wrap, Some(view));
             }
             let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
             let since = copied.filter(|c| a.messages.get(i).is_some_and(|m| c.0 == key(&m.text))).map(|c| ui.time - c.1).filter(|t| *t < COPIED_SECS);
@@ -795,12 +810,6 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 let back = Rect { x: copy.x - chip.x - ui.px(4.0), ..copy };
                 let fade = ui.transition(&format!("copy:{k}"), ui.hovered(row) || ui.hovered(copy) || (rewindable(i) && ui.hovered(back)) || since.is_some(), super::anim::FAST);
                 let shown = fade > 0.0 && view.h >= chip.y;
-                if current == Some(text.as_ref()) && fade < 1.0 && view.h >= chip.y {
-                    let alpha = ui.alpha;
-                    ui.alpha *= 1.0 - fade;
-                    ui.orb(copy, ui.px(18.0));
-                    ui.alpha = alpha;
-                }
                 if shown {
                     let alpha = ui.alpha;
                     ui.alpha *= fade;
@@ -836,8 +845,8 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
             if let Some(s) = a.steps.get(i).filter(|_| tab == 1) {
                 ui.text(&s.tool, Vec2::new(x, y), size, YOU, Font::Text, Some(view));
             }
-            if current == Some(text.as_ref()) {
-                ui.ripple(text, Vec2::new(x + indent, y), size, GLOW, Font::Text, wrap, view);
+            if working && last_user == Some(i) {
+                ui.ripple(text, Vec2::new(x + indent + lead_at(i) * bezier(EASE, thinking), y), size, GLOW, Font::Text, wrap, view);
             }
         }
         y += h;
@@ -972,6 +981,17 @@ mod tests {
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(button.x + 4.0, button.y + 4.0)), true);
         history(&mut ui, a, 0, &mut Scroll::default(), &mut open, &mut None, view, 0.0);
         assert_eq!(open.len(), 1);
+    }
+
+    #[test]
+    fn the_thinking_orb_sits_left_of_the_message_being_answered() {
+        let mut store = agent(vec![AgentEvent::Text(Message { user: true, text: "hi".into(), thinking: false, id: None })]);
+        store.agents[0].status = Status::Working;
+        let mut ui = ui_at(Vec2::ZERO, false);
+        history(&mut ui, store.get("a").unwrap(), 0, &mut Scroll::default(), &mut HashSet::new(), &mut None, Rect::new(0.0, 0.0, 400.0, 200.0), 0.0);
+        let text_x = ui.texts.iter().map(|t| t.pos.x).fold(f32::MAX, f32::min);
+        let orb_right = ui.quads[1..].iter().map(|q| q.rect[0] + q.rect[2]).fold(0.0, f32::max);
+        assert!(ui.quads.len() > 1 && orb_right <= text_x, "orb ends at {orb_right}, text starts at {text_x}");
     }
 
     #[test]
