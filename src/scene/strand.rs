@@ -14,6 +14,7 @@ pub struct Strand {
     pub id: String,
     pub steps_seen: u32,
     pub branch: Option<(String, f32)>,
+    pub fork: Option<(usize, f32, Vec3)>,
     pub alert: Option<Vec3>,
     pub fade: f32,
     pub origin: Vec3,
@@ -45,6 +46,7 @@ impl Strand {
             id: String::new(),
             steps_seen: 0,
             branch: None,
+            fork: None,
             alert: None,
             fade: 1.0,
             origin: dir * ROOT_RADIUS,
@@ -71,9 +73,15 @@ impl Strand {
 
     pub fn rest(&self, i: usize, time: f32) -> Vec3 {
         let t = i as f32 / (POINTS - 1) as f32;
-        let bend = self.n1 * (t * 2.0 + self.seed + time * 0.05).sin()
-            + self.n2 * (t * 1.3 + self.seed * 1.7 + time * 0.04).cos();
-        self.origin + self.dir * (self.length * t) + bend * (0.18 * self.length * t)
+        let bend = |t: f32| self.n1 * (t * 2.0 + self.seed + time * 0.05).sin() + self.n2 * (t * 1.3 + self.seed * 1.7 + time * 0.04).cos();
+        let p = self.origin + self.dir * (self.length * t) + bend(t) * (0.18 * self.length * t);
+        match self.fork {
+            Some((_, _, heading)) if heading != Vec3::ZERO => {
+                let start = (self.dir + bend(0.0) * 0.18) * self.length;
+                p + (heading * start.length() - start) * t * (1.0 - t).powi(4)
+            }
+            _ => p,
+        }
     }
 
     pub fn step(&mut self, dt: f32, time: f32, ray: Option<(Vec3, Vec3)>) {

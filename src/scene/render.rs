@@ -44,6 +44,7 @@ struct StrandGpu {
     params: [f32; 4],
     alert: [f32; 4],
     normal: [f32; 4],
+    fork: [f32; 4],
 }
 
 struct Targets {
@@ -378,6 +379,7 @@ impl Renderer {
                 params: [pulse, 1.4 * thin, (0.12 + 0.01 * s.length) * thin, s.seed],
                 alert: s.alert.map_or([0.0; 4], |a| a.extend(blink).to_array()),
                 normal: s.n1.extend(0.0).to_array(),
+                fork: s.fork.map_or([-1.0, 0.0, 0.0, 0.0], |(k, t, _)| [k as f32, t, 0.0, 0.0]),
             });
         }
         if !strands.is_empty() {

@@ -12,6 +12,7 @@ struct Strand {
     params: vec4<f32>, // pulse position (<0 none), width px, filament spread, seed
     alert: vec4<f32>,  // linear rgb of the tip glow, strength (0 none)
     normal: vec4<f32>, // fixed unit normal of the strand's direction
+    fork: vec4<f32>,   // parent strand index (<0 none), position along the parent, unused, unused
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -129,13 +130,25 @@ fn vs_strand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     let prv = points[base + max(i, 1u) - 1u].xyz;
     let tan = normalize(nxt - prv + vec3<f32>(1e-6));
     let t = f32(i) / f32(PTS - 1u);
+    var ps = st;
+    var k = 1.0;
+    var emerge = 1.0;
+    if (st.fork.x >= 0.0) {
+        ps = strands[u32(st.fork.x)];
+        k = smoothstep(0.0, 0.4, t);
+        emerge = smoothstep(0.0, 0.15, t);
+    }
+    let tf = st.fork.y;
 
-    let b = normalize(cross(tan, st.normal.xyz));
+    let b = normalize(cross(tan, ps.normal.xyz));
     let n = cross(b, tan);
     let ff = f32(f);
-    let phase = ff * 2.39996 + st.params.w;
+    let phase = ff * 2.39996 + ps.params.w;
     let wob = 0.65 + 0.35 * sin(t * 9.0 + g.viewport.w * 0.5 + ff * 1.7);
-    let spread = select(st.params.z, 0.0, f == 0u) * smoothstep(0.0, 0.3, t) * (0.5 + t) * wob;
+    let wob_f = 0.65 + 0.35 * sin(tf * 9.0 + g.viewport.w * 0.5 + ff * 1.7);
+    let own = st.params.z * smoothstep(0.0, 0.3, t) * (0.5 + t) * wob;
+    let spread_f = ps.params.z * smoothstep(0.0, 0.3, tf) * (0.5 + tf) * wob_f;
+    let spread = select(mix(spread_f, own, k), 0.0, f == 0u);
     let w = p + (n * cos(phase) + b * sin(phase)) * spread;
 
     var o: StrandOut;
@@ -147,17 +160,19 @@ fn vs_strand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     }
     let sd = normalize(to_px(ahead) - to_px(clip) + vec2<f32>(1e-5, 0.0));
     let perp = vec2<f32>(-sd.y, sd.x);
-    let hw = st.params.y * g.viewport.z * 0.5 + 1.0;
+    let hw = mix(ps.params.y, st.params.y, k) * g.viewport.z * 0.5 + 1.0;
     clip = vec4<f32>(clip.xy + px_to_ndc(perp * c.y * hw) * clip.w, clip.zw);
 
-    var lum = (1.0 - 0.5 * t) * (1.0 - smoothstep(0.8, 1.0, t)) * select(0.5, 1.0, f == 0u);
+    let shade = select(0.5, 1.0, f == 0u);
+    var lum = (1.0 - 0.5 * t) * (1.0 - smoothstep(0.8, 1.0, t)) * shade;
     if (st.params.x >= 0.0) {
         let d = (t - st.params.x) / 0.05;
         lum += 5.0 * exp(-d * d);
     }
+    let lum_f = (1.0 - 0.5 * tf) * (1.0 - smoothstep(0.8, 1.0, tf)) * shade;
     o.pos = clip;
     let tip = (t - 0.93) / 0.05;
-    o.col = st.color.rgb * st.color.a * lum + st.alert.rgb * (st.alert.a * 7.0 * exp(-tip * tip));
+    o.col = mix(ps.color.rgb * ps.color.a * lum_f, st.color.rgb * st.color.a * lum, k) * emerge + st.alert.rgb * (st.alert.a * 7.0 * exp(-tip * tip));
     o.across = c.y;
     return o;
 }

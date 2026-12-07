@@ -83,11 +83,14 @@ impl Scene {
         fake::tick(&mut self.strands, dt, &mut self.rng);
         for i in 0..self.strands.len() {
             let fork = self.strands[i].branch.as_ref().and_then(|(parent, at)| {
-                let p = self.strands.iter().find(|p| p.id == *parent)?;
-                Some(p.point_at((at / p.length.max(1e-3)).min(FORK)))
+                let k = self.strands.iter().position(|p| p.id == *parent)?;
+                let p = &self.strands[k];
+                let t = (at / p.length.max(1e-3)).min(FORK);
+                Some((k, t, p.point_at(t), (p.point_at(t + 0.02) - p.point_at(t - 0.02)).normalize_or_zero()))
             });
             let s = &mut self.strands[i];
-            if let Some(f) = fork {
+            s.fork = fork.map(|(k, t, _, heading)| (k, t, heading));
+            if let Some((_, _, f, _)) = fork {
                 let d = f - s.origin;
                 s.pts.iter_mut().for_each(|p| *p += d);
                 s.origin = f;
@@ -166,6 +169,10 @@ mod tests {
             let fork = scene.strands[0].point_at(FORK);
             assert!(scene.strands[1].pts[0].distance(fork) < 1e-3, "the child leaves its parent");
         }
+        let (p, c) = (&scene.strands[0], &scene.strands[1]);
+        let along = (p.point_at(FORK + 0.02) - p.point_at(FORK - 0.02)).normalize();
+        assert!((c.rest(1, scene.time) - c.rest(0, scene.time)).normalize().dot(along) > 0.98, "the child leaves along its parent");
+        assert!((c.rest(POINTS - 1, scene.time) - c.origin).normalize().dot(along) < 0.95, "then curves away");
         assert!(scene.strands[0].pts[POINTS * 2 / 3].distance(scene.strands[0].rest(POINTS * 2 / 3, scene.time)) > 0.5, "the parent bends");
     }
 }

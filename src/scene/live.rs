@@ -76,7 +76,7 @@ impl Scene {
             let spread = Rng::new(h).unit_vec();
             let parent = a.parent.as_ref().and_then(|p| self.strands.iter().find(|s| s.id == *p));
             let (dir, branch) = match (&a.parent, parent) {
-                (Some(id), Some(p)) => (p.dir + spread * 0.8, Some((id.clone(), agents.get(id.as_str()).map_or(p.length, |pa| length_for(pa.context_pct() / 100.0))))),
+                (Some(id), Some(p)) => (p.dir + spread.reject_from_normalized(p.dir).normalize_or_zero() * 0.8, Some((id.clone(), agents.get(id.as_str()).map_or(p.length, |pa| length_for(pa.context_pct() / 100.0))))),
                 (Some(_), None) => continue,
                 (None, _) => (folder_dir(&a.folder) + spread * 0.35, None),
             };
