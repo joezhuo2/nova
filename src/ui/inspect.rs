@@ -74,7 +74,7 @@ fn duration(ms: u64) -> String {
     if s < 60 { format!("{s}s") } else { format!("{}m{:02}s", s / 60, s % 60) }
 }
 
-fn plural(n: usize, word: &str) -> String {
+pub fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -209,7 +209,16 @@ fn stat_parts(a: &Agent, full: bool) -> Vec<Part> {
     parts
 }
 
-pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64) -> f32 {
+pub fn ci_label(ci: crate::agents::git::Ci) -> Part {
+    use crate::agents::git::Ci;
+    match ci {
+        Ci::Passing => ("passing CI".into(), super::ADDED),
+        Ci::Failing => ("failing CI".into(), RED),
+        Ci::Pending => ("CI running".into(), AMBER),
+    }
+}
+
+pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>) -> f32 {
     let size = ui.px(12.0);
     let mut parts = stat_parts(a, true);
     if ui.measure(&join(&parts), size, Font::Text) > row.w {
@@ -223,6 +232,9 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64) -> f32 {
         }
         _ => None,
     };
+    if let Some(ci) = ci {
+        parts.splice(3..3, [("·".into(), DIM), ci_label(ci)]);
+    }
     if let Some(t) = trouble {
         parts.splice(0..0, [t, ("·".into(), DIM)]);
     }

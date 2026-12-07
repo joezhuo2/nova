@@ -3,6 +3,7 @@ pub mod demo;
 pub mod diff;
 pub mod driver;
 pub mod export;
+pub mod git;
 pub mod parse;
 pub mod slash;
 pub mod statusline;

@@ -772,6 +772,18 @@ impl State {
                 });
             }
             Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
+            Some(Action::RemoveWorktree(id, root, folder)) => {
+                let removed = if self.drivers.iter().any(|d| d.id == root_of(&self.store, &id)) {
+                    Err("stop the agent first".to_string())
+                } else {
+                    agents::git::remove_worktree(&root, &folder)
+                };
+                self.shell.notice_ok = removed.is_ok();
+                self.shell.notice = Some(match removed {
+                    Ok(()) => format!("Removed the worktree {}", folder.display()),
+                    Err(e) => format!("Could not remove the worktree: {e}"),
+                });
+            }
             Some(Action::ChooseFolder) => self.choose_folder(),
             Some(Action::AddDir) => {
                 if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
@@ -1172,7 +1184,10 @@ impl ApplicationHandler<UserEvent> for App {
         let renderer = pollster::block_on(Renderer::new(window.clone(), &scene));
         let mut ui = Ui::new();
         let normal = saved;
-        let shell = Shell::new(&mut ui, config);
+        let mut shell = Shell::new(&mut ui, config);
+        if self.args.demo {
+            shell.repos.demo = Some(agents::demo::repo());
+        }
         let proxy = Mutex::new(self.proxy.clone());
         let tray = Tray::new(move |e| {
             let _ = proxy.lock().map(|p| p.send_event(UserEvent::Tray(e)));

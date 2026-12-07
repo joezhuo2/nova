@@ -135,3 +135,8 @@ mod tests {
         assert!(steps(&store) > before);
     }
 }
+
+pub fn repo() -> super::git::Repo {
+    let pr = super::git::Pr { number: 42, url: "https://github.com/example/demo/pull/42".into(), open: true, ci: Some(super::git::Ci::Failing) };
+    super::git::Repo { branch: "feat/rate-limit".into(), main_branch: "main".into(), changed: 3, main_root: None, pr: Some(pr) }
+}

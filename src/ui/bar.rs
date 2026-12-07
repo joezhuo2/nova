@@ -3,6 +3,7 @@ use super::inspect::{self, Tip};
 use super::{CLOSE_HOVER, DIM, Font, GLOW, HOVER, Key, LINE, Menu, RED, Rect, STOP, Scroll, TEXT, Ui, ease};
 use accesskit::Role;
 use crate::agents::diff::{self, Hunk};
+use crate::agents::git::Ci;
 use crate::agents::{Agent, Permission, Source, Store, Usage, Window};
 use crate::config::{Config, HOTKEYS};
 use crate::platform::TrayEvent;
@@ -26,6 +27,12 @@ const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept Edits
 const FOLDER_ICON: &str = "\u{E8B7}";
 const GEAR: &str = "\u{E713}";
 const EXPORT: &str = "\u{E896}";
+const BRANCH: &str = "\u{EA3C}";
+const CI_ICONS: [&str; 3] = ["\u{E930}", "\u{E90F}", "\u{E895}"];
+const FIX_CI: &str = "CI is failing on this branch's pull request. Run `gh pr checks`, read the failing logs with `gh run view --log-failed`, fix the cause, check it locally where you can, then commit and push the fix.";
+const COMMIT: &str = "Commit all current changes with a short, clear commit message. Do not push.";
+const NEW_BRANCH: &str = "Create and switch to a new git branch with a short descriptive name for this work, keeping the current changes.";
+const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
 const CROSS: &str = "\u{E711}";
 const MORPH_SECS: f32 = 1.5;
 const RECHECK_SECS: f32 = 3.0;
@@ -103,6 +110,7 @@ pub enum Action {
     ChooseFolder,
     AddDir,
     Slash(Option<String>, String, String),
+    RemoveWorktree(String, PathBuf, PathBuf),
     Minimize,
     Maximize,
     Close,
@@ -129,6 +137,8 @@ pub struct Shell {
     notice_at: (String, f32),
     transcripts: HashMap<String, (bool, f32)>,
     statuslines: crate::agents::statusline::Statuslines,
+    pub repos: crate::agents::git::Repos,
+    git_menu: Option<(String, Rect, Menu)>,
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
     env_seen: (f32, usize),
@@ -335,6 +345,8 @@ impl Shell {
             shelled: Arc::default(),
             env_seen: (f32::MIN, 0),
             sessions: super::sessions::Sessions::new(ui),
+            repos: Default::default(),
+            git_menu: None,
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
             resize: Vec2::ZERO,
@@ -667,6 +679,7 @@ impl Shell {
             self.panels[i] = p;
         }
         ui.cover.clear();
+        action = self.git_menu(ui, &v).or(action);
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
             (self.open, self.focus) = (false, None);
             self.dismiss();
@@ -690,6 +703,59 @@ impl Shell {
         self.labels = inspect::labels(ui, v.tips, v.folders);
         ui.hints();
         ui.stardust();
+        action
+    }
+
+    fn git_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
+        let (id, anchor, mut menu) = self.git_menu.take()?;
+        let (a, r) = (v.store.get(&id)?, self.repos.get(&v.store.get(&id)?.folder)?);
+        let mut items: Vec<(String, Option<Action>)> = Vec::new();
+        let send = |text: String| Some(Action::Send(id.clone(), text));
+        if r.changed > 0 {
+            items.push((format!("Commit changes\tCommit the {} with a message the agent writes", inspect::plural(r.changed, "changed file")), send(COMMIT.into())));
+        }
+        if r.branch == r.main_branch {
+            items.push((format!("New branch\tMove this work off {} to a branch the agent names", r.branch), send(NEW_BRANCH.into())));
+        }
+        match r.pr.as_ref().filter(|p| p.open) {
+            None if r.branch != r.main_branch => items.push((format!("Create PR\tPush {} and open a pull request", r.branch), send(CREATE_PR.into()))),
+            None => {}
+            Some(pr) => {
+                if pr.ci == Some(Ci::Failing) {
+                    items.push(("Fix failing CI\tHave the agent read the failing checks and push a fix".into(), send(FIX_CI.into())));
+                }
+                items.push((format!("Open PR #{}\t{}", pr.number, pr.url), None));
+                let merge = format!("Merge pull request #{0} with `gh pr merge {0} --squash --delete-branch`, then switch to {1} and pull.", pr.number, r.main_branch);
+                items.push((format!("Merge PR #{}\tSquash-merge it and delete {}", pr.number, r.branch), send(merge)));
+            }
+        }
+        if let Some(root) = &r.main_root {
+            items.push(("Remove worktree\tDelete this worktree folder; git refuses while it has changes".into(), Some(Action::RemoveWorktree(id.clone(), root.clone(), a.folder.clone()))));
+        }
+        if items.is_empty() {
+            items.push((format!("{} is up to date", r.branch), None));
+        }
+        let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
+        let size = ui.px(13.0);
+        let widest = labels.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or_default(), size, Font::Text)).fold(0.0, f32::max);
+        let mut action = None;
+        match ui.menu(&mut menu, anchor, true, widest.max(ui.px(120.0)) + ui.px(34.0), &labels) {
+            Some(i) => {
+                menu.closing = true;
+                let (label, act) = items.swap_remove(i);
+                if act.is_some() {
+                    self.repos.refresh(&a.folder);
+                } else if let Some(pr) = r.pr.as_ref().filter(|_| label.starts_with("Open PR")) {
+                    _ = std::process::Command::new("explorer").arg(&pr.url).spawn();
+                }
+                action = act;
+            }
+            None if !menu.closing && (ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)))) => menu.closing = true,
+            None => {}
+        }
+        if !menu.done() {
+            self.git_menu = Some((id, anchor, menu));
+        }
         action
     }
 
@@ -975,6 +1041,41 @@ impl Shell {
                 ui.describe("export", Role::Button, "Export the transcript to Markdown in Downloads", export);
                 right = export.x - ui.px(10.0);
             }
+            let repo = self.repos.get(&a.folder);
+            if let Some(r) = &repo {
+                let mut edge = right + ui.px(10.0);
+                if let Some((pr, ci)) = r.pr.as_ref().filter(|p| p.open).and_then(|p| Some((p, p.ci?))) {
+                    let b = Rect { x: edge - ui.px(32.0), ..pin };
+                    let (icon, tone, tip) = match ci {
+                        Ci::Passing => (CI_ICONS[0], super::ADDED, format!("CI passing on PR #{}", pr.number)),
+                        Ci::Failing => (CI_ICONS[1], RED, format!("CI failing on PR #{}: click to have the agent fix it", pr.number)),
+                        Ci::Pending => (CI_ICONS[2], super::AMBER, format!("CI running on PR #{}", pr.number)),
+                    };
+                    if ui.button(b) && ci == Ci::Failing {
+                        action = Some(Action::Send(a.id.clone(), FIX_CI.into()));
+                    }
+                    let w = ui.measure(icon, small, Font::Icon);
+                    ui.text_in(icon, Rect { x: (b.x + (b.w - w) * 0.5).round(), ..b }, small, tone, Font::Icon, None);
+                    ui.hint(b, &tip);
+                    ui.describe("ci", Role::Button, tip, b);
+                    edge = b.x;
+                }
+                let b = Rect { x: edge - ui.px(32.0), ..pin };
+                if ui.button(b) {
+                    self.git_menu = Some((a.id.clone(), b, Menu::default()));
+                }
+                let w = ui.measure(BRANCH, small, Font::Icon);
+                let open = self.git_menu.as_ref().is_some_and(|m| m.0 == a.id && !m.2.closing);
+                ui.text_in(BRANCH, Rect { x: (b.x + (b.w - w) * 0.5).round(), ..b }, small, if open { TEXT } else { DIM }, Font::Icon, None);
+                let changes = match r.changed {
+                    0 => "no changes".to_string(),
+                    n => inspect::plural(n, "changed file"),
+                };
+                let tip = format!("Git: {}, {changes}", r.branch);
+                ui.hint(b, &tip);
+                ui.describe("git", Role::Button, format!("{tip}. Commit, branch, pull request and merge"), b);
+                right = b.x - ui.px(10.0);
+            }
             if stoppable(v, a) {
                 let (stop, clicked) = inspect::key_button(ui, right, row, "Stop", self.config.key("stop"), STOP);
                 ui.describe("stop", Role::Button, format!("Stop this agent, {}", self.config.key("stop")), stop);
@@ -1098,7 +1199,7 @@ impl Shell {
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             }
             let row = Rect::new(x, input_y - stats, inner_w, stats);
-            let used = inspect::stats(ui, a, row, v.now) + ui.px(18.0);
+            let used = inspect::stats(ui, a, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci)) + ui.px(18.0);
             let input = || {
                 let transcript = std::env::home_dir().and_then(|h| crate::agents::export::find(&h, &a.id));
                 let folder = a.folder.display().to_string();
