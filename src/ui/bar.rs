@@ -602,7 +602,9 @@ fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect, key: &str
     let f = pos - from as f32;
     let (a0, a1) = (spans[from], spans[(from + 1).min(spans.len() - 1)]);
     let pill = Rect { x: a0.x + (a1.x - a0.x) * f, w: a0.w + (a1.w - a0.w) * f, ..a0 };
-    ui.fill(pill.intersect(&view), ui.px(7.0), FROST);
+    if at < names.len() {
+        ui.fill(pill.intersect(&view), ui.px(7.0), FROST);
+    }
     let mut picked = None;
     for (i, (span, name)) in spans.into_iter().zip(names).enumerate() {
         let r = span.intersect(&view);
@@ -610,7 +612,7 @@ fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect, key: &str
         if ui.clicked(hit) && i != at {
             picked = Some(i);
         }
-        let near = (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0);
+        let near = if at < names.len() { (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0) } else { 0.0 };
         let node = ui.access.len();
         ui.describe(format!("{key}:{name}"), Role::Tab, tips[i].clone(), hit);
         ui.access[node].value = (i == at).then(|| "selected".into());
