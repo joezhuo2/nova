@@ -314,6 +314,11 @@ fn label(choices: &Choices, id: &str) -> String {
     choices.iter().find(|c| c.1 == id).map_or(id, |c| c.0).to_string()
 }
 
+fn shrink(a: f32, b: f32, over: f32) -> f32 {
+    let (hi, lo) = (a.max(b), a.min(b));
+    if hi - over >= lo { hi - over } else { (hi + lo - over) * 0.5 }
+}
+
 pub fn model_label(id: &str) -> String {
     match id.strip_suffix("[1m]") {
         Some(base) => format!("{} 1M", label(MODELS, base)),
@@ -1644,10 +1649,6 @@ impl Shell {
         let locked = if target.is_some() { DIM } else { TEXT };
         let segments = [(Pick::Folder, folder.unwrap_or("none".into()), 0), current(Pick::Model), current(Pick::Effort), current(Pick::Mode)];
         let icon = ui.measure(FOLDER_ICON, size, Font::Icon) + ui.px(7.0);
-        let widths: Vec<f32> = segments
-            .iter()
-            .map(|(pick, text, _)| ui.measure(text, size, Font::Label) + pad * 2.0 + if *pick == Pick::Folder { icon } else { 0.0 })
-            .collect();
         let gear_w = ui.measure(GEAR, size, Font::Icon) + pad * 2.0;
         let update = match crate::update::state() {
             crate::update::State::Found { version, .. } => Some((version, false)),
@@ -1655,6 +1656,15 @@ impl Shell {
             _ => None,
         };
         let extra = (4 + update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
+        let texts: Vec<f32> = segments.iter().map(|s| ui.measure(&s.1, size, Font::Label)).collect();
+        let over = texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + extra + gap * (segments.len() + 2) as f32 - (ui.size.x - ui.px(36.0));
+        let cap = shrink(texts[0], texts[1], over);
+        let shown: Vec<String> = segments.iter().enumerate().map(|(i, s)| if i < 2 && over > 0.0 { ui.fit(&s.1, size, Font::Label, cap) } else { s.1.clone() }).collect();
+        let widths: Vec<f32> = segments
+            .iter()
+            .zip(&shown)
+            .map(|((pick, _, _), text)| ui.measure(text, size, Font::Label) + pad * 2.0 + if *pick == Pick::Folder { icon } else { 0.0 })
+            .collect();
         let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.panel(bar, ui.px(11.0), 1.0);
@@ -1712,7 +1722,7 @@ impl Shell {
         usage_rings(ui, usage, now, rings, self.usage_open);
         let mut x = list.x + (gear_w + gap) * 2.0;
         let mut segs = [Rect::default(); 4];
-        for (i, ((kind, text, index), w)) in segments.into_iter().zip(widths).enumerate() {
+        for (i, (((kind, text, index), w), fitted)) in segments.into_iter().zip(widths).zip(shown).enumerate() {
             let seg = Rect::new(x, bar.y + gap, w, h - gap * 2.0);
             let mut tx = seg.x + pad;
             let name = ["Folder", "Model", "Effort", "Permission mode"][i];
@@ -1732,13 +1742,14 @@ impl Shell {
                 Pick::Mode => format!(" ({})", self.config.key("mode")),
             };
             if !self.pick.as_ref().is_some_and(|p| p.0 == kind && !p.2.closing) {
-                ui.hint(seg, &format!("{name} {whose}{hotkey}"));
+                let full = if fitted == text { String::new() } else { format!(": {text}") };
+                ui.hint(seg, &format!("{name} {whose}{hotkey}{full}"));
             }
             if kind == Pick::Folder {
                 ui.text_in(FOLDER_ICON, Rect { x: tx, ..seg }, size, DIM, Font::Icon, None);
                 tx += icon;
             }
-            ui.text_in(&text, Rect { x: tx, ..seg }, size, if kind == Pick::Folder { locked } else { TEXT }, Font::Label, None);
+            ui.text_in(&fitted, Rect { x: tx, ..seg }, size, if kind == Pick::Folder { locked } else { TEXT }, Font::Label, None);
             x += w + gap;
         }
         let gear = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
@@ -3504,6 +3515,13 @@ mod tests {
         assert_eq!(remaining(3 * 86400 + 9 * 3600 + 59), "3d9h");
         assert_eq!(remaining(5 * 60 + 30), "5m");
         assert_eq!(remaining(3600 + 5 * 60), "1h05m");
+    }
+
+    #[test]
+    fn the_longer_bar_label_shrinks_first() {
+        assert_eq!(shrink(300.0, 100.0, 50.0), 250.0);
+        assert_eq!(shrink(100.0, 300.0, 250.0), 75.0);
+        assert_eq!(shrink(200.0, 200.0, 100.0), 150.0);
     }
 
     #[test]
