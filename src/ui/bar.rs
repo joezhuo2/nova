@@ -247,6 +247,7 @@ struct Panel {
     open_t: f32,
     expanded: bool,
     expand_t: f32,
+    list_h: f32,
     tab: usize,
     tab_pos: f32,
     tab_glide: Glide,
@@ -1751,7 +1752,10 @@ impl Shell {
         match (p.resize, ui.input.cursor) {
             (Some((dir, from, grow, _)), Some(c)) if ui.input.down => p.grow = grow + dir * (c - from),
             (Some(_), _) if !ui.input.down => p.resize = None,
-            (None, Some(c)) if ui.input.pressed && near != Vec2::ZERO => p.resize = Some((near, c, p.grow, p.offset)),
+            (None, Some(c)) if ui.input.pressed && near != Vec2::ZERO => {
+                let from = if near.y != 0.0 && p.grow.y == 0.0 { Vec2::new(p.grow.x, p.list_h - plain.y) } else { p.grow };
+                p.resize = Some((near, c, from, p.offset));
+            }
             _ => {}
         }
         let pull = p.resize.map_or(near, |r| r.0);
@@ -1770,7 +1774,14 @@ impl Shell {
         p.tab_pos = p.tab_glide.toward(p.tab as f32, motion);
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(48.0));
         let tab_row = if p.card() { 0.0 } else { tabs };
-        let history = ((tab_row + list) * bezier(EASE, p.expand_t)).round();
+        let hug = agent.is_some() && p.tab < 3 && p.grow.y == 0.0;
+        let want = if hug { (p.scroll.content + ui.px(22.0)).clamp(least.y.min(list), list) } else { list };
+        if p.open_t < 0.99 || p.resize.is_some() {
+            p.list_h = want;
+        } else {
+            ease(&mut p.list_h, want, 14.0, motion);
+        }
+        let history = ((tab_row + p.list_h) * bezier(EASE, p.expand_t)).round();
         let stats = if agent.is_some() { ui.px(24.0) } else { 0.0 };
         let card = agent.and_then(|a| a.pending_permission.as_ref()).filter(|q| ask::is_card(q));
         let stamp = card.map(|q| if q.tool_use.is_empty() { q.request_id.clone() } else { q.tool_use.clone() });
@@ -2986,7 +2997,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::{AgentEvent, Source};
+    use crate::agents::{AgentEvent, Message, Source};
     use crate::ui::Key;
 
     fn frame_with(ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>, store: &Store, live: bool) -> Option<Action> {
@@ -3284,11 +3295,30 @@ mod tests {
     }
 
     #[test]
+    fn a_short_chat_hugs_its_messages_and_grows_as_they_come() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        let say = |store: &mut Store, i: usize| store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: format!("line {i}"), thinking: false, id: None }));
+        say(&mut store, 0);
+        shell.open_aimed(&mut ui, "a".into());
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+1".into())], &store, true)));
+        let short = shell.top().rect;
+        (1..12).for_each(|i| say(&mut store, i));
+        (0..60).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let long = shell.top().rect;
+        assert!(long.h > short.h + 100.0, "{} grows to {}", short.h, long.h);
+        assert_eq!(long.y + long.h, short.y + short.h, "it grows upward from the message box");
+    }
+
+    #[test]
     fn dragging_a_chat_edge_resizes_it_and_keeps_the_far_edge() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        (0..12).for_each(|i| store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: format!("line {i}"), thinking: false, id: None })));
         shell.open_aimed(&mut ui, "a".into());
         (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+1".into())], &store, true)));
         let was = shell.top().rect;

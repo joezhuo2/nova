@@ -235,6 +235,7 @@ struct Selection {
 pub struct Scroll {
     pos: f32,
     target: f32,
+    content: f32,
 }
 
 #[derive(Default)]
@@ -714,6 +715,7 @@ impl Ui {
     pub fn scroll(&mut self, s: &mut Scroll, view: Rect, content: f32) -> f32 {
         let wheel = if self.hovered(view) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
         let over = (content - view.h).max(0.0);
+        s.content = content;
         s.target = (s.target + wheel * self.px(60.0)).clamp(0.0, over);
         ease(&mut s.pos, s.target, SCROLL_RATE, self.dt);
         let top = if over == 0.0 { view.y } else { view.y + view.h - content + s.pos.min(over) };
