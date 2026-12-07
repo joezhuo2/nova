@@ -1542,7 +1542,7 @@ impl Shell {
     }
 
     fn chrome(&mut self, ui: &mut Ui, maximized: bool) -> Option<Action> {
-        let (w, h, size) = (ui.px(46.0), ui.px(32.0), ui.px(10.0));
+        let (w, h, size) = (ui.px(46.0), ui.px(super::CAPTION), ui.px(10.0));
         let controls = [(MINIMIZE, "Minimise"), (if maximized { RESTORE } else { MAXIMIZE }, if maximized { "Restore" } else { "Maximise" }), (CLOSE, "Close to tray")];
         let mut action = None;
         for (i, (icon, name)) in controls.into_iter().enumerate() {

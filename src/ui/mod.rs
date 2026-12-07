@@ -47,6 +47,7 @@ const HINT_DELAY: f32 = 0.45;
 const HINT_WARM: f32 = 0.5;
 const SCROLL_RATE: f32 = 5.0;
 pub const LINE: f32 = 1.3;
+pub const CAPTION: f32 = 32.0;
 const MENU_ROWS: usize = 8;
 
 const FONTS: [&[u8]; 3] = [
@@ -780,7 +781,7 @@ impl Ui {
             need = need.max(self.measure(name, size, code(name)) + about);
         }
         let width = width.max((need + self.px(20.0) + pad * 2.0).min(self.px(560.0))).min(self.size.x - pad * 2.0);
-        let room = if above { anchor.y } else { self.size.y - anchor.y - anchor.h } - self.px(8.0) - pad * 3.0;
+        let room = if above { anchor.y - self.px(CAPTION) } else { self.size.y - anchor.y - anchor.h } - self.px(8.0) - pad * 3.0;
         let shown = items.len().min(MENU_ROWS).min((room / row).max(1.0) as usize);
         let full = shown as f32 * row + pad * 2.0;
         let live = !m.closing;
