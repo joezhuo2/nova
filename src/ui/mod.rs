@@ -40,7 +40,6 @@ const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
 const SELECTED: [f32; 4] = [0.35, 0.55, 1.0, 0.2];
 const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.016];
 const RING: [f32; 4] = [1.0, 0.72, 0.45, 0.85];
-const CODE: [f32; 4] = [1.0, 1.0, 1.0, 0.05];
 const DROP: [f32; 4] = [0.67, 0.82, 1.0, 0.8];
 const HINT_DELAY: f32 = 0.45;
 /// How long after a tooltip hides the next one shows at once, without its delay and fade.

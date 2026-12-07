@@ -1,4 +1,4 @@
-use super::{CODE, Cached, DIM, Font, LINE, Rect, TEXT, TextKey, Ui, attrs, extent, input};
+use super::{Cached, DIM, Font, LINE, Rect, TEXT, TextKey, Ui, attrs, extent, input};
 use glam::Vec2;
 use glyphon::{Attrs, Buffer, Metrics, Shaping, Weight};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -415,14 +415,10 @@ impl Ui {
                     let card = Rect::new(pos.x, y, wrap, head + extent.y + pad);
                     y += card.h;
                     let Some(clip) = draw.filter(|clip| card.overlaps(clip)) else { continue };
-                    let shown = card.intersect(&clip);
-                    let fade = (1.0 - (card.h - shown.h) / self.px(12.0)).clamp(0.0, 1.0);
-                    if fade > 0.0 {
-                        let r = [shown.x, shown.y, shown.w, shown.h];
-                        self.quads.push(super::Quad { rect: r, color: [0.0; 4], border: CODE, params: [self.px(7.0), self.px(1.0), 0.0, self.alpha * fade], extra: [0.0; 4] });
-                    }
+                    self.fill(card.intersect(&clip), self.px(7.0), super::BUBBLE);
                     self.text_in(lang, Rect::new(card.x + pad, card.y, card.w, head), self.px(11.0), DIM, Font::Text, Some(clip));
-                    let copy = Rect::new(card.x + card.w - self.px(30.0), card.y + self.px(3.0), self.px(26.0), head - self.px(6.0));
+                    let top = (card.y + self.px(3.0)).max(clip.y + self.px(3.0)).min(card.y + card.h - head + self.px(3.0));
+                    let copy = Rect::new(card.x + card.w - self.px(30.0), top, self.px(26.0), head - self.px(6.0));
                     if copy.intersect(&clip) == copy {
                         let done = self.copied.is_some_and(|c| c.0 == key && self.time - c.1 < COPIED_SECONDS);
                         if self.button(copy) {
