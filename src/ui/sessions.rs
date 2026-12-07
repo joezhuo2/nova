@@ -9,6 +9,7 @@ use winit::keyboard::NamedKey;
 const SORTS: [&str; 4] = ["Recent", "Status", "Name", "Folder"];
 pub const TOGGLE: &str = "\u{E700}";
 const SEARCH: &str = "\u{E721}";
+const TOP: &str = "\u{E70E}";
 
 pub struct Sessions {
     pub open: bool,
@@ -150,7 +151,11 @@ impl Sessions {
         self.sel = self.sel.min(list.len().saturating_sub(1));
 
         let view = Rect::new(inner.x - ui.px(4.0), field.y + row + ui.px(8.0), inner.w + ui.px(8.0), inner.y + inner.h - field.y - row - ui.px(8.0));
-        let mut y = ui.scroll(&mut self.scroll, view, list.len() as f32 * row).min(view.y);
+        let mut y = ui.scroll_top(&mut self.scroll, view, list.len() as f32 * row);
+        let lifted = ui.transition("sessions-top", self.scroll.pos > 1.0, 0.15);
+        let side = ui.px(28.0);
+        let back = Rect::new(view.x + view.w - side - ui.px(6.0), view.y + view.h - side - ui.px(6.0), side, side);
+        let on_back = lifted > 0.0 && ui.hovered(back);
         if list.is_empty() {
             ui.text_in(if query.is_empty() { "No sessions yet" } else { "No sessions match" }, Rect { h: row, ..view }, size, DIM, Font::Text, Some(view));
         }
@@ -161,7 +166,7 @@ impl Sessions {
             if shown.h < 1.0 {
                 continue;
             }
-            if ui.hovered(shown) || (self.searching && i == self.sel) {
+            if (ui.hovered(shown) && !on_back) || (self.searching && i == self.sel) {
                 ui.fill(shown, ui.px(7.0), HOVER);
             }
             let line = Rect { x: r.x + ui.px(8.0), w: r.w - ui.px(16.0), ..r };
@@ -174,9 +179,26 @@ impl Sessions {
             let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
             ui.text_in(&place, at, small, DIM, Font::Text, Some(at.intersect(&view)));
             ui.describe(format!("session:{}", a.id), Role::Button, format!("{name}, {:?}, {place}", a.status), shown);
-            if ui.clicked(shown) {
+            if ui.clicked(shown) && !on_back {
                 opened = Some(a.id.clone());
             }
+        }
+        if lifted > 0.0 {
+            let faded = ui.alpha;
+            ui.alpha *= lifted;
+            ui.occlude(back);
+            ui.card(back, side * 0.5, 1.0);
+            if on_back {
+                ui.fill(back, side * 0.5, HOVER);
+            }
+            let iw = ui.measure(TOP, small, Font::Icon);
+            ui.text_in(TOP, Rect { x: back.x + ((side - iw) * 0.5).round(), ..back }, small, if on_back { TEXT } else { DIM }, Font::Icon, Some(back));
+            ui.hint(back, "Back to top");
+            ui.describe("sessions-top", Role::Button, "Back to top", back);
+            if on_back && ui.input.pressed {
+                self.scroll.target = 0.0;
+            }
+            ui.alpha = faded;
         }
         ui.alpha = alpha;
         ui.input.cursor = cursor;
@@ -191,6 +213,7 @@ impl Sessions {
 mod tests {
     use super::*;
     use crate::agents::{AgentEvent, Source};
+    use glam::Vec2;
     use std::time::Duration;
 
     #[test]
@@ -210,5 +233,32 @@ mod tests {
         assert_eq!(ids("opus", 0).len(), 3, "and the model");
         assert_eq!(ids("", 3), ["a", "c", "b"]);
         assert_eq!(ids("", 0).last(), Some(&"c"), "live sessions come before ended ones");
+    }
+
+    #[test]
+    fn a_scrolled_list_offers_a_way_back_to_the_top() {
+        let mut store = Store::default();
+        for i in 0..40 {
+            store.apply(&format!("s{i}"), AgentEvent::Init { source: Source::External, folder: "C:\\work\\nova".into(), model: String::new(), mode: "auto".into() });
+        }
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.open = true;
+        let mut frame = |s: &mut Sessions, cursor: Vec2, pressed: bool, wheel: f32| {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
+            (ui.input.cursor, ui.input.pressed, ui.input.scroll) = (Some(cursor), pressed, wheel);
+            let opened = s.build(&mut ui, &store, &[]);
+            let back = ui.access.iter().find(|a| a.key == "sessions-top").map(|a| a.rect);
+            (opened, back)
+        };
+        let middle = Vec2::new(150.0, 400.0);
+        assert!(frame(&mut s, middle, false, 0.0).1.is_none(), "the list starts at its top");
+        for _ in 0..3 {
+            frame(&mut s, middle, false, -5.0);
+        }
+        let (_, back) = frame(&mut s, middle, false, 0.0);
+        let back = back.expect("scrolled down, the button shows");
+        let (opened, _) = frame(&mut s, Vec2::new(back.x + 4.0, back.y + 4.0), true, 0.0);
+        assert_eq!((opened, s.scroll.target), (None, 0.0), "the click goes to the button, not the row under it");
     }
 }
