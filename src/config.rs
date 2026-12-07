@@ -4,7 +4,6 @@ use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
 
-/// Every hotkey as (action, label, default chord); config.toml's `[hotkeys]` table holds the chords changed from these.
 pub const HOTKEYS: [(&str, &str, &str); 13] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
@@ -137,10 +136,27 @@ impl Config {
         let _ = std::fs::write(p, render(self));
     }
 
-    /// The chord bound to `action`, such as `Ctrl+Y`.
     pub fn key(&self, action: &str) -> &str {
         let default = || HOTKEYS.iter().find(|h| h.0 == action).map(|h| h.2);
         self.hotkeys.get(action).map(String::as_str).or_else(default).unwrap_or_default()
+    }
+
+    pub fn bind(&mut self, action: &str, chord: &str) -> Option<&'static str> {
+        let old = self.key(action).to_string();
+        let other = HOTKEYS.iter().map(|h| h.0).find(|a| *a != action && self.key(a) == chord);
+        if let Some(other) = other {
+            self.put(other, &old);
+        }
+        self.put(action, chord);
+        other
+    }
+
+    fn put(&mut self, action: &str, chord: &str) {
+        match HOTKEYS.iter().find(|h| h.0 == action) {
+            Some(h) if h.2 == chord => _ = self.hotkeys.remove(action),
+            Some(_) => _ = self.hotkeys.insert(action.into(), chord.into()),
+            None => {}
+        }
     }
 
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
@@ -185,6 +201,17 @@ mod tests {
         assert_eq!((c.key("model"), c.key("allow"), c.key("nope")), ("Ctrl+Shift+M", "Ctrl+Y", ""));
         assert!(parse("[hotkeys]\nbogus = \"Ctrl+B\"").hotkeys.is_empty(), "unknown actions are dropped");
         assert_eq!(parse("window = [1, 2, 3]").window, None, "a short window list is ignored");
+    }
+
+    #[test]
+    fn binding_a_taken_chord_swaps_and_defaults_are_not_stored() {
+        let mut c = Config::default();
+        assert_eq!(c.bind("allow", "Ctrl+N"), Some("deny"));
+        assert_eq!((c.key("allow"), c.key("deny")), ("Ctrl+N", "Ctrl+Y"));
+        assert_eq!(c.bind("allow", "Ctrl+Y"), Some("deny"));
+        assert!(c.hotkeys.is_empty(), "both are back on their defaults");
+        assert_eq!(c.bind("model", "Alt+J"), None);
+        assert_eq!(c.hotkeys.get("model").map(String::as_str), Some("Alt+J"));
     }
 
     #[test]

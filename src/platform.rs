@@ -1,9 +1,9 @@
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VkKeyScanW};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{
@@ -40,6 +40,7 @@ pub enum TrayEvent {
     Update,
     AutoUpdate,
     HoverTips,
+    Login,
     Checked { manual: bool, ok: bool },
     Downloaded(bool),
 }
@@ -56,7 +57,7 @@ const AUTO_UPDATE_ITEM: i32 = 7;
 const LOGIN: i32 = 8;
 const TIPS_ITEM: i32 = 9;
 const NOTIFY_ITEM: i32 = 10;
-pub const HOTKEY: &str = "Ctrl+Alt+N";
+static SHOW_KEY: Mutex<String> = Mutex::new(String::new());
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const TRAY_CLASS: &str = "NovaTray";
 
@@ -133,12 +134,12 @@ pub fn text_scale() -> f32 {
     percent.clamp(100, 225) as f32 / 100.0
 }
 
-fn launches_at_login() -> bool {
+pub fn launches_at_login() -> bool {
     let (key, value) = (wide(RUN_KEY), wide("Nova"));
     unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) == 0 }
 }
 
-fn toggle_launch_at_login() {
+pub fn toggle_launch_at_login() {
     let (key, value) = (wide(RUN_KEY), wide("Nova"));
     unsafe {
         if launches_at_login() {
@@ -268,7 +269,7 @@ pub fn send(e: TrayEvent) {
 unsafe fn menu(hwnd: HWND) {
     unsafe {
         let m = CreatePopupMenu();
-        AppendMenuW(m, MF_STRING, SHOW as usize, wide(&format!("Show Nova\t{HOTKEY}")).as_ptr());
+        AppendMenuW(m, MF_STRING, SHOW as usize, wide(&format!("Show Nova\t{}", SHOW_KEY.lock().map(|k| k.clone()).unwrap_or_default())).as_ptr());
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         let load = |on: &AtomicBool| on.load(Ordering::Relaxed);
         let toggles = [(load(&REDUCED), REDUCE, "Reduce motion"), (load(&ADAPTIVE), ADAPT, "Adaptive frame rate"), (load(&NOTIFY), NOTIFY_ITEM, "Notifications"), (load(&SOUND), SOUND_ITEM, "Alert sound"), (load(&TIPS), TIPS_ITEM, "Hover tooltips")];
@@ -297,7 +298,7 @@ unsafe fn menu(hwnd: HWND) {
             AUTO_UPDATE_ITEM => send(TrayEvent::AutoUpdate),
             TIPS_ITEM => send(TrayEvent::HoverTips),
             NOTIFY_ITEM => send(TrayEvent::Notifications),
-            LOGIN => toggle_launch_at_login(),
+            LOGIN => send(TrayEvent::Login),
             _ => {}
         }
     }
@@ -340,8 +341,21 @@ impl Tray {
                 return None;
             }
             add(hwnd);
-            RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'N' as u32);
             Some(Tray { hwnd })
+        }
+    }
+
+    pub fn set_hotkey(&self, chord: &str) -> bool {
+        let (mods, key) = chord.rsplit_once('+').unwrap_or(("", chord));
+        let held = [("Ctrl", MOD_CONTROL), ("Alt", MOD_ALT), ("Shift", MOD_SHIFT)];
+        let mods = held.iter().filter(|h| mods.split('+').any(|m| m == h.0)).fold(MOD_NOREPEAT, |all, h| all | h.1);
+        let vk = key.encode_utf16().next().map_or(-1, |c| unsafe { VkKeyScanW(c) });
+        if let Ok(mut shown) = SHOW_KEY.lock() {
+            *shown = chord.to_string();
+        }
+        unsafe {
+            UnregisterHotKey(self.hwnd, 1);
+            vk != -1 && RegisterHotKey(self.hwnd, 1, mods, (vk & 0xff) as u32) != 0
         }
     }
 

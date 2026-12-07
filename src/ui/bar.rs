@@ -2,7 +2,8 @@ use super::inspect::{self, Tip};
 use super::{CLOSE_HOVER, DIM, Font, GLOW, HOVER, Key, LINE, Menu, RED, Rect, STOP, Scroll, TEXT, Ui, ease};
 use accesskit::Role;
 use crate::agents::{Agent, Source, Store, Usage, Window};
-use crate::config::Config;
+use crate::config::{Config, HOTKEYS};
+use crate::platform::TrayEvent;
 use crate::scene::live::model_color;
 use glam::Vec2;
 use std::collections::HashMap;
@@ -19,6 +20,18 @@ const MODELS: &Choices = &[
 const EFFORTS: &Choices = &[("Low", "low"), ("Medium", "medium"), ("High", "high"), ("Extra high", "xhigh"), ("Max", "max")];
 const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept Edits", "acceptEdits"), ("Plan", "plan")];
 const FOLDER_ICON: &str = "\u{E8B7}";
+const GEAR: &str = "\u{E713}";
+const ON: [f32; 4] = [0.35, 0.55, 1.0, 0.85];
+const EDITING: [&str; 4] = ["Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X"];
+const TOGGLES: [(&str, TrayEvent); 7] = [
+    ("Reduce motion", TrayEvent::ReduceMotion),
+    ("Adaptive frame rate", TrayEvent::AdaptiveFrameRate),
+    ("Notifications", TrayEvent::Notifications),
+    ("Alert sound", TrayEvent::AlertSound),
+    ("Hover tooltips", TrayEvent::HoverTips),
+    ("Auto update", TrayEvent::AutoUpdate),
+    ("Launch at login", TrayEvent::Login),
+];
 const CHEVRON_UP: &str = "\u{E70E}";
 const CHEVRON_DOWN: &str = "\u{E70D}";
 const PROMPT_LINES: usize = 6;
@@ -60,6 +73,7 @@ pub enum Action {
     Send(String, String),
     Answer(String, bool),
     Change(String, Pick, String),
+    Tray(TrayEvent),
     Stop(String),
     ChooseFolder,
     Minimize,
@@ -96,11 +110,15 @@ pub struct Shell {
     queued: HashMap<String, String>,
     labels: Vec<(Rect, String)>,
     drop: Option<bool>,
+    binding: Option<&'static str>,
+    flash: Option<(&'static str, f32)>,
+    row: Option<usize>,
 }
 
 #[derive(Default)]
 struct Panel {
     aim: Option<String>,
+    settings: bool,
     input: usize,
     closing: bool,
     pinned: bool,
@@ -163,6 +181,14 @@ fn shortcut(ui: &mut Ui, c: &str) -> bool {
     found.map(|i| ui.input.keys.remove(i)).is_some()
 }
 
+fn item_key(i: usize) -> String {
+    match HOTKEYS.get(i) {
+        Some(h) => format!("hotkey:{}", h.0),
+        None if i == HOTKEYS.len() => "restore".into(),
+        None => format!("toggle:{}", i - HOTKEYS.len() - 1),
+    }
+}
+
 fn stoppable(v: &View, a: &Agent) -> bool {
     let mut root = a;
     while let Some(p) = root.parent.as_deref().and_then(|p| v.store.get(p)) {
@@ -192,6 +218,9 @@ impl Shell {
             queued: HashMap::new(),
             labels: Vec::new(),
             drop: None,
+            binding: None,
+            flash: None,
+            row: None,
         }
     }
 
@@ -213,7 +242,8 @@ impl Shell {
 
     pub fn focus_key(&self) -> Option<String> {
         if self.open {
-            return Some("prompt".into());
+            let settings = self.panels.last().is_some_and(|p| p.settings);
+            return Some(if settings { item_key(self.row.unwrap_or(0)) } else { "prompt".into() });
         }
         self.focus.map(|i| format!("bar:{i}"))
     }
@@ -226,11 +256,11 @@ impl Shell {
         self.panels.iter_mut().for_each(|p| p.closing |= !p.pinned);
     }
 
-    fn focus_on(&mut self, ui: &mut Ui, aim: Option<String>, text: &str) {
+    fn focus_on(&mut self, ui: &mut Ui, aim: Option<String>, text: &str, settings: bool) {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus) = (true, None, None, None);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
-        match self.panels.iter().position(|p| aim.is_some() && p.aim == aim) {
+        match self.panels.iter().position(|p| (aim.is_some() && p.aim == aim) || (settings && p.settings)) {
             Some(i) => {
                 let top = self.panels.remove(i);
                 self.panels.push(Panel { closing: false, ..top });
@@ -239,18 +269,28 @@ impl Shell {
                 let input = self.spare.pop().unwrap_or_else(|| ui.new_input());
                 ui.set_input(input, text);
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
-                self.panels.push(Panel { aim, input, offset: Vec2::splat(ui.px(28.0) * stacked), ..Panel::default() });
+                let grow = if settings { Vec2::new(-ui.px(200.0), ui.px(140.0)) } else { Vec2::ZERO };
+                self.panels.push(Panel { aim, input, settings, expanded: settings, grow, offset: Vec2::splat(ui.px(28.0) * stacked), ..Panel::default() });
             }
         }
         ui.input.pressed = false;
     }
 
     pub fn open_prompt(&mut self, ui: &mut Ui, text: &str) {
-        self.focus_on(ui, None, text);
+        self.focus_on(ui, None, text, false);
     }
 
     pub fn open_aimed(&mut self, ui: &mut Ui, id: String) {
-        self.focus_on(ui, Some(id), "");
+        self.focus_on(ui, Some(id), "", false);
+    }
+
+    fn toggle_settings(&mut self, ui: &mut Ui) {
+        if let Some(p) = self.panels.last_mut().filter(|p| p.settings && self.open) {
+            (p.closing, self.open) = (true, false);
+        } else {
+            self.row = None;
+            self.focus_on(ui, None, "", true);
+        }
     }
 
     fn raise(&mut self, c: Vec2, dismiss: bool) {
@@ -271,7 +311,7 @@ impl Shell {
         if let Some(c) = at {
             self.raise(c, false);
         }
-        let opened = !self.open;
+        let opened = !self.open || self.panels.last().is_some_and(|p| p.settings);
         if opened {
             self.open_prompt(ui, "");
         }
@@ -279,7 +319,7 @@ impl Shell {
     }
 
     pub fn drag_end(&mut self, dropped: bool) {
-        if let (Some(true), false, Some(p)) = (self.drop.take(), dropped, self.panels.last_mut().filter(|p| p.aim.is_none())) {
+        if let (Some(true), false, Some(p)) = (self.drop.take(), dropped, self.panels.last_mut().filter(|p| p.aim.is_none() && !p.settings)) {
             (p.closing, self.open) = (true, false);
         }
     }
@@ -290,7 +330,6 @@ impl Shell {
         }
     }
 
-    /// The model, effort or mode the bar shows and changes: the focused live agent's, else the default for new agents.
     fn setting(&self, what: Pick, target: Option<&Agent>) -> String {
         let c = &self.config;
         match (what, target) {
@@ -340,6 +379,26 @@ impl Shell {
         }
         self.open &= self.panels.last().is_some_and(|p| !p.closing);
         ui.cover = self.panels.iter().map(|p| p.rect).collect();
+        if !(self.open && self.panels.last().is_some_and(|p| p.settings)) {
+            self.binding = None;
+        }
+        if let Some(f) = &mut self.flash {
+            f.1 -= ui.dt * 1.5;
+        }
+        self.flash = self.flash.filter(|f| f.1 > 0.0);
+        if let Some(id) = self.binding {
+            let typed = ui.input.keys.iter().position(|k| matches!(k, Key::Shortcut(_))).map(|i| ui.input.keys.remove(i));
+            match typed {
+                Some(Key::Shortcut(chord)) if EDITING.contains(&chord.as_str()) => self.notice = Some(format!("{chord} stays for editing text")),
+                Some(Key::Shortcut(chord)) => {
+                    self.flash = self.config.bind(id, &chord).map(|other| (other, 1.0));
+                    self.config.save();
+                    self.binding = None;
+                }
+                _ if ui.key(NamedKey::Escape) => self.binding = None,
+                _ => {}
+            }
+        }
         let focus = if self.open { self.panels.last().and_then(|p| p.aim.as_deref()) } else { v.hover.map(|h| h.0) }.and_then(|id| v.store.get(id));
         let target = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
         let target = target.filter(|a| a.parent.is_none() && (v.live)(&a.id));
@@ -351,6 +410,9 @@ impl Shell {
         }
         if let (true, Some(a)) = (shortcut(ui, self.config.key("stop")), focus.filter(|a| stoppable(&v, a))) {
             action = Some(Action::Stop(a.id.clone()));
+        }
+        if shortcut(ui, self.config.key("settings")) {
+            self.toggle_settings(ui);
         }
         for (what, hotkey) in [(Pick::Model, "model"), (Pick::Effort, "effort"), (Pick::Mode, "mode")] {
             if shortcut(ui, self.config.key(hotkey)) {
@@ -506,7 +568,8 @@ impl Shell {
             .iter()
             .map(|(pick, text, _)| ui.measure(text, size, Font::Title) + pad * 2.0 + if *pick == Some(Pick::Folder) { icon } else { 0.0 })
             .collect();
-        let total = widths.iter().sum::<f32>() + gap * (segments.len() + 1) as f32;
+        let gear_w = ui.measure(GEAR, size, Font::Icon) + pad * 2.0;
+        let total = widths.iter().sum::<f32>() + gear_w + gap * (segments.len() + 2) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.panel(bar, ui.px(11.0), 1.0);
         if let Some(notice) = &self.notice {
@@ -558,6 +621,15 @@ impl Shell {
             ui.text_in(&text, Rect { x: tx, ..seg }, size, tone, Font::Title, None);
             x += w + gap;
         }
+        let gear = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
+        let key = self.config.key("settings").to_string();
+        if ui.button(gear) {
+            self.toggle_settings(ui);
+        }
+        let shown = self.panels.iter().any(|p| p.settings && !p.closing);
+        ui.text_in(GEAR, Rect { x: gear.x + pad, ..gear }, size, if shown { TEXT } else { DIM }, Font::Icon, None);
+        ui.hint(gear, &format!("Settings ({key})"));
+        ui.describe("gear", Role::Button, format!("Settings, {key}"), gear);
         self.bar_keys(ui, &segs, target);
     }
 
@@ -575,7 +647,7 @@ impl Shell {
         };
         let (r, e) = (p.rect, ui.px(6.0));
         let side = |v: f32, lo: f32, len: f32| if v < lo + e { -1.0 } else if v > lo + len - e { 1.0 } else { 0.0 };
-        let free = agent.is_some() && !p.closing && p.grab.is_none();
+        let free = (agent.is_some() || p.settings) && !p.closing && p.grab.is_none();
         let near = ui.input.cursor.filter(|c| free && r.contains(*c)).map_or(Vec2::ZERO, |c| Vec2::new(side(c.x, r.x, r.w), if p.expanded { side(c.y, r.y, r.h) } else { 0.0 }));
         match (p.resize, ui.input.cursor) {
             (Some((dir, from, grow, _)), Some(c)) if ui.input.down => p.grow = grow + dir * (c - from),
@@ -598,13 +670,15 @@ impl Shell {
         ease(&mut p.expand_t, if p.expanded { 1.0 } else { 0.0 }, 20.0, motion);
         ease(&mut p.tab_pos, p.tab as f32, 16.0, motion);
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(40.0));
-        let history = ((tabs + list) * p.expand_t).round();
+        let tab_row = if p.settings { 0.0 } else { tabs };
+        let history = ((tab_row + list) * p.expand_t).round();
         let stats = if agent.is_some() { ui.px(24.0) } else { 0.0 };
-        let above = head + stats + agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 });
-        let height = above + lines as f32 * line + pad * 2.0;
+        let body = if p.settings { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 }) };
+        let above = head + stats + body;
+        let height = above + if p.settings { ui.px(8.0) } else { lines as f32 * line + pad * 2.0 };
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), base_y - above);
         let mut at = home;
-        if agent.is_some() {
+        if agent.is_some() || p.settings {
             if let Some((dir, _, grow, offset)) = p.resize {
                 p.offset = offset + Vec2::new(dir.x * 0.5, dir.y.max(0.0)) * (fitted - fit(grow));
             }
@@ -636,8 +710,7 @@ impl Shell {
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
             let dot = ui.px(8.0);
             ui.fill(Rect::new(x, row.y + ((head - dot) * 0.5).round(), dot, dot), dot, model_color(&a.model).extend(1.0).to_array());
-            let chevron = Rect::new(x + inner_w - ui.px(30.0), row.y + ui.px(4.0), ui.px(30.0), head - ui.px(8.0));
-            let pin = Rect { x: chevron.x - ui.px(32.0), ..chevron };
+            let pin = self.header_buttons(ui, p, row, focused, "chat", "history");
             let status = inspect::status_icon(a.status);
             let mut right = pin.x - ui.px(10.0);
             if stoppable(v, a) {
@@ -660,27 +733,11 @@ impl Shell {
             ui.text_in(status, Rect { x: status_x, ..row }, small, inspect::status_color(a.status), Font::Icon, None);
             let state = a.status.label();
             ui.hint(Rect::new(status_x - ui.px(6.0), pin.y, right - status_x + ui.px(12.0), pin.h), &format!("{}{}", state[..1].to_uppercase(), &state[1..]));
-            let pin_key = self.config.key("pin");
-            if ui.button(pin) | (focused && shortcut(ui, pin_key)) {
-                p.pinned = !p.pinned;
-            }
-            ui.hint(pin, &format!("{} ({pin_key})", if p.pinned { "Unpin chat" } else { "Pin chat" }));
-            let node = ui.access.len();
-            ui.describe("pin", Role::Button, format!("{}, {pin_key}", if p.pinned { "Unpin this chat" } else { "Pin this chat so it stays open" }), pin);
-            ui.access[node].value = p.pinned.then(|| "pinned".into());
-            ui.text_in(if p.pinned { PINNED } else { PIN }, Rect { x: pin.x + ui.px(8.0), ..pin }, small, if p.pinned { super::YOU } else { DIM }, Font::Icon, None);
-            if ui.button(chevron) {
-                p.expanded = !p.expanded;
-            }
-            ui.describe("history", Role::Button, if p.expanded { "Hide history, Tab" } else { "Show history, Tab" }, chevron);
-            ui.hint(chevron, if p.expanded { "Hide history (Tab)" } else { "Show history (Tab)" });
             for (i, hotkey) in TAB_KEYS.iter().take(inspect::TABS.len()).enumerate() {
                 if focused && shortcut(ui, self.config.key(hotkey)) {
                     (p.expanded, p.tab, p.scroll) = (true, i, Scroll::default());
                 }
             }
-            let icon = if p.expanded { CHEVRON_DOWN } else { CHEVRON_UP };
-            ui.text_in(icon, Rect { x: chevron.x + ui.px(8.0), ..chevron }, small, DIM, Font::Icon, None);
 
             let mut y = row.y + head;
             if history > 1.0 {
@@ -717,6 +774,25 @@ impl Shell {
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             }
             inspect::stats(ui, a, Rect::new(x, input_y - stats, inner_w, stats));
+        } else if p.settings {
+            let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
+            let pin = self.header_buttons(ui, p, row, focused, "settings", "settings");
+            ui.text_in(GEAR, row, small, DIM, Font::Icon, None);
+            let title = Rect { x: x + ui.px(22.0), w: pin.x - x - ui.px(28.0), ..row };
+            ui.text_in("Settings", title, ui.px(14.0), TEXT, Font::Title, Some(title));
+            ui.describe("settings-title", Role::Label, "Settings", title);
+            p.handle = Rect { w: pin.x - x, ..row };
+            if focused && ui.key(NamedKey::Tab) {
+                p.expanded = !p.expanded;
+            }
+            if history > 1.0 {
+                action = self.settings(ui, p, Rect::new(x - ui.px(6.0), row.y + head, inner_w + ui.px(12.0), history), focused);
+            }
+            if focused && ui.key(NamedKey::Escape) {
+                (p.closing, self.open) = (true, false);
+            }
+            ui.alpha = 1.0;
+            return action;
         } else {
             let c = &self.config;
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
@@ -811,6 +887,134 @@ impl Shell {
             (Some(_), false) => {}
         }
         ui.alpha = 1.0;
+        action
+    }
+
+    fn header_buttons(&self, ui: &mut Ui, p: &mut Panel, row: Rect, focused: bool, noun: &str, body: &str) -> Rect {
+        let small = ui.px(13.0);
+        let chevron = Rect::new(row.x + row.w - ui.px(30.0), row.y + ui.px(4.0), ui.px(30.0), row.h - ui.px(8.0));
+        let pin = Rect { x: chevron.x - ui.px(32.0), ..chevron };
+        let pin_key = self.config.key("pin");
+        if ui.button(pin) | (focused && shortcut(ui, pin_key)) {
+            p.pinned = !p.pinned;
+        }
+        let (verb, long) = if p.pinned { ("Unpin", format!("Unpin this {noun}")) } else { ("Pin", format!("Pin this {noun} so it stays open")) };
+        ui.hint(pin, &format!("{verb} {noun} ({pin_key})"));
+        let node = ui.access.len();
+        ui.describe("pin", Role::Button, format!("{long}, {pin_key}"), pin);
+        ui.access[node].value = p.pinned.then(|| "pinned".into());
+        ui.text_in(if p.pinned { PINNED } else { PIN }, Rect { x: pin.x + ui.px(8.0), ..pin }, small, if p.pinned { super::YOU } else { DIM }, Font::Icon, None);
+        if ui.button(chevron) {
+            p.expanded = !p.expanded;
+        }
+        let fold = if p.expanded { "Hide" } else { "Show" };
+        ui.describe(body, Role::Button, format!("{fold} {body}, Tab"), chevron);
+        ui.hint(chevron, &format!("{fold} {body} (Tab)"));
+        ui.text_in(if p.expanded { CHEVRON_DOWN } else { CHEVRON_UP }, Rect { x: chevron.x + ui.px(8.0), ..chevron }, small, DIM, Font::Icon, None);
+        pin
+    }
+
+    fn toggled(&self, ui: &Ui, e: TrayEvent) -> bool {
+        let c = &self.config;
+        match e {
+            TrayEvent::ReduceMotion => ui.reduced,
+            TrayEvent::AdaptiveFrameRate => c.adaptive_frame_rate,
+            TrayEvent::Notifications => c.alert_permission || c.alert_finished,
+            TrayEvent::AlertSound => c.alert_sound,
+            TrayEvent::HoverTips => c.hover_tips,
+            TrayEvent::AutoUpdate => c.auto_update,
+            _ => crate::platform::launches_at_login(),
+        }
+    }
+
+    fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
+        let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
+        let items = HOTKEYS.len() + 1 + TOGGLES.len();
+        let top_of = |i: usize| (i + 1 + (i > HOTKEYS.len()) as usize) as f32 * row;
+        let keyed = focused && self.binding.is_none();
+        let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+        if step != 0 {
+            let i = self.row.map_or(0, |r| (r as i32 + step).clamp(0, items as i32 - 1) as usize);
+            self.row = Some(i);
+            let hi = if i == 0 { 0.0 } else { top_of(i) };
+            p.scroll.target = p.scroll.target.clamp((top_of(i) + row - view.h).min(hi), hi);
+        }
+        let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
+        let activate = keyed && (space || ui.key(NamedKey::Enter));
+        let y0 = ui.scroll_top(&mut p.scroll, view, (items + 2) as f32 * row);
+        for (i, heading) in [(0, "Hotkeys"), (HOTKEYS.len() + 1, "General")] {
+            let r = Rect::new(view.x + inset, y0 + top_of(i) - row, view.w, row);
+            ui.text_in(heading, r, small, DIM, Font::Title, Some(view));
+        }
+        let mut action = None;
+        for i in 0..items {
+            let r = Rect::new(view.x, y0 + top_of(i), view.w, row);
+            let shown = r.intersect(&view);
+            if shown.h < 1.0 {
+                continue;
+            }
+            let hit = ui.clicked(shown);
+            let picked = hit || (activate && self.row == Some(i));
+            if hit {
+                self.row = None;
+            }
+            let label = Rect { x: r.x + inset, w: r.w - inset * 2.0, ..r };
+            let node = ui.access.len();
+            if let Some(&(id, name, _)) = HOTKEYS.get(i) {
+                let capturing = self.binding == Some(id);
+                let chord = self.config.key(id).to_string();
+                if ui.hovered(shown) || capturing {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                if let Some(f) = self.flash.filter(|f| f.0 == id) {
+                    let lit = super::SELECTED;
+                    ui.fill(shown, ui.px(7.0), [lit[0], lit[1], lit[2], lit[3] * f.1]);
+                }
+                ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
+                let cap = if capturing { "Press keys" } else { chord.as_str() };
+                let cw = ui.measure(cap, small, Font::Text) + ui.px(16.0);
+                let key = Rect::new(label.x + label.w - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
+                ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
+                ui.text_in(cap, Rect { x: key.x + ui.px(8.0), ..key }, small, if capturing { super::YOU } else { TEXT }, Font::Text, Some(view));
+                ui.hint(shown, if capturing { "Press the new keys, Esc cancels" } else { "Click, then press the new keys" });
+                ui.describe(item_key(i), Role::Button, format!("{name}, {chord}"), shown);
+                ui.access[node].value = capturing.then(|| "press keys".into());
+                if picked {
+                    self.binding = if capturing { None } else { Some(id) };
+                }
+            } else if i == HOTKEYS.len() {
+                let changed = !self.config.hotkeys.is_empty();
+                if changed && ui.hovered(shown) {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                ui.text_in("Restore default hotkeys", label, size, if changed { TEXT } else { DIM }, Font::Text, Some(view));
+                ui.describe(item_key(i), Role::Button, if changed { "Restore default hotkeys" } else { "Hotkeys are at their defaults" }, shown);
+                if picked && changed {
+                    self.config.hotkeys.clear();
+                    self.config.save();
+                }
+            } else {
+                let (name, event) = TOGGLES[i - HOTKEYS.len() - 1];
+                let on = self.toggled(ui, event);
+                if ui.hovered(shown) {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
+                let (tw, th, knob) = (ui.px(30.0), ui.px(16.0), ui.px(12.0));
+                let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+                ui.fill(track.intersect(&view), th, if on { ON } else { super::KEY });
+                let kx = if on { track.x + tw - knob - ui.px(2.0) } else { track.x + ui.px(2.0) };
+                ui.fill(Rect::new(kx, track.y + ui.px(2.0), knob, knob).intersect(&view), knob, [1.0, 1.0, 1.0, if on { 1.0 } else { 0.6 }]);
+                ui.describe(item_key(i), Role::CheckBox, name, shown);
+                ui.access[node].value = Some(if on { "on" } else { "off" }.into());
+                if picked {
+                    action = Some(Action::Tray(event));
+                }
+            }
+            if focused && self.row == Some(i) {
+                ui.ring(shown, ui.px(7.0));
+            }
+        }
         action
     }
 
@@ -1112,5 +1316,54 @@ mod tests {
         assert_eq!(shell.config.mode, "manual", "changing an agent leaves the defaults alone");
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+P".into())], &store, false).is_none());
         assert_eq!(shell.config.mode, "acceptEdits", "a session Nova does not drive is read-only, so the key sets the default");
+    }
+
+    fn click(ui: &mut Ui, shell: &mut Shell, key: &str) -> Option<Action> {
+        let r = ui.access.iter().find(|a| a.key == key).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+        let action = frame(ui, shell, Vec::new());
+        ui.input.pressed = false;
+        action
+    }
+
+    #[test]
+    fn the_gear_opens_settings_where_a_row_rebinds_and_a_taken_chord_swaps() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        frame(&mut ui, &mut shell, Vec::new());
+        click(&mut ui, &mut shell, "gear");
+        assert!(shell.top().settings && shell.prompt_open());
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        click(&mut ui, &mut shell, "hotkey:allow");
+        assert_eq!(shell.binding, Some("allow"));
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+C".into())]);
+        assert_eq!(shell.binding, Some("allow"), "Ctrl+C stays for copying");
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+N".into())]);
+        assert_eq!((shell.config.key("allow"), shell.config.key("deny"), shell.binding), ("Ctrl+N", "Ctrl+Y", None));
+        for key in [NamedKey::ArrowDown, NamedKey::ArrowDown, NamedKey::Enter] {
+            frame(&mut ui, &mut shell, vec![Key::Named(key)]);
+        }
+        assert_eq!(shell.binding, Some("deny"), "arrows and Enter pick a row");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        assert!(shell.binding.is_none() && !shell.top().closing, "Escape cancels the capture before it closes the card");
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        assert!(shell.top().closing, "Ctrl+, closes it again");
+    }
+
+    #[test]
+    fn a_settings_toggle_asks_for_the_tray_change() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let card = shell.top().rect;
+        (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5)), -20.0);
+        (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let toggle = ui.access.iter().find(|a| a.key == "toggle:1").expect("the wheel scrolls down to the toggles");
+        assert_eq!(toggle.value.as_deref(), Some("on"), "adaptive frame rate starts on");
+        assert!(matches!(click(&mut ui, &mut shell, "toggle:1"), Some(Action::Tray(TrayEvent::AdaptiveFrameRate))));
+        shell.config.hotkeys.insert("model".into(), "Alt+J".into());
+        click(&mut ui, &mut shell, "restore");
+        assert!(shell.config.hotkeys.is_empty());
     }
 }

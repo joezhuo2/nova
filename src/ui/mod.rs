@@ -114,7 +114,6 @@ pub enum Key {
     Text(String),
 }
 
-/// Names a key pressed with modifiers the way hotkeys are written, such as `Ctrl+Y`, `Alt+M` or `Ctrl+Shift+P`.
 pub fn chord(mods: ModifiersState, key: &str) -> String {
     let held = [(mods.control_key(), "Ctrl+"), (mods.alt_key(), "Alt+"), (mods.shift_key(), "Shift+")];
     held.iter().filter(|h| h.0).map(|h| h.1).collect::<String>() + &key.to_uppercase()
@@ -562,6 +561,13 @@ impl Ui {
         s.target = (s.target + wheel * self.px(60.0)).clamp(0.0, over);
         ease(&mut s.pos, s.target, SCROLL_RATE, self.dt);
         if over == 0.0 { view.y } else { view.y + view.h - content + s.pos.min(over) }
+    }
+
+    pub fn scroll_top(&mut self, s: &mut Scroll, view: Rect, content: f32) -> f32 {
+        let wheel = if self.hovered(view) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
+        s.target = (s.target - wheel * self.px(60.0)).clamp(0.0, (content - view.h).max(0.0));
+        ease(&mut s.pos, s.target, SCROLL_RATE, self.dt);
+        view.y - s.pos.round()
     }
 
     pub fn text_in(&mut self, text: &str, row: Rect, size: f32, color: [u8; 4], font: Font, clip: Option<Rect>) -> f32 {

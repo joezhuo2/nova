@@ -162,6 +162,7 @@ struct State {
     store: Store,
     drivers: Vec<Driver>,
     probes: HashMap<String, PathBuf>,
+    show_key: String,
     watcher: Option<Watcher>,
     polled: Option<Instant>,
     lines: (Sender<Line>, Receiver<Line>),
@@ -514,6 +515,7 @@ impl State {
                 self.apply_settings();
                 self.window.request_redraw();
             }
+            TrayEvent::Login => platform::toggle_launch_at_login(),
             TrayEvent::ToastClicked => {
                 self.show();
                 if let Some(id) = self.toast_for.take().filter(|id| self.store.get(id).is_some()) {
@@ -946,6 +948,7 @@ impl State {
             Some(Action::Send(id, text)) => self.send(&id, &text),
             Some(Action::Answer(id, allow)) => self.answer(&id, allow),
             Some(Action::Change(id, what, value)) => self.change(&id, what, &value),
+            Some(Action::Tray(e)) => _ = self.tray_event(e),
             Some(Action::Stop(id)) => self.stop(&id),
             Some(Action::ChooseFolder) => self.choose_folder(),
             Some(Action::Minimize) => self.window.set_minimized(true),
@@ -955,6 +958,13 @@ impl State {
         }
         if let Some(folder) = self.shell.want.take() {
             self.probe(folder);
+        }
+        let show = self.shell.config.key("show");
+        if show != self.show_key {
+            if self.tray.as_ref().is_some_and(|t| !t.set_hotkey(show)) {
+                self.shell.notice = Some(format!("{show} is taken by another app, so it cannot show Nova"));
+            }
+            self.show_key = show.to_string();
         }
         self.show_cursor();
         let access = &mut self.access;
@@ -1035,6 +1045,7 @@ impl ApplicationHandler<UserEvent> for App {
             store: if self.args.demo { agents::demo::store() } else { Store::default() },
             drivers: Vec::new(),
             probes: HashMap::new(),
+            show_key: String::new(),
             watcher: (self.args.strands == 0 && !self.args.demo).then(|| Watcher::background(std::env::home_dir().expect("home directory").join(".claude"))),
             polled: None,
             lines: channel(),
