@@ -145,6 +145,7 @@ pub struct Shell {
     pub repos: crate::agents::git::Repos,
     git_menu: Option<(String, Rect, Menu)>,
     settings_tab: usize,
+    notes: HashMap<String, Vec<inspect::Note>>,
     settings_pill: f32,
     terms: HashMap<String, Result<crate::term::Term, String>>,
     files: HashMap<PathBuf, Vec<String>>,
@@ -227,6 +228,9 @@ struct Panel {
     thoughts: std::collections::HashSet<u64>,
     copied: Option<(u64, f32)>,
     images: Vec<PathBuf>,
+    comment_on: Option<(String, u32, char)>,
+    diff_file: Option<String>,
+    tree_scroll: Scroll,
 }
 
 fn label(choices: &Choices, id: &str) -> String {
@@ -394,6 +398,7 @@ impl Shell {
             repos: Default::default(),
             git_menu: None,
             settings_tab: 0,
+            notes: HashMap::new(),
             settings_pill: 0.0,
             terms: HashMap::new(),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
@@ -1315,6 +1320,21 @@ impl Shell {
                     let mode = if split { "Side by side" } else { "Unified" };
                     let w = ui.measure(mode, small, Font::Text) + ui.px(20.0);
                     let b = Rect::new(x + inner_w - w, y, w, tabs - ui.px(6.0)).intersect(&area);
+                    if let Some(notes) = self.notes.get(&a.id).filter(|n| !n.is_empty()) {
+                        let label = format!("Send {}", inspect::plural(notes.len(), "comment"));
+                        let sw = ui.measure(&label, small, Font::Text) + ui.px(20.0);
+                        let send = Rect { x: b.x - sw - ui.px(6.0), w: sw, ..b }.intersect(&area);
+                        ui.fill(send, ui.px(7.0), FROST);
+                        ui.text_in(&label, Rect { x: send.x + ui.px(10.0), ..send }, small, TEXT, Font::Text, Some(area));
+                        ui.hint(send, "Send the comments to the agent as feedback");
+                        ui.describe("send-comments", Role::Button, label.clone(), send);
+                        if ui.clicked(send) {
+                            let rel = |path: &str| Path::new(path).strip_prefix(&a.folder).map_or(path.to_string(), |r| r.display().to_string());
+                            let lines: Vec<String> = notes.iter().map(|n| format!("- `{}` {}line {}: {}", rel(&n.path), if n.sign == '-' { "removed " } else { "" }, n.line, n.text)).collect();
+                            action = Some(Action::Send(a.id.clone(), format!("Review comments on your changes:\n{}\n\nPlease address each one.", lines.join("\n"))));
+                            self.notes.remove(&a.id);
+                        }
+                    }
                     if ui.button(b) {
                         self.config.diff_split = !split;
                         self.config.save();
@@ -1329,13 +1349,36 @@ impl Shell {
                 ui.alpha = p.open_t * (1.0 - slide.abs().min(1.0));
                 if p.tab == 3 {
                     let pending = self.review.as_ref().filter(|r| a.pending_permission.as_ref().is_some_and(|q| q.request_id == r.request));
-                    let (files, accepted): (Vec<(&str, &[Hunk])>, _) = match pending {
-                        Some(r) => (vec![(r.path.as_str(), r.hunks.as_slice())], Some(r.accepted.as_slice())),
-                        None => (a.diffs.iter().map(|d| (d.path.as_str(), d.hunks.as_slice())).collect(), None),
+                    let (files, accepted, area): (Vec<(&str, &[Hunk])>, _, _) = match pending {
+                        Some(r) => (vec![(r.path.as_str(), r.hunks.as_slice())], Some(r.accepted.as_slice()), view),
+                        None => {
+                            let mut all: Vec<(&str, &[Hunk])> = a.diffs.iter().map(|d| (d.path.as_str(), d.hunks.as_slice())).collect();
+                            all.sort_by_key(|d| d.0);
+                            if p.diff_file.as_deref().is_some_and(|f| !all.iter().any(|d| d.0 == f)) {
+                                p.diff_file = None;
+                            }
+                            let tree_w = (view.w * 0.28).clamp(ui.px(150.0), ui.px(240.0));
+                            if all.is_empty() || view.w < ui.px(480.0) {
+                                (all, None, view)
+                            } else {
+                                let tree = Rect { x: view.x + slide * ui.px(28.0), w: tree_w, ..view };
+                                if let Some(file) = inspect::file_tree(ui, &all, &a.folder, p.diff_file.as_deref(), &mut p.tree_scroll, tree) {
+                                    (p.diff_file, p.scroll) = (file, Scroll::default());
+                                }
+                                let shown = all.into_iter().filter(|d| p.diff_file.as_deref().is_none_or(|f| f == d.0)).collect();
+                                (shown, None, Rect { x: view.x + tree_w + ui.px(6.0), w: view.w - tree_w - ui.px(6.0), ..view })
+                            }
+                        }
                     };
-                    let picked = inspect::diffs(ui, &files, &a.folder, accepted, self.config.diff_split, &mut p.scroll, view, slide * ui.px(28.0));
-                    if let (Some((k, on)), Some(r)) = (picked, &mut self.review) {
-                        r.accepted[k] = on;
+                    let notes = self.notes.get(&a.id).map_or(&[][..], Vec::as_slice);
+                    match inspect::diffs(ui, &files, &a.folder, accepted, self.config.diff_split, notes, &mut p.scroll, area, slide * ui.px(28.0)) {
+                        Some(inspect::DiffPick::Hunk(k, on)) => {
+                            if let Some(r) = &mut self.review {
+                                r.accepted[k] = on;
+                            }
+                        }
+                        Some(inspect::DiffPick::Line(path, line, sign)) => p.comment_on = Some((path, line, sign)),
+                        None => {}
                     }
                 } else if p.tab == TERMINAL_TAB {
                     self.terminal(ui, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, &mut p.scroll);
@@ -1529,7 +1572,15 @@ impl Shell {
                 }
             }
             let running = agent.filter(|a| stoppable(v, a));
-            if let Some(a) = running.filter(|_| ui.key(NamedKey::Escape)) {
+            let comment = p.comment_on.clone().filter(|_| !text.trim().is_empty() && !ui.input.mods.shift_key());
+            if p.comment_on.is_some() && ui.key(NamedKey::Escape) {
+                p.comment_on = None;
+            } else if let Some((path, line, sign)) = comment.filter(|_| ui.key(NamedKey::Enter)) {
+                let id = agent.map_or(String::new(), |a| a.id.clone());
+                self.notes.entry(id).or_default().push(inspect::Note { path, line, sign, text: text.trim().to_string() });
+                ui.set_input(p.input, "");
+                p.comment_on = None;
+            } else if let Some(a) = running.filter(|_| ui.key(NamedKey::Escape)) {
                 action = Some(Action::Stop(a.id.clone()));
             } else if ui.key(NamedKey::Escape) {
                 (p.closing, self.open) = (true, false);
@@ -1605,7 +1656,11 @@ impl Shell {
             let half = (pad * 0.5).round();
             ui.dashed(Rect::new(inner.x - half, inner.y - half, inner.w + half * 2.0, lines as f32 * line + half * 2.0));
         }
-        let hint = queued.as_deref().or(blocked).unwrap_or(match agent {
+        let commenting = p.comment_on.as_ref().map(|(path, line, _)| {
+            let name = Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned());
+            format!("Comment on {name} line {line}, Enter adds it, Esc cancels")
+        });
+        let hint = queued.as_deref().or(blocked).or(commenting.as_deref()).unwrap_or(match agent {
             _ if dropping => "Drop the files to add them to this message",
             Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "ExitPlanMode") => "Feedback for Keep planning, Enter sends it",
             Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion") => "Type another answer, Enter picks it",

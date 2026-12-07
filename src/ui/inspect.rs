@@ -10,6 +10,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 pub const TABS: [&str; 5] = ["Messages", "Tool calls", "Files", "Diff", "Terminal"];
+const FOLDER_GLYPH: &str = "\u{E8B7}";
+const COMMENT: &str = "\u{E90A}";
 const EMPTY: [&str; 4] = ["No messages yet", "No tool calls yet", "No files changed", "No edits yet"];
 const ADD_BG: [f32; 4] = [0.35, 0.55, 1.0, 0.13];
 const DEL_BG: [f32; 4] = [1.0, 0.55, 0.35, 0.13];
@@ -326,6 +328,19 @@ enum Row<'a> {
     File(String),
     Head(usize, &'a Hunk),
     Line(usize, Side<'a>, Side<'a>),
+    Note(String),
+}
+
+pub enum DiffPick {
+    Hunk(usize, bool),
+    Line(String, u32, char),
+}
+
+pub struct Note {
+    pub path: String,
+    pub line: u32,
+    pub sign: char,
+    pub text: String,
 }
 
 fn pair<'a>(rows: &mut Vec<Row<'a>>, k: usize, dels: &mut Vec<Side<'a>>, adds: &mut Vec<Side<'a>>, split: bool) {
@@ -339,7 +354,7 @@ fn pair<'a>(rows: &mut Vec<Row<'a>>, k: usize, dels: &mut Vec<Side<'a>>, adds: &
     adds.clear();
 }
 
-pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Option<&[bool]>, split: bool, scroll: &mut Scroll, card: Rect, shift: f32) -> Option<(usize, bool)> {
+pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Option<&[bool]>, split: bool, notes: &[Note], scroll: &mut Scroll, card: Rect, shift: f32) -> Option<DiffPick> {
     let size = ui.px(12.0);
     let lh = (size * LINE).round() + ui.px(2.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
@@ -350,9 +365,12 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
         return None;
     }
     let mut rows = Vec::new();
+    let mut owner = Vec::new();
     let mut k = 0;
-    for (path, hunks) in files {
-        rows.push(Row::File(Path::new(path).strip_prefix(folder).map_or(path.to_string(), |p| p.display().to_string())));
+    for (f, (path, hunks)) in files.iter().enumerate() {
+        if f == 0 || files[f - 1].0 != *path {
+            rows.push(Row::File(Path::new(path).strip_prefix(folder).map_or(path.to_string(), |p| p.display().to_string())));
+        }
         for h in hunks.iter() {
             rows.push(Row::Head(k, h));
             let (mut o, mut n, mut dels, mut adds) = (h.old_start, h.new_start, Vec::new(), Vec::new());
@@ -377,7 +395,23 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
             pair(&mut rows, k, &mut dels, &mut adds, split);
             k += 1;
         }
+        owner.resize(rows.len(), f);
     }
+    let mut placed = Vec::with_capacity(rows.len());
+    let mut whose = Vec::with_capacity(rows.len());
+    for (row, f) in rows.into_iter().zip(owner) {
+        let said: Vec<String> = match &row {
+            Row::Line(_, l, r) => [l, r].into_iter().flatten().flat_map(|&(sign, _, no)| notes.iter().filter(move |n| n.path == files[f].0 && n.line == no && n.sign == sign)).map(|n| n.text.clone()).collect(),
+            _ => Vec::new(),
+        };
+        placed.push(row);
+        whose.push(f);
+        for text in said {
+            placed.push(Row::Note(text));
+            whose.push(f);
+        }
+    }
+    let rows = placed;
     let mut y = ui.scroll_top(scroll, view, rows.len() as f32 * lh);
     let (x, number, gap) = (view.x + shift, ui.measure("0000", size, Font::Mono), ui.px(8.0));
     let mut picked = None;
@@ -407,7 +441,7 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
                     ui.describe(format!("hunk:{k}:{}", label.to_lowercase()), accesskit::Role::Button, format!("{label} change {}", k + 1), b);
                     ui.access[node].value = chosen.then(|| "selected".into());
                     if ui.clicked(b) && !chosen {
-                        picked = Some((*k, value));
+                        picked = Some(DiffPick::Hunk(*k, value));
                     }
                 }
             }
@@ -423,6 +457,13 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
                         '-' => ui.fill(clip, 0.0, DEL_BG),
                         _ => {}
                     }
+                    if accepted.is_none() && ui.hovered(clip) {
+                        ui.fill(clip, 0.0, HOVER);
+                        ui.hint(clip, "Click to comment on this line");
+                        if ui.clicked(clip) {
+                            picked = Some(DiffPick::Line(files[whose[i]].0.to_string(), *no, *sign));
+                        }
+                    }
                     ui.text_in(&no.to_string(), cell, size, DIM, Font::Mono, Some(clip));
                     let mark = match sign {
                         '+' => ADDED,
@@ -435,6 +476,63 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
                     ui.text_in(&shown, Rect { x: tx + gap * 1.5, ..cell }, size, if dim { DIM } else { TEXT }, Font::Mono, Some(clip));
                 }
             }
+            Row::Note(text) => {
+                let clip = r.intersect(&view);
+                ui.fill(clip, ui.px(4.0), [1.0, 0.72, 0.3, 0.12]);
+                let at = Rect { x: r.x + number + gap, ..r };
+                ui.text_in(COMMENT, at, size, AMBER, Font::Icon, Some(clip));
+                ui.text_in(text, Rect { x: at.x + ui.px(20.0), ..r }, size, TEXT, Font::Text, Some(clip));
+                ui.describe(format!("note:{i}"), accesskit::Role::Comment, text.clone(), clip);
+            }
+        }
+    }
+    picked
+}
+
+pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, selected: Option<&str>, scroll: &mut Scroll, card: Rect) -> Option<Option<String>> {
+    let (size, pad) = (ui.px(12.5), ui.px(8.0));
+    let lh = (size * LINE).round() + ui.px(6.0);
+    ui.fill(card, ui.px(8.0), BUBBLE);
+    let view = Rect::new(card.x + pad, card.y + pad, card.w - pad * 2.0, (card.h - pad * 2.0).max(0.0));
+    let mut paths: Vec<&str> = files.iter().map(|f| f.0).collect();
+    paths.dedup();
+    let mut rows: Vec<(Option<&str>, String, f32, bool)> = vec![(None, format!("All files ({})", paths.len()), 0.0, false)];
+    let mut last = None;
+    for path in paths {
+        let rel = Path::new(path).strip_prefix(folder).unwrap_or(Path::new(path));
+        let dir = rel.parent().map(|d| d.display().to_string()).unwrap_or_default();
+        if !dir.is_empty() && last.as_ref() != Some(&dir) {
+            rows.push((None, dir.clone(), 0.0, true));
+        }
+        let indent = if dir.is_empty() { 0.0 } else { ui.px(14.0) };
+        last = Some(dir);
+        rows.push((Some(path), rel.file_name().map_or(path.to_string(), |n| n.to_string_lossy().into_owned()), indent, false));
+    }
+    let mut y = ui.scroll_top(scroll, view, rows.len() as f32 * lh);
+    let mut picked = None;
+    for (i, (path, label, indent, dir)) in rows.iter().enumerate() {
+        let r = Rect::new(view.x, y, view.w, lh);
+        y += lh;
+        let shown = r.intersect(&view);
+        if shown.h < 1.0 {
+            continue;
+        }
+        let at = Rect { x: r.x + ui.px(6.0) + indent, w: r.w - ui.px(12.0) - indent, ..r };
+        if *dir {
+            ui.text_in(FOLDER_GLYPH, at, size, DIM, Font::Icon, Some(shown));
+            ui.text_in(label, Rect { x: at.x + ui.px(20.0), ..at }, size, DIM, Font::Text, Some(shown));
+            continue;
+        }
+        let chosen = *path == selected;
+        if chosen || ui.hovered(shown) {
+            ui.fill(shown, ui.px(6.0), HOVER);
+        }
+        ui.text_in(label, at, size, if chosen { TEXT } else { DIM }, Font::Text, Some(shown));
+        let node = ui.access.len();
+        ui.describe(format!("tree:{i}"), accesskit::Role::TreeItem, label.clone(), shown);
+        ui.access[node].value = chosen.then(|| "selected".into());
+        if ui.clicked(shown) && !chosen {
+            picked = Some(path.map(String::from));
         }
     }
     picked
