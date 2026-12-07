@@ -400,7 +400,7 @@ fn take_images(text: &str) -> (String, Vec<PathBuf>) {
             i += c.len_utf8();
             continue;
         }
-        let (token, inner, end) = match (c, text[i + 1..].find('"')) {
+        let (token, inner, end) = match (c, text[i + c.len_utf8()..].find('"')) {
             ('"', Some(j)) => (&text[i..i + j + 2], &text[i + 1..i + 1 + j], i + j + 2),
             _ => {
                 let end = text[i..].find(char::is_whitespace).map_or(text.len(), |j| i + j);
@@ -3392,6 +3392,12 @@ mod tests {
         assert_eq!(found, [shot.clone()]);
         assert_eq!(attach("fix it", &found), format!("fix it \"{}\"", shot.display()), "paths go back into the prompt when it is sent");
         _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn words_starting_with_wide_characters_pass_through() {
+        let text = "ok 😀 “quoted” 日本 \"open";
+        assert_eq!(take_images(text), (text.to_string(), Vec::new()));
     }
 
     #[test]
