@@ -161,13 +161,18 @@ Get the latest installer from
 | Open a strand | Click it, or Tab to select and Enter |
 | Cycle strands | `Tab` and `Shift+Tab` |
 | Expand the bar | Chevron, or `Tab` |
-| Messages, Tool calls, Files | `Ctrl+1`, `Ctrl+2`, `Ctrl+3` |
+| Messages, Tool calls, Files, Diff, Terminal | `Ctrl+1` to `Ctrl+5` |
+| Next or previous tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
 | Send | `Enter` |
 | Pin or unpin the chat | `Ctrl+P` |
 | Close the chat | `Esc`, or click outside it unless it is pinned |
 | Allow a permission | `Ctrl+Y` |
 | Deny a permission | `Ctrl+N` |
 | Stop a working agent | `Ctrl+.` |
+| Export the chat's transcript | `Ctrl+E` |
+| Session list | `Ctrl+B` |
+| Background tasks | `Ctrl+J` |
+| Settings | `Ctrl+,` |
 | Move the window | Drag the top strip, away from strands |
 | Show or hide Nova | `Ctrl+Alt+N`, from any app |
 

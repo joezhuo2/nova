@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.0] - 2026-12-07
+
+- Rewind: hover a message you sent to fork the chat from before it, with or without restoring the files changed since.
+- Settings has Accounts: Claude logins, API keys kept in Windows Credential Manager, and Bedrock and Vertex profiles. New agents use the account you pick.
+- A Claude settings card edits settings.json at user, project and local level: model, effort, permission mode, allow, ask and deny rules, and environment variables.
+- The Diff tab can show session edits, the working tree, a branch or a commit, and can search its files. Runs of unmodified lines fold away; open one to read it and click again to fold it. Unified or Side by side is its own dropdown.
+- Usage on the bar is two rings, the 5-hour window inside and the week outside. Each turns yellow, orange and red as it fills; hover for every limit, Fable usage and credits.
+- A permission request reads "Tool | description" with the command or path on its own line.
+- The card header's ⋯ menu holds git, Fix CI, the terminal, Claude settings and export. `Ctrl+E` exports the focused chat.
+- Settings can turn off the empty scene hint, take the fade time as typed minutes (0 never fades) and limit how many strands show (0 for no limit).
+- New hotkeys: `Ctrl+Tab` and `Ctrl+Shift+Tab` change tabs, `Ctrl+J` opens background tasks, `Alt+H` turns hover tooltips on or off.
+- An empty scene says "Type to start an agent" under the nucleus.
+- Thinking rows open from a labelled button and shimmer while Claude is thinking.
+- Menus and folds share one timing. Menus show each row's description and hide the text under them, and tooltips show at once as you move between controls.
+- Sessions, export and rewind find sessions in every Claude config folder, each account's included.
+- The sessions list starts at the top and has a Back to top button. Tool names in the Tool calls tab are frost blue, and lists sit on more frost so strands no longer smear behind text.
+- Fixed: setting the fade to Never no longer hangs Nova, the sign-in button clears once you sign in, and the session list button sits in the bar.
+
 ## [0.1.8] - 2026-12-07
 
 - A session list opens beside the bar with `Ctrl+B`, where you can search and sort every session.
