@@ -9,7 +9,7 @@ pub mod render;
 mod sessions;
 
 use glam::Vec2;
-use glyphon::{Attrs, Buffer, Color, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache, TextArea, TextBounds};
+use glyphon::{Attrs, Buffer, Color, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache, TextArea, TextBounds, Weight};
 use input::TextInput;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -49,24 +49,39 @@ const SCROLL_RATE: f32 = 5.0;
 pub const LINE: f32 = 1.3;
 const MENU_ROWS: usize = 8;
 
+const FONTS: [&[u8]; 3] = [
+    include_bytes!("../../assets/fonts/OpenSans.ttf"),
+    include_bytes!("../../assets/fonts/OpenSans-Italic.ttf"),
+    include_bytes!("../../assets/fonts/Lora.ttf"),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Font {
     Text,
+    Label,
     Title,
     Icon,
     Mono,
 }
 
 pub fn attrs(font: Font) -> Attrs<'static> {
-    Attrs::new().family(Family::Name(match font {
-        // shortcut: Noto fonts installed with Windows stand in for Open Sans and Lora, bundle those to match exactly
-        Font::Text => "Noto Sans",
-        Font::Title => "Noto Serif",
+    let a = Attrs::new().family(Family::Name(match font {
+        Font::Text | Font::Label => "Open Sans",
+        Font::Title => "Lora",
         // shortcut: Windows 11 system icon font, bundle Phosphor when other platforms are built
         Font::Icon => "Segoe Fluent Icons",
         // shortcut: Windows 11 terminal font, the default font stands in where it is missing
         Font::Mono => "Cascadia Mono",
-    }))
+    }));
+    if font == Font::Label { a.weight(Weight::MEDIUM) } else { a }
+}
+
+fn fonts() -> FontSystem {
+    let mut fonts = FontSystem::new();
+    for data in FONTS {
+        fonts.db_mut().load_font_source(glyphon::fontdb::Source::Binary(std::sync::Arc::new(data)));
+    }
+    fonts
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -326,7 +341,7 @@ impl Ui {
             typed_at: 0.0,
             selection: None,
             grid: None,
-            fonts: FontSystem::new(),
+            fonts: fonts(),
             swash: SwashCache::new(),
             cache: HashMap::new(),
             quads: Vec::new(),
@@ -972,4 +987,15 @@ mod tests {
         assert!(many >= one * 3.0, "{one} vs {many}");
     }
 
+    #[test]
+    fn bundled_fonts_load_with_even_digits_and_a_medium_label() {
+        let mut ui = Ui::new();
+        for family in ["Open Sans", "Lora"] {
+            assert!(ui.fonts.db().faces().any(|f| f.families.iter().any(|(n, _)| n == family)), "{family} is bundled");
+        }
+        let (ones, zeros) = (ui.measure("1111", 14.0, Font::Text), ui.measure("0000", 14.0, Font::Text));
+        assert!((ones - zeros).abs() < 0.5, "digits share one width: {ones} vs {zeros}");
+        let (label, text) = (ui.measure("Messages", 14.0, Font::Label), ui.measure("Messages", 14.0, Font::Text));
+        assert!(label > text, "medium sets wider than regular: {label} vs {text}");
+    }
 }
