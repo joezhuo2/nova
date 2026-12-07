@@ -739,7 +739,6 @@ impl Ui {
         self.origin.y
     }
 
-    /// A thin thumb just right of `view` while its list scrolls, sized and placed by what is in view.
     pub fn scroll_cue(&mut self, pos: f32, content: f32, view: Rect) {
         let over = content - view.h;
         if over < 1.0 || view.h < 1.0 {
@@ -748,6 +747,24 @@ impl Ui {
         let h = (view.h * view.h / content).max(self.px(24.0)).min(view.h);
         let y = view.y + (view.h - h) * (pos / over).clamp(0.0, 1.0);
         self.fill(Rect::new(view.x + view.w + self.px(2.0), y, self.px(3.0), h), self.px(1.5), [1.0, 1.0, 1.0, 0.1]);
+    }
+
+    pub fn fit(&mut self, text: &str, size: f32, font: Font, room: f32) -> String {
+        if self.measure(text, size, font) <= room {
+            return text.into();
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let cut = |n: usize| chars[..n].iter().collect::<String>().trim_end().to_string() + "…";
+        let (mut lo, mut hi) = (0, chars.len());
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if self.measure(&cut(mid), size, font) <= room {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        cut(lo)
     }
 
     pub fn text_in(&mut self, text: &str, row: Rect, size: f32, color: [u8; 4], font: Font, clip: Option<Rect>) -> f32 {
@@ -786,13 +803,16 @@ impl Ui {
     /// A closing menu shrinks back to its anchor and takes no input; drop it once `Menu::done`.
     pub fn menu(&mut self, m: &mut Menu, anchor: Rect, above: bool, width: f32, items: &[String]) -> Option<usize> {
         let (row, pad, size) = (self.px(30.0), self.px(6.0), self.px(13.0));
-        let mut need: f32 = 0.0;
+        let (mut col, mut need): (f32, f32) = (0.0, 0.0);
         for item in items {
             let (name, about) = item.split_once('\t').unwrap_or((item, ""));
-            let about = if about.is_empty() { 0.0 } else { self.px(12.0) + self.measure(about, size, Font::Text) };
-            need = need.max(self.measure(name, size, code(name)) + about);
+            col = col.max(self.measure(name, size, code(name)));
+            if !about.is_empty() {
+                need = need.max(self.px(12.0) + self.measure(about, size, Font::Text));
+            }
         }
-        let width = width.max((need + self.px(20.0) + pad * 2.0).min(self.px(560.0))).min(self.size.x - pad * 2.0);
+        let width = width.max((col + need + self.px(20.0) + pad * 2.0).min(self.px(560.0))).min(self.size.x - pad * 2.0);
+        let col = col.min(width * 0.4);
         let room = if above { anchor.y - self.px(CAPTION) } else { self.size.y - anchor.y - anchor.h } - self.px(8.0) - pad * 3.0;
         let shown = items.len().min(MENU_ROWS).min((room / row).max(1.0) as usize);
         let full = shown as f32 * row + pad * 2.0;
@@ -863,9 +883,10 @@ impl Ui {
                 end += self.px(8.0) + self.text_in(icon, Rect { x: end + self.px(8.0), ..r }, size, alpha(AMBER), Font::Icon, Some(visible));
             }
             if !about.is_empty() {
-                let x = end + self.px(12.0);
-                let w = self.text_in(about, Rect { x, ..r }, size, alpha(if i == m.sel { DIM } else { FAINT }), Font::Text, Some(visible));
-                if live && x + w > visible.x + visible.w {
+                let x = end.max(label.x + col) + self.px(12.0);
+                let shown = self.fit(about, size, Font::Text, r.x + r.w - self.px(10.0) - x);
+                self.text_in(&shown, Rect { x, ..r }, size, alpha(if i == m.sel { DIM } else { FAINT }), Font::Text, Some(visible));
+                if live && shown != about {
                     self.hint(visible, about);
                 }
             }
