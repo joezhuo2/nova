@@ -549,8 +549,18 @@ fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&
     }
     ui.fill(head, ui.px(7.0), HOVER);
     ui.text_in(FIND, Rect { x: head.x + pad, ..head }, size, DIM, Font::Icon, Some(head));
-    let field = Rect::new(head.x + pad * 2.0 + iw, head.y + ((row - (size * LINE).round()) * 0.5).round(), head.w - pad * 3.0 - iw, (size * LINE).round());
+    let field = Rect::new(head.x + pad * 2.0 + iw, head.y + ((row - (size * LINE).round()) * 0.5).round(), head.w - pad * 2.0 - iw - row, (size * LINE).round());
     ui.input_field(input, field, size);
+    if !query.is_empty() {
+        let clear = Rect::new(head.x + head.w - row, head.y, row, row);
+        if ui.button(clear) {
+            ui.set_input(input, "");
+        }
+        let w = ui.measure(CROSS, size, Font::Icon);
+        ui.text_in(CROSS, Rect { x: (clear.x + (row - w) * 0.5).round(), ..clear }, size, DIM, Font::Icon, Some(head));
+        ui.hint(clear, "Clear the search");
+        ui.describe("find-clear", Role::Button, "Clear the search", clear);
+    }
     if query.is_empty() {
         ui.text_in("Search files", Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Text, Some(head));
     }
@@ -1202,6 +1212,10 @@ impl Shell {
         let (cw, lh) = (ui.measure("M", size, Font::Mono).max(1.0), (size * LINE).round());
         ui.fill(view, ui.px(8.0), super::BUBBLE);
         let mut view = Rect::new(view.x + ui.px(4.0), view.y + ui.px(8.0), view.w - ui.px(8.0), (view.h - ui.px(16.0)).max(0.0));
+        if self.repos.demo.is_some() {
+            ui.text_in("The demo starts no shell", Rect { x: view.x + pad, h: lh, ..view }, size, DIM, Font::Text, Some(view));
+            return;
+        }
         if !a.folder.is_dir() {
             let name = a.folder.file_name().map_or(a.folder.display().to_string(), |n| n.to_string_lossy().into_owned());
             let cwd = std::env::current_dir().map_or(String::new(), |d| d.display().to_string());
@@ -1212,10 +1226,6 @@ impl Shell {
         let restart = focused && self.terms.get(&a.id).is_some_and(|t| t.as_ref().is_ok_and(|t| !t.alive()) || t.is_err()) && ui.key(NamedKey::Enter);
         if restart {
             self.terms.remove(&a.id);
-        if self.repos.demo.is_some() {
-            ui.text_in("The demo starts no shell", Rect { x: view.x + pad, h: lh, ..view }, size, DIM, Font::Text, Some(view));
-            return;
-        }
         }
         let entry = self.terms.entry(a.id.clone()).or_insert_with(|| if cfg!(test) { Err("no terminal in tests".into()) } else { crate::term::Term::spawn(&a.folder, cols, rows).map_err(|e| e.to_string()) });
         let t = match entry {
@@ -1764,6 +1774,7 @@ impl Shell {
             .collect();
         let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
+        ui.floor = bar.y;
         ui.panel(bar, ui.px(11.0), 1.0);
         if self.notice.as_ref().is_some_and(|n| *n != self.notice_at.0) {
             self.notice_at = (self.notice.clone().unwrap_or_default(), ui.time);
@@ -1778,7 +1789,6 @@ impl Shell {
             let iw = ui.measure(icon, size, Font::Icon) + ui.px(8.0);
             let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
             let uw = if undo { ui.measure("Undo", size, Font::Label) + ui.px(16.0) } else { 0.0 };
-        ui.floor = bar.y;
             let w = ui.measure(&notice, size, Font::Text) + iw;
             let at = Rect::new(((ui.size.x - w - uw) * 0.5).round(), bar.y - ui.px(28.0), w, (size * LINE).round());
             let a = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * fade) as u8];
