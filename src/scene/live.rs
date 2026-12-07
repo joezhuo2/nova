@@ -3,7 +3,7 @@ use super::{Rng, Scene, srgb};
 use crate::agents::{Agent, Status, Store};
 use glam::Vec3;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -46,19 +46,36 @@ fn hash_of<T: Hash + ?Sized>(v: &T) -> u64 {
     h.finish()
 }
 
-pub fn model_color(model: &str) -> Vec3 {
+pub const MODEL_COLORS: [(&str, &str, u32); 5] = [
+    ("fable", "Fable strands", 0xFFD36B),
+    ("opus", "Opus strands", 0xFF8A3C),
+    ("sonnet", "Sonnet strands", 0x9CC4FF),
+    ("haiku", "Haiku strands", 0xEAF4FF),
+    ("other", "Other model strands", 0x8A8F98),
+];
+
+static CHOSEN: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+
+pub fn set_model_colors(chosen: &BTreeMap<String, u32>) {
+    for (slot, (key, _, _)) in CHOSEN.iter().zip(MODEL_COLORS) {
+        slot.store(chosen.get(key).copied().unwrap_or(0), Ordering::Relaxed);
+    }
+}
+
+pub fn family(model: &str) -> usize {
     let m = model.to_lowercase();
-    srgb(if m.contains("fable") {
-        0xFFD36B
-    } else if m.contains("opus") {
-        0xFF8A3C
-    } else if m.contains("sonnet") {
-        0x9CC4FF
-    } else if m.contains("haiku") {
-        0xEAF4FF
-    } else {
-        0x8A8F98
-    })
+    MODEL_COLORS[..4].iter().position(|f| m.contains(f.0)).unwrap_or(4)
+}
+
+pub fn family_rgb(i: usize) -> u32 {
+    match CHOSEN[i].load(Ordering::Relaxed) {
+        0 => MODEL_COLORS[i].2,
+        c => c,
+    }
+}
+
+pub fn model_color(model: &str) -> Vec3 {
+    srgb(family_rgb(family(model)))
 }
 
 fn token(c: [u8; 4]) -> Vec3 {
@@ -131,6 +148,10 @@ mod tests {
         assert_eq!(model_color("claude-sonnet-5-5"), srgb(0x9CC4FF));
         assert_eq!(model_color("claude-haiku-4"), srgb(0xEAF4FF));
         assert_eq!(model_color("gpt"), srgb(0x8A8F98));
+        set_model_colors(&BTreeMap::from([("haiku".to_string(), 0x7FE3C4)]));
+        assert_eq!((model_color("claude-haiku-4"), family_rgb(3)), (srgb(0x7FE3C4), 0x7FE3C4), "a chosen colour applies at once");
+        set_model_colors(&BTreeMap::new());
+        assert_eq!(model_color("claude-haiku-4"), srgb(0xEAF4FF), "and goes back to the default");
     }
 
     #[test]

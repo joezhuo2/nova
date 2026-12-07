@@ -317,6 +317,7 @@ impl State {
         platform::TIPS.store(c.hover_tips, Relaxed);
         agents::set_fade_minutes(c.fade_minutes);
         scene::live::set_max_strands(c.max_strands);
+        scene::live::set_model_colors(&c.strand_colors);
         platform::NOTIFY.store(c.alert_permission || c.alert_finished, Relaxed);
         (self.ui.reduced, self.scene.reduced) = (reduced, reduced);
         (self.text_scale, self.ui.contrast) = (platform::text_scale(), platform::high_contrast());

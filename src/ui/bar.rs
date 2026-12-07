@@ -8,7 +8,7 @@ use crate::agents::git::{self, Cache, Ci, DiffSource, Files, Refs};
 use crate::agents::{Agent, Permission, Source, Store, Usage, Window};
 use crate::config::{Config, HOTKEYS};
 use crate::platform::TrayEvent;
-use crate::scene::live::model_color;
+use crate::scene::live::{MODEL_COLORS, model_color};
 use glam::Vec2;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -92,6 +92,16 @@ const ACCOUNT_ADDS: [(&str, &str); 4] = [
     ("Add a Vertex profile…", "Opens its file to set the region and project"),
 ];
 const CHECK: &str = "\u{E73E}";
+const PALETTE: [(&str, u32); 8] = [
+    ("Gold", 0xFFD36B),
+    ("Orange", 0xFF8A3C),
+    ("Sky", 0x9CC4FF),
+    ("Frost", 0xEAF4FF),
+    ("Slate", 0x8A8F98),
+    ("Mint", 0x7FE3C4),
+    ("Violet", 0xB69CFF),
+    ("Pink", 0xFF8FC7),
+];
 const CONFIRM_SECS: f32 = 4.0;
 const CODE: &str = "\u{E943}";
 const JSON_MODES: &Choices = &[("Auto", "auto"), ("Manual", "default"), ("Accept edits", "acceptEdits"), ("Plan", "plan")];
@@ -488,7 +498,8 @@ fn item_key(i: usize) -> String {
         None if i == HOTKEYS.len() => "restore".into(),
         None if i == HOTKEYS.len() + 1 + TOGGLES.len() => "fade".into(),
         None if i == HOTKEYS.len() + 2 + TOGGLES.len() => "strands".into(),
-        None if i > HOTKEYS.len() + 2 + TOGGLES.len() => format!("launch:{}", i - HOTKEYS.len() - 3 - TOGGLES.len()),
+        None if i > HOTKEYS.len() + 2 + TOGGLES.len() + MODEL_COLORS.len() => format!("launch:{}", i - HOTKEYS.len() - 3 - TOGGLES.len() - MODEL_COLORS.len()),
+        None if i > HOTKEYS.len() + 2 + TOGGLES.len() => format!("color:{}", MODEL_COLORS[i - HOTKEYS.len() - 3 - TOGGLES.len()].0),
         None => format!("toggle:{}", i - HOTKEYS.len() - 1),
     }
 }
@@ -2665,7 +2676,8 @@ impl Shell {
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
         let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
         let fade_row = HOTKEYS.len() + 1 + TOGGLES.len();
-        let launch = fade_row + 2;
+        let colors = fade_row + 2;
+        let launch = colors + MODEL_COLORS.len();
         let dirs = self.config.add_dirs.len();
         let items = launch + LAUNCH.len() + dirs + 2;
         self.refresh_accounts(ui);
@@ -2990,6 +3002,55 @@ impl Shell {
                         self.env_seen.0 = f32::MIN;
                         _ = std::process::Command::new("explorer").arg(&path).spawn();
                     }
+                }
+            } else if i >= colors {
+                let f = i - colors;
+                let (key, name, default) = MODEL_COLORS[f];
+                let now = crate::scene::live::family_rgb(f);
+                let tint = |rgb: u32| crate::scene::srgb(rgb).extend(1.0).to_array();
+                if ui.hovered(shown) {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                let w = ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
+                let (dot, d, step) = (ui.px(10.0), ui.px(12.0), ui.px(20.0));
+                let at = Rect::new(label.x + w + ui.px(8.0), r.y + ((row - dot) * 0.5).round(), dot, dot);
+                if at.intersect(&view) == at {
+                    ui.fill(at, dot, tint(now));
+                }
+                let x0 = label.x + label.w - step * PALETTE.len() as f32 + step - d;
+                let mut over = None;
+                for (j, &(cname, c)) in PALETTE.iter().enumerate() {
+                    let cell = Rect::new(x0 + j as f32 * step - (step - d) * 0.5, r.y, step, row).intersect(&view);
+                    let sw = Rect::new(x0 + j as f32 * step, r.y + ((row - d) * 0.5).round(), d, d);
+                    if sw.intersect(&view) != sw {
+                        continue;
+                    }
+                    ui.fill(sw, d, tint(c));
+                    if c == now {
+                        let g = ui.px(3.0);
+                        ui.ring(Rect::new(sw.x - g, sw.y - g, d + g * 2.0, d + g * 2.0), d);
+                    }
+                    let tip = if c == default { format!("{cname}, the default") } else { cname.to_string() };
+                    ui.hint(cell, &tip);
+                    let n = ui.access.len();
+                    ui.describe(format!("color:{key}:{j}"), Role::RadioButton, format!("{name} {tip}"), cell);
+                    ui.access[n].value = Some(if c == now { "chosen" } else { "not chosen" }.into());
+                    over = over.or(ui.hovered(cell).then_some(j));
+                }
+                if over.is_none() {
+                    ui.hint(shown, "Click a swatch; strands already in the scene change too");
+                }
+                let current = PALETTE.iter().find(|p| p.1 == now).map_or("custom", |p| p.0);
+                ui.describe(item_key(i), Role::Button, format!("{name}, {current}, Enter picks the next colour"), shown);
+                let chosen = if hit { over } else if picked { Some(PALETTE.iter().position(|p| p.1 == now).map_or(0, |j| (j + 1) % PALETTE.len())) } else { None };
+                if let Some(c) = chosen.map(|j| PALETTE[j].1) {
+                    if c == default {
+                        self.config.strand_colors.remove(key);
+                    } else {
+                        self.config.strand_colors.insert(key.into(), c);
+                    }
+                    crate::scene::live::set_model_colors(&self.config.strand_colors);
+                    self.config.save();
                 }
             } else {
                 let (name, event) = TOGGLES[i - HOTKEYS.len() - 1];

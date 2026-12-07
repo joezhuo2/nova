@@ -51,6 +51,7 @@ pub struct Config {
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
     pub hotkeys: BTreeMap<String, String>,
+    pub strand_colors: BTreeMap<String, u32>,
     pub worktree: bool,
     pub fast_mode: bool,
     pub wide_context: bool,
@@ -82,6 +83,7 @@ impl Default for Config {
             window: None,
             maximized: false,
             hotkeys: BTreeMap::new(),
+            strand_colors: BTreeMap::new(),
             worktree: false,
             fast_mode: false,
             wide_context: true,
@@ -122,6 +124,9 @@ fn parse(text: &str) -> Config {
         c.add_dirs = list.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
     }
     c.account = text_of("account");
+    let colors = t.get("strand_colors").and_then(Value::as_table).into_iter().flatten();
+    let known = |k: &String| crate::scene::live::MODEL_COLORS.iter().any(|f| f.0 == k);
+    c.strand_colors = colors.filter(|(k, _)| known(k)).filter_map(|(k, v)| Some((k.clone(), u32::from_str_radix(v.as_str()?.strip_prefix('#')?, 16).ok().filter(|&n| n > 0 && n <= 0xFF_FFFF)?))).collect();
     c.hotkeys = keys.filter(|(k, _)| HOTKEYS.iter().any(|h| h.0 == *k)).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
     c
 }
@@ -164,6 +169,9 @@ fn render(c: &Config) -> String {
     }
     if !c.hotkeys.is_empty() {
         t.insert("hotkeys".into(), Value::Table(c.hotkeys.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()));
+    }
+    if !c.strand_colors.is_empty() {
+        t.insert("strand_colors".into(), Value::Table(c.strand_colors.iter().map(|(k, v)| (k.clone(), Value::String(format!("#{v:06X}")))).collect()));
     }
     t.to_string()
 }
@@ -311,7 +319,12 @@ bad line
         (c.diff_split, c.fade_minutes, c.account) = (true, 0, Some("Work key".into()));
         (c.empty_hint, c.max_strands, c.cursor_trail) = (false, 12, false);
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
+        c.strand_colors.insert("opus".into(), 0x7FE3C4);
         assert_eq!(parse(&render(&c)), c);
+        assert_eq!(parse("[strand_colors]
+opus = \"#7fe3c4\"
+bogus = \"#FFFFFF\"
+haiku = \"blue\"").strand_colors, c.strand_colors, "unknown families and bad colours are dropped");
         assert_eq!((c.key("model"), c.key("allow"), c.key("nope")), ("Ctrl+Shift+M", "Ctrl+Y", ""));
         assert!(parse("[hotkeys]\nbogus = \"Ctrl+B\"").hotkeys.is_empty(), "unknown actions are dropped");
         assert_eq!(parse("window = [1, 2, 3]").window, None, "a short window list is ignored");
