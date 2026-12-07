@@ -223,8 +223,17 @@ pub fn remaining(secs: u64) -> String {
 
 fn usage_text(name: &str, window: Option<Window>, now: u64) -> String {
     match window {
+        Some(w) if w.resets_at == 0 => format!("{name} {:.0}%", w.used * 100.0),
         Some(w) => format!("{name} {:.0}% ⟳ {}", w.used * 100.0, remaining(w.resets_at.saturating_sub(now))),
         None => format!("{name} –"),
+    }
+}
+
+fn credits_text(c: crate::agents::Credits) -> String {
+    let money = |v: f64| if c.usd { format!("${v:.2}") } else { format!("{v:.2}") };
+    match c.limit {
+        Some(limit) => format!("Credits {} / {}", money(c.used), money(limit).trim_end_matches(".00")),
+        None => format!("Credits {}", money(c.used)),
     }
 }
 
@@ -716,17 +725,23 @@ impl Shell {
             let shown = if id.is_empty() { "–".to_string() } else { label(what.choices(), &id) };
             (Some(what), shown, what.choices().iter().position(|c| c.1 == id).unwrap_or(0))
         };
-        let segments = [
-            (None, usage_text("5h", usage.map(|u| u.five_hour), now), 0),
-            (None, usage_text("7d", usage.map(|u| u.seven_day), now), 0),
-            (Some(Pick::Folder), folder.unwrap_or("none".into()), 0),
-            current(Pick::Model),
-            current(Pick::Effort),
-            current(Pick::Mode),
-        ];
         let whose = if target.is_some() { "of this agent" } else { "for new agents" };
         let locked = if target.is_some() { DIM } else { TEXT };
-        let tones = [usage_color(usage.map(|u| u.five_hour)), usage_color(usage.map(|u| u.seven_day)), locked, TEXT, TEXT, TEXT];
+        let mut segments = vec![
+            (None, usage_text("5h", usage.map(|u| u.five_hour), now), 0),
+            (None, usage_text("7d", usage.map(|u| u.seven_day), now), 0),
+        ];
+        let mut tones = vec![usage_color(usage.map(|u| u.five_hour)), usage_color(usage.map(|u| u.seven_day))];
+        if let Some(fable) = usage.and_then(|u| u.fable) {
+            segments.push((None, usage_text("Fable", Some(fable), now), 0));
+            tones.push(usage_color(Some(fable)));
+        }
+        if let Some(c) = usage.and_then(|u| u.credits) {
+            segments.push((None, credits_text(c), 0));
+            tones.push(c.limit.filter(|l| *l > 0.0).map_or(DIM, |l| usage_color(Some(Window { used: c.used / l, resets_at: 0 }))));
+        }
+        segments.extend([(Some(Pick::Folder), folder.unwrap_or("none".into()), 0), current(Pick::Model), current(Pick::Effort), current(Pick::Mode)]);
+        tones.extend([locked, TEXT, TEXT, TEXT]);
         let icon = ui.measure(FOLDER_ICON, size, Font::Icon) + ui.px(7.0);
         let widths: Vec<f32> = segments
             .iter()
@@ -778,7 +793,7 @@ impl Shell {
                         ui.ring(seg, ui.px(7.0));
                     }
                 }
-                None => ui.describe(format!("usage:{}", &text[..2]), Role::Label, text.clone(), seg),
+                None => ui.describe(format!("usage:{}", text.split(' ').next().unwrap_or_default()), Role::Label, text.clone(), seg),
             }
             if let Some(kind) = pick {
                 let fixed = target.is_some() && kind == Pick::Folder;

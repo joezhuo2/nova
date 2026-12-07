@@ -108,6 +108,15 @@ pub struct Window {
 pub struct Usage {
     pub five_hour: Window,
     pub seven_day: Window,
+    pub fable: Option<Window>,
+    pub credits: Option<Credits>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Credits {
+    pub used: f64,
+    pub limit: Option<f64>,
+    pub usd: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -338,7 +347,12 @@ impl Store {
 
     pub fn apply(&mut self, id: &str, event: AgentEvent) {
         match event {
-            AgentEvent::Usage(u) => self.usage = Some(u),
+            AgentEvent::Usage(mut u) => {
+                if let Some(old) = self.usage {
+                    (u.fable, u.credits) = (u.fable.or(old.fable), u.credits.or(old.credits));
+                }
+                self.usage = Some(u);
+            }
             AgentEvent::Init { source, folder, model, mode } => {
                 if self.get(id).is_none() {
                     self.agents.push(Agent::new(id, None, source, folder.clone()));

@@ -1,6 +1,6 @@
 use super::diff::{self, Hunk};
-use super::{AgentEvent, Message, Permission, Source, Status, Step, Todo, Usage, Window};
-use serde_json::Value;
+use super::{AgentEvent, Credits, Message, Permission, Source, Status, Step, Todo, Usage, Window};
+use serde_json::{Value, json};
 
 fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
@@ -73,6 +73,57 @@ fn window(v: &Value) -> Option<Window> {
     Some(Window { used: v["utilization"].as_f64()?, resets_at: v["resetsAt"].as_u64()? })
 }
 
+fn instant(iso: &str) -> Option<u64> {
+    let (date, time) = iso.split_once('T')?;
+    let mut d = date.split('-').map(|n| n.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let (clock, zone) = time.split_at(time.find(['Z', '+', '-']).unwrap_or(time.len()));
+    let mut c = clock.split(':');
+    let (h, mi) = (c.next()?.parse::<i64>().ok()?, c.next()?.parse::<i64>().ok()?);
+    let s = c.next().map_or(Some(0.0), |s| s.parse::<f64>().ok())? as i64;
+    let offset = match zone.strip_prefix('+').map(|z| (1, z)).or(zone.strip_prefix('-').map(|z| (-1, z))) {
+        Some((sign, z)) => {
+            let digits: String = z.chars().filter(char::is_ascii_digit).collect();
+            sign * (digits.get(..2)?.parse::<i64>().ok()? * 3600 + digits.get(2..4).and_then(|m| m.parse::<i64>().ok()).unwrap_or(0) * 60)
+        }
+        None => 0,
+    };
+    let y = if m <= 2 { y - 1 } else { y };
+    let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    u64::try_from(days * 86_400 + h * 3600 + mi * 60 + s - offset).ok()
+}
+
+fn plan_window(v: &Value) -> Option<Window> {
+    Some(Window { used: v["utilization"].as_f64()? / 100.0, resets_at: v["resets_at"].as_str().and_then(instant).unwrap_or(0) })
+}
+
+/// Plan usage from the answer to a `get_usage` control request: 5h, 7d, the Fable window and extra-usage credits.
+fn plan(line: &Value) -> Option<Usage> {
+    let r = &line["response"]["response"]["rate_limits"];
+    let fable = r["model_scoped"].as_array().and_then(|l| l.iter().find(|m| m["display_name"].as_str().is_some_and(|n| n.contains("Fable")))).and_then(plan_window);
+    let x = &r["extra_usage"];
+    let credits = x["used_credits"].as_f64().filter(|_| x["is_enabled"] == true).map(|used| Credits {
+        used: used / 100.0,
+        limit: x["monthly_limit"].as_f64().map(|l| l / 100.0),
+        usd: x["currency"].as_str().is_none_or(|c| c == "USD"),
+    });
+    Some(Usage { five_hour: plan_window(&r["five_hour"])?, seven_day: plan_window(&r["seven_day"])?, fable, credits })
+}
+
+pub fn save_usage(u: &Usage) -> Value {
+    let w = |w: Window| json!({"utilization": w.used, "resetsAt": w.resets_at});
+    let credits = u.credits.map(|c| json!({"used": c.used, "limit": c.limit, "usd": c.usd}));
+    json!({"five_hour": w(u.five_hour), "seven_day": w(u.seven_day), "fable": u.fable.map(w), "credits": credits})
+}
+
+pub fn load_usage(v: &Value) -> Option<Usage> {
+    let c = &v["credits"];
+    let credits = c["used"].as_f64().map(|used| Credits { used, limit: c["limit"].as_f64(), usd: c["usd"] != false });
+    Some(Usage { five_hour: window(&v["five_hour"])?, seven_day: window(&v["seven_day"])?, fable: window(&v["fable"]), credits })
+}
+
 /// Slash commands with their descriptions, from the answer to an `initialize` control request.
 pub fn commands(line: &Value) -> Option<Vec<(String, String)>> {
     let list = line["response"]["response"]["commands"].as_array().filter(|_| line["type"] == "control_response")?;
@@ -132,7 +183,12 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             emit(own, AgentEvent::Limited(info["resetsAt"].as_u64().filter(|_| info["status"] == "rejected")));
             let w = &line["rate_limit_info"]["unifiedWindows"];
             if let (Some(five_hour), Some(seven_day)) = (window(&w["five_hour"]), window(&w["seven_day"])) {
-                emit(own, AgentEvent::Usage(Usage { five_hour, seven_day }));
+                emit(own, AgentEvent::Usage(Usage { five_hour, seven_day, fable: None, credits: None }));
+            }
+        }
+        ("control_response", _) => {
+            if let Some(u) = plan(line) {
+                emit(own, AgentEvent::Usage(u));
             }
         }
         ("control_request", _) if line["request"]["subtype"] == "can_use_tool" => {
@@ -259,6 +315,22 @@ mod tests {
         assert!(matches!(&retry[..], [AgentEvent::Retry { attempt: 2, max: 10, error, .. }] if error == "overloaded"));
         let limit = said(json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 99}}));
         assert_eq!(limit.first(), Some(&AgentEvent::Limited(Some(99))));
+    }
+
+    #[test]
+    fn get_usage_reads_fable_and_credits_and_round_trips_the_cache() {
+        let line = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "nova-3", "response": {"rate_limits": {
+            "five_hour": {"utilization": 34.0, "resets_at": "2026-12-07T05:00:00Z"},
+            "seven_day": {"utilization": 62.0, "resets_at": "2026-12-10T05:00:00.250+01:00"},
+            "model_scoped": [{"display_name": "Fable", "utilization": 48.0, "resets_at": null}],
+            "extra_usage": {"is_enabled": true, "monthly_limit": 5000, "used_credits": 1240, "utilization": 24.8, "currency": "USD"}
+        }}}});
+        let said = parse(&line, "s");
+        let [(_, AgentEvent::Usage(u))] = &said[..] else { panic!("{said:?}") };
+        assert_eq!((u.five_hour.used, u.five_hour.resets_at, u.seven_day.resets_at), (0.34, 1_796_619_600, 1_796_875_200));
+        assert_eq!(u.fable, Some(Window { used: 0.48, resets_at: 0 }));
+        assert_eq!(u.credits, Some(Credits { used: 12.4, limit: Some(50.0), usd: true }));
+        assert_eq!(load_usage(&save_usage(u)).as_ref(), Some(u));
     }
 
     #[test]

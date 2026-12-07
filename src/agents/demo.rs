@@ -104,7 +104,7 @@ pub fn store() -> Store {
         store.apply(&format!("demo-{parent}"), E::Subagent { id: format!("demo-sub-{n}"), title: title.into(), model: Some(model.into()) });
     }
     let window = |used, left| Window { used, resets_at: now() + left };
-    store.usage = Some(Usage { five_hour: window(0.34, 8_100), seven_day: window(0.62, 281_000) });
+    store.usage = Some(Usage { five_hour: window(0.34, 8_100), seven_day: window(0.62, 281_000), fable: Some(window(0.48, 281_000)), credits: Some(super::Credits { used: 12.4, limit: Some(50.0), usd: true }) });
     store
 }
 

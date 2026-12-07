@@ -37,6 +37,7 @@ use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
 use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowId};
 
+const USAGE_EVERY: Duration = Duration::from_secs(60);
 const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 const ANIMATED_FRAME: Duration = Duration::from_millis(16);
 const INPUT_ACTIVE: Duration = Duration::from_millis(1500);
@@ -77,6 +78,15 @@ enum Alert {
     Permission,
     Finished,
     Failed,
+}
+
+fn usage_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nova").join("usage.json"))
+}
+
+fn cached_usage() -> Option<agents::Usage> {
+    let text = std::fs::read_to_string(usage_path()?).ok()?;
+    agents::parse::load_usage(&serde_json::from_str(&text).ok()?)
 }
 
 fn alert_for(was: Status, now: Status, root: bool) -> Option<Alert> {
@@ -165,6 +175,7 @@ struct State {
     show_key: String,
     watcher: Option<Watcher>,
     polled: Option<Instant>,
+    usage_asked: Option<Instant>,
     lines: (Sender<Line>, Receiver<Line>),
     proxy: EventLoopProxy<UserEvent>,
     access: accesskit_winit::Adapter,
@@ -699,6 +710,7 @@ impl State {
     }
 
     fn pump(&mut self) {
+        let before = self.store.usage;
         while let Ok((id, line)) = self.lines.1.try_recv() {
             if let Some(folder) = self.probes.remove(&id) {
                 self.learn_commands(folder, line.as_ref().and_then(agents::parse::commands).unwrap_or_default());
@@ -712,7 +724,18 @@ impl State {
             if let (Some(list), Some(agent)) = (agents::parse::commands(&line), self.store.get(&id)) {
                 self.learn_commands(agent.folder.clone(), list);
             }
+            let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
             self.store.apply_line(&id, &line);
+            if turned && self.usage_asked.is_none_or(|t| t.elapsed() >= USAGE_EVERY) {
+                if let Some(d) = self.drivers.iter_mut().find(|d| d.id == id) {
+                    self.usage_asked = d.usage().is_ok().then(Instant::now).or(self.usage_asked);
+                }
+            }
+        }
+        if self.store.usage != before && !self.demo {
+            if let (Some(path), Some(u)) = (usage_path(), &self.store.usage) {
+                _ = std::fs::write(path, agents::parse::save_usage(u).to_string());
+            }
         }
         self.scene.sync(&self.store);
         self.alert();
@@ -1071,12 +1094,13 @@ impl ApplicationHandler<UserEvent> for App {
             scene,
             ui,
             shell,
-            store: if self.args.demo { agents::demo::store() } else { Store::default() },
+            store: if self.args.demo { agents::demo::store() } else { Store { usage: cached_usage(), ..Store::default() } },
             drivers: Vec::new(),
             probes: HashMap::new(),
             show_key: String::new(),
             watcher: (self.args.strands == 0 && !self.args.demo).then(|| Watcher::background(std::env::home_dir().expect("home directory").join(".claude"))),
             polled: None,
+            usage_asked: None,
             lines: channel(),
             proxy: self.proxy.clone(),
             access,
