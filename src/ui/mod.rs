@@ -732,10 +732,22 @@ impl Ui {
 
     pub fn scroll_top(&mut self, s: &mut Scroll, view: Rect, content: f32) -> f32 {
         let wheel = if self.hovered(view) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
+        s.content = content;
         s.target = (s.target - wheel * self.px(60.0)).clamp(0.0, (content - view.h).max(0.0));
         ease(&mut s.pos, s.target, SCROLL_RATE, self.dt);
         self.origin = Vec2::new(view.x, view.y - s.pos.round());
         self.origin.y
+    }
+
+    /// A thin thumb just right of `view` while its list scrolls, sized and placed by what is in view.
+    pub fn scroll_cue(&mut self, s: &Scroll, view: Rect) {
+        let over = s.content - view.h;
+        if over < 1.0 || view.h < 1.0 {
+            return;
+        }
+        let h = (view.h * view.h / s.content).max(self.px(24.0)).min(view.h);
+        let y = view.y + (view.h - h) * (s.pos / over).clamp(0.0, 1.0);
+        self.fill(Rect::new(view.x + view.w + self.px(2.0), y, self.px(3.0), h), self.px(1.5), [1.0, 1.0, 1.0, 0.1]);
     }
 
     pub fn text_in(&mut self, text: &str, row: Rect, size: f32, color: [u8; 4], font: Font, clip: Option<Rect>) -> f32 {

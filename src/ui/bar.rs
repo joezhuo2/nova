@@ -717,7 +717,7 @@ impl Shell {
                 let input = self.spare.pop().unwrap_or_else(|| ui.new_input());
                 ui.set_input(input, text);
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
-                let grow = if new.settings { Vec2::new(-ui.px(200.0), ui.px(140.0)) } else if new.tasks { Vec2::new(0.0, ui.px(60.0)) } else if new.claude { Vec2::new(-ui.px(160.0), ui.px(180.0)) } else { Vec2::ZERO };
+                let grow = if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { Vec2::ZERO };
                 self.panels.push(Panel { input, expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), ..new });
             }
         }
@@ -1229,6 +1229,7 @@ impl Shell {
         let view = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
         if running.is_empty() {
             ui.text_in("No background tasks running", Rect { h: row, ..view }, size, DIM, Font::Text, Some(view));
+            p.scroll.content = row;
             return None;
         }
         let list_h = (running.len() as f32 * row).min(view.h * 0.45);
@@ -1252,8 +1253,11 @@ impl Shell {
             let at = Rect { x: r.x + ui.px(8.0), w: r.w - ui.px(46.0), ..r };
             ui.text_in(icon, at, small, DIM, Font::Icon, Some(shown));
             let elapsed = inspect::duration(now_ms.saturating_sub(t.started_ms));
-            let owner = inspect::short(&a.title, 28);
-            let side = format!("{owner} · {elapsed}");
+            let (owner, mut cut) = (inspect::short(&a.title, 28), a.title.clone());
+            let mut side = format!("{owner} · {elapsed}");
+            while ui.measure(&side, small, Font::Text) > at.w * 0.45 && cut.pop().is_some() {
+                side = format!("{}… · {elapsed}", cut.trim_end());
+            }
             let sw = ui.measure(&side, small, Font::Text).min(at.w * 0.45);
             let name = Rect { x: at.x + ui.px(22.0), w: at.w - ui.px(30.0) - sw, ..at };
             ui.text_in(&t.description, name, size, TEXT, Font::Text, Some(name.intersect(&shown)));
@@ -1271,6 +1275,7 @@ impl Shell {
             ui.hint(kill, "Stop this task");
             ui.describe(format!("stop-task:{}", t.id), Role::Button, format!("Stop {}", t.description), kill);
         }
+        ui.scroll_cue(&p.scroll, list);
         let Some((agent, task)) = p.task.clone() else { return action };
         if action.is_none() && ui.time - self.task_asked > 1.0 {
             self.task_asked = ui.time;
@@ -1740,7 +1745,8 @@ impl Shell {
         let base_y = (ui.size.y * 0.58).round();
         let plain = Vec2::new(ui.px(640.0).min(ui.size.x - ui.px(48.0)), ui.px(240.0).min(base_y - ui.px(150.0)).max(0.0));
         let least = plain.min(Vec2::new(ui.px(360.0), ui.px(80.0)));
-        let most = Vec2::new(ui.size.x - ui.px(48.0), ui.size.y - ui.px(270.0)).max(plain);
+        let (top, floor) = (ui.px(super::CAPTION + 12.0), ui.size.y - ui.px(88.0));
+        let most = Vec2::new(ui.size.x - ui.px(48.0), if p.card() { floor - top - ui.px(44.0) } else { ui.size.y - ui.px(270.0) }).max(plain);
         let fit = move |grow: Vec2| {
             let s = (plain + grow).max(least).min(most);
             Vec2::new((s.x * 0.5).round() * 2.0, s.y.round())
@@ -1753,7 +1759,7 @@ impl Shell {
             (Some((dir, from, grow, _)), Some(c)) if ui.input.down => p.grow = grow + dir * (c - from),
             (Some(_), _) if !ui.input.down => p.resize = None,
             (None, Some(c)) if ui.input.pressed && near != Vec2::ZERO => {
-                let from = if near.y != 0.0 && p.grow.y == 0.0 { Vec2::new(p.grow.x, p.list_h - plain.y) } else { p.grow };
+                let from = if near.y != 0.0 && (p.grow.y == 0.0 || p.card()) { Vec2::new(p.grow.x, p.list_h - plain.y) } else { p.grow };
                 p.resize = Some((near, c, from, p.offset));
             }
             _ => {}
@@ -1775,7 +1781,14 @@ impl Shell {
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(48.0));
         let tab_row = if p.card() { 0.0 } else { tabs };
         let hug = agent.is_some() && p.tab < 3 && p.grow.y == 0.0;
-        let want = if hug { (p.scroll.content + ui.px(22.0)).min(list) } else { list };
+        let tasks = p.tasks && v.store.agents.iter().any(|a| !a.tasks.is_empty());
+        let want = if p.card() && !tasks {
+            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks { 22.0 } else { 30.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
+        } else if hug {
+            (p.scroll.content + ui.px(22.0)).min(list)
+        } else {
+            list
+        };
         if p.open_t < 0.99 || p.resize.is_some() {
             p.list_h = want;
         } else {
@@ -1797,7 +1810,7 @@ impl Shell {
         let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(68.0) };
         let above = head + stats + body + thumbs;
         let height = above + if p.card() { ui.px(8.0) } else { lines as f32 * line + pad * 2.0 };
-        let home = Vec2::new(((ui.size.x - w) * 0.5).round(), base_y - above);
+        let home = Vec2::new(((ui.size.x - w) * 0.5).round(), (base_y - above).min(floor - height).max(if p.card() { top } else { f32::MIN }));
         let mut at = home;
         if agent.is_some() || p.card() {
             if let Some((dir, _, grow, offset)) = p.resize {
@@ -1809,7 +1822,8 @@ impl Shell {
                 (Some(_), _) if !ui.input.down => p.grab = None,
                 _ => {}
             }
-            at = (home + p.offset).min(ui.size - Vec2::new(w, height)).max(Vec2::ZERO).round();
+            let (low, high) = if p.card() { (top, floor) } else { (0.0, ui.size.y) };
+            at = (home + p.offset).min(Vec2::new(ui.size.x - w, high - height)).max(Vec2::new(0.0, low)).round();
             p.offset = at - home;
         }
         let settle = 1.0 - p.open_t;
@@ -2777,6 +2791,7 @@ impl Shell {
                 ui.ring(shown, ui.px(7.0));
             }
         }
+        ui.scroll_cue(&p.scroll, view);
         action
     }
 
@@ -2981,6 +2996,7 @@ impl Shell {
                 ui.ring(shown, ui.px(7.0));
             }
         }
+        ui.scroll_cue(&p.scroll, view);
         if let Some(v) = doc.filter(|_| changed) {
             match if demo { Ok(()) } else { cs::save(&path, &v) } {
                 Ok(()) => p.doc = Some((path, Ok(v), ui.time)),
