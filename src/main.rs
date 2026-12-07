@@ -1125,6 +1125,7 @@ impl State {
             let name = a.folder.file_name().filter(|_| !scratch).map_or("no folder".into(), |n| n.to_string_lossy().into_owned());
             let dir = folder_dir(&a.folder);
             let in_cluster = self.scene.strands.iter().filter(|s| s.branch.is_none() && s.dir.dot(dir) > 0.8);
+        let agents: HashMap<&str, &agents::Agent> = self.store.agents.iter().map(|a| (a.id.as_str(), a)).collect();
             let reach = in_cluster.map(|s| s.length).fold(0.0, f32::max) + FOLDER_LABEL_GAP;
             if let Some((pos, _)) = self.scene.camera.project(dir * reach, size) {
                 folders.push((pos, name));

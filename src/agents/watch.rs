@@ -5,11 +5,13 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, sync_channel};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 type Recent = Vec<(PathBuf, SystemTime)>;
 
 const STALL: Duration = Duration::from_secs(300);
+// how long one poll may spend reading transcripts it has not seen, so "never fade" loads them over several polls
+const ADMIT_BUDGET: Duration = Duration::from_millis(30);
 
 pub struct Watcher {
     home: PathBuf,
@@ -61,7 +63,9 @@ fn scan(home: &Path) -> Recent {
         let written = file.metadata().and_then(|m| m.modified()).ok()?;
         (now.duration_since(written).unwrap_or_default() < fade_time()).then(|| (file.path(), written))
     });
-    recent.collect()
+    let mut recent: Recent = recent.collect();
+    recent.sort_by(|a, b| b.1.cmp(&a.1));
+    recent
 }
 
 impl Watcher {
@@ -120,16 +124,22 @@ impl Watcher {
             Some(scans) => self.recent = scans.try_iter().last().unwrap_or(std::mem::take(&mut self.recent)),
             None => self.recent = scan(&self.home),
         }
-        let now = SystemTime::now();
+        let (now, started) = (SystemTime::now(), Instant::now());
         for (path, written) in self.recent.clone() {
             let Some(id) = path.file_stem().and_then(|n| n.to_str()) else { continue };
             let age = now.duration_since(written).unwrap_or_default();
-            if age >= fade_time() || live.iter().any(|l| l == id) || store.get(id).is_some_and(|a| a.source == Source::Spawned) {
+            if age >= fade_time() || live.iter().any(|l| l == id) {
                 continue;
             }
-            if store.get(id).is_none() {
-                let Some(folder) = cwd_of(&path) else { continue };
-                self.admit(store, id, folder);
+            match store.get(id) {
+                Some(a) if a.source == Source::Spawned => continue,
+                Some(a) if a.ended.is_some() && self.tails.get(&path).is_some_and(|t| fs::metadata(&path).is_ok_and(|m| m.len() <= t.1)) => continue,
+                Some(_) => {}
+                None if started.elapsed() >= ADMIT_BUDGET => continue,
+                None => {
+                    let Some(folder) = cwd_of(&path) else { continue };
+                    self.admit(store, id, folder);
+                }
             }
             self.tails.entry(path.clone()).or_insert((id.into(), 0));
             self.tail_session(store, id);

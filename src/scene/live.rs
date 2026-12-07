@@ -1,8 +1,9 @@
 use super::strand::Strand;
 use super::{Rng, Scene, srgb};
-use crate::agents::{Status, Store};
+use crate::agents::{Agent, Status, Store};
 use glam::Vec3;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::time::SystemTime;
@@ -41,40 +42,42 @@ pub fn folder_dir(folder: &Path) -> Vec3 {
 impl Scene {
     pub fn sync(&mut self, store: &Store) {
         let now = SystemTime::now();
-        self.strands.retain(|s| s.id.is_empty() || store.get(&s.id).is_some());
-        for a in &store.agents {
-            if !self.strands.iter().any(|s| s.id == a.id) {
-                let h = hash_of(a.id.as_str());
-                let spread = Rng::new(h).unit_vec();
-                let parent = a.parent.as_ref().and_then(|p| self.strands.iter().find(|s| s.id == *p));
-                let (dir, branch) = match (&a.parent, parent) {
-                    (Some(id), Some(p)) => (p.dir + spread * 0.8, Some((id.clone(), p.length))),
-                    (Some(_), None) => continue,
-                    (None, _) => (folder_dir(&a.folder) + spread * 0.35, None),
-                };
-                let mut s = Strand::new(dir, (h % 10_000) as f32 / 100.0, model_color(&a.model), 0.0);
-                s.id = a.id.clone();
-                s.length = 0.0;
-                if branch.is_none() {
-                    self.flare = 1.0;
-                }
-                s.branch = branch;
-                self.strands.push(s);
+        let agents: HashMap<&str, &Agent> = store.agents.iter().map(|a| (a.id.as_str(), a)).collect();
+        self.strands.retain(|s| s.id.is_empty() || agents.contains_key(s.id.as_str()));
+        let have: HashSet<&str> = self.strands.iter().map(|s| s.id.as_str()).collect();
+        let missing: Vec<&Agent> = store.agents.iter().filter(|a| !have.contains(a.id.as_str())).collect();
+        for a in missing {
+            let h = hash_of(a.id.as_str());
+            let spread = Rng::new(h).unit_vec();
+            let parent = a.parent.as_ref().and_then(|p| self.strands.iter().find(|s| s.id == *p));
+            let (dir, branch) = match (&a.parent, parent) {
+                (Some(id), Some(p)) => (p.dir + spread * 0.8, Some((id.clone(), p.length))),
+                (Some(_), None) => continue,
+                (None, _) => (folder_dir(&a.folder) + spread * 0.35, None),
+            };
+            let mut s = Strand::new(dir, (h % 10_000) as f32 / 100.0, model_color(&a.model), 0.0);
+            s.id = a.id.clone();
+            s.length = 0.0;
+            if branch.is_none() {
+                self.flare = 1.0;
             }
-            if let Some(s) = self.strands.iter_mut().find(|s| s.id == a.id) {
-                s.color = model_color(&a.model);
-                s.context = a.context_pct() / 100.0;
-                s.working = a.status == Status::Working;
-                s.fade = a.fade(now).max(FADE_FLOOR);
-                s.alert = match a.status {
-                    Status::NeedsPermission => Some(token(crate::ui::AMBER)),
-                    Status::Error => Some(token(crate::ui::RED)),
-                    _ => None,
-                };
-                if a.steps_total > s.steps_seen {
-                    s.pulse = Some(0.0);
-                    s.steps_seen = a.steps_total;
-                }
+            s.branch = branch;
+            self.strands.push(s);
+        }
+        for s in &mut self.strands {
+            let Some(a) = agents.get(s.id.as_str()) else { continue };
+            s.color = model_color(&a.model);
+            s.context = a.context_pct() / 100.0;
+            s.working = a.status == Status::Working;
+            s.fade = a.fade(now).max(FADE_FLOOR);
+            s.alert = match a.status {
+                Status::NeedsPermission => Some(token(crate::ui::AMBER)),
+                Status::Error => Some(token(crate::ui::RED)),
+                _ => None,
+            };
+            if a.steps_total > s.steps_seen {
+                s.pulse = Some(0.0);
+                s.steps_seen = a.steps_total;
             }
         }
         self.usage = store.usage.map_or(0.0, |u| u.five_hour.used as f32).clamp(0.0, 1.0);
