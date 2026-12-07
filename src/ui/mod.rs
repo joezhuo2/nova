@@ -287,6 +287,8 @@ pub struct Ui {
     hint_from: Option<(Rect, f32)>,
     hint_warm: f32,
     hint_quiet: Option<Rect>,
+    hint_down: bool,
+    pub floor: f32,
     menus: Vec<Rect>,
     docs: HashMap<TextKey, (std::rc::Rc<Vec<markdown::Piece>>, bool)>,
     copied: Option<(TextKey, f32)>,
@@ -366,6 +368,8 @@ impl Ui {
             hint_from: None,
             hint_warm: f32::NEG_INFINITY,
             hint_quiet: None,
+            hint_down: false,
+            floor: 0.0,
             menus: Vec::new(),
             docs: HashMap::new(),
             copied: None,
@@ -671,9 +675,10 @@ impl Ui {
     /// Draws the pending tooltip above everything drawn so far; call it last in a frame.
     pub fn hints(&mut self) {
         let pending = self.hint.take();
-        if self.input.pressed {
+        if self.input.pressed || (self.input.down && !self.hint_down) {
             self.hint_quiet = pending.as_ref().map(|h| h.0);
         }
+        self.hint_down = self.input.down;
         self.hint_quiet = self.hint_quiet.filter(|q| self.input.cursor.is_some_and(|c| q.contains(c)));
         let quiet = self.hint_quiet.filter(|q| pending.as_ref().is_some_and(|h| h.0 == *q));
         let in_menu = |r: &Rect| self.menus.is_empty() || self.menus.iter().any(|m| m.contains(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)));
