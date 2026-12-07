@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.2] - 2026-12-06
+
+- Glass panels bend the scene at their edges and have a lit rim, with a darker, less frosted body.
+- A beam of light runs round the border of an open chat while its agent is working.
+- Allow and Deny are icon buttons in grey. Allow has a frost blue highlight on its outline that slides toward the cursor. Their tooltips show the shortcuts.
+- The bottom bar uses the same serif font as the titles.
+- A pinned chat shows a filled frost blue pin instead of a highlighted button.
+- Scrolling glides further in message history, and the prompt field now eases when scrolled with the wheel.
+- `--demo` starts Nova with placeholder agents instead of your real sessions, for screenshots and recordings.
+
 ## [0.1.1] - 2026-12-06
 
 - Agent messages are drawn from their Markdown: headings, bold, italic, lists, tables and inline code. Code blocks get their own card with a copy button, and LaTeX maths is shown as one line of Unicode.
