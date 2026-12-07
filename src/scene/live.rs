@@ -134,7 +134,7 @@ mod tests {
         assert_eq!(scene.strands[0].alert, Some(srgb(0xFF6E62)));
         assert!(scene.strands[0].fade > 0.99 && scene.strands[1].fade > 0.99);
 
-        store.expire(SystemTime::now() + crate::agents::FADE);
+        store.expire(SystemTime::now() + crate::agents::fade_time());
         scene.sync(&store);
         assert!(scene.strands.is_empty(), "expired agents lose their strands");
     }

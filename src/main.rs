@@ -289,6 +289,7 @@ impl State {
         platform::SOUND.store(c.alert_sound, Relaxed);
         platform::AUTO_UPDATE.store(c.auto_update, Relaxed);
         platform::TIPS.store(c.hover_tips, Relaxed);
+        agents::set_fade_minutes(c.fade_minutes);
         platform::NOTIFY.store(c.alert_permission || c.alert_finished, Relaxed);
         (self.ui.reduced, self.scene.reduced) = (reduced, reduced);
         (self.text_scale, self.ui.contrast) = (platform::text_scale(), platform::high_contrast());

@@ -1,4 +1,4 @@
-use super::{AgentEvent, FADE, Source, Status, Store};
+use super::{AgentEvent, Source, Status, Store, fade_time};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
@@ -59,7 +59,7 @@ fn scan(home: &Path) -> Recent {
         let name = file.file_name();
         name.to_str()?.strip_suffix(".jsonl").filter(|id| !id.starts_with("agent-"))?;
         let written = file.metadata().and_then(|m| m.modified()).ok()?;
-        (now.duration_since(written).unwrap_or_default() < FADE).then(|| (file.path(), written))
+        (now.duration_since(written).unwrap_or_default() < fade_time()).then(|| (file.path(), written))
     });
     recent.collect()
 }
@@ -124,7 +124,7 @@ impl Watcher {
         for (path, written) in self.recent.clone() {
             let Some(id) = path.file_stem().and_then(|n| n.to_str()) else { continue };
             let age = now.duration_since(written).unwrap_or_default();
-            if age >= FADE || live.iter().any(|l| l == id) || store.get(id).is_some_and(|a| a.source == Source::Spawned) {
+            if age >= fade_time() || live.iter().any(|l| l == id) || store.get(id).is_some_and(|a| a.source == Source::Spawned) {
                 continue;
             }
             if store.get(id).is_none() {
@@ -259,7 +259,7 @@ mod tests {
         fs::write(&file, transcript).unwrap();
         let old = project.join("22222222-2222-4222-8222-222222222222.jsonl");
         fs::write(&old, transcript).unwrap();
-        let stale = SystemTime::now() - FADE - Duration::from_secs(5);
+        let stale = SystemTime::now() - fade_time() - Duration::from_secs(5);
         fs::File::options().write(true).open(&old).unwrap().set_modified(stale).unwrap();
 
         let mut store = Store::default();

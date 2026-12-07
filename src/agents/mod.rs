@@ -8,9 +8,19 @@ pub mod watch;
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-pub const FADE: Duration = Duration::from_secs(600);
+pub static FADE_SECS: AtomicU64 = AtomicU64::new(600);
+
+// shortcut: "never" is a century, so SystemTime arithmetic cannot overflow
+pub fn set_fade_minutes(minutes: u32) {
+    FADE_SECS.store(if minutes == 0 { 100 * 365 * 86_400 } else { minutes as u64 * 60 }, Ordering::Relaxed);
+}
+
+pub fn fade_time() -> Duration {
+    Duration::from_secs(FADE_SECS.load(Ordering::Relaxed))
+}
 
 const STEPS: usize = 200;
 const MESSAGES: usize = 64;
@@ -174,7 +184,7 @@ impl Agent {
 
     pub fn fade(&self, now: SystemTime) -> f32 {
         let age = self.ended.map_or(Duration::ZERO, |e| now.duration_since(e).unwrap_or_default());
-        (1.0 - age.as_secs_f32() / FADE.as_secs_f32()).max(0.0)
+        (1.0 - age.as_secs_f32() / fade_time().as_secs_f32()).max(0.0)
     }
 
     fn set_status(&mut self, status: Status) {
@@ -414,18 +424,18 @@ mod tests {
         store.apply("b", init());
         store.apply("a", AgentEvent::Status(Status::Done));
         let now = SystemTime::now();
-        assert_eq!(store.get("b").unwrap().fade(now + FADE * 2), 1.0);
-        let half = store.get("a").unwrap().fade(now + FADE / 2);
+        assert_eq!(store.get("b").unwrap().fade(now + fade_time() * 2), 1.0);
+        let half = store.get("a").unwrap().fade(now + fade_time() / 2);
         assert!((half - 0.5).abs() < 0.01, "{half}");
 
         store.fork("a", "c");
         let c = store.get("c").unwrap();
         assert_eq!((c.source, c.status, c.ended, c.model.as_str()), (Source::Spawned, Status::Waiting, None, "m"));
 
-        store.expire(now + FADE / 2);
+        store.expire(now + fade_time() / 2);
         assert_eq!(store.agents.len(), 4);
         store.touch("a");
-        store.expire(now + FADE * 2);
+        store.expire(now + fade_time() * 2);
         let left: Vec<_> = store.agents.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(left, ["b", "c"], "the ended root goes with its subagent");
     }

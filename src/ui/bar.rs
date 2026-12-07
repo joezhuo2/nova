@@ -24,6 +24,7 @@ const EFFORTS: &Choices = &[("Low", "low"), ("Medium", "medium"), ("High", "high
 const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept Edits", "acceptEdits"), ("Plan", "plan")];
 const FOLDER_ICON: &str = "\u{E8B7}";
 const GEAR: &str = "\u{E713}";
+const FADES: [u32; 6] = [5, 10, 30, 60, 240, 0];
 const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const ON: [f32; 4] = [0.35, 0.55, 1.0, 0.85];
@@ -222,6 +223,7 @@ fn item_key(i: usize) -> String {
     match HOTKEYS.get(i) {
         Some(h) => format!("hotkey:{}", h.0),
         None if i == HOTKEYS.len() => "restore".into(),
+        None if i == HOTKEYS.len() + 1 + TOGGLES.len() => "fade".into(),
         None => format!("toggle:{}", i - HOTKEYS.len() - 1),
     }
 }
@@ -1085,7 +1087,7 @@ impl Shell {
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
         let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
-        let items = HOTKEYS.len() + 1 + TOGGLES.len();
+        let items = HOTKEYS.len() + 2 + TOGGLES.len();
         let top_of = |i: usize| (i + 1 + (i > HOTKEYS.len()) as usize) as f32 * row;
         let keyed = focused && self.binding.is_none();
         let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
@@ -1148,6 +1150,29 @@ impl Shell {
                 if picked && changed {
                     self.config.hotkeys.clear();
                     self.config.save();
+                }
+            } else if i + 1 == items {
+                let minutes = self.config.fade_minutes;
+                let value = match minutes {
+                    0 => "Never".to_string(),
+                    m if m % 60 == 0 => format!("{} h", m / 60),
+                    m => format!("{m} min"),
+                };
+                if ui.hovered(shown) {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                ui.text_in("Finished strands fade after", label, size, TEXT, Font::Text, Some(view));
+                let cw = ui.measure(&value, small, Font::Text) + ui.px(16.0);
+                let key = Rect::new(label.x + label.w - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
+                ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
+                ui.text_in(&value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+                ui.hint(shown, "Click for the next choice");
+                ui.describe(item_key(i), Role::Button, format!("Finished strands fade after {value}"), shown);
+                if picked {
+                    let next = FADES.iter().position(|&m| m == minutes).map_or(0, |k| (k + 1) % FADES.len());
+                    self.config.fade_minutes = FADES[next];
+                    self.config.save();
+                    crate::agents::set_fade_minutes(FADES[next]);
                 }
             } else {
                 let (name, event) = TOGGLES[i - HOTKEYS.len() - 1];
