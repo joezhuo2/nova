@@ -2135,7 +2135,7 @@ impl Shell {
                     let foldable: Vec<bool> = files.iter().enumerate().map(|(i, f)| source != DiffSource::Session || files.get(i + 1).is_none_or(|n| n.0 != f.0)).collect();
                     let notes = self.notes.get(&a.id).map_or(&[][..], Vec::as_slice);
                     ease(&mut p.file_t, 1.0, 10.0, ui.motion_dt());
-                    let d = inspect::Diffs { files: &files, folder: &a.folder, accepted, split: self.config.diff_split, notes, unfolded: &p.unfolded, texts: &p.texts, foldable: &foldable, empty };
+                    let d = inspect::Diffs { files: &files, folder: &a.folder, accepted, split: self.config.diff_split, notes, commenting: p.comment_on.as_ref().map(|c| (c.0.as_str(), c.1, c.2)), unfolded: &p.unfolded, texts: &p.texts, foldable: &foldable, empty };
                     let alpha = ui.alpha;
                     ui.alpha *= p.file_t.clamp(0.0, 1.0);
                     let picked = inspect::diffs(ui, &d, &mut p.scroll, area, slide * ui.px(28.0) + (1.0 - p.file_t) * ui.px(24.0));
@@ -2183,7 +2183,6 @@ impl Shell {
                 let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask), self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")]);
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             }
-            let row = Rect::new(x, input_y - stats - thumbs, inner_w, stats);
             if let Some(text) = doing.as_deref().filter(|_| now > 0.5) {
                 let (size, orb, full) = (ui.px(12.0), ui.px(16.0), ui.px(24.0));
                 let row = Rect::new(x, input_y - stats - thumbs - now, inner_w, now);
@@ -2199,6 +2198,18 @@ impl Shell {
                 ui.describe("now", Role::Label, format!("{}: {text}", if working { "Working on" } else { "Last step" }), row);
                 ui.alpha = alpha;
             }
+            let mut row = Rect::new(x, input_y - stats - thumbs, inner_w, stats);
+            let chip = p.comment_on.as_ref().map(|(path, line, _)| format!("Commenting on {}:{line}", Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned())));
+            if let Some(c) = &chip {
+                let size = ui.px(12.0);
+                let cw = (ui.measure(c, size, Font::Text) + ui.px(16.0)).min(inner_w * 0.6);
+                let r = Rect::new(row.x + row.w - cw, row.y + ui.px(2.0), cw, row.h - ui.px(4.0));
+                ui.fill(r, ui.px(7.0), inspect::NOTE);
+                let shown = ui.fit(c, size, Font::Text, cw - ui.px(16.0));
+                ui.text_in(&shown, Rect { x: r.x + ui.px(8.0), ..r }, size, TEXT, Font::Text, Some(r));
+                ui.describe("commenting", Role::Label, format!("{c}, Enter adds it, Esc cancels"), r);
+                row.w -= cw + ui.px(8.0);
+            }
             let used = inspect::stats(ui, a, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci)) + ui.px(18.0);
             let input = || {
                 let transcript = self.roots.iter().find_map(|r| crate::agents::export::find_in(r, &a.id));
@@ -2211,7 +2222,7 @@ impl Shell {
                 })
             };
             let known = self.transcripts.get(&a.id).is_some_and(|t| t.0);
-            if let Some(line) = known.then(|| self.statuslines.line(&a.id, input)).flatten().filter(|_| row.w - used > ui.px(60.0)) {
+            if let Some(line) = known.then(|| self.statuslines.line(&a.id, input)).flatten().filter(|_| chip.is_none() && row.w - used > ui.px(60.0)) {
                 let size = ui.px(12.0);
                 let (room, mut shown) = (row.w - used, line.clone());
                 while ui.measure(&shown, size, Font::Text) > room && shown.pop().is_some() {

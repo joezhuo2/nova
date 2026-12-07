@@ -19,6 +19,7 @@ const ADD_BG: [f32; 4] = [0.35, 0.55, 1.0, 0.05];
 const DEL_BG: [f32; 4] = [1.0, 0.55, 0.35, 0.05];
 const ADD_ON: [f32; 4] = [0.35, 0.55, 1.0, 0.26];
 const DEL_ON: [f32; 4] = [1.0, 0.45, 0.35, 0.26];
+pub const NOTE: [f32; 4] = [1.0, 0.72, 0.3, 0.12];
 const ALLOW_ICON: &str = "\u{E73E}";
 const DENY_ICON: &str = "\u{E711}";
 
@@ -415,6 +416,7 @@ pub struct Diffs<'a> {
     pub accepted: Option<&'a [bool]>,
     pub split: bool,
     pub notes: &'a [Note],
+    pub commenting: Option<(&'a str, u32, char)>,
     pub unfolded: &'a HashSet<(String, u32)>,
     /// New-side lines of the files whose folds have been opened.
     pub texts: &'a HashMap<String, Vec<String>>,
@@ -631,16 +633,25 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                         }
                     }
                     let num = Rect { w: number + gap * 0.5, ..cell }.intersect(&clip);
-                    if accepted.is_none() && ui.hovered(num) {
-                        ui.fill(num, ui.px(4.0), HOVER);
+                    let marked = d.commenting == Some((files[whose[i]].0, *no, *sign));
+                    if marked {
+                        ui.fill(clip, 0.0, NOTE);
+                    }
+                    let hot = accepted.is_none() && ui.hovered(num);
+                    if hot || marked {
+                        if hot {
+                            ui.fill(num, ui.px(4.0), HOVER);
+                        }
                         let iw = ui.measure(COMMENT, size, Font::Icon);
                         ui.text_in(COMMENT, Rect { x: num.x + (num.w - iw) * 0.5, y: cell.y + ui.px(2.0), ..cell }, size, AMBER, Font::Icon, Some(clip));
+                    }
+                    if hot {
                         ui.hint(num, "Comment on this line");
                         ui.describe(format!("comment:{i}:{j}"), accesskit::Role::Button, format!("Comment on line {no}"), num);
                         if ui.clicked(num) {
                             picked = Some(DiffPick::Line(files[whose[i]].0.to_string(), *no, *sign));
                         }
-                    } else {
+                    } else if !marked {
                         let no = no.to_string();
                         let nx = cell.x + number - ui.measure(&no, size, Font::Mono);
                         ui.text_in(&no, Rect { x: nx, ..cell }, size, DIM, Font::Mono, Some(clip));
@@ -662,7 +673,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
             }
             Row::Note(text) => {
                 let clip = r.intersect(&view);
-                ui.fill(clip, ui.px(4.0), [1.0, 0.72, 0.3, 0.12]);
+                ui.fill(clip, ui.px(4.0), NOTE);
                 let at = Rect { x: r.x + number + gap, ..r };
                 ui.text_in(COMMENT, at, size, AMBER, Font::Icon, Some(clip));
                 ui.text_in(text, Rect { x: at.x + ui.px(20.0), ..r }, size, TEXT, Font::Text, Some(clip));
@@ -919,7 +930,7 @@ mod tests {
         let card = Rect::new(0.0, 0.0, 600.0, 700.0);
         let draw = |unfolded: &HashSet<(String, u32)>, foldable: bool| {
             let mut ui = ui_at(Vec2::ZERO, false);
-            let d = Diffs { files: &files, folder: Path::new("C:\\work"), accepted: None, split: false, notes: &[], unfolded, texts: &texts, foldable: &[foldable], empty: "" };
+            let d = Diffs { files: &files, folder: Path::new("C:\\work"), accepted: None, split: false, notes: &[], commenting: None, unfolded, texts: &texts, foldable: &[foldable], empty: "" };
             diffs(&mut ui, &d, &mut Scroll::default(), card, 0.0);
             ui.access.iter().filter(|a| a.key.starts_with("fold:")).map(|a| a.label.clone()).collect::<Vec<_>>()
         };
