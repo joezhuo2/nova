@@ -25,6 +25,11 @@ const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept Edits
 const FOLDER_ICON: &str = "\u{E8B7}";
 const GEAR: &str = "\u{E713}";
 const EXPORT: &str = "\u{E896}";
+const CROSS: &str = "\u{E711}";
+const MORPH_SECS: f32 = 1.5;
+const RECHECK_SECS: f32 = 3.0;
+const NOTICE_SECS: f32 = 3.0;
+const NOTICE_FADE: f32 = 0.4;
 const PROMPTS: usize = 100;
 const FADES: [u32; 6] = [5, 10, 30, 60, 240, 0];
 const MAX_WARNING: &str = "\u{E7BA}";
@@ -107,6 +112,10 @@ pub struct Shell {
     pub latest_commands: Vec<(String, String)>,
     pub want: Option<PathBuf>,
     pub notice: Option<String>,
+    pub notice_ok: bool,
+    pub exported: Option<(String, bool, f32)>,
+    notice_at: (String, f32),
+    transcripts: HashMap<String, (bool, f32)>,
     pub card: Option<Rect>,
     pub resize: Vec2,
     pressed: Option<(String, bool, f32)>,
@@ -179,6 +188,7 @@ struct Panel {
     pin_t: f32,
     recall: Option<usize>,
     thoughts: std::collections::HashSet<u64>,
+    copied: Option<(u64, f32)>,
 }
 
 fn label(choices: &Choices, id: &str) -> String {
@@ -250,6 +260,10 @@ impl Shell {
             commands: HashMap::new(),
             latest_commands: Vec::new(),
             notice: None,
+            notice_ok: false,
+            exported: None,
+            notice_at: (String::new(), 0.0),
+            transcripts: HashMap::new(),
             card: None,
             resize: Vec2::ZERO,
             pressed: None,
@@ -667,10 +681,22 @@ impl Shell {
         let total = widths.iter().sum::<f32>() + gear_w + gap * (segments.len() + 2) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.panel(bar, ui.px(11.0), 1.0);
+        if self.notice.as_ref().is_some_and(|n| *n != self.notice_at.0) {
+            self.notice_at = (self.notice.clone().unwrap_or_default(), ui.time);
+        }
+        let age = ui.time - self.notice_at.1;
+        if age > NOTICE_SECS + NOTICE_FADE {
+            (self.notice, self.notice_ok, self.notice_at.0) = (None, false, String::new());
+        }
         if let Some(notice) = &self.notice {
-            let w = ui.measure(notice, size, Font::Text);
+            let fade = 1.0 - ((age - NOTICE_SECS) / NOTICE_FADE).clamp(0.0, 1.0);
+            let (icon, tone) = if self.notice_ok { (inspect::status_icon(crate::agents::Status::Done), super::ADDED) } else { (CROSS, RED) };
+            let iw = ui.measure(icon, size, Font::Icon) + ui.px(8.0);
+            let w = ui.measure(notice, size, Font::Text) + iw;
             let at = Rect::new(((ui.size.x - w) * 0.5).round(), bar.y - ui.px(28.0), w, (size * LINE).round());
-            ui.text(notice, Vec2::new(at.x, at.y), size, RED, Font::Text, None);
+            let a = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * fade) as u8];
+            ui.text(icon, Vec2::new(at.x, at.y + ui.px(2.0)), size, a(tone), Font::Icon, None);
+            ui.text(notice, Vec2::new(at.x + iw, at.y), size, a(if self.notice_ok { TEXT } else { RED }), Font::Text, None);
             ui.describe("notice", Role::Alert, notice.clone(), at);
         }
         let mut x = bar.x + gap;
@@ -815,14 +841,31 @@ impl Shell {
             ui.fill(Rect::new(x, row.y + ((head - dot) * 0.5).round(), dot, dot), dot, model_color(&a.model).extend(1.0).to_array());
             let pin = self.header_buttons(ui, p, row, focused, "chat", "history");
             let status = inspect::status_icon(a.status);
-            let export = Rect { x: pin.x - ui.px(32.0), ..pin };
-            if ui.button(export) {
-                action = Some(Action::Export(a.id.clone(), a.title.clone()));
+            let known = self.transcripts.get(&a.id).copied();
+            if known.is_none_or(|(found, at)| !found && ui.time - at > RECHECK_SECS) {
+                let found = std::env::home_dir().is_some_and(|home| crate::agents::export::find(&home, &a.id).is_some());
+                self.transcripts.insert(a.id.clone(), (found, ui.time));
             }
-            ui.hint(export, "Export the transcript to Markdown");
-            ui.describe("export", Role::Button, "Export the transcript to Markdown in Downloads", export);
-            ui.text_in(EXPORT, Rect { x: export.x + ui.px(8.0), ..export }, small, DIM, Font::Icon, None);
-            let mut right = export.x - ui.px(10.0);
+            let mut right = pin.x - ui.px(10.0);
+            if self.transcripts.get(&a.id).is_some_and(|t| t.0) {
+                let export = Rect { x: pin.x - ui.px(32.0), ..pin };
+                if ui.button(export) {
+                    action = Some(Action::Export(a.id.clone(), a.title.clone()));
+                }
+                let done = self.exported.as_ref().filter(|e| e.0 == a.id && ui.time - e.2 < MORPH_SECS).map(|e| (e.1, ui.time - e.2));
+                let (icon, tone) = match done {
+                    Some((true, _)) => (inspect::status_icon(crate::agents::Status::Done), super::ADDED),
+                    Some((false, _)) => (CROSS, RED),
+                    None => (EXPORT, DIM),
+                };
+                let pop = done.map_or(1.0, |(_, t)| if ui.reduced { 1.0 } else { 0.6 + 0.4 * (t / 0.18).min(1.0) });
+                let s = small * pop;
+                let w = ui.measure(icon, s, Font::Icon);
+                ui.text_in(icon, Rect { x: export.x + (export.w - w) * 0.5, ..export }, s, tone, Font::Icon, None);
+                ui.hint(export, "Export the transcript to Markdown");
+                ui.describe("export", Role::Button, "Export the transcript to Markdown in Downloads", export);
+                right = export.x - ui.px(10.0);
+            }
             if stoppable(v, a) {
                 let (stop, clicked) = inspect::key_button(ui, right, row, "Stop", self.config.key("stop"), STOP);
                 ui.describe("stop", Role::Button, format!("Stop this agent, {}", self.config.key("stop")), stop);
@@ -908,7 +951,7 @@ impl Shell {
                         r.accepted[k] = on;
                     }
                 } else {
-                    inspect::history(ui, a, p.tab, &mut p.scroll, &mut p.thoughts, view, slide * ui.px(28.0));
+                    inspect::history(ui, a, p.tab, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0));
                 }
                 ui.alpha = p.open_t;
                 y += history;
@@ -1327,6 +1370,18 @@ mod tests {
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true).is_none());
         ui.input.mods = winit::keyboard::ModifiersState::empty();
         assert_eq!(shell.queued.get("a").map(String::as_str), Some("later"));
+    }
+
+    #[test]
+    fn notices_fade_after_three_seconds() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let store = Store::default();
+        shell.notice = Some("Could not send".into());
+        (0..120).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert!(shell.notice.is_some(), "still shown after two seconds");
+        (0..120).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert!(shell.notice.is_none(), "gone after the fade");
     }
 
     #[test]

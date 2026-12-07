@@ -39,6 +39,8 @@ pub fn status_color(status: Status) -> [u8; 4] {
 
 const TODOS: usize = 8;
 const COPY: &str = "\u{E8C8}";
+const COPIED_SECS: f32 = 1.5;
+const CHIP: [f32; 4] = [0.2, 0.2, 0.22, 0.96];
 const PENDING: &str = "\u{EA3A}";
 
 pub fn status_icon(status: Status) -> &'static str {
@@ -409,7 +411,7 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
     picked
 }
 
-pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &mut HashSet<u64>, card: Rect, shift: f32) {
+pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32) {
     let size = ui.px(13.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
     ui.fill(card, ui.px(8.0), BUBBLE);
@@ -462,14 +464,25 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 ui.selectable(text, Vec2::new(x + indent, y), size, *color, Font::Text, wrap, Some(view));
             }
             let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
-            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && ui.hovered(row)) {
-                let copy = Rect::new(view.x + view.w - ui.px(24.0), y, ui.px(24.0), ui.px(20.0)).intersect(&view);
-                ui.fill(copy, ui.px(5.0), HOVER);
-                ui.text_in(COPY, Rect { x: copy.x + ui.px(6.0), ..copy }, ui.px(11.0), DIM, Font::Icon, Some(view));
-                ui.hint(copy, "Copy message");
+            let since = copied.filter(|c| a.messages.get(i).is_some_and(|m| c.0 == key(&m.text))).map(|c| ui.time - c.1).filter(|t| *t < COPIED_SECS);
+            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && (ui.hovered(row) || since.is_some())) {
+                let chip = Vec2::new(ui.px(28.0), ui.px(24.0));
+                let copy = Rect::new(view.x + view.w - chip.x, row.y + ui.px(2.0), chip.x, chip.y).intersect(&view);
+                ui.fill(copy, ui.px(6.0), CHIP);
+                if ui.hovered(copy) {
+                    ui.fill(copy, ui.px(6.0), KEY);
+                }
+                let (icon, tone) = if since.is_some() { (status_icon(Status::Done), ADDED) } else { (COPY, TEXT) };
+                let pop = since.map_or(1.0, |t| if ui.reduced { 1.0 } else { 0.6 + 0.4 * (t / 0.18).min(1.0) });
+                let s = ui.px(13.0) * pop;
+                let w = ui.measure(icon, s, Font::Icon);
+                ui.text_in(icon, Rect { x: copy.x + (chip.x - w) * 0.5, ..copy }, s, tone, Font::Icon, Some(view));
+                ui.hint(copy, if since.is_some() { "Copied" } else { "Copy message" });
+                ui.describe(format!("copy:{i}"), accesskit::Role::Button, "Copy message", copy);
                 if ui.clicked(copy) {
                     if let Some(mut clip) = super::input::clipboard() {
                         let _ = clip.set_text(m.text.clone());
+                        *copied = Some((key(&m.text), ui.time));
                     }
                 }
             }
@@ -575,7 +588,7 @@ mod tests {
         let mut open = HashSet::new();
         for (tab, drawn) in [(0, 3), (1, 1), (2, 3)] {
             let (before, quads) = (ui.texts.len(), ui.quads.len());
-            history(&mut ui, store.get("a").unwrap(), tab, &mut Scroll::default(), &mut open, view, 0.0);
+            history(&mut ui, store.get("a").unwrap(), tab, &mut Scroll::default(), &mut open, &mut None, view, 0.0);
             assert_eq!(ui.texts.len() - before, drawn, "tab {tab}");
             assert_eq!(ui.quads.len() - quads, 1, "one inner card for the whole section");
         }

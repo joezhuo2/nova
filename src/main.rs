@@ -971,7 +971,10 @@ impl State {
             Some(Action::Stop(id)) => self.stop(&id),
             Some(Action::Export(id, title)) => {
                 let home = std::env::home_dir().unwrap_or_default();
-                self.shell.notice = Some(match agents::export::save(&home, &id, &title) {
+                let saved = agents::export::save(&home, &id, &title);
+                self.shell.exported = Some((id, saved.is_ok(), self.ui.time));
+                self.shell.notice_ok = saved.is_ok();
+                self.shell.notice = Some(match saved {
                     Ok(path) => format!("Saved the transcript to {}", path.display()),
                     Err(e) => format!("Could not export: {e}"),
                 });

@@ -37,10 +37,13 @@ pub fn markdown(title: &str, transcript: &str) -> String {
     out
 }
 
+pub fn find(home: &Path, id: &str) -> Option<PathBuf> {
+    let projects = fs::read_dir(home.join(".claude").join("projects")).ok()?.flatten();
+    projects.map(|dir| dir.path().join(format!("{id}.jsonl"))).find(|p| p.exists())
+}
+
 pub fn save(home: &Path, id: &str, title: &str) -> io::Result<PathBuf> {
-    let projects = fs::read_dir(home.join(".claude").join("projects"))?.flatten();
-    let found = projects.map(|dir| dir.path().join(format!("{id}.jsonl"))).find(|p| p.exists());
-    let source = found.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no transcript for this session yet"))?;
+    let source = find(home, id).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no transcript for this session yet"))?;
     let name: String = title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { ' ' }).collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let name = if name.is_empty() { id.to_string() } else { name.chars().take(60).collect() };
