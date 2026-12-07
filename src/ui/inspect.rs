@@ -438,6 +438,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
     ui.fill(card, ui.px(8.0), BUBBLE);
     let view = Rect::new(card.x + pad.x, card.y + pad.y, card.w - pad.x * 2.0, (card.h - pad.y * 2.0).max(0.0));
+    let split = split && view.w >= ui.measure("M", size, Font::Mono) * 100.0;
     if files.is_empty() {
         ui.text(d.empty, Vec2::new(view.x + shift, view.y), ui.px(13.0), DIM, Font::Text, Some(view));
         return None;
@@ -627,7 +628,11 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                     };
                     let tx = cell.x + number + gap;
                     ui.text_in(&sign.to_string(), Rect { x: tx, ..cell }, size, mark, Font::Mono, Some(clip));
-                    let shown = text.replace('\t', "    ");
+                    let mut shown = text.replace('\t', "    ");
+                    let fits = ((cell.x + cell.w - tx - gap * 1.5) / cw).floor().max(1.0) as usize;
+                    if shown.chars().count() > fits {
+                        shown = shown.chars().take(fits - 1).chain(['…']).collect();
+                    }
                     ui.text_in(&shown, Rect { x: tx + gap * 1.5, ..cell }, size, if dim { DIM } else { TEXT }, Font::Mono, Some(clip));
                 }
             }
