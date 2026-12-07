@@ -1,4 +1,4 @@
-use super::bar::model_label;
+use super::bar::{CROSS, model_label};
 use super::inspect::{status_color, status_icon};
 use super::{DIM, Font, HOVER, KEY, LINE, Rect, Scroll, TEXT, Ui};
 use crate::agents::{Agent, Status, Store};
@@ -113,7 +113,17 @@ impl Sessions {
         ui.fill(field, ui.px(7.0), if self.searching { HOVER } else { KEY });
         let icon_w = ui.measure(SEARCH, small, Font::Icon) + ui.px(8.0);
         ui.text_in(SEARCH, Rect { x: field.x + ui.px(8.0), ..field }, small, DIM, Font::Icon, Some(field));
-        let text = Rect::new(field.x + ui.px(8.0) + icon_w, field.y + ((row - (size * LINE).round()) * 0.5).round(), field.w - icon_w - ui.px(16.0), (size * LINE).round());
+        let clear = Rect::new(field.x + field.w - row, field.y, row, row);
+        let text = Rect::new(field.x + ui.px(8.0) + icon_w, field.y + ((row - (size * LINE).round()) * 0.5).round(), field.w - icon_w - ui.px(8.0) - row, (size * LINE).round());
+        if !query.is_empty() {
+            if ui.button(clear) {
+                ui.set_input(self.input, "");
+            }
+            let w = ui.measure(CROSS, small, Font::Icon);
+            ui.text_in(CROSS, Rect { x: (clear.x + (clear.w - w) * 0.5).round(), ..clear }, small, DIM, Font::Icon, Some(field));
+            ui.hint(clear, "Clear the search");
+            ui.describe("sessions-clear", Role::Button, "Clear the search", clear);
+        }
         if ui.input.pressed {
             self.searching = ui.hovered(field) || (self.searching && ui.hovered(rect));
         }
@@ -157,7 +167,7 @@ impl Sessions {
         let back = Rect::new(view.x + view.w - side - ui.px(6.0), view.y + view.h - side - ui.px(6.0), side, side);
         let on_back = lifted > 0.0 && ui.hovered(back);
         if list.is_empty() {
-            ui.text_in(if query.is_empty() { "No sessions yet" } else { "No sessions match" }, Rect { h: row, ..view }, size, DIM, Font::Text, Some(view));
+            ui.text_in(if query.is_empty() { "No sessions yet" } else { "No sessions match" }, Rect { x: view.x + ui.px(8.0), h: row, ..view }, size, DIM, Font::Text, Some(view));
         }
         for (i, a) in list.iter().enumerate() {
             let r = Rect::new(view.x, y, view.w, row);
