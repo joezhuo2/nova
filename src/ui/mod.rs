@@ -533,7 +533,11 @@ impl Ui {
     }
 
     pub fn set_input(&mut self, input: usize, text: &str) {
-        self.inputs[input].set_text(&mut self.fonts, text);
+        self.set_input_in(input, text, Font::Text);
+    }
+
+    pub fn set_input_in(&mut self, input: usize, text: &str, font: Font) {
+        self.inputs[input].set_text(&mut self.fonts, text, font);
         self.typed_at = self.time;
     }
 

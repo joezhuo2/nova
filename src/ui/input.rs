@@ -58,8 +58,8 @@ impl TextInput {
         self.buffer().layout_runs().count().max(1)
     }
 
-    pub fn set_text(&mut self, fonts: &mut FontSystem, text: &str) {
-        self.editor.with_buffer_mut(|b| b.set_text(text, &attrs(Font::Text), Shaping::Advanced, None));
+    pub fn set_text(&mut self, fonts: &mut FontSystem, text: &str, font: Font) {
+        self.editor.with_buffer_mut(|b| b.set_text(text, &attrs(font), Shaping::Advanced, None));
         let b = self.buffer();
         let end = Cursor::new(b.lines.len().saturating_sub(1), b.lines.last().map_or(0, |l| l.text().len()));
         self.editor.set_cursor(end);

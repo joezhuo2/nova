@@ -2992,7 +2992,7 @@ impl Shell {
                     ui.describe(key, Role::Button, ADDS[k].trim_end_matches('…'), shown);
                     if picked {
                         (p.adding, p.row) = (Some(k), Some(i));
-                        ui.set_input(p.input, "");
+                        ui.set_input_in(p.input, "", Font::Mono);
                     }
                 }
                 Line::Open => {
