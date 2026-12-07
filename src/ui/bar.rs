@@ -1951,10 +1951,16 @@ impl Shell {
             let s = (plain + grow).max(least).min(most);
             Vec2::new((s.x * 0.5).round() * 2.0, s.y.round())
         };
-        let (r, e) = (p.rect, ui.px(6.0));
-        let side = |v: f32, lo: f32, len: f32| if v < lo + e { -1.0 } else if v > lo + len - e { 1.0 } else { 0.0 };
+        let (r, e, arm, round) = (p.rect, ui.px(6.0), ui.px(24.0), ui.px(16.0));
+        let side = |v: f32, lo: f32, len: f32, m: f32| if v < lo + m { -1.0 } else if v > lo + len - m { 1.0 } else { 0.0 };
         let free = (agent.is_some() || p.card()) && !p.closing && p.grab.is_none();
-        let near = ui.input.cursor.filter(|c| free && r.contains(*c)).map_or(Vec2::ZERO, |c| Vec2::new(side(c.x, r.x, r.w), if p.expanded { side(c.y, r.y, r.h) } else { 0.0 }));
+        let near = ui.input.cursor.filter(|c| free && r.contains(*c)).map_or(Vec2::ZERO, |c| {
+            let within = |m: f32| Vec2::new(side(c.x, r.x, r.w, m), if p.expanded { side(c.y, r.y, r.h, m) } else { 0.0 });
+            let (edge, wide) = (within(e), within(arm));
+            // a corner takes hold along both edges that meet there and a little way in, not only at its tip
+            let tip = Vec2::new(if wide.x < 0.0 { r.x } else { r.x + r.w }, if wide.y < 0.0 { r.y } else { r.y + r.h });
+            if wide.x != 0.0 && wide.y != 0.0 && (edge != Vec2::ZERO || c.distance(tip) < round) { wide } else { edge }
+        });
         match (p.resize, ui.input.cursor) {
             (Some((dir, from, grow, _)), Some(c)) if ui.input.down => p.grow = grow + dir * (c - from),
             (Some(_), _) if !ui.input.down => p.resize = None,
@@ -3745,6 +3751,10 @@ mod tests {
         };
         let corner = Vec2::new(was.x + was.w - 2.0, was.y + was.h - 2.0);
         assert_eq!(drag(corner, false, false), (was, Vec2::ONE), "hovering a corner offers a resize");
+        assert_eq!(drag(corner - Vec2::new(18.0, 1.0), false, false).1, Vec2::ONE, "so does the edge beside the corner");
+        assert_eq!(drag(corner - Vec2::new(8.0, 8.0), false, false).1, Vec2::ONE, "and the card just inside it");
+        assert_eq!(drag(corner - Vec2::new(40.0, 1.0), false, false).1, Vec2::Y, "further along, the edge moves alone");
+        assert_eq!(drag(corner - Vec2::new(18.0, 18.0), false, false).1, Vec2::ZERO, "and the inside of the card resizes nothing");
         drag(corner, true, true);
         let (now, _) = drag(corner + Vec2::new(100.0, 60.0), false, true);
         assert_eq!((now.x, now.y, now.w, now.h), (was.x, was.y, was.w + 100.0, was.h + 60.0));
