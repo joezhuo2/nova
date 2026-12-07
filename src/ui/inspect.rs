@@ -84,9 +84,17 @@ pub fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
+fn halo(ui: &mut Ui, text: &str, at: Vec2, size: f32, alpha: f32) {
+    let (d, shade) = (ui.px(1.0), [0, 0, 0, (80.0 * alpha) as u8]);
+    for off in [Vec2::new(-d, -d), Vec2::new(d, -d), Vec2::new(-d, d), Vec2::new(d, d)] {
+        ui.text(text, at + off, size, shade, Font::Title, None);
+    }
+}
+
 pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<(Rect, String)> {
     tips.sort_by(|a, b| a.depth.total_cmp(&b.depth));
     let (size, gap) = (ui.px(12.0), ui.px(6.0));
+    let orb = (size * 1.4).round();
     let mut placed: Vec<Rect> = Vec::new();
     let mut strands = Vec::new();
     for t in tips {
@@ -95,20 +103,27 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
             ui.ring(Rect::new(t.pos.x - r, t.pos.y - r, r * 2.0, r * 2.0), r);
         }
         let title = short(&t.title, 32);
-        let status = status_icon(t.status);
+        let (status, working) = (status_icon(t.status), t.status == Status::Working);
         let tw = ui.measure(&title, size, Font::Title);
-        let w = tw + gap + ui.measure(status, size, Font::Icon);
-        let faded = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * (0.3 + 0.7 * t.fade.clamp(0.0, 1.0))) as u8];
+        let w = tw + gap + if working { orb } else { ui.measure(status, size, Font::Icon) };
         let rect = Rect::new(t.pos.x + ui.px(10.0), t.pos.y - size * 0.6, w, (size * LINE).round());
-        // shortcut: a label under a nearer label or a panel disappears at once, ease its alpha if the pop is noticed
+        let key = format!("label:{}", t.id);
         if placed.iter().chain(&ui.hits).any(|r| r.overlaps(&rect)) {
+            ui.transition(&key, false, 0.0);
             continue;
         }
+        let k = (0.3 + 0.7 * t.fade.clamp(0.0, 1.0)) * ui.transition(&key, true, super::anim::BASE);
+        let faded = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * k) as u8];
+        halo(ui, &title, Vec2::new(rect.x, rect.y), size, k);
         ui.text(&title, Vec2::new(rect.x, rect.y), size, faded(if ui.hovered(rect) { TEXT } else { LABEL }), Font::Title, None);
-        if t.status == Status::Working {
+        if working {
             ui.ripple(&title, Vec2::new(rect.x, rect.y), size, GLOW, Font::Title, 0.0, rect);
+            let alpha = std::mem::replace(&mut ui.alpha, k);
+            ui.orb(Rect::new(rect.x + tw + gap, rect.y + ((rect.h - orb) * 0.5).round(), orb, orb), orb);
+            ui.alpha = alpha;
+        } else {
+            ui.text_in(status, Rect { x: rect.x + tw + gap, ..rect }, size, faded(status_color(t.status)), Font::Icon, None);
         }
-        ui.text_in(status, Rect { x: rect.x + tw + gap, ..rect }, size, faded(status_color(t.status)), Font::Icon, None);
         placed.push(rect);
         strands.push((rect, t.id));
     }
@@ -116,6 +131,7 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
         let w = ui.measure(&name, size, Font::Title);
         let rect = Rect::new((pos.x - w * 0.5).round(), pos.y - size * 0.6, w, (size * LINE).round());
         if !placed.iter().chain(&ui.hits).any(|r| r.overlaps(&rect)) {
+            halo(ui, &name, Vec2::new(rect.x, rect.y), size, 0.5);
             ui.text(&name, Vec2::new(rect.x, rect.y), size, FOLDER, Font::Title, None);
         }
     }
@@ -920,7 +936,7 @@ mod tests {
         let tip = |depth| Tip { id: "a".into(), pos: Vec2::new(300.0, 300.0), depth, fade: 1.0, title: "Fix the bar".into(), status: Status::Waiting, selected: false };
         let folders = vec![(Vec2::new(320.0, 300.0), "nova".to_string()), (Vec2::new(900.0, 500.0), "halo".to_string())];
         assert_eq!(labels(&mut ui, vec![tip(9.0), tip(4.0)], folders).len(), 1, "only the label that shows can be clicked");
-        assert_eq!(ui.texts.len(), 3, "one title, one status and the folder label that is clear of them");
+        assert_eq!(ui.texts.len(), 3 + 4 * 2, "one title, one status and the folder label that is clear of them, each name over a four-copy halo");
 
         let said = |user, text: &str| AgentEvent::Text(Message { user, text: text.into(), thinking: false, id: None });
         let thought = AgentEvent::Text(Message { user: false, text: "hmm".into(), thinking: true, id: None });

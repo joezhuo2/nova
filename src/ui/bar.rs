@@ -1822,7 +1822,11 @@ impl Shell {
                 ui.ripple(&shown, Vec2::new(title.x, y), big, GLOW, Font::Title, 0.0, title);
             }
             p.handle = Rect { w: status_x - x, ..row };
-            ui.text_in(status, Rect { x: status_x, ..row }, small, inspect::status_color(a.status), Font::Icon, None);
+            if working {
+                ui.orb(Rect::new(status_x, row.y + ((row.h - orb) * 0.5).round(), orb, orb), orb);
+            } else {
+                ui.text_in(status, Rect { x: status_x, ..row }, small, inspect::status_color(a.status), Font::Icon, None);
+            }
             let state = a.status.label();
             ui.hint(Rect::new(status_x - ui.px(6.0), pin.y, right - status_x + ui.px(12.0), pin.h), &format!("{}{}", state[..1].to_uppercase(), &state[1..]));
             if focused && shortcut(ui, self.config.key("export")) {
