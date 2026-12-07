@@ -136,18 +136,7 @@ fn pressable(ui: &mut Ui, rect: Rect, color: [f32; 4], press: Option<f32>) -> bo
     press.is_none() && ui.clicked(rect)
 }
 
-pub fn key_button(ui: &mut Ui, right: f32, row: Rect, label: &str, hotkey: &str, color: [f32; 4]) -> (Rect, bool) {
-    let (size, small, pad, gap, h) = (ui.px(13.0), ui.px(11.0), ui.px(10.0), ui.px(7.0), ui.px(28.0));
-    let (lw, kw) = (ui.measure(label, size, Font::Text), ui.measure(hotkey, small, Font::Text));
-    let w = pad * 2.0 + lw + gap + kw;
-    let rect = Rect::new((right - w).round(), row.y + ((row.h - h) * 0.5).round(), w, h);
-    let clicked = pressable(ui, rect, color, None);
-    ui.text_in(label, Rect { x: rect.x + pad, ..rect }, size, TEXT, Font::Text, None);
-    ui.text_in(hotkey, Rect { x: rect.x + pad + lw + gap, ..rect }, small, DIM, Font::Text, None);
-    (rect, clicked)
-}
-
-fn icon_button(ui: &mut Ui, right: f32, row: Rect, icon: &str, press: Option<f32>) -> (Rect, bool) {
+pub fn icon_button(ui: &mut Ui, right: f32, row: Rect, icon: &str, press: Option<f32>) -> (Rect, bool) {
     let (size, w, h) = (ui.px(13.0), ui.px(36.0), ui.px(28.0));
     let rect = Rect::new((right - w).round(), row.y + ((row.h - h) * 0.5).round(), w, h);
     let clicked = pressable(ui, rect, KEY, press);

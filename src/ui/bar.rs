@@ -1,7 +1,7 @@
-use super::anim::{bezier, Glide, EASE, SLOW};
+use super::anim::{bezier, Glide, EASE, FAST, SLOW};
 use super::ask::{self, Asked, Step};
 use super::inspect::{self, Tip};
-use super::{CLOSE_HOVER, DIM, Font, GLOW, HOVER, Key, LINE, Menu, RED, Rect, STOP, Scroll, TEXT, Ui, ease};
+use super::{CLOSE_HOVER, DIM, Font, GLOW, HOVER, Key, LINE, Menu, RED, Rect, Scroll, TEXT, Ui, ease};
 use accesskit::Role;
 use crate::agents::diff::{self, Hunk};
 use crate::agents::git::{self, Cache, Ci, DiffSource, Files, Refs};
@@ -38,6 +38,7 @@ const COMMIT: &str = "Commit all current changes with a short, clear commit mess
 const NEW_BRANCH: &str = "Create and switch to a new git branch with a short descriptive name for this work, keeping the current changes.";
 const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
 const CROSS: &str = "\u{E711}";
+const STOP_ICON: &str = "\u{E71A}";
 const RECHECK_SECS: f32 = 3.0;
 const NOTICE_SECS: f32 = 3.0;
 const NOTICE_FADE: f32 = 0.4;
@@ -1803,14 +1804,16 @@ impl Shell {
             let mut right = more.x - ui.px(10.0);
             let repo = self.repos.get(&a.folder);
             if stoppable(v, a) {
-                let (stop, clicked) = inspect::key_button(ui, right, row, "Stop", self.config.key("stop"), STOP);
+                let (stop, clicked) = inspect::icon_button(ui, right, row, STOP_ICON, None);
+                ui.hint(stop, &format!("Stop ({})", self.config.key("stop")));
                 ui.describe("stop", Role::Button, format!("Stop this agent, {}", self.config.key("stop")), stop);
                 if clicked {
                     action = Some(Action::Stop(a.id.clone()));
                 }
                 right = stop.x - ui.px(12.0);
             }
-            let status_x = right - ui.measure(status, small, Font::Icon);
+            let (working, orb) = (a.status == crate::agents::Status::Working, ui.px(18.0));
+            let status_x = right - if working { orb } else { ui.measure(status, small, Font::Icon) };
             let title = Rect { x: x + dot + ui.px(8.0), w: status_x - ui.px(18.0) - x - dot, ..row };
             let (shown, big) = (inspect::short(&a.title, 90), ui.px(14.0));
             ui.text_in(&shown, title, big, TEXT, Font::Title, Some(title));
