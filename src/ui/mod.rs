@@ -732,8 +732,8 @@ impl Ui {
         let shown = items.len().min(MENU_ROWS).min((room / row).max(1.0) as usize);
         let full = shown as f32 * row + pad * 2.0;
         let live = !m.closing;
-        ease(&mut m.t, if live { 1.0 } else { 0.0 }, 20.0, self.motion_dt());
-        let h = (full * m.t).round();
+        m.t = (m.t + (if live { 1.0 } else { -1.0 }) * self.motion_dt() / anim::FOLD_SECS).clamp(0.0, 1.0);
+        let h = (full * anim::bezier(anim::EASE, m.t)).round();
         let x = anchor.x.min(self.size.x - width - pad).max(pad);
         let top = if above { anchor.y - self.px(8.0) - full } else { anchor.y + anchor.h + self.px(8.0) };
         let panel = Rect::new(x, if above { top + full - h } else { top }, width, h);
