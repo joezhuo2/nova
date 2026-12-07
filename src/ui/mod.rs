@@ -9,7 +9,8 @@ pub mod render;
 mod sessions;
 
 use glam::Vec2;
-use glyphon::{Attrs, Buffer, Color, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache, TextArea, TextBounds, Weight};
+use glyphon::cosmic_text::{Feature, FeatureTag, FontFeatures};
+use glyphon::{Attrs,Buffer, Color, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache, TextArea, TextBounds, Weight};
 use input::TextInput;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -49,9 +50,9 @@ pub const LINE: f32 = 1.3;
 const MENU_ROWS: usize = 8;
 
 const FONTS: [&[u8]; 3] = [
-    include_bytes!("../../assets/fonts/OpenSans.ttf"),
-    include_bytes!("../../assets/fonts/OpenSans-Italic.ttf"),
-    include_bytes!("../../assets/fonts/Lora.ttf"),
+    include_bytes!("../../assets/fonts/Inter.ttf"),
+    include_bytes!("../../assets/fonts/Inter-Italic.ttf"),
+    include_bytes!("../../assets/fonts/Literata.ttf"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -65,13 +66,18 @@ pub enum Font {
 
 pub fn attrs(font: Font) -> Attrs<'static> {
     let a = Attrs::new().family(Family::Name(match font {
-        Font::Text | Font::Label => "Open Sans",
-        Font::Title => "Lora",
+        Font::Text | Font::Label => "Inter",
+        Font::Title => "Literata",
         // shortcut: Windows 11 system icon font, bundle Phosphor when other platforms are built
         Font::Icon => "Segoe Fluent Icons",
         // shortcut: Windows 11 terminal font, the default font stands in where it is missing
         Font::Mono => "Cascadia Mono",
     }));
+    let a = if matches!(font, Font::Text | Font::Label) {
+        a.font_features(FontFeatures { features: vec![Feature { tag: FeatureTag::new(b"tnum"), value: 1 }] })
+    } else {
+        a
+    };
     if font == Font::Label { a.weight(Weight::MEDIUM) } else { a }
 }
 
@@ -1024,7 +1030,7 @@ mod tests {
     #[test]
     fn bundled_fonts_load_with_even_digits_and_a_medium_label() {
         let mut ui = Ui::new();
-        for family in ["Open Sans", "Lora"] {
+        for family in ["Inter", "Literata"] {
             assert!(ui.fonts.db().faces().any(|f| f.families.iter().any(|(n, _)| n == family)), "{family} is bundled");
         }
         let (ones, zeros) = (ui.measure("1111", 14.0, Font::Text), ui.measure("0000", 14.0, Font::Text));

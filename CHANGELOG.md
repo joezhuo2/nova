@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Text and labels use Inter and titles use Literata, the closest open fonts to the Claude app's sans and serif, in place of Open Sans and Lora.
+
 ## [0.2.1] - 2026-12-07
 
 - Nova bundles its fonts: Lora for titles and Open Sans for text, with a medium Open Sans for labels.
