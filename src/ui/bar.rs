@@ -48,16 +48,16 @@ const SHELL_CHARS: usize = 8_000;
 const FROST: [f32; 4] = [0.5, 0.72, 1.0, 0.34];
 const FIND: &str = "\u{E721}";
 const REFS_EVERY: Duration = Duration::from_secs(30);
-const FADES: [u32; 6] = [5, 10, 30, 60, 240, 0];
 const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
-const TOGGLES: [(&str, TrayEvent); 7] = [
+const TOGGLES: [(&str, TrayEvent); 8] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Adaptive frame rate", TrayEvent::AdaptiveFrameRate),
     ("Notifications", TrayEvent::Notifications),
     ("Alert sound", TrayEvent::AlertSound),
     ("Hover tooltips", TrayEvent::HoverTips),
+    ("Empty scene hint", TrayEvent::EmptyHint),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Launch at login", TrayEvent::Login),
 ];
@@ -276,6 +276,8 @@ struct Panel {
     folder: Option<PathBuf>,
     doc: Option<(PathBuf, Result<Value, String>, f32)>,
     adding: Option<usize>,
+    /// The settings row whose number is being typed.
+    typing: Option<usize>,
     row: Option<usize>,
 }
 
@@ -463,7 +465,8 @@ fn item_key(i: usize) -> String {
         Some(h) => format!("hotkey:{}", h.0),
         None if i == HOTKEYS.len() => "restore".into(),
         None if i == HOTKEYS.len() + 1 + TOGGLES.len() => "fade".into(),
-        None if i > HOTKEYS.len() + 1 + TOGGLES.len() => format!("launch:{}", i - HOTKEYS.len() - 2 - TOGGLES.len()),
+        None if i == HOTKEYS.len() + 2 + TOGGLES.len() => "strands".into(),
+        None if i > HOTKEYS.len() + 2 + TOGGLES.len() => format!("launch:{}", i - HOTKEYS.len() - 3 - TOGGLES.len()),
         None => format!("toggle:{}", i - HOTKEYS.len() - 1),
     }
 }
@@ -662,6 +665,7 @@ impl Shell {
         if self.open {
             return Some(match self.panels.last() {
                 Some(p) if p.settings && p.adding.is_some() => "account-field".into(),
+                Some(p) if p.settings && p.typing.is_some() => "number-field".into(),
                 Some(p) if p.settings => item_key(self.row.unwrap_or(0)),
                 Some(p) if p.claude && p.adding.is_some() => "claude-field".into(),
                 Some(p) if p.claude => format!("claude:{}", p.row.unwrap_or(0)),
@@ -1027,7 +1031,7 @@ impl Shell {
         if let Some((id, text)) = due.filter(|_| action.is_none()).and_then(|id| self.queued.remove_entry(&id)) {
             action = v.store.get(&id).map(|_| Action::Send(id, text));
         }
-        if let Some((centre, radius)) = v.nucleus.filter(|_| self.panels.is_empty()) {
+        if let Some((centre, radius)) = v.nucleus.filter(|_| self.panels.is_empty() && self.config.empty_hint) {
             let (text, size) = ("Type to start an agent", ui.px(13.0));
             let w = ui.measure(text, size, Font::Text);
             let at = Rect::new((centre.x - w * 0.5).round(), (centre.y + radius + ui.px(18.0)).round(), w, (size * LINE).round());
@@ -2341,6 +2345,7 @@ impl Shell {
             TrayEvent::Notifications => c.alert_permission || c.alert_finished,
             TrayEvent::AlertSound => c.alert_sound,
             TrayEvent::HoverTips => c.hover_tips,
+            TrayEvent::EmptyHint => c.empty_hint,
             TrayEvent::AutoUpdate => c.auto_update,
             _ => crate::platform::launches_at_login(),
         }
@@ -2364,7 +2369,7 @@ impl Shell {
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
         let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
         let fade_row = HOTKEYS.len() + 1 + TOGGLES.len();
-        let launch = fade_row + 1;
+        let launch = fade_row + 2;
         let dirs = self.config.add_dirs.len();
         let items = launch + LAUNCH.len() + dirs + 2;
         self.refresh_accounts(ui);
@@ -2389,7 +2394,11 @@ impl Shell {
                 }
             }
         }
-        let keyed = focused && self.binding.is_none() && p.adding.is_none();
+        if p.typing.is_some() && focused && ui.key(NamedKey::Escape) {
+            p.typing = None;
+            ui.set_input(p.input, "");
+        }
+        let keyed = focused && self.binding.is_none() && p.adding.is_none() && p.typing.is_none();
         for (i, hotkey) in TAB_KEYS.iter().take(SETTINGS_TABS.len()).enumerate() {
             if focused && shortcut(ui, self.config.key(hotkey)) {
                 (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
@@ -2469,28 +2478,65 @@ impl Shell {
                     self.config.hotkeys.clear();
                     self.config.save();
                 }
-            } else if i == fade_row {
-                let minutes = self.config.fade_minutes;
-                let value = match minutes {
-                    0 => "Never".to_string(),
-                    m if m % 60 == 0 => format!("{} h", m / 60),
-                    m => format!("{m} min"),
+            } else if i == fade_row || i == fade_row + 1 {
+                let strands = i > fade_row;
+                let (name, n, zero, unit, tip) = if strands {
+                    ("Most strands in the scene", self.config.max_strands, "No limit", "", "Type a number; 0 means no limit")
+                } else {
+                    ("Finished strands fade after", self.config.fade_minutes, "Never", " min", "Type minutes; 0 means never")
                 };
-                if ui.hovered(shown) {
+                if ui.hovered(shown) || p.typing == Some(i) {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
-                ui.text_in("Finished strands fade after", label, size, TEXT, Font::Text, Some(view));
-                let cw = ui.measure(&value, small, Font::Text) + ui.px(16.0);
-                let key = Rect::new(label.x + label.w - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
-                ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
-                ui.text_in(&value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
-                ui.hint(shown, "Click for the next choice");
-                ui.describe(item_key(i), Role::Button, format!("Finished strands fade after {value}"), shown);
-                if picked {
-                    let next = FADES.iter().position(|&m| m == minutes).map_or(0, |k| (k + 1) % FADES.len());
-                    self.config.fade_minutes = FADES[next];
-                    self.config.save();
-                    crate::agents::set_fade_minutes(FADES[next]);
+                ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
+                if p.typing == Some(i) {
+                    let enter = focused && ui.key(NamedKey::Enter);
+                    let w = ui.px(84.0);
+                    let key = Rect::new(label.x + label.w - w, r.y + ui.px(5.0), w, row - ui.px(10.0));
+                    ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
+                    let h = (small * LINE).round();
+                    let field = Rect::new(key.x + ui.px(8.0), key.y + ((key.h - h) * 0.5).round(), w - ui.px(16.0), h);
+                    if focused {
+                        ui.input_field(p.input, field, small);
+                    } else {
+                        ui.input_text(p.input, field);
+                    }
+                    let typed = ui.inputs[p.input].text();
+                    let digits: String = typed.chars().filter(char::is_ascii_digit).take(6).collect();
+                    if digits != typed {
+                        ui.set_input(p.input, &digits);
+                    }
+                    ui.hint(shown, &format!("{tip}, Enter saves, Esc cancels"));
+                    ui.describe("number-field", Role::TextInput, format!("{name}, {tip}, Enter saves, Esc cancels"), shown);
+                    ui.access[node].value = Some(digits.clone());
+                    if enter {
+                        let n = digits.parse().unwrap_or(0);
+                        if strands {
+                            self.config.max_strands = n;
+                            crate::scene::live::set_max_strands(n);
+                        } else {
+                            self.config.fade_minutes = n;
+                            crate::agents::set_fade_minutes(n);
+                        }
+                        self.config.save();
+                        p.typing = None;
+                        ui.set_input(p.input, "");
+                    } else if ui.input.pressed && !ui.hovered(shown) {
+                        p.typing = None;
+                        ui.set_input(p.input, "");
+                    }
+                } else {
+                    let value = if n == 0 { zero.to_string() } else { format!("{n}{unit}") };
+                    let cw = ui.measure(&value, small, Font::Text) + ui.px(16.0);
+                    let key = Rect::new(label.x + label.w - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
+                    ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
+                    ui.text_in(&value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+                    ui.hint(shown, tip);
+                    ui.describe(item_key(i), Role::Button, format!("{name} {value}, click to type a new value"), shown);
+                    if picked {
+                        p.typing = Some(i);
+                        ui.set_input(p.input, &n.to_string());
+                    }
                 }
             } else if i >= items {
                 let k = i - items;
@@ -2900,6 +2946,21 @@ mod tests {
 
     fn frame(ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>) -> Option<Action> {
         frame_with(ui, shell, keys, &Store::default(), true)
+    }
+
+    #[test]
+    fn a_number_row_takes_typed_digits_and_enter_saves() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.toggle_settings(&mut ui);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        click(&mut ui, &mut shell, "strands");
+        frame(&mut ui, &mut shell, Vec::new());
+        assert!(ui.access.iter().any(|a| a.key == "number-field"));
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Backspace), Key::Text("1x2".into()), Key::Named(NamedKey::Enter)]);
+        assert_eq!(shell.config.max_strands, 12, "letters are dropped and the last digit typed with Enter counts");
+        frame(&mut ui, &mut shell, Vec::new());
+        assert!(!ui.access.iter().any(|a| a.key == "number-field"));
     }
 
     #[test]

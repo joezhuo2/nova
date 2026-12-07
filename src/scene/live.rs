@@ -6,9 +6,33 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
 const FADE_FLOOR: f32 = 0.1;
+
+/// Most root strands in the scene; 0 means no limit.
+static MAX_STRANDS: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_max_strands(n: u32) {
+    MAX_STRANDS.store(n, Ordering::Relaxed);
+}
+
+/// The agents that get a strand: the `max` root agents that fade least, newest first on a tie, and their subagents.
+fn shown(store: &Store, max: usize, now: SystemTime) -> HashSet<&str> {
+    let mut roots: Vec<(usize, &Agent)> = store.agents.iter().enumerate().filter(|(_, a)| a.parent.is_none()).collect();
+    if max > 0 && roots.len() > max {
+        roots.sort_by(|(i, a), (j, b)| b.fade(now).total_cmp(&a.fade(now)).then(j.cmp(i)));
+        roots.truncate(max);
+    }
+    let mut kept: HashSet<&str> = roots.iter().map(|(_, a)| a.id.as_str()).collect();
+    for a in &store.agents {
+        if a.parent.as_deref().is_some_and(|p| kept.contains(p)) {
+            kept.insert(a.id.as_str());
+        }
+    }
+    kept
+}
 
 fn hash_of<T: Hash + ?Sized>(v: &T) -> u64 {
     let mut h = DefaultHasher::new();
@@ -42,10 +66,11 @@ pub fn folder_dir(folder: &Path) -> Vec3 {
 impl Scene {
     pub fn sync(&mut self, store: &Store) {
         let now = SystemTime::now();
-        let agents: HashMap<&str, &Agent> = store.agents.iter().map(|a| (a.id.as_str(), a)).collect();
+        let kept = shown(store, MAX_STRANDS.load(Ordering::Relaxed) as usize, now);
+        let agents: HashMap<&str, &Agent> = store.agents.iter().filter(|a| kept.contains(a.id.as_str())).map(|a| (a.id.as_str(), a)).collect();
         self.strands.retain(|s| s.id.is_empty() || agents.contains_key(s.id.as_str()));
         let have: HashSet<&str> = self.strands.iter().map(|s| s.id.as_str()).collect();
-        let missing: Vec<&Agent> = store.agents.iter().filter(|a| !have.contains(a.id.as_str())).collect();
+        let missing: Vec<&Agent> = store.agents.iter().filter(|a| kept.contains(a.id.as_str()) && !have.contains(a.id.as_str())).collect();
         for a in missing {
             let h = hash_of(a.id.as_str());
             let spread = Rng::new(h).unit_vec();
@@ -104,6 +129,20 @@ mod tests {
         assert!((a.length() - 1.0).abs() < 1e-4);
         assert_eq!(a, folder_dir(Path::new("C:\\work")));
         assert_ne!(a, folder_dir(Path::new("C:\\other")));
+    }
+
+    #[test]
+    fn a_strand_limit_keeps_the_newest_roots_and_their_subagents() {
+        let mut store = Store::default();
+        for id in ["a", "b", "c"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        }
+        store.apply("c", AgentEvent::Subagent { id: "child".into(), title: "t".into(), model: None });
+        let now = SystemTime::now();
+        assert_eq!(shown(&store, 0, now).len(), 4, "0 means no limit");
+        let mut two: Vec<&str> = shown(&store, 2, now).into_iter().collect();
+        two.sort();
+        assert_eq!(two, ["b", "c", "child"]);
     }
 
     #[test]
