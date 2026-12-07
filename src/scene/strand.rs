@@ -89,7 +89,7 @@ impl Strand {
         self.length += (goal - self.length) * (1.0 - (-3.0 * dt).exp());
         let mut max_err = 0.0f32;
         let rest: [Vec3; POINTS] = std::array::from_fn(|i| self.rest(i, time));
-        let lens = ray.map(|(o, d)| rest.map(|r| offset(r, o, d)));
+        let lens = ray.filter(|_| self.branch.is_none()).map(|(o, d)| rest.map(|r| offset(r, o, d)));
         let near = lens.and_then(|l| l.into_iter().map(|(off, r)| (off, reach(off, r))).min_by(|a, b| a.1.total_cmp(&b.1)));
         if let Some((off, u)) = near.filter(|n| n.1 < 1.0) {
             if u > 0.1 || self.side == Vec3::ZERO {
@@ -187,5 +187,8 @@ mod tests {
         (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, Some(over_nucleus)));
         assert!(s.pts[0].distance(s.rest(0, 0.0)) < 1e-3, "the root stays on the nucleus");
         assert!(s.pts[8].distance(s.rest(8, 0.0)) > 0.05, "the rest still bends");
+        s.branch = Some(("p".into(), 1.0));
+        (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, Some(ray)));
+        assert!((s.pts[POINTS / 2] - s.rest(POINTS / 2, 0.0)).length() < 0.01, "a branch does not fold under the cursor");
     }
 }
