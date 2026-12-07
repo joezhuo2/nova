@@ -31,6 +31,7 @@ const RECHECK_SECS: f32 = 3.0;
 const NOTICE_SECS: f32 = 3.0;
 const NOTICE_FADE: f32 = 0.4;
 const PROMPTS: usize = 100;
+const FROST: [f32; 4] = [0.5, 0.72, 1.0, 0.34];
 const FADES: [u32; 6] = [5, 10, 30, 60, 240, 0];
 const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
@@ -177,6 +178,7 @@ struct Panel {
     expand_t: f32,
     tab: usize,
     tab_pos: f32,
+    tab_lag: f32,
     scroll: Scroll,
     offset: Vec2,
     grab: Option<Vec2>,
@@ -790,6 +792,7 @@ impl Shell {
         ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 22.0 } else { 14.0 }, motion);
         ease(&mut p.expand_t, if p.expanded { 1.0 } else { 0.0 }, 20.0, motion);
         ease(&mut p.tab_pos, p.tab as f32, 16.0, motion);
+        ease(&mut p.tab_lag, p.tab as f32, 8.0, motion);
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(40.0));
         let tab_row = if p.settings { 0.0 } else { tabs };
         let history = ((tab_row + list) * p.expand_t).round();
@@ -909,9 +912,16 @@ impl Shell {
                     *span = Rect::new(tx, y, ui.measure(name, small, Font::Text) + ui.px(20.0), tabs - ui.px(6.0));
                     tx += span.w + ui.px(2.0);
                 }
-                let from = (p.tab_pos as usize).min(spans.len() - 2);
-                let (a0, a1, f) = (spans[from], spans[from + 1], p.tab_pos - from as f32);
-                ui.fill(Rect { x: a0.x + (a1.x - a0.x) * f, w: a0.w + (a1.w - a0.w) * f, ..a0 }.intersect(&area), ui.px(7.0), HOVER);
+                let track = Rect::new(x, y, tx - x - ui.px(2.0), tabs - ui.px(6.0));
+                ui.fill(track.intersect(&area), ui.px(8.0), HOVER);
+                let at = |pos: f32| {
+                    let from = (pos as usize).min(spans.len() - 2);
+                    let (a0, a1, f) = (spans[from], spans[from + 1], pos - from as f32);
+                    (a0.x + (a1.x - a0.x) * f, a0.x + a0.w + (a1.x + a1.w - a0.x - a0.w) * f)
+                };
+                let ((l0, r0), (l1, r1)) = (at(p.tab_pos), at(p.tab_lag));
+                let pill = Rect { x: l0.min(l1), w: r0.max(r1) - l0.min(l1), ..spans[0] };
+                ui.fill(pill.intersect(&area), ui.px(7.0), FROST);
                 for (i, (span, name)) in spans.into_iter().zip(inspect::TABS).enumerate() {
                     let r = span.intersect(&area);
                     let near = (1.0 - (p.tab_pos - i as f32).abs()).clamp(0.0, 1.0);
