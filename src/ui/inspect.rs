@@ -284,8 +284,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agen
 }
 
 pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>, keys: [&str; 2]) -> (Rect, Option<bool>) {
-    let (size, pad) = (ui.px(13.0), ui.px(12.0));
-    let row = (size * LINE).round() + ui.px(3.0);
+    let (title, size, small, pad) = (ui.px(15.0), ui.px(13.0), ui.px(12.0), ui.px(12.0));
     let folder = a.folder.file_name().map_or("none".into(), |n| n.to_string_lossy().into_owned());
     let effort = a.effort.as_deref().map_or(String::new(), |e| format!(" · {}", effort_label(e)));
     let (tone, pct) = (status_color(a.status), a.context_pct());
@@ -308,6 +307,7 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
         rows.push((join(&work), DIM));
         split.push((rows.len() - 1, work));
     }
+    let body = rows.len();
     rows.extend(a.messages.iter().rev().find(|m| !m.thinking).map(|m| if m.user { (short(m.text.trim(), 64), YOU) } else { (short(markdown::plain(&m.text).trim(), 64), DIM) }));
 
     let first_todo = rows.len();
@@ -320,20 +320,24 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
     if a.todos.len() > shown {
         rows.push((format!("+{} more", a.todos.len() - shown), DIM));
     }
-    let tick = ui.px(20.0);
-
+    let (tick, lead, gap) = (ui.px(20.0), ui.px(3.0), ui.px(6.0));
+    let size_at = |i: usize| if i == 0 { title } else if i < body { small } else { size };
     let font = |i: usize| if i == 0 { Font::Title } else { Font::Text };
-    let widest = rows.iter().enumerate().map(|(i, (t, _))| ui.measure(t, size, font(i))).fold(0.0, f32::max);
+    let height = |i: usize| (size_at(i) * LINE).round() + lead + if i == body { gap } else { 0.0 };
+    let widest = rows.iter().enumerate().map(|(i, (t, _))| ui.measure(t, size_at(i), font(i)) + if i >= first_todo { tick } else { 0.0 }).fold(0.0, f32::max);
     let ask = if a.pending_permission.is_some() { ui.px(84.0) } else { 0.0 };
     let w = widest.clamp(ui.px(if ask > 0.0 { 320.0 } else { 220.0 }), ui.px(400.0)) + pad * 2.0;
-    let h = rows.len() as f32 * row + pad * 2.0 + ask;
+    let h = (0..rows.len()).map(height).sum::<f32>() + pad * 2.0 + ask;
     let rect = Rect::new(anchor.x.min(ui.size.x - w - pad).max(pad), anchor.y.min(ui.size.y - ui.px(58.0) - h - pad).max(ui.px(32.0) + pad), w, h);
-    ui.card(rect, ui.px(9.0), 1.0);
+    ui.card(rect, ui.px(9.0), ui.alpha);
     let inner = Rect::new(rect.x + pad, rect.y, w - pad * 2.0, h);
+    let mut top = rect.y + pad;
     for (i, (text, color)) in rows.iter().enumerate() {
-        let y = rect.y + pad + i as f32 * row + (row - (size * LINE).round()) * 0.5;
+        let s = size_at(i);
+        let y = top + height(i) - (s * LINE).round() - (lead * 0.5).round();
+        top += height(i);
         if let Some((_, parts)) = split.iter().find(|s| s.0 == i) {
-            segments(ui, parts, Vec2::new(inner.x, y), size, inner);
+            segments(ui, parts, Vec2::new(inner.x, y), s, inner);
         } else if let Some(t) = i.checked_sub(first_todo).and_then(|k| a.todos[..shown].get(k)) {
             let (icon, tone) = match t.status.as_str() {
                 "completed" => (status_icon(Status::Done), ADDED),
@@ -352,9 +356,9 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
                 ui.ripple(text, at, size, GLOW, Font::Text, 0.0, inner);
             }
         } else {
-            ui.selectable(text, Vec2::new(inner.x, y), size, *color, font(i), 0.0, Some(inner));
+            ui.selectable(text, Vec2::new(inner.x, y), s, *color, font(i), 0.0, Some(inner));
         }
-        ui.describe(format!("card:{i}"), accesskit::Role::Label, text.clone(), Rect::new(inner.x, y, inner.w, row));
+        ui.describe(format!("card:{i}"), accesskit::Role::Label, text.clone(), Rect::new(inner.x, y, inner.w, (s * LINE).round()));
     }
     let asked = Rect::new(inner.x, rect.y + h - pad - ask + ui.px(6.0), inner.w, ask - ui.px(6.0));
     (rect, a.pending_permission.as_ref().and_then(|p| permission(ui, p, asked, pressed, keys)))

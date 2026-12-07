@@ -177,6 +177,7 @@ pub struct Shell {
     env_seen: (f32, usize),
     sessions: super::sessions::Sessions,
     pub card: Option<Rect>,
+    tip_card: Option<(String, Vec2, f32)>,
     pub resize: Vec2,
     pressed: Option<(String, bool, f32)>,
     panels: Vec<Panel>,
@@ -616,6 +617,7 @@ impl Shell {
             terms: HashMap::new(),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
+            tip_card: None,
             resize: Vec2::ZERO,
             pressed: None,
             panels: Vec::new(),
@@ -974,11 +976,31 @@ impl Shell {
                 self.pick = Some((kind, anchor, menu));
             }
         }
-        if let Some((a, anchor)) = v.hover.filter(|_| !self.open && self.config.hover_tips).and_then(|(id, at)| Some((v.store.get(id)?, at))) {
-            let subagents = v.store.agents.iter().filter(|s| s.parent.as_deref() == Some(a.id.as_str())).count();
-            let (rect, answer) = inspect::card(ui, a, subagents, anchor, self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")]);
-            self.card = Some(rect);
-            self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
+        let live = v.hover.filter(|_| !self.open && self.config.hover_tips).and_then(|(id, at)| Some((v.store.get(id)?, at)));
+        match (live, &mut self.tip_card) {
+            (Some((a, at)), Some(c)) => (c.0, c.1) = (a.id.clone(), at),
+            (Some((a, at)), None) => self.tip_card = Some((a.id.clone(), at, 0.0)),
+            _ => {}
+        }
+        if let Some((id, anchor, t)) = self.tip_card.take() {
+            let t = (t + ui.motion_dt() / if live.is_some() { FAST } else { -FAST }).clamp(0.0, 1.0);
+            if let Some(a) = v.store.get(&id).filter(|_| t > 0.0) {
+                let subagents = v.store.agents.iter().filter(|s| s.parent.as_deref() == Some(a.id.as_str())).count();
+                let (cursor, first) = (ui.input.cursor, ui.access.len());
+                if live.is_none() {
+                    ui.input.cursor = None;
+                }
+                ui.alpha = t;
+                let (rect, answer) = inspect::card(ui, a, subagents, anchor, self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")]);
+                (ui.alpha, ui.input.cursor) = (1.0, cursor);
+                if live.is_some() {
+                    self.card = Some(rect);
+                    self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
+                } else {
+                    ui.access.truncate(first);
+                }
+                self.tip_card = Some((id, anchor, t));
+            }
         }
         for i in 0..self.panels.len() {
             let mut p = std::mem::take(&mut self.panels[i]);
