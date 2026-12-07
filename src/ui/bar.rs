@@ -486,6 +486,10 @@ fn item_key(i: usize) -> String {
 }
 
 /// The Diff tab's file tree, or while searching a field with the matching files below it; returns a picked file.
+fn finds(folder: &Path, path: &str, query: &str) -> bool {
+    Path::new(path).strip_prefix(folder).map_or(path.to_string(), |r| r.display().to_string()).to_lowercase().contains(query.trim())
+}
+
 fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&str, &[Hunk])], tree: Rect) -> Option<Option<String>> {
     let (size, row, pad) = (ui.px(12.5), ui.px(28.0), ui.px(8.0));
     let head = Rect { h: row, ..tree };
@@ -507,7 +511,7 @@ fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&
     let query = ui.inputs[input].text().to_lowercase();
     let mut paths: Vec<&str> = all.iter().map(|f| f.0).collect();
     paths.dedup();
-    let found: Vec<&str> = paths.into_iter().filter(|f| rel(f).to_lowercase().contains(query.trim())).collect();
+    let found: Vec<&str> = paths.into_iter().filter(|f| finds(folder, f, &query)).collect();
     p.find_sel = p.find_sel.min(found.len().saturating_sub(1));
     let mut picked = None;
     if ui.key(NamedKey::ArrowDown) {
@@ -2049,7 +2053,7 @@ impl Shell {
                             git = self.git_diffs.get(&(a.folder.clone(), source.clone()), every, move || Arc::new(git::diff(&dir, &s)));
                         }
                     }
-                    let empty = match (&source, git.as_deref()) {
+                    let mut empty = match (&source, git.as_deref()) {
                         (DiffSource::Session, _) => "No edits yet",
                         (_, None) => "Loading the diff…",
                         (_, Some(Err(e))) => e.as_str(),
@@ -2081,7 +2085,12 @@ impl Shell {
                                 if let Some(file) = find_files(ui, p, find_input, &a.folder, &all, tree).filter(|f| *f != p.diff_file) {
                                     (p.diff_file, p.scroll, p.file_t) = (file, Scroll::default(), 0.0);
                                 }
-                                let shown = all.into_iter().filter(|d| p.diff_file.as_deref().is_none_or(|f| f == d.0)).collect();
+                                let query = ui.inputs[find_input].text().to_lowercase();
+                                let searching = p.finding && !query.trim().is_empty();
+                                let shown: Vec<_> = all.into_iter().filter(|d| if searching { finds(&a.folder, d.0, &query) } else { p.diff_file.as_deref().is_none_or(|f| f == d.0) }).collect();
+                                if shown.is_empty() {
+                                    empty = "No files match";
+                                }
                                 (shown, None, Rect { x: view.x + tree_w + ui.px(6.0), w: view.w - tree_w - ui.px(6.0), ..view })
                             }
                         }
