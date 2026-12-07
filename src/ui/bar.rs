@@ -146,6 +146,8 @@ pub struct View<'a> {
     pub tips: Vec<Tip>,
     pub folders: Vec<(Vec2, String)>,
     pub maximized: bool,
+    /// The nucleus's centre and radius on screen, while the scene has no strands.
+    pub nucleus: Option<(Vec2, f32)>,
 }
 
 pub struct Shell {
@@ -1024,6 +1026,13 @@ impl Shell {
         let due = self.queued.keys().find(|id| v.store.get(id).is_none_or(|a| !a.busy())).cloned();
         if let Some((id, text)) = due.filter(|_| action.is_none()).and_then(|id| self.queued.remove_entry(&id)) {
             action = v.store.get(&id).map(|_| Action::Send(id, text));
+        }
+        if let Some((centre, radius)) = v.nucleus.filter(|_| self.panels.is_empty()) {
+            let (text, size) = ("Type to start an agent", ui.px(13.0));
+            let w = ui.measure(text, size, Font::Text);
+            let at = Rect::new((centre.x - w * 0.5).round(), (centre.y + radius + ui.px(18.0)).round(), w, (size * LINE).round());
+            ui.text(text, Vec2::new(at.x, at.y), size, DIM, Font::Text, None);
+            ui.describe("empty-hint", Role::Label, text, at);
         }
         self.labels = inspect::labels(ui, v.tips, v.folders);
         ui.hints();
@@ -2882,7 +2891,8 @@ mod tests {
     fn frame_with(ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>, store: &Store, live: bool) -> Option<Action> {
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         ui.input.keys = keys;
-        let view = View { store, now: 0, hover: None, live: &|_| live, tips: Vec::new(), folders: Vec::new(), maximized: false };
+        let nucleus = store.agents.is_empty().then_some((Vec2::new(640.0, 400.0), 30.0));
+        let view = View { store, now: 0, hover: None, live: &|_| live, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus };
         let action = shell.build(ui, view);
         ui.end();
         action
@@ -2890,6 +2900,17 @@ mod tests {
 
     fn frame(ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>) -> Option<Action> {
         frame_with(ui, shell, keys, &Store::default(), true)
+    }
+
+    #[test]
+    fn an_empty_scene_says_how_to_start_until_a_card_opens() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        frame(&mut ui, &mut shell, Vec::new());
+        assert!(ui.access.iter().any(|a| a.key == "empty-hint"));
+        shell.toggle_settings(&mut ui);
+        frame(&mut ui, &mut shell, Vec::new());
+        assert!(!ui.access.iter().any(|a| a.key == "empty-hint"), "hidden while a card is open");
     }
 
     #[test]

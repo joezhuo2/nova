@@ -240,12 +240,18 @@ impl State {
         Some((self.scene.camera.eye(), (unproject(1.0) - unproject(0.0)).normalize()))
     }
 
-    fn over_nucleus(&self, p: Vec2) -> bool {
+    /// The nucleus on screen: its centre and the radius that takes a click.
+    fn nucleus(&self) -> (Vec2, f32) {
         let cam = &self.scene.camera;
         let project = |w: Vec3| cam.project(w, self.renderer.size()).map_or(Vec2::ZERO, |p| p.0);
         let centre = project(Vec3::ZERO);
         let radius = (project(cam.view().row(0).truncate() * 0.9) - centre).length();
-        (p - centre).length() <= radius.max(24.0 * self.window.scale_factor() as f32)
+        (centre, radius.max(24.0 * self.window.scale_factor() as f32))
+    }
+
+    fn over_nucleus(&self, p: Vec2) -> bool {
+        let (centre, radius) = self.nucleus();
+        (p - centre).length() <= radius
     }
 
     fn strand_at(&self, p: Vec2) -> Option<String> {
@@ -1228,6 +1234,7 @@ impl State {
             tips,
             folders,
             maximized: self.window.is_maximized(),
+            nucleus: self.scene.strands.is_empty().then(|| self.nucleus()),
         };
         let action = self.shell.build(&mut self.ui, view);
         self.act(action);
