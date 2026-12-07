@@ -238,7 +238,15 @@ fn segments(ui: &mut Ui, parts: &[Part], pos: Vec2, size: f32, clip: Rect) {
     let space = ui.measure("a a", size, Font::Text) - ui.measure("aa", size, Font::Text);
     let mut x = pos.x;
     for (part, color) in parts {
-        x += ui.text(part, Vec2::new(x, pos.y), size, *color, Font::Text, Some(clip)) + space;
+        let room = clip.x + clip.w - x;
+        if room <= 0.0 {
+            break;
+        }
+        let shown = ui.fit(part, size, Font::Text, room);
+        x += ui.text(&shown, Vec2::new(x, pos.y), size, *color, Font::Text, Some(clip)) + space;
+        if shown != *part {
+            break;
+        }
     }
 }
 
@@ -266,10 +274,6 @@ pub fn ci_label(ci: crate::agents::git::Ci) -> Part {
 
 pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>) -> f32 {
     let size = ui.px(12.0);
-    let mut parts = stat_parts(a, true);
-    if ui.measure(&join(&parts), size, Font::Text) > row.w {
-        parts = stat_parts(a, false);
-    }
     let trouble = match (&a.retry, a.limited_until) {
         (_, Some(until)) if until > now => Some((format!("Rate limited, resets in {}", remaining(until - now)), RED)),
         (Some((attempt, max, at, error)), _) if a.busy() => {
@@ -278,11 +282,25 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agen
         }
         _ => None,
     };
-    if let Some(ci) = ci {
-        parts.splice(3..3, [("·".into(), DIM), ci_label(ci)]);
-    }
-    if let Some(t) = trouble {
-        parts.splice(0..0, [t, ("·".into(), DIM)]);
+    let build = |full: bool, calls: bool| {
+        let mut parts = stat_parts(a, full);
+        if !calls {
+            parts.drain(1..3);
+        }
+        if let Some(ci) = ci {
+            let at = if calls { 3 } else { 1 };
+            parts.splice(at..at, [("·".into(), DIM), ci_label(ci)]);
+        }
+        if let Some(t) = trouble.clone() {
+            parts.splice(0..0, [t, ("·".into(), DIM)]);
+        }
+        parts
+    };
+    let mut parts = build(true, true);
+    for (full, calls) in [(false, true), (false, false)] {
+        if ui.measure(&join(&parts), size, Font::Text) > row.w {
+            parts = build(full, calls);
+        }
     }
     ui.describe("stats", accesskit::Role::Label, join(&parts), row);
     segments(ui, &parts, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row);

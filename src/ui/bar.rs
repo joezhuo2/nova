@@ -1987,7 +1987,8 @@ impl Shell {
             let (working, orb) = (a.status == crate::agents::Status::Working, ui.px(18.0));
             let status_x = right - if working { orb } else { ui.measure(status, small, Font::Icon) };
             let title = Rect { x: x + dot + ui.px(8.0), w: status_x - ui.px(18.0) - x - dot, ..row };
-            let (shown, big) = (inspect::short(&a.title, 90), ui.px(14.0));
+            let big = ui.px(14.0);
+            let shown = ui.fit(a.title.lines().next().unwrap_or_default(), big, Font::Title, title.w);
             ui.text_in(&shown, title, big, TEXT, Font::Title, Some(title));
             if a.status == crate::agents::Status::Working {
                 let y = title.y + (title.h - (big * LINE).round()) * 0.5;
