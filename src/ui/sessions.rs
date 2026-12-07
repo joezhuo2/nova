@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use winit::keyboard::NamedKey;
 
 const SORTS: [&str; 4] = ["Recent", "Status", "Name", "Folder"];
-const TOGGLE: &str = "\u{E700}";
+pub const TOGGLE: &str = "\u{E700}";
 const SEARCH: &str = "\u{E721}";
 
 pub struct Sessions {
@@ -69,17 +69,8 @@ impl Sessions {
     }
 
     /// The side list of sessions; returns the session the user opened.
-    pub fn build(&mut self, ui: &mut Ui, store: &Store, key: &str, panels: &[Rect]) -> Option<String> {
+    pub fn build(&mut self, ui: &mut Ui, store: &Store, panels: &[Rect]) -> Option<String> {
         let (size, small, pad, row) = (ui.px(14.0), ui.px(12.0), ui.px(12.0), ui.px(30.0));
-        let toggle = Rect::new(ui.px(8.0), ui.px(4.0), ui.px(36.0), ui.px(28.0));
-        if ui.button(toggle) {
-            self.toggle(ui);
-        }
-        let w = ui.measure(TOGGLE, small, Font::Icon);
-        ui.text_in(TOGGLE, Rect { x: toggle.x + (toggle.w - w) * 0.5, ..toggle }, small, if self.open { TEXT } else { DIM }, Font::Icon, None);
-        let tip = format!("Session list ({key})");
-        ui.hint(toggle, &tip);
-        ui.describe("sessions", Role::Button, tip, toggle);
         let e = super::anim::bezier([0.2, 0.8, 0.2, 1.0], ui.transition("sessions", self.open, if self.open { 0.25 } else { 0.15 }));
         self.rect = None;
         if e <= 0.0 {

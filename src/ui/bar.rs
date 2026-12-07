@@ -690,8 +690,7 @@ impl Shell {
             self.sessions.toggle(ui);
         }
         let rects: Vec<Rect> = self.panels.iter().map(|p| p.rect).collect();
-        let key = self.config.key("sessions").to_string();
-        if let Some(id) = self.sessions.build(ui, v.store, &key, &rects) {
+        if let Some(id) = self.sessions.build(ui, v.store, &rects) {
             self.open_aimed(ui, id);
         }
         let tasks = v.store.agents.iter().map(|a| a.tasks.len()).sum();
@@ -1128,7 +1127,7 @@ impl Shell {
             crate::update::State::Downloading(version) => Some((version, true)),
             _ => None,
         };
-        let extra = (1 + update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
+        let extra = (2 + update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
         let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.panel(bar, ui.px(11.0), 1.0);
@@ -1150,7 +1149,15 @@ impl Shell {
             ui.text(notice, Vec2::new(at.x + iw, at.y), size, a(if self.notice_ok { TEXT } else { RED }), Font::Text, None);
             ui.describe("notice", Role::Alert, notice.clone(), at);
         }
-        let mut x = bar.x + gap;
+        let list = Rect::new(bar.x + gap, bar.y + gap, gear_w, h - gap * 2.0);
+        if ui.button(list) {
+            self.sessions.toggle(ui);
+        }
+        ui.text_in(super::sessions::TOGGLE, Rect { x: list.x + pad, ..list }, size, if self.sessions.open { TEXT } else { DIM }, Font::Icon, None);
+        let tip = format!("Session list ({})", self.config.key("sessions"));
+        ui.hint(list, &tip);
+        ui.describe("sessions", Role::Button, tip, list);
+        let mut x = list.x + gear_w + gap;
         let mut segs = [Rect::default(); 4];
         for (((pick, text, index), w), tone) in segments.into_iter().zip(widths).zip(tones) {
             let seg = Rect::new(x, bar.y + gap, w, h - gap * 2.0);
