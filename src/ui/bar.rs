@@ -2212,10 +2212,13 @@ impl Shell {
             if !self.commands.contains_key(&folder) {
                 self.want = Some(folder.clone());
             }
+            let commands = self.commands.get(&folder).filter(|l| !l.is_empty()).unwrap_or(&self.latest_commands);
             let mut found = match blocked {
                 Some(_) => Vec::new(),
-                None => matches(self.commands.get(&folder).filter(|l| !l.is_empty()).unwrap_or(&self.latest_commands), &text),
+                None => matches(commands, &text),
             };
+            let known = |q: &str| crate::agents::slash::NATIVE.iter().map(|n| n.0).chain(commands.iter().map(|c| c.0.as_str())).any(|n| n == q);
+            let unknown = blocked.is_none() && found.is_empty() && text.strip_prefix('/').is_some_and(|q| !q.is_empty() && !q.contains(char::is_whitespace) && !known(q));
             let token = text.rfind(char::is_whitespace).map_or(0, |i| i + 1);
             let at = text[token..].strip_prefix('@').filter(|_| blocked.is_none() && found.is_empty() && !folder.as_os_str().is_empty());
             if let Some(q) = at {
@@ -2257,6 +2260,15 @@ impl Shell {
             } else {
                 if tab && agent.is_some() {
                     p.expanded = !p.expanded;
+                }
+                if unknown {
+                    (self.complete, self.shown) = (Menu::default(), Vec::new());
+                    let h = ui.px(42.0);
+                    let r = Rect::new(rect.x, rect.y - ui.px(8.0) - h, rect.w, h);
+                    ui.panel(r, ui.px(9.0), 1.0);
+                    ui.occlude(r);
+                    ui.text_in("No commands match", Rect { x: r.x + ui.px(16.0), ..r }, size, DIM, Font::Text, None);
+                    ui.describe("no-commands", Role::Label, "No commands match", r);
                 }
                 if !self.shown.is_empty() {
                     self.complete.closing = true;
