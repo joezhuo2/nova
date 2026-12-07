@@ -421,6 +421,10 @@ fn attach(text: &str, images: &[PathBuf]) -> String {
     format!("{text} {paths}").trim().to_string()
 }
 
+fn strayed(ui: &Ui, menu: &Menu, anchor: Rect) -> bool {
+    ui.input.pressed && !ui.input.cursor.is_some_and(|p| menu.rect.contains(p) || anchor.contains(p))
+}
+
 fn walk(root: &Path) -> Vec<String> {
     let (mut out, mut dirs) = (Vec::new(), vec![root.to_path_buf()]);
     while let Some(dir) = dirs.pop() {
@@ -687,6 +691,15 @@ impl Shell {
         self.panels.iter_mut().for_each(|p| p.closing |= !p.pinned);
     }
 
+    fn card_menus(&mut self) -> Vec<(&str, &mut Menu)> {
+        let mut all = Vec::new();
+        all.extend(self.card_menu.as_mut().map(|m| (m.0.as_str(), &mut m.2)));
+        all.extend(self.git_menu.as_mut().map(|m| (m.0.as_str(), &mut m.2)));
+        all.extend(self.rewind_menu.as_mut().map(|m| (m.0.as_str(), &mut m.3)));
+        all.extend(self.diff_menu.as_mut().map(|m| (m.aim.as_str(), &mut m.menu)));
+        all
+    }
+
     fn focus_on(&mut self, ui: &mut Ui, text: &str, new: Panel) {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus) = (true, None, None, None);
@@ -887,6 +900,9 @@ impl Shell {
             self.raise(c, true);
         }
         self.open &= self.panels.last().is_some_and(|p| !p.closing);
+        if self.card_menus().iter().any(|m| !m.1.closing) && ui.key(NamedKey::Escape) {
+            self.card_menus().into_iter().for_each(|m| m.1.closing = true);
+        }
         ui.cover = self.panels.iter().map(|p| p.rect).collect();
         if !(self.open && self.panels.last().is_some_and(|p| p.settings)) {
             self.binding = None;
@@ -1022,6 +1038,8 @@ impl Shell {
             self.panels[i] = p;
         }
         ui.cover.clear();
+        let owner = self.panels.last().filter(|p| self.open && !p.closing).and_then(|p| p.aim.clone());
+        self.card_menus().into_iter().filter(|m| Some(m.0) != owner.as_deref()).for_each(|m| m.1.closing = true);
         let prompted = self.prompted.lock().unwrap().take();
         match prompted {
             Some(Ok(Some(name))) => self.use_account(Some(name)),
@@ -1312,7 +1330,7 @@ impl Shell {
                     _ => action = Some(Action::Export(id.clone(), a.title.clone())),
                 }
             }
-            None if !menu.closing && (ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)))) => menu.closing = true,
+            None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, anchor)) => menu.closing = true,
             None => {}
         }
         if !menu.done() {
@@ -1365,7 +1383,7 @@ impl Shell {
                 }
                 action = act;
             }
-            None if !menu.closing && (ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)))) => menu.closing = true,
+            None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, anchor)) => menu.closing = true,
             None => {}
         }
         if !menu.done() {
@@ -1387,7 +1405,7 @@ impl Shell {
                 menu.closing = true;
                 action = Some(Action::Rewind(id.clone(), at.clone(), i == 1));
             }
-            None if !menu.closing && (ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)))) => menu.closing = true,
+            None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, anchor)) => menu.closing = true,
             None => {}
         }
         if !menu.done() {
@@ -1462,7 +1480,7 @@ impl Shell {
                     self.config.diff_split = i == 1;
                     self.config.save();
                 }
-                None if !m.menu.closing && (ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.input.cursor.is_some_and(|c| ui.over_ui(c)))) => m.menu.closing = true,
+                None if !m.menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &m.menu, m.anchor)) => m.menu.closing = true,
                 None => {}
             }
             if !m.menu.done() {
@@ -3218,6 +3236,25 @@ mod tests {
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(5.0, 5.0)), true);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!shell.prompt_open());
+    }
+
+    #[test]
+    fn a_card_dropdown_closes_on_escape_before_its_card_and_with_it() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        frame_with(&mut ui, &mut shell, vec![], &store, true);
+        let open = |shell: &Shell| shell.card_menu.as_ref().is_some_and(|m| !m.2.closing);
+        let menu = || Some(("a".to_string(), Rect::new(600.0, 300.0, 30.0, 30.0), Menu::default()));
+        shell.card_menu = menu();
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
+        assert!(!open(&shell) && shell.prompt_open(), "the first Esc closes the dropdown, not the card");
+        shell.card_menu = menu();
+        shell.dismiss();
+        frame_with(&mut ui, &mut shell, vec![], &store, true);
+        assert!(!open(&shell), "closing the card closes its dropdown");
     }
 
     #[test]

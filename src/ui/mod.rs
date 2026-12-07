@@ -243,6 +243,7 @@ pub struct Menu {
     pub closing: bool,
     /// Lines the menu's right edge up with its anchor's, for buttons at the right of a card.
     pub right: bool,
+    pub rect: Rect,
     t: f32,
     scroll: f32,
     target: f32,
@@ -781,6 +782,7 @@ impl Ui {
         let top = if above { anchor.y - self.px(8.0) - full } else { anchor.y + anchor.h + self.px(8.0) };
         let panel = Rect::new(x, if above { top + full - h } else { top }, width, h);
         let list = Rect::new(x, top + pad, width, full - pad * 2.0).intersect(&panel);
+        m.rect = if h < 2.0 { Rect::default() } else { panel };
         if h < 2.0 {
             return None;
         }
