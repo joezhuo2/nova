@@ -836,7 +836,6 @@ impl State {
             Some(Action::Export(id, title)) => {
                 let home = std::env::home_dir().unwrap_or_default();
                 let saved = agents::export::save(&home, &id, &title);
-                self.shell.exported = Some((id, saved.is_ok(), self.ui.time));
                 self.shell.notice_ok = saved.is_ok();
                 self.shell.notice = Some(match saved {
                     Ok(path) => format!("Saved the transcript to {}", path.display()),

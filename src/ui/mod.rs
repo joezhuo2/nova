@@ -226,6 +226,8 @@ pub struct Scroll {
 pub struct Menu {
     pub sel: usize,
     pub closing: bool,
+    /// Lines the menu's right edge up with its anchor's, for buttons at the right of a card.
+    pub right: bool,
     t: f32,
     scroll: f32,
     target: f32,
@@ -744,7 +746,7 @@ impl Ui {
         let live = !m.closing;
         m.t = (m.t + (if live { 1.0 } else { -1.0 }) * self.motion_dt() / anim::FOLD_SECS).clamp(0.0, 1.0);
         let h = (full * anim::bezier(anim::EASE, m.t)).round();
-        let x = anchor.x.min(self.size.x - width - pad).max(pad);
+        let x = if m.right { anchor.x + anchor.w - width } else { anchor.x }.min(self.size.x - width - pad).max(pad);
         let top = if above { anchor.y - self.px(8.0) - full } else { anchor.y + anchor.h + self.px(8.0) };
         let panel = Rect::new(x, if above { top + full - h } else { top }, width, h);
         let list = Rect::new(x, top + pad, width, full - pad * 2.0).intersect(&panel);

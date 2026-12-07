@@ -32,14 +32,12 @@ const EXPORT: &str = "\u{E896}";
 const IMAGE: &str = "\u{EB9F}";
 const ACTIVITY: &str = "\u{E9D9}";
 const LOGIN: &str = "\u{E77B}";
-const BRANCH: &str = "\u{EA3C}";
-const CI_ICONS: [&str; 3] = ["\u{E930}", "\u{E90F}", "\u{E895}"];
+const MORE: &str = "\u{E712}";
 const FIX_CI: &str = "CI is failing on this branch's pull request. Run `gh pr checks`, read the failing logs with `gh run view --log-failed`, fix the cause, check it locally where you can, then commit and push the fix.";
 const COMMIT: &str = "Commit all current changes with a short, clear commit message. Do not push.";
 const NEW_BRANCH: &str = "Create and switch to a new git branch with a short descriptive name for this work, keeping the current changes.";
 const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
 const CROSS: &str = "\u{E711}";
-const MORPH_SECS: f32 = 1.5;
 const RECHECK_SECS: f32 = 3.0;
 const NOTICE_SECS: f32 = 3.0;
 const NOTICE_FADE: f32 = 0.4;
@@ -157,12 +155,12 @@ pub struct Shell {
     pub want: Option<PathBuf>,
     pub notice: Option<String>,
     pub notice_ok: bool,
-    pub exported: Option<(String, bool, f32)>,
     notice_at: (String, f32),
     transcripts: HashMap<String, (bool, f32)>,
     statuslines: crate::agents::statusline::Statuslines,
     pub repos: crate::agents::git::Repos,
     git_menu: Option<(String, Rect, Menu)>,
+    card_menu: Option<(String, Rect, Menu)>,
     settings_tab: usize,
     notes: HashMap<String, Vec<inspect::Note>>,
     pub task_output: HashMap<String, String>,
@@ -591,7 +589,6 @@ impl Shell {
             latest_commands: Vec::new(),
             notice: None,
             notice_ok: false,
-            exported: None,
             notice_at: (String::new(), 0.0),
             transcripts: HashMap::new(),
             files: HashMap::new(),
@@ -600,6 +597,7 @@ impl Shell {
             sessions: super::sessions::Sessions::new(ui),
             repos: Default::default(),
             git_menu: None,
+            card_menu: None,
             settings_tab: 0,
             notes: HashMap::new(),
             task_output: HashMap::new(),
@@ -1000,6 +998,7 @@ impl Shell {
         if let Some(folder) = self.claude_for.take() {
             self.open_claude(ui, Some(folder), true);
         }
+        action = self.card_menu(ui, &v).or(action);
         action = self.git_menu(ui, &v).or(action);
         action = self.rewind_menu(ui).or(action);
         self.diff_menu(ui, &v);
@@ -1232,6 +1231,53 @@ impl Shell {
             ui.text(l, Vec2::new(inner.x, inner.y + i as f32 * lh), small, TEXT, Font::Mono, Some(inner));
         }
         ui.describe("task-output", Role::Terminal, lines.iter().rev().take(fit).rev().copied().collect::<Vec<_>>().join("\n"), out);
+        action
+    }
+
+    /// The card header's ⋯ menu: git, fix CI, terminal, Claude settings and export, each with its hotkey where it has one.
+    fn card_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
+        let (id, anchor, mut menu) = self.card_menu.take()?;
+        let a = v.store.get(&id)?;
+        let place = a.folder.file_name().map_or("this folder".into(), |n| n.to_string_lossy().into_owned());
+        let mut items: Vec<(String, &str)> = Vec::new();
+        if let Some(r) = self.repos.get(&a.folder) {
+            let changes = match r.changed {
+                0 => "no changes".to_string(),
+                n => inspect::plural(n, "changed file"),
+            };
+            items.push((format!("Git\t{}, {changes}", r.branch), "git"));
+            if let Some(pr) = r.pr.as_ref().filter(|p| p.open && p.ci == Some(Ci::Failing)) {
+                items.push((format!("Fix CI\tHave the agent fix the failing checks on PR #{}", pr.number), "ci"));
+            }
+        }
+        items.push((format!("Terminal\tIn {place} · {}", self.config.key("terminal")), "terminal"));
+        items.push((format!("Claude settings\tsettings.json for {place}"), "claude"));
+        if self.transcripts.get(&id).is_some_and(|t| t.0) {
+            items.push((format!("Export transcript\tMarkdown in Downloads · {}", self.config.key("export")), "export"));
+        }
+        let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
+        let mut action = None;
+        match ui.menu(&mut menu, anchor, false, ui.px(160.0), &labels) {
+            Some(i) => {
+                menu.closing = true;
+                match items[i].1 {
+                    "git" => self.git_menu = Some((id.clone(), anchor, Menu { right: true, ..Menu::default() })),
+                    "ci" => action = Some(Action::Send(id.clone(), FIX_CI.into())),
+                    "terminal" => {
+                        if let Some(p) = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(id.as_str())) {
+                            (p.expanded, p.tab, p.scroll) = (true, TERMINAL_TAB, Scroll::default());
+                        }
+                    }
+                    "claude" => self.claude_for = Some(a.folder.clone()),
+                    _ => action = Some(Action::Export(id.clone(), a.title.clone())),
+                }
+            }
+            None if !menu.closing && (ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)))) => menu.closing = true,
+            None => {}
+        }
+        if !menu.done() {
+            self.card_menu = Some((id, anchor, menu));
+        }
         action
     }
 
@@ -1701,76 +1747,23 @@ impl Shell {
                 let found = std::env::home_dir().is_some_and(|home| crate::agents::export::find(&home, &a.id).is_some());
                 self.transcripts.insert(a.id.clone(), (found, ui.time));
             }
-            let mut right = pin.x - ui.px(10.0);
-            if self.transcripts.get(&a.id).is_some_and(|t| t.0) {
-                let export = Rect { x: pin.x - ui.px(32.0), ..pin };
-                if ui.button(export) {
-                    action = Some(Action::Export(a.id.clone(), a.title.clone()));
+            let more = Rect { x: pin.x - ui.px(32.0), ..pin };
+            let open = self.card_menu.as_ref().is_some_and(|m| m.0 == a.id && !m.2.closing);
+            if ui.button(more) {
+                match &mut self.card_menu {
+                    Some(m) if m.0 == a.id => m.2.closing = !m.2.closing,
+                    _ => self.card_menu = Some((a.id.clone(), more, Menu { right: true, ..Menu::default() })),
                 }
-                let done = self.exported.as_ref().filter(|e| e.0 == a.id && ui.time - e.2 < MORPH_SECS).map(|e| e.1);
-                let result = if done == Some(false) { (CROSS, RED) } else { (inspect::status_icon(crate::agents::Status::Done), super::ADDED) };
-                ui.morph(&format!("export:{}", a.id), (EXPORT, DIM), result, done.is_some(), export, small);
-                ui.hint(export, "Export the transcript to Markdown");
-                ui.describe("export", Role::Button, "Export the transcript to Markdown in Downloads", export);
-                right = export.x - ui.px(10.0);
             }
-            let b = Rect { x: right + ui.px(10.0) - ui.px(32.0), ..pin };
-            if ui.button(b) {
-                (p.expanded, p.tab, p.scroll) = (true, TERMINAL_TAB, Scroll::default());
+            let w = ui.measure(MORE, small, Font::Icon);
+            ui.text_in(MORE, Rect { x: (more.x + (more.w - w) * 0.5).round(), ..more }, small, if open { TEXT } else { DIM }, Font::Icon, None);
+            let tip = "Git, terminal, Claude settings and export";
+            if !open {
+                ui.hint(more, tip);
             }
-            let w = ui.measure(TERMINAL, small, Font::Icon);
-            let on = p.expanded && p.tab == TERMINAL_TAB;
-            ui.text_in(TERMINAL, Rect { x: (b.x + (b.w - w) * 0.5).round(), ..b }, small, if on { TEXT } else { DIM }, Font::Icon, None);
-            let place = a.folder.file_name().map_or("this folder".into(), |n| n.to_string_lossy().into_owned());
-            let tip = format!("Terminal in {place} ({})", self.config.key("terminal"));
-            ui.hint(b, &tip);
-            ui.describe("terminal-button", Role::Button, tip, b);
-            right = b.x - ui.px(10.0);
-            let b = Rect { x: right + ui.px(10.0) - ui.px(32.0), ..pin };
-            if ui.button(b) {
-                self.claude_for = Some(a.folder.clone());
-            }
-            let w = ui.measure(CODE, small, Font::Icon);
-            ui.text_in(CODE, Rect { x: (b.x + (b.w - w) * 0.5).round(), ..b }, small, DIM, Font::Icon, None);
-            let tip = format!("Claude settings for {place}");
-            ui.hint(b, &tip);
-            ui.describe("claude-button", Role::Button, tip, b);
-            right = b.x - ui.px(10.0);
+            ui.describe("card-more", Role::Button, tip, more);
+            let mut right = more.x - ui.px(10.0);
             let repo = self.repos.get(&a.folder);
-            if let Some(r) = &repo {
-                let mut edge = right + ui.px(10.0);
-                if let Some((pr, ci)) = r.pr.as_ref().filter(|p| p.open).and_then(|p| Some((p, p.ci?))) {
-                    let b = Rect { x: edge - ui.px(32.0), ..pin };
-                    let (icon, tone, tip) = match ci {
-                        Ci::Passing => (CI_ICONS[0], super::ADDED, format!("CI passing on PR #{}", pr.number)),
-                        Ci::Failing => (CI_ICONS[1], RED, format!("CI failing on PR #{}: click to have the agent fix it", pr.number)),
-                        Ci::Pending => (CI_ICONS[2], super::AMBER, format!("CI running on PR #{}", pr.number)),
-                    };
-                    if ui.button(b) && ci == Ci::Failing {
-                        action = Some(Action::Send(a.id.clone(), FIX_CI.into()));
-                    }
-                    let w = ui.measure(icon, small, Font::Icon);
-                    ui.text_in(icon, Rect { x: (b.x + (b.w - w) * 0.5).round(), ..b }, small, tone, Font::Icon, None);
-                    ui.hint(b, &tip);
-                    ui.describe("ci", Role::Button, tip, b);
-                    edge = b.x;
-                }
-                let b = Rect { x: edge - ui.px(32.0), ..pin };
-                if ui.button(b) {
-                    self.git_menu = Some((a.id.clone(), b, Menu::default()));
-                }
-                let w = ui.measure(BRANCH, small, Font::Icon);
-                let open = self.git_menu.as_ref().is_some_and(|m| m.0 == a.id && !m.2.closing);
-                ui.text_in(BRANCH, Rect { x: (b.x + (b.w - w) * 0.5).round(), ..b }, small, if open { TEXT } else { DIM }, Font::Icon, None);
-                let changes = match r.changed {
-                    0 => "no changes".to_string(),
-                    n => inspect::plural(n, "changed file"),
-                };
-                let tip = format!("Git: {}, {changes}", r.branch);
-                ui.hint(b, &tip);
-                ui.describe("git", Role::Button, format!("{tip}. Commit, branch, pull request and merge"), b);
-                right = b.x - ui.px(10.0);
-            }
             if stoppable(v, a) {
                 let (stop, clicked) = inspect::key_button(ui, right, row, "Stop", self.config.key("stop"), STOP);
                 ui.describe("stop", Role::Button, format!("Stop this agent, {}", self.config.key("stop")), stop);
