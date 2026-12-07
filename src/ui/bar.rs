@@ -191,6 +191,7 @@ pub struct Shell {
     complete: Menu,
     shown: Vec<String>,
     queued: HashMap<String, String>,
+    drafts: HashMap<String, String>,
     prompts: Vec<String>,
     labels: Vec<(Rect, String)>,
     drop: Option<bool>,
@@ -657,6 +658,7 @@ impl Shell {
             complete: Menu::default(),
             shown: Vec::new(),
             queued: HashMap::new(),
+            drafts: HashMap::new(),
             prompts: Vec::new(),
             labels: Vec::new(),
             drop: None,
@@ -738,7 +740,8 @@ impl Shell {
             }
             None => {
                 let input = self.spare.pop().unwrap_or_else(|| ui.new_input());
-                ui.set_input(input, text);
+                let draft = new.aim.as_ref().and_then(|id| self.drafts.remove(id));
+                ui.set_input(input, draft.as_deref().filter(|_| text.is_empty()).unwrap_or(text));
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
                 let grow = if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { Vec2::ZERO };
                 self.panels.push(Panel { input, expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), ..new });
@@ -921,6 +924,16 @@ impl Shell {
         let (keep, gone): (Vec<Panel>, Vec<Panel>) = std::mem::take(&mut self.panels)
             .into_iter()
             .partition(|p| !(p.closing && p.open_t < 0.02) && p.aim.as_deref().is_none_or(|id| v.store.get(id).is_some()));
+        for p in &gone {
+            if let Some(id) = &p.aim {
+                let text = ui.inputs[p.input].text();
+                if text.trim().is_empty() {
+                    self.drafts.remove(id);
+                } else {
+                    self.drafts.insert(id.clone(), text);
+                }
+            }
+        }
         self.spare.extend(gone.iter().map(|p| p.input));
         self.panels = keep;
         if let Some(c) = ui.input.cursor.filter(|_| ui.input.pressed) {
