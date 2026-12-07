@@ -46,6 +46,19 @@ fn tokens(n: f64) -> String {
     }
 }
 
+/// What `claude auth status` reports for the account `env` selects.
+pub fn auth_status(env: &[(String, String)]) -> Option<Value> {
+    let mut cmd = std::process::Command::new("claude");
+    cmd.args(["auth", "status", "--json"]).envs(env.iter().map(|(k, v)| (k, v)));
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    serde_json::from_slice(&cmd.output().ok()?.stdout).ok()
+}
+
+pub fn signed_in(env: &[(String, String)]) -> bool {
+    auth_status(env).is_some_and(|s| s["loggedIn"] == true)
+}
+
 /// A chat note from the answer to the request for `name`.
 pub fn note(name: &str, args: &str, reply: &Value) -> String {
     let r = &reply["response"];

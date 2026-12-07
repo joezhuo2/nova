@@ -110,7 +110,7 @@ pub fn run(mut args: impl Iterator<Item = String>) {
     let mut polled: Option<Instant> = None;
     loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
-            Ok(Msg::Line(id, Some(line))) => store.apply_line(&id, &line),
+            Ok(Msg::Line(id, Some(line))) => store.apply_live(&id, &line),
             Ok(Msg::Line(id, None)) => {
                 store.apply(&id, AgentEvent::Exited);
                 driver = None;

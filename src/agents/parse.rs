@@ -321,9 +321,11 @@ mod tests {
         let signed_out = said(json!({"type": "assistant", "error": "authentication_failed", "message": {"content": []}}));
         assert!(signed_out.iter().any(|e| matches!(e, AgentEvent::Text(m) if m.text.contains("Sign in"))));
         let mut store = super::super::Store::default();
-        store.apply_line("s", &json!({"type": "assistant", "error": "authentication_failed", "message": {"content": []}}));
+        store.apply_line("old", &json!({"type": "assistant", "error": "authentication_failed", "message": {"content": []}}));
+        assert!(!store.signed_out, "an old transcript's error is not the account now");
+        store.apply_live("s", &json!({"type": "assistant", "error": "authentication_failed", "message": {"content": []}}));
         assert!(store.signed_out, "the bar offers to sign in");
-        store.apply_line("s", &json!({"type": "result", "is_error": false}));
+        store.apply_live("s", &json!({"type": "result", "is_error": false}));
         assert!(!store.signed_out, "until a turn succeeds");
         let retry = said(json!({"type": "system", "subtype": "api_retry", "attempt": 2, "max_retries": 10, "retry_delay_ms": 1500, "error": "overloaded"}));
         assert!(matches!(&retry[..], [AgentEvent::Retry { attempt: 2, max: 10, error, .. }] if error == "overloaded"));

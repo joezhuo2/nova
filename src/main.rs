@@ -178,6 +178,7 @@ struct State {
     polled: Option<Instant>,
     usage_asked: Option<Instant>,
     asked: HashMap<(String, String), (String, String, String)>,
+    login: Option<Receiver<bool>>,
     lines: (Sender<Line>, Receiver<Line>),
     proxy: EventLoopProxy<UserEvent>,
     access: accesskit_winit::Adapter,
@@ -749,12 +750,17 @@ impl State {
                 }
             }
             let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
-            self.store.apply_line(&id, &line);
+            self.store.apply_live(&id, &line);
             if turned && self.usage_asked.is_none_or(|t| t.elapsed() >= USAGE_EVERY) {
                 if let Some(d) = self.drivers.iter_mut().find(|d| d.id == id) {
                     self.usage_asked = d.usage().is_ok().then(Instant::now).or(self.usage_asked);
                 }
             }
+        }
+        if let Some(signed_in) = self.login.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.login = None;
+            self.store.signed_out &= !signed_in;
+            (self.shell.notice_ok, self.shell.notice) = (signed_in, Some(if signed_in { "Signed in to Claude" } else { "Sign-in did not finish" }.into()));
         }
         if self.store.usage != before && !self.demo {
             if let (Some(path), Some(u)) = (usage_path(), &self.store.usage) {
@@ -866,9 +872,22 @@ impl State {
                 Some(a) => self.act(Some(Action::Export(a.id.clone(), a.title.clone()))),
                 None => notice(&mut self.shell, false, "Open a chat to export it".into()),
             },
-            "login" | "doctor" => {
-                let run = if name == "login" { "claude /login" } else { "claude doctor" };
-                let started = std::process::Command::new("cmd").args(["/C", "start", "", "cmd", "/K", run]).current_dir(&folder).spawn();
+            "login" => {
+                let mut cmd = std::process::Command::new("cmd");
+                cmd.args(["/C", "claude auth login"]).current_dir(&folder);
+                #[cfg(windows)]
+                std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x10); // CREATE_NEW_CONSOLE
+                match cmd.spawn() {
+                    Ok(mut child) => {
+                        let (tx, rx) = channel();
+                        self.login = Some(rx);
+                        std::thread::spawn(move || _ = tx.send(child.wait().is_ok_and(|s| s.success()) && agents::slash::signed_in(&[])));
+                    }
+                    Err(e) => notice(&mut self.shell, false, format!("Could not open a terminal: {e}")),
+                }
+            }
+            "doctor" => {
+                let started = std::process::Command::new("cmd").args(["/C", "start", "", "cmd", "/K", "claude doctor"]).current_dir(&folder).spawn();
                 if let Err(e) = started {
                     notice(&mut self.shell, false, format!("Could not open a terminal: {e}"));
                 }
@@ -1106,8 +1125,9 @@ impl State {
         self.ui.begin(size, scale * self.text_scale, dt);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut tips = Vec::new();
+        let agents: HashMap<&str, &agents::Agent> = self.store.agents.iter().map(|a| (a.id.as_str(), a)).collect();
         for s in &self.scene.strands {
-            let Some(a) = self.store.get(&s.id) else { continue };
+            let Some(a) = agents.get(s.id.as_str()) else { continue };
             let Some((pos, depth)) = self.scene.camera.project(s.pts[POINTS - 1], size) else { continue };
             let r = 12.0 * scale;
             let title = if a.title.is_empty() { "Untitled agent" } else { a.title.as_str() };
@@ -1125,7 +1145,6 @@ impl State {
             let name = a.folder.file_name().filter(|_| !scratch).map_or("no folder".into(), |n| n.to_string_lossy().into_owned());
             let dir = folder_dir(&a.folder);
             let in_cluster = self.scene.strands.iter().filter(|s| s.branch.is_none() && s.dir.dot(dir) > 0.8);
-        let agents: HashMap<&str, &agents::Agent> = self.store.agents.iter().map(|a| (a.id.as_str(), a)).collect();
             let reach = in_cluster.map(|s| s.length).fold(0.0, f32::max) + FOLDER_LABEL_GAP;
             if let Some((pos, _)) = self.scene.camera.project(dir * reach, size) {
                 folders.push((pos, name));
@@ -1240,6 +1259,7 @@ impl ApplicationHandler<UserEvent> for App {
             polled: None,
             usage_asked: None,
             asked: HashMap::new(),
+            login: None,
             lines: channel(),
             proxy: self.proxy.clone(),
             access,

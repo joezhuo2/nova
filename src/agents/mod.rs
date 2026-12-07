@@ -409,12 +409,17 @@ impl Store {
         }
     }
 
-    pub fn apply_line(&mut self, id: &str, line: &Value) {
+    /// A line from a running agent; only these say whether Claude is signed in now, an old transcript's error does not.
+    pub fn apply_live(&mut self, id: &str, line: &Value) {
         if line["type"] == "assistant" && ["authentication_failed", "oauth_org_not_allowed"].iter().any(|e| line["error"] == *e) {
             self.signed_out = true;
         } else if line["type"] == "result" && line["is_error"] != true {
             self.signed_out = false;
         }
+        self.apply_line(id, line);
+    }
+
+    pub fn apply_line(&mut self, id: &str, line: &Value) {
         for (to, event) in parse::parse(line, id) {
             self.apply(&to, event);
         }
