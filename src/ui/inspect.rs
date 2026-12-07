@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
-pub const TABS: [&str; 4] = ["Messages", "Tool calls", "Files", "Diff"];
+pub const TABS: [&str; 5] = ["Messages", "Tool calls", "Files", "Diff", "Terminal"];
 const EMPTY: [&str; 4] = ["No messages yet", "No tool calls yet", "No files changed", "No edits yet"];
 const ADD_BG: [f32; 4] = [0.35, 0.55, 1.0, 0.13];
 const DEL_BG: [f32; 4] = [1.0, 0.55, 0.35, 0.13];

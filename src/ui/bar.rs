@@ -73,7 +73,9 @@ const CLOSE: &str = "\u{E8BB}";
 const PIN: &str = "\u{E718}";
 const PINNED: &str = "\u{E842}";
 const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
-const TAB_KEYS: [&str; 4] = ["messages", "tools", "files", "diff"];
+const TAB_KEYS: [&str; 5] = ["messages", "tools", "files", "diff", "terminal"];
+const TERMINAL: &str = "\u{E756}";
+const TERMINAL_TAB: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Pick {
@@ -139,6 +141,7 @@ pub struct Shell {
     statuslines: crate::agents::statusline::Statuslines,
     pub repos: crate::agents::git::Repos,
     git_menu: Option<(String, Rect, Menu)>,
+    terms: HashMap<String, Result<crate::term::Term, String>>,
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
     env_seen: (f32, usize),
@@ -347,6 +350,7 @@ impl Shell {
             sessions: super::sessions::Sessions::new(ui),
             repos: Default::default(),
             git_menu: None,
+            terms: HashMap::new(),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
             resize: Vec2::ZERO,
@@ -706,6 +710,103 @@ impl Shell {
         action
     }
 
+    fn terminal(&mut self, ui: &mut Ui, a: &Agent, view: Rect, focused: bool, scroll: &mut Scroll) {
+        let (size, pad) = (ui.px(12.5), ui.px(6.0));
+        let (cw, lh) = (ui.measure("M", size, Font::Mono).max(1.0), (size * LINE).round());
+        let (cols, rows) = (((view.w - pad * 2.0) / cw).floor().max(10.0) as usize, (view.h / lh).floor().max(2.0) as usize);
+        ui.fill(view, ui.px(8.0), super::CODE);
+        let restart = focused && self.terms.get(&a.id).is_some_and(|t| t.as_ref().is_ok_and(|t| !t.alive()) || t.is_err()) && ui.key(NamedKey::Enter);
+        if restart {
+            self.terms.remove(&a.id);
+        }
+        let entry = self.terms.entry(a.id.clone()).or_insert_with(|| if cfg!(test) { Err("no terminal in tests".into()) } else { crate::term::Term::spawn(&a.folder, cols, rows).map_err(|e| e.to_string()) });
+        let t = match entry {
+            Ok(t) => t,
+            Err(e) => {
+                let said = format!("Could not start a terminal: {e}. Press Enter to try again.");
+                ui.text_in(&said, Rect { x: view.x + pad, h: lh, ..view }, size, RED, Font::Text, Some(view));
+                return;
+            }
+        };
+        let fits = t.screen.lock().is_ok_and(|s| (s.cols, s.rows) == (cols, rows));
+        if !fits {
+            t.resize(cols, rows);
+        }
+        let alive = t.alive();
+        if focused && alive {
+            let mut kept = Vec::new();
+            let mut typed = false;
+            for k in std::mem::take(&mut ui.input.keys) {
+                let bytes: Option<Vec<u8>> = match &k {
+                    Key::Text(s) => Some(s.as_bytes().to_vec()),
+                    Key::Named(n) => match n {
+                        NamedKey::Enter => Some(b"\r".to_vec()),
+                        NamedKey::Backspace => Some(vec![0x7f]),
+                        NamedKey::Tab if ui.input.mods.shift_key() => Some(b"\x1b[Z".to_vec()),
+                        NamedKey::Tab => Some(b"\t".to_vec()),
+                        NamedKey::Escape => Some(vec![0x1b]),
+                        NamedKey::Space => Some(b" ".to_vec()),
+                        NamedKey::ArrowUp => Some(b"\x1b[A".to_vec()),
+                        NamedKey::ArrowDown => Some(b"\x1b[B".to_vec()),
+                        NamedKey::ArrowRight => Some(b"\x1b[C".to_vec()),
+                        NamedKey::ArrowLeft => Some(b"\x1b[D".to_vec()),
+                        NamedKey::Home => Some(b"\x1b[H".to_vec()),
+                        NamedKey::End => Some(b"\x1b[F".to_vec()),
+                        NamedKey::Delete => Some(b"\x1b[3~".to_vec()),
+                        NamedKey::PageUp => Some(b"\x1b[5~".to_vec()),
+                        NamedKey::PageDown => Some(b"\x1b[6~".to_vec()),
+                        _ => None,
+                    },
+                    Key::Shortcut(c) if c == "Ctrl+V" => arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok().map(|s| s.replace("\r\n", "\r").replace('\n', "\r").into_bytes()),
+                    Key::Shortcut(c) => match c.strip_prefix("Ctrl+").map(str::as_bytes) {
+                        Some(&[l]) if l.is_ascii_uppercase() => Some(vec![l - b'A' + 1]),
+                        _ => None,
+                    },
+                };
+                match bytes {
+                    Some(b) => {
+                        t.write(&b);
+                        typed = true;
+                    }
+                    None => kept.push(k),
+                }
+            }
+            ui.input.keys = kept;
+            if typed {
+                *scroll = Scroll::default();
+            }
+        }
+        let s = t.screen.lock().unwrap();
+        let top = ui.scroll(scroll, view, s.lines.len() as f32 * lh + pad);
+        let first = ((view.y - top) / lh).floor().max(0.0) as usize;
+        for (i, line) in s.lines.iter().enumerate().skip(first).take(rows + 2) {
+            let y = top + i as f32 * lh;
+            let mut start = 0;
+            while start < line.len() {
+                let fg = line[start].fg;
+                let end = line[start..].iter().position(|c| c.fg != fg).map_or(line.len(), |n| start + n);
+                let run: String = line[start..end].iter().map(|c| c.ch).collect();
+                if !run.trim().is_empty() {
+                    let color = fg.map_or(TEXT, |c| [c[0], c[1], c[2], 255]);
+                    ui.text(&run, Vec2::new(view.x + pad + start as f32 * cw, y), size, color, Font::Mono, Some(view));
+                }
+                start = end;
+            }
+        }
+        if alive && focused && s.show_cursor {
+            let (row, col) = s.cursor;
+            let at = Rect::new(view.x + pad + col as f32 * cw, top + (s.top() + row) as f32 * lh, ui.px(2.0), lh).intersect(&view);
+            ui.fill(at, 0.0, [0.85, 0.9, 1.0, 0.85]);
+        }
+        let tail: Vec<String> = s.lines.iter().rev().take(rows).rev().map(|l| l.iter().map(|c| c.ch).collect::<String>().trim_end().to_string()).collect();
+        drop(s);
+        ui.describe("terminal", Role::Terminal, tail.join("\n").trim().to_string(), view);
+        if !alive {
+            let note = "The shell exited. Press Enter to start a new one.";
+            ui.text_in(note, Rect { x: view.x + pad, y: view.y + view.h - lh - pad, h: lh, ..view }, size, DIM, Font::Text, Some(view));
+        }
+    }
+
     fn git_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
         let (id, anchor, mut menu) = self.git_menu.take()?;
         let (a, r) = (v.store.get(&id)?, self.repos.get(&v.store.get(&id)?.folder)?);
@@ -1041,6 +1142,18 @@ impl Shell {
                 ui.describe("export", Role::Button, "Export the transcript to Markdown in Downloads", export);
                 right = export.x - ui.px(10.0);
             }
+            let b = Rect { x: right + ui.px(10.0) - ui.px(32.0), ..pin };
+            if ui.button(b) {
+                (p.expanded, p.tab, p.scroll) = (true, TERMINAL_TAB, Scroll::default());
+            }
+            let w = ui.measure(TERMINAL, small, Font::Icon);
+            let on = p.expanded && p.tab == TERMINAL_TAB;
+            ui.text_in(TERMINAL, Rect { x: (b.x + (b.w - w) * 0.5).round(), ..b }, small, if on { TEXT } else { DIM }, Font::Icon, None);
+            let place = a.folder.file_name().map_or("this folder".into(), |n| n.to_string_lossy().into_owned());
+            let tip = format!("Terminal in {place} ({})", self.config.key("terminal"));
+            ui.hint(b, &tip);
+            ui.describe("terminal-button", Role::Button, tip, b);
+            right = b.x - ui.px(10.0);
             let repo = self.repos.get(&a.folder);
             if let Some(r) = &repo {
                 let mut edge = right + ui.px(10.0);
@@ -1167,6 +1280,8 @@ impl Shell {
                     if let (Some((k, on)), Some(r)) = (picked, &mut self.review) {
                         r.accepted[k] = on;
                     }
+                } else if p.tab == TERMINAL_TAB {
+                    self.terminal(ui, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, &mut p.scroll);
                 } else {
                     inspect::history(ui, a, p.tab, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0));
                 }

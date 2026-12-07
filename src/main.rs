@@ -5,6 +5,7 @@ mod config;
 mod platform;
 mod scene;
 mod splash;
+mod term;
 mod ui;
 mod update;
 

@@ -4,7 +4,7 @@ use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
 
-pub const HOTKEYS: [(&str, &str, &str); 14] = [
+pub const HOTKEYS: [(&str, &str, &str); 15] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -13,6 +13,7 @@ pub const HOTKEYS: [(&str, &str, &str); 14] = [
     ("tools", "Tool calls tab", "Ctrl+2"),
     ("files", "Files tab", "Ctrl+3"),
     ("diff", "Diff tab", "Ctrl+4"),
+    ("terminal", "Terminal tab", "Ctrl+5"),
     ("model", "Next model", "Alt+M"),
     ("effort", "Next effort", "Alt+E"),
     ("mode", "Next permission mode", "Alt+P"),
