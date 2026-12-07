@@ -1874,11 +1874,12 @@ impl Shell {
                             self.notes.remove(&a.id);
                         }
                     }
+                    ui.fill(b, ui.px(6.0), super::KEY);
                     if ui.button(b) {
                         self.config.diff_split = !split;
                         self.config.save();
                     }
-                    ui.text_in(mode, Rect { x: b.x + ui.px(10.0), ..b }, small, DIM, Font::Text, Some(area));
+                    ui.text_in(mode, Rect { x: b.x + ui.px(10.0), ..b }, small, TEXT, Font::Text, Some(area));
                     let other = if split { "Show the diff as one column" } else { "Show old and new side by side" };
                     ui.hint(b, other);
                     ui.describe("diff-mode", Role::Button, other, b);
