@@ -1,25 +1,35 @@
-use super::{AgentEvent, Source, Status, Store, fade_time};
+use super::{Agent, AgentEvent, Source, Status, Store, fade_time};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
 use std::time::{Duration, Instant, SystemTime};
 
-type Recent = Vec<(PathBuf, SystemTime)>;
+type Recent = Vec<(PathBuf, SystemTime, u64)>;
+type Tails = HashMap<PathBuf, (String, u64)>;
+type Loaded = (Vec<Agent>, Tails);
 
 const STALL: Duration = Duration::from_secs(300);
-// how long one poll may spend reading transcripts it has not seen, so "never fade" loads them over several polls
+// most transcripts handed to the loader thread at once, so little is read past a strand limit
+const IN_FLIGHT: usize = 64;
+// how long one poll may spend reading transcripts it has not seen when no loader thread does it
 const ADMIT_BUDGET: Duration = Duration::from_millis(30);
 
 pub struct Watcher {
     pub home: PathBuf,
-    tails: HashMap<PathBuf, (String, u64)>,
+    tails: Tails,
     live: Vec<String>,
     scans: Option<Receiver<Recent>>,
     recent: Recent,
     pub skip: Vec<String>,
+    /// Most agents worth rebuilding from transcripts, 0 for all: the scene shows no more than this.
+    pub limit: usize,
+    /// Recent sessions left on disk because of `limit`.
+    pub waiting: usize,
+    loader: Option<(Sender<PathBuf>, Receiver<(PathBuf, Option<Loaded>)>)>,
+    loading: HashSet<PathBuf>,
 }
 
 #[cfg(windows)]
@@ -60,20 +70,32 @@ fn scan(home: &Path) -> Recent {
     let recent = files.filter_map(|file| {
         let name = file.file_name();
         name.to_str()?.strip_suffix(".jsonl").filter(|id| !id.starts_with("agent-"))?;
-        let written = file.metadata().and_then(|m| m.modified()).ok()?;
-        (now.duration_since(written).unwrap_or_default() < fade_time()).then(|| (file.path(), written))
+        let meta = file.metadata().ok()?;
+        let written = meta.modified().ok()?;
+        (now.duration_since(written).unwrap_or_default() < fade_time()).then(|| (file.path(), written, meta.len()))
     });
     let mut recent: Recent = recent.collect();
     recent.sort_by(|a, b| b.1.cmp(&a.1));
     recent
 }
 
+/// Rebuilds one session and its subagents from their transcripts, away from the live store.
+fn load(path: &Path) -> Option<Loaded> {
+    let id = path.file_stem()?.to_str()?;
+    let (mut store, mut watcher) = (Store::default(), Watcher::new(PathBuf::new()));
+    watcher.admit(&mut store, id, cwd_of(path)?);
+    watcher.tails.insert(path.into(), (id.into(), 0));
+    watcher.tail_session(&mut store, id);
+    Some((store.agents, watcher.tails))
+}
+
 impl Watcher {
     pub fn new(home: PathBuf) -> Self {
-        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new() }
+        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new() }
     }
 
-    /// Walks the project folders on its own thread: hundreds of them cost about 0.1 s, too long for a frame.
+    /// Walks the project folders and reads old transcripts on threads of its own: a walk of hundreds of folders costs
+    /// about 0.1 s and one long transcript more than that, too long for a frame.
     pub fn background(home: PathBuf) -> Self {
         let (tx, rx) = sync_channel(1);
         let dir = home.clone();
@@ -82,7 +104,17 @@ impl Watcher {
                 std::thread::sleep(Duration::from_secs(1));
             }
         });
-        Watcher { scans: Some(rx), ..Watcher::new(home) }
+        let (want, wanted) = channel::<PathBuf>();
+        let (done, loaded) = channel();
+        std::thread::spawn(move || {
+            for path in wanted {
+                let found = load(&path);
+                if done.send((path, found)).is_err() {
+                    break;
+                }
+            }
+        });
+        Watcher { scans: Some(rx), loader: Some((want, loaded)), ..Watcher::new(home) }
     }
 
     pub fn poll(&mut self, store: &mut Store) {
@@ -119,28 +151,71 @@ impl Watcher {
         store.apply(id, AgentEvent::Init { source: Source::External, folder, model: String::new(), mode: String::new() });
     }
 
+    fn merge(&mut self, store: &mut Store, (agents, tails): Loaded) {
+        let room = self.limit == 0 || store.agents.len() < self.limit;
+        if room && agents.first().is_some_and(|a| store.get(&a.id).is_none()) {
+            store.agents.extend(agents);
+            self.tails.extend(tails);
+        }
+    }
+
     fn recent(&mut self, store: &mut Store, live: &[String]) {
         match &self.scans {
             Some(scans) => self.recent = scans.try_iter().last().unwrap_or(std::mem::take(&mut self.recent)),
             None => self.recent = scan(&self.home),
         }
+        let finished: Vec<_> = self.loader.iter().flat_map(|l| l.1.try_iter()).collect();
+        for (path, found) in finished {
+            self.loading.remove(&path);
+            if let Some(found) = found {
+                self.merge(store, found);
+            }
+        }
         let (now, started) = (SystemTime::now(), Instant::now());
-        for (path, written) in self.recent.clone() {
+        let known: HashMap<&str, &Agent> = store.agents.iter().map(|a| (a.id.as_str(), a)).collect();
+        // subagents take room in the scene too, so every agent counts
+        let mut have = known.len() + self.loading.len();
+        let (mut grown, mut unseen) = (Vec::new(), Vec::new());
+        self.waiting = 0;
+        for (i, (path, written, len)) in self.recent.iter().enumerate() {
             let Some(id) = path.file_stem().and_then(|n| n.to_str()) else { continue };
-            let age = now.duration_since(written).unwrap_or_default();
-            if age >= fade_time() || live.iter().any(|l| l == id) {
+            if now.duration_since(*written).unwrap_or_default() >= fade_time() || live.iter().any(|l| l == id) {
                 continue;
             }
-            match store.get(id) {
-                Some(a) if a.source == Source::Spawned => continue,
-                Some(a) if a.ended.is_some() && self.tails.get(&path).is_some_and(|t| fs::metadata(&path).is_ok_and(|m| m.len() <= t.1)) => continue,
-                Some(_) => {}
-                None if started.elapsed() >= ADMIT_BUDGET => continue,
+            match known.get(id) {
+                Some(a) if a.source == Source::Spawned => {}
+                Some(a) if a.ended.is_some() && self.tails.get(path).is_some_and(|t| *len <= t.1) => {}
+                Some(_) => grown.push(i),
+                None if self.loading.contains(path) || unseen.len() + self.loading.len() >= IN_FLIGHT => {}
+                None if self.limit > 0 && have >= self.limit => self.waiting += 1,
                 None => {
-                    let Some(folder) = cwd_of(&path) else { continue };
-                    self.admit(store, id, folder);
+                    have += 1;
+                    unseen.push(i);
                 }
             }
+        }
+        drop(known);
+        for i in unseen {
+            let path = self.recent[i].0.clone();
+            match &self.loader {
+                Some((want, _)) => {
+                    if want.send(path.clone()).is_ok() {
+                        self.loading.insert(path);
+                    }
+                }
+                None if started.elapsed() >= ADMIT_BUDGET => {}
+                None => {
+                    if let Some(found) = load(&path) {
+                        self.merge(store, found);
+                        grown.push(i);
+                    }
+                }
+            }
+        }
+        for i in grown {
+            let (path, written, _) = self.recent[i].clone();
+            let Some(id) = path.file_stem().and_then(|n| n.to_str()) else { continue };
+            let age = now.duration_since(written).unwrap_or_default();
             self.tails.entry(path.clone()).or_insert((id.into(), 0));
             self.tail_session(store, id);
             let Some(a) = store.agents.iter_mut().find(|a| a.id == id) else { continue };
@@ -191,17 +266,18 @@ impl Watcher {
         if store.get(id).is_none() || fs::metadata(path).map_or(true, |m| m.len() <= *offset) {
             return;
         }
-        let mut new = Vec::new();
-        let read = fs::File::open(path).and_then(|mut f| {
-            f.seek(SeekFrom::Start(*offset))?;
-            f.read_to_end(&mut new)
-        });
-        let Some(end) = new.iter().rposition(|b| *b == b'\n').filter(|_| read.is_ok()) else { return };
-        *offset += end as u64 + 1;
-        for line in new[..end].split(|b| *b == b'\n') {
-            if let Ok(line) = serde_json::from_slice::<Value>(line) {
+        let Ok(mut file) = fs::File::open(path) else { return };
+        if file.seek(SeekFrom::Start(*offset)).is_err() {
+            return;
+        }
+        // line by line, so a 60 MB transcript is never held whole
+        let (mut lines, mut line) = (BufReader::with_capacity(1 << 16, file), Vec::new());
+        while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) && line.ends_with(b"\n") {
+            *offset += line.len() as u64;
+            if let Ok(line) = serde_json::from_slice::<Value>(&line) {
                 store.apply_line(id, &line);
             }
+            line.clear();
         }
     }
 }
@@ -281,6 +357,14 @@ mod tests {
         assert_eq!((a.id.as_str(), a.source, a.status), (SESSION, Source::External, Status::Done));
         assert_eq!(a.folder, PathBuf::from("C:\\work"));
         assert!(a.ended.is_some() && !a.title.is_empty() && a.steps.len() == 3);
+
+        let other = project.join("33333333-3333-4333-8333-333333333333.jsonl");
+        fs::write(&other, transcript).unwrap();
+        watcher.limit = 1;
+        watcher.poll(&mut store);
+        assert_eq!((store.agents.iter().filter(|a| a.parent.is_none()).count(), watcher.waiting), (1, 1), "a full scene leaves the rest on disk");
+        fs::remove_file(&other).unwrap();
+        watcher.limit = 0;
 
         store.touch(SESSION);
         let touched = store.get(SESSION).unwrap().ended;

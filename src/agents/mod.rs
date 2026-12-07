@@ -354,8 +354,10 @@ impl Store {
 
     pub fn expire(&mut self, now: SystemTime) {
         self.agents.retain(|a| a.fade(now) > 0.0);
-        let roots: Vec<String> = self.agents.iter().filter(|a| a.parent.is_none()).map(|a| a.id.clone()).collect();
-        self.agents.retain(|a| a.parent.as_ref().is_none_or(|p| roots.contains(p)));
+        let roots: std::collections::HashSet<&str> = self.agents.iter().filter(|a| a.parent.is_none()).map(|a| a.id.as_str()).collect();
+        let keep: Vec<bool> = self.agents.iter().map(|a| a.parent.as_deref().is_none_or(|p| roots.contains(p))).collect();
+        let mut keep = keep.into_iter();
+        self.agents.retain(|_| keep.next().unwrap_or(true));
     }
 
     /// Carries `from` on as a Nova session under `to`, in place when they are the same session.
