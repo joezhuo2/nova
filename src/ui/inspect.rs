@@ -43,6 +43,8 @@ pub fn status_color(status: Status) -> [u8; 4] {
 const TODOS: usize = 8;
 const COPY: &str = "\u{E8C8}";
 const REWIND: &str = "\u{E7A7}";
+const CHEVRON_UP: &str = "\u{E70E}";
+const CHEVRON_DOWN: &str = "\u{E70D}";
 const COPIED_SECS: f32 = 1.5;
 const CHIP: [f32; 4] = [0.2, 0.2, 0.22, 0.96];
 const PENDING: &str = "\u{EA3A}";
@@ -698,7 +700,28 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 ui.text(added, Vec2::new(x, y), size, ADDED, Font::Text, Some(view));
                 ui.text(removed, Vec2::new(x + plus + space, y), size, REMOVED, Font::Text, Some(view));
             }
-            if rich(*color) {
+            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
+                let k = key(&m.text);
+                let shown = open.contains(&k);
+                let head = if shown { "Thinking" } else { "Thinking…" };
+                let (line, label) = (ui.wrapped_height(head, size, 0.0), ui.measure(head, size, Font::Text));
+                let chevron = Rect::new(x + indent + label + ui.px(4.0), y, ui.px(14.0), line);
+                let button = Rect::new(x + indent, y, chevron.x + chevron.w - x - indent, line).intersect(&view);
+                let tone = if ui.hovered(button) { TEXT } else { DIM };
+                ui.text(head, Vec2::new(x + indent, y), size, tone, Font::Text, Some(view));
+                ui.morph(&format!("thinking:{k}"), (CHEVRON_DOWN, tone), (CHEVRON_UP, tone), shown, chevron, ui.px(10.0));
+                if working && i + 1 == a.messages.len() {
+                    ui.ripple(head, Vec2::new(x + indent, y), size, GLOW, Font::Text, 0.0, view);
+                }
+                if shown {
+                    ui.selectable(&m.text, Vec2::new(x + indent, y + line), size, DIM, Font::Text, wrap, Some(view));
+                }
+                ui.hint(button, if shown { "Hide the thinking" } else { "Show the thinking" });
+                ui.describe(format!("thinking:{i}"), accesskit::Role::Button, if shown { "Hide the thinking" } else { "Show the thinking" }, button);
+                if ui.clicked(button) && !open.remove(&k) {
+                    open.insert(k);
+                }
+            } else if rich(*color) {
                 ui.markdown(text, Vec2::new(x + indent, y), size, *color, wrap, view);
             } else {
                 ui.selectable(text, Vec2::new(x + indent, y), size, *color, Font::Text, wrap, Some(view));
@@ -749,14 +772,6 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                         let _ = clip.set_text(m.text.clone());
                         *copied = Some((key(&m.text), ui.time));
                     }
-                }
-            }
-            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
-                let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
-                let shown = open.contains(&key(&m.text));
-                ui.hint(row, if shown { "Click to hide the thinking" } else { "Click to show the thinking" });
-                if ui.clicked(row) && !open.remove(&key(&m.text)) {
-                    open.insert(key(&m.text));
                 }
             }
             if let Some(s) = a.steps.get(i).filter(|_| tab == 1) {
@@ -871,12 +886,28 @@ mod tests {
         let a = store.get("a").unwrap();
         assert_eq!((join(&stat_parts(a, true)), join(&stat_parts(a, false))), ("0% context · 0 tool calls · Opus 5.5 · +3 −1".into(), "0% context · 0 tool calls · +3 −1".into()));
         let mut open = HashSet::new();
-        for (tab, drawn) in [(0, 3), (1, 1), (2, 3)] {
+        for (tab, drawn) in [(0, 4), (1, 1), (2, 3)] {
             let (before, quads) = (ui.texts.len(), ui.quads.len());
             history(&mut ui, store.get("a").unwrap(), tab, &mut Scroll::default(), &mut open, &mut None, view, 0.0);
             assert_eq!(ui.texts.len() - before, drawn, "tab {tab}");
             assert_eq!(ui.quads.len() - quads, 1, "one inner card for the whole section");
         }
+    }
+
+    #[test]
+    fn thinking_opens_from_its_label_and_shows_its_text_below() {
+        let store = agent(vec![AgentEvent::Text(Message { user: false, text: "plan it".into(), thinking: true, id: None })]);
+        let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 400.0, 200.0));
+        let mut open = HashSet::new();
+        let mut ui = ui_at(Vec2::new(300.0, 18.0), true);
+        history(&mut ui, a, 0, &mut Scroll::default(), &mut open, &mut None, view, 0.0);
+        assert!(open.is_empty(), "a click past the label leaves it closed");
+        let button = ui.access.iter().find(|n| n.key == "thinking:0").map(|n| n.rect).expect("the label is a button");
+        assert!(button.w < 120.0, "the button hugs the label, so its tip sits above the text");
+        ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(button.x + 4.0, button.y + 4.0)), true);
+        history(&mut ui, a, 0, &mut Scroll::default(), &mut open, &mut None, view, 0.0);
+        assert_eq!(open.len(), 1);
     }
 
     #[test]

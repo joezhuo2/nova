@@ -84,6 +84,7 @@ pub fn store() -> Store {
         }
         on(E::Text(Message { user: false, text: reply.into(), thinking: false, id: None }));
         if state == State::Working {
+            on(E::Text(Message { user: false, text: "The next step depends on the test results, so run them before changing more code.".into(), thinking: true, id: None }));
             let todo = |text: &str, active: &str, status: &str| Todo { id: String::new(), text: text.into(), active: active.into(), status: status.into() };
             on(E::Todos(vec![todo("Read the loader", "Reading the loader", "completed"), todo("Split the parser", "Splitting the parser", "in_progress"), todo("Run the tests", "Running the tests", "pending")]));
             let started_ms = (now() - 140 - 60 * i as u64) * 1000;
