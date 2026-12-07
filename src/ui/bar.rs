@@ -368,6 +368,10 @@ fn shortcut(ui: &mut Ui, c: &str) -> bool {
     found.map(|i| ui.input.keys.remove(i)).is_some()
 }
 
+fn cycle(at: usize, step: isize, len: usize) -> usize {
+    (at as isize + step).rem_euclid(len as isize) as usize
+}
+
 fn item_key(i: usize) -> String {
     match HOTKEYS.get(i) {
         Some(h) => format!("hotkey:{}", h.0),
@@ -549,6 +553,17 @@ impl Shell {
         }
     }
 
+    /// +1 or -1 when the next or previous tab hotkey was pressed.
+    fn tab_step(&self, ui: &mut Ui) -> Option<isize> {
+        if shortcut(ui, self.config.key("next_tab")) {
+            Some(1)
+        } else if shortcut(ui, self.config.key("prev_tab")) {
+            Some(-1)
+        } else {
+            None
+        }
+    }
+
     pub fn toggle_tasks(&mut self, ui: &mut Ui) {
         if let Some(p) = self.panels.last_mut().filter(|p| p.tasks && self.open) {
             (p.closing, self.open) = (true, false);
@@ -677,6 +692,13 @@ impl Shell {
         }
         if shortcut(ui, self.config.key("settings")) {
             self.toggle_settings(ui);
+        }
+        if shortcut(ui, self.config.key("tasks")) {
+            self.toggle_tasks(ui);
+        }
+        if shortcut(ui, self.config.key("tips")) {
+            (self.notice_ok, self.notice) = (true, Some(format!("Hover tooltips {}", if self.config.hover_tips { "off" } else { "on" })));
+            action = Some(Action::Tray(TrayEvent::HoverTips));
         }
         for (what, hotkey) in [(Pick::Model, "model"), (Pick::Effort, "effort"), (Pick::Mode, "mode")] {
             if shortcut(ui, self.config.key(hotkey)) {
@@ -1422,6 +1444,9 @@ impl Shell {
                     (p.expanded, p.tab, p.scroll) = (true, i, Scroll::default());
                 }
             }
+            if let Some(step) = focused.then(|| self.tab_step(ui)).flatten() {
+                (p.expanded, p.tab, p.scroll) = (true, cycle(p.tab, step, inspect::TABS.len()), Scroll::default());
+            }
 
             if let Some(ask) = a.pending_permission.as_ref().filter(|_| focused) {
                 if self.review.as_ref().is_none_or(|r| r.request != ask.request_id) {
@@ -1905,6 +1930,9 @@ impl Shell {
             if focused && shortcut(ui, self.config.key(hotkey)) {
                 (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
             }
+        }
+        if let Some(step) = focused.then(|| self.tab_step(ui)).flatten() {
+            (self.settings_tab, self.row, p.scroll) = (cycle(self.settings_tab, step, SETTINGS_TABS.len()), None, Scroll::default());
         }
         let tab_h = ui.px(30.0);
         let mut spans = [Rect::default(); SETTINGS_TABS.len()];
@@ -2485,6 +2513,11 @@ mod tests {
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         let tab = ui.access.iter().find(|a| a.key == "tab:1").expect("tabs are described once open");
         assert_eq!(tab.value.as_deref(), Some("selected"));
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Shift+Tab".into())], &store, true);
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Shift+Tab".into())], &store, true);
+        assert_eq!(shell.top().tab, inspect::TABS.len() - 1, "previous tab wraps round");
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Tab".into())], &store, true);
+        assert_eq!(shell.top().tab, 0, "next tab wraps round");
     }
 
     #[test]

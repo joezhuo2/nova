@@ -4,7 +4,7 @@ use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
 
-pub const HOTKEYS: [(&str, &str, &str); 15] = [
+pub const HOTKEYS: [(&str, &str, &str); 19] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -14,11 +14,15 @@ pub const HOTKEYS: [(&str, &str, &str); 15] = [
     ("files", "Files tab", "Ctrl+3"),
     ("diff", "Diff tab", "Ctrl+4"),
     ("terminal", "Terminal tab", "Ctrl+5"),
+    ("next_tab", "Next tab", "Ctrl+Tab"),
+    ("prev_tab", "Previous tab", "Ctrl+Shift+Tab"),
     ("model", "Next model", "Alt+M"),
     ("effort", "Next effort", "Alt+E"),
     ("mode", "Next permission mode", "Alt+P"),
     ("settings", "Settings", "Ctrl+,"),
     ("sessions", "Session list", "Ctrl+B"),
+    ("tasks", "Background tasks", "Ctrl+J"),
+    ("tips", "Hover tooltips on or off", "Alt+H"),
     ("show", "Show or hide Nova from anywhere", "Ctrl+Alt+N"),
 ];
 

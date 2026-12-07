@@ -120,7 +120,8 @@ pub enum Key {
 
 pub fn chord(mods: ModifiersState, key: &str) -> String {
     let held = [(mods.control_key(), "Ctrl+"), (mods.alt_key(), "Alt+"), (mods.shift_key(), "Shift+")];
-    held.iter().filter(|h| h.0).map(|h| h.1).collect::<String>() + &key.to_uppercase()
+    let key = if key.chars().count() == 1 { key.to_uppercase() } else { key.to_string() };
+    held.iter().filter(|h| h.0).map(|h| h.1).collect::<String>() + &key
 }
 
 /// One accessibility node, rebuilt every frame alongside the draw list.

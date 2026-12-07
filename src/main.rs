@@ -1371,6 +1371,7 @@ impl ApplicationHandler<UserEvent> for App {
                     (WinitKey::Character(c), text) if (mods.control_key() || mods.alt_key()) && !(mods.control_key() && mods.alt_key() && text.is_some()) => {
                         s.key(Key::Shortcut(ui::chord(mods, c)))
                     }
+                    (WinitKey::Named(NamedKey::Tab), _) if mods.control_key() => s.key(Key::Shortcut(ui::chord(mods, "Tab"))),
                     (WinitKey::Named(NamedKey::Space), _) => s.key(Key::Text(" ".into())),
                     (WinitKey::Named(n), _) => s.key(Key::Named(*n)),
                     (_, Some(t)) => s.key(Key::Text(t.to_string())),
