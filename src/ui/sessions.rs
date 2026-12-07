@@ -1,4 +1,4 @@
-use super::bar::{CROSS, model_label};
+use super::bar::{CROSS, PIN, PINNED, model_label, shortcut};
 use super::inspect::{status_color, status_icon};
 use super::{DIM, Font, HOVER, KEY, LINE, Rect, Scroll, TEXT, Ui};
 use crate::agents::{Agent, Status, Store};
@@ -13,6 +13,7 @@ const TOP: &str = "\u{E70E}";
 
 pub struct Sessions {
     pub open: bool,
+    pub pinned: bool,
     pub rect: Option<Rect>,
     input: usize,
     pub searching: bool,
@@ -56,7 +57,7 @@ pub fn listed<'a>(store: &'a Store, query: &str, sort: usize, now: SystemTime) -
 
 impl Sessions {
     pub fn new(ui: &mut Ui) -> Self {
-        Sessions { open: false, rect: None, input: ui.new_input(), searching: false, sort: 0, sel: 0, scroll: Scroll::default() }
+        Sessions { open: false, pinned: false, rect: None, input: ui.new_input(), searching: false, sort: 0, sel: 0, scroll: Scroll::default() }
     }
 
     pub fn searching(&self) -> bool {
@@ -69,6 +70,11 @@ impl Sessions {
         ui.set_input(self.input, "");
     }
 
+    pub fn dismiss(&mut self) {
+        self.open &= self.pinned;
+        self.searching = false;
+    }
+
     pub fn escape(&mut self, ui: &mut Ui) {
         if ui.inputs[self.input].text().is_empty() {
             (self.open, self.searching) = (false, false);
@@ -78,7 +84,7 @@ impl Sessions {
     }
 
     /// The side list of sessions; returns the session the user opened.
-    pub fn build(&mut self, ui: &mut Ui, store: &Store, panels: &[Rect]) -> Option<String> {
+    pub fn build(&mut self, ui: &mut Ui, store: &Store, panels: &[Rect], pin_key: &str) -> Option<String> {
         let (size, small, pad, row) = (ui.px(14.0), ui.px(12.0), ui.px(12.0), ui.px(30.0));
         let e = super::anim::bezier(super::anim::EASE, ui.transition("sessions", self.open, if self.open { super::anim::BASE } else { super::anim::FAST }));
         self.rect = None;
@@ -108,7 +114,17 @@ impl Sessions {
         ui.text_in(&list.len().to_string(), Rect { x: head.x + title_w + ui.px(8.0), ..head }, small, DIM, Font::Text, Some(inner));
         let label = SORTS[self.sort];
         let cw = ui.measure(label, small, Font::Text) + ui.px(16.0);
-        let chip = Rect::new(head.x + head.w - cw, head.y + ui.px(4.0), cw, row - ui.px(8.0));
+        let pin = Rect::new(head.x + head.w - ui.px(26.0), head.y + ui.px(2.0), ui.px(28.0), row - ui.px(4.0));
+        if ui.button(pin) | (self.searching && shortcut(ui, pin_key)) {
+            self.pinned = !self.pinned;
+        }
+        ui.morph("pin:sessions", (PIN, DIM), (PINNED, super::YOU), self.pinned, pin, small);
+        let verb = if self.pinned { "Unpin" } else { "Pin" };
+        ui.hint(pin, &format!("{verb} session list ({pin_key})"));
+        let node = ui.access.len();
+        ui.describe("sessions-pin", Role::Button, format!("{verb} the session list so a click elsewhere keeps it open, {pin_key}"), pin);
+        ui.access[node].value = self.pinned.then(|| "pinned".into());
+        let chip = Rect::new(pin.x - ui.px(6.0) - cw, head.y + ui.px(4.0), cw, row - ui.px(8.0));
         ui.fill(chip, ui.px(6.0), KEY);
         ui.button(chip);
         if ui.clicked(ui.reach(chip)) {
@@ -190,8 +206,11 @@ impl Sessions {
             let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(34.0) - pw, ..line };
             let fitted = ui.fit(name, size, Font::Text, title.w);
             ui.text_in(&fitted, title, size, TEXT, Font::Text, Some(title.intersect(&view)));
-            if fitted != name {
-                ui.hint(title.intersect(&view), name);
+            if !on_back {
+                let (state, model, folder) = (a.status.label(), model_label(&a.model), a.folder.display().to_string());
+                let state = format!("{}{}", state[..1].to_uppercase(), &state[1..]);
+                let about = [state, model, folder].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{about}"));
             }
             let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
             ui.text_in(&place, at, small, DIM, Font::Text, Some(at.intersect(&view)));
@@ -254,6 +273,37 @@ mod tests {
     }
 
     #[test]
+    fn row_tooltips_stay_warm_between_sessions_and_a_pinned_list_survives_a_dismissal() {
+        let mut store = Store::default();
+        for id in ["s0", "s1"] {
+            store.apply(id, AgentEvent::Init { source: Source::External, folder: "C:\\work\\nova".into(), model: String::new(), mode: "auto".into() });
+        }
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.open = true;
+        let mut frame = |s: &mut Sessions, cursor: Vec2, pressed: bool| {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
+            (ui.input.cursor, ui.input.pressed) = (Some(cursor), pressed);
+            s.build(&mut ui, &store, &[], "Ctrl+P");
+            let centre = |key: &str| ui.access.iter().find(|a| a.key == key).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5)).unwrap();
+            let found = [centre("session:s0"), centre("session:s1"), centre("sessions-pin")];
+            let before = ui.quads.len();
+            ui.hints();
+            (found, ui.quads.len() > before)
+        };
+        let ([first, second, pin], _) = frame(&mut s, Vec2::ZERO, false);
+        assert!(!frame(&mut s, first, false).1, "a row's tooltip waits for the pointer to rest");
+        assert!((0..6).map(|_| frame(&mut s, first, false).1).last().unwrap());
+        assert!(frame(&mut s, second, false).1, "the next row's tooltip shows at once");
+        s.dismiss();
+        assert!(!s.open, "a click elsewhere closes the list");
+        s.open = true;
+        frame(&mut s, pin, true);
+        s.dismiss();
+        assert!(s.pinned && s.open, "unless it is pinned");
+    }
+
+    #[test]
     fn a_scrolled_list_offers_a_way_back_to_the_top() {
         let mut store = Store::default();
         for i in 0..40 {
@@ -265,7 +315,7 @@ mod tests {
         let mut frame = |s: &mut Sessions, cursor: Vec2, pressed: bool, wheel: f32| {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
             (ui.input.cursor, ui.input.pressed, ui.input.scroll) = (Some(cursor), pressed, wheel);
-            let opened = s.build(&mut ui, &store, &[]);
+            let opened = s.build(&mut ui, &store, &[], "Ctrl+P");
             let back = ui.access.iter().find(|a| a.key == "sessions-top").map(|a| a.rect);
             (opened, back)
         };

@@ -79,8 +79,8 @@ const MINIMIZE: &str = "\u{E921}";
 const MAXIMIZE: &str = "\u{E922}";
 const RESTORE: &str = "\u{E923}";
 const CLOSE: &str = "\u{E8BB}";
-const PIN: &str = "\u{E718}";
-const PINNED: &str = "\u{E842}";
+pub(super) const PIN: &str = "\u{E718}";
+pub(super) const PINNED: &str = "\u{E842}";
 const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
 const TAB_KEYS: [&str; 5] = ["messages", "tools", "files", "diff", "terminal"];
 const TERMINAL: &str = "\u{E756}";
@@ -523,7 +523,7 @@ fn fuzzy(files: &[String], q: &str) -> Vec<String> {
     hits.into_iter().take(MENU_FILES).map(|f| format!("@{f}")).collect()
 }
 
-fn shortcut(ui: &mut Ui, c: &str) -> bool {
+pub(super) fn shortcut(ui: &mut Ui, c: &str) -> bool {
     let found = ui.input.keys.iter().position(|k| *k == Key::Shortcut(c.into()));
     found.map(|i| ui.input.keys.remove(i)).is_some()
 }
@@ -786,7 +786,8 @@ impl Shell {
     }
 
     pub fn holds_clicks(&self) -> bool {
-        self.wants_keys() && !(self.open && self.panels.last().is_some_and(|p| p.pinned))
+        let pinned = if self.open { self.panels.last().is_some_and(|p| p.pinned) } else { self.sessions.searching() && self.sessions.pinned };
+        self.wants_keys() && !pinned
     }
 
     fn dismiss(&mut self) {
@@ -1020,6 +1021,9 @@ impl Shell {
                 self.sessions_top = true;
             } else {
                 self.raise(c, true);
+                if under {
+                    self.sessions.dismiss();
+                }
             }
         }
         self.open &= self.panels.last().is_some_and(|p| !p.closing);
@@ -1097,7 +1101,7 @@ impl Shell {
         self.sessions.searching &= self.sessions_top || !self.open;
         if !self.sessions_top {
             let rects: Vec<Rect> = self.panels.iter().map(|p| p.rect).collect();
-            if let Some(id) = self.sessions.build(ui, v.store, &rects) {
+            if let Some(id) = self.sessions.build(ui, v.store, &rects, self.config.key("pin")) {
                 self.open_aimed(ui, id);
             }
         }
@@ -1190,7 +1194,7 @@ impl Shell {
         }
         ui.cover.clear();
         if self.sessions_top {
-            if let Some(id) = self.sessions.build(ui, v.store, &[]) {
+            if let Some(id) = self.sessions.build(ui, v.store, &[], self.config.key("pin")) {
                 self.open_aimed(ui, id);
             }
             self.sessions.searching |= self.sessions.open && !listed;
@@ -1213,6 +1217,7 @@ impl Shell {
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
             (self.open, self.focus) = (false, None);
             self.dismiss();
+            self.sessions.dismiss();
             if let Some(p) = &mut self.pick {
                 p.2.closing = true;
             }
@@ -4427,5 +4432,23 @@ mod tests {
         assert!(shell.sessions.open && shell.top().closing, "the card opened after the list closes first");
         frame(&mut ui, &mut shell, esc());
         assert!(!shell.sessions.open);
+    }
+
+    #[test]
+    fn a_click_on_the_scene_closes_the_session_list_unless_it_is_pinned() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut click_away = |shell: &mut Shell| {
+            let keys = vec![Key::Shortcut(shell.config.key("sessions").into())];
+            frame(&mut ui, shell, keys);
+            assert!(shell.sessions.open && shell.sessions.searching());
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(900.0, 300.0)), true);
+            frame(&mut ui, shell, Vec::new());
+            (ui.input.cursor, ui.input.pressed) = (None, false);
+            (shell.sessions.open, shell.sessions.searching())
+        };
+        assert_eq!(click_away(&mut shell), (false, false));
+        shell.sessions.pinned = true;
+        assert_eq!(click_away(&mut shell), (true, false), "a pinned list stays open and only gives up the keys");
     }
 }

@@ -284,6 +284,7 @@ pub struct Ui {
     pub cover: Vec<Rect>,
     pub thumbs: Thumbs,
     hint: Option<(Rect, String)>,
+    hint_side: bool,
     hint_from: Option<(Rect, f32)>,
     hint_warm: f32,
     hint_quiet: Option<Rect>,
@@ -365,6 +366,7 @@ impl Ui {
             cover: Vec::new(),
             thumbs: Thumbs::default(),
             hint: None,
+            hint_side: false,
             hint_from: None,
             hint_warm: f32::NEG_INFINITY,
             hint_quiet: None,
@@ -680,8 +682,13 @@ impl Ui {
     /// A themed tooltip for the control at `rect`, drawn by `hints` once the cursor has rested on it.
     pub fn hint(&mut self, rect: Rect, text: &str) {
         if self.hovered(rect) {
-            self.hint = Some((rect, text.into()));
+            (self.hint, self.hint_side) = (Some((rect, text.into())), false);
         }
+    }
+
+    pub fn hint_beside(&mut self, rect: Rect, text: &str) {
+        self.hint(rect, text);
+        self.hint_side |= self.hovered(rect);
     }
 
     /// Draws the pending tooltip above everything drawn so far; call it last in a frame.
@@ -713,7 +720,12 @@ impl Ui {
         let (w, h) = (extent.x + pad.x * 2.0, extent.y + pad.y * 2.0);
         let x = (anchor.x + (anchor.w - w) * 0.5).min(self.size.x - w - pad.y).max(pad.y).round();
         let above = anchor.y - h - self.px(8.0);
-        let rect = Rect::new(x, if above < 0.0 { anchor.y + anchor.h + self.px(8.0) } else { above }, w, h);
+        let right = anchor.x + anchor.w + self.px(8.0);
+        let rect = if self.hint_side && right + w <= self.size.x {
+            Rect::new(right, (anchor.y + (anchor.h - h) * 0.5).min(self.size.y - h - pad.y).max(pad.y).round(), w, h)
+        } else {
+            Rect::new(x, if above < 0.0 { anchor.y + anchor.h + self.px(8.0) } else { above }, w, h)
+        };
         self.occlude(rect);
         let border = if self.contrast { [1.0; 4] } else { BORDER };
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border, params: [self.px(7.0), self.px(1.0), 1.0, shown], extra: [0.0; 4] });
