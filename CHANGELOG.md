@@ -1,8 +1,27 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.2] - 2026-12-07
 
 - Text and labels use Inter and titles use Literata, the closest open fonts to the Claude app's sans and serif, in place of Open Sans and Lora.
+- A collapsed chat shows the step its agent is on, or its last tool call, with the thinking orb in front of it.
+- Settings has a search field that filters the rows of every tab. `Ctrl+F` focuses it and `Esc` clears it.
+- Settings > General picks the strand colour of each model family and turns the cursor trail off or on.
+- `Alt+F` cycles the folder for new agents through the recent folders.
+- A subagent strand leaves along its parent in the parent's colour and width, then blends into its own, and stays attached while hovered.
+- The strand limit counts subagents, never hides an agent that needs you, and says how many agents are hidden.
+- Drop boxes have rounded dashed corners with their hint set in from the dashes.
+- An unsent chat draft is kept when its panel closes and comes back when it reopens.
+- Changing a value in the Claude settings card shows Saved with Undo.
+- Menus open on the side with room for their rows and stay inside the window. Tooltips stay hidden while a menu is open.
+- The bottom bar fits narrow windows: long folder and model names end in an ellipsis.
+- A dragged or resized chat stays below the caption strip and above the bottom bar.
+- Cards share one width, sit clear of the caption, fit their rows and scroll with a thin thumb when they overflow.
+- Diff line comments show a "Commenting on file:line" chip. A side-by-side diff too narrow for its lines shows unified.
+- Code blocks sit on a dark card, and the Terminal tab and task output use the same surface and padding.
+- Padding is evened out across tooltips, tabs, chips, rows, placeholders and card headers.
+- The session list shows a scroll thumb, and the session, Settings and diff file searches have clear buttons.
+- `F6` with arrows or `Tab` reaches every bar control, and `Tab` skips strands that are off screen.
+- Fixed: a word starting with an emoji, CJK or a curly quote no longer crashes the prompt, the Git item in the card menu opens its submenu, strand and folder labels stay out of the caption strip, a file dropped after a word gets a space before its path, and Escape clears the session search before closing the list.
 
 ## [0.2.1] - 2026-12-07
 
