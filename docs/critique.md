@@ -11,7 +11,7 @@ Surface: the whole app in Operate mode. The review covered:
 - the permission card
 - Settings, the Claude settings card, the slash menu, the Session list and Background tasks
 
-Evidence: screenshots of the `--demo` build with a fake home folder, plus a frame burst of the new panel morph. The review ran in this session, which also built most of these features, so read the scores with that in mind.
+Evidence: screenshots of the `--demo` build with a fake home folder. The review ran in this session, which also built most of these features, so read the scores with that in mind.
 
 ## Design health score
 
@@ -43,7 +43,6 @@ The post-M6 review scored 21/40.
 The newer surfaces mostly keep that voice:
 
 - Thinking shimmers like the working title.
-- Panels now grow out of a pill above the bar, which ties every card to the bar it came from.
 - The rewind and copy chips fade in on hover, keeping the history calm.
 
 Where Nova drifts toward generic dark-dashboard UI:
@@ -55,7 +54,7 @@ Where Nova drifts toward generic dark-dashboard UI:
 
 ## Overall impression
 
-The scene carries the product, and the cards have become calm, consistent glass. The new collapse and morph motion makes cards feel like they come from somewhere.
+The scene carries the product, and the cards have become calm, consistent glass. The shared collapse timing makes folds and menus feel like one system.
 
 The weak spots are density and hidden meaning:
 
@@ -68,7 +67,7 @@ The weak spots are density and hidden meaning:
 
 1. **Status lives in the scene.** Strand pulse, tip glow, status glyphs, the working beam on cards and the thinking shimmer all share one language. A glance at the nucleus answers "who needs me?" without opening anything.
 2. **Keyboard-first power use.** Every common action has a rebindable hotkey shown in its tooltip. Ctrl+1 to 5 switch tabs and Ctrl+4 reaches Accounts. Slash commands and multi-chat pinning make running nine agents workable.
-3. **One motion system.** Folds, menus and history height ease over 300 ms. Pills and panels share the morph spring, icons share the draw effect, and Reduce motion turns all of it off.
+3. **One motion system.** Folds, menus and history height ease over 300 ms. Tab pills use the morph spring, icons share the draw effect, and Reduce motion turns all of it off.
 
 ## Priority issues
 
