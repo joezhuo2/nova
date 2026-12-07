@@ -4,7 +4,7 @@ use accesskit::Role;
 use glam::Vec2;
 use serde_json::{Map, Value, json};
 
-const PICKED: [f32; 4] = [0.35, 0.55, 1.0, 0.45];
+const PICKED: [f32; 4] = [0.35, 0.55, 1.0, 0.26];
 
 #[derive(Default)]
 pub struct Asked {

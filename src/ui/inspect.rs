@@ -14,10 +14,10 @@ const FOLDER_GLYPH: &str = "\u{E8B7}";
 const COMMENT: &str = "\u{E90A}";
 const CHEVRON: &str = "\u{E76C}";
 const EMPTY: [&str; 3] = ["No messages yet", "No tool calls yet", "No files changed"];
-const ADD_BG: [f32; 4] = [0.35, 0.55, 1.0, 0.13];
-const DEL_BG: [f32; 4] = [1.0, 0.55, 0.35, 0.13];
-const ADD_ON: [f32; 4] = [0.35, 0.55, 1.0, 0.45];
-const DEL_ON: [f32; 4] = [1.0, 0.45, 0.35, 0.45];
+const ADD_BG: [f32; 4] = [0.35, 0.55, 1.0, 0.05];
+const DEL_BG: [f32; 4] = [1.0, 0.55, 0.35, 0.05];
+const ADD_ON: [f32; 4] = [0.35, 0.55, 1.0, 0.26];
+const DEL_ON: [f32; 4] = [1.0, 0.45, 0.35, 0.26];
 const ALLOW_ICON: &str = "\u{E73E}";
 const DENY_ICON: &str = "\u{E711}";
 
@@ -46,7 +46,7 @@ const REWIND: &str = "\u{E7A7}";
 const CHEVRON_UP: &str = "\u{E70E}";
 const CHEVRON_DOWN: &str = "\u{E70D}";
 const COPIED_SECS: f32 = 1.5;
-const CHIP: [f32; 4] = [0.2, 0.2, 0.22, 0.96];
+const CHIP: [f32; 4] = [0.045, 0.045, 0.05, 0.96];
 const PENDING: &str = "\u{EA3A}";
 
 pub fn status_icon(status: Status) -> &'static str {
