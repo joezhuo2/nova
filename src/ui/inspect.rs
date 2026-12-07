@@ -508,7 +508,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
     let rows = placed;
     let top = ui.scroll_top(scroll, view, rows.len() as f32 * lh);
     let mut y = top;
-    let (x, number, gap) = (view.x + shift, ui.measure("0000", size, Font::Mono), ui.px(8.0));
+    let (x, number, gap) = (view.x + shift, ui.measure("00000", size, Font::Mono), ui.px(8.0));
     let cw = ui.measure("M", size, Font::Mono).max(1.0);
     let half = if split { ((view.w - gap) * 0.5).floor() } else { view.w };
     let text_x = |j: usize| x + j as f32 * (half + gap) + number + gap * 2.5;
@@ -616,7 +616,9 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                             picked = Some(DiffPick::Line(files[whose[i]].0.to_string(), *no, *sign));
                         }
                     } else {
-                        ui.text_in(&no.to_string(), cell, size, DIM, Font::Mono, Some(clip));
+                        let no = no.to_string();
+                        let nx = cell.x + number - ui.measure(&no, size, Font::Mono);
+                        ui.text_in(&no, Rect { x: nx, ..cell }, size, DIM, Font::Mono, Some(clip));
                     }
                     let mark = match sign {
                         '+' => ADDED,
