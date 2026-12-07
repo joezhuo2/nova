@@ -161,9 +161,10 @@ impl Sessions {
         self.sel = self.sel.min(list.len().saturating_sub(1));
 
         let view = Rect::new(inner.x - ui.px(4.0), field.y + row + ui.px(8.0), inner.w + ui.px(8.0), inner.y + inner.h - field.y - row - ui.px(8.0));
-        let mut y = ui.scroll_top(&mut self.scroll, view, list.len() as f32 * row);
-        let lifted = ui.transition("sessions-top", self.scroll.pos > 1.0, super::anim::FAST);
         let side = ui.px(28.0);
+        let rows = list.len() as f32 * row;
+        let mut y = ui.scroll_top(&mut self.scroll, view, if rows > view.h { rows + side + ui.px(6.0) } else { rows });
+        let lifted = ui.transition("sessions-top", self.scroll.pos > 1.0, super::anim::FAST);
         let back = Rect::new(view.x + view.w - side - ui.px(6.0), view.y + view.h - side - ui.px(6.0), side, side);
         let on_back = lifted > 0.0 && ui.hovered(back);
         if list.is_empty() {
@@ -184,8 +185,12 @@ impl Sessions {
             let place = folder(a);
             let pw = ui.measure(&place, small, Font::Text).min(line.w * 0.4);
             let name = if a.title.is_empty() { "Untitled session" } else { a.title.as_str() };
-            let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(30.0) - pw, ..line };
-            ui.text_in(name, title, size, TEXT, Font::Text, Some(title.intersect(&view)));
+            let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(34.0) - pw, ..line };
+            let fitted = ui.fit(name, size, Font::Text, title.w);
+            ui.text_in(&fitted, title, size, TEXT, Font::Text, Some(title.intersect(&view)));
+            if fitted != name {
+                ui.hint(title.intersect(&view), name);
+            }
             let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
             ui.text_in(&place, at, small, DIM, Font::Text, Some(at.intersect(&view)));
             ui.describe(format!("session:{}", a.id), Role::Button, format!("{name}, {:?}, {place}", a.status), shown);
