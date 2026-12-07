@@ -827,10 +827,14 @@ impl Ui {
         self.clicked(rect)
     }
 
+    fn bottom(&self) -> f32 {
+        if self.floor > 0.0 { self.floor } else { self.size.y }
+    }
+
     fn menu_rows(&self, anchor: Rect) -> (usize, usize) {
         let (row, gap, pad) = (self.px(30.0), self.px(8.0), self.px(6.0));
         let rows = |room: f32| ((room - gap - pad * 3.0) / row).max(0.0) as usize;
-        (rows(anchor.y - self.px(CAPTION)), rows(self.size.y - anchor.y - anchor.h))
+        (rows(anchor.y - self.px(CAPTION)), rows(self.bottom() - anchor.y - anchor.h))
     }
 
     pub fn menu_fits(&self, anchor: Rect, items: usize) -> bool {
@@ -862,7 +866,7 @@ impl Ui {
         let h = (full * anim::bezier(anim::EASE, m.t)).round();
         let x = if m.right { anchor.x + anchor.w - width } else { anchor.x }.min(self.size.x - width - pad).max(pad);
         let top = if above { anchor.y - gap - full } else { anchor.y + anchor.h + gap };
-        let top = top.min(self.size.y - full - pad).max(self.px(CAPTION) + pad);
+        let top = top.min(self.bottom().max(anchor.y) - full - pad).max(self.px(CAPTION) + pad);
         let panel = Rect::new(x, if above { top + full - h } else { top }, width, h);
         let list = Rect::new(x, top + pad, width, full - pad * 2.0).intersect(&panel);
         m.rect = if h < 2.0 { Rect::default() } else { panel };
@@ -1122,7 +1126,7 @@ mod tests {
         assert!((ones - zeros).abs() < 0.5, "digits share one width: {ones} vs {zeros}");
         let (label, text) = (ui.measure("Messages", 14.0, Font::Label), ui.measure("Messages", 14.0, Font::Text));
         assert!(label > text, "medium sets wider than regular: {label} vs {text}");
-    }
-}
         let (hyphen, zero) = (ui.measure("-", 100.0, Font::Text), ui.measure("0", 100.0, Font::Text));
         assert!(hyphen < zero * 0.8, "a hyphen is not set as wide as a digit: {hyphen} vs {zero}");
+    }
+}

@@ -1774,6 +1774,7 @@ impl Shell {
             let iw = ui.measure(icon, size, Font::Icon) + ui.px(8.0);
             let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
             let uw = if undo { ui.measure("Undo", size, Font::Label) + ui.px(16.0) } else { 0.0 };
+        ui.floor = bar.y;
             let w = ui.measure(&notice, size, Font::Text) + iw;
             let at = Rect::new(((ui.size.x - w - uw) * 0.5).round(), bar.y - ui.px(28.0), w, (size * LINE).round());
             let a = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * fade) as u8];
@@ -2471,7 +2472,7 @@ impl Shell {
                 p.recall = (i + 1 < self.prompts.len()).then_some(i + 1);
                 ui.set_input(p.input, p.recall.map_or("", |i| self.prompts[i].as_str()));
             }
-            let anchor = if ui.menu_fits(rect, found.len().max(self.shown.len())) { rect } else { Rect { y: input_y, h: rect.y + rect.h - input_y, ..rect } };
+            let anchor = if ui.menu_fits(rect, found.len().max(self.shown.len())) { rect } else { Rect { y: input_y - stats - thumbs, h: rect.y + rect.h - input_y + stats + thumbs, ..rect } };
             if !found.is_empty() {
                 self.complete.closing = false;
                 let picked = ui.menu(&mut self.complete, anchor, true, rect.w, &found);
