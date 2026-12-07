@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::Shell::{
     NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIcon, CreatePopupMenu, FindWindowW, MF_CHECKED, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
+    AppendMenuW, CreateIcon, CreatePopupMenu, FindWindowW, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
     FlashWindowEx, GetCursorPos, GetSystemMetrics, HICON, MF_GRAYED, MF_SEPARATOR, MF_STRING,
     PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WNDCLASSW, WS_OVERLAPPED,
@@ -49,14 +49,7 @@ const CALLBACK: u32 = WM_APP + 1;
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
 const SHOW: i32 = 1;
 const QUIT: i32 = 2;
-const REDUCE: i32 = 3;
-const ADAPT: i32 = 4;
-const SOUND_ITEM: i32 = 5;
 const UPDATE: i32 = 6;
-const AUTO_UPDATE_ITEM: i32 = 7;
-const LOGIN: i32 = 8;
-const TIPS_ITEM: i32 = 9;
-const NOTIFY_ITEM: i32 = 10;
 static SHOW_KEY: Mutex<String> = Mutex::new(String::new());
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const TRAY_CLASS: &str = "NovaTray";
@@ -271,15 +264,8 @@ unsafe fn menu(hwnd: HWND) {
         let m = CreatePopupMenu();
         AppendMenuW(m, MF_STRING, SHOW as usize, wide(&format!("Show Nova\t{}", SHOW_KEY.lock().map(|k| k.clone()).unwrap_or_default())).as_ptr());
         AppendMenuW(m, MF_SEPARATOR, 0, null());
-        let load = |on: &AtomicBool| on.load(Ordering::Relaxed);
-        let toggles = [(load(&REDUCED), REDUCE, "Reduce motion"), (load(&ADAPTIVE), ADAPT, "Adaptive frame rate"), (load(&NOTIFY), NOTIFY_ITEM, "Notifications"), (load(&SOUND), SOUND_ITEM, "Alert sound"), (load(&TIPS), TIPS_ITEM, "Hover tooltips")];
-        let system = [(load(&AUTO_UPDATE), AUTO_UPDATE_ITEM, "Auto update"), (launches_at_login(), LOGIN, "Launch at login")];
-        let tick = |m, (on, id, name): (bool, i32, &str)| AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { 0 }, id as usize, wide(name).as_ptr());
-        toggles.into_iter().for_each(|t| _ = tick(m, t));
-        AppendMenuW(m, MF_SEPARATOR, 0, null());
         let busy = if crate::update::busy() { MF_GRAYED } else { 0 };
         AppendMenuW(m, MF_STRING | busy, UPDATE as usize, wide(&crate::update::label()).as_ptr());
-        system.into_iter().for_each(|t| _ = tick(m, t));
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         AppendMenuW(m, MF_STRING, QUIT as usize, wide("Quit").as_ptr());
         let mut p = POINT { x: 0, y: 0 };
@@ -291,14 +277,7 @@ unsafe fn menu(hwnd: HWND) {
         match picked {
             SHOW => send(TrayEvent::Show),
             QUIT => send(TrayEvent::Quit),
-            REDUCE => send(TrayEvent::ReduceMotion),
-            ADAPT => send(TrayEvent::AdaptiveFrameRate),
-            SOUND_ITEM => send(TrayEvent::AlertSound),
             UPDATE => send(TrayEvent::Update),
-            AUTO_UPDATE_ITEM => send(TrayEvent::AutoUpdate),
-            TIPS_ITEM => send(TrayEvent::HoverTips),
-            NOTIFY_ITEM => send(TrayEvent::Notifications),
-            LOGIN => send(TrayEvent::Login),
             _ => {}
         }
     }
