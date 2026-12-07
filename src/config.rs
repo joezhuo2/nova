@@ -258,6 +258,10 @@ pub fn env_path() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nova").join("env.txt"))
 }
 
+pub fn prompts_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").filter(|_| !cfg!(test)).map(|d| PathBuf::from(d).join("nova").join("prompts.json"))
+}
+
 pub fn env_vars(text: &str) -> Vec<(String, String)> {
     text.lines()
         .map(str::trim)

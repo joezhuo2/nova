@@ -104,8 +104,15 @@ impl TextInput {
             Key::Named(NamedKey::Delete) => self.editor.action(fonts, Action::Delete),
             Key::Named(NamedKey::ArrowLeft) => self.motion(fonts, word(Motion::Left, Motion::LeftWord), shift),
             Key::Named(NamedKey::ArrowRight) => self.motion(fonts, word(Motion::Right, Motion::RightWord), shift),
-            Key::Named(NamedKey::ArrowUp) => self.motion(fonts, Motion::Up, shift),
-            Key::Named(NamedKey::ArrowDown) => self.motion(fonts, Motion::Down, shift),
+            Key::Named(n @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) => {
+                let (step, edge) = if *n == NamedKey::ArrowUp { (Motion::Up, Motion::BufferStart) } else { (Motion::Down, Motion::BufferEnd) };
+                let at = |e: &Editor| (e.cursor().line, e.cursor().index);
+                let before = at(&self.editor);
+                self.motion(fonts, step, shift);
+                if at(&self.editor) == before {
+                    self.motion(fonts, edge, shift);
+                }
+            }
             Key::Named(NamedKey::Home) => self.motion(fonts, word(Motion::Home, Motion::BufferStart), shift),
             Key::Named(NamedKey::End) => self.motion(fonts, word(Motion::End, Motion::BufferEnd), shift),
             Key::Shortcut(c) => match c.as_str() {
@@ -183,7 +190,7 @@ impl Ui {
             (r.h > 0.0).then_some(super::Quad { rect: [r.x, r.y, r.w, r.h], color, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0], extra: [0.0; 4] })
         };
         if let Some((start, end)) = inp.editor.selection_bounds() {
-            for run in inp.buffer().layout_runs() {
+            for run in inp.buffer().layout_runs().filter(|r| (start.line..=end.line).contains(&r.line_i)) {
                 self.quads.extend(run.highlight(start, end).filter_map(|(x, w)| quad(x, run.line_top, w, super::SELECTED)));
             }
         }
@@ -248,5 +255,28 @@ mod tests {
         press(&mut ui, Vec::new());
         let (now, target) = (ui.inputs[input].scroll, ui.inputs[input].target);
         assert!(target < now && now < before, "the wheel eases the field instead of jumping: {target} {now} {before}");
+    }
+
+    #[test]
+    fn arrows_past_the_first_and_last_line_go_to_the_ends_and_a_selection_shades_only_its_lines() {
+        let mut ui = Ui::new();
+        let input = ui.new_input();
+        let press = |ui: &mut Ui, key: NamedKey| {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.input.keys = vec![Key::Named(key)];
+            ui.input_field(input, Rect::new(0.0, 0.0, 300.0, 80.0), 14.0);
+            let c = ui.inputs[input].editor.cursor();
+            (c.line, c.index)
+        };
+        ui.set_input(input, "one\ntwo\nthree");
+        assert_eq!(press(&mut ui, NamedKey::ArrowLeft), (2, 4));
+        assert_eq!(press(&mut ui, NamedKey::ArrowDown), (2, 5), "Down on the last line goes to its end");
+        assert_eq!(press(&mut ui, NamedKey::ArrowUp).0, 1, "between lines the arrows still step a line");
+        assert_eq!(press(&mut ui, NamedKey::ArrowUp).0, 0);
+        assert_eq!(press(&mut ui, NamedKey::ArrowUp), (0, 0), "Up on the first line goes to its start");
+        ui.input.mods = winit::keyboard::ModifiersState::SHIFT;
+        press(&mut ui, NamedKey::ArrowRight);
+        let shaded = ui.quads.iter().filter(|q| q.color == crate::ui::SELECTED).count();
+        assert_eq!(shaded, 1, "one selected character shades one line, not the lines after it");
     }
 }

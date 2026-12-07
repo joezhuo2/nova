@@ -718,7 +718,7 @@ impl Shell {
             queued: HashMap::new(),
             drafts: HashMap::new(),
             sessions_top: false,
-            prompts: Vec::new(),
+            prompts: crate::config::prompts_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             labels: Vec::new(),
             drop: None,
             binding: None,
@@ -2503,6 +2503,13 @@ impl Shell {
             let tab = ui.key(NamedKey::Tab);
             let recalled = p.recall.filter(|&i| self.prompts.get(i) == Some(&text));
             if found.is_empty() && blocked.is_none() && (text.is_empty() || recalled.is_some()) && ui.key(NamedKey::ArrowUp) {
+                if let Some(a) = agent.filter(|_| recalled.is_none()) {
+                    let mut said: Vec<String> = a.messages.iter().filter(|m| m.user && !self.prompts.contains(&m.text)).map(|m| m.text.clone()).collect();
+                    said.dedup();
+                    self.prompts.splice(0..0, said);
+                    let over = self.prompts.len().saturating_sub(PROMPTS);
+                    self.prompts.drain(..over);
+                }
                 let at = recalled.unwrap_or(self.prompts.len());
                 if at > 0 {
                     p.recall = Some(at - 1);
@@ -2573,6 +2580,10 @@ impl Shell {
                 self.prompts.push(prompt.clone());
                 if self.prompts.len() > PROMPTS {
                     self.prompts.remove(0);
+                }
+                if let Some(file) = crate::config::prompts_path().filter(|_| self.repos.demo.is_none()) {
+                    _ = file.parent().map(std::fs::create_dir_all);
+                    _ = std::fs::write(file, serde_json::to_string(&self.prompts).unwrap_or_default());
                 }
                 p.recall = None;
                 let memory = prompt.strip_prefix('#').filter(|m| !m.contains('\n') && !m.starts_with('#')).map(str::trim).filter(|m| !m.is_empty());
@@ -3718,6 +3729,15 @@ mod tests {
         assert_eq!(press(NamedKey::ArrowUp), "first");
         assert_eq!(press(NamedKey::ArrowDown), "second");
         assert_eq!(press(NamedKey::ArrowDown), "");
+        store.apply("b", AgentEvent::Init { source: Source::External, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        store.apply("b", AgentEvent::Text(Message { user: true, text: "typed in a terminal".into(), thinking: false, id: None }));
+        shell.open_aimed(&mut ui, "b".into());
+        let input = shell.top().input;
+        let mut up = || {
+            frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)], &store, true);
+            ui.inputs[input].text()
+        };
+        assert_eq!([up(), up(), up()], ["second", "first", "typed in a terminal"], "a session's own prompts sit behind the ones sent from Nova");
     }
 
     #[test]
