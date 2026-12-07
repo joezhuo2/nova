@@ -42,6 +42,8 @@ const RING: [f32; 4] = [1.0, 0.72, 0.45, 0.85];
 const CODE: [f32; 4] = [0.0, 0.0, 0.0, 0.42];
 const DROP: [f32; 4] = [0.67, 0.82, 1.0, 0.8];
 const HINT_DELAY: f32 = 0.45;
+/// How long after a tooltip hides the next one shows at once, without its delay and fade.
+const HINT_WARM: f32 = 0.5;
 const SCROLL_RATE: f32 = 5.0;
 pub const LINE: f32 = 1.3;
 const MENU_ROWS: usize = 8;
@@ -243,6 +245,7 @@ pub struct Ui {
     pub thumbs: Thumbs,
     hint: Option<(Rect, String)>,
     hint_from: Option<(Rect, f32)>,
+    hint_warm: f32,
     docs: HashMap<TextKey, (std::rc::Rc<Vec<markdown::Piece>>, bool)>,
     copied: Option<(TextKey, f32)>,
     typed_at: f32,
@@ -314,6 +317,7 @@ impl Ui {
             thumbs: Thumbs::default(),
             hint: None,
             hint_from: None,
+            hint_warm: f32::NEG_INFINITY,
             docs: HashMap::new(),
             copied: None,
             typed_at: 0.0,
@@ -608,12 +612,14 @@ impl Ui {
             self.hint_from = None;
             return;
         };
-        let from = self.hint_from.filter(|h| h.0 == anchor).map_or(self.time, |h| h.1);
+        let fresh = if self.time - self.hint_warm < HINT_WARM { self.time - HINT_DELAY - 1.0 } else { self.time };
+        let from = self.hint_from.filter(|h| h.0 == anchor).map_or(fresh, |h| h.1);
         self.hint_from = Some((anchor, from));
         let shown = if self.reduced { 1.0 } else { ((self.time - from - HINT_DELAY) / 0.12).min(1.0) };
         if self.time - from < HINT_DELAY {
             return;
         }
+        self.hint_warm = self.time;
         let (size, pad) = (self.px(12.0), Vec2::new(self.px(9.0), self.px(5.0)));
         let wrap = if self.measure(&text, size, Font::Text) > self.px(380.0) { self.px(380.0) } else { 0.0 };
         let extent = self.cached(&text, size, Font::Text, wrap).1;
@@ -889,6 +895,7 @@ mod tests {
             ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.1);
             ui.text("under the hint", Vec2::new(80.0, 70.0), 12.0, TEXT, Font::Text, None);
             ui.hint(target, "Pin chat (Ctrl+P)");
+            ui.hint(Rect::new(200.0, 100.0, 30.0, 30.0), "Settings (Ctrl+,)");
             ui.hints();
             (ui.quads.len(), ui.texts.len())
         };
@@ -896,6 +903,9 @@ mod tests {
         let shown = (0..6).map(|_| frame(&mut ui, Vec2::new(110.0, 110.0))).last().unwrap();
         assert!(shown.0 == 1 && shown.1 > 2, "a card, its text, and the label under it cut around the card: {shown:?}");
         assert_eq!(frame(&mut ui, Vec2::new(300.0, 300.0)), (0, 1), "gone when the cursor leaves");
+        assert_eq!(frame(&mut ui, Vec2::new(210.0, 110.0)).0, 1, "a neighbour's hint shows at once while the last one is warm");
+        (0..6).for_each(|_| _ = frame(&mut ui, Vec2::new(300.0, 300.0)));
+        assert_eq!(frame(&mut ui, Vec2::new(110.0, 110.0)), (0, 1), "and waits again once it has cooled");
         ui.dashed(Rect::new(0.0, 0.0, 120.0, 60.0));
         assert!(ui.quads.len() > 20, "a dashed outline is many short quads");
     }
