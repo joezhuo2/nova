@@ -536,7 +536,8 @@ impl State {
     }
 
     fn cycle(&mut self, back: bool) {
-        let ids: Vec<&String> = self.scene.strands.iter().map(|s| &s.id).filter(|id| self.store.get(id).is_some()).collect();
+        let size = self.renderer.size();
+        let ids: Vec<&String> = self.scene.strands.iter().filter(|s| self.scene.tip_on_screen(s, size)).map(|s| &s.id).filter(|id| self.store.get(id).is_some()).collect();
         if ids.is_empty() {
             return;
         }

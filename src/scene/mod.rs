@@ -119,6 +119,10 @@ impl Scene {
         best.1
     }
 
+    pub fn tip_on_screen(&self, s: &Strand, size: Vec2) -> bool {
+        self.camera.project(s.pts[POINTS - 1], size).is_some_and(|(p, _)| p.cmpge(Vec2::ZERO).all() && p.cmple(size).all())
+    }
+
     pub fn animating(&self) -> bool {
         self.flare > 0.01 || !self.camera.settled() || self.strands.iter().any(Strand::animating)
     }
@@ -139,6 +143,16 @@ mod tests {
             assert_eq!(scene.pick(on + Vec2::new(2.0, 2.0), size, 9.0), Some(i));
         }
         assert_eq!(scene.pick(Vec2::new(5.0, 5.0), size, 9.0), None);
+    }
+
+    #[test]
+    fn a_tip_past_the_window_edge_is_off_screen() {
+        let scene = Scene::new(0, false);
+        let mut s = Strand::new(Vec3::X, 1.0, Vec3::ONE, 0.5);
+        let size = Vec2::new(1280.0, 800.0);
+        assert!(scene.tip_on_screen(&s, size));
+        s.pts[POINTS - 1] = Vec3::new(500.0, 0.0, 0.0);
+        assert!(!scene.tip_on_screen(&s, size));
     }
 
     #[test]
