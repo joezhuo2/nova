@@ -37,6 +37,7 @@ const FIX_CI: &str = "CI is failing on this branch's pull request. Run `gh pr ch
 const COMMIT: &str = "Commit all current changes with a short, clear commit message. Do not push.";
 const NEW_BRANCH: &str = "Create and switch to a new git branch with a short descriptive name for this work, keeping the current changes.";
 const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
+const BAR_STOPS: [&str; 9] = ["sessions", "usage:rings", "bar:0", "bar:1", "bar:2", "bar:3", "gear", "claude-settings", "tasks"];
 const CROSS: &str = "\u{E711}";
 const STOP_ICON: &str = "\u{E71A}";
 const RECHECK_SECS: f32 = 3.0;
@@ -159,6 +160,7 @@ pub struct Shell {
     pub notice: Option<String>,
     pub notice_ok: bool,
     notice_at: (String, f32),
+    usage_open: bool,
     undo: Option<(String, PathBuf, Value)>,
     transcripts: HashMap<String, (bool, f32)>,
     statuslines: crate::agents::statusline::Statuslines,
@@ -366,7 +368,7 @@ fn usage_lines(usage: Option<Usage>, now: u64) -> String {
 }
 
 /// Two rings: 5h usage inside, the week outside.
-fn usage_rings(ui: &mut Ui, usage: Option<Usage>, now: u64, at: Rect) {
+fn usage_rings(ui: &mut Ui, usage: Option<Usage>, now: u64, at: Rect, open: bool) {
     let centre = Vec2::new(at.x + at.w * 0.5, at.y + at.h * 0.5);
     let (outer, thick) = (ui.px(11.0), ui.px(2.5).max(2.0));
     for (window, radius) in [(usage.map(|u| u.seven_day), outer), (usage.map(|u| u.five_hour), outer - thick - ui.px(2.0))] {
@@ -374,8 +376,10 @@ fn usage_rings(ui: &mut Ui, usage: Option<Usage>, now: u64, at: Rect) {
         ui.arc(centre, radius, thick, used as f32, usage_color(used), [1.0, 1.0, 1.0, 0.1]);
     }
     let tip = usage_lines(usage, now);
-    ui.hint(at, &tip);
-    ui.describe("usage:rings", Role::Label, tip.replace('\n', ", "), at);
+    if !open {
+        ui.hint(at, &tip);
+    }
+    ui.describe("usage:rings", Role::Button, tip.replace('\n', ", "), at);
 }
 
 /// Menu rows `/name\tdescription` for the commands whose name, or the part after a plugin's `:`, starts with what was typed.
@@ -607,6 +611,7 @@ impl Shell {
             notice: None,
             notice_ok: false,
             notice_at: (String::new(), 0.0),
+            usage_open: false,
             undo: None,
             transcripts: HashMap::new(),
             files: HashMap::new(),
@@ -667,11 +672,11 @@ impl Shell {
     }
 
     pub fn wants_keys(&self) -> bool {
-        self.open || self.sessions.searching() || self.focus.is_some() || self.pick.as_ref().is_some_and(|p| !p.2.closing)
+        self.open || self.usage_open || self.sessions.searching() || self.focus.is_some() || self.pick.as_ref().is_some_and(|p| !p.2.closing)
     }
 
     pub fn focus_bar(&mut self) {
-        self.focus = Some(0);
+        self.focus = Some(2);
     }
 
     pub fn focus_key(&self) -> Option<String> {
@@ -685,7 +690,7 @@ impl Shell {
                 _ => "prompt".into(),
             });
         }
-        self.focus.map(|i| format!("bar:{i}"))
+        self.focus.and_then(|i| BAR_STOPS.get(i)).map(|k| k.to_string())
     }
 
     pub fn holds_clicks(&self) -> bool {
@@ -1572,28 +1577,36 @@ impl Shell {
         action
     }
 
-    fn bar_keys(&mut self, ui: &mut Ui, segs: &[Rect; 4], target: Option<&Agent>) {
-        let Some(f) = self.focus.filter(|_| self.pick.as_ref().is_none_or(|p| p.2.closing)) else { return };
+    fn bar_keys(&mut self, ui: &mut Ui, stops: &[Rect; BAR_STOPS.len()], target: Option<&Agent>) -> Option<usize> {
+        let f = self.focus.filter(|_| self.pick.as_ref().is_none_or(|p| p.2.closing))?;
         if ui.key(NamedKey::Escape) || ui.key(NamedKey::F6) {
             self.focus = None;
-            return;
+            return None;
         }
+        let back = ui.input.mods.shift_key();
+        let tab = ui.key(NamedKey::Tab);
         let mut f = f;
-        if ui.key(NamedKey::ArrowLeft) {
+        if ui.key(NamedKey::ArrowLeft) || (tab && back) {
             f = f.saturating_sub(1);
         }
-        if ui.key(NamedKey::ArrowRight) {
-            f = (f + 1).min(PICKS.len() - 1);
+        if ui.key(NamedKey::ArrowRight) || (tab && !back) {
+            f = (f + 1).min(stops.len() - 1);
         }
         self.focus = Some(f);
+        ui.ring(stops[f], ui.px(7.0));
         let space = ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
-        if (ui.key(NamedKey::Enter) || space) && !(target.is_some() && PICKS[f] == Pick::Folder) {
-            let index = match PICKS[f] {
+        if !(ui.key(NamedKey::Enter) || space) {
+            return None;
+        }
+        let Some(&pick) = f.checked_sub(2).and_then(|k| PICKS.get(k)) else { return Some(f) };
+        if !(target.is_some() && pick == Pick::Folder) {
+            let index = match pick {
                 Pick::Folder => 0,
                 what => what.choices().iter().position(|m| m.1 == self.setting(what, target)).unwrap_or(0),
             };
-            self.pick = Some((PICKS[f], segs[f], Menu { sel: index, ..Menu::default() }));
+            self.pick = Some((pick, stops[f], Menu { sel: index, ..Menu::default() }));
         }
+        None
     }
 
     fn bar(&mut self, ui: &mut Ui, usage: Option<Usage>, now: u64, target: Option<&Agent>, signed_out: bool, tasks: usize) -> Option<Action> {
@@ -1675,7 +1688,11 @@ impl Shell {
         let tip = format!("Session list ({})", self.config.key("sessions"));
         ui.hint(list, &tip);
         ui.describe("sessions", Role::Button, tip, list);
-        usage_rings(ui, usage, now, Rect { x: list.x + gear_w + gap, ..list });
+        let rings = Rect { x: list.x + gear_w + gap, ..list };
+        if ui.button(rings) {
+            self.usage_open ^= true;
+        }
+        usage_rings(ui, usage, now, rings, self.usage_open);
         let mut x = list.x + (gear_w + gap) * 2.0;
         let mut segs = [Rect::default(); 4];
         for (i, ((kind, text, index), w)) in segments.into_iter().zip(widths).enumerate() {
@@ -1684,9 +1701,6 @@ impl Shell {
             let name = ["Folder", "Model", "Effort", "Permission mode"][i];
             segs[i] = seg;
             ui.describe(format!("bar:{i}"), Role::Button, format!("{name} {whose}: {text}"), seg);
-            if self.focus == Some(i) {
-                ui.ring(seg, ui.px(7.0));
-            }
             let fixed = target.is_some() && kind == Pick::Folder;
             if !fixed && ui.button(seg) {
                 match &mut self.pick {
@@ -1719,14 +1733,8 @@ impl Shell {
         ui.text_in(GEAR, Rect { x: gear.x + pad, ..gear }, size, if shown { TEXT } else { DIM }, Font::Icon, None);
         ui.hint(gear, &format!("Settings ({key})"));
         ui.describe("gear", Role::Button, format!("Settings, {key}"), gear);
-        self.bar_keys(ui, &segs, target);
         let mut at = Rect { x: gear.x + gear_w + gap, ..gear };
-        if ui.button(at) {
-            match self.panels.last_mut().filter(|p| p.claude && self.open) {
-                Some(p) => (p.closing, self.open) = (true, false),
-                None => self.open_claude(ui, target.map(|a| a.folder.clone()).or(self.config.folder.clone()), false),
-            }
-        }
+        let (claude, claude_clicked) = (at, ui.button(at));
         let open = self.panels.iter().any(|p| p.claude && !p.closing);
         ui.text_in(CODE, Rect { x: at.x + pad, ..at }, size, if open { TEXT } else { DIM }, Font::Icon, None);
         ui.hint(at, "Claude settings: settings.json");
@@ -1744,6 +1752,35 @@ impl Shell {
         };
         ui.hint(at, &tip);
         ui.describe("tasks", Role::Button, tip, at);
+        if self.usage_open {
+            let (text, pad, line) = (usage_lines(usage, now), ui.px(12.0), (size * LINE).round());
+            let w = text.lines().map(|l| ui.measure(l, size, Font::Text)).fold(0.0, f32::max) + pad * 2.0;
+            let h = text.lines().count() as f32 * line + pad * 2.0;
+            let r = Rect::new(rings.x.min(ui.size.x - w - pad), rings.y - ui.px(8.0) - h, w, h);
+            ui.panel(r, ui.px(9.0), 1.0);
+            ui.occlude(r);
+            for (i, l) in text.lines().enumerate() {
+                ui.text(l, Vec2::new(r.x + pad, r.y + pad + i as f32 * line), size, TEXT, Font::Text, None);
+            }
+            ui.describe("usage-details", Role::Dialog, text.replace('\n', ", "), r);
+            if ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.input.cursor.is_some_and(|c| r.contains(c) || rings.contains(c))) {
+                self.usage_open = false;
+            }
+        }
+        let keyed = self.bar_keys(ui, &[list, rings, segs[0], segs[1], segs[2], segs[3], gear, claude, at], target);
+        match keyed {
+            Some(0) => self.sessions.toggle(ui),
+            Some(1) => self.usage_open ^= true,
+            Some(6) => self.toggle_settings(ui),
+            Some(8) => self.toggle_tasks(ui),
+            _ => {}
+        }
+        if claude_clicked || keyed == Some(7) {
+            match self.panels.last_mut().filter(|p| p.claude && self.open) {
+                Some(p) => (p.closing, self.open) = (true, false),
+                None => self.open_claude(ui, target.map(|a| a.folder.clone()).or(self.config.folder.clone()), false),
+            }
+        }
         at.x += gear_w + gap;
         if signed_out {
             if ui.button(at) {
