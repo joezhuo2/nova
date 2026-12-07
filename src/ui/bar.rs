@@ -2439,8 +2439,8 @@ impl Shell {
         let queued = agent.and_then(|a| self.queued.get(&a.id)).map(|q| format!("Queued until idle: {}. Backspace edits it", inspect::short(&q.replace('\n', " "), 48)));
         let dropping = focused && blocked.is_none() && self.drop.is_some();
         if dropping {
-            let half = (pad * 0.5).round();
-            ui.dashed(Rect::new(inner.x - half, inner.y - half, inner.w + half * 2.0, lines as f32 * line + half * 2.0));
+            let edge = ui.px(4.0);
+            ui.dashed(Rect::new(rect.x + edge, input_y + edge, rect.w - edge * 2.0, lines as f32 * line + pad * 2.0 - edge * 2.0));
         }
         let commenting = p.comment_on.as_ref().map(|(path, line, _)| {
             let name = Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned());
@@ -3472,9 +3472,8 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
         shell.drag_over(&mut ui, None);
-        let idle = ui.quads.len();
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
-        assert!(shell.prompt_open() && ui.quads.len() > idle + 20, "held files open the prompt with a dashed drop zone");
+        assert!(shell.prompt_open() && ui.quads.iter().any(|q| q.extra[0] == 5.0), "held files open the prompt with a dashed drop zone");
         shell.drag_end(false);
         assert!(!shell.prompt_open(), "taking the files away closes it again");
         shell.drag_over(&mut ui, None);

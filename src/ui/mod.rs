@@ -688,21 +688,9 @@ impl Ui {
 
     /// A dashed outline, the mark of a place that takes a dropped file.
     pub fn dashed(&mut self, rect: Rect) {
-        let (dash, gap, thick) = (self.px(7.0), self.px(5.0), self.px(1.5).max(1.0));
-        let color = [DROP[0], DROP[1], DROP[2], DROP[3] * self.alpha];
-        self.fill(rect, self.px(6.0), [DROP[0], DROP[1], DROP[2], 0.07]);
-        for wide in [true, false] {
-            let (len, across) = if wide { (rect.w, rect.h) } else { (rect.h, rect.w) };
-            let count = ((len + gap) / (dash + gap)).floor().max(1.0);
-            let step = (len + gap) / count;
-            for i in 0..count as usize {
-                let at = i as f32 * step;
-                for far in [0.0, across - thick] {
-                    let r = if wide { [rect.x + at, rect.y + far, step - gap, thick] } else { [rect.x + far, rect.y + at, thick, step - gap] };
-                    self.quads.push(Quad { rect: r, color, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0], extra: [0.0; 4] });
-                }
-            }
-        }
+        let dashes = ((rect.w + rect.h) * 2.0 / self.px(12.0)).round().max(4.0);
+        let params = [self.px(8.0), self.px(1.5).max(1.0), 0.0, self.alpha];
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [DROP[0], DROP[1], DROP[2], 0.07], border: DROP, params, extra: [5.0, dashes, 0.0, 0.0] });
     }
 
     /// Bands of `glow` sweeping left to right over a label that is already drawn.
@@ -1029,7 +1017,7 @@ mod tests {
         (0..6).for_each(|_| _ = frame(&mut ui, Vec2::new(300.0, 300.0)));
         assert_eq!(frame(&mut ui, Vec2::new(110.0, 110.0)), (0, 1), "and waits again once it has cooled");
         ui.dashed(Rect::new(0.0, 0.0, 120.0, 60.0));
-        assert!(ui.quads.len() > 20, "a dashed outline is many short quads");
+        assert!(ui.quads.last().is_some_and(|q| q.extra[0] == 5.0 && q.extra[1] >= 4.0 && q.params[0] > 0.0), "a dashed outline is one rounded quad the shader dashes");
     }
 
     #[test]

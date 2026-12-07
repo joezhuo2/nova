@@ -74,6 +74,11 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
     let inside = clamp(0.5 - d, 0.0, 1.0);
     let w = q.params.y;
     let hair = smoothstep(-w - 0.6, -w + 0.6, d) * inside;
+    if (q.extra.x > 4.5) {
+        let da = hair * step(fract(perimeter(i.local, half) * q.extra.y), 0.58) * q.border.a;
+        let fa = q.color.a * inside * (1.0 - da);
+        return vec4<f32>(q.border.rgb * da + q.color.rgb * fa, da + fa) * q.params.w;
+    }
     if (q.extra.x > 3.5) {
         let mid = half.x - w * 0.5;
         let band = abs(length(i.local) - mid) - w * 0.5;
