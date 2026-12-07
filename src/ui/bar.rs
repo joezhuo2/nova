@@ -1644,7 +1644,7 @@ impl Shell {
         ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 22.0 } else { 14.0 }, motion);
         p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / FOLD_SECS).clamp(0.0, 1.0);
         p.tab_pos = p.tab_glide.toward(p.tab as f32, motion);
-        let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(40.0));
+        let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(48.0));
         let tab_row = if p.card() { 0.0 } else { tabs };
         let history = ((tab_row + list) * bezier(EASE, p.expand_t)).round();
         let stats = if agent.is_some() { ui.px(24.0) } else { 0.0 };

@@ -168,9 +168,22 @@ pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool
     ui.specular(allow, ui.px(7.0), press(true).map_or(0.0, |t| 1.0 - t));
     ui.hint(allow, &format!("Allow ({})", keys[0]));
     ui.hint(deny, &format!("Deny ({})", keys[1]));
-    let ask = format!("Allow {} {}?", p.tool, short(&p.description, 60));
     let line = if stacked { Rect { h: area.h - h - gap, ..area } } else { Rect { w: allow.x - gap - area.x, ..area } };
-    ui.text_in(&ask, line, ui.px(13.0), AMBER, Font::Text, Some(line));
+    let (size, mono) = (ui.px(13.0), ui.px(12.0));
+    let run = target(&p.input);
+    let tall = (size * LINE).round() + run.as_ref().map_or(0.0, |_| (mono * LINE).round());
+    let at = Vec2::new(line.x, line.y + ((line.h - tall) * 0.5).max(0.0).round());
+    let mut parts = vec![(p.tool.clone(), AMBER)];
+    if !p.description.trim().is_empty() {
+        parts.extend([("|".to_string(), DIM), (short(&p.description, 60), TEXT)]);
+    }
+    segments(ui, &parts, at, size, line);
+    if let Some(run) = &run {
+        let cw = ui.measure("M", mono, Font::Mono).max(1.0);
+        ui.text(&middle(run, (line.w / cw) as usize), Vec2::new(line.x, at.y + (size * LINE).round()), mono, DIM, Font::Mono, Some(line));
+    }
+    let said = run.as_ref().map_or(join(&parts), |r| format!("{}, {r}", join(&parts)));
+    ui.describe("ask", accesskit::Role::Label, said, line);
     ui.describe("allow", accesskit::Role::Button, format!("Allow {}, {}", p.tool, keys[0]), allow);
     ui.describe("deny", accesskit::Role::Button, format!("Deny {}, {}", p.tool, keys[1]), deny);
     match (pressed, allowed, denied) {
@@ -178,6 +191,22 @@ pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool
         (None, _, true) => Some(false),
         _ => None,
     }
+}
+
+/// What a permission would run or touch: the command, path, URL or pattern, on one line.
+fn target(input: &serde_json::Value) -> Option<String> {
+    let raw = ["command", "file_path", "notebook_path", "url", "path", "pattern", "query"].iter().find_map(|k| input[*k].as_str())?;
+    Some(raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ↵ ")).filter(|t| !t.is_empty())
+}
+
+/// `text` cut to `max` characters by dropping its middle, so both ends stay readable.
+fn middle(text: &str, max: usize) -> String {
+    let n = text.chars().count();
+    if n <= max {
+        return text.into();
+    }
+    let keep = max.saturating_sub(1);
+    text.chars().take(keep / 2).chain(['…']).chain(text.chars().skip(n - (keep - keep / 2))).collect()
 }
 
 pub fn level(pct: f32, [blue, orange, red]: [f32; 3], base: [u8; 4]) -> [u8; 4] {
@@ -290,7 +319,7 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
 
     let font = |i: usize| if i == 0 { Font::Title } else { Font::Text };
     let widest = rows.iter().enumerate().map(|(i, (t, _))| ui.measure(t, size, font(i))).fold(0.0, f32::max);
-    let ask = if a.pending_permission.is_some() { ui.px(72.0) } else { 0.0 };
+    let ask = if a.pending_permission.is_some() { ui.px(84.0) } else { 0.0 };
     let w = widest.clamp(ui.px(if ask > 0.0 { 320.0 } else { 220.0 }), ui.px(400.0)) + pad * 2.0;
     let h = rows.len() as f32 * row + pad * 2.0 + ask;
     let rect = Rect::new(anchor.x.min(ui.size.x - w - pad).max(pad), anchor.y.min(ui.size.y - ui.px(58.0) - h - pad).max(ui.px(32.0) + pad), w, h);
@@ -851,6 +880,11 @@ mod tests {
         assert_eq!((plural(1, "file").as_str(), plural(3, "file").as_str()), ("1 file", "3 files"));
         assert_eq!(short("first line\nsecond", 40), "first line");
         assert_eq!(short("abcdefgh", 5), "abcd…");
+        assert_eq!(middle("cargo test --workspace", 11), "cargo…space");
+        assert_eq!(middle("ls", 11), "ls");
+        assert_eq!(target(&json!({"command": "cd x\n  cargo test", "description": "Run"})).as_deref(), Some("cd x ↵ cargo test"));
+        assert_eq!(target(&json!({"file_path": "C:\\w\\a.rs"})).as_deref(), Some("C:\\w\\a.rs"));
+        assert_eq!(target(&json!({})), None);
     }
 
     #[test]
