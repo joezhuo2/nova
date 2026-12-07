@@ -131,6 +131,7 @@ pub struct Shell {
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
     env_seen: (f32, usize),
+    sessions: super::sessions::Sessions,
     pub card: Option<Rect>,
     pub resize: Vec2,
     pressed: Option<(String, bool, f32)>,
@@ -330,6 +331,7 @@ impl Shell {
             files: HashMap::new(),
             shelled: Arc::default(),
             env_seen: (f32::MIN, 0),
+            sessions: super::sessions::Sessions::new(ui),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
             resize: Vec2::ZERO,
@@ -362,7 +364,7 @@ impl Shell {
     }
 
     pub fn wants_keys(&self) -> bool {
-        self.open || self.focus.is_some() || self.pick.as_ref().is_some_and(|p| !p.2.closing)
+        self.open || self.sessions.searching() || self.focus.is_some() || self.pick.as_ref().is_some_and(|p| !p.2.closing)
     }
 
     pub fn focus_bar(&mut self) {
@@ -598,6 +600,14 @@ impl Shell {
             }
         }
         action = self.chrome(ui, v.maximized).or(action);
+        if shortcut(ui, self.config.key("sessions")) {
+            self.sessions.toggle(ui);
+        }
+        let rects: Vec<Rect> = self.panels.iter().map(|p| p.rect).collect();
+        let key = self.config.key("sessions").to_string();
+        if let Some(id) = self.sessions.build(ui, v.store, &key, &rects) {
+            self.open_aimed(ui, id);
+        }
         action = self.bar(ui, v.store.usage, v.now, target).or(action);
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
             let name = |p: &PathBuf| p.file_name().map_or(p.display().to_string(), |n| n.to_string_lossy().into_owned());

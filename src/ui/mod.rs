@@ -6,6 +6,7 @@ pub mod input;
 pub mod inspect;
 pub mod markdown;
 pub mod render;
+mod sessions;
 
 use glam::Vec2;
 use glyphon::{Attrs, Buffer, Color, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache, TextArea, TextBounds};

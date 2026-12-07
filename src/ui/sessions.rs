@@ -1,0 +1,223 @@
+use super::bar::model_label;
+use super::inspect::{status_color, status_icon};
+use super::{DIM, Font, HOVER, KEY, LINE, Rect, Scroll, TEXT, Ui};
+use crate::agents::{Agent, Status, Store};
+use accesskit::Role;
+use std::time::SystemTime;
+use winit::keyboard::NamedKey;
+
+const SORTS: [&str; 4] = ["Recent", "Status", "Name", "Folder"];
+const TOGGLE: &str = "\u{E700}";
+const SEARCH: &str = "\u{E721}";
+
+pub struct Sessions {
+    pub open: bool,
+    pub rect: Option<Rect>,
+    input: usize,
+    searching: bool,
+    sort: usize,
+    sel: usize,
+    scroll: Scroll,
+}
+
+fn folder(a: &Agent) -> String {
+    a.folder.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())
+}
+
+fn urgency(s: Status) -> u8 {
+    match s {
+        Status::NeedsPermission => 0,
+        Status::Working => 1,
+        Status::Waiting => 2,
+        Status::Error => 3,
+        Status::Done => 4,
+    }
+}
+
+/// Root sessions that match `query` in their title, folder or model, in the order `sort` names.
+pub fn listed<'a>(store: &'a Store, query: &str, sort: usize, now: SystemTime) -> Vec<&'a Agent> {
+    let q = query.trim().to_lowercase();
+    let mut list: Vec<&Agent> = store
+        .agents
+        .iter()
+        .filter(|a| a.parent.is_none())
+        .filter(|a| q.is_empty() || [a.title.clone(), folder(a), model_label(&a.model)].iter().any(|s| s.to_lowercase().contains(&q)))
+        .collect();
+    let recent = |a: &Agent| std::cmp::Reverse((a.ended.unwrap_or(now), a.started));
+    match SORTS[sort] {
+        "Status" => list.sort_by_key(|a| (urgency(a.status), recent(a))),
+        "Name" => list.sort_by_key(|a| a.title.to_lowercase()),
+        "Folder" => list.sort_by_key(|a| (folder(a).to_lowercase(), recent(a))),
+        _ => list.sort_by_key(|a| recent(a)),
+    }
+    list
+}
+
+impl Sessions {
+    pub fn new(ui: &mut Ui) -> Self {
+        Sessions { open: false, rect: None, input: ui.new_input(), searching: false, sort: 0, sel: 0, scroll: Scroll::default() }
+    }
+
+    pub fn searching(&self) -> bool {
+        self.open && self.searching
+    }
+
+    pub fn toggle(&mut self, ui: &mut Ui) {
+        self.open = !self.open;
+        self.searching = self.open;
+        ui.set_input(self.input, "");
+    }
+
+    /// The side list of sessions; returns the session the user opened.
+    pub fn build(&mut self, ui: &mut Ui, store: &Store, key: &str, panels: &[Rect]) -> Option<String> {
+        let (size, small, pad, row) = (ui.px(14.0), ui.px(12.0), ui.px(12.0), ui.px(30.0));
+        let toggle = Rect::new(ui.px(8.0), ui.px(4.0), ui.px(36.0), ui.px(28.0));
+        if ui.button(toggle) {
+            self.toggle(ui);
+        }
+        let w = ui.measure(TOGGLE, small, Font::Icon);
+        ui.text_in(TOGGLE, Rect { x: toggle.x + (toggle.w - w) * 0.5, ..toggle }, small, if self.open { TEXT } else { DIM }, Font::Icon, None);
+        let tip = format!("Session list ({key})");
+        ui.hint(toggle, &tip);
+        ui.describe("sessions", Role::Button, tip, toggle);
+        let e = super::anim::bezier([0.2, 0.8, 0.2, 1.0], ui.transition("sessions", self.open, if self.open { 0.25 } else { 0.15 }));
+        self.rect = None;
+        if e <= 0.0 {
+            self.searching = false;
+            return None;
+        }
+        let query = ui.inputs[self.input].text();
+        let now = SystemTime::now();
+        let list = listed(store, &query, self.sort, now);
+        let width = ui.px(300.0).min(ui.size.x * 0.4);
+        let fits = pad * 2.0 + row * 2.0 + ui.px(12.0) + list.len().max(1) as f32 * row;
+        let rect = Rect::new(pad - (1.0 - e) * ui.px(24.0), ui.px(40.0), width, fits.min(ui.size.y - ui.px(110.0)).max(row * 3.0));
+        self.rect = Some(rect);
+        let cursor = ui.input.cursor;
+        if cursor.is_some_and(|c| panels.iter().any(|r| r.contains(c))) || !self.open {
+            ui.input.cursor = None;
+        }
+        let alpha = ui.alpha;
+        ui.alpha *= e;
+        ui.panel(rect, ui.px(12.0), e);
+        let inner = Rect::new(rect.x + pad, rect.y + pad, rect.w - pad * 2.0, rect.h - pad * 2.0);
+
+        let head = Rect { h: row, ..inner };
+        ui.text_in("Sessions", head, size, TEXT, Font::Title, Some(inner));
+        let title_w = ui.measure("Sessions", size, Font::Title);
+        ui.text_in(&list.len().to_string(), Rect { x: head.x + title_w + ui.px(8.0), ..head }, small, DIM, Font::Text, Some(inner));
+        let label = SORTS[self.sort];
+        let cw = ui.measure(label, small, Font::Text) + ui.px(16.0);
+        let chip = Rect::new(head.x + head.w - cw, head.y + ui.px(4.0), cw, row - ui.px(8.0));
+        ui.fill(chip, ui.px(6.0), KEY);
+        if ui.button(chip) {
+            self.sort = (self.sort + 1) % SORTS.len();
+        }
+        ui.text_in(label, Rect { x: chip.x + ui.px(8.0), ..chip }, small, TEXT, Font::Text, Some(inner));
+        ui.hint(chip, "Click to change the order");
+        ui.describe("sessions-sort", Role::Button, format!("Sorted by {label}"), chip);
+
+        let field = Rect::new(inner.x, head.y + row + ui.px(4.0), inner.w, row);
+        ui.fill(field, ui.px(7.0), if self.searching { HOVER } else { KEY });
+        let icon_w = ui.measure(SEARCH, small, Font::Icon) + ui.px(8.0);
+        ui.text_in(SEARCH, Rect { x: field.x + ui.px(8.0), ..field }, small, DIM, Font::Icon, Some(field));
+        let text = Rect::new(field.x + ui.px(8.0) + icon_w, field.y + ((row - (size * LINE).round()) * 0.5).round(), field.w - icon_w - ui.px(16.0), (size * LINE).round());
+        if ui.input.pressed {
+            self.searching = ui.hovered(field) || (self.searching && ui.hovered(rect));
+        }
+        let mut opened = None;
+        if self.searching {
+            if ui.key(NamedKey::ArrowDown) {
+                self.sel = (self.sel + 1).min(list.len().saturating_sub(1));
+            }
+            if ui.key(NamedKey::ArrowUp) {
+                self.sel = self.sel.saturating_sub(1);
+            }
+            if ui.key(NamedKey::Enter) {
+                opened = list.get(self.sel).map(|a| a.id.clone());
+            }
+            if ui.key(NamedKey::Escape) {
+                if query.is_empty() {
+                    self.searching = false;
+                } else {
+                    ui.set_input(self.input, "");
+                }
+            }
+            ui.input_field(self.input, text, size);
+        } else {
+            ui.input_text(self.input, text);
+        }
+        if query.is_empty() {
+            ui.text_in("Search sessions", text, size, DIM, Font::Text, Some(field));
+        }
+        let access = ui.access.len();
+        ui.describe("sessions-search", Role::SearchInput, "Search sessions", field);
+        ui.access[access].value = Some(query.clone());
+        if ui.inputs[self.input].text() != query {
+            self.sel = 0;
+        }
+        self.sel = self.sel.min(list.len().saturating_sub(1));
+
+        let view = Rect::new(inner.x - ui.px(4.0), field.y + row + ui.px(8.0), inner.w + ui.px(8.0), inner.y + inner.h - field.y - row - ui.px(8.0));
+        let mut y = ui.scroll(&mut self.scroll, view, list.len() as f32 * row).min(view.y);
+        if list.is_empty() {
+            ui.text_in(if query.is_empty() { "No sessions yet" } else { "No sessions match" }, Rect { h: row, ..view }, size, DIM, Font::Text, Some(view));
+        }
+        for (i, a) in list.iter().enumerate() {
+            let r = Rect::new(view.x, y, view.w, row);
+            y += row;
+            let shown = r.intersect(&view);
+            if shown.h < 1.0 {
+                continue;
+            }
+            if ui.hovered(shown) || (self.searching && i == self.sel) {
+                ui.fill(shown, ui.px(7.0), HOVER);
+            }
+            let line = Rect { x: r.x + ui.px(8.0), w: r.w - ui.px(16.0), ..r };
+            ui.text_in(status_icon(a.status), line, small, status_color(a.status), Font::Icon, Some(view));
+            let place = folder(a);
+            let pw = ui.measure(&place, small, Font::Text).min(line.w * 0.4);
+            let name = if a.title.is_empty() { "Untitled session" } else { a.title.as_str() };
+            let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(30.0) - pw, ..line };
+            ui.text_in(name, title, size, TEXT, Font::Text, Some(title.intersect(&view)));
+            let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
+            ui.text_in(&place, at, small, DIM, Font::Text, Some(at.intersect(&view)));
+            ui.describe(format!("session:{}", a.id), Role::Button, format!("{name}, {:?}, {place}", a.status), shown);
+            if ui.clicked(shown) {
+                opened = Some(a.id.clone());
+            }
+        }
+        ui.alpha = alpha;
+        ui.input.cursor = cursor;
+        if opened.is_some() {
+            self.searching = false;
+        }
+        opened
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::{AgentEvent, Source};
+    use std::time::Duration;
+
+    #[test]
+    fn the_list_filters_and_sorts_root_sessions() {
+        let mut store = Store::default();
+        for (id, folder, title) in [("a", "C:\\work\\nova", "Fix the bar"), ("b", "C:\\work\\tickr", "Add alerts"), ("c", "C:\\work\\nova", "Write docs")] {
+            store.apply(id, AgentEvent::Init { source: Source::External, folder: folder.into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+            store.apply(id, AgentEvent::Title(title.into()));
+        }
+        store.apply("a", AgentEvent::Subagent { id: "child".into(), title: "helper".into(), model: None });
+        store.apply("b", AgentEvent::Status(Status::NeedsPermission));
+        store.apply("c", AgentEvent::Status(Status::Done));
+        let ids = |q: &str, sort: usize| listed(&store, q, sort, SystemTime::now() + Duration::from_secs(5)).iter().map(|a| a.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids("", 2), ["b", "a", "c"], "by name, without the subagent");
+        assert_eq!(ids("", 1)[0], "b", "a permission request comes first");
+        assert_eq!(ids("NOVA", 0).len(), 2, "search matches the folder, any case");
+        assert_eq!(ids("opus", 0).len(), 3, "and the model");
+        assert_eq!(ids("", 3), ["a", "c", "b"]);
+        assert_eq!(ids("", 0).last(), Some(&"c"), "live sessions come before ended ones");
+    }
+}
