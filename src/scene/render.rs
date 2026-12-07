@@ -8,8 +8,7 @@ use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
-const MAX_STRANDS: usize = 256;
-const FILAMENTS: u32 = 7;
+const FIRST_STRANDS: usize = 64;
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const BLOOM_LEVELS: u32 = 6;
 const BLOOM_HEIGHT: u32 = 1200;
@@ -63,6 +62,7 @@ pub struct Renderer {
     globals: wgpu::Buffer,
     points: wgpu::Buffer,
     strands: wgpu::Buffer,
+    capacity: usize,
     star_count: u32,
     star_pipe: wgpu::RenderPipeline,
     nucleus_pipe: wgpu::RenderPipeline,
@@ -112,6 +112,15 @@ pub fn pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+/// Filaments drawn per strand: a crowded scene reads the same with fewer, and they are most of what the GPU draws.
+fn filaments(strands: usize) -> u32 {
+    match strands {
+        0..=150 => 7,
+        151..=300 => 5,
+        _ => 3,
+    }
 }
 
 fn bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindingResource]) -> wgpu::BindGroup {
@@ -192,33 +201,13 @@ impl Renderer {
             contents: bytemuck::cast_slice(&scene.stars),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let storage = |label, bytes: usize| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: bytes as u64,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
-        let points = storage("points", MAX_STRANDS * POINTS * 16);
-        let strands = storage("strands", MAX_STRANDS * size_of::<StrandGpu>());
-
         let star_pipe = pipeline(&device, None, &scene_mod, "vs_star", "fs_star", HDR, Some(ADD));
         let nucleus_pipe = pipeline(&device, None, &scene_mod, "vs_nucleus", "fs_nucleus", HDR, Some(ADD));
         let strand_pipe = pipeline(&device, None, &scene_mod, "vs_strand", "fs_strand", HDR, Some(ADD));
         let g = globals.as_entire_binding();
         let star_bg = bind_group(&device, &star_pipe.get_bind_group_layout(0), &[g.clone(), stars.as_entire_binding()]);
         let nucleus_bg = bind_group(&device, &nucleus_pipe.get_bind_group_layout(0), &[g.clone()]);
-        let strand_layout = strand_pipe.get_bind_group_layout(0);
-        let strand_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &strand_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: g },
-                wgpu::BindGroupEntry { binding: 2, resource: points.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: strands.as_entire_binding() },
-            ],
-        });
+        let (points, strands, strand_bg) = Self::strand_buffers(&device, &globals, &strand_pipe, FIRST_STRANDS);
 
         let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("post"),
@@ -267,6 +256,7 @@ impl Renderer {
             globals,
             points,
             strands,
+            capacity: FIRST_STRANDS,
             star_count: scene.stars.len() as u32,
             star_pipe,
             nucleus_pipe,
@@ -285,6 +275,29 @@ impl Renderer {
             scratch_strands: Vec::new(),
             ui,
         }
+    }
+
+    fn strand_buffers(device: &wgpu::Device, globals: &wgpu::Buffer, pipe: &wgpu::RenderPipeline, capacity: usize) -> (wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup) {
+        let storage = |label, bytes: usize| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: bytes as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let points = storage("points", capacity * POINTS * 16);
+        let strands = storage("strands", capacity * size_of::<StrandGpu>());
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipe.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: points.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: strands.as_entire_binding() },
+            ],
+        });
+        (points, strands, bind)
     }
 
     fn targets(
@@ -361,11 +374,15 @@ impl Renderer {
             cam_up: up.extend(0.0).to_array(),
             viewport: [size.x, size.y, scale, scene.time],
             cursor: [lens.0.x, lens.0.y, lens.1, 0.0],
-            misc: [scene.breath, scene.flare, scene.usage, 0.0],
+            misc: [scene.breath, scene.flare, scene.usage, filaments(scene.strands.len()) as f32],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
-        let strands = &scene.strands[..scene.strands.len().min(MAX_STRANDS)];
+        let strands = &scene.strands[..];
+        if strands.len() > self.capacity {
+            self.capacity = strands.len().next_power_of_two();
+            (self.points, self.strands, self.strand_bg) = Self::strand_buffers(&self.device, &self.globals, &self.strand_pipe, self.capacity);
+        }
         self.scratch_points.clear();
         self.scratch_strands.clear();
         for s in strands {
@@ -413,7 +430,7 @@ impl Renderer {
             if !strands.is_empty() {
                 p.set_pipeline(&self.strand_pipe);
                 p.set_bind_group(0, &self.strand_bg, &[]);
-                p.draw(0..(POINTS as u32 - 1) * 6, 0..strands.len() as u32 * FILAMENTS);
+                p.draw(0..(POINTS as u32 - 1) * 6, 0..strands.len() as u32 * filaments(strands.len()));
             }
         }
         for (m, bg) in t.down.iter().enumerate() {

@@ -4,7 +4,7 @@ struct Globals {
     cam_up: vec4<f32>,
     viewport: vec4<f32>, // width px, height px, scale factor, time
     cursor: vec4<f32>,   // lens x px, y px, strength 0..1, unused
-    misc: vec4<f32>,     // nucleus breath, flare, 5h usage, unused
+    misc: vec4<f32>,     // nucleus breath, flare, 5h usage, filaments per strand
 };
 
 struct Strand {
@@ -21,7 +21,6 @@ struct Strand {
 @group(0) @binding(3) var<storage, read> strands: array<Strand>;
 
 const PTS: u32 = 48u;
-const FIL: u32 = 7u;
 const OFFSCREEN = vec4<f32>(2.0, 2.0, 2.0, 1.0);
 
 fn to_px(c: vec4<f32>) -> vec2<f32> {
@@ -119,8 +118,9 @@ fn vs_strand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     var ends = array<vec2<f32>, 6>(
         vec2<f32>(0.0, -1.0), vec2<f32>(0.0, 1.0), vec2<f32>(1.0, -1.0),
         vec2<f32>(1.0, -1.0), vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0));
-    let s = ii / FIL;
-    let f = ii % FIL;
+    let fil = u32(g.misc.w);
+    let s = ii / fil;
+    let f = ii % fil;
     let st = strands[s];
     let c = ends[vi % 6u];
     let i = vi / 6u + u32(c.x);
@@ -163,7 +163,8 @@ fn vs_strand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     let hw = mix(ps.params.y, st.params.y, k) * g.viewport.z * 0.5 + 1.0;
     clip = vec4<f32>(clip.xy + px_to_ndc(perp * c.y * hw) * clip.w, clip.zw);
 
-    let shade = select(0.5, 1.0, f == 0u);
+    // the side filaments share the light six of them give, so a strand drawn with fewer is as bright
+    let shade = select(3.0 / f32(fil - 1u), 1.0, f == 0u);
     var lum = (1.0 - 0.5 * t) * (1.0 - smoothstep(0.8, 1.0, t)) * shade;
     if (st.params.x >= 0.0) {
         let d = (t - st.params.x) / 0.05;
