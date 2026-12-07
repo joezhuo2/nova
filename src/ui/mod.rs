@@ -17,6 +17,7 @@ use winit::keyboard::{ModifiersState, NamedKey};
 
 pub const TEXT: [u8; 4] = [236, 238, 244, 255];
 pub const DIM: [u8; 4] = [236, 238, 244, 160];
+const FAINT: [u8; 4] = [236, 238, 244, 110];
 pub const AMBER: [u8; 4] = [255, 184, 77, 255];
 pub const RED: [u8; 4] = [255, 110, 98, 255];
 const LABEL: [u8; 4] = [236, 238, 244, 200];
@@ -730,6 +731,13 @@ impl Ui {
     /// A closing menu shrinks back to its anchor and takes no input; drop it once `Menu::done`.
     pub fn menu(&mut self, m: &mut Menu, anchor: Rect, above: bool, width: f32, items: &[String]) -> Option<usize> {
         let (row, pad, size) = (self.px(30.0), self.px(6.0), self.px(13.0));
+        let mut need: f32 = 0.0;
+        for item in items {
+            let (name, about) = item.split_once('\t').unwrap_or((item, ""));
+            let about = if about.is_empty() { 0.0 } else { self.px(12.0) + self.measure(about, size, Font::Text) };
+            need = need.max(self.measure(name, size, Font::Text) + about);
+        }
+        let width = width.max((need + self.px(20.0) + pad * 2.0).min(self.px(560.0))).min(self.size.x - pad * 2.0);
         let room = if above { anchor.y } else { self.size.y - anchor.y - anchor.h } - self.px(8.0) - pad * 3.0;
         let shown = items.len().min(MENU_ROWS).min((room / row).max(1.0) as usize);
         let full = shown as f32 * row + pad * 2.0;
@@ -791,12 +799,16 @@ impl Ui {
                 self.describe(format!("menu:{i}:{name}"), accesskit::Role::MenuItem, said, visible);
             }
             let label = Rect { x: r.x + self.px(10.0), ..r };
-            let w = self.text_in(name, label, size, alpha(if i == m.sel { TEXT } else { DIM }), Font::Text, Some(visible));
+            let mut end = label.x + self.text_in(name, label, size, alpha(if i == m.sel { TEXT } else { DIM }), Font::Text, Some(visible));
             if let Some(icon) = icon {
-                self.text_in(icon, Rect { x: label.x + w + self.px(8.0), ..r }, size, alpha(AMBER), Font::Icon, Some(visible));
+                end += self.px(8.0) + self.text_in(icon, Rect { x: end + self.px(8.0), ..r }, size, alpha(AMBER), Font::Icon, Some(visible));
             }
-            if live && !about.is_empty() {
-                self.hint(visible, about);
+            if !about.is_empty() {
+                let x = end + self.px(12.0);
+                let w = self.text_in(about, Rect { x, ..r }, size, alpha(if i == m.sel { DIM } else { FAINT }), Font::Text, Some(visible));
+                if live && x + w > visible.x + visible.w {
+                    self.hint(visible, about);
+                }
             }
         }
         picked
