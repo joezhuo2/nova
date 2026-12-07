@@ -1590,7 +1590,7 @@ impl Shell {
         let icon = ui.measure(FOLDER_ICON, size, Font::Icon) + ui.px(7.0);
         let widths: Vec<f32> = segments
             .iter()
-            .map(|(pick, text, _)| ui.measure(text, size, Font::Title) + pad * 2.0 + if *pick == Pick::Folder { icon } else { 0.0 })
+            .map(|(pick, text, _)| ui.measure(text, size, Font::Label) + pad * 2.0 + if *pick == Pick::Folder { icon } else { 0.0 })
             .collect();
         let gear_w = ui.measure(GEAR, size, Font::Icon) + pad * 2.0;
         let update = match crate::update::state() {
@@ -1653,12 +1653,14 @@ impl Shell {
                 Pick::Effort => format!(" ({})", self.config.key("effort")),
                 Pick::Mode => format!(" ({})", self.config.key("mode")),
             };
-            ui.hint(seg, &format!("{name} {whose}{hotkey}"));
+            if !self.pick.as_ref().is_some_and(|p| p.0 == kind && !p.2.closing) {
+                ui.hint(seg, &format!("{name} {whose}{hotkey}"));
+            }
             if kind == Pick::Folder {
                 ui.text_in(FOLDER_ICON, Rect { x: tx, ..seg }, size, DIM, Font::Icon, None);
                 tx += icon;
             }
-            ui.text_in(&text, Rect { x: tx, ..seg }, size, if kind == Pick::Folder { locked } else { TEXT }, Font::Title, None);
+            ui.text_in(&text, Rect { x: tx, ..seg }, size, if kind == Pick::Folder { locked } else { TEXT }, Font::Label, None);
             x += w + gap;
         }
         let gear = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);

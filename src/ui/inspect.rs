@@ -181,7 +181,7 @@ pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool
     let at = Vec2::new(line.x, line.y + ((line.h - tall) * 0.5).max(0.0).round());
     let mut parts = vec![(p.tool.clone(), AMBER)];
     if !p.description.trim().is_empty() {
-        parts.extend([("|".to_string(), DIM), (short(&p.description, 60), TEXT)]);
+        parts.extend([("·".to_string(), DIM), (short(&p.description, 60), TEXT)]);
     }
     segments(ui, &parts, at, size, line);
     if let Some(run) = &run {
