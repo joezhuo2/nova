@@ -992,10 +992,13 @@ impl Shell {
             };
             let size = ui.px(13.0);
             let widest = items.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or_default(), size, Font::Text)).fold(0.0, f32::max);
-            let width = widest.max(ui.px(120.0)) + ui.px(34.0);
+            let width = widest.clamp(ui.px(120.0), ui.px(320.0)) + ui.px(34.0);
             let picked = ui.menu(&mut menu, anchor, true, width, &items);
             if items.get(menu.sel).is_some_and(|i| i.ends_with(MAX_WARNING)) && ui.hovered(menu.rect) {
                 ui.hint(menu.rect, MAX_TIP);
+            }
+            if let Some(path) = menu.sel.checked_sub(2).and_then(|i| self.config.recent.get(i)).filter(|_| kind == Pick::Folder && ui.hovered(menu.rect)) {
+                ui.hint(menu.rect, &path.display().to_string());
             }
             if let Some(i) = picked {
                 match kind {
@@ -1435,7 +1438,7 @@ impl Shell {
         ];
         let widest = items.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or_default(), ui.px(13.0), Font::Text)).fold(0.0, f32::max);
         let mut action = None;
-        match ui.menu(&mut menu, anchor, true, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
+        match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
             Some(i) => {
                 menu.closing = true;
                 action = Some(Action::Rewind(id.clone(), at.clone(), i == 1));
@@ -2144,7 +2147,7 @@ impl Shell {
                     self.terminal(ui, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, &mut p.scroll);
                 } else {
                     if let Some((at, button)) = inspect::history(ui, a, p.tab, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0)) {
-                        self.rewind_menu = Some((a.id.clone(), at, button, Menu::default()));
+                        self.rewind_menu = Some((a.id.clone(), at, button, Menu { right: true, ..Menu::default() }));
                     }
                 }
                 ui.alpha = p.open_t;
@@ -2345,9 +2348,10 @@ impl Shell {
                 p.recall = (i + 1 < self.prompts.len()).then_some(i + 1);
                 ui.set_input(p.input, p.recall.map_or("", |i| self.prompts[i].as_str()));
             }
+            let anchor = if ui.menu_fits(rect, found.len().max(self.shown.len())) { rect } else { Rect { y: input_y, h: rect.y + rect.h - input_y, ..rect } };
             if !found.is_empty() {
                 self.complete.closing = false;
-                let picked = ui.menu(&mut self.complete, rect, true, rect.w, &found);
+                let picked = ui.menu(&mut self.complete, anchor, true, rect.w, &found);
                 if let Some(i) = picked.or(tab.then_some(self.complete.sel)) {
                     let keep = if at.is_some() { &text[..token] } else { "" };
                     ui.set_input(p.input, &format!("{keep}{} ", found[i].split('\t').next().unwrap_or_default()));
@@ -2368,7 +2372,7 @@ impl Shell {
                 }
                 if !self.shown.is_empty() {
                     self.complete.closing = true;
-                    ui.menu(&mut self.complete, rect, true, rect.w, &self.shown);
+                    ui.menu(&mut self.complete, anchor, true, rect.w, &self.shown);
                     if self.complete.done() {
                         (self.complete, self.shown) = (Menu::default(), Vec::new());
                     }

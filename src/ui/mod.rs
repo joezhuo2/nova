@@ -48,6 +48,7 @@ const SCROLL_RATE: f32 = 5.0;
 pub const LINE: f32 = 1.3;
 pub const CAPTION: f32 = 32.0;
 const MENU_ROWS: usize = 8;
+const MENU_FLOOR: usize = 5;
 
 const FONTS: [&[u8]; 3] = [
     include_bytes!("../../assets/fonts/Inter.ttf"),
@@ -791,6 +792,17 @@ impl Ui {
         self.clicked(rect)
     }
 
+    fn menu_rows(&self, anchor: Rect) -> (usize, usize) {
+        let (row, gap, pad) = (self.px(30.0), self.px(8.0), self.px(6.0));
+        let rows = |room: f32| ((room - gap - pad * 3.0) / row).max(0.0) as usize;
+        (rows(anchor.y - self.px(CAPTION)), rows(self.size.y - anchor.y - anchor.h))
+    }
+
+    pub fn menu_fits(&self, anchor: Rect, items: usize) -> bool {
+        let (up, down) = self.menu_rows(anchor);
+        up.max(down) >= items.min(MENU_FLOOR)
+    }
+
     /// A closing menu shrinks back to its anchor and takes no input; drop it once `Menu::done`.
     pub fn menu(&mut self, m: &mut Menu, anchor: Rect, above: bool, width: f32, items: &[String]) -> Option<usize> {
         let (row, pad, size) = (self.px(30.0), self.px(6.0), self.px(13.0));
@@ -802,16 +814,20 @@ impl Ui {
                 need = need.max(self.px(12.0) + self.measure(about, size, Font::Text));
             }
         }
-        let width = width.max((col + need + self.px(20.0) + pad * 2.0).min(self.px(560.0))).min(self.size.x - pad * 2.0);
+        let width = width.max((col.min(self.px(320.0)) + need + self.px(20.0) + pad * 2.0).min(self.px(560.0))).min(self.size.x - pad * 2.0);
         let col = col.min(width * 0.4);
-        let room = if above { anchor.y - self.px(CAPTION) } else { self.size.y - anchor.y - anchor.h } - self.px(8.0) - pad * 3.0;
-        let shown = items.len().min(MENU_ROWS).min((room / row).max(1.0) as usize);
+        let (gap, want) = (self.px(8.0), items.len().min(MENU_ROWS));
+        let (up, down) = self.menu_rows(anchor);
+        let (near, far) = if above { (up, down) } else { (down, up) };
+        let above = if near < want && far > near { !above } else { above };
+        let shown = want.min(if above { up } else { down }.max(MENU_FLOOR));
         let full = shown as f32 * row + pad * 2.0;
         let live = !m.closing;
         m.t = (m.t + self.motion_dt() / if live { anim::BASE } else { -anim::FAST }).clamp(0.0, 1.0);
         let h = (full * anim::bezier(anim::EASE, m.t)).round();
         let x = if m.right { anchor.x + anchor.w - width } else { anchor.x }.min(self.size.x - width - pad).max(pad);
-        let top = if above { anchor.y - self.px(8.0) - full } else { anchor.y + anchor.h + self.px(8.0) };
+        let top = if above { anchor.y - gap - full } else { anchor.y + anchor.h + gap };
+        let top = top.min(self.size.y - full - pad).max(self.px(CAPTION) + pad);
         let panel = Rect::new(x, if above { top + full - h } else { top }, width, h);
         let list = Rect::new(x, top + pad, width, full - pad * 2.0).intersect(&panel);
         m.rect = if h < 2.0 { Rect::default() } else { panel };
@@ -869,7 +885,12 @@ impl Ui {
                 self.describe(format!("menu:{i}:{name}"), accesskit::Role::MenuItem, said, visible);
             }
             let label = Rect { x: r.x + self.px(10.0), ..r };
-            let mut end = label.x + self.text_in(name, label, size, alpha(if i == m.sel { TEXT } else { DIM }), code(name), Some(visible));
+            let mark = icon.map_or(0.0, |icon| self.measure(icon, size, Font::Icon) + self.px(8.0));
+            let fitted = self.fit(name, size, code(name), r.w - self.px(20.0) - mark);
+            if live && fitted != name {
+                self.hint(visible, name);
+            }
+            let mut end = label.x + self.text_in(&fitted, label, size, alpha(if i == m.sel { TEXT } else { DIM }), code(name), Some(visible));
             if let Some(icon) = icon {
                 end += self.px(8.0) + self.text_in(icon, Rect { x: end + self.px(8.0), ..r }, size, alpha(AMBER), Font::Icon, Some(visible));
             }
