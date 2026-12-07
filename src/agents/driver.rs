@@ -46,7 +46,7 @@ pub fn probe(folder: PathBuf, on_line: impl Fn(&str, Option<Value>) + Send + 'st
     let session = id.clone();
     std::thread::spawn(move || {
         let mut cmd = Command::new("claude");
-        cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--session-id", &session]);
+        cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--session-id", &session]);
         cmd.args(["--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#]);
         let spawned = hidden(&mut cmd).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
         // shortcut: no timeout, a claude that never answers keeps this thread until Nova exits and its job object ends it
@@ -68,7 +68,7 @@ impl Driver {
     pub fn spawn(launch: &Launch, on_line: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<Driver> {
         let id = uuid();
         let mut cmd = Command::new("claude");
-        cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
+        cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events"]);
         cmd.args(["--session-id", &id, "--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
         for (flag, value) in [("--model", &launch.model), ("--effort", &launch.effort), ("--permission-mode", &launch.mode)] {
             if let Some(value) = value {

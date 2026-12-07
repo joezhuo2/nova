@@ -30,6 +30,13 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     Some(text[start..start + text[start..].find(&close)?].trim())
 }
 
+fn blocked(content: &str) -> Option<String> {
+    let (hook, reason) = content.split_once(" hook error: ")?;
+    let (event, tool) = hook.split_once(':').filter(|(e, _)| !e.contains(' '))?;
+    let reason = reason.strip_prefix('[').and_then(|r| r.split_once("]: ")).map_or(reason, |r| r.1).trim();
+    Some(format!("**{event} hook blocked** `{tool}`: {reason}"))
+}
+
 pub(super) fn tidy(text: &str) -> String {
     if text.contains("<task-notification>") {
         return format!("Background task: {}", tag(text, "summary").or(tag(text, "status")).unwrap_or("finished"));
@@ -90,6 +97,10 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 error: line["status"] != "completed",
             };
             emit(line["tool_use_id"].as_str().unwrap_or_default(), end);
+        }
+        ("system", "hook_response") if line["hook_event"] == "PreToolUse" && line["output"].as_str().is_some_and(|o| o.contains("\"updatedInput\"")) => {
+            let tool = line["hook_name"].as_str().and_then(|n| n.split_once(':')).map_or("a tool", |n| n.1);
+            emit(own, AgentEvent::Text(Message { user: false, text: format!("**Hook changed** `{tool}` before it ran"), thinking: false }));
         }
         ("system", "stop_hook_summary") => emit(own, AgentEvent::Status(Status::Waiting)),
         ("system", "turn_duration") => {
@@ -186,6 +197,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             }
             for b in content.as_array().into_iter().flatten() {
                 let to = b["tool_use_id"].as_str().unwrap_or_default();
+                if let Some(note) = b["content"].as_str().filter(|_| b["is_error"] == true).and_then(blocked) {
+                    emit(own, AgentEvent::Text(Message { user: false, text: note, thinking: false }));
+                }
                 if b["is_error"] == true {
                     emit(to, AgentEvent::Status(Status::Error));
                 } else if result["status"] == "completed" && result["agentId"].is_string() {
@@ -211,6 +225,13 @@ mod tests {
         assert_eq!(tidy("<command-name>/compact</command-name><command-message>compact</command-message><command-args>keep tests</command-args>"), "/compact keep tests");
         assert_eq!(tidy("fix it<system-reminder>ignore</system-reminder>"), "fix it");
         assert_eq!(tidy("<system-reminder>only</system-reminder>"), "");
+    }
+
+    #[test]
+    fn hook_blocks_read_as_notes() {
+        assert_eq!(blocked("PreToolUse:Bash hook error: [echo no 1>&2; exit 2]: no\n").as_deref(), Some("**PreToolUse hook blocked** `Bash`: no"));
+        assert_eq!(blocked("PreToolUse:Bash hook error: no echo allowed").as_deref(), Some("**PreToolUse hook blocked** `Bash`: no echo allowed"));
+        assert_eq!(blocked("Exit code 1\nerror: no such file"), None);
     }
 
     #[test]
