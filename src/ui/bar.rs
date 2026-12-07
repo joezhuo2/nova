@@ -1097,8 +1097,9 @@ impl Shell {
     fn terminal(&mut self, ui: &mut Ui, a: &Agent, view: Rect, focused: bool, scroll: &mut Scroll) {
         let (size, pad) = (ui.px(12.5), ui.px(6.0));
         let (cw, lh) = (ui.measure("M", size, Font::Mono).max(1.0), (size * LINE).round());
+        ui.fill(view, ui.px(8.0), super::BUBBLE);
+        let view = Rect::new(view.x + ui.px(4.0), view.y + ui.px(8.0), view.w - ui.px(8.0), (view.h - ui.px(16.0)).max(0.0));
         let (cols, rows) = (((view.w - pad * 2.0) / cw).floor().max(10.0) as usize, (view.h / lh).floor().max(2.0) as usize);
-        ui.fill(view, ui.px(8.0), super::CODE);
         let restart = focused && self.terms.get(&a.id).is_some_and(|t| t.as_ref().is_ok_and(|t| !t.alive()) || t.is_err()) && ui.key(NamedKey::Enter);
         if restart {
             self.terms.remove(&a.id);
@@ -1292,8 +1293,8 @@ impl Shell {
             action = Some(Action::TaskOutput(agent, task.clone()));
         }
         let out = Rect { y: list.y + list.h + ui.px(8.0), h: (view.h - list.h - ui.px(8.0)).max(0.0), ..view };
-        ui.fill(out, ui.px(6.0), super::CODE);
-        let inner = Rect::new(out.x + ui.px(8.0), out.y + ui.px(6.0), out.w - ui.px(16.0), (out.h - ui.px(12.0)).max(0.0));
+        ui.fill(out, ui.px(6.0), super::BUBBLE);
+        let inner = Rect::new(out.x + ui.px(10.0), out.y + ui.px(8.0), out.w - ui.px(20.0), (out.h - ui.px(16.0)).max(0.0));
         let text = self.task_output.get(&task).map_or("Waiting for output…", String::as_str);
         let lh = (small * LINE).round();
         let lines: Vec<&str> = text.lines().collect();
