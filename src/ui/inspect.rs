@@ -361,7 +361,7 @@ enum Row<'a> {
     Space,
     File(String),
     Head(usize, &'a Hunk),
-    Fold { file: usize, start: u32, count: u32 },
+    Fold { file: usize, start: u32, count: u32, open: bool },
     Line(usize, Side<'a>, Side<'a>),
     Note(String),
 }
@@ -371,6 +371,7 @@ pub enum DiffPick {
     Line(String, u32, char),
     /// The run of unmodified lines that starts at this new-side line.
     Unfold(String, u32),
+    Refold(String, u32),
 }
 
 pub struct Diffs<'a> {
@@ -393,7 +394,8 @@ fn unmodified<'a>(rows: &mut Vec<Row<'a>>, (k, file, split): (usize, usize, bool
     if count == 0 {
         return;
     }
-    let Some(lines) = open else { return rows.push(Row::Fold { file, start, count }) };
+    rows.push(Row::Fold { file, start, count, open: open.is_some() });
+    let Some(lines) = open else { return };
     for n in start..start + count {
         let Some(text) = lines.get(n as usize - 1) else { break };
         let o = (n as i64 + shift).max(0) as u32;
@@ -533,21 +535,23 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                 ui.text_in(path, r, ui.px(13.0), TEXT, Font::Title, Some(view));
                 ui.describe(format!("diff:{i}"), accesskit::Role::Label, path.clone(), r.intersect(&view));
             }
-            Row::Fold { file, start, count } => {
+            Row::Fold { file, start, count, open } => {
                 let clip = r.intersect(&view);
                 let live = d.foldable.get(*file).copied().unwrap_or(false);
                 let hot = live && ui.hovered(clip);
                 ui.fill(clip, ui.px(4.0), HOVER);
                 let tone = if hot { TEXT } else { DIM };
                 let at = Rect { x: r.x + number + gap, ..r };
-                ui.text_in(CHEVRON, Rect { y: r.y + ui.px(1.0), ..at }, ui.px(10.0), tone, Font::Icon, Some(clip));
+                ui.text_in(if *open { CHEVRON_DOWN } else { CHEVRON }, Rect { y: r.y + ui.px(1.0), ..at }, ui.px(10.0), tone, Font::Icon, Some(clip));
                 let label = plural(*count as usize, "unmodified line");
                 ui.text_in(&label, Rect { x: at.x + ui.px(16.0), ..r }, size, tone, Font::Text, Some(clip));
                 if live {
-                    ui.hint(clip, "Click to show these lines");
-                    ui.describe(format!("fold:{i}"), accesskit::Role::Button, format!("Show {label}"), clip);
+                    let (hint, verb) = if *open { ("Click to hide these lines", "Hide") } else { ("Click to show these lines", "Show") };
+                    ui.hint(clip, hint);
+                    ui.describe(format!("fold:{i}"), accesskit::Role::Button, format!("{verb} {label}"), clip);
                     if ui.clicked(clip) {
-                        picked = Some(DiffPick::Unfold(files[*file].0.to_string(), *start));
+                        let path = files[*file].0.to_string();
+                        picked = Some(if *open { DiffPick::Refold(path, *start) } else { DiffPick::Unfold(path, *start) });
                     }
                 }
             }
@@ -870,7 +874,7 @@ mod tests {
         assert_eq!(draw(&unfolded, true), ["Show 9 unmodified lines", "Show 8 unmodified lines"], "before the hunk, and after it to the end of the file");
         assert!(draw(&unfolded, false).is_empty(), "a fold that cannot open is not a button");
         unfolded.insert((files[0].0.to_string(), 1));
-        assert_eq!(draw(&unfolded, true), ["Show 8 unmodified lines"]);
+        assert_eq!(draw(&unfolded, true), ["Hide 9 unmodified lines", "Show 8 unmodified lines"], "an opened run can fold again");
     }
 
     #[test]

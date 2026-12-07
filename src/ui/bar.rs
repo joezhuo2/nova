@@ -1964,6 +1964,9 @@ impl Shell {
                             }
                             None => self.notice = Some("Could not read the file to show those lines".into()),
                         },
+                        Some(inspect::DiffPick::Refold(path, start)) => {
+                            p.unfolded.remove(&(path, start));
+                        }
                         None => {}
                     }
                 } else if p.tab == TERMINAL_TAB {
