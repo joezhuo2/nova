@@ -1928,8 +1928,8 @@ impl Shell {
                 (Some(_), _) if !ui.input.down => p.grab = None,
                 _ => {}
             }
-            let (low, high) = if p.card() { (top, floor) } else { (0.0, ui.size.y) };
-            at = (home + p.offset).min(Vec2::new(ui.size.x - w, high - height)).max(Vec2::new(0.0, low)).round();
+            let edge = ui.px(12.0);
+            at = (home + p.offset).min(Vec2::new(ui.size.x - w - edge, floor - height)).max(Vec2::new(edge, top)).round();
             p.offset = at - home;
         }
         let settle = 1.0 - p.open_t;
