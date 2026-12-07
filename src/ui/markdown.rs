@@ -423,9 +423,8 @@ impl Ui {
                         }
                         self.hint(copy, if done { "Copied" } else { "Copy code" });
                         self.describe(format!("copy:{key}"), accesskit::Role::Button, "Copy code", copy);
-                        let icon = if done { COPIED } else { COPY };
-                        let iw = self.measure(icon, small, Font::Icon);
-                        self.text_in(icon, Rect { x: (copy.x + (copy.w - iw) * 0.5).round(), ..copy }, small, if self.hovered(copy) { TEXT } else { DIM }, Font::Icon, None);
+                        let tone = if self.hovered(copy) { TEXT } else { DIM };
+                        self.morph(&format!("code-copy:{key}"), (COPY, tone), (COPIED, tone), done, copy, small);
                     }
                     self.select(key, extent, Vec2::new(card.x + pad, card.y + head), color, clip);
                 }

@@ -39,7 +39,6 @@ const FROST: [f32; 4] = [0.5, 0.72, 1.0, 0.34];
 const FADES: [u32; 6] = [5, 10, 30, 60, 240, 0];
 const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
-const ON: [f32; 4] = [0.35, 0.55, 1.0, 0.85];
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 const TOGGLES: [(&str, TrayEvent); 7] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
@@ -655,6 +654,7 @@ impl Shell {
         }
         self.labels = inspect::labels(ui, v.tips, v.folders);
         ui.hints();
+        ui.stardust();
         action
     }
 
@@ -908,16 +908,9 @@ impl Shell {
                 if ui.button(export) {
                     action = Some(Action::Export(a.id.clone(), a.title.clone()));
                 }
-                let done = self.exported.as_ref().filter(|e| e.0 == a.id && ui.time - e.2 < MORPH_SECS).map(|e| (e.1, ui.time - e.2));
-                let (icon, tone) = match done {
-                    Some((true, _)) => (inspect::status_icon(crate::agents::Status::Done), super::ADDED),
-                    Some((false, _)) => (CROSS, RED),
-                    None => (EXPORT, DIM),
-                };
-                let pop = done.map_or(1.0, |(_, t)| if ui.reduced { 1.0 } else { 0.6 + 0.4 * (t / 0.18).min(1.0) });
-                let s = small * pop;
-                let w = ui.measure(icon, s, Font::Icon);
-                ui.text_in(icon, Rect { x: export.x + (export.w - w) * 0.5, ..export }, s, tone, Font::Icon, None);
+                let done = self.exported.as_ref().filter(|e| e.0 == a.id && ui.time - e.2 < MORPH_SECS).map(|e| e.1);
+                let result = if done == Some(false) { (CROSS, RED) } else { (inspect::status_icon(crate::agents::Status::Done), super::ADDED) };
+                ui.morph(&format!("export:{}", a.id), (EXPORT, DIM), result, done.is_some(), export, small);
                 ui.hint(export, "Export the transcript to Markdown");
                 ui.describe("export", Role::Button, "Export the transcript to Markdown in Downloads", export);
                 right = export.x - ui.px(10.0);
@@ -960,12 +953,13 @@ impl Shell {
             if history > 1.0 {
                 let area = Rect::new(x, y, inner_w, history);
                 let mut spans = [Rect::default(); inspect::TABS.len()];
-                let mut tx = x;
+                let inset = ui.px(3.0);
+                let mut tx = x + inset;
                 for (span, name) in spans.iter_mut().zip(inspect::TABS) {
-                    *span = Rect::new(tx, y, ui.measure(name, small, Font::Text) + ui.px(20.0), tabs - ui.px(6.0));
+                    *span = Rect::new(tx, y + inset, ui.measure(name, small, Font::Text) + ui.px(20.0), tabs - ui.px(6.0) - inset * 2.0);
                     tx += span.w + ui.px(2.0);
                 }
-                let track = Rect::new(x, y, tx - x - ui.px(2.0), tabs - ui.px(6.0));
+                let track = Rect::new(x, y, tx - x - ui.px(2.0) + inset, tabs - ui.px(6.0));
                 ui.fill(track.intersect(&area), ui.px(8.0), HOVER);
                 let at = |pos: f32| {
                     let from = (pos as usize).min(spans.len() - 2);
@@ -974,7 +968,7 @@ impl Shell {
                 };
                 let ((l0, r0), (l1, r1)) = (at(p.tab_pos), at(p.tab_lag));
                 let pill = Rect { x: l0.min(l1), w: r0.max(r1) - l0.min(l1), ..spans[0] };
-                ui.fill(pill.intersect(&area), ui.px(7.0), FROST);
+                ui.fill(pill.intersect(&area), ui.px(6.0), FROST);
                 for (i, (span, name)) in spans.into_iter().zip(inspect::TABS).enumerate() {
                     let r = span.intersect(&area);
                     let near = (1.0 - (p.tab_pos - i as f32).abs()).clamp(0.0, 1.0);
@@ -1274,17 +1268,16 @@ impl Shell {
         ui.access[node].value = p.pinned.then(|| "pinned".into());
         ease(&mut p.pin_t, p.pinned as u8 as f32, 18.0, ui.motion_dt());
         let mix = |a: [u8; 4], b: [u8; 4]| std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * p.pin_t).round() as u8);
-        let at = Rect { x: pin.x + ui.px(8.0), ..pin };
-        let you = super::YOU;
-        ui.text_in(PINNED, at, small, [you[0], you[1], you[2], (you[3] as f32 * p.pin_t) as u8], Font::Icon, None);
-        ui.text_in(PIN, at, small, mix(DIM, you), Font::Icon, None);
+        let key = format!("pin:{}", p.aim.as_deref().unwrap_or("settings"));
+        ui.morph(&key, (PIN, mix(DIM, super::YOU)), (PINNED, super::YOU), p.pinned, pin, small);
         if ui.button(chevron) {
             p.expanded = !p.expanded;
         }
         let fold = if p.expanded { "Hide" } else { "Show" };
         ui.describe(body, Role::Button, format!("{fold} {body}, Tab"), chevron);
         ui.hint(chevron, &format!("{fold} {body} (Tab)"));
-        ui.text_in(if p.expanded { CHEVRON_DOWN } else { CHEVRON_UP }, Rect { x: chevron.x + ui.px(8.0), ..chevron }, small, DIM, Font::Icon, None);
+        let key = format!("fold:{}", p.aim.as_deref().unwrap_or("settings"));
+        ui.morph(&key, (CHEVRON_UP, DIM), (CHEVRON_DOWN, DIM), p.expanded, chevron, small);
         pin
     }
 
@@ -1397,11 +1390,11 @@ impl Shell {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
                 ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
-                let (tw, th, knob) = (ui.px(30.0), ui.px(16.0), ui.px(12.0));
+                let (tw, th) = (ui.px(30.0), ui.px(16.0));
                 let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
-                ui.fill(track.intersect(&view), th, if on { ON } else { super::KEY });
-                let kx = if on { track.x + tw - knob - ui.px(2.0) } else { track.x + ui.px(2.0) };
-                ui.fill(Rect::new(kx, track.y + ui.px(2.0), knob, knob).intersect(&view), knob, [1.0, 1.0, 1.0, if on { 1.0 } else { 0.6 }]);
+                if track.intersect(&view) == track {
+                    ui.switch(&format!("switch:{name}"), track, on, super::KEY);
+                }
                 ui.describe(item_key(i), Role::CheckBox, name, shown);
                 ui.access[node].value = Some(if on { "on" } else { "off" }.into());
                 if picked {

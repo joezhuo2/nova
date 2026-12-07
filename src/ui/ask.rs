@@ -1,4 +1,4 @@
-use super::{DIM, Font, HOVER, KEY, LINE, Rect, Scroll, TEXT, Ui, YOU};
+use super::{DIM, Font, KEY, LINE, Rect, Scroll, TEXT, Ui, YOU};
 use crate::agents::Permission;
 use accesskit::Role;
 use glam::Vec2;
@@ -137,12 +137,8 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, typed: &str)
                 (false, _) => *picks = vec![k],
             }
         }
-        let mark = Rect::new(r.x + ui.px(6.0), r.y + ((row - ui.px(14.0)) * 0.5).round(), ui.px(14.0), ui.px(14.0));
-        ui.fill(mark, if multi { ui.px(4.0) } else { mark.w }, if picked { PICKED } else { HOVER });
-        if picked {
-            let dot = Rect::new(mark.x + ui.px(4.0), mark.y + ui.px(4.0), ui.px(6.0), ui.px(6.0));
-            ui.fill(dot, if multi { ui.px(2.0) } else { dot.w }, [1.0; 4]);
-        }
+        let mark = Rect::new(r.x + ui.px(4.0), r.y + ((row - ui.px(18.0)) * 0.5).round(), ui.px(18.0), ui.px(18.0));
+        ui.checkbox(&format!("option:{}:{k}", a.page), mark, picked, !multi);
         let (label, about) = match options.get(k) {
             Some(o) => (o["label"].as_str().unwrap_or_default().to_string(), o["description"].as_str().unwrap_or_default()),
             None => (other.clone(), ""),

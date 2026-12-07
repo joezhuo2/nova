@@ -477,21 +477,26 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
             }
             let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
             let since = copied.filter(|c| a.messages.get(i).is_some_and(|m| c.0 == key(&m.text))).map(|c| ui.time - c.1).filter(|t| *t < COPIED_SECS);
-            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && (ui.hovered(row) || since.is_some())) {
+            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking) {
+                let k = key(&m.text);
                 let chip = Vec2::new(ui.px(28.0), ui.px(24.0));
-                let copy = Rect::new(view.x + view.w - chip.x, row.y + ui.px(2.0), chip.x, chip.y).intersect(&view);
-                ui.fill(copy, ui.px(6.0), CHIP);
-                if ui.hovered(copy) {
-                    ui.fill(copy, ui.px(6.0), KEY);
+                let top = (row.y + ui.px(2.0)).min(view.y + view.h - chip.y).max(view.y);
+                let copy = Rect::new(view.x + view.w - chip.x, top, chip.x, chip.y);
+                let fade = ui.transition(&format!("copy:{k}"), ui.hovered(row) || ui.hovered(copy) || since.is_some(), 0.15);
+                let shown = fade > 0.0 && view.h >= chip.y;
+                if shown {
+                    let alpha = ui.alpha;
+                    ui.alpha *= fade;
+                    ui.fill(copy, ui.px(6.0), CHIP);
+                    if ui.hovered(copy) {
+                        ui.fill(copy, ui.px(6.0), KEY);
+                    }
+                    ui.morph(&format!("copy-icon:{k}"), (COPY, TEXT), (status_icon(Status::Done), ADDED), since.is_some(), copy, ui.px(13.0));
+                    ui.alpha = alpha;
+                    ui.hint(copy, if since.is_some() { "Copied" } else { "Copy message" });
+                    ui.describe(format!("copy:{i}"), accesskit::Role::Button, "Copy message", copy);
                 }
-                let (icon, tone) = if since.is_some() { (status_icon(Status::Done), ADDED) } else { (COPY, TEXT) };
-                let pop = since.map_or(1.0, |t| if ui.reduced { 1.0 } else { 0.6 + 0.4 * (t / 0.18).min(1.0) });
-                let s = ui.px(13.0) * pop;
-                let w = ui.measure(icon, s, Font::Icon);
-                ui.text_in(icon, Rect { x: copy.x + (chip.x - w) * 0.5, ..copy }, s, tone, Font::Icon, Some(view));
-                ui.hint(copy, if since.is_some() { "Copied" } else { "Copy message" });
-                ui.describe(format!("copy:{i}"), accesskit::Role::Button, "Copy message", copy);
-                if ui.clicked(copy) {
+                if shown && fade > 0.5 && ui.clicked(copy) {
                     if let Some(mut clip) = super::input::clipboard() {
                         let _ = clip.set_text(m.text.clone());
                         *copied = Some((key(&m.text), ui.time));

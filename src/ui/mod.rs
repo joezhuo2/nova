@@ -1,3 +1,4 @@
+mod anim;
 pub mod ask;
 pub mod bar;
 pub mod input;
@@ -220,6 +221,9 @@ pub struct Ui {
     quads: Vec<Quad>,
     texts: Vec<TextItem>,
     hits: Vec<Rect>,
+    tweens: HashMap<String, (f32, bool)>,
+    motes: Vec<anim::Mote>,
+    seed: u32,
 }
 
 impl Menu {
@@ -286,6 +290,9 @@ impl Ui {
             quads: Vec::new(),
             texts: Vec::new(),
             hits: Vec::new(),
+            tweens: HashMap::new(),
+            motes: Vec::new(),
+            seed: 0x9E37_79B9,
         }
     }
 
@@ -329,6 +336,7 @@ impl Ui {
     pub fn end(&mut self) {
         self.cache.retain(|_, c| std::mem::take(&mut c.used));
         self.docs.retain(|_, d| std::mem::take(&mut d.1));
+        self.tweens.retain(|_, t| std::mem::take(&mut t.1));
         let i = &mut self.input;
         (i.pressed, i.double, i.moved, i.scroll) = (false, false, false, 0.0);
         i.keys.clear();

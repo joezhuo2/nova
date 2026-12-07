@@ -1,0 +1,169 @@
+use super::{Font, Rect, Ui, GLOW};
+use glam::Vec2;
+
+const SPRING: [f32; 4] = [0.34, 1.56, 0.64, 1.0];
+const EASE: [f32; 4] = [0.2, 0.8, 0.2, 1.0];
+const ACCENT: [f32; 4] = [GLOW[0] as f32 / 255.0, GLOW[1] as f32 / 255.0, GLOW[2] as f32 / 255.0, 1.0];
+const LINE: [f32; 4] = [1.0, 1.0, 1.0, 0.2];
+const MARK: [u8; 4] = [10, 11, 14, 255];
+const CHECK: &str = "\u{E73E}";
+const MOTES: usize = 60;
+const MOTE_LIFE: f32 = 1.0;
+
+pub struct Mote {
+    pos: Vec2,
+    vel: Vec2,
+    age: f32,
+    size: f32,
+    phase: f32,
+}
+
+/// CSS cubic-bezier(x1, y1, x2, y2) at progress `t`.
+pub fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
+    let curve = |a: f32, b: f32, s: f32| 3.0 * a * s * (1.0 - s).powi(2) + 3.0 * b * s * s * (1.0 - s) + s.powi(3);
+    let mut s = t;
+    for _ in 0..8 {
+        let slope = 3.0 * x1 * (1.0 - s).powi(2) + 6.0 * (x2 - x1) * s * (1.0 - s) + 3.0 * (1.0 - x2) * s * s;
+        if slope.abs() < 1e-5 {
+            break;
+        }
+        s = (s - (curve(x1, x2, s) - t) / slope).clamp(0.0, 1.0);
+    }
+    curve(y1, y2, s)
+}
+
+impl Ui {
+    /// Progress of `key` toward `on`, moving at 1/`secs` per second and reversing from where it is.
+    pub fn transition(&mut self, key: &str, on: bool, secs: f32) -> f32 {
+        let step = if self.reduced { 1.0 } else { self.dt / secs.max(1e-3) };
+        let t = self.tweens.entry(key.to_string()).or_insert((on as u8 as f32, true));
+        t.0 = (t.0 + if on { step } else { -step }).clamp(0.0, 1.0);
+        t.1 = true;
+        t.0
+    }
+
+    /// `old` wipes away left to right as `new` draws in behind it, as in the crystal-design draw effect.
+    pub fn morph(&mut self, key: &str, old: (&str, [u8; 4]), new: (&str, [u8; 4]), show_new: bool, at: Rect, size: f32) {
+        let e = bezier(EASE, self.transition(key, show_new, 0.4));
+        let w = self.measure(old.0, size, Font::Icon).max(self.measure(new.0, size, Font::Icon));
+        let x = (at.x + (at.w - w) * 0.5).round();
+        let split = x + w * e;
+        if e < 1.0 {
+            let w0 = self.measure(old.0, size, Font::Icon);
+            self.text_in(old.0, Rect { x: x + (w - w0) * 0.5, ..at }, size, old.1, Font::Icon, Some(Rect { x: split, w: at.x + at.w - split, ..at }));
+        }
+        if e > 0.0 {
+            let w1 = self.measure(new.0, size, Font::Icon);
+            self.text_in(new.0, Rect { x: x + (w - w1) * 0.5, ..at }, size, new.1, Font::Icon, Some(Rect { w: split - at.x, ..at }));
+        }
+    }
+
+    /// A box whose frost fill springs out from the middle and whose tick wipes in after it.
+    pub fn checkbox(&mut self, key: &str, rect: Rect, on: bool, round: bool) {
+        let t = self.transition(key, on, 0.37) * 0.37;
+        let fill = bezier(SPRING, (t / 0.35).min(1.0));
+        let tick = bezier(EASE, ((t - 0.12) / 0.25).clamp(0.0, 1.0));
+        let pressed = self.input.down && self.hovered(rect);
+        let squeeze = 1.0 - 0.15 * self.transition(&format!("{key}:press"), pressed, 0.15);
+        let r = grow(rect, squeeze);
+        let radius = if round { r.w } else { self.px(6.0) * squeeze };
+        let edge = if on || self.hovered(rect) { ACCENT } else { LINE };
+        self.quads.push(super::Quad { rect: [r.x, r.y, r.w, r.h], color: [0.0; 4], border: edge, params: [radius, self.px(1.5), 0.0, self.alpha], extra: [0.0; 4] });
+        if fill > 0.001 {
+            let f = grow(r, fill);
+            self.fill(f, if round { f.w } else { radius * fill }, ACCENT);
+        }
+        if tick > 0.0 {
+            let size = r.h * 0.7;
+            let w = self.measure(CHECK, size, Font::Icon);
+            let x = (r.x + (r.w - w) * 0.5).round();
+            self.text_in(CHECK, Rect { x, ..r }, size, MARK, Font::Icon, Some(Rect { x, w: w * tick, ..r }));
+        }
+    }
+
+    /// A pill switch whose knob springs across as the track takes on the frost colour.
+    pub fn switch(&mut self, key: &str, track: Rect, on: bool, off: [f32; 4]) {
+        let p = self.transition(key, on, 0.35);
+        let slide = bezier(SPRING, p);
+        let mix = |a: f32, b: f32| a + (b - a) * bezier(EASE, p);
+        let color = std::array::from_fn(|i| mix(off[i], [ACCENT[0], ACCENT[1], ACCENT[2], 0.9][i]));
+        self.fill(track, track.h, color);
+        let pressed = self.input.down && self.hovered(track);
+        let knob = track.h - self.px(4.0);
+        let wide = knob + self.px(4.0) * self.transition(&format!("{key}:press"), pressed, 0.15);
+        let travel = track.w - wide - self.px(4.0);
+        let k = Rect::new(track.x + self.px(2.0) + travel * slide, track.y + self.px(2.0), wide, knob);
+        self.fill(k, knob, [1.0, 1.0, 1.0, mix(0.6, 1.0)]);
+    }
+
+    /// A few white motes shed behind the pointer that drift, twinkle and fade, as in crystal-design stardust.
+    pub fn stardust(&mut self) {
+        if self.reduced {
+            self.motes.clear();
+            return;
+        }
+        let dt = self.dt.min(0.05);
+        if let Some(c) = self.input.cursor.filter(|_| self.input.moved && self.motes.len() < MOTES) {
+            let mut r = || {
+                self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (self.seed >> 8) as f32 / (1u32 << 24) as f32
+            };
+            let (jx, jy, vx, vy, s, ph) = (r() - 0.5, r() - 0.5, r() - 0.5, r() - 0.5, r(), r());
+            let px = self.scale;
+            self.motes.push(Mote { pos: c + Vec2::new(jx, jy) * 8.0 * px, vel: Vec2::new(vx * 34.0, vy * 34.0 + 12.0) * px, age: 0.0, size: 1.4 * (0.3 + s * 0.9) * px, phase: ph * 6.28 });
+        }
+        self.motes.retain_mut(|m| {
+            m.age += dt / MOTE_LIFE;
+            m.pos += m.vel * dt;
+            m.age < 1.0
+        });
+        for i in 0..self.motes.len() {
+            let m = &self.motes[i];
+            let a = (1.0 - m.age) * (0.65 + 0.35 * (m.phase + m.age * 18.0).sin());
+            let (pos, d) = (m.pos, m.size * 2.0);
+            self.fill(Rect::new(pos.x - m.size, pos.y - m.size, d, d), d, [1.0, 1.0, 1.0, a * 0.9]);
+        }
+    }
+}
+
+fn grow(r: Rect, k: f32) -> Rect {
+    let (w, h) = (r.w * k, r.h * k);
+    Rect::new(r.x + (r.w - w) * 0.5, r.y + (r.h - h) * 0.5, w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bezier_matches_its_ends_and_overshoots_for_the_spring() {
+        assert!(bezier(EASE, 0.0).abs() < 1e-4 && (bezier(EASE, 1.0) - 1.0).abs() < 1e-4);
+        assert!(bezier(EASE, 0.3) > 0.6, "ease-out is well along early");
+        assert!((1..10).map(|i| bezier(SPRING, i as f32 / 10.0)).fold(0.0, f32::max) > 1.0);
+    }
+
+    #[test]
+    fn stardust_sheds_a_mote_per_moving_frame_and_lets_it_fade() {
+        let mut ui = Ui::new();
+        (ui.dt, ui.input.cursor, ui.input.moved) = (0.016, Some(Vec2::new(100.0, 100.0)), true);
+        ui.stardust();
+        assert_eq!((ui.motes.len(), ui.quads.len()), (1, 1));
+        ui.input.moved = false;
+        (0..80).for_each(|_| ui.stardust());
+        assert!(ui.motes.is_empty(), "motes live about a second");
+        ui.reduced = true;
+        ui.input.moved = true;
+        ui.stardust();
+        assert!(ui.motes.is_empty(), "no stardust with reduced motion");
+    }
+
+    #[test]
+    fn transitions_reverse_from_where_they_are() {
+        let mut ui = Ui::new();
+        ui.dt = 0.1;
+        assert_eq!(ui.transition("k", false, 1.0), 0.0);
+        (0..3).for_each(|_| _ = ui.transition("k", true, 1.0));
+        let back = ui.transition("k", false, 1.0);
+        assert!((back - 0.2).abs() < 1e-4);
+    }
+}
