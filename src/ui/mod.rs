@@ -686,22 +686,6 @@ impl Ui {
         self.text(text, Vec2::new(row.x, y), size, color, font, clip)
     }
 
-    /// How much has been drawn so far, for `clip_since`.
-    pub fn marks(&self) -> (usize, usize) {
-        (self.texts.len(), self.quads.len())
-    }
-
-    /// Clips everything drawn after `marks` to `rect`.
-    pub fn clip_since(&mut self, (texts, quads): (usize, usize), rect: Rect) {
-        for t in &mut self.texts[texts..] {
-            t.clip = t.clip.intersect(&rect);
-        }
-        for q in &mut self.quads[quads..] {
-            let r = Rect::new(q.rect[0], q.rect[1], q.rect[2], q.rect[3]).intersect(&rect);
-            q.rect = [r.x, r.y, r.w, r.h];
-        }
-    }
-
     pub fn fill(&mut self, rect: Rect, radius: f32, color: [f32; 4]) {
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color, border: [0.0; 4], params: [radius, 0.0, 0.0, self.alpha], extra: [0.0; 4] });
     }

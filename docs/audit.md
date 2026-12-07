@@ -2,7 +2,7 @@
 
 Date: 2026-12-07. Build: local `main` at 16dd41e, stacked on Release 0.1.8 (issues #27, #41, #42, #61 to #67 included, not yet released).
 
-Method: code-level audit of `src/ui`, `src/main.rs` and `src/platform`. Screenshots came from the `--demo` build with a fake home folder: home, agent card (Messages, Tool calls, Diff), permission card, Settings (General, Hotkeys, Accounts), Claude settings card, slash menu, Session list and Background tasks. Frame bursts covered the new panel morph.
+Method: code-level audit of `src/ui`, `src/main.rs` and `src/platform`. Screenshots came from the `--demo` build with a fake home folder: home, agent card (Messages, Tool calls, Diff), permission card, Settings (General, Hotkeys, Accounts), Claude settings card, slash menu, Session list and Background tasks. Frame bursts covered the panel open animation. A pill morph tried for #67 was later reverted to the original fade and settle at Joe's request.
 
 Nova is a native wgpu app with no web markup, so `impeccable detect` does not apply. The five native dimensions are scored against Windows 11 desktop conventions instead of iOS or Android.
 
@@ -116,7 +116,7 @@ Violations:
 **[P3] Motion rule in design.md no longer matches the code**
 - Location: `docs/design.md` (Scene > Motion: "every spring is critically damped (no overshoot)"), `src/ui/anim.rs` `SPRING`
 - Category: Theming / System drift
-- Impact: #67 adopted the crystal-design morph spring (cubic-bezier 0.34, 1.56, 0.64, 1). The tab pills overshoot slightly, as the checkbox and switch already did. The panel morph clamps at full size, so it does not overshoot.
+- Impact: #67 adopted the crystal-design morph spring (cubic-bezier 0.34, 1.56, 0.64, 1). The tab pills overshoot slightly, as the checkbox and switch already did.
 - Recommendation: Update design.md's Motion line to name the two curves (EASE for folds, SPRING for pills), or move `Glide` to EASE if overshoot is unwanted.
 - Suggested command: /impeccable document
 
@@ -130,7 +130,7 @@ Violations:
 
 - Every control registers an AccessKit node with a role, label and state, such as `selected` and `pinned`.
 - The Windows text scale, high contrast and Nova's own Reduce motion setting all apply. Reduce motion also turns off the shimmer, stardust and transitions.
-- Motion now shares one set of curves: folds, menus and history use the 300 ms EASE; pills and panels use the morph spring. All of it stops when motion is reduced.
+- Motion now shares one set of curves: folds, menus and history use the 300 ms EASE; tab pills use the morph spring; panels keep their original fade and settle. All of it stops when motion is reduced.
 - Colours are named tokens, most of them in `src/ui/mod.rs`, with no raw colour literals inside the drawing code.
 - Segoe Fluent Icons throughout, with a status glyph beside every colour cue, so colour is never the only signal.
 - API keys stay in Credential Manager and never touch the config file.

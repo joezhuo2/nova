@@ -1,4 +1,4 @@
-use super::anim::{bezier, Glide, EASE, FOLD_SECS, GROW_SECS, SPRING};
+use super::anim::{bezier, Glide, EASE, FOLD_SECS};
 use super::ask::{self, Asked, Step};
 use super::inspect::{self, Tip};
 use super::{CLOSE_HOVER, DIM, Font, GLOW, HOVER, Key, LINE, Menu, RED, Rect, STOP, Scroll, TEXT, Ui, ease};
@@ -40,8 +40,6 @@ const NEW_BRANCH: &str = "Create and switch to a new git branch with a short des
 const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
 const CROSS: &str = "\u{E711}";
 const MORPH_SECS: f32 = 1.5;
-/// Size of the pill a panel morphs out of and back into.
-const PILL: (f32, f32) = (160.0, 36.0);
 const RECHECK_SECS: f32 = 3.0;
 const NOTICE_SECS: f32 = 3.0;
 const NOTICE_FADE: f32 = 0.4;
@@ -247,7 +245,6 @@ struct Panel {
     tab: usize,
     tab_pos: f32,
     tab_glide: Glide,
-    glass: Rect,
     scroll: Scroll,
     offset: Vec2,
     grab: Option<Vec2>,
@@ -1610,15 +1607,6 @@ impl Shell {
     }
 
     fn panel(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, focused: bool) -> Option<Action> {
-        let marks = ui.marks();
-        let action = self.panel_body(ui, v, p, focused);
-        if p.open_t < 1.0 {
-            ui.clip_since(marks, p.glass);
-        }
-        action
-    }
-
-    fn panel_body(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, focused: bool) -> Option<Action> {
         let (size, small, pad) = (ui.px(15.0), ui.px(13.0), ui.px(14.0));
         let line = (size * LINE).round();
         let agent = p.aim.as_deref().and_then(|id| v.store.get(id));
@@ -1651,7 +1639,7 @@ impl Shell {
         let resumes = blocked.is_none() && !waits && agent.is_some_and(|a| !(v.live)(&a.id));
         let lines = if blocked.is_some() { 1 } else { ui.inputs[p.input].lines().min(PROMPT_LINES) };
         let motion = ui.motion_dt();
-        p.open_t = (p.open_t + if p.closing { -motion / FOLD_SECS } else { motion / GROW_SECS }).clamp(0.0, 1.0);
+        ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 22.0 } else { 14.0 }, motion);
         p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / FOLD_SECS).clamp(0.0, 1.0);
         p.tab_pos = p.tab_glide.toward(p.tab as f32, motion);
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(40.0));
@@ -1685,22 +1673,18 @@ impl Shell {
             at = (home + p.offset).min(ui.size - Vec2::new(w, height)).max(Vec2::ZERO).round();
             p.offset = at - home;
         }
-        let rect = Rect::new(at.x, at.y, w, height);
+        let settle = 1.0 - p.open_t;
+        let rect = Rect::new(at.x, (at.y - ui.px(14.0) * settle).round().max(0.0), w, height);
         p.rect = rect;
         let input_y = rect.y + above;
-        let k = (if p.closing { 1.0 - bezier(EASE, 1.0 - p.open_t) } else { bezier(SPRING, p.open_t) }).clamp(0.0, 1.0);
-        let pill = Vec2::new(w.min(ui.px(PILL.0)), height.min(ui.px(PILL.1)));
-        let mix = |from: f32, to: f32| (from + (to - from) * k).round();
-        p.glass = Rect::new(mix(rect.x + (w - pill.x) * 0.5, rect.x), mix(rect.y + height - pill.y, rect.y), mix(pill.x, w), mix(pill.y, height));
-        let (glass, radius) = (p.glass, pill.y * 0.5 + (ui.px(12.0) - pill.y * 0.5) * k);
-        let opacity = (if p.closing { (p.open_t - 0.5) * 2.0 } else { (p.open_t - 0.3) / 0.6 }).clamp(0.0, 1.0);
-        ui.panel(glass, radius, (p.open_t * 6.0).min(1.0));
-        ui.hits.push(rect);
+        let inset = (w * 0.02 * settle).round();
+        let glass = Rect { x: rect.x + inset, w: w - inset * 2.0, ..rect };
+        ui.panel(glass, ui.px(12.0), p.open_t);
         ease(&mut p.beam, agent.is_some_and(|a| a.status == crate::agents::Status::Working) as u8 as f32, 6.0, motion);
         if p.beam > 0.01 {
-            ui.beam(glass, radius, p.beam * opacity);
+            ui.beam(glass, ui.px(12.0), p.beam * p.open_t);
         }
-        ui.alpha = opacity;
+        ui.alpha = p.open_t;
 
         let (x, inner_w) = (rect.x + pad, rect.w - pad * 2.0);
         let mut action = None;
@@ -1883,7 +1867,7 @@ impl Shell {
                 }
                 let view = Rect::new(x, y + tabs, inner_w, (history - tabs - ui.px(6.0)).max(0.0));
                 let slide = p.tab_glide.left();
-                ui.alpha = opacity * (1.0 - slide.abs().min(1.0));
+                ui.alpha = p.open_t * (1.0 - slide.abs().min(1.0));
                 if p.tab == 3 {
                     let reviewing = self.review.as_ref().is_some_and(|r| a.pending_permission.as_ref().is_some_and(|q| q.request_id == r.request));
                     let source = p.diff_source.clone();
@@ -1967,7 +1951,7 @@ impl Shell {
                         self.rewind_menu = Some((a.id.clone(), at, button, Menu::default()));
                     }
                 }
-                ui.alpha = opacity;
+                ui.alpha = p.open_t;
                 y += history;
             }
             if let Some(q) = a.pending_permission.as_ref().filter(|q| ask::is_card(q)) {
