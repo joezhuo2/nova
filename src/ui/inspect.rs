@@ -686,7 +686,8 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
 
 pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, selected: Option<&str>, scroll: &mut Scroll, card: Rect) -> Option<Option<String>> {
     let (size, pad) = (ui.px(12.5), ui.px(8.0));
-    let lh = (size * LINE).round() + ui.px(6.0);
+    let tall = (size * LINE).round() + ui.px(6.0);
+    let lh = tall.max(ui.px(28.0));
     ui.fill(card, ui.px(8.0), BUBBLE);
     let view = Rect::new(card.x + pad, card.y + pad, card.w - pad * 2.0, (card.h - pad * 2.0).max(0.0));
     let mut paths: Vec<&str> = files.iter().map(|f| f.0).collect();
@@ -720,7 +721,7 @@ pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, selected
         }
         let chosen = *path == selected;
         if chosen || ui.hovered(shown) {
-            ui.fill(shown, ui.px(6.0), HOVER);
+            ui.fill(Rect { y: r.y + ((lh - tall) * 0.5).round(), h: tall, ..r }.intersect(&view), ui.px(6.0), HOVER);
         }
         ui.text_in(label, at, size, if chosen { TEXT } else { DIM }, Font::Text, Some(shown));
         let node = ui.access.len();
@@ -809,7 +810,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 let head = if shown { "Thinking" } else { "Thinking…" };
                 let (line, label) = (ui.wrapped_height(head, size, 0.0), ui.measure(head, size, Font::Text));
                 let chevron = Rect::new(x + indent + label + ui.px(4.0), y, ui.px(14.0), line);
-                let button = Rect::new(x + indent, y, chevron.x + chevron.w - x - indent, line).intersect(&view);
+                let button = ui.reach(Rect::new(x + indent, y, chevron.x + chevron.w - x - indent, line)).intersect(&view);
                 let tone = if ui.hovered(button) { TEXT } else { DIM };
                 ui.text(head, Vec2::new(x + indent, y), size, tone, Font::Text, Some(view));
                 ui.morph(&format!("thinking:{k}"), (CHEVRON_DOWN, tone), (CHEVRON_UP, tone), shown, chevron, ui.px(10.0));

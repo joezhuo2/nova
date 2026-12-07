@@ -102,12 +102,13 @@ impl Sessions {
         let cw = ui.measure(label, small, Font::Text) + ui.px(16.0);
         let chip = Rect::new(head.x + head.w - cw, head.y + ui.px(4.0), cw, row - ui.px(8.0));
         ui.fill(chip, ui.px(6.0), KEY);
-        if ui.button(chip) {
+        ui.button(chip);
+        if ui.clicked(ui.reach(chip)) {
             self.sort = (self.sort + 1) % SORTS.len();
         }
         ui.text_in(label, Rect { x: chip.x + ui.px(8.0), ..chip }, small, TEXT, Font::Text, Some(inner));
-        ui.hint(chip, "Click to change the order");
-        ui.describe("sessions-sort", Role::Button, format!("Sorted by {label}"), chip);
+        ui.hint(ui.reach(chip), "Click to change the order");
+        ui.describe("sessions-sort", Role::Button, format!("Sorted by {label}"), ui.reach(chip));
 
         let field = Rect::new(inner.x, head.y + row + ui.px(4.0), inner.w, row);
         ui.fill(field, ui.px(7.0), if self.searching { HOVER } else { KEY });

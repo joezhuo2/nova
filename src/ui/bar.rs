@@ -590,12 +590,13 @@ fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect, key: &str
     let mut picked = None;
     for (i, (span, name)) in spans.into_iter().zip(names).enumerate() {
         let r = span.intersect(&view);
-        if ui.clicked(r) && i != at {
+        let hit = ui.reach(span);
+        if ui.clicked(hit) && i != at {
             picked = Some(i);
         }
         let near = (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0);
         let node = ui.access.len();
-        ui.describe(format!("{key}:{name}"), Role::Tab, tips[i].clone(), r);
+        ui.describe(format!("{key}:{name}"), Role::Tab, tips[i].clone(), hit);
         ui.access[node].value = (i == at).then(|| "selected".into());
         ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, size, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(view));
     }
@@ -1309,7 +1310,8 @@ impl Shell {
             let tail = Rect { x: at.x + at.w - sw, w: sw, ..at };
             ui.text_in(&side, tail, small, DIM, Font::Text, Some(tail.intersect(&shown)));
             ui.describe(format!("task:{}", t.id), Role::Button, format!("{}, from {owner}, running {elapsed}", t.description), shown);
-            if ui.button(kill) {
+            ui.button(kill);
+            if ui.clicked(ui.reach(kill)) {
                 action = Some(Action::StopTask(a.id.clone(), t.id.clone()));
             } else if ui.clicked(shown) {
                 p.task = Some((a.id.clone(), t.id.clone()));
@@ -1317,8 +1319,8 @@ impl Shell {
             }
             let w = ui.measure(CROSS, small, Font::Icon);
             ui.text_in(CROSS, Rect { x: kill.x + (kill.w - w) * 0.5, ..kill }, small, DIM, Font::Icon, Some(shown));
-            ui.hint(kill, "Stop this task");
-            ui.describe(format!("stop-task:{}", t.id), Role::Button, format!("Stop {}", t.description), kill);
+            ui.hint(ui.reach(kill), "Stop this task");
+            ui.describe(format!("stop-task:{}", t.id), Role::Button, format!("Stop {}", t.description), ui.reach(kill));
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, list);
         let Some((agent, task)) = p.task.clone() else { return action };
@@ -1500,7 +1502,8 @@ impl Shell {
             }
             ui.fill(r, ui.px(6.0), super::KEY);
             let open = self.diff_menu.as_ref().is_some_and(|m| m.aim == a.id && m.chip == *chip && !m.menu.closing);
-            if ui.button(r) {
+            ui.button(r);
+            if ui.clicked(ui.reach(r)) {
                 match &mut self.diff_menu {
                     Some(m) if open => m.menu.closing = true,
                     _ => {
@@ -1516,7 +1519,7 @@ impl Shell {
                 ui.hint(r, tip);
             }
             let node = ui.access.len();
-            ui.describe(format!("diff-chip:{i}"), Role::ComboBox, *tip, r);
+            ui.describe(format!("diff-chip:{i}"), Role::ComboBox, *tip, ui.reach(r));
             ui.access[node].value = Some(label.clone());
         }
     }
@@ -2046,12 +2049,13 @@ impl Shell {
                 ui.fill(pill.intersect(&area), ui.px(7.0), FROST);
                 for (i, (span, name)) in spans.into_iter().zip(inspect::TABS).enumerate() {
                     let r = span.intersect(&area);
+                    let hit = Rect { h: span.h.max(ui.px(28.0)), ..span }.intersect(&area);
                     let near = (1.0 - (p.tab_pos - i as f32).abs()).clamp(0.0, 1.0);
-                    if ui.clicked(r) && i != p.tab {
+                    if ui.clicked(hit) && i != p.tab {
                         (p.tab, p.scroll) = (i, Scroll::default());
                     }
                     let node = ui.access.len();
-                    ui.describe(format!("tab:{i}"), Role::Tab, format!("{name}, {}", self.config.key(TAB_KEYS[i])), r);
+                    ui.describe(format!("tab:{i}"), Role::Tab, format!("{name}, {}", self.config.key(TAB_KEYS[i])), hit);
                     ui.access[node].value = (i == p.tab).then(|| "selected".into());
                     ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, small, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(area));
                 }

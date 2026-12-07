@@ -491,6 +491,11 @@ impl Ui {
         self.input.cursor.is_some_and(|p| rect.contains(p))
     }
 
+    pub fn reach(&self, rect: Rect) -> Rect {
+        let h = rect.h.max(self.px(28.0));
+        Rect { y: rect.y - ((h - rect.h) * 0.5).round(), h, ..rect }
+    }
+
     pub fn clicked(&self, rect: Rect) -> bool {
         self.input.pressed && self.hovered(rect)
     }
