@@ -102,6 +102,7 @@ pub enum Action {
     Export(String, String),
     ChooseFolder,
     AddDir,
+    Slash(Option<String>, String, String),
     Minimize,
     Maximize,
     Close,
@@ -257,7 +258,9 @@ fn usage_color(window: Option<Window>) -> [u8; 4] {
 fn matches(commands: &[(String, String)], text: &str) -> Vec<String> {
     let Some(q) = text.strip_prefix('/').filter(|q| !q.contains(char::is_whitespace)) else { return Vec::new() };
     let hit = |name: &str| name != q && (name.starts_with(q) || name.rsplit(':').next().is_some_and(|short| short.starts_with(q)));
-    commands.iter().filter(|c| hit(&c.0)).map(|(name, about)| format!("/{name}\t{about}")).collect()
+    let native = crate::agents::slash::NATIVE.iter().copied();
+    let theirs = commands.iter().map(|(n, about)| (n.as_str(), about.as_str())).filter(|c| !crate::agents::slash::NATIVE.iter().any(|n| n.0 == c.0));
+    native.chain(theirs).filter(|c| hit(c.0)).map(|(name, about)| format!("/{name}\t{about}")).collect()
 }
 
 fn walk(root: &Path) -> Vec<String> {
@@ -462,7 +465,7 @@ impl Shell {
         }
     }
 
-    fn toggle_settings(&mut self, ui: &mut Ui) {
+    pub fn toggle_settings(&mut self, ui: &mut Ui) {
         if let Some(p) = self.panels.last_mut().filter(|p| p.settings && self.open) {
             (p.closing, self.open) = (true, false);
         } else {
@@ -1236,6 +1239,12 @@ impl Shell {
                         Ok(()) => format!("Added to {}", file.display()),
                         Err(e) => format!("Could not add to CLAUDE.md: {e}"),
                     });
+                } else if let Some((name, args)) = crate::agents::slash::native(&prompt) {
+                    ui.set_input(p.input, "");
+                    if agent.is_none() {
+                        (p.closing, self.open) = (true, false);
+                    }
+                    action = Some(Action::Slash(agent.map(|a| a.id.clone()), name.into(), args.into()));
                 } else if let Some(command) = run {
                     ui.set_input(p.input, "");
                     let (done, target, command, dir) = (self.shelled.clone(), agent.map(|a| a.id.clone()), command.to_string(), folder.clone());
@@ -1730,13 +1739,16 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config::default());
         shell.latest_commands = vec![("clear".into(), "Clear the chat".into()), ("review".into(), String::new())];
         shell.open_prompt(&mut ui, "/");
-        assert!(frame(&mut ui, &mut shell, vec![Key::Text("cl".into())]).is_none());
+        assert!(frame(&mut ui, &mut shell, vec![Key::Text("rev".into())]).is_none());
         assert!(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Tab)]).is_none());
-        assert_eq!(ui.inputs[shell.top().input].text(), "/clear ");
+        assert_eq!(ui.inputs[shell.top().input].text(), "/review ");
         assert!(frame(&mut ui, &mut shell, vec![Key::Text("now".into())]).is_none());
         let action = frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
-        assert!(matches!(action, Some(Action::Launch(p)) if p == "/clear now"));
+        assert!(matches!(action, Some(Action::Launch(p)) if p == "/review now"));
         assert!(!shell.prompt_open());
+        shell.open_prompt(&mut ui, "/mcp disable context7");
+        let action = frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(matches!(action, Some(Action::Slash(None, name, args)) if name == "mcp" && args == "disable context7"), "Nova answers its own commands");
     }
 
     #[test]
@@ -1860,9 +1872,10 @@ mod tests {
     #[test]
     fn slash_completion_matches_prefix_until_a_space() {
         let commands = ["clear", "compact", "review", "superpowers:brainstorming"].map(|c| (c.to_string(), format!("about {c}")));
-        assert_eq!(matches(&commands, "/c"), ["/clear\tabout clear", "/compact\tabout compact"]);
+        assert_eq!(matches(&commands, "/co"), ["/context\tShow what fills the context window", "/cost\tShow this session's cost and time", "/config\tOpen Settings", "/compact\tabout compact"], "Nova's own commands come first");
+        assert_eq!(matches(&commands, "/cle"), ["/clear\tStart a new agent in this folder"], "and replace the CLI's");
         assert_eq!(matches(&commands, "/brain"), ["/superpowers:brainstorming\tabout superpowers:brainstorming"], "plugin commands match after their colon");
-        assert_eq!(matches(&commands, "/").len(), 4);
+        assert_eq!(matches(&commands, "/").len(), 3 + crate::agents::slash::NATIVE.len());
         assert!(matches(&commands, "/clear").is_empty());
         assert!(matches(&commands, "/c x").is_empty());
         assert!(matches(&commands, "hello").is_empty());

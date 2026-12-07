@@ -1,0 +1,142 @@
+use serde_json::{Value, json};
+
+/// Commands Nova answers itself, because the CLI only runs them in its interactive terminal.
+pub const NATIVE: [(&str, &str); 14] = [
+    ("clear", "Start a new agent in this folder"),
+    ("context", "Show what fills the context window"),
+    ("status", "Show the session, account and environment"),
+    ("cost", "Show this session's cost and time"),
+    ("mcp", "Show MCP servers; /mcp enable NAME or /mcp disable NAME"),
+    ("permissions", "Show the permission rules"),
+    ("hooks", "Show the hooks for each event"),
+    ("memory", "Open this folder's CLAUDE.md"),
+    ("agents", "Open the subagent definitions folder"),
+    ("config", "Open Settings"),
+    ("add-dir", "Give new agents another folder"),
+    ("export", "Save the transcript to Downloads"),
+    ("login", "Sign in to Claude in a terminal"),
+    ("doctor", "Check the Claude Code install in a terminal"),
+];
+
+pub fn native(prompt: &str) -> Option<(&str, &str)> {
+    let rest = prompt.strip_prefix('/')?;
+    let (name, args) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(n, a)| (n, a.trim()));
+    NATIVE.iter().any(|c| c.0 == name).then_some((name, args))
+}
+
+/// The control request that answers `name`, for the commands that ask the running session.
+pub fn request(name: &str, args: &str) -> Option<Value> {
+    Some(match (name, args.split_once(' ')) {
+        ("context", _) => json!({"subtype": "get_context_usage"}),
+        ("status", _) => json!({"subtype": "get_status"}),
+        ("cost", _) => json!({"subtype": "get_session_cost"}),
+        ("mcp", Some((on @ ("enable" | "disable"), server))) => json!({"subtype": "mcp_toggle", "serverName": server.trim(), "enabled": on == "enable"}),
+        ("mcp", _) => json!({"subtype": "mcp_status"}),
+        ("permissions", _) => json!({"subtype": "list_permission_rules"}),
+        ("hooks", _) => json!({"subtype": "get_hooks_listing"}),
+        _ => return None,
+    })
+}
+
+fn tokens(n: f64) -> String {
+    match n {
+        n if n >= 1_000_000.0 => format!("{:.1}M", n / 1_000_000.0),
+        n if n >= 1_000.0 => format!("{:.1}k", n / 1_000.0),
+        n => format!("{n:.0}"),
+    }
+}
+
+/// A chat note from the answer to the request for `name`.
+pub fn note(name: &str, args: &str, reply: &Value) -> String {
+    let r = &reply["response"];
+    if reply["subtype"] == "error" {
+        return format!("**/{name} failed:** {}", reply["error"].as_str().unwrap_or("no reason given"));
+    }
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    match name {
+        "context" => {
+            let (used, max) = (r["totalTokens"].as_f64().unwrap_or(0.0), r["maxTokens"].as_f64().unwrap_or(0.0));
+            let cats: Vec<&Value> = r["categories"].as_array().into_iter().flatten().filter(|c| c["kind"] != "free" && c["tokens"].as_f64().unwrap_or(0.0) > 0.0).collect();
+            let top = cats.iter().filter_map(|c| c["tokens"].as_f64()).fold(1.0, f64::max);
+            let width = cats.iter().map(|c| text(&c["name"]).chars().count()).max().unwrap_or(0);
+            let rows: Vec<String> = cats
+                .iter()
+                .map(|c| {
+                    let n = c["tokens"].as_f64().unwrap_or(0.0);
+                    let bar = "█".repeat(((n / top) * 24.0).round().max(1.0) as usize);
+                    let tag = if c["kind"] == "used" { "" } else { " (not in use)" };
+                    format!("{:<width$}  {bar} {}{tag}", text(&c["name"]), tokens(n))
+                })
+                .collect();
+            format!("**Context:** {} of {} tokens ({}%)\n```\n{}\n```", tokens(used), tokens(max), r["percentage"].as_f64().unwrap_or(0.0).round(), rows.join("\n"))
+        }
+        "status" => r["sections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|s| {
+                let rows: Vec<String> = s["rows"].as_array().into_iter().flatten().map(|row| match row["label"].as_str() {
+                    Some(label) => format!("- {label}: {}", text(&row["value"])),
+                    None => format!("- {}", text(&row["value"])),
+                }).collect();
+                format!("**{}**\n{}", text(&s["title"]), rows.join("\n"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        "cost" => format!("**Cost**\n```\n{}\n```", text(&r["text"])),
+        "mcp" if request(name, args).is_some_and(|q| q["subtype"] == "mcp_toggle") => format!("**MCP:** {args}d"),
+        "mcp" => {
+            let rows: Vec<String> = r["mcpServers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|s| {
+                    let tools = s["tools"].as_array().map_or(String::new(), |t| format!(", {} tools", t.len()));
+                    format!("- `{}`: {}{tools}", text(&s["name"]), text(&s["status"]))
+                })
+                .collect();
+            format!("**MCP servers**\n{}\n\n`/mcp enable NAME` or `/mcp disable NAME` turns one on or off.", rows.join("\n"))
+        }
+        "permissions" => {
+            let rows: Vec<String> = r["state"]["rules"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|rule| format!("- {} `{}` ({})", text(&rule["behavior"]), text(&rule["rule"]), text(&rule["source"])))
+                .collect();
+            if rows.is_empty() { "**Permission rules:** none".into() } else { format!("**Permission rules**\n{}", rows.join("\n")) }
+        }
+        "hooks" => {
+            let rows: Vec<String> = r["events"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["hookCount"].as_u64().unwrap_or(0) > 0)
+                .map(|e| format!("- {}: {} ({})", text(&e["name"]), e["hookCount"], text(&e["summary"]).to_lowercase()))
+                .collect();
+            if rows.is_empty() { "**Hooks:** none".into() } else { format!("**Hooks**\n{}", rows.join("\n")) }
+        }
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_commands_parse_and_become_notes() {
+        assert_eq!(native("/mcp disable context7"), Some(("mcp", "disable context7")));
+        assert_eq!(native("/compact keep the plan"), None, "the CLI runs /compact itself");
+        assert_eq!(request("mcp", "disable context7").unwrap()["enabled"], false);
+        assert!(request("memory", "").is_none());
+        let reply = json!({"subtype": "success", "response": {"totalTokens": 30883, "maxTokens": 1000000, "percentage": 3, "categories": [
+            {"name": "System prompt", "tokens": 2681, "kind": "used"}, {"name": "Messages", "tokens": 5223, "kind": "used"}, {"name": "Free space", "tokens": 936117, "kind": "free"}
+        ]}});
+        let context = note("context", "", &reply);
+        assert!(context.starts_with("**Context:** 30.9k of 1.0M tokens (3%)"), "{context}");
+        assert!(context.contains("Messages       ████████████████████████ 5.2k") && !context.contains("Free space"), "{context}");
+        let failed = note("status", "", &json!({"subtype": "error", "error": "no session"}));
+        assert_eq!(failed, "**/status failed:** no session");
+    }
+}

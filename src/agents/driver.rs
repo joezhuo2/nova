@@ -112,9 +112,14 @@ impl Driver {
     }
 
     fn control(&mut self, request: Value) -> io::Result<()> {
+        self.ask(request).map(drop)
+    }
+
+    pub fn ask(&mut self, request: Value) -> io::Result<String> {
         self.requests += 1;
         let request_id = format!("nova-{}", self.requests);
-        self.send(json!({"type": "control_request", "request_id": request_id, "request": request}))
+        self.send(json!({"type": "control_request", "request_id": request_id, "request": request}))?;
+        Ok(request_id)
     }
 
     pub fn prompt(&mut self, text: &str) -> io::Result<()> {

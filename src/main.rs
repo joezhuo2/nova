@@ -176,6 +176,7 @@ struct State {
     watcher: Option<Watcher>,
     polled: Option<Instant>,
     usage_asked: Option<Instant>,
+    asked: HashMap<(String, String), (String, String, String)>,
     lines: (Sender<Line>, Receiver<Line>),
     proxy: EventLoopProxy<UserEvent>,
     access: accesskit_winit::Adapter,
@@ -726,6 +727,13 @@ impl State {
             if let (Some(list), Some(agent)) = (agents::parse::commands(&line), self.store.get(&id)) {
                 self.learn_commands(agent.folder.clone(), list);
             }
+            if line["type"] == "control_response" {
+                let reply = &line["response"];
+                if let Some((agent, name, args)) = reply["request_id"].as_str().and_then(|r| self.asked.remove(&(id.clone(), r.to_string()))) {
+                    let text = agents::slash::note(&name, &args, reply);
+                    self.store.apply(&agent, AgentEvent::Text(Message { user: false, text, thinking: false }));
+                }
+            }
             let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
             self.store.apply_line(&id, &line);
             if turned && self.usage_asked.is_none_or(|t| t.elapsed() >= USAGE_EVERY) {
@@ -742,6 +750,108 @@ impl State {
         self.scene.sync(&self.store);
         self.alert();
         self.window.request_redraw();
+    }
+
+    fn act(&mut self, action: Option<Action>) {
+        match action {
+            Some(Action::Launch(prompt)) => self.launch(&prompt),
+            Some(Action::Send(id, text)) => self.send(&id, &text),
+            Some(Action::Answer(id, allow, input)) => self.answer(&id, allow, input),
+            Some(Action::Change(id, what, value)) => self.change(&id, what, &value),
+            Some(Action::Tray(e)) => _ = self.tray_event(e),
+            Some(Action::Respond(id, response)) => self.respond(&id, response),
+            Some(Action::Stop(id)) => self.stop(&id),
+            Some(Action::Export(id, title)) => {
+                let home = std::env::home_dir().unwrap_or_default();
+                let saved = agents::export::save(&home, &id, &title);
+                self.shell.exported = Some((id, saved.is_ok(), self.ui.time));
+                self.shell.notice_ok = saved.is_ok();
+                self.shell.notice = Some(match saved {
+                    Ok(path) => format!("Saved the transcript to {}", path.display()),
+                    Err(e) => format!("Could not export: {e}"),
+                });
+            }
+            Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
+            Some(Action::ChooseFolder) => self.choose_folder(),
+            Some(Action::AddDir) => {
+                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+                    let c = &mut self.shell.config;
+                    if !c.add_dirs.contains(&dir) {
+                        c.add_dirs.push(dir);
+                        c.save();
+                    }
+                }
+                (self.ui.input.down, self.dragging) = (false, false);
+            }
+            Some(Action::Minimize) => self.window.set_minimized(true),
+            Some(Action::Maximize) => self.window.set_maximized(!self.window.is_maximized()),
+            Some(Action::Close) => self.hide(),
+            None => {}
+        }
+    }
+
+    fn slash(&mut self, agent: Option<String>, name: &str, args: &str) {
+        let a = agent.as_deref().and_then(|id| self.store.get(id));
+        let folder = a.map(|a| a.folder.clone()).or_else(|| self.shell.config.folder.clone()).unwrap_or_else(|| config::scratch_dir().unwrap_or_default());
+        let open = |path: &std::path::Path| _ = std::process::Command::new("explorer").arg(path).spawn();
+        let notice = |s: &mut Shell, ok: bool, text: String| (s.notice_ok, s.notice) = (ok, Some(text));
+        match name {
+            "config" => self.shell.toggle_settings(&mut self.ui),
+            "clear" => {
+                self.shell.config.set_folder(Some(folder));
+                self.shell.config.save();
+                self.shell.open_prompt(&mut self.ui, "");
+            }
+            "add-dir" if args.is_empty() => self.act(Some(Action::AddDir)),
+            "add-dir" => {
+                let dir = PathBuf::from(args.trim_matches('"'));
+                if !dir.is_dir() {
+                    return notice(&mut self.shell, false, format!("{} is not a folder", dir.display()));
+                }
+                if !self.shell.config.add_dirs.contains(&dir) {
+                    self.shell.config.add_dirs.push(dir.clone());
+                    self.shell.config.save();
+                }
+                notice(&mut self.shell, true, format!("New agents can use {}", dir.display()));
+            }
+            "memory" => {
+                let file = folder.join("CLAUDE.md");
+                if !file.exists() {
+                    _ = std::fs::write(&file, "");
+                }
+                open(&file);
+            }
+            "agents" => {
+                let dir = std::env::home_dir().unwrap_or_default().join(".claude").join("agents");
+                _ = std::fs::create_dir_all(&dir);
+                open(&dir);
+            }
+            "export" => match a {
+                Some(a) => self.act(Some(Action::Export(a.id.clone(), a.title.clone()))),
+                None => notice(&mut self.shell, false, "Open a chat to export it".into()),
+            },
+            "login" | "doctor" => {
+                let run = if name == "login" { "claude /login" } else { "claude doctor" };
+                let started = std::process::Command::new("cmd").args(["/C", "start", "", "cmd", "/K", run]).current_dir(&folder).spawn();
+                if let Err(e) = started {
+                    notice(&mut self.shell, false, format!("Could not open a terminal: {e}"));
+                }
+            }
+            _ => {
+                let Some(request) = agents::slash::request(name, args) else { return };
+                let Some(id) = agent.filter(|id| self.store.get(id).is_some()) else {
+                    return notice(&mut self.shell, false, format!("Open a chat with a running agent to use /{name}"));
+                };
+                let root = root_of(&self.store, &id).to_string();
+                match self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.ask(request)) {
+                    Some(Ok(request_id)) => {
+                        self.asked.insert((root, request_id), (id, name.into(), args.into()));
+                    }
+                    Some(Err(e)) => notice(&mut self.shell, false, format!("Could not ask the agent: {e}")),
+                    None => notice(&mut self.shell, false, format!("/{name} needs a running Nova agent; send a message to resume this one first")),
+                }
+            }
+        }
     }
 
     fn choose_folder(&mut self) {
@@ -986,40 +1096,8 @@ impl State {
             folders,
             maximized: self.window.is_maximized(),
         };
-        match self.shell.build(&mut self.ui, view) {
-            Some(Action::Launch(prompt)) => self.launch(&prompt),
-            Some(Action::Send(id, text)) => self.send(&id, &text),
-            Some(Action::Answer(id, allow, input)) => self.answer(&id, allow, input),
-            Some(Action::Change(id, what, value)) => self.change(&id, what, &value),
-            Some(Action::Tray(e)) => _ = self.tray_event(e),
-            Some(Action::Respond(id, response)) => self.respond(&id, response),
-            Some(Action::Stop(id)) => self.stop(&id),
-            Some(Action::Export(id, title)) => {
-                let home = std::env::home_dir().unwrap_or_default();
-                let saved = agents::export::save(&home, &id, &title);
-                self.shell.exported = Some((id, saved.is_ok(), self.ui.time));
-                self.shell.notice_ok = saved.is_ok();
-                self.shell.notice = Some(match saved {
-                    Ok(path) => format!("Saved the transcript to {}", path.display()),
-                    Err(e) => format!("Could not export: {e}"),
-                });
-            }
-            Some(Action::ChooseFolder) => self.choose_folder(),
-            Some(Action::AddDir) => {
-                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
-                    let c = &mut self.shell.config;
-                    if !c.add_dirs.contains(&dir) {
-                        c.add_dirs.push(dir);
-                        c.save();
-                    }
-                }
-                (self.ui.input.down, self.dragging) = (false, false);
-            }
-            Some(Action::Minimize) => self.window.set_minimized(true),
-            Some(Action::Maximize) => self.window.set_maximized(!self.window.is_maximized()),
-            Some(Action::Close) => self.hide(),
-            None => {}
-        }
+        let action = self.shell.build(&mut self.ui, view);
+        self.act(action);
         if let Some(folder) = self.shell.want.take() {
             self.probe(folder);
         }
@@ -1113,6 +1191,7 @@ impl ApplicationHandler<UserEvent> for App {
             watcher: (self.args.strands == 0 && !self.args.demo).then(|| Watcher::background(std::env::home_dir().expect("home directory").join(".claude"))),
             polled: None,
             usage_asked: None,
+            asked: HashMap::new(),
             lines: channel(),
             proxy: self.proxy.clone(),
             access,
