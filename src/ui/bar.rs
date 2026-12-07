@@ -333,6 +333,7 @@ struct Panel {
     /// The settings row whose number is being typed.
     typing: Option<usize>,
     row: Option<usize>,
+    menu: Option<(usize, Rect, Menu)>,
 }
 
 impl Panel {
@@ -3403,7 +3404,8 @@ impl Shell {
         }
         lines.push(Line::Open);
         let usable = |l: &Line| !matches!(l, Line::Error | Line::Head(_));
-        let keyed = focused && p.adding.is_none();
+        let busy = p.menu.as_ref().filter(|m| !m.2.closing).map(|m| m.0);
+        let keyed = focused && p.adding.is_none() && busy.is_none();
         let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
         if step != 0 {
             let mut i = p.row.filter(|r| *r < lines.len()).map_or(if step > 0 { -1 } else { lines.len() as i32 }, |r| r as i32);
@@ -3435,10 +3437,12 @@ impl Shell {
             }
         }
         let chip = |ui: &mut Ui, value: &str, label: Rect, r: Rect| {
-            let cw = ui.measure(value, small, Font::Text) + ui.px(16.0);
+            let cw = ui.measure(value, small, Font::Text) + ui.px(32.0);
             let key = Rect::new(label.x + label.w - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
             ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
-            ui.text_in(value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+            ui.text_in(value, Rect { x: key.x + ui.px(9.0), ..key }, small, TEXT, Font::Text, Some(view));
+            ui.text_in(CHEVRON_DOWN, Rect { x: key.x + key.w - ui.px(19.0), y: key.y + ui.px(1.0), ..key }, ui.px(10.0), DIM, Font::Icon, Some(view));
+            key
         };
         let name_of = |list: &Choices, id: &str| label(list, id);
         let y0 = ui.scroll_top(&mut p.scroll, view, lines.len() as f32 * row + inset);
@@ -3450,12 +3454,13 @@ impl Shell {
             }
             let label = Rect { x: r.x + inset, w: r.w - inset * 2.0, ..r };
             let typing = matches!(line, Line::Add(k) if p.adding == Some(k));
-            let hit = usable(&line) && !typing && ui.clicked(shown);
+            let free = busy.is_none_or(|c| line == Line::Choice(c));
+            let hit = usable(&line) && !typing && free && ui.clicked(shown);
             let picked = hit || (activate && p.row == Some(i));
             if hit {
                 p.row = None;
             }
-            if usable(&line) && (typing || ui.hovered(shown)) {
+            if usable(&line) && (typing || (free && ui.hovered(shown))) {
                 ui.fill(shown, ui.px(7.0), HOVER);
             }
             let key = format!("claude:{i}");
@@ -3472,18 +3477,22 @@ impl Shell {
                     let now = doc.as_ref().and_then(|v| cs::get(v, keys)).map(str::to_string);
                     let value = now.as_deref().map_or("Not set".to_string(), |id| name_of(list, id));
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
-                    chip(ui, &value, label, r);
-                    ui.hint(shown, "Click for the next choice");
-                    ui.describe(key, Role::Button, name, shown);
+                    let anchor = chip(ui, &value, label, r);
+                    let open = busy == Some(c);
+                    if !open {
+                        ui.hint(shown, "Click to choose");
+                    }
+                    ui.describe(key, Role::ComboBox, name, shown);
                     ui.access[node].value = Some(value.clone());
-                    if let Some(v) = doc.as_mut().filter(|_| picked) {
-                        let at = now.as_deref().and_then(|id| list.iter().position(|c| c.1 == id));
-                        let next = match at {
-                            None => Some(0),
-                            Some(i) => Some(i + 1).filter(|n| *n < list.len()),
-                        };
-                        cs::set(v, keys, next.map(|n| list[n].1.into()));
-                        changed = true;
+                    if let Some(m) = p.menu.as_mut().filter(|m| m.0 == c) {
+                        m.1 = anchor;
+                    }
+                    if picked {
+                        let sel = now.as_deref().and_then(|id| list.iter().position(|x| x.1 == id)).map_or(0, |at| at + 1);
+                        match &mut p.menu {
+                            Some(m) if open => m.2.closing = true,
+                            _ => p.menu = Some((c, anchor, Menu { sel, right: true, ..Menu::default() })),
+                        }
                     }
                 }
                 Line::Head(k) => {
@@ -3496,15 +3505,28 @@ impl Shell {
                         Some((name, _)) => format!("{name}=••••••"),
                         None => entry.clone(),
                     };
+                    let asked = format!("{}:{entry}", path.display());
+                    let confirm = k == 3 && self.removing.as_ref().is_some_and(|(n, t)| *n == asked && ui.time - t < CONFIRM_SECS);
                     let fitted = ui.fit(&text, size, Font::Mono, label.w - ui.px(24.0));
-                    ui.text_in(&fitted, label, size, TEXT, Font::Mono, Some(view));
+                    if confirm {
+                        let name = entry.split('=').next().unwrap_or_default();
+                        let ask = ui.fit(&format!("Click again to remove {name}"), size, Font::Text, label.w - ui.px(24.0));
+                        ui.text_in(&ask, label, size, RED, Font::Text, Some(view));
+                    } else {
+                        ui.text_in(&fitted, label, size, TEXT, Font::Mono, Some(view));
+                        ui.hint(shown, &if fitted == text { "Click to remove".into() } else { format!("{text}. Click to remove") });
+                    }
                     let w = ui.measure(CROSS, small, Font::Icon);
-                    ui.text_in(CROSS, Rect { x: label.x + label.w - w, ..label }, small, DIM, Font::Icon, Some(view));
-                    ui.hint(shown, &if fitted == text { "Click to remove".into() } else { format!("{text}. Click to remove") });
+                    ui.text_in(CROSS, Rect { x: label.x + label.w - w, ..label }, small, if confirm { RED } else { DIM }, Font::Icon, Some(view));
                     ui.describe(key, Role::Button, format!("Remove {} {text}", if k == 3 { "variable" } else { HEADS[k] }), shown);
-                    if let Some(v) = doc.as_mut().filter(|_| picked) {
-                        cs::remove(v, k, j);
-                        changed = true;
+                    ui.access[node].value = confirm.then(|| "press again to remove".into());
+                    match doc.as_mut().filter(|_| picked) {
+                        Some(_) if k == 3 && !confirm => self.removing = Some((asked, ui.time)),
+                        Some(v) => {
+                            cs::remove(v, k, j);
+                            (changed, self.removing) = (true, None);
+                        }
+                        None => {}
                     }
                 }
                 Line::Add(k) if typing => {
@@ -3554,6 +3576,26 @@ impl Shell {
             }
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
+        if let Some((c, anchor, mut menu)) = p.menu.take() {
+            let (_, keys, list) = choices[c];
+            let items: Vec<String> = std::iter::once("Not set").chain(list.iter().map(|x| x.0)).map(String::from).collect();
+            let widest = items.iter().map(|i| ui.measure(i, ui.px(13.0), Font::Text)).fold(0.0, f32::max);
+            match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
+                Some(i) => {
+                    menu.closing = true;
+                    let to = i.checked_sub(1).map(|n| list[n].1);
+                    if let Some(v) = doc.as_mut().filter(|v| cs::get(v, keys) != to) {
+                        cs::set(v, keys, to.map(Into::into));
+                        changed = true;
+                    }
+                }
+                None if !menu.closing && (!focused || ui.key(NamedKey::Escape) || strayed(ui, &menu, Rect::new(view.x, anchor.y - ui.px(5.0), view.w, row))) => menu.closing = true,
+                None => {}
+            }
+            if !menu.done() {
+                p.menu = Some((c, anchor, menu));
+            }
+        }
         if let Some(v) = doc.filter(|_| changed) {
             let before = p.doc.as_ref().and_then(|d| d.1.clone().ok());
             match if demo { Ok(()) } else { cs::save(&path, &v) } {
@@ -4304,7 +4346,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nova-claude-card-{}", std::process::id()));
         let file = dir.join(".claude").join("settings.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, r#"{"hooks": {}, "permissions": {"allow": ["Bash(ls)"]}}"#).unwrap();
+        std::fs::write(&file, r#"{"hooks": {}, "permissions": {"allow": ["Bash(ls)"]}, "env": {"FOO": "1"}}"#).unwrap();
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         shell.open_claude(&mut ui, Some(dir.clone()), true);
@@ -4320,7 +4362,16 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Text("Read(./.env)".into())]);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         press(&mut ui, &mut shell, "Permission mode");
-        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let read = || serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(read()["permissions"]["defaultMode"].is_null() && shell.top().menu.is_some(), "a choice opens a menu instead of stepping on");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(shell.top().menu.is_none(), "the menu closes once a choice is made");
+        press(&mut ui, &mut shell, "Remove variable FOO=1");
+        assert_eq!(read()["env"]["FOO"], "1", "the first click on a variable only asks");
+        press(&mut ui, &mut shell, "Remove variable FOO=1");
+        let saved = read();
         _ = std::fs::remove_dir_all(&dir);
         assert_eq!(saved, serde_json::json!({"hooks": {}, "permissions": {"allow": ["Bash(ls)"], "deny": ["Read(./.env)"], "defaultMode": "auto"}}));
     }
