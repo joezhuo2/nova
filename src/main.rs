@@ -1159,7 +1159,7 @@ impl State {
     }
 
     fn key(&mut self, key: Key) {
-        if self.shell.wants_keys() {
+        if self.shell.wants_keys() || (key == Key::Named(NamedKey::Escape) && self.shell.lists_sessions()) {
             return self.ui.input.keys.push(key);
         }
         let back = self.ui.input.mods.shift_key();

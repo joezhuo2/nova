@@ -192,6 +192,7 @@ pub struct Shell {
     shown: Vec<String>,
     queued: HashMap<String, String>,
     drafts: HashMap<String, String>,
+    sessions_top: bool,
     prompts: Vec<String>,
     labels: Vec<(Rect, String)>,
     drop: Option<bool>,
@@ -659,6 +660,7 @@ impl Shell {
             shown: Vec::new(),
             queued: HashMap::new(),
             drafts: HashMap::new(),
+            sessions_top: false,
             prompts: Vec::new(),
             labels: Vec::new(),
             drop: None,
@@ -691,6 +693,10 @@ impl Shell {
 
     pub fn wants_keys(&self) -> bool {
         self.open || self.usage_open || self.sessions.searching() || self.focus.is_some() || self.pick.as_ref().is_some_and(|p| !p.2.closing)
+    }
+
+    pub fn lists_sessions(&self) -> bool {
+        self.sessions.open
     }
 
     pub fn focus_bar(&mut self) {
@@ -730,7 +736,7 @@ impl Shell {
 
     fn focus_on(&mut self, ui: &mut Ui, text: &str, new: Panel) {
         self.dismiss();
-        (self.open, self.pick, self.notice, self.focus) = (true, None, None, None);
+        (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
         let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.claude && p.claude && p.folder == new.folder);
         match self.panels.iter().position(same) {
@@ -842,6 +848,9 @@ impl Shell {
     fn raise(&mut self, c: Vec2, dismiss: bool) {
         let last = self.panels.len().saturating_sub(1);
         let hit = self.panels.iter().rposition(|p| !p.closing && p.rect.contains(c));
+        if hit.is_some() {
+            self.sessions_top = false;
+        }
         if let Some(i) = hit.filter(|i| *i != last || !self.open) {
             let top = self.panels.remove(i);
             if dismiss {
@@ -937,7 +946,12 @@ impl Shell {
         self.spare.extend(gone.iter().map(|p| p.input));
         self.panels = keep;
         if let Some(c) = ui.input.cursor.filter(|_| ui.input.pressed) {
-            self.raise(c, true);
+            let under = self.panels.iter().any(|p| !p.closing && p.rect.contains(c));
+            if self.sessions.rect.is_some_and(|r| r.contains(c)) && (self.sessions_top || !under) {
+                self.sessions_top = true;
+            } else {
+                self.raise(c, true);
+            }
         }
         self.open &= self.panels.last().is_some_and(|p| !p.closing);
         if self.card_menus().iter().any(|m| !m.1.closing) && ui.key(NamedKey::Escape) {
@@ -998,15 +1012,22 @@ impl Shell {
         if shortcut(ui, self.config.key("sessions")) {
             self.sessions.toggle(ui);
         }
-        let rects: Vec<Rect> = self.panels.iter().map(|p| p.rect).collect();
-        if let Some(id) = self.sessions.build(ui, v.store, &rects) {
-            self.open_aimed(ui, id);
+        let free = self.pick.as_ref().is_none_or(|p| p.2.closing) && self.focus.is_none() && !self.usage_open;
+        if self.sessions.open && (self.sessions_top || !self.open) && free && ui.key(NamedKey::Escape) {
+            self.sessions.escape(ui);
+        }
+        if !self.sessions_top {
+            let rects: Vec<Rect> = self.panels.iter().map(|p| p.rect).collect();
+            if let Some(id) = self.sessions.build(ui, v.store, &rects) {
+                self.open_aimed(ui, id);
+            }
         }
         let tasks = v.store.agents.iter().map(|a| a.tasks.len()).sum();
         action = self.bar(ui, v.store.usage, v.now, target, v.store.signed_out, tasks).or(action);
         if let Some(p) = self.pick.as_mut().filter(|_| self.sessions.open && !listed) {
             p.2.closing = true;
         }
+        self.sessions_top |= self.sessions.open && !listed;
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
             let name = |p: &PathBuf| p.file_name().map_or(p.display().to_string(), |n| n.to_string_lossy().into_owned());
             let recent = self.config.recent.iter().map(name);
@@ -1068,10 +1089,11 @@ impl Shell {
                 self.tip_card = Some((id, anchor, t));
             }
         }
+        let over = self.sessions.rect.filter(|_| self.sessions_top);
         for i in 0..self.panels.len() {
             let mut p = std::mem::take(&mut self.panels[i]);
-            let focused = self.open && i + 1 == self.panels.len();
-            ui.cover = self.panels[i + 1..].iter().map(|q| q.rect).collect();
+            let focused = self.open && i + 1 == self.panels.len() && !(over.is_some() && self.sessions.searching());
+            ui.cover = self.panels[i + 1..].iter().map(|q| q.rect).chain(over).collect();
             let cursor = ui.input.cursor;
             if p.closing || cursor.is_some_and(|c| ui.cover.iter().any(|r| r.contains(c))) {
                 ui.input.cursor = None;
@@ -1088,6 +1110,11 @@ impl Shell {
             self.panels[i] = p;
         }
         ui.cover.clear();
+        if self.sessions_top {
+            if let Some(id) = self.sessions.build(ui, v.store, &[]) {
+                self.open_aimed(ui, id);
+            }
+        }
         let owner = self.panels.last().filter(|p| self.open && !p.closing).and_then(|p| p.aim.clone());
         self.card_menus().into_iter().filter(|m| Some(m.0) != owner.as_deref()).for_each(|m| m.1.closing = true);
         let prompted = self.prompted.lock().unwrap().take();

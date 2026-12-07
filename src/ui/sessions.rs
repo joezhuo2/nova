@@ -69,6 +69,14 @@ impl Sessions {
         ui.set_input(self.input, "");
     }
 
+    pub fn escape(&mut self, ui: &mut Ui) {
+        if ui.inputs[self.input].text().is_empty() {
+            (self.open, self.searching) = (false, false);
+        } else {
+            ui.set_input(self.input, "");
+        }
+    }
+
     /// The side list of sessions; returns the session the user opened.
     pub fn build(&mut self, ui: &mut Ui, store: &Store, panels: &[Rect]) -> Option<String> {
         let (size, small, pad, row) = (ui.px(14.0), ui.px(12.0), ui.px(12.0), ui.px(30.0));
@@ -138,13 +146,6 @@ impl Sessions {
             }
             if ui.key(NamedKey::Enter) {
                 opened = list.get(self.sel).map(|a| a.id.clone());
-            }
-            if ui.key(NamedKey::Escape) {
-                if query.is_empty() {
-                    self.searching = false;
-                } else {
-                    ui.set_input(self.input, "");
-                }
             }
             ui.input_field(self.input, text, size);
         } else {
