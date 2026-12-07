@@ -74,12 +74,25 @@ pub fn attrs(font: Font) -> Attrs<'static> {
         // shortcut: Windows 11 terminal font, the default font stands in where it is missing
         Font::Mono => "Cascadia Mono",
     }));
-    let a = if matches!(font, Font::Text | Font::Label) {
-        a.font_features(FontFeatures { features: vec![Feature { tag: FeatureTag::new(b"tnum"), value: 1 }] })
-    } else {
-        a
-    };
     if font == Font::Label { a.weight(Weight::MEDIUM) } else { a }
+}
+
+fn runs(text: &str, font: Font) -> Vec<(&str, Attrs<'static>)> {
+    let plain = attrs(font);
+    if !matches!(font, Font::Text | Font::Label) {
+        return vec![(text, plain)];
+    }
+    let tabular = plain.clone().font_features(FontFeatures { features: vec![Feature { tag: FeatureTag::new(b"tnum"), value: 1 }] });
+    let mut at = 0;
+    let digits = |c: &[u8]| c[0].is_ascii_digit();
+    text.as_bytes()
+        .chunk_by(|a, b| a.is_ascii_digit() == b.is_ascii_digit())
+        .map(|c| {
+            let run = &text[at..at + c.len()];
+            at += c.len();
+            (run, if digits(c) { tabular.clone() } else { plain.clone() })
+        })
+        .collect()
 }
 
 fn fonts() -> FontSystem {
@@ -561,7 +574,7 @@ impl Ui {
             let line = (size * LINE).round();
             let mut buffer = Buffer::new(fonts, Metrics::new(size, line));
             buffer.set_size((wrap > 0.0).then_some(wrap), None);
-            buffer.set_text(text, &attrs(font), Shaping::Advanced, None);
+            buffer.set_rich_text(runs(text, font), &attrs(font), Shaping::Advanced, None);
             buffer.shape_until_scroll(fonts, false);
             Cached { size: extent(&buffer, line), buffer, used: true }
         });
@@ -1106,3 +1119,5 @@ mod tests {
         assert!(label > text, "medium sets wider than regular: {label} vs {text}");
     }
 }
+        let (hyphen, zero) = (ui.measure("-", 100.0, Font::Text), ui.measure("0", 100.0, Font::Text));
+        assert!(hyphen < zero * 0.8, "a hyphen is not set as wide as a digit: {hyphen} vs {zero}");
