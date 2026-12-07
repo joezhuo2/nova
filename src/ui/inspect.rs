@@ -102,9 +102,10 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
     let mut placed = vec![Rect::new(0.0, 0.0, ui.size.x, ui.px(super::CAPTION))];
     let mut strands = Vec::new();
     for t in tips {
-        if t.selected {
-            let r = ui.px(9.0);
-            ui.ring(Rect::new(t.pos.x - r, t.pos.y - r, r * 2.0, r * 2.0), r);
+        let r = ui.px(9.0);
+        let ring = Rect::new(t.pos.x - r, t.pos.y - r, r * 2.0, r * 2.0);
+        if t.selected && !ui.hits.iter().any(|h| h.overlaps(&ring)) {
+            ui.ring(ring, r);
         }
         let title = short(&t.title, 32);
         let (status, working) = (status_icon(t.status), t.status == Status::Working);
