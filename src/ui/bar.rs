@@ -2747,10 +2747,11 @@ impl Shell {
                     }
                 } else if let Some(dir) = self.config.add_dirs.get(k - LAUNCH.len()).cloned() {
                     let path = dir.display().to_string();
-                    ui.text_in(&path, Rect { w: label.w - ui.px(24.0), ..label }, size, TEXT, Font::Text, Some(view));
+                    let fitted = ui.fit(&path, size, Font::Text, label.w - ui.px(24.0));
+                    ui.text_in(&fitted, label, size, TEXT, Font::Text, Some(view));
                     let w = ui.measure(CROSS, small, Font::Icon);
                     ui.text_in(CROSS, Rect { x: label.x + label.w - w, ..label }, small, DIM, Font::Icon, Some(view));
-                    ui.hint(shown, "Click to stop giving new agents this folder");
+                    ui.hint(shown, &if fitted == path { "Click to stop giving new agents this folder".into() } else { format!("{path}. Click to stop giving new agents this folder") });
                     ui.describe(item_key(i), Role::Button, format!("Remove extra folder {path}"), shown);
                     if picked {
                         self.config.add_dirs.retain(|d| *d != dir);
@@ -2955,10 +2956,11 @@ impl Shell {
                         Some((name, _)) => format!("{name}=••••••"),
                         None => entry.clone(),
                     };
-                    ui.text_in(&text, Rect { w: label.w - ui.px(24.0), ..label }, size, TEXT, Font::Mono, Some(view));
+                    let fitted = ui.fit(&text, size, Font::Mono, label.w - ui.px(24.0));
+                    ui.text_in(&fitted, label, size, TEXT, Font::Mono, Some(view));
                     let w = ui.measure(CROSS, small, Font::Icon);
                     ui.text_in(CROSS, Rect { x: label.x + label.w - w, ..label }, small, DIM, Font::Icon, Some(view));
-                    ui.hint(shown, "Click to remove");
+                    ui.hint(shown, &if fitted == text { "Click to remove".into() } else { format!("{text}. Click to remove") });
                     ui.describe(key, Role::Button, format!("Remove {} {text}", if k == 3 { "variable" } else { HEADS[k] }), shown);
                     if let Some(v) = doc.as_mut().filter(|_| picked) {
                         cs::remove(v, k, j);
