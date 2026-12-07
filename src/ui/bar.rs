@@ -602,6 +602,12 @@ fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect, key: &str
     picked
 }
 
+fn current_step(a: &Agent) -> Option<String> {
+    let todo = a.todos.iter().find(|t| t.status == "in_progress").map(|t| if t.active.is_empty() { &t.text } else { &t.active }).cloned();
+    let text = todo.or_else(|| a.steps.back().map(|s| format!("{} {}", s.tool, s.arg)))?;
+    Some(text.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty())
+}
+
 fn stoppable(v: &View, a: &Agent) -> bool {
     let mut root = a;
     while let Some(p) = root.parent.as_deref().and_then(|p| v.store.get(p)) {
@@ -1894,6 +1900,8 @@ impl Shell {
         }
         let history = ((tab_row + p.list_h) * bezier(EASE, p.expand_t)).round();
         let stats = if agent.is_some() { ui.px(24.0) } else { 0.0 };
+        let doing = agent.and_then(current_step);
+        let now = if doing.is_some() { (ui.px(24.0) * (1.0 - bezier(EASE, p.expand_t))).round() } else { 0.0 };
         let card = agent.and_then(|a| a.pending_permission.as_ref()).filter(|q| ask::is_card(q));
         let stamp = card.map(|q| if q.tool_use.is_empty() { q.request_id.clone() } else { q.tool_use.clone() });
         if let Some(request) = stamp.filter(|s| *s != self.asked.request) {
@@ -1906,7 +1914,7 @@ impl Shell {
         };
         let body = if p.card() { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 }) };
         let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(68.0) };
-        let above = head + stats + body + thumbs;
+        let above = head + now + stats + body + thumbs;
         let height = above + if p.card() { ui.px(8.0) } else { lines as f32 * line + pad * 2.0 };
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), (base_y - above).min(floor - height).max(if p.card() { top } else { f32::MIN }));
         let mut at = home;
@@ -2172,6 +2180,21 @@ impl Shell {
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             }
             let row = Rect::new(x, input_y - stats - thumbs, inner_w, stats);
+            if let Some(text) = doing.as_deref().filter(|_| now > 0.5) {
+                let (size, orb, full) = (ui.px(12.0), ui.px(16.0), ui.px(24.0));
+                let row = Rect::new(x, input_y - stats - thumbs - now, inner_w, now);
+                let alpha = ui.alpha;
+                ui.alpha *= (1.0 - p.expand_t * 2.0).max(0.0);
+                ui.orb_at(Rect::new(x - ui.px(2.0), row.y + ((full - orb) * 0.5).round(), orb, orb), orb, working);
+                let line = Rect { x: x + orb + ui.px(4.0), w: inner_w - orb - ui.px(4.0), h: full, ..row };
+                let shown = ui.fit(text, size, Font::Text, line.w);
+                ui.text_in(&shown, line, size, DIM, Font::Text, Some(row));
+                if shown != text {
+                    ui.hint(row, text);
+                }
+                ui.describe("now", Role::Label, format!("{}: {text}", if working { "Working on" } else { "Last step" }), row);
+                ui.alpha = alpha;
+            }
             let used = inspect::stats(ui, a, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci)) + ui.px(18.0);
             let input = || {
                 let transcript = self.roots.iter().find_map(|r| crate::agents::export::find_in(r, &a.id));
@@ -3778,5 +3801,19 @@ mod tests {
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         _ = std::fs::remove_dir_all(&dir);
         assert_eq!(saved, serde_json::json!({"hooks": {}, "permissions": {"allow": ["Bash(ls)"], "deny": ["Read(./.env)"], "defaultMode": "auto"}}));
+    }
+
+    #[test]
+    fn a_collapsed_chat_names_the_todo_in_progress_or_else_the_last_tool_call() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        assert_eq!(current_step(store.get("a").unwrap()), None, "no row before any work");
+        store.apply("a", AgentEvent::Step(crate::agents::Step { tool: "Bash".into(), arg: "cargo test\n  --all".into() }));
+        assert_eq!(current_step(store.get("a").unwrap()).as_deref(), Some("Bash cargo test --all"));
+        let todo = |status: &str, active: &str| crate::agents::Todo { id: status.into(), text: "Split the parser".into(), active: active.into(), status: status.into() };
+        store.apply("a", AgentEvent::Todos(vec![todo("completed", ""), todo("in_progress", "Splitting the parser")]));
+        assert_eq!(current_step(store.get("a").unwrap()).as_deref(), Some("Splitting the parser"));
+        store.apply("a", AgentEvent::Todos(vec![todo("in_progress", "")]));
+        assert_eq!(current_step(store.get("a").unwrap()).as_deref(), Some("Split the parser"));
     }
 }

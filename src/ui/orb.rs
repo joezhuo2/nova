@@ -81,7 +81,11 @@ fn frame(t: f32) -> Vec<Dot> {
 impl Ui {
     /// The thinking-orbs "composing" ribbon, `size` wide and centred in `at`.
     pub fn orb(&mut self, at: Rect, size: f32) {
-        let t = if self.reduced { 0.6 } else { self.time * SPEED };
+        self.orb_at(at, size, true);
+    }
+
+    pub fn orb_at(&mut self, at: Rect, size: f32, moving: bool) {
+        let t = if self.reduced || !moving { 0.6 } else { self.time * SPEED };
         let k = size / BASE;
         let (cx, cy) = (at.x + at.w * 0.5, at.y + at.h * 0.5);
         for d in frame(t) {
