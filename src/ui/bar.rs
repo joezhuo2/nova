@@ -559,7 +559,7 @@ fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&
 
 /// Pill tabs along the top of `view`; returns a clicked tab other than `at`.
 fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect, key: &str, tips: &[String]) -> Option<usize> {
-    let (h, size) = (ui.px(24.0), ui.px(13.0));
+    let (h, size) = (ui.px(26.0), ui.px(13.0));
     let mut spans = Vec::with_capacity(names.len());
     let mut tx = view.x;
     for name in names {
@@ -1809,7 +1809,7 @@ impl Shell {
         let hug = agent.is_some() && p.tab < 3 && p.grow.y == 0.0;
         let tasks = p.tasks && v.store.agents.iter().any(|a| !a.tasks.is_empty());
         let want = if p.card() && !tasks {
-            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks { 22.0 } else { 30.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
+            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
         } else if hug {
             (p.scroll.content + ui.px(22.0)).min(list)
         } else {
@@ -2525,7 +2525,7 @@ impl Shell {
         if let Some(step) = focused.then(|| self.tab_step(ui)).flatten() {
             (self.settings_tab, self.row, p.scroll) = (cycle(self.settings_tab, step, SETTINGS_TABS.len()), None, Scroll::default());
         }
-        let tab_h = ui.px(30.0);
+        let tab_h = ui.px(32.0);
         let tips: Vec<String> = SETTINGS_TABS.iter().zip(TAB_KEYS).map(|(name, k)| format!("{name}, {}", self.config.key(k))).collect();
         let pill = self.settings_pill.toward(self.settings_tab as f32, ui.motion_dt());
         if let Some(i) = pills(ui, &SETTINGS_TABS, self.settings_tab, pill, view, "settings-tab", &tips) {
@@ -2854,7 +2854,7 @@ impl Shell {
         const ADDS: [&str; 4] = ["Add an allow rule…", "Add an ask rule…", "Add a deny rule…", "Add a variable…"];
         const EXAMPLES: [&str; 4] = ["Bash(npm test:*)", "Bash(git push:*)", "Read(./secrets/**)", "KEY=value"];
         let choices: [(&str, &[&str], &Choices); 3] = [("Model", &["model"], MODELS), ("Effort", &["effortLevel"], &EFFORTS[..4]), ("Permission mode", &["permissions", "defaultMode"], JSON_MODES)];
-        let (size, small, row, inset, tab_h) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0), ui.px(30.0));
+        let (size, small, row, inset, tab_h) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0), ui.px(32.0));
         let levels = if p.folder.is_some() { LEVELS.len() } else { 1 };
         self.refresh_accounts(ui);
         let user = self.config_dir.clone();
