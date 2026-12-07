@@ -1420,7 +1420,9 @@ impl Shell {
             }
             ui.text_in(label, Rect { x: r.x + ui.px(9.0), w: r.w - ui.px(28.0), ..r }, small, TEXT, Font::Text, Some(r));
             ui.text_in(CHEVRON_DOWN, Rect { x: r.x + r.w - ui.px(19.0), y: r.y + ui.px(1.0), ..r }, ui.px(10.0), DIM, Font::Icon, Some(r));
-            ui.hint(r, tip);
+            if !open {
+                ui.hint(r, tip);
+            }
             let node = ui.access.len();
             ui.describe(format!("diff-chip:{i}"), Role::ComboBox, *tip, r);
             ui.access[node].value = Some(label.clone());
