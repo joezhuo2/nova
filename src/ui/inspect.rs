@@ -412,9 +412,40 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
         }
     }
     let rows = placed;
-    let mut y = ui.scroll_top(scroll, view, rows.len() as f32 * lh);
+    let top = ui.scroll_top(scroll, view, rows.len() as f32 * lh);
+    let mut y = top;
     let (x, number, gap) = (view.x + shift, ui.measure("0000", size, Font::Mono), ui.px(8.0));
+    let cw = ui.measure("M", size, Font::Mono).max(1.0);
+    let half = if split { ((view.w - gap) * 0.5).floor() } else { view.w };
+    let text_x = |j: usize| x + j as f32 * (half + gap) + number + gap * 2.5;
+    let side_text = |row: &Row, j: usize| match row {
+        Row::Line(_, l, r) => [*l, *r][j].map(|s| s.1.replace('\t', "    ")),
+        _ => None,
+    };
     let mut picked = None;
+    let mut sel = None;
+    for j in 0..1 + split as usize {
+        let area = Rect { x: x + j as f32 * (half + gap), w: half, ..view }.intersect(&view);
+        let (range, tapped) = ui.grid_select(&format!("diff:{j}"), area, Vec2::new(text_x(j), top), Vec2::new(cw, lh));
+        sel = sel.or(range.map(|r| (j, r)));
+        if let (None, Some((row, _))) = (accepted, tapped) {
+            if let Some(Row::Line(_, l, r)) = rows.get(row) {
+                if let Some((sign, _, no)) = [l, r][j] {
+                    picked = Some(DiffPick::Line(files[whose[row]].0.to_string(), *no, *sign));
+                }
+            }
+        }
+    }
+    if let Some((j, (from, to))) = sel.filter(|_| ui.copy_key()) {
+        let lines: Vec<String> = (from.0..=to.0.min(rows.len().saturating_sub(1)))
+            .filter_map(|i| {
+                let text: Vec<char> = side_text(&rows[i], j)?.chars().collect();
+                let (start, end) = (if i == from.0 { from.1 } else { 0 }, if i == to.0 { to.1 } else { text.len() });
+                Some(text[start.min(text.len())..end.min(text.len())].iter().collect())
+            })
+            .collect();
+        Ui::copy(lines.join("\n"));
+    }
     for (i, row) in rows.iter().enumerate() {
         let r = Rect::new(x, y, view.w, lh);
         y += lh;
@@ -447,7 +478,6 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
             }
             Row::Line(k, left, right) => {
                 let dim = accepted.is_some_and(|a| !a.get(*k).copied().unwrap_or(true));
-                let half = if split { ((r.w - gap) * 0.5).floor() } else { r.w };
                 for (j, side) in [left, right].into_iter().enumerate() {
                     let cell = Rect { x: r.x + j as f32 * (half + gap), w: half, ..r };
                     let Some((sign, text, no)) = side else { continue };
@@ -459,9 +489,13 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
                     }
                     if accepted.is_none() && ui.hovered(clip) {
                         ui.fill(clip, 0.0, HOVER);
-                        ui.hint(clip, "Click to comment on this line");
-                        if ui.clicked(clip) {
-                            picked = Some(DiffPick::Line(files[whose[i]].0.to_string(), *no, *sign));
+                        ui.hint(clip, "Click to comment on this line, drag to select");
+                    }
+                    if let Some((_, (from, to))) = sel.filter(|(sj, (f, t))| *sj == j && (f.0..=t.0).contains(&i)) {
+                        let n = text.replace('\t', "    ").chars().count();
+                        let (c0, c1) = (if i == from.0 { from.1.min(n) } else { 0 }, if i == to.0 { to.1.min(n) } else { n });
+                        if c1 > c0 {
+                            ui.fill(Rect::new(text_x(j) + c0 as f32 * cw, r.y, (c1 - c0) as f32 * cw, lh).intersect(&clip), 0.0, super::SELECTED);
                         }
                     }
                     ui.text_in(&no.to_string(), cell, size, DIM, Font::Mono, Some(clip));
