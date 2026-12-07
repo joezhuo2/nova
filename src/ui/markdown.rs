@@ -46,6 +46,7 @@ pub struct Style {
 pub enum Piece {
     Text(Vec<(String, Style)>),
     Code { lang: String, text: String },
+    Table(Vec<Vec<String>>),
 }
 
 impl Style {
@@ -70,6 +71,7 @@ struct Builder {
     out: Vec<Piece>,
     runs: Vec<(String, Style)>,
     pending: u8,
+    table: Option<Vec<Vec<String>>>,
 }
 
 impl Builder {
@@ -84,6 +86,9 @@ impl Builder {
     fn push(&mut self, text: &str, style: Style) {
         if text.is_empty() {
             return;
+        }
+        if let Some(cell) = self.table.as_mut().and_then(|t| t.last_mut()).and_then(|r| r.last_mut()) {
+            return cell.push_str(text);
         }
         if !self.runs.is_empty() && self.pending > 0 {
             self.add("\n", style);
@@ -152,7 +157,7 @@ pub fn parse(src: &str) -> Vec<Piece> {
     let mut style = Style::default();
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut code: Option<(String, String)> = None;
-    let (mut cells, mut quotes) = (0, 0);
+    let mut quotes = 0;
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_MATH;
     for event in Parser::new_ext(&src, options) {
         match event {
@@ -196,7 +201,7 @@ pub fn parse(src: &str) -> Vec<Piece> {
                     };
                     style = Style { bold: true, level, ..style };
                 }
-                Tag::Strong | Tag::TableHead => style.bold = true,
+                Tag::Strong => style.bold = true,
                 Tag::Emphasis => style.italic = true,
                 Tag::BlockQuote(_) => (quotes, style.italic) = (quotes + 1, true),
                 Tag::Paragraph if quotes > 0 => b.push("▎ ", style),
@@ -215,10 +220,12 @@ pub fn parse(src: &str) -> Vec<Piece> {
                     };
                     b.push(&format!("{depth}{mark}"), style);
                 }
-                Tag::TableCell => {
-                    b.push(if cells > 0 { "  │  " } else { "" }, Style::default());
-                    cells += 1;
+                Tag::Table(_) => {
+                    b.flush();
+                    b.table = Some(Vec::new());
                 }
+                Tag::TableHead | Tag::TableRow => b.table.iter_mut().for_each(|t| t.push(Vec::new())),
+                Tag::TableCell => b.table.iter_mut().filter_map(|t| t.last_mut()).for_each(|r| r.push(String::new())),
                 _ => {}
             },
             Event::End(tag) => match tag {
@@ -239,11 +246,7 @@ pub fn parse(src: &str) -> Vec<Piece> {
                     lists.pop();
                     b.end(if lists.is_empty() { 2 } else { 1 });
                 }
-                TagEnd::TableHead | TagEnd::TableRow => {
-                    (cells, style.bold) = (0, false);
-                    b.end(1);
-                }
-                TagEnd::Table => b.end(2),
+                TagEnd::Table => b.out.extend(b.table.take().map(Piece::Table)),
                 _ => {}
             },
             _ => {}
@@ -258,6 +261,7 @@ pub fn plain(src: &str) -> String {
     let lines = parse(src).into_iter().map(|p| match p {
         Piece::Text(runs) => runs.into_iter().filter(|r| r.1.level != GAP).map(|r| r.0).collect(),
         Piece::Code { text, .. } => text,
+        Piece::Table(rows) => rows.iter().map(|r| r.join("  ")).collect::<Vec<_>>().join("\n"),
     });
     lines.collect::<Vec<String>>().join("\n")
 }
@@ -391,7 +395,7 @@ impl Ui {
         self.lay(text, pos, size, color, wrap, Some(clip))
     }
 
-    // shortcut: wrapped list lines start at the margin and table columns are not aligned, lay those out as their own pieces if it reads badly
+    // shortcut: wrapped list lines start at the margin and a table wider than the message squeezes its columns and clips cells, give those their own layout if it reads badly
     fn lay(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], wrap: f32, draw: Option<Rect>) -> f32 {
         let (doc_key, doc) = self.doc(text);
         let (small, pad, head, gap) = (self.px(12.0), self.px(10.0), self.px(26.0), self.px(8.0));
@@ -434,6 +438,40 @@ impl Ui {
                     }
                     self.select(key, extent, Vec2::new(card.x + pad, card.y + head), color, clip);
                 }
+                Piece::Table(rows) => {
+                    let (row_h, space) = ((size * PROSE).round(), self.px(18.0));
+                    let font = |r: usize| if r == 0 { Font::Label } else { Font::Text };
+                    let mut widths: Vec<f32> = Vec::new();
+                    for (r, row) in rows.iter().enumerate() {
+                        widths.resize(widths.len().max(row.len()), 0.0);
+                        for (c, cell) in row.iter().enumerate() {
+                            widths[c] = widths[c].max(self.measure(cell, size, font(r)).ceil());
+                        }
+                    }
+                    let gaps = space * widths.len().saturating_sub(1) as f32;
+                    let fit = ((wrap - gaps) / widths.iter().sum::<f32>()).min(1.0);
+                    for (r, row) in rows.iter().enumerate() {
+                        if let Some(clip) = draw {
+                            let mut x = pos.x;
+                            for (c, cell) in row.iter().enumerate() {
+                                let w = (widths[c] * fit).floor();
+                                let (key, extent) = self.cached(cell, size, font(r), 0.0);
+                                let at = Vec2::new(x, y + ((row_h - extent.y) * 0.5).round());
+                                self.select(key, extent, at, if r == 0 { DIM } else { color }, Rect::new(x, y, w, row_h).intersect(&clip));
+                                x += w + space;
+                            }
+                        }
+                        y += row_h;
+                        if r == 0 {
+                            let w = (widths.iter().sum::<f32>() * fit + gaps).min(wrap);
+                            let hair = draw.map_or(Rect::default(), |clip| Rect::new(pos.x, (y + self.px(3.0)).round(), w, self.px(1.0)).intersect(&clip));
+                            if hair.h > 0.0 {
+                                self.fill(hair, 0.0, super::BORDER);
+                            }
+                            y += self.px(7.0);
+                        }
+                    }
+                }
             }
         }
         y - pos.y
@@ -448,6 +486,7 @@ mod tests {
         parse(src).into_iter().map(|p| match p {
             Piece::Text(runs) => runs.into_iter().map(|r| r.0).collect(),
             Piece::Code { lang, text } => format!("<{lang}>{text}"),
+            Piece::Table(rows) => rows.iter().map(|r| r.join(" | ")).collect::<Vec<_>>().join("\n"),
         }).collect()
     }
 
@@ -464,7 +503,7 @@ mod tests {
             "<rust>fn main() {}",
             "after",
         ]);
-        assert_eq!(texts("1. a\n2. b\n   - c\n\n| x | y |\n|---|---|\n| 1 | 2 |"), ["1. a\n2. b\n  • c\n\u{a0}\nx  │  y\n1  │  2"]);
+        assert_eq!(texts("1. a\n2. b\n   - c\n\n| x | y |\n|---|---|\n| `1` | 2 |"), ["1. a\n2. b\n  • c", "x | y\n1 | 2"]);
         assert_eq!(plain("**Done.** See `main.rs`"), "Done. See main.rs");
         assert_eq!(texts("a_b_c and 2 * 3 * 4"), ["a_b_c and 2 * 3 * 4"], "stray markers stay as typed");
     }
@@ -494,5 +533,20 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key.starts_with("copy:")));
         let gap = ui.markdown_height("one\n\ntwo", 13.0, 400.0);
         assert!(gap > 17.0 * 2.0 && gap < 17.0 * 3.0, "paragraphs sit a short gap apart: {gap}");
+    }
+
+    #[test]
+    fn a_table_lines_up_its_columns_under_a_hairline() {
+        let mut ui = Ui::new();
+        ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+        let src = "| a | long header |\n|---|---|\n| a wide first cell | b |";
+        let h = ui.markdown(src, Vec2::new(20.0, 20.0), 13.0, TEXT, 400.0, Rect::new(0.0, 0.0, 800.0, 600.0));
+        assert_eq!(h, ui.markdown_height(src, 13.0, 400.0));
+        let mut xs: Vec<f32> = ui.texts.iter().map(|t| t.pos.x).collect();
+        xs.sort_by(f32::total_cmp);
+        xs.dedup();
+        assert_eq!(xs.len(), 2, "two columns: {xs:?}");
+        assert!(xs[1] > 20.0 + ui.measure("a wide first cell", 13.0, Font::Text), "the second column starts past the widest first cell");
+        assert_eq!(ui.quads.len(), 1, "one hairline under the header");
     }
 }
