@@ -792,7 +792,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 let shift = lead_at(i) * bezier(EASE, thinking);
                 if shift > 0.0 {
                     let at = Rect::new(x + indent, y + ((size * LINE).round() - orb) * 0.5, orb, orb);
-                    if at.intersect(&view) == at {
+                    if at.intersect(&view).h >= at.h - 1.0 {
                         let alpha = ui.alpha;
                         ui.alpha *= thinking;
                         ui.orb(at, orb);
