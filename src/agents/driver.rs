@@ -126,9 +126,9 @@ impl Driver {
         self.control(json!({"subtype": "interrupt"}))
     }
 
-    pub fn answer(&mut self, permission: &Permission, allow: bool) -> io::Result<()> {
+    pub fn answer(&mut self, permission: &Permission, allow: bool, input: Option<Value>) -> io::Result<()> {
         let response = if allow {
-            json!({"behavior": "allow", "updatedInput": permission.input})
+            json!({"behavior": "allow", "updatedInput": input.unwrap_or_else(|| permission.input.clone())})
         } else {
             json!({"behavior": "deny", "message": "Denied in Nova."})
         };

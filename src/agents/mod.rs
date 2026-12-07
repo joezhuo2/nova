@@ -1,5 +1,6 @@
 pub mod debug;
 pub mod demo;
+pub mod diff;
 pub mod driver;
 pub mod parse;
 pub mod watch;
@@ -14,6 +15,8 @@ pub const FADE: Duration = Duration::from_secs(600);
 const STEPS: usize = 200;
 const MESSAGES: usize = 64;
 const MESSAGE_CHARS: usize = 4000;
+const DIFFS: usize = 30;
+const DIFF_LINES: usize = 400;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Status {
@@ -40,6 +43,12 @@ impl Status {
 pub enum Source {
     Spawned,
     External,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diff {
+    pub path: String,
+    pub hunks: Vec<diff::Hunk>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -91,7 +100,7 @@ pub enum AgentEvent {
     Message { id: String, context: u64, output: u64 },
     Step(Step),
     Text(Message),
-    File { path: String, added: u32, removed: u32 },
+    File { path: String, added: u32, removed: u32, hunks: Vec<diff::Hunk> },
     Subagent { id: String, title: String, model: Option<String> },
     Permission(Option<Permission>),
     TurnEnd { duration_ms: u64, windows: Vec<(String, u64)>, error: bool },
@@ -118,6 +127,7 @@ pub struct Agent {
     pub ended: Option<SystemTime>,
     pub files: BTreeMap<String, FileStat>,
     pub steps: VecDeque<Step>,
+    pub diffs: VecDeque<Diff>,
     pub steps_total: u32,
     pub messages: VecDeque<Message>,
     pub pending_permission: Option<Permission>,
@@ -144,6 +154,7 @@ impl Agent {
             ended: None,
             files: BTreeMap::new(),
             steps: VecDeque::new(),
+            diffs: VecDeque::new(),
             steps_total: 0,
             messages: VecDeque::new(),
             pending_permission: None,
@@ -209,10 +220,20 @@ impl Agent {
                 }
                 self.messages.push_back(m);
             }
-            AgentEvent::File { path, added, removed } => {
-                let f = self.files.entry(path).or_default();
+            AgentEvent::File { path, added, removed, mut hunks } => {
+                let f = self.files.entry(path.clone()).or_default();
                 f.added += added;
                 f.removed += removed;
+                let mut left = DIFF_LINES;
+                hunks.retain_mut(|h| {
+                    h.lines.truncate(left);
+                    left -= h.lines.len();
+                    !h.lines.is_empty()
+                });
+                if !hunks.is_empty() {
+                    self.diffs.push_front(Diff { path, hunks });
+                    self.diffs.truncate(DIFFS);
+                }
             }
             AgentEvent::Permission(p) => {
                 let waiting = p.is_some();

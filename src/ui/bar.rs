@@ -1,11 +1,13 @@
 use super::inspect::{self, Tip};
 use super::{CLOSE_HOVER, DIM, Font, GLOW, HOVER, Key, LINE, Menu, RED, Rect, STOP, Scroll, TEXT, Ui, ease};
 use accesskit::Role;
-use crate::agents::{Agent, Source, Store, Usage, Window};
+use crate::agents::diff::{self, Hunk};
+use crate::agents::{Agent, Permission, Source, Store, Usage, Window};
 use crate::config::{Config, HOTKEYS};
 use crate::platform::TrayEvent;
 use crate::scene::live::model_color;
 use glam::Vec2;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use winit::keyboard::NamedKey;
@@ -71,7 +73,7 @@ fn mode_id(mode: &str) -> &str {
 pub enum Action {
     Launch(String),
     Send(String, String),
-    Answer(String, bool),
+    Answer(String, bool, Option<Value>),
     Change(String, Pick, String),
     Tray(TrayEvent),
     Stop(String),
@@ -113,6 +115,35 @@ pub struct Shell {
     binding: Option<&'static str>,
     flash: Option<(&'static str, f32)>,
     row: Option<usize>,
+    review: Option<Review>,
+}
+
+struct Review {
+    request: String,
+    path: String,
+    hunks: Vec<Hunk>,
+    old: String,
+    new: String,
+    accepted: Vec<bool>,
+}
+
+fn review(p: &Permission) -> Option<Review> {
+    let path = p.input["file_path"].as_str()?.to_string();
+    let disk = std::fs::read_to_string(&path).unwrap_or_default();
+    let (old, new, offset) = match p.tool.as_str() {
+        "Edit" => {
+            let old = p.input["old_string"].as_str()?;
+            let at = disk.find(old).map_or(0, |i| disk[..i].matches('\n').count() as u32);
+            (old.to_string(), p.input["new_string"].as_str()?.to_string(), at)
+        }
+        "Write" => (disk, p.input["content"].as_str()?.to_string(), 0),
+        _ => return None,
+    };
+    let mut hunks = diff::hunks(&old, &new);
+    for h in &mut hunks {
+        (h.old_start, h.new_start) = (h.old_start + offset, h.new_start + offset);
+    }
+    Some(Review { request: p.request_id.clone(), path, accepted: vec![true; hunks.len()], hunks, old, new })
 }
 
 #[derive(Default)]
@@ -221,6 +252,7 @@ impl Shell {
             binding: None,
             flash: None,
             row: None,
+            review: None,
         }
     }
 
@@ -282,6 +314,18 @@ impl Shell {
 
     pub fn open_aimed(&mut self, ui: &mut Ui, id: String) {
         self.focus_on(ui, Some(id), "", false);
+    }
+
+    fn answer(&self, v: &View, id: String, allow: bool) -> Action {
+        let p = v.store.get(&id).and_then(|a| a.pending_permission.as_ref());
+        let partial = self.review.as_ref().filter(|r| p.is_some_and(|p| p.request_id == r.request) && r.accepted.contains(&false));
+        let (Some(r), Some(p), true) = (partial, p, allow) else { return Action::Answer(id, allow, None) };
+        if !r.accepted.contains(&true) {
+            return Action::Answer(id, false, None);
+        }
+        let mut input = p.input.clone();
+        input[if p.tool == "Edit" { "new_string" } else { "content" }] = diff::apply(&r.old, &r.new, &r.accepted).into();
+        Action::Answer(id, true, Some(input))
     }
 
     fn toggle_settings(&mut self, ui: &mut Ui) {
@@ -363,7 +407,7 @@ impl Shell {
         if let Some((id, allow, t)) = self.pressed.take() {
             let t = t + ui.dt / PRESS_SECONDS;
             if t >= 1.0 {
-                action = Some(Action::Answer(id, allow));
+                action = Some(self.answer(&v, id, allow));
             } else {
                 self.pressed = Some((id, allow, t));
             }
@@ -739,6 +783,14 @@ impl Shell {
                 }
             }
 
+            if let Some(ask) = a.pending_permission.as_ref().filter(|_| focused) {
+                if self.review.as_ref().is_none_or(|r| r.request != ask.request_id) {
+                    self.review = review(ask);
+                    if self.review.is_some() {
+                        (p.expanded, p.tab, p.scroll) = (true, 3, Scroll::default());
+                    }
+                }
+            }
             let mut y = row.y + head;
             if history > 1.0 {
                 let area = Rect::new(x, y, inner_w, history);
@@ -762,10 +814,36 @@ impl Shell {
                     ui.access[node].value = (i == p.tab).then(|| "selected".into());
                     ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, small, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(area));
                 }
+                if p.tab == 3 {
+                    let split = self.config.diff_split;
+                    let mode = if split { "Side by side" } else { "Unified" };
+                    let w = ui.measure(mode, small, Font::Text) + ui.px(20.0);
+                    let b = Rect::new(x + inner_w - w, y, w, tabs - ui.px(6.0)).intersect(&area);
+                    if ui.button(b) {
+                        self.config.diff_split = !split;
+                        self.config.save();
+                    }
+                    ui.text_in(mode, Rect { x: b.x + ui.px(10.0), ..b }, small, DIM, Font::Text, Some(area));
+                    let other = if split { "Show the diff as one column" } else { "Show old and new side by side" };
+                    ui.hint(b, other);
+                    ui.describe("diff-mode", Role::Button, other, b);
+                }
                 let view = Rect::new(x, y + tabs, inner_w, (history - tabs - ui.px(6.0)).max(0.0));
                 let slide = p.tab as f32 - p.tab_pos;
                 ui.alpha = p.open_t * (1.0 - slide.abs().min(1.0));
-                inspect::history(ui, a, p.tab, &mut p.scroll, view, slide * ui.px(28.0));
+                if p.tab == 3 {
+                    let pending = self.review.as_ref().filter(|r| a.pending_permission.as_ref().is_some_and(|q| q.request_id == r.request));
+                    let (files, accepted): (Vec<(&str, &[Hunk])>, _) = match pending {
+                        Some(r) => (vec![(r.path.as_str(), r.hunks.as_slice())], Some(r.accepted.as_slice())),
+                        None => (a.diffs.iter().map(|d| (d.path.as_str(), d.hunks.as_slice())).collect(), None),
+                    };
+                    let picked = inspect::diffs(ui, &files, &a.folder, accepted, self.config.diff_split, &mut p.scroll, view, slide * ui.px(28.0));
+                    if let (Some((k, on)), Some(r)) = (picked, &mut self.review) {
+                        r.accepted[k] = on;
+                    }
+                } else {
+                    inspect::history(ui, a, p.tab, &mut p.scroll, view, slide * ui.px(28.0));
+                }
                 ui.alpha = p.open_t;
                 y += history;
             }
@@ -1058,14 +1136,14 @@ mod tests {
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(allow.x + allow.w * 0.5, allow.y + allow.h * 0.5)), true);
         assert!(frame_with(&mut ui, &mut shell, Vec::new(), &store, true).is_none(), "the press plays first");
         let answer = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
-        assert!(matches!(answer, Some(Action::Answer(id, true)) if id == "a"));
+        assert!(matches!(answer, Some(Action::Answer(id, true, None)) if id == "a"));
 
         store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
         ui.input.cursor = None;
         let deny = vec![Key::Shortcut("Ctrl+N".into())];
         assert!(frame_with(&mut ui, &mut shell, deny, &store, true).is_none());
         let answer = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
-        assert!(matches!(answer, Some(Action::Answer(id, false)) if id == "a"), "Ctrl+N denies");
+        assert!(matches!(answer, Some(Action::Answer(id, false, None)) if id == "a"), "Ctrl+N denies");
         let stop = frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+.".into())], &store, true);
         assert!(matches!(stop, Some(Action::Stop(id)) if id == "a"), "Ctrl+. stops a live agent");
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+.".into())], &store, false).is_none(), "nothing to stop without a driver");
@@ -1365,5 +1443,31 @@ mod tests {
         shell.config.hotkeys.insert("model".into(), "Alt+J".into());
         click(&mut ui, &mut shell, "restore");
         assert!(shell.config.hotkeys.is_empty());
+    }
+
+    #[test]
+    fn a_pending_edit_opens_the_diff_tab_and_allow_sends_only_accepted_hunks() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
+        let old: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        let new = old.replace("line 2\n", "line two\n").replace("line 18\n", "line eighteen\n");
+        let input = serde_json::json!({"file_path": "Z:\\nowhere\\a.txt", "old_string": old, "new_string": new});
+        let ask = Permission { request_id: "r".into(), tool: "Edit".into(), description: "a.txt".into(), input };
+        store.apply("a", AgentEvent::Permission(Some(ask)));
+        shell.open_aimed(&mut ui, "a".into());
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert_eq!(shell.top().tab, 3, "a pending edit opens the Diff tab");
+        let reject = ui.access.iter().find(|a| a.key == "hunk:0:reject").map(|a| a.rect).expect("each hunk can be rejected");
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(reject.x + 4.0, reject.y + reject.h * 0.5)), true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        (ui.input.cursor, ui.input.pressed) = (None, false);
+        assert_eq!(shell.review.as_ref().map(|r| r.accepted.clone()), Some(vec![false, true]));
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Y".into())], &store, true);
+        let answer = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
+        let Some(Action::Answer(id, true, Some(sent))) = answer else { panic!("Allow sends an edited input") };
+        let text = sent["new_string"].as_str().unwrap_or_default();
+        assert!(id == "a" && text.contains("line 2\n") && text.contains("line eighteen\n"), "only the accepted hunk is applied");
     }
 }

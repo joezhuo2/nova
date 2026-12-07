@@ -78,7 +78,9 @@ pub fn store() -> Store {
             on(E::Step(Step { tool: tool.into(), arg: arg.into() }));
         }
         for &(path, added, removed) in &FILES[i % 3..i % 3 + 2] {
-            on(E::File { path: path.into(), added, removed });
+            let body = |n: u32, word: &str| (0..n).map(|k| format!("    let {word}_{k} = step({k});\n")).collect::<String>();
+            let (old, new) = (format!("fn update() {{\n    start();\n{}}}\n", body(removed, "old")), format!("fn update() {{\n    start();\n{}}}\n", body(added, "new")));
+            on(E::File { path: path.into(), added, removed, hunks: super::diff::hunks(&old, &new) });
         }
         on(E::Text(Message { user: false, text: reply.into() }));
         on(E::TurnEnd { duration_ms: 95_000 + 41_000 * i as u64, windows: Vec::new(), error: state == State::Error });

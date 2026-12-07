@@ -1,3 +1,4 @@
+use super::diff::{self, Hunk};
 use super::{AgentEvent, Message, Permission, Source, Status, Step, Usage, Window};
 use serde_json::Value;
 
@@ -13,16 +14,14 @@ fn main_arg(input: &Value) -> String {
     arg.and_then(|a| a.lines().next()).unwrap_or_default().chars().take(80).collect()
 }
 
-fn line_counts(result: &Value) -> (u32, u32) {
+fn patch(result: &Value) -> Vec<Hunk> {
     let hunks = result["structuredPatch"].as_array().map(Vec::as_slice).unwrap_or_default();
     if hunks.is_empty() {
-        return (result["content"].as_str().map_or(0, |c| c.lines().count() as u32), 0);
+        return result["content"].as_str().map_or(Vec::new(), |c| diff::hunks("", c));
     }
-    let count = |sign: &str| {
-        let lines = hunks.iter().flat_map(|h| h["lines"].as_array().into_iter().flatten());
-        lines.filter(|l| l.as_str().is_some_and(|l| l.starts_with(sign))).count() as u32
-    };
-    (count("+"), count("-"))
+    let start = |h: &Value, k: &str| h[k].as_u64().unwrap_or(1) as u32;
+    let lines = |h: &Value| h["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(Into::into)).collect();
+    hunks.iter().map(|h| Hunk { old_start: start(h, "oldStart"), new_start: start(h, "newStart"), lines: lines(h) }).collect()
 }
 
 fn window(v: &Value) -> Option<Window> {
@@ -140,8 +139,10 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             }
             let result = if line["toolUseResult"].is_null() { &line["tool_use_result"] } else { &line["toolUseResult"] };
             if let Some(path) = result["filePath"].as_str() {
-                let (added, removed) = line_counts(result);
-                emit(own, AgentEvent::File { path: path.into(), added, removed });
+                let hunks = patch(result);
+                let count = |sign: char| hunks.iter().flat_map(|h| &h.lines).filter(|l| l.starts_with(sign)).count() as u32;
+                let (added, removed) = (count('+'), count('-'));
+                emit(own, AgentEvent::File { path: path.into(), added, removed, hunks });
             }
             for b in content.as_array().into_iter().flatten() {
                 let to = b["tool_use_id"].as_str().unwrap_or_default();
@@ -169,7 +170,11 @@ mod tests {
             "toolUseResult": {"filePath": "a.rs", "structuredPatch": [
                 {"lines": [" keep", "-old", "+new", "+more"]}, {"lines": ["-gone"]}]}});
         let events = parse(&line, "s");
-        assert!(events.contains(&("s".into(), AgentEvent::File { path: "a.rs".into(), added: 2, removed: 2 })));
+        let file = events.iter().find_map(|e| match &e.1 {
+            AgentEvent::File { added, removed, hunks, .. } => Some((*added, *removed, hunks.len())),
+            _ => None,
+        });
+        assert_eq!(file, Some((2, 2, 2)));
     }
 
     #[test]

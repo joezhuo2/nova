@@ -1,13 +1,18 @@
 use super::bar::{effort_label, model_label};
 use super::markdown;
-use super::{ADDED, AMBER, BUBBLE, DIM, FOLDER, Font, GLOW, KEY, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
+use super::{ADDED, AMBER, BUBBLE, DIM, FOLDER, Font, GLOW, HOVER, KEY, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
+use crate::agents::diff::Hunk;
 use crate::agents::{Agent, Permission, Status};
 use glam::Vec2;
 use std::borrow::Cow;
 use std::path::Path;
 
-pub const TABS: [&str; 3] = ["Messages", "Tool calls", "Files"];
-const EMPTY: [&str; 3] = ["No messages yet", "No tool calls yet", "No files changed"];
+pub const TABS: [&str; 4] = ["Messages", "Tool calls", "Files", "Diff"];
+const EMPTY: [&str; 4] = ["No messages yet", "No tool calls yet", "No files changed", "No edits yet"];
+const ADD_BG: [f32; 4] = [0.35, 0.55, 1.0, 0.13];
+const DEL_BG: [f32; 4] = [1.0, 0.55, 0.35, 0.13];
+const ADD_ON: [f32; 4] = [0.35, 0.55, 1.0, 0.45];
+const DEL_ON: [f32; 4] = [1.0, 0.45, 0.35, 0.45];
 const ALLOW_ICON: &str = "\u{E73E}";
 const DENY_ICON: &str = "\u{E711}";
 
@@ -254,6 +259,126 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
     (rect, a.pending_permission.as_ref().and_then(|p| permission(ui, p, asked, pressed, keys)))
 }
 
+type Side<'a> = Option<(char, &'a str, u32)>;
+
+enum Row<'a> {
+    File(String),
+    Head(usize, &'a Hunk),
+    Line(usize, Side<'a>, Side<'a>),
+}
+
+fn pair<'a>(rows: &mut Vec<Row<'a>>, k: usize, dels: &mut Vec<Side<'a>>, adds: &mut Vec<Side<'a>>, split: bool) {
+    if split {
+        let n = dels.len().max(adds.len());
+        rows.extend((0..n).map(|i| Row::Line(k, dels.get(i).copied().flatten(), adds.get(i).copied().flatten())));
+    } else {
+        rows.extend(dels.iter().chain(adds.iter()).map(|s| Row::Line(k, *s, None)));
+    }
+    dels.clear();
+    adds.clear();
+}
+
+pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Option<&[bool]>, split: bool, scroll: &mut Scroll, card: Rect, shift: f32) -> Option<(usize, bool)> {
+    let size = ui.px(12.0);
+    let lh = (size * LINE).round() + ui.px(2.0);
+    let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
+    ui.fill(card, ui.px(8.0), BUBBLE);
+    let view = Rect::new(card.x + pad.x, card.y + pad.y, card.w - pad.x * 2.0, (card.h - pad.y * 2.0).max(0.0));
+    if files.is_empty() {
+        ui.text(EMPTY[3], Vec2::new(view.x + shift, view.y), ui.px(13.0), DIM, Font::Text, Some(view));
+        return None;
+    }
+    let mut rows = Vec::new();
+    let mut k = 0;
+    for (path, hunks) in files {
+        rows.push(Row::File(Path::new(path).strip_prefix(folder).map_or(path.to_string(), |p| p.display().to_string())));
+        for h in hunks.iter() {
+            rows.push(Row::Head(k, h));
+            let (mut o, mut n, mut dels, mut adds) = (h.old_start, h.new_start, Vec::new(), Vec::new());
+            for l in &h.lines {
+                let (sign, text) = l.split_at(l.chars().next().map_or(0, char::len_utf8));
+                match sign {
+                    "-" => {
+                        dels.push(Some(('-', text, o)));
+                        o += 1;
+                    }
+                    "+" => {
+                        adds.push(Some(('+', text, n)));
+                        n += 1;
+                    }
+                    _ => {
+                        pair(&mut rows, k, &mut dels, &mut adds, split);
+                        rows.push(Row::Line(k, Some((' ', text, if split { o } else { n })), split.then_some((' ', text, n))));
+                        (o, n) = (o + 1, n + 1);
+                    }
+                };
+            }
+            pair(&mut rows, k, &mut dels, &mut adds, split);
+            k += 1;
+        }
+    }
+    let mut y = ui.scroll_top(scroll, view, rows.len() as f32 * lh);
+    let (x, number, gap) = (view.x + shift, ui.measure("0000", size, Font::Mono), ui.px(8.0));
+    let mut picked = None;
+    for (i, row) in rows.iter().enumerate() {
+        let r = Rect::new(x, y, view.w, lh);
+        y += lh;
+        if r.y + lh <= view.y || r.y >= view.y + view.h {
+            continue;
+        }
+        match row {
+            Row::File(path) => {
+                ui.text_in(path, r, ui.px(13.0), TEXT, Font::Title, Some(view));
+                ui.describe(format!("diff:{i}"), accesskit::Role::Label, path.clone(), r.intersect(&view));
+            }
+            Row::Head(k, h) => {
+                ui.text_in(&format!("@@ -{} +{} @@", h.old_start, h.new_start), r, size, DIM, Font::Mono, Some(view));
+                let Some(on) = accepted.map(|a| a.get(*k).copied().unwrap_or(true)) else { continue };
+                let mut right = r.x + r.w;
+                for (label, value) in [("Reject", false), ("Accept", true)] {
+                    let w = ui.measure(label, size, Font::Text) + ui.px(14.0);
+                    let b = Rect::new(right - w, r.y + ui.px(1.0), w, lh - ui.px(2.0)).intersect(&view);
+                    right -= w + ui.px(4.0);
+                    let chosen = on == value;
+                    ui.fill(b, ui.px(5.0), if !chosen { HOVER } else if value { ADD_ON } else { DEL_ON });
+                    ui.text_in(label, Rect { x: b.x + ui.px(7.0), ..b }, size, if chosen { TEXT } else { DIM }, Font::Text, Some(view));
+                    let node = ui.access.len();
+                    ui.describe(format!("hunk:{k}:{}", label.to_lowercase()), accesskit::Role::Button, format!("{label} change {}", k + 1), b);
+                    ui.access[node].value = chosen.then(|| "selected".into());
+                    if ui.clicked(b) && !chosen {
+                        picked = Some((*k, value));
+                    }
+                }
+            }
+            Row::Line(k, left, right) => {
+                let dim = accepted.is_some_and(|a| !a.get(*k).copied().unwrap_or(true));
+                let half = if split { ((r.w - gap) * 0.5).floor() } else { r.w };
+                for (j, side) in [left, right].into_iter().enumerate() {
+                    let cell = Rect { x: r.x + j as f32 * (half + gap), w: half, ..r };
+                    let Some((sign, text, no)) = side else { continue };
+                    let clip = cell.intersect(&view);
+                    match sign {
+                        '+' => ui.fill(clip, 0.0, ADD_BG),
+                        '-' => ui.fill(clip, 0.0, DEL_BG),
+                        _ => {}
+                    }
+                    ui.text_in(&no.to_string(), cell, size, DIM, Font::Mono, Some(clip));
+                    let mark = match sign {
+                        '+' => ADDED,
+                        '-' => REMOVED,
+                        _ => DIM,
+                    };
+                    let tx = cell.x + number + gap;
+                    ui.text_in(&sign.to_string(), Rect { x: tx, ..cell }, size, mark, Font::Mono, Some(clip));
+                    let shown = text.replace('\t', "    ");
+                    ui.text_in(&shown, Rect { x: tx + gap * 1.5, ..cell }, size, if dim { DIM } else { TEXT }, Font::Mono, Some(clip));
+                }
+            }
+        }
+    }
+    picked
+}
+
 pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, card: Rect, shift: f32) {
     let size = ui.px(13.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
@@ -267,7 +392,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, card: Re
         _ => a.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
     if rows.is_empty() {
-        ui.text(EMPTY[tab.min(2)], Vec2::new(view.x + shift, view.y), size, DIM, Font::Text, Some(view));
+        ui.text(EMPTY[tab.min(3)], Vec2::new(view.x + shift, view.y), size, DIM, Font::Text, Some(view));
         return;
     }
     let counts: Vec<(String, String)> = if tab < 2 { Vec::new() } else { a.files.values().map(|f| (format!("+{}", f.added), format!("−{}", f.removed))).collect() };
@@ -383,7 +508,7 @@ mod tests {
         assert_eq!(ui.texts.len(), 3, "one title, one status and the folder label that is clear of them");
 
         let said = |user, text: &str| AgentEvent::Text(Message { user, text: text.into() });
-        let store = agent(vec![said(true, "hi"), said(false, "hello"), AgentEvent::File { path: "C:\\work\\src\\a.rs".into(), added: 3, removed: 1 }]);
+        let store = agent(vec![said(true, "hi"), said(false, "hello"), AgentEvent::File { path: "C:\\work\\src\\a.rs".into(), added: 3, removed: 1, hunks: Vec::new() }]);
         let view = Rect::new(0.0, 0.0, 400.0, 200.0);
         assert_eq!([40.0, 41.0, 61.0, 81.0].map(|pct| context_color(pct, DIM)), [DIM, ADDED, REMOVED, RED]);
         let a = store.get("a").unwrap();

@@ -611,10 +611,10 @@ impl State {
         })
     }
 
-    fn answer(&mut self, id: &str, allow: bool) {
+    fn answer(&mut self, id: &str, allow: bool, input: Option<Value>) {
         let Some(permission) = self.store.get(id).and_then(|a| a.pending_permission.clone()) else { return };
         let root = root_of(&self.store, id);
-        let answered = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.answer(&permission, allow));
+        let answered = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.answer(&permission, allow, input));
         match answered {
             Some(Ok(())) => {
                 self.store.apply(id, AgentEvent::Permission(None));
@@ -946,7 +946,7 @@ impl State {
         match self.shell.build(&mut self.ui, view) {
             Some(Action::Launch(prompt)) => self.launch(&prompt),
             Some(Action::Send(id, text)) => self.send(&id, &text),
-            Some(Action::Answer(id, allow)) => self.answer(&id, allow),
+            Some(Action::Answer(id, allow, input)) => self.answer(&id, allow, input),
             Some(Action::Change(id, what, value)) => self.change(&id, what, &value),
             Some(Action::Tray(e)) => _ = self.tray_event(e),
             Some(Action::Stop(id)) => self.stop(&id),

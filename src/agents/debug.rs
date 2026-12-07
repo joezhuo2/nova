@@ -49,7 +49,7 @@ fn summary(a: &Agent) -> String {
 fn input(driver: &mut Driver, store: &mut Store, text: &str) -> io::Result<()> {
     let pending = store.get(&driver.id).and_then(|a| a.pending_permission.clone());
     if let (Some(p), "y" | "n") = (&pending, text) {
-        driver.answer(p, text == "y")?;
+        driver.answer(p, text == "y", None)?;
         store.apply(&driver.id, AgentEvent::Permission(None));
         Ok(())
     } else if let Some(model) = text.strip_prefix("/model ") {

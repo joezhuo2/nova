@@ -35,6 +35,7 @@ pub struct Config {
     pub tray_notice: bool,
     pub auto_update: bool,
     pub hover_tips: bool,
+    pub diff_split: bool,
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
     pub hotkeys: BTreeMap<String, String>,
@@ -56,6 +57,7 @@ impl Default for Config {
             tray_notice: false,
             auto_update: true,
             hover_tips: true,
+            diff_split: false,
             window: None,
             maximized: false,
             hotkeys: BTreeMap::new(),
@@ -82,7 +84,7 @@ fn parse(text: &str) -> Config {
     (c.alert_permission, c.alert_finished, c.maximized) = (flag("alert_permission", true), flag("alert_finished", true), flag("maximized", false));
     c.reduced_motion = t.get("reduced_motion").and_then(Value::as_bool);
     (c.adaptive_frame_rate, c.alert_sound, c.tray_notice) = (flag("adaptive_frame_rate", true), flag("alert_sound", true), flag("tray_notice", false));
-    (c.auto_update, c.hover_tips) = (flag("auto_update", true), flag("hover_tips", true));
+    (c.auto_update, c.hover_tips, c.diff_split) = (flag("auto_update", true), flag("hover_tips", true), flag("diff_split", false));
     let numbers: Option<Vec<i32>> = t.get("window").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_integer()?.try_into().ok()).collect());
     c.window = numbers.and_then(|n| n.try_into().ok());
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
@@ -110,6 +112,7 @@ fn render(c: &Config) -> String {
     t.insert("tray_notice".into(), Value::Boolean(c.tray_notice));
     t.insert("auto_update".into(), Value::Boolean(c.auto_update));
     t.insert("hover_tips".into(), Value::Boolean(c.hover_tips));
+    t.insert("diff_split".into(), Value::Boolean(c.diff_split));
     if let Some(w) = c.window {
         t.insert("window".into(), Value::Array(w.iter().map(|&n| Value::Integer(n.into())).collect()));
     }
@@ -196,6 +199,7 @@ mod tests {
         c.set_folder(Some(PathBuf::from("C:\\Users\\Joe's Stuff\\my project")));
         (c.alert_finished, c.reduced_motion, c.window, c.maximized) = (false, Some(true), Some([-1200, 40, 1280, 800]), true);
         (c.adaptive_frame_rate, c.alert_sound, c.tray_notice, c.hover_tips) = (false, false, true, false);
+        c.diff_split = true;
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
         assert_eq!(parse(&render(&c)), c);
         assert_eq!((c.key("model"), c.key("allow"), c.key("nope")), ("Ctrl+Shift+M", "Ctrl+Y", ""));
