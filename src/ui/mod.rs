@@ -832,7 +832,7 @@ impl Ui {
             }
         }
         let width = width.max((col.min(self.px(320.0)) + need + self.px(20.0) + pad * 2.0).min(self.px(560.0))).min(self.size.x - pad * 2.0);
-        let col = col.min(width * 0.4);
+        let col = col.min(width * 0.6);
         let (gap, want) = (self.px(8.0), items.len().min(MENU_ROWS));
         let (up, down) = self.menu_rows(anchor);
         let (near, far) = if above { (up, down) } else { (down, up) };
@@ -852,7 +852,7 @@ impl Ui {
             return None;
         }
         self.panel(panel, self.px(9.0), m.t.min(1.0));
-        self.occlude(panel);
+        self.occlude(Rect { y: panel.y - if above { 0.0 } else { gap }, h: panel.h + gap, ..panel });
         self.menus.push(panel);
 
         let last = items.len().saturating_sub(1);
@@ -904,7 +904,7 @@ impl Ui {
             }
             let label = Rect { x: r.x + self.px(10.0), ..r };
             let mark = icon.map_or(0.0, |icon| self.measure(icon, size, Font::Icon) + self.px(8.0));
-            let fitted = self.fit(name, size, code(name), r.w - self.px(20.0) - mark);
+            let fitted = self.fit(name, size, code(name), if about.is_empty() { r.w - self.px(20.0) } else { col } - mark);
             if live && fitted != name {
                 self.hint(visible, name);
             }
