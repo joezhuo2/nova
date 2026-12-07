@@ -1367,7 +1367,10 @@ impl Shell {
             Some(i) => {
                 menu.closing = true;
                 match items[i].1 {
-                    "git" => self.git_menu = Some((id.clone(), anchor, Menu { right: true, ..Menu::default() })),
+                    "git" => {
+                        self.git_menu = Some((id.clone(), anchor, Menu { right: true, ..Menu::default() }));
+                        ui.input.pressed = false;
+                    }
                     "ci" => action = Some(Action::Send(id.clone(), FIX_CI.into())),
                     "terminal" => {
                         if let Some(p) = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(id.as_str())) {
