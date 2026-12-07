@@ -637,11 +637,16 @@ impl Ui {
             if i == m.sel {
                 self.fill(visible, self.px(7.0), HOVER);
             }
+            let (name, about) = item.split_once('\t').unwrap_or((item, ""));
             if live {
-                self.describe(format!("menu:{i}:{item}"), accesskit::Role::MenuItem, item.clone(), visible);
+                let said = if about.is_empty() { name.to_string() } else { format!("{name}, {about}") };
+                self.describe(format!("menu:{i}:{name}"), accesskit::Role::MenuItem, said, visible);
             }
             let label = Rect { x: r.x + self.px(10.0), ..r };
-            self.text_in(item, label, size, alpha(if i == m.sel { TEXT } else { DIM }), Font::Text, Some(visible));
+            let w = self.text_in(name, label, size, alpha(if i == m.sel { TEXT } else { DIM }), Font::Text, Some(visible));
+            if !about.is_empty() {
+                self.text_in(about, Rect { x: label.x + w + self.px(12.0), ..label }, size, alpha(DIM), Font::Text, Some(visible));
+            }
         }
         picked
     }

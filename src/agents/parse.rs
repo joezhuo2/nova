@@ -29,6 +29,13 @@ fn window(v: &Value) -> Option<Window> {
     Some(Window { used: v["utilization"].as_f64()?, resets_at: v["resetsAt"].as_u64()? })
 }
 
+/// Slash commands with their descriptions, from the answer to an `initialize` control request.
+pub fn commands(line: &Value) -> Option<Vec<(String, String)>> {
+    let list = line["response"]["response"]["commands"].as_array().filter(|_| line["type"] == "control_response")?;
+    let named = list.iter().filter_map(|c| Some((c["name"].as_str()?.to_string(), c["description"].as_str().unwrap_or_default().lines().next().unwrap_or_default().trim().to_string())));
+    Some(named.collect())
+}
+
 pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
     let own = line["parent_tool_use_id"].as_str().unwrap_or(id);
     let mut out = Vec::new();
@@ -171,6 +178,15 @@ mod tests {
         assert_eq!(title, [("s".to_string(), AgentEvent::Title("Fix the bar".into()))]);
         let local = json!({"type": "user", "message": {"content": "<local-command-stdout>Set model</local-command-stdout>"}});
         assert!(parse(&local, "s").is_empty());
+    }
+
+    #[test]
+    fn commands_come_from_the_initialize_answer() {
+        let line = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "nova-1", "response": {
+            "commands": [{"name": "clear", "description": "Clear the chat\nand more"}, {"name": "superpowers:brainstorming"}]}}});
+        let list = commands(&line).unwrap();
+        assert_eq!(list, [("clear".to_string(), "Clear the chat".to_string()), ("superpowers:brainstorming".to_string(), String::new())]);
+        assert!(commands(&json!({"type": "system", "subtype": "init"})).is_none());
     }
 
     #[test]

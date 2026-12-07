@@ -22,6 +22,7 @@ use scene::strand::POINTS;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -160,6 +161,7 @@ struct State {
     shell: Shell,
     store: Store,
     drivers: Vec<Driver>,
+    probes: HashMap<String, PathBuf>,
     watcher: Option<Watcher>,
     polled: Option<Instant>,
     lines: (Sender<Line>, Receiver<Line>),
@@ -638,17 +640,40 @@ impl State {
         self.said(&id, prompt);
     }
 
+    fn probe(&mut self, folder: PathBuf) {
+        self.shell.commands.insert(folder.clone(), Vec::new());
+        let dir = if folder.as_os_str().is_empty() { std::env::temp_dir() } else { folder.clone() };
+        let (tx, proxy) = (self.lines.0.clone(), self.proxy.clone());
+        let id = agents::driver::probe(dir, move |id, line| {
+            let _ = tx.send((id.to_string(), line));
+            let _ = proxy.send_event(UserEvent::Lines);
+        });
+        if let Some(watcher) = &mut self.watcher {
+            watcher.skip.push(id.clone());
+        }
+        self.probes.insert(id, folder);
+    }
+
+    fn learn_commands(&mut self, folder: PathBuf, list: Vec<(String, String)>) {
+        if !list.is_empty() {
+            self.shell.latest_commands = list.clone();
+            self.shell.commands.insert(folder, list);
+        }
+    }
+
     fn pump(&mut self) {
         while let Ok((id, line)) = self.lines.1.try_recv() {
+            if let Some(folder) = self.probes.remove(&id) {
+                self.learn_commands(folder, line.as_ref().and_then(agents::parse::commands).unwrap_or_default());
+                continue;
+            }
             let Some(line) = line else {
                 self.store.apply(&id, AgentEvent::Exited);
                 self.drivers.retain(|d| d.id != id);
                 continue;
             };
-            if let (Some(list), Some(agent)) = (line["slash_commands"].as_array(), self.store.get(&id)) {
-                let list: Vec<String> = list.iter().filter_map(|c| c.as_str().map(Into::into)).collect();
-                self.shell.commands.insert(agent.folder.clone(), list.clone());
-                self.shell.latest_commands = list;
+            if let (Some(list), Some(agent)) = (agents::parse::commands(&line), self.store.get(&id)) {
+                self.learn_commands(agent.folder.clone(), list);
             }
             self.store.apply_line(&id, &line);
         }
@@ -908,6 +933,9 @@ impl State {
             Some(Action::Close) => self.hide(),
             None => {}
         }
+        if let Some(folder) = self.shell.want.take() {
+            self.probe(folder);
+        }
         self.show_cursor();
         let access = &mut self.access;
         let (ui, shell, selected) = (&self.ui, &self.shell, &self.selected);
@@ -986,6 +1014,7 @@ impl ApplicationHandler<UserEvent> for App {
             shell,
             store: if self.args.demo { agents::demo::store() } else { Store::default() },
             drivers: Vec::new(),
+            probes: HashMap::new(),
             watcher: (self.args.strands == 0 && !self.args.demo).then(|| Watcher::background(std::env::home_dir().expect("home directory").join(".claude"))),
             polled: None,
             lines: channel(),

@@ -33,6 +33,37 @@ fn uuid() -> String {
     )
 }
 
+fn hidden(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(cmd, 0x0800_0000); // CREATE_NO_WINDOW: the release build has no console to share
+    cmd
+}
+
+/// Asks a claude that gets no prompt, so it costs no tokens, for its slash commands, and returns its session id.
+/// Hooks are off and nothing is saved, so plugins and transcripts never see it; `on_line` gets the answer or None.
+pub fn probe(folder: PathBuf, on_line: impl Fn(&str, Option<Value>) + Send + 'static) -> String {
+    let id = uuid();
+    let session = id.clone();
+    std::thread::spawn(move || {
+        let mut cmd = Command::new("claude");
+        cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--session-id", &session]);
+        cmd.args(["--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#]);
+        let spawned = hidden(&mut cmd).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+        // shortcut: no timeout, a claude that never answers keeps this thread until Nova exits and its job object ends it
+        let answer = spawned.ok().and_then(|mut child| {
+            let request = json!({"type": "control_request", "request_id": "nova-probe", "request": {"subtype": "initialize"}});
+            let sent = child.stdin.take().and_then(|mut stdin| writeln!(stdin, "{request}").ok());
+            let lines = BufReader::new(child.stdout.take()?).lines().map_while(Result::ok);
+            let found = sent.and_then(|()| lines.filter_map(|l| serde_json::from_str::<Value>(&l).ok()).find(|v| v["type"] == "control_response"));
+            let _ = child.kill();
+            let _ = child.wait();
+            found
+        });
+        on_line(&session, answer);
+    });
+    id
+}
+
 impl Driver {
     pub fn spawn(launch: &Launch, on_line: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<Driver> {
         let id = uuid();
@@ -47,9 +78,7 @@ impl Driver {
         if let Some(from) = &launch.resume {
             cmd.args(["--resume", from, "--fork-session"]);
         }
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW: the release build has no console to share
-        let mut child = cmd.current_dir(&launch.folder).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let mut child = hidden(&mut cmd).current_dir(&launch.folder).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stdin = child.stdin.take().expect("piped stdin");
         let reader_id = id.clone();

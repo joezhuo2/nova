@@ -17,6 +17,7 @@ pub struct Watcher {
     live: Vec<String>,
     scans: Option<Receiver<Recent>>,
     recent: Recent,
+    pub skip: Vec<String>,
 }
 
 #[cfg(windows)]
@@ -65,7 +66,7 @@ fn scan(home: &Path) -> Recent {
 
 impl Watcher {
     pub fn new(home: PathBuf) -> Self {
-        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new() }
+        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new() }
     }
 
     /// Walks the project folders on its own thread: hundreds of them cost about 0.1 s, too long for a frame.
@@ -89,7 +90,7 @@ impl Watcher {
             }
             let Some(session) = read_json(&path) else { continue };
             let (Some(id), Some(pid)) = (session["sessionId"].as_str(), session["pid"].as_u64()) else { continue };
-            if !alive(pid as u32) || store.get(id).is_some_and(|a| a.source == Source::Spawned) {
+            if !alive(pid as u32) || store.get(id).is_some_and(|a| a.source == Source::Spawned) || self.skip.iter().any(|s| s == id) {
                 continue;
             }
             if store.get(id).is_none() {
@@ -221,9 +222,11 @@ mod tests {
         fs::write(home.join("sessions").join("1.abc.key"), "secret").unwrap();
         #[cfg(windows)]
         fs::write(home.join("sessions").join("2.json"), json!({"pid": u32::MAX, "sessionId": "dead", "cwd": "."}).to_string()).unwrap();
+        fs::write(home.join("sessions").join("3.json"), json!({"pid": std::process::id(), "sessionId": "probe", "cwd": "."}).to_string()).unwrap();
 
         let mut store = Store::default();
         let mut watcher = Watcher::new(home.clone());
+        watcher.skip.push("probe".into());
         watcher.poll(&mut store);
         assert_eq!(store.agents.len(), 2);
         let a = store.get(SESSION).unwrap();

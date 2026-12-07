@@ -63,8 +63,9 @@ pub struct View<'a> {
 
 pub struct Shell {
     pub config: Config,
-    pub commands: HashMap<PathBuf, Vec<String>>,
-    pub latest_commands: Vec<String>,
+    pub commands: HashMap<PathBuf, Vec<(String, String)>>,
+    pub latest_commands: Vec<(String, String)>,
+    pub want: Option<PathBuf>,
     pub notice: Option<String>,
     pub card: Option<Rect>,
     pub resize: Vec2,
@@ -134,13 +135,11 @@ fn usage_color(window: Option<Window>) -> [u8; 4] {
     inspect::level(window.map_or(0.0, |w| (w.used * 100.0).round() as f32), [60.0, 75.0, 90.0], DIM)
 }
 
-fn matches(commands: &[String], text: &str) -> Vec<String> {
-    match text.strip_prefix('/') {
-        Some(q) if !q.contains(char::is_whitespace) => {
-            commands.iter().filter(|c| c.starts_with(q) && c.as_str() != q).map(|c| format!("/{c}")).collect()
-        }
-        _ => Vec::new(),
-    }
+/// Menu rows `/name\tdescription` for the commands whose name, or the part after a plugin's `:`, starts with what was typed.
+fn matches(commands: &[(String, String)], text: &str) -> Vec<String> {
+    let Some(q) = text.strip_prefix('/').filter(|q| !q.contains(char::is_whitespace)) else { return Vec::new() };
+    let hit = |name: &str| name != q && (name.starts_with(q) || name.rsplit(':').next().is_some_and(|short| short.starts_with(q)));
+    commands.iter().filter(|c| hit(&c.0)).map(|(name, about)| format!("/{name}\t{about}")).collect()
 }
 
 fn shortcut(ui: &mut Ui, c: &str) -> bool {
@@ -159,6 +158,7 @@ fn stoppable(v: &View, a: &Agent) -> bool {
 impl Shell {
     pub fn new(ui: &mut Ui, config: Config) -> Self {
         Shell {
+            want: Some(config.folder.clone().unwrap_or_default()),
             config,
             commands: HashMap::new(),
             latest_commands: Vec::new(),
@@ -670,16 +670,19 @@ impl Shell {
         let text = ui.inputs[p.input].text();
         if focused {
             let folder = agent.map(|a| a.folder.clone()).or(self.config.folder.clone()).unwrap_or_default();
+            if !self.commands.contains_key(&folder) {
+                self.want = Some(folder.clone());
+            }
             let found = match blocked {
                 Some(_) => Vec::new(),
-                None => matches(self.commands.get(&folder).unwrap_or(&self.latest_commands), &text),
+                None => matches(self.commands.get(&folder).filter(|l| !l.is_empty()).unwrap_or(&self.latest_commands), &text),
             };
             let tab = ui.key(NamedKey::Tab);
             if !found.is_empty() {
                 self.complete.closing = false;
                 let picked = ui.menu(&mut self.complete, rect, true, rect.w, &found);
                 if let Some(i) = picked.or(tab.then_some(self.complete.sel)) {
-                    ui.set_input(p.input, &format!("{} ", found[i]));
+                    ui.set_input(p.input, &format!("{} ", found[i].split('\t').next().unwrap_or_default()));
                 }
                 self.shown = found;
             } else {
@@ -860,7 +863,7 @@ mod tests {
     fn prompt_types_completes_and_launches() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
-        shell.latest_commands = vec!["clear".into(), "review".into()];
+        shell.latest_commands = vec![("clear".into(), "Clear the chat".into()), ("review".into(), String::new())];
         shell.open_prompt(&mut ui, "/");
         assert!(frame(&mut ui, &mut shell, vec![Key::Text("cl".into())]).is_none());
         assert!(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Tab)]).is_none());
@@ -991,11 +994,26 @@ mod tests {
 
     #[test]
     fn slash_completion_matches_prefix_until_a_space() {
-        let commands = ["clear".to_string(), "compact".to_string(), "review".to_string()];
-        assert_eq!(matches(&commands, "/c"), ["/clear", "/compact"]);
+        let commands = ["clear", "compact", "review", "superpowers:brainstorming"].map(|c| (c.to_string(), format!("about {c}")));
+        assert_eq!(matches(&commands, "/c"), ["/clear\tabout clear", "/compact\tabout compact"]);
+        assert_eq!(matches(&commands, "/brain"), ["/superpowers:brainstorming\tabout superpowers:brainstorming"], "plugin commands match after their colon");
+        assert_eq!(matches(&commands, "/").len(), 4);
         assert!(matches(&commands, "/clear").is_empty());
         assert!(matches(&commands, "/c x").is_empty());
         assert!(matches(&commands, "hello").is_empty());
+    }
+
+    #[test]
+    fn a_folder_without_commands_is_asked_for() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        assert_eq!(shell.want.take(), Some(PathBuf::new()), "the default folder is asked for at start");
+        shell.open_prompt(&mut ui, "/");
+        frame(&mut ui, &mut shell, Vec::new());
+        assert_eq!(shell.want.take(), Some(PathBuf::new()));
+        shell.commands.insert(PathBuf::new(), Vec::new());
+        frame(&mut ui, &mut shell, Vec::new());
+        assert!(shell.want.is_none(), "a folder already asked for is not asked again");
     }
 
     #[test]
