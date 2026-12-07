@@ -109,19 +109,19 @@ impl TextInput {
             Key::Named(NamedKey::Home) => self.motion(fonts, word(Motion::Home, Motion::BufferStart), shift),
             Key::Named(NamedKey::End) => self.motion(fonts, word(Motion::End, Motion::BufferEnd), shift),
             Key::Shortcut(c) => match c.as_str() {
-                "a" => {
+                "Ctrl+A" => {
                     self.editor.set_selection(Selection::Normal(Cursor::new(0, 0)));
                     self.editor.action(fonts, Action::Motion(Motion::BufferEnd));
                 }
-                "c" | "x" => {
+                "Ctrl+C" | "Ctrl+X" => {
                     if let (Some(text), Some(mut clip)) = (self.editor.copy_selection(), clipboard()) {
                         let _ = clip.set_text(text);
-                        if c == "x" {
+                        if c == "Ctrl+X" {
                             self.editor.delete_selection();
                         }
                     }
                 }
-                "v" => {
+                "Ctrl+V" => {
                     if let Some(text) = pasted() {
                         self.editor.insert_string(&text, None);
                     }

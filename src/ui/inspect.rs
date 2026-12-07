@@ -8,9 +8,6 @@ use std::path::Path;
 
 pub const TABS: [&str; 3] = ["Messages", "Tool calls", "Files"];
 const EMPTY: [&str; 3] = ["No messages yet", "No tool calls yet", "No files changed"];
-pub const ALLOW_KEY: (&str, &str) = ("Ctrl+Y", "y");
-pub const DENY_KEY: (&str, &str) = ("Ctrl+N", "n");
-pub const STOP_KEY: (&str, &str) = ("Ctrl+.", ".");
 const ALLOW_ICON: &str = "\u{E73E}";
 const DENY_ICON: &str = "\u{E711}";
 
@@ -141,7 +138,8 @@ fn icon_button(ui: &mut Ui, right: f32, row: Rect, icon: &str, press: Option<f32
 }
 
 /// `pressed` is the answer being animated and its progress; no new click is taken until it ends.
-pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool, f32)>) -> Option<bool> {
+/// `keys` are the Allow and Deny hotkeys.
+pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool, f32)>, keys: [&str; 2]) -> Option<bool> {
     let (h, gap) = (ui.px(28.0), ui.px(8.0));
     let stacked = area.h > h * 1.8;
     let buttons = if stacked { Rect { y: area.y + area.h - h, h, ..area } } else { area };
@@ -149,13 +147,13 @@ pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool
     let (deny, denied) = icon_button(ui, buttons.x + buttons.w, buttons, DENY_ICON, press(false));
     let (allow, allowed) = icon_button(ui, deny.x - gap, buttons, ALLOW_ICON, press(true));
     ui.specular(allow, ui.px(7.0), press(true).map_or(0.0, |t| 1.0 - t));
-    ui.hint(allow, &format!("Allow ({})", ALLOW_KEY.0));
-    ui.hint(deny, &format!("Deny ({})", DENY_KEY.0));
+    ui.hint(allow, &format!("Allow ({})", keys[0]));
+    ui.hint(deny, &format!("Deny ({})", keys[1]));
     let ask = format!("Allow {} {}?", p.tool, short(&p.description, 60));
     let line = if stacked { Rect { h: area.h - h - gap, ..area } } else { Rect { w: allow.x - gap - area.x, ..area } };
     ui.text_in(&ask, line, ui.px(13.0), AMBER, Font::Text, Some(line));
-    ui.describe("allow", accesskit::Role::Button, format!("Allow {}, {}", p.tool, ALLOW_KEY.0), allow);
-    ui.describe("deny", accesskit::Role::Button, format!("Deny {}, {}", p.tool, DENY_KEY.0), deny);
+    ui.describe("allow", accesskit::Role::Button, format!("Allow {}, {}", p.tool, keys[0]), allow);
+    ui.describe("deny", accesskit::Role::Button, format!("Deny {}, {}", p.tool, keys[1]), deny);
     match (pressed, allowed, denied) {
         (None, true, _) => Some(true),
         (None, _, true) => Some(false),
@@ -208,7 +206,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect) {
     segments(ui, &parts, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row);
 }
 
-pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>) -> (Rect, Option<bool>) {
+pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>, keys: [&str; 2]) -> (Rect, Option<bool>) {
     let (size, pad) = (ui.px(13.0), ui.px(12.0));
     let row = (size * LINE).round() + ui.px(3.0);
     let folder = a.folder.file_name().map_or("none".into(), |n| n.to_string_lossy().into_owned());
@@ -253,7 +251,7 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
         ui.describe(format!("card:{i}"), accesskit::Role::Label, text.clone(), Rect::new(inner.x, y, inner.w, row));
     }
     let asked = Rect::new(inner.x, rect.y + h - pad - ask + ui.px(6.0), inner.w, ask - ui.px(6.0));
-    (rect, a.pending_permission.as_ref().and_then(|p| permission(ui, p, asked, pressed)))
+    (rect, a.pending_permission.as_ref().and_then(|p| permission(ui, p, asked, pressed, keys)))
 }
 
 pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, card: Rect, shift: f32) {
@@ -314,6 +312,8 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, card: Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const KEYS: [&str; 2] = ["Ctrl+Y", "Ctrl+N"];
     use crate::agents::{AgentEvent, Message, Source, Step, Store};
     use serde_json::json;
 
@@ -345,16 +345,16 @@ mod tests {
         let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}) };
         let row = Rect::new(100.0, 100.0, 400.0, 40.0);
         let mut ui = ui_at(Vec2::ZERO, false);
-        permission(&mut ui, &p, row, None);
+        permission(&mut ui, &p, row, None, KEYS);
         let x_of = |key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect.x + a.rect.w * 0.5).unwrap();
         let (allow, deny) = (x_of("allow"), x_of("deny"));
         assert!(allow < deny && deny < 500.0);
-        let click = |x: f32, pressed| permission(&mut ui_at(Vec2::new(x, 120.0), pressed), &p, row, None);
+        let click = |x: f32, pressed| permission(&mut ui_at(Vec2::new(x, 120.0), pressed), &p, row, None, KEYS);
         assert_eq!(click(deny, true), Some(false));
         assert_eq!(click(allow, true), Some(true));
         assert_eq!(click(deny, false), None);
         assert_eq!(click(150.0, true), None);
-        let busy = permission(&mut ui_at(Vec2::new(deny, 120.0), true), &p, row, Some((true, 0.5)));
+        let busy = permission(&mut ui_at(Vec2::new(deny, 120.0), true), &p, row, Some((true, 0.5)), KEYS);
         assert_eq!(busy, None, "no second answer while one is animating");
     }
 
@@ -363,14 +363,14 @@ mod tests {
         let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}) };
         let store = agent(vec![AgentEvent::Step(Step { tool: "Read".into(), arg: "main.rs".into() })]);
         let mut ui = ui_at(Vec2::new(1270.0, 790.0), true);
-        let (rect, answer) = card(&mut ui, store.get("a").unwrap(), 2, Vec2::new(1270.0, 790.0), None);
+        let (rect, answer) = card(&mut ui, store.get("a").unwrap(), 2, Vec2::new(1270.0, 790.0), None, KEYS);
         assert!(rect.x + rect.w <= 1280.0 && rect.y + rect.h <= 800.0);
         assert_eq!(answer, None);
 
         let store = agent(vec![AgentEvent::Permission(Some(p))]);
-        let (asking, _) = card(&mut ui, store.get("a").unwrap(), 0, Vec2::new(100.0, 100.0), None);
+        let (asking, _) = card(&mut ui, store.get("a").unwrap(), 0, Vec2::new(100.0, 100.0), None, KEYS);
         let deny = Vec2::new(asking.x + asking.w - 30.0, asking.y + asking.h - 28.0);
-        let (_, answer) = card(&mut ui_at(deny, true), store.get("a").unwrap(), 0, Vec2::new(100.0, 100.0), None);
+        let (_, answer) = card(&mut ui_at(deny, true), store.get("a").unwrap(), 0, Vec2::new(100.0, 100.0), None, KEYS);
         assert_eq!(answer, Some(false));
     }
 

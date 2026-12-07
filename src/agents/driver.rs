@@ -118,6 +118,10 @@ impl Driver {
         self.control(json!({"subtype": "set_permission_mode", "mode": mode}))
     }
 
+    pub fn set_effort(&mut self, level: &str) -> io::Result<()> {
+        self.control(json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": level}}))
+    }
+
     pub fn interrupt(&mut self) -> io::Result<()> {
         self.control(json!({"subtype": "interrupt"}))
     }

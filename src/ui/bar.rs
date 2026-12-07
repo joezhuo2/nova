@@ -29,21 +29,37 @@ const RESTORE: &str = "\u{E923}";
 const CLOSE: &str = "\u{E8BB}";
 const PIN: &str = "\u{E718}";
 const PINNED: &str = "\u{E842}";
-const PIN_KEY: (&str, &str) = ("Ctrl+P", "p");
 const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
+const TAB_KEYS: [&str; 4] = ["messages", "tools", "files", "diff"];
 
-#[derive(Clone, Copy, PartialEq)]
-enum Pick {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pick {
     Folder,
     Model,
     Effort,
     Mode,
 }
 
+impl Pick {
+    fn choices(self) -> &'static Choices {
+        match self {
+            Pick::Model => MODELS,
+            Pick::Effort => EFFORTS,
+            _ => MODES,
+        }
+    }
+}
+
+/// The CLI reports Manual as `default`.
+fn mode_id(mode: &str) -> &str {
+    if mode == "default" { "manual" } else { mode }
+}
+
 pub enum Action {
     Launch(String),
     Send(String, String),
     Answer(String, bool),
+    Change(String, Pick, String),
     Stop(String),
     ChooseFolder,
     Minimize,
@@ -274,6 +290,35 @@ impl Shell {
         }
     }
 
+    /// The model, effort or mode the bar shows and changes: the focused live agent's, else the default for new agents.
+    fn setting(&self, what: Pick, target: Option<&Agent>) -> String {
+        let c = &self.config;
+        match (what, target) {
+            (Pick::Model, Some(a)) => a.model.clone(),
+            (Pick::Effort, Some(a)) => a.effort.clone().unwrap_or_default(),
+            (Pick::Mode, Some(a)) => mode_id(&a.mode).into(),
+            (Pick::Model, None) => c.model.clone(),
+            (Pick::Effort, None) => c.effort.clone(),
+            (Pick::Mode, None) => c.mode.clone(),
+            (Pick::Folder, _) => String::new(),
+        }
+    }
+
+    fn choose(&mut self, what: Pick, value: &str, target: Option<&Agent>) -> Option<Action> {
+        if let Some(a) = target {
+            return Some(Action::Change(a.id.clone(), what, value.into()));
+        }
+        let c = &mut self.config;
+        match what {
+            Pick::Model => c.model = value.into(),
+            Pick::Effort => c.effort = value.into(),
+            Pick::Mode => c.mode = value.into(),
+            Pick::Folder => return None,
+        }
+        c.save();
+        None
+    }
+
     pub fn build(&mut self, ui: &mut Ui, v: View) -> Option<Action> {
         let mut action = None;
         if let Some((id, allow, t)) = self.pressed.take() {
@@ -296,26 +341,32 @@ impl Shell {
         self.open &= self.panels.last().is_some_and(|p| !p.closing);
         ui.cover = self.panels.iter().map(|p| p.rect).collect();
         let focus = if self.open { self.panels.last().and_then(|p| p.aim.as_deref()) } else { v.hover.map(|h| h.0) }.and_then(|id| v.store.get(id));
+        let target = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
+        let target = target.filter(|a| a.parent.is_none() && (v.live)(&a.id));
         let asking = focus.filter(|a| a.pending_permission.is_some()).or_else(|| v.store.agents.iter().find(|a| a.pending_permission.is_some()));
-        for (key, allow) in [(inspect::ALLOW_KEY.1, true), (inspect::DENY_KEY.1, false)] {
+        for (key, allow) in [(self.config.key("allow"), true), (self.config.key("deny"), false)] {
             if let (true, None, Some(a)) = (shortcut(ui, key), &self.pressed, asking) {
                 self.pressed = Some((a.id.clone(), allow, 0.0));
             }
         }
-        if let (true, Some(a)) = (shortcut(ui, inspect::STOP_KEY.1), focus.filter(|a| stoppable(&v, a))) {
+        if let (true, Some(a)) = (shortcut(ui, self.config.key("stop")), focus.filter(|a| stoppable(&v, a))) {
             action = Some(Action::Stop(a.id.clone()));
         }
+        for (what, hotkey) in [(Pick::Model, "model"), (Pick::Effort, "effort"), (Pick::Mode, "mode")] {
+            if shortcut(ui, self.config.key(hotkey)) {
+                let (list, now) = (what.choices(), self.setting(what, target));
+                let next = list.iter().position(|c| c.1 == now).map_or(0, |i| (i + 1) % list.len());
+                action = self.choose(what, list[next].1, target).or(action);
+            }
+        }
         action = self.chrome(ui, v.maximized).or(action);
-        self.bar(ui, v.store.usage, v.now);
+        self.bar(ui, v.store.usage, v.now, target);
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
             let name = |p: &PathBuf| p.file_name().map_or(p.display().to_string(), |n| n.to_string_lossy().into_owned());
             let recent = self.config.recent.iter().map(name);
-            let labels = |c: &Choices| c.iter().map(|c| c.0.to_string()).collect();
             let items: Vec<String> = match kind {
                 Pick::Folder => ["Choose folder…".to_string(), "No folder".to_string()].into_iter().chain(recent).collect(),
-                Pick::Model => labels(MODELS),
-                Pick::Effort => labels(EFFORTS),
-                Pick::Mode => labels(MODES),
+                other => other.choices().iter().map(|c| c.0.to_string()).collect(),
             };
             let size = ui.px(13.0);
             let widest = items.iter().map(|i| ui.measure(i, size, Font::Text)).fold(0.0, f32::max);
@@ -324,13 +375,13 @@ impl Shell {
             if let Some(i) = picked {
                 match kind {
                     Pick::Folder if i == 0 => action = Some(Action::ChooseFolder),
-                    Pick::Folder if i == 1 => self.config.set_folder(None),
-                    Pick::Folder => self.config.set_folder(self.config.recent.get(i - 2).cloned()),
-                    Pick::Model => self.config.model = MODELS[i].1.into(),
-                    Pick::Effort => self.config.effort = EFFORTS[i].1.into(),
-                    Pick::Mode => self.config.mode = MODES[i].1.into(),
+                    Pick::Folder => {
+                        let folder = if i == 1 { None } else { self.config.recent.get(i - 2).cloned() };
+                        self.config.set_folder(folder);
+                        self.config.save();
+                    }
+                    other => action = self.choose(other, other.choices()[i].1, target).or(action),
                 }
-                self.config.save();
                 menu.closing = true;
             } else if !menu.closing && ui.key(NamedKey::Escape) {
                 menu.closing = true;
@@ -341,7 +392,7 @@ impl Shell {
         }
         if let Some((a, anchor)) = v.hover.filter(|_| !self.open && self.config.hover_tips).and_then(|(id, at)| Some((v.store.get(id)?, at))) {
             let subagents = v.store.agents.iter().filter(|s| s.parent.as_deref() == Some(a.id.as_str())).count();
-            let (rect, answer) = inspect::card(ui, a, subagents, anchor, self.pressing(&a.id));
+            let (rect, answer) = inspect::card(ui, a, subagents, anchor, self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")]);
             self.card = Some(rect);
             self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
         }
@@ -406,7 +457,7 @@ impl Shell {
         action
     }
 
-    fn bar_keys(&mut self, ui: &mut Ui, segs: &[Rect; 4]) {
+    fn bar_keys(&mut self, ui: &mut Ui, segs: &[Rect; 4], target: Option<&Agent>) {
         let Some(f) = self.focus.filter(|_| self.pick.as_ref().is_none_or(|p| p.2.closing)) else { return };
         if ui.key(NamedKey::Escape) || ui.key(NamedKey::F6) {
             self.focus = None;
@@ -421,32 +472,35 @@ impl Shell {
         }
         self.focus = Some(f);
         let space = ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
-        if ui.key(NamedKey::Enter) || space {
-            let c = &self.config;
+        if (ui.key(NamedKey::Enter) || space) && !(target.is_some() && PICKS[f] == Pick::Folder) {
             let index = match PICKS[f] {
                 Pick::Folder => 0,
-                Pick::Model => MODELS.iter().position(|m| m.1 == c.model).unwrap_or(0),
-                Pick::Effort => EFFORTS.iter().position(|m| m.1 == c.effort).unwrap_or(0),
-                Pick::Mode => MODES.iter().position(|m| m.1 == c.mode).unwrap_or(0),
+                what => what.choices().iter().position(|m| m.1 == self.setting(what, target)).unwrap_or(0),
             };
             self.pick = Some((PICKS[f], segs[f], Menu { sel: index, ..Menu::default() }));
         }
     }
 
-    fn bar(&mut self, ui: &mut Ui, usage: Option<Usage>, now: u64) {
+    fn bar(&mut self, ui: &mut Ui, usage: Option<Usage>, now: u64, target: Option<&Agent>) {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(40.0), ui.px(10.0), ui.px(4.0));
-        let folder = self.config.folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
-        let c = &self.config;
-        let current = |choices: &Choices, id: &str| choices.iter().position(|c| c.1 == id).unwrap_or(0);
+        let folder = target.map(|a| Some(a.folder.clone())).unwrap_or(self.config.folder.clone());
+        let folder = folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
+        let current = |what: Pick| {
+            let id = self.setting(what, target);
+            let shown = if id.is_empty() { "–".to_string() } else { label(what.choices(), &id) };
+            (Some(what), shown, what.choices().iter().position(|c| c.1 == id).unwrap_or(0))
+        };
         let segments = [
             (None, usage_text("5h", usage.map(|u| u.five_hour), now), 0),
             (None, usage_text("7d", usage.map(|u| u.seven_day), now), 0),
             (Some(Pick::Folder), folder.unwrap_or("none".into()), 0),
-            (Some(Pick::Model), label(MODELS, &c.model), current(MODELS, &c.model)),
-            (Some(Pick::Effort), label(EFFORTS, &c.effort), current(EFFORTS, &c.effort)),
-            (Some(Pick::Mode), label(MODES, &c.mode), current(MODES, &c.mode)),
+            current(Pick::Model),
+            current(Pick::Effort),
+            current(Pick::Mode),
         ];
-        let tones = [usage_color(usage.map(|u| u.five_hour)), usage_color(usage.map(|u| u.seven_day)), TEXT, TEXT, TEXT, TEXT];
+        let whose = if target.is_some() { "of this agent" } else { "for new agents" };
+        let locked = if target.is_some() { DIM } else { TEXT };
+        let tones = [usage_color(usage.map(|u| u.five_hour)), usage_color(usage.map(|u| u.seven_day)), locked, TEXT, TEXT, TEXT];
         let icon = ui.measure(FOLDER_ICON, size, Font::Icon) + ui.px(7.0);
         let widths: Vec<f32> = segments
             .iter()
@@ -474,7 +528,7 @@ impl Shell {
             match slot {
                 Some(i) => {
                     segs[i] = seg;
-                    ui.describe(format!("bar:{i}"), Role::Button, format!("{name}: {text}"), seg);
+                    ui.describe(format!("bar:{i}"), Role::Button, format!("{name} {whose}: {text}"), seg);
                     if self.focus == Some(i) {
                         ui.ring(seg, ui.px(7.0));
                     }
@@ -482,12 +536,20 @@ impl Shell {
                 None => ui.describe(format!("usage:{}", &text[..2]), Role::Label, text.clone(), seg),
             }
             if let Some(kind) = pick {
-                if ui.button(seg) {
+                let fixed = target.is_some() && kind == Pick::Folder;
+                if !fixed && ui.button(seg) {
                     match &mut self.pick {
                         Some(p) if p.0 == kind => p.2.closing = !p.2.closing,
                         _ => self.pick = Some((kind, seg, Menu { sel: index, ..Menu::default() })),
                     }
                 }
+                let hotkey = match kind {
+                    Pick::Folder => String::new(),
+                    Pick::Model => format!(" ({})", self.config.key("model")),
+                    Pick::Effort => format!(" ({})", self.config.key("effort")),
+                    Pick::Mode => format!(" ({})", self.config.key("mode")),
+                };
+                ui.hint(seg, &format!("{name} {whose}{hotkey}"));
                 if kind == Pick::Folder {
                     ui.text_in(FOLDER_ICON, Rect { x: tx, ..seg }, size, DIM, Font::Icon, None);
                     tx += icon;
@@ -496,7 +558,7 @@ impl Shell {
             ui.text_in(&text, Rect { x: tx, ..seg }, size, tone, Font::Title, None);
             x += w + gap;
         }
-        self.bar_keys(ui, &segs);
+        self.bar_keys(ui, &segs, target);
     }
 
     fn panel(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, focused: bool) -> Option<Action> {
@@ -579,8 +641,8 @@ impl Shell {
             let status = inspect::status_icon(a.status);
             let mut right = pin.x - ui.px(10.0);
             if stoppable(v, a) {
-                let (stop, clicked) = inspect::key_button(ui, right, row, "Stop", inspect::STOP_KEY.0, STOP);
-                ui.describe("stop", Role::Button, format!("Stop this agent, {}", inspect::STOP_KEY.0), stop);
+                let (stop, clicked) = inspect::key_button(ui, right, row, "Stop", self.config.key("stop"), STOP);
+                ui.describe("stop", Role::Button, format!("Stop this agent, {}", self.config.key("stop")), stop);
                 if clicked {
                     action = Some(Action::Stop(a.id.clone()));
                 }
@@ -598,12 +660,13 @@ impl Shell {
             ui.text_in(status, Rect { x: status_x, ..row }, small, inspect::status_color(a.status), Font::Icon, None);
             let state = a.status.label();
             ui.hint(Rect::new(status_x - ui.px(6.0), pin.y, right - status_x + ui.px(12.0), pin.h), &format!("{}{}", state[..1].to_uppercase(), &state[1..]));
-            if ui.button(pin) | (focused && shortcut(ui, PIN_KEY.1)) {
+            let pin_key = self.config.key("pin");
+            if ui.button(pin) | (focused && shortcut(ui, pin_key)) {
                 p.pinned = !p.pinned;
             }
-            ui.hint(pin, &format!("{} ({})", if p.pinned { "Unpin chat" } else { "Pin chat" }, PIN_KEY.0));
+            ui.hint(pin, &format!("{} ({pin_key})", if p.pinned { "Unpin chat" } else { "Pin chat" }));
             let node = ui.access.len();
-            ui.describe("pin", Role::Button, format!("{}, {}", if p.pinned { "Unpin this chat" } else { "Pin this chat so it stays open" }, PIN_KEY.0), pin);
+            ui.describe("pin", Role::Button, format!("{}, {pin_key}", if p.pinned { "Unpin this chat" } else { "Pin this chat so it stays open" }), pin);
             ui.access[node].value = p.pinned.then(|| "pinned".into());
             ui.text_in(if p.pinned { PINNED } else { PIN }, Rect { x: pin.x + ui.px(8.0), ..pin }, small, if p.pinned { super::YOU } else { DIM }, Font::Icon, None);
             if ui.button(chevron) {
@@ -611,8 +674,8 @@ impl Shell {
             }
             ui.describe("history", Role::Button, if p.expanded { "Hide history, Tab" } else { "Show history, Tab" }, chevron);
             ui.hint(chevron, if p.expanded { "Hide history (Tab)" } else { "Show history (Tab)" });
-            for i in 0..inspect::TABS.len() {
-                if focused && shortcut(ui, &(i + 1).to_string()) {
+            for (i, hotkey) in TAB_KEYS.iter().take(inspect::TABS.len()).enumerate() {
+                if focused && shortcut(ui, self.config.key(hotkey)) {
                     (p.expanded, p.tab, p.scroll) = (true, i, Scroll::default());
                 }
             }
@@ -638,7 +701,7 @@ impl Shell {
                         (p.tab, p.scroll) = (i, Scroll::default());
                     }
                     let node = ui.access.len();
-                    ui.describe(format!("tab:{i}"), Role::Tab, format!("{name}, Ctrl+{}", i + 1), r);
+                    ui.describe(format!("tab:{i}"), Role::Tab, format!("{name}, {}", self.config.key(TAB_KEYS[i])), r);
                     ui.access[node].value = (i == p.tab).then(|| "selected".into());
                     ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, small, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(area));
                 }
@@ -650,7 +713,7 @@ impl Shell {
                 y += history;
             }
             if let Some(ask_for) = &a.pending_permission {
-                let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask), self.pressing(&a.id));
+                let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask), self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")]);
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             }
             inspect::stats(ui, a, Rect::new(x, input_y - stats, inner_w, stats));
@@ -795,13 +858,13 @@ mod tests {
 
         store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
         ui.input.cursor = None;
-        let deny = vec![Key::Shortcut("n".into())];
+        let deny = vec![Key::Shortcut("Ctrl+N".into())];
         assert!(frame_with(&mut ui, &mut shell, deny, &store, true).is_none());
         let answer = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
         assert!(matches!(answer, Some(Action::Answer(id, false)) if id == "a"), "Ctrl+N denies");
-        let stop = frame_with(&mut ui, &mut shell, vec![Key::Shortcut(".".into())], &store, true);
+        let stop = frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+.".into())], &store, true);
         assert!(matches!(stop, Some(Action::Stop(id)) if id == "a"), "Ctrl+. stops a live agent");
-        assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut(".".into())], &store, false).is_none(), "nothing to stop without a driver");
+        assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+.".into())], &store, false).is_none(), "nothing to stop without a driver");
         store.apply("a", AgentEvent::Permission(None));
         (0..10).for_each(|_| _ = frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
         assert!(ui.quads.iter().any(|q| q.extra[0] == 1.0), "an open chat whose agent is working wears the beam");
@@ -933,7 +996,7 @@ mod tests {
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
         shell.open_aimed(&mut ui, "a".into());
-        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("1".into())], &store, true)));
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+1".into())], &store, true)));
         let was = shell.top().rect;
         let mut drag = |at: Vec2, pressed: bool, down: bool| {
             (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(at), pressed, down);
@@ -968,9 +1031,9 @@ mod tests {
 
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
         shell.open_aimed(&mut ui, "a".into());
-        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("p".into())], &store, true);
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+P".into())], &store, true);
         assert!(shell.top().pinned, "Ctrl+P pins the focused chat");
-        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("p".into())], &store, true);
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+P".into())], &store, true);
         assert!(!shell.top().pinned);
     }
 
@@ -1023,9 +1086,31 @@ mod tests {
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
         shell.open_aimed(&mut ui, "a".into());
-        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("2".into())], &store, true);
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+2".into())], &store, true);
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         let tab = ui.access.iter().find(|a| a.key == "tab:1").expect("tabs are described once open");
         assert_eq!(tab.value.as_deref(), Some("selected"));
+    }
+
+    #[test]
+    fn alt_keys_cycle_defaults_or_change_the_focused_agent() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        for key in ["Alt+M", "Alt+E", "Alt+P"] {
+            assert!(frame(&mut ui, &mut shell, vec![Key::Shortcut(key.into())]).is_none());
+        }
+        let c = &shell.config;
+        assert_eq!((c.model.as_str(), c.effort.as_str(), c.mode.as_str()), ("claude-opus-5-5", "xhigh", "manual"));
+
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "default".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        let mode = frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+P".into())], &store, true);
+        assert!(matches!(mode, Some(Action::Change(id, Pick::Mode, v)) if id == "a" && v == "acceptEdits"), "the CLI reports Manual as default");
+        let model = frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+M".into())], &store, true);
+        assert!(matches!(model, Some(Action::Change(_, Pick::Model, v)) if v == "claude-fable-5-2"), "an unknown model starts the list over");
+        assert_eq!(shell.config.mode, "manual", "changing an agent leaves the defaults alone");
+        assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+P".into())], &store, false).is_none());
+        assert_eq!(shell.config.mode, "acceptEdits", "a session Nova does not drive is read-only, so the key sets the default");
     }
 }

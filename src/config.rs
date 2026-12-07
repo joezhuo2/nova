@@ -1,7 +1,25 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
+
+/// Every hotkey as (action, label, default chord); config.toml's `[hotkeys]` table holds the chords changed from these.
+pub const HOTKEYS: [(&str, &str, &str); 13] = [
+    ("allow", "Allow", "Ctrl+Y"),
+    ("deny", "Deny", "Ctrl+N"),
+    ("stop", "Stop agent", "Ctrl+."),
+    ("pin", "Pin chat", "Ctrl+P"),
+    ("messages", "Messages tab", "Ctrl+1"),
+    ("tools", "Tool calls tab", "Ctrl+2"),
+    ("files", "Files tab", "Ctrl+3"),
+    ("diff", "Diff tab", "Ctrl+4"),
+    ("model", "Next model", "Alt+M"),
+    ("effort", "Next effort", "Alt+E"),
+    ("mode", "Next permission mode", "Alt+P"),
+    ("settings", "Settings", "Ctrl+,"),
+    ("show", "Show or hide Nova from anywhere", "Ctrl+Alt+N"),
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -20,6 +38,7 @@ pub struct Config {
     pub hover_tips: bool,
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
+    pub hotkeys: BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -40,6 +59,7 @@ impl Default for Config {
             hover_tips: true,
             window: None,
             maximized: false,
+            hotkeys: BTreeMap::new(),
         }
     }
 }
@@ -66,6 +86,8 @@ fn parse(text: &str) -> Config {
     (c.auto_update, c.hover_tips) = (flag("auto_update", true), flag("hover_tips", true));
     let numbers: Option<Vec<i32>> = t.get("window").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_integer()?.try_into().ok()).collect());
     c.window = numbers.and_then(|n| n.try_into().ok());
+    let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
+    c.hotkeys = keys.filter(|(k, _)| HOTKEYS.iter().any(|h| h.0 == *k)).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
     c
 }
 
@@ -93,6 +115,9 @@ fn render(c: &Config) -> String {
         t.insert("window".into(), Value::Array(w.iter().map(|&n| Value::Integer(n.into())).collect()));
     }
     t.insert("maximized".into(), Value::Boolean(c.maximized));
+    if !c.hotkeys.is_empty() {
+        t.insert("hotkeys".into(), Value::Table(c.hotkeys.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()));
+    }
     t.to_string()
 }
 
@@ -102,11 +127,20 @@ impl Config {
     }
 
     pub fn save(&self) {
+        if cfg!(test) {
+            return;
+        }
         let Some(p) = config_path() else { return };
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let _ = std::fs::write(p, render(self));
+    }
+
+    /// The chord bound to `action`, such as `Ctrl+Y`.
+    pub fn key(&self, action: &str) -> &str {
+        let default = || HOTKEYS.iter().find(|h| h.0 == action).map(|h| h.2);
+        self.hotkeys.get(action).map(String::as_str).or_else(default).unwrap_or_default()
     }
 
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
@@ -146,7 +180,10 @@ mod tests {
         c.set_folder(Some(PathBuf::from("C:\\Users\\Joe's Stuff\\my project")));
         (c.alert_finished, c.reduced_motion, c.window, c.maximized) = (false, Some(true), Some([-1200, 40, 1280, 800]), true);
         (c.adaptive_frame_rate, c.alert_sound, c.tray_notice, c.hover_tips) = (false, false, true, false);
+        c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
         assert_eq!(parse(&render(&c)), c);
+        assert_eq!((c.key("model"), c.key("allow"), c.key("nope")), ("Ctrl+Shift+M", "Ctrl+Y", ""));
+        assert!(parse("[hotkeys]\nbogus = \"Ctrl+B\"").hotkeys.is_empty(), "unknown actions are dropped");
         assert_eq!(parse("window = [1, 2, 3]").window, None, "a short window list is ignored");
     }
 

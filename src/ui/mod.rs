@@ -109,8 +109,15 @@ impl Rect {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Key {
     Named(NamedKey),
+    /// A character pressed with Ctrl or Alt, named by `chord`.
     Shortcut(String),
     Text(String),
+}
+
+/// Names a key pressed with modifiers the way hotkeys are written, such as `Ctrl+Y`, `Alt+M` or `Ctrl+Shift+P`.
+pub fn chord(mods: ModifiersState, key: &str) -> String {
+    let held = [(mods.control_key(), "Ctrl+"), (mods.alt_key(), "Alt+"), (mods.shift_key(), "Shift+")];
+    held.iter().filter(|h| h.0).map(|h| h.1).collect::<String>() + &key.to_uppercase()
 }
 
 /// One accessibility node, rebuilt every frame alongside the draw list.
@@ -466,7 +473,7 @@ impl Ui {
                     }
                 }
             }
-            if let Some(i) = self.input.keys.iter().position(|k| *k == Key::Shortcut("c".into())) {
+            if let Some(i) = self.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+C".into())) {
                 self.input.keys.remove(i);
                 let picked = selected_text(buffer, at(a), at(b));
                 if let Some(mut clip) = input::clipboard() {
@@ -680,6 +687,13 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chords_name_held_modifiers_in_order() {
+        assert_eq!(chord(ModifiersState::CONTROL, "y"), "Ctrl+Y");
+        assert_eq!(chord(ModifiersState::ALT, "m"), "Alt+M");
+        assert_eq!(chord(ModifiersState::CONTROL | ModifiersState::SHIFT, "p"), "Ctrl+Shift+P");
+    }
 
     #[test]
     fn ease_reaches_target_without_overshoot() {

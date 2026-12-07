@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use ui::bar::{Action, Shell, View};
+use ui::bar::{Action, Pick, Shell, View};
 use ui::inspect::Tip;
 use ui::{Key, Ui};
 use winit::application::ApplicationHandler;
@@ -623,6 +623,23 @@ impl State {
         }
     }
 
+    fn change(&mut self, id: &str, what: Pick, value: &str) {
+        let Some(driver) = self.drivers.iter_mut().find(|d| d.id == id) else { return };
+        let (sent, event) = match what {
+            Pick::Model => (driver.set_model(value), AgentEvent::Model(value.into())),
+            Pick::Effort => (driver.set_effort(value), AgentEvent::Effort(value.into())),
+            Pick::Mode => (driver.set_mode(value), AgentEvent::Mode(value.into())),
+            Pick::Folder => return,
+        };
+        match sent {
+            Ok(()) => {
+                self.store.apply(id, event);
+                self.scene.sync(&self.store);
+            }
+            Err(e) => self.shell.notice = Some(format!("Could not change the agent: {e}")),
+        }
+    }
+
     fn launch(&mut self, prompt: &str) {
         let c = self.shell.config.clone();
         let folder = match c.folder.clone().map_or_else(config::scratch_dir, Ok) {
@@ -811,7 +828,9 @@ impl State {
             "await" if !self.store.agents.iter().any(|a| a.status.label() == arg) => self.script.push_front(step.clone()),
             "await" => {}
             "text" => arg.chars().for_each(|c| self.key(Key::Text(c.into()))),
-            "ctrl" => self.key(Key::Shortcut(arg.into())),
+            "ctrl" => self.key(Key::Shortcut(format!("Ctrl+{}", arg.to_uppercase()))),
+            "alt" => self.key(Key::Shortcut(format!("Alt+{}", arg.to_uppercase()))),
+            "chord" => self.key(Key::Shortcut(arg.into())),
             "hoverfile" => self.dropping = true,
             "leavefile" => {
                 self.dropping = false;
@@ -926,6 +945,7 @@ impl State {
             Some(Action::Launch(prompt)) => self.launch(&prompt),
             Some(Action::Send(id, text)) => self.send(&id, &text),
             Some(Action::Answer(id, allow)) => self.answer(&id, allow),
+            Some(Action::Change(id, what, value)) => self.change(&id, what, &value),
             Some(Action::Stop(id)) => self.stop(&id),
             Some(Action::ChooseFolder) => self.choose_folder(),
             Some(Action::Minimize) => self.window.set_minimized(true),
@@ -1124,7 +1144,10 @@ impl ApplicationHandler<UserEvent> for App {
                             el.exit();
                         }
                     }
-                    (WinitKey::Character(c), _) if mods.control_key() && !mods.alt_key() => s.key(Key::Shortcut(c.to_lowercase())),
+                    // Ctrl+Alt with text is AltGr typing a character, not a chord
+                    (WinitKey::Character(c), text) if (mods.control_key() || mods.alt_key()) && !(mods.control_key() && mods.alt_key() && text.is_some()) => {
+                        s.key(Key::Shortcut(ui::chord(mods, c)))
+                    }
                     (WinitKey::Named(NamedKey::Space), _) => s.key(Key::Text(" ".into())),
                     (WinitKey::Named(n), _) => s.key(Key::Named(*n)),
                     (_, Some(t)) => s.key(Key::Text(t.to_string())),
