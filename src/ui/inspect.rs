@@ -99,7 +99,7 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
     tips.sort_by(|a, b| a.depth.total_cmp(&b.depth));
     let (size, gap) = (ui.px(12.0), ui.px(6.0));
     let orb = (size * 1.4).round();
-    let mut placed: Vec<Rect> = Vec::new();
+    let mut placed = vec![Rect::new(0.0, 0.0, ui.size.x, ui.px(super::CAPTION))];
     let mut strands = Vec::new();
     for t in tips {
         if t.selected {
