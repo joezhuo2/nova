@@ -42,6 +42,7 @@ pub fn status_color(status: Status) -> [u8; 4] {
 
 const TODOS: usize = 8;
 const COPY: &str = "\u{E8C8}";
+const REWIND: &str = "\u{E7A7}";
 const COPIED_SECS: f32 = 1.5;
 const CHIP: [f32; 4] = [0.2, 0.2, 0.22, 0.96];
 const PENDING: &str = "\u{EA3A}";
@@ -645,7 +646,8 @@ pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, selected
     picked
 }
 
-pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32) {
+/// Draws a history tab; returns a user message picked to rewind to, with its button.
+pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32) -> Option<(String, Rect)> {
     let size = ui.px(13.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
     ui.fill(card, ui.px(8.0), BUBBLE);
@@ -667,7 +669,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
     };
     if rows.is_empty() {
         ui.text(EMPTY[tab.min(2)],Vec2::new(view.x + shift, view.y), size, DIM, Font::Text, Some(view));
-        return;
+        return None;
     }
     let counts: Vec<(String, String)> = if tab < 2 { Vec::new() } else { a.files.values().map(|f| (format!("+{}", f.added), format!("−{}", f.removed))).collect() };
     let column = |ui: &mut Ui, pick: fn(&(String, String)) -> &String| counts.iter().map(|c| ui.measure(pick(c), size, Font::Text)).fold(0.0, f32::max);
@@ -675,12 +677,16 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
     let indent = if counts.is_empty() { 0.0 } else { plus + minus + space * 2.0 };
     let working = tab == 0 && a.status == Status::Working;
     let current = a.messages.iter().rev().find(|m| m.user).filter(|_| working).map(|m| m.text.as_str());
-    let wrap = view.w - indent - if tab == 0 { ui.px(34.0) } else { 0.0 };
+    let rewindable = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.user && m.id.is_some());
+    let (wrap, chip_w) = (view.w - indent - if tab == 0 { ui.px(34.0) } else { 0.0 }, ui.px(32.0));
+    let wrap_at = |i: usize| wrap - if rewindable(i) { chip_w } else { 0.0 };
     let rich = |color: [u8; 4]| tab == 0 && color == TEXT;
-    let heights: Vec<f32> = rows.iter().map(|(text, color)| if rich(*color) { ui.markdown_height(text, size, wrap) } else { ui.wrapped_height(text, size, wrap) } + gap).collect();
+    let heights: Vec<f32> = rows.iter().enumerate().map(|(i, (text, color))| if rich(*color) { ui.markdown_height(text, size, wrap_at(i)) } else { ui.wrapped_height(text, size, wrap_at(i)) } + gap).collect();
+    let mut rewind = None;
     let mut y = ui.scroll(scroll, view, heights.iter().sum::<f32>() - gap);
     let x = view.x + shift;
     for (i, ((text, color), h)) in rows.iter().zip(heights).enumerate() {
+        let wrap = wrap_at(i);
         if y + h > view.y && y < view.y + view.h {
             let said = match counts.get(i) {
                 Some((added, removed)) => format!("{added} {removed} {text}"),
@@ -704,7 +710,8 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 let chip = Vec2::new(ui.px(28.0), ui.px(24.0));
                 let top = (row.y + ui.px(2.0)).min(view.y + view.h - chip.y).max(view.y);
                 let copy = Rect::new(view.x + view.w - chip.x, top, chip.x, chip.y);
-                let fade = ui.transition(&format!("copy:{k}"), ui.hovered(row) || ui.hovered(copy) || since.is_some(), 0.15);
+                let back = Rect { x: copy.x - chip.x - ui.px(4.0), ..copy };
+                let fade = ui.transition(&format!("copy:{k}"), ui.hovered(row) || ui.hovered(copy) || (rewindable(i) && ui.hovered(back)) || since.is_some(), 0.15);
                 let shown = fade > 0.0 && view.h >= chip.y;
                 if current == Some(text.as_ref()) && fade < 1.0 && view.h >= chip.y {
                     let alpha = ui.alpha;
@@ -723,6 +730,19 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                     ui.alpha = alpha;
                     ui.hint(copy, if since.is_some() { "Copied" } else { "Copy message" });
                     ui.describe(format!("copy:{i}"), accesskit::Role::Button, "Copy message", copy);
+                }
+                if shown && rewindable(i) {
+                    let alpha = ui.alpha;
+                    ui.alpha *= fade;
+                    ui.fill(back, ui.px(6.0), if ui.hovered(back) { KEY } else { CHIP });
+                    let w = ui.measure(REWIND, ui.px(13.0), Font::Icon);
+                    ui.text_in(REWIND, Rect { x: (back.x + (back.w - w) * 0.5).round(), ..back }, ui.px(13.0), TEXT, Font::Icon, None);
+                    ui.alpha = alpha;
+                    ui.hint(back, "Rewind: fork the chat from before this message");
+                    ui.describe(format!("rewind:{i}"), accesskit::Role::Button, "Rewind to before this message", back);
+                    if fade > 0.5 && ui.clicked(back) {
+                        rewind = m.id.clone().map(|id| (id, back));
+                    }
                 }
                 if shown && fade > 0.5 && ui.clicked(copy) {
                     if let Some(mut clip) = super::input::clipboard() {
@@ -748,6 +768,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
         }
         y += h;
     }
+    rewind
 }
 
 #[cfg(test)]
@@ -842,8 +863,8 @@ mod tests {
         assert_eq!(labels(&mut ui, vec![tip(9.0), tip(4.0)], folders).len(), 1, "only the label that shows can be clicked");
         assert_eq!(ui.texts.len(), 3, "one title, one status and the folder label that is clear of them");
 
-        let said = |user, text: &str| AgentEvent::Text(Message { user, text: text.into(), thinking: false });
-        let thought = AgentEvent::Text(Message { user: false, text: "hmm".into(), thinking: true });
+        let said = |user, text: &str| AgentEvent::Text(Message { user, text: text.into(), thinking: false, id: None });
+        let thought = AgentEvent::Text(Message { user: false, text: "hmm".into(), thinking: true, id: None });
         let store = agent(vec![said(true, "hi"), said(false, "hello"), thought, AgentEvent::File { path: "C:\\work\\src\\a.rs".into(), added: 3, removed: 1, hunks: Vec::new() }]);
         let view = Rect::new(0.0, 0.0, 400.0, 200.0);
         assert_eq!([40.0, 41.0, 61.0, 81.0].map(|pct| context_color(pct, DIM)), [DIM, ADDED, REMOVED, RED]);
@@ -856,5 +877,21 @@ mod tests {
             assert_eq!(ui.texts.len() - before, drawn, "tab {tab}");
             assert_eq!(ui.quads.len() - quads, 1, "one inner card for the whole section");
         }
+    }
+
+    #[test]
+    fn hovering_a_sent_message_offers_a_rewind_to_before_it() {
+        let store = agent(vec![AgentEvent::Text(Message { user: true, text: "hi".into(), thinking: false, id: Some("u1".into()) })]);
+        let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 400.0, 200.0));
+        let mut ui = ui_at(Vec2::new(40.0, 18.0), false);
+        let draw = |ui: &mut Ui| history(ui, a, 0, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0);
+        for _ in 0..30 {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+            draw(&mut ui);
+        }
+        let back = ui.access.iter().find(|n| n.key == "rewind:0").map(|n| n.rect).expect("the rewind button shows on hover");
+        ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(back.x + back.w * 0.5, back.y + back.h * 0.5)), true);
+        assert_eq!(draw(&mut ui).map(|r| r.0).as_deref(), Some("u1"));
     }
 }

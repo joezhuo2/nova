@@ -83,6 +83,7 @@ pub struct Message {
     pub user: bool,
     pub text: String,
     pub thinking: bool,
+    pub id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -369,6 +370,15 @@ impl Store {
         self.agents.push(a);
     }
 
+    /// A fork from before message `keep`: what came after it is gone from the copy.
+    pub fn fork_at(&mut self, from: &str, to: &str, keep: usize) {
+        let Some(mut a) = self.get(from).cloned() else { return };
+        (a.id, a.source, a.status, a.ended, a.pending_permission) = (to.into(), Source::Spawned, Status::Waiting, None, None);
+        a.messages.truncate(keep);
+        (a.steps, a.diffs, a.files, a.todos, a.tasks, a.steps_total) = Default::default();
+        self.agents.push(a);
+    }
+
     pub fn apply(&mut self, id: &str, event: AgentEvent) {
         match event {
             AgentEvent::Usage(mut u) => {
@@ -433,6 +443,19 @@ mod tests {
 
     pub const SESSION: &str = "11111111-1111-4111-8111-111111111111";
     pub const CHILD: &str = "toolu_01CGkCSyV9ofxZnU4CGXKa91";
+
+    #[test]
+    fn a_rewind_fork_keeps_only_what_came_before_and_user_lines_keep_their_uuid() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::External, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        store.apply_line("a", &serde_json::json!({"type": "user", "uuid": "u1", "message": {"content": "first"}}));
+        store.apply_line("a", &serde_json::json!({"type": "user", "uuid": "u2", "message": {"content": "second"}}));
+        store.apply("a", AgentEvent::Step(Step { tool: "Edit".into(), arg: "x".into() }));
+        assert_eq!(store.get("a").unwrap().messages.iter().filter_map(|m| m.id.as_deref()).collect::<Vec<_>>(), ["u1", "u2"]);
+        store.fork_at("a", "b", 1);
+        let b = store.get("b").unwrap();
+        assert_eq!((b.messages.len(), b.steps.len(), b.source), (1, 0, Source::Spawned));
+    }
 
     fn lines(text: &str) -> impl Iterator<Item = Value> + '_ {
         text.lines().map(|l| serde_json::from_str(l).unwrap())

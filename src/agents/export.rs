@@ -38,8 +38,20 @@ pub fn markdown(title: &str, transcript: &str) -> String {
 }
 
 pub fn find(home: &Path, id: &str) -> Option<PathBuf> {
-    let projects = fs::read_dir(home.join(".claude").join("projects")).ok()?.flatten();
+    find_in(&home.join(".claude"), id)
+}
+
+/// A session's transcript under a Claude config folder, such as `~/.claude`.
+pub fn find_in(root: &Path, id: &str) -> Option<PathBuf> {
+    let projects = fs::read_dir(root.join("projects")).ok()?.flatten();
     projects.map(|dir| dir.path().join(format!("{id}.jsonl"))).find(|p| p.exists())
+}
+
+/// The entry before message `uuid` in a transcript, where a fork that drops that message resumes.
+pub fn parent_of(transcript: &Path, uuid: &str) -> Option<String> {
+    let text = fs::read_to_string(transcript).ok()?;
+    let line = text.lines().filter(|l| l.contains(uuid)).filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v["uuid"] == uuid)?;
+    line["parentUuid"].as_str().map(Into::into)
 }
 
 pub fn save(home: &Path, id: &str, title: &str) -> io::Result<PathBuf> {
@@ -55,6 +67,15 @@ pub fn save(home: &Path, id: &str, title: &str) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fork_resumes_at_the_entry_before_the_message() {
+        let path = std::env::temp_dir().join(format!("nova-parent-{}.jsonl", std::process::id()));
+        fs::write(&path, "{\"uuid\":\"a\",\"parentUuid\":null}\n{\"uuid\":\"b\",\"parentUuid\":\"a\",\"text\":\"a\"}\n").unwrap();
+        let (b, a) = (parent_of(&path, "b"), parent_of(&path, "a"));
+        _ = fs::remove_file(path);
+        assert_eq!((b.as_deref(), a), (Some("a"), None));
+    }
 
     #[test]
     fn transcript_becomes_markdown() {

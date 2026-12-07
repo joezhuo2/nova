@@ -180,6 +180,7 @@ struct State {
     usage_asked: Option<Instant>,
     asked: HashMap<(String, String), (String, String, String)>,
     login: Option<Receiver<bool>>,
+    rewound: Option<Receiver<Result<(), String>>>,
     lines: (Sender<Line>, Receiver<Line>),
     proxy: EventLoopProxy<UserEvent>,
     access: accesskit_winit::Adapter,
@@ -317,8 +318,8 @@ impl State {
         }
     }
 
-    fn said(&mut self, id: &str, text: &str) {
-        self.store.apply(id, AgentEvent::Text(Message { user: true, text: text.into(), thinking: false }));
+    fn said(&mut self, id: &str, text: &str, uuid: Option<String>) {
+        self.store.apply(id, AgentEvent::Text(Message { user: true, text: text.into(), thinking: false, id: uuid }));
         self.store.apply(id, AgentEvent::Status(Status::Working));
         self.scene.sync(&self.store);
     }
@@ -326,7 +327,7 @@ impl State {
     fn send(&mut self, id: &str, text: &str) {
         let sent = self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.prompt(text));
         match sent {
-            Some(Ok(())) => self.said(id, text),
+            Some(Ok(uuid)) => self.said(id, text, Some(uuid)),
             Some(Err(e)) => self.shell.notice = Some(format!("Could not send: {e}")),
             None => self.resume(id, text),
         }
@@ -337,24 +338,66 @@ impl State {
         let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
         let fork = a.source == Source::External && a.ended.is_none();
         let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.shell.config.launch_args(None), env: self.shell.config.agent_env() };
-        let Some(id) = self.start(&launch, text) else { return };
+        let Some((id, uuid)) = self.start(&launch, text) else { return };
         self.store.fork(from, &id);
         self.shell.aim_at(id.clone());
-        self.said(&id, text);
+        self.said(&id, text, uuid);
     }
 
-    fn start(&mut self, launch: &Launch, prompt: &str) -> Option<String> {
+    /// Forks the session from just before user message `at`, with that message back in the prompt; `restore` also puts files back as they were then.
+    fn rewind(&mut self, from: &str, at: &str, restore: bool) {
+        let Some(a) = self.store.get(from).cloned() else { return };
+        let Some(keep) = a.messages.iter().position(|m| m.id.as_deref() == Some(at)) else { return };
+        if restore && a.busy() {
+            return (self.shell.notice_ok, self.shell.notice) = (false, Some("Stop the agent before restoring files".into()));
+        }
+        let env = self.shell.config.agent_env();
+        let roots: Vec<PathBuf> = env.iter().rev().filter(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| PathBuf::from(v)).chain(std::env::home_dir().map(|h| h.join(".claude"))).collect();
+        let Some(transcript) = roots.iter().find_map(|r| agents::export::find_in(r, from)) else {
+            return (self.shell.notice_ok, self.shell.notice) = (false, Some("This session has no transcript to rewind".into()));
+        };
+        let parent = agents::export::parent_of(&transcript, at);
+        if restore {
+            let mut cmd = std::process::Command::new("claude");
+            cmd.args(["-p", "--resume", from, "--rewind-files", at]).current_dir(&a.folder).envs(env.iter().map(|(k, v)| (k, v)));
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
+            let (tx, rx) = channel();
+            self.rewound = Some(rx);
+            std::thread::spawn(move || {
+                _ = tx.send(match cmd.output() {
+                    Ok(o) if o.status.success() => Ok(()),
+                    Ok(o) => Err(format!("Could not restore files: {}", String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("claude failed"))),
+                    Err(e) => Err(format!("Could not restore files: {e}")),
+                });
+            });
+        }
+        let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
+        let mut args = self.shell.config.launch_args(None);
+        args.extend(parent.iter().flat_map(|p| ["--resume-session-at".to_string(), p.clone()]));
+        let resume = parent.as_ref().map(|_| from.to_string());
+        let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env };
+        let Some((id, _)) = self.start(&launch, "") else { return };
+        self.store.fork_at(from, &id, keep);
+        self.scene.sync(&self.store);
+        self.shell.open_aimed_with(&mut self.ui, id, &a.messages[keep].text);
+    }
+
+    fn start(&mut self, launch: &Launch, prompt: &str) -> Option<(String, Option<String>)> {
         let (tx, proxy) = (self.lines.0.clone(), self.proxy.clone());
         let on_line = move |id: &str, line| {
             let _ = tx.send((id.to_string(), line));
             let _ = proxy.send_event(UserEvent::Lines);
         };
-        let started = Driver::spawn(launch, on_line).and_then(|mut driver| driver.prompt(prompt).map(|()| driver));
+        let started = Driver::spawn(launch, on_line).and_then(|mut driver| match prompt {
+            "" => Ok((driver, None)),
+            said => driver.prompt(said).map(|uuid| (driver, Some(uuid))),
+        });
         match started {
-            Ok(driver) => {
+            Ok((driver, uuid)) => {
                 let id = driver.id.clone();
                 self.drivers.push(driver);
-                Some(id)
+                Some((id, uuid))
             }
             Err(e) => {
                 self.shell.notice = Some(format!("Could not start claude: {e}"));
@@ -687,11 +730,11 @@ impl State {
         };
         let args = c.launch_args(Some(&folder));
         let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(c.effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env() };
-        let Some(id) = self.start(&launch, prompt) else { return };
+        let Some((id, uuid)) = self.start(&launch, prompt) else { return };
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: launch.folder, model: c.model, mode: c.mode });
         self.store.apply(&id, AgentEvent::Effort(c.effort));
         self.store.apply(&id, AgentEvent::Title(prompt.chars().take(60).collect()));
-        self.said(&id, prompt);
+        self.said(&id, prompt, uuid);
     }
 
     fn probe(&mut self, folder: PathBuf) {
@@ -745,7 +788,7 @@ impl State {
                     }
                     Some((agent, name, args)) => {
                         let text = agents::slash::note(&name, &args, reply);
-                        self.store.apply(&agent, AgentEvent::Text(Message { user: false, text, thinking: false }));
+                        self.store.apply(&agent, AgentEvent::Text(Message { user: false, text, thinking: false, id: None }));
                     }
                     None => {}
                 }
@@ -757,6 +800,13 @@ impl State {
                     self.usage_asked = d.usage().is_ok().then(Instant::now).or(self.usage_asked);
                 }
             }
+        }
+        if let Some(done) = self.rewound.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.rewound = None;
+            (self.shell.notice_ok, self.shell.notice) = match done {
+                Ok(()) => (true, Some("Files are back as they were at that message".into())),
+                Err(e) => (false, Some(e)),
+            };
         }
         if let Some(signed_in) = self.login.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.login = None;
@@ -782,6 +832,7 @@ impl State {
             Some(Action::Tray(e)) => _ = self.tray_event(e),
             Some(Action::Respond(id, response)) => self.respond(&id, response),
             Some(Action::Stop(id)) => self.stop(&id),
+            Some(Action::Rewind(id, at, restore)) => self.rewind(&id, &at, restore),
             Some(Action::Export(id, title)) => {
                 let home = std::env::home_dir().unwrap_or_default();
                 let saved = agents::export::save(&home, &id, &title);
@@ -1262,6 +1313,7 @@ impl ApplicationHandler<UserEvent> for App {
             usage_asked: None,
             asked: HashMap::new(),
             login: None,
+            rewound: None,
             lines: channel(),
             proxy: self.proxy.clone(),
             access,

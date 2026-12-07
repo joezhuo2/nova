@@ -126,6 +126,7 @@ pub enum Action {
     Tray(TrayEvent),
     Respond(String, Value),
     Stop(String),
+    Rewind(String, String, bool),
     Export(String, String),
     ChooseFolder,
     AddDir,
@@ -195,6 +196,7 @@ pub struct Shell {
     diff_menu: Option<DiffMenu>,
     find_input: usize,
     claude_for: Option<PathBuf>,
+    rewind_menu: Option<(String, String, Rect, Menu)>,
     accounts: (f32, Vec<crate::accounts::Account>),
     removing: Option<(String, f32)>,
     config_dir: Option<PathBuf>,
@@ -603,6 +605,7 @@ impl Shell {
             diff_menu: None,
             find_input: ui.new_input(),
             claude_for: None,
+            rewind_menu: None,
             accounts: (f32::MIN, Vec::new()),
             removing: None,
             config_dir: None,
@@ -662,7 +665,7 @@ impl Shell {
                 ui.set_input(input, text);
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
                 let grow = if new.settings { Vec2::new(-ui.px(200.0), ui.px(140.0)) } else if new.tasks { Vec2::new(0.0, ui.px(60.0)) } else if new.claude { Vec2::new(-ui.px(160.0), ui.px(180.0)) } else { Vec2::ZERO };
-                self.panels.push(Panel { input, expanded: new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), ..new });
+                self.panels.push(Panel { input, expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), ..new });
             }
         }
         ui.input.pressed = false;
@@ -674,6 +677,11 @@ impl Shell {
 
     pub fn open_aimed(&mut self, ui: &mut Ui, id: String) {
         self.focus_on(ui, "", Panel { aim: Some(id), ..Panel::default() });
+    }
+
+    /// A chat with `text` waiting in its prompt and its history open.
+    pub fn open_aimed_with(&mut self, ui: &mut Ui, id: String, text: &str) {
+        self.focus_on(ui, text, Panel { aim: Some(id), expanded: true, ..Panel::default() });
     }
 
     /// The settings.json card for a project folder, on its User tab or, for a folder, its Project tab.
@@ -967,6 +975,7 @@ impl Shell {
             self.open_claude(ui, Some(folder), true);
         }
         action = self.git_menu(ui, &v).or(action);
+        action = self.rewind_menu(ui).or(action);
         self.diff_menu(ui, &v);
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
             (self.open, self.focus) = (false, None);
@@ -1249,6 +1258,28 @@ impl Shell {
         }
         if !menu.done() {
             self.git_menu = Some((id, anchor, menu));
+        }
+        action
+    }
+
+    fn rewind_menu(&mut self, ui: &mut Ui) -> Option<Action> {
+        let (id, at, anchor, mut menu) = self.rewind_menu.take()?;
+        let items = [
+            "Fork from here\tA new chat with the history before this message; files stay as they are".to_string(),
+            "Fork and restore files\tAlso put files back as they were before this message".to_string(),
+        ];
+        let widest = items.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or_default(), ui.px(13.0), Font::Text)).fold(0.0, f32::max);
+        let mut action = None;
+        match ui.menu(&mut menu, anchor, true, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
+            Some(i) => {
+                menu.closing = true;
+                action = Some(Action::Rewind(id.clone(), at.clone(), i == 1));
+            }
+            None if !menu.closing && (ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)))) => menu.closing = true,
+            None => {}
+        }
+        if !menu.done() {
+            self.rewind_menu = Some((id, at, anchor, menu));
         }
         action
     }
@@ -1917,7 +1948,9 @@ impl Shell {
                 } else if p.tab == TERMINAL_TAB {
                     self.terminal(ui, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, &mut p.scroll);
                 } else {
-                    inspect::history(ui, a, p.tab, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0));
+                    if let Some((at, button)) = inspect::history(ui, a, p.tab, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0)) {
+                        self.rewind_menu = Some((a.id.clone(), at, button, Menu::default()));
+                    }
                 }
                 ui.alpha = p.open_t;
                 y += history;

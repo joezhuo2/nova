@@ -59,7 +59,7 @@ fn input(driver: &mut Driver, store: &mut Store, text: &str) -> io::Result<()> {
     } else if text.is_empty() {
         Ok(())
     } else {
-        driver.prompt(text)
+        driver.prompt(text).map(drop)
     }
 }
 

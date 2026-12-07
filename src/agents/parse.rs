@@ -163,7 +163,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
         }
         ("system", "hook_response") if line["hook_event"] == "PreToolUse" && line["output"].as_str().is_some_and(|o| o.contains("\"updatedInput\"")) => {
             let tool = line["hook_name"].as_str().and_then(|n| n.split_once(':')).map_or("a tool", |n| n.1);
-            emit(own, AgentEvent::Text(Message { user: false, text: format!("**Hook changed** `{tool}` before it ran"), thinking: false }));
+            emit(own, AgentEvent::Text(Message { user: false, text: format!("**Hook changed** `{tool}` before it ran"), thinking: false, id: None }));
         }
         ("system", "background_tasks_changed") => {
             let tasks = line["tasks"].as_array().into_iter().flatten().map(|t| super::Task {
@@ -222,7 +222,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
         ("assistant", _) => {
             let m = &line["message"];
             if let Some(why) = line["error"].as_str().and_then(explain) {
-                emit(own, AgentEvent::Text(Message { user: false, text: why.into(), thinking: false }));
+                emit(own, AgentEvent::Text(Message { user: false, text: why.into(), thinking: false, id: None }));
             }
             if let Some(model) = m["model"].as_str().filter(|m| *m != "<synthetic>") {
                 emit(own, AgentEvent::Model(model.into()));
@@ -237,10 +237,10 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             }
             for b in m["content"].as_array().into_iter().flatten() {
                 if let Some(said) = b["text"].as_str().filter(|t| b["type"] == "text" && !t.trim().is_empty()) {
-                    emit(own, AgentEvent::Text(Message { user: false, text: said.trim().into(), thinking: false }));
+                    emit(own, AgentEvent::Text(Message { user: false, text: said.trim().into(), thinking: false, id: None }));
                 }
                 if let Some(thought) = b["thinking"].as_str().filter(|t| b["type"] == "thinking" && !t.trim().is_empty()) {
-                    emit(own, AgentEvent::Text(Message { user: false, text: thought.trim().into(), thinking: true }));
+                    emit(own, AgentEvent::Text(Message { user: false, text: thought.trim().into(), thinking: true, id: None }));
                 }
                 if b["type"] != "tool_use" {
                     continue;
@@ -271,7 +271,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 return out;
             }
             if let Some(said) = content.as_str().filter(|_| line["isReplay"] != true).map(tidy).filter(|s| !s.is_empty()) {
-                emit(own, AgentEvent::Text(Message { user: true, text: said, thinking: false }));
+                emit(own, AgentEvent::Text(Message { user: true, text: said, thinking: false, id: line["uuid"].as_str().map(Into::into) }));
             }
             if let Some(mode) = line["permissionMode"].as_str() {
                 emit(own, AgentEvent::Mode(mode.into()));
@@ -286,7 +286,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             for b in content.as_array().into_iter().flatten() {
                 let to = b["tool_use_id"].as_str().unwrap_or_default();
                 if let Some(note) = b["content"].as_str().filter(|_| b["is_error"] == true).and_then(blocked) {
-                    emit(own, AgentEvent::Text(Message { user: false, text: note, thinking: false }));
+                    emit(own, AgentEvent::Text(Message { user: false, text: note, thinking: false, id: None }));
                 }
                 if b["is_error"] == true {
                     emit(to, AgentEvent::Status(Status::Error));

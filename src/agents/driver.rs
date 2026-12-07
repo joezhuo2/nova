@@ -82,6 +82,7 @@ impl Driver {
                 cmd.args([flag, value]);
             }
         }
+        cmd.env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1");
         cmd.args(&launch.args).envs(launch.env.iter().map(|(k, v)| (k, v)));
         if let Some(from) = &launch.resume {
             cmd.args(["--resume", from]);
@@ -122,8 +123,11 @@ impl Driver {
         Ok(request_id)
     }
 
-    pub fn prompt(&mut self, text: &str) -> io::Result<()> {
-        self.send(json!({"type": "user", "message": {"role": "user", "content": text}}))
+    /// Sends a message under a uuid of our own, which the transcript keeps, so it can be rewound to; returns that uuid.
+    pub fn prompt(&mut self, text: &str) -> io::Result<String> {
+        let id = uuid();
+        self.send(json!({"type": "user", "message": {"role": "user", "content": text}, "uuid": id, "parent_tool_use_id": null, "session_id": ""}))?;
+        Ok(id)
     }
 
     pub fn set_model(&mut self, model: &str) -> io::Result<()> {
