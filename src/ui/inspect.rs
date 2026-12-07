@@ -821,7 +821,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 }
             }
             if let Some(s) = a.steps.get(i).filter(|_| tab == 1) {
-                ui.text(&s.tool, Vec2::new(x, y), size, ADDED, Font::Text, Some(view));
+                ui.text(&s.tool, Vec2::new(x, y), size, TEXT, Font::Text, Some(view));
             }
             if current == Some(text.as_ref()) {
                 ui.ripple(text, Vec2::new(x + indent, y), size, GLOW, Font::Text, wrap, view);
