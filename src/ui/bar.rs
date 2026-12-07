@@ -1775,7 +1775,7 @@ impl Shell {
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(48.0));
         let tab_row = if p.card() { 0.0 } else { tabs };
         let hug = agent.is_some() && p.tab < 3 && p.grow.y == 0.0;
-        let want = if hug { (p.scroll.content + ui.px(22.0)).clamp(least.y.min(list), list) } else { list };
+        let want = if hug { (p.scroll.content + ui.px(22.0)).min(list) } else { list };
         if p.open_t < 0.99 || p.resize.is_some() {
             p.list_h = want;
         } else {

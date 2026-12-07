@@ -713,6 +713,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
         _ => a.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
     if rows.is_empty() {
+        scroll.content = (size * LINE).round();
         ui.text(EMPTY[tab.min(2)],Vec2::new(view.x + shift, view.y), size, DIM, Font::Text, Some(view));
         return None;
     }
