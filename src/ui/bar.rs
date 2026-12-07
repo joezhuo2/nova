@@ -953,13 +953,12 @@ impl Shell {
             if history > 1.0 {
                 let area = Rect::new(x, y, inner_w, history);
                 let mut spans = [Rect::default(); inspect::TABS.len()];
-                let inset = ui.px(3.0);
-                let mut tx = x + inset;
+                let mut tx = x;
                 for (span, name) in spans.iter_mut().zip(inspect::TABS) {
-                    *span = Rect::new(tx, y + inset, ui.measure(name, small, Font::Text) + ui.px(20.0), tabs - ui.px(6.0) - inset * 2.0);
+                    *span = Rect::new(tx, y, ui.measure(name, small, Font::Text) + ui.px(20.0), tabs - ui.px(6.0));
                     tx += span.w + ui.px(2.0);
                 }
-                let track = Rect::new(x, y, tx - x - ui.px(2.0) + inset, tabs - ui.px(6.0));
+                let track = Rect::new(x, y, tx - x - ui.px(2.0), tabs - ui.px(6.0));
                 ui.fill(track.intersect(&area), ui.px(8.0), HOVER);
                 let at = |pos: f32| {
                     let from = (pos as usize).min(spans.len() - 2);
@@ -968,7 +967,7 @@ impl Shell {
                 };
                 let ((l0, r0), (l1, r1)) = (at(p.tab_pos), at(p.tab_lag));
                 let pill = Rect { x: l0.min(l1), w: r0.max(r1) - l0.min(l1), ..spans[0] };
-                ui.fill(pill.intersect(&area), ui.px(6.0), FROST);
+                ui.fill(pill.intersect(&area), ui.px(7.0), FROST);
                 for (i, (span, name)) in spans.into_iter().zip(inspect::TABS).enumerate() {
                     let r = span.intersect(&area);
                     let near = (1.0 - (p.tab_pos - i as f32).abs()).clamp(0.0, 1.0);
@@ -1269,7 +1268,9 @@ impl Shell {
         ease(&mut p.pin_t, p.pinned as u8 as f32, 18.0, ui.motion_dt());
         let mix = |a: [u8; 4], b: [u8; 4]| std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * p.pin_t).round() as u8);
         let key = format!("pin:{}", p.aim.as_deref().unwrap_or("settings"));
-        ui.morph(&key, (PIN, mix(DIM, super::YOU)), (PINNED, super::YOU), p.pinned, pin, small);
+        ui.morph(&key, (PIN, [0; 4]), (PINNED, super::YOU), p.pinned, pin, small);
+        let w = ui.measure(PIN, small, Font::Icon);
+        ui.text_in(PIN, Rect { x: (pin.x + (pin.w - w) * 0.5).round(), ..pin }, small, mix(DIM, super::YOU), Font::Icon, None);
         if ui.button(chevron) {
             p.expanded = !p.expanded;
         }
