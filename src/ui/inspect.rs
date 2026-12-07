@@ -709,7 +709,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
     };
     let rows: Vec<(Cow<str>, [u8; 4])> = match tab {
         0 => a.messages.iter().map(|m| if m.thinking { (thought(m), DIM) } else { (Cow::from(m.text.as_str()), if m.user { YOU } else { TEXT }) }).collect(),
-        1 => a.steps.iter().map(|s| (format!("{}  {}", s.tool, s.arg).into(), DIM)).collect(),
+        1 => a.steps.iter().map(|s| (s.arg.as_str().into(), DIM)).collect(),
         _ => a.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
     if rows.is_empty() {
@@ -720,7 +720,8 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
     let counts: Vec<(String, String)> = if tab < 2 { Vec::new() } else { a.files.values().map(|f| (format!("+{}", f.added), format!("−{}", f.removed))).collect() };
     let column = |ui: &mut Ui, pick: fn(&(String, String)) -> &String| counts.iter().map(|c| ui.measure(pick(c), size, Font::Text)).fold(0.0, f32::max);
     let (plus, minus, space) = (column(ui, |c| &c.0), column(ui, |c| &c.1), ui.px(8.0));
-    let indent = if counts.is_empty() { 0.0 } else { plus + minus + space * 2.0 };
+    let tools = if tab == 1 { a.steps.iter().map(|s| ui.measure(&s.tool, size, Font::Text)).fold(0.0, f32::max).min(view.w * 0.3) } else { 0.0 };
+    let indent = if tab == 1 { tools + space * 2.0 } else if counts.is_empty() { 0.0 } else { plus + minus + space * 2.0 };
     let working = tab == 0 && a.status == Status::Working;
     let last_user = a.messages.iter().rposition(|m| m.user).filter(|_| tab == 0);
     let thinking = last_user.map_or(0.0, |i| ui.transition(&format!("orb:{}", key(&a.messages[i].text)), working, super::anim::BASE));
@@ -752,6 +753,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
             let said = match counts.get(i) {
                 Some((added, removed)) => format!("{added} {removed} {text}"),
                 None if *color == YOU => format!("You: {text}"),
+                None if tab == 1 => format!("{} {text}", a.steps[i].tool),
                 None => text.to_string(),
             };
             ui.describe(format!("row:{i}"), accesskit::Role::ListItem, said, Rect::new(view.x, y, view.w, h - gap).intersect(&view));
@@ -844,7 +846,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 }
             }
             if let Some(s) = a.steps.get(i).filter(|_| tab == 1) {
-                ui.text(&s.tool, Vec2::new(x, y), size, YOU, Font::Text, Some(view));
+                ui.text(&s.tool, Vec2::new(x, y), size, YOU, Font::Text, Some(Rect::new(x, y, tools, h).intersect(&view)));
             }
             if working && last_user == Some(i) {
                 ui.ripple(text, Vec2::new(x + indent + lead_at(i) * bezier(EASE, thinking), y), size, GLOW, Font::Text, wrap, view);
