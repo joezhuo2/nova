@@ -1,4 +1,4 @@
-use super::anim::{bezier, Glide, EASE, FOLD_SECS};
+use super::anim::{bezier, Glide, EASE, SLOW};
 use super::ask::{self, Asked, Step};
 use super::inspect::{self, Tip};
 use super::{CLOSE_HOVER, DIM, Font, GLOW, HOVER, Key, LINE, Menu, RED, Rect, STOP, Scroll, TEXT, Ui, ease};
@@ -1725,8 +1725,8 @@ impl Shell {
         let resumes = blocked.is_none() && !waits && agent.is_some_and(|a| !(v.live)(&a.id));
         let lines = if blocked.is_some() { 1 } else { ui.inputs[p.input].lines().min(PROMPT_LINES) };
         let motion = ui.motion_dt();
-        ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 22.0 } else { 14.0 }, motion);
-        p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / FOLD_SECS).clamp(0.0, 1.0);
+        ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 33.0 } else { 14.0 }, motion);
+        p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / SLOW).clamp(0.0, 1.0);
         p.tab_pos = p.tab_glide.toward(p.tab as f32, motion);
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(48.0));
         let tab_row = if p.card() { 0.0 } else { tabs };
@@ -1760,7 +1760,7 @@ impl Shell {
             p.offset = at - home;
         }
         let settle = 1.0 - p.open_t;
-        let rect = Rect::new(at.x, (at.y - ui.px(14.0) * settle).round().max(0.0), w, height);
+        let rect = Rect::new(at.x, (at.y + ui.px(8.0) * settle).round(), w, height);
         p.rect = rect;
         let input_y = rect.y + above;
         let inset = (w * 0.02 * settle).round();

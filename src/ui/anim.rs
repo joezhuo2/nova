@@ -1,12 +1,10 @@
 use super::{Font, Rect, Ui, GLOW};
 use glam::Vec2;
 
-pub const SPRING: [f32; 4] = [0.34, 1.56, 0.64, 1.0];
 pub const EASE: [f32; 4] = [0.2, 0.8, 0.2, 1.0];
-/// How long a fold takes to open or shut, as in the crystal-design collapse effect.
-pub const FOLD_SECS: f32 = 0.3;
-/// How long a pill takes to morph to a new size, as in the crystal-design morph effect.
-pub const GROW_SECS: f32 = 0.5;
+pub const FAST: f32 = 0.12;
+pub const BASE: f32 = 0.2;
+pub const SLOW: f32 = 0.32;
 const ACCENT: [f32; 4] = [GLOW[0] as f32 / 255.0, GLOW[1] as f32 / 255.0, GLOW[2] as f32 / 255.0, 1.0];
 const LINE: [f32; 4] = [1.0, 1.0, 1.0, 0.2];
 const MARK: [u8; 4] = [10, 11, 14, 255];
@@ -22,7 +20,7 @@ pub struct Mote {
     phase: f32,
 }
 
-/// A pill edge heading for a new place on the morph spring, starting again from where it is when the place changes.
+/// A pill edge easing to a new place, starting again from where it is when the place changes.
 #[derive(Clone, Copy, Default)]
 pub struct Glide {
     from: f32,
@@ -39,17 +37,17 @@ impl Glide {
         if to != self.to {
             *self = Glide { from: self.get(), to, t: 0.0 };
         }
-        self.t = (self.t + dt / GROW_SECS).min(1.0);
+        self.t = (self.t + dt / BASE).min(1.0);
         self.get()
     }
 
     pub fn get(&self) -> f32 {
-        self.from + (self.to - self.from) * bezier(SPRING, self.t)
+        self.from + (self.to - self.from) * bezier(EASE, self.t)
     }
 
-    /// The way still to go, eased without the overshoot, for content that slides along with the pill.
+    /// The way still to go, for content that slides along with the pill.
     pub fn left(&self) -> f32 {
-        (self.to - self.from) * (1.0 - bezier(EASE, self.t))
+        self.to - self.get()
     }
 }
 
@@ -68,9 +66,9 @@ pub fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
 }
 
 impl Ui {
-    /// How open the fold `key` is, easing over FOLD_SECS either way.
+    /// How open the fold `key` is, easing over SLOW either way.
     pub fn collapse(&mut self, key: &str, open: bool) -> f32 {
-        bezier(EASE, self.transition(key, open, FOLD_SECS))
+        bezier(EASE, self.transition(key, open, SLOW))
     }
 
     /// Progress of `key` toward `on`, moving at 1/`secs` per second and reversing from where it is.
@@ -84,7 +82,7 @@ impl Ui {
 
     /// `old` wipes away left to right as `new` draws in behind it, as in the crystal-design draw effect.
     pub fn morph(&mut self, key: &str, old: (&str, [u8; 4]), new: (&str, [u8; 4]), show_new: bool, at: Rect, size: f32) {
-        let e = bezier(EASE, self.transition(key, show_new, 0.4));
+        let e = bezier(EASE, self.transition(key, show_new, SLOW));
         let w = self.measure(old.0, size, Font::Icon).max(self.measure(new.0, size, Font::Icon));
         let x = (at.x + (at.w - w) * 0.5).round();
         let split = x + w * e;
@@ -98,13 +96,13 @@ impl Ui {
         }
     }
 
-    /// A box whose frost fill springs out from the middle and whose tick wipes in after it.
+    /// A box whose frost fill grows out from the middle and whose tick wipes in after it.
     pub fn checkbox(&mut self, key: &str, rect: Rect, on: bool, round: bool) {
-        let t = self.transition(key, on, 0.37) * 0.37;
-        let fill = bezier(SPRING, (t / 0.35).min(1.0));
-        let tick = bezier(EASE, ((t - 0.12) / 0.25).clamp(0.0, 1.0));
+        let t = self.transition(key, on, SLOW) * SLOW;
+        let fill = bezier(EASE, (t / BASE).min(1.0));
+        let tick = bezier(EASE, ((t - FAST) / BASE).clamp(0.0, 1.0));
         let pressed = self.input.down && self.hovered(rect);
-        let squeeze = 1.0 - 0.15 * self.transition(&format!("{key}:press"), pressed, 0.15);
+        let squeeze = 1.0 - 0.15 * self.transition(&format!("{key}:press"), pressed, FAST);
         let r = grow(rect, squeeze);
         let radius = if round { r.w } else { self.px(6.0) * squeeze };
         let edge = if on || self.hovered(rect) { ACCENT } else { LINE };
@@ -121,16 +119,16 @@ impl Ui {
         }
     }
 
-    /// A pill switch whose knob springs across as the track takes on the frost colour.
+    /// A pill switch whose knob slides across as the track takes on the frost colour.
     pub fn switch(&mut self, key: &str, track: Rect, on: bool, off: [f32; 4]) {
-        let p = self.transition(key, on, 0.35);
-        let slide = bezier(SPRING, p);
+        let p = self.transition(key, on, BASE);
+        let slide = bezier(EASE, p);
         let mix = |a: f32, b: f32| a + (b - a) * bezier(EASE, p);
         let color = std::array::from_fn(|i| mix(off[i], [ACCENT[0], ACCENT[1], ACCENT[2], 0.9][i]));
         self.fill(track, track.h, color);
         let pressed = self.input.down && self.hovered(track);
         let knob = track.h - self.px(4.0);
-        let wide = knob + self.px(4.0) * self.transition(&format!("{key}:press"), pressed, 0.15);
+        let wide = knob + self.px(4.0) * self.transition(&format!("{key}:press"), pressed, FAST);
         let travel = track.w - wide - self.px(4.0);
         let k = Rect::new(track.x + self.px(2.0) + travel * slide, track.y + self.px(2.0), wide, knob);
         self.fill(k, knob, [1.0, 1.0, 1.0, mix(0.6, 1.0)]);
@@ -179,10 +177,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bezier_matches_its_ends_and_overshoots_for_the_spring() {
+    fn bezier_matches_its_ends_and_eases_out_without_overshoot() {
         assert!(bezier(EASE, 0.0).abs() < 1e-4 && (bezier(EASE, 1.0) - 1.0).abs() < 1e-4);
         assert!(bezier(EASE, 0.3) > 0.6, "ease-out is well along early");
-        assert!((1..10).map(|i| bezier(SPRING, i as f32 / 10.0)).fold(0.0, f32::max) > 1.0);
+        assert!((1..10).all(|i| bezier(EASE, i as f32 / 10.0) <= 1.0));
     }
 
     #[test]
@@ -205,10 +203,10 @@ mod tests {
     }
 
     #[test]
-    fn a_glide_overshoots_then_settles_and_restarts_from_where_it_is() {
+    fn a_glide_settles_without_overshoot_and_restarts_from_where_it_is() {
         let mut g = Glide::new(0.0);
         let path: Vec<f32> = (0..40).map(|_| g.toward(2.0, 0.016)).collect();
-        assert!(path.iter().cloned().fold(0.0, f32::max) > 2.0 && g.get() == 2.0 && g.left() == 0.0);
+        assert!(path.windows(2).all(|w| w[0] <= w[1] && w[1] <= 2.0) && g.get() == 2.0 && g.left() == 0.0);
         g.toward(0.0, 0.1);
         assert!(g.left() < 0.0 && g.left() > -2.0, "content still has part of the way back to go");
         let mid = g.get();

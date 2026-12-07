@@ -72,7 +72,7 @@ impl Sessions {
     /// The side list of sessions; returns the session the user opened.
     pub fn build(&mut self, ui: &mut Ui, store: &Store, panels: &[Rect]) -> Option<String> {
         let (size, small, pad, row) = (ui.px(14.0), ui.px(12.0), ui.px(12.0), ui.px(30.0));
-        let e = super::anim::bezier([0.2, 0.8, 0.2, 1.0], ui.transition("sessions", self.open, if self.open { 0.25 } else { 0.15 }));
+        let e = super::anim::bezier(super::anim::EASE, ui.transition("sessions", self.open, if self.open { super::anim::BASE } else { super::anim::FAST }));
         self.rect = None;
         if e <= 0.0 {
             self.searching = false;
@@ -152,7 +152,7 @@ impl Sessions {
 
         let view = Rect::new(inner.x - ui.px(4.0), field.y + row + ui.px(8.0), inner.w + ui.px(8.0), inner.y + inner.h - field.y - row - ui.px(8.0));
         let mut y = ui.scroll_top(&mut self.scroll, view, list.len() as f32 * row);
-        let lifted = ui.transition("sessions-top", self.scroll.pos > 1.0, 0.15);
+        let lifted = ui.transition("sessions-top", self.scroll.pos > 1.0, super::anim::FAST);
         let side = ui.px(28.0);
         let back = Rect::new(view.x + view.w - side - ui.px(6.0), view.y + view.h - side - ui.px(6.0), side, side);
         let on_back = lifted > 0.0 && ui.hovered(back);

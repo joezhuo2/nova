@@ -314,6 +314,10 @@ fn extent(buffer: &Buffer, line: f32) -> Vec2 {
     buffer.layout_runs().fold(Vec2::new(0.0, line), |e, r| Vec2::new(e.x.max(r.line_w), e.y.max(r.line_top + r.line_height)))
 }
 
+fn code(item: &str) -> Font {
+    if item.starts_with(['/', '@']) { Font::Mono } else { Font::Text }
+}
+
 pub fn ease(value: &mut f32, target: f32, rate: f32, dt: f32) {
     *value += (target - *value) * (1.0 - (-rate * dt).exp());
 }
@@ -739,8 +743,13 @@ impl Ui {
     }
 
     pub fn button(&mut self, rect: Rect) -> bool {
-        if self.hovered(rect) {
-            self.fill(rect, self.px(7.0), HOVER);
+        let hovered = self.hovered(rect);
+        let t = self.transition(&format!("button:{:.0}:{:.0}", rect.x, rect.y), hovered, anim::FAST);
+        if t > 0.0 {
+            let pressed = hovered && self.input.down;
+            let inset = if pressed { self.px(1.0) } else { 0.0 };
+            let r = Rect::new(rect.x + inset, rect.y + inset, rect.w - inset * 2.0, rect.h - inset * 2.0);
+            self.fill(r, self.px(7.0) - inset, [HOVER[0], HOVER[1], HOVER[2], HOVER[3] * t * if pressed { 2.0 } else { 1.0 }]);
         }
         self.clicked(rect)
     }
@@ -752,14 +761,14 @@ impl Ui {
         for item in items {
             let (name, about) = item.split_once('\t').unwrap_or((item, ""));
             let about = if about.is_empty() { 0.0 } else { self.px(12.0) + self.measure(about, size, Font::Text) };
-            need = need.max(self.measure(name, size, Font::Text) + about);
+            need = need.max(self.measure(name, size, code(name)) + about);
         }
         let width = width.max((need + self.px(20.0) + pad * 2.0).min(self.px(560.0))).min(self.size.x - pad * 2.0);
         let room = if above { anchor.y } else { self.size.y - anchor.y - anchor.h } - self.px(8.0) - pad * 3.0;
         let shown = items.len().min(MENU_ROWS).min((room / row).max(1.0) as usize);
         let full = shown as f32 * row + pad * 2.0;
         let live = !m.closing;
-        m.t = (m.t + (if live { 1.0 } else { -1.0 }) * self.motion_dt() / anim::FOLD_SECS).clamp(0.0, 1.0);
+        m.t = (m.t + self.motion_dt() / if live { anim::BASE } else { -anim::FAST }).clamp(0.0, 1.0);
         let h = (full * anim::bezier(anim::EASE, m.t)).round();
         let x = if m.right { anchor.x + anchor.w - width } else { anchor.x }.min(self.size.x - width - pad).max(pad);
         let top = if above { anchor.y - self.px(8.0) - full } else { anchor.y + anchor.h + self.px(8.0) };
@@ -816,7 +825,7 @@ impl Ui {
                 self.describe(format!("menu:{i}:{name}"), accesskit::Role::MenuItem, said, visible);
             }
             let label = Rect { x: r.x + self.px(10.0), ..r };
-            let mut end = label.x + self.text_in(name, label, size, alpha(if i == m.sel { TEXT } else { DIM }), Font::Text, Some(visible));
+            let mut end = label.x + self.text_in(name, label, size, alpha(if i == m.sel { TEXT } else { DIM }), code(name), Some(visible));
             if let Some(icon) = icon {
                 end += self.px(8.0) + self.text_in(icon, Rect { x: end + self.px(8.0), ..r }, size, alpha(AMBER), Font::Icon, Some(visible));
             }

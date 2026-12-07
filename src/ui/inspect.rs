@@ -784,7 +784,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 let top = (row.y + ui.px(2.0)).min(view.y + view.h - chip.y).max(view.y);
                 let copy = Rect::new(view.x + view.w - chip.x, top, chip.x, chip.y);
                 let back = Rect { x: copy.x - chip.x - ui.px(4.0), ..copy };
-                let fade = ui.transition(&format!("copy:{k}"), ui.hovered(row) || ui.hovered(copy) || (rewindable(i) && ui.hovered(back)) || since.is_some(), 0.15);
+                let fade = ui.transition(&format!("copy:{k}"), ui.hovered(row) || ui.hovered(copy) || (rewindable(i) && ui.hovered(back)) || since.is_some(), super::anim::FAST);
                 let shown = fade > 0.0 && view.h >= chip.y;
                 if current == Some(text.as_ref()) && fade < 1.0 && view.h >= chip.y {
                     let alpha = ui.alpha;
