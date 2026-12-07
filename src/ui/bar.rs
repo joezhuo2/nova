@@ -10,7 +10,8 @@ use crate::scene::live::model_color;
 use glam::Vec2;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use winit::keyboard::NamedKey;
 
 type Choices = [(&'static str, &'static str)];
@@ -31,6 +32,9 @@ const RECHECK_SECS: f32 = 3.0;
 const NOTICE_SECS: f32 = 3.0;
 const NOTICE_FADE: f32 = 0.4;
 const PROMPTS: usize = 100;
+const FILES: usize = 20_000;
+const MENU_FILES: usize = 40;
+const SHELL_CHARS: usize = 8_000;
 const FROST: [f32; 4] = [0.5, 0.72, 1.0, 0.34];
 const FADES: [u32; 6] = [5, 10, 30, 60, 240, 0];
 const MAX_WARNING: &str = "\u{E7BA}";
@@ -118,6 +122,8 @@ pub struct Shell {
     notice_at: (String, f32),
     transcripts: HashMap<String, (bool, f32)>,
     statuslines: crate::agents::statusline::Statuslines,
+    files: HashMap<PathBuf, Vec<String>>,
+    shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
     pub card: Option<Rect>,
     pub resize: Vec2,
     pressed: Option<(String, bool, f32)>,
@@ -234,6 +240,39 @@ fn matches(commands: &[(String, String)], text: &str) -> Vec<String> {
     commands.iter().filter(|c| hit(&c.0)).map(|(name, about)| format!("/{name}\t{about}")).collect()
 }
 
+fn walk(root: &Path) -> Vec<String> {
+    let (mut out, mut dirs) = (Vec::new(), vec![root.to_path_buf()]);
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || matches!(name.as_str(), "target" | "node_modules") {
+                continue;
+            }
+            match e.file_type() {
+                Ok(t) if t.is_dir() => dirs.push(e.path()),
+                Ok(_) => out.extend(e.path().strip_prefix(root).ok().map(|p| p.to_string_lossy().replace('\\', "/"))),
+                Err(_) => {}
+            }
+            if out.len() >= FILES {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+fn fuzzy(files: &[String], q: &str) -> Vec<String> {
+    let q = q.to_lowercase();
+    let fits = |path: &str| {
+        let mut rest = q.chars().peekable();
+        path.to_lowercase().chars().for_each(|c| _ = rest.next_if_eq(&c));
+        rest.peek().is_none()
+    };
+    let mut hits: Vec<&String> = files.iter().filter(|f| fits(f)).collect();
+    hits.sort_by_key(|f| (!f.rsplit('/').next().unwrap_or(f).to_lowercase().contains(&q), f.len()));
+    hits.into_iter().take(MENU_FILES).map(|f| format!("@{f}")).collect()
+}
+
 fn shortcut(ui: &mut Ui, c: &str) -> bool {
     let found = ui.input.keys.iter().position(|k| *k == Key::Shortcut(c.into()));
     found.map(|i| ui.input.keys.remove(i)).is_some()
@@ -268,6 +307,8 @@ impl Shell {
             exported: None,
             notice_at: (String::new(), 0.0),
             transcripts: HashMap::new(),
+            files: HashMap::new(),
+            shelled: Arc::default(),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
             resize: Vec2::ZERO,
@@ -597,6 +638,15 @@ impl Shell {
             self.dismiss();
             if let Some(p) = &mut self.pick {
                 p.2.closing = true;
+            }
+        }
+        for (target, said) in std::mem::take(&mut *self.shelled.lock().unwrap()) {
+            match target {
+                Some(id) => {
+                    let q = self.queued.entry(id).or_default();
+                    *q = format!("{q}{}{said}", if q.is_empty() { "" } else { "\n\n" });
+                }
+                None => action = action.or(Some(Action::Launch(said))),
             }
         }
         let due = self.queued.keys().find(|id| v.store.get(id).is_none_or(|a| !a.busy())).cloned();
@@ -1058,10 +1108,16 @@ impl Shell {
             if !self.commands.contains_key(&folder) {
                 self.want = Some(folder.clone());
             }
-            let found = match blocked {
+            let mut found = match blocked {
                 Some(_) => Vec::new(),
                 None => matches(self.commands.get(&folder).filter(|l| !l.is_empty()).unwrap_or(&self.latest_commands), &text),
             };
+            let token = text.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+            let at = text[token..].strip_prefix('@').filter(|_| blocked.is_none() && found.is_empty() && !folder.as_os_str().is_empty());
+            if let Some(q) = at {
+                let files = self.files.entry(folder.clone()).or_insert_with(|| walk(&folder));
+                found = fuzzy(files, q).into_iter().filter(|f| f[1..] != *q).collect();
+            }
             let tab = ui.key(NamedKey::Tab);
             let recalled = p.recall.filter(|&i| self.prompts.get(i) == Some(&text));
             if found.is_empty() && blocked.is_none() && (text.is_empty() || recalled.is_some()) && ui.key(NamedKey::ArrowUp) {
@@ -1090,7 +1146,8 @@ impl Shell {
                 self.complete.closing = false;
                 let picked = ui.menu(&mut self.complete, rect, true, rect.w, &found);
                 if let Some(i) = picked.or(tab.then_some(self.complete.sel)) {
-                    ui.set_input(p.input, &format!("{} ", found[i].split('\t').next().unwrap_or_default()));
+                    let keep = if at.is_some() { &text[..token] } else { "" };
+                    ui.set_input(p.input, &format!("{keep}{} ", found[i].split('\t').next().unwrap_or_default()));
                 }
                 self.shown = found;
             } else {
@@ -1118,19 +1175,50 @@ impl Shell {
                     self.prompts.remove(0);
                 }
                 p.recall = None;
-                match agent {
-                    Some(a) if waits || (ui.input.mods.control_key() && a.busy()) => {
-                        ui.set_input(p.input, "");
-                        let q = self.queued.entry(a.id.clone()).or_default();
-                        *q = format!("{q}{}{prompt}", if q.is_empty() { "" } else { "\n\n" });
-                    }
-                    Some(a) => {
-                        ui.set_input(p.input, "");
-                        action = Some(Action::Send(a.id.clone(), prompt));
-                    }
-                    None => {
+                let memory = prompt.strip_prefix('#').filter(|m| !m.contains('\n') && !m.starts_with('#')).map(str::trim).filter(|m| !m.is_empty());
+                let run = prompt.strip_prefix('!').map(str::trim).filter(|c| !c.is_empty());
+                if let Some(line) = memory {
+                    ui.set_input(p.input, "");
+                    let file = folder.join("CLAUDE.md");
+                    let added = std::fs::OpenOptions::new().create(true).append(true).open(&file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("\n- {line}\n").as_bytes()));
+                    self.notice_ok = added.is_ok();
+                    self.notice = Some(match added {
+                        Ok(()) => format!("Added to {}", file.display()),
+                        Err(e) => format!("Could not add to CLAUDE.md: {e}"),
+                    });
+                } else if let Some(command) = run {
+                    ui.set_input(p.input, "");
+                    let (done, target, command, dir) = (self.shelled.clone(), agent.map(|a| a.id.clone()), command.to_string(), folder.clone());
+                    std::thread::spawn(move || {
+                        let mut cmd = crate::agents::statusline::shell();
+                        cmd.arg(&command).current_dir(&dir);
+                        #[cfg(windows)]
+                        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+                        let out = cmd.output().map_or_else(|e| e.to_string(), |o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)));
+                        let mut out: String = out.trim_end().chars().take(SHELL_CHARS).collect();
+                        if out.is_empty() {
+                            out = "(no output)".into();
+                        }
+                        done.lock().unwrap().push((target, format!("I ran `{command}` in the shell:\n```\n{out}\n```")));
+                    });
+                    if agent.is_none() {
                         (p.closing, self.open) = (true, false);
-                        action = Some(Action::Launch(prompt));
+                    }
+                } else {
+                    match agent {
+                        Some(a) if waits || (ui.input.mods.control_key() && a.busy()) => {
+                            ui.set_input(p.input, "");
+                            let q = self.queued.entry(a.id.clone()).or_default();
+                            *q = format!("{q}{}{prompt}", if q.is_empty() { "" } else { "\n\n" });
+                        }
+                        Some(a) => {
+                            ui.set_input(p.input, "");
+                            action = Some(Action::Send(a.id.clone(), prompt));
+                        }
+                        None => {
+                            (p.closing, self.open) = (true, false);
+                            action = Some(Action::Launch(prompt));
+                        }
                     }
                 }
             } else if text.is_empty() && agent.is_some_and(|a| self.queued.contains_key(&a.id)) && ui.key(NamedKey::Backspace) {
@@ -1454,6 +1542,13 @@ mod tests {
         assert_eq!(search(), "run the tests again");
         assert_eq!(search(), "fix the tests");
         assert_eq!(search(), "fix the tests", "no older match keeps the last one");
+    }
+
+    #[test]
+    fn at_picks_files_by_fuzzy_match() {
+        let files: Vec<String> = ["src/ui/bar.rs", "src/main.rs", "docs/bar-notes.md", "README.md"].map(String::from).into();
+        assert_eq!(fuzzy(&files, "bar"), ["@src/ui/bar.rs", "@docs/bar-notes.md"]);
+        assert_eq!(fuzzy(&files, "smn"), ["@src/main.rs"]);
     }
 
     #[test]
