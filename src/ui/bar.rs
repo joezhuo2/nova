@@ -104,6 +104,36 @@ const PALETTE: [(&str, u32); 8] = [
     ("Pink", 0xFF8FC7),
 ];
 const CONFIRM_SECS: f32 = 4.0;
+
+/// The open colour picker of one strand colour row in Settings.
+#[derive(Default)]
+struct Picker {
+    family: usize,
+    hsv: [f32; 3],
+    anchor: Rect,
+    rect: Rect,
+    /// What the pointer holds: the hue bar when true, the colour field when false.
+    drag: Option<bool>,
+    seen: bool,
+    closing: bool,
+    t: f32,
+}
+
+fn to_hsv(rgb: u32) -> [f32; 3] {
+    let [r, g, b] = [16, 8, 0].map(|s| ((rgb >> s) & 0xFF) as f32 / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = max - min;
+    let turn = if d == 0.0 { 0.0 } else if max == r { ((g - b) / d).rem_euclid(6.0) } else if max == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+    [turn / 6.0, if max == 0.0 { 0.0 } else { d / max }, max]
+}
+
+fn from_hsv([h, s, v]: [f32; 3]) -> u32 {
+    let part = |n: f32| {
+        let k = (n + h * 6.0).rem_euclid(6.0);
+        ((v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0).round() as u32
+    };
+    part(5.0) << 16 | part(3.0) << 8 | part(1.0)
+}
 const CODE: &str = "\u{E943}";
 const JSON_MODES: &Choices = &[("Auto", "auto"), ("Manual", "default"), ("Accept edits", "acceptEdits"), ("Plan", "plan")];
 const SECRET_WORDS: [&str; 4] = ["KEY", "TOKEN", "SECRET", "PASSWORD"];
@@ -213,6 +243,7 @@ pub struct Shell {
     row: Option<usize>,
     review: Option<Review>,
     asked: Asked,
+    picker: Option<Picker>,
     git_diffs: Cache<(PathBuf, DiffSource), Arc<Result<Files, String>>>,
     git_refs: Cache<PathBuf, Arc<Option<Refs>>>,
     diff_menu: Option<DiffMenu>,
@@ -695,6 +726,7 @@ impl Shell {
             row: None,
             review: None,
             asked: Asked::default(),
+            picker: None,
             git_diffs: Cache::default(),
             git_refs: Cache::default(),
             diff_menu: None,
@@ -2779,6 +2811,7 @@ impl Shell {
             true => sections.iter().cloned().flatten().filter(|&i| self.setting_words(i, [colors, launch, items]).to_lowercase().contains(&q)).collect(),
             false => sections[self.settings_tab].clone().collect(),
         };
+        let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
         let top_of = |k: usize| k as f32 * row;
         let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
         if step != 0 && !rows.is_empty() {
@@ -2800,7 +2833,7 @@ impl Shell {
             if shown.h < 1.0 {
                 continue;
             }
-            let hit = ui.clicked(shown);
+            let hit = ui.clicked(shown) && !over_picker;
             let picked = hit || (activate && self.row == Some(i));
             if hit {
                 self.row = None;
@@ -3073,7 +3106,7 @@ impl Shell {
                 if at.intersect(&view) == at {
                     ui.fill(at, dot, tint(now));
                 }
-                let x0 = label.x + label.w - step * PALETTE.len() as f32 + step - d;
+                let x0 = label.x + label.w - step * (PALETTE.len() + 1) as f32 + step - d;
                 let mut over = None;
                 for (j, &(cname, c)) in PALETTE.iter().enumerate() {
                     let cell = Rect::new(x0 + j as f32 * step - (step - d) * 0.5, r.y, step, row).intersect(&view);
@@ -3093,20 +3126,39 @@ impl Shell {
                     ui.access[n].value = Some(if c == now { "chosen" } else { "not chosen" }.into());
                     over = over.or(ui.hovered(cell).then_some(j));
                 }
+                let any = PALETTE.len();
+                let cell = Rect::new(x0 + any as f32 * step - (step - d) * 0.5, r.y, step, row);
+                let sw = Rect::new(x0 + any as f32 * step, r.y + ((row - d) * 0.5).round(), d, d);
+                if sw.intersect(&view) == sw {
+                    ui.spectrum(sw, d, None);
+                    if !PALETTE.iter().any(|p| p.1 == now) {
+                        let g = ui.px(3.0);
+                        ui.ring(Rect::new(sw.x - g, sw.y - g, d + g * 2.0, d + g * 2.0), d);
+                    }
+                    ui.hint(cell, "Any colour");
+                    ui.describe(format!("color:{key}:any"), Role::Button, format!("{name}, pick any colour"), cell);
+                    over = over.or(ui.hovered(cell).then_some(any));
+                    if let Some(k) = self.picker.as_mut().filter(|k| k.family == f) {
+                        (k.anchor, k.seen) = (cell, true);
+                    }
+                }
                 if over.is_none() {
                     ui.hint(shown, "Click a swatch; strands already in the scene change too");
                 }
                 let current = PALETTE.iter().find(|p| p.1 == now).map_or("custom", |p| p.0);
                 ui.describe(item_key(i), Role::Button, format!("{name}, {current}, Enter picks the next colour"), shown);
                 let chosen = if hit { over } else if picked { Some(PALETTE.iter().position(|p| p.1 == now).map_or(0, |j| (j + 1) % PALETTE.len())) } else { None };
-                if let Some(c) = chosen.map(|j| PALETTE[j].1) {
-                    if c == default {
-                        self.config.strand_colors.remove(key);
-                    } else {
-                        self.config.strand_colors.insert(key.into(), c);
-                    }
-                    crate::scene::live::set_model_colors(&self.config.strand_colors);
+                if chosen == Some(any) {
+                    self.picker = match self.picker.take() {
+                        Some(k) if k.family == f && !k.closing => Some(Picker { closing: true, ..k }),
+                        _ => Some(Picker { family: f, hsv: to_hsv(now), anchor: cell, seen: true, ..Picker::default() }),
+                    };
+                } else if let Some(c) = chosen.map(|j| PALETTE[j].1) {
+                    self.set_strand_color(f, c);
                     self.config.save();
+                    if let Some(k) = self.picker.as_mut().filter(|k| k.family == f) {
+                        k.hsv = to_hsv(c);
+                    }
                 }
             } else {
                 let (name, event) = TOGGLES[i - HOTKEYS.len() - 1];
@@ -3159,7 +3211,79 @@ impl Shell {
         let n = ui.access.len();
         ui.describe("settings-search", Role::SearchInput, "Search settings, Ctrl+F", field);
         ui.access[n].value = Some(query);
+        self.color_picker(ui, view);
         action
+    }
+
+    fn set_strand_color(&mut self, family: usize, rgb: u32) {
+        let (key, _, default) = MODEL_COLORS[family];
+        if rgb == default {
+            self.config.strand_colors.remove(key);
+        } else {
+            self.config.strand_colors.insert(key.into(), rgb);
+        }
+        crate::scene::live::set_model_colors(&self.config.strand_colors);
+    }
+
+    /// The picker under a colour row's last swatch: drag in the field for saturation and brightness, along the bar for hue.
+    fn color_picker(&mut self, ui: &mut Ui, view: Rect) {
+        let Some(mut k) = self.picker.take().filter(|k| k.seen) else { return };
+        k.seen = false;
+        k.t = (k.t + ui.motion_dt() / if k.closing { -FAST } else { FAST }).clamp(0.0, 1.0);
+        if k.closing && k.t <= 0.0 {
+            return;
+        }
+        let (pad, gap, w, field, bar_h, foot) = (ui.px(10.0), ui.px(10.0), ui.px(204.0), ui.px(120.0), ui.px(12.0), ui.px(18.0));
+        let h = pad * 2.0 + field + gap + bar_h + gap + foot;
+        let (below, above) = (k.anchor.y + k.anchor.h + ui.px(2.0), k.anchor.y - ui.px(2.0) - h);
+        let y = if below + h > view.y + view.h && above >= view.y { above } else { below.min(ui.size.y - h - pad) };
+        let x = (k.anchor.x + k.anchor.w - w).min(view.x + view.w - w).max(view.x);
+        let rect = Rect::new(x.round(), y.round(), w, h);
+        k.rect = rect;
+        let sv = Rect::new(rect.x + pad, rect.y + pad, w - pad * 2.0, field);
+        let bar = Rect::new(sv.x, sv.y + field + gap, sv.w, bar_h);
+        if !k.closing {
+            match (k.drag, ui.input.cursor) {
+                (None, Some(c)) if ui.input.pressed && (sv.contains(c) || bar.contains(c)) => k.drag = Some(bar.contains(c)),
+                (Some(_), _) if !ui.input.down => {
+                    k.drag = None;
+                    self.config.save();
+                }
+                _ => {}
+            }
+            if let (Some(on_bar), Some(c)) = (k.drag, ui.input.cursor) {
+                let across = ((c.x - sv.x) / sv.w).clamp(0.0, 1.0);
+                // never black: 0 is how the config says "the default colour"
+                let hsv = if on_bar { [across.min(0.999), k.hsv[1], k.hsv[2]] } else { [k.hsv[0], across, (1.0 - (c.y - sv.y) / sv.h).clamp(0.05, 1.0)] };
+                if hsv != k.hsv {
+                    k.hsv = hsv;
+                    self.set_strand_color(k.family, from_hsv(hsv));
+                }
+            }
+            let outside = ui.input.pressed && k.drag.is_none() && !ui.input.cursor.is_some_and(|c| rect.contains(c) || k.anchor.contains(c));
+            k.closing = outside || ui.key(NamedKey::Escape);
+        }
+        let shown = bezier(EASE, k.t);
+        ui.occlude(rect);
+        ui.panel(rect, ui.px(10.0), shown);
+        let alpha = std::mem::replace(&mut ui.alpha, shown);
+        ui.spectrum(sv, ui.px(6.0), Some(k.hsv[0]));
+        ui.spectrum(bar, bar_h, None);
+        ui.knob(Vec2::new(sv.x + k.hsv[1] * sv.w, sv.y + (1.0 - k.hsv[2]) * sv.h));
+        ui.knob(Vec2::new(bar.x + k.hsv[0] * bar.w, bar.y + bar_h * 0.5));
+        let (rgb, dot) = (from_hsv(k.hsv), ui.px(10.0));
+        let row = Rect::new(sv.x, bar.y + bar_h + gap, sv.w, foot);
+        ui.fill(Rect::new(row.x, row.y + ((foot - dot) * 0.5).round(), dot, dot), dot, crate::scene::srgb(rgb).extend(1.0).to_array());
+        let hex = format!("#{rgb:06X}");
+        ui.text_in(&hex, Rect { x: row.x + dot + ui.px(8.0), ..row }, ui.px(12.0), TEXT, Font::Text, None);
+        let name = MODEL_COLORS[k.family].1;
+        let nw = ui.measure(name, ui.px(12.0), Font::Text);
+        ui.text_in(name, Rect { x: row.x + row.w - nw, ..row }, ui.px(12.0), DIM, Font::Text, None);
+        ui.alpha = alpha;
+        let n = ui.access.len();
+        ui.describe("color-picker", Role::ColorWell, format!("{name}, any colour: drag the field or the hue bar"), rect);
+        ui.access[n].value = Some(hex);
+        self.picker = Some(k);
     }
 
     fn setting_words(&self, i: usize, [colors, launch, items]: [usize; 3]) -> String {
@@ -3732,6 +3856,14 @@ mod tests {
         let long = shell.top().rect;
         assert!(long.h > short.h + 100.0, "{} grows to {}", short.h, long.h);
         assert_eq!(long.y + long.h, short.y + short.h, "it grows upward from the message box");
+    }
+
+    #[test]
+    fn picker_colours_survive_the_trip_through_hue_saturation_and_value() {
+        for (_, rgb) in PALETTE.into_iter().chain([("", 0x000001), ("", 0xFFFFFF), ("", 0x12AB34)]) {
+            assert_eq!(from_hsv(to_hsv(rgb)), rgb, "{rgb:06X}");
+        }
+        assert_eq!((from_hsv([0.0, 1.0, 1.0]), from_hsv([1.0 / 3.0, 1.0, 1.0]), from_hsv([2.0 / 3.0, 1.0, 0.5])), (0xFF0000, 0x00FF00, 0x000080));
     }
 
     #[test]

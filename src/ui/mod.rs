@@ -446,6 +446,18 @@ impl Ui {
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [0.0; 4], border: RING, params: [radius, self.px(1.5), 0.0, 1.0], extra: [0.0; 4] });
     }
 
+    /// The field of a colour picker: saturation across and value down for `hue`, or every hue across with none.
+    pub fn spectrum(&mut self, rect: Rect, radius: f32, hue: Option<f32>) {
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [0.0; 4], border: [0.0; 4], params: [radius, 0.0, 0.0, self.alpha], extra: [6.0, hue.unwrap_or(-1.0), 0.0, 0.0] });
+    }
+
+    /// The handle on a `spectrum`: white inside a dark edge, so it shows on any colour.
+    pub fn knob(&mut self, centre: Vec2) {
+        for (r, width, border) in [(self.px(7.0), self.px(3.0), [0.0, 0.0, 0.0, 0.5]), (self.px(6.0), self.px(1.5), [1.0; 4])] {
+            self.quads.push(Quad { rect: [centre.x - r, centre.y - r, r * 2.0, r * 2.0], color: [0.0; 4], border, params: [r, width, 0.0, self.alpha], extra: [0.0; 4] });
+        }
+    }
+
     /// A light running round the border of `rect`, the mark of an open chat whose agent is working.
     pub fn beam(&mut self, rect: Rect, radius: f32, strength: f32) {
         let phase = if self.reduced { -1.0 } else { (self.time / BEAM_SECONDS).fract() };

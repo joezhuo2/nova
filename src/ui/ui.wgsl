@@ -7,7 +7,7 @@ struct Quad {
     color: vec4<f32>,
     border: vec4<f32>,
     params: vec4<f32>,   // radius, border width, glass, opacity
-    extra: vec4<f32>,    // kind, then beam: phase | specular: cursor x, cursor y, intensity | arc: share
+    extra: vec4<f32>,    // kind, then beam: phase | specular: cursor x, cursor y, intensity | arc: share | spectrum: hue (<0 every hue)
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -74,6 +74,19 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
     let inside = clamp(0.5 - d, 0.0, 1.0);
     let w = q.params.y;
     let hair = smoothstep(-w - 0.6, -w + 0.6, d) * inside;
+    if (q.extra.x > 5.5) {
+        let f = clamp(i.local / q.rect.zw + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+        var hsv = vec3<f32>(f.x, 1.0, 1.0);
+        if (q.extra.y >= 0.0) {
+            hsv = vec3<f32>(q.extra.y, f.x, 1.0 - f.y);
+        }
+        let k = vec3<f32>(5.0, 3.0, 1.0) + hsv.x * 6.0;
+        let m = k - 6.0 * floor(k / 6.0);
+        let s = hsv.z - hsv.z * hsv.y * clamp(min(m, 4.0 - m), vec3<f32>(0.0), vec3<f32>(1.0));
+        let lin = select(pow((s + 0.055) / 1.055, vec3<f32>(2.4)), s / 12.92, s <= vec3<f32>(0.04045));
+        let sa = inside * q.params.w;
+        return vec4<f32>(lin * sa, sa);
+    }
     if (q.extra.x > 4.5) {
         let da = hair * step(fract(perimeter(i.local, half) * q.extra.y), 0.58) * q.border.a;
         let fa = q.color.a * inside * (1.0 - da);
