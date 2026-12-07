@@ -1,3 +1,4 @@
+use super::anim::{bezier, Glide, EASE, FOLD_SECS, GROW_SECS, SPRING};
 use super::ask::{self, Asked, Step};
 use super::inspect::{self, Tip};
 use super::{CLOSE_HOVER, DIM, Font, GLOW, HOVER, Key, LINE, Menu, RED, Rect, STOP, Scroll, TEXT, Ui, ease};
@@ -39,6 +40,8 @@ const NEW_BRANCH: &str = "Create and switch to a new git branch with a short des
 const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
 const CROSS: &str = "\u{E711}";
 const MORPH_SECS: f32 = 1.5;
+/// Size of the pill a panel morphs out of and back into.
+const PILL: (f32, f32) = (160.0, 36.0);
 const RECHECK_SECS: f32 = 3.0;
 const NOTICE_SECS: f32 = 3.0;
 const NOTICE_FADE: f32 = 0.4;
@@ -166,7 +169,7 @@ pub struct Shell {
     notes: HashMap<String, Vec<inspect::Note>>,
     pub task_output: HashMap<String, String>,
     task_asked: f32,
-    settings_pill: f32,
+    settings_pill: Glide,
     terms: HashMap<String, Result<crate::term::Term, String>>,
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
@@ -243,7 +246,8 @@ struct Panel {
     expand_t: f32,
     tab: usize,
     tab_pos: f32,
-    tab_lag: f32,
+    tab_glide: Glide,
+    glass: Rect,
     scroll: Scroll,
     offset: Vec2,
     grab: Option<Vec2>,
@@ -516,7 +520,7 @@ fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&
 }
 
 /// Pill tabs along the top of `view`; returns a clicked tab other than `at`.
-fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: &mut f32, view: Rect, key: &str, tips: &[String]) -> Option<usize> {
+fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect, key: &str, tips: &[String]) -> Option<usize> {
     let (h, size) = (ui.px(24.0), ui.px(13.0));
     let mut spans = Vec::with_capacity(names.len());
     let mut tx = view.x;
@@ -527,9 +531,8 @@ fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: &mut f32, view: Rect, key:
     }
     let track = Rect::new(view.x, view.y, tx - view.x - ui.px(2.0), h);
     ui.fill(track.intersect(&view), ui.px(8.0), HOVER);
-    ease(pos, at as f32, 16.0, ui.motion_dt());
-    let from = (*pos as usize).min(spans.len().saturating_sub(2));
-    let f = *pos - from as f32;
+    let from = (pos as usize).min(spans.len().saturating_sub(2));
+    let f = pos - from as f32;
     let (a0, a1) = (spans[from], spans[(from + 1).min(spans.len() - 1)]);
     let pill = Rect { x: a0.x + (a1.x - a0.x) * f, w: a0.w + (a1.w - a0.w) * f, ..a0 };
     ui.fill(pill.intersect(&view), ui.px(7.0), FROST);
@@ -539,7 +542,7 @@ fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: &mut f32, view: Rect, key:
         if ui.clicked(r) && i != at {
             picked = Some(i);
         }
-        let near = (1.0 - (*pos - i as f32).abs()).clamp(0.0, 1.0);
+        let near = (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0);
         let node = ui.access.len();
         ui.describe(format!("{key}:{name}"), Role::Tab, tips[i].clone(), r);
         ui.access[node].value = (i == at).then(|| "selected".into());
@@ -578,7 +581,7 @@ impl Shell {
             notes: HashMap::new(),
             task_output: HashMap::new(),
             task_asked: f32::MIN,
-            settings_pill: 0.0,
+            settings_pill: Glide::default(),
             terms: HashMap::new(),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
@@ -687,7 +690,7 @@ impl Shell {
     /// The settings.json card for a project folder, on its User tab or, for a folder, its Project tab.
     pub fn open_claude(&mut self, ui: &mut Ui, folder: Option<PathBuf>, project: bool) {
         let tab = (project && folder.is_some()) as usize;
-        self.focus_on(ui, "", Panel { claude: true, folder, tab, tab_pos: tab as f32, ..Panel::default() });
+        self.focus_on(ui, "", Panel { claude: true, folder, tab, tab_pos: tab as f32, tab_glide: Glide::new(tab as f32), ..Panel::default() });
     }
 
     fn answer(&self, v: &View, id: String, allow: bool) -> Option<Action> {
@@ -1607,6 +1610,15 @@ impl Shell {
     }
 
     fn panel(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, focused: bool) -> Option<Action> {
+        let marks = ui.marks();
+        let action = self.panel_body(ui, v, p, focused);
+        if p.open_t < 1.0 {
+            ui.clip_since(marks, p.glass);
+        }
+        action
+    }
+
+    fn panel_body(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, focused: bool) -> Option<Action> {
         let (size, small, pad) = (ui.px(15.0), ui.px(13.0), ui.px(14.0));
         let line = (size * LINE).round();
         let agent = p.aim.as_deref().and_then(|id| v.store.get(id));
@@ -1639,13 +1651,12 @@ impl Shell {
         let resumes = blocked.is_none() && !waits && agent.is_some_and(|a| !(v.live)(&a.id));
         let lines = if blocked.is_some() { 1 } else { ui.inputs[p.input].lines().min(PROMPT_LINES) };
         let motion = ui.motion_dt();
-        ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 22.0 } else { 14.0 }, motion);
-        ease(&mut p.expand_t, if p.expanded { 1.0 } else { 0.0 }, 20.0, motion);
-        ease(&mut p.tab_pos, p.tab as f32, 16.0, motion);
-        ease(&mut p.tab_lag, p.tab as f32, 8.0, motion);
+        p.open_t = (p.open_t + if p.closing { -motion / FOLD_SECS } else { motion / GROW_SECS }).clamp(0.0, 1.0);
+        p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / FOLD_SECS).clamp(0.0, 1.0);
+        p.tab_pos = p.tab_glide.toward(p.tab as f32, motion);
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(40.0));
         let tab_row = if p.card() { 0.0 } else { tabs };
-        let history = ((tab_row + list) * p.expand_t).round();
+        let history = ((tab_row + list) * bezier(EASE, p.expand_t)).round();
         let stats = if agent.is_some() { ui.px(24.0) } else { 0.0 };
         let card = agent.and_then(|a| a.pending_permission.as_ref()).filter(|q| ask::is_card(q));
         if let Some(q) = card.filter(|q| q.request_id != self.asked.request) {
@@ -1674,18 +1685,22 @@ impl Shell {
             at = (home + p.offset).min(ui.size - Vec2::new(w, height)).max(Vec2::ZERO).round();
             p.offset = at - home;
         }
-        let settle = 1.0 - p.open_t;
-        let rect = Rect::new(at.x, (at.y - ui.px(14.0) * settle).round().max(0.0), w, height);
+        let rect = Rect::new(at.x, at.y, w, height);
         p.rect = rect;
         let input_y = rect.y + above;
-        let inset = (w * 0.02 * settle).round();
-        let glass = Rect { x: rect.x + inset, w: w - inset * 2.0, ..rect };
-        ui.panel(glass, ui.px(12.0), p.open_t);
+        let k = (if p.closing { 1.0 - bezier(EASE, 1.0 - p.open_t) } else { bezier(SPRING, p.open_t) }).clamp(0.0, 1.0);
+        let pill = Vec2::new(w.min(ui.px(PILL.0)), height.min(ui.px(PILL.1)));
+        let mix = |from: f32, to: f32| (from + (to - from) * k).round();
+        p.glass = Rect::new(mix(rect.x + (w - pill.x) * 0.5, rect.x), mix(rect.y + height - pill.y, rect.y), mix(pill.x, w), mix(pill.y, height));
+        let (glass, radius) = (p.glass, pill.y * 0.5 + (ui.px(12.0) - pill.y * 0.5) * k);
+        let opacity = (if p.closing { (p.open_t - 0.5) * 2.0 } else { (p.open_t - 0.3) / 0.6 }).clamp(0.0, 1.0);
+        ui.panel(glass, radius, (p.open_t * 6.0).min(1.0));
+        ui.hits.push(rect);
         ease(&mut p.beam, agent.is_some_and(|a| a.status == crate::agents::Status::Working) as u8 as f32, 6.0, motion);
         if p.beam > 0.01 {
-            ui.beam(glass, ui.px(12.0), p.beam * p.open_t);
+            ui.beam(glass, radius, p.beam * opacity);
         }
-        ui.alpha = p.open_t;
+        ui.alpha = opacity;
 
         let (x, inner_w) = (rect.x + pad, rect.w - pad * 2.0);
         let mut action = None;
@@ -1823,8 +1838,8 @@ impl Shell {
                     let (a0, a1, f) = (spans[from], spans[from + 1], pos - from as f32);
                     (a0.x + (a1.x - a0.x) * f, a0.x + a0.w + (a1.x + a1.w - a0.x - a0.w) * f)
                 };
-                let ((l0, r0), (l1, r1)) = (at(p.tab_pos), at(p.tab_lag));
-                let pill = Rect { x: l0.min(l1), w: r0.max(r1) - l0.min(l1), ..spans[0] };
+                let (l, r) = at(p.tab_pos);
+                let pill = Rect { x: l, w: r - l, ..spans[0] };
                 ui.fill(pill.intersect(&area), ui.px(7.0), FROST);
                 for (i, (span, name)) in spans.into_iter().zip(inspect::TABS).enumerate() {
                     let r = span.intersect(&area);
@@ -1867,8 +1882,8 @@ impl Shell {
                     ui.describe("diff-mode", Role::Button, other, b);
                 }
                 let view = Rect::new(x, y + tabs, inner_w, (history - tabs - ui.px(6.0)).max(0.0));
-                let slide = p.tab as f32 - p.tab_pos;
-                ui.alpha = p.open_t * (1.0 - slide.abs().min(1.0));
+                let slide = p.tab_glide.left();
+                ui.alpha = opacity * (1.0 - slide.abs().min(1.0));
                 if p.tab == 3 {
                     let reviewing = self.review.as_ref().is_some_and(|r| a.pending_permission.as_ref().is_some_and(|q| q.request_id == r.request));
                     let source = p.diff_source.clone();
@@ -1952,7 +1967,7 @@ impl Shell {
                         self.rewind_menu = Some((a.id.clone(), at, button, Menu::default()));
                     }
                 }
-                ui.alpha = p.open_t;
+                ui.alpha = opacity;
                 y += history;
             }
             if let Some(q) = a.pending_permission.as_ref().filter(|q| ask::is_card(q)) {
@@ -2390,7 +2405,8 @@ impl Shell {
         }
         let tab_h = ui.px(30.0);
         let tips: Vec<String> = SETTINGS_TABS.iter().zip(TAB_KEYS).map(|(name, k)| format!("{name}, {}", self.config.key(k))).collect();
-        if let Some(i) = pills(ui, &SETTINGS_TABS, self.settings_tab, &mut self.settings_pill, view, "settings-tab", &tips) {
+        let pill = self.settings_pill.toward(self.settings_tab as f32, ui.motion_dt());
+        if let Some(i) = pills(ui, &SETTINGS_TABS, self.settings_tab, pill, view, "settings-tab", &tips) {
             (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
         }
         let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
@@ -2680,7 +2696,7 @@ impl Shell {
         p.tab = p.tab.min(paths.len() - 1);
         let tips: Vec<String> = paths.iter().zip(LEVELS).map(|(path, name)| format!("{name}: {}", path.display())).collect();
         let step = focused.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.tab, s, paths.len()));
-        if let Some(i) = pills(ui, &LEVELS[..paths.len()], p.tab, &mut p.tab_pos, view, "claude-level", &tips).or(step) {
+        if let Some(i) = pills(ui, &LEVELS[..paths.len()], p.tab, p.tab_pos, view, "claude-level", &tips).or(step) {
             (p.tab, p.row, p.adding, p.scroll) = (i, None, None, Scroll::default());
         }
         let path = paths[p.tab].clone();

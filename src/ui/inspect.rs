@@ -683,7 +683,18 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
     let (wrap, chip_w) = (view.w - indent - if tab == 0 { ui.px(34.0) } else { 0.0 }, ui.px(32.0));
     let wrap_at = |i: usize| wrap - if rewindable(i) { chip_w } else { 0.0 };
     let rich = |color: [u8; 4]| tab == 0 && color == TEXT;
-    let heights: Vec<f32> = rows.iter().enumerate().map(|(i, (text, color))| if rich(*color) { ui.markdown_height(text, size, wrap_at(i)) } else { ui.wrapped_height(text, size, wrap_at(i)) } + gap).collect();
+    let folds: Vec<f32> = if tab == 0 { a.messages.iter().map(|m| if m.thinking { ui.collapse(&format!("thinking-fold:{}", key(&m.text)), open.contains(&key(&m.text))) } else { 0.0 }).collect() } else { Vec::new() };
+    let heights: Vec<f32> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (text, color))| {
+            (match a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
+                Some(m) => ui.wrapped_height("Thinking", size, 0.0) + ui.wrapped_height(&m.text, size, wrap_at(i)) * folds[i],
+                None if rich(*color) => ui.markdown_height(text, size, wrap_at(i)),
+                None => ui.wrapped_height(text, size, wrap_at(i)),
+            }) + gap
+        })
+        .collect();
     let mut rewind = None;
     let mut y = ui.scroll(scroll, view, heights.iter().sum::<f32>() - gap);
     let x = view.x + shift;
@@ -713,8 +724,14 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 if working && i + 1 == a.messages.len() {
                     ui.ripple(head, Vec2::new(x + indent, y), size, GLOW, Font::Text, 0.0, view);
                 }
-                if shown {
-                    ui.selectable(&m.text, Vec2::new(x + indent, y + line), size, DIM, Font::Text, wrap, Some(view));
+                let body = Rect::new(view.x, y + line, view.w, h - gap - line).intersect(&view);
+                if body.h > 0.5 {
+                    let at = Vec2::new(x + indent, y + line);
+                    if shown {
+                        ui.selectable(&m.text, at, size, DIM, Font::Text, wrap, Some(body));
+                    } else {
+                        ui.wrapped(&m.text, at, size, DIM, Font::Text, wrap, Some(body));
+                    }
                 }
                 ui.hint(button, if shown { "Hide the thinking" } else { "Show the thinking" });
                 ui.describe(format!("thinking:{i}"), accesskit::Role::Button, if shown { "Hide the thinking" } else { "Show the thinking" }, button);

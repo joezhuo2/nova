@@ -1,8 +1,12 @@
 use super::{Font, Rect, Ui, GLOW};
 use glam::Vec2;
 
-const SPRING: [f32; 4] = [0.34, 1.56, 0.64, 1.0];
-const EASE: [f32; 4] = [0.2, 0.8, 0.2, 1.0];
+pub const SPRING: [f32; 4] = [0.34, 1.56, 0.64, 1.0];
+pub const EASE: [f32; 4] = [0.2, 0.8, 0.2, 1.0];
+/// How long a fold takes to open or shut, as in the crystal-design collapse effect.
+pub const FOLD_SECS: f32 = 0.3;
+/// How long a pill takes to morph to a new size, as in the crystal-design morph effect.
+pub const GROW_SECS: f32 = 0.5;
 const ACCENT: [f32; 4] = [GLOW[0] as f32 / 255.0, GLOW[1] as f32 / 255.0, GLOW[2] as f32 / 255.0, 1.0];
 const LINE: [f32; 4] = [1.0, 1.0, 1.0, 0.2];
 const MARK: [u8; 4] = [10, 11, 14, 255];
@@ -16,6 +20,37 @@ pub struct Mote {
     age: f32,
     size: f32,
     phase: f32,
+}
+
+/// A pill edge heading for a new place on the morph spring, starting again from where it is when the place changes.
+#[derive(Clone, Copy, Default)]
+pub struct Glide {
+    from: f32,
+    to: f32,
+    t: f32,
+}
+
+impl Glide {
+    pub fn new(at: f32) -> Self {
+        Glide { from: at, to: at, t: 1.0 }
+    }
+
+    pub fn toward(&mut self, to: f32, dt: f32) -> f32 {
+        if to != self.to {
+            *self = Glide { from: self.get(), to, t: 0.0 };
+        }
+        self.t = (self.t + dt / GROW_SECS).min(1.0);
+        self.get()
+    }
+
+    pub fn get(&self) -> f32 {
+        self.from + (self.to - self.from) * bezier(SPRING, self.t)
+    }
+
+    /// The way still to go, eased without the overshoot, for content that slides along with the pill.
+    pub fn left(&self) -> f32 {
+        (self.to - self.from) * (1.0 - bezier(EASE, self.t))
+    }
 }
 
 /// CSS cubic-bezier(x1, y1, x2, y2) at progress `t`.
@@ -33,6 +68,11 @@ pub fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
 }
 
 impl Ui {
+    /// How open the fold `key` is, easing over FOLD_SECS either way.
+    pub fn collapse(&mut self, key: &str, open: bool) -> f32 {
+        bezier(EASE, self.transition(key, open, FOLD_SECS))
+    }
+
     /// Progress of `key` toward `on`, moving at 1/`secs` per second and reversing from where it is.
     pub fn transition(&mut self, key: &str, on: bool, secs: f32) -> f32 {
         let step = if self.reduced { 1.0 } else { self.dt / secs.max(1e-3) };
@@ -162,6 +202,31 @@ mod tests {
         ui.input.moved = true;
         ui.stardust();
         assert!(ui.motes.is_empty(), "no stardust with reduced motion");
+    }
+
+    #[test]
+    fn a_glide_overshoots_then_settles_and_restarts_from_where_it_is() {
+        let mut g = Glide::new(0.0);
+        let path: Vec<f32> = (0..40).map(|_| g.toward(2.0, 0.016)).collect();
+        assert!(path.iter().cloned().fold(0.0, f32::max) > 2.0 && g.get() == 2.0 && g.left() == 0.0);
+        g.toward(0.0, 0.1);
+        assert!(g.left() < 0.0 && g.left() > -2.0, "content still has part of the way back to go");
+        let mid = g.get();
+        g.toward(3.0, 0.0);
+        assert_eq!(g.get(), mid, "a new target starts from where the pill is");
+    }
+
+    #[test]
+    fn folds_take_their_time_unless_motion_is_reduced() {
+        let mut ui = Ui::new();
+        ui.dt = 0.1;
+        assert_eq!(ui.collapse("f", false), 0.0);
+        let early = ui.collapse("f", true);
+        assert!(early > 0.3 && early < 1.0);
+        (0..3).for_each(|_| _ = ui.collapse("f", true));
+        assert_eq!(ui.collapse("f", true), 1.0);
+        ui.reduced = true;
+        assert_eq!(ui.collapse("f", false), 0.0);
     }
 
     #[test]
