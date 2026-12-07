@@ -36,7 +36,7 @@ const FADES: [u32; 6] = [5, 10, 30, 60, 240, 0];
 const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const ON: [f32; 4] = [0.35, 0.55, 1.0, 0.85];
-const EDITING: [&str; 4] = ["Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X"];
+const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 const TOGGLES: [(&str, TrayEvent); 7] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Adaptive frame rate", TrayEvent::AdaptiveFrameRate),
@@ -189,6 +189,7 @@ struct Panel {
     beam: f32,
     pin_t: f32,
     recall: Option<usize>,
+    search: String,
     thoughts: std::collections::HashSet<u64>,
     copied: Option<(u64, f32)>,
 }
@@ -1042,6 +1043,18 @@ impl Shell {
                     p.recall = Some(at - 1);
                     ui.set_input(p.input, &self.prompts[at - 1]);
                 }
+            } else if blocked.is_none() && shortcut(ui, "Ctrl+R") {
+                if recalled.is_none() {
+                    p.search = text.trim().to_lowercase();
+                }
+                let before = recalled.unwrap_or(self.prompts.len());
+                match self.prompts[..before].iter().rposition(|old| old.to_lowercase().contains(&p.search)) {
+                    Some(i) => {
+                        p.recall = Some(i);
+                        ui.set_input(p.input, &self.prompts[i]);
+                    }
+                    None => self.notice = Some(format!("No earlier prompt contains \"{}\"", p.search)),
+                }
             } else if let Some(i) = recalled.filter(|_| ui.key(NamedKey::ArrowDown)) {
                 p.recall = (i + 1 < self.prompts.len()).then_some(i + 1);
                 ui.set_input(p.input, p.recall.map_or("", |i| self.prompts[i].as_str()));
@@ -1392,6 +1405,28 @@ mod tests {
         assert!(shell.notice.is_some(), "still shown after two seconds");
         (0..120).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         assert!(shell.notice.is_none(), "gone after the fade");
+    }
+
+    #[test]
+    fn ctrl_r_searches_sent_prompts() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        for said in ["fix the tests", "add a button", "run the tests again"] {
+            frame_with(&mut ui, &mut shell, vec![Key::Text(said.into())], &store, true);
+            frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
+        }
+        let input = shell.top().input;
+        frame_with(&mut ui, &mut shell, vec![Key::Text("Tests".into())], &store, true);
+        let mut search = || {
+            frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+R".into())], &store, true);
+            ui.inputs[input].text()
+        };
+        assert_eq!(search(), "run the tests again");
+        assert_eq!(search(), "fix the tests");
+        assert_eq!(search(), "fix the tests", "no older match keeps the last one");
     }
 
     #[test]
