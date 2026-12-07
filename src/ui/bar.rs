@@ -3596,6 +3596,7 @@ mod tests {
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(!ui.access.iter().any(|a| a.key == "hotkey:allow"), "settings open on General");
         click(&mut ui, &mut shell, "settings-tab:Hotkeys");
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "hotkey:allow");
         assert_eq!(shell.binding, Some("allow"));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+C".into())]);
