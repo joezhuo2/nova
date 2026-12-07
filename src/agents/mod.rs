@@ -122,6 +122,8 @@ pub enum AgentEvent {
     Step(Step),
     Text(Message),
     Todos(Vec<Todo>),
+    Limited(Option<u64>),
+    Retry { attempt: u32, max: u32, at: u64, error: String },
     TodoAdd(Todo),
     TodoSet { id: String, status: String },
     File { path: String, added: u32, removed: u32, hunks: Vec<diff::Hunk> },
@@ -155,6 +157,8 @@ pub struct Agent {
     pub steps_total: u32,
     pub messages: VecDeque<Message>,
     pub todos: Vec<Todo>,
+    pub limited_until: Option<u64>,
+    pub retry: Option<(u32, u32, u64, String)>,
     pub pending_permission: Option<Permission>,
     last_message: String,
 }
@@ -183,6 +187,8 @@ impl Agent {
             steps_total: 0,
             messages: VecDeque::new(),
             todos: Vec::new(),
+            limited_until: None,
+            retry: None,
             pending_permission: None,
             last_message: String::new(),
         }
@@ -266,7 +272,10 @@ impl Agent {
                 self.pending_permission = p;
                 self.set_status(if waiting { Status::NeedsPermission } else { Status::Working });
             }
+            AgentEvent::Limited(until) => self.limited_until = until,
+            AgentEvent::Retry { attempt, max, at, error } => self.retry = Some((attempt, max, at, error)),
             AgentEvent::TurnEnd { duration_ms, windows, error } => {
+                self.retry = None;
                 self.duration_ms += duration_ms;
                 if let Some((_, w)) = windows.iter().find(|(m, _)| *m == self.model) {
                     self.context_window = *w;

@@ -207,7 +207,7 @@ pub fn effort_label(id: &str) -> String {
     label(EFFORTS, id)
 }
 
-fn remaining(secs: u64) -> String {
+pub fn remaining(secs: u64) -> String {
     let (d, h, m) = (secs / 86400, secs % 86400 / 3600, secs % 3600 / 60);
     match (d, h) {
         (0, 0) => format!("{m}m"),
@@ -995,7 +995,7 @@ impl Shell {
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             }
             let row = Rect::new(x, input_y - stats, inner_w, stats);
-            let used = inspect::stats(ui, a, row) + ui.px(18.0);
+            let used = inspect::stats(ui, a, row, v.now) + ui.px(18.0);
             let input = || {
                 let transcript = std::env::home_dir().and_then(|h| crate::agents::export::find(&h, &a.id));
                 let folder = a.folder.display().to_string();

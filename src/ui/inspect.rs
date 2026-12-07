@@ -1,4 +1,4 @@
-use super::bar::{effort_label, model_label};
+use super::bar::{effort_label, model_label, remaining};
 use super::markdown;
 use super::{ADDED, AMBER, BUBBLE, DIM, FOLDER, Font, GLOW, HOVER, KEY, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
 use crate::agents::diff::Hunk;
@@ -209,11 +209,22 @@ fn stat_parts(a: &Agent, full: bool) -> Vec<Part> {
     parts
 }
 
-pub fn stats(ui: &mut Ui, a: &Agent, row: Rect) -> f32 {
+pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64) -> f32 {
     let size = ui.px(12.0);
     let mut parts = stat_parts(a, true);
     if ui.measure(&join(&parts), size, Font::Text) > row.w {
         parts = stat_parts(a, false);
+    }
+    let trouble = match (&a.retry, a.limited_until) {
+        (_, Some(until)) if until > now => Some((format!("Rate limited, resets in {}", remaining(until - now)), RED)),
+        (Some((attempt, max, at, error)), _) if a.busy() => {
+            let why = if error == "overloaded" { "Overloaded" } else { "API error" };
+            Some((format!("{why}, retry {attempt} of {max} in {}s", at.saturating_sub(now)), AMBER))
+        }
+        _ => None,
+    };
+    if let Some(t) = trouble {
+        parts.splice(0..0, [t, ("·".into(), DIM)]);
     }
     ui.describe("stats", accesskit::Role::Label, join(&parts), row);
     segments(ui, &parts, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row);

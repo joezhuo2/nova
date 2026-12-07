@@ -30,6 +30,18 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     Some(text[start..start + text[start..].find(&close)?].trim())
 }
 
+fn explain(error: &str) -> Option<&'static str> {
+    Some(match error {
+        "authentication_failed" => "**Signed out of Claude.** Run `claude /login` in a terminal, then send your message again.",
+        "oauth_org_not_allowed" => "**This sign-in is not allowed by the organization.** Run `claude /login` with another account.",
+        "account_on_hold" => "**The account is on hold.** Check claude.ai for the reason.",
+        "billing_error" => "**There is a billing problem on the account.** Check the billing settings on claude.ai.",
+        "cloud_credential_error" => "**Could not load cloud credentials.** Sign in to AWS or Google Cloud again on this machine.",
+        "model_not_found" => "**This model is not available to the account.** Pick another model from the bar.",
+        _ => return None,
+    })
+}
+
 fn blocked(content: &str) -> Option<String> {
     let (hook, reason) = content.split_once(" hook error: ")?;
     let (event, tool) = hook.split_once(':').filter(|(e, _)| !e.contains(' '))?;
@@ -102,6 +114,12 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             let tool = line["hook_name"].as_str().and_then(|n| n.split_once(':')).map_or("a tool", |n| n.1);
             emit(own, AgentEvent::Text(Message { user: false, text: format!("**Hook changed** `{tool}` before it ran"), thinking: false }));
         }
+        ("system", "api_retry") => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let wait = line["retry_delay_ms"].as_u64().unwrap_or(0).div_ceil(1000);
+            let count = |k: &str| line[k].as_u64().unwrap_or(0) as u32;
+            emit(own, AgentEvent::Retry { attempt: count("attempt"), max: count("max_retries"), at: now + wait, error: text(&line["error"]) });
+        }
         ("system", "stop_hook_summary") => emit(own, AgentEvent::Status(Status::Waiting)),
         ("system", "turn_duration") => {
             let duration_ms = line["durationMs"].as_u64().unwrap_or(0);
@@ -110,6 +128,8 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
         ("ai-title", _) => emit(own, AgentEvent::Title(text(&line["aiTitle"]))),
         ("custom-title", _) => emit(own, AgentEvent::Title(text(&line["customTitle"]))),
         ("rate_limit_event", _) => {
+            let info = &line["rate_limit_info"];
+            emit(own, AgentEvent::Limited(info["resetsAt"].as_u64().filter(|_| info["status"] == "rejected")));
             let w = &line["rate_limit_info"]["unifiedWindows"];
             if let (Some(five_hour), Some(seven_day)) = (window(&w["five_hour"]), window(&w["seven_day"])) {
                 emit(own, AgentEvent::Usage(Usage { five_hour, seven_day }));
@@ -136,6 +156,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
         }
         ("assistant", _) => {
             let m = &line["message"];
+            if let Some(why) = line["error"].as_str().and_then(explain) {
+                emit(own, AgentEvent::Text(Message { user: false, text: why.into(), thinking: false }));
+            }
             if let Some(model) = m["model"].as_str().filter(|m| *m != "<synthetic>") {
                 emit(own, AgentEvent::Model(model.into()));
             }
@@ -225,6 +248,17 @@ mod tests {
         assert_eq!(tidy("<command-name>/compact</command-name><command-message>compact</command-message><command-args>keep tests</command-args>"), "/compact keep tests");
         assert_eq!(tidy("fix it<system-reminder>ignore</system-reminder>"), "fix it");
         assert_eq!(tidy("<system-reminder>only</system-reminder>"), "");
+    }
+
+    #[test]
+    fn errors_become_notes_retries_and_limits() {
+        let said = |line: Value| parse(&line, "s").into_iter().map(|e| e.1).collect::<Vec<_>>();
+        let signed_out = said(json!({"type": "assistant", "error": "authentication_failed", "message": {"content": []}}));
+        assert!(signed_out.iter().any(|e| matches!(e, AgentEvent::Text(m) if m.text.contains("claude /login"))));
+        let retry = said(json!({"type": "system", "subtype": "api_retry", "attempt": 2, "max_retries": 10, "retry_delay_ms": 1500, "error": "overloaded"}));
+        assert!(matches!(&retry[..], [AgentEvent::Retry { attempt: 2, max: 10, error, .. }] if error == "overloaded"));
+        let limit = said(json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 99}}));
+        assert_eq!(limit.first(), Some(&AgentEvent::Limited(Some(99))));
     }
 
     #[test]
