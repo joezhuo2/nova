@@ -77,6 +77,7 @@ const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
 const TAB_KEYS: [&str; 5] = ["messages", "tools", "files", "diff", "terminal"];
 const TERMINAL: &str = "\u{E756}";
 const TERMINAL_TAB: usize = 4;
+const SETTINGS_TABS: [&str; 3] = ["General", "New agents", "Hotkeys"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Pick {
@@ -142,6 +143,8 @@ pub struct Shell {
     statuslines: crate::agents::statusline::Statuslines,
     pub repos: crate::agents::git::Repos,
     git_menu: Option<(String, Rect, Menu)>,
+    settings_tab: usize,
+    settings_pill: f32,
     terms: HashMap<String, Result<crate::term::Term, String>>,
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
@@ -351,6 +354,8 @@ impl Shell {
             sessions: super::sessions::Sessions::new(ui),
             repos: Default::default(),
             git_menu: None,
+            settings_tab: 0,
+            settings_pill: 0.0,
             terms: HashMap::new(),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
@@ -1595,24 +1600,57 @@ impl Shell {
         let launch = fade_row + 1;
         let dirs = self.config.add_dirs.len();
         let items = launch + LAUNCH.len() + dirs + 2;
-        let top_of = |i: usize| (i + 1 + (i > HOTKEYS.len()) as usize + (i >= launch) as usize) as f32 * row;
         let keyed = focused && self.binding.is_none();
+        for (i, hotkey) in TAB_KEYS.iter().take(SETTINGS_TABS.len()).enumerate() {
+            if focused && shortcut(ui, self.config.key(hotkey)) {
+                (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
+            }
+        }
+        let tab_h = ui.px(30.0);
+        let mut spans = [Rect::default(); SETTINGS_TABS.len()];
+        let mut tx = view.x;
+        for (span, name) in spans.iter_mut().zip(SETTINGS_TABS) {
+            *span = Rect::new(tx, view.y, ui.measure(name, ui.px(13.0), Font::Text) + ui.px(20.0), tab_h - ui.px(6.0));
+            tx += span.w + ui.px(2.0);
+        }
+        let track = Rect::new(view.x, view.y, tx - view.x - ui.px(2.0), tab_h - ui.px(6.0));
+        ui.fill(track.intersect(&view), ui.px(8.0), HOVER);
+        ease(&mut self.settings_pill, self.settings_tab as f32, 16.0, ui.motion_dt());
+        let from = (self.settings_pill as usize).min(spans.len() - 2);
+        let f = self.settings_pill - from as f32;
+        let (a0, a1) = (spans[from], spans[from + 1]);
+        let pill = Rect { x: a0.x + (a1.x - a0.x) * f, w: a0.w + (a1.w - a0.w) * f, ..a0 };
+        ui.fill(pill.intersect(&view), ui.px(7.0), FROST);
+        for (i, (span, name)) in spans.into_iter().zip(SETTINGS_TABS).enumerate() {
+            let r = span.intersect(&view);
+            if ui.clicked(r) && i != self.settings_tab {
+                (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
+            }
+            let near = (1.0 - (self.settings_pill - i as f32).abs()).clamp(0.0, 1.0);
+            let node = ui.access.len();
+            ui.describe(format!("settings-tab:{name}"), Role::Tab, format!("{name}, {}", self.config.key(TAB_KEYS[i])), r);
+            ui.access[node].value = (i == self.settings_tab).then(|| "selected".into());
+            ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, ui.px(13.0), [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(view));
+        }
+        let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
+        let section = match self.settings_tab {
+            0 => HOTKEYS.len() + 1..launch,
+            1 => launch..items,
+            _ => 0..HOTKEYS.len() + 1,
+        };
+        let lo = section.start;
+        let top_of = |i: usize| (i - lo) as f32 * row;
         let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
         if step != 0 {
-            let i = self.row.map_or(0, |r| (r as i32 + step).clamp(0, items as i32 - 1) as usize);
+            let i = self.row.filter(|r| section.contains(r)).map_or(lo, |r| (r as i32 + step).clamp(lo as i32, section.end as i32 - 1) as usize);
             self.row = Some(i);
-            let hi = if i == 0 { 0.0 } else { top_of(i) };
-            p.scroll.target = p.scroll.target.clamp((top_of(i) + row - view.h).min(hi), hi);
+            p.scroll.target = p.scroll.target.clamp(top_of(i) + row - view.h, top_of(i));
         }
         let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
         let activate = keyed && (space || ui.key(NamedKey::Enter));
-        let y0 = ui.scroll_top(&mut p.scroll, view, (items + 3) as f32 * row);
-        for (i, heading) in [(0, "Hotkeys"), (HOTKEYS.len() + 1, "General"), (launch, "New agents")] {
-            let r = Rect::new(view.x + inset, y0 + top_of(i) - row, view.w, row);
-            ui.text_in(heading, r, small, DIM, Font::Title, Some(view));
-        }
+        let y0 = ui.scroll_top(&mut p.scroll, view, section.len() as f32 * row + inset);
         let mut action = None;
-        for i in 0..items {
+        for i in section {
             let r = Rect::new(view.x, y0 + top_of(i), view.w, row);
             let shown = r.intersect(&view);
             if shown.h < 1.0 {
@@ -2173,6 +2211,8 @@ mod tests {
         click(&mut ui, &mut shell, "gear");
         assert!(shell.top().settings && shell.prompt_open());
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(!ui.access.iter().any(|a| a.key == "hotkey:allow"), "settings open on General");
+        click(&mut ui, &mut shell, "settings-tab:Hotkeys");
         click(&mut ui, &mut shell, "hotkey:allow");
         assert_eq!(shell.binding, Some("allow"));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+C".into())]);
@@ -2195,24 +2235,19 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config::default());
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        let card = shell.top().rect;
-        (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5)), -10.0);
-        (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        let toggle = ui.access.iter().find(|a| a.key == "toggle:1").expect("the wheel scrolls down to the toggles");
+        let toggle = ui.access.iter().find(|a| a.key == "toggle:1").expect("General shows the toggles");
         assert_eq!(toggle.value.as_deref(), Some("on"), "adaptive frame rate starts on");
         assert!(matches!(click(&mut ui, &mut shell, "toggle:1"), Some(Action::Tray(TrayEvent::AdaptiveFrameRate))));
         shell.config.hotkeys.insert("model".into(), "Alt+J".into());
-        for _ in 0..20 {
-            if ui.access.iter().any(|a| a.key == "restore") {
-                break;
-            }
-            ui.input.scroll = 1.0;
-            (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        }
-        click(&mut ui, &mut shell, "restore");
-        assert!(shell.config.hotkeys.is_empty());
-        ui.input.scroll = -40.0;
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+3".into())]);
+        (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let card = shell.top().rect;
+        (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5)), -40.0);
         (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        click(&mut ui, &mut shell, "restore");
+        assert!(shell.config.hotkeys.is_empty(), "Ctrl+3 opens Hotkeys, where restore sits at the end");
+        click(&mut ui, &mut shell, "settings-tab:New agents");
+        (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(click(&mut ui, &mut shell, "launch:1").is_none());
         assert!(shell.config.fast_mode, "launch options flip in the config");
         assert!(matches!(click(&mut ui, &mut shell, "launch:3"), Some(Action::AddDir)));
