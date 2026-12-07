@@ -331,7 +331,8 @@ impl State {
     fn resume(&mut self, from: &str, text: &str) {
         let Some(a) = self.store.get(from).filter(|a| a.parent.is_none() && !(a.source == Source::External && a.busy())) else { return };
         let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
-        let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()) };
+        let fork = a.source == Source::External && a.ended.is_none();
+        let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork };
         let Some(id) = self.start(&launch, text) else { return };
         self.store.fork(from, &id);
         self.shell.aim_at(id.clone());
@@ -680,7 +681,7 @@ impl State {
                 return;
             }
         };
-        let launch = Launch { folder, model: Some(c.model.clone()), effort: Some(c.effort.clone()), mode: Some(c.mode.clone()), resume: None };
+        let launch = Launch { folder, model: Some(c.model.clone()), effort: Some(c.effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false };
         let Some(id) = self.start(&launch, prompt) else { return };
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: launch.folder, model: c.model, mode: c.mode });
         self.store.apply(&id, AgentEvent::Effort(c.effort));

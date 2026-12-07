@@ -11,6 +11,7 @@ pub struct Launch {
     pub effort: Option<String>,
     pub mode: Option<String>,
     pub resume: Option<String>,
+    pub fork: bool,
 }
 
 pub struct Driver {
@@ -66,17 +67,24 @@ pub fn probe(folder: PathBuf, on_line: impl Fn(&str, Option<Value>) + Send + 'st
 
 impl Driver {
     pub fn spawn(launch: &Launch, on_line: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<Driver> {
-        let id = uuid();
+        let in_place = launch.resume.clone().filter(|_| !launch.fork);
+        let id = in_place.clone().unwrap_or_else(uuid);
         let mut cmd = Command::new("claude");
         cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events"]);
-        cmd.args(["--session-id", &id, "--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
+        cmd.args(["--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
+        if in_place.is_none() {
+            cmd.args(["--session-id", &id]);
+        }
         for (flag, value) in [("--model", &launch.model), ("--effort", &launch.effort), ("--permission-mode", &launch.mode)] {
             if let Some(value) = value {
                 cmd.args([flag, value]);
             }
         }
         if let Some(from) = &launch.resume {
-            cmd.args(["--resume", from, "--fork-session"]);
+            cmd.args(["--resume", from]);
+            if launch.fork {
+                cmd.arg("--fork-session");
+            }
         }
         let mut child = hidden(&mut cmd).current_dir(&launch.folder).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let stdout = child.stdout.take().expect("piped stdout");

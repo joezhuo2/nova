@@ -339,7 +339,14 @@ impl Store {
         self.agents.retain(|a| a.parent.as_ref().is_none_or(|p| roots.contains(p)));
     }
 
+    /// Carries `from` on as a Nova session under `to`, in place when they are the same session.
     pub fn fork(&mut self, from: &str, to: &str) {
+        if from == to {
+            if let Some(a) = self.agents.iter_mut().find(|a| a.id == from) {
+                (a.source, a.status, a.ended, a.pending_permission) = (Source::Spawned, Status::Waiting, None, None);
+            }
+            return;
+        }
         let Some(mut a) = self.get(from).cloned() else { return };
         (a.id, a.source, a.status, a.ended, a.pending_permission) = (to.into(), Source::Spawned, Status::Waiting, None, None);
         self.agents.push(a);
@@ -484,6 +491,11 @@ mod tests {
         store.fork("a", "c");
         let c = store.get("c").unwrap();
         assert_eq!((c.source, c.status, c.ended, c.model.as_str()), (Source::Spawned, Status::Waiting, None, "m"));
+
+        store.apply("b", AgentEvent::Status(Status::Done));
+        store.fork("b", "b");
+        let b = store.get("b").unwrap();
+        assert_eq!((b.source, b.status, b.ended), (Source::Spawned, Status::Waiting, None), "resumed in place");
 
         store.expire(now + fade_time() / 2);
         assert_eq!(store.agents.len(), 4);
