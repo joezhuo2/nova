@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.7] - 2026-12-07
+
+- A download button appears beside the gear when an update is found, and turns into a spinner while it downloads.
+- The bar shows Fable usage and extra-usage credits when your plan reports them. Usage is saved, so it shows as soon as Nova starts.
+- Messaging an ended session continues it on its own strand instead of starting a copy.
+- A thinking orb sits beside the instruction and the to-do item an agent is working on.
+- Settings has a New agents section: worktree per session, fast mode, 1M context on Sonnet, extra folders agents can use, and environment variables in `env.txt`.
+- Glass cards, message sections and code blocks are darker.
+- Stardust only trails the pointer over the background, not over cards.
+- Fixed: the filled pin keeps its needle, and the chat tabs lose the extra padding around the highlight.
+
 ## [0.1.6] - 2026-12-07
 
 - The chat tabs are a segmented navbar whose frost blue highlight stretches toward the tab you pick.
