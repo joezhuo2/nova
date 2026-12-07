@@ -1004,7 +1004,7 @@ impl State {
             self.shell.drag_end(true);
         }
         self.window.focus_window();
-        self.key(Key::Text(ui::input::path_text(path)));
+        self.key(Key::Text(self.shell.drop_text(&self.ui, path)));
     }
 
     fn pointer(&mut self, p: Option<Vec2>) {

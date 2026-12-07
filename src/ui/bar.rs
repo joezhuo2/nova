@@ -855,6 +855,12 @@ impl Shell {
         }
     }
 
+    pub fn drop_text(&self, ui: &Ui, path: &Path) -> String {
+        let typed = self.panels.last().map_or(String::new(), |p| ui.inputs[p.input].text());
+        let glued = !typed.is_empty() && !typed.ends_with(char::is_whitespace);
+        format!("{}{}", if glued { " " } else { "" }, super::input::path_text(path))
+    }
+
     pub fn aim_at(&mut self, id: String) {
         if let Some(p) = self.panels.last_mut() {
             p.aim = Some(id);
@@ -3474,6 +3480,9 @@ mod tests {
         shell.drag_over(&mut ui, None);
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         assert!(shell.prompt_open() && ui.quads.iter().any(|q| q.extra[0] == 5.0), "held files open the prompt with a dashed drop zone");
+        ui.set_input(shell.top().input, "x");
+        assert_eq!(shell.drop_text(&ui, Path::new("C:\\a.png")), " C:\\a.png ", "a dropped path is not glued to the word before it");
+        ui.set_input(shell.top().input, "");
         shell.drag_end(false);
         assert!(!shell.prompt_open(), "taking the files away closes it again");
         shell.drag_over(&mut ui, None);
