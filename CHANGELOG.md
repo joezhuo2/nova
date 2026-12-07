@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.6] - 2026-12-07
+
+- The chat tabs are a segmented navbar whose frost blue highlight stretches toward the tab you pick.
+- `Ctrl+R` searches earlier prompts; press it again for older matches.
+- A chat shows the output of your `statusLine` command beside its stats.
+- A rate limit shows a countdown to its reset, an overloaded API shows which retry it is on, and sign-in, billing and account errors become a plain note.
+- In the message box, `@` picks a file, `!` runs a shell command and sends its output, and `#` adds a line to the folder's `CLAUDE.md`.
+- Icon buttons wipe into their new state, such as copy into a check.
+- Checkboxes and switches animate: the fill springs out, the tick wipes in, and switch knobs spring across.
+- The copy button is the same size on every message and fades in and out as you hover.
+- A few white motes of stardust trail the pointer.
+
 ## [0.1.5] - 2026-12-07
 
 - Thinking blocks fold to one line. Click one to show or hide it.
