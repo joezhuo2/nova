@@ -2579,7 +2579,9 @@ impl Shell {
                 let key = Rect::new(label.x + label.w - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
                 ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
                 ui.text_in(cap, Rect { x: key.x + ui.px(8.0), ..key }, small, if capturing { super::YOU } else { TEXT }, Font::Text, Some(view));
-                ui.hint(shown, if capturing { "Press the new keys, Esc cancels" } else { "Click, then press the new keys" });
+                if !capturing {
+                    ui.hint(shown, "Click, then press the new keys");
+                }
                 ui.describe(item_key(i), Role::Button, format!("{name}, {chord}"), shown);
                 ui.access[node].value = capturing.then(|| "press keys".into());
                 if picked {
@@ -2624,10 +2626,14 @@ impl Shell {
                     if digits != typed {
                         ui.set_input(p.input, &digits);
                     }
-                    ui.hint(shown, &format!("{tip}, Enter saves, Esc cancels"));
+                    if digits.is_empty() {
+                        ui.text_in(&n.to_string(), field, small, DIM, Font::Text, Some(view));
+                    }
                     ui.describe("number-field", Role::TextInput, format!("{name}, {tip}, Enter saves, Esc cancels"), shown);
                     ui.access[node].value = Some(digits.clone());
-                    if enter {
+                    if enter && digits.is_empty() {
+                        p.typing = None;
+                    } else if enter {
                         let n = digits.parse().unwrap_or(0);
                         if strands {
                             self.config.max_strands = n;
@@ -2653,7 +2659,7 @@ impl Shell {
                     ui.describe(item_key(i), Role::Button, format!("{name} {value}, click to type a new value"), shown);
                     if picked {
                         p.typing = Some(i);
-                        ui.set_input(p.input, &n.to_string());
+                        ui.set_input(p.input, "");
                     }
                 }
             } else if i >= items {
@@ -3089,6 +3095,13 @@ mod tests {
         assert_eq!(shell.config.max_strands, 12, "letters are dropped and the last digit typed with Enter counts");
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!ui.access.iter().any(|a| a.key == "number-field"));
+        click(&mut ui, &mut shell, "strands");
+        frame(&mut ui, &mut shell, vec![Key::Text("3".into()), Key::Named(NamedKey::Enter)]);
+        assert_eq!(shell.config.max_strands, 3, "typing replaces the old value");
+        frame(&mut ui, &mut shell, Vec::new());
+        click(&mut ui, &mut shell, "strands");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert_eq!(shell.config.max_strands, 3, "Enter with nothing typed keeps it");
     }
 
     #[test]
