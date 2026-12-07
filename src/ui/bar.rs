@@ -1936,7 +1936,7 @@ impl Shell {
             }
             let w = ui.measure(MORE, small, Font::Icon);
             ui.text_in(MORE, Rect { x: (more.x + (more.w - w) * 0.5).round(), ..more }, small, if open { TEXT } else { DIM }, Font::Icon, None);
-            let tip = "Git, terminal, Claude settings and export";
+            let tip = if self.transcripts.get(&a.id).is_some_and(|t| t.0) { "Git, terminal, Claude settings and export" } else { "Git, terminal and Claude settings" };
             if !open {
                 ui.hint(more, tip);
             }
