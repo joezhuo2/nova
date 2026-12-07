@@ -24,6 +24,8 @@ const EFFORTS: &Choices = &[("Low", "low"), ("Medium", "medium"), ("High", "high
 const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept Edits", "acceptEdits"), ("Plan", "plan")];
 const FOLDER_ICON: &str = "\u{E8B7}";
 const GEAR: &str = "\u{E713}";
+const MAX_WARNING: &str = "\u{E7BA}";
+const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const ON: [f32; 4] = [0.35, 0.55, 1.0, 0.85];
 const EDITING: [&str; 4] = ["Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X"];
 const TOGGLES: [(&str, TrayEvent); 7] = [
@@ -512,10 +514,10 @@ impl Shell {
             let recent = self.config.recent.iter().map(name);
             let items: Vec<String> = match kind {
                 Pick::Folder => ["Choose folder…".to_string(), "No folder".to_string()].into_iter().chain(recent).collect(),
-                other => other.choices().iter().map(|c| c.0.to_string()).collect(),
+                other => other.choices().iter().map(|c| if c.1 == "max" { format!("{} {MAX_WARNING}\t{MAX_TIP}", c.0) } else { c.0.to_string() }).collect(),
             };
             let size = ui.px(13.0);
-            let widest = items.iter().map(|i| ui.measure(i, size, Font::Text)).fold(0.0, f32::max);
+            let widest = items.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or_default(), size, Font::Text)).fold(0.0, f32::max);
             let width = widest.max(ui.px(120.0)) + ui.px(34.0);
             let picked = ui.menu(&mut menu, anchor, true, width, &items);
             if let Some(i) = picked {
