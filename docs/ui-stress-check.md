@@ -189,7 +189,7 @@ These were asked for during the pass and are not findings. Each was checked on t
 
 ## Verification pass
 
-Three verifiers who had not made the fixes drove the merged build and judged each fixed row from their own captures: 73 passed, 9 failed. All 9 were fixed and rechecked on a new build.
+Three verifiers who had not made the fixes drove the merged build and judged each fixed row and each request from their own captures: 81 passed, 9 failed and 1 could not be reached in demo. All 9 were fixed and rechecked on a new build.
 
 | Id | What failed | Fix |
 |---|---|---|
