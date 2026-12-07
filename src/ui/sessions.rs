@@ -151,7 +151,7 @@ impl Sessions {
             ui.input_text(self.input, text);
         }
         if query.is_empty() {
-            ui.text_in("Search sessions", text, size, DIM, Font::Text, Some(field));
+            ui.text_in("Search sessions", Rect { x: text.x + ui.caret_room(), ..text }, size, DIM, Font::Text, Some(field));
         }
         let access = ui.access.len();
         ui.describe("sessions-search", Role::SearchInput, "Search sessions", field);

@@ -157,7 +157,7 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, input: usize
                 ui.input_text(input, field);
             }
             if a.other[a.page].trim().is_empty() {
-                ui.text_in("Other: type your own answer", field, size, DIM, Font::Text, Some(r));
+                ui.text_in("Other: type your own answer", Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Text, Some(r));
             }
         } else {
             let lw = ui.text_in(&label, Rect { x: lx, ..r }, size, TEXT, Font::Text, Some(r));

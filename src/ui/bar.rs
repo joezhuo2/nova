@@ -536,7 +536,7 @@ fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&
     let field = Rect::new(head.x + pad * 2.0 + iw, head.y + ((row - (size * LINE).round()) * 0.5).round(), head.w - pad * 3.0 - iw, (size * LINE).round());
     ui.input_field(input, field, size);
     if query.is_empty() {
-        ui.text_in("Search files", field, size, DIM, Font::Text, Some(head));
+        ui.text_in("Search files", Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Text, Some(head));
     }
     let node = ui.access.len();
     ui.describe("find-field", Role::SearchInput, "Search the changed files", head);
@@ -2523,7 +2523,7 @@ impl Shell {
             None => "Ask a new agent, or type / for commands",
         });
         if blocked.is_some() || text.is_empty() {
-            let indent = if dropping && agent.is_none() { (pad * 0.5).round() } else { 0.0 };
+            let indent = if dropping && agent.is_none() { (pad * 0.5).round() } else { ui.caret_room() };
             ui.text(hint, Vec2::new(inner.x + indent, inner.y), size, DIM, Font::Text, Some(inner));
         }
         let access = ui.access.len();
@@ -2748,7 +2748,7 @@ impl Shell {
                         ui.set_input(p.input, &digits);
                     }
                     if digits.is_empty() {
-                        ui.text_in(&n.to_string(), field, small, DIM, Font::Text, Some(view));
+                        ui.text_in(&n.to_string(), Rect { x: field.x + ui.caret_room(), ..field }, small, DIM, Font::Text, Some(view));
                     }
                     ui.describe("number-field", Role::TextInput, format!("{name}, {tip}, Enter saves, Esc cancels"), shown);
                     ui.access[node].value = Some(digits.clone());
@@ -2838,7 +2838,7 @@ impl Shell {
                         }
                         let typed = ui.inputs[p.input].text();
                         if typed.is_empty() {
-                            ui.text_in(["Name for this login", "", "Name for this Bedrock profile", "Name for this Vertex profile"][j], field, size, DIM, Font::Text, Some(view));
+                            ui.text_in(["Name for this login", "", "Name for this Bedrock profile", "Name for this Vertex profile"][j], Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Text, Some(view));
                         }
                         ui.describe("account-field", Role::TextInput, format!("{}, Enter adds it, Esc cancels", text.trim_end_matches('…')), shown);
                         ui.access[node].value = Some(typed);
@@ -3124,7 +3124,7 @@ impl Shell {
                     }
                     let text = ui.inputs[p.input].text();
                     if text.is_empty() {
-                        ui.text_in(EXAMPLES[k], field, size, DIM, Font::Mono, Some(view));
+                        ui.text_in(EXAMPLES[k], Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Mono, Some(view));
                     }
                     let node = ui.access.len();
                     ui.describe("claude-field", Role::TextInput, format!("{}, Enter adds it, Esc cancels", ADDS[k].trim_end_matches('…')), shown);
