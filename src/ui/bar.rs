@@ -2342,7 +2342,14 @@ impl Shell {
         ui.access[access].value = Some(text);
         match (blocked, focused) {
             (Some(_), true) => ui.input.keys.clear(),
-            (None, true) if !p.finding => ui.input_field(p.input, inner, size),
+            (None, true) if !p.finding => {
+                let paste = ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+V".into()));
+                if let Some((k, (kept, found))) = paste.and_then(|k| Some((k, take_images(&super::input::pasted()?)))).filter(|f| !f.1.1.is_empty()) {
+                    ui.input.keys[k] = Key::Text(kept);
+                    p.images.extend(found.into_iter().filter(|f| !p.images.contains(f)).collect::<Vec<_>>());
+                }
+                ui.input_field(p.input, inner, size)
+            }
             (None, _) => ui.input_text(p.input, inner),
             (Some(_), false) => {}
         }

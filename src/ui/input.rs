@@ -23,7 +23,7 @@ pub fn path_text(path: &Path) -> String {
     if p.contains(char::is_whitespace) { format!("\"{p}\" ") } else { format!("{p} ") }
 }
 
-fn pasted() -> Option<String> {
+pub(super) fn pasted() -> Option<String> {
     let mut clip = clipboard()?;
     if let Ok(text) = clip.get_text() {
         return Some(text.replace("\r\n", "\n"));
