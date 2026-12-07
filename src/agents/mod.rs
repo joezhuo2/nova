@@ -80,6 +80,14 @@ pub struct Message {
     pub thinking: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Todo {
+    pub id: String,
+    pub text: String,
+    pub active: String,
+    pub status: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Permission {
     pub request_id: String,
@@ -111,6 +119,9 @@ pub enum AgentEvent {
     Message { id: String, context: u64, output: u64 },
     Step(Step),
     Text(Message),
+    Todos(Vec<Todo>),
+    TodoAdd(Todo),
+    TodoSet { id: String, status: String },
     File { path: String, added: u32, removed: u32, hunks: Vec<diff::Hunk> },
     Subagent { id: String, title: String, model: Option<String> },
     Permission(Option<Permission>),
@@ -141,6 +152,7 @@ pub struct Agent {
     pub diffs: VecDeque<Diff>,
     pub steps_total: u32,
     pub messages: VecDeque<Message>,
+    pub todos: Vec<Todo>,
     pub pending_permission: Option<Permission>,
     last_message: String,
 }
@@ -168,6 +180,7 @@ impl Agent {
             diffs: VecDeque::new(),
             steps_total: 0,
             messages: VecDeque::new(),
+            todos: Vec::new(),
             pending_permission: None,
             last_message: String::new(),
         }
@@ -258,6 +271,20 @@ impl Agent {
                 }
                 self.pending_permission = None;
                 self.set_status(if error { Status::Error } else { Status::Waiting });
+            }
+            AgentEvent::Todos(todos) => self.todos = todos,
+            AgentEvent::TodoAdd(mut t) => {
+                if t.id.is_empty() {
+                    t.id = (self.todos.iter().filter_map(|t| t.id.parse::<u32>().ok()).max().unwrap_or(0) + 1).to_string();
+                }
+                self.todos.push(t);
+            }
+            AgentEvent::TodoSet { id, status } => {
+                if status == "deleted" {
+                    self.todos.retain(|t| t.id != id);
+                } else if let Some(t) = self.todos.iter_mut().find(|t| t.id == id) {
+                    t.status = status;
+                }
             }
             AgentEvent::Exited => {
                 let busy = matches!(self.status, Status::Working | Status::NeedsPermission);

@@ -1,5 +1,5 @@
 use super::diff::{self, Hunk};
-use super::{AgentEvent, Message, Permission, Source, Status, Step, Usage, Window};
+use super::{AgentEvent, Message, Permission, Source, Status, Step, Todo, Usage, Window};
 use serde_json::Value;
 
 fn text(v: &Value) -> String {
@@ -148,6 +148,17 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 }
                 let (name, input) = (b["name"].as_str().unwrap_or_default(), &b["input"]);
                 emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input) }));
+                let todo = |t: &Value| Todo { id: text(&t["taskId"]), text: text(t.get("content").unwrap_or(&t["subject"])), active: text(&t["activeForm"]), status: t["status"].as_str().unwrap_or("pending").into() };
+                match name {
+                    "TodoWrite" => emit(own, AgentEvent::Todos(input["todos"].as_array().into_iter().flatten().map(todo).collect())),
+                    "TaskCreate" => emit(own, AgentEvent::TodoAdd(todo(input))),
+                    "TaskUpdate" => {
+                        if let Some(status) = input["status"].as_str() {
+                            emit(own, AgentEvent::TodoSet { id: text(&input["taskId"]), status: status.into() });
+                        }
+                    }
+                    _ => {}
+                }
                 if name == "Agent" || name == "Task" {
                     let model = input["model"].as_str().map(Into::into);
                     emit(own, AgentEvent::Subagent { id: text(&b["id"]), title: text(&input["description"]), model });
@@ -200,6 +211,29 @@ mod tests {
         assert_eq!(tidy("<command-name>/compact</command-name><command-message>compact</command-message><command-args>keep tests</command-args>"), "/compact keep tests");
         assert_eq!(tidy("fix it<system-reminder>ignore</system-reminder>"), "fix it");
         assert_eq!(tidy("<system-reminder>only</system-reminder>"), "");
+    }
+
+    #[test]
+    fn todo_tools_become_a_checklist() {
+        let call = |name: &str, input: Value| json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": input}]}});
+        let mut store = crate::agents::Store::default();
+        store.apply("s", AgentEvent::Init { source: Source::Spawned, folder: "w".into(), model: "m".into(), mode: "auto".into() });
+        let lines = [
+            call("TaskCreate", json!({"subject": "Read", "activeForm": "Reading"})),
+            call("TaskCreate", json!({"subject": "Fix", "activeForm": "Fixing"})),
+            call("TaskUpdate", json!({"taskId": "1", "status": "completed"})),
+            call("TaskUpdate", json!({"taskId": "2", "status": "in_progress"})),
+        ];
+        for (id, e) in lines.iter().flat_map(|l| parse(l, "s")) {
+            store.apply(&id, e);
+        }
+        let done: Vec<_> = store.get("s").unwrap().todos.iter().map(|t| (t.text.as_str(), t.status.as_str())).collect();
+        assert_eq!(done, [("Read", "completed"), ("Fix", "in_progress")]);
+        let write = call("TodoWrite", json!({"todos": [{"content": "Only", "activeForm": "Doing", "status": "pending"}]}));
+        for (id, e) in parse(&write, "s") {
+            store.apply(&id, e);
+        }
+        assert_eq!(store.get("s").unwrap().todos.len(), 1);
     }
 
     #[test]

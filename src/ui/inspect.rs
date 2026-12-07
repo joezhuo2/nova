@@ -37,6 +37,9 @@ pub fn status_color(status: Status) -> [u8; 4] {
     }
 }
 
+const TODOS: usize = 8;
+const PENDING: &str = "\u{EA3A}";
+
 pub fn status_icon(status: Status) -> &'static str {
     match status {
         Status::Working => "\u{E895}",
@@ -240,6 +243,18 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
     }
     rows.extend(a.messages.iter().rev().find(|m| !m.thinking).map(|m| if m.user { (short(m.text.trim(), 64), YOU) } else { (short(markdown::plain(&m.text).trim(), 64), DIM) }));
 
+    let first_todo = rows.len();
+    let shown = a.todos.len().min(TODOS);
+    rows.extend(a.todos[..shown].iter().map(|t| match t.status.as_str() {
+        "in_progress" if !t.active.is_empty() => (short(&t.active, 60), TEXT),
+        "completed" => (short(&t.text, 60), DIM),
+        _ => (short(&t.text, 60), if t.status == "in_progress" { TEXT } else { DIM }),
+    }));
+    if a.todos.len() > shown {
+        rows.push((format!("+{} more", a.todos.len() - shown), DIM));
+    }
+    let tick = ui.px(20.0);
+
     let font = |i: usize| if i == 0 { Font::Title } else { Font::Text };
     let widest = rows.iter().enumerate().map(|(i, (t, _))| ui.measure(t, size, font(i))).fold(0.0, f32::max);
     let ask = if a.pending_permission.is_some() { ui.px(72.0) } else { 0.0 };
@@ -252,6 +267,18 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
         let y = rect.y + pad + i as f32 * row + (row - (size * LINE).round()) * 0.5;
         if let Some((_, parts)) = split.iter().find(|s| s.0 == i) {
             segments(ui, parts, Vec2::new(inner.x, y), size, inner);
+        } else if let Some(t) = i.checked_sub(first_todo).and_then(|k| a.todos[..shown].get(k)) {
+            let (icon, tone) = match t.status.as_str() {
+                "completed" => (status_icon(Status::Done), ADDED),
+                "in_progress" => (status_icon(Status::Working), TEXT),
+                _ => (PENDING, DIM),
+            };
+            ui.text(icon, Vec2::new(inner.x, y + ui.px(1.0)), ui.px(11.0), tone, Font::Icon, Some(inner));
+            let at = Vec2::new(inner.x + tick, y);
+            ui.text(text, at, size, *color, Font::Text, Some(inner));
+            if t.status == "in_progress" && a.status == Status::Working {
+                ui.ripple(text, at, size, GLOW, Font::Text, 0.0, inner);
+            }
         } else {
             ui.selectable(text, Vec2::new(inner.x, y), size, *color, font(i), 0.0, Some(inner));
         }

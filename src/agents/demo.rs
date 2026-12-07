@@ -1,4 +1,4 @@
-use super::{AgentEvent as E, Message, Permission, Source, Status, Step, Store, Usage, Window};
+use super::{AgentEvent as E, Message, Permission, Source, Status, Step, Store, Todo, Usage, Window};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -83,6 +83,10 @@ pub fn store() -> Store {
             on(E::File { path: path.into(), added, removed, hunks: super::diff::hunks(&old, &new) });
         }
         on(E::Text(Message { user: false, text: reply.into(), thinking: false }));
+        if state == State::Working {
+            let todo = |text: &str, active: &str, status: &str| Todo { id: String::new(), text: text.into(), active: active.into(), status: status.into() };
+            on(E::Todos(vec![todo("Read the loader", "Reading the loader", "completed"), todo("Split the parser", "Splitting the parser", "in_progress"), todo("Run the tests", "Running the tests", "pending")]));
+        }
         on(E::TurnEnd { duration_ms: 95_000 + 41_000 * i as u64, windows: Vec::new(), error: state == State::Error });
         match state {
             State::Working => on(E::Status(Status::Working)),
