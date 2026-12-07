@@ -72,7 +72,7 @@ pub fn store() -> Store {
         on(E::Init { source: Source::Spawned, folder: format!("C:\\dev\\{folder}").into(), model: model.into(), mode: "auto".into() });
         on(E::Effort(effort.into()));
         on(E::Title(title.into()));
-        on(E::Text(Message { user: true, text: ask.into() }));
+        on(E::Text(Message { user: true, text: ask.into(), thinking: false }));
         on(E::Message { id: "m".into(), context, output: context / 40 });
         for &(tool, arg) in &TOOLS[..3 + i % 4] {
             on(E::Step(Step { tool: tool.into(), arg: arg.into() }));
@@ -82,7 +82,7 @@ pub fn store() -> Store {
             let (old, new) = (format!("fn update() {{\n    start();\n{}}}\n", body(removed, "old")), format!("fn update() {{\n    start();\n{}}}\n", body(added, "new")));
             on(E::File { path: path.into(), added, removed, hunks: super::diff::hunks(&old, &new) });
         }
-        on(E::Text(Message { user: false, text: reply.into() }));
+        on(E::Text(Message { user: false, text: reply.into(), thinking: false }));
         on(E::TurnEnd { duration_ms: 95_000 + 41_000 * i as u64, windows: Vec::new(), error: state == State::Error });
         match state {
             State::Working => on(E::Status(Status::Working)),

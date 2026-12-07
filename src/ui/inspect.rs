@@ -5,6 +5,8 @@ use crate::agents::diff::Hunk;
 use crate::agents::{Agent, Permission, Status};
 use glam::Vec2;
 use std::borrow::Cow;
+use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 pub const TABS: [&str; 4] = ["Messages", "Tool calls", "Files", "Diff"];
@@ -236,7 +238,7 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
         rows.push((join(&work), DIM));
         split.push((rows.len() - 1, work));
     }
-    rows.extend(a.messages.back().map(|m| if m.user { (short(m.text.trim(), 64), YOU) } else { (short(markdown::plain(&m.text).trim(), 64), DIM) }));
+    rows.extend(a.messages.iter().rev().find(|m| !m.thinking).map(|m| if m.user { (short(m.text.trim(), 64), YOU) } else { (short(markdown::plain(&m.text).trim(), 64), DIM) }));
 
     let font = |i: usize| if i == 0 { Font::Title } else { Font::Text };
     let widest = rows.iter().enumerate().map(|(i, (t, _))| ui.measure(t, size, font(i))).fold(0.0, f32::max);
@@ -379,15 +381,23 @@ pub fn diffs(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, accepted: Op
     picked
 }
 
-pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, card: Rect, shift: f32) {
+pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &mut HashSet<u64>, card: Rect, shift: f32) {
     let size = ui.px(13.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
     ui.fill(card, ui.px(8.0), BUBBLE);
     let view = Rect::new(card.x + pad.x, card.y + pad.y, card.w - pad.x * 2.0, (card.h - pad.y * 2.0).max(0.0));
     let gap = ui.px(if tab == 0 { 10.0 } else { 4.0 });
     let shown = |path: &str| Path::new(path).strip_prefix(&a.folder).map_or(path.to_string(), |p| p.display().to_string());
+    let key = |text: &str| {
+        let mut h = DefaultHasher::new();
+        text.hash(&mut h);
+        h.finish()
+    };
+    let thought = |m: &crate::agents::Message| -> Cow<str> {
+        if open.contains(&key(&m.text)) { format!("Thinking\n{}", m.text).into() } else { "Thinking…".into() }
+    };
     let rows: Vec<(Cow<str>, [u8; 4])> = match tab {
-        0 => a.messages.iter().map(|m| (Cow::from(m.text.as_str()), if m.user { YOU } else { TEXT })).collect(),
+        0 => a.messages.iter().map(|m| if m.thinking { (thought(m), DIM) } else { (Cow::from(m.text.as_str()), if m.user { YOU } else { TEXT }) }).collect(),
         1 => a.steps.iter().map(|s| (format!("{}  {}", s.tool, s.arg).into(), DIM)).collect(),
         _ => a.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
@@ -402,7 +412,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, card: Re
     let working = tab == 0 && a.status == Status::Working;
     let current = a.messages.iter().rev().find(|m| m.user).filter(|_| working).map(|m| m.text.as_str());
     let wrap = view.w - indent;
-    let rich = |color: [u8; 4]| tab == 0 && color != YOU;
+    let rich = |color: [u8; 4]| tab == 0 && color == TEXT;
     let heights: Vec<f32> = rows.iter().map(|(text, color)| if rich(*color) { ui.markdown_height(text, size, wrap) } else { ui.wrapped_height(text, size, wrap) } + gap).collect();
     let mut y = ui.scroll(scroll, view, heights.iter().sum::<f32>() - gap);
     let x = view.x + shift;
@@ -422,6 +432,14 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, card: Re
                 ui.markdown(text, Vec2::new(x + indent, y), size, *color, wrap, view);
             } else {
                 ui.selectable(text, Vec2::new(x + indent, y), size, *color, Font::Text, wrap, Some(view));
+            }
+            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
+                let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
+                let shown = open.contains(&key(&m.text));
+                ui.hint(row, if shown { "Click to hide the thinking" } else { "Click to show the thinking" });
+                if ui.clicked(row) && !open.remove(&key(&m.text)) {
+                    open.insert(key(&m.text));
+                }
             }
             if let Some(s) = a.steps.get(i).filter(|_| tab == 1) {
                 ui.text(&s.tool, Vec2::new(x, y), size, ADDED, Font::Text, Some(view));
@@ -507,15 +525,17 @@ mod tests {
         assert_eq!(labels(&mut ui, vec![tip(9.0), tip(4.0)], folders).len(), 1, "only the label that shows can be clicked");
         assert_eq!(ui.texts.len(), 3, "one title, one status and the folder label that is clear of them");
 
-        let said = |user, text: &str| AgentEvent::Text(Message { user, text: text.into() });
-        let store = agent(vec![said(true, "hi"), said(false, "hello"), AgentEvent::File { path: "C:\\work\\src\\a.rs".into(), added: 3, removed: 1, hunks: Vec::new() }]);
+        let said = |user, text: &str| AgentEvent::Text(Message { user, text: text.into(), thinking: false });
+        let thought = AgentEvent::Text(Message { user: false, text: "hmm".into(), thinking: true });
+        let store = agent(vec![said(true, "hi"), said(false, "hello"), thought, AgentEvent::File { path: "C:\\work\\src\\a.rs".into(), added: 3, removed: 1, hunks: Vec::new() }]);
         let view = Rect::new(0.0, 0.0, 400.0, 200.0);
         assert_eq!([40.0, 41.0, 61.0, 81.0].map(|pct| context_color(pct, DIM)), [DIM, ADDED, REMOVED, RED]);
         let a = store.get("a").unwrap();
         assert_eq!((join(&stat_parts(a, true)), join(&stat_parts(a, false))), ("0% context · 0 tool calls · Opus 5.5 · +3 −1".into(), "0% context · 0 tool calls · +3 −1".into()));
-        for (tab, drawn) in [(0, 2), (1, 1), (2, 3)] {
+        let mut open = HashSet::new();
+        for (tab, drawn) in [(0, 3), (1, 1), (2, 3)] {
             let (before, quads) = (ui.texts.len(), ui.quads.len());
-            history(&mut ui, store.get("a").unwrap(), tab, &mut Scroll::default(), view, 0.0);
+            history(&mut ui, store.get("a").unwrap(), tab, &mut Scroll::default(), &mut open, view, 0.0);
             assert_eq!(ui.texts.len() - before, drawn, "tab {tab}");
             assert_eq!(ui.quads.len() - quads, 1, "one inner card for the whole section");
         }

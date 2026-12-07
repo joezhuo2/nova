@@ -303,7 +303,7 @@ impl State {
     }
 
     fn said(&mut self, id: &str, text: &str) {
-        self.store.apply(id, AgentEvent::Text(Message { user: true, text: text.into() }));
+        self.store.apply(id, AgentEvent::Text(Message { user: true, text: text.into(), thinking: false }));
         self.store.apply(id, AgentEvent::Status(Status::Working));
         self.scene.sync(&self.store);
     }

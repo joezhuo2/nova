@@ -77,6 +77,7 @@ pub struct Step {
 pub struct Message {
     pub user: bool,
     pub text: String,
+    pub thinking: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -176,6 +176,7 @@ struct Panel {
     beam: f32,
     pin_t: f32,
     recall: Option<usize>,
+    thoughts: std::collections::HashSet<u64>,
 }
 
 fn label(choices: &Choices, id: &str) -> String {
@@ -898,7 +899,7 @@ impl Shell {
                         r.accepted[k] = on;
                     }
                 } else {
-                    inspect::history(ui, a, p.tab, &mut p.scroll, view, slide * ui.px(28.0));
+                    inspect::history(ui, a, p.tab, &mut p.scroll, &mut p.thoughts, view, slide * ui.px(28.0));
                 }
                 ui.alpha = p.open_t;
                 y += history;

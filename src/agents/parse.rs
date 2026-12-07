@@ -138,7 +138,10 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             }
             for b in m["content"].as_array().into_iter().flatten() {
                 if let Some(said) = b["text"].as_str().filter(|t| b["type"] == "text" && !t.trim().is_empty()) {
-                    emit(own, AgentEvent::Text(Message { user: false, text: said.trim().into() }));
+                    emit(own, AgentEvent::Text(Message { user: false, text: said.trim().into(), thinking: false }));
+                }
+                if let Some(thought) = b["thinking"].as_str().filter(|t| b["type"] == "thinking" && !t.trim().is_empty()) {
+                    emit(own, AgentEvent::Text(Message { user: false, text: thought.trim().into(), thinking: true }));
                 }
                 if b["type"] != "tool_use" {
                     continue;
@@ -158,7 +161,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 return out;
             }
             if let Some(said) = content.as_str().filter(|_| line["isReplay"] != true).map(tidy).filter(|s| !s.is_empty()) {
-                emit(own, AgentEvent::Text(Message { user: true, text: said }));
+                emit(own, AgentEvent::Text(Message { user: true, text: said, thinking: false }));
             }
             if let Some(mode) = line["permissionMode"].as_str() {
                 emit(own, AgentEvent::Mode(mode.into()));
