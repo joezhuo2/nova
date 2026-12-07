@@ -1143,6 +1143,7 @@ impl Shell {
             }
         }
         let owner = self.panels.last().filter(|p| self.open && !p.closing).and_then(|p| p.aim.clone());
+            self.sessions.searching |= self.sessions.open && !listed;
         self.card_menus().into_iter().filter(|m| Some(m.0) != owner.as_deref()).for_each(|m| m.1.closing = true);
         let prompted = self.prompted.lock().unwrap().take();
         match prompted {
