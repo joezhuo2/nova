@@ -9,6 +9,7 @@ use glam::{Vec2, Vec3};
 use strand::{POINTS, Strand};
 
 const STARS: usize = 3000;
+const FORK: f32 = 0.7;
 
 pub struct Rng(u64);
 
@@ -83,10 +84,14 @@ impl Scene {
         for i in 0..self.strands.len() {
             let fork = self.strands[i].branch.as_ref().and_then(|(parent, at)| {
                 let p = self.strands.iter().find(|p| p.id == *parent)?;
-                Some(p.point_at(at / p.length.max(1e-3)))
+                Some(p.point_at((at / p.length.max(1e-3)).min(FORK)))
             });
             let s = &mut self.strands[i];
-            s.origin = fork.unwrap_or(s.origin);
+            if let Some(f) = fork {
+                let d = f - s.origin;
+                s.pts.iter_mut().for_each(|p| *p += d);
+                s.origin = f;
+            }
             s.step(dt, self.time, cursor_ray);
         }
     }
@@ -145,5 +150,22 @@ mod tests {
         let fork = scene.strands[0].point_at(0.5);
         assert!(scene.strands[1].origin.distance(fork) < 1e-3);
         assert!(scene.strands[1].rest(0, scene.time).distance(fork) < 1e-3);
+    }
+
+    #[test]
+    fn a_branch_stays_on_the_lit_part_of_its_bent_parent() {
+        let mut scene = Scene::new(0, false);
+        let mut parent = Strand::new(Vec3::X, 1.0, Vec3::ONE, 0.5);
+        parent.id = "p".into();
+        let mut child = Strand::new(Vec3::Y, 2.0, Vec3::ONE, 0.0);
+        child.branch = Some(("p".into(), parent.length));
+        scene.strands.extend([parent, child]);
+        let ray = (scene.strands[0].rest(POINTS * 2 / 3, 0.0) + Vec3::new(0.0, 0.05, 40.0), Vec3::NEG_Z);
+        for _ in 0..90 {
+            scene.update(1.0 / 60.0, Some(ray));
+            let fork = scene.strands[0].point_at(FORK);
+            assert!(scene.strands[1].pts[0].distance(fork) < 1e-3, "the child leaves its parent");
+        }
+        assert!(scene.strands[0].pts[POINTS * 2 / 3].distance(scene.strands[0].rest(POINTS * 2 / 3, scene.time)) > 0.5, "the parent bends");
     }
 }

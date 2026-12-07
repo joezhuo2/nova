@@ -1,4 +1,4 @@
-use super::strand::Strand;
+use super::strand::{Strand, length_for};
 use super::{Rng, Scene, srgb};
 use crate::agents::{Agent, Status, Store};
 use glam::Vec3;
@@ -76,7 +76,7 @@ impl Scene {
             let spread = Rng::new(h).unit_vec();
             let parent = a.parent.as_ref().and_then(|p| self.strands.iter().find(|s| s.id == *p));
             let (dir, branch) = match (&a.parent, parent) {
-                (Some(id), Some(p)) => (p.dir + spread * 0.8, Some((id.clone(), p.length))),
+                (Some(id), Some(p)) => (p.dir + spread * 0.8, Some((id.clone(), agents.get(id.as_str()).map_or(p.length, |pa| length_for(pa.context_pct() / 100.0))))),
                 (Some(_), None) => continue,
                 (None, _) => (folder_dir(&a.folder) + spread * 0.35, None),
             };
@@ -155,6 +155,7 @@ mod tests {
         assert_eq!(scene.strands.len(), 2);
         assert_eq!(scene.strands[0].id, "a");
         assert_eq!(scene.strands[1].branch.as_ref().map(|b| b.0.as_str()), Some("a"));
+        assert!(scene.strands[1].branch.as_ref().is_some_and(|b| b.1 >= length_for(0.0)), "a subagent synced with its parent does not fork at the nucleus");
         assert!(scene.strands[0].branch.is_none());
         assert_eq!(scene.strands[0].color, srgb(0xFF8A3C));
         assert_eq!(scene.flare, 1.0);
