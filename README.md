@@ -96,8 +96,9 @@ Get the latest installer from
   tables and inline code. A code block gets its own card with a copy button.
   LaTeX maths is shown as one line of Unicode, so `\frac{a}{b}` reads `a/b`.
 - Pin a chat with its pin button or `Ctrl+P` to keep it open while you open
-  others. Drag a chat by its title, and drag its edges to resize it. Click a
-  chat to type in it, and press `Esc` to close it.
+  others. Drag a chat by its title, and drag its edges to resize it; dragging
+  the top or bottom edge of a collapsed chat opens its history. Click a chat
+  to type in it, and press `Esc` to close it.
 - Rest the cursor on the status icon, the pin or the chevron of a chat for a
   tooltip.
 - Drop files on the window, or paste copied files or a screenshot with
@@ -105,8 +106,11 @@ Get the latest installer from
   the window, a dashed box marks the chat they will land in; with no chat
   open, the prompt bar opens for them. A pasted image is saved as a PNG first.
 - In the message box, `Shift+Enter` starts a new line and continues a `- ` or
-  `* ` list. Double-click a word in a card to select it, and keep dragging to
+  `* ` list. `Up` in an empty box brings back your last prompt, also after a
+  restart. Double-click a word in a card to select it, and keep dragging to
   select word by word.
+- The session list (`Ctrl+B`) closes when you click elsewhere. Pin it to keep
+  it open, and rest the cursor on a session for its status, model and folder.
 
 ### External sessions
 

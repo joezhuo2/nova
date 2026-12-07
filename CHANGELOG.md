@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.4] - 2026-12-07
+
+- The bottom bar eases to its new width when the folder, model, effort or mode label changes, such as when you switch between chats.
+- The usage tooltip lines its limits up in columns, shows a refresh icon before each reset time and names the week 7d. The details panel behind the rings grows open and shut like the bar's menus.
+- The session list has a pin. Unpinned, it closes when you click elsewhere; pinned, it stays open. Each session shows a tooltip beside the list with its status, model and folder, and the next one shows at once as you move down the rows.
+- Claude settings: model, effort and permission mode pick from dropdowns like the bar's. Removing an environment variable asks for a second click.
+- `Up` in an empty message box brings back your last prompt, also after a restart, and in a session started elsewhere its own prompts. Prompts are kept in `prompts.json` beside Nova's config.
+- `Down` on the last line of the message box moves to the end of the line, and `Up` on the first line to its start.
+- A collapsed chat resizes from its top and bottom edges and its corners: dragging one opens the history under the pointer.
+- Fixed: a chat dragged past its smallest or largest size answers the next drag at once, and selecting text in the message box with `Shift` and the arrows no longer shades the other lines.
+
 ## [0.2.3] - 2026-12-07
 
 - A scene with hundreds of strands costs about half the CPU per frame. Strands nothing touches are simulated ten times a second, labels allocate nothing, and a frame no longer looks through every agent.
