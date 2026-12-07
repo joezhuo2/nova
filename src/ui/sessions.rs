@@ -122,7 +122,7 @@ impl Sessions {
         ui.fill(field, ui.px(7.0), if self.searching { HOVER } else { KEY });
         let icon_w = ui.measure(SEARCH, small, Font::Icon) + ui.px(8.0);
         ui.text_in(SEARCH, Rect { x: field.x + ui.px(8.0), ..field }, small, DIM, Font::Icon, Some(field));
-        let clear = Rect::new(field.x + field.w - row, field.y, row, row);
+        let clear = Rect::new(field.x + field.w - row + ui.px(4.0), field.y, row - ui.px(4.0), row);
         let text = Rect::new(field.x + ui.px(8.0) + icon_w, field.y + ((row - (size * LINE).round()) * 0.5).round(), field.w - icon_w - ui.px(8.0) - row, (size * LINE).round());
         if !query.is_empty() {
             if ui.button(clear) {
@@ -200,6 +200,7 @@ impl Sessions {
                 opened = Some(a.id.clone());
             }
         }
+        ui.scroll_cue(self.scroll.pos, self.scroll.content, Rect { w: view.w - ui.px(2.0), ..view });
         if lifted > 0.0 {
             let faded = ui.alpha;
             ui.alpha *= lifted;

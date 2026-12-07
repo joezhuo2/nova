@@ -1143,9 +1143,9 @@ impl Shell {
             if let Some(id) = self.sessions.build(ui, v.store, &[]) {
                 self.open_aimed(ui, id);
             }
-        }
-        let owner = self.panels.last().filter(|p| self.open && !p.closing).and_then(|p| p.aim.clone());
             self.sessions.searching |= self.sessions.open && !listed;
+        }
+        let owner =self.panels.last().filter(|p| self.open && !p.closing).and_then(|p| p.aim.clone());
         self.card_menus().into_iter().filter(|m| Some(m.0) != owner.as_deref()).for_each(|m| m.1.closing = true);
         let prompted = self.prompted.lock().unwrap().take();
         match prompted {
@@ -3117,7 +3117,7 @@ impl Shell {
         let line = (size * LINE).round();
         let text = Rect::new(field.x + ui.px(8.0) + icon_w, field.y + ((field.h - line) * 0.5).round(), field.w - icon_w - ui.px(8.0) - field.h, line);
         if !query.is_empty() {
-            let clear = Rect::new(field.x + field.w - field.h, field.y, field.h, field.h);
+            let clear = Rect::new(field.x + field.w - field.h + ui.px(4.0), field.y, field.h - ui.px(4.0), field.h);
             if ui.button(clear) {
                 ui.set_input(self.search_input, "");
             }
