@@ -441,7 +441,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
     let indent = if counts.is_empty() { 0.0 } else { plus + minus + space * 2.0 };
     let working = tab == 0 && a.status == Status::Working;
     let current = a.messages.iter().rev().find(|m| m.user).filter(|_| working).map(|m| m.text.as_str());
-    let wrap = view.w - indent;
+    let wrap = view.w - indent - if tab == 0 { ui.px(34.0) } else { 0.0 };
     let rich = |color: [u8; 4]| tab == 0 && color == TEXT;
     let heights: Vec<f32> = rows.iter().map(|(text, color)| if rich(*color) { ui.markdown_height(text, size, wrap) } else { ui.wrapped_height(text, size, wrap) } + gap).collect();
     let mut y = ui.scroll(scroll, view, heights.iter().sum::<f32>() - gap);
