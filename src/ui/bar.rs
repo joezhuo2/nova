@@ -159,6 +159,7 @@ pub struct Shell {
     pub notice: Option<String>,
     pub notice_ok: bool,
     notice_at: (String, f32),
+    undo: Option<(String, PathBuf, Value)>,
     transcripts: HashMap<String, (bool, f32)>,
     statuslines: crate::agents::statusline::Statuslines,
     pub repos: crate::agents::git::Repos,
@@ -606,6 +607,7 @@ impl Shell {
             notice: None,
             notice_ok: false,
             notice_at: (String::new(), 0.0),
+            undo: None,
             transcripts: HashMap::new(),
             files: HashMap::new(),
             shelled: Arc::default(),
@@ -1631,18 +1633,39 @@ impl Shell {
         }
         let age = ui.time - self.notice_at.1;
         if age > NOTICE_SECS + NOTICE_FADE {
-            (self.notice, self.notice_ok, self.notice_at.0) = (None, false, String::new());
+            (self.notice, self.notice_ok, self.notice_at.0, self.undo) = (None, false, String::new(), None);
         }
-        if let Some(notice) = &self.notice {
+        if let Some(notice) = self.notice.clone() {
             let fade = 1.0 - ((age - NOTICE_SECS) / NOTICE_FADE).clamp(0.0, 1.0);
             let (icon, tone) = if self.notice_ok { (inspect::status_icon(crate::agents::Status::Done), super::ADDED) } else { (CROSS, RED) };
             let iw = ui.measure(icon, size, Font::Icon) + ui.px(8.0);
-            let w = ui.measure(notice, size, Font::Text) + iw;
-            let at = Rect::new(((ui.size.x - w) * 0.5).round(), bar.y - ui.px(28.0), w, (size * LINE).round());
+            let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
+            let uw = if undo { ui.measure("Undo", size, Font::Label) + ui.px(16.0) } else { 0.0 };
+            let w = ui.measure(&notice, size, Font::Text) + iw;
+            let at = Rect::new(((ui.size.x - w - uw) * 0.5).round(), bar.y - ui.px(28.0), w, (size * LINE).round());
             let a = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * fade) as u8];
             ui.text(icon, Vec2::new(at.x, at.y + ui.px(2.0)), size, a(tone), Font::Icon, None);
-            ui.text(notice, Vec2::new(at.x + iw, at.y), size, a(if self.notice_ok { TEXT } else { RED }), Font::Text, None);
+            ui.text(&notice, Vec2::new(at.x + iw, at.y), size, a(if self.notice_ok { TEXT } else { RED }), Font::Text, None);
             ui.describe("notice", Role::Alert, notice.clone(), at);
+            if undo {
+                let r = Rect::new(at.x + w + ui.px(4.0), at.y - ui.px(2.0), uw, at.h + ui.px(4.0));
+                ui.hits.push(r);
+                let clicked = ui.button(r);
+                ui.text_in("Undo", Rect { x: r.x + ui.px(8.0), ..r }, size, a(super::YOU), Font::Label, None);
+                ui.describe("undo", Role::Button, format!("Undo: {notice}"), r);
+                if let Some((_, path, before)) = self.undo.take_if(|_| clicked) {
+                    let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                    match if self.repos.demo.is_some() { Ok(()) } else { crate::agents::settings::save(&path, &before) } {
+                        Ok(()) => {
+                            for p in self.panels.iter_mut().filter(|p| p.doc.as_ref().is_some_and(|d| d.0 == path)) {
+                                p.doc = Some((path.clone(), Ok(before.clone()), ui.time));
+                            }
+                            (self.notice_ok, self.notice) = (true, Some(format!("Put back {name}")));
+                        }
+                        Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
+                    }
+                }
+            }
         }
         let list = Rect::new(bar.x + gap, bar.y + gap, gear_w, h - gap * 2.0);
         if ui.button(list) {
@@ -3015,8 +3038,14 @@ impl Shell {
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         if let Some(v) = doc.filter(|_| changed) {
+            let before = p.doc.as_ref().and_then(|d| d.1.clone().ok());
             match if demo { Ok(()) } else { cs::save(&path, &v) } {
-                Ok(()) => p.doc = Some((path, Ok(v), ui.time)),
+                Ok(()) => {
+                    let said = format!("Saved {}", path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
+                    (self.notice_ok, self.notice, self.notice_at.0) = (true, Some(said.clone()), String::new());
+                    self.undo = before.map(|b| (said, path.clone(), b));
+                    p.doc = Some((path, Ok(v), ui.time));
+                }
                 Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
             }
         }
