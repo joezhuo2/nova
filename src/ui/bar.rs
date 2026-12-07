@@ -2807,7 +2807,8 @@ impl Shell {
             (p.tab, p.row, p.adding, p.scroll) = (i, None, None, Scroll::default());
         }
         let path = paths[p.tab].clone();
-        if p.doc.as_ref().is_none_or(|d| d.0 != path || ui.time - d.2 > 2.0) {
+        let demo = self.repos.demo.is_some();
+        if p.doc.as_ref().is_none_or(|d| d.0 != path || (ui.time - d.2 > 2.0 && !demo)) {
             p.doc = Some((path.clone(), cs::load(&path), ui.time));
         }
         let (mut doc, error) = match p.doc.as_ref().map(|d| &d.1) {
@@ -2967,7 +2968,7 @@ impl Shell {
                     ui.hint(shown, &format!("Other keys stay as they are. {}", path.display()));
                     ui.describe(key, Role::Button, format!("Open {}", path.display()), shown);
                     if picked {
-                        if !path.exists() {
+                        if !path.exists() && !demo {
                             _ = path.parent().map(std::fs::create_dir_all);
                             _ = std::fs::write(&path, "{}\n");
                         }
@@ -2981,7 +2982,7 @@ impl Shell {
             }
         }
         if let Some(v) = doc.filter(|_| changed) {
-            match cs::save(&path, &v) {
+            match if demo { Ok(()) } else { cs::save(&path, &v) } {
                 Ok(()) => p.doc = Some((path, Ok(v), ui.time)),
                 Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
             }
