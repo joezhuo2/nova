@@ -2427,7 +2427,7 @@ impl Shell {
 
     fn header_buttons(&self, ui: &mut Ui, p: &mut Panel, row: Rect, focused: bool, noun: &str, body: &str) -> Rect {
         let small = ui.px(13.0);
-        let chevron = Rect::new(row.x + row.w - ui.px(30.0), row.y + ui.px(4.0), ui.px(30.0), row.h - ui.px(8.0));
+        let chevron = Rect::new(row.x + row.w - ui.px(22.0), row.y + ui.px(4.0), ui.px(30.0), row.h - ui.px(8.0));
         let pin = Rect { x: chevron.x - ui.px(32.0), ..chevron };
         let pin_key = self.config.key("pin");
         if ui.button(pin) | (focused && shortcut(ui, pin_key)) {
