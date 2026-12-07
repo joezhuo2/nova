@@ -1983,22 +1983,30 @@ impl Shell {
             let s = (plain + grow).max(least).min(most);
             Vec2::new((s.x * 0.5).round() * 2.0, s.y.round())
         };
+        let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(48.0));
+        let tab_row = if p.card() { 0.0 } else { tabs };
         let (r, e, arm, round) = (p.rect, ui.px(6.0), ui.px(24.0), ui.px(16.0));
         let side = |v: f32, lo: f32, len: f32, m: f32| if v < lo + m { -1.0 } else if v > lo + len - m { 1.0 } else { 0.0 };
         let free = (agent.is_some() || p.card()) && !p.closing && p.grab.is_none();
         let near = ui.input.cursor.filter(|c| free && r.contains(*c)).map_or(Vec2::ZERO, |c| {
-            let within = |m: f32| Vec2::new(side(c.x, r.x, r.w, m), if p.expanded { side(c.y, r.y, r.h, m) } else { 0.0 });
+            let within = |m: f32| Vec2::new(side(c.x, r.x, r.w, m), side(c.y, r.y, r.h, m));
             let (edge, wide) = (within(e), within(arm));
             // a corner takes hold along both edges that meet there and a little way in, not only at its tip
             let tip = Vec2::new(if wide.x < 0.0 { r.x } else { r.x + r.w }, if wide.y < 0.0 { r.y } else { r.y + r.h });
             if wide.x != 0.0 && wide.y != 0.0 && (edge != Vec2::ZERO || c.distance(tip) < round) { wide } else { edge }
         });
         match (p.resize, ui.input.cursor) {
-            (Some((dir, from, grow, _)), Some(c)) if ui.input.down => p.grow = grow + dir * (c - from),
+            (Some((dir, from, grow, _)), Some(c)) if ui.input.down => {
+                let to = grow + dir * (c - from);
+                p.expanded |= dir.y != 0.0 && to.y > grow.y + ui.px(4.0);
+                p.grow = if p.expanded { to } else { Vec2::new(to.x, p.grow.y) };
+            }
             (Some(_), _) if !ui.input.down => p.resize = None,
             (None, Some(c)) if ui.input.pressed && near != Vec2::ZERO => {
-                let from = if near.y != 0.0 && (p.grow.y == 0.0 || p.card()) { Vec2::new(p.grow.x, p.list_h - plain.y) } else { p.grow };
-                p.resize = Some((near, c, from, p.offset));
+                let held = fit(p.grow);
+                let list = if !p.expanded { -tab_row } else if p.grow.y == 0.0 || p.card() { p.list_h.max(least.y) } else { held.y };
+                let from = Vec2::new(held.x - plain.x, if near.y == 0.0 { p.grow.y } else { list - plain.y });
+                p.resize = Some((near, c, from, p.offset - Vec2::new(near.x * 0.5, near.y.max(0.0)) * Vec2::new(r.w, r.h)));
             }
             _ => {}
         }
@@ -2016,8 +2024,6 @@ impl Shell {
         ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 33.0 } else { 14.0 }, motion);
         p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / SLOW).clamp(0.0, 1.0);
         p.tab_pos = p.tab_glide.toward(p.tab as f32, motion);
-        let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(48.0));
-        let tab_row = if p.card() { 0.0 } else { tabs };
         let hug = agent.is_some() && p.tab < 3 && p.grow.y == 0.0;
         let tasks = p.tasks && v.store.agents.iter().any(|a| !a.tasks.is_empty());
         let want = if p.card() && !tasks {
@@ -2053,8 +2059,8 @@ impl Shell {
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), (base_y - above).min(floor - height).max(if p.card() { top } else { f32::MIN }));
         let mut at = home;
         if agent.is_some() || p.card() {
-            if let Some((dir, _, grow, offset)) = p.resize {
-                p.offset = offset + Vec2::new(dir.x * 0.5, dir.y.max(0.0)) * (fitted - fit(grow));
+            if let Some((dir, _, _, base)) = p.resize {
+                p.offset = base + Vec2::new(dir.x * 0.5, dir.y.max(0.0)) * Vec2::new(w, height);
             }
             match (p.grab, ui.input.cursor) {
                 (Some(grab), Some(c)) if ui.input.down => p.offset = c - grab,
@@ -3913,6 +3919,37 @@ mod tests {
         let (tiny, _) = drag(corner - Vec2::new(900.0, 900.0), false, true);
         assert!(tiny.w >= 360.0 && tiny.h < was.h && (tiny.x, tiny.y) == (was.x, was.y), "it stops at a least size");
         assert_eq!(drag(corner, false, false).1, Vec2::ZERO, "letting go ends the resize");
+    }
+
+    #[test]
+    fn a_collapsed_chat_opens_under_a_vertical_drag_and_a_chat_at_its_least_size_grows_at_once() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        (0..12).for_each(|i| store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: format!("line {i}"), thinking: false, id: None })));
+        shell.open_aimed(&mut ui, "a".into());
+        let mut drag = |at: Vec2, pressed: bool, down: bool| {
+            (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(at), pressed, down);
+            frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+            (shell.top().rect, shell.top().expanded, shell.resize)
+        };
+        let was = (0..40).map(|_| drag(Vec2::ZERO, false, false)).last().unwrap();
+        let edge = Vec2::new(was.0.x + was.0.w * 0.5, was.0.y + was.0.h - 2.0);
+        assert_eq!((drag(edge, false, false).2, was.1), (Vec2::Y, false), "a collapsed chat offers its bottom edge");
+        drag(edge, true, true);
+        let (open, expanded, _) = (0..60).map(|_| drag(edge + Vec2::new(0.0, 150.0), false, true)).last().unwrap();
+        assert!(expanded, "dragging the edge down opens the history");
+        assert_eq!((open.x, open.y, open.w, open.h), (was.0.x, was.0.y, was.0.w, was.0.h + 150.0), "and the edge follows the pointer");
+        drag(edge, false, false);
+        let corner = Vec2::new(open.x + open.w - 2.0, open.y + open.h - 2.0);
+        drag(corner, true, true);
+        drag(corner - Vec2::new(900.0, 900.0), false, true);
+        let (tiny, ..) = drag(corner, false, false);
+        let corner = Vec2::new(tiny.x + tiny.w - 2.0, tiny.y + tiny.h - 2.0);
+        drag(corner, true, true);
+        let (grown, ..) = drag(corner + Vec2::new(50.0, 40.0), false, true);
+        assert_eq!((grown.x, grown.y, grown.w, grown.h), (tiny.x, tiny.y, tiny.w + 50.0, tiny.h + 40.0), "a drag far past the least size leaves no slack behind");
     }
 
     #[test]
