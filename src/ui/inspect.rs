@@ -350,8 +350,9 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
                 _ => (PENDING, DIM),
             };
             if t.status == "in_progress" && a.status == Status::Working {
-                let s = ui.px(18.0);
-                ui.orb(Rect::new(inner.x - ui.px(4.0), y + ((size * LINE).round() - s) * 0.5, s, s), s);
+                let w = ui.measure(icon, ui.px(11.0), Font::Icon);
+                let s = (w * 1.15).round();
+                ui.orb(Rect::new(inner.x - ((s - w) * 0.5).round(), y + ((size * LINE).round() - s) * 0.5, s, s), s);
             } else {
                 ui.text(icon, Vec2::new(inner.x, y + ui.px(1.0)), ui.px(11.0), tone, Font::Icon, Some(inner));
             }
