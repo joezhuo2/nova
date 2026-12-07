@@ -209,7 +209,7 @@ fn stat_parts(a: &Agent, full: bool) -> Vec<Part> {
     parts
 }
 
-pub fn stats(ui: &mut Ui, a: &Agent, row: Rect) {
+pub fn stats(ui: &mut Ui, a: &Agent, row: Rect) -> f32 {
     let size = ui.px(12.0);
     let mut parts = stat_parts(a, true);
     if ui.measure(&join(&parts), size, Font::Text) > row.w {
@@ -217,6 +217,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect) {
     }
     ui.describe("stats", accesskit::Role::Label, join(&parts), row);
     segments(ui, &parts, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row);
+    ui.measure(&join(&parts), size, Font::Text)
 }
 
 pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>, keys: [&str; 2]) -> (Rect, Option<bool>) {

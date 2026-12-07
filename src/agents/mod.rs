@@ -4,6 +4,7 @@ pub mod diff;
 pub mod driver;
 pub mod export;
 pub mod parse;
+pub mod statusline;
 pub mod watch;
 
 use serde_json::Value;

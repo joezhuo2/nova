@@ -117,6 +117,7 @@ pub struct Shell {
     pub exported: Option<(String, bool, f32)>,
     notice_at: (String, f32),
     transcripts: HashMap<String, (bool, f32)>,
+    statuslines: crate::agents::statusline::Statuslines,
     pub card: Option<Rect>,
     pub resize: Vec2,
     pressed: Option<(String, bool, f32)>,
@@ -267,6 +268,7 @@ impl Shell {
             exported: None,
             notice_at: (String::new(), 0.0),
             transcripts: HashMap::new(),
+            statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
             resize: Vec2::ZERO,
             pressed: None,
@@ -992,7 +994,32 @@ impl Shell {
                 let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask), self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")]);
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             }
-            inspect::stats(ui, a, Rect::new(x, input_y - stats, inner_w, stats));
+            let row = Rect::new(x, input_y - stats, inner_w, stats);
+            let used = inspect::stats(ui, a, row) + ui.px(18.0);
+            let input = || {
+                let transcript = std::env::home_dir().and_then(|h| crate::agents::export::find(&h, &a.id));
+                let folder = a.folder.display().to_string();
+                serde_json::json!({
+                    "session_id": a.id, "transcript_path": transcript, "cwd": folder,
+                    "model": {"id": a.model, "display_name": model_label(&a.model)},
+                    "workspace": {"current_dir": folder, "project_dir": folder},
+                    "context_window": {"used_percentage": a.context_pct(), "context_window_size": a.context_window},
+                })
+            };
+            let known = self.transcripts.get(&a.id).is_some_and(|t| t.0);
+            if let Some(line) = known.then(|| self.statuslines.line(&a.id, input)).flatten().filter(|_| row.w - used > ui.px(60.0)) {
+                let size = ui.px(12.0);
+                let (room, mut shown) = (row.w - used, line.clone());
+                while ui.measure(&shown, size, Font::Text) > room && shown.pop().is_some() {
+                    shown.pop();
+                    shown.push('…');
+                }
+                let w = ui.measure(&shown, size, Font::Text);
+                let at = Rect { x: row.x + row.w - w, w, ..row };
+                ui.text_in(&shown, at, size, DIM, Font::Text, Some(row));
+                ui.hint(at, &line);
+                ui.describe("statusline", Role::Label, line.clone(), at);
+            }
         } else if p.settings {
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
             let pin = self.header_buttons(ui, p, row, focused, "settings", "settings");
