@@ -1098,7 +1098,13 @@ impl Shell {
         let (size, pad) = (ui.px(12.5), ui.px(6.0));
         let (cw, lh) = (ui.measure("M", size, Font::Mono).max(1.0), (size * LINE).round());
         ui.fill(view, ui.px(8.0), super::BUBBLE);
-        let view = Rect::new(view.x + ui.px(4.0), view.y + ui.px(8.0), view.w - ui.px(8.0), (view.h - ui.px(16.0)).max(0.0));
+        let mut view = Rect::new(view.x + ui.px(4.0), view.y + ui.px(8.0), view.w - ui.px(8.0), (view.h - ui.px(16.0)).max(0.0));
+        if !a.folder.is_dir() {
+            let name = a.folder.file_name().map_or(a.folder.display().to_string(), |n| n.to_string_lossy().into_owned());
+            let cwd = std::env::current_dir().map_or(String::new(), |d| d.display().to_string());
+            ui.text_in(&format!("{name} was not found, so this shell started in {cwd}"), Rect { x: view.x + pad, h: lh, ..view }, size, super::AMBER, Font::Text, Some(view));
+            view = Rect { y: view.y + lh, h: (view.h - lh).max(0.0), ..view };
+        }
         let (cols, rows) = (((view.w - pad * 2.0) / cw).floor().max(10.0) as usize, (view.h / lh).floor().max(2.0) as usize);
         let restart = focused && self.terms.get(&a.id).is_some_and(|t| t.as_ref().is_ok_and(|t| !t.alive()) || t.is_err()) && ui.key(NamedKey::Enter);
         if restart {
