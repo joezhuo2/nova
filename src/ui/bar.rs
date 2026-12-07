@@ -1012,7 +1012,10 @@ impl Shell {
                     }
                 }
             }
-            if ui.key(NamedKey::Escape) {
+            let running = agent.filter(|a| stoppable(v, a));
+            if let Some(a) = running.filter(|_| ui.key(NamedKey::Escape)) {
+                action = Some(Action::Stop(a.id.clone()));
+            } else if ui.key(NamedKey::Escape) {
                 (p.closing, self.open) = (true, false);
             } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !text.trim().is_empty() {
                 let prompt = text.trim().to_string();
@@ -1023,7 +1026,7 @@ impl Shell {
                 }
                 p.recall = None;
                 match agent {
-                    Some(a) if waits => {
+                    Some(a) if waits || (ui.input.mods.control_key() && a.busy()) => {
                         ui.set_input(p.input, "");
                         let q = self.queued.entry(a.id.clone()).or_default();
                         *q = format!("{q}{}{prompt}", if q.is_empty() { "" } else { "\n\n" });
@@ -1054,6 +1057,7 @@ impl Shell {
             Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "ExitPlanMode") => "Feedback for Keep planning, Enter sends it",
             Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion") => "Type another answer, Enter picks it",
             Some(_) if waits => "Running elsewhere, Enter queues a message until it is idle",
+            Some(a) if stoppable(v, a) => "Enter steers it now, Ctrl+Enter queues until idle, Esc stops",
             Some(_) if resumes => "Message to resume this session in Nova",
             Some(_) => "Message this agent, Tab shows its history",
             None => "Ask a new agent, or type / for commands",
@@ -1305,6 +1309,24 @@ mod tests {
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         assert!(shell.top().handle.x >= 0.0 && shell.top().handle.y >= 0.0, "the panel stays in the window");
+    }
+
+    #[test]
+    fn esc_stops_a_running_turn_and_ctrl_enter_queues() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
+        shell.open_aimed(&mut ui, "a".into());
+        let stop = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
+        assert!(matches!(stop, Some(Action::Stop(id)) if id == "a"));
+        assert!(shell.prompt_open(), "Esc stops the turn and keeps the chat open");
+        frame_with(&mut ui, &mut shell, vec![Key::Text("later".into())], &store, true);
+        ui.input.mods = winit::keyboard::ModifiersState::CONTROL;
+        assert!(frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true).is_none());
+        ui.input.mods = winit::keyboard::ModifiersState::empty();
+        assert_eq!(shell.queued.get("a").map(String::as_str), Some("later"));
     }
 
     #[test]
