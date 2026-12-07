@@ -18,17 +18,23 @@ pub fn set_max_strands(n: u32) {
     MAX_STRANDS.store(n, Ordering::Relaxed);
 }
 
-/// The agents that get a strand: the `max` root agents that fade least, newest first on a tie, and their subagents.
+/// The agents that get a strand, at most `max` counting subagents: agents that need permission or failed always,
+/// then the root agents that fade least, newest first on a tie, each followed by its subagents.
 fn shown(store: &Store, max: usize, now: SystemTime) -> HashSet<&str> {
+    let urgent = |a: &Agent| matches!(a.status, Status::NeedsPermission | Status::Error);
     let mut roots: Vec<(usize, &Agent)> = store.agents.iter().enumerate().filter(|(_, a)| a.parent.is_none()).collect();
-    if max > 0 && roots.len() > max {
-        roots.sort_by(|(i, a), (j, b)| b.fade(now).total_cmp(&a.fade(now)).then(j.cmp(i)));
-        roots.truncate(max);
-    }
-    let mut kept: HashSet<&str> = roots.iter().map(|(_, a)| a.id.as_str()).collect();
-    for a in &store.agents {
-        if a.parent.as_deref().is_some_and(|p| kept.contains(p)) {
-            kept.insert(a.id.as_str());
+    roots.sort_by(|(i, a), (j, b)| urgent(b).cmp(&urgent(a)).then(b.fade(now).total_cmp(&a.fade(now))).then(j.cmp(i)));
+    let room = |kept: &HashSet<&str>| max == 0 || kept.len() < max;
+    let mut kept = HashSet::new();
+    for (_, root) in roots {
+        if !room(&kept) && !urgent(root) {
+            break;
+        }
+        kept.insert(root.id.as_str());
+        for a in &store.agents {
+            if room(&kept) && a.parent.as_deref().is_some_and(|p| kept.contains(p)) {
+                kept.insert(a.id.as_str());
+            }
         }
     }
     kept
@@ -65,8 +71,12 @@ pub fn folder_dir(folder: &Path) -> Vec3 {
 
 impl Scene {
     pub fn sync(&mut self, store: &Store) {
+        self.sync_within(store, MAX_STRANDS.load(Ordering::Relaxed) as usize);
+    }
+
+    fn sync_within(&mut self, store: &Store, max: usize) {
         let now = SystemTime::now();
-        let kept = shown(store, MAX_STRANDS.load(Ordering::Relaxed) as usize, now);
+        let kept = shown(store, max, now);
         let agents: HashMap<&str, &Agent> = store.agents.iter().filter(|a| kept.contains(a.id.as_str())).map(|a| (a.id.as_str(), a)).collect();
         self.strands.retain(|s| s.id.is_empty() || agents.contains_key(s.id.as_str()));
         let have: HashSet<&str> = self.strands.iter().map(|s| s.id.as_str()).collect();
@@ -140,9 +150,38 @@ mod tests {
         store.apply("c", AgentEvent::Subagent { id: "child".into(), title: "t".into(), model: None });
         let now = SystemTime::now();
         assert_eq!(shown(&store, 0, now).len(), 4, "0 means no limit");
-        let mut two: Vec<&str> = shown(&store, 2, now).into_iter().collect();
-        two.sort();
-        assert_eq!(two, ["b", "c", "child"]);
+        let sorted = |store: &Store, max| {
+            let mut v: Vec<String> = shown(store, max, now).into_iter().map(String::from).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(&store, 2), ["c", "child"], "subagents count towards the limit");
+        assert_eq!(sorted(&store, 3), ["b", "c", "child"]);
+        store.apply("a", AgentEvent::Status(Status::Error));
+        assert_eq!(sorted(&store, 1), ["a"], "an agent in error is never hidden");
+        store.apply("b", AgentEvent::Permission(Some(crate::agents::Permission { request_id: "r".into(), tool: "Bash".into(), description: String::new(), input: serde_json::Value::Null, tool_use: String::new() })));
+        assert_eq!(sorted(&store, 1), ["a", "b"], "nor one that needs permission, even past the limit");
+    }
+
+    #[test]
+    fn lowering_the_limit_stops_strands_that_are_still_growing() {
+        let mut store = Store::default();
+        for id in ["a", "b", "c", "d"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+            store.apply(id, AgentEvent::Subagent { id: format!("{id}-sub"), title: "t".into(), model: None });
+        }
+        let mut scene = Scene::new(0, false);
+        scene.sync_within(&store, 0);
+        scene.update(0.05, None);
+        assert_eq!(scene.strands.len(), 8);
+        assert!(scene.strands.iter().all(|s| s.length < 1.0), "all still drawing in");
+        scene.sync_within(&store, 3);
+        assert_eq!(scene.strands.len(), 3);
+        for _ in 0..60 {
+            scene.update(0.05, None);
+            scene.sync_within(&store, 3);
+        }
+        assert_eq!(scene.strands.len(), 3, "none draw back in past the limit");
     }
 
     #[test]
