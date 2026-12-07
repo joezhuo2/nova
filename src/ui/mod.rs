@@ -707,8 +707,9 @@ impl Ui {
         }
         self.hint_warm = self.time;
         let (size, pad) = (self.px(12.0), Vec2::new(self.px(9.0), self.px(5.0)));
-        let wrap = if self.measure(&text, size, Font::Text) > self.px(380.0) { self.px(380.0) } else { 0.0 };
-        let extent = self.cached(&text, size, Font::Text, wrap).1;
+        let table = text.contains('\t');
+        let wrap = if !table && self.measure(&text, size, Font::Text) > self.px(380.0) { self.px(380.0) } else { 0.0 };
+        let extent = if table { self.columns(&text, None, size, None) } else { self.cached(&text, size, Font::Text, wrap).1 };
         let (w, h) = (extent.x + pad.x * 2.0, extent.y + pad.y * 2.0);
         let x = (anchor.x + (anchor.w - w) * 0.5).min(self.size.x - w - pad.y).max(pad.y).round();
         let above = anchor.y - h - self.px(8.0);
@@ -717,8 +718,50 @@ impl Ui {
         let border = if self.contrast { [1.0; 4] } else { BORDER };
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border, params: [self.px(7.0), self.px(1.0), 1.0, shown], extra: [0.0; 4] });
         let alpha = std::mem::replace(&mut self.alpha, shown);
-        self.wrapped(&text, Vec2::new(rect.x + pad.x, rect.y + pad.y), size, TEXT, Font::Text, wrap, None);
+        let at = Vec2::new(rect.x + pad.x, rect.y + pad.y);
+        if table {
+            self.columns(&text, Some(at), size, None);
+        } else {
+            self.wrapped(&text, at, size, TEXT, Font::Text, wrap, None);
+        }
         self.alpha = alpha;
+    }
+
+    pub fn columns(&mut self, text: &str, at: Option<Vec2>, size: f32, clip: Option<Rect>) -> Vec2 {
+        let (gap, line, lead) = (self.px(14.0), (size * LINE).round(), self.px(5.0));
+        let rows: Vec<Vec<(&str, &str, f32)>> = text
+            .lines()
+            .map(|l| {
+                let cells = l.split('\t').map(|cell| {
+                    let icon = cell.chars().next().filter(|c| ('\u{E000}'..='\u{F8FF}').contains(c)).map_or(0, char::len_utf8);
+                    let (icon, rest) = cell.split_at(icon);
+                    let mark = if icon.is_empty() { 0.0 } else { self.measure(icon, size, Font::Icon) + lead };
+                    (icon, rest, mark + self.measure(rest, size, Font::Text))
+                });
+                cells.collect()
+            })
+            .collect();
+        let mut widths: Vec<f32> = Vec::new();
+        for row in &rows {
+            for (i, cell) in row[..row.len() - 1].iter().enumerate() {
+                widths.resize(widths.len().max(i + 1), 0.0);
+                widths[i] = widths[i].max(cell.2);
+            }
+        }
+        let mut extent = Vec2::new(0.0, rows.len() as f32 * line);
+        for (j, row) in rows.iter().enumerate() {
+            let mut x = 0.0;
+            for (i, &(icon, rest, w)) in row.iter().enumerate() {
+                if let Some(at) = at {
+                    let pos = Vec2::new(at.x + x, at.y + j as f32 * line);
+                    let mark = if icon.is_empty() { 0.0 } else { self.text(icon, pos + Vec2::new(0.0, self.px(2.0)), size, DIM, Font::Icon, clip) + lead };
+                    self.text(rest, pos + Vec2::new(mark, 0.0), size, TEXT, Font::Text, clip);
+                }
+                extent.x = extent.x.max(x + w);
+                x += widths.get(i).copied().unwrap_or(w) + gap;
+            }
+        }
+        extent
     }
 
     /// Cuts the text drawn so far around `rect`, for something drawn over it: text renders above every quad.
@@ -1089,6 +1132,11 @@ mod tests {
         assert_eq!(frame(&mut ui, Vec2::new(210.0, 110.0)).0, 1, "a neighbour's hint shows at once while the last one is warm");
         (0..6).for_each(|_| _ = frame(&mut ui, Vec2::new(300.0, 300.0)));
         assert_eq!(frame(&mut ui, Vec2::new(110.0, 110.0)), (0, 1), "and waits again once it has cooled");
+        ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.1);
+        let size = ui.columns("5h\t8%\t\u{E72C}2h\nFable\t100%\t\u{E72C}3d4h\nCredits\t$1.00 / $50", Some(Vec2::ZERO), 12.0, None);
+        let x: Vec<f32> = ui.texts.iter().map(|t| t.pos.x).collect();
+        assert!(x[1] == x[5] && x[2] == x[6] && x[3] == x[7] && x[1] == x[9], "cells of a column start at one x: {x:?}");
+        assert!(size.x > x[3] && size.y > 40.0);
         ui.dashed(Rect::new(0.0, 0.0, 120.0, 60.0));
         assert!(ui.quads.last().is_some_and(|q| q.extra[0] == 5.0 && q.extra[1] >= 4.0 && q.params[0] > 0.0), "a dashed outline is one rounded quad the shader dashes");
     }

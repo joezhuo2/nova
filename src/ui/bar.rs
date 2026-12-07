@@ -1,4 +1,4 @@
-use super::anim::{bezier, Glide, EASE, FAST, SLOW};
+use super::anim::{bezier, Glide, BASE, EASE, FAST, SLOW};
 use super::ask::{self, Asked, Step};
 use super::inspect::{self, Tip};
 use super::{CLOSE_HOVER, DIM, Font, GLOW, HOVER, Key, LINE, Menu, RED, Rect, Scroll, TEXT, Ui, ease};
@@ -387,21 +387,26 @@ pub fn remaining(secs: u64) -> String {
 }
 
 const YELLOW: [u8; 4] = [255, 221, 112, 255];
+const REFRESH: &str = "\u{E72C}";
 
 fn usage_text(name: &str, window: Option<Window>, now: u64) -> String {
     match window {
-        Some(w) if w.resets_at == 0 => format!("{name}: {:.0}%", w.used * 100.0),
-        Some(w) => format!("{name}: {:.0}% · resets in {}", w.used * 100.0, remaining(w.resets_at.saturating_sub(now))),
-        None => format!("{name}: –"),
+        Some(w) if w.resets_at == 0 => format!("{name}\t{:.0}%", w.used * 100.0),
+        Some(w) => format!("{name}\t{:.0}%\t{REFRESH}{}", w.used * 100.0, remaining(w.resets_at.saturating_sub(now))),
+        None => format!("{name}\t–"),
     }
 }
 
 fn credits_text(c: crate::agents::Credits) -> String {
     let money = |v: f64| if c.usd { format!("${v:.2}") } else { format!("{v:.2}") };
     match c.limit {
-        Some(limit) => format!("Usage credits: {} / {}", money(c.used), money(limit).trim_end_matches(".00")),
-        None => format!("Usage credits: {}", money(c.used)),
+        Some(limit) => format!("Credits\t{} / {}", money(c.used), money(limit).trim_end_matches(".00")),
+        None => format!("Credits\t{}", money(c.used)),
     }
+}
+
+fn spoken(lines: &str) -> String {
+    lines.replace('\t', " ").replace(REFRESH, "resets in ").replace('\n', ", ")
 }
 
 /// Frost blue, then yellow past 60%, pale orange past 75% and red past 90%.
@@ -410,10 +415,10 @@ fn usage_color(used: f64) -> [u8; 4] {
     [(90.0, RED), (75.0, super::REMOVED), (60.0, YELLOW)].into_iter().find(|t| pct > t.0).map_or(super::ADDED, |t| t.1)
 }
 
-/// One line per limit: 5h, week, then Fable and usage credits when the account has them.
+/// One line per limit, its cells split by tabs: 5h, 7d, then Fable and usage credits when the account has them.
 fn usage_lines(usage: Option<Usage>, now: u64) -> String {
     let Some(u) = usage else { return "Usage: not known yet".into() };
-    let mut lines = vec![usage_text("5h", Some(u.five_hour), now), usage_text("Week", Some(u.seven_day), now)];
+    let mut lines = vec![usage_text("5h", Some(u.five_hour), now), usage_text("7d", Some(u.seven_day), now)];
     lines.extend(u.fable.map(|f| usage_text("Fable", Some(f), now)));
     lines.extend(u.credits.map(credits_text));
     lines.join("\n")
@@ -431,7 +436,7 @@ fn usage_rings(ui: &mut Ui, usage: Option<Usage>, now: u64, at: Rect, open: bool
     if !open {
         ui.hint(at, &tip);
     }
-    ui.describe("usage:rings", Role::Button, tip.replace('\n', ", "), at);
+    ui.describe("usage:rings", Role::Button, spoken(&tip), at);
 }
 
 /// Menu rows `/name\tdescription` for the commands whose name, or the part after a plugin's `:`, starts with what was typed.
@@ -1932,19 +1937,26 @@ impl Shell {
         };
         ui.hint(at, &tip);
         ui.describe("tasks", Role::Button, tip, at);
-        if self.usage_open {
-            let (text, pad, line) = (usage_lines(usage, now), ui.px(12.0), (size * LINE).round());
-            let w = text.lines().map(|l| ui.measure(l, size, Font::Text)).fold(0.0, f32::max) + pad * 2.0;
-            let h = text.lines().count() as f32 * line + pad * 2.0;
-            let r = Rect::new(rings.x.min(ui.size.x - w - pad), rings.y - ui.px(8.0) - h, w, h);
-            ui.panel(r, ui.px(9.0), 1.0);
-            ui.occlude(r);
-            for (i, l) in text.lines().enumerate() {
-                ui.text(l, Vec2::new(r.x + pad, r.y + pad + i as f32 * line), size, TEXT, Font::Text, None);
+        let open = ui.transition("usage", self.usage_open, if self.usage_open { BASE } else { FAST });
+        if open > 0.0 {
+            let (text, pad) = (usage_lines(usage, now), ui.px(12.0));
+            let extent = ui.columns(&text, None, size, None);
+            let (w, full) = (extent.x + pad * 2.0, extent.y + pad * 2.0);
+            let h = (full * bezier(EASE, open)).round();
+            let top = rings.y - ui.px(8.0) - full;
+            let r = Rect::new(rings.x.min(ui.size.x - w - pad), top + full - h, w, h);
+            if h >= 2.0 {
+                ui.panel(r, ui.px(9.0), open);
+                ui.occlude(r);
+                let alpha = std::mem::replace(&mut ui.alpha, open);
+                ui.columns(&text, Some(Vec2::new(r.x + pad, top + pad)), size, Some(r));
+                ui.alpha = alpha;
             }
-            ui.describe("usage-details", Role::Dialog, text.replace('\n', ", "), r);
-            if ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.input.cursor.is_some_and(|c| r.contains(c) || rings.contains(c))) {
-                self.usage_open = false;
+            if self.usage_open {
+                ui.describe("usage-details", Role::Dialog, spoken(&text), r);
+                if ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.input.cursor.is_some_and(|c| r.contains(c) || rings.contains(c))) {
+                    self.usage_open = false;
+                }
             }
         }
         let keyed = self.bar_keys(ui, &[list, rings, segs[0], segs[1], segs[2], segs[3], gear, claude, at], target);
@@ -4024,12 +4036,27 @@ mod tests {
     #[test]
     fn usage_shows_percent_and_reset() {
         let w = Window { used: 0.349, resets_at: 1000 + 8100 };
-        assert_eq!(usage_text("5h", Some(w), 1000), "5h: 35% · resets in 2h15m");
-        assert_eq!(usage_text("Week", None, 0), "Week: –");
+        assert_eq!(usage_text("5h", Some(w), 1000), "5h\t35%\t\u{E72C}2h15m");
+        assert_eq!(usage_text("7d", None, 0), "7d\t–");
         assert_eq!([0.6, 0.61, 0.76, 0.91].map(usage_color), [super::super::ADDED, YELLOW, super::super::REMOVED, RED]);
         let credits = crate::agents::Credits { used: 12.4, limit: Some(50.0), usd: true };
         let u = Usage { five_hour: w, seven_day: Window { used: 0.62, resets_at: 0 }, fable: None, credits: Some(credits) };
-        assert_eq!(usage_lines(Some(u), 1000), "5h: 35% · resets in 2h15m\nWeek: 62%\nUsage credits: $12.40 / $50");
+        let lines = usage_lines(Some(u), 1000);
+        assert_eq!(lines, "5h\t35%\t\u{E72C}2h15m\n7d\t62%\nCredits\t$12.40 / $50");
+        assert_eq!(spoken(&lines), "5h 35% resets in 2h15m, 7d 62%, Credits $12.40 / $50");
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut height = |shell: &mut Shell, at: Option<Vec2>| {
+            (ui.input.cursor, ui.input.pressed) = (at, at.is_some());
+            frame(&mut ui, shell, Vec::new());
+            let rect = |key: &str| ui.access.iter().find(|n| n.key == key).map(|n| n.rect);
+            (rect("usage-details").map(|r| r.h), rect("usage:rings").unwrap())
+        };
+        let (closed, rings) = height(&mut shell, None);
+        assert_eq!(closed, None);
+        let first = height(&mut shell, Some(Vec2::new(rings.x + 4.0, rings.y + 4.0))).0.unwrap();
+        let settled = (0..30).map(|_| height(&mut shell, None)).last().unwrap().0.unwrap();
+        assert!(first < settled, "clicking the rings grows the details open: {first} {settled}");
     }
 
     #[test]
