@@ -83,6 +83,9 @@ const TAB_KEYS: [&str; 5] = ["messages", "tools", "files", "diff", "terminal"];
 const TERMINAL: &str = "\u{E756}";
 const TERMINAL_TAB: usize = 4;
 const SETTINGS_TABS: [&str; 3] = ["General", "New agents", "Hotkeys"];
+const CODE: &str = "\u{E943}";
+const JSON_MODES: &Choices = &[("Auto", "auto"), ("Manual", "default"), ("Accept Edits", "acceptEdits"), ("Plan", "plan")];
+const SECRET_WORDS: [&str; 4] = ["KEY", "TOKEN", "SECRET", "PASSWORD"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Pick {
@@ -183,6 +186,7 @@ pub struct Shell {
     git_refs: Cache<PathBuf, Arc<Option<Refs>>>,
     diff_menu: Option<DiffMenu>,
     find_input: usize,
+    claude_for: Option<PathBuf>,
 }
 
 struct Review {
@@ -251,6 +255,17 @@ struct Panel {
     file_t: f32,
     finding: bool,
     find_sel: usize,
+    claude: bool,
+    folder: Option<PathBuf>,
+    doc: Option<(PathBuf, Result<Value, String>, f32)>,
+    adding: Option<usize>,
+    row: Option<usize>,
+}
+
+impl Panel {
+    fn card(&self) -> bool {
+        self.settings || self.tasks || self.claude
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -486,6 +501,39 @@ fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&
     Some(Some(picked.to_string()))
 }
 
+/// Pill tabs along the top of `view`; returns a clicked tab other than `at`.
+fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: &mut f32, view: Rect, key: &str, tips: &[String]) -> Option<usize> {
+    let (h, size) = (ui.px(24.0), ui.px(13.0));
+    let mut spans = Vec::with_capacity(names.len());
+    let mut tx = view.x;
+    for name in names {
+        let w = ui.measure(name, size, Font::Text) + ui.px(20.0);
+        spans.push(Rect::new(tx, view.y, w, h));
+        tx += w + ui.px(2.0);
+    }
+    let track = Rect::new(view.x, view.y, tx - view.x - ui.px(2.0), h);
+    ui.fill(track.intersect(&view), ui.px(8.0), HOVER);
+    ease(pos, at as f32, 16.0, ui.motion_dt());
+    let from = (*pos as usize).min(spans.len().saturating_sub(2));
+    let f = *pos - from as f32;
+    let (a0, a1) = (spans[from], spans[(from + 1).min(spans.len() - 1)]);
+    let pill = Rect { x: a0.x + (a1.x - a0.x) * f, w: a0.w + (a1.w - a0.w) * f, ..a0 };
+    ui.fill(pill.intersect(&view), ui.px(7.0), FROST);
+    let mut picked = None;
+    for (i, (span, name)) in spans.into_iter().zip(names).enumerate() {
+        let r = span.intersect(&view);
+        if ui.clicked(r) && i != at {
+            picked = Some(i);
+        }
+        let near = (1.0 - (*pos - i as f32).abs()).clamp(0.0, 1.0);
+        let node = ui.access.len();
+        ui.describe(format!("{key}:{name}"), Role::Tab, tips[i].clone(), r);
+        ui.access[node].value = (i == at).then(|| "selected".into());
+        ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, size, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(view));
+    }
+    picked
+}
+
 fn stoppable(v: &View, a: &Agent) -> bool {
     let mut root = a;
     while let Some(p) = root.parent.as_deref().and_then(|p| v.store.get(p)) {
@@ -542,6 +590,7 @@ impl Shell {
             git_refs: Cache::default(),
             diff_menu: None,
             find_input: ui.new_input(),
+            claude_for: None,
         }
     }
 
@@ -563,8 +612,12 @@ impl Shell {
 
     pub fn focus_key(&self) -> Option<String> {
         if self.open {
-            let settings = self.panels.last().is_some_and(|p| p.settings);
-            return Some(if settings { item_key(self.row.unwrap_or(0)) } else { "prompt".into() });
+            return Some(match self.panels.last() {
+                Some(p) if p.settings => item_key(self.row.unwrap_or(0)),
+                Some(p) if p.claude && p.adding.is_some() => "claude-field".into(),
+                Some(p) if p.claude => format!("claude:{}", p.row.unwrap_or(0)),
+                _ => "prompt".into(),
+            });
         }
         self.focus.map(|i| format!("bar:{i}"))
     }
@@ -577,11 +630,12 @@ impl Shell {
         self.panels.iter_mut().for_each(|p| p.closing |= !p.pinned);
     }
 
-    fn focus_on(&mut self, ui: &mut Ui, aim: Option<String>, text: &str, settings: bool, tasks: bool) {
+    fn focus_on(&mut self, ui: &mut Ui, text: &str, new: Panel) {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus) = (true, None, None, None);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
-        match self.panels.iter().position(|p| (aim.is_some() && p.aim == aim) || (settings && p.settings) || (tasks && p.tasks)) {
+        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.claude && p.claude && p.folder == new.folder);
+        match self.panels.iter().position(same) {
             Some(i) => {
                 let top = self.panels.remove(i);
                 self.panels.push(Panel { closing: false, ..top });
@@ -590,19 +644,25 @@ impl Shell {
                 let input = self.spare.pop().unwrap_or_else(|| ui.new_input());
                 ui.set_input(input, text);
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
-                let grow = if settings { Vec2::new(-ui.px(200.0), ui.px(140.0)) } else if tasks { Vec2::new(0.0, ui.px(60.0)) } else { Vec2::ZERO };
-                self.panels.push(Panel { aim, input, settings, tasks, expanded: settings || tasks, grow, offset: Vec2::splat(ui.px(28.0) * stacked), ..Panel::default() });
+                let grow = if new.settings { Vec2::new(-ui.px(200.0), ui.px(140.0)) } else if new.tasks { Vec2::new(0.0, ui.px(60.0)) } else if new.claude { Vec2::new(-ui.px(160.0), ui.px(180.0)) } else { Vec2::ZERO };
+                self.panels.push(Panel { input, expanded: new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), ..new });
             }
         }
         ui.input.pressed = false;
     }
 
     pub fn open_prompt(&mut self, ui: &mut Ui, text: &str) {
-        self.focus_on(ui, None, text, false, false);
+        self.focus_on(ui, text, Panel::default());
     }
 
     pub fn open_aimed(&mut self, ui: &mut Ui, id: String) {
-        self.focus_on(ui, Some(id), "", false, false);
+        self.focus_on(ui, "", Panel { aim: Some(id), ..Panel::default() });
+    }
+
+    /// The settings.json card for a project folder, on its User tab or, for a folder, its Project tab.
+    pub fn open_claude(&mut self, ui: &mut Ui, folder: Option<PathBuf>, project: bool) {
+        let tab = (project && folder.is_some()) as usize;
+        self.focus_on(ui, "", Panel { claude: true, folder, tab, tab_pos: tab as f32, ..Panel::default() });
     }
 
     fn answer(&self, v: &View, id: String, allow: bool) -> Option<Action> {
@@ -657,7 +717,7 @@ impl Shell {
             (p.closing, self.open) = (true, false);
         } else {
             self.row = None;
-            self.focus_on(ui, None, "", true, false);
+            self.focus_on(ui, "", Panel { settings: true, ..Panel::default() });
         }
     }
 
@@ -676,7 +736,7 @@ impl Shell {
         if let Some(p) = self.panels.last_mut().filter(|p| p.tasks && self.open) {
             (p.closing, self.open) = (true, false);
         } else {
-            self.focus_on(ui, None, "", false, true);
+            self.focus_on(ui, "", Panel { tasks: true, ..Panel::default() });
         }
     }
 
@@ -698,7 +758,7 @@ impl Shell {
         if let Some(c) = at {
             self.raise(c, false);
         }
-        let opened = !self.open || self.panels.last().is_some_and(|p| p.settings);
+        let opened = !self.open || self.panels.last().is_some_and(Panel::card);
         if opened {
             self.open_prompt(ui, "");
         }
@@ -706,7 +766,7 @@ impl Shell {
     }
 
     pub fn drag_end(&mut self, dropped: bool) {
-        if let (Some(true), false, Some(p)) = (self.drop.take(), dropped, self.panels.last_mut().filter(|p| p.aim.is_none() && !p.settings && !p.tasks)) {
+        if let (Some(true), false, Some(p)) = (self.drop.take(), dropped, self.panels.last_mut().filter(|p| p.aim.is_none() && !p.card())) {
             (p.closing, self.open) = (true, false);
         }
     }
@@ -880,6 +940,9 @@ impl Shell {
             self.panels[i] = p;
         }
         ui.cover.clear();
+        if let Some(folder) = self.claude_for.take() {
+            self.open_claude(ui, Some(folder), true);
+        }
         action = self.git_menu(ui, &v).or(action);
         self.diff_menu(ui, &v);
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
@@ -1362,7 +1425,7 @@ impl Shell {
             crate::update::State::Downloading(version) => Some((version, true)),
             _ => None,
         };
-        let extra = (2 + update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
+        let extra = (3 + update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
         let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.panel(bar, ui.px(11.0), 1.0);
@@ -1446,6 +1509,17 @@ impl Shell {
         ui.describe("gear", Role::Button, format!("Settings, {key}"), gear);
         self.bar_keys(ui, &segs, target);
         let mut at = Rect { x: gear.x + gear_w + gap, ..gear };
+        if ui.button(at) {
+            match self.panels.last_mut().filter(|p| p.claude && self.open) {
+                Some(p) => (p.closing, self.open) = (true, false),
+                None => self.open_claude(ui, target.map(|a| a.folder.clone()).or(self.config.folder.clone()), false),
+            }
+        }
+        let open = self.panels.iter().any(|p| p.claude && !p.closing);
+        ui.text_in(CODE, Rect { x: at.x + pad, ..at }, size, if open { TEXT } else { DIM }, Font::Icon, None);
+        ui.hint(at, "Claude settings: settings.json");
+        ui.describe("claude-settings", Role::Button, "Claude settings, edit settings.json", at);
+        at.x += gear_w + gap;
         let mut action = None;
         if ui.button(at) {
             self.toggle_tasks(ui);
@@ -1492,7 +1566,7 @@ impl Shell {
         };
         let (r, e) = (p.rect, ui.px(6.0));
         let side = |v: f32, lo: f32, len: f32| if v < lo + e { -1.0 } else if v > lo + len - e { 1.0 } else { 0.0 };
-        let free = (agent.is_some() || p.settings || p.tasks) && !p.closing && p.grab.is_none();
+        let free = (agent.is_some() || p.card()) && !p.closing && p.grab.is_none();
         let near = ui.input.cursor.filter(|c| free && r.contains(*c)).map_or(Vec2::ZERO, |c| Vec2::new(side(c.x, r.x, r.w), if p.expanded { side(c.y, r.y, r.h) } else { 0.0 }));
         match (p.resize, ui.input.cursor) {
             (Some((dir, from, grow, _)), Some(c)) if ui.input.down => p.grow = grow + dir * (c - from),
@@ -1516,7 +1590,7 @@ impl Shell {
         ease(&mut p.tab_pos, p.tab as f32, 16.0, motion);
         ease(&mut p.tab_lag, p.tab as f32, 8.0, motion);
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(40.0));
-        let tab_row = if p.settings || p.tasks { 0.0 } else { tabs };
+        let tab_row = if p.card() { 0.0 } else { tabs };
         let history = ((tab_row + list) * p.expand_t).round();
         let stats = if agent.is_some() { ui.px(24.0) } else { 0.0 };
         let card = agent.and_then(|a| a.pending_permission.as_ref()).filter(|q| ask::is_card(q));
@@ -1527,13 +1601,13 @@ impl Shell {
             Some(q) => ask::height(ui, q, &self.asked, w - pad * 2.0, list) + ui.px(8.0),
             None => ask,
         };
-        let body = if p.settings || p.tasks { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 }) };
+        let body = if p.card() { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 }) };
         let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(68.0) };
         let above = head + stats + body + thumbs;
-        let height = above + if p.settings || p.tasks { ui.px(8.0) } else { lines as f32 * line + pad * 2.0 };
+        let height = above + if p.card() { ui.px(8.0) } else { lines as f32 * line + pad * 2.0 };
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), base_y - above);
         let mut at = home;
-        if agent.is_some() || p.settings || p.tasks {
+        if agent.is_some() || p.card() {
             if let Some((dir, _, grow, offset)) = p.resize {
                 p.offset = offset + Vec2::new(dir.x * 0.5, dir.y.max(0.0)) * (fitted - fit(grow));
             }
@@ -1596,6 +1670,16 @@ impl Shell {
             let tip = format!("Terminal in {place} ({})", self.config.key("terminal"));
             ui.hint(b, &tip);
             ui.describe("terminal-button", Role::Button, tip, b);
+            right = b.x - ui.px(10.0);
+            let b = Rect { x: right + ui.px(10.0) - ui.px(32.0), ..pin };
+            if ui.button(b) {
+                self.claude_for = Some(a.folder.clone());
+            }
+            let w = ui.measure(CODE, small, Font::Icon);
+            ui.text_in(CODE, Rect { x: (b.x + (b.w - w) * 0.5).round(), ..b }, small, DIM, Font::Icon, None);
+            let tip = format!("Claude settings for {place}");
+            ui.hint(b, &tip);
+            ui.describe("claude-button", Role::Button, tip, b);
             right = b.x - ui.px(10.0);
             let repo = self.repos.get(&a.folder);
             if let Some(r) = &repo {
@@ -1904,6 +1988,27 @@ impl Shell {
             }
             ui.alpha = 1.0;
             return action;
+        } else if p.claude {
+            let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
+            let pin = self.header_buttons(ui, p, row, focused, "card", "Claude settings");
+            ui.text_in(CODE, row, small, DIM, Font::Icon, None);
+            let place = p.folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
+            let name = place.map_or("Claude settings".to_string(), |n| format!("Claude settings · {n}"));
+            let title = Rect { x: x + ui.px(22.0), w: pin.x - x - ui.px(28.0), ..row };
+            ui.text_in(&name, title, ui.px(14.0), TEXT, Font::Title, Some(title));
+            ui.describe("claude-title", Role::Label, name.clone(), title);
+            p.handle = Rect { w: pin.x - x, ..row };
+            if focused && p.adding.is_none() && ui.key(NamedKey::Tab) {
+                p.expanded = !p.expanded;
+            }
+            if history > 1.0 {
+                self.claude_card(ui, p, Rect::new(x - ui.px(6.0), row.y + head, inner_w + ui.px(12.0), history), focused);
+            }
+            if focused && ui.key(NamedKey::Escape) {
+                (p.closing, self.open) = (true, false);
+            }
+            ui.alpha = 1.0;
+            return action;
         } else {
             let c = &self.config;
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
@@ -2147,7 +2252,7 @@ impl Shell {
         ui.access[node].value = p.pinned.then(|| "pinned".into());
         ease(&mut p.pin_t, p.pinned as u8 as f32, 18.0, ui.motion_dt());
         let mix = |a: [u8; 4], b: [u8; 4]| std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * p.pin_t).round() as u8);
-        let key = format!("pin:{}", p.aim.as_deref().unwrap_or("settings"));
+        let key = format!("pin:{}", p.aim.as_deref().unwrap_or(body));
         ui.morph(&key, (PIN, [0; 4]), (PINNED, super::YOU), p.pinned, pin, small);
         let w = ui.measure(PIN, small, Font::Icon);
         ui.text_in(PIN, Rect { x: (pin.x + (pin.w - w) * 0.5).round(), ..pin }, small, mix(DIM, super::YOU), Font::Icon, None);
@@ -2157,7 +2262,7 @@ impl Shell {
         let fold = if p.expanded { "Hide" } else { "Show" };
         ui.describe(body, Role::Button, format!("{fold} {body}, Tab"), chevron);
         ui.hint(chevron, &format!("{fold} {body} (Tab)"));
-        let key = format!("fold:{}", p.aim.as_deref().unwrap_or("settings"));
+        let key = format!("fold:{}", p.aim.as_deref().unwrap_or(body));
         ui.morph(&key, (CHEVRON_UP, DIM), (CHEVRON_DOWN, DIM), p.expanded, chevron, small);
         pin
     }
@@ -2191,30 +2296,9 @@ impl Shell {
             (self.settings_tab, self.row, p.scroll) = (cycle(self.settings_tab, step, SETTINGS_TABS.len()), None, Scroll::default());
         }
         let tab_h = ui.px(30.0);
-        let mut spans = [Rect::default(); SETTINGS_TABS.len()];
-        let mut tx = view.x;
-        for (span, name) in spans.iter_mut().zip(SETTINGS_TABS) {
-            *span = Rect::new(tx, view.y, ui.measure(name, ui.px(13.0), Font::Text) + ui.px(20.0), tab_h - ui.px(6.0));
-            tx += span.w + ui.px(2.0);
-        }
-        let track = Rect::new(view.x, view.y, tx - view.x - ui.px(2.0), tab_h - ui.px(6.0));
-        ui.fill(track.intersect(&view), ui.px(8.0), HOVER);
-        ease(&mut self.settings_pill, self.settings_tab as f32, 16.0, ui.motion_dt());
-        let from = (self.settings_pill as usize).min(spans.len() - 2);
-        let f = self.settings_pill - from as f32;
-        let (a0, a1) = (spans[from], spans[from + 1]);
-        let pill = Rect { x: a0.x + (a1.x - a0.x) * f, w: a0.w + (a1.w - a0.w) * f, ..a0 };
-        ui.fill(pill.intersect(&view), ui.px(7.0), FROST);
-        for (i, (span, name)) in spans.into_iter().zip(SETTINGS_TABS).enumerate() {
-            let r = span.intersect(&view);
-            if ui.clicked(r) && i != self.settings_tab {
-                (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
-            }
-            let near = (1.0 - (self.settings_pill - i as f32).abs()).clamp(0.0, 1.0);
-            let node = ui.access.len();
-            ui.describe(format!("settings-tab:{name}"), Role::Tab, format!("{name}, {}", self.config.key(TAB_KEYS[i])), r);
-            ui.access[node].value = (i == self.settings_tab).then(|| "selected".into());
-            ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, ui.px(13.0), [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(view));
+        let tips: Vec<String> = SETTINGS_TABS.iter().zip(TAB_KEYS).map(|(name, k)| format!("{name}, {}", self.config.key(k))).collect();
+        if let Some(i) = pills(ui, &SETTINGS_TABS, self.settings_tab, &mut self.settings_pill, view, "settings-tab", &tips) {
+            (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
         }
         let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
         let section = match self.settings_tab {
@@ -2391,6 +2475,212 @@ impl Shell {
             }
         }
         action
+    }
+
+    fn claude_card(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) {
+        use crate::agents::settings::{self as cs, LEVELS, LISTS};
+        #[derive(Clone, Copy, PartialEq)]
+        enum Line {
+            Error,
+            Choice(usize),
+            Head(usize),
+            Item(usize, usize),
+            Add(usize),
+            Open,
+        }
+        const HEADS: [&str; 4] = ["Allow", "Ask first", "Deny", "Environment"];
+        const ADDS: [&str; 4] = ["Add an allow rule…", "Add an ask rule…", "Add a deny rule…", "Add a variable…"];
+        const EXAMPLES: [&str; 4] = ["Bash(npm test:*)", "Bash(git push:*)", "Read(./secrets/**)", "KEY=value"];
+        let choices: [(&str, &[&str], &Choices); 3] = [("Model", &["model"], MODELS), ("Effort", &["effortLevel"], &EFFORTS[..4]), ("Permission mode", &["permissions", "defaultMode"], JSON_MODES)];
+        let (size, small, row, inset, tab_h) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0), ui.px(30.0));
+        let levels = if p.folder.is_some() { LEVELS.len() } else { 1 };
+        let Some(paths) = (0..levels).map(|l| cs::path(l, p.folder.as_deref())).collect::<Option<Vec<_>>>() else { return };
+        p.tab = p.tab.min(paths.len() - 1);
+        let tips: Vec<String> = paths.iter().zip(LEVELS).map(|(path, name)| format!("{name}: {}", path.display())).collect();
+        let step = focused.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.tab, s, paths.len()));
+        if let Some(i) = pills(ui, &LEVELS[..paths.len()], p.tab, &mut p.tab_pos, view, "claude-level", &tips).or(step) {
+            (p.tab, p.row, p.adding, p.scroll) = (i, None, None, Scroll::default());
+        }
+        let path = paths[p.tab].clone();
+        if p.doc.as_ref().is_none_or(|d| d.0 != path || ui.time - d.2 > 2.0) {
+            p.doc = Some((path.clone(), cs::load(&path), ui.time));
+        }
+        let (mut doc, error) = match p.doc.as_ref().map(|d| &d.1) {
+            Some(Ok(v)) => (Some(v.clone()), None),
+            Some(Err(e)) => (None, Some(e.clone())),
+            None => (None, None),
+        };
+        let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
+        let lists: Vec<Vec<String>> = doc.as_ref().map_or(Vec::new(), |v| (0..LISTS.len()).map(|k| cs::entries(v, k)).collect());
+        let mut lines = Vec::new();
+        if error.is_some() {
+            lines.push(Line::Error);
+        }
+        if doc.is_some() {
+            lines.extend((0..choices.len()).map(Line::Choice));
+            for (k, items) in lists.iter().enumerate() {
+                lines.push(Line::Head(k));
+                lines.extend((0..items.len()).map(|i| Line::Item(k, i)));
+                lines.push(Line::Add(k));
+            }
+        }
+        lines.push(Line::Open);
+        let usable = |l: &Line| !matches!(l, Line::Error | Line::Head(_));
+        let keyed = focused && p.adding.is_none();
+        let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+        if step != 0 {
+            let mut i = p.row.filter(|r| *r < lines.len()).map_or(if step > 0 { -1 } else { lines.len() as i32 }, |r| r as i32);
+            while (0..lines.len() as i32).contains(&(i + step)) {
+                i += step;
+                if usable(&lines[i as usize]) {
+                    p.row = Some(i as usize);
+                    let top = i as f32 * row;
+                    p.scroll.target = p.scroll.target.clamp(top + row - view.h, top);
+                    break;
+                }
+            }
+        }
+        let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
+        let activate = keyed && (space || ui.key(NamedKey::Enter));
+        let mut changed = false;
+        if let Some(k) = p.adding.filter(|_| focused) {
+            if ui.key(NamedKey::Escape) {
+                p.adding = None;
+            } else if ui.key(NamedKey::Enter) {
+                let text = ui.inputs[p.input].text().trim().to_string();
+                match doc.as_mut().map(|v| if text.is_empty() { Ok(()) } else { cs::add(v, k, &text) }) {
+                    Some(Err(e)) => (self.notice_ok, self.notice) = (false, Some(e)),
+                    _ => {
+                        (changed, p.adding) = (!text.is_empty(), None);
+                        ui.set_input(p.input, "");
+                    }
+                }
+            }
+        }
+        let chip = |ui: &mut Ui, value: &str, label: Rect, r: Rect| {
+            let cw = ui.measure(value, small, Font::Text) + ui.px(16.0);
+            let key = Rect::new(label.x + label.w - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
+            ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
+            ui.text_in(value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+        };
+        let name_of = |list: &Choices, id: &str| label(list, id);
+        let y0 = ui.scroll_top(&mut p.scroll, view, lines.len() as f32 * row + inset);
+        for (i, &line) in lines.iter().enumerate() {
+            let r = Rect::new(view.x, y0 + i as f32 * row, view.w, row);
+            let shown = r.intersect(&view);
+            if shown.h < 1.0 {
+                continue;
+            }
+            let label = Rect { x: r.x + inset, w: r.w - inset * 2.0, ..r };
+            let typing = matches!(line, Line::Add(k) if p.adding == Some(k));
+            let hit = usable(&line) && !typing && ui.clicked(shown);
+            let picked = hit || (activate && p.row == Some(i));
+            if hit {
+                p.row = None;
+            }
+            if usable(&line) && (typing || ui.hovered(shown)) {
+                ui.fill(shown, ui.px(7.0), HOVER);
+            }
+            let key = format!("claude:{i}");
+            let node = ui.access.len();
+            match line {
+                Line::Error => {
+                    let e = error.as_deref().unwrap_or_default();
+                    ui.text_in(e, label, size, RED, Font::Text, Some(view));
+                    ui.hint(shown, &format!("{e}. Fix it in an editor; Nova leaves the file alone until then"));
+                    ui.describe(key, Role::Alert, e, shown);
+                }
+                Line::Choice(c) => {
+                    let (name, keys, list) = choices[c];
+                    let now = doc.as_ref().and_then(|v| cs::get(v, keys)).map(str::to_string);
+                    let value = now.as_deref().map_or("Not set".to_string(), |id| name_of(list, id));
+                    ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
+                    chip(ui, &value, label, r);
+                    ui.hint(shown, "Click for the next choice");
+                    ui.describe(key, Role::Button, name, shown);
+                    ui.access[node].value = Some(value.clone());
+                    if let Some(v) = doc.as_mut().filter(|_| picked) {
+                        let at = now.as_deref().and_then(|id| list.iter().position(|c| c.1 == id));
+                        let next = match at {
+                            None => Some(0),
+                            Some(i) => Some(i + 1).filter(|n| *n < list.len()),
+                        };
+                        cs::set(v, keys, next.map(|n| list[n].1.into()));
+                        changed = true;
+                    }
+                }
+                Line::Head(k) => {
+                    ui.text_in(HEADS[k], Rect { y: r.y + ui.px(4.0), ..label }, small, DIM, Font::Text, Some(view));
+                    ui.describe(key, Role::Heading, HEADS[k], shown);
+                }
+                Line::Item(k, j) => {
+                    let entry = &lists[k][j];
+                    let text = match entry.split_once('=').filter(|(name, _)| k == 3 && SECRET_WORDS.iter().any(|w| name.to_uppercase().contains(w))) {
+                        Some((name, _)) => format!("{name}=••••••"),
+                        None => entry.clone(),
+                    };
+                    ui.text_in(&text, Rect { w: label.w - ui.px(24.0), ..label }, size, TEXT, Font::Mono, Some(view));
+                    let w = ui.measure(CROSS, small, Font::Icon);
+                    ui.text_in(CROSS, Rect { x: label.x + label.w - w, ..label }, small, DIM, Font::Icon, Some(view));
+                    ui.hint(shown, "Click to remove");
+                    ui.describe(key, Role::Button, format!("Remove {} {text}", if k == 3 { "variable" } else { HEADS[k] }), shown);
+                    if let Some(v) = doc.as_mut().filter(|_| picked) {
+                        cs::remove(v, k, j);
+                        changed = true;
+                    }
+                }
+                Line::Add(k) if typing => {
+                    let h = (size * LINE).round();
+                    let field = Rect::new(label.x, r.y + ((row - h) * 0.5).round(), label.w, h);
+                    if ui.input.pressed && !ui.hovered(shown) {
+                        p.adding = None;
+                    }
+                    let text = ui.inputs[p.input].text();
+                    if text.is_empty() {
+                        ui.text_in(EXAMPLES[k], field, size, DIM, Font::Mono, Some(view));
+                    }
+                    let node = ui.access.len();
+                    ui.describe("claude-field", Role::TextInput, format!("{}, Enter adds it, Esc cancels", ADDS[k].trim_end_matches('…')), shown);
+                    ui.access[node].value = Some(text);
+                    if focused {
+                        ui.input_field(p.input, field, size);
+                    } else {
+                        ui.input_text(p.input, field);
+                    }
+                }
+                Line::Add(k) => {
+                    ui.text_in(ADDS[k], label, size, TEXT, Font::Text, Some(view));
+                    ui.hint(shown, if k == 3 { "Set for every session in this scope" } else { "A tool, or a tool with a pattern in brackets" });
+                    ui.describe(key, Role::Button, ADDS[k].trim_end_matches('…'), shown);
+                    if picked {
+                        (p.adding, p.row) = (Some(k), Some(i));
+                        ui.set_input(p.input, "");
+                    }
+                }
+                Line::Open => {
+                    ui.text_in("Open the file…", label, size, TEXT, Font::Text, Some(view));
+                    ui.hint(shown, &format!("Other keys stay as they are. {}", path.display()));
+                    ui.describe(key, Role::Button, format!("Open {}", path.display()), shown);
+                    if picked {
+                        if !path.exists() {
+                            _ = path.parent().map(std::fs::create_dir_all);
+                            _ = std::fs::write(&path, "{}\n");
+                        }
+                        p.doc = None;
+                        _ = std::process::Command::new("explorer").arg(&path).spawn();
+                    }
+                }
+            }
+            if focused && p.row == Some(i) && !typing {
+                ui.ring(shown, ui.px(7.0));
+            }
+        }
+        if let Some(v) = doc.filter(|_| changed) {
+            match cs::save(&path, &v) {
+                Ok(()) => p.doc = Some((path, Ok(v), ui.time)),
+                Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
+            }
+        }
     }
 
     #[cfg(test)]
@@ -2912,5 +3202,31 @@ mod tests {
         frame_with(&mut ui, &mut shell, vec![Key::Text("C".into())], &store, true);
         let typed = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
         assert!(matches!(&typed, Some(Action::Respond(_, r)) if r["updatedInput"]["answers"]["Which?"] == "C"), "Enter answers with the typed text");
+    }
+
+    #[test]
+    fn claude_card_edits_the_project_settings_file_and_keeps_other_keys() {
+        let dir = std::env::temp_dir().join(format!("nova-claude-card-{}", std::process::id()));
+        let file = dir.join(".claude").join("settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"hooks": {}, "permissions": {"allow": ["Bash(ls)"]}}"#).unwrap();
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.open_claude(&mut ui, Some(dir.clone()), true);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let press = |ui: &mut Ui, shell: &mut Shell, label: &str| {
+            let r = ui.access.iter().find(|n| n.label == label).map(|n| n.rect).unwrap_or_else(|| panic!("{label} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            frame(ui, shell, Vec::new());
+            (ui.input.cursor, ui.input.pressed) = (None, false);
+        };
+        assert!(ui.access.iter().any(|n| n.label == "Remove Allow Bash(ls)"), "the project file's rules are listed");
+        press(&mut ui, &mut shell, "Add a deny rule");
+        frame(&mut ui, &mut shell, vec![Key::Text("Read(./.env)".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        press(&mut ui, &mut shell, "Permission mode");
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(saved, serde_json::json!({"hooks": {}, "permissions": {"allow": ["Bash(ls)"], "deny": ["Read(./.env)"], "defaultMode": "auto"}}));
     }
 }
