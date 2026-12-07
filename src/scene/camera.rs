@@ -51,8 +51,16 @@ impl Camera {
     }
 
     pub fn project(&self, world: Vec3, size: Vec2) -> Option<(Vec2, f32)> {
-        let c = self.view_proj(size.x / size.y) * world.extend(1.0);
-        (c.w > 0.01).then(|| (Vec2::new((c.x / c.w * 0.5 + 0.5) * size.x, (0.5 - c.y / c.w * 0.5) * size.y), c.w))
+        self.projector(size)(world)
+    }
+
+    /// `project` for many points: the matrix is built once.
+    pub fn projector(&self, size: Vec2) -> impl Fn(Vec3) -> Option<(Vec2, f32)> + use<> {
+        let m = self.view_proj(size.x / size.y);
+        move |world| {
+            let c = m * world.extend(1.0);
+            (c.w > 0.01).then(|| (Vec2::new((c.x / c.w * 0.5 + 0.5) * size.x, (0.5 - c.y / c.w * 0.5) * size.y), c.w))
+        }
     }
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {

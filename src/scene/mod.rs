@@ -82,29 +82,39 @@ impl Scene {
         self.flare *= (-3.0 * dt).exp();
         fake::tick(&mut self.strands, dt, &mut self.rng);
         for i in 0..self.strands.len() {
-            let fork = self.strands[i].branch.as_ref().and_then(|(parent, at)| {
-                let k = self.strands.iter().position(|p| p.id == *parent)?;
+            let me = &self.strands[i];
+            let fork = me.branch.as_ref().and_then(|(parent, at)| {
+                let last = me.fork.map(|f| f.0).filter(|&k| self.strands.get(k).is_some_and(|p| p.id == *parent));
+                let k = last.or_else(|| self.strands.iter().position(|p| p.id == *parent))?;
                 let p = &self.strands[k];
                 let t = (at / p.length.max(1e-3)).min(FORK);
-                Some((k, t, p.point_at(t), (p.point_at(t + 0.02) - p.point_at(t - 0.02)).normalize_or_zero()))
+                Some((k, t, p.rest_at(t), (p.point_at(t + 0.02) - p.point_at(t - 0.02)).normalize_or_zero(), p.point_at(t) - p.rest_at(t)))
             });
             let s = &mut self.strands[i];
-            s.fork = fork.map(|(k, t, _, heading)| (k, t, heading));
-            if let Some((_, _, f, _)) = fork {
+            let was = s.fork;
+            s.fork = fork.map(|(k, t, _, heading, _)| (k, t, heading));
+            let carry = fork.map_or(Vec3::ZERO, |f| f.4);
+            if let Some((_, _, f, _, _)) = fork {
                 let d = f - s.origin;
-                s.pts.iter_mut().for_each(|p| *p += d);
+                s.pts.iter_mut().chain(&mut s.at_rest).for_each(|p| *p += d);
                 s.origin = f;
             }
-            s.step(dt, self.time, cursor_ray);
+            s.owed += dt;
+            let still = (carry - s.carry).length_squared() < 1e-8 && was.map(|f| f.2) == s.fork.map(|f| f.2);
+            if !(still && s.idle(cursor_ray)) {
+                let owed = std::mem::take(&mut s.owed);
+                s.step(owed, self.time, cursor_ray, carry);
+            }
         }
     }
 
     pub fn pick(&self, cursor: Vec2, size: Vec2, radius: f32) -> Option<usize> {
         let mut best = (radius, None);
+        let project = self.camera.projector(size);
         for (i, s) in self.strands.iter().enumerate() {
             let mut last: Option<Vec2> = None;
             for k in 0..POINTS {
-                let p = self.camera.project(s.rest(k, self.time), size).map(|p| p.0);
+                let p = project(s.at_rest[k]).map(|p| p.0);
                 if let (Some(a), Some(b)) = (last, p) {
                     let ab: Vec2 = b - a;
                     let t = ((cursor - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);

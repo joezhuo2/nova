@@ -9,9 +9,13 @@ const PULSE_SECONDS: f32 = 0.9;
 const BRANCH_LENGTH: f32 = 0.45;
 const LENS: f32 = 0.1;
 const ROOT_HOLD: f32 = 0.3;
+// a strand nothing touches only sways, so it is simulated about this often and not every frame
+const QUIET_STEP: f32 = 0.1;
 
 pub struct Strand {
     pub id: String,
+    /// Where the strand's agent sat in the store at the last sync: a hint, check the id.
+    pub agent: usize,
     pub steps_seen: u32,
     pub branch: Option<(String, f32)>,
     pub fork: Option<(usize, f32, Vec3)>,
@@ -30,6 +34,10 @@ pub struct Strand {
     pub next_tool: f32,
     pub pts: [Vec3; POINTS],
     vel: [Vec3; POINTS],
+    pub(super) at_rest: [Vec3; POINTS],
+    pub(super) carry: Vec3,
+    pub(super) owed: f32,
+    quiet: bool,
     settling: bool,
     side: Vec3,
 }
@@ -44,6 +52,7 @@ impl Strand {
         let (n1, n2) = dir.any_orthonormal_pair();
         let mut s = Strand {
             id: String::new(),
+            agent: 0,
             steps_seen: 0,
             branch: None,
             fork: None,
@@ -62,13 +71,27 @@ impl Strand {
             next_tool: 0.0,
             pts: [Vec3::ZERO; POINTS],
             vel: [Vec3::ZERO; POINTS],
+            at_rest: [Vec3::ZERO; POINTS],
+            carry: Vec3::ZERO,
+            owed: 0.0,
+            quiet: false,
             settling: false,
             side: Vec3::ZERO,
         };
         for i in 0..POINTS {
             s.pts[i] = s.rest(i, 0.0);
         }
+        s.at_rest = s.pts;
         s
+    }
+
+    /// True when nothing acts on the strand, the cursor is not coming and its last step is recent enough to skip this frame.
+    pub(super) fn idle(&self, ray: Option<(Vec3, Vec3)>) -> bool {
+        let coming = |(o, d)| self.at_rest.iter().step_by(POINTS / 4 - 1).any(|p| {
+            let (off, radius) = offset(*p, o, d);
+            reach(off, radius) < 1.5
+        });
+        self.quiet && self.owed < QUIET_STEP * (0.75 + 0.5 * (self.seed * 7.31).fract()) && !ray.is_some_and(coming)
     }
 
     pub fn rest(&self, i: usize, time: f32) -> Vec3 {
@@ -84,27 +107,33 @@ impl Strand {
         }
     }
 
-    pub fn step(&mut self, dt: f32, time: f32, ray: Option<(Vec3, Vec3)>) {
+    /// `carry` is how far the parent's bend has moved the point this branch leaves from: the root follows it, the tip does not.
+    pub fn step(&mut self, dt: f32, time: f32, ray: Option<(Vec3, Vec3)>, carry: Vec3) {
         let goal = length_for(self.context) * if self.branch.is_some() { BRANCH_LENGTH } else { 1.0 };
         self.length += (goal - self.length) * (1.0 - (-3.0 * dt).exp());
         let mut max_err = 0.0f32;
         let rest: [Vec3; POINTS] = std::array::from_fn(|i| self.rest(i, time));
-        let lens = ray.filter(|_| self.branch.is_none()).map(|(o, d)| rest.map(|r| offset(r, o, d)));
+        let lens = ray.map(|(o, d)| rest.map(|r| offset(r, o, d)));
         let near = lens.and_then(|l| l.into_iter().map(|(off, r)| (off, reach(off, r))).min_by(|a, b| a.1.total_cmp(&b.1)));
         if let Some((off, u)) = near.filter(|n| n.1 < 1.0) {
             if u > 0.1 || self.side == Vec3::ZERO {
                 self.side = off.normalize_or_zero();
             }
         }
+        let moved = carry - self.carry;
         for i in 0..POINTS {
             let bulge = lens.map_or(0.0, |l| 0.5 * l[i].1 * (1.0 - reach(l[i].0, l[i].1).powi(2)).max(0.0).powi(2));
             // the root stays on the nucleus (or the parent strand) however hard the cursor pushes
             let held = (i as f32 / (POINTS - 1) as f32 / ROOT_HOLD).min(1.0);
-            let target = rest[i] + self.side * bulge * held * held * (3.0 - 2.0 * held);
+            let free = held * held * (3.0 - 2.0 * held);
+            let target = rest[i] + self.side * bulge * free + carry * (1.0 - free);
+            self.pts[i] += moved * (1.0 - free);
             spring(&mut self.pts[i], &mut self.vel[i], target, OMEGA, dt);
             max_err = max_err.max((self.pts[i] - target).length());
         }
+        (self.at_rest, self.carry) = (rest, carry);
         self.settling = max_err > 0.05;
+        self.quiet = !self.settling && self.pulse.is_none() && near.is_none_or(|n| n.1 >= 1.0);
         if let Some(p) = self.pulse {
             let p = p + dt / PULSE_SECONDS;
             self.pulse = (p < 1.15).then_some(p);
@@ -112,14 +141,23 @@ impl Strand {
     }
 
     pub fn point_at(&self, t: f32) -> Vec3 {
-        let f = t.clamp(0.0, 1.0) * (POINTS - 1) as f32;
-        let i = (f as usize).min(POINTS - 2);
-        self.pts[i].lerp(self.pts[i + 1], f - i as f32)
+        along(&self.pts, t)
+    }
+
+    /// `point_at` on the strand as it lies with no cursor near.
+    pub(super) fn rest_at(&self, t: f32) -> Vec3 {
+        along(&self.at_rest, t)
     }
 
     pub fn animating(&self) -> bool {
         self.working || self.pulse.is_some() || self.settling
     }
+}
+
+fn along(pts: &[Vec3; POINTS], t: f32) -> Vec3 {
+    let f = t.clamp(0.0, 1.0) * (POINTS - 1) as f32;
+    let i = (f as usize).min(POINTS - 2);
+    pts[i].lerp(pts[i + 1], f - i as f32)
 }
 
 pub fn spring(x: &mut Vec3, v: &mut Vec3, target: Vec3, w: f32, dt: f32) {
@@ -175,20 +213,36 @@ mod tests {
         let ray = (mid + Vec3::new(0.0, 0.05, 40.0), Vec3::NEG_Z);
         let bend = |s: &Strand| (1..POINTS - 1).map(|i| (s.pts[i - 1] - 2.0 * s.pts[i] + s.pts[i + 1]).length()).fold(0.0, f32::max);
         let straight = bend(&s);
-        (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, Some(ray)));
+        (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, Some(ray), Vec3::ZERO));
         let moved = s.pts[POINTS / 2] - mid;
         assert!(moved.length() > 1.0 && moved.y < 0.0, "the strand leaves the cursor: {moved}");
         assert!(bend(&s) < straight + 0.08, "sharp bend: {} from {straight}", bend(&s));
         let behind = offset(Vec3::new(0.0, 0.0, 50.0), ray.0, ray.1);
         assert_eq!(reach(behind.0, behind.1), f32::MAX, "nothing behind the camera moves");
-        (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, None));
+        assert!(!s.idle(None), "a bent strand is simulated every frame");
+        (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, None, Vec3::ZERO));
         assert!((s.pts[POINTS / 2] - mid).length() < 0.01, "it springs back");
+        assert!(s.idle(None) && !s.idle(Some(ray)), "and then only sways until the cursor comes back");
         let over_nucleus = (Vec3::new(0.02, 0.05, 40.0), Vec3::NEG_Z);
-        (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, Some(over_nucleus)));
+        (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, Some(over_nucleus), Vec3::ZERO));
         assert!(s.pts[0].distance(s.rest(0, 0.0)) < 1e-3, "the root stays on the nucleus");
         assert!(s.pts[8].distance(s.rest(8, 0.0)) > 0.05, "the rest still bends");
-        s.branch = Some(("p".into(), 1.0));
-        (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, Some(ray)));
-        assert!((s.pts[POINTS / 2] - s.rest(POINTS / 2, 0.0)).length() < 0.01, "a branch does not fold under the cursor");
+    }
+
+    #[test]
+    fn a_branch_bends_on_its_own_and_only_its_root_rides_the_parent() {
+        let mut b = Strand::new(Vec3::X, 0.0, Vec3::ONE, 0.5);
+        b.branch = Some(("p".into(), 1.0));
+        (0..240).for_each(|_| b.step(1.0 / 60.0, 0.0, None, Vec3::ZERO));
+        let (root, mid, tip) = (b.rest(0, 0.0), b.rest(POINTS / 2, 0.0), b.rest(POINTS - 1, 0.0));
+        let ray = (mid + Vec3::new(0.0, 0.05, 40.0), Vec3::NEG_Z);
+        (0..180).for_each(|_| b.step(1.0 / 60.0, 0.0, Some(ray), Vec3::ZERO));
+        assert!((b.pts[POINTS / 2] - mid).length() > 0.5, "a branch bends under the cursor");
+        assert!(b.pts[0].distance(root) < 1e-3, "and stays on its parent");
+        (0..180).for_each(|_| b.step(1.0 / 60.0, 0.0, None, Vec3::ZERO));
+        b.step(1.0 / 60.0, 0.0, None, Vec3::Y);
+        assert!(b.pts[0].distance(root + Vec3::Y) < 1e-3, "the root follows the parent's bend at once");
+        (0..180).for_each(|_| b.step(1.0 / 60.0, 0.0, None, Vec3::Y));
+        assert!(b.pts[POINTS - 1].distance(tip) < 0.01, "the tip stays where it was: {}", b.pts[POINTS - 1].distance(tip));
     }
 }
