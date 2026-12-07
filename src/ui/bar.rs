@@ -2403,7 +2403,8 @@ impl Shell {
             None => "Ask a new agent, or type / for commands",
         });
         if blocked.is_some() || text.is_empty() {
-            ui.text(hint, Vec2::new(inner.x, inner.y), size, DIM, Font::Text, Some(inner));
+            let indent = if dropping && agent.is_none() { (pad * 0.5).round() } else { 0.0 };
+            ui.text(hint, Vec2::new(inner.x + indent, inner.y), size, DIM, Font::Text, Some(inner));
         }
         let access = ui.access.len();
         ui.describe("prompt", if blocked.is_some() { Role::Label } else { Role::MultilineTextInput }, hint, inner);
