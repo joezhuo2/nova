@@ -169,6 +169,7 @@ struct Panel {
     handle: Rect,
     rect: Rect,
     beam: f32,
+    pin_t: f32,
 }
 
 fn label(choices: &Choices, id: &str) -> String {
@@ -1051,7 +1052,12 @@ impl Shell {
         let node = ui.access.len();
         ui.describe("pin", Role::Button, format!("{long}, {pin_key}"), pin);
         ui.access[node].value = p.pinned.then(|| "pinned".into());
-        ui.text_in(if p.pinned { PINNED } else { PIN }, Rect { x: pin.x + ui.px(8.0), ..pin }, small, if p.pinned { super::YOU } else { DIM }, Font::Icon, None);
+        ease(&mut p.pin_t, p.pinned as u8 as f32, 18.0, ui.motion_dt());
+        let mix = |a: [u8; 4], b: [u8; 4]| std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * p.pin_t).round() as u8);
+        let at = Rect { x: pin.x + ui.px(8.0), ..pin };
+        let you = super::YOU;
+        ui.text_in(PINNED, at, small, [you[0], you[1], you[2], (you[3] as f32 * p.pin_t) as u8], Font::Icon, None);
+        ui.text_in(PIN, at, small, mix(DIM, you), Font::Icon, None);
         if ui.button(chevron) {
             p.expanded = !p.expanded;
         }
