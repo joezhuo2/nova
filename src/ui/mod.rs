@@ -641,6 +641,13 @@ impl Ui {
         self.texts = texts.into_iter().flat_map(|t| t.clip.minus(&rect).into_iter().map(move |clip| TextItem { clip, ..t })).collect();
     }
 
+    /// A ring round `centre` in `track`, filled with `fill` clockwise from the top over `share` of it.
+    pub fn arc(&mut self, centre: Vec2, radius: f32, thick: f32, share: f32, fill: [u8; 4], track: [f32; 4]) {
+        let fill = fill.map(|c| c as f32 / 255.0);
+        let rect = [centre.x - radius, centre.y - radius, radius * 2.0, radius * 2.0];
+        self.quads.push(Quad { rect, color: fill, border: track, params: [radius, thick, 0.0, self.alpha], extra: [4.0, share.clamp(0.0, 1.0), 0.0, 0.0] });
+    }
+
     /// A dashed outline, the mark of a place that takes a dropped file.
     pub fn dashed(&mut self, rect: Rect) {
         let (dash, gap, thick) = (self.px(7.0), self.px(5.0), self.px(1.5).max(1.0));

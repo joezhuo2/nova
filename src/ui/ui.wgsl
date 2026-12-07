@@ -7,7 +7,7 @@ struct Quad {
     color: vec4<f32>,
     border: vec4<f32>,
     params: vec4<f32>,   // radius, border width, glass, opacity
-    extra: vec4<f32>,    // kind, then beam: phase | specular: cursor x, cursor y, intensity
+    extra: vec4<f32>,    // kind, then beam: phase | specular: cursor x, cursor y, intensity | arc: share
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -73,6 +73,23 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
     let inside = clamp(0.5 - d, 0.0, 1.0);
     let w = q.params.y;
     let hair = smoothstep(-w - 0.6, -w + 0.6, d) * inside;
+    if (q.extra.x > 3.5) {
+        let mid = half.x - w * 0.5;
+        let band = abs(length(i.local) - mid) - w * 0.5;
+        var turn = atan2(i.local.x, -i.local.y);
+        if (turn < 0.0) {
+            turn = turn + 6.2831853;
+        }
+        let end = q.extra.y * 6.2831853;
+        var arc = band;
+        if (turn > end) {
+            let tip = vec2<f32>(sin(end), -cos(end)) * mid;
+            arc = min(length(i.local - vec2<f32>(0.0, -mid)), length(i.local - tip)) - w * 0.5;
+        }
+        let fa = clamp(0.5 - arc, 0.0, 1.0) * q.color.a * step(0.0005, q.extra.y);
+        let ta = clamp(0.5 - band, 0.0, 1.0) * q.border.a * (1.0 - fa);
+        return vec4<f32>(q.color.rgb * fa + q.border.rgb * ta, fa + ta) * q.params.w;
+    }
     if (q.extra.x > 2.5) {
         let f = clamp(i.local / q.rect.zw + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
         let c = textureSampleLevel(thumbs, samp, mix(q.border.xy, q.border.zw, f), 0.0);

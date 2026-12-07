@@ -322,24 +322,50 @@ pub fn remaining(secs: u64) -> String {
     }
 }
 
+const YELLOW: [u8; 4] = [255, 221, 112, 255];
+
 fn usage_text(name: &str, window: Option<Window>, now: u64) -> String {
     match window {
-        Some(w) if w.resets_at == 0 => format!("{name} {:.0}%", w.used * 100.0),
-        Some(w) => format!("{name} {:.0}% ⟳ {}", w.used * 100.0, remaining(w.resets_at.saturating_sub(now))),
-        None => format!("{name} –"),
+        Some(w) if w.resets_at == 0 => format!("{name}: {:.0}%", w.used * 100.0),
+        Some(w) => format!("{name}: {:.0}% · resets in {}", w.used * 100.0, remaining(w.resets_at.saturating_sub(now))),
+        None => format!("{name}: –"),
     }
 }
 
 fn credits_text(c: crate::agents::Credits) -> String {
     let money = |v: f64| if c.usd { format!("${v:.2}") } else { format!("{v:.2}") };
     match c.limit {
-        Some(limit) => format!("Credits {} / {}", money(c.used), money(limit).trim_end_matches(".00")),
-        None => format!("Credits {}", money(c.used)),
+        Some(limit) => format!("Usage credits: {} / {}", money(c.used), money(limit).trim_end_matches(".00")),
+        None => format!("Usage credits: {}", money(c.used)),
     }
 }
 
-fn usage_color(window: Option<Window>) -> [u8; 4] {
-    inspect::level(window.map_or(0.0, |w| (w.used * 100.0).round() as f32), [60.0, 75.0, 90.0], DIM)
+/// Frost blue, then yellow past 60%, pale orange past 75% and red past 90%.
+fn usage_color(used: f64) -> [u8; 4] {
+    let pct = (used * 100.0).round();
+    [(90.0, RED), (75.0, super::REMOVED), (60.0, YELLOW)].into_iter().find(|t| pct > t.0).map_or(super::ADDED, |t| t.1)
+}
+
+/// One line per limit: 5h, week, then Fable and usage credits when the account has them.
+fn usage_lines(usage: Option<Usage>, now: u64) -> String {
+    let Some(u) = usage else { return "Usage: not known yet".into() };
+    let mut lines = vec![usage_text("5h", Some(u.five_hour), now), usage_text("Week", Some(u.seven_day), now)];
+    lines.extend(u.fable.map(|f| usage_text("Fable", Some(f), now)));
+    lines.extend(u.credits.map(credits_text));
+    lines.join("\n")
+}
+
+/// Two rings: 5h usage inside, the week outside.
+fn usage_rings(ui: &mut Ui, usage: Option<Usage>, now: u64, at: Rect) {
+    let centre = Vec2::new(at.x + at.w * 0.5, at.y + at.h * 0.5);
+    let (outer, thick) = (ui.px(11.0), ui.px(2.5).max(2.0));
+    for (window, radius) in [(usage.map(|u| u.seven_day), outer), (usage.map(|u| u.five_hour), outer - thick - ui.px(2.0))] {
+        let used = window.map_or(0.0, |w| w.used);
+        ui.arc(centre, radius, thick, used as f32, usage_color(used), [1.0, 1.0, 1.0, 0.1]);
+    }
+    let tip = usage_lines(usage, now);
+    ui.hint(at, &tip);
+    ui.describe("usage:rings", Role::Label, tip.replace('\n', ", "), at);
 }
 
 /// Menu rows `/name\tdescription` for the commands whose name, or the part after a plugin's `:`, starts with what was typed.
@@ -1449,29 +1475,15 @@ impl Shell {
                 _ => label(what.choices(), &id),
             };
             let base = id.trim_end_matches("[1m]");
-            (Some(what), shown, what.choices().iter().position(|c| c.1 == base).unwrap_or(0))
+            (what, shown, what.choices().iter().position(|c| c.1 == base).unwrap_or(0))
         };
         let whose = if target.is_some() { "of this agent" } else { "for new agents" };
         let locked = if target.is_some() { DIM } else { TEXT };
-        let mut segments = vec![
-            (None, usage_text("5h", usage.map(|u| u.five_hour), now), 0),
-            (None, usage_text("7d", usage.map(|u| u.seven_day), now), 0),
-        ];
-        let mut tones = vec![usage_color(usage.map(|u| u.five_hour)), usage_color(usage.map(|u| u.seven_day))];
-        if let Some(fable) = usage.and_then(|u| u.fable) {
-            segments.push((None, usage_text("Fable", Some(fable), now), 0));
-            tones.push(usage_color(Some(fable)));
-        }
-        if let Some(c) = usage.and_then(|u| u.credits) {
-            segments.push((None, credits_text(c), 0));
-            tones.push(c.limit.filter(|l| *l > 0.0).map_or(DIM, |l| usage_color(Some(Window { used: c.used / l, resets_at: 0 }))));
-        }
-        segments.extend([(Some(Pick::Folder), folder.unwrap_or("none".into()), 0), current(Pick::Model), current(Pick::Effort), current(Pick::Mode)]);
-        tones.extend([locked, TEXT, TEXT, TEXT]);
+        let segments = [(Pick::Folder, folder.unwrap_or("none".into()), 0), current(Pick::Model), current(Pick::Effort), current(Pick::Mode)];
         let icon = ui.measure(FOLDER_ICON, size, Font::Icon) + ui.px(7.0);
         let widths: Vec<f32> = segments
             .iter()
-            .map(|(pick, text, _)| ui.measure(text, size, Font::Title) + pad * 2.0 + if *pick == Some(Pick::Folder) { icon } else { 0.0 })
+            .map(|(pick, text, _)| ui.measure(text, size, Font::Title) + pad * 2.0 + if *pick == Pick::Folder { icon } else { 0.0 })
             .collect();
         let gear_w = ui.measure(GEAR, size, Font::Icon) + pad * 2.0;
         let update = match crate::update::state() {
@@ -1479,7 +1491,7 @@ impl Shell {
             crate::update::State::Downloading(version) => Some((version, true)),
             _ => None,
         };
-        let extra = (3 + update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
+        let extra = (4 + update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
         let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.panel(bar, ui.px(11.0), 1.0);
@@ -1509,47 +1521,37 @@ impl Shell {
         let tip = format!("Session list ({})", self.config.key("sessions"));
         ui.hint(list, &tip);
         ui.describe("sessions", Role::Button, tip, list);
-        let mut x = list.x + gear_w + gap;
+        usage_rings(ui, usage, now, Rect { x: list.x + gear_w + gap, ..list });
+        let mut x = list.x + (gear_w + gap) * 2.0;
         let mut segs = [Rect::default(); 4];
-        for (((pick, text, index), w), tone) in segments.into_iter().zip(widths).zip(tones) {
+        for (i, ((kind, text, index), w)) in segments.into_iter().zip(widths).enumerate() {
             let seg = Rect::new(x, bar.y + gap, w, h - gap * 2.0);
             let mut tx = seg.x + pad;
-            let slot = pick.and_then(|k| PICKS.iter().position(|p| *p == k));
-            let name = match slot {
-                Some(i) => ["Folder", "Model", "Effort", "Permission mode"][i],
-                None => "Usage",
+            let name = ["Folder", "Model", "Effort", "Permission mode"][i];
+            segs[i] = seg;
+            ui.describe(format!("bar:{i}"), Role::Button, format!("{name} {whose}: {text}"), seg);
+            if self.focus == Some(i) {
+                ui.ring(seg, ui.px(7.0));
+            }
+            let fixed = target.is_some() && kind == Pick::Folder;
+            if !fixed && ui.button(seg) {
+                match &mut self.pick {
+                    Some(p) if p.0 == kind => p.2.closing = !p.2.closing,
+                    _ => self.pick = Some((kind, seg, Menu { sel: index, ..Menu::default() })),
+                }
+            }
+            let hotkey = match kind {
+                Pick::Folder => String::new(),
+                Pick::Model => format!(" ({})", self.config.key("model")),
+                Pick::Effort => format!(" ({})", self.config.key("effort")),
+                Pick::Mode => format!(" ({})", self.config.key("mode")),
             };
-            match slot {
-                Some(i) => {
-                    segs[i] = seg;
-                    ui.describe(format!("bar:{i}"), Role::Button, format!("{name} {whose}: {text}"), seg);
-                    if self.focus == Some(i) {
-                        ui.ring(seg, ui.px(7.0));
-                    }
-                }
-                None => ui.describe(format!("usage:{}", text.split(' ').next().unwrap_or_default()), Role::Label, text.clone(), seg),
+            ui.hint(seg, &format!("{name} {whose}{hotkey}"));
+            if kind == Pick::Folder {
+                ui.text_in(FOLDER_ICON, Rect { x: tx, ..seg }, size, DIM, Font::Icon, None);
+                tx += icon;
             }
-            if let Some(kind) = pick {
-                let fixed = target.is_some() && kind == Pick::Folder;
-                if !fixed && ui.button(seg) {
-                    match &mut self.pick {
-                        Some(p) if p.0 == kind => p.2.closing = !p.2.closing,
-                        _ => self.pick = Some((kind, seg, Menu { sel: index, ..Menu::default() })),
-                    }
-                }
-                let hotkey = match kind {
-                    Pick::Folder => String::new(),
-                    Pick::Model => format!(" ({})", self.config.key("model")),
-                    Pick::Effort => format!(" ({})", self.config.key("effort")),
-                    Pick::Mode => format!(" ({})", self.config.key("mode")),
-                };
-                ui.hint(seg, &format!("{name} {whose}{hotkey}"));
-                if kind == Pick::Folder {
-                    ui.text_in(FOLDER_ICON, Rect { x: tx, ..seg }, size, DIM, Font::Icon, None);
-                    tx += icon;
-                }
-            }
-            ui.text_in(&text, Rect { x: tx, ..seg }, size, tone, Font::Title, None);
+            ui.text_in(&text, Rect { x: tx, ..seg }, size, if kind == Pick::Folder { locked } else { TEXT }, Font::Title, None);
             x += w + gap;
         }
         let gear = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
@@ -3184,11 +3186,12 @@ mod tests {
     #[test]
     fn usage_shows_percent_and_reset() {
         let w = Window { used: 0.349, resets_at: 1000 + 8100 };
-        assert_eq!(usage_text("5h", Some(w), 1000), "5h 35% ⟳ 2h15m");
-        assert_eq!(usage_text("7d", None, 0), "7d –");
-        let tone = |used| usage_color(Some(Window { used, ..w }));
-        assert_eq!([0.6, 0.61, 0.76, 0.91].map(tone), [DIM, super::super::ADDED, super::super::REMOVED, RED]);
-        assert_eq!(usage_color(None), DIM);
+        assert_eq!(usage_text("5h", Some(w), 1000), "5h: 35% · resets in 2h15m");
+        assert_eq!(usage_text("Week", None, 0), "Week: –");
+        assert_eq!([0.6, 0.61, 0.76, 0.91].map(usage_color), [super::super::ADDED, YELLOW, super::super::REMOVED, RED]);
+        let credits = crate::agents::Credits { used: 12.4, limit: Some(50.0), usd: true };
+        let u = Usage { five_hour: w, seven_day: Window { used: 0.62, resets_at: 0 }, fable: None, credits: Some(credits) };
+        assert_eq!(usage_lines(Some(u), 1000), "5h: 35% · resets in 2h15m\nWeek: 62%\nUsage credits: $12.40 / $50");
     }
 
     #[test]
