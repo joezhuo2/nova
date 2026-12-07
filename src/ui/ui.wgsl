@@ -97,27 +97,10 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
     var a = q.color.a;
     var rim = 1.0 - 0.65 * clamp(i.local.y / half.y * 0.5 + 0.5, 0.0, 1.0);
     if (q.params.z > 0.5) {
-        var n = vec2<f32>(f32(c.x > c.y), f32(c.x <= c.y));
-        let corner = max(c, vec2<f32>(0.0));
-        if (corner.x + corner.y > 0.0) {
-            n = normalize(corner);
-        }
-        let bezel = 18.0 * px;
-        let lens = clamp(1.0 + d / bezel, 0.0, 1.0);
-        let uv = i.pos.xy / g.viewport.xy;
-        let off = n * sign(i.local) * lens * lens * bezel * 1.6 / g.viewport.xy;
-        let blur = vec3<f32>(
-            textureSampleLevel(backdrop, samp, uv - off, 0.0).r,
-            textureSampleLevel(backdrop, samp, uv - off * 1.15, 0.0).g,
-            textureSampleLevel(backdrop, samp, uv - off * 1.3, 0.0).b,
-        );
+        let blur = textureSampleLevel(backdrop, samp, i.pos.xy / g.viewport.xy, 0.0).rgb;
         let lit = aces(blur * 0.9);
         let lum = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let cap = GLASS_LUMA * (1.0 + lens * lens);
-        rgb = mix(lit * min(1.0, cap / max(lum, 0.0001)), q.color.rgb, q.color.a);
-        let t = (i.local.x / half.x + i.local.y / half.y) * 0.25 + 0.5;
-        let sheen = 0.42 * (1.0 - smoothstep(0.0, 0.42, t)) + 0.18 * smoothstep(0.64, 1.0, t);
-        rgb += vec3<f32>(sheen * 0.02 + 0.012 * exp(d / (4.0 * px)));
+        rgb = mix(lit * min(1.0, GLASS_LUMA / max(lum, 0.0001)), q.color.rgb, q.color.a);
         a = 1.0;
         if (q.border.a < 0.99) {
             let u = (i.local.x / half.x * 0.5 + i.local.y / half.y * 0.866) / 1.366 * 0.5 + 0.5;
