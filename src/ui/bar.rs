@@ -1212,6 +1212,10 @@ impl Shell {
         let restart = focused && self.terms.get(&a.id).is_some_and(|t| t.as_ref().is_ok_and(|t| !t.alive()) || t.is_err()) && ui.key(NamedKey::Enter);
         if restart {
             self.terms.remove(&a.id);
+        if self.repos.demo.is_some() {
+            ui.text_in("The demo starts no shell", Rect { x: view.x + pad, h: lh, ..view }, size, DIM, Font::Text, Some(view));
+            return;
+        }
         }
         let entry = self.terms.entry(a.id.clone()).or_insert_with(|| if cfg!(test) { Err("no terminal in tests".into()) } else { crate::term::Term::spawn(&a.folder, cols, rows).map_err(|e| e.to_string()) });
         let t = match entry {
