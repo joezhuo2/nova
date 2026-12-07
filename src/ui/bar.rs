@@ -27,6 +27,7 @@ const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept Edits
 const FOLDER_ICON: &str = "\u{E8B7}";
 const GEAR: &str = "\u{E713}";
 const EXPORT: &str = "\u{E896}";
+const IMAGE: &str = "\u{EB9F}";
 const LOGIN: &str = "\u{E77B}";
 const BRANCH: &str = "\u{EA3C}";
 const CI_ICONS: [&str; 3] = ["\u{E930}", "\u{E90F}", "\u{E895}"];
@@ -225,6 +226,7 @@ struct Panel {
     search: String,
     thoughts: std::collections::HashSet<u64>,
     copied: Option<(u64, f32)>,
+    images: Vec<PathBuf>,
 }
 
 fn label(choices: &Choices, id: &str) -> String {
@@ -278,6 +280,43 @@ fn matches(commands: &[(String, String)], text: &str) -> Vec<String> {
     let native = crate::agents::slash::NATIVE.iter().copied();
     let theirs = commands.iter().map(|(n, about)| (n.as_str(), about.as_str())).filter(|c| !crate::agents::slash::NATIVE.iter().any(|n| n.0 == c.0));
     native.chain(theirs).filter(|c| hit(c.0)).map(|(name, about)| format!("/{name}\t{about}")).collect()
+}
+
+const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+
+fn take_images(text: &str) -> (String, Vec<PathBuf>) {
+    let is_image = |s: &str| {
+        let p = Path::new(s);
+        p.is_absolute() && p.extension().is_some_and(|e| IMAGE_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x))) && p.is_file()
+    };
+    let (mut out, mut found, mut i) = (String::new(), Vec::new(), 0);
+    while let Some(c) = text[i..].chars().next() {
+        if c.is_whitespace() {
+            out.push(c);
+            i += c.len_utf8();
+            continue;
+        }
+        let (token, inner, end) = match (c, text[i + 1..].find('"')) {
+            ('"', Some(j)) => (&text[i..i + j + 2], &text[i + 1..i + 1 + j], i + j + 2),
+            _ => {
+                let end = text[i..].find(char::is_whitespace).map_or(text.len(), |j| i + j);
+                (&text[i..end], &text[i..end], end)
+            }
+        };
+        i = end;
+        if is_image(inner) {
+            found.push(PathBuf::from(inner));
+            i += text[i..].starts_with(' ') as usize;
+        } else {
+            out.push_str(token);
+        }
+    }
+    (out, found)
+}
+
+fn attach(text: &str, images: &[PathBuf]) -> String {
+    let paths: String = images.iter().map(|p| super::input::path_text(p)).collect();
+    format!("{text} {paths}").trim().to_string()
 }
 
 fn walk(root: &Path) -> Vec<String> {
@@ -1103,7 +1142,8 @@ impl Shell {
             None => ask,
         };
         let body = if p.settings { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 }) };
-        let above = head + stats + body;
+        let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(68.0) };
+        let above = head + stats + body + thumbs;
         let height = above + if p.settings { ui.px(8.0) } else { lines as f32 * line + pad * 2.0 };
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), base_y - above);
         let mut at = home;
@@ -1330,7 +1370,7 @@ impl Shell {
                 let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask), self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")]);
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             }
-            let row = Rect::new(x, input_y - stats, inner_w, stats);
+            let row = Rect::new(x, input_y - stats - thumbs, inner_w, stats);
             let used = inspect::stats(ui, a, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci)) + ui.px(18.0);
             let input = || {
                 let transcript = std::env::home_dir().and_then(|h| crate::agents::export::find(&h, &a.id));
@@ -1388,6 +1428,46 @@ impl Shell {
             ui.describe("target", Role::Label, format!("{target}, {settings}"), row);
         }
 
+        if blocked.is_none() {
+            let (kept, found) = take_images(&ui.inputs[p.input].text());
+            if !found.is_empty() {
+                ui.set_input(p.input, &kept);
+                for f in found {
+                    if !p.images.contains(&f) {
+                        p.images.push(f);
+                    }
+                }
+            }
+        }
+        if !p.images.is_empty() {
+            let side = ui.px(56.0);
+            let mut tx = x;
+            let mut removed = None;
+            for (k, path) in p.images.iter().enumerate() {
+                let r = Rect::new(tx, input_y - thumbs + ui.px(6.0), side, side);
+                tx += side + ui.px(8.0);
+                if !ui.image(path, r, ui.px(8.0)) {
+                    ui.fill(r, ui.px(8.0), super::KEY);
+                    let w = ui.measure(IMAGE, small, Font::Icon);
+                    ui.text_in(IMAGE, Rect { x: r.x + (r.w - w) * 0.5, ..r }, small, DIM, Font::Icon, None);
+                }
+                let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                if ui.hovered(r) {
+                    let dot = Rect::new(r.x + r.w - ui.px(20.0), r.y + ui.px(4.0), ui.px(16.0), ui.px(16.0));
+                    ui.fill(dot, ui.px(8.0), [0.0, 0.0, 0.0, 0.7]);
+                    let w = ui.measure(CROSS, ui.px(8.0), Font::Icon);
+                    ui.text_in(CROSS, Rect { x: dot.x + (dot.w - w) * 0.5, ..dot }, ui.px(8.0), TEXT, Font::Icon, None);
+                }
+                ui.hint(r, &format!("{name}, click to remove"));
+                ui.describe(format!("image:{k}"), Role::Button, format!("Attached image {name}, remove"), r);
+                if ui.clicked(r) {
+                    removed = Some(k);
+                }
+            }
+            if let Some(k) = removed {
+                p.images.remove(k);
+            }
+        }
         let text = ui.inputs[p.input].text();
         if focused {
             let folder = agent.map(|a| a.folder.clone()).or(self.config.folder.clone()).unwrap_or_default();
@@ -1453,8 +1533,8 @@ impl Shell {
                 action = Some(Action::Stop(a.id.clone()));
             } else if ui.key(NamedKey::Escape) {
                 (p.closing, self.open) = (true, false);
-            } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !text.trim().is_empty() {
-                let prompt = text.trim().to_string();
+            } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !(text.trim().is_empty() && p.images.is_empty()) {
+                let prompt = attach(text.trim(), &std::mem::take(&mut p.images));
                 self.prompts.retain(|old| *old != prompt);
                 self.prompts.push(prompt.clone());
                 if self.prompts.len() > PROMPTS {
@@ -2133,6 +2213,20 @@ mod tests {
         let tone = |used| usage_color(Some(Window { used, ..w }));
         assert_eq!([0.6, 0.61, 0.76, 0.91].map(tone), [DIM, super::super::ADDED, super::super::REMOVED, RED]);
         assert_eq!(usage_color(None), DIM);
+    }
+
+    #[test]
+    fn pasted_image_paths_become_attachments() {
+        let dir = std::env::temp_dir().join("nova thumbs test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = dir.join("shot.png");
+        std::fs::write(&shot, b"").unwrap();
+        let text = format!("look at \"{}\" and C:\\missing.png please", shot.display());
+        let (kept, found) = take_images(&text);
+        assert_eq!(kept, "look at and C:\\missing.png please");
+        assert_eq!(found, [shot.clone()]);
+        assert_eq!(attach("fix it", &found), format!("fix it \"{}\"", shot.display()), "paths go back into the prompt when it is sent");
+        _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

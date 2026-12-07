@@ -14,6 +14,7 @@ struct Quad {
 @group(0) @binding(1) var<storage, read> quads: array<Quad>;
 @group(0) @binding(2) var backdrop: texture_2d<f32>;
 @group(0) @binding(3) var samp: sampler;
+@group(0) @binding(4) var thumbs: texture_2d<f32>;
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,
@@ -72,6 +73,12 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
     let inside = clamp(0.5 - d, 0.0, 1.0);
     let w = q.params.y;
     let hair = smoothstep(-w - 0.6, -w + 0.6, d) * inside;
+    if (q.extra.x > 2.5) {
+        let f = clamp(i.local / q.rect.zw + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+        let c = textureSampleLevel(thumbs, samp, mix(q.border.xy, q.border.zw, f), 0.0);
+        let ia = c.a * inside * q.params.w;
+        return vec4<f32>(c.rgb * ia, ia);
+    }
     if (q.extra.x > 1.5) {
         let at = perimeter(i.local, half);
         let spot = perimeter(q.extra.yz, half);

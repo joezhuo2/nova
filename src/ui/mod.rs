@@ -156,6 +156,27 @@ pub struct Quad {
 
 type TextKey = u64;
 
+pub const THUMB: u32 = 128;
+pub const THUMB_SLOTS: usize = 16;
+
+#[derive(Default)]
+pub struct Thumbs {
+    slots: Vec<(std::path::PathBuf, [f32; 2], f32)>,
+    failed: std::collections::HashSet<std::path::PathBuf>,
+    pub pending: Vec<(usize, Vec<u8>)>,
+}
+
+fn thumbnail(path: &std::path::Path) -> Option<(Vec<u8>, [f32; 2])> {
+    let img = image::open(path).ok()?.thumbnail(THUMB, THUMB).to_rgba8();
+    let (w, h) = img.dimensions();
+    let mut slot = vec![0u8; (THUMB * THUMB * 4) as usize];
+    for (y, row) in img.as_raw().chunks((w * 4) as usize).enumerate() {
+        let at = y * (THUMB * 4) as usize;
+        slot[at..at + row.len()].copy_from_slice(row);
+    }
+    Some((slot, [w as f32 / THUMB as f32, h as f32 / THUMB as f32]))
+}
+
 struct Cached {
     buffer: Buffer,
     size: Vec2,
@@ -211,6 +232,7 @@ pub struct Ui {
     pub contrast: bool,
     pub alpha: f32,
     pub cover: Vec<Rect>,
+    pub thumbs: Thumbs,
     hint: Option<(Rect, String)>,
     hint_from: Option<(Rect, f32)>,
     docs: HashMap<TextKey, (std::rc::Rc<Vec<markdown::Piece>>, bool)>,
@@ -280,6 +302,7 @@ impl Ui {
             contrast: false,
             alpha: 1.0,
             cover: Vec::new(),
+            thumbs: Thumbs::default(),
             hint: None,
             hint_from: None,
             docs: HashMap::new(),
@@ -312,6 +335,40 @@ impl Ui {
 
     pub fn describe(&mut self, key: impl Into<String>, role: accesskit::Role, label: impl Into<String>, rect: Rect) {
         self.access.push(Access { key: key.into(), role, label: label.into(), value: None, rect });
+    }
+
+    pub fn image(&mut self, path: &std::path::Path, rect: Rect, radius: f32) -> bool {
+        let t = &mut self.thumbs;
+        let found = t.slots.iter().position(|s| s.0 == path);
+        let slot = match found {
+            Some(i) => i,
+            None if t.failed.contains(path) => return false,
+            None => {
+                let Some((pixels, size)) = thumbnail(path) else {
+                    t.failed.insert(path.into());
+                    return false;
+                };
+                let i = if t.slots.len() < THUMB_SLOTS {
+                    t.slots.push((path.into(), size, self.time));
+                    t.slots.len() - 1
+                } else {
+                    let oldest = (0..t.slots.len()).min_by(|&a, &b| t.slots[a].2.total_cmp(&t.slots[b].2)).unwrap_or(0);
+                    t.slots[oldest] = (path.into(), size, self.time);
+                    oldest
+                };
+                t.pending.push((i, pixels));
+                i
+            }
+        };
+        t.slots[slot].2 = self.time;
+        let [sw, sh] = t.slots[slot].1;
+        let aspect = rect.w / rect.h.max(1.0);
+        let (uw, uh) = if sw / sh.max(1e-4) > aspect { (sh * aspect, sh) } else { (sw, sw / aspect) };
+        let (u0, v0) = ((sw - uw) * 0.5, (sh - uh) * 0.5);
+        let cell = 1.0 / THUMB_SLOTS as f32;
+        let uv = [(slot as f32 + u0) * cell, v0, (slot as f32 + u0 + uw) * cell, v0 + uh];
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [1.0; 4], border: uv, params: [radius, 0.0, 0.0, self.alpha], extra: [3.0, 0.0, 0.0, 0.0] });
+        true
     }
 
     pub fn ring(&mut self, rect: Rect, radius: f32) {

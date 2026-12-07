@@ -1,4 +1,4 @@
-use super::{Quad, Ui};
+use super::{Quad, THUMB, THUMB_SLOTS, Ui};
 use crate::scene::render::pipeline;
 use glam::Vec2;
 use glyphon::{Cache, Resolution, TextAtlas, TextRenderer, Viewport};
@@ -10,6 +10,7 @@ pub struct UiRenderer {
     globals: wgpu::Buffer,
     quads: wgpu::Buffer,
     sampler: wgpu::Sampler,
+    thumbs: wgpu::Texture,
     bind: Option<wgpu::BindGroup>,
     count: u32,
     viewport: Viewport,
@@ -42,6 +43,16 @@ impl UiRenderer {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
+            thumbs: device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ui thumbnails"),
+                size: wgpu::Extent3d { width: THUMB * THUMB_SLOTS as u32, height: THUMB, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: if format.is_srgb() { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm },
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            }),
             bind: None,
             count: 0,
             viewport: Viewport::new(device, &cache),
@@ -51,11 +62,13 @@ impl UiRenderer {
     }
 
     pub fn set_backdrop(&mut self, device: &wgpu::Device, backdrop: &wgpu::TextureView) {
+        let thumbs = self.thumbs.create_view(&wgpu::TextureViewDescriptor::default());
         let resources = [
             self.globals.as_entire_binding(),
             self.quads.as_entire_binding(),
             wgpu::BindingResource::TextureView(backdrop),
             wgpu::BindingResource::Sampler(&self.sampler),
+            wgpu::BindingResource::TextureView(&thumbs),
         ];
         let entries: Vec<_> = resources
             .into_iter()
@@ -71,6 +84,14 @@ impl UiRenderer {
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui, size: Vec2) {
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&[size.x, size.y, ui.scale, 0.0]));
+        for (slot, pixels) in std::mem::take(&mut ui.thumbs.pending) {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &self.thumbs, mip_level: 0, origin: wgpu::Origin3d { x: slot as u32 * THUMB, y: 0, z: 0 }, aspect: wgpu::TextureAspect::All },
+                &pixels,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(THUMB * 4), rows_per_image: Some(THUMB) },
+                wgpu::Extent3d { width: THUMB, height: THUMB, depth_or_array_layers: 1 },
+            );
+        }
         let quads = &ui.quads[..ui.quads.len().min(MAX_QUADS)];
         self.count = quads.len() as u32;
         if !quads.is_empty() {
