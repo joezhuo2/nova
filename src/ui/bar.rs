@@ -203,6 +203,7 @@ pub struct Shell {
     pub notice_ok: bool,
     notice_at: (String, f32),
     usage_open: bool,
+    bar_w: [Glide; 5],
     undo: Option<(String, PathBuf, Value)>,
     transcripts: HashMap<String, (bool, f32)>,
     statuslines: crate::agents::statusline::Statuslines,
@@ -687,6 +688,7 @@ impl Shell {
             notice_ok: false,
             notice_at: (String::new(), 0.0),
             usage_open: false,
+            bar_w: Default::default(),
             undo: None,
             transcripts: HashMap::new(),
             files: HashMap::new(),
@@ -1794,9 +1796,9 @@ impl Shell {
             crate::update::State::Downloading(version) => Some((version, true)),
             _ => None,
         };
-        let extra = (4 + update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
+        let extras = (4 + update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
         let texts: Vec<f32> = segments.iter().map(|s| ui.measure(&s.1, size, Font::Label)).collect();
-        let over = texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + extra + gap * (segments.len() + 2) as f32 - (ui.size.x - ui.px(36.0));
+        let over = texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + extras + gap * (segments.len() + 2) as f32 - (ui.size.x - ui.px(36.0));
         let cap = shrink(texts[0], texts[1], over);
         let shown: Vec<String> = segments.iter().enumerate().map(|(i, s)| if i < 2 && over > 0.0 { ui.fit(&s.1, size, Font::Label, cap) } else { s.1.clone() }).collect();
         let widths: Vec<f32> = segments
@@ -1804,6 +1806,15 @@ impl Shell {
             .zip(&shown)
             .map(|((pick, _, _), text)| ui.measure(text, size, Font::Label) + pad * 2.0 + if *pick == Pick::Folder { icon } else { 0.0 })
             .collect();
+        let dt = ui.motion_dt();
+        let glide = |g: &mut Glide, to: f32| {
+            if g.get() == 0.0 {
+                *g = Glide::new(to);
+            }
+            g.toward(to, dt).round()
+        };
+        let widths: Vec<f32> = widths.into_iter().zip(&mut self.bar_w).map(|(w, g)| glide(g, w)).collect();
+        let extra = glide(&mut self.bar_w[4], extras);
         let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.floor = bar.y;
@@ -1890,7 +1901,7 @@ impl Shell {
                 ui.text_in(FOLDER_ICON, Rect { x: tx, ..seg }, size, DIM, Font::Icon, None);
                 tx += icon;
             }
-            ui.text_in(&fitted, Rect { x: tx, ..seg }, size, if kind == Pick::Folder { locked } else { TEXT }, Font::Label, None);
+            ui.text_in(&fitted, Rect { x: tx, ..seg }, size, if kind == Pick::Folder { locked } else { TEXT }, Font::Label, Some(Rect { w: seg.w - pad, ..seg }));
             x += w + gap;
         }
         let gear = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
@@ -1951,7 +1962,8 @@ impl Shell {
             }
         }
         at.x += gear_w + gap;
-        if signed_out {
+        let fits = |at: Rect| at.x + gear_w <= bar.x + bar.w;
+        if signed_out && fits(at) {
             if ui.button(at) {
                 action = Some(Action::Slash(None, "login".into(), String::new()));
             }
@@ -1961,7 +1973,7 @@ impl Shell {
             ui.describe("login", Role::Button, tip, at);
             at.x += gear_w + gap;
         }
-        let Some((version, downloading)) = update else { return action };
+        let Some((version, downloading)) = update.filter(|_| fits(at)) else { return action };
         let clicked = !downloading && ui.button(at);
         ui.morph("update", (EXPORT, super::YOU), (inspect::status_icon(crate::agents::Status::Working), DIM), downloading, at, size);
         let tip = if downloading { format!("Downloading Nova v{version}…") } else { format!("Install Nova v{version}") };
@@ -3991,6 +4003,22 @@ mod tests {
         assert_eq!(shrink(300.0, 100.0, 50.0), 250.0);
         assert_eq!(shrink(100.0, 300.0, 250.0), 75.0);
         assert_eq!(shrink(200.0, 200.0, 100.0), 150.0);
+    }
+
+    #[test]
+    fn the_bar_eases_to_its_new_width_when_a_label_changes() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut width = |shell: &mut Shell| {
+            frame(&mut ui, shell, Vec::new());
+            ui.access.iter().find(|n| n.key == "bar:0").unwrap().rect.w
+        };
+        let short = width(&mut shell);
+        assert_eq!(width(&mut shell), short, "the bar opens at its width");
+        shell.config.folder = Some("C:\\work\\a-much-longer-folder-name".into());
+        let first = width(&mut shell);
+        let settled = (0..30).map(|_| width(&mut shell)).last().unwrap();
+        assert!(short < first && first < settled, "{short} {first} {settled}");
     }
 
     #[test]
