@@ -542,7 +542,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
         match row {
             Row::Space => {}
             Row::File(path) => {
-                ui.text_in(path, r, ui.px(13.0), TEXT, Font::Title, Some(view));
+                ui.text_in(path, r, ui.px(13.0), TEXT, Font::Mono, Some(view));
                 ui.describe(format!("diff:{i}"), accesskit::Role::Label, path.clone(), r.intersect(&view));
             }
             Row::Fold { file, start, count, open } => {
