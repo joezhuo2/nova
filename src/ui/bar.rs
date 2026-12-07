@@ -1598,7 +1598,9 @@ impl Shell {
             0 => "Settings, Claude settings and background tasks".to_string(),
             n => format!("Settings, Claude settings and background tasks ({n} running)"),
         };
-        ui.hint(more, &tip);
+        if self.more.is_none() {
+            ui.hint(more, &tip);
+        }
         ui.describe("more", Role::Button, tip, more);
         self.bar_keys(ui, &segs, target);
         let mut at = Rect { x: more.x + gear_w + gap, ..more };
