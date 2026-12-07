@@ -627,13 +627,18 @@ impl Ui {
         let x = (anchor.x + (anchor.w - w) * 0.5).min(self.size.x - w - pad.y).max(pad.y).round();
         let above = anchor.y - h - self.px(6.0);
         let rect = Rect::new(x, if above < 0.0 { anchor.y + anchor.h + self.px(6.0) } else { above }, w, h);
-        let texts = std::mem::take(&mut self.texts);
-        self.texts = texts.into_iter().flat_map(|t| t.clip.minus(&rect).into_iter().map(move |clip| TextItem { clip, ..t })).collect();
+        self.occlude(rect);
         let border = if self.contrast { [1.0; 4] } else { BORDER };
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border, params: [self.px(7.0), self.px(1.0), 1.0, shown], extra: [0.0; 4] });
         let alpha = std::mem::replace(&mut self.alpha, shown);
         self.wrapped(&text, Vec2::new(rect.x + pad.x, rect.y + pad.y), size, TEXT, Font::Text, wrap, None);
         self.alpha = alpha;
+    }
+
+    /// Cuts the text drawn so far around `rect`, for something drawn over it: text renders above every quad.
+    pub fn occlude(&mut self, rect: Rect) {
+        let texts = std::mem::take(&mut self.texts);
+        self.texts = texts.into_iter().flat_map(|t| t.clip.minus(&rect).into_iter().map(move |clip| TextItem { clip, ..t })).collect();
     }
 
     /// A dashed outline, the mark of a place that takes a dropped file.
@@ -732,6 +737,7 @@ impl Ui {
             return None;
         }
         self.panel(panel, self.px(9.0), m.t.min(1.0));
+        self.occlude(panel);
 
         let last = items.len().saturating_sub(1);
         let before = m.sel.min(last);
