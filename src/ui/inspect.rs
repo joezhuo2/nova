@@ -38,6 +38,7 @@ pub fn status_color(status: Status) -> [u8; 4] {
 }
 
 const TODOS: usize = 8;
+const COPY: &str = "\u{E8C8}";
 const PENDING: &str = "\u{EA3A}";
 
 pub fn status_icon(status: Status) -> &'static str {
@@ -459,6 +460,18 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 ui.markdown(text, Vec2::new(x + indent, y), size, *color, wrap, view);
             } else {
                 ui.selectable(text, Vec2::new(x + indent, y), size, *color, Font::Text, wrap, Some(view));
+            }
+            let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
+            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && ui.hovered(row)) {
+                let copy = Rect::new(view.x + view.w - ui.px(24.0), y, ui.px(24.0), ui.px(20.0)).intersect(&view);
+                ui.fill(copy, ui.px(5.0), HOVER);
+                ui.text_in(COPY, Rect { x: copy.x + ui.px(6.0), ..copy }, ui.px(11.0), DIM, Font::Icon, Some(view));
+                ui.hint(copy, "Copy message");
+                if ui.clicked(copy) {
+                    if let Some(mut clip) = super::input::clipboard() {
+                        let _ = clip.set_text(m.text.clone());
+                    }
+                }
             }
             if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
                 let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);

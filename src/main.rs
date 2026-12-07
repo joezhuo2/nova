@@ -969,6 +969,13 @@ impl State {
             Some(Action::Tray(e)) => _ = self.tray_event(e),
             Some(Action::Respond(id, response)) => self.respond(&id, response),
             Some(Action::Stop(id)) => self.stop(&id),
+            Some(Action::Export(id, title)) => {
+                let home = std::env::home_dir().unwrap_or_default();
+                self.shell.notice = Some(match agents::export::save(&home, &id, &title) {
+                    Ok(path) => format!("Saved the transcript to {}", path.display()),
+                    Err(e) => format!("Could not export: {e}"),
+                });
+            }
             Some(Action::ChooseFolder) => self.choose_folder(),
             Some(Action::Minimize) => self.window.set_minimized(true),
             Some(Action::Maximize) => self.window.set_maximized(!self.window.is_maximized()),

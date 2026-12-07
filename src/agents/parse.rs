@@ -6,7 +6,7 @@ fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
-fn main_arg(input: &Value) -> String {
+pub(super) fn main_arg(input: &Value) -> String {
     if let Some(path) = input["file_path"].as_str() {
         return path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
     }
@@ -30,7 +30,7 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     Some(text[start..start + text[start..].find(&close)?].trim())
 }
 
-fn tidy(text: &str) -> String {
+pub(super) fn tidy(text: &str) -> String {
     if text.contains("<task-notification>") {
         return format!("Background task: {}", tag(text, "summary").or(tag(text, "status")).unwrap_or("finished"));
     }

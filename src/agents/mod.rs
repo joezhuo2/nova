@@ -2,6 +2,7 @@ pub mod debug;
 pub mod demo;
 pub mod diff;
 pub mod driver;
+pub mod export;
 pub mod parse;
 pub mod watch;
 

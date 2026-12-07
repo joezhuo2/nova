@@ -24,6 +24,7 @@ const EFFORTS: &Choices = &[("Low", "low"), ("Medium", "medium"), ("High", "high
 const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept Edits", "acceptEdits"), ("Plan", "plan")];
 const FOLDER_ICON: &str = "\u{E8B7}";
 const GEAR: &str = "\u{E713}";
+const EXPORT: &str = "\u{EDE1}";
 const PROMPTS: usize = 100;
 const FADES: [u32; 6] = [5, 10, 30, 60, 240, 0];
 const MAX_WARNING: &str = "\u{E7BA}";
@@ -83,6 +84,7 @@ pub enum Action {
     Tray(TrayEvent),
     Respond(String, Value),
     Stop(String),
+    Export(String, String),
     ChooseFolder,
     Minimize,
     Maximize,
@@ -813,7 +815,14 @@ impl Shell {
             ui.fill(Rect::new(x, row.y + ((head - dot) * 0.5).round(), dot, dot), dot, model_color(&a.model).extend(1.0).to_array());
             let pin = self.header_buttons(ui, p, row, focused, "chat", "history");
             let status = inspect::status_icon(a.status);
-            let mut right = pin.x - ui.px(10.0);
+            let export = Rect { x: pin.x - ui.px(32.0), ..pin };
+            if ui.button(export) {
+                action = Some(Action::Export(a.id.clone(), a.title.clone()));
+            }
+            ui.hint(export, "Export the transcript to Markdown");
+            ui.describe("export", Role::Button, "Export the transcript to Markdown in Downloads", export);
+            ui.text_in(EXPORT, Rect { x: export.x + ui.px(8.0), ..export }, small, DIM, Font::Icon, None);
+            let mut right = export.x - ui.px(10.0);
             if stoppable(v, a) {
                 let (stop, clicked) = inspect::key_button(ui, right, row, "Stop", self.config.key("stop"), STOP);
                 ui.describe("stop", Role::Button, format!("Stop this agent, {}", self.config.key("stop")), stop);

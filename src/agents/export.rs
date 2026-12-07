@@ -1,0 +1,65 @@
+use super::parse::{main_arg, tidy};
+use serde_json::Value;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub fn markdown(title: &str, transcript: &str) -> String {
+    let mut out = format!("# {}\n", if title.is_empty() { "Claude Code session" } else { title });
+    let mut last = "";
+    let mut say = |out: &mut String, who: &'static str, text: &str| {
+        if last != who {
+            out.push_str(&format!("\n## {who}\n"));
+            last = who;
+        }
+        out.push_str(&format!("\n{}\n", text.trim()));
+    };
+    for line in transcript.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        let content = &line["message"]["content"];
+        match line["type"].as_str() {
+            Some("user") if line["isMeta"] != true => {
+                if let Some(said) = content.as_str().map(tidy).filter(|s| !s.is_empty()) {
+                    say(&mut out, "You", &said);
+                }
+            }
+            Some("assistant") => {
+                for b in content.as_array().into_iter().flatten() {
+                    match b["type"].as_str() {
+                        Some("text") => say(&mut out, "Claude", b["text"].as_str().unwrap_or_default()),
+                        Some("tool_use") => say(&mut out, "Claude", &format!("- `{}` {}", b["name"].as_str().unwrap_or_default(), main_arg(&b["input"]))),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn save(home: &Path, id: &str, title: &str) -> io::Result<PathBuf> {
+    let projects = fs::read_dir(home.join(".claude").join("projects"))?.flatten();
+    let found = projects.map(|dir| dir.path().join(format!("{id}.jsonl"))).find(|p| p.exists());
+    let source = found.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no transcript for this session yet"))?;
+    let name: String = title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { ' ' }).collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = if name.is_empty() { id.to_string() } else { name.chars().take(60).collect() };
+    let path = home.join("Downloads").join(format!("{name}.md"));
+    fs::write(&path, markdown(title, &fs::read_to_string(source)?))?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transcript_becomes_markdown() {
+        let lines = [
+            r#"{"type":"user","message":{"content":"fix it<system-reminder>x</system-reminder>"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":"On it."},{"type":"tool_use","name":"Read","input":{"file_path":"C:\\w\\a.rs"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}"#,
+        ];
+        assert_eq!(markdown("Fix", &lines.join("\n")), "# Fix\n\n## You\n\nfix it\n\n## Claude\n\nOn it.\n\n- `Read` a.rs\n");
+    }
+}
