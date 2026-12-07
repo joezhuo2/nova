@@ -1219,7 +1219,13 @@ impl State {
         }
         let mut folders: Vec<(Vec2, String)> = Vec::new();
         let mut seen = Vec::new();
-        for a in self.store.agents.iter().filter(|a| a.parent.is_none()) {
+        let drawn = |a: &&agents::Agent| self.scene.strands.iter().any(|s| s.id == a.id);
+        let hidden = self.store.agents.iter().filter(|a| !drawn(a)).count();
+        if hidden > 0 {
+            let (centre, radius) = self.nucleus();
+            folders.push((centre + Vec2::Y * (radius + 18.0 * scale), format!("{} hidden", ui::inspect::plural(hidden, "agent"))));
+        }
+        for a in self.store.agents.iter().filter(|a| a.parent.is_none()).filter(drawn) {
             if seen.contains(&&a.folder) {
                 continue;
             }
