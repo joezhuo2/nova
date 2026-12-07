@@ -2658,7 +2658,7 @@ impl Shell {
                 }
             } else if i >= items {
                 let k = i - items;
-                if ui.hovered(shown) || p.adding == k.checked_sub(known) {
+                if ui.hovered(shown) || k.checked_sub(known).is_some_and(|j| p.adding == Some(j)) {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
                 if let Some(a) = self.accounts.1.get(k).cloned() {
