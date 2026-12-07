@@ -974,6 +974,7 @@ impl Shell {
             }
         }
         action = self.chrome(ui, v.maximized).or(action);
+        let listed = self.sessions.open;
         if shortcut(ui, self.config.key("sessions")) {
             self.sessions.toggle(ui);
         }
@@ -983,6 +984,9 @@ impl Shell {
         }
         let tasks = v.store.agents.iter().map(|a| a.tasks.len()).sum();
         action = self.bar(ui, v.store.usage, v.now, target, v.store.signed_out, tasks).or(action);
+        if let Some(p) = self.pick.as_mut().filter(|_| self.sessions.open && !listed) {
+            p.2.closing = true;
+        }
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
             let name = |p: &PathBuf| p.file_name().map_or(p.display().to_string(), |n| n.to_string_lossy().into_owned());
             let recent = self.config.recent.iter().map(name);
