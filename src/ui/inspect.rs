@@ -82,6 +82,15 @@ pub fn duration(ms: u64) -> String {
     if s < 60 { format!("{s}s") } else { format!("{}m{:02}s", s / 60, s % 60) }
 }
 
+pub fn ago(secs: u64) -> String {
+    match secs {
+        0..=59 => format!("{secs}s"),
+        60..=3599 => format!("{}m", secs / 60),
+        3600..=86_399 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86_400),
+    }
+}
+
 pub fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
@@ -743,7 +752,7 @@ pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, selected
 }
 
 /// Draws a history tab; returns a user message picked to rewind to, with its button.
-pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32) -> Option<(String, Rect)> {
+pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32) -> Option<(String, Rect)> {
     let size = ui.px(13.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
     ui.fill(card, ui.px(8.0), BUBBLE);
@@ -807,7 +816,11 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 None if tab == 1 => format!("{} {text}", a.steps[i].tool),
                 None => text.to_string(),
             };
-            ui.describe(format!("row:{i}"), accesskit::Role::ListItem, said, Rect::new(view.x, y, view.w, h - gap).intersect(&view));
+            let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
+            ui.describe(format!("row:{i}"), accesskit::Role::ListItem, said, row);
+            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && m.at > 0) {
+                ui.hint(row, &format!("{} ago", ago(now.saturating_sub(m.at))));
+            }
             if let Some((added, removed)) = counts.get(i) {
                 ui.text(added, Vec2::new(x, y), size, ADDED, Font::Text, Some(view));
                 ui.text(removed, Vec2::new(x + plus + space, y), size, REMOVED, Font::Text, Some(view));
@@ -854,7 +867,6 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
                 }
                 ui.selectable(text, Vec2::new(x + indent + shift, y), size, *color, Font::Text, wrap, Some(view));
             }
-            let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
             let since = copied.filter(|c| a.messages.get(i).is_some_and(|m| c.0 == key(&m.text))).map(|c| ui.time - c.1).filter(|t| *t < COPIED_SECS);
             if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.live) {
                 let k = key(&m.text);
@@ -913,6 +925,7 @@ mod tests {
     use super::*;
 
     const KEYS: [&str; 2] = ["Ctrl+Y", "Ctrl+N"];
+    const NOW: u64 = 1_796_700_000;
     use crate::agents::{AgentEvent, Message, Source, Step, Store};
     use serde_json::json;
 
@@ -1015,7 +1028,7 @@ mod tests {
         let mut open = HashSet::new();
         for (tab, drawn) in [(0, 4), (1, 1), (2, 3)] {
             let (before, quads) = (ui.texts.len(), ui.quads.len());
-            history(&mut ui, store.get("a").unwrap(), tab, &mut Scroll::default(), &mut open, &mut None, view, 0.0);
+            history(&mut ui, store.get("a").unwrap(), tab, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0);
             assert_eq!(ui.texts.len() - before, drawn, "tab {tab}");
             assert_eq!(ui.quads.len() - quads, 1, "one inner card for the whole section");
         }
@@ -1027,13 +1040,13 @@ mod tests {
         let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 400.0, 200.0));
         let mut open = HashSet::new();
         let mut ui = ui_at(Vec2::new(300.0, 18.0), true);
-        history(&mut ui, a, 0, &mut Scroll::default(), &mut open, &mut None, view, 0.0);
+        history(&mut ui, a, 0, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0);
         assert!(open.is_empty(), "a click past the label leaves it closed");
         let button = ui.access.iter().find(|n| n.key == "thinking:0").map(|n| n.rect).expect("the label is a button");
         assert!(button.w < 120.0, "the button hugs the label, so its tip sits above the text");
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(button.x + 4.0, button.y + 4.0)), true);
-        history(&mut ui, a, 0, &mut Scroll::default(), &mut open, &mut None, view, 0.0);
+        history(&mut ui, a, 0, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0);
         assert_eq!(open.len(), 1);
     }
 
@@ -1042,7 +1055,7 @@ mod tests {
         let mut store = agent(vec![AgentEvent::Text(Message { user: true, text: "hi".into(), thinking: false, id: None, ..Default::default() })]);
         store.agents[0].status = Status::Working;
         let mut ui = ui_at(Vec2::ZERO, false);
-        history(&mut ui, store.get("a").unwrap(), 0, &mut Scroll::default(), &mut HashSet::new(), &mut None, Rect::new(0.0, 0.0, 400.0, 200.0), 0.0);
+        history(&mut ui, store.get("a").unwrap(), 0, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, Rect::new(0.0, 0.0, 400.0, 200.0), 0.0);
         let text_x = ui.texts.iter().map(|t| t.pos.x).fold(f32::MAX, f32::min);
         let orb_right = ui.quads[1..].iter().map(|q| q.rect[0] + q.rect[2]).fold(0.0, f32::max);
         assert!(ui.quads.len() > 1 && orb_right <= text_x, "orb ends at {orb_right}, text starts at {text_x}");
@@ -1053,7 +1066,7 @@ mod tests {
         let store = agent(vec![AgentEvent::Text(Message { user: true, text: "hi".into(), thinking: false, id: Some("u1".into()), ..Default::default() })]);
         let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 400.0, 200.0));
         let mut ui = ui_at(Vec2::new(40.0, 18.0), false);
-        let draw = |ui: &mut Ui| history(ui, a, 0, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0);
+        let draw = |ui: &mut Ui| history(ui, a, 0, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0);
         for _ in 0..30 {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
             draw(&mut ui);
@@ -1062,5 +1075,18 @@ mod tests {
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(back.x + back.w * 0.5, back.y + back.h * 0.5)), true);
         assert_eq!(draw(&mut ui).map(|r| r.0).as_deref(), Some("u1"));
+    }
+
+    #[test]
+    fn resting_on_a_message_says_how_long_ago_it_was_sent() {
+        let store = agent(vec![AgentEvent::Text(Message { user: true, text: "hi".into(), at: NOW - 185, ..Default::default() })]);
+        let view = Rect::new(0.0, 0.0, 400.0, 200.0);
+        let hint = |store: &Store, cursor| {
+            let mut ui = ui_at(cursor, false);
+            history(&mut ui, store.get("a").unwrap(), 0, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0);
+            ui.hint.take().map(|h| h.1)
+        };
+        assert_eq!(hint(&store, Vec2::new(40.0, 18.0)).as_deref(), Some("3m ago"));
+        assert_eq!(hint(&store, Vec2::new(40.0, 150.0)), None, "only over the message");
     }
 }

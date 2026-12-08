@@ -2330,7 +2330,7 @@ impl Shell {
                 } else if p.tab == TERMINAL_TAB {
                     self.terminal(ui, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, &mut p.scroll);
                 } else {
-                    if let Some((at, button)) = inspect::history(ui, a, p.tab, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0)) {
+                    if let Some((at, button)) = inspect::history(ui, a, p.tab, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0)) {
                         self.rewind_menu = Some((a.id.clone(), at, button, Menu { right: true, ..Menu::default() }));
                     }
                 }
