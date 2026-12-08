@@ -100,10 +100,13 @@ pub fn fixture(folder: &std::path::Path, rel: &std::path::Path) -> Option<std::p
     Some(path)
 }
 
-const SUBAGENTS: [(usize, &str, &str); 3] = [
-    (0, "Survey the existing middleware", "claude-haiku-5-5"),
-    (0, "Write the bucket tests", "claude-sonnet-5-5"),
-    (6, "Time each plugin load", "claude-haiku-5-5"),
+const SUBAGENTS: [(usize, &str, &str, &str, Status); 6] = [
+    (0, "Survey the existing middleware", "claude-haiku-5-5", "Explore", Status::Done),
+    (0, "Write the bucket tests", "claude-sonnet-5-5", "general-purpose", Status::Working),
+    (6, "Time each plugin load", "claude-haiku-5-5", "general-purpose", Status::Working),
+    (0, "Check the Retry-After format", "claude-haiku-5-5", "general-purpose", Status::Error),
+    (0, "Read the 429 guidance", "claude-haiku-5-5", "Explore", Status::Done),
+    (0, "Benchmark the bucket", "claude-sonnet-5-5", "general-purpose", Status::Working),
 ];
 
 fn now() -> u64 {
@@ -163,8 +166,13 @@ pub fn store() -> Store {
             }))),
         }
     }
-    for (n, &(parent, title, model)) in SUBAGENTS.iter().enumerate() {
-        store.apply(&format!("demo-{parent}"), E::Subagent { id: format!("demo-sub-{n}"), title: title.into(), model: Some(model.into()) });
+    for (n, &(parent, title, model, kind, state)) in SUBAGENTS.iter().enumerate() {
+        let id = format!("demo-sub-{n}");
+        store.apply(&format!("demo-{parent}"), E::Subagent { id: id.clone(), title: title.into(), model: Some(model.into()) });
+        store.apply(&id, E::Kind(kind.into()));
+        if state != Status::Working {
+            store.apply(&id, E::TurnEnd { duration_ms: 38_000 + 17_000 * n as u64, windows: Vec::new(), error: state == Status::Error });
+        }
     }
     let window = |used, left| Window { used, resets_at: now() + left };
     store.usage = Some(Usage { five_hour: window(0.34, 8_100), seven_day: window(0.62, 281_000), fable: Some(window(0.48, 281_000)), credits: Some(super::Credits { used: 12.4, limit: Some(50.0), usd: true }) });

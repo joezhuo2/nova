@@ -1,5 +1,5 @@
 use super::bar::{CHEVRON_DOWN, CHEVRON_UP, CONFIRM_SECS, CROSS, PIN, PINNED, edge_at, model_label, shortcut};
-use super::inspect::{status_color, status_icon};
+use super::inspect::{duration, plural, status_color, status_icon};
 use super::{DIM, Font, HOVER, KEY, LINE, RED, Rect, Scroll, TEXT, Ui};
 use crate::agents::{Agent, Status, Store};
 use accesskit::Role;
@@ -13,6 +13,8 @@ const SEARCH: &str = "\u{E721}";
 const TOP: &str = "\u{E70E}";
 const RENAME: &str = "\u{E70F}";
 const DELETE: &str = "\u{E74D}";
+// past this many subagents under one session the older ones fold into a "+N more" row
+const SUBS: usize = 4;
 
 pub struct Sessions {
     pub open: bool,
@@ -35,6 +37,37 @@ pub struct Sessions {
     removing: Option<(String, f32)>,
     /// A session and its new name, or no name when it is to be deleted.
     pub did: Option<(String, Option<String>)>,
+    unfolded: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Row<'a> {
+    Session(&'a Agent),
+    Sub(&'a Agent),
+    More(&'a str, usize),
+}
+
+fn matches(a: &Agent, q: &str) -> bool {
+    q.is_empty() || [a.title.clone(), folder(a), model_label(&a.model), a.kind.clone()].iter().any(|s| s.to_lowercase().contains(q))
+}
+
+pub fn rows<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: &[String]) -> Vec<Row<'a>> {
+    let q = query.trim().to_lowercase();
+    let mut out = Vec::new();
+    for &a in list {
+        out.push(Row::Session(a));
+        let mut subs: Vec<&Agent> = store.agents.iter().rev().filter(|s| s.parent.as_deref() == Some(a.id.as_str())).collect();
+        if !matches(a, &q) {
+            subs.retain(|s| matches(s, &q));
+        }
+        subs.sort_by_key(|s| !s.busy());
+        let cap = if subs.len() > SUBS && !unfolded.contains(&a.id) { SUBS - 1 } else { subs.len() };
+        out.extend(subs[..cap].iter().map(|&s| Row::Sub(s)));
+        if cap < subs.len() {
+            out.push(Row::More(&a.id, subs.len() - cap));
+        }
+    }
+    out
 }
 
 fn folder(a: &Agent) -> String {
@@ -58,7 +91,7 @@ pub fn listed<'a>(store: &'a Store, query: &str, sort: usize, now: SystemTime) -
         .agents
         .iter()
         .filter(|a| a.parent.is_none())
-        .filter(|a| q.is_empty() || [a.title.clone(), folder(a), model_label(&a.model)].iter().any(|s| s.to_lowercase().contains(&q)))
+        .filter(|a| matches(a, &q) || store.agents.iter().any(|s| s.parent.as_deref() == Some(a.id.as_str()) && matches(s, &q)))
         .collect();
     let recent = |a: &Agent| std::cmp::Reverse((a.ended.unwrap_or(now), a.started));
     match SORTS[sort] {
@@ -92,6 +125,7 @@ impl Sessions {
             renaming: None,
             removing: None,
             did: None,
+            unfolded: Vec::new(),
         }
     }
 
@@ -132,8 +166,9 @@ impl Sessions {
         let query = ui.inputs[self.input].text();
         let now = SystemTime::now();
         let list = listed(store, &query, self.sort, now);
+        let items = rows(store, &list, &query, &self.unfolded);
         let width = ui.px(300.0).min(ui.size.x * 0.4);
-        let fits = pad * 2.0 + row * 2.0 + ui.px(12.0) + list.len().max(1) as f32 * row;
+        let fits = pad * 2.0 + row * 2.0 + ui.px(12.0) + items.len().max(1) as f32 * row;
         let cursor = ui.input.cursor;
         if cursor.is_some_and(|c| panels.iter().any(|r| r.contains(c))) || !self.open {
             ui.input.cursor = None;
@@ -241,13 +276,17 @@ impl Sessions {
         let mut opened = None;
         if self.searching {
             if ui.key(NamedKey::ArrowDown) {
-                self.sel = (self.sel + 1).min(list.len().saturating_sub(1));
+                self.sel = (self.sel + 1).min(items.len().saturating_sub(1));
             }
             if ui.key(NamedKey::ArrowUp) {
                 self.sel = self.sel.saturating_sub(1);
             }
             if ui.key(NamedKey::Enter) {
-                opened = list.get(self.sel).map(|a| a.id.clone());
+                match items.get(self.sel) {
+                    Some(Row::Session(a) | Row::Sub(a)) => opened = Some(a.id.clone()),
+                    Some(Row::More(p, _)) => self.unfolded.push(p.to_string()),
+                    None => {}
+                }
             }
             ui.input_field(self.input, text, size);
         } else {
@@ -262,11 +301,11 @@ impl Sessions {
         if ui.inputs[self.input].text() != query {
             self.sel = 0;
         }
-        self.sel = self.sel.min(list.len().saturating_sub(1));
+        self.sel = self.sel.min(items.len().saturating_sub(1));
 
         let view = Rect::new(inner.x - ui.px(4.0), field.y + row + ui.px(8.0), inner.w + ui.px(8.0), inner.y + inner.h - field.y - row - ui.px(8.0));
         let side = ui.px(28.0);
-        let rows = list.len() as f32 * row;
+        let rows = items.len() as f32 * row;
         let mut y = ui.scroll_top(&mut self.scroll, view, if rows > view.h { rows + side + ui.px(6.0) } else { rows });
         let lifted = ui.transition("sessions-top", self.scroll.pos > 1.0 && view.h > side + ui.px(12.0), super::anim::FAST);
         let back = Rect::new(view.x + view.w - side - ui.px(6.0), view.y + view.h - side - ui.px(6.0), side, side);
@@ -274,7 +313,7 @@ impl Sessions {
         if list.is_empty() {
             ui.text_in(if query.is_empty() { "No sessions yet" } else { "No sessions match" }, Rect { x: view.x + ui.px(8.0), h: row, ..view }, size, DIM, Font::Text, Some(view));
         }
-        for (i, a) in list.iter().enumerate() {
+        for (i, entry) in items.iter().enumerate() {
             let r = Rect::new(view.x, y, view.w, row);
             y += row;
             let shown = r.intersect(&view);
@@ -286,6 +325,42 @@ impl Sessions {
                 ui.fill(shown, ui.px(7.0), HOVER);
             }
             let line = Rect { x: r.x + ui.px(8.0), w: r.w - ui.px(16.0), ..r };
+            let picked = ui.clicked(shown) && !on_back && self.pull == Vec2::ZERO;
+            let a = match *entry {
+                Row::Session(a) => a,
+                Row::Sub(s) => {
+                    let line = Rect { x: line.x + ui.px(20.0), w: line.w - ui.px(20.0), ..line };
+                    ui.text_in(status_icon(s.status), line, small, status_color(s.status), Font::Icon, Some(view));
+                    let name = if s.title.is_empty() { "Subagent" } else { s.title.as_str() };
+                    let state = match s.status { Status::Done | Status::Waiting => "Done", Status::Error => "Failed", Status::NeedsPermission => "Needs permission", Status::Working => "Running" };
+                    let took = if s.busy() { now.duration_since(s.started).map_or(0, |d| d.as_millis() as u64) } else { s.duration_ms };
+                    let took = if took > 0 { duration(took) } else { String::new() };
+                    let pw = ui.measure(&took, small, Font::Text).min(line.w * 0.3);
+                    let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(30.0) - pw, ..line };
+                    let fitted = ui.fit(name, size, Font::Text, title.w);
+                    ui.text_in(&fitted, title, size, TEXT, Font::Text, Some(title.intersect(&view)));
+                    let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
+                    ui.text_in(&took, at, small, DIM, Font::Text, Some(at.intersect(&view)));
+                    let about = [s.kind.clone(), model_label(&s.model), took].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                    if !on_back {
+                        let tip = [state, about.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                        ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{tip}"));
+                    }
+                    ui.describe(format!("subagent:{}", s.id), Role::Button, format!("Subagent {name}, {state}, {about}"), shown);
+                    if picked {
+                        opened = Some(s.id.clone());
+                    }
+                    continue;
+                }
+                Row::More(p, n) => {
+                    ui.text_in(&format!("+{n} more"), Rect { x: line.x + ui.px(42.0), ..line }, small, DIM, Font::Text, Some(view));
+                    ui.describe(format!("subagents-more:{p}"), Role::Button, format!("Show {}", plural(n, "more subagent")), shown);
+                    if picked {
+                        self.unfolded.push(p.to_string());
+                    }
+                    continue;
+                }
+            };
             ui.text_in(status_icon(a.status), line, small, status_color(a.status), Font::Icon, Some(view));
             let place = folder(a);
             let name = if a.title.is_empty() { "Untitled session" } else { a.title.as_str() };
@@ -345,7 +420,7 @@ impl Sessions {
             }
             let on_tool = tools && (ui.hovered(edit) || ui.hovered(erase));
             ui.describe(format!("session:{}", a.id), Role::Button, format!("{name}, {:?}, {place}", a.status), if tools { Rect { w: (edit.x - shown.x).max(0.0), ..shown } } else { shown });
-            if ui.clicked(shown) && !on_back && !on_tool && self.pull == Vec2::ZERO {
+            if picked && !on_tool {
                 opened = Some(a.id.clone());
             }
         }
@@ -400,6 +475,73 @@ mod tests {
         assert_eq!(ids("opus", 0).len(), 3, "and the model");
         assert_eq!(ids("", 3), ["a", "c", "b"]);
         assert_eq!(ids("", 0).last(), Some(&"c"), "live sessions come before ended ones");
+    }
+
+    fn family() -> Store {
+        let mut store = Store::default();
+        for (id, title) in [("a", "Fix the bar"), ("b", "Add alerts")] {
+            store.apply(id, AgentEvent::Init { source: Source::External, folder: "C:\\work\\nova".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+            store.apply(id, AgentEvent::Title(title.into()));
+        }
+        for (n, status) in [Status::Done, Status::Working, Status::Error, Status::Done, Status::Working, Status::Done].into_iter().enumerate() {
+            let id = format!("s{n}");
+            store.apply("a", AgentEvent::Subagent { id: id.clone(), title: format!("helper {n}"), model: None });
+            store.apply(&id, AgentEvent::Kind(if n == 2 { "Explore" } else { "general-purpose" }.into()));
+            if status != Status::Working {
+                store.apply(&id, AgentEvent::TurnEnd { duration_ms: 1000, windows: Vec::new(), error: status == Status::Error });
+            }
+        }
+        store
+    }
+
+    fn shape(rows: &[Row]) -> Vec<String> {
+        rows.iter().map(|r| match r { Row::Session(a) => a.id.clone(), Row::Sub(s) => format!("  {}:{}", s.id, s.status.label()), Row::More(p, n) => format!("  {p}+{n}") }).collect()
+    }
+
+    #[test]
+    fn subagents_sit_under_their_session_running_first_and_fold_past_a_handful() {
+        let store = family();
+        let list = |q: &str| listed(&store, q, 2, SystemTime::now());
+        assert_eq!(shape(&rows(&store, &list(""), "", &[])), ["b", "a", "  s4:working", "  s1:working", "  s5:done", "  a+3"], "newest first within each state");
+        let all = shape(&rows(&store, &list(""), "", &["a".into()]));
+        assert_eq!(all[2..].to_vec(), ["  s4:working", "  s1:working", "  s5:done", "  s3:done", "  s2:error", "  s0:done"], "unfolded, every subagent shows");
+        assert_eq!(list("").len(), 2, "the header still counts sessions");
+    }
+
+    #[test]
+    fn a_search_keeps_a_session_with_its_subagents_and_a_matching_subagent_with_its_session() {
+        let store = family();
+        let found = |q: &str| shape(&rows(&store, &listed(&store, q, 2, SystemTime::now()), q, &[]));
+        assert_eq!(found("helper 2"), ["a", "  s2:error"], "a subagent match brings its session and only that subagent");
+        assert_eq!(found("explore"), ["a", "  s2:error"], "the agent type is searched too");
+        assert_eq!(found("fix the"), ["a", "  s4:working", "  s1:working", "  s5:done", "  a+3"], "a session match keeps its subagents");
+        assert_eq!(found("alerts"), ["b"]);
+    }
+
+    #[test]
+    fn clicking_or_entering_a_subagent_row_opens_that_subagent_and_more_unfolds() {
+        let store = family();
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.toggle(&mut ui);
+        let mut frame = |s: &mut Sessions, at: Option<&str>, keys: Vec<Key>| {
+            let centre = at.and_then(|key| ui.access.iter().find(|a| a.key == key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
+            (ui.input.cursor, ui.input.pressed, ui.input.keys) = (centre.or(Some(Vec2::ZERO)), centre.is_some(), keys);
+            let opened = s.build(&mut ui, &store, &[], "Ctrl+P");
+            (opened, ui.access.iter().map(|a| a.key.clone()).collect::<Vec<_>>())
+        };
+        let (_, keys) = frame(&mut s, None, Vec::new());
+        assert!(keys.contains(&"subagent:s4".to_string()) && !keys.contains(&"subagent:s0".to_string()), "{keys:?}");
+        assert_eq!(frame(&mut s, Some("subagent:s4"), Vec::new()).0.as_deref(), Some("s4"));
+        frame(&mut s, Some("subagents-more:a"), Vec::new());
+        let (_, keys) = frame(&mut s, None, Vec::new());
+        assert!(keys.contains(&"subagent:s0".to_string()), "+3 more unfolds the rest");
+        s.searching = true;
+        let down = || vec![Key::Named(NamedKey::ArrowDown)];
+        frame(&mut s, None, down());
+        frame(&mut s, None, down());
+        assert_eq!(frame(&mut s, None, vec![Key::Named(NamedKey::Enter)]).0.as_deref(), Some("s4"), "Enter on the row under its session opens it too");
     }
 
     #[test]

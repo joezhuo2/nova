@@ -182,6 +182,7 @@ pub enum AgentEvent {
     Usage(Usage),
     Remote(Option<String>),
     Chrome(bool),
+    Kind(String),
 }
 
 #[derive(Clone, Debug)]
@@ -215,6 +216,7 @@ pub struct Agent {
     pub remote: Option<String>,
     pub chrome: Option<bool>,
     last_message: String,
+    pub kind: String,
 }
 
 impl Agent {
@@ -249,6 +251,7 @@ impl Agent {
             remote: None,
             chrome: None,
             last_message: String::new(),
+            kind: String::new(),
         }
     }
 
@@ -351,6 +354,7 @@ impl Agent {
             AgentEvent::Limited(until) => self.limited_until = until,
             AgentEvent::Remote(url) => self.remote = url,
             AgentEvent::Chrome(on) => self.chrome = Some(on),
+            AgentEvent::Kind(k) => self.kind = k,
             AgentEvent::Retry { attempt, max, at, error } => self.retry = Some((attempt, max, at, error)),
             AgentEvent::TurnEnd { duration_ms, windows, error } => {
                 self.messages.iter_mut().for_each(|m| m.live = false);

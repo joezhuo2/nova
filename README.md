@@ -201,7 +201,10 @@ Get the latest installer from
   session for its status, model and folder. A hovered session has a pencil
   to rename it and a bin that moves its transcript to the Recycle Bin. Like a
   chat, it moves by its header, resizes from its edges and folds with its
-  chevron.
+  chevron. A session's subagents sit indented under it with their state,
+  type, model and run time, running ones first; with more than four, all but
+  the first three fold into a "+N more" row. Click one to open its chat, and a search keeps a session
+  and its subagents together.
 - **Background tasks** (`Ctrl+J`, or the bar's `⋯` menu) lists each agent's
   running tasks, with their live output and a button to stop them.
 - **Scheduled prompts**: `/schedule every 30m PROMPT`, `/schedule 2h PROMPT`

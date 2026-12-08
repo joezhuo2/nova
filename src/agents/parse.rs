@@ -328,6 +328,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 if name == "Agent" || name == "Task" {
                     let model = input["model"].as_str().map(Into::into);
                     emit(own, AgentEvent::Subagent { id: text(&b["id"]), title: text(&input["description"]), model });
+                    emit(&text(&b["id"]), AgentEvent::Kind(text(&input["subagent_type"])));
                 }
             }
             emit(own, AgentEvent::Status(if m["stop_reason"] == "end_turn" { Status::Waiting } else { Status::Working }));
