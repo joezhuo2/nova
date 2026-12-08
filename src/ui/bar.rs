@@ -3745,6 +3745,7 @@ impl Shell {
         const FIELDS: [(&str, &str, &str); 3] =
             [("Description", "description", "When Claude should hand work to it"), ("Model", "model", "inherit, sonnet, opus, haiku or a model id"), ("Tools", "tools", "Read, Grep, Bash and so on; empty allows every tool")];
         const UNSET: [&str; 3] = ["", "inherit", "every tool"];
+        const ON_OFF: &Choices = &[("On", "true"), ("Off", "false")];
         const FOUND: usize = 6;
         const LOADING: usize = usize::MAX;
         const EDITING: usize = 100;
@@ -3777,10 +3778,13 @@ impl Shell {
             Some(Err(e)) => (None, Some(e.clone())),
             None => (None, None),
         };
-        let choices: [(&str, &[&str], &[(&str, &str)]); 3] = [
+        let choices: [(&str, &[&str], &[(&str, &str)]); 6] = [
             ("Model", &["model"], CLAUDE_MODELS),
             ("Effort", &["effortLevel"], &EFFORTS[..4]),
             ("Permission mode", &["permissions", "defaultMode"], JSON_MODES),
+            ("Sandbox for commands", &["sandbox", "enabled"], ON_OFF),
+            ("Sandboxed commands run without asking", &["sandbox", "autoAllowBashIfSandboxed"], ON_OFF),
+            ("Commands may leave the sandbox", &["sandbox", "allowUnsandboxedCommands"], ON_OFF),
         ];
         let switches = 3..choices.len();
         let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
@@ -4988,6 +4992,9 @@ mod tests {
         press(&mut ui, &mut shell, "Remove variable FOO=1");
         let saved = read();
         assert_eq!(saved, serde_json::json!({"hooks": {}, "permissions": {"allow": ["Bash(ls)"], "deny": ["Read(./.env)"], "defaultMode": "auto"}}));
+        press(&mut ui, &mut shell, "Sandbox for commands");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         press(&mut ui, &mut shell, "Add a hook");
         frame(&mut ui, &mut shell, vec![Key::Text("Stop = say done".into())]);
@@ -5001,6 +5008,7 @@ mod tests {
         let fields = ui.access.iter().any(|n| n.label == "Model of reviewer");
         let (saved, made) = (read(), std::fs::read_to_string(dir.join(".claude").join("agents").join("reviewer.md")));
         _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(saved["sandbox"], serde_json::json!({"enabled": true}), "a switch is saved as a JSON boolean");
         assert_eq!(saved["hooks"], serde_json::json!({"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}));
         assert!(made.is_ok_and(|text| text.contains("description: reviews a diff")) && fields, "a new subagent is written and opens for editing");
     }
