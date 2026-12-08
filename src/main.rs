@@ -821,6 +821,18 @@ impl State {
                             self.shell.notice = Some(format!("Could not stop the task: {}", reply["error"].as_str().unwrap_or("no reason given")));
                         }
                     }
+                    Some((agent, name, _)) if name == "remote" => {
+                        let url = reply["response"]["session_url"].as_str().map(String::from);
+                        (self.shell.notice_ok, self.shell.notice) = match (reply["subtype"] == "error", &url) {
+                            (true, _) => (false, Some(format!("Remote control did not start: {}", reply["error"].as_str().unwrap_or("no reason given")))),
+                            (_, Some(_)) => (true, Some("Remote control is on: open this chat in the Claude app, or paste the copied link".into())),
+                            (_, None) => (true, Some("Remote control is off".into())),
+                        };
+                        if reply["subtype"] != "error" {
+                            url.clone().map(Ui::copy);
+                            self.store.apply(&agent, AgentEvent::Remote(url));
+                        }
+                    }
                     Some((agent, name, args)) => {
                         let text = agents::slash::note(&name, &args, reply);
                         self.store.apply(&agent, AgentEvent::Text(Message { user: false, text, thinking: false, id: None, ..Default::default() }));
@@ -884,6 +896,7 @@ impl State {
                     Err(e) => format!("Could not export: {e}"),
                 });
             }
+            Some(Action::Remote(id)) => self.remote(&id),
             Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
             Some(Action::TaskOutput(agent, task)) => self.ask_task(agent, "task_output", task),
             Some(Action::StopTask(agent, task)) => self.ask_task(agent, "stop_task", task),
@@ -913,6 +926,16 @@ impl State {
             Some(Action::Minimize) => self.window.set_minimized(true),
             Some(Action::Maximize) => self.window.set_maximized(!self.window.is_maximized()),
             Some(Action::Close) => self.hide(),
+            None => {}
+        }
+    }
+
+    fn remote(&mut self, id: &str) {
+        let Some(a) = self.store.get(id) else { return };
+        let (on, title) = (a.remote.is_none(), a.title.clone());
+        match self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.remote(on, &title)) {
+            Some(Ok(request)) => _ = self.asked.insert((id.into(), request), (id.into(), "remote".into(), String::new())),
+            Some(Err(e)) => (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("Could not ask the agent: {e}"))),
             None => {}
         }
     }

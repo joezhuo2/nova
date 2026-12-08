@@ -180,6 +180,11 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             let count = |k: &str| line[k].as_u64().unwrap_or(0) as u32;
             emit(own, AgentEvent::Retry { attempt: count("attempt"), max: count("max_retries"), at: now + wait, error: text(&line["error"]) });
         }
+        ("system", "bridge_state") if line["state"] == "policy_disabled" || (line["state"] == "failed" && line["failure_kind"] == "terminal") => {
+            emit(own, AgentEvent::Remote(None));
+            let why = line["detail"].as_str().unwrap_or("the connection was lost");
+            emit(own, AgentEvent::Text(Message { user: false, text: format!("**Remote control stopped:** {why}"), thinking: false, id: None, ..Default::default() }));
+        }
         ("system", "stop_hook_summary") => emit(own, AgentEvent::Status(Status::Waiting)),
         ("system", "turn_duration") => {
             let duration_ms = line["durationMs"].as_u64().unwrap_or(0);

@@ -154,6 +154,10 @@ impl Driver {
         self.control(json!({"subtype": "get_usage", "skip_behaviors": true, "detached": true}))
     }
 
+    pub fn remote(&mut self, on: bool, name: &str) -> io::Result<String> {
+        self.ask(json!({"subtype": "remote_control", "enabled": on, "name": name}))
+    }
+
     pub fn interrupt(&mut self) -> io::Result<()> {
         self.control(json!({"subtype": "interrupt"}))
     }

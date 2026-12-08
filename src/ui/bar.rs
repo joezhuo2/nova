@@ -175,6 +175,7 @@ pub enum Action {
     Stop(String),
     Rewind(String, String, bool),
     Export(String, String),
+    Remote(String),
     ChooseFolder,
     AddDir,
     Slash(Option<String>, String, String),
@@ -1500,7 +1501,7 @@ impl Shell {
         action
     }
 
-    /// The card header's ⋯ menu: git, fix CI, terminal, Claude settings and export, each with its hotkey where it has one.
+    /// The card header's ⋯ menu: git, fix CI, terminal, Claude settings, remote control and export, each with its hotkey where it has one.
     fn card_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
         let (id, anchor, mut menu) = self.card_menu.take()?;
         let a = v.store.get(&id)?;
@@ -1518,6 +1519,15 @@ impl Shell {
         }
         items.push((format!("Terminal\tIn {place} · {}", self.config.key("terminal")), "terminal"));
         items.push((format!("Claude settings\tsettings.json for {place}"), "claude"));
+        if (v.live)(&id) {
+            match &a.remote {
+                Some(url) => {
+                    items.push((format!("Copy remote link\t{url}"), "link"));
+                    items.push(("Stop remote control\tThe chat stays here; the phone and claude.ai/code let go".into(), "remote"));
+                }
+                None => items.push(("Remote control\tContinue this chat from your phone or claude.ai/code".into(), "remote")),
+            }
+        }
         if self.transcripts.get(&id).is_some_and(|t| t.0) {
             items.push((format!("Export transcript\tMarkdown in Downloads · {}", self.config.key("export")), "export"));
         }
@@ -1538,6 +1548,11 @@ impl Shell {
                         }
                     }
                     "claude" => self.claude_for = Some(a.folder.clone()),
+                    "remote" => action = Some(Action::Remote(id.clone())),
+                    "link" => {
+                        Ui::copy(a.remote.clone().unwrap_or_default());
+                        (self.notice_ok, self.notice) = (true, Some("Copied the remote control link".into()));
+                    }
                     _ => action = Some(Action::Export(id.clone(), a.title.clone())),
                 }
             }

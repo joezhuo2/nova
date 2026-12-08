@@ -159,6 +159,7 @@ pub enum AgentEvent {
     TurnEnd { duration_ms: u64, windows: Vec<(String, u64)>, error: bool },
     Exited,
     Usage(Usage),
+    Remote(Option<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -189,6 +190,7 @@ pub struct Agent {
     pub retry: Option<(u32, u32, u64, String)>,
     pub pending_permission: Option<Permission>,
     pub error: Option<String>,
+    pub remote: Option<String>,
     last_message: String,
 }
 
@@ -221,6 +223,7 @@ impl Agent {
             retry: None,
             pending_permission: None,
             error: None,
+            remote: None,
             last_message: String::new(),
         }
     }
@@ -322,6 +325,7 @@ impl Agent {
                 self.set_status(if waiting { Status::NeedsPermission } else { Status::Working });
             }
             AgentEvent::Limited(until) => self.limited_until = until,
+            AgentEvent::Remote(url) => self.remote = url,
             AgentEvent::Retry { attempt, max, at, error } => self.retry = Some((attempt, max, at, error)),
             AgentEvent::TurnEnd { duration_ms, windows, error } => {
                 self.messages.iter_mut().for_each(|m| m.live = false);
@@ -351,6 +355,7 @@ impl Agent {
             AgentEvent::Exited => {
                 self.messages.iter_mut().for_each(|m| m.live = false);
                 self.tasks.clear();
+                self.remote = None;
                 let busy = matches!(self.status, Status::Working | Status::NeedsPermission);
                 self.pending_permission = None;
                 self.set_status(if busy { Status::Error } else { Status::Done });
@@ -464,6 +469,8 @@ impl Store {
                 let early = Permission { request_id: String::new(), tool: "AskUserQuestion".into(), description: String::new(), input: b["input"].clone(), tool_use: b["id"].as_str().unwrap_or_default().into() };
                 self.apply(id, AgentEvent::Permission(Some(early)));
             }
+        } else if line["type"] == "control_cancel_request" && pending.is_some_and(|p| line["request_id"] == p.request_id.as_str()) {
+            self.apply(id, AgentEvent::Permission(None));
         } else if line["type"] == "user" && pending.is_some_and(|p| p.request_id.is_empty() && blocks.iter().any(|b| b["tool_use_id"] == p.tool_use.as_str())) {
             self.apply(id, AgentEvent::Permission(None));
         }
@@ -645,5 +652,27 @@ mod tests {
         store.apply("a", AgentEvent::Status(Status::Waiting));
         store.apply("a", AgentEvent::Exited);
         assert_eq!(store.get("a").unwrap().status, Status::Done);
+    }
+
+    #[test]
+    fn remote_control_follows_the_stream() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: ".".into(), model: "m".into(), mode: "auto".into() });
+        let ask = Permission { request_id: "r1".into(), tool: "Bash".into(), description: String::new(), input: Value::Null, tool_use: "t".into() };
+        store.apply("a", AgentEvent::Permission(Some(ask)));
+        store.apply_live("a", &serde_json::json!({"type": "control_cancel_request", "request_id": "other"}));
+        assert!(store.get("a").unwrap().pending_permission.is_some(), "another request's cancel leaves the card");
+        store.apply_live("a", &serde_json::json!({"type": "control_cancel_request", "request_id": "r1"}));
+        assert!(store.get("a").unwrap().pending_permission.is_none(), "a request answered on the phone clears the card");
+
+        store.apply("a", AgentEvent::Remote(Some("https://claude.ai/code/session_1".into())));
+        store.apply_live("a", &serde_json::json!({"type": "system", "subtype": "bridge_state", "state": "failed", "failure_kind": "transient"}));
+        assert!(store.get("a").unwrap().remote.is_some(), "a dropped connection that retries stays on");
+        store.apply_live("a", &serde_json::json!({"type": "system", "subtype": "bridge_state", "state": "failed", "failure_kind": "terminal", "detail": "signed out"}));
+        let a = store.get("a").unwrap();
+        assert!(a.remote.is_none() && a.messages.back().is_some_and(|m| m.text.contains("signed out")));
+        store.apply("a", AgentEvent::Remote(Some("u".into())));
+        store.apply("a", AgentEvent::Exited);
+        assert!(store.get("a").unwrap().remote.is_none(), "a session that ended is no longer remote");
     }
 }
