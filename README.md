@@ -71,6 +71,8 @@ Get the latest installer from
 - **Grouping**: a subagent is a thinner strand branching off its parent.
   Strands from the same project folder cluster together under a faint label.
 - **Lifetime**: a finished strand dims and fades away after about 10 minutes.
+  Settings > General sets the time, or never, and can limit how many strands
+  the scene shows.
 - **Nucleus**: pulses with total activity, shifts toward red as the 5h limit
   fills, and flares when you launch an agent.
 - **Cursor**: stars lens around it, and strands bend away from it.
@@ -79,12 +81,23 @@ Get the latest installer from
 
 ### Launch agents
 
-- Click the nucleus to open the prompt bar, then press Enter to launch. Press
-  `/` to open it with slash command and skill autocomplete.
+- Click the nucleus or start typing to open the prompt bar, then press Enter
+  to launch. Press `/` to open it with the slash menu: skills, plugins and
+  built-in commands, each with its description.
 - The bottom bar sets folder, model, effort and permission mode (Auto, Manual,
-  Accept Edits or Plan).
+  Accept Edits or Plan). `Alt+F`, `Alt+M`, `Alt+E` and `Alt+P` cycle them.
+  While the chat of a running agent is open, the last three change that agent.
 - Pick a folder with the native folder dialog or the recent list. With no
   folder, the agent runs in its own scratch directory.
+- In the message box, `@` picks a file, `!` runs a shell command and sends its
+  output, and `#` adds a line to the folder's `CLAUDE.md`. `Ctrl+R` searches
+  earlier prompts.
+- Settings > New agents sets how agents start: a git worktree per session,
+  fast mode, the 1M context window on Sonnet, Thinking lines, extra folders
+  they can use, and environment variables in `env.txt`.
+- Settings > Accounts keeps Claude logins, API keys (stored in Windows
+  Credential Manager) and Bedrock and Vertex profiles. New agents use the
+  account you pick. A sign-in button shows on the bar when you are signed out.
 - Settings > Providers turns on Codex, opencode, Kiro, GitHub Copilot, Gemini
   and Qwen. Each runs through its own CLI and sign-in, and its models join the
   model list, where you can rename and reorder them and switch each one on or
@@ -92,27 +105,51 @@ Get the latest installer from
   A provider whose CLI is missing has a Download button, and Settings >
   Accounts has a sign-in row for each provider CLI that is installed.
 
+> [!NOTE]
+> Effort, the usage rings, `/context`, rewind and Remote control work with
+> Claude only, and another provider's chats are not listed again after Nova
+> restarts.
+
 ### Inspect and talk
 
 - Hover a strand for its card: model, effort, folder, status, context, tokens,
   duration, files changed with lines added and removed, and the latest message.
-- Permission requests appear on the card with Allow and Deny.
-- Click a strand to send that agent a message. Expand the bar for Messages,
-  Tool calls and Files.
+- Permission requests appear on the card with Allow and Deny, with the command
+  or path on its own line.
+- Click a strand to send that agent a message. Expand the chat for its tabs:
+  Messages, Tool calls, Files, Diff and Terminal.
 - A reply appears as Claude writes it. Rest the cursor on a message to see how
-  long ago it was sent.
-- Settings > Launch has Thinking lines, which shows a summary of an agent's
-  thinking in its chat.
+  long ago it was sent, and to copy it.
+- `Enter` on a working agent steers it at once, `Ctrl+Enter` queues the
+  message until it is idle, and `Esc` stops the turn.
+- Plans and questions appear as cards in the chat: approve a plan or keep
+  planning with feedback, and answer questions with options or your own text.
+- To-do lists and tasks show as a live checklist. Thinking folds to one line;
+  click it to read it.
+- **Rewind**: hover a message you sent to fork the chat from before it, with
+  or without restoring the files changed since.
+- **Diff tab**: every edit as a unified or side-by-side diff, for the session,
+  the working tree, a branch or a commit. A pending edit opens there with
+  Accept and Reject on each hunk, and Allow sends only the accepted ones.
+  Click a line to comment on it, then send the comments to the agent.
+- **Terminal tab**: a PowerShell in the agent's folder.
+- A chat's ⋯ menu has git (branch, pull request and CI status; commit, new
+  branch, open a PR; send failing CI to the agent), the terminal, Claude
+  settings and transcript export to Markdown in Downloads.
 - **Remote control** in a chat's ⋯ menu lets you continue the chat from the
   Claude app or claude.ai/code. The link is copied when it turns on. `Alt+R`
   turns it on or off for the open chat.
+- Nova answers `/context`, `/status`, `/cost`, `/mcp` and other slash commands
+  itself. A chat also shows the output of your `statusLine` command beside
+  its stats.
 - Agent messages are drawn from their Markdown: headings, bold, italic, lists,
   tables and inline code. A code block gets its own card with a copy button.
   LaTeX maths is shown as one line of Unicode, so `\frac{a}{b}` reads `a/b`.
 - Pin a chat with its pin button or `Ctrl+P` to keep it open while you open
   others. Drag a chat by its title, and drag its edges to resize it; dragging
   the top or bottom edge of a collapsed chat opens its history. Click a chat
-  to type in it, and press `Esc` to close it.
+  to type in it, and press `Esc` to close it. An unsent draft comes back when
+  the chat reopens.
 - Rest the cursor on the status icon, the pin or the chevron of a chat for a
   tooltip.
 - A collapsed chat shows one line for the current step. Settings > General
@@ -121,15 +158,18 @@ Get the latest installer from
 - Drop files on the window, or paste copied files or a screenshot with
   `Ctrl+V`, to put their paths in the message box. While you hold files over
   the window, a dashed box marks the chat they will land in; with no chat
-  open, the prompt bar opens for them. A pasted image is saved as a PNG first.
+  open, the prompt bar opens for them. A pasted image is saved as a PNG first
+  and shows as a thumbnail above the message box.
 - In the message box, `Shift+Enter` starts a new line and continues a `- ` or
   `* ` list. `Up` in an empty box brings back your last prompt, also after a
   restart. Double-click a word in a card to select it, and keep dragging to
   select word by word.
-- The session list (`Ctrl+B`) closes when you click elsewhere. Pin it to keep
-  it open, and rest the cursor on a session for its status, model and folder.
-  Like a chat, it moves by its header, resizes from its edges and folds with
-  its chevron.
+- The session list (`Ctrl+B`) searches and sorts every session. It closes when
+  you click elsewhere. Pin it to keep it open, and rest the cursor on a
+  session for its status, model and folder. Like a chat, it moves by its
+  header, resizes from its edges and folds with its chevron.
+- **Background tasks** (`Ctrl+J`) lists each agent's running tasks, with their
+  live output and a button to stop them.
 
 ### External sessions
 
@@ -145,36 +185,53 @@ Get the latest installer from
 
 - Windows toast and taskbar flash for `needs permission` and `finished`. Click
   a toast to focus that strand.
-- Untick **Notifications** in the tray menu to turn them off.
+- Turn off **Notifications** in Settings > General to stop them.
+
+### Settings
+
+- The gear on the bottom bar, or `Ctrl+,`, opens Settings. Its search field
+  (`Ctrl+F`) filters the rows of every tab.
+- **General**:
+  - **Reduce motion** holds the strands still and drops the decorative
+    animation. It follows the Windows animation setting until you change it.
+  - **Adaptive frame rate** draws at 60 fps while agents work and 15 fps while
+    nothing moves. Turn it off to always draw at the display rate.
+  - **Notifications** shows a toast and flashes the taskbar when an agent
+    needs permission or finishes. **Alert sound** plays the Windows sound
+    with each toast.
+  - **Hover tooltips** shows the card when you point at a strand (`Alt+H`).
+  - **Empty scene hint**, **Cursor trail**, **Auto update** and **Launch at
+    login**, which starts Nova in the tray when you sign in to Windows.
+  - The fade time of finished strands, the most strands in the scene, the
+    current step line, and a strand colour for each model.
+- **Hotkeys**: click a row and press new keys to rebind it. The `[hotkeys]`
+  table in `config.toml` can set them too.
+- The `{}` button on the bar opens **Claude settings**, which edits
+  `settings.json` at user, project and local level: model, effort, permission
+  mode, allow, ask and deny rules, and environment variables.
 
 ### Usage and tray
 
-- The bottom bar shows the 5h and 7d usage with time to reset. Each turns
-  frost blue past 60%, pale orange past 75% and red past 90%.
+- The bottom bar shows usage as two rings, the 5-hour window inside and the
+  week outside. Each turns yellow past 60%, pale orange past 75% and red past
+  90%. Hover them for every limit with its time to reset, Fable usage and
+  credits.
 - Close hides Nova to the tray, and agents keep running. Quit asks first if
   agents are running.
 - Opening Nova again while it runs shows the window that is already open.
 - `Ctrl+Alt+N` shows or hides Nova from anywhere in Windows.
-- Right-click the tray icon to update Nova:
-  - **Up to date** checks GitHub for a new release. **Update found** downloads
-    the installer, closes Nova and installs it.
-  - **Auto update** checks for a new release each time Nova starts.
-  - **Launch at login** starts Nova in the tray when you sign in to Windows.
-- The tray menu also has five ticked settings:
-  - **Reduce motion** holds the strands still and drops the decorative
-    animation. It follows the Windows animation setting until you change it.
-  - **Adaptive frame rate** draws at 60 fps while agents work and 15 fps while
-    nothing moves. Untick it to always draw at the display rate.
-  - **Notifications** shows a toast and flashes the taskbar when an agent
-    needs permission or finishes.
-  - **Alert sound** plays the Windows sound with each toast.
-  - **Hover tooltips** shows the card when you point at a strand.
+- Right-click the tray icon for Show, the update item and Quit. **Up to
+  date** checks GitHub for a new release. **Update found** downloads the
+  installer, closes Nova and installs it. A download button also shows beside
+  the gear when an update is found.
 - Nova follows the Windows text size and contrast theme settings.
 
 > [!TIP]
 > Usage numbers refresh while an agent launched from Nova is running.
 
 ## Controls and shortcuts
+
+Every shortcut with a row in Settings > Hotkeys can be changed there.
 
 | Action | Input |
 |---|---|
@@ -183,17 +240,23 @@ Get the latest installer from
 | Open prompt bar | Click the nucleus, start typing, or `/` |
 | Open a strand | Click it, or Tab to select and Enter |
 | Cycle strands | `Tab` and `Shift+Tab` |
+| Reach the bottom bar | `F6`, then arrows or `Tab` |
 | Expand the bar | Chevron, or `Tab` |
 | Messages, Tool calls, Files, Diff, Terminal | `Ctrl+1` to `Ctrl+5` |
 | Next or previous tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
 | Send | `Enter` |
+| Queue a message until the agent is idle | `Ctrl+Enter` |
+| Search earlier prompts | `Ctrl+R` |
 | Pin or unpin the chat | `Ctrl+P` |
 | Close the chat | `Esc`, or click outside it unless it is pinned |
 | Allow a permission | `Ctrl+Y` |
 | Deny a permission | `Ctrl+N` |
-| Stop a working agent | `Ctrl+.` |
+| Stop a working agent | `Ctrl+.`, or `Esc` in its chat |
 | Export the chat's transcript | `Ctrl+E` |
 | Remote control on or off | `Alt+R` |
+| Next model, effort, permission mode | `Alt+M`, `Alt+E`, `Alt+P` |
+| Next recent folder | `Alt+F` |
+| Hover tooltips on or off | `Alt+H` |
 | Session list | `Ctrl+B` |
 | Background tasks | `Ctrl+J` |
 | Settings | `Ctrl+,` |
