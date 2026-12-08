@@ -58,6 +58,7 @@ pub struct Config {
     pub hotkeys: BTreeMap<String, String>,
     pub strand_colors: BTreeMap<String, u32>,
     pub worktree: bool,
+    pub thinking: bool,
     pub fast_mode: bool,
     pub wide_context: bool,
     pub add_dirs: Vec<PathBuf>,
@@ -94,6 +95,7 @@ impl Default for Config {
             hotkeys: BTreeMap::new(),
             strand_colors: BTreeMap::new(),
             worktree: false,
+            thinking: false,
             fast_mode: false,
             wide_context: true,
             add_dirs: Vec::new(),
@@ -130,6 +132,7 @@ fn parse(text: &str) -> Config {
     c.window = numbers.and_then(|n| n.try_into().ok());
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
     (c.worktree, c.fast_mode, c.wide_context) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true));
+    c.thinking = flag("thinking", false);
     if let Some(list) = t.get("add_dirs").and_then(Value::as_array) {
         c.add_dirs = list.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
     }
@@ -183,6 +186,7 @@ fn render(c: &Config) -> String {
     }
     t.insert("maximized".into(), Value::Boolean(c.maximized));
     t.insert("worktree".into(), Value::Boolean(c.worktree));
+    t.insert("thinking".into(), Value::Boolean(c.thinking));
     t.insert("fast_mode".into(), Value::Boolean(c.fast_mode));
     t.insert("wide_context".into(), Value::Boolean(c.wide_context));
     t.insert("add_dirs".into(), Value::Array(c.add_dirs.iter().map(path).collect()));
@@ -246,6 +250,9 @@ impl Config {
         }
         if self.fast_mode {
             args.extend(["--settings".to_string(), r#"{"fastMode":true}"#.to_string()]);
+        }
+        if self.thinking {
+            args.extend(["--thinking-display".to_string(), "summarized".to_string()]);
         }
         if self.worktree && fresh_in.is_some_and(|f| f.join(".git").exists()) {
             args.push("--worktree".into());
@@ -414,6 +421,8 @@ mod tests {
         let c = parse(&render(&c));
         assert_eq!(c.launch_args(None), ["--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#]);
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");
+        let shown = Config { thinking: true, ..Config::default() };
+        assert_eq!(parse(&render(&shown)).launch_args(None), ["--thinking-display", "summarized"]);
         assert_eq!(env_vars("# note
 FOO=1
  BAR = \"two words\" 

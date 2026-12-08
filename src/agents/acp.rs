@@ -130,6 +130,7 @@ struct Session<F, W> {
     turns: u32,
     prompt_rpc: Value,
     turn_id: String,
+    thoughts: bool,
 }
 
 fn text(v: &Value) -> String {
@@ -167,6 +168,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             turns: 0,
             prompt_rpc: Value::Null,
             turn_id: String::new(),
+            thoughts: true,
         }
     }
 
@@ -450,7 +452,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                     self.line(json!({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": more}}}));
                 }
             }
-            "agent_thought_chunk" => self.thought.push_str(u["content"]["text"].as_str().unwrap_or_default()),
+            "agent_thought_chunk" if self.thoughts => self.thought.push_str(u["content"]["text"].as_str().unwrap_or_default()),
             "tool_call" | "tool_call_update" => self.tool(u),
             "plan" => {
                 let todo = |e: &Value| json!({"content": e["content"], "activeForm": e["content"], "status": e["status"]});
@@ -547,7 +549,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
     }
 }
 
-pub fn spawn(p: &'static Provider, id: &str, folder: &Path, model: &str, mode: &str, resume: Option<&str>, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
+pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), resume: Option<&str>, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
     let exe = find(p.cmd).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} is not installed", p.cmd)))?;
     let mut child = hidden(Command::new(exe).args(p.args).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).spawn()?;
     let (out, stdout) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
@@ -563,6 +565,7 @@ pub fn spawn(p: &'static Provider, id: &str, folder: &Path, model: &str, mode: &
     });
     let resume = resume.and_then(|from| SESSIONS.lock().unwrap().get_or_insert_default().get(from).cloned());
     let mut s = Session::new(p, id, out, emit, folder, model, mode, resume);
+    s.thoughts = thoughts;
     std::thread::spawn(move || {
         s.start();
         for msg in rx {

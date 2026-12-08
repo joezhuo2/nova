@@ -84,7 +84,8 @@ impl Driver {
         let id = in_place.clone().unwrap_or_else(uuid);
         if let Some((p, model)) = launch.model.as_deref().and_then(acp::provider) {
             let mode = launch.mode.as_deref().unwrap_or_default();
-            let (child, acp) = acp::spawn(p, &id, &launch.folder, model, mode, launch.resume.as_deref(), on_line)?;
+            let thoughts = launch.args.iter().any(|a| a == "--thinking-display");
+            let (child, acp) = acp::spawn(p, &id, &launch.folder, (model, mode, thoughts), launch.resume.as_deref(), on_line)?;
             return Ok(Driver { id, child, stdin: None, acp: Some(acp), requests: 0 });
         }
         let mut cmd = Command::new("claude");

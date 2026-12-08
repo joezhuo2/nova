@@ -73,7 +73,8 @@ const TOGGLES: [(&str, TrayEvent); 9] = [
     ("Auto update", TrayEvent::AutoUpdate),
     ("Launch at login", TrayEvent::Login),
 ];
-const LAUNCH: [(&str, &str); 3] = [
+const LAUNCH: [(&str, &str); 4] = [
+    ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("Fast mode", "New agents start with fast mode on"),
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
@@ -3252,7 +3253,7 @@ impl Shell {
                 }
                 if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let c = &self.config;
-                    let on = [c.worktree, c.fast_mode, c.wide_context][k];
+                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -3265,8 +3266,9 @@ impl Shell {
                     if picked {
                         let c = &mut self.config;
                         match k {
-                            0 => c.worktree ^= true,
-                            1 => c.fast_mode ^= true,
+                            0 => c.thinking ^= true,
+                            1 => c.worktree ^= true,
+                            2 => c.fast_mode ^= true,
                             _ => c.wide_context ^= true,
                         }
                         c.save();
@@ -4433,7 +4435,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:0", "launch:3", "hotkey:folder"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:4", "hotkey:folder"], "rows from New agents then Hotkeys, by label or tip, any case");
         frame(&mut ui, &mut shell, vec![Key::Text("zzz".into())]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!ui.access.iter().any(|a| a.key.starts_with("launch:") || a.key.starts_with("hotkey:")), "nothing matches");
@@ -4464,9 +4466,9 @@ mod tests {
         assert!(shell.config.hotkeys.is_empty(), "Ctrl+3 opens Hotkeys, where restore sits at the end");
         click(&mut ui, &mut shell, "settings-tab:New agents");
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        assert!(click(&mut ui, &mut shell, "launch:1").is_none());
+        assert!(click(&mut ui, &mut shell, "launch:2").is_none());
         assert!(shell.config.fast_mode, "launch options flip in the config");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:3"), Some(Action::AddDir)));
+        assert!(matches!(click(&mut ui, &mut shell, "launch:4"), Some(Action::AddDir)));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+4 opens Accounts with the default first");
