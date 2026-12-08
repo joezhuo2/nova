@@ -401,7 +401,7 @@ impl Ui {
 
     fn rich(&mut self, seed: (TextKey, usize), runs: &[(String, Style)], size: f32, wrap: f32) -> (TextKey, Vec2) {
         // glyph colours do not fade with the card, so a fading card draws its links plain
-        let tinted = self.alpha >= 1.0 && runs.iter().any(|r| r.1.link > 0);
+        let tinted = self.alpha >= 0.99 && runs.iter().any(|r| r.1.link > 0);
         let mut hasher = DefaultHasher::new();
         (seed, (size * 16.0) as u32, wrap as u32, tinted).hash(&mut hasher);
         let key = hasher.finish();
@@ -420,7 +420,7 @@ impl Ui {
 
     fn code(&mut self, text: &str, lang: &str, size: f32, wrap: f32) -> (TextKey, Vec2) {
         // glyph colours do not fade with the card, so a fading card draws its code plain
-        if self.alpha < 1.0 {
+        if self.alpha < 0.99 {
             return self.cached(text, size, Font::Mono, wrap);
         }
         let mut hasher = DefaultHasher::new();

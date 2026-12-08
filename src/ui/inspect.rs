@@ -854,7 +854,8 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
             let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
             ui.describe(format!("row:{i}"), accesskit::Role::ListItem, said, row);
             if mark.is_some_and(|m| m.0 == i) {
-                ui.fill(Rect { x: card.x, w: card.w, ..row }, 0.0, super::SELECTED);
+                let lift = ui.px(4.0);
+                ui.fill(Rect::new(view.x - lift, y - lift, view.w + lift * 2.0, h - gap + lift * 2.0).intersect(&card), ui.px(6.0), [0.35, 0.55, 1.0, 0.09]);
             }
             if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && m.at > 0) {
                 ui.hint(row, &format!("{} ago", ago(now.saturating_sub(m.at))));
