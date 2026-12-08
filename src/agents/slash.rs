@@ -19,7 +19,7 @@ pub const NATIVE: [(&str, &str); 19] = [
     ("export", "Save the transcript to Downloads"),
     ("rename", "Name this session: /rename NEW NAME"),
     ("schedule", "Start a new agent on a timer: /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT"),
-    ("login", "Sign in to Claude in a terminal"),
+    ("login", "Sign in to Claude in the Setup card"),
     ("doctor", "Check the Claude Code install in a terminal"),
 ];
 
@@ -99,10 +99,6 @@ pub fn mcp_login(name: &str, folder: Option<&std::path::Path>, env: &[(String, S
 fn said(screen: &str) -> String {
     let why = screen.lines().rev().find_map(|l| l.find("Couldn't").map(|i| l[i..].to_string()));
     why.or_else(|| screen.lines().last().map(str::to_string)).unwrap_or_else(|| "The sign-in failed".into())
-}
-
-pub fn signed_in(env: &[(String, String)]) -> bool {
-    auth_status(env).is_some_and(|s| s["loggedIn"] == true)
 }
 
 /// A chat note from the answer to the request for `name`.

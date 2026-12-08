@@ -40,7 +40,7 @@ pub fn busy() -> bool {
     matches!(state(), State::Checking | State::Downloading(_))
 }
 
-fn numbers(version: &str) -> Vec<u32> {
+pub fn numbers(version: &str) -> Vec<u32> {
     version.trim_start_matches('v').split('.').map(|n| n.parse().unwrap_or(0)).collect()
 }
 

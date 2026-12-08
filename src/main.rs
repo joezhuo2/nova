@@ -6,6 +6,7 @@ mod config;
 mod platform;
 mod schedule;
 mod scene;
+mod setup;
 mod splash;
 mod term;
 mod ui;
@@ -189,7 +190,6 @@ struct State {
     asked: HashMap<(String, String), (String, String, String)>,
     early: Vec<(String, String, Value)>,
     restarts: Vec<String>,
-    login: Option<Receiver<bool>>,
     rewound: Option<Receiver<Result<(), String>>>,
     lines: (Sender<Line>, Receiver<Line>),
     proxy: EventLoopProxy<UserEvent>,
@@ -449,6 +449,11 @@ impl State {
                 let id = driver.id.clone();
                 self.drivers.push(driver);
                 Some((id, uuid))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && launch.model.as_deref().and_then(agents::acp::provider).is_none() => {
+                self.shell.open_setup(&mut self.ui);
+                (self.shell.notice_ok, self.shell.notice) = (false, Some("Claude Code is not installed: install it in the Setup card".into()));
+                None
             }
             Err(e) => {
                 self.shell.notice = Some(format!("Could not start the agent: {e}"));
@@ -941,10 +946,9 @@ impl State {
                 Err(e) => (false, Some(e)),
             };
         }
-        if let Some(signed_in) = self.login.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.login = None;
-            self.store.signed_out &= !signed_in;
-            (self.shell.notice_ok, self.shell.notice) = (signed_in, Some(if signed_in { "Signed in to Claude" } else { "Sign-in did not finish" }.into()));
+        if std::mem::take(&mut setup::lock(&self.shell.setup).signed) {
+            self.store.signed_out = false;
+            (self.shell.notice_ok, self.shell.notice) = (true, Some("Signed in to Claude".into()));
         }
         if self.store.usage != before && !self.demo {
             if let (Some(path), Some(u)) = (usage_path(), &self.store.usage) {
@@ -1160,19 +1164,8 @@ impl State {
                 None => notice(&mut self.shell, false, "Open a chat to export it".into()),
             },
             "login" => {
-                let env = self.shell.config.agent_env();
-                let mut cmd = std::process::Command::new("cmd");
-                cmd.args(["/C", "claude auth login"]).current_dir(&folder).envs(env.iter().map(|(k, v)| (k, v)));
-                #[cfg(windows)]
-                std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x10); // CREATE_NEW_CONSOLE
-                match cmd.spawn() {
-                    Ok(mut child) => {
-                        let (tx, rx) = channel();
-                        self.login = Some(rx);
-                        std::thread::spawn(move || _ = tx.send(child.wait().is_ok_and(|s| s.success()) && agents::slash::signed_in(&env)));
-                    }
-                    Err(e) => notice(&mut self.shell, false, format!("Could not open a terminal: {e}")),
-                }
+                self.shell.open_setup(&mut self.ui);
+                self.shell.setup_job(setup::Job::SignIn);
             }
             "doctor" => {
                 let started = std::process::Command::new("cmd").args(["/C", "start", "", "cmd", "/K", "claude doctor"]).current_dir(&folder).spawn();
@@ -1357,6 +1350,7 @@ impl State {
                 self.ui.input.mods = m;
             }
             "dump" => self.ui.access.iter().for_each(|a| eprintln!("{}\t{}\t{},{},{},{}", a.key, a.label, a.rect.x, a.rect.y, a.rect.w, a.rect.h)),
+            "setup" => self.shell.demo_setup(&mut self.ui, arg),
             "hoverfile" => self.dropping = true,
             "leavefile" => {
                 self.dropping = false;
@@ -1600,7 +1594,6 @@ impl ApplicationHandler<UserEvent> for App {
             asked: HashMap::new(),
             early: Vec::new(),
             restarts: Vec::new(),
-            login: None,
             rewound: None,
             lines: channel(),
             proxy: self.proxy.clone(),
@@ -1643,6 +1636,7 @@ impl ApplicationHandler<UserEvent> for App {
                     update::check(false);
                 }
             }
+            s.shell.check_cli();
             s.run_schedules(s.shell.config.catch_up);
             s.apply_settings();
             for p in agents::acp::PROVIDERS.iter().filter(|p| !s.demo && s.shell.config.providers.iter().any(|x| x == p.id)) {

@@ -45,6 +45,8 @@ const CLOCK: &str = "\u{E823}";
 const LOGIN: &str = "\u{E77B}";
 const MORE: &str = "\u{E712}";
 const PLUG: &str = "\u{E71B}";
+const RING: &str = "\u{EA3A}";
+const DOT: &str = "\u{EA3B}";
 const CLAUDE_CONNECTORS: &str = "https://claude.ai/customize/connectors";
 const REGISTRY: &str = "https://registry.modelcontextprotocol.io/v0/servers?limit=20&version=latest&search=";
 /// Remote servers whose URL and add command were checked against their own docs: name, what it reaches, URL, extra flags, a page to open instead of adding.
@@ -314,6 +316,8 @@ pub struct Shell {
     config_dir: Option<PathBuf>,
     prompted: Arc<Mutex<Option<Result<Option<String>, String>>>>,
     connectors: Arc<Mutex<Connectors>>,
+    pub setup: crate::setup::Hub,
+    setup_auto: bool,
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -396,6 +400,7 @@ struct Panel {
     tasks: bool,
     schedules: bool,
     connectors: bool,
+    setup: bool,
     task: Option<(String, String)>,
     diff_file: Option<String>,
     tree_scroll: Scroll,
@@ -421,7 +426,7 @@ struct Panel {
 
 impl Panel {
     fn card(&self) -> bool {
-        self.settings || self.tasks || self.schedules || self.claude || self.connectors
+        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup
     }
 }
 
@@ -944,6 +949,8 @@ impl Shell {
             config_dir: None,
             prompted: Arc::default(),
             connectors: Arc::default(),
+            setup: Arc::default(),
+            setup_auto: true,
         }
     }
 
@@ -1004,7 +1011,7 @@ impl Shell {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
-        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.claude && p.claude && p.folder == new.folder);
+        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup) || (new.claude && p.claude && p.folder == new.folder);
         match self.panels.iter().position(same) {
             Some(i) => {
                 let top = self.panels.remove(i);
@@ -1152,6 +1159,39 @@ impl Shell {
             }
         }
         self.mcp_job(folder, None, |_| Ok(()));
+    }
+
+    pub fn toggle_setup(&mut self, ui: &mut Ui) {
+        if let Some(p) = self.panels.last_mut().filter(|p| p.setup && self.open) {
+            (p.closing, self.open) = (true, false);
+        } else {
+            self.open_setup(ui);
+        }
+    }
+
+    pub fn open_setup(&mut self, ui: &mut Ui) {
+        self.setup_auto = false;
+        self.focus_on(ui, "", Panel { setup: true, ..Panel::default() });
+    }
+
+    pub fn check_cli(&mut self) {
+        if self.repos.demo.is_none() {
+            crate::setup::check(&self.setup, self.config.agent_env());
+        }
+    }
+
+    pub fn setup_job(&mut self, job: crate::setup::Job) {
+        if self.repos.demo.is_some() {
+            return (self.notice_ok, self.notice) = (true, Some("The demo changes nothing".into()));
+        }
+        crate::setup::start(&self.setup, job, self.config.agent_env());
+    }
+
+    pub fn demo_setup(&mut self, ui: &mut Ui, name: &str) {
+        if let Some(s) = crate::setup::demo(name).filter(|_| self.repos.demo.is_some()) {
+            *crate::setup::lock(&self.setup) = s;
+            self.open_setup(ui);
+        }
     }
 
     /// Runs `job` with the agent environment on a thread, then lists the servers again; `task` is the row's name, what it shows meanwhile and the notice once done.
@@ -1442,6 +1482,16 @@ impl Shell {
             action = self.sessions.did.take().map(|(id, name)| name.map_or(Action::Delete(id.clone()), |name| Action::Rename(id.clone(), name))).or(action);
             if self.sessions.pull != Vec2::ZERO {
                 self.resize = self.sessions.pull;
+            }
+        }
+        if self.setup_auto && self.panels.iter().all(|p| p.closing) {
+            let s = crate::setup::lock(&self.setup);
+            let (checked, step) = (s.checked, s.step());
+            drop(s);
+            match (checked, step) {
+                (false, _) => {}
+                (true, 2) => self.setup_auto = false,
+                _ => self.open_setup(ui),
             }
         }
         let tasks = v.store.agents.iter().map(|a| a.tasks.len()).sum();
@@ -1927,6 +1977,175 @@ impl Shell {
         if let Some(i) = removed {
             self.config.schedules.remove(i);
             self.config.save();
+        }
+    }
+
+    fn setup_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
+        use crate::setup::{self, Job};
+        #[derive(Clone, Copy, PartialEq)]
+        enum Do {
+            Run(Job),
+            Check,
+            Open,
+            Paste,
+        }
+        #[derive(Default)]
+        struct Row {
+            key: String,
+            icon: Option<(&'static str, [u8; 4])>,
+            text: String,
+            side: String,
+            tone: [u8; 4],
+            mono: bool,
+            chip: Option<(&'static str, Do, &'static str)>,
+        }
+        let (size, small, row, lh) = (ui.px(13.0), ui.px(12.0), ui.px(32.0), ui.px(18.0));
+        ui.fill(area, ui.px(8.0), super::BUBBLE);
+        let pad = ui.px(8.0);
+        let view = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
+        let demo = self.repos.demo.is_some();
+        let s = setup::lock(&self.setup).clone();
+        let step = s.step();
+        let line = |key: &str, text: &str, tone: [u8; 4], chip: Option<(&'static str, Do, &'static str)>| Row { key: key.into(), text: text.into(), tone, chip, ..Row::default() };
+        let mut rows: Vec<Row> = ["Install Claude Code", "Sign in", "Done"]
+            .iter()
+            .enumerate()
+            .map(|(i, title)| {
+                let (icon, tone, state) = match () {
+                    _ if !s.checked => (RING, DIM, "waiting"),
+                    _ if s.job.is_some_and(|j| j as usize == i) => (inspect::status_icon(crate::agents::Status::Working), super::YOU, "running"),
+                    _ if s.failed.as_ref().is_some_and(|f| f.0 as usize == i) => (inspect::status_icon(crate::agents::Status::Error), RED, "failed"),
+                    _ if i < step || step == 2 => (inspect::status_icon(crate::agents::Status::Done), super::ADDED, "done"),
+                    _ if i == step => (DOT, super::YOU, "current"),
+                    _ => (RING, DIM, "waiting"),
+                };
+                let side = [s.version.as_ref().map(|v| format!("Claude CLI {v}")), s.account.clone().filter(|_| s.signed_in), None][i].clone().unwrap_or_default();
+                Row { key: format!("setup-step:{i}:{state}"), icon: Some((icon, tone)), text: title.to_string(), side, tone: if state == "waiting" { DIM } else { TEXT }, ..Row::default() }
+            })
+            .collect();
+        let out = |n: usize| s.lines.iter().rev().take(n).rev().enumerate().map(|(k, l)| Row { key: format!("setup-out:{k}"), text: l.clone(), tone: DIM, mono: true, ..Row::default() }).collect::<Vec<_>>();
+        if !s.checked {
+            rows.push(line("setup-note", "Checking the Claude CLI…", DIM, None));
+        } else if let Some(j) = s.job {
+            let open = (j == Job::SignIn && s.url.is_some()).then_some(("Open the page", Do::Open, "Opens the sign-in page, if your browser did not open by itself"));
+            rows.push(line("setup-doing", j.doing(), DIM, open));
+            if j == Job::SignIn {
+                rows.push(line("setup-code", "Paste the code here if the page shows one…", TEXT, Some((if p.adding.is_some() { "Send" } else { "Paste" }, Do::Paste, "Sends the code the sign-in page shows to Claude Code"))));
+            } else {
+                rows.extend(out(6));
+            }
+        } else {
+            if let Some((j, e)) = &s.failed {
+                rows.push(line("setup-failed", e, RED, Some(("Retry", Do::Run(*j), "Run it again"))));
+                rows.extend(out(3).into_iter().filter(|r| r.text != *e));
+            }
+            match step {
+                _ if s.failed.as_ref().is_some_and(|f| f.0 as usize == step) => {}
+                0 => rows.push(line("setup-install", "Install it with Anthropic's script in a hidden PowerShell", TEXT, Some(("Install", Do::Run(Job::Install), "Runs irm https://claude.ai/install.ps1 | iex with no window")))),
+                1 => rows.push(line("setup-sign-in", "Sign in to your Claude account in your browser", TEXT, Some(("Sign in", Do::Run(Job::SignIn), "Runs claude auth login with no console window")))),
+                _ => {
+                    let checking = s.checking.then_some("Checking…").unwrap_or_default();
+                    let now = s.version.as_deref().map_or(String::new(), |v| format!("Claude Code {v} is installed"));
+                    rows.push(Row { side: checking.into(), ..line("setup-version", &now, TEXT, (!s.checking).then_some(("Check again", Do::Check, "Looks up the installed and the newest version again"))) });
+                    rows.push(match (s.update(), &s.newest) {
+                        (Some(n), _) => line("setup-newest", &format!("Version {n} is out"), TEXT, Some(("Update", Do::Run(Job::Update), "Runs claude update with no window"))),
+                        (None, Some(_)) => line("setup-newest", "Up to date", DIM, None),
+                        (None, None) => line("setup-newest", "Could not look up the newest version", DIM, None),
+                    });
+                }
+            }
+        }
+        let keyed = focused && p.adding.is_none();
+        let usable: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].chip.is_some()).collect();
+        let step_by = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+        if step_by != 0 && !usable.is_empty() {
+            let at = p.row.and_then(|r| usable.iter().position(|&u| u == r));
+            let next = at.map_or(if step_by > 0 { 0 } else { usable.len() - 1 }, |k| (k as i32 + step_by).clamp(0, usable.len() as i32 - 1) as usize);
+            p.row = Some(usable[next]);
+        }
+        let activate = keyed && ui.key(NamedKey::Enter);
+        let mut did = None;
+        if p.adding.is_some() && focused {
+            if ui.key(NamedKey::Escape) {
+                p.adding = None;
+            } else if ui.key(NamedKey::Enter) {
+                did = Some(Do::Paste);
+            }
+        }
+        let heights: Vec<f32> = rows.iter().map(|r| if r.mono { lh } else { row }).collect();
+        let mut y = ui.scroll_top(&mut p.scroll, view, heights.iter().sum());
+        for (i, (r, h)) in rows.iter().zip(heights).enumerate() {
+            let at = Rect::new(view.x, y, view.w, h);
+            y += h;
+            let shown = at.intersect(&view);
+            if shown.h < 1.0 {
+                continue;
+            }
+            if r.chip.is_some() && (ui.hovered(shown) || (focused && p.row == Some(i))) {
+                ui.fill(shown, ui.px(7.0), HOVER);
+            }
+            let inset = ui.px(8.0);
+            let mut label = Rect { x: at.x + inset, w: at.w - inset * 2.0, ..at };
+            let mut right = label.x + label.w;
+            if let Some((word, act, tip)) = r.chip {
+                let c = word_chip(ui, word, right, at, view);
+                right = c.x - ui.px(8.0);
+                ui.hint(c, tip);
+                ui.describe(format!("{}-button", r.key), Role::Button, format!("{word}: {}", r.text), c);
+                if ui.clicked(c) || (activate && p.row == Some(i)) {
+                    did = Some(act);
+                }
+            }
+            if let Some((icon, tone)) = r.icon {
+                ui.text_in(icon, label, small, tone, Font::Icon, Some(view));
+                (label.x, label.w) = (label.x + ui.px(22.0), label.w - ui.px(22.0));
+            }
+            if !r.side.is_empty() {
+                let side = ui.fit(&r.side, small, Font::Text, (right - label.x) * 0.5);
+                let sw = ui.measure(&side, small, Font::Text);
+                ui.text_in(&side, Rect { x: right - sw, w: sw, ..label }, small, DIM, Font::Text, Some(view));
+                right -= sw + ui.px(10.0);
+            }
+            let text = Rect { w: (right - label.x).max(0.0), ..label };
+            let spoken = if r.side.is_empty() { r.text.clone() } else { format!("{}, {}", r.text, r.side) };
+            if r.key == "setup-code" && p.adding.is_some() {
+                connector_field(ui, p.input, (text, at, view), focused, "The code from the sign-in page", ("setup-code-field", "The code from the sign-in page, Enter sends it, Esc cancels"));
+                continue;
+            }
+            let (font, tsize) = if r.mono { (Font::Mono, small) } else { (Font::Text, size) };
+            let fitted = ui.fit(&r.text, tsize, font, text.w);
+            ui.text_in(&fitted, text, tsize, r.tone, font, Some(view));
+            if fitted != r.text {
+                ui.hint(text.intersect(&view), &r.text);
+            }
+            ui.describe(r.key.clone(), if r.tone == RED { Role::Alert } else { Role::Label }, spoken, shown);
+            if r.key == "setup-code" && ui.clicked(Rect { w: (right - shown.x).max(0.0), ..shown }) {
+                did = Some(Do::Paste);
+            }
+        }
+        ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
+        match did {
+            Some(Do::Run(job)) => self.setup_job(job),
+            Some(Do::Check) if !demo => self.check_cli(),
+            Some(Do::Open) if !demo => _ = s.url.as_ref().map(|u| std::process::Command::new("explorer").arg(u).spawn()),
+            Some(Do::Paste) if p.adding.is_none() => {
+                p.adding = Some(0);
+                p.row = rows.iter().position(|r| r.key == "setup-code");
+                ui.set_input_in(p.input, "", Font::Mono);
+            }
+            Some(Do::Paste) => {
+                let code = ui.inputs[p.input].text();
+                let (ok, said) = match () {
+                    _ if demo => (true, "The demo changes nothing"),
+                    _ if setup::paste(&self.setup, &code) => (true, "Sent the code to Claude Code"),
+                    _ => (false, "Paste the code the sign-in page shows"),
+                };
+                (self.notice_ok, self.notice) = (ok, Some(said.into()));
+                p.adding = None;
+                ui.set_input(p.input, "");
+            }
+            Some(_) => (self.notice_ok, self.notice) = (true, Some("The demo changes nothing".into())),
+            None => {}
         }
     }
 
@@ -2758,7 +2977,7 @@ impl Shell {
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
         ui.text_in(MORE, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
         let tip = match tasks {
-            0 => "More: Claude settings, background tasks and connectors".to_string(),
+            0 => "More: Claude settings, background tasks, connectors and setup".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
@@ -2806,7 +3025,8 @@ impl Shell {
                 0 => "None running".to_string(),
                 n => format!("{n} running"),
             };
-            let items = ["Claude settings	settings.json".to_string(), format!("Background tasks	{running} · {}", self.config.key("tasks")), "Connectors	MCP servers and claude.ai connectors".to_string()];
+            let cli = crate::setup::lock(&self.setup).hint();
+            let items = ["Claude settings	settings.json".to_string(), format!("Background tasks	{running} · {}", self.config.key("tasks")), "Connectors	MCP servers and claude.ai connectors".to_string(), format!("Setup	{cli}")];
             match ui.menu(&mut menu, at, true, ui.px(160.0), &items) {
                 Some(picked) => {
                     menu.closing = true;
@@ -2815,7 +3035,8 @@ impl Shell {
                         (0, Some(p)) => (p.closing, self.open) = (true, false),
                         (0, None) => self.open_claude(ui, folder, false),
                         (1, _) => self.toggle_tasks(ui),
-                        _ => self.toggle_connectors(ui, folder),
+                        (2, _) => self.toggle_connectors(ui, folder),
+                        _ => self.toggle_setup(ui),
                     }
                 }
                 None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, at)) => menu.closing = true,
@@ -2897,7 +3118,7 @@ impl Shell {
         let want = if p.settings {
             list
         } else if p.card() && !tasks {
-            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
+            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
         } else {
             list
         };
@@ -3256,10 +3477,11 @@ impl Shell {
                 ui.hint(at, &line);
                 ui.describe("statusline", Role::Label, line.clone(), at);
             }
-        } else if p.tasks || p.schedules || p.connectors {
-            let (icon, name, body, key) = match (p.tasks, p.schedules) {
-                (true, _) => (ACTIVITY, "Background tasks", "tasks", "tasks-title"),
-                (_, true) => (CLOCK, "Scheduled prompts", "scheduled prompts", "schedules-title"),
+        } else if p.tasks || p.schedules || p.connectors || p.setup {
+            let (icon, name, body, key) = match (p.tasks, p.schedules, p.setup) {
+                (true, ..) => (ACTIVITY, "Background tasks", "tasks", "tasks-title"),
+                (_, true, _) => (CLOCK, "Scheduled prompts", "scheduled prompts", "schedules-title"),
+                (.., true) => (EXPORT, "Setup", "setup", "setup-title"),
                 _ => (PLUG, "Connectors", "connectors", "connectors-title"),
             };
             let place = p.folder.as_ref().filter(|_| p.connectors).and_then(|f| f.file_name()).map(|n| format!("{name} · {}", n.to_string_lossy()));
@@ -3279,6 +3501,8 @@ impl Shell {
                 action = self.tasks_card(ui, v, p, area);
             } else if history > 1.0 && p.connectors {
                 self.connectors_card(ui, p, area, focused);
+            } else if history > 1.0 && p.setup {
+                self.setup_card(ui, p, area, focused);
             } else if history > 1.0 {
                 self.schedules_card(ui, p, area);
             }
@@ -5650,6 +5874,46 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         settle(&mut ui, &mut shell);
         assert!(node(&ui, "mcp-searched").is_some_and(|n| n.0 == "The demo searches nothing"), "the demo never asks the registry");
+    }
+
+    #[test]
+    fn setup_opens_from_the_more_menu_or_by_itself_and_the_demo_runs_nothing() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.repos.demo = Some(crate::agents::demo::repo());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        settle(&mut ui, &mut shell);
+        assert!(shell.panels.is_empty(), "nothing opens before the first check");
+        shell.toggle_settings(&mut ui);
+        *crate::setup::lock(&shell.setup) = crate::setup::demo("missing").unwrap();
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().settings, "a card the user opened keeps the focus");
+        shell.toggle_settings(&mut ui);
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().setup && shell.prompt_open(), "it opens once the other card is closed");
+        let node = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone());
+        assert!(node(&ui, "setup-step:0:current").is_some() && node(&ui, "setup-step:1:waiting").is_some());
+        click(&mut ui, &mut shell, "setup-install-button");
+        assert_eq!(shell.notice.as_deref(), Some("The demo changes nothing"));
+        assert!(crate::setup::lock(&shell.setup).job.is_none(), "the demo never runs the installer");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        settle(&mut ui, &mut shell);
+        *crate::setup::lock(&shell.setup) = crate::setup::demo("done").unwrap();
+        click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        assert!(node(&ui, "menu:3:Setup").is_some_and(|l| l.contains("Claude CLI 2.1.330 · update available")), "{:?}", node(&ui, "menu:3:Setup"));
+        click(&mut ui, &mut shell, "menu:3:Setup");
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().setup && node(&ui, "setup-step:2:done").is_some());
+        assert!(node(&ui, "setup-newest-button").is_some_and(|l| l == "Update: Version 2.1.340 is out"));
+        assert!(node(&ui, "setup-step:1:done").is_some_and(|l| l.contains("you@example.com")));
+        *crate::setup::lock(&shell.setup) = crate::setup::demo("signing-in").unwrap();
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "setup-code-button");
+        assert_eq!(shell.top().adding, Some(0), "Paste opens the code field");
+        frame(&mut ui, &mut shell, vec![Key::Text("abc".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(shell.top().adding.is_none() && crate::setup::lock(&shell.setup).code.is_none(), "the demo sends no code");
     }
 
     #[test]

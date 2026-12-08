@@ -40,7 +40,9 @@
 <p align="center"><sub>The demo and screenshots show placeholder agents from <code>nova --demo</code>.</sub></p>
 
 > [!IMPORTANT]
-> Nova drives the Claude Code CLI. Install it and sign in before you start Nova.
+> Nova drives the Claude Code CLI. If it is missing or signed out, the
+> **Setup** card opens on start and installs it and signs you in, with no
+> terminal.
 
 ## Install
 
@@ -264,6 +266,16 @@ Get the latest installer from
   list (Slack, Notion, Linear, Sentry; GitHub links to its token guide; Gmail,
   Google Drive and Google Calendar open claude.ai, where they are turned on),
   or search the public MCP registry and add a remote server from it.
+- **Setup**, also in the bar's `⋯` menu (its line there shows the installed
+  CLI version), walks through Install, Sign in and Done. **Install** runs
+  Anthropic's installer (`irm https://claude.ai/install.ps1 | iex`) in a
+  hidden PowerShell and shows its last lines; a failure shows the error and
+  **Retry**. **Sign in** runs `claude auth login` with no console window: your
+  browser opens, and if the page shows a code, paste it into the card.
+  `/login` and the bar's sign-in button open the same step. Done shows the
+  installed and the newest version; **Update** runs `claude update` hidden.
+  Nova never updates the CLI by itself. Starting an agent while the CLI is
+  missing opens the card.
 
 ### Usage and tray
 
