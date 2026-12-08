@@ -84,6 +84,10 @@ Get the latest installer from
   Accept Edits or Plan).
 - Pick a folder with the native folder dialog or the recent list. With no
   folder, the agent runs in its own scratch directory.
+- Settings > Providers turns on Codex, opencode, Kiro, GitHub Copilot, Gemini
+  and Qwen. Each runs through its own CLI and sign-in, and its models join the
+  model list, where you can rename, reorder and remove them. A provider whose
+  CLI is missing has a Download button.
 
 ### Inspect and talk
 
@@ -94,6 +98,10 @@ Get the latest installer from
   Tool calls and Files.
 - A reply appears as Claude writes it. Rest the cursor on a message to see how
   long ago it was sent.
+- Settings > Launch has Thinking lines, which shows a summary of an agent's
+  thinking in its chat.
+- **Remote control** in a chat's ⋯ menu lets you continue the chat from the
+  Claude app or claude.ai/code. The link is copied when it turns on.
 - Agent messages are drawn from their Markdown: headings, bold, italic, lists,
   tables and inline code. A code block gets its own card with a copy button.
   LaTeX maths is shown as one line of Unicode, so `\frac{a}{b}` reads `a/b`.

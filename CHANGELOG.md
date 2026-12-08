@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.0] - 2026-12-07
+
+- A chat's ⋯ menu has Remote control. Turned on, the chat can be continued from the Claude app or claude.ai/code and its link is copied; the menu copies the link again or turns it off. A permission answered there clears its card in Nova.
+- Settings > Providers turns on Codex, opencode, Kiro, GitHub Copilot, Gemini and Qwen. Only Claude is on at first. Each provider runs through its own CLI and sign-in, and one whose CLI is missing has a Download button in place of its switch.
+- A provider's models join the model list. Where two providers share a model name, the provider follows it in brackets, as in `Opus 5.5 (Kiro)`.
+- Settings > Providers lists the models under the providers: each can be renamed, moved up or down and removed, and one row brings the removed ones back.
+- A command or edit that another provider's agent wants to run asks for approval on a permission card, like Claude's.
+- Settings > Launch has Thinking lines. Turned on, new agents show a summary of their thinking in the chat.
+- Not yet for other providers: their chats are not listed again after Nova restarts, and effort, the usage rings, `/context`, rewind and Remote control work with Claude only.
+
 ## [0.2.5] - 2026-12-07
 
 - A reply appears as Claude writes it, in place of all at once when it is finished.
