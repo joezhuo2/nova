@@ -54,6 +54,52 @@ const TOOLS: [(&str, &str); 6] = [
 
 const FILES: [(&str, u32, u32); 4] = [("src/limits.rs", 118, 0), ("src/middleware.rs", 34, 9), ("tests/limits.rs", 76, 0), ("src/config.rs", 12, 3)];
 
+const SOURCE: &str = r#"use std::time::Instant;
+
+/// A token bucket for one API key: it holds up to `capacity` tokens and refills `rate` of them each second.
+pub struct Bucket {
+    capacity: f64,
+    rate: f64,
+    tokens: f64,
+    last: Instant,
+}
+
+impl Bucket {
+    pub fn new(capacity: f64, rate: f64) -> Self {
+        Bucket { capacity, rate, tokens: capacity, last: Instant::now() }
+    }
+
+    fn refill(&mut self, now: Instant) {
+        let secs = now.duration_since(self.last).as_secs_f64();
+        self.tokens = (self.tokens + secs * self.rate).min(self.capacity);
+        self.last = now;
+    }
+
+    // one request takes one token; with none left the caller answers 429
+    pub fn allow(&mut self, now: Instant) -> bool {
+        self.refill(now);
+        let ok = self.tokens >= 1.0;
+        self.tokens -= if ok { 1.0 } else { 0.0 };
+        ok
+    }
+
+    pub fn retry_after(&self) -> u64 {
+        ((1.0 - self.tokens) / self.rate).ceil().max(0.0) as u64
+    }
+}
+"#;
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x10\x08\x06\0\0\0";
+
+pub fn fixture(folder: &std::path::Path, rel: &std::path::Path) -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("APPDATA").filter(|_| !cfg!(test) && rel.is_relative())?;
+    let path = std::path::PathBuf::from(base).join("nova").join("demo").join(folder.file_name()?).join(rel);
+    if !path.exists() {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::write(&path, if rel.extension().is_some_and(|e| e == "png") { PNG } else { SOURCE.as_bytes() }).ok()?;
+    }
+    Some(path)
+}
+
 const SUBAGENTS: [(usize, &str, &str); 3] = [
     (0, "Survey the existing middleware", "claude-haiku-5-5"),
     (0, "Write the bucket tests", "claude-sonnet-5-5"),
@@ -81,6 +127,9 @@ pub fn store() -> Store {
             let body = |n: u32, word: &str| (0..n).map(|k| format!("    let {word}_{k} = step({k});\n")).collect::<String>();
             let (old, new) = (format!("fn update() {{\n    start();\n{}}}\n", body(removed, "old")), format!("fn update() {{\n    start();\n{}}}\n", body(added, "new")));
             on(E::File { path: path.into(), added, removed, hunks: super::diff::hunks(&old, &new) });
+        }
+        if i == 0 {
+            on(E::File { path: "assets/logo.png".into(), added: 0, removed: 0, hunks: Vec::new() });
         }
         on(E::Text(Message { user: false, text: reply.into(), thinking: false, id: None, ..Default::default() }));
         if state == State::Working {

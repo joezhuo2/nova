@@ -1,11 +1,12 @@
 use super::{Font, Key, Rect, Src, Ui, attrs};
 use glam::Vec2;
 use glyphon::cosmic_text::{BufferRef, Motion, Selection};
-use glyphon::{Action, Buffer, Cursor, Edit, Editor, FontSystem, Metrics, Shaping};
+use glyphon::{Action, AttrsList, Buffer, Color, Cursor, Edit, Editor, FontSystem, Metrics, Shaping};
 use std::path::Path;
 use winit::keyboard::NamedKey;
 
 const BLINK_SECONDS: f32 = 0.53;
+const SHAPE_BUDGET: usize = 300;
 
 pub struct TextInput {
     editor: Editor<'static>,
@@ -17,6 +18,7 @@ pub struct TextInput {
     pending: Option<char>,
     /// The text an input method is still composing, from its start to its end.
     marked: Option<(Cursor, Cursor)>,
+    file: Option<String>,
 }
 
 pub(super) fn clipboard() -> Option<arboard::Clipboard> {
@@ -44,7 +46,58 @@ pub(super) fn pasted() -> Option<String> {
 
 impl TextInput {
     pub fn new(fonts: &mut FontSystem) -> Self {
-        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, marked: None }
+        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, marked: None, file: None }
+    }
+
+    pub fn scroll(&self) -> f32 {
+        self.scroll.round()
+    }
+
+    pub fn set_file(&mut self, text: &str, syntax: &str, keep: bool) {
+        let at = self.editor.cursor();
+        self.editor.with_buffer_mut(|b| b.set_text(text, &attrs(Font::Mono), Shaping::Advanced, None));
+        self.file = Some(syntax.into());
+        let lines = &self.buffer().lines;
+        let line = if keep { at.line.min(lines.len().saturating_sub(1)) } else { 0 };
+        let t = lines.get(line).map_or("", |l| l.text());
+        let index = if keep { (0..=at.index.min(t.len())).rev().find(|i| t.is_char_boundary(*i)).unwrap_or(0) } else { 0 };
+        self.editor.set_cursor(Cursor::new(line, index));
+        self.editor.set_selection(Selection::None);
+        if !keep {
+            (self.scroll, self.target) = (0.0, 0.0);
+        }
+    }
+
+    // shortcut: a line the caret jumps to before its turn is laid out without colours until it is edited; colour it on the jump if that shows
+    // a file's lines get their colours at most `SHAPE_BUDGET` a frame, so a long file shows at once
+    fn shape(&mut self, fonts: &mut FontSystem) {
+        let Some(syntax) = &self.file else { return self.editor.shape_as_needed(fonts, false) };
+        let todo = self.editor.with_buffer_mut(|b| {
+            let todo: Vec<usize> = (0..b.lines.len()).filter(|&i| b.lines[i].layout_opt().is_none()).take(SHAPE_BUDGET + 1).collect();
+            for &i in &todo {
+                let line = &mut b.lines[i];
+                if line.shape_opt().is_some() {
+                    continue;
+                }
+                let plain = attrs(Font::Mono);
+                let mut list = AttrsList::new(&plain);
+                let mut at = 0;
+                for (end, tone) in super::syntax::spans(line.text(), syntax) {
+                    if let Some(c) = tone.color() {
+                        list.add_span(at..end, &plain.clone().color(Color::rgba(c[0], c[1], c[2], c[3])));
+                    }
+                    at = end;
+                }
+                line.set_attrs_list(list);
+            }
+            if todo.len() > SHAPE_BUDGET {
+                todo.iter().take(SHAPE_BUDGET).for_each(|&i| _ = b.line_layout(fonts, i));
+            }
+            todo.len()
+        });
+        if todo <= SHAPE_BUDGET {
+            self.editor.shape_as_needed(fonts, false);
+        }
     }
 
     pub fn buffer(&self) -> &Buffer {
@@ -65,6 +118,7 @@ impl TextInput {
 
     pub fn set_text(&mut self, fonts: &mut FontSystem, text: &str, font: Font) {
         self.editor.with_buffer_mut(|b| b.set_text(text, &attrs(font), Shaping::Advanced, None));
+        self.file = None;
         let b = self.buffer();
         let end = Cursor::new(b.lines.len().saturating_sub(1), b.lines.last().map_or(0, |l| l.text().len()));
         self.editor.set_cursor(end);
@@ -270,6 +324,10 @@ impl Ui {
     }
 
     pub fn input_field(&mut self, input: usize, rect: Rect, size: f32) {
+        self.field(input, rect, size, true);
+    }
+
+    pub fn field(&mut self, input: usize, rect: Rect, size: f32, caret: bool) {
         let line = (size * super::LINE).round();
         let (shift, ctrl) = (self.input.mods.shift_key(), self.input.mods.control_key());
         let inp = &mut self.inputs[input];
@@ -296,7 +354,7 @@ impl Ui {
             }
         }
         inp.dragging &= self.input.down;
-        inp.editor.shape_as_needed(&mut self.fonts, false);
+        inp.shape(&mut self.fonts);
         if hovered {
             inp.target -= std::mem::take(&mut self.input.scroll) * line * 2.0;
         }
@@ -330,7 +388,7 @@ impl Ui {
             }
         }
         let block = inp.vim && inp.normal;
-        if let Some((x, y)) = inp.editor.cursor_position() {
+        if let Some((x, y)) = inp.editor.cursor_position().filter(|_| caret) {
             self.caret = Some(Rect::new(rect.x + x as f32, rect.y + y as f32 - scroll, 1.0, line));
             let (w, color) = if block { ((size * 0.55).round(), [super::CARET[0], super::CARET[1], super::CARET[2], 0.45]) } else { (self.caret_w(), super::CARET) };
             if block || self.caret_lit() {
@@ -449,6 +507,26 @@ mod tests {
         press(&mut ui, Key::Preedit("ni".into()));
         assert_eq!(press(&mut ui, Key::Text("\u{4f60}".into())), ("\u{4f60}ab".into(), plain), "the committed text takes its place");
         assert!(ui.caret.is_some_and(|c| c.x > 0.0), "the caret is reported for the candidate window");
+    }
+
+    #[test]
+    fn a_long_file_lays_out_a_share_of_its_lines_each_frame_in_its_colours() {
+        let mut ui = Ui::new();
+        let input = ui.new_input();
+        let text: String = (0..1000).map(|k| format!("let v{k} = {k};\n")).collect();
+        ui.inputs[input].set_file(&text, "rs", false);
+        let laid = |ui: &mut Ui| {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.field(input, Rect::new(0.0, 0.0, 300.0, 80.0), 14.0, false);
+            ui.inputs[input].buffer().layout_runs().count()
+        };
+        assert_eq!(laid(&mut ui), SHAPE_BUDGET, "the first frame lays out the top of the file only");
+        assert_eq!((0..5).map(|_| laid(&mut ui)).last(), Some(1001), "then the rest over the next frames");
+        let tones: std::collections::HashSet<_> = ui.inputs[input].buffer().layout_runs().last().into_iter().chain(ui.inputs[input].buffer().layout_runs().nth(999)).flat_map(|r| r.glyphs.iter().map(|g| g.color_opt.map(|c| c.0))).collect();
+        assert_eq!(tones.len(), 3, "keyword, number and plain text, down to the last lines");
+        assert!(ui.caret.is_none(), "no caret while another control has the keyboard");
+        ui.set_input(input, "plain");
+        assert!(ui.inputs[input].file.is_none(), "a field that gets plain text again stops colouring");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use super::anim::{bezier, Glide, BASE, EASE, FAST, SLOW};
 use super::ask::{self, Asked, Step};
+use super::editor::{self, FileView};
 use super::inspect::{self, Tip};
 use super::{CLOSE_HOVER, DIM, Font, HOVER, Key, LINE, Menu, RED, Rect, Scroll, TEXT, Ui, ease};
 use accesskit::Role;
@@ -71,7 +72,7 @@ const PROMPTS: usize = 100;
 const FILES: usize = 20_000;
 const MENU_FILES: usize = 40;
 const SHELL_CHARS: usize = 8_000;
-const FROST: [f32; 4] = [0.5, 0.72, 1.0, 0.17];
+pub(super) const FROST: [f32; 4] = [0.5, 0.72, 1.0, 0.17];
 const FIND: &str = "\u{E721}";
 const REFS_EVERY: Duration = Duration::from_secs(30);
 const MAX_WARNING: &str = "\u{E7BA}";
@@ -414,6 +415,8 @@ struct Panel {
     typing: Option<usize>,
     row: Option<usize>,
     menu: Option<(usize, Rect, Menu)>,
+    file: Option<FileView>,
+    kept: Vec<FileView>,
 }
 
 impl Panel {
@@ -834,7 +837,7 @@ fn choice_chip(ui: &mut Ui, value: &str, label: Rect, r: Rect, view: Rect) -> Re
     key
 }
 
-fn word_chip(ui: &mut Ui, word: &str, right: f32, r: Rect, view: Rect) -> Rect {
+pub(super) fn word_chip(ui: &mut Ui, word: &str, right: f32, r: Rect, view: Rect) -> Rect {
     let small = ui.px(12.0);
     let w = ui.measure(word, small, Font::Text) + ui.px(18.0);
     let key = Rect::new(right - w, r.y + ui.px(5.0), w, r.h - ui.px(10.0));
@@ -1319,6 +1322,9 @@ impl Shell {
             .into_iter()
             .partition(|p| !(p.closing && p.open_t < 0.02) && p.aim.as_deref().is_none_or(|id| v.store.get(id).is_some()));
         for p in &gone {
+            if let Some(f) = p.file.iter().chain(&p.kept).find(|f| f.edited) {
+                (self.notice_ok, self.notice) = (false, Some(format!("Closed without saving {}", f.name())));
+            }
             if let Some(id) = &p.aim {
                 let text = ui.inputs[p.input].text();
                 if text.trim().is_empty() {
@@ -1328,7 +1334,7 @@ impl Shell {
                 }
             }
         }
-        self.spare.extend(gone.iter().map(|p| p.input));
+        self.spare.extend(gone.iter().flat_map(|p| [p.input].into_iter().chain(p.file.iter().chain(&p.kept).map(|f| f.input))));
         self.panels = keep;
         if let Some(c) = ui.input.cursor.filter(|_| ui.input.pressed) {
             let under = self.panels.iter().any(|p| !p.closing && p.rect.contains(c));
@@ -1594,6 +1600,52 @@ impl Shell {
             ui.motes.clear();
         }
         action
+    }
+
+    fn show_file(&mut self, ui: &mut Ui, p: &mut Panel, folder: &Path, key: Option<String>) {
+        if let Some(f) = p.file.take() {
+            if f.edited { p.kept.push(f) } else { self.spare.push(f.input) }
+        }
+        let Some(key) = key else { return };
+        if let Some(i) = p.kept.iter().position(|f| f.key == key) {
+            p.file = Some(p.kept.remove(i));
+            return;
+        }
+        let rel = Path::new(&key);
+        let path = match &self.repos.demo {
+            _ if rel.components().any(|c| c == std::path::Component::ParentDir) => None,
+            Some(_) => crate::agents::demo::fixture(folder, rel),
+            None => Some(folder.join(rel)),
+        };
+        let Some(path) = path else {
+            (self.notice_ok, self.notice) = (false, Some("Nova opens only the files this tab lists".into()));
+            return;
+        };
+        let input = self.spare.pop().unwrap_or_else(|| ui.new_input());
+        p.file = Some(FileView::open(ui, input, key, path));
+    }
+
+    fn file_tab(&mut self, ui: &mut Ui, p: &mut Panel, a: &Agent, view: Rect, focused: bool) {
+        if p.file.as_ref().is_some_and(|f| !a.files.contains_key(&f.key)) {
+            return self.show_file(ui, p, &a.folder, None);
+        }
+        let tree_w = if view.w < ui.px(480.0) { 0.0 } else { (view.w * 0.28).clamp(ui.px(150.0), ui.px(240.0)) };
+        if tree_w > 0.0 {
+            let files: Vec<(&str, &[Hunk])> = a.files.keys().map(|k| (k.as_str(), &[][..])).collect();
+            let open = p.file.as_ref().map(|f| f.key.clone());
+            if let Some(pick) = inspect::file_tree(ui, &files, &a.folder, open.as_deref(), &mut p.tree_scroll, Rect { w: tree_w, ..view }) {
+                return self.show_file(ui, p, &a.folder, pick);
+            }
+        }
+        let Some(f) = p.file.as_mut() else { return };
+        let gap = if tree_w > 0.0 { ui.px(6.0) } else { 0.0 };
+        let area = Rect { x: view.x + tree_w + gap, w: view.w - tree_w - gap, ..view };
+        let title = Path::new(&f.key).strip_prefix(&a.folder).map_or(f.key.clone(), |r| r.display().to_string());
+        match f.draw(ui, area, &title, focused, self.config.key("save"), self.config.vim, self.repos.demo.is_some()) {
+            Some(editor::Event::Close) => self.show_file(ui, p, &a.folder, None),
+            Some(editor::Event::Notice(ok, said)) => (self.notice_ok, self.notice) = (ok, Some(said)),
+            None => {}
+        }
     }
 
     fn terminal(&mut self, ui: &mut Ui, a: &Agent, view: Rect, focused: bool, scroll: &mut Scroll) {
@@ -2965,6 +3017,9 @@ impl Shell {
             if let Some(step) = focused.then(|| self.tab_step(ui)).flatten() {
                 (p.expanded, p.tab, p.scroll) = (true, cycle(p.tab, step, inspect::TABS.len()), Scroll::default());
             }
+            if let Some(f) = p.file.as_mut().filter(|_| p.tab != 2 || !p.expanded) {
+                f.focus = false;
+            }
 
             if let Some(ask) = a.pending_permission.as_ref().filter(|_| focused) {
                 if self.review.as_ref().is_none_or(|r| r.request != ask.request_id) {
@@ -3111,6 +3166,8 @@ impl Shell {
                     }
                 } else if p.tab == TERMINAL_TAB {
                     self.terminal(ui, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, &mut p.scroll);
+                } else if p.tab == 2 && p.file.is_some() {
+                    self.file_tab(ui, p, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused);
                 } else {
                     let (find_input, mut view) = (self.find_input, view);
                     if p.tab == 0 && focused && shortcut(ui, "Ctrl+F") {
@@ -3124,8 +3181,10 @@ impl Shell {
                         mark = find_chat(ui, p, find_input, a, bar);
                         view = Rect { y: view.y + bar.h + ui.px(6.0), h: (view.h - bar.h - ui.px(6.0)).max(0.0), ..view };
                     }
-                    if let Some((at, button)) = inspect::history(ui, a, p.tab, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark) {
-                        self.rewind_menu = Some((a.id.clone(), at, button, Menu { right: true, ..Menu::default() }));
+                    match inspect::history(ui, a, p.tab, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark) {
+                        Some((path, _)) if p.tab == 2 => self.show_file(ui, p, &a.folder, Some(path)),
+                        Some((at, button)) => self.rewind_menu = Some((a.id.clone(), at, button, Menu { right: true, ..Menu::default() })),
+                        None => {}
                     }
                 }
                 ui.alpha = p.open_t;
@@ -3517,7 +3576,7 @@ impl Shell {
         ui.access[access].value = Some(text);
         match (blocked, focused) {
             (Some(_), true) => ui.input.keys.clear(),
-            (None, true) if !p.finding && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion"))) => {
+            (None, true) if !p.finding && !p.file.as_ref().is_some_and(|f| f.focus) && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion"))) => {
                 let paste = ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+V".into()));
                 if let Some((k, (kept, found))) = paste.and_then(|k| Some((k, take_images(&super::input::pasted()?)))).filter(|f| !f.1.1.is_empty()) {
                     ui.input.keys[k] = Key::Text(kept);
@@ -5400,6 +5459,51 @@ mod tests {
         assert_eq!(found, [shot.clone()]);
         assert_eq!(attach("fix it", &found), format!("fix it \"{}\"", shot.display()), "paths go back into the prompt when it is sent");
         _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_clicked_in_the_files_tab_opens_beside_the_list_takes_typing_and_saves_with_ctrl_s() {
+        let dir = std::env::temp_dir().join(format!("nova-files-tab-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let file = dir.join("src").join("a.rs");
+        std::fs::write(&file, "fn a() {}\r\nfn b() {}\r\n").unwrap();
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: dir.clone(), model: "m".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::File { path: file.display().to_string(), added: 2, removed: 0, hunks: Vec::new() });
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.open_aimed(&mut ui, "a".into());
+        let step = |ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>, at: Option<&str>| {
+            let r = at.map(|k| ui.access.iter().find(|a| a.key == k).map(|a| a.rect).unwrap_or_else(|| panic!("{k} is not on screen")));
+            (ui.input.cursor, ui.input.pressed) = (r.map(|r| Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), r.is_some());
+            frame_with(ui, shell, keys, &store, true);
+            ui.input.pressed = false;
+            ui.access.iter().find(|a| a.key == "file-title").map(|a| a.label.clone())
+        };
+        step(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+3".into())], None);
+        (0..30).for_each(|_| _ = step(&mut ui, &mut shell, Vec::new(), None));
+        step(&mut ui, &mut shell, Vec::new(), Some("row:0"));
+        for _ in 0..200 {
+            if shell.top().file.as_ref().is_some_and(|f| matches!(f.body, editor::Body::Text { .. })) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            step(&mut ui, &mut shell, Vec::new(), None);
+        }
+        assert_eq!(step(&mut ui, &mut shell, Vec::new(), None).as_deref(), Some("src\\a.rs"), "the file opens with its path in the chat's folder");
+        assert!(ui.access.iter().any(|a| a.key.starts_with("tree:")), "the list stays on the left");
+        step(&mut ui, &mut shell, Vec::new(), Some("file-text"));
+        assert!(shell.top().file.as_ref().is_some_and(|f| f.focus), "a click in the text gives it the keyboard");
+        step(&mut ui, &mut shell, vec![Key::Text("x".into())], None);
+        assert_eq!(step(&mut ui, &mut shell, Vec::new(), None).as_deref(), Some("src\\a.rs, edited"));
+        assert_eq!(ui.inputs[shell.top().input].text(), "", "the message box got no keys");
+        step(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+S".into())], None);
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains('x') && saved.matches("\r\n").count() == 2 && saved.matches('\n').count() == 2, "{saved:?}");
+        assert_eq!((shell.notice.as_deref(), shell.notice_ok), (Some("Saved a.rs"), true));
+        step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], None);
+        assert!(shell.top().file.is_none() && !shell.top().closing, "Esc in the editor closes the file, and only the file");
+        _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -783,7 +783,7 @@ pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, selected
     picked
 }
 
-/// Draws a history tab; returns a user message picked to rewind to, with its button.
+/// Draws a history tab; returns a user message picked to rewind to with its button, or on the Files tab a file clicked to open with its row.
 pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32, mark: Option<(usize, bool)>) -> Option<(String, Rect)> {
     let size = ui.px(13.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
@@ -853,7 +853,16 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
                 None => text.to_string(),
             };
             let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
-            ui.describe(format!("row:{i}"), accesskit::Role::ListItem, said, row);
+            ui.describe(format!("row:{i}"), if tab == 2 { accesskit::Role::Button } else { accesskit::Role::ListItem }, said, row);
+            if let Some(path) = a.files.keys().nth(i).filter(|_| tab == 2) {
+                if ui.hovered(row) {
+                    let lift = ui.px(4.0);
+                    ui.fill(Rect::new(view.x - lift, y - lift * 0.5, view.w + lift * 2.0, h - gap + lift).intersect(&card), ui.px(6.0), HOVER);
+                }
+                if ui.clicked(row) {
+                    rewind = Some((path.clone(), row));
+                }
+            }
             if mark.is_some_and(|m| m.0 == i) {
                 let lift = ui.px(4.0);
                 ui.fill(Rect::new(view.x - lift, y - lift, view.w + lift * 2.0, h - gap + lift * 2.0).intersect(&card), ui.px(6.0), [0.35, 0.55, 1.0, 0.09]);

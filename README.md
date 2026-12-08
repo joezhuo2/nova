@@ -136,6 +136,15 @@ Get the latest installer from
   syntax, for the session, the working tree, a branch or a commit. A pending edit opens there with
   Accept and Reject on each hunk, and Allow sends only the accepted ones.
   Click a line to comment on it, then send the comments to the agent.
+- **Files tab**: click a file to open it beside the list, in syntax colours
+  with line numbers. Click in the text to edit it (selection and clipboard
+  work; the message box gets the keyboard back with `Esc` or a click outside),
+  and `Ctrl+S` saves with the file's own line endings. Buttons above the text
+  save, open the file in its default app, show it in File Explorer, and close
+  it. An unchanged file follows the agent's edits on its own; with unsaved
+  edits, Save asks whether to overwrite the newer file or reload it. Edits to a
+  file you close stay until the chat closes. Files over 1 MB and binary files
+  only get the open buttons.
 - **Terminal tab**: a PowerShell in the agent's folder.
 - A chat's ⋯ menu has git (branch, pull request and CI status; commit, new
   branch, open a PR; send failing CI to the agent), the terminal, Claude
@@ -294,6 +303,8 @@ Every shortcut with a row in Settings > Hotkeys can be changed there.
 | Queue a message until the agent is idle | `Ctrl+Enter` |
 | Search earlier prompts | `Ctrl+R` |
 | Search the chat | `Ctrl+F` in the Messages tab |
+| Save the file open in the Files tab | `Ctrl+S` |
+| Close that file | `Esc` while its text has the keyboard |
 | Pin or unpin the chat | `Ctrl+P` |
 | Close the chat | `Esc`, or click outside it unless it is pinned |
 | Allow a permission | `Ctrl+Y` |

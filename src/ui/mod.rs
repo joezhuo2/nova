@@ -2,6 +2,7 @@ mod anim;
 mod orb;
 pub mod ask;
 pub mod bar;
+pub mod editor;
 pub mod input;
 pub mod inspect;
 pub mod markdown;
