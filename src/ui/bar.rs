@@ -89,12 +89,13 @@ const TOGGLES: [(&str, TrayEvent); 10] = [
     ("Launch at login", TrayEvent::Login),
     ("Vim keys in the message box", TrayEvent::VimKeys),
 ];
-const LAUNCH: [(&str, &str); 5] = [
+const LAUNCH: [(&str, &str); 6] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("Fast mode", "New agents start with fast mode on"),
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
     ("Run missed schedules", "A scheduled prompt whose time passed while Nova was closed runs once when Nova opens"),
+    ("Claude in Chrome", "New agents can use Chrome or Edge through the Claude in Chrome extension; off keeps it off even when /chrome turned it on"),
 ];
 const NUMBERS: [[&str; 2]; 5] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
@@ -212,6 +213,7 @@ pub enum Action {
     Rewind(String, String, bool),
     Export(String, String),
     Remote(String),
+    Chrome(String),
     Provider(&'static str),
     SignIn(&'static str),
     ChooseFolder,
@@ -1379,6 +1381,17 @@ impl Shell {
         if let (true, Some(a)) = (shortcut(ui, self.config.key("remote")), target.filter(|a| crate::agents::acp::provider(&a.model).is_none())) {
             action = Some(Action::Remote(a.id.clone()));
         }
+        if shortcut(ui, self.config.key("chrome")) {
+            match target {
+                Some(a) if crate::agents::acp::provider(&a.model).is_none() => action = Some(Action::Chrome(a.id.clone())),
+                Some(_) => {}
+                None => {
+                    self.config.chrome ^= true;
+                    self.config.save();
+                    (self.notice_ok, self.notice) = (true, Some(format!("Claude in Chrome {} for new agents", if self.config.chrome { "on" } else { "off" })));
+                }
+            }
+        }
         if shortcut(ui, self.config.key("settings")) {
             self.toggle_settings(ui);
         }
@@ -2205,7 +2218,7 @@ impl Shell {
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
     }
 
-    /// The card header's ⋯ menu: git, fix CI, terminal, Claude settings, remote control and export, each with its hotkey where it has one.
+    /// The card header's ⋯ menu: git, fix CI, terminal, Claude settings, remote control, Claude in Chrome and export, each with its hotkey where it has one.
     fn card_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
         let (id, anchor, mut menu) = self.card_menu.take()?;
         let a = v.store.get(&id)?;
@@ -2232,6 +2245,11 @@ impl Shell {
                 None => items.push((format!("Remote control\tContinue this chat from your phone or claude.ai/code · {}", self.config.key("remote")), "remote")),
             }
         }
+        if ((v.live)(&id) || self.repos.demo.is_some()) && crate::agents::acp::provider(&a.model).is_none() {
+            let (on, key) = (a.chrome.unwrap_or(self.config.chrome), self.config.key("chrome"));
+            let (state, turn) = if on { ("on", "Turn it off") } else { ("off", "Turn it on") };
+            items.push((format!("Claude in Chrome: {state}\t{turn}; the chat's session restarts · {key}"), "chrome"));
+        }
         if self.transcripts.get(&id).is_some_and(|t| t.0) {
             items.push((format!("Export transcript\tMarkdown in Downloads · {}", self.config.key("export")), "export"));
         }
@@ -2253,6 +2271,7 @@ impl Shell {
                     }
                     "claude" => self.claude_for = Some(a.folder.clone()),
                     "remote" => action = Some(Action::Remote(id.clone())),
+                    "chrome" => action = Some(Action::Chrome(id.clone())),
                     "link" => {
                         Ui::copy(a.remote.clone().unwrap_or_default());
                         (self.notice_ok, self.notice) = (true, Some("Copied the remote control link".into()));
@@ -4036,7 +4055,7 @@ impl Shell {
                 }
                 if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up][k];
+                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -4053,7 +4072,8 @@ impl Shell {
                             1 => c.worktree ^= true,
                             2 => c.fast_mode ^= true,
                             3 => c.wide_context ^= true,
-                            _ => c.catch_up ^= true,
+                            4 => c.catch_up ^= true,
+                            _ => c.chrome ^= true,
                         }
                         c.save();
                     }
@@ -5564,7 +5584,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:5", "hotkey:folder"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:6", "hotkey:folder"], "rows from New agents then Hotkeys, by label or tip, any case");
         frame(&mut ui, &mut shell, vec![Key::Text("zzz".into())]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!ui.access.iter().any(|a| a.key.starts_with("launch:") || a.key.starts_with("hotkey:")), "nothing matches");
@@ -5597,7 +5617,8 @@ mod tests {
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(click(&mut ui, &mut shell, "launch:2").is_none());
         assert!(shell.config.fast_mode, "launch options flip in the config");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:5"), Some(Action::AddDir)));
+        assert!(click(&mut ui, &mut shell, "launch:5").is_none() && shell.config.chrome, "Claude in Chrome for new agents");
+        assert!(matches!(click(&mut ui, &mut shell, "launch:6"), Some(Action::AddDir)));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+4 opens Accounts with the default first");
@@ -5652,6 +5673,56 @@ mod tests {
         assert!(matches!(frame_with(&mut ui, &mut shell, keys(), &store, true), Some(Action::Remote(id)) if id == "a"));
         shell.open_aimed(&mut ui, "b".into());
         assert!(frame_with(&mut ui, &mut shell, keys(), &store, true).is_none(), "another provider's chat has no remote control");
+    }
+
+    #[test]
+    fn claude_in_chrome_flips_the_default_with_no_chat_and_the_open_chat_from_alt_b_or_its_menu() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        let keys = || vec![Key::Shortcut("Alt+B".into())];
+        assert!(frame_with(&mut ui, &mut shell, keys(), &store, true).is_none() && shell.config.chrome, "no chat is open: new agents get it");
+        shell.open_aimed(&mut ui, "a".into());
+        assert!(matches!(frame_with(&mut ui, &mut shell, keys(), &store, true), Some(Action::Chrome(id)) if id == "a"));
+        assert!(shell.config.chrome, "the default stays as it was");
+        let press = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            let r = ui.access.iter().find(|a| a.key.contains(key)).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            let action = frame_with(ui, shell, Vec::new(), &store, true);
+            ui.input.pressed = false;
+            (0..30).map(|_| frame_with(ui, shell, Vec::new(), &store, true)).fold(action, Option::or)
+        };
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        press(&mut ui, &mut shell, "card-more");
+        assert!(matches!(press(&mut ui, &mut shell, "Claude in Chrome: on"), Some(Action::Chrome(id)) if id == "a"), "the menu says its state and flips it");
+    }
+
+    #[test]
+    fn a_chrome_site_card_names_the_site_and_always_keeps_it_in_the_folder() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
+        let site = |destination: &str| serde_json::json!({"type": "addRules", "rules": [{"toolName": "ClaudeInChromeDomain", "ruleContent": "example.com"}], "behavior": "allow", "destination": destination});
+        let input = serde_json::json!({"url": "https://example.com"});
+        let p = Permission { request_id: "r".into(), tool: "mcp__claude-in-chrome__navigate".into(), description: "Allow Claude in Chrome to navigate on example.com?".into(), input, tool_use: String::new(), suggestions: serde_json::json!([site("session")]) };
+        store.apply("a", AgentEvent::Permission(Some(p)));
+        shell.open_aimed(&mut ui, "a".into());
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();
+        assert!(label(&ui, "ask").starts_with("example.com"), "the site leads the request, not the tool name");
+        assert_eq!([label(&ui, "allow"), label(&ui, "always"), label(&ui, "deny")], ["Allow example.com once, Ctrl+Y", "Always allow example.com in this folder", "Deny example.com, Ctrl+N"]);
+        let at = ui.access.iter().find(|a| a.key == "always").map(|a| a.rect).unwrap();
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(at.x + at.w * 0.5, at.y + at.h * 0.5)), true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        let answer = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
+        let Some(Action::Respond(_, sent)) = answer else { panic!("Always allow answers with the site rule") };
+        assert_eq!(sent["updatedPermissions"], serde_json::json!([site("localSettings")]), "a rule the CLI keeps, not one for this session only");
+        (ui.input.cursor, ui.input.pressed) = (None, false);
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+N".into())], &store, true);
+        let denied = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
+        assert!(matches!(denied, Some(Action::Answer(_, false, None))));
     }
 
     #[test]

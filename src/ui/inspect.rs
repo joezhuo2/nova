@@ -214,7 +214,7 @@ pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool
     let run = target(&p.input);
     let tall = (size * LINE).round() + run.as_ref().map_or(0.0, |_| (mono * LINE).round());
     let at = Vec2::new(line.x, line.y + ((line.h - tall) * 0.5).max(0.0).round());
-    let mut parts = vec![(p.tool.clone(), AMBER)];
+    let mut parts = vec![(p.site().unwrap_or(&p.tool).to_string(), AMBER)];
     if !p.description.trim().is_empty() {
         parts.extend([("·".to_string(), DIM), (short(&p.description, 60), TEXT)]);
     }
@@ -225,8 +225,8 @@ pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool
     }
     let said = run.as_ref().map_or(join(&parts), |r| format!("{}, {r}", join(&parts)));
     ui.describe("ask", accesskit::Role::Label, said, line);
-    ui.describe("allow", accesskit::Role::Button, format!("Allow {}, {}", p.tool, keys[0]), allow);
-    ui.describe("deny", accesskit::Role::Button, format!("Deny {}, {}", p.tool, keys[1]), deny);
+    ui.describe("allow", accesskit::Role::Button, format!("Allow {} once, {}", parts[0].0, keys[0]), allow);
+    ui.describe("deny", accesskit::Role::Button, format!("Deny {}, {}", parts[0].0, keys[1]), deny);
     match (pressed, allowed, denied) {
         (None, true, _) => Some(true),
         (None, _, true) => Some(false),
@@ -244,6 +244,7 @@ fn standing(p: &Permission) -> Option<String> {
     };
     let list = |key: &str, name: &dyn Fn(&serde_json::Value) -> String| first[key].as_array().into_iter().flatten().map(name).collect::<Vec<_>>().join(", ");
     let rule = |r: &serde_json::Value| match (r["toolName"].as_str().unwrap_or_default(), r["ruleContent"].as_str()) {
+        (crate::agents::SITE_RULE, Some(site)) => site.to_string(),
         (tool, Some(content)) => format!("{tool}({content})"),
         (tool, None) => tool.to_string(),
     };

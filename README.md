@@ -93,7 +93,7 @@ Get the latest installer from
   output, and `#` adds a line to the folder's `CLAUDE.md`. `Ctrl+R` searches
   earlier prompts.
 - Settings > New agents sets how agents start: a git worktree per session,
-  fast mode, the 1M context window on Sonnet, Thinking lines, extra folders
+  fast mode, the 1M context window on Sonnet, Thinking lines, Claude in Chrome, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows
@@ -143,6 +143,17 @@ Get the latest installer from
 - **Remote control** in a chat's ⋯ menu lets you continue the chat from the
   Claude app or claude.ai/code. The link is copied when it turns on. `Alt+R`
   turns it on or off for the open chat.
+- **Claude in Chrome** lets an agent use Chrome or Edge through the
+  [Claude in Chrome extension](https://code.claude.com/docs/en/chrome) (a
+  claude.ai sign-in is needed). Turn it on for new agents under Settings > New
+  agents, or for one chat in its ⋯ menu; `Alt+B` does the same for the open
+  chat, or for new agents when no chat is open. The CLI cannot switch it on a
+  running session, so the chat's session restarts once it is idle and carries
+  on with its messages, and a line in the chat says so. When an agent asks to
+  act on a website, the card shows the site with Allow once, Always allow this
+  site (saved as `ClaudeInChromeDomain(site)` in the folder's
+  `.claude/settings.local.json`) and Deny. Desktop control (computer use) is
+  not offered: the Claude Code CLI has it on macOS only.
 - Nova answers `/context`, `/status`, `/cost`, `/mcp` and other slash commands
   itself. `/btw` asks a side question while the turn keeps running, `/rename`
   names the session, and `/mcp login NAME` signs in to an MCP server in your
@@ -290,6 +301,7 @@ Every shortcut with a row in Settings > Hotkeys can be changed there.
 | Stop a working agent | `Ctrl+.`, or `Esc` in its chat |
 | Export the chat's transcript | `Ctrl+E` |
 | Remote control on or off | `Alt+R` |
+| Claude in Chrome on or off (the open chat, else new agents) | `Alt+B` |
 | Next model, effort, permission mode | `Alt+M`, `Alt+E`, `Alt+P` |
 | Next recent folder | `Alt+F` |
 | Hover tooltips on or off | `Alt+H` |

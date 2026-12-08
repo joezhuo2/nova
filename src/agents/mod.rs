@@ -118,10 +118,21 @@ pub struct Permission {
 impl Permission {
     pub fn standing(&self) -> Option<Vec<Value>> {
         let all = self.suggestions.as_array().filter(|a| !a.is_empty())?;
-        let rules: Vec<Value> = all.iter().filter(|s| s["type"] == "addRules").cloned().collect();
+        let mut rules: Vec<Value> = all.iter().filter(|s| s["type"] == "addRules").cloned().collect();
+        // the CLI offers a Chrome site for this session only; "always" keeps it in the folder's settings.local.json
+        for r in rules.iter_mut().filter(|r| r["rules"][0]["toolName"] == SITE_RULE) {
+            r["destination"] = "localSettings".into();
+        }
         Some(if rules.is_empty() { all.clone() } else { rules })
     }
+
+    pub fn site(&self) -> Option<&str> {
+        let rules = self.suggestions.as_array()?.iter().flat_map(|s| s["rules"].as_array().into_iter().flatten());
+        rules.filter(|r| r["toolName"] == SITE_RULE).find_map(|r| r["ruleContent"].as_str()).filter(|s| !s.is_empty())
+    }
 }
+
+pub const SITE_RULE: &str = "ClaudeInChromeDomain";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Window {
@@ -170,6 +181,7 @@ pub enum AgentEvent {
     Exited,
     Usage(Usage),
     Remote(Option<String>),
+    Chrome(bool),
 }
 
 #[derive(Clone, Debug)]
@@ -201,6 +213,7 @@ pub struct Agent {
     pub pending_permission: Option<Permission>,
     pub error: Option<String>,
     pub remote: Option<String>,
+    pub chrome: Option<bool>,
     last_message: String,
 }
 
@@ -234,6 +247,7 @@ impl Agent {
             pending_permission: None,
             error: None,
             remote: None,
+            chrome: None,
             last_message: String::new(),
         }
     }
@@ -336,6 +350,7 @@ impl Agent {
             }
             AgentEvent::Limited(until) => self.limited_until = until,
             AgentEvent::Remote(url) => self.remote = url,
+            AgentEvent::Chrome(on) => self.chrome = Some(on),
             AgentEvent::Retry { attempt, max, at, error } => self.retry = Some((attempt, max, at, error)),
             AgentEvent::TurnEnd { duration_ms, windows, error } => {
                 self.messages.iter_mut().for_each(|m| m.live = false);

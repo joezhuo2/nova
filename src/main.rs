@@ -188,6 +188,7 @@ struct State {
     usage_asked: Option<Instant>,
     asked: HashMap<(String, String), (String, String, String)>,
     early: Vec<(String, String, Value)>,
+    restarts: Vec<String>,
     login: Option<Receiver<bool>>,
     rewound: Option<Receiver<Result<(), String>>>,
     lines: (Sender<Line>, Receiver<Line>),
@@ -349,19 +350,50 @@ impl State {
         match sent {
             Some(Ok(uuid)) => self.said(id, text, Some(uuid)),
             Some(Err(e)) => self.shell.notice = Some(format!("Could not send: {e}")),
+            None if self.restarts.iter().any(|r| r == id) => (self.shell.notice_ok, self.shell.notice) = (false, Some("The session is restarting: send again in a moment".into())),
             None => self.resume(id, text),
         }
+    }
+
+    fn args_for(&self, a: &agents::Agent) -> Vec<String> {
+        Config { chrome: a.chrome.unwrap_or(self.shell.config.chrome), ..self.shell.config.clone() }.launch_args(None)
     }
 
     fn resume(&mut self, from: &str, text: &str) {
         let Some(a) = self.store.get(from).filter(|a| a.parent.is_none() && !(a.source == Source::External && a.busy())) else { return };
         let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
         let fork = a.source == Source::External && a.ended.is_none();
-        let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.shell.config.launch_args(None), env: self.shell.config.agent_env() };
+        let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.shell.config.agent_env() };
         let Some((id, uuid)) = self.start(&launch, text) else { return };
         self.store.fork(from, &id);
-        self.shell.aim_at(id.clone());
-        self.said(&id, text, uuid);
+        if !text.is_empty() {
+            self.shell.aim_at(id.clone());
+            self.said(&id, text, uuid);
+        }
+    }
+
+    // the CLI cannot turn Claude in Chrome on live (mcp_toggle only knows servers it started with, and saves to ~/.claude.json), so the session restarts
+    fn browser(&mut self, id: &str) {
+        let Some(a) = self.store.get(id) else { return };
+        let (on, wait) = (!a.chrome.unwrap_or(self.shell.config.chrome), a.busy() || !a.tasks.is_empty());
+        let when = match (self.demo, wait) {
+            (true, _) => "the demo restarts nothing",
+            (_, true) => "the session restarts with it once this turn and its background tasks end",
+            _ => "the session restarted with it and carries on",
+        };
+        self.store.apply(id, AgentEvent::Chrome(on));
+        let text = format!("**Claude in Chrome {}:** {when}", if on { "on" } else { "off" });
+        self.store.apply(id, AgentEvent::Text(Message { user: false, text, thinking: false, id: None, ..Default::default() }));
+        if !self.demo && !self.restarts.iter().any(|r| r == id) {
+            self.restarts.push(id.into());
+        }
+        self.restart_idle();
+    }
+
+    fn restart_idle(&mut self) {
+        let store = &self.store;
+        let ready: Vec<&String> = self.restarts.iter().filter(|id| store.get(id).is_some_and(|a| !a.busy() && a.tasks.is_empty())).collect();
+        self.drivers.retain(|d| !ready.contains(&&d.id));
     }
 
     /// Forks the session from just before user message `at`, with that message back in the prompt; `restore` also puts files back as they were then.
@@ -392,7 +424,7 @@ impl State {
             });
         }
         let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
-        let mut args = self.shell.config.launch_args(None);
+        let mut args = self.args_for(&a);
         args.extend(parent.iter().flat_map(|p| ["--resume-session-at".to_string(), p.clone()]));
         let resume = parent.as_ref().map(|_| from.to_string());
         let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env };
@@ -450,6 +482,7 @@ impl State {
             agents::demo::tick(&mut self.store);
         }
         self.run_schedules(true);
+        self.restart_idle();
         self.store.expire(SystemTime::now());
         let store = &self.store;
         self.drivers.retain(|d| store.get(&d.id).is_some());
@@ -801,6 +834,7 @@ impl State {
         let Some((id, uuid)) = self.start(&launch, prompt) else { return };
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: launch.folder, model: c.model, mode: c.mode });
         self.store.apply(&id, AgentEvent::Effort(c.effort));
+        self.store.apply(&id, AgentEvent::Chrome(c.chrome));
         self.store.apply(&id, AgentEvent::Title(prompt.chars().take(60).collect()));
         self.said(&id, prompt, uuid);
     }
@@ -844,6 +878,10 @@ impl State {
             let Some(line) = line else {
                 self.store.apply(&id, AgentEvent::Exited);
                 self.drivers.retain(|d| d.id != id);
+                if let Some(k) = self.restarts.iter().position(|r| *r == id) {
+                    self.restarts.swap_remove(k);
+                    self.resume(&id, "");
+                }
                 continue;
             };
             if let (Some(list), Some(agent)) = (agents::parse::commands(&line), self.store.get(&id)) {
@@ -938,6 +976,7 @@ impl State {
                 });
             }
             Some(Action::Remote(id)) => self.remote(&id),
+            Some(Action::Chrome(id)) => self.browser(&id),
             Some(Action::Provider(id)) => self.provider(id),
             Some(Action::SignIn(id)) => self.sign_in(id),
             Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
@@ -1560,6 +1599,7 @@ impl ApplicationHandler<UserEvent> for App {
             usage_asked: None,
             asked: HashMap::new(),
             early: Vec::new(),
+            restarts: Vec::new(),
             login: None,
             rewound: None,
             lines: channel(),

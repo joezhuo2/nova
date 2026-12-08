@@ -5,13 +5,14 @@ use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
 
-pub const HOTKEYS: [(&str, &str, &str); 22] = [
+pub const HOTKEYS: [(&str, &str, &str); 23] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
     ("pin", "Pin chat", "Ctrl+P"),
     ("export", "Export transcript", "Ctrl+E"),
     ("remote", "Remote control on or off", "Alt+R"),
+    ("chrome", "Claude in Chrome on or off", "Alt+B"),
     ("messages", "Messages tab", "Ctrl+1"),
     ("tools", "Tool calls tab", "Ctrl+2"),
     ("files", "Files tab", "Ctrl+3"),
@@ -63,6 +64,7 @@ pub struct Config {
     pub worktree: bool,
     pub thinking: bool,
     pub fast_mode: bool,
+    pub chrome: bool,
     pub wide_context: bool,
     pub max_turns: u32,
     pub max_budget: u32,
@@ -106,6 +108,7 @@ impl Default for Config {
             worktree: false,
             thinking: false,
             fast_mode: false,
+            chrome: false,
             wide_context: true,
             max_turns: 0,
             max_budget: 0,
@@ -146,7 +149,7 @@ fn parse(text: &str) -> Config {
     c.window = numbers.and_then(|n| n.try_into().ok());
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
     (c.worktree, c.fast_mode, c.wide_context) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true));
-    c.thinking = flag("thinking", false);
+    (c.thinking, c.chrome) = (flag("thinking", false), flag("chrome", false));
     let count = |k: &str| t.get(k).and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
     (c.max_turns, c.max_budget) = (count("max_turns"), count("max_budget"));
     c.append_prompt = t.get("append_prompt").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -217,6 +220,7 @@ fn render(c: &Config) -> String {
     t.insert("worktree".into(), Value::Boolean(c.worktree));
     t.insert("thinking".into(), Value::Boolean(c.thinking));
     t.insert("fast_mode".into(), Value::Boolean(c.fast_mode));
+    t.insert("chrome".into(), Value::Boolean(c.chrome));
     t.insert("wide_context".into(), Value::Boolean(c.wide_context));
     t.insert("max_turns".into(), Value::Integer(c.max_turns.into()));
     t.insert("max_budget".into(), Value::Integer(c.max_budget.into()));
@@ -252,7 +256,14 @@ fn render(c: &Config) -> String {
 
 impl Config {
     pub fn load() -> Config {
-        config_path().and_then(|p| std::fs::read_to_string(p).ok()).map_or_else(Config::default, |s| parse(&s))
+        let text = config_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let mut c = parse(&text);
+        // until the switch is first saved, keep what the user chose with /chrome in the CLI
+        if !text.parse::<Table>().is_ok_and(|t| t.contains_key("chrome")) {
+            let claude = std::env::home_dir().and_then(|h| std::fs::read_to_string(h.join(".claude.json")).ok());
+            c.chrome = claude.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).is_some_and(|j| j["claudeInChromeDefaultEnabled"] == true);
+        }
+        c
     }
 
     pub fn save(&self) {
@@ -291,7 +302,7 @@ impl Config {
 
     /// Extra `claude` arguments from the launch options; worktrees only for a fresh session in a git folder.
     pub fn launch_args(&self, fresh_in: Option<&std::path::Path>) -> Vec<String> {
-        let mut args = Vec::new();
+        let mut args = vec![if self.chrome { "--chrome" } else { "--no-chrome" }.to_string()];
         for dir in &self.add_dirs {
             args.extend(["--add-dir".to_string(), dir.to_string_lossy().into_owned()]);
         }
@@ -481,18 +492,18 @@ hidden_models = [\"claude-fable-5-2\"]");
     #[test]
     fn launch_options_become_claude_arguments() {
         let mut c = parse("");
-        assert!(c.launch_args(None).is_empty());
+        assert_eq!(c.launch_args(None), ["--no-chrome"], "Claude in Chrome is off unless the switch is on, whatever /chrome says");
         assert_eq!(c.model_for("claude-sonnet-5-5"), "claude-sonnet-5-5[1m]");
         assert_eq!(c.model_for("claude-fable-5-2"), "claude-fable-5-2");
         assert_eq!(c.model_for("kiro:claude-sonnet-5.5"), "kiro:claude-sonnet-5.5");
-        (c.fast_mode, c.worktree, c.add_dirs) = (true, true, vec![PathBuf::from(r"C:\work")]);
+        (c.fast_mode, c.worktree, c.add_dirs, c.chrome) = (true, true, vec![PathBuf::from(r"C:\work")], true);
         let c = parse(&render(&c));
-        assert_eq!(c.launch_args(None), ["--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#]);
+        assert_eq!(c.launch_args(None), ["--chrome", "--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#]);
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");
         let capped = Config { max_turns: 12, max_budget: 5, append_prompt: " Answer in French. ".into(), ..Config::default() };
-        assert_eq!(parse(&render(&capped)).launch_args(None), ["--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", "Answer in French."]);
+        assert_eq!(parse(&render(&capped)).launch_args(None), ["--no-chrome", "--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", "Answer in French."]);
         let shown = Config { thinking: true, ..Config::default() };
-        assert_eq!(parse(&render(&shown)).launch_args(None), ["--thinking-display", "summarized"]);
+        assert_eq!(parse(&render(&shown)).launch_args(None), ["--no-chrome", "--thinking-display", "summarized"]);
         assert_eq!(env_vars("# note
 FOO=1
  BAR = \"two words\" 
@@ -522,7 +533,7 @@ bad line
         (c.alert_finished, c.reduced_motion, c.window, c.maximized) = (false, Some(true), Some([-1200, 40, 1280, 800]), true);
         (c.adaptive_frame_rate, c.alert_sound, c.tray_notice, c.hover_tips) = (false, false, true, false);
         (c.diff_split, c.fade_minutes, c.account, c.step_text) = (true, 0, Some("Work key".into()), "error".into());
-        (c.empty_hint, c.max_strands, c.cursor_trail) = (false, 12, false);
+        (c.empty_hint, c.max_strands, c.cursor_trail, c.chrome) = (false, 12, false, true);
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
         c.strand_colors.insert("opus".into(), 0x7FE3C4);
         let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000 };

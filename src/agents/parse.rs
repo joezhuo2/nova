@@ -183,6 +183,8 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 mode: text(&line["permissionMode"]),
             };
             emit(own, init);
+            let chrome = line["mcp_servers"].as_array().into_iter().flatten().any(|s| s["name"] == "claude-in-chrome" && s["status"] != "disabled");
+            emit(own, AgentEvent::Chrome(chrome));
             emit(own, AgentEvent::Status(Status::Working));
         }
         ("system", "status") => {
@@ -483,6 +485,14 @@ mod tests {
         let list = commands(&line).unwrap();
         assert_eq!(list, [("clear".to_string(), "Clear the chat".to_string()), ("superpowers:brainstorming".to_string(), String::new())]);
         assert!(commands(&json!({"type": "system", "subtype": "init"})).is_none());
+    }
+
+    #[test]
+    fn init_says_whether_claude_in_chrome_is_on() {
+        let on = |servers: Value| parse(&json!({"type": "system", "subtype": "init", "mcp_servers": servers}), "s").into_iter().any(|(_, e)| e == AgentEvent::Chrome(true));
+        assert!(on(json!([{"name": "claude-in-chrome", "status": "pending", "source": "dynamic"}])));
+        assert!(!on(json!([{"name": "claude-in-chrome", "status": "disabled"}])), "switched off in /mcp");
+        assert!(!on(json!([{"name": "playwright", "status": "connected"}])));
     }
 
     #[test]

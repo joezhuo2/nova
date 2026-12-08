@@ -40,7 +40,7 @@ const AGENTS: [Row; 9] = [
     ("lumen-web", "claude-sonnet-5-5", "medium", "Add keyboard shortcuts to the editor", 131_000, "Add shortcuts for bold, italic and link.", "Shortcuts are registered. Writing the tests for them now.", State::Working),
     ("tide-cli", "claude-fable-5-2", "high", "Profile the cold start", 655_000, "Find out why the first command takes two seconds.", "Most of the time goes to loading every plugin up front. Measuring a lazy load.", State::Working),
     ("tide-cli", "claude-sonnet-5-5", "medium", "Refactor the config loader", 74_000, "Split the config loader into parse and validate steps.", "The build failed: `validate` is missing a case for nested tables.", State::Error),
-    ("field-notes", "claude-haiku-5-5", "low", "Tidy the reading list", 22_000, "Sort the reading list by topic and remove duplicates.", "Sorted into six topics. Four duplicates were removed.", State::Waiting),
+    ("field-notes", "claude-haiku-5-5", "low", "Check the reading list links", 22_000, "Open each link in the reading list and note the dead ones.", "Opening the first link in Chrome.", State::Asking),
 ];
 
 const TOOLS: [(&str, &str); 6] = [
@@ -95,6 +95,14 @@ pub fn store() -> Store {
             State::Working => on(E::Status(Status::Working)),
             State::Waiting | State::Error => {}
             State::Done => on(E::Exited),
+            State::Asking if folder == "field-notes" => on(E::Permission(Some(Permission {
+                request_id: "demo".into(),
+                tool: "mcp__claude-in-chrome__navigate".into(),
+                description: "Allow Claude in Chrome to navigate on arxiv.org?".into(),
+                input: serde_json::json!({ "url": "https://arxiv.org/abs/1706.03762" }),
+                tool_use: String::new(),
+                suggestions: serde_json::json!([{"type": "addRules", "rules": [{"toolName": super::SITE_RULE, "ruleContent": "arxiv.org"}], "behavior": "allow", "destination": "session"}]),
+            }))),
             State::Asking => on(E::Permission(Some(Permission {
                 request_id: "demo".into(),
                 tool: "Bash".into(),
