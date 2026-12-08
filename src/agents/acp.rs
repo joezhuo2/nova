@@ -16,7 +16,8 @@ pub struct Provider {
     pub install: &'static str,
 }
 
-pub const PROVIDERS: [Provider; 5] = [
+pub const PROVIDERS: [Provider; 6] = [
+    Provider { id: "codex", name: "Codex", cmd: "codex", args: &["app-server"], list: &["debug", "models"], install: "npm install -g @openai/codex" },
     Provider { id: "opencode", name: "opencode", cmd: "opencode", args: &["acp"], list: &["models"], install: "npm install -g opencode-ai" },
     Provider { id: "kiro", name: "Kiro", cmd: "kiro-cli", args: &["acp"], list: &["chat", "--list-models", "--format", "json"], install: "https://kiro.dev/cli/" },
     Provider { id: "copilot", name: "Copilot", cmd: "copilot", args: &["--acp"], list: &[], install: "npm install -g @github/copilot" },
@@ -60,7 +61,8 @@ pub fn pretty(id: &str) -> String {
 
 fn listed(out: &str) -> Vec<String> {
     if let Ok(v) = serde_json::from_str::<Value>(out) {
-        return v["models"].as_array().into_iter().flatten().filter_map(|m| m["model_id"].as_str().map(Into::into)).collect();
+        let shown = v["models"].as_array().into_iter().flatten().filter(|m| m["visibility"] != "hide");
+        return shown.filter_map(|m| m["model_id"].as_str().or(m["slug"].as_str()).map(Into::into)).collect();
     }
     let id = |l: &str| match l.split_once(' ') {
         None => Some(l.to_string()),
@@ -126,6 +128,8 @@ struct Session<F, W> {
     size: u64,
     turn: Instant,
     turns: u32,
+    prompt_rpc: Value,
+    turn_id: String,
 }
 
 fn text(v: &Value) -> String {
@@ -161,11 +165,102 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             size: 0,
             turn: Instant::now(),
             turns: 0,
+            prompt_rpc: Value::Null,
+            turn_id: String::new(),
         }
     }
 
     fn write(&mut self, v: Value) {
-        let _ = writeln!(self.out, "{v}").and_then(|()| self.out.flush());
+        let lines = if self.p.id == "codex" { self.to_codex(v) } else { vec![v] };
+        for line in lines {
+            let _ = writeln!(self.out, "{line}");
+        }
+        let _ = self.out.flush();
+    }
+
+    fn to_codex(&mut self, v: Value) -> Vec<Value> {
+        let (id, params) = (v["id"].clone(), &v["params"]);
+        let thread = || json!(self.sid);
+        match v["method"].as_str() {
+            Some("initialize") => vec![json!({"id": id, "method": "initialize", "params": {"clientInfo": params["clientInfo"]}})],
+            Some("session/new") => {
+                let policy = if matches!(self.mode.as_str(), "manual" | "default") { "untrusted" } else { "on-request" };
+                vec![json!({"method": "initialized"}), json!({"id": id, "method": "thread/start", "params": {"cwd": params["cwd"], "approvalPolicy": policy}})]
+            }
+            Some("session/load") => vec![json!({"method": "initialized"}), json!({"id": id, "method": "thread/resume", "params": {"threadId": params["sessionId"]}})],
+            Some("session/prompt") => {
+                self.prompt_rpc = id.clone();
+                let mut start = json!({"threadId": thread(), "input": [{"type": "text", "text": params["prompt"][0]["text"]}]});
+                if !self.model.is_empty() {
+                    start["model"] = self.model.clone().into();
+                }
+                vec![json!({"id": id, "method": "turn/start", "params": start})]
+            }
+            Some("session/cancel") => {
+                self.next += 1;
+                vec![json!({"id": self.next, "method": "turn/interrupt", "params": {"threadId": thread(), "turnId": self.turn_id}})]
+            }
+            Some(_) => Vec::new(),
+            None if v["result"]["outcome"].is_object() => {
+                let decision = v["result"]["outcome"]["optionId"].as_str().unwrap_or("cancel");
+                vec![json!({"id": id, "result": {"decision": decision}})]
+            }
+            None => vec![v],
+        }
+    }
+
+    fn from_codex(&mut self, v: &Value) -> Vec<Value> {
+        let (p, item) = (&v["params"], &v["params"]["item"]);
+        let update = |u: Value| vec![json!({"method": "session/update", "params": {"update": u}})];
+        let Some(method) = v["method"].as_str() else {
+            let turn = &v["result"]["turn"];
+            return match (v["id"] == self.prompt_rpc, turn["id"].as_str(), v["result"]["thread"]["id"].as_str()) {
+                (true, Some(turn), _) => {
+                    self.turn_id = turn.into();
+                    Vec::new()
+                }
+                (_, _, Some(thread)) => vec![json!({"id": v["id"], "result": {"sessionId": thread}})],
+                _ => vec![v.clone()],
+            };
+        };
+        match (method, item["type"].as_str().unwrap_or_default()) {
+            ("item/agentMessage/delta", _) => update(json!({"sessionUpdate": "agent_message_chunk", "content": {"text": p["delta"]}})),
+            (m, _) if m.starts_with("item/reasoning/") && p["delta"].is_string() => update(json!({"sessionUpdate": "agent_thought_chunk", "content": {"text": p["delta"]}})),
+            ("item/started" | "item/completed", kind @ ("commandExecution" | "fileChange" | "mcpToolCall" | "webSearch")) => {
+                let paths: Vec<&str> = item["changes"].as_array().into_iter().flatten().filter_map(|c| c["path"].as_str()).collect();
+                let (tool, title, input) = match kind {
+                    "commandExecution" => ("execute", text(&item["command"]), json!({"command": item["command"]})),
+                    "fileChange" => ("edit", paths.join(", "), json!({"file_path": paths.first()})),
+                    "webSearch" => ("fetch", text(&item["query"]), json!({"query": item["query"]})),
+                    _ => ("other", format!("{} {}", text(&item["server"]), text(&item["tool"])), json!({})),
+                };
+                let status = match (method, item["status"].as_str()) {
+                    ("item/started", _) => "in_progress",
+                    (_, Some("failed" | "declined")) => "failed",
+                    _ => "completed",
+                };
+                let out = json!([{"type": "content", "content": {"type": "text", "text": item["aggregatedOutput"].as_str().unwrap_or_default()}}]);
+                update(json!({"sessionUpdate": "tool_call_update", "toolCallId": item["id"], "kind": tool, "title": title, "status": status, "rawInput": input, "content": out}))
+            }
+            ("thread/tokenUsage/updated", _) => update(json!({"sessionUpdate": "usage_update", "used": p["tokenUsage"]["last"]["inputTokens"], "size": p["tokenUsage"]["modelContextWindow"]})),
+            ("turn/completed", _) => match p["turn"]["error"]["message"].as_str() {
+                Some(e) => vec![json!({"id": self.prompt_rpc, "error": {"message": e}})],
+                None => vec![json!({"id": self.prompt_rpc, "result": {"stopReason": p["turn"]["status"]}})],
+            },
+            ("item/commandExecution/requestApproval" | "item/fileChange/requestApproval", _) if v.get("id").is_some() => {
+                let command = p["commandActions"][0]["command"].as_str().or(p["command"].as_str());
+                let call = match command {
+                    Some(c) => json!({"toolCallId": p["itemId"], "kind": "execute", "title": c, "rawInput": {"command": c}}),
+                    None => json!({"toolCallId": p["itemId"], "kind": "edit", "title": p["reason"].as_str().unwrap_or("Change files")}),
+                };
+                let offered = |d: &str| p["availableDecisions"].as_array().is_none_or(|a| a.iter().any(|x| x == d));
+                let kinds = [("accept", "allow_once"), ("acceptForSession", "allow_always"), ("decline", "reject_once"), ("cancel", "reject_always")];
+                let options: Vec<Value> = kinds.iter().filter(|k| offered(k.0)).map(|k| json!({"optionId": k.0, "kind": k.1})).collect();
+                vec![json!({"id": v["id"], "method": "session/request_permission", "params": {"toolCall": call, "options": options}})]
+            }
+            _ if v.get("id").is_some() => vec![v.clone()],
+            _ => Vec::new(),
+        }
     }
 
     fn call(&mut self, kind: &'static str, method: &str, params: Value) {
@@ -394,6 +489,15 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
     }
 
     fn agent(&mut self, v: &Value) {
+        if self.p.id != "codex" {
+            return self.heard(v);
+        }
+        for message in self.from_codex(v) {
+            self.heard(&message);
+        }
+    }
+
+    fn heard(&mut self, v: &Value) {
         match (v["method"].as_str(), v.get("id")) {
             (Some("session/update"), _) if self.ready => self.update(&v["params"]["update"]),
             (Some("session/request_permission"), Some(rpc)) => self.ask(rpc.clone(), &v["params"]),
@@ -494,7 +598,7 @@ mod tests {
     fn a_turn_reads_like_claude() {
         let lines = Mutex::new(Vec::new());
         let emit = |_: &str, line: Option<Value>| lines.lock().unwrap().extend(line);
-        let mut s = Session::new(&PROVIDERS[1], "chat", Vec::new(), emit, Path::new("C:/work"), "claude-opus-5.5", "auto", None);
+        let mut s = Session::new(provider("kiro:").unwrap().0, "chat", Vec::new(), emit, Path::new("C:/work"), "claude-opus-5.5", "auto", None);
         let sent = |s: &Session<_, Vec<u8>>| String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>();
         s.start();
         s.nova(&json!({"type": "user", "message": {"content": "hi"}}));
@@ -524,6 +628,42 @@ mod tests {
         assert_eq!((a.model.as_str(), a.status, a.context_tokens, a.context_window), ("kiro:claude-opus-5.5", crate::agents::Status::Waiting, 900, 1000));
         let said: Vec<(&str, bool)> = a.messages.iter().map(|m| (m.text.as_str(), m.thinking)).collect();
         assert_eq!(said, [("hm", true), ("done", false)]);
+        assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Bash", "echo pong")]);
+    }
+
+    #[test]
+    fn a_codex_turn_reads_like_claude() {
+        let lines = Mutex::new(Vec::new());
+        let emit = |_: &str, line: Option<Value>| lines.lock().unwrap().extend(line);
+        let mut s = Session::new(provider("codex:").unwrap().0, "chat", Vec::new(), emit, Path::new("C:/work"), "gpt-6-luna", "manual", None);
+        let sent = |s: &Session<_, Vec<u8>>| String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>();
+        s.start();
+        s.nova(&json!({"type": "user", "message": {"content": "hi"}}));
+        s.agent(&json!({"id": 1, "result": {"userAgent": "nova"}}));
+        s.agent(&json!({"id": 2, "result": {"thread": {"id": "T"}}}));
+        let out = sent(&s);
+        assert_eq!(out.iter().map(|m| m["method"].as_str().unwrap()).collect::<Vec<_>>(), ["initialize", "initialized", "thread/start", "turn/start"]);
+        assert_eq!((out[2]["params"]["approvalPolicy"].as_str(), out[3]["params"]["model"].as_str(), out[3]["params"]["threadId"].as_str()), (Some("untrusted"), Some("gpt-6-luna"), Some("T")));
+        s.agent(&json!({"id": out[3]["id"], "result": {"turn": {"id": "U"}}}));
+        let ask = json!({"itemId": "x", "command": "powershell -Command 'echo pong'", "commandActions": [{"command": "echo pong"}], "availableDecisions": ["accept", "cancel"]});
+        s.agent(&json!({"id": 0, "method": "item/commandExecution/requestApproval", "params": ask}));
+        let card = lines.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((card["request"]["tool_name"].as_str(), card["request"]["input"]["command"].as_str()), (Some("Bash"), Some("echo pong")));
+        s.nova(&json!({"type": "control_response", "response": {"request_id": card["request_id"], "response": {"behavior": "deny"}}}));
+        assert_eq!(sent(&s).last().unwrap()["result"]["decision"], "cancel", "with no decline offered, deny cancels");
+        s.agent(&json!({"method": "item/completed", "params": {"item": {"type": "commandExecution", "id": "x", "command": "echo pong", "status": "completed", "aggregatedOutput": "pong"}}}));
+        s.agent(&json!({"method": "item/agentMessage/delta", "params": {"delta": "done"}}));
+        s.agent(&json!({"method": "thread/tokenUsage/updated", "params": {"tokenUsage": {"last": {"inputTokens": 500}, "modelContextWindow": 2000}}}));
+        s.nova(&json!({"type": "control_request", "request_id": "n", "request": {"subtype": "interrupt"}}));
+        assert_eq!(sent(&s).last().unwrap()["params"]["turnId"], "U");
+        s.agent(&json!({"method": "turn/completed", "params": {"turn": {"id": "U", "status": "completed", "error": null}}}));
+        let mut store = crate::agents::Store::default();
+        for line in lines.lock().unwrap().iter() {
+            store.apply_live("chat", line);
+        }
+        let a = store.get("chat").unwrap();
+        assert_eq!((a.model.as_str(), a.status, a.context_tokens, a.context_window), ("codex:gpt-6-luna", crate::agents::Status::Waiting, 500, 2000));
+        assert_eq!(a.messages.back().map(|m| m.text.as_str()), Some("done"));
         assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Bash", "echo pong")]);
     }
 }
