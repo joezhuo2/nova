@@ -70,6 +70,9 @@ const LAUNCH: [(&str, &str); 3] = [
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
 ];
 const NUMBERS: [[&str; 2]; 2] = [["Finished strands fade after", "Type minutes; 0 means never"], ["Most strands in the scene", "Type a number; 0 means no limit"]];
+const STEP_ROW: [&str; 2] = ["Current step line shows", "The line above a collapsed chat's stats"];
+const STEP_TEXTS: &Choices = &[("Task in progress, else latest tool", "auto"), ("Latest tool", "tool"), ("Latest file read or edited", "file"), ("Latest words", "text"), ("Latest error", "error"), ("Nothing", "off")];
+const FILE_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"];
 const ENV_FILE_HEAD: &str = "# One KEY=value per line, set for every agent Nova starts\n";
 const CHEVRON_UP: &str = "\u{E70E}";
 const CHEVRON_DOWN: &str = "\u{E70D}";
@@ -538,8 +541,9 @@ fn item_key(i: usize) -> String {
         None if i == HOTKEYS.len() => "restore".into(),
         None if i == HOTKEYS.len() + 1 + TOGGLES.len() => "fade".into(),
         None if i == HOTKEYS.len() + 2 + TOGGLES.len() => "strands".into(),
-        None if i > HOTKEYS.len() + 2 + TOGGLES.len() + MODEL_COLORS.len() => format!("launch:{}", i - HOTKEYS.len() - 3 - TOGGLES.len() - MODEL_COLORS.len()),
-        None if i > HOTKEYS.len() + 2 + TOGGLES.len() => format!("color:{}", MODEL_COLORS[i - HOTKEYS.len() - 3 - TOGGLES.len()].0),
+        None if i == HOTKEYS.len() + 3 + TOGGLES.len() => "step".into(),
+        None if i > HOTKEYS.len() + 3 + TOGGLES.len() + MODEL_COLORS.len() => format!("launch:{}", i - HOTKEYS.len() - 4 - TOGGLES.len() - MODEL_COLORS.len()),
+        None if i > HOTKEYS.len() + 3 + TOGGLES.len() => format!("color:{}", MODEL_COLORS[i - HOTKEYS.len() - 4 - TOGGLES.len()].0),
         None => format!("toggle:{}", i - HOTKEYS.len() - 1),
     }
 }
@@ -669,10 +673,30 @@ fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect, key: &str
     picked
 }
 
-fn current_step(a: &Agent) -> Option<String> {
-    let todo = a.todos.iter().find(|t| t.status == "in_progress").map(|t| if t.active.is_empty() { &t.text } else { &t.active }).cloned();
-    let text = todo.or_else(|| a.steps.back().map(|s| format!("{} {}", s.tool, s.arg)))?;
+fn current_step(a: &Agent, kind: &str) -> Option<String> {
+    let call = |s: &crate::agents::Step| format!("{} {}", s.tool, s.arg);
+    let text = match kind {
+        "off" => None,
+        "tool" => a.steps.back().map(call),
+        "file" => a.steps.iter().rev().find(|s| FILE_TOOLS.contains(&s.tool.as_str())).map(call),
+        "text" => a.messages.iter().rev().find(|m| !m.user && !m.thinking).and_then(|m| super::markdown::plain(&m.text).lines().rev().find(|l| !l.trim().is_empty()).map(String::from)),
+        "error" => a.error.clone(),
+        _ => {
+            let todo = a.todos.iter().find(|t| t.status == "in_progress").map(|t| if t.active.is_empty() { &t.text } else { &t.active }).cloned();
+            todo.or_else(|| a.steps.back().map(call))
+        }
+    }?;
     Some(text.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty())
+}
+
+fn choice_chip(ui: &mut Ui, value: &str, label: Rect, r: Rect, view: Rect) -> Rect {
+    let small = ui.px(12.0);
+    let cw = ui.measure(value, small, Font::Text) + ui.px(32.0);
+    let key = Rect::new(label.x + label.w - cw, r.y + ui.px(5.0), cw, r.h - ui.px(10.0));
+    ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
+    ui.text_in(value, Rect { x: key.x + ui.px(9.0), ..key }, small, TEXT, Font::Text, Some(view));
+    ui.text_in(CHEVRON_DOWN, Rect { x: key.x + key.w - ui.px(19.0), y: key.y + ui.px(1.0), ..key }, ui.px(10.0), DIM, Font::Icon, Some(view));
+    key
 }
 
 fn stoppable(v: &View, a: &Agent) -> bool {
@@ -2070,7 +2094,7 @@ impl Shell {
         }
         let history = ((tab_row + p.list_h) * bezier(EASE, p.expand_t)).round();
         let stats = if agent.is_some() { ui.px(24.0) } else { 0.0 };
-        let doing = agent.and_then(current_step);
+        let doing = agent.and_then(|a| current_step(a, &self.config.step_text));
         let now = if doing.is_some() { (ui.px(24.0) * (1.0 - bezier(EASE, p.expand_t))).round() } else { 0.0 };
         let card = agent.and_then(|a| a.pending_permission.as_ref()).filter(|q| ask::is_card(q));
         let stamp = card.map(|q| if q.tool_use.is_empty() { q.request_id.clone() } else { q.tool_use.clone() });
@@ -2786,7 +2810,9 @@ impl Shell {
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, field: Rect, focused: bool) -> Option<Action> {
         let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
         let fade_row = HOTKEYS.len() + 1 + TOGGLES.len();
-        let colors = fade_row + 2;
+        let step_row = fade_row + 2;
+        let colors = step_row + 1;
+        let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let launch = colors + MODEL_COLORS.len();
         let dirs = self.config.add_dirs.len();
         let items = launch + LAUNCH.len() + dirs + 2;
@@ -2820,13 +2846,13 @@ impl Shell {
         if (focused && shortcut(ui, "Ctrl+F")) || (ui.input.pressed && ui.hovered(field)) {
             (p.finding, p.typing, p.adding, self.binding) = (true, None, None, None);
         }
-        if focused && p.adding.is_none() && p.typing.is_none() && ui.key(NamedKey::Escape) {
+        if focused && p.adding.is_none() && p.typing.is_none() && !busy && ui.key(NamedKey::Escape) {
             match query.is_empty() {
                 true => (p.closing, self.open) = (true, false),
                 false => ui.set_input(self.search_input, ""),
             }
         }
-        let keyed = focused && self.binding.is_none() && p.adding.is_none() && p.typing.is_none();
+        let keyed = focused && self.binding.is_none() && p.adding.is_none() && p.typing.is_none() && !busy;
         let mut tab = None;
         for (i, hotkey) in TAB_KEYS.iter().take(SETTINGS_TABS.len()).enumerate() {
             if focused && shortcut(ui, self.config.key(hotkey)) {
@@ -2874,13 +2900,14 @@ impl Shell {
         }
         let col = SETTINGS_TABS.iter().map(|t| ui.measure(t, small, Font::Text)).fold(0.0, f32::max) + ui.px(12.0);
         let mut action = None;
+        let mut anchored = false;
         for (k, &i) in rows.iter().enumerate() {
             let r = Rect::new(view.x, y0 + top_of(k), view.w, row);
             let shown = r.intersect(&view);
             if shown.h < 1.0 {
                 continue;
             }
-            let hit = ui.clicked(shown) && !over_picker;
+            let hit = ui.clicked(shown) && !over_picker && (!busy || i == step_row);
             let picked = hit || (activate && self.row == Some(i));
             if hit {
                 self.row = None;
@@ -2986,6 +3013,27 @@ impl Shell {
                     if picked {
                         p.typing = Some(i);
                         ui.set_input(p.input, "");
+                    }
+                }
+            } else if i == step_row {
+                let at = STEP_TEXTS.iter().position(|c| c.1 == self.config.step_text).unwrap_or(0);
+                if ui.hovered(shown) || busy {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                ui.text_in(STEP_ROW[0], label, size, TEXT, Font::Text, Some(view));
+                let anchor = choice_chip(ui, STEP_TEXTS[at].0, label, r, view);
+                if !busy {
+                    ui.hint(shown, STEP_ROW[1]);
+                }
+                ui.describe(item_key(i), Role::ComboBox, STEP_ROW[0], shown);
+                ui.access[node].value = Some(STEP_TEXTS[at].0.into());
+                if let Some(m) = p.menu.as_mut() {
+                    (m.1, anchored) = (anchor, true);
+                }
+                if picked {
+                    match &mut p.menu {
+                        Some(m) if busy => m.2.closing = true,
+                        _ => (p.menu, anchored) = (Some((i, anchor, Menu { sel: at, right: true, ..Menu::default() })), true),
                     }
                 }
             } else if i >= items {
@@ -3230,6 +3278,22 @@ impl Shell {
             }
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
+        if let Some((c, anchor, mut menu)) = p.menu.take() {
+            let items: Vec<String> = STEP_TEXTS.iter().map(|c| c.0.to_string()).collect();
+            let widest = items.iter().map(|i| ui.measure(i, ui.px(13.0), Font::Text)).fold(0.0, f32::max);
+            match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
+                Some(k) => {
+                    menu.closing = true;
+                    self.config.step_text = STEP_TEXTS[k].1.into();
+                    self.config.save();
+                }
+                None if !menu.closing && (!focused || !anchored || ui.key(NamedKey::Escape) || strayed(ui, &menu, Rect::new(view.x, anchor.y - ui.px(5.0), view.w, row))) => menu.closing = true,
+                None => {}
+            }
+            if !menu.done() {
+                p.menu = Some((c, anchor, menu));
+            }
+        }
         p.finding &= p.typing.is_none() && p.adding.is_none() && self.binding.is_none();
         ui.fill(field, ui.px(7.0), if p.finding && focused { HOVER } else { super::KEY });
         let icon_w = ui.measure(FIND, small, Font::Icon) + ui.px(8.0);
@@ -3340,8 +3404,9 @@ impl Shell {
         match HOTKEYS.get(i) {
             Some(h) => format!("{} {}", h.1, self.config.key(h.0)),
             None if i == HOTKEYS.len() => "Restore default hotkeys".into(),
-            None if i < colors - 2 => TOGGLES[i - HOTKEYS.len() - 1].0.into(),
-            None if i < colors => NUMBERS[i + 2 - colors].join(" "),
+            None if i < colors - 3 => TOGGLES[i - HOTKEYS.len() - 1].0.into(),
+            None if i < colors - 1 => NUMBERS[i + 3 - colors].join(" "),
+            None if i < colors => format!("{} {}", STEP_ROW.join(" "), STEP_TEXTS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
             None if i < launch => format!("{} colour", MODEL_COLORS[i - colors].1),
             None if i < items => match LAUNCH.get(k) {
                 Some(l) => format!("{} {}", l.0, l.1),
@@ -3441,14 +3506,6 @@ impl Shell {
                 }
             }
         }
-        let chip = |ui: &mut Ui, value: &str, label: Rect, r: Rect| {
-            let cw = ui.measure(value, small, Font::Text) + ui.px(32.0);
-            let key = Rect::new(label.x + label.w - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
-            ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
-            ui.text_in(value, Rect { x: key.x + ui.px(9.0), ..key }, small, TEXT, Font::Text, Some(view));
-            ui.text_in(CHEVRON_DOWN, Rect { x: key.x + key.w - ui.px(19.0), y: key.y + ui.px(1.0), ..key }, ui.px(10.0), DIM, Font::Icon, Some(view));
-            key
-        };
         let name_of = |list: &Choices, id: &str| label(list, id);
         let y0 = ui.scroll_top(&mut p.scroll, view, lines.len() as f32 * row + inset);
         for (i, &line) in lines.iter().enumerate() {
@@ -3482,7 +3539,7 @@ impl Shell {
                     let now = doc.as_ref().and_then(|v| cs::get(v, keys)).map(str::to_string);
                     let value = now.as_deref().map_or("Not set".to_string(), |id| name_of(list, id));
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
-                    let anchor = chip(ui, &value, label, r);
+                    let anchor = choice_chip(ui, &value, label, r, view);
                     let open = busy == Some(c);
                     if !open {
                         ui.hint(shown, "Click to choose");
@@ -4385,6 +4442,7 @@ mod tests {
     fn a_collapsed_chat_names_the_todo_in_progress_or_else_the_last_tool_call() {
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        let current_step = |a: &Agent| super::current_step(a, "auto");
         assert_eq!(current_step(store.get("a").unwrap()), None, "no row before any work");
         store.apply("a", AgentEvent::Step(crate::agents::Step { tool: "Bash".into(), arg: "cargo test\n  --all".into() }));
         assert_eq!(current_step(store.get("a").unwrap()).as_deref(), Some("Bash cargo test --all"));
@@ -4393,6 +4451,35 @@ mod tests {
         assert_eq!(current_step(store.get("a").unwrap()).as_deref(), Some("Splitting the parser"));
         store.apply("a", AgentEvent::Todos(vec![todo("in_progress", "")]));
         assert_eq!(current_step(store.get("a").unwrap()).as_deref(), Some("Split the parser"));
+    }
+
+    #[test]
+    fn the_step_line_shows_what_the_setting_picks() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        let shown = |store: &Store, kind: &str| current_step(store.get("a").unwrap(), kind);
+        assert!(STEP_TEXTS.iter().all(|c| shown(&store, c.1).is_none()), "nothing to show before any work");
+        let call = |name: &str, input: Value| serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t", "name": name, "input": input}]}});
+        store.apply_line("a", &call("Edit", serde_json::json!({"file_path": "C:\\work\\src\\main.rs"})));
+        store.apply_line("a", &call("Bash", serde_json::json!({"command": "cargo test"})));
+        store.apply_line("a", &serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "is_error": true, "content": "Exit code 101\nerror: test failed"}]}}));
+        store.apply("a", AgentEvent::Text(Message { text: "Two tests fail.\n\nI will fix the **parser** first.".into(), ..Default::default() }));
+        store.apply("a", AgentEvent::Todos(vec![crate::agents::Todo { id: "1".into(), text: "Fix".into(), active: "Fixing the parser".into(), status: "in_progress".into() }]));
+        let all: Vec<_> = STEP_TEXTS.iter().map(|c| shown(&store, c.1).unwrap_or_default()).collect();
+        assert_eq!(all, ["Fixing the parser", "Bash cargo test", "Edit main.rs", "I will fix the parser first.", "Exit code 101 error: test failed", ""]);
+        assert_eq!(shown(&store, "unknown"), shown(&store, "auto"), "a value this version does not know falls back to the default");
+
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.toggle_settings(&mut ui);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        click(&mut ui, &mut shell, "step");
+        assert!(shell.top().menu.is_some(), "the row opens a menu of choices");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert_eq!(shell.config.step_text, "tool");
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(shell.top().menu.is_none() && shell.open, "the menu closes and the card stays");
     }
 
     #[test]

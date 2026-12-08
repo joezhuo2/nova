@@ -57,6 +57,7 @@ pub struct Config {
     pub wide_context: bool,
     pub add_dirs: Vec<PathBuf>,
     pub account: Option<String>,
+    pub step_text: String,
 }
 
 impl Default for Config {
@@ -89,6 +90,7 @@ impl Default for Config {
             wide_context: true,
             add_dirs: Vec::new(),
             account: None,
+            step_text: "auto".into(),
         }
     }
 }
@@ -124,6 +126,7 @@ fn parse(text: &str) -> Config {
         c.add_dirs = list.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
     }
     c.account = text_of("account");
+    c.step_text = text_of("step_text").unwrap_or(c.step_text);
     let colors = t.get("strand_colors").and_then(Value::as_table).into_iter().flatten();
     let known = |k: &String| crate::scene::live::MODEL_COLORS.iter().any(|f| f.0 == k);
     c.strand_colors = colors.filter(|(k, _)| known(k)).filter_map(|(k, v)| Some((k.clone(), u32::from_str_radix(v.as_str()?.strip_prefix('#')?, 16).ok().filter(|&n| n > 0 && n <= 0xFF_FFFF)?))).collect();
@@ -167,6 +170,7 @@ fn render(c: &Config) -> String {
     if let Some(a) = &c.account {
         t.insert("account".into(), Value::String(a.clone()));
     }
+    t.insert("step_text".into(), Value::String(c.step_text.clone()));
     if !c.hotkeys.is_empty() {
         t.insert("hotkeys".into(), Value::Table(c.hotkeys.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()));
     }
@@ -331,7 +335,7 @@ bad line
         c.set_folder(Some(PathBuf::from("C:\\Users\\Joe's Stuff\\my project")));
         (c.alert_finished, c.reduced_motion, c.window, c.maximized) = (false, Some(true), Some([-1200, 40, 1280, 800]), true);
         (c.adaptive_frame_rate, c.alert_sound, c.tray_notice, c.hover_tips) = (false, false, true, false);
-        (c.diff_split, c.fade_minutes, c.account) = (true, 0, Some("Work key".into()));
+        (c.diff_split, c.fade_minutes, c.account, c.step_text) = (true, 0, Some("Work key".into()), "error".into());
         (c.empty_hint, c.max_strands, c.cursor_trail) = (false, 12, false);
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
         c.strand_colors.insert("opus".into(), 0x7FE3C4);

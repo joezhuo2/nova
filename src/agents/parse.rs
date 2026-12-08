@@ -7,7 +7,7 @@ fn text(v: &Value) -> String {
 }
 
 pub(super) fn main_arg(input: &Value) -> String {
-    if let Some(path) = input["file_path"].as_str() {
+    if let Some(path) = input["file_path"].as_str().or(input["notebook_path"].as_str()) {
         return path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
     }
     let arg = ["command", "pattern", "description", "query", "url", "skill", "prompt"].iter().find_map(|k| input[*k].as_str());
@@ -228,6 +228,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
         }
         ("assistant", _) => {
             let m = &line["message"];
+            if let Some(error) = line["error"].as_str() {
+                emit(own, AgentEvent::Failed(format!("API error: {}", error.replace('_', " "))));
+            }
             if let Some(why) = line["error"].as_str().and_then(explain) {
                 emit(own, AgentEvent::Text(Message { user: false, text: why.into(), thinking: false, id: None, ..Default::default() }));
             }
@@ -296,6 +299,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                     emit(own, AgentEvent::Text(Message { user: false, text: note, thinking: false, id: None, ..Default::default() }));
                 }
                 if b["is_error"] == true {
+                    let said = b["content"].as_str().or(b["content"][0]["text"].as_str()).unwrap_or_default();
+                    let said = said.replace("<tool_use_error>", "").replace("</tool_use_error>", "");
+                    emit(own, AgentEvent::Failed(said.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect()));
                     emit(to, AgentEvent::Status(Status::Error));
                 } else if result["status"] == "completed" && result["agentId"].is_string() {
                     emit(to, AgentEvent::Status(Status::Done));
