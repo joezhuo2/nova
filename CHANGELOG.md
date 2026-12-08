@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.5] - 2026-12-07
+
+- A reply appears as Claude writes it, in place of all at once when it is finished.
+- Resting the cursor on a message shows how long ago it was sent.
+- The stats line of a chat reads `ctx` for context, then ⏳ with the time since the last message, then 🛠️ with the number of tool calls.
+- Settings > General picks what the current step line of a collapsed chat shows: the task in progress or else the latest tool, the latest tool, the latest file read or edited, the latest words, the latest error, or nothing.
+- The settings card keeps one size on every tab: a short tab leaves space under its rows and a long one scrolls.
+- The band of colour that swept through the title, task and message of a working agent is gone. The orb and the light round the chat's border show that it is working.
+- Fixed: an agent started with no folder shows `none` for its folder in the bar, in place of its scratch folder's number, and the rings round the chosen strand colours fade with the settings card as it closes.
+
 ## [0.2.4] - 2026-12-07
 
 - The bottom bar eases to its new width when the folder, model, effort or mode label changes, such as when you switch between chats.

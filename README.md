@@ -92,6 +92,8 @@ Get the latest installer from
 - Permission requests appear on the card with Allow and Deny.
 - Click a strand to send that agent a message. Expand the bar for Messages,
   Tool calls and Files.
+- A reply appears as Claude writes it. Rest the cursor on a message to see how
+  long ago it was sent.
 - Agent messages are drawn from their Markdown: headings, bold, italic, lists,
   tables and inline code. A code block gets its own card with a copy button.
   LaTeX maths is shown as one line of Unicode, so `\frac{a}{b}` reads `a/b`.
@@ -101,6 +103,9 @@ Get the latest installer from
   to type in it, and press `Esc` to close it.
 - Rest the cursor on the status icon, the pin or the chevron of a chat for a
   tooltip.
+- A collapsed chat shows one line for the current step. Settings > General
+  picks what it shows: the task in progress, the latest tool, file, words or
+  error, or nothing.
 - Drop files on the window, or paste copied files or a screenshot with
   `Ctrl+V`, to put their paths in the message box. While you hold files over
   the window, a dashed box marks the chat they will land in; with no chat
