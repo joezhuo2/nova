@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
@@ -276,6 +276,11 @@ pub fn launch_env() -> Vec<(String, String)> {
     env_path().and_then(|p| std::fs::read_to_string(p).ok()).map_or_else(Vec::new, |t| env_vars(&t))
 }
 
+pub fn folder_name(folder: &Path) -> Option<String> {
+    let scratch = folder.parent().is_some_and(|p| p.ends_with("nova/scratch"));
+    folder.file_name().filter(|_| !scratch).map(|n| n.to_string_lossy().into_owned())
+}
+
 pub fn scratch_dir() -> std::io::Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -303,6 +308,12 @@ FOO=1
  BAR = \"two words\" 
 bad line
 =x"), [("FOO".into(), "1".into()), ("BAR".into(), "two words".into())]);
+    }
+
+    #[test]
+    fn a_scratch_folder_has_no_name_to_show() {
+        assert_eq!(folder_name(Path::new(r"C:\work\nova")).as_deref(), Some("nova"));
+        assert_eq!(folder_name(Path::new(r"C:\Users\me\AppData\Local\nova\scratch\222124-1796693993000000000")), None);
     }
 
     #[test]

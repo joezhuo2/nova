@@ -23,7 +23,7 @@ pub struct Sessions {
 }
 
 fn folder(a: &Agent) -> String {
-    a.folder.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())
+    crate::config::folder_name(&a.folder).unwrap_or_default()
 }
 
 fn urgency(s: Status) -> u8 {
@@ -207,7 +207,7 @@ impl Sessions {
             let fitted = ui.fit(name, size, Font::Text, title.w);
             ui.text_in(&fitted, title, size, TEXT, Font::Text, Some(title.intersect(&view)));
             if !on_back {
-                let (state, model, folder) = (a.status.label(), model_label(&a.model), a.folder.display().to_string());
+                let (state, model, folder) = (a.status.label(), model_label(&a.model), if place.is_empty() { "No folder".into() } else { a.folder.display().to_string() });
                 let state = format!("{}{}", state[..1].to_uppercase(), &state[1..]);
                 let about = [state, model, folder].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
                 ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{about}"));

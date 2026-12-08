@@ -1231,8 +1231,7 @@ impl State {
             let Some(a) = agent_of(s) else { continue };
             drawn += 1;
             if s.branch.is_none() && seen.insert(a.folder.as_os_str()) {
-                let scratch = a.folder.parent().is_some_and(|p| p.ends_with("nova/scratch"));
-                let name = a.folder.file_name().filter(|_| !scratch).map_or("no folder".into(), |n| n.to_string_lossy().into_owned());
+                let name = config::folder_name(&a.folder).unwrap_or("no folder".into());
                 let dir = folder_dir(&a.folder);
                 let in_cluster = self.scene.strands.iter().filter(|s| s.branch.is_none() && s.dir.dot(dir) > 0.8);
                 let reach = in_cluster.map(|s| s.length).fold(0.0, f32::max) + FOLDER_LABEL_GAP;

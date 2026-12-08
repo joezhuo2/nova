@@ -318,7 +318,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agen
 
 pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>, keys: [&str; 2]) -> (Rect, Option<bool>) {
     let (title, size, small, pad) = (ui.px(15.0), ui.px(13.0), ui.px(12.0), ui.px(12.0));
-    let folder = a.folder.file_name().map_or("none".into(), |n| n.to_string_lossy().into_owned());
+    let folder = crate::config::folder_name(&a.folder).unwrap_or("none".into());
     let effort = a.effort.as_deref().map_or(String::new(), |e| format!(" · {}", effort_label(e)));
     let (tone, pct) = (status_color(a.status), a.context_pct());
     let state = vec![(format!("{} ·", a.status.label()), tone), (format!("{pct:.0}% context"), context_color(pct, tone)), (format!("· {} tokens · {}", count(a.tokens), duration(a.duration_ms)), tone)];

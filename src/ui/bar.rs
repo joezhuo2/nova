@@ -1479,7 +1479,7 @@ impl Shell {
     fn card_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
         let (id, anchor, mut menu) = self.card_menu.take()?;
         let a = v.store.get(&id)?;
-        let place = a.folder.file_name().map_or("this folder".into(), |n| n.to_string_lossy().into_owned());
+        let place = crate::config::folder_name(&a.folder).unwrap_or("this folder".into());
         let mut items: Vec<(String, &str)> = Vec::new();
         if let Some(r) = self.repos.get(&a.folder) {
             let changes = match r.changed {
@@ -1786,7 +1786,7 @@ impl Shell {
     fn bar(&mut self, ui: &mut Ui, usage: Option<Usage>, now: u64, target: Option<&Agent>, signed_out: bool, tasks: usize) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(40.0), ui.px(10.0), ui.px(4.0));
         let folder = target.map(|a| Some(a.folder.clone())).unwrap_or(self.config.folder.clone());
-        let folder = folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
+        let folder = folder.as_deref().and_then(crate::config::folder_name);
         let current = |what: Pick| {
             let id = self.setting(what, target);
             let shown = match what {
