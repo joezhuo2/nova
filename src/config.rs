@@ -28,8 +28,12 @@ pub const HOTKEYS: [(&str, &str, &str); 21] = [
     ("show", "Show or hide Nova from anywhere", "Ctrl+Alt+N"),
 ];
 
+pub const CLAUDE_MODELS: [(&str, &str); 4] = [("Fable 5.2", "claude-fable-5-2"), ("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Haiku 5.5", "claude-haiku-5-5")];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
+    pub providers: Vec<String>,
+    pub models: Vec<(String, String)>,
     pub model: String,
     pub effort: String,
     pub mode: String,
@@ -63,6 +67,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            providers: Vec::new(),
+            models: CLAUDE_MODELS.iter().map(|m| (m.1.to_string(), m.0.to_string())).collect(),
             model: "claude-fable-5-2".into(),
             effort: "high".into(),
             mode: "auto".into(),
@@ -126,6 +132,12 @@ fn parse(text: &str) -> Config {
         c.add_dirs = list.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
     }
     c.account = text_of("account");
+    c.providers = t.get("providers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    let pair = |m: &Value| Some((m.get(0)?.as_str()?.to_string(), m.get(1)?.as_str()?.to_string()));
+    let models: Vec<(String, String)> = t.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(pair).collect();
+    if !models.is_empty() {
+        c.models = models;
+    }
     c.step_text = text_of("step_text").unwrap_or(c.step_text);
     let colors = t.get("strand_colors").and_then(Value::as_table).into_iter().flatten();
     let known = |k: &String| crate::scene::live::MODEL_COLORS.iter().any(|f| f.0 == k);
@@ -138,6 +150,9 @@ fn render(c: &Config) -> String {
     let path = |p: &PathBuf| Value::String(p.to_string_lossy().into_owned());
     let mut t = Table::new();
     t.insert("model".into(), Value::String(c.model.clone()));
+    t.insert("providers".into(), Value::Array(c.providers.iter().cloned().map(Value::String).collect()));
+    let pair = |(id, name): &(String, String)| Value::Array(vec![Value::String(id.clone()), Value::String(name.clone())]);
+    t.insert("models".into(), Value::Array(c.models.iter().map(pair).collect()));
     t.insert("effort".into(), Value::String(c.effort.clone()));
     t.insert("mode".into(), Value::String(c.mode.clone()));
     if let Some(f) = &c.folder {
@@ -234,8 +249,36 @@ impl Config {
         args
     }
 
+    pub fn model_choices(&self) -> Vec<(String, String)> {
+        let of = |id: &str| crate::agents::acp::provider(id).map(|p| p.0);
+        let shown: Vec<&(String, String)> = self.models.iter().filter(|m| of(&m.0).is_none_or(|p| self.providers.iter().any(|x| x == p.id))).collect();
+        let label = |(id, name): &&(String, String)| {
+            let shared = shown.iter().any(|o| o.1.eq_ignore_ascii_case(name) && of(&o.0).map(|p| p.id) != of(id).map(|p| p.id));
+            match of(id).filter(|_| shared) {
+                Some(p) => (format!("{name} ({})", p.name), id.clone()),
+                None => (name.clone(), id.clone()),
+            }
+        };
+        shown.iter().map(label).collect()
+    }
+
+    pub fn add_models(&mut self, ids: &[String]) -> bool {
+        let before = self.models.len();
+        for id in ids {
+            if let Some((p, bare)) = crate::agents::acp::provider(id).filter(|_| !self.models.iter().any(|m| m.0 == *id)) {
+                let name = match bare {
+                    "" => p.name.to_string(),
+                    "auto" => format!("{} Auto", p.name),
+                    _ => crate::agents::acp::pretty(bare),
+                };
+                self.models.push((id.clone(), name));
+            }
+        }
+        self.models.len() != before
+    }
+
     pub fn model_for(&self, model: &str) -> String {
-        match self.wide_context && model.contains("sonnet") && !model.ends_with("[1m]") {
+        match self.wide_context && model.contains("sonnet") && !model.ends_with("[1m]") && !model.contains(':') {
             true => format!("{model}[1m]"),
             false => model.to_string(),
         }
@@ -298,11 +341,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn provider_models_join_the_list() {
+        let mut c = Config::default();
+        let found = ["kiro:claude-opus-5.5".to_string(), "kiro:auto".into(), "gemini:auto".into(), "copilot:".into(), "nope:x".into()];
+        assert!(c.add_models(&found) && !c.add_models(&found), "each model joins once");
+        assert_eq!(c.model_choices().len(), 4, "a provider that is off adds nothing to the picker");
+        c.providers = vec!["kiro".into(), "gemini".into(), "copilot".into()];
+        let names: Vec<String> = c.model_choices().into_iter().map(|m| m.0).collect();
+        assert_eq!(names[..4], ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]);
+        assert_eq!(names[4..], ["Opus 5.5 (Kiro)", "Kiro Auto", "Gemini Auto", "Copilot"]);
+        assert_eq!(parse(&render(&c)), c);
+    }
+
+    #[test]
     fn launch_options_become_claude_arguments() {
         let mut c = parse("");
         assert!(c.launch_args(None).is_empty());
         assert_eq!(c.model_for("claude-sonnet-5-5"), "claude-sonnet-5-5[1m]");
         assert_eq!(c.model_for("claude-fable-5-2"), "claude-fable-5-2");
+        assert_eq!(c.model_for("kiro:claude-sonnet-5.5"), "kiro:claude-sonnet-5.5");
         (c.fast_mode, c.worktree, c.add_dirs) = (true, true, vec![PathBuf::from(r"C:\work")]);
         let c = parse(&render(&c));
         assert_eq!(c.launch_args(None), ["--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#]);

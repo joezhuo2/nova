@@ -1,0 +1,529 @@
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::sync::mpsc::{Sender, channel};
+use std::time::Instant;
+
+pub struct Provider {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub cmd: &'static str,
+    args: &'static [&'static str],
+    list: &'static [&'static str],
+    pub install: &'static str,
+}
+
+pub const PROVIDERS: [Provider; 5] = [
+    Provider { id: "opencode", name: "opencode", cmd: "opencode", args: &["acp"], list: &["models"], install: "npm install -g opencode-ai" },
+    Provider { id: "kiro", name: "Kiro", cmd: "kiro-cli", args: &["acp"], list: &["chat", "--list-models", "--format", "json"], install: "https://kiro.dev/cli/" },
+    Provider { id: "copilot", name: "Copilot", cmd: "copilot", args: &["--acp"], list: &[], install: "npm install -g @github/copilot" },
+    Provider { id: "gemini", name: "Gemini", cmd: "gemini", args: &["--acp"], list: &["--list-models"], install: "npm install -g @google/gemini-cli" },
+    Provider { id: "qwen", name: "Qwen", cmd: "qwen", args: &["--acp"], list: &[], install: "npm install -g @qwen-code/qwen-code" },
+];
+
+static SESSIONS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+pub enum Msg {
+    Nova(Value),
+    Agent(Value),
+    Eof,
+}
+
+pub fn provider(model: &str) -> Option<(&'static Provider, &str)> {
+    let (id, bare) = model.split_once(':')?;
+    PROVIDERS.iter().find(|p| p.id == id).map(|p| (p, bare))
+}
+
+pub fn find(cmd: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths).flat_map(|d| ["exe", "cmd", "bat"].map(|e| d.join(format!("{cmd}.{e}")))).find(|p| p.is_file())
+}
+
+fn hidden(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(cmd, 0x0800_0000);
+    cmd
+}
+
+pub fn pretty(id: &str) -> String {
+    let last = id.rsplit('/').next().unwrap_or(id);
+    let words = last.strip_prefix("claude-").unwrap_or(last).split(['-', '_']).filter(|w| !w.is_empty());
+    let word = |w: &str| match w {
+        "gpt" => "GPT".to_string(),
+        w => w[..1].to_uppercase() + &w[1..],
+    };
+    words.map(word).collect::<Vec<_>>().join(" ")
+}
+
+fn listed(out: &str) -> Vec<String> {
+    if let Ok(v) = serde_json::from_str::<Value>(out) {
+        return v["models"].as_array().into_iter().flatten().filter_map(|m| m["model_id"].as_str().map(Into::into)).collect();
+    }
+    let id = |l: &str| match l.split_once(' ') {
+        None => Some(l.to_string()),
+        Some((id, rest)) => rest.starts_with('(').then(|| id.to_string()),
+    };
+    out.lines().filter(|l| !l.is_empty() && !l.starts_with(char::is_whitespace)).filter_map(id).collect()
+}
+
+pub fn models(p: &Provider) -> Vec<String> {
+    let out = find(p.cmd).filter(|_| !p.list.is_empty()).and_then(|exe| hidden(Command::new(exe).args(p.list).stdin(Stdio::null()).stderr(Stdio::null())).output().ok());
+    let mut ids = out.map(|o| listed(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
+    if ids.is_empty() {
+        ids.push(String::new());
+    }
+    ids.into_iter().map(|m| format!("{}:{m}", p.id)).collect()
+}
+
+fn tool_name(kind: &str) -> &'static str {
+    match kind {
+        "execute" => "Bash",
+        "read" => "Read",
+        "edit" => "Edit",
+        "delete" => "Delete",
+        "move" => "Move",
+        "search" => "Grep",
+        "fetch" => "WebFetch",
+        "think" => "Think",
+        _ => "Tool",
+    }
+}
+
+struct Tool {
+    name: &'static str,
+    title: String,
+    input: Value,
+    said: bool,
+}
+
+struct Session<F, W> {
+    p: &'static Provider,
+    id: String,
+    out: W,
+    emit: F,
+    folder: String,
+    model: String,
+    mode: String,
+    resume: Option<String>,
+    sid: String,
+    ready: bool,
+    failed: bool,
+    next: u64,
+    waiting: HashMap<u64, &'static str>,
+    queued: Vec<String>,
+    busy: bool,
+    model_option: Option<String>,
+    mode_option: Option<String>,
+    modes: Vec<String>,
+    tools: HashMap<String, Tool>,
+    asks: HashMap<String, (Value, Vec<Value>)>,
+    text: String,
+    thought: String,
+    used: u64,
+    size: u64,
+    turn: Instant,
+    turns: u32,
+}
+
+fn text(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_string()
+}
+
+impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
+    fn new(p: &'static Provider, id: &str, out: W, emit: F, folder: &Path, model: &str, mode: &str, resume: Option<String>) -> Self {
+        Session {
+            p,
+            id: id.into(),
+            out,
+            emit,
+            folder: folder.to_string_lossy().into_owned(),
+            model: model.into(),
+            mode: mode.into(),
+            resume,
+            sid: String::new(),
+            ready: false,
+            failed: false,
+            next: 0,
+            waiting: HashMap::new(),
+            queued: Vec::new(),
+            busy: false,
+            model_option: None,
+            mode_option: None,
+            modes: Vec::new(),
+            tools: HashMap::new(),
+            asks: HashMap::new(),
+            text: String::new(),
+            thought: String::new(),
+            used: 0,
+            size: 0,
+            turn: Instant::now(),
+            turns: 0,
+        }
+    }
+
+    fn write(&mut self, v: Value) {
+        let _ = writeln!(self.out, "{v}").and_then(|()| self.out.flush());
+    }
+
+    fn call(&mut self, kind: &'static str, method: &str, params: Value) {
+        self.next += 1;
+        self.waiting.insert(self.next, kind);
+        self.write(json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params}));
+    }
+
+    fn line(&self, v: Value) {
+        (self.emit)(&self.id, Some(v));
+    }
+
+    fn say(&self, words: String) {
+        self.line(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": words}]}}));
+    }
+
+    fn shown(&self) -> String {
+        format!("{}:{}", self.p.id, self.model)
+    }
+
+    fn init(&self) {
+        self.line(json!({"type": "system", "subtype": "init", "cwd": self.folder, "model": self.shown(), "permissionMode": self.mode}));
+    }
+
+    fn start(&mut self) {
+        let caps = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "_meta": {"github.com/copilot": {"interactive": true}}});
+        let info = json!({"name": "nova", "title": "Nova", "version": env!("CARGO_PKG_VERSION")});
+        self.call("init", "initialize", json!({"protocolVersion": 1, "clientCapabilities": caps, "clientInfo": info}));
+    }
+
+    fn pump(&mut self) {
+        if !self.ready || self.busy || self.queued.is_empty() {
+            return;
+        }
+        let prompt = self.queued.remove(0);
+        (self.busy, self.turn, self.turns) = (true, Instant::now(), self.turns + 1);
+        self.init();
+        self.call("prompt", "session/prompt", json!({"sessionId": self.sid, "prompt": [{"type": "text", "text": prompt}]}));
+    }
+
+    fn flush(&mut self) {
+        let mut content = Vec::new();
+        if !self.thought.trim().is_empty() {
+            content.push(json!({"type": "thinking", "thinking": self.thought}));
+        }
+        if !self.text.trim().is_empty() {
+            content.push(json!({"type": "text", "text": self.text}));
+        }
+        (self.thought, self.text) = (String::new(), String::new());
+        if !content.is_empty() {
+            self.line(json!({"type": "assistant", "message": {"content": content}}));
+        }
+    }
+
+    fn set_model(&mut self, model: &str) {
+        let bare = model.split_once(':').map_or(model, |m| m.1);
+        if bare.is_empty() {
+            return;
+        }
+        self.model = bare.into();
+        if !self.ready {
+            return;
+        }
+        match self.model_option.clone() {
+            Some(option) => self.call("set", "session/set_config_option", json!({"sessionId": self.sid, "configId": option, "value": bare})),
+            None => self.call("set", "session/set_model", json!({"sessionId": self.sid, "modelId": bare})),
+        }
+    }
+
+    fn set_mode(&mut self, mode: &str) {
+        self.mode = mode.into();
+        let plan = self.modes.iter().find(|m| m.to_lowercase().contains("plan"));
+        let Some(target) = (if mode == "plan" { plan } else { self.modes.first() }).cloned().filter(|_| self.ready) else { return };
+        match self.mode_option.clone() {
+            Some(option) => self.call("set", "session/set_config_option", json!({"sessionId": self.sid, "configId": option, "value": target})),
+            None => self.call("set", "session/set_mode", json!({"sessionId": self.sid, "modeId": target})),
+        }
+    }
+
+    fn reply(&mut self, kind: &'static str, v: &Value) {
+        let error = v["error"]["message"].as_str();
+        let r = &v["result"];
+        match (kind, error) {
+            ("init", None) => match self.resume.take() {
+                Some(sid) => {
+                    self.sid = sid;
+                    self.call("session", "session/load", json!({"sessionId": self.sid, "cwd": self.folder, "mcpServers": []}));
+                }
+                None => self.call("session", "session/new", json!({"cwd": self.folder, "mcpServers": []})),
+            },
+            ("session", None) => {
+                if let Some(sid) = r["sessionId"].as_str() {
+                    self.sid = sid.into();
+                }
+                SESSIONS.lock().unwrap().get_or_insert_default().insert(self.id.clone(), self.sid.clone());
+                let options = r["configOptions"].as_array().map(Vec::as_slice).unwrap_or_default();
+                let by = |category: &str| options.iter().find(|o| o["category"] == category || o["id"] == category);
+                let values = |o: &Value, key: &str| o.as_array().into_iter().flatten().map(|m| text(&m[key])).collect::<Vec<_>>();
+                let models = by("model").map_or_else(|| values(&r["models"]["availableModels"], "modelId"), |o| values(&o["options"], "value"));
+                self.modes = by("mode").map_or_else(|| values(&r["modes"]["availableModes"], "id"), |o| values(&o["options"], "value"));
+                (self.model_option, self.mode_option) = (by("model").map(|o| text(&o["id"])), by("mode").map(|o| text(&o["id"])));
+                self.ready = true;
+                if !models.is_empty() {
+                    self.line(json!({"type": "nova_models", "models": models.iter().map(|m| format!("{}:{m}", self.p.id)).collect::<Vec<_>>()}));
+                }
+                let (model, mode) = (self.model.clone(), self.mode.clone());
+                self.set_model(&model);
+                if mode == "plan" {
+                    self.set_mode(&mode);
+                }
+                self.pump();
+            }
+            ("init" | "session", Some(e)) => {
+                self.init();
+                self.say(format!("**{} could not start:** {e}\n\nRun `{}` in a terminal to sign in or finish its setup, then send the message again.", self.p.name, self.p.cmd));
+                self.failed = true;
+            }
+            ("prompt", _) => {
+                self.flush();
+                if let Some(e) = error {
+                    self.say(format!("**{} stopped:** {e}", self.p.name));
+                }
+                let used = if self.used > 0 { self.used } else { r["usage"]["inputTokens"].as_u64().unwrap_or(0) };
+                let usage = json!({"input_tokens": used, "output_tokens": r["usage"]["outputTokens"].as_u64().unwrap_or(0)});
+                self.line(json!({"type": "assistant", "message": {"id": format!("acp-{}", self.turns), "content": [], "usage": usage, "stop_reason": "end_turn"}}));
+                let ms = self.turn.elapsed().as_millis() as u64;
+                self.line(json!({"type": "result", "duration_ms": ms, "is_error": error.is_some(), "modelUsage": {(self.shown()): {"contextWindow": self.size}}}));
+                self.busy = false;
+                self.pump();
+            }
+            ("set", Some(e)) => self.say(format!("**{} did not change it:** {e}", self.p.name)),
+            _ => {}
+        }
+    }
+
+    fn tool(&mut self, u: &Value) {
+        let id = text(&u["toolCallId"]);
+        let t = self.tools.entry(id.clone()).or_insert(Tool { name: "Tool", title: String::new(), input: json!({}), said: false });
+        if let Some(kind) = u["kind"].as_str() {
+            t.name = tool_name(kind);
+        }
+        if let Some(title) = u["title"].as_str() {
+            t.title = title.into();
+        }
+        if u["rawInput"].is_object() {
+            t.input = u["rawInput"].clone();
+        }
+        if let Some(path) = u["locations"][0]["path"].as_str().filter(|_| matches!(t.name, "Read" | "Edit" | "Delete") && t.input["file_path"].is_null()) {
+            t.input["file_path"] = path.into();
+        }
+        let status = u["status"].as_str().unwrap_or("pending");
+        let done = matches!(status, "completed" | "failed");
+        if status == "pending" || (t.said && !done) {
+            return;
+        }
+        let (name, said) = (t.name, t.said);
+        let mut input = t.input.clone();
+        if input["description"].is_null() {
+            input["description"] = t.title.clone().into();
+        }
+        if !said {
+            t.said = true;
+            self.flush();
+            self.line(json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}}));
+        }
+        if !done {
+            return;
+        }
+        self.tools.remove(&id);
+        let parts = u["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let out: Vec<&str> = parts.iter().filter_map(|c| c["content"]["text"].as_str()).collect();
+        let mut line = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": out.join("\n"), "is_error": status == "failed"}]}});
+        if let Some(d) = parts.iter().find(|c| c["type"] == "diff") {
+            line["toolUseResult"] = json!({"filePath": d["path"], "oldText": d["oldText"].as_str().unwrap_or_default(), "newText": d["newText"]});
+        }
+        self.line(line);
+    }
+
+    fn update(&mut self, u: &Value) {
+        match u["sessionUpdate"].as_str().unwrap_or_default() {
+            "agent_message_chunk" => {
+                if let Some(more) = u["content"]["text"].as_str() {
+                    if self.text.is_empty() {
+                        self.flush();
+                    }
+                    self.text.push_str(more);
+                    self.line(json!({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": more}}}));
+                }
+            }
+            "agent_thought_chunk" => self.thought.push_str(u["content"]["text"].as_str().unwrap_or_default()),
+            "tool_call" | "tool_call_update" => self.tool(u),
+            "plan" => {
+                let todo = |e: &Value| json!({"content": e["content"], "activeForm": e["content"], "status": e["status"]});
+                let todos: Vec<Value> = u["entries"].as_array().into_iter().flatten().map(todo).collect();
+                self.flush();
+                self.line(json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "", "name": "TodoWrite", "input": {"todos": todos}}]}}));
+            }
+            "session_info_update" if u["title"].is_string() => self.line(json!({"type": "ai-title", "aiTitle": u["title"]})),
+            "usage_update" => (self.used, self.size) = (u["used"].as_u64().unwrap_or(self.used), u["size"].as_u64().unwrap_or(self.size)),
+            _ => {}
+        }
+    }
+
+    fn ask(&mut self, rpc: Value, params: &Value) {
+        let call = &params["toolCall"];
+        let id = text(&call["toolCallId"]);
+        let known = self.tools.get(&id);
+        let title = call["title"].as_str().map_or_else(|| known.map(|t| t.title.clone()).unwrap_or_default(), Into::into);
+        let name = call["kind"].as_str().map(tool_name).or(known.map(|t| t.name)).unwrap_or("Tool");
+        let mut input = if call["rawInput"].is_object() { call["rawInput"].clone() } else { known.map_or(json!({}), |t| t.input.clone()) };
+        if name == "Bash" && input["command"].is_null() {
+            input["command"] = title.clone().into();
+        }
+        self.next += 1;
+        let request = format!("acp-{}", self.next);
+        self.asks.insert(request.clone(), (rpc, params["options"].as_array().cloned().unwrap_or_default()));
+        self.line(json!({"type": "control_request", "request_id": request, "request": {"subtype": "can_use_tool", "tool_name": name, "description": title, "input": input, "tool_use_id": id}}));
+    }
+
+    fn answer(&mut self, rpc: Value, options: &[Value], kinds: &[&str]) {
+        let outcome = match kinds.iter().find_map(|k| options.iter().find(|o| o["kind"] == *k)) {
+            Some(o) => json!({"outcome": "selected", "optionId": o["optionId"]}),
+            None => json!({"outcome": "cancelled"}),
+        };
+        self.write(json!({"jsonrpc": "2.0", "id": rpc, "result": {"outcome": outcome}}));
+    }
+
+    fn agent(&mut self, v: &Value) {
+        match (v["method"].as_str(), v.get("id")) {
+            (Some("session/update"), _) if self.ready => self.update(&v["params"]["update"]),
+            (Some("session/request_permission"), Some(rpc)) => self.ask(rpc.clone(), &v["params"]),
+            (Some(_), Some(rpc)) => self.write(json!({"jsonrpc": "2.0", "id": rpc, "error": {"code": -32601, "message": "Nova does not offer this"}})),
+            (None, Some(rpc)) => {
+                if let Some(kind) = rpc.as_u64().and_then(|n| self.waiting.remove(&n)) {
+                    self.reply(kind, v);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn nova(&mut self, v: &Value) {
+        let r = if v["type"] == "control_request" { &v["request"] } else { &v["response"] };
+        match (v["type"].as_str().unwrap_or_default(), r["subtype"].as_str().unwrap_or_default()) {
+            ("user", _) => {
+                self.queued.push(text(&v["message"]["content"]));
+                self.pump();
+            }
+            ("control_response", _) => {
+                if let Some((rpc, options)) = self.asks.remove(r["request_id"].as_str().unwrap_or_default()) {
+                    let always = r["response"]["updatedPermissions"].as_array().is_some_and(|a| !a.is_empty());
+                    let kinds: &[&str] = match (r["response"]["behavior"] == "allow", always) {
+                        (true, true) => &["allow_always", "allow_once"],
+                        (true, false) => &["allow_once", "allow_always"],
+                        _ => &["reject_once", "reject_always"],
+                    };
+                    self.answer(rpc, &options, kinds);
+                }
+            }
+            ("control_request", "interrupt") => {
+                for (_, (rpc, options)) in std::mem::take(&mut self.asks) {
+                    self.answer(rpc, &options, &[]);
+                }
+                self.write(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.sid}}));
+            }
+            ("control_request", "set_model") => self.set_model(r["model"].as_str().unwrap_or_default()),
+            ("control_request", "set_permission_mode") => self.set_mode(r["mode"].as_str().unwrap_or_default()),
+            ("control_request", "initialize" | "get_usage" | "apply_flag_settings") => {}
+            ("control_request", _) => {
+                let error = format!("{} chats do not have this", self.p.name);
+                self.line(json!({"type": "control_response", "response": {"subtype": "error", "request_id": v["request_id"], "error": error}}));
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn spawn(p: &'static Provider, id: &str, folder: &Path, model: &str, mode: &str, resume: Option<&str>, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
+    let exe = find(p.cmd).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} is not installed", p.cmd)))?;
+    let mut child = hidden(Command::new(exe).args(p.args).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).spawn()?;
+    let (out, stdout) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
+    let (tx, rx) = channel();
+    let from_agent = tx.clone();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str(&line) {
+                let _ = from_agent.send(Msg::Agent(v));
+            }
+        }
+        let _ = from_agent.send(Msg::Eof);
+    });
+    let resume = resume.and_then(|from| SESSIONS.lock().unwrap().get_or_insert_default().get(from).cloned());
+    let mut s = Session::new(p, id, out, emit, folder, model, mode, resume);
+    std::thread::spawn(move || {
+        s.start();
+        for msg in rx {
+            match msg {
+                Msg::Nova(v) => s.nova(&v),
+                Msg::Agent(v) => s.agent(&v),
+                Msg::Eof => break,
+            }
+            if s.failed {
+                break;
+            }
+        }
+        (s.emit)(&s.id, None);
+    });
+    Ok((child, tx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_lists() {
+        assert_eq!((pretty("claude-opus-5.5"), pretty("opencode/big-pickle"), pretty("gpt-5.6-sol")), ("Opus 5.5".into(), "Big Pickle".into(), "GPT 5.6 Sol".into()));
+        assert_eq!(listed("opencode/big-pickle\nopencode/iceman-free\n"), ["opencode/big-pickle", "opencode/iceman-free"]);
+        assert_eq!(listed(r#"{"models":[{"model_name":"auto","model_id":"auto"},{"model_id":"claude-opus-5.5"}]}"#), ["auto", "claude-opus-5.5"]);
+        assert_eq!(listed("Available Gemini Models:\n\nauto (Auto)\n  Description: x\n\ngemini-2.5-pro (gemini-2.5-pro)\n"), ["auto", "gemini-2.5-pro"]);
+        assert_eq!(provider("kiro:claude-opus-5.5").map(|(p, m)| (p.name, m)), Some(("Kiro", "claude-opus-5.5")));
+        assert!(provider("claude-opus-5-5").is_none());
+    }
+
+    #[test]
+    fn a_turn_reads_like_claude() {
+        let lines = Mutex::new(Vec::new());
+        let emit = |_: &str, line: Option<Value>| lines.lock().unwrap().extend(line);
+        let mut s = Session::new(&PROVIDERS[1], "chat", Vec::new(), emit, Path::new("C:/work"), "claude-opus-5.5", "auto", None);
+        let sent = |s: &Session<_, Vec<u8>>| String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>();
+        s.start();
+        s.nova(&json!({"type": "user", "message": {"content": "hi"}}));
+        s.agent(&json!({"id": 1, "result": {"protocolVersion": 1}}));
+        assert_eq!(sent(&s).last().unwrap()["method"], "session/new", "the prompt waits for the session");
+        s.agent(&json!({"id": 2, "result": {"sessionId": "S", "models": {"availableModels": [{"modelId": "auto"}]}}}));
+        let out = sent(&s);
+        assert_eq!((out[2]["method"].as_str(), out[2]["params"]["modelId"].as_str()), (Some("session/set_model"), Some("claude-opus-5.5")));
+        assert_eq!((out[3]["method"].as_str(), out[3]["params"]["prompt"][0]["text"].as_str()), (Some("session/prompt"), Some("hi")));
+        let update = |u: Value| json!({"method": "session/update", "params": {"update": u}});
+        s.agent(&update(json!({"sessionUpdate": "agent_thought_chunk", "content": {"text": "hm"}})));
+        s.agent(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "t", "kind": "execute", "title": "Print pong", "status": "pending", "rawInput": {"command": "echo pong"}})));
+        s.agent(&json!({"id": 7, "method": "session/request_permission", "params": {"toolCall": {"toolCallId": "t", "title": "echo pong"}, "options": [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]}}));
+        let ask = lines.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((ask["request"]["tool_name"].as_str(), ask["request"]["input"]["command"].as_str()), (Some("Bash"), Some("echo pong")));
+        s.nova(&json!({"type": "control_response", "response": {"request_id": ask["request_id"], "response": {"behavior": "allow"}}}));
+        assert_eq!(sent(&s).last().unwrap()["result"]["outcome"]["optionId"], "yes");
+        s.agent(&update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "pong"}}]})));
+        s.agent(&update(json!({"sessionUpdate": "agent_message_chunk", "content": {"text": "done"}})));
+        s.agent(&update(json!({"sessionUpdate": "usage_update", "used": 900, "size": 1000})));
+        s.agent(&json!({"id": 4, "result": {"stopReason": "end_turn", "usage": {"outputTokens": 3}}}));
+        let mut store = crate::agents::Store::default();
+        for line in lines.lock().unwrap().iter() {
+            store.apply_live("chat", line);
+        }
+        let a = store.get("chat").unwrap();
+        assert_eq!((a.model.as_str(), a.status, a.context_tokens, a.context_window), ("kiro:claude-opus-5.5", crate::agents::Status::Waiting, 900, 1000));
+        let said: Vec<(&str, bool)> = a.messages.iter().map(|m| (m.text.as_str(), m.thinking)).collect();
+        assert_eq!(said, [("hm", true), ("done", false)]);
+        assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Bash", "echo pong")]);
+    }
+}

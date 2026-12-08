@@ -15,6 +15,9 @@ pub(super) fn main_arg(input: &Value) -> String {
 }
 
 fn patch(result: &Value) -> Vec<Hunk> {
+    if let (Some(old), Some(new)) = (result["oldText"].as_str(), result["newText"].as_str()) {
+        return diff::hunks(old, new);
+    }
     let hunks = result["structuredPatch"].as_array().map(Vec::as_slice).unwrap_or_default();
     if hunks.is_empty() {
         return result["content"].as_str().map_or(Vec::new(), |c| diff::hunks("", c));

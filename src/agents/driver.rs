@@ -1,9 +1,11 @@
 use super::Permission;
+use super::acp::{self, Msg};
 use serde_json::{Value, json};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::Sender;
 
 pub struct Launch {
     pub folder: PathBuf,
@@ -19,7 +21,8 @@ pub struct Launch {
 pub struct Driver {
     pub id: String,
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
+    acp: Option<Sender<Msg>>,
     requests: u32,
 }
 
@@ -79,6 +82,11 @@ impl Driver {
     pub fn spawn(launch: &Launch, on_line: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<Driver> {
         let in_place = launch.resume.clone().filter(|_| !launch.fork);
         let id = in_place.clone().unwrap_or_else(uuid);
+        if let Some((p, model)) = launch.model.as_deref().and_then(acp::provider) {
+            let mode = launch.mode.as_deref().unwrap_or_default();
+            let (child, acp) = acp::spawn(p, &id, &launch.folder, model, mode, launch.resume.as_deref(), on_line)?;
+            return Ok(Driver { id, child, stdin: None, acp: Some(acp), requests: 0 });
+        }
         let mut cmd = Command::new("claude");
         cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--include-partial-messages"]);
         cmd.args(["--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
@@ -110,14 +118,20 @@ impl Driver {
             }
             on_line(&reader_id, None);
         });
-        let mut driver = Driver { id, child, stdin, requests: 0 };
+        let mut driver = Driver { id, child, stdin: Some(stdin), acp: None, requests: 0 };
         driver.control(json!({"subtype": "initialize"}))?;
         Ok(driver)
     }
 
     fn send(&mut self, line: Value) -> io::Result<()> {
-        writeln!(self.stdin, "{line}")?;
-        self.stdin.flush()
+        match (&self.acp, &mut self.stdin) {
+            (Some(acp), _) => acp.send(Msg::Nova(line)).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the agent has exited")),
+            (None, Some(stdin)) => {
+                writeln!(stdin, "{line}")?;
+                stdin.flush()
+            }
+            (None, None) => Ok(()),
+        }
     }
 
     fn control(&mut self, request: Value) -> io::Result<()> {
@@ -174,6 +188,9 @@ impl Driver {
 
 impl Drop for Driver {
     fn drop(&mut self) {
+        if self.acp.is_some() {
+            let _ = hidden(Command::new("taskkill").args(["/T", "/F", "/PID", &self.child.id().to_string()])).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

@@ -320,6 +320,7 @@ impl State {
         agents::set_fade_minutes(c.fade_minutes);
         scene::live::set_max_strands(c.max_strands);
         scene::live::set_model_colors(&c.strand_colors);
+        ui::bar::set_models(c.model_choices());
         platform::NOTIFY.store(c.alert_permission || c.alert_finished, Relaxed);
         (self.ui.reduced, self.scene.reduced) = (reduced, reduced);
         (self.text_scale, self.ui.contrast) = (platform::text_scale(), platform::high_contrast());
@@ -413,7 +414,7 @@ impl State {
                 Some((id, uuid))
             }
             Err(e) => {
-                self.shell.notice = Some(format!("Could not start claude: {e}"));
+                self.shell.notice = Some(format!("Could not start the agent: {e}"));
                 None
             }
         }
@@ -738,6 +739,10 @@ impl State {
     }
 
     fn change(&mut self, id: &str, what: Pick, value: &str) {
+        let of = |m: &str| agents::acp::provider(m).map(|p| p.0.id);
+        if what == Pick::Model && self.store.get(id).is_some_and(|a| of(&a.model) != of(value)) {
+            return (self.shell.notice_ok, self.shell.notice) = (false, Some("A chat keeps its provider: start a new chat to use that model".into()));
+        }
         let Some(driver) = self.drivers.iter_mut().find(|d| d.id == id) else { return };
         let (sent, event) = match what {
             Pick::Model => (driver.set_model(value), AgentEvent::Model(value.into())),
@@ -798,6 +803,14 @@ impl State {
         while let Ok((id, line)) = self.lines.1.try_recv() {
             if let Some(folder) = self.probes.remove(&id) {
                 self.learn_commands(folder, line.as_ref().and_then(agents::parse::commands).unwrap_or_default());
+                continue;
+            }
+            if let Some(models) = line.as_ref().filter(|l| l["type"] == "nova_models").and_then(|l| l["models"].as_array()) {
+                let ids: Vec<String> = models.iter().filter_map(|m| m.as_str().map(Into::into)).collect();
+                if self.shell.config.add_models(&ids) {
+                    self.shell.config.save();
+                    ui::bar::set_models(self.shell.config.model_choices());
+                }
                 continue;
             }
             let Some(line) = line else {
@@ -897,6 +910,7 @@ impl State {
                 });
             }
             Some(Action::Remote(id)) => self.remote(&id),
+            Some(Action::Provider(id)) => self.provider(id),
             Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
             Some(Action::TaskOutput(agent, task)) => self.ask_task(agent, "task_output", task),
             Some(Action::StopTask(agent, task)) => self.ask_task(agent, "stop_task", task),
@@ -927,6 +941,43 @@ impl State {
             Some(Action::Maximize) => self.window.set_maximized(!self.window.is_maximized()),
             Some(Action::Close) => self.hide(),
             None => {}
+        }
+    }
+
+    fn discover(&self, p: &'static agents::acp::Provider) {
+        let (tx, proxy) = (self.lines.0.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send((String::new(), Some(serde_json::json!({"type": "nova_models", "models": agents::acp::models(p)}))));
+            let _ = proxy.send_event(UserEvent::Lines);
+        });
+    }
+
+    fn provider(&mut self, id: &str) {
+        let Some(p) = agents::acp::PROVIDERS.iter().find(|p| p.id == id) else { return };
+        if agents::acp::find(p.cmd).is_none() {
+            let mut cmd = std::process::Command::new(if p.install.starts_with("http") { "explorer" } else { "cmd" });
+            let started = if p.install.starts_with("http") { cmd.arg(p.install).spawn() } else { cmd.args(["/C", "start", "", "cmd", "/K", p.install]).spawn() };
+            (self.shell.notice_ok, self.shell.notice) = match started {
+                Ok(_) => (true, Some(format!("Getting {}: turn it on here once it is installed", p.name))),
+                Err(e) => (false, Some(format!("Could not start the download: {e}"))),
+            };
+            return;
+        }
+        let c = &mut self.shell.config;
+        match c.providers.iter().position(|x| x == id) {
+            Some(k) => {
+                c.providers.remove(k);
+                if agents::acp::provider(&c.model).is_some_and(|m| m.0.id == id) {
+                    c.model = Config::default().model;
+                }
+            }
+            None => c.providers.push(id.into()),
+        }
+        c.save();
+        let on = c.providers.iter().any(|x| x == id);
+        self.apply_settings();
+        if on {
+            self.discover(p);
         }
     }
 
@@ -1446,6 +1497,9 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             s.apply_settings();
+            for p in agents::acp::PROVIDERS.iter().filter(|p| !s.demo && s.shell.config.providers.iter().any(|x| x == p.id)) {
+                s.discover(p);
+            }
             s.track_window();
             s.frame(false);
             if self.args.hidden && s.tray.is_some() {

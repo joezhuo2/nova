@@ -8,6 +8,7 @@ use crate::agents::git::{self, Cache, Ci, DiffSource, Files, Refs};
 use crate::agents::{Agent, Permission, Source, Store, Usage, Window};
 use crate::config::{Config, HOTKEYS};
 use crate::platform::TrayEvent;
+use crate::agents::acp::PROVIDERS;
 use crate::scene::live::{MODEL_COLORS, model_color};
 use glam::Vec2;
 use serde_json::Value;
@@ -18,12 +19,20 @@ use std::time::Duration;
 use winit::keyboard::NamedKey;
 
 type Choices = [(&'static str, &'static str)];
-const MODELS: &Choices = &[
-    ("Fable 5.2", "claude-fable-5-2"),
-    ("Opus 5.5", "claude-opus-5-5"),
-    ("Sonnet 5.5", "claude-sonnet-5-5"),
-    ("Haiku 5.5", "claude-haiku-5-5"),
-];
+const CLAUDE_MODELS: &Choices = &crate::config::CLAUDE_MODELS;
+static MODEL_LIST: std::sync::RwLock<&'static Choices> = std::sync::RwLock::new(CLAUDE_MODELS);
+
+fn models() -> &'static Choices {
+    *MODEL_LIST.read().unwrap()
+}
+
+pub fn set_models(list: Vec<(String, String)>) {
+    if list.iter().map(|m| (m.0.as_str(), m.1.as_str())).eq(models().iter().copied()) {
+        return;
+    }
+    let kept: Vec<(&'static str, &'static str)> = list.into_iter().map(|(name, id)| (&*name.leak(), &*id.leak())).collect();
+    *MODEL_LIST.write().unwrap() = kept.leak();
+}
 const EFFORTS: &Choices = &[("Low", "low"), ("Medium", "medium"), ("High", "high"), ("Extra high", "xhigh"), ("Max", "max")];
 const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept edits", "acceptEdits"), ("Plan", "plan")];
 const FOLDER_ICON: &str = "\u{E8B7}";
@@ -89,7 +98,7 @@ const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
 const TAB_KEYS: [&str; 5] = ["messages", "tools", "files", "diff", "terminal"];
 const TERMINAL: &str = "\u{E756}";
 const TERMINAL_TAB: usize = 4;
-const SETTINGS_TABS: [&str; 4] = ["General", "New agents", "Hotkeys", "Accounts"];
+const SETTINGS_TABS: [&str; 5] = ["General", "New agents", "Hotkeys", "Accounts", "Providers"];
 const ACCOUNT_ADDS: [(&str, &str); 4] = [
     ("Add a Claude login…", "A separate Claude sign-in with its own folder; the sign-in opens next"),
     ("Add an API key…", "Windows asks for the key and keeps it in Credential Manager"),
@@ -153,7 +162,7 @@ pub enum Pick {
 impl Pick {
     fn choices(self) -> &'static Choices {
         match self {
-            Pick::Model => MODELS,
+            Pick::Model => models(),
             Pick::Effort => EFFORTS,
             _ => MODES,
         }
@@ -176,6 +185,7 @@ pub enum Action {
     Rewind(String, String, bool),
     Export(String, String),
     Remote(String),
+    Provider(&'static str),
     ChooseFolder,
     AddDir,
     Slash(Option<String>, String, String),
@@ -259,6 +269,7 @@ pub struct Shell {
     claude_for: Option<PathBuf>,
     rewind_menu: Option<(String, String, Rect, Menu)>,
     accounts: (f32, Vec<crate::accounts::Account>),
+    clis: (f32, [bool; PROVIDERS.len()]),
     removing: Option<(String, f32)>,
     config_dir: Option<PathBuf>,
     prompted: Arc<Mutex<Option<Result<Option<String>, String>>>>,
@@ -374,8 +385,8 @@ fn shrink(a: f32, b: f32, over: f32) -> f32 {
 
 pub fn model_label(id: &str) -> String {
     match id.strip_suffix("[1m]") {
-        Some(base) => format!("{} 1M", label(MODELS, base)),
-        None => label(MODELS, id),
+        Some(base) => format!("{} 1M", label(models(), base)),
+        None => label(models(), id),
     }
 }
 
@@ -770,6 +781,7 @@ impl Shell {
             claude_for: None,
             rewind_menu: None,
             accounts: (f32::MIN, Vec::new()),
+            clis: (f32::MIN, [false; PROVIDERS.len()]),
             removing: None,
             config_dir: None,
             prompted: Arc::default(),
@@ -1519,7 +1531,7 @@ impl Shell {
         }
         items.push((format!("Terminal\tIn {place} · {}", self.config.key("terminal")), "terminal"));
         items.push((format!("Claude settings\tsettings.json for {place}"), "claude"));
-        if (v.live)(&id) {
+        if (v.live)(&id) && crate::agents::acp::provider(&a.model).is_none() {
             match &a.remote {
                 Some(url) => {
                     items.push((format!("Copy remote link\t{url}"), "link"));
@@ -2507,7 +2519,7 @@ impl Shell {
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
             let place = c.folder.as_ref().and_then(|f| f.file_name()).map_or("a scratch folder".into(), |n| n.to_string_lossy().into_owned());
             let target = format!("New agent in {place}");
-            let settings = format!("{} · {} · {}", label(MODELS, &c.model), label(EFFORTS, &c.effort), label(MODES, &c.mode));
+            let settings = format!("{} · {} · {}", label(models(), &c.model), label(EFFORTS, &c.effort), label(MODES, &c.mode));
             let sw = ui.measure(&settings, small, Font::Text);
             let title = Rect { w: inner_w - sw - ui.px(12.0), ..row };
             ui.text_in(&target, title, ui.px(14.0), TEXT, Font::Title, Some(title));
@@ -2833,6 +2845,9 @@ impl Shell {
         self.refresh_accounts(ui);
         let known = self.accounts.1.len();
         let accounts_end = items + known + ACCOUNT_ADDS.len() + 1;
+        if ui.time - self.clis.0 > RECHECK_SECS {
+            self.clis = (ui.time, PROVIDERS.each_ref().map(|p| crate::agents::acp::find(p.cmd).is_some()));
+        }
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
                 p.adding = None;
@@ -2893,7 +2908,7 @@ impl Shell {
         }
         ui.alpha = alpha;
         let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
-        let sections = [HOTKEYS.len() + 1..launch, launch..items, 0..HOTKEYS.len() + 1, items..accounts_end];
+        let sections = [HOTKEYS.len() + 1..launch, launch..items, 0..HOTKEYS.len() + 1, items..accounts_end, accounts_end..accounts_end + PROVIDERS.len()];
         let rows: Vec<usize> = match searching {
             true => sections.iter().cloned().flatten().filter(|&i| self.setting_words(i, [colors, launch, items]).to_lowercase().contains(&q)).collect(),
             false => sections[self.settings_tab].clone().collect(),
@@ -3049,6 +3064,34 @@ impl Shell {
                         Some(m) if busy => m.2.closing = true,
                         _ => (p.menu, anchored) = (Some((i, anchor, Menu { sel: at, right: true, ..Menu::default() })), true),
                     }
+                }
+            } else if i >= accounts_end {
+                let (k, provider) = (i - accounts_end, &PROVIDERS[i - accounts_end]);
+                let (installed, on) = (self.clis.1[k], self.config.providers.iter().any(|x| x == provider.id));
+                if ui.hovered(shown) {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                ui.text_in(provider.name, label, size, TEXT, Font::Text, Some(view));
+                let state = if !installed {
+                    let cw = ui.measure("Download", small, Font::Text) + ui.px(16.0);
+                    let key = Rect::new(label.x + label.w - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
+                    ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
+                    ui.text_in("Download", Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+                    ui.hint(shown, &format!("{} is not installed. Click to get it: {}", provider.cmd, provider.install));
+                    "not installed"
+                } else {
+                    let (tw, th) = (ui.px(30.0), ui.px(16.0));
+                    let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+                    if track.intersect(&view) == track {
+                        ui.switch(&format!("switch:{}", provider.id), track, on, super::KEY);
+                    }
+                    ui.hint(shown, &format!("{} its models {} the model list", if on { "Take" } else { "Add" }, if on { "off" } else { "to" }));
+                    if on { "on" } else { "off" }
+                };
+                ui.describe(format!("provider:{}", provider.id), Role::CheckBox, provider.name, shown);
+                ui.access[node].value = Some(state.into());
+                if picked {
+                    action = Some(Action::Provider(provider.id));
                 }
             } else if i >= items {
                 let k = i - items;
@@ -3431,7 +3474,8 @@ impl Shell {
             None => match i - items {
                 a if a < known => format!("{} {}", self.accounts.1[a].name, self.accounts.1[a].kind),
                 a if a < known + ACCOUNT_ADDS.len() => format!("{} {}", ACCOUNT_ADDS[a - known].0, ACCOUNT_ADDS[a - known].1),
-                _ => "Open the accounts folder".into(),
+                a if a == known + ACCOUNT_ADDS.len() => "Open the accounts folder".into(),
+                a => format!("{} provider models", PROVIDERS[a - known - ACCOUNT_ADDS.len() - 1].name),
             },
         }
     }
@@ -3450,7 +3494,7 @@ impl Shell {
         const HEADS: [&str; 4] = ["Allow", "Ask first", "Deny", "Environment"];
         const ADDS: [&str; 4] = ["Add an allow rule…", "Add an ask rule…", "Add a deny rule…", "Add a variable…"];
         const EXAMPLES: [&str; 4] = ["Bash(npm test:*)", "Bash(git push:*)", "Read(./secrets/**)", "KEY=value"];
-        let choices: [(&str, &[&str], &Choices); 3] = [("Model", &["model"], MODELS), ("Effort", &["effortLevel"], &EFFORTS[..4]), ("Permission mode", &["permissions", "defaultMode"], JSON_MODES)];
+        let choices: [(&str, &[&str], &Choices); 3] = [("Model", &["model"], CLAUDE_MODELS), ("Effort", &["effortLevel"], &EFFORTS[..4]), ("Permission mode", &["permissions", "defaultMode"], JSON_MODES)];
         let (size, small, row, inset, tab_h) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0), ui.px(32.0));
         let levels = if p.folder.is_some() { LEVELS.len() } else { 1 };
         self.refresh_accounts(ui);
