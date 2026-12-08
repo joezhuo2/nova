@@ -62,6 +62,9 @@ pub struct Config {
     pub thinking: bool,
     pub fast_mode: bool,
     pub wide_context: bool,
+    pub max_turns: u32,
+    pub max_budget: u32,
+    pub append_prompt: String,
     pub add_dirs: Vec<PathBuf>,
     pub account: Option<String>,
     pub step_text: String,
@@ -99,6 +102,9 @@ impl Default for Config {
             thinking: false,
             fast_mode: false,
             wide_context: true,
+            max_turns: 0,
+            max_budget: 0,
+            append_prompt: String::new(),
             add_dirs: Vec::new(),
             account: None,
             step_text: "auto".into(),
@@ -134,6 +140,9 @@ fn parse(text: &str) -> Config {
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
     (c.worktree, c.fast_mode, c.wide_context) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true));
     c.thinking = flag("thinking", false);
+    let count = |k: &str| t.get(k).and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
+    (c.max_turns, c.max_budget) = (count("max_turns"), count("max_budget"));
+    c.append_prompt = t.get("append_prompt").and_then(Value::as_str).unwrap_or_default().to_string();
     if let Some(list) = t.get("add_dirs").and_then(Value::as_array) {
         c.add_dirs = list.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
     }
@@ -194,6 +203,9 @@ fn render(c: &Config) -> String {
     t.insert("thinking".into(), Value::Boolean(c.thinking));
     t.insert("fast_mode".into(), Value::Boolean(c.fast_mode));
     t.insert("wide_context".into(), Value::Boolean(c.wide_context));
+    t.insert("max_turns".into(), Value::Integer(c.max_turns.into()));
+    t.insert("max_budget".into(), Value::Integer(c.max_budget.into()));
+    t.insert("append_prompt".into(), Value::String(c.append_prompt.clone()));
     t.insert("add_dirs".into(), Value::Array(c.add_dirs.iter().map(path).collect()));
     if let Some(a) = &c.account {
         t.insert("account".into(), Value::String(a.clone()));
@@ -258,6 +270,14 @@ impl Config {
         }
         if self.thinking {
             args.extend(["--thinking-display".to_string(), "summarized".to_string()]);
+        }
+        for (flag, n) in [("--max-turns", self.max_turns), ("--max-budget-usd", self.max_budget)] {
+            if n > 0 {
+                args.extend([flag.to_string(), n.to_string()]);
+            }
+        }
+        if !self.append_prompt.trim().is_empty() {
+            args.extend(["--append-system-prompt".to_string(), self.append_prompt.trim().to_string()]);
         }
         if self.worktree && fresh_in.is_some_and(|f| f.join(".git").exists()) {
             args.push("--worktree".into());
@@ -439,6 +459,8 @@ hidden_models = [\"claude-fable-5-2\"]");
         let c = parse(&render(&c));
         assert_eq!(c.launch_args(None), ["--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#]);
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");
+        let capped = Config { max_turns: 12, max_budget: 5, append_prompt: " Answer in French. ".into(), ..Config::default() };
+        assert_eq!(parse(&render(&capped)).launch_args(None), ["--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", "Answer in French."]);
         let shown = Config { thinking: true, ..Config::default() };
         assert_eq!(parse(&render(&shown)).launch_args(None), ["--thinking-display", "summarized"]);
         assert_eq!(env_vars("# note

@@ -79,7 +79,13 @@ const LAUNCH: [(&str, &str); 4] = [
     ("Fast mode", "New agents start with fast mode on"),
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
 ];
-const NUMBERS: [[&str; 2]; 2] = [["Finished strands fade after", "Type minutes; 0 means never"], ["Most strands in the scene", "Type a number; 0 means no limit"]];
+const NUMBERS: [[&str; 2]; 5] = [
+    ["Finished strands fade after", "Type minutes; 0 means never"],
+    ["Most strands in the scene", "Type a number; 0 means no limit"],
+    ["Most turns for one message", "New agents stop after this many turns; 0 means no limit"],
+    ["Spend cap for each agent", "New agents stop after spending this many dollars; 0 means no cap"],
+    ["Added to the system prompt", "Text every new agent gets after Claude Code's own instructions"],
+];
 const SETTINGS_GROW: f32 = 200.0;
 const STEP_ROW: [&str; 2] = ["Current step line shows", "The line above a collapsed chat's stats"];
 const STEP_TEXTS: &Choices = &[("Task in progress, else latest tool", "auto"), ("Latest tool", "tool"), ("Latest file read or edited", "file"), ("Latest words", "text"), ("Latest error", "error"), ("Nothing", "off")];
@@ -247,6 +253,10 @@ pub struct Shell {
     pub resize: Vec2,
     pressed: Option<(String, bool, f32)>,
     always: bool,
+    ran: Arc<Mutex<Vec<Result<String, String>>>>,
+    ran_at: f32,
+    catalog: Arc<Mutex<Option<Catalog>>>,
+    catalog_asked: bool,
     panels: Vec<Panel>,
     spare: Vec<usize>,
     open: bool,
@@ -309,6 +319,16 @@ fn review(p: &Permission) -> Option<Review> {
     Some(Review { request: p.request_id.clone(), path, accepted: vec![true; hunks.len()], hunks, old, new })
 }
 
+type Catalog = Arc<Vec<(String, String, String)>>;
+
+#[derive(Clone, Default)]
+struct Extras {
+    styles: Vec<String>,
+    servers: Vec<(String, String)>,
+    plugins: Vec<String>,
+    agents: Vec<crate::agents::settings::Subagent>,
+}
+
 #[derive(Default)]
 struct Panel {
     aim: Option<String>,
@@ -352,6 +372,8 @@ struct Panel {
     folder: Option<PathBuf>,
     doc: Option<(PathBuf, Result<Value, String>, f32)>,
     adding: Option<usize>,
+    extras: Option<(PathBuf, f32, Extras)>,
+    sub: Option<String>,
     /// The settings row whose number is being typed.
     typing: Option<usize>,
     row: Option<usize>,
@@ -388,7 +410,7 @@ fn elicit(p: &Permission, a: &Asked) -> Result<Value, String> {
     Ok(answer)
 }
 
-fn label(choices: &Choices, id: &str) -> String {
+fn label(choices: &[(&str, &str)], id: &str) -> String {
     choices.iter().find(|c| c.1 == id).map_or(id, |c| c.0).to_string()
 }
 
@@ -808,6 +830,10 @@ impl Shell {
             clis: (f32::MIN, [false; PROVIDERS.len()]),
             removing: None,
             always: false,
+            ran: Arc::default(),
+            ran_at: 0.0,
+            catalog: Arc::default(),
+            catalog_asked: false,
             config_dir: None,
             prompted: Arc::default(),
         }
@@ -1309,6 +1335,13 @@ impl Shell {
             if let Some(p) = &mut self.pick {
                 p.2.closing = true;
             }
+        }
+        if let Some(done) = self.ran.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+            self.ran_at = ui.time;
+            (self.notice_ok, self.notice) = match done {
+                Ok(said) => (true, Some(said)),
+                Err(e) => (false, Some(e)),
+            };
         }
         for (target, said) in std::mem::take(&mut *self.shelled.lock().unwrap()) {
             match target {
@@ -2885,7 +2918,8 @@ impl Shell {
         let color_rows = self.color_rows();
         let launch = colors + color_rows.len();
         let dirs = self.config.add_dirs.len();
-        let items = launch + LAUNCH.len() + dirs + 2;
+        let limits = launch + LAUNCH.len() + dirs + 2;
+        let items = limits + 3;
         self.refresh_accounts(ui);
         let known = self.accounts.1.len();
         if ui.time - self.clis.0 > RECHECK_SECS {
@@ -3030,17 +3064,18 @@ impl Shell {
                     self.config.hotkeys.clear();
                     self.config.save();
                 }
-            } else if i == fade_row || i == fade_row + 1 {
-                let strands = i > fade_row;
-                let [name, tip] = NUMBERS[strands as usize];
-                let (n, zero, unit) = if strands { (self.config.max_strands, "No limit", "") } else { (self.config.fade_minutes, "Never", " min") };
+            } else if let Some(which) = [fade_row, fade_row + 1, limits, limits + 1, limits + 2].iter().position(|&x| x == i) {
+                let [name, tip] = NUMBERS[which];
+                let c = &self.config;
+                let (n, zero, unit) = [(c.fade_minutes, "Never", " min"), (c.max_strands, "No limit", ""), (c.max_turns, "No limit", " turns"), (c.max_budget, "No cap", " USD"), (0, "None", "")][which];
+                let words = which == 4;
                 if ui.hovered(shown) || p.typing == Some(i) {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
                 ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                 if p.typing == Some(i) {
                     let enter = focused && ui.key(NamedKey::Enter);
-                    let w = ui.px(84.0);
+                    let w = if words { (label.w * 0.62).round() } else { ui.px(84.0) };
                     let key = Rect::new(label.x + label.w - w, r.y + ui.px(5.0), w, row - ui.px(10.0));
                     ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
                     let h = (small * LINE).round();
@@ -3051,25 +3086,31 @@ impl Shell {
                         ui.input_text(p.input, field);
                     }
                     let typed = ui.inputs[p.input].text();
-                    let digits: String = typed.chars().filter(char::is_ascii_digit).take(6).collect();
+                    let digits: String = if words { typed.clone() } else { typed.chars().filter(char::is_ascii_digit).take(6).collect() };
                     if digits != typed {
                         ui.set_input(p.input, &digits);
                     }
                     if digits.is_empty() {
-                        ui.text_in(&n.to_string(), Rect { x: field.x + ui.caret_room(), ..field }, small, DIM, Font::Text, Some(view));
+                        ui.text_in(&if words { "Text to add".to_string() } else { n.to_string() }, Rect { x: field.x + ui.caret_room(), ..field }, small, DIM, Font::Text, Some(view));
                     }
                     ui.describe("number-field", Role::TextInput, format!("{name}, {tip}, Enter saves, Esc cancels"), shown);
                     ui.access[node].value = Some(digits.clone());
-                    if enter && digits.is_empty() {
+                    if enter && digits.is_empty() && !words {
                         p.typing = None;
                     } else if enter {
                         let n = digits.parse().unwrap_or(0);
-                        if strands {
-                            self.config.max_strands = n;
-                            crate::scene::live::set_max_strands(n);
-                        } else {
-                            self.config.fade_minutes = n;
-                            crate::agents::set_fade_minutes(n);
+                        match which {
+                            0 => {
+                                self.config.fade_minutes = n;
+                                crate::agents::set_fade_minutes(n);
+                            }
+                            1 => {
+                                self.config.max_strands = n;
+                                crate::scene::live::set_max_strands(n);
+                            }
+                            2 => self.config.max_turns = n,
+                            3 => self.config.max_budget = n,
+                            _ => self.config.append_prompt = digits.trim().to_string(),
                         }
                         self.config.save();
                         p.typing = None;
@@ -3079,7 +3120,12 @@ impl Shell {
                         ui.set_input(p.input, "");
                     }
                 } else {
-                    let value = if n == 0 { zero.to_string() } else { format!("{n}{unit}") };
+                    let said = self.config.append_prompt.clone();
+                    let value = match (words && !said.is_empty(), n) {
+                        (true, _) => ui.fit(&said, small, Font::Text, label.w * 0.5),
+                        (false, 0) => zero.to_string(),
+                        (false, n) => format!("{n}{unit}"),
+                    };
                     let cw = ui.measure(&value, small, Font::Text) + ui.px(16.0);
                     let key = Rect::new(label.x + label.w - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
                     ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
@@ -3088,7 +3134,7 @@ impl Shell {
                     ui.describe(item_key(i, color_rows.len()), Role::Button, format!("{name} {value}, click to type a new value"), shown);
                     if picked {
                         p.typing = Some(i);
-                        ui.set_input(p.input, "");
+                        ui.set_input(p.input, if words { &said } else { "" });
                     }
                 }
             } else if i == step_row {
@@ -3620,7 +3666,8 @@ impl Shell {
                 Some(l) => format!("{} {}", l.0, l.1),
                 None if k < LAUNCH.len() + dirs => format!("{} extra folder", self.config.add_dirs[k - LAUNCH.len()].display()),
                 None if k == LAUNCH.len() + dirs => "Add a folder agents can use --add-dir".into(),
-                None => "Environment variables env.txt".into(),
+                None if k == LAUNCH.len() + dirs + 1 => "Environment variables env.txt".into(),
+                None => NUMBERS[k - LAUNCH.len() - dirs].join(" "),
             },
             None => match i - items {
                 a if a < known => format!("{} {}", self.accounts.1[a].name, self.accounts.1[a].kind),
@@ -3636,21 +3683,71 @@ impl Shell {
         }
     }
 
+    fn run_claude(&self, args: &[&str], folder: Option<PathBuf>, done: String) {
+        let (out, env) = (self.ran.clone(), self.config.agent_env());
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        std::thread::spawn(move || {
+            let result = crate::agents::slash::cli(&args, folder.as_deref(), &env).map(|_| done);
+            out.lock().unwrap_or_else(|e| e.into_inner()).push(result);
+        });
+    }
+
+    fn install_plugin(&mut self, id: &str, scope: &str, folder: Option<PathBuf>) {
+        (self.notice_ok, self.notice) = (true, Some(format!("Installing {id}…")));
+        self.run_claude(&["plugin", "install", id, "--scope", scope], folder, format!("Installed {id}: new chats load it"));
+    }
+
+    fn load_catalog(&mut self) {
+        if std::mem::replace(&mut self.catalog_asked, true) {
+            return;
+        }
+        let (catalog, out, env) = (self.catalog.clone(), self.ran.clone(), self.config.agent_env());
+        std::thread::spawn(move || {
+            let args = ["plugin", "list", "--json", "--available"].map(String::from);
+            let listed = crate::agents::slash::cli(&args, None, &env).and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| format!("Could not read the plugin list: {e}")));
+            let row = |p: &Value| p["pluginId"].as_str().map(|id| (id.to_string(), p["description"].as_str().unwrap_or_default().to_string(), id.to_lowercase()));
+            let all = listed.as_ref().ok().and_then(|v| v["available"].as_array()).map_or(Vec::new(), |a| a.iter().filter_map(row).collect());
+            *catalog.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(all));
+            if let Err(e) = listed {
+                out.lock().unwrap_or_else(|e| e.into_inner()).push(Err(e));
+            }
+        });
+    }
+
     fn claude_card(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) {
-        use crate::agents::settings::{self as cs, LEVELS, LISTS};
+        use crate::agents::settings::{self as cs, LEVELS, SCOPES};
         #[derive(Clone, Copy, PartialEq)]
         enum Line {
             Error,
             Choice(usize),
             Head(usize),
             Item(usize, usize),
+            Field(usize, usize),
+            Found(usize),
             Add(usize),
             Open,
         }
-        const HEADS: [&str; 4] = ["Allow", "Ask first", "Deny", "Environment"];
-        const ADDS: [&str; 4] = ["Add an allow rule…", "Add an ask rule…", "Add a deny rule…", "Add a variable…"];
-        const EXAMPLES: [&str; 4] = ["Bash(npm test:*)", "Bash(git push:*)", "Read(./secrets/**)", "KEY=value"];
-        let choices: [(&str, &[&str], &Choices); 3] = [("Model", &["model"], CLAUDE_MODELS), ("Effort", &["effortLevel"], &EFFORTS[..4]), ("Permission mode", &["permissions", "defaultMode"], JSON_MODES)];
+        const HEADS: [&str; 8] = ["Allow", "Ask first", "Deny", "Environment", "Hooks", "MCP servers", "Plugins", "Subagents"];
+        const ADDS: [&str; 8] = ["Add an allow rule…", "Add an ask rule…", "Add a deny rule…", "Add a variable…", "Add a hook…", "Add an MCP server…", "Install a plugin…", "Add a subagent…"];
+        const EXAMPLES: [&str; 8] =
+            ["Bash(npm test:*)", "Bash(git push:*)", "Read(./secrets/**)", "KEY=value", "PreToolUse Bash = npm run lint", "name https://example.com/mcp", "name@marketplace", "reviewer: reviews a diff for bugs"];
+        const RULE_TIP: &str = "A tool, or a tool with a pattern in brackets";
+        const ADD_TIPS: [&str; 8] = [
+            RULE_TIP,
+            RULE_TIP,
+            RULE_TIP,
+            "Set for every session in this scope",
+            "An event, a tool to match if it needs one, then = and the command to run",
+            "A name, then its URL or the command that starts it. Sign in to one with /mcp login NAME",
+            "Type to search the marketplaces; Enter installs the first match",
+            "A name, a colon, then what it is for",
+        ];
+        const FIELDS: [(&str, &str, &str); 3] =
+            [("Description", "description", "When Claude should hand work to it"), ("Model", "model", "inherit, sonnet, opus, haiku or a model id"), ("Tools", "tools", "Read, Grep, Bash and so on; empty allows every tool")];
+        const UNSET: [&str; 3] = ["", "inherit", "every tool"];
+        const FOUND: usize = 6;
+        const LOADING: usize = usize::MAX;
+        const EDITING: usize = 100;
         let (size, small, row, inset, tab_h) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0), ui.px(32.0));
         let levels = if p.folder.is_some() { LEVELS.len() } else { 1 };
         self.refresh_accounts(ui);
@@ -3660,34 +3757,67 @@ impl Shell {
         let tips: Vec<String> = paths.iter().zip(LEVELS).map(|(path, name)| format!("{name}: {}", path.display())).collect();
         let step = focused.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.tab, s, paths.len()));
         if let Some(i) = pills(ui, &LEVELS[..paths.len()], p.tab, p.tab_pos, view, "claude-level", &tips).or(step) {
-            (p.tab, p.row, p.adding, p.scroll) = (i, None, None, Scroll::default());
+            (p.tab, p.row, p.adding, p.scroll, p.sub) = (i, None, None, Scroll::default(), None);
         }
-        let path = paths[p.tab].clone();
+        let (path, scope) = (paths[p.tab].clone(), SCOPES[p.tab]);
         let demo = self.repos.demo.is_some();
         if p.doc.as_ref().is_none_or(|d| d.0 != path || (ui.time - d.2 > 2.0 && !demo)) {
             p.doc = Some((path.clone(), cs::load(&path), ui.time));
         }
+        let agents_dir = cs::agents_dir(p.tab, p.folder.as_deref(), user.as_deref());
+        if p.extras.as_ref().is_none_or(|e| e.0 != path || ((ui.time - e.1 > 2.0 || e.1 < self.ran_at) && !demo)) {
+            let (folder, user) = (p.folder.as_deref(), user.as_deref());
+            let agents = agents_dir.as_ref().map_or(Vec::new(), |d| cs::subagents(d));
+            let extras = Extras { styles: cs::output_styles(folder, user), servers: cs::mcp_servers(p.tab, folder, user), plugins: cs::plugins(user), agents };
+            p.extras = Some((path.clone(), ui.time, extras));
+        }
+        let ex = p.extras.as_ref().map(|e| e.2.clone()).unwrap_or_default();
         let (mut doc, error) = match p.doc.as_ref().map(|d| &d.1) {
             Some(Ok(v)) => (Some(v.clone()), None),
             Some(Err(e)) => (None, Some(e.clone())),
             None => (None, None),
         };
+        let choices: [(&str, &[&str], &[(&str, &str)]); 3] = [
+            ("Model", &["model"], CLAUDE_MODELS),
+            ("Effort", &["effortLevel"], &EFFORTS[..4]),
+            ("Permission mode", &["permissions", "defaultMode"], JSON_MODES),
+        ];
+        let switches = 3..choices.len();
         let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
-        let lists: Vec<Vec<String>> = doc.as_ref().map_or(Vec::new(), |v| (0..LISTS.len()).map(|k| cs::entries(v, k)).collect());
+        let mut lists: Vec<Vec<String>> = doc.as_ref().map_or(Vec::new(), |v| (0..cs::LISTS.len()).map(|k| cs::entries(v, k)).collect());
+        if doc.is_some() {
+            lists.push(ex.servers.iter().map(|(name, about)| format!("{name} = {about}")).collect());
+            lists.push(ex.plugins.clone());
+            lists.push(ex.agents.iter().map(|a| format!("{}: {}", a.name, a.description)).collect());
+        }
+        let catalog = self.catalog.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let query = if p.adding == Some(6) { ui.inputs[p.input].text().trim().to_lowercase() } else { String::new() };
+        let found: Vec<(String, String)> = match &catalog {
+            Some(all) if !query.is_empty() => all.iter().filter(|c| c.2.contains(&query) && !ex.plugins.contains(&c.0)).take(FOUND).map(|c| (c.0.clone(), c.1.clone())).collect(),
+            _ => Vec::new(),
+        };
         let mut lines = Vec::new();
         if error.is_some() {
             lines.push(Line::Error);
         }
         if doc.is_some() {
             lines.extend((0..choices.len()).map(Line::Choice));
-            for (k, items) in lists.iter().enumerate() {
+            for (k, items) in lists.iter().enumerate().filter(|(k, _)| *k != 7 || agents_dir.is_some()) {
                 lines.push(Line::Head(k));
-                lines.extend((0..items.len()).map(|i| Line::Item(k, i)));
+                for j in 0..items.len() {
+                    lines.push(Line::Item(k, j));
+                    if k == 7 && p.sub.as_deref() == Some(ex.agents[j].name.as_str()) {
+                        lines.extend((0..FIELDS.len() + 2).map(|f| Line::Field(j, f)));
+                    }
+                }
                 lines.push(Line::Add(k));
+                if k == 6 && p.adding == Some(6) {
+                    lines.extend(if catalog.is_none() { vec![Line::Found(LOADING)] } else { (0..found.len()).map(Line::Found).collect() });
+                }
             }
         }
         lines.push(Line::Open);
-        let usable = |l: &Line| !matches!(l, Line::Error | Line::Head(_));
+        let usable = |l: &Line| !matches!(l, Line::Error | Line::Head(_) | Line::Found(LOADING));
         let busy = p.menu.as_ref().filter(|m| !m.2.closing).map(|m| m.0);
         let keyed = focused && p.adding.is_none() && busy.is_none();
         let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
@@ -3706,21 +3836,42 @@ impl Shell {
         let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
         let activate = keyed && (space || ui.key(NamedKey::Enter));
         let mut changed = false;
-        if let Some(k) = p.adding.filter(|_| focused) {
+        let edited = ex.agents.iter().find(|a| p.sub.as_deref() == Some(a.name.as_str()));
+        if let Some(code) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
                 p.adding = None;
             } else if ui.key(NamedKey::Enter) {
                 let text = ui.inputs[p.input].text().trim().to_string();
-                match doc.as_mut().map(|v| if text.is_empty() { Ok(()) } else { cs::add(v, k, &text) }) {
-                    Some(Err(e)) => (self.notice_ok, self.notice) = (false, Some(e)),
-                    _ => {
-                        (changed, p.adding) = (!text.is_empty(), None);
+                let done: Result<bool, String> = match code {
+                    0..EDITING if text.is_empty() => Ok(false),
+                    0..=4 => doc.as_mut().map_or(Ok(false), |v| cs::add(v, code, &text).map(|()| true)),
+                    _ if demo => Ok(false),
+                    5 => cs::mcp_add(&text, scope).map(|args| {
+                        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                        self.run_claude(&args, p.folder.clone(), format!("Added the MCP server {}: new chats start it", text.split_whitespace().next().unwrap_or_default()));
+                        false
+                    }),
+                    6 => {
+                        self.install_plugin(found.first().map_or(text.as_str(), |f| f.0.as_str()), scope, p.folder.clone());
+                        Ok(false)
+                    }
+                    7 => agents_dir.as_ref().ok_or("Subagents live in the User and Project scopes".to_string()).and_then(|d| cs::subagent_new(d, &text)).map(|made| {
+                        p.sub = made.file_stem().map(|n| n.to_string_lossy().into_owned());
+                        false
+                    }),
+                    _ if code == EDITING && text.is_empty() => Err("A subagent needs a description".into()),
+                    _ => edited.map_or(Ok(false), |a| cs::subagent_set(&a.path, FIELDS[code - EDITING].1, &text).map(|()| false)),
+                };
+                match done {
+                    Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
+                    Ok(saved) => {
+                        (changed, p.adding, p.extras) = (saved, None, None);
                         ui.set_input(p.input, "");
                     }
                 }
             }
         }
-        let name_of = |list: &Choices, id: &str| label(list, id);
+        let label_of = |list: &[(&str, &str)], id: &str| label(list, id);
         let y0 = ui.scroll_top(&mut p.scroll, view, lines.len() as f32 * row + inset);
         for (i, &line) in lines.iter().enumerate() {
             let r = Rect::new(view.x, y0 + i as f32 * row, view.w, row);
@@ -3729,7 +3880,13 @@ impl Shell {
                 continue;
             }
             let label = Rect { x: r.x + inset, w: r.w - inset * 2.0, ..r };
-            let typing = matches!(line, Line::Add(k) if p.adding == Some(k));
+            let nested = Rect { x: label.x + ui.px(16.0), w: label.w - ui.px(16.0), ..label };
+            let code = match line {
+                Line::Add(k) => Some(k),
+                Line::Field(_, f) if f < FIELDS.len() => Some(EDITING + f),
+                _ => None,
+            };
+            let typing = code.is_some() && code == p.adding;
             let free = busy.is_none_or(|c| line == Line::Choice(c));
             let hit = usable(&line) && !typing && free && ui.clicked(shown);
             let picked = hit || (activate && p.row == Some(i));
@@ -3741,6 +3898,30 @@ impl Shell {
             }
             let key = format!("claude:{i}");
             let node = ui.access.len();
+            if typing {
+                let (what, ghost, font, area) = match line {
+                    Line::Add(k) => (ADDS[k].trim_end_matches('…'), EXAMPLES[k], if k <= 5 { Font::Mono } else { Font::Text }, label),
+                    Line::Field(_, f) => (FIELDS[f].0, FIELDS[f].2, Font::Text, nested),
+                    _ => ("", "", Font::Text, label),
+                };
+                let h = (size * LINE).round();
+                let field = Rect::new(area.x, r.y + ((row - h) * 0.5).round(), area.w, h);
+                if ui.input.pressed && !ui.hovered(shown) {
+                    p.adding = None;
+                }
+                let text = ui.inputs[p.input].text();
+                if text.is_empty() {
+                    ui.text_in(ghost, Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, font, Some(view));
+                }
+                ui.describe("claude-field", Role::TextInput, format!("{what}, Enter saves it, Esc cancels"), shown);
+                ui.access[node].value = Some(text);
+                if focused {
+                    ui.input_field(p.input, field, size);
+                } else {
+                    ui.input_text(p.input, field);
+                }
+                continue;
+            }
             match line {
                 Line::Error => {
                     let e = error.as_deref().unwrap_or_default();
@@ -3750,8 +3931,8 @@ impl Shell {
                 }
                 Line::Choice(c) => {
                     let (name, keys, list) = choices[c];
-                    let now = doc.as_ref().and_then(|v| cs::get(v, keys)).map(str::to_string);
-                    let value = now.as_deref().map_or("Not set".to_string(), |id| name_of(list, id));
+                    let now = doc.as_ref().and_then(|v| cs::text_at(v, keys));
+                    let value = now.as_deref().map_or("Not set".to_string(), |id| label_of(list, id));
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let anchor = choice_chip(ui, &value, label, r, view);
                     let open = busy == Some(c);
@@ -3777,60 +3958,146 @@ impl Shell {
                 }
                 Line::Item(k, j) => {
                     let entry = &lists[k][j];
-                    let text = match entry.split_once('=').filter(|(name, _)| k == 3 && SECRET_WORDS.iter().any(|w| name.to_uppercase().contains(w))) {
-                        Some((name, _)) => format!("{name}=••••••"),
-                        None => entry.clone(),
+                    let secret = k == 3 && entry.split_once('=').is_some_and(|(name, _)| SECRET_WORDS.iter().any(|w| name.to_uppercase().contains(w)));
+                    let name = match k {
+                        3 => entry.split('=').next(),
+                        5 => entry.split(" = ").next(),
+                        _ => None,
                     };
-                    let asked = format!("{}:{entry}", path.display());
-                    let confirm = k == 3 && self.removing.as_ref().is_some_and(|(n, t)| *n == asked && ui.time - t < CONFIRM_SECS);
-                    let fitted = ui.fit(&text, size, Font::Mono, label.w - ui.px(24.0));
+                    let name = name.unwrap_or(entry).to_string();
+                    let text = if secret { format!("{name}=••••••") } else { entry.clone() };
+                    let asked = format!("{}:{k}:{entry}", path.display());
+                    let confirm = (3..=5).contains(&k) && self.removing.as_ref().is_some_and(|(n, t)| *n == asked && ui.time - t < CONFIRM_SECS);
+                    let font = if k <= 5 { Font::Mono } else { Font::Text };
+                    let state = doc.as_ref().filter(|_| k == 6).and_then(|v| v["enabledPlugins"][entry.as_str()].as_bool());
+                    let open = k == 7 && p.sub.as_deref() == Some(ex.agents[j].name.as_str());
+                    let (mark, mark_font) = match (k, state) {
+                        (6, Some(true)) => ("On", Font::Text),
+                        (6, Some(false)) => ("Off", Font::Text),
+                        (6, None) => ("Not set", Font::Text),
+                        (7, _) => (if open { CHEVRON_UP } else { CHEVRON_DOWN }, Font::Icon),
+                        _ => (CROSS, Font::Icon),
+                    };
+                    let mw = ui.measure(mark, small, mark_font);
+                    let fitted = ui.fit(&text, size, font, label.w - mw - ui.px(12.0));
+                    let tip = match k {
+                        6 => "Click to turn it on, off or back to not set in this scope",
+                        7 => "Click to edit",
+                        _ => "Click to remove",
+                    };
                     if confirm {
-                        let name = entry.split('=').next().unwrap_or_default();
                         let ask = ui.fit(&format!("Click again to remove {name}"), size, Font::Text, label.w - ui.px(24.0));
                         ui.text_in(&ask, label, size, RED, Font::Text, Some(view));
                     } else {
-                        ui.text_in(&fitted, label, size, TEXT, Font::Mono, Some(view));
-                        ui.hint(shown, &if fitted == text { "Click to remove".into() } else { format!("{text}. Click to remove") });
+                        ui.text_in(&fitted, label, size, TEXT, font, Some(view));
+                        ui.hint(shown, &if fitted == text { tip.into() } else { format!("{text}. {tip}") });
                     }
-                    let w = ui.measure(CROSS, small, Font::Icon);
-                    ui.text_in(CROSS, Rect { x: label.x + label.w - w, ..label }, small, if confirm { RED } else { DIM }, Font::Icon, Some(view));
-                    ui.describe(key, Role::Button, format!("Remove {} {text}", if k == 3 { "variable" } else { HEADS[k] }), shown);
-                    ui.access[node].value = confirm.then(|| "press again to remove".into());
-                    match doc.as_mut().filter(|_| picked) {
-                        Some(_) if k == 3 && !confirm => self.removing = Some((asked, ui.time)),
-                        Some(v) => {
+                    let tone = if confirm { RED } else if state == Some(true) { TEXT } else { DIM };
+                    ui.text_in(mark, Rect { x: label.x + label.w - mw, ..label }, small, tone, mark_font, Some(view));
+                    let said = match k {
+                        3 => format!("Remove variable {text}"),
+                        5 => format!("Remove MCP server {text}"),
+                        6 => format!("Plugin {text}"),
+                        7 => format!("Subagent {text}"),
+                        _ => format!("Remove {} {text}", HEADS[k]),
+                    };
+                    ui.describe(key, Role::Button, said, shown);
+                    ui.access[node].value = if confirm { Some("press again to remove".into()) } else { (k == 6).then(|| mark.to_string()) };
+                    match (k, doc.as_mut().filter(|_| picked)) {
+                        (6, Some(v)) => {
+                            let next = match (state, p.tab) {
+                                (Some(true), _) => Some(false),
+                                (Some(false), 1..) => None,
+                                _ => Some(true),
+                            };
+                            cs::set(v, &["enabledPlugins", entry.as_str()], next.map(Value::Bool));
+                            changed = true;
+                        }
+                        (7, Some(_)) => p.sub = if open { None } else { Some(ex.agents[j].name.clone()) },
+                        (3..=5, Some(_)) if !confirm => self.removing = Some((asked, ui.time)),
+                        (5, Some(_)) => {
+                            self.removing = None;
+                            if !demo {
+                                self.run_claude(&["mcp", "remove", "--scope", scope, &name], p.folder.clone(), format!("Removed the MCP server {name}"));
+                            }
+                        }
+                        (_, Some(v)) => {
                             cs::remove(v, k, j);
                             (changed, self.removing) = (true, None);
                         }
-                        None => {}
+                        (_, None) => {}
                     }
                 }
-                Line::Add(k) if typing => {
-                    let h = (size * LINE).round();
-                    let field = Rect::new(label.x, r.y + ((row - h) * 0.5).round(), label.w, h);
-                    if ui.input.pressed && !ui.hovered(shown) {
+                Line::Field(j, f) if f < FIELDS.len() => {
+                    let a = &ex.agents[j];
+                    let (name, _, about) = FIELDS[f];
+                    let value = [&a.description, &a.model, &a.tools][f];
+                    let nw = ui.text_in(name, nested, size, DIM, Font::Text, Some(view)) + ui.px(12.0);
+                    let fitted = if value.is_empty() { UNSET[f].to_string() } else { ui.fit(value, size, Font::Text, nested.w - nw) };
+                    ui.text_in(&fitted, Rect { x: nested.x + nw, ..nested }, size, TEXT, Font::Text, Some(view));
+                    ui.hint(shown, &if fitted == *value || value.is_empty() { format!("{about}. Click to change") } else { format!("{value}. Click to change") });
+                    ui.describe(key, Role::Button, format!("{name} of {}", a.name), shown);
+                    ui.access[node].value = Some(value.clone());
+                    if picked {
+                        (p.adding, p.row) = (Some(EDITING + f), Some(i));
+                        ui.set_input(p.input, value);
+                    }
+                }
+                Line::Field(j, f) => {
+                    let a = &ex.agents[j];
+                    let removes = f > FIELDS.len();
+                    let asked = format!("{}", a.path.display());
+                    let confirm = removes && self.removing.as_ref().is_some_and(|(n, t)| *n == asked && ui.time - t < CONFIRM_SECS);
+                    let (said, tone) = match (removes, confirm) {
+                        (false, _) => ("Edit the prompt…".to_string(), TEXT),
+                        (true, false) => ("Remove this subagent".to_string(), TEXT),
+                        (true, true) => (format!("Click again to delete {}.md", a.name), RED),
+                    };
+                    ui.text_in(&said, nested, size, tone, Font::Text, Some(view));
+                    ui.hint(shown, &if removes { format!("Deletes {}", a.path.display()) } else { format!("Opens {} in your editor", a.path.display()) });
+                    ui.describe(key, Role::Button, format!("{said} {}", a.name), shown);
+                    match (picked, removes, confirm) {
+                        (true, false, _) => _ = std::process::Command::new("explorer").arg(&a.path).spawn(),
+                        (true, true, false) => self.removing = Some((asked, ui.time)),
+                        (true, true, true) if !demo => {
+                            let removed = std::fs::remove_file(&a.path);
+                            (self.notice_ok, self.notice) = match removed {
+                                Ok(()) => (true, Some(format!("Deleted the subagent {}", a.name))),
+                                Err(e) => (false, Some(format!("Could not delete it: {e}"))),
+                            };
+                            (self.removing, p.sub, p.extras) = (None, None, None);
+                        }
+                        _ => {}
+                    }
+                }
+                Line::Found(LOADING) => {
+                    ui.text_in("Loading the plugin list…", nested, size, DIM, Font::Text, Some(view));
+                    ui.describe(key, Role::Label, "Loading the plugin list", shown);
+                }
+                Line::Found(n) => {
+                    let (id, about) = &found[n];
+                    let name = ui.fit(id, size, Font::Text, nested.w);
+                    let nw = ui.text_in(&name, nested, size, TEXT, Font::Text, Some(view)) + ui.px(12.0);
+                    let rest = ui.fit(about, size, Font::Text, (nested.w - nw).max(0.0));
+                    ui.text_in(&rest, Rect { x: nested.x + nw, ..nested }, size, DIM, Font::Text, Some(view));
+                    ui.hint(shown, &if about.is_empty() { format!("Click to install {id}") } else { format!("{about}. Click to install") });
+                    ui.describe(key, Role::Button, format!("Install {id}"), shown);
+                    if picked && !demo {
+                        self.install_plugin(id, scope, p.folder.clone());
                         p.adding = None;
-                    }
-                    let text = ui.inputs[p.input].text();
-                    if text.is_empty() {
-                        ui.text_in(EXAMPLES[k], Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Mono, Some(view));
-                    }
-                    let node = ui.access.len();
-                    ui.describe("claude-field", Role::TextInput, format!("{}, Enter adds it, Esc cancels", ADDS[k].trim_end_matches('…')), shown);
-                    ui.access[node].value = Some(text);
-                    if focused {
-                        ui.input_field(p.input, field, size);
-                    } else {
-                        ui.input_text(p.input, field);
+                        ui.set_input(p.input, "");
                     }
                 }
                 Line::Add(k) => {
                     ui.text_in(ADDS[k], label, size, TEXT, Font::Text, Some(view));
-                    ui.hint(shown, if k == 3 { "Set for every session in this scope" } else { "A tool, or a tool with a pattern in brackets" });
+                    ui.hint(shown, ADD_TIPS[k]);
                     ui.describe(key, Role::Button, ADDS[k].trim_end_matches('…'), shown);
                     if picked {
                         (p.adding, p.row) = (Some(k), Some(i));
-                        ui.set_input_in(p.input, "", Font::Mono);
+                        ui.set_input_in(p.input, "", if k <= 5 { Font::Mono } else { Font::Text });
+                        if k == 6 && !demo {
+                            self.load_catalog();
+                        }
                     }
                 }
                 Line::Open => {
@@ -3847,7 +4114,7 @@ impl Shell {
                     }
                 }
             }
-            if focused && p.row == Some(i) && !typing {
+            if focused && p.row == Some(i) {
                 ui.ring(shown, ui.px(7.0));
             }
         }
@@ -3860,8 +4127,8 @@ impl Shell {
                 Some(i) => {
                     menu.closing = true;
                     let to = i.checked_sub(1).map(|n| list[n].1);
-                    if let Some(v) = doc.as_mut().filter(|v| cs::get(v, keys) != to) {
-                        cs::set(v, keys, to.map(Into::into));
+                    if let Some(v) = doc.as_mut().filter(|v| cs::text_at(v, keys).as_deref() != to) {
+                        cs::set(v, keys, to.map(|t| if switches.contains(&c) { Value::Bool(t == "true") } else { t.into() }));
                         changed = true;
                     }
                 }
@@ -4720,8 +4987,22 @@ mod tests {
         assert_eq!(read()["env"]["FOO"], "1", "the first click on a variable only asks");
         press(&mut ui, &mut shell, "Remove variable FOO=1");
         let saved = read();
-        _ = std::fs::remove_dir_all(&dir);
         assert_eq!(saved, serde_json::json!({"hooks": {}, "permissions": {"allow": ["Bash(ls)"], "deny": ["Read(./.env)"], "defaultMode": "auto"}}));
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        press(&mut ui, &mut shell, "Add a hook");
+        frame(&mut ui, &mut shell, vec![Key::Text("Stop = say done".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        shell.panels.last_mut().unwrap().scroll.target = 9999.0;
+        (0..150).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        press(&mut ui, &mut shell, "Add a subagent");
+        frame(&mut ui, &mut shell, vec![Key::Text("reviewer: reviews a diff".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        (0..3).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let fields = ui.access.iter().any(|n| n.label == "Model of reviewer");
+        let (saved, made) = (read(), std::fs::read_to_string(dir.join(".claude").join("agents").join("reviewer.md")));
+        _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(saved["hooks"], serde_json::json!({"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}));
+        assert!(made.is_ok_and(|text| text.contains("description: reviews a diff")) && fields, "a new subagent is written and opens for editing");
     }
 
     #[test]

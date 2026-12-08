@@ -1,17 +1,19 @@
 use serde_json::{Value, json};
 
 /// Commands Nova answers itself, because the CLI only runs them in its interactive terminal.
-pub const NATIVE: [(&str, &str); 15] = [
+pub const NATIVE: [(&str, &str); 17] = [
     ("clear", "Start a new agent in this folder"),
     ("context", "Show what fills the context window"),
     ("status", "Show the session, account and environment"),
     ("cost", "Show this session's cost and time"),
     ("btw", "Ask a side question; the running turn carries on"),
-    ("mcp", "Show MCP servers; /mcp enable NAME or /mcp disable NAME"),
+    ("mcp", "Show MCP servers; /mcp enable, disable or login NAME"),
     ("permissions", "Show the permission rules"),
     ("hooks", "Show the hooks for each event"),
     ("memory", "Open this folder's CLAUDE.md"),
-    ("agents", "Open the subagent definitions folder"),
+    ("agents", "Create and edit subagents in the Claude settings card"),
+    ("plugin", "Install plugins and switch them on or off in the Claude settings card"),
+    ("output-style", "Pick the output style in the Claude settings card"),
     ("config", "Open Settings"),
     ("add-dir", "Give new agents another folder"),
     ("export", "Save the transcript to Downloads"),
@@ -55,6 +57,23 @@ pub fn auth_status(env: &[(String, String)]) -> Option<Value> {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     serde_json::from_slice(&cmd.output().ok()?.stdout).ok()
+}
+
+pub fn cli(args: &[String], folder: Option<&std::path::Path>, env: &[(String, String)]) -> Result<String, String> {
+    let mut cmd = std::process::Command::new("claude");
+    cmd.args(args).envs(env.iter().map(|(k, v)| (k, v))).stdin(std::process::Stdio::null());
+    if let Some(folder) = folder {
+        cmd.current_dir(folder);
+    }
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    let out = cmd.output().map_err(|e| format!("Could not run claude: {e}"))?;
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    if out.status.success() {
+        return Ok(text(&out.stdout));
+    }
+    let said = Some(text(&out.stderr)).filter(|e| !e.is_empty()).unwrap_or_else(|| text(&out.stdout));
+    Err(said.lines().last().unwrap_or("claude did not say why it failed").to_string())
 }
 
 pub fn signed_in(env: &[(String, String)]) -> bool {
@@ -111,7 +130,7 @@ pub fn note(name: &str, args: &str, reply: &Value) -> String {
                     format!("- `{}`: {}{tools}", text(&s["name"]), text(&s["status"]))
                 })
                 .collect();
-            format!("**MCP servers**\n{}\n\n`/mcp enable NAME` or `/mcp disable NAME` turns one on or off.", rows.join("\n"))
+            format!("**MCP servers**\n{}\n\n`/mcp enable NAME` or `/mcp disable NAME` turns one on or off and `/mcp login NAME` signs in to one. Add and remove them in the Claude settings card.", rows.join("\n"))
         }
         "permissions" => {
             let rows: Vec<String> = r["state"]["rules"]

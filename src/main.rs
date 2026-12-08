@@ -1043,10 +1043,22 @@ impl State {
                 }
                 open(&file);
             }
-            "agents" => {
-                let dir = std::env::home_dir().unwrap_or_default().join(".claude").join("agents");
-                _ = std::fs::create_dir_all(&dir);
-                open(&dir);
+            "agents" | "plugin" | "output-style" => {
+                let folder = a.map(|a| a.folder.clone()).or_else(|| self.shell.config.folder.clone());
+                self.shell.open_claude(&mut self.ui, folder, false);
+            }
+            "mcp" if args.starts_with("login") => {
+                let server = args["login".len()..].trim();
+                let plain = |c: char| c.is_alphanumeric() || " .-_:@/".contains(c);
+                if server.is_empty() || !server.chars().all(plain) {
+                    return notice(&mut self.shell, false, "Name the server: /mcp login NAME".into());
+                }
+                let line = format!("claude mcp login \"{server}\"");
+                let started = std::process::Command::new("cmd").args(["/C", "start", "", "cmd", "/K", &line]).current_dir(&folder).envs(self.shell.config.agent_env()).spawn();
+                match started {
+                    Ok(_) => notice(&mut self.shell, true, format!("Sign in to {server} in the console window that opened")),
+                    Err(e) => notice(&mut self.shell, false, format!("Could not open the sign-in: {e}")),
+                }
             }
             "export" => match a {
                 Some(a) => self.act(Some(Action::Export(a.id.clone(), a.title.clone()))),
