@@ -40,13 +40,14 @@ const GEAR: &str = "\u{E713}";
 const EXPORT: &str = "\u{E896}";
 const IMAGE: &str = "\u{EB9F}";
 const ACTIVITY: &str = "\u{E9D9}";
+const CLOCK: &str = "\u{E823}";
 const LOGIN: &str = "\u{E77B}";
 const MORE: &str = "\u{E712}";
 const FIX_CI: &str = "CI is failing on this branch's pull request. Run `gh pr checks`, read the failing logs with `gh run view --log-failed`, fix the cause, check it locally where you can, then commit and push the fix.";
 const COMMIT: &str = "Commit all current changes with a short, clear commit message. Do not push.";
 const NEW_BRANCH: &str = "Create and switch to a new git branch with a short descriptive name for this work, keeping the current changes.";
 const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
-const BAR_STOPS: [&str; 9] = ["sessions", "usage:rings", "bar:0", "bar:1", "bar:2", "bar:3", "gear", "claude-settings", "tasks"];
+const BAR_STOPS: [&str; 9] = ["sessions", "usage:rings", "bar:0", "bar:1", "bar:2", "bar:3", "gear", "schedules", "more"];
 pub(super) const CROSS: &str = "\u{E711}";
 const STOP_ICON: &str = "\u{E71A}";
 const RECHECK_SECS: f32 = 3.0;
@@ -74,11 +75,12 @@ const TOGGLES: [(&str, TrayEvent); 10] = [
     ("Launch at login", TrayEvent::Login),
     ("Vim keys in the message box", TrayEvent::VimKeys),
 ];
-const LAUNCH: [(&str, &str); 4] = [
+const LAUNCH: [(&str, &str); 5] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("Fast mode", "New agents start with fast mode on"),
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
+    ("Run missed schedules", "A scheduled prompt whose time passed while Nova was closed runs once when Nova opens"),
 ];
 const NUMBERS: [[&str; 2]; 5] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
@@ -239,6 +241,8 @@ pub struct Shell {
     pub repos: crate::agents::git::Repos,
     git_menu: Option<(String, Rect, Menu)>,
     card_menu: Option<(String, Rect, Menu)>,
+    /// The bar's ⋯ menu: Claude settings and Background tasks.
+    more: Option<Menu>,
     /// Every Claude config folder, where transcripts are looked up.
     pub roots: Vec<PathBuf>,
     settings_tab: usize,
@@ -362,6 +366,7 @@ struct Panel {
     images: Vec<PathBuf>,
     comment_on: Option<(String, u32, char)>,
     tasks: bool,
+    schedules: bool,
     task: Option<(String, String)>,
     diff_file: Option<String>,
     tree_scroll: Scroll,
@@ -385,7 +390,7 @@ struct Panel {
 
 impl Panel {
     fn card(&self) -> bool {
-        self.settings || self.tasks || self.claude
+        self.settings || self.tasks || self.schedules || self.claude
     }
 }
 
@@ -830,6 +835,7 @@ impl Shell {
             repos: Default::default(),
             git_menu: None,
             card_menu: None,
+            more: None,
             roots: Vec::new(),
             settings_tab: 0,
             notes: HashMap::new(),
@@ -939,7 +945,7 @@ impl Shell {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
-        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.claude && p.claude && p.folder == new.folder);
+        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.claude && p.claude && p.folder == new.folder);
         match self.panels.iter().position(same) {
             Some(i) => {
                 let top = self.panels.remove(i);
@@ -1059,6 +1065,14 @@ impl Shell {
             (p.closing, self.open) = (true, false);
         } else {
             self.focus_on(ui, "", Panel { tasks: true, ..Panel::default() });
+        }
+    }
+
+    pub fn toggle_schedules(&mut self, ui: &mut Ui) {
+        if let Some(p) = self.panels.last_mut().filter(|p| p.schedules && self.open) {
+            (p.closing, self.open) = (true, false);
+        } else {
+            self.focus_on(ui, "", Panel { schedules: true, ..Panel::default() });
         }
     }
 
@@ -1645,6 +1659,64 @@ impl Shell {
         action
     }
 
+    fn schedules_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect) {
+        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
+        ui.fill(area, ui.px(8.0), super::BUBBLE);
+        let pad = ui.px(8.0);
+        let view = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
+        if self.config.schedules.is_empty() {
+            let none = "Nothing scheduled. Type /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT";
+            ui.text_in(none, Rect { h: row, ..view }, size, DIM, Font::Text, Some(view));
+            ui.describe("schedules-none", Role::Label, none, Rect { h: row, ..view });
+            p.scroll.content = row;
+            return;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let mut soonest: Vec<usize> = (0..self.config.schedules.len()).collect();
+        soonest.sort_by_key(|&i| self.config.schedules[i].next);
+        let mut removed = None;
+        let mut y = ui.scroll_top(&mut p.scroll, view, soonest.len() as f32 * row);
+        for i in soonest {
+            let s = &self.config.schedules[i];
+            let r = Rect::new(view.x, y, view.w, row);
+            y += row;
+            let shown = r.intersect(&view);
+            if shown.h < 1.0 {
+                continue;
+            }
+            if ui.hovered(shown) {
+                ui.fill(shown, ui.px(7.0), HOVER);
+            }
+            let kill = Rect::new(r.x + r.w - ui.px(30.0), r.y + ui.px(4.0), ui.px(26.0), row - ui.px(8.0));
+            let at = Rect { x: r.x + ui.px(8.0), w: r.w - ui.px(46.0), ..r };
+            ui.text_in(CLOCK, at, small, DIM, Font::Icon, Some(shown));
+            let (prompt, left) = (inspect::short(&s.prompt, 200), inspect::ago(s.next.saturating_sub(now)));
+            let side = format!("{} · in {left}", s.when.label());
+            let sw = ui.measure(&side, small, Font::Text).min(at.w * 0.45);
+            let name = Rect { x: at.x + ui.px(22.0), w: at.w - ui.px(30.0) - sw, ..at };
+            ui.text_in(&prompt, name, size, TEXT, Font::Text, Some(name.intersect(&shown)));
+            let tail = Rect { x: at.x + at.w - sw, w: sw, ..at };
+            ui.text_in(&side, tail, small, DIM, Font::Text, Some(tail.intersect(&shown)));
+            let place = s.folder.as_deref().and_then(crate::config::folder_name).unwrap_or("a scratch folder".into());
+            let about = format!("{prompt}, {}, next run in {left}, in {place} with {}", s.when.label(), model_label(&s.model));
+            ui.hint(Rect { w: kill.x - shown.x, ..shown }, &about);
+            ui.describe(format!("schedule:{i}"), Role::Label, about, shown);
+            ui.button(kill);
+            if ui.clicked(ui.reach(kill)) {
+                removed = Some(i);
+            }
+            let w = ui.measure(CROSS, small, Font::Icon);
+            ui.text_in(CROSS, Rect { x: kill.x + (kill.w - w) * 0.5, ..kill }, small, DIM, Font::Icon, Some(shown));
+            ui.hint(ui.reach(kill), "Remove this schedule");
+            ui.describe(format!("remove-schedule:{i}"), Role::Button, format!("Remove the schedule: {prompt}"), ui.reach(kill));
+        }
+        ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
+        if let Some(i) = removed {
+            self.config.schedules.remove(i);
+            self.config.save();
+        }
+    }
+
     /// The card header's ⋯ menu: git, fix CI, terminal, Claude settings, remote control and export, each with its hotkey where it has one.
     fn card_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
         let (id, anchor, mut menu) = self.card_menu.take()?;
@@ -1936,7 +2008,7 @@ impl Shell {
     }
 
     fn bar_keys(&mut self, ui: &mut Ui, stops: &[Rect; BAR_STOPS.len()], target: Option<&Agent>) -> Option<usize> {
-        let f = self.focus.filter(|_| self.pick.as_ref().is_none_or(|p| p.2.closing))?;
+        let f = self.focus.filter(|_| self.pick.as_ref().is_none_or(|p| p.2.closing) && self.more.as_ref().is_none_or(|m| m.closing))?;
         if ui.key(NamedKey::Escape) || ui.key(NamedKey::F6) {
             self.focus = None;
             return None;
@@ -2109,24 +2181,31 @@ impl Shell {
         ui.hint(gear, &format!("Settings ({key})"));
         ui.describe("gear", Role::Button, format!("Settings, {key}"), gear);
         let mut at = Rect { x: gear.x + gear_w + gap, ..gear };
-        let (claude, claude_clicked) = (at, ui.button(at));
-        let open = self.panels.iter().any(|p| p.claude && !p.closing);
-        ui.text_in(CODE, Rect { x: at.x + pad, ..at }, size, if open { TEXT } else { DIM }, Font::Icon, None);
-        ui.hint(at, "Claude settings: settings.json");
-        ui.describe("claude-settings", Role::Button, "Claude settings, edit settings.json", at);
-        at.x += gear_w + gap;
         let mut action = None;
         if ui.button(at) {
-            self.toggle_tasks(ui);
+            self.toggle_schedules(ui);
         }
-        let open = self.panels.iter().any(|p| p.tasks && !p.closing);
-        ui.text_in(ACTIVITY, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
-        let tip = match tasks {
-            0 => "Background tasks".to_string(),
-            n => format!("Background tasks ({n} running)"),
+        let open = self.panels.iter().any(|p| p.schedules && !p.closing);
+        ui.text_in(CLOCK, Rect { x: at.x + pad, ..at }, size, if open { TEXT } else { DIM }, Font::Icon, None);
+        let tip = match self.config.schedules.len() {
+            0 => "Scheduled prompts".to_string(),
+            n => format!("Scheduled prompts ({n})"),
         };
         ui.hint(at, &tip);
-        ui.describe("tasks", Role::Button, tip, at);
+        ui.describe("schedules", Role::Button, tip, at);
+        let clock = at;
+        at.x += gear_w + gap;
+        let more_clicked = ui.button(at);
+        let open = self.more.as_ref().is_some_and(|m| !m.closing);
+        ui.text_in(MORE, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
+        let tip = match tasks {
+            0 => "More: Claude settings and background tasks".to_string(),
+            n => format!("More ({} running)", inspect::plural(n, "background task")),
+        };
+        if !open {
+            ui.hint(at, &tip);
+        }
+        ui.describe("more", Role::Button, tip, at);
         let open = ui.transition("usage", self.usage_open, if self.usage_open { BASE } else { FAST });
         if open > 0.0 {
             let (text, pad) = (usage_lines(usage, now), ui.px(12.0));
@@ -2149,18 +2228,40 @@ impl Shell {
                 }
             }
         }
-        let keyed = self.bar_keys(ui, &[list, rings, segs[0], segs[1], segs[2], segs[3], gear, claude, at], target);
+        let keyed = self.bar_keys(ui, &[list, rings, segs[0], segs[1], segs[2], segs[3], gear, clock, at], target);
         match keyed {
             Some(0) => self.sessions.toggle(ui),
             Some(1) => self.usage_open ^= true,
             Some(6) => self.toggle_settings(ui),
-            Some(8) => self.toggle_tasks(ui),
+            Some(7) => self.toggle_schedules(ui),
             _ => {}
         }
-        if claude_clicked || keyed == Some(7) {
-            match self.panels.last_mut().filter(|p| p.claude && self.open) {
-                Some(p) => (p.closing, self.open) = (true, false),
-                None => self.open_claude(ui, target.map(|a| a.folder.clone()).or(self.config.folder.clone()), false),
+        if more_clicked || keyed == Some(8) {
+            match &mut self.more {
+                Some(m) => m.closing = !m.closing,
+                None => self.more = Some(Menu { right: true, ..Menu::default() }),
+            }
+        }
+        if let Some(mut menu) = self.more.take() {
+            let running = match tasks {
+                0 => "None running".to_string(),
+                n => format!("{n} running"),
+            };
+            let items = ["Claude settings	settings.json".to_string(), format!("Background tasks	{running} · {}", self.config.key("tasks"))];
+            match ui.menu(&mut menu, at, true, ui.px(160.0), &items) {
+                Some(picked) => {
+                    menu.closing = true;
+                    match (picked, self.panels.last_mut().filter(|p| p.claude && self.open)) {
+                        (0, Some(p)) => (p.closing, self.open) = (true, false),
+                        (0, None) => self.open_claude(ui, target.map(|a| a.folder.clone()).or(self.config.folder.clone()), false),
+                        _ => self.toggle_tasks(ui),
+                    }
+                }
+                None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, at)) => menu.closing = true,
+                None => {}
+            }
+            if !menu.done() {
+                self.more = Some(menu);
             }
         }
         at.x += gear_w + gap;
@@ -2235,7 +2336,7 @@ impl Shell {
         let want = if p.settings {
             list
         } else if p.card() && !tasks {
-            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
+            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
         } else {
             list
         };
@@ -2587,19 +2688,23 @@ impl Shell {
                 ui.hint(at, &line);
                 ui.describe("statusline", Role::Label, line.clone(), at);
             }
-        } else if p.tasks {
+        } else if p.tasks || p.schedules {
+            let (icon, name, body, key) = if p.tasks { (ACTIVITY, "Background tasks", "tasks", "tasks-title") } else { (CLOCK, "Scheduled prompts", "scheduled prompts", "schedules-title") };
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
-            let pin = self.header_buttons(ui, p, row, focused, "panel", "tasks");
-            ui.text_in(ACTIVITY, row, small, DIM, Font::Icon, None);
+            let pin = self.header_buttons(ui, p, row, focused, "panel", body);
+            ui.text_in(icon, row, small, DIM, Font::Icon, None);
             let title = Rect { x: x + ui.px(22.0), w: pin.x - x - ui.px(28.0), ..row };
-            ui.text_in("Background tasks", title, ui.px(14.0), TEXT, Font::Title, Some(title));
-            ui.describe("tasks-title", Role::Label, "Background tasks", title);
+            ui.text_in(name, title, ui.px(14.0), TEXT, Font::Title, Some(title));
+            ui.describe(key, Role::Label, name, title);
             p.handle = Rect { w: pin.x - x, ..row };
             if focused && ui.key(NamedKey::Tab) {
                 p.expanded = !p.expanded;
             }
-            if history > 1.0 {
-                action = self.tasks_card(ui, v, p, Rect::new(x, row.y + head, inner_w, history - ui.px(6.0)));
+            let area = Rect::new(x, row.y + head, inner_w, history - ui.px(6.0));
+            if history > 1.0 && p.tasks {
+                action = self.tasks_card(ui, v, p, area);
+            } else if history > 1.0 {
+                self.schedules_card(ui, p, area);
             }
             if focused && ui.key(NamedKey::Escape) {
                 (p.closing, self.open) = (true, false);
@@ -3433,7 +3538,7 @@ impl Shell {
                 }
                 if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context][k];
+                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -3449,7 +3554,8 @@ impl Shell {
                             0 => c.thinking ^= true,
                             1 => c.worktree ^= true,
                             2 => c.fast_mode ^= true,
-                            _ => c.wide_context ^= true,
+                            3 => c.wide_context ^= true,
+                            _ => c.catch_up ^= true,
                         }
                         c.save();
                     }
@@ -4886,6 +4992,32 @@ mod tests {
     }
 
     #[test]
+    fn the_more_menu_opens_background_tasks_and_the_clock_lists_schedules_soonest_first() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        settle(&mut ui, &mut shell);
+        assert!(!ui.access.iter().any(|a| a.key == "tasks" || a.key == "claude-settings"), "both moved off the bar");
+        click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        assert!(ui.access.iter().any(|a| a.key == "menu:0:Claude settings"));
+        click(&mut ui, &mut shell, "menu:1:Background tasks");
+        assert!(shell.top().tasks && shell.prompt_open());
+        settle(&mut ui, &mut shell);
+        assert!(shell.more.is_none(), "the menu closes after a pick");
+        click(&mut ui, &mut shell, "schedules");
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().schedules && ui.access.iter().any(|a| a.key == "schedules-none"));
+        let at = |prompt: &str, next| crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: prompt.into(), folder: None, model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next };
+        shell.config.schedules = vec![at("later", u64::MAX), at("sooner", 0)];
+        settle(&mut ui, &mut shell);
+        let rows: Vec<&str> = ui.access.iter().filter(|a| a.key.starts_with("schedule:")).map(|a| a.key.as_str()).collect();
+        assert_eq!(rows, ["schedule:1", "schedule:0"]);
+        click(&mut ui, &mut shell, "remove-schedule:1");
+        assert_eq!(shell.config.schedules, [at("later", u64::MAX)]);
+    }
+
+    #[test]
     fn the_gear_opens_settings_where_a_row_rebinds_and_a_taken_chord_swaps() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
@@ -4921,7 +5053,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:4", "hotkey:folder"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:5", "hotkey:folder"], "rows from New agents then Hotkeys, by label or tip, any case");
         frame(&mut ui, &mut shell, vec![Key::Text("zzz".into())]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!ui.access.iter().any(|a| a.key.starts_with("launch:") || a.key.starts_with("hotkey:")), "nothing matches");
@@ -4954,7 +5086,7 @@ mod tests {
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(click(&mut ui, &mut shell, "launch:2").is_none());
         assert!(shell.config.fast_mode, "launch options flip in the config");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:4"), Some(Action::AddDir)));
+        assert!(matches!(click(&mut ui, &mut shell, "launch:5"), Some(Action::AddDir)));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+4 opens Accounts with the default first");

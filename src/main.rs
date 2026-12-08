@@ -4,6 +4,7 @@ mod accounts;
 mod agents;
 mod config;
 mod platform;
+mod schedule;
 mod scene;
 mod splash;
 mod term;
@@ -47,6 +48,7 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const HOVER_LINGER: f32 = 0.12;
 const PICK_RADIUS: f32 = 9.0;
 const POLL: Duration = Duration::from_secs(1);
+const HIDDEN_CHECK: Duration = Duration::from_secs(20);
 const ROOTS_EVERY: Duration = Duration::from_secs(10);
 const FOLDER_LABEL_GAP: f32 = 1.2;
 const DRAG_STRIP: f32 = 32.0;
@@ -178,6 +180,8 @@ struct State {
     probes: HashMap<String, PathBuf>,
     show_key: String,
     watch: bool,
+    /// Whether this instance starts scheduled prompts: not a demo, and not a second window beside the real one.
+    schedules: bool,
     watchers: Vec<Watcher>,
     rooted: Option<Instant>,
     polled: Option<Instant>,
@@ -445,6 +449,7 @@ impl State {
         if self.demo {
             agents::demo::tick(&mut self.store);
         }
+        self.run_schedules(true);
         self.store.expire(SystemTime::now());
         let store = &self.store;
         self.drivers.retain(|d| store.get(&d.id).is_some());
@@ -765,7 +770,25 @@ impl State {
     }
 
     fn launch(&mut self, prompt: &str) {
-        let c = self.shell.config.clone();
+        self.launch_as(self.shell.config.clone(), prompt);
+    }
+
+    /// Starts every schedule that is due as a new agent with the settings it was made with; `fire` false only moves them on.
+    fn run_schedules(&mut self, fire: bool) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if !self.shell.config.schedules.iter().any(|s| s.next <= now) {
+            return;
+        }
+        let due = schedule::due(&mut self.shell.config.schedules, now, platform::utc_offset());
+        self.shell.config.save();
+        let fire = fire && self.schedules;
+        for s in due.into_iter().filter(|_| fire) {
+            let c = Config { folder: s.folder, model: s.model, effort: s.effort, mode: s.mode, ..self.shell.config.clone() };
+            self.launch_as(c, &s.prompt);
+        }
+    }
+
+    fn launch_as(&mut self, c: Config, prompt: &str) {
         let folder = match c.folder.clone().map_or_else(config::scratch_dir, Ok) {
             Ok(folder) => folder,
             Err(e) => {
@@ -1042,6 +1065,18 @@ impl State {
         let notice = |s: &mut Shell, ok: bool, text: String| (s.notice_ok, s.notice) = (ok, Some(text));
         match name {
             "config" => self.shell.toggle_settings(&mut self.ui),
+            "schedule" if args.is_empty() => self.shell.toggle_schedules(&mut self.ui),
+            "schedule" => match schedule::parse(args).filter(|(_, prompt)| !prompt.is_empty()) {
+                Some((when, prompt)) => {
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    let (next, folder) = (when.after(now, now, platform::utc_offset()), a.map(|a| a.folder.clone()));
+                    let c = &mut self.shell.config;
+                    c.schedules.push(schedule::Schedule { when, prompt: prompt.into(), folder: folder.or_else(|| c.folder.clone()), model: c.model.clone(), effort: c.effort.clone(), mode: c.mode.clone(), next });
+                    c.save();
+                    notice(&mut self.shell, true, format!("Scheduled {}: {}", when.label(), ui::inspect::short(prompt, 48)));
+                }
+                None => notice(&mut self.shell, false, "Use /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT".into()),
+            },
             "clear" => {
                 self.shell.config.set_folder(Some(folder));
                 self.shell.config.save();
@@ -1524,6 +1559,7 @@ impl ApplicationHandler<UserEvent> for App {
             probes: HashMap::new(),
             show_key: String::new(),
             watch: self.args.strands == 0 && !self.args.demo,
+            schedules: !self.args.demo && (Args::plain() || !self.args.script.is_empty()),
             watchers: Vec::new(),
             rooted: None,
             polled: None,
@@ -1573,6 +1609,7 @@ impl ApplicationHandler<UserEvent> for App {
                     update::check(false);
                 }
             }
+            s.run_schedules(s.shell.config.catch_up);
             s.apply_settings();
             for p in agents::acp::PROVIDERS.iter().filter(|p| !s.demo && s.shell.config.providers.iter().any(|x| x == p.id)) {
                 s.discover(p);
@@ -1672,7 +1709,9 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(s) = &mut self.state else { return };
         if s.hidden {
-            el.set_control_flow(ControlFlow::Wait);
+            // no frames are drawn while hidden, so wake for the next schedule
+            s.run_schedules(true);
+            el.set_control_flow(if s.shell.config.schedules.is_empty() { ControlFlow::Wait } else { ControlFlow::WaitUntil(Instant::now() + HIDDEN_CHECK) });
             return;
         }
         let now = Instant::now();

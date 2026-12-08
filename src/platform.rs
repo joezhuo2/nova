@@ -13,6 +13,7 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
+use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW,
@@ -137,6 +138,17 @@ pub fn text_scale() -> f32 {
     let (key, value) = (wide("Software\\Microsoft\\Accessibility"), wide("TextScaleFactor"));
     unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut percent as *mut _ as _, &mut size) };
     percent.clamp(100, 225) as f32 / 100.0
+}
+
+/// Local time minus UTC, in seconds.
+pub fn utc_offset() -> i64 {
+    const DAYLIGHT: u32 = 2;
+    let mut zone = TIME_ZONE_INFORMATION::default();
+    let extra = match unsafe { GetTimeZoneInformation(&mut zone) } {
+        DAYLIGHT => zone.DaylightBias,
+        _ => zone.StandardBias,
+    };
+    -i64::from(zone.Bias + extra) * 60
 }
 
 pub fn launches_at_login() -> bool {

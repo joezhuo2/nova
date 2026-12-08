@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use crate::schedule::Schedule;
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
@@ -69,6 +70,8 @@ pub struct Config {
     pub add_dirs: Vec<PathBuf>,
     pub account: Option<String>,
     pub step_text: String,
+    pub catch_up: bool,
+    pub schedules: Vec<Schedule>,
 }
 
 impl Default for Config {
@@ -110,6 +113,8 @@ impl Default for Config {
             add_dirs: Vec::new(),
             account: None,
             step_text: "auto".into(),
+            catch_up: false,
+            schedules: Vec::new(),
         }
     }
 }
@@ -162,6 +167,13 @@ fn parse(text: &str) -> Config {
         }
     }
     c.step_text = text_of("step_text").unwrap_or(c.step_text);
+    c.catch_up = flag("catch_up", false);
+    let schedule = |s: &Value| {
+        let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_owned);
+        let when = crate::schedule::parse(&text("when")?)?.0;
+        Some(Schedule { when, prompt: text("prompt")?, folder: text("folder").map(PathBuf::from), model: text("model")?, effort: text("effort")?, mode: text("mode")?, next: s.get("next")?.as_integer()?.try_into().ok()? })
+    };
+    c.schedules = t.get("schedules").and_then(Value::as_array).into_iter().flatten().filter_map(schedule).collect();
     let colors = t.get("strand_colors").and_then(Value::as_table).into_iter().flatten();
     c.strand_colors = colors.filter_map(|(k, v)| Some((k.clone(), u32::from_str_radix(v.as_str()?.strip_prefix('#')?, 16).ok().filter(|&n| n > 0 && n <= 0xFF_FFFF)?))).collect();
     c.hotkeys = keys.filter(|(k, _)| HOTKEYS.iter().any(|h| h.0 == *k)).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
@@ -219,6 +231,21 @@ fn render(c: &Config) -> String {
     }
     if !c.strand_colors.is_empty() {
         t.insert("strand_colors".into(), Value::Table(c.strand_colors.iter().map(|(k, v)| (k.clone(), Value::String(format!("#{v:06X}")))).collect()));
+    }
+    t.insert("catch_up".into(), Value::Boolean(c.catch_up));
+    let schedule = |s: &Schedule| {
+        let mut row = Table::new();
+        for (k, v) in [("when", &s.when.label()), ("prompt", &s.prompt), ("model", &s.model), ("effort", &s.effort), ("mode", &s.mode)] {
+            row.insert(k.into(), Value::String(v.clone()));
+        }
+        if let Some(f) = &s.folder {
+            row.insert("folder".into(), path(f));
+        }
+        row.insert("next".into(), Value::Integer(s.next as i64));
+        Value::Table(row)
+    };
+    if !c.schedules.is_empty() {
+        t.insert("schedules".into(), Value::Array(c.schedules.iter().map(schedule).collect()));
     }
     t.to_string()
 }
@@ -498,6 +525,9 @@ bad line
         (c.empty_hint, c.max_strands, c.cursor_trail) = (false, 12, false);
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
         c.strand_colors.insert("opus".into(), 0x7FE3C4);
+        let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000 };
+        c.schedules = vec![every.clone(), Schedule { when: crate::schedule::When::Daily(545), folder: None, ..every }];
+        c.catch_up = true;
         assert_eq!(parse(&render(&c)), c);
         assert_eq!(parse("[strand_colors]
 opus = \"#7fe3c4\"

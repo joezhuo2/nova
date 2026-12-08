@@ -179,8 +179,16 @@ Get the latest installer from
   to rename it and a bin that moves its transcript to the Recycle Bin. Like a
   chat, it moves by its header, resizes from its edges and folds with its
   chevron.
-- **Background tasks** (`Ctrl+J`) lists each agent's running tasks, with their
-  live output and a button to stop them.
+- **Background tasks** (`Ctrl+J`, or the bar's `⋯` menu) lists each agent's
+  running tasks, with their live output and a button to stop them.
+- **Scheduled prompts**: `/schedule every 30m PROMPT`, `/schedule 2h PROMPT`
+  or `/schedule daily 09:00 PROMPT` starts a new agent with that prompt on a
+  timer, in the folder and with the model, effort and permission mode in use
+  when you set it. The clock on the bar, or `/schedule` alone, lists them
+  soonest first, each with a button to remove it. They run while Nova is
+  open, the tray included. A run missed while Nova was closed is skipped,
+  unless **Run missed schedules** is on under Settings > New agents: then it
+  runs once when Nova opens.
 
 ### External sessions
 
@@ -220,7 +228,7 @@ Get the latest installer from
     current step line, and a strand colour for each model.
 - **Hotkeys**: click a row and press new keys to rebind it. The `[hotkeys]`
   table in `config.toml` can set them too.
-- The `{}` button on the bar opens **Claude settings**, which edits
+- The bar's `⋯` menu opens **Claude settings**, which edits
   `settings.json` at user, project and local level: model, effort, permission
   mode, output style, the command sandbox, allow, ask and deny rules,
   environment variables and hooks. It also adds and removes MCP servers,
