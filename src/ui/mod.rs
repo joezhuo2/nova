@@ -445,7 +445,7 @@ impl Ui {
     }
 
     pub fn ring(&mut self, rect: Rect, radius: f32) {
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [0.0; 4], border: RING, params: [radius, self.px(1.5), 0.0, 1.0], extra: [0.0; 4] });
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [0.0; 4], border: RING, params: [radius, self.px(1.5), 0.0, self.alpha], extra: [0.0; 4] });
     }
 
     /// The field of a colour picker: saturation across and value down for `hue`, or every hue across with none.

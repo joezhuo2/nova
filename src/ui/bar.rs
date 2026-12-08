@@ -70,6 +70,7 @@ const LAUNCH: [(&str, &str); 3] = [
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
 ];
 const NUMBERS: [[&str; 2]; 2] = [["Finished strands fade after", "Type minutes; 0 means never"], ["Most strands in the scene", "Type a number; 0 means no limit"]];
+const SETTINGS_GROW: f32 = 200.0;
 const STEP_ROW: [&str; 2] = ["Current step line shows", "The line above a collapsed chat's stats"];
 const STEP_TEXTS: &Choices = &[("Task in progress, else latest tool", "auto"), ("Latest tool", "tool"), ("Latest file read or edited", "file"), ("Latest words", "text"), ("Latest error", "error"), ("Nothing", "off")];
 const FILE_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"];
@@ -842,7 +843,7 @@ impl Shell {
                 let draft = new.aim.as_ref().and_then(|id| self.drafts.remove(id));
                 ui.set_input(input, draft.as_deref().filter(|_| text.is_empty()).unwrap_or(text));
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
-                let grow = if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { Vec2::ZERO };
+                let grow = if new.card() { Vec2::new(-ui.px(160.0), if new.settings { ui.px(SETTINGS_GROW) } else { f32::INFINITY }) } else { Vec2::ZERO };
                 self.panels.push(Panel { input, expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), ..new });
             }
         }
@@ -2080,7 +2081,9 @@ impl Shell {
         p.tab_pos = p.tab_glide.toward(p.tab as f32, motion);
         let hug = agent.is_some() && p.tab < 3 && p.grow.y == 0.0;
         let tasks = p.tasks && v.store.agents.iter().any(|a| !a.tasks.is_empty());
-        let want = if p.card() && !tasks {
+        let want = if p.settings {
+            list
+        } else if p.card() && !tasks {
             if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
         } else if hug {
             (p.scroll.content + ui.px(22.0)).min(list)
@@ -4447,6 +4450,28 @@ mod tests {
         assert_eq!(current_step(store.get("a").unwrap()).as_deref(), Some("Splitting the parser"));
         store.apply("a", AgentEvent::Todos(vec![todo("in_progress", "")]));
         assert_eq!(current_step(store.get("a").unwrap()).as_deref(), Some("Split the parser"));
+    }
+
+    #[test]
+    fn the_settings_card_keeps_one_size_on_every_tab_and_fades_out_whole() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.toggle_settings(&mut ui);
+        let mut sizes = Vec::new();
+        for tab in 0..SETTINGS_TABS.len() {
+            shell.settings_tab = tab;
+            (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+            sizes.push(shell.top().rect.h);
+        }
+        assert!(sizes.iter().all(|h| *h == sizes[0] && *h < 560.0), "a short tab leaves space and a long one scrolls: {sizes:?}");
+        shell.settings_tab = 0;
+        frame(&mut ui, &mut shell, Vec::new());
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        frame(&mut ui, &mut shell, Vec::new());
+        let card = shell.top().rect;
+        let inside = |q: &&crate::ui::Quad| card.contains(Vec2::new(q.rect[0] + q.rect[2] * 0.5, q.rect[1] + q.rect[3] * 0.5));
+        assert!(shell.top().closing && ui.quads.iter().filter(inside).count() > 20);
+        assert!(ui.quads.iter().filter(inside).all(|q| q.params[3] < 0.9), "the rings round the chosen colours fade with the card");
     }
 
     #[test]
