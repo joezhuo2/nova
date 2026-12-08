@@ -195,7 +195,7 @@ mod tests {
         let input = json!({"questions": [
             {"question": "Which?", "header": "Pick", "multiSelect": true, "options": [{"label": "A"}, {"label": "B"}]},
             {"question": "Why?", "header": "Reason", "options": [{"label": "Speed"}]}]});
-        let p = Permission { request_id: "r".into(), tool: "AskUserQuestion".into(), description: String::new(), input, tool_use: String::new() };
+        let p = Permission { request_id: "r".into(), tool: "AskUserQuestion".into(), description: String::new(), input, tool_use: String::new(), suggestions: Default::default() };
         let mut a = Asked { picks: vec![vec![0, 2], Vec::new()], other: vec!["C".into(), String::new()], ..Asked::default() };
         assert!(answers(&p, &a).is_none(), "the second question has no answer yet");
         a.picks[1] = vec![0];
@@ -208,7 +208,7 @@ mod tests {
     fn an_option_too_long_for_its_row_ends_in_dots_and_shows_in_full_on_hover() {
         let about = "a description far too long to fit in a narrow card ".repeat(4);
         let input = json!({"questions": [{"question": "Which?", "header": "Pick", "options": [{"label": "Long", "description": about}, {"label": "B"}]}]});
-        let p = Permission { request_id: "r".into(), tool: "AskUserQuestion".into(), description: String::new(), input, tool_use: String::new() };
+        let p = Permission { request_id: "r".into(), tool: "AskUserQuestion".into(), description: String::new(), input, tool_use: String::new(), suggestions: Default::default() };
         let mut ui = Ui::new();
         let field = ui.new_input();
         let area = Rect::new(20.0, 20.0, 300.0, 300.0);

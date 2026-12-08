@@ -222,6 +222,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 description: text(&r["description"]),
                 input: r["input"].clone(),
                 tool_use: text(&r["tool_use_id"]),
+                suggestions: r["permission_suggestions"].clone(),
             };
             emit(own, AgentEvent::Permission(Some(permission)));
         }

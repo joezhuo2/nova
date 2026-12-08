@@ -112,6 +112,15 @@ pub struct Permission {
     pub description: String,
     pub input: Value,
     pub tool_use: String,
+    pub suggestions: Value,
+}
+
+impl Permission {
+    pub fn standing(&self) -> Option<Vec<Value>> {
+        let all = self.suggestions.as_array().filter(|a| !a.is_empty())?;
+        let rules: Vec<Value> = all.iter().filter(|s| s["type"] == "addRules").cloned().collect();
+        Some(if rules.is_empty() { all.clone() } else { rules })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -467,7 +476,7 @@ impl Store {
         let blocks = line["message"]["content"].as_array().map(Vec::as_slice).unwrap_or_default();
         if line["type"] == "assistant" && line["parent_tool_use_id"].is_null() && pending.is_none() {
             if let Some(b) = blocks.iter().find(|b| b["type"] == "tool_use" && b["name"] == "AskUserQuestion") {
-                let early = Permission { request_id: String::new(), tool: "AskUserQuestion".into(), description: String::new(), input: b["input"].clone(), tool_use: b["id"].as_str().unwrap_or_default().into() };
+                let early = Permission { request_id: String::new(), tool: "AskUserQuestion".into(), description: String::new(), input: b["input"].clone(), tool_use: b["id"].as_str().unwrap_or_default().into(), suggestions: Default::default() };
                 self.apply(id, AgentEvent::Permission(Some(early)));
             }
         } else if line["type"] == "control_cancel_request" && pending.is_some_and(|p| line["request_id"] == p.request_id.as_str()) {
@@ -659,7 +668,7 @@ mod tests {
     fn remote_control_follows_the_stream() {
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: ".".into(), model: "m".into(), mode: "auto".into() });
-        let ask = Permission { request_id: "r1".into(), tool: "Bash".into(), description: String::new(), input: Value::Null, tool_use: "t".into() };
+        let ask = Permission { request_id: "r1".into(), tool: "Bash".into(), description: String::new(), input: Value::Null, tool_use: "t".into(), suggestions: Default::default() };
         store.apply("a", AgentEvent::Permission(Some(ask)));
         store.apply_live("a", &serde_json::json!({"type": "control_cancel_request", "request_id": "other"}));
         assert!(store.get("a").unwrap().pending_permission.is_some(), "another request's cancel leaves the card");

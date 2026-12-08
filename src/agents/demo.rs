@@ -101,6 +101,7 @@ pub fn store() -> Store {
                 description: "Run the test suite".into(),
                 input: serde_json::json!({ "command": "cargo test --workspace" }),
                 tool_use: String::new(),
+                suggestions: serde_json::json!([{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "cargo test:*"}], "behavior": "allow", "destination": "localSettings"}]),
             }))),
         }
     }

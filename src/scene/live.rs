@@ -183,7 +183,7 @@ mod tests {
         assert_eq!(sorted(&store, 3), ["b", "c", "child"]);
         store.apply("a", AgentEvent::Status(Status::Error));
         assert_eq!(sorted(&store, 1), ["a"], "an agent in error is never hidden");
-        store.apply("b", AgentEvent::Permission(Some(crate::agents::Permission { request_id: "r".into(), tool: "Bash".into(), description: String::new(), input: serde_json::Value::Null, tool_use: String::new() })));
+        store.apply("b", AgentEvent::Permission(Some(crate::agents::Permission { request_id: "r".into(), tool: "Bash".into(), description: String::new(), input: serde_json::Value::Null, tool_use: String::new(), suggestions: Default::default() })));
         assert_eq!(sorted(&store, 1), ["a", "b"], "nor one that needs permission, even past the limit");
     }
 

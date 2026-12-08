@@ -246,6 +246,7 @@ pub struct Shell {
     tip_card: Option<(String, Vec2, f32)>,
     pub resize: Vec2,
     pressed: Option<(String, bool, f32)>,
+    always: bool,
     panels: Vec<Panel>,
     spare: Vec<usize>,
     open: bool,
@@ -798,6 +799,7 @@ impl Shell {
             accounts: (f32::MIN, Vec::new()),
             clis: (f32::MIN, [false; PROVIDERS.len()]),
             removing: None,
+            always: false,
             config_dir: None,
             prompted: Arc::default(),
         }
@@ -897,7 +899,7 @@ impl Shell {
         self.focus_on(ui, "", Panel { claude: true, folder, tab, tab_pos: tab as f32, tab_glide: Glide::new(tab as f32), ..Panel::default() });
     }
 
-    fn answer(&self, v: &View, id: String, allow: bool) -> Option<Action> {
+    fn answer(&self, v: &View, id: String, allow: bool, always: bool) -> Option<Action> {
         let p = v.store.get(&id).and_then(|a| a.pending_permission.as_ref());
         match (p, allow) {
             (Some(p), true) if p.tool == "ExitPlanMode" => return Some(Action::Respond(id, ask::approve(p, "default"))),
@@ -905,7 +907,12 @@ impl Shell {
             (Some(p), true) if p.tool == "AskUserQuestion" => return ask::answers(p, &self.asked).map(|r| Action::Respond(id, r)),
             _ => {}
         }
-        Some(self.edited(p, id, allow))
+        Some(match (self.edited(p, id, allow), p.and_then(|p| Some((p, p.standing()?))).filter(|_| always)) {
+            (Action::Answer(id, true, input), Some((p, rules))) => {
+                Action::Respond(id, serde_json::json!({"behavior": "allow", "updatedInput": input.unwrap_or_else(|| p.input.clone()), "updatedPermissions": rules}))
+            }
+            (answer, _) => answer,
+        })
     }
 
     fn edited(&self, p: Option<&Permission>, id: String, allow: bool) -> Action {
@@ -1047,7 +1054,8 @@ impl Shell {
         if let Some((id, allow, t)) = self.pressed.take() {
             let t = t + ui.dt / PRESS_SECONDS;
             if t >= 1.0 {
-                action = self.answer(&v, id, allow);
+                let always = std::mem::take(&mut self.always);
+                action = self.answer(&v, id, allow, always);
             } else {
                 self.pressed = Some((id, allow, t));
             }
@@ -1220,7 +1228,7 @@ impl Shell {
                     ui.input.cursor = None;
                 }
                 ui.alpha = t;
-                let (rect, answer) = inspect::card(ui, a, subagents, anchor, self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")]);
+                let (rect, answer) = inspect::card(ui, a, subagents, anchor, self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")], &mut self.always);
                 (ui.alpha, ui.input.cursor) = (1.0, cursor);
                 if live.is_some() {
                     self.card = Some(rect);
@@ -2415,7 +2423,7 @@ impl Shell {
                     action = self.step(ui, p.input, q, &a.id, s, &typed).or(action);
                 }
             } else if let Some(ask_for) = &a.pending_permission {
-                let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask), self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")]);
+                let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask), self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")], &mut self.always);
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             }
             if let Some(text) = doing.as_deref().filter(|_| now > 0.5) {
@@ -3925,7 +3933,7 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
-        let p = crate::agents::Permission { request_id: "r".into(), tool: "Write".into(), description: "x".into(), input: serde_json::json!({}), tool_use: String::new() };
+        let p = crate::agents::Permission { request_id: "r".into(), tool: "Write".into(), description: "x".into(), input: serde_json::json!({}), tool_use: String::new(), suggestions: Default::default() };
         store.apply("a", AgentEvent::Permission(Some(p)));
         shell.open_aimed(&mut ui, "a".into());
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
@@ -3948,6 +3956,33 @@ mod tests {
         store.apply("a", AgentEvent::Permission(None));
         (0..10).for_each(|_| _ = frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
         assert!(ui.quads.iter().any(|q| q.extra[0] == 1.0), "an open chat whose agent is working wears the beam");
+    }
+
+    #[test]
+    fn always_allow_answers_with_the_suggested_rule_and_allow_once_does_not() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
+        let rule = serde_json::json!({"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "npm test:*"}], "behavior": "allow", "destination": "localSettings"});
+        let suggestions = serde_json::json!([rule, {"type": "setMode", "mode": "acceptEdits", "destination": "session"}]);
+        let p = Permission { request_id: "r".into(), tool: "Bash".into(), description: "x".into(), input: serde_json::json!({"command": "npm test"}), tool_use: String::new(), suggestions };
+        store.apply("a", AgentEvent::Permission(Some(p)));
+        shell.open_aimed(&mut ui, "a".into());
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        let always = ui.access.iter().find(|a| a.key == "always").expect("a rule to keep shows the button");
+        assert_eq!(always.label, "Always allow Bash(npm test:*) in this folder");
+        let at = always.rect;
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(at.x + at.w * 0.5, at.y + at.h * 0.5)), true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        let answer = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
+        let Some(Action::Respond(_, sent)) = answer else { panic!("Always allow answers with the rule") };
+        assert_eq!(sent["updatedPermissions"], serde_json::json!([rule]), "the rule only, not the mode switch offered beside it");
+        assert_eq!((sent["behavior"].as_str(), sent["updatedInput"]["command"].as_str()), (Some("allow"), Some("npm test")));
+        ui.input.cursor = None;
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Y".into())], &store, true);
+        let once = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
+        assert!(matches!(once, Some(Action::Answer(_, true, None))), "the Allow hotkey still allows once");
     }
 
     #[test]
@@ -4585,7 +4620,7 @@ mod tests {
         let old: String = (1..=20).map(|i| format!("line {i}\n")).collect();
         let new = old.replace("line 2\n", "line two\n").replace("line 18\n", "line eighteen\n");
         let input = serde_json::json!({"file_path": "Z:\\nowhere\\a.txt", "old_string": old, "new_string": new});
-        let ask = Permission { request_id: "r".into(), tool: "Edit".into(), description: "a.txt".into(), input, tool_use: String::new() };
+        let ask = Permission { request_id: "r".into(), tool: "Edit".into(), description: "a.txt".into(), input, tool_use: String::new(), suggestions: Default::default() };
         store.apply("a", AgentEvent::Permission(Some(ask)));
         shell.open_aimed(&mut ui, "a".into());
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
@@ -4609,7 +4644,7 @@ mod tests {
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "plan".into() });
         let plan = serde_json::json!({"plan": "1. Split the loader\n2. Add tests"});
-        store.apply("a", AgentEvent::Permission(Some(Permission { request_id: "p".into(), tool: "ExitPlanMode".into(), description: String::new(), input: plan, tool_use: String::new() })));
+        store.apply("a", AgentEvent::Permission(Some(Permission { request_id: "p".into(), tool: "ExitPlanMode".into(), description: String::new(), input: plan, tool_use: String::new(), suggestions: Default::default() })));
         shell.open_aimed(&mut ui, "a".into());
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         let press = |ui: &mut Ui, shell: &mut Shell, store: &Store, key: &str| {
@@ -4623,7 +4658,7 @@ mod tests {
         assert!(matches!(&approved, Some(Action::Respond(id, r)) if id == "a" && r["updatedPermissions"][0]["mode"] == "acceptEdits"));
 
         let questions = serde_json::json!({"questions": [{"question": "Which?", "header": "Pick", "options": [{"label": "A"}, {"label": "B"}]}]});
-        store.apply("a", AgentEvent::Permission(Some(Permission { request_id: "q".into(), tool: "AskUserQuestion".into(), description: String::new(), input: questions, tool_use: String::new() })));
+        store.apply("a", AgentEvent::Permission(Some(Permission { request_id: "q".into(), tool: "AskUserQuestion".into(), description: String::new(), input: questions, tool_use: String::new(), suggestions: Default::default() })));
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         assert!(press(&mut ui, &mut shell, &store, "question:submit").is_none(), "nothing is sent before an answer");
         press(&mut ui, &mut shell, &store, "option:1");

@@ -22,6 +22,7 @@ const DEL_ON: [f32; 4] = [1.0, 0.45, 0.35, 0.26];
 pub const NOTE: [f32; 4] = [1.0, 0.72, 0.3, 0.12];
 const ALLOW_ICON: &str = "\u{E73E}";
 const DENY_ICON: &str = "\u{E711}";
+const ALWAYS_ICON: &str = "\u{E930}";
 
 pub struct Tip<'a> {
     pub id: &'a str,
@@ -186,17 +187,29 @@ pub fn icon_button(ui: &mut Ui, right: f32, row: Rect, icon: &str, press: Option
 
 /// `pressed` is the answer being animated and its progress; no new click is taken until it ends.
 /// `keys` are the Allow and Deny hotkeys.
-pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool, f32)>, keys: [&str; 2]) -> Option<bool> {
+pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool, f32)>, keys: [&str; 2], always: &mut bool) -> Option<bool> {
     let (h, gap) = (ui.px(28.0), ui.px(8.0));
     let stacked = area.h > h * 1.8;
     let buttons = if stacked { Rect { y: area.y + area.h - h, h, ..area } } else { area };
-    let press = |allow: bool| pressed.filter(|p| p.0 == allow).map(|p| p.1);
-    let (deny, denied) = icon_button(ui, buttons.x + buttons.w, buttons, DENY_ICON, press(false));
-    let (allow, allowed) = icon_button(ui, deny.x - gap, buttons, ALLOW_ICON, press(true));
-    ui.specular(allow, ui.px(7.0), press(true).map_or(0.0, |t| 1.0 - t));
-    ui.hint(allow, &format!("Allow ({})", keys[0]));
+    let press = |allow: bool, kept: bool| pressed.filter(|p| p.0 == allow && (!allow || *always == kept)).map(|p| p.1);
+    let (deny, denied) = icon_button(ui, buttons.x + buttons.w, buttons, DENY_ICON, press(false, false));
+    let (allow, allowed) = icon_button(ui, deny.x - gap, buttons, ALLOW_ICON, press(true, false));
+    ui.specular(allow, ui.px(7.0), press(true, false).map_or(0.0, |t| 1.0 - t));
+    ui.hint(allow, &format!("Allow once ({})", keys[0]));
     ui.hint(deny, &format!("Deny ({})", keys[1]));
-    let line = if stacked { Rect { h: area.h - h - gap, ..area } } else { Rect { w: allow.x - gap - area.x, ..area } };
+    let mut left = allow.x;
+    let mut kept = false;
+    if let Some(what) = standing(p) {
+        let (rect, clicked) = icon_button(ui, allow.x - gap, buttons, ALWAYS_ICON, press(true, true));
+        ui.hint(rect, &what);
+        ui.describe("always", accesskit::Role::Button, what, rect);
+        (left, kept) = (rect.x, clicked);
+    }
+    if pressed.is_none() && (kept || allowed || denied) {
+        *always = kept;
+    }
+    let allowed = allowed || kept;
+    let line = if stacked { Rect { h: area.h - h - gap, ..area } } else { Rect { w: left - gap - area.x, ..area } };
     let (size, mono) = (ui.px(13.0), ui.px(12.0));
     let run = target(&p.input);
     let tall = (size * LINE).round() + run.as_ref().map_or(0.0, |_| (mono * LINE).round());
@@ -219,6 +232,27 @@ pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool
         (None, _, true) => Some(false),
         _ => None,
     }
+}
+
+fn standing(p: &Permission) -> Option<String> {
+    let first = p.standing()?.into_iter().next()?;
+    let place = match first["destination"].as_str() {
+        Some("session") => "for this session",
+        Some("localSettings") => "in this folder",
+        Some("projectSettings") => "for this project",
+        _ => "everywhere",
+    };
+    let list = |key: &str, name: &dyn Fn(&serde_json::Value) -> String| first[key].as_array().into_iter().flatten().map(name).collect::<Vec<_>>().join(", ");
+    let rule = |r: &serde_json::Value| match (r["toolName"].as_str().unwrap_or_default(), r["ruleContent"].as_str()) {
+        (tool, Some(content)) => format!("{tool}({content})"),
+        (tool, None) => tool.to_string(),
+    };
+    Some(match first["type"].as_str() {
+        Some("addRules") => format!("Always allow {} {place}", list("rules", &rule)),
+        Some("setMode") if first["mode"] == "acceptEdits" => format!("Allow, and stop asking about edits {place}"),
+        Some("addDirectories") => format!("Allow, and open {} {place}", list("directories", &|d| d.as_str().unwrap_or_default().to_string())),
+        _ => format!("Allow, and do not ask again {place}"),
+    })
 }
 
 /// What a permission would run or touch: the command, path, URL or pattern, on one line.
@@ -324,7 +358,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agen
     ui.measure(&join(&parts), size, Font::Text)
 }
 
-pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>, keys: [&str; 2]) -> (Rect, Option<bool>) {
+pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>, keys: [&str; 2], always: &mut bool) -> (Rect, Option<bool>) {
     let (title, size, small, pad) = (ui.px(15.0), ui.px(13.0), ui.px(12.0), ui.px(12.0));
     let folder = crate::config::folder_name(&a.folder).unwrap_or("none".into());
     let effort = a.effort.as_deref().map_or(String::new(), |e| format!(" · {}", effort_label(e)));
@@ -400,7 +434,7 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
         ui.describe(format!("card:{i}"), accesskit::Role::Label, text.clone(), Rect::new(inner.x, y, inner.w, (s * LINE).round()));
     }
     let asked = Rect::new(inner.x, rect.y + h - pad - ask + ui.px(6.0), inner.w, ask - ui.px(6.0));
-    (rect, a.pending_permission.as_ref().and_then(|p| permission(ui, p, asked, pressed, keys)))
+    (rect, a.pending_permission.as_ref().and_then(|p| permission(ui, p, asked, pressed, keys, always)))
 }
 
 type Side<'a> = Option<(char, &'a str, u32)>;
@@ -968,35 +1002,35 @@ mod tests {
 
     #[test]
     fn permission_buttons_answer() {
-        let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}), tool_use: String::new() };
+        let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}), tool_use: String::new(), suggestions: Default::default() };
         let row = Rect::new(100.0, 100.0, 400.0, 40.0);
         let mut ui = ui_at(Vec2::ZERO, false);
-        permission(&mut ui, &p, row, None, KEYS);
+        permission(&mut ui, &p, row, None, KEYS, &mut false);
         let x_of = |key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect.x + a.rect.w * 0.5).unwrap();
         let (allow, deny) = (x_of("allow"), x_of("deny"));
         assert!(allow < deny && deny < 500.0);
-        let click = |x: f32, pressed| permission(&mut ui_at(Vec2::new(x, 120.0), pressed), &p, row, None, KEYS);
+        let click = |x: f32, pressed| permission(&mut ui_at(Vec2::new(x, 120.0), pressed), &p, row, None, KEYS, &mut false);
         assert_eq!(click(deny, true), Some(false));
         assert_eq!(click(allow, true), Some(true));
         assert_eq!(click(deny, false), None);
         assert_eq!(click(150.0, true), None);
-        let busy = permission(&mut ui_at(Vec2::new(deny, 120.0), true), &p, row, Some((true, 0.5)), KEYS);
+        let busy = permission(&mut ui_at(Vec2::new(deny, 120.0), true), &p, row, Some((true, 0.5)), KEYS, &mut false);
         assert_eq!(busy, None, "no second answer while one is animating");
     }
 
     #[test]
     fn card_stays_inside_the_window_and_asks_only_when_pending() {
-        let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}), tool_use: String::new() };
+        let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}), tool_use: String::new(), suggestions: Default::default() };
         let store = agent(vec![AgentEvent::Step(Step { tool: "Read".into(), arg: "main.rs".into() })]);
         let mut ui = ui_at(Vec2::new(1270.0, 790.0), true);
-        let (rect, answer) = card(&mut ui, store.get("a").unwrap(), 2, Vec2::new(1270.0, 790.0), None, KEYS);
+        let (rect, answer) = card(&mut ui, store.get("a").unwrap(), 2, Vec2::new(1270.0, 790.0), None, KEYS, &mut false);
         assert!(rect.x + rect.w <= 1280.0 && rect.y + rect.h <= 800.0);
         assert_eq!(answer, None);
 
         let store = agent(vec![AgentEvent::Permission(Some(p))]);
-        let (asking, _) = card(&mut ui, store.get("a").unwrap(), 0, Vec2::new(100.0, 100.0), None, KEYS);
+        let (asking, _) = card(&mut ui, store.get("a").unwrap(), 0, Vec2::new(100.0, 100.0), None, KEYS, &mut false);
         let deny = Vec2::new(asking.x + asking.w - 30.0, asking.y + asking.h - 28.0);
-        let (_, answer) = card(&mut ui_at(deny, true), store.get("a").unwrap(), 0, Vec2::new(100.0, 100.0), None, KEYS);
+        let (_, answer) = card(&mut ui_at(deny, true), store.get("a").unwrap(), 0, Vec2::new(100.0, 100.0), None, KEYS, &mut false);
         assert_eq!(answer, Some(false));
     }
 
