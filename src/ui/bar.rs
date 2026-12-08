@@ -1,7 +1,7 @@
 use super::anim::{bezier, Glide, BASE, EASE, FAST, SLOW};
 use super::ask::{self, Asked, Step};
 use super::inspect::{self, Tip};
-use super::{CLOSE_HOVER, DIM, Font, GLOW, HOVER, Key, LINE, Menu, RED, Rect, Scroll, TEXT, Ui, ease};
+use super::{CLOSE_HOVER, DIM, Font, HOVER, Key, LINE, Menu, RED, Rect, Scroll, TEXT, Ui, ease};
 use accesskit::Role;
 use crate::agents::diff::{self, Hunk};
 use crate::agents::git::{self, Cache, Ci, DiffSource, Files, Refs};
@@ -2184,10 +2184,6 @@ impl Shell {
             let big = ui.px(14.0);
             let shown = ui.fit(a.title.lines().next().unwrap_or_default(), big, Font::Title, title.w);
             ui.text_in(&shown, title, big, TEXT, Font::Title, Some(title));
-            if a.status == crate::agents::Status::Working {
-                let y = title.y + (title.h - (big * LINE).round()) * 0.5;
-                ui.ripple(&shown, Vec2::new(title.x, y), big, GLOW, Font::Title, 0.0, title);
-            }
             p.handle = Rect { w: status_x - x, ..row };
             if working {
                 ui.orb(Rect::new(status_x, row.y + ((row.h - orb) * 0.5).round(), orb, orb), orb);

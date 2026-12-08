@@ -1,7 +1,7 @@
 use super::bar::{effort_label, model_label, remaining};
 use super::markdown;
 use super::anim::{bezier, EASE};
-use super::{ADDED, AMBER, BUBBLE, DIM, FOLDER, Font, GLOW, HOVER, KEY, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
+use super::{ADDED, AMBER, BUBBLE, DIM, FOLDER, Font, HOVER, KEY, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
 use crate::agents::diff::Hunk;
 use crate::agents::{Agent, Permission, Status};
 use glam::Vec2;
@@ -138,7 +138,6 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
         halo(ui, &title, Vec2::new(rect.x, rect.y), size, k, Font::Title, lean);
         ui.text(&title, Vec2::new(rect.x, rect.y), size, faded(if ui.hovered(rect) { TEXT } else { LABEL }), Font::Title, None);
         if working {
-            ui.ripple(&title, Vec2::new(rect.x, rect.y), size, GLOW, Font::Title, 0.0, rect);
             let alpha = std::mem::replace(&mut ui.alpha, k);
             ui.orb(Rect::new(rect.x + tw + gap, rect.y + ((rect.h - orb) * 0.5).round(), orb, orb), orb);
             ui.alpha = alpha;
@@ -395,9 +394,6 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
             }
             let at = Vec2::new(inner.x + tick, y);
             ui.text(text, at, size, *color, Font::Text, Some(inner));
-            if t.status == "in_progress" && a.status == Status::Working {
-                ui.ripple(text, at, size, GLOW, Font::Text, 0.0, inner);
-            }
         } else {
             ui.selectable(text, Vec2::new(inner.x, y), s, *color, font(i), 0.0, Some(inner));
         }
@@ -835,9 +831,6 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
                 let tone = if ui.hovered(button) { TEXT } else { DIM };
                 ui.text(head, Vec2::new(x + indent, y), size, tone, Font::Text, Some(view));
                 ui.morph(&format!("thinking:{k}"), (CHEVRON_DOWN, tone), (CHEVRON_UP, tone), shown, chevron, ui.px(10.0));
-                if working && i + 1 == a.messages.len() {
-                    ui.ripple(head, Vec2::new(x + indent, y), size, GLOW, Font::Text, 0.0, view);
-                }
                 let body = Rect::new(view.x, y + line, view.w, h - gap - line).intersect(&view);
                 if body.h > 0.5 {
                     let at = Vec2::new(x + indent, y + line);
@@ -910,9 +903,6 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
             }
             if let Some(s) = a.steps.get(i).filter(|_| tab == 1) {
                 ui.text(&s.tool, Vec2::new(x, y), size, YOU, Font::Text, Some(Rect::new(x, y, tools, h).intersect(&view)));
-            }
-            if working && last_user == Some(i) {
-                ui.ripple(text, Vec2::new(x + indent + lead_at(i) * bezier(EASE, thinking), y), size, GLOW, Font::Text, wrap, view);
             }
         }
         y += h;

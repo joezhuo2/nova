@@ -796,22 +796,6 @@ impl Ui {
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [DROP[0], DROP[1], DROP[2], 0.07], border: DROP, params, extra: [5.0, dashes, 0.0, 0.0] });
     }
 
-    /// Bands of `glow` sweeping left to right over a label that is already drawn.
-    pub fn ripple(&mut self, text: &str, pos: Vec2, size: f32, glow: [u8; 3], font: Font, wrap: f32, clip: Rect) {
-        if self.reduced {
-            return;
-        }
-        let extent = self.cached(text, size, font, wrap).1;
-        let centre = pos.x + extent.x * (1.5 * (self.time * 0.5).fract() - 0.25);
-        for (width, alpha) in [(0.36, 80), (0.22, 150), (0.09, 255)] {
-            let half = extent.x.max(self.px(120.0)) * width * 0.5;
-            let band = Rect::new(centre - half, pos.y, half * 2.0, extent.y).intersect(&clip);
-            if band.w > 0.0 && band.h > 0.0 {
-                self.wrapped(text, pos, size, [glow[0], glow[1], glow[2], alpha], font, wrap, Some(band));
-            }
-        }
-    }
-
     /// Top of a list of `content` height inside `view`: wheel input eased, newest rows kept at the bottom.
     pub fn scroll(&mut self, s: &mut Scroll, view: Rect, content: f32) -> f32 {
         let wheel = if self.hovered(view) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
