@@ -12,6 +12,11 @@ pub struct TextInput {
     dragging: bool,
     scroll: f32,
     target: f32,
+    vim: bool,
+    normal: bool,
+    pending: Option<char>,
+    /// The text an input method is still composing, from its start to its end.
+    marked: Option<(Cursor, Cursor)>,
 }
 
 pub(super) fn clipboard() -> Option<arboard::Clipboard> {
@@ -39,7 +44,7 @@ pub(super) fn pasted() -> Option<String> {
 
 impl TextInput {
     pub fn new(fonts: &mut FontSystem) -> Self {
-        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0 }
+        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, marked: None }
     }
 
     pub fn buffer(&self) -> &Buffer {
@@ -76,10 +81,116 @@ impl TextInput {
         self.editor.action(fonts, Action::Motion(motion));
     }
 
+    fn unmark(&mut self) {
+        if let Some((from, to)) = self.marked.take() {
+            self.editor.set_selection(Selection::Normal(from));
+            self.editor.set_cursor(to);
+            self.editor.delete_selection();
+        }
+    }
+
+    /// Where the word after the caret starts, as Vim's `w` counts it.
+    fn next_word(&self) -> Cursor {
+        let c = self.editor.cursor();
+        let lines = &self.buffer().lines;
+        let text = lines.get(c.line).map_or("", |l| l.text());
+        let rest = &text[c.index.min(text.len())..];
+        let word = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let gap = rest[word..].find(|ch: char| !ch.is_whitespace()).unwrap_or(rest.len() - word);
+        if word + gap == rest.len() && c.line + 1 < lines.len() { Cursor::new(c.line + 1, 0) } else { Cursor::new(c.line, c.index + word + gap) }
+    }
+
+    fn cut(&mut self, fonts: &mut FontSystem, to: Motion) {
+        self.motion(fonts, to, true);
+        self.editor.delete_selection();
+    }
+
+    // shortcut: the everyday normal-mode keys only, with no counts, registers, undo or visual mode; add them if Vim users ask
+    fn command(&mut self, fonts: &mut FontSystem, c: char) {
+        let mut insert = |s: &mut Self, to: Option<Motion>| {
+            to.into_iter().for_each(|m| s.motion(fonts, m, false));
+            s.normal = false;
+        };
+        match (self.pending.take(), c) {
+            (None, 'i') => insert(self, None),
+            (None, 'a') => insert(self, Some(Motion::Right)),
+            (None, 'I') => insert(self, Some(Motion::SoftHome)),
+            (None, 'A') => insert(self, Some(Motion::End)),
+            (None, 'o') => {
+                insert(self, Some(Motion::End));
+                self.editor.action(fonts, Action::Enter);
+            }
+            (None, 'O') => {
+                insert(self, Some(Motion::Home));
+                self.editor.action(fonts, Action::Enter);
+                self.motion(fonts, Motion::Up, false);
+            }
+            (None, 'h') => self.motion(fonts, Motion::Left, false),
+            (None, 'l') => self.motion(fonts, Motion::Right, false),
+            (None, 'j') => self.motion(fonts, Motion::Down, false),
+            (None, 'k') => self.motion(fonts, Motion::Up, false),
+            (None, 'w') => {
+                self.editor.set_selection(Selection::None);
+                self.editor.set_cursor(self.next_word());
+            }
+            (None, 'e') => self.motion(fonts, Motion::RightWord, false),
+            (None, 'b') => self.motion(fonts, Motion::LeftWord, false),
+            (None, '0') => self.motion(fonts, Motion::Home, false),
+            (None, '^') => self.motion(fonts, Motion::SoftHome, false),
+            (None, '$') => self.motion(fonts, Motion::End, false),
+            (None, 'G') => self.motion(fonts, Motion::BufferEnd, false),
+            (Some('g'), 'g') => self.motion(fonts, Motion::BufferStart, false),
+            (None, 'x') => self.editor.action(fonts, Action::Delete),
+            (None, 'D') | (Some('d'), '$') => self.cut(fonts, Motion::End),
+            (None, 'C') | (Some('c'), '$') => {
+                self.cut(fonts, Motion::End);
+                self.normal = false;
+            }
+            (Some('d'), 'w') if self.next_word().line == self.editor.cursor().line => {
+                self.editor.set_selection(Selection::Normal(self.editor.cursor()));
+                self.editor.set_cursor(self.next_word());
+                self.editor.delete_selection();
+            }
+            (Some('d'), 'w') => self.cut(fonts, Motion::End),
+            (Some(op @ ('d' | 'c')), 'w' | 'e') => {
+                self.cut(fonts, Motion::RightWord);
+                self.normal = op == 'd';
+            }
+            (Some('d'), 'b') => self.cut(fonts, Motion::LeftWord),
+            (Some(op @ ('d' | 'c')), same) if same == op => {
+                self.motion(fonts, Motion::Home, false);
+                self.cut(fonts, Motion::End);
+                let (line, lines) = (self.editor.cursor().line, self.buffer().lines.len());
+                match (op, line + 1 < lines) {
+                    ('c', _) => self.normal = false,
+                    (_, true) => self.editor.action(fonts, Action::Delete),
+                    (_, false) if line > 0 => {
+                        self.editor.action(fonts, Action::Backspace);
+                        self.motion(fonts, Motion::Home, false);
+                    }
+                    _ => {}
+                }
+            }
+            (None, 'd' | 'c' | 'g') => self.pending = Some(c),
+            _ => {}
+        }
+    }
+
     fn key(&mut self, fonts: &mut FontSystem, key: &Key, shift: bool, ctrl: bool) {
         let word = |plain, word| if ctrl { word } else { plain };
         match key {
-            Key::Text(t) => self.editor.insert_string(t, None),
+            Key::Text(t) if self.vim && self.normal && self.marked.is_none() && t.chars().count() == 1 => self.command(fonts, t.chars().next().unwrap_or(' ')),
+            Key::Text(t) => {
+                self.unmark();
+                self.editor.insert_string(t, None);
+            }
+            Key::Preedit(t) => {
+                self.unmark();
+                self.editor.delete_selection();
+                let from = self.editor.cursor();
+                self.editor.insert_string(t, None);
+                self.marked = Some((from, self.editor.cursor())).filter(|_| !t.is_empty());
+            }
             Key::Named(NamedKey::Enter) => {
                 let c = self.editor.cursor();
                 let line = self.buffer().lines.get(c.line).map_or(String::new(), |l| l.text().to_string());
@@ -141,6 +252,23 @@ impl TextInput {
 }
 
 impl Ui {
+    /// Turns Vim keys on or off for a field; true when Esc was taken to leave insert mode.
+    pub fn vim_escape(&mut self, input: usize, on: bool) -> bool {
+        let inp = &mut self.inputs[input];
+        (inp.vim, inp.normal) = (on, inp.normal && on);
+        let esc = self.input.keys.iter().position(|k| *k == Key::Named(NamedKey::Escape)).filter(|_| on && !inp.normal);
+        if let Some(i) = esc {
+            self.input.keys.remove(i);
+            (inp.normal, inp.pending) = (true, None);
+            self.typed_at = self.time;
+        }
+        esc.is_some()
+    }
+
+    pub fn vim_normal(&self, input: usize) -> bool {
+        self.inputs[input].vim && self.inputs[input].normal
+    }
+
     pub fn input_field(&mut self, input: usize, rect: Rect, size: f32) {
         let line = (size * super::LINE).round();
         let (shift, ctrl) = (self.input.mods.shift_key(), self.input.mods.control_key());
@@ -194,8 +322,20 @@ impl Ui {
                 self.quads.extend(run.highlight(start, end).filter_map(|(x, w)| quad(x, run.line_top, w, super::SELECTED)));
             }
         }
-        if let Some((x, y)) = inp.editor.cursor_position().filter(|_| self.caret_lit()) {
-            self.quads.extend(quad(x as f32, y as f32, self.caret_w(), super::CARET));
+        if let Some((from, to)) = inp.marked {
+            let under = (self.scale * 1.0).round().max(1.0);
+            for run in inp.buffer().layout_runs().filter(|r| (from.line..=to.line).contains(&r.line_i)) {
+                let marks = run.highlight(from, to).map(|(x, w)| Rect::new(rect.x + x, rect.y + run.line_top - scroll + line - under * 2.0, w, under).intersect(&rect));
+                self.quads.extend(marks.filter(|r| r.h > 0.0).map(|r| super::Quad { rect: [r.x, r.y, r.w, r.h], color: super::CARET, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0], extra: [0.0; 4] }));
+            }
+        }
+        let block = inp.vim && inp.normal;
+        if let Some((x, y)) = inp.editor.cursor_position() {
+            self.caret = Some(Rect::new(rect.x + x as f32, rect.y + y as f32 - scroll, 1.0, line));
+            let (w, color) = if block { ((size * 0.55).round(), [super::CARET[0], super::CARET[1], super::CARET[2], 0.45]) } else { (self.caret_w(), super::CARET) };
+            if block || self.caret_lit() {
+                self.quads.extend(quad(x as f32, y as f32, w, color));
+            }
         }
         self.scroll_cue(scroll, over + rect.h, rect);
         let color = self.faded(super::TEXT);
@@ -255,6 +395,60 @@ mod tests {
         press(&mut ui, Vec::new());
         let (now, target) = (ui.inputs[input].scroll, ui.inputs[input].target);
         assert!(target < now && now < before, "the wheel eases the field instead of jumping: {target} {now} {before}");
+    }
+
+    #[test]
+    fn vim_keys_move_and_edit_in_normal_mode_and_type_in_insert_mode() {
+        let mut ui = Ui::new();
+        let input = ui.new_input();
+        let press = |ui: &mut Ui, keys: &str| {
+            for key in keys.chars() {
+                ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+                ui.input.keys = vec![if key == '~' { Key::Named(NamedKey::Escape) } else { Key::Text(key.to_string()) }];
+                let taken = ui.vim_escape(input, true);
+                assert_eq!(taken, key == '~' && ui.input.keys.is_empty());
+                ui.input_field(input, Rect::new(0.0, 0.0, 300.0, 80.0), 14.0);
+            }
+            ui.inputs[input].text()
+        };
+        ui.set_input(input, "one two\nthree");
+        assert_eq!(press(&mut ui, "x"), "one two\nthreex", "a field starts in insert mode");
+        assert_eq!(press(&mut ui, "~x"), "one two\nthreex", "x at the end of a line has nothing to delete");
+        assert!(ui.vim_normal(input));
+        assert_eq!(press(&mut ui, "hx"), "one two\nthree");
+        assert_eq!(press(&mut ui, "gg0dw"), "two\nthree");
+        assert_eq!(press(&mut ui, "Ione ~0w"), "one two\nthree");
+        assert_eq!(ui.inputs[input].editor.cursor().index, 4, "w stops at the start of the next word");
+        assert_eq!(press(&mut ui, "jdd"), "one two");
+        assert_eq!(press(&mut ui, "A!~0cwOne~"), "One two!");
+        assert_eq!(press(&mut ui, "obelow~kOabove~"), "above\nOne two!\nbelow");
+        assert_eq!(press(&mut ui, "Gcclast~ggD"), "\nOne two!\nlast");
+        ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+        ui.input.keys = vec![Key::Text("C:\\a.png ".into())];
+        ui.input_field(input, Rect::new(0.0, 0.0, 300.0, 80.0), 14.0);
+        assert!(ui.inputs[input].text().starts_with("C:\\a.png "), "a dropped path is text in any mode");
+        assert!(!ui.vim_escape(input, false) && !ui.vim_normal(input), "turning the setting off returns to plain typing");
+    }
+
+    #[test]
+    fn text_an_input_method_is_composing_shows_at_the_caret_until_it_is_committed() {
+        let mut ui = Ui::new();
+        let input = ui.new_input();
+        let press = |ui: &mut Ui, key: Key| {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.input.keys = vec![key];
+            ui.input_field(input, Rect::new(0.0, 0.0, 300.0, 80.0), 14.0);
+            (ui.inputs[input].text(), ui.quads.len())
+        };
+        ui.set_input(input, "ab");
+        press(&mut ui, Key::Named(NamedKey::ArrowLeft));
+        let plain = press(&mut ui, Key::Named(NamedKey::ArrowLeft)).1;
+        assert_eq!(press(&mut ui, Key::Preedit("ni".into())), ("niab".into(), plain + 1), "the composing text is underlined");
+        assert_eq!(press(&mut ui, Key::Preedit("nih".into())).0, "nihab", "each update replaces the one before");
+        assert_eq!(press(&mut ui, Key::Preedit(String::new())).0, "ab", "cancelling removes it");
+        press(&mut ui, Key::Preedit("ni".into()));
+        assert_eq!(press(&mut ui, Key::Text("\u{4f60}".into())), ("\u{4f60}ab".into(), plain), "the committed text takes its place");
+        assert!(ui.caret.is_some_and(|c| c.x > 0.0), "the caret is reported for the candidate window");
     }
 
     #[test]

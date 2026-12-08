@@ -50,6 +50,7 @@ pub struct Config {
     pub auto_update: bool,
     pub hover_tips: bool,
     pub diff_split: bool,
+    pub vim: bool,
     pub fade_minutes: u32,
     pub empty_hint: bool,
     pub cursor_trail: bool,
@@ -90,6 +91,7 @@ impl Default for Config {
             auto_update: true,
             hover_tips: true,
             diff_split: false,
+            vim: false,
             fade_minutes: 10,
             empty_hint: true,
             cursor_trail: true,
@@ -131,7 +133,7 @@ fn parse(text: &str) -> Config {
     (c.alert_permission, c.alert_finished, c.maximized) = (flag("alert_permission", true), flag("alert_finished", true), flag("maximized", false));
     c.reduced_motion = t.get("reduced_motion").and_then(Value::as_bool);
     (c.adaptive_frame_rate, c.alert_sound, c.tray_notice) = (flag("adaptive_frame_rate", true), flag("alert_sound", true), flag("tray_notice", false));
-    (c.auto_update, c.hover_tips, c.diff_split) = (flag("auto_update", true), flag("hover_tips", true), flag("diff_split", false));
+    (c.auto_update, c.hover_tips, c.diff_split, c.vim) = (flag("auto_update", true), flag("hover_tips", true), flag("diff_split", false), flag("vim_keys", false));
     let numbers: Option<Vec<i32>> = t.get("window").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_integer()?.try_into().ok()).collect());
     c.fade_minutes = t.get("fade_minutes").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(c.fade_minutes);
     c.max_strands = t.get("max_strands").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
@@ -191,6 +193,7 @@ fn render(c: &Config) -> String {
     t.insert("auto_update".into(), Value::Boolean(c.auto_update));
     t.insert("hover_tips".into(), Value::Boolean(c.hover_tips));
     t.insert("diff_split".into(), Value::Boolean(c.diff_split));
+    t.insert("vim_keys".into(), Value::Boolean(c.vim));
     t.insert("fade_minutes".into(), Value::Integer(c.fade_minutes.into()));
     t.insert("empty_hint".into(), Value::Boolean(c.empty_hint));
     t.insert("cursor_trail".into(), Value::Boolean(c.cursor_trail));

@@ -207,6 +207,7 @@ struct State {
     hover: Option<(String, Vec2)>,
     hover_out: f32,
     ime: bool,
+    ime_at: Option<(i32, i32)>,
     script: VecDeque<String>,
     scripted: bool,
     demo: bool,
@@ -600,12 +601,13 @@ impl State {
                     tray.notify("Update failed", "The download did not finish. Try again from the tray menu.");
                 }
             }
-            TrayEvent::ReduceMotion | TrayEvent::AdaptiveFrameRate | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AdaptiveFrameRate | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::VimKeys | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
                     TrayEvent::AutoUpdate => c.auto_update ^= true,
                     TrayEvent::HoverTips => c.hover_tips ^= true,
+                    TrayEvent::VimKeys => c.vim ^= true,
                     TrayEvent::EmptyHint => c.empty_hint ^= true,
                     TrayEvent::CursorTrail => c.cursor_trail ^= true,
                     TrayEvent::Notifications => (c.alert_permission, c.alert_finished) = [!(c.alert_permission || c.alert_finished); 2].into(),
@@ -1436,6 +1438,11 @@ impl State {
             self.ime = !self.ime;
             self.window.set_ime_allowed(self.ime);
         }
+        let caret = self.ui.caret.filter(|_| self.ime).map(|c| (c.x as i32, (c.y + c.h) as i32));
+        if let Some((x, y)) = caret.filter(|c| self.ime_at != Some(*c)) {
+            self.window.set_ime_cursor_area(PhysicalPosition::new(x, y), PhysicalSize::new(1, 1));
+        }
+        self.ime_at = caret;
         let built = Instant::now();
         let waited = self.renderer.render(&self.scene, &mut self.ui, scale, (self.lens, self.lens_on));
         self.ui.end();
@@ -1546,6 +1553,7 @@ impl ApplicationHandler<UserEvent> for App {
             hover: None,
             hover_out: 0.0,
             ime: false,
+            ime_at: None,
             scripted: !self.args.script.is_empty(),
             demo: self.args.demo,
             script: std::mem::take(&mut self.args.script),
@@ -1654,6 +1662,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::DroppedFile(path) => s.dropped(&path),
             WindowEvent::Ime(Ime::Commit(text)) if s.shell.wants_keys() => s.ui.input.keys.push(Key::Text(text)),
+            WindowEvent::Ime(Ime::Preedit(text, _)) if s.shell.wants_keys() => s.key(Key::Preedit(text)),
             WindowEvent::RedrawRequested => s.frame(self.args.stats),
             _ => {}
         }

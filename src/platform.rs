@@ -43,6 +43,7 @@ pub enum TrayEvent {
     HoverTips,
     EmptyHint,
     CursorTrail,
+    VimKeys,
     Login,
     Checked { manual: bool, ok: bool },
     Downloaded(bool),

@@ -62,7 +62,7 @@ const REFS_EVERY: Duration = Duration::from_secs(30);
 const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
-const TOGGLES: [(&str, TrayEvent); 9] = [
+const TOGGLES: [(&str, TrayEvent); 10] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Adaptive frame rate", TrayEvent::AdaptiveFrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -72,6 +72,7 @@ const TOGGLES: [(&str, TrayEvent); 9] = [
     ("Cursor trail", TrayEvent::CursorTrail),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Launch at login", TrayEvent::Login),
+    ("Vim keys in the message box", TrayEvent::VimKeys),
 ];
 const LAUNCH: [(&str, &str); 4] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
@@ -1481,6 +1482,7 @@ impl Shell {
             let tilde = |n: u8| if m > 1 { format!("\x1b[{n};{m}~") } else { format!("\x1b[{n}~") }.into_bytes();
             for k in std::mem::take(&mut ui.input.keys) {
                 let bytes: Option<Vec<u8>> = match &k {
+                    Key::Preedit(_) => None,
                     Key::Text(s) => Some(s.as_bytes().to_vec()),
                     Key::Named(n) => match n {
                         NamedKey::Enter => Some(b"\r".to_vec()),
@@ -2784,7 +2786,8 @@ impl Shell {
             }
             let running = agent.filter(|a| stoppable(v, a));
             let comment = p.comment_on.clone().filter(|_| !text.trim().is_empty() && !ui.input.mods.shift_key());
-            if p.comment_on.is_some() && ui.key(NamedKey::Escape) {
+            if ui.vim_escape(p.input, self.config.vim && blocked.is_none()) {
+            } else if p.comment_on.is_some() && ui.key(NamedKey::Escape) {
                 p.comment_on = None;
             } else if let Some((path, line, sign)) = comment.filter(|_| ui.key(NamedKey::Enter)) {
                 let id = agent.map_or(String::new(), |a| a.id.clone());
@@ -2884,8 +2887,10 @@ impl Shell {
             Some(_) => "Message this agent, Tab shows its history",
             None => "Ask a new agent, or type / for commands",
         });
+        let normal = blocked.is_none() && ui.vim_normal(p.input);
+        let hint = if normal && !dropping { "Vim normal mode: i to type" } else { hint };
         if blocked.is_some() || text.is_empty() {
-            let indent = if dropping && agent.is_none() { (pad * 0.5).round() } else { ui.caret_room() };
+            let indent = if dropping && agent.is_none() { (pad * 0.5).round() } else if normal { (size * 0.55).round() + ui.px(4.0) } else { ui.caret_room() };
             ui.text(hint, Vec2::new(inner.x + indent, inner.y), size, DIM, Font::Text, Some(inner));
         }
         let access = ui.access.len();
@@ -2949,6 +2954,7 @@ impl Shell {
             TrayEvent::EmptyHint => c.empty_hint,
             TrayEvent::CursorTrail => c.cursor_trail,
             TrayEvent::AutoUpdate => c.auto_update,
+            TrayEvent::VimKeys => c.vim,
             _ => crate::platform::launches_at_login(),
         }
     }
@@ -4510,6 +4516,22 @@ mod tests {
     }
 
     #[test]
+    fn with_vim_keys_escape_leaves_insert_mode_before_it_closes_the_prompt() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { vim: true, ..Config::default() });
+        shell.open_prompt(&mut ui, "");
+        frame(&mut ui, &mut shell, vec![Key::Text("hello".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        frame(&mut ui, &mut shell, vec![Key::Text("x".into())]);
+        assert!(shell.prompt_open() && ui.inputs[shell.top().input].text() == "hello", "Esc goes to normal mode, where x at the line's end deletes nothing");
+        frame(&mut ui, &mut shell, vec![Key::Text("0".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Text("x".into())]);
+        assert_eq!(ui.inputs[shell.top().input].text(), "ello");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        assert!(!shell.prompt_open(), "Esc in normal mode closes the prompt as before");
+    }
+
+    #[test]
     fn a_card_dropdown_closes_on_escape_before_its_card_and_with_it() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
@@ -4951,6 +4973,8 @@ mod tests {
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let rows = |shell: &Shell| shell.color_rows().into_iter().map(|r| r.1).collect::<Vec<_>>();
         assert_eq!(rows(&shell), ["Fable 5.2 strands", "Opus 5.5 strands", "Sonnet 5.5 strands", "Haiku 5.5 strands", "Other model strands"]);
+        shell.panels.last_mut().unwrap().scroll.target = 120.0;
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(ui.access.iter().any(|a| a.key == "color:0" && a.label.starts_with("Fable 5.2 strands")), "General lists them");
         shell.config.toggle_model("claude-opus-5-5");
         assert_eq!(rows(&shell).len(), 4, "a model that is off has no colour row");

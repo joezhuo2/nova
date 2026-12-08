@@ -154,6 +154,8 @@ pub enum Key {
     /// A character pressed with Ctrl or Alt, named by `chord`.
     Shortcut(String),
     Text(String),
+    /// Text an input method is composing: shown at the caret and replaced by the next one or by the committed text.
+    Preedit(String),
 }
 
 pub fn chord(mods: ModifiersState, key: &str) -> String {
@@ -295,6 +297,8 @@ pub struct Ui {
     docs: HashMap<TextKey, (std::rc::Rc<(Vec<markdown::Piece>, Vec<String>)>, bool)>,
     /// The address of a link that was clicked, for the shell to open.
     pub link: Option<String>,
+    /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
+    pub caret: Option<Rect>,
     copied: Option<(TextKey, f32)>,
     typed_at: f32,
     selection: Option<Selection>,
@@ -378,6 +382,7 @@ impl Ui {
             menus: Vec::new(),
             docs: HashMap::new(),
             link: None,
+            caret: None,
             copied: None,
             typed_at: 0.0,
             selection: None,
@@ -407,7 +412,7 @@ impl Ui {
         self.hits.clear();
         self.access.clear();
         self.menus.clear();
-        self.origin = Vec2::ZERO;
+        (self.origin, self.caret) = (Vec2::ZERO, None);
     }
 
     pub fn describe(&mut self, key: impl Into<String>, role: accesskit::Role, label: impl Into<String>, rect: Rect) {
