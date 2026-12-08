@@ -128,6 +128,8 @@ Get the latest installer from
   select word by word.
 - The session list (`Ctrl+B`) closes when you click elsewhere. Pin it to keep
   it open, and rest the cursor on a session for its status, model and folder.
+  Like a chat, it moves by its header, resizes from its edges and folds with
+  its chevron.
 
 ### External sessions
 

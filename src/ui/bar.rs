@@ -549,6 +549,16 @@ pub(super) fn shortcut(ui: &mut Ui, c: &str) -> bool {
     found.map(|i| ui.input.keys.remove(i)).is_some()
 }
 
+pub(super) fn edge_at(ui: &Ui, r: Rect, c: Vec2) -> Vec2 {
+    let (e, arm, round) = (ui.px(6.0), ui.px(24.0), ui.px(16.0));
+    let side = |v: f32, lo: f32, len: f32, m: f32| if v < lo + m { -1.0 } else if v > lo + len - m { 1.0 } else { 0.0 };
+    let within = |m: f32| Vec2::new(side(c.x, r.x, r.w, m), side(c.y, r.y, r.h, m));
+    let (edge, wide) = (within(e), within(arm));
+    // a corner takes hold along both edges that meet there and a little way in, not only at its tip
+    let tip = Vec2::new(if wide.x < 0.0 { r.x } else { r.x + r.w }, if wide.y < 0.0 { r.y } else { r.y + r.h });
+    if wide.x != 0.0 && wide.y != 0.0 && (edge != Vec2::ZERO || c.distance(tip) < round) { wide } else { edge }
+}
+
 fn cycle(at: usize, step: isize, len: usize) -> usize {
     (at as isize + step).rem_euclid(len as isize) as usize
 }
@@ -1150,6 +1160,9 @@ impl Shell {
             if let Some(id) = self.sessions.build(ui, v.store, &rects, self.config.key("pin")) {
                 self.open_aimed(ui, id);
             }
+            if self.sessions.pull != Vec2::ZERO {
+                self.resize = self.sessions.pull;
+            }
         }
         let tasks = v.store.agents.iter().map(|a| a.tasks.len()).sum();
         action = self.bar(ui, v.store.usage, v.now, target, v.store.signed_out, tasks).or(action);
@@ -1242,6 +1255,9 @@ impl Shell {
         if self.sessions_top {
             if let Some(id) = self.sessions.build(ui, v.store, &[], self.config.key("pin")) {
                 self.open_aimed(ui, id);
+            }
+            if self.sessions.pull != Vec2::ZERO {
+                self.resize = self.sessions.pull;
             }
             self.sessions.searching |= self.sessions.open && !listed;
         }
@@ -2075,16 +2091,9 @@ impl Shell {
         };
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(48.0));
         let tab_row = if p.card() { 0.0 } else { tabs };
-        let (r, e, arm, round) = (p.rect, ui.px(6.0), ui.px(24.0), ui.px(16.0));
-        let side = |v: f32, lo: f32, len: f32, m: f32| if v < lo + m { -1.0 } else if v > lo + len - m { 1.0 } else { 0.0 };
+        let r = p.rect;
         let free = (agent.is_some() || p.card()) && !p.closing && p.grab.is_none();
-        let near = ui.input.cursor.filter(|c| free && r.contains(*c)).map_or(Vec2::ZERO, |c| {
-            let within = |m: f32| Vec2::new(side(c.x, r.x, r.w, m), side(c.y, r.y, r.h, m));
-            let (edge, wide) = (within(e), within(arm));
-            // a corner takes hold along both edges that meet there and a little way in, not only at its tip
-            let tip = Vec2::new(if wide.x < 0.0 { r.x } else { r.x + r.w }, if wide.y < 0.0 { r.y } else { r.y + r.h });
-            if wide.x != 0.0 && wide.y != 0.0 && (edge != Vec2::ZERO || c.distance(tip) < round) { wide } else { edge }
-        });
+        let near = ui.input.cursor.filter(|c| free && r.contains(*c)).map_or(Vec2::ZERO, |c| edge_at(ui, r, c));
         match (p.resize, ui.input.cursor) {
             (Some((dir, from, grow, _)), Some(c)) if ui.input.down => {
                 let to = grow + dir * (c - from);

@@ -1,8 +1,9 @@
-use super::bar::{CROSS, PIN, PINNED, model_label, shortcut};
+use super::bar::{CHEVRON_DOWN, CHEVRON_UP, CROSS, PIN, PINNED, edge_at, model_label, shortcut};
 use super::inspect::{status_color, status_icon};
 use super::{DIM, Font, HOVER, KEY, LINE, Rect, Scroll, TEXT, Ui};
 use crate::agents::{Agent, Status, Store};
 use accesskit::Role;
+use glam::Vec2;
 use std::time::SystemTime;
 use winit::keyboard::NamedKey;
 
@@ -20,6 +21,13 @@ pub struct Sessions {
     sort: usize,
     sel: usize,
     scroll: Scroll,
+    offset: Vec2,
+    grab: Option<Vec2>,
+    handle: Rect,
+    size: Vec2,
+    resize: Option<(Vec2, Vec2, Vec2, Vec2)>,
+    folded: bool,
+    pub pull: Vec2,
 }
 
 fn folder(a: &Agent) -> String {
@@ -57,7 +65,23 @@ pub fn listed<'a>(store: &'a Store, query: &str, sort: usize, now: SystemTime) -
 
 impl Sessions {
     pub fn new(ui: &mut Ui) -> Self {
-        Sessions { open: false, pinned: false, rect: None, input: ui.new_input(), searching: false, sort: 0, sel: 0, scroll: Scroll::default() }
+        Sessions {
+            open: false,
+            pinned: false,
+            rect: None,
+            input: ui.new_input(),
+            searching: false,
+            sort: 0,
+            sel: 0,
+            scroll: Scroll::default(),
+            offset: Vec2::ZERO,
+            grab: None,
+            handle: Rect::default(),
+            size: Vec2::ZERO,
+            resize: None,
+            folded: false,
+            pull: Vec2::ZERO,
+        }
     }
 
     pub fn searching(&self) -> bool {
@@ -87,7 +111,8 @@ impl Sessions {
     pub fn build(&mut self, ui: &mut Ui, store: &Store, panels: &[Rect], pin_key: &str) -> Option<String> {
         let (size, small, pad, row) = (ui.px(14.0), ui.px(12.0), ui.px(12.0), ui.px(30.0));
         let e = super::anim::bezier(super::anim::EASE, ui.transition("sessions", self.open, if self.open { super::anim::BASE } else { super::anim::FAST }));
-        self.rect = None;
+        let last = self.rect.take();
+        self.pull = Vec2::ZERO;
         if e <= 0.0 {
             self.searching = false;
             return None;
@@ -97,12 +122,46 @@ impl Sessions {
         let list = listed(store, &query, self.sort, now);
         let width = ui.px(300.0).min(ui.size.x * 0.4);
         let fits = pad * 2.0 + row * 2.0 + ui.px(12.0) + list.len().max(1) as f32 * row;
-        let rect = Rect::new(pad - (1.0 - e) * ui.px(24.0), ui.px(40.0), width, fits.min(ui.size.y - ui.px(110.0)).max(row * 3.0));
-        self.rect = Some(rect);
         let cursor = ui.input.cursor;
         if cursor.is_some_and(|c| panels.iter().any(|r| r.contains(c))) || !self.open {
             ui.input.cursor = None;
         }
+        let (head_h, least, most) = (pad * 2.0 + row, Vec2::new(ui.px(260.0), pad * 2.0 + row * 3.0 + ui.px(12.0)), Vec2::new(ui.size.x - pad * 2.0, ui.size.y - ui.px(110.0)));
+        let near = ui.input.cursor.zip(last).filter(|(c, r)| self.grab.is_none() && r.contains(*c)).map_or(Vec2::ZERO, |(c, r)| edge_at(ui, r, c));
+        match (self.resize, ui.input.cursor, last) {
+            (Some((dir, from, start, offset)), Some(c), _) if ui.input.down => {
+                let pulled = dir * (c - from);
+                self.folded &= dir.y == 0.0 || pulled.y < ui.px(4.0);
+                let to = (start + pulled).min(most).max(least);
+                if dir.x != 0.0 {
+                    self.size.x = to.x;
+                }
+                if dir.y != 0.0 && !self.folded {
+                    self.size.y = to.y;
+                }
+                let moved = Vec2::new(if dir.x < 0.0 { to.x - start.x } else { 0.0 }, if dir.y < 0.0 && !self.folded { to.y - start.y } else { 0.0 });
+                self.offset = offset - moved;
+            }
+            (Some(_), ..) if !ui.input.down => self.resize = None,
+            (None, Some(c), Some(r)) if ui.input.pressed && near != Vec2::ZERO => self.resize = Some((near, c, Vec2::new(r.w, r.h), self.offset)),
+            _ => {}
+        }
+        self.pull = self.resize.map_or(near, |r| r.0);
+        match (self.grab, ui.input.cursor) {
+            (Some(grab), Some(c)) if ui.input.down => self.offset = c - grab,
+            (None, Some(c)) if ui.input.pressed && self.resize.is_none() && self.handle.contains(c) => self.grab = Some(c - self.offset),
+            (Some(_), _) if !ui.input.down => self.grab = None,
+            _ => {}
+        }
+        let fold = super::anim::bezier(super::anim::EASE, ui.transition("sessions-fold", !self.folded, super::anim::SLOW));
+        let w = if self.size.x > 0.0 { self.size.x.min(most.x).max(least.x) } else { width };
+        let full = (if self.size.y > 0.0 { self.size.y } else { fits }).min(most.y).max(row * 3.0);
+        let h = (head_h + (full - head_h) * fold).round();
+        let home = Vec2::new(pad, ui.px(40.0));
+        let at = (home + self.offset).min(Vec2::new(ui.size.x - w - pad, ui.size.y - ui.px(88.0) - h)).max(home).round();
+        self.offset = at - home;
+        let rect = Rect::new(at.x - (1.0 - e) * ui.px(24.0), at.y, w, h);
+        self.rect = Some(rect);
         let alpha = ui.alpha;
         ui.alpha *= e;
         ui.panel(rect, ui.px(12.0), e);
@@ -114,7 +173,15 @@ impl Sessions {
         ui.text_in(&list.len().to_string(), Rect { x: head.x + title_w + ui.px(8.0), ..head }, small, DIM, Font::Text, Some(inner));
         let label = SORTS[self.sort];
         let cw = ui.measure(label, small, Font::Text) + ui.px(16.0);
-        let pin = Rect::new(head.x + head.w - ui.px(26.0), head.y + ui.px(2.0), ui.px(28.0), row - ui.px(4.0));
+        let chevron = Rect::new(head.x + head.w - ui.px(26.0), head.y + ui.px(2.0), ui.px(28.0), row - ui.px(4.0));
+        if ui.button(chevron) {
+            self.folded = !self.folded;
+        }
+        let fold_verb = if self.folded { "Show" } else { "Hide" };
+        ui.morph("fold:sessions", (CHEVRON_DOWN, DIM), (CHEVRON_UP, DIM), !self.folded, chevron, small);
+        ui.hint(chevron, &format!("{fold_verb} the list"));
+        ui.describe("sessions-fold", Role::Button, format!("{fold_verb} the session list"), chevron);
+        let pin = Rect { x: chevron.x - ui.px(30.0), ..chevron };
         if ui.button(pin) | (self.searching && shortcut(ui, pin_key)) {
             self.pinned = !self.pinned;
         }
@@ -133,8 +200,15 @@ impl Sessions {
         ui.text_in(label, Rect { x: chip.x + ui.px(8.0), ..chip }, small, TEXT, Font::Text, Some(inner));
         ui.hint(ui.reach(chip), "Click to change the order");
         ui.describe("sessions-sort", Role::Button, format!("Sorted by {label}"), ui.reach(chip));
+        self.handle = Rect::new(rect.x, rect.y, chip.x - rect.x, head_h);
 
         let field = Rect::new(inner.x, head.y + row + ui.px(4.0), inner.w, row);
+        if self.folded || field.y + row + pad > rect.y + rect.h {
+            self.searching &= !self.folded;
+            (ui.alpha, ui.input.cursor) = (alpha, cursor);
+            return None;
+        }
+        ui.alpha *= fold;
         ui.fill(field, ui.px(7.0), if self.searching { HOVER } else { KEY });
         let icon_w = ui.measure(SEARCH, small, Font::Icon) + ui.px(8.0);
         ui.text_in(SEARCH, Rect { x: field.x + ui.px(8.0), ..field }, small, DIM, Font::Icon, Some(field));
@@ -182,7 +256,7 @@ impl Sessions {
         let side = ui.px(28.0);
         let rows = list.len() as f32 * row;
         let mut y = ui.scroll_top(&mut self.scroll, view, if rows > view.h { rows + side + ui.px(6.0) } else { rows });
-        let lifted = ui.transition("sessions-top", self.scroll.pos > 1.0, super::anim::FAST);
+        let lifted = ui.transition("sessions-top", self.scroll.pos > 1.0 && view.h > side + ui.px(12.0), super::anim::FAST);
         let back = Rect::new(view.x + view.w - side - ui.px(6.0), view.y + view.h - side - ui.px(6.0), side, side);
         let on_back = lifted > 0.0 && ui.hovered(back);
         if list.is_empty() {
@@ -215,7 +289,7 @@ impl Sessions {
             let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
             ui.text_in(&place, at, small, DIM, Font::Text, Some(at.intersect(&view)));
             ui.describe(format!("session:{}", a.id), Role::Button, format!("{name}, {:?}, {place}", a.status), shown);
-            if ui.clicked(shown) && !on_back {
+            if ui.clicked(shown) && !on_back && self.pull == Vec2::ZERO {
                 opened = Some(a.id.clone());
             }
         }
@@ -250,7 +324,6 @@ impl Sessions {
 mod tests {
     use super::*;
     use crate::agents::{AgentEvent, Source};
-    use glam::Vec2;
     use std::time::Duration;
 
     #[test]
@@ -301,6 +374,43 @@ mod tests {
         frame(&mut s, pin, true);
         s.dismiss();
         assert!(s.pinned && s.open, "unless it is pinned");
+    }
+
+    #[test]
+    fn the_card_drags_by_its_header_resizes_from_an_edge_and_folds() {
+        let mut store = Store::default();
+        for id in ["s0", "s1"] {
+            store.apply(id, AgentEvent::Init { source: Source::External, folder: "C:\\work\\nova".into(), model: String::new(), mode: "auto".into() });
+        }
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.open = true;
+        let mut frame = |s: &mut Sessions, cursor: Vec2, pressed: bool, down: bool| {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
+            (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(cursor), pressed, down);
+            let opened = s.build(&mut ui, &store, &[], "Ctrl+P");
+            let fold = ui.access.iter().find(|a| a.key == "sessions-fold").map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5)).unwrap();
+            (s.rect.unwrap(), fold, opened, ui.access.iter().any(|a| a.key == "sessions-search"))
+        };
+        let (home, ..) = frame(&mut s, Vec2::ZERO, false, false);
+        let title = Vec2::new(home.x + 40.0, home.y + 24.0);
+        frame(&mut s, title, true, true);
+        let (moved, ..) = frame(&mut s, title + Vec2::new(200.0, 100.0), false, true);
+        assert_eq!((moved.x - home.x, moved.y - home.y, moved.w, moved.h), (200.0, 100.0, home.w, home.h), "a drag on the header moves the card");
+        frame(&mut s, title, false, false);
+        let edge = Vec2::new(moved.x + moved.w - 2.0, moved.y + moved.h - 2.0);
+        let (_, _, opened, _) = frame(&mut s, edge, true, true);
+        assert_eq!((opened, s.pull), (None, Vec2::ONE), "a press on the corner takes hold of it and opens no session");
+        let (grown, ..) = frame(&mut s, edge + Vec2::new(80.0, 60.0), false, true);
+        assert_eq!((grown.x, grown.y, grown.w, grown.h), (moved.x, moved.y, moved.w + 80.0, moved.h + 60.0), "and the card grows with the drag");
+        let (_, fold, _, listed) = frame(&mut s, edge, false, false);
+        assert!(listed);
+        frame(&mut s, fold, true, true);
+        let (folded, fold, _, listed) = frame(&mut s, Vec2::ZERO, false, false);
+        assert_eq!((folded.h, folded.w, listed), (54.0, grown.w, false), "folded, only the header is left");
+        frame(&mut s, fold, true, true);
+        let (open, _, _, listed) = frame(&mut s, Vec2::ZERO, false, false);
+        assert_eq!((open.h, listed), (grown.h, true), "and it unfolds to the size it had");
     }
 
     #[test]
