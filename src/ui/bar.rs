@@ -1103,6 +1103,9 @@ impl Shell {
         if let (true, Some(a)) = (shortcut(ui, self.config.key("stop")), focus.filter(|a| stoppable(&v, a))) {
             action = Some(Action::Stop(a.id.clone()));
         }
+        if let (true, Some(a)) = (shortcut(ui, self.config.key("remote")), target.filter(|a| crate::agents::acp::provider(&a.model).is_none())) {
+            action = Some(Action::Remote(a.id.clone()));
+        }
         if shortcut(ui, self.config.key("settings")) {
             self.toggle_settings(ui);
         }
@@ -1537,9 +1540,9 @@ impl Shell {
             match &a.remote {
                 Some(url) => {
                     items.push((format!("Copy remote link\t{url}"), "link"));
-                    items.push(("Stop remote control\tThe chat stays here; the phone and claude.ai/code let go".into(), "remote"));
+                    items.push((format!("Stop remote control\tThe chat stays here; the phone and claude.ai/code let go · {}", self.config.key("remote")), "remote"));
                 }
-                None => items.push(("Remote control\tContinue this chat from your phone or claude.ai/code".into(), "remote")),
+                None => items.push((format!("Remote control\tContinue this chat from your phone or claude.ai/code · {}", self.config.key("remote")), "remote")),
             }
         }
         if self.transcripts.get(&id).is_some_and(|t| t.0) {
@@ -4476,6 +4479,22 @@ mod tests {
         for add in ["Add a Claude login", "Add an API key", "Add a Bedrock profile", "Add a Vertex profile"] {
             assert!(ui.access.iter().any(|a| a.label == add), "{add} is offered");
         }
+    }
+
+    #[test]
+    fn the_remote_hotkey_toggles_remote_control_for_the_focused_claude_chat() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        for (id, model) in [("a", "claude-opus-5-5"), ("b", "codex:gpt-6-luna")] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: model.into(), mode: "auto".into() });
+        }
+        let keys = || vec![Key::Shortcut("Alt+R".into())];
+        assert!(frame_with(&mut ui, &mut shell, keys(), &store, true).is_none(), "no chat is focused");
+        shell.open_aimed(&mut ui, "a".into());
+        assert!(matches!(frame_with(&mut ui, &mut shell, keys(), &store, true), Some(Action::Remote(id)) if id == "a"));
+        shell.open_aimed(&mut ui, "b".into());
+        assert!(frame_with(&mut ui, &mut shell, keys(), &store, true).is_none(), "another provider's chat has no remote control");
     }
 
     #[test]

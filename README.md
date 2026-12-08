@@ -101,7 +101,8 @@ Get the latest installer from
 - Settings > Launch has Thinking lines, which shows a summary of an agent's
   thinking in its chat.
 - **Remote control** in a chat's ⋯ menu lets you continue the chat from the
-  Claude app or claude.ai/code. The link is copied when it turns on.
+  Claude app or claude.ai/code. The link is copied when it turns on. `Alt+R`
+  turns it on or off for the open chat.
 - Agent messages are drawn from their Markdown: headings, bold, italic, lists,
   tables and inline code. A code block gets its own card with a copy button.
   LaTeX maths is shown as one line of Unicode, so `\frac{a}{b}` reads `a/b`.
@@ -187,6 +188,7 @@ Get the latest installer from
 | Deny a permission | `Ctrl+N` |
 | Stop a working agent | `Ctrl+.` |
 | Export the chat's transcript | `Ctrl+E` |
+| Remote control on or off | `Alt+R` |
 | Session list | `Ctrl+B` |
 | Background tasks | `Ctrl+J` |
 | Settings | `Ctrl+,` |

@@ -4,12 +4,13 @@ use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
 
-pub const HOTKEYS: [(&str, &str, &str); 21] = [
+pub const HOTKEYS: [(&str, &str, &str); 22] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
     ("pin", "Pin chat", "Ctrl+P"),
     ("export", "Export transcript", "Ctrl+E"),
+    ("remote", "Remote control on or off", "Alt+R"),
     ("messages", "Messages tab", "Ctrl+1"),
     ("tools", "Tool calls tab", "Ctrl+2"),
     ("files", "Files tab", "Ctrl+3"),
