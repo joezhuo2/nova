@@ -82,12 +82,13 @@ pub struct FileView {
     loading: Option<(Receiver<Read>, bool)>,
     far: bool,
     saving: Option<(Receiver<Result<Option<SystemTime>, Option<String>>>, String)>,
+    pub locked: bool,
 }
 
 impl FileView {
     pub fn open(ui: &mut Ui, input: usize, key: String, path: PathBuf) -> Self {
         let far = crate::remote::local(&path).is_none();
-        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, loading: None, far, saving: None };
+        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, loading: None, far, saving: None, locked: false };
         f.load(true);
         f
     }
@@ -207,7 +208,7 @@ impl FileView {
             event = outside(ui, EXPLORE, "file-explore", "Show in File Explorer").or(event);
             event = outside(ui, OPEN, "file-open", "Open in its default app").or(event);
         }
-        let save = text && (button(ui, SAVE, "file-save", &format!("Save ({save_key})"), Some(self.edited)) || (keys && shortcut(ui, save_key) && self.edited));
+        let save = text && !self.locked && (button(ui, SAVE, "file-save", &format!("Save ({save_key})"), Some(self.edited)) || (keys && shortcut(ui, save_key) && self.edited));
         let label = Rect { w: (right - head.x - pad).max(0.0), ..head };
         if self.asking {
             let over = word_chip(ui, "Overwrite", label.x + label.w, head, head);
@@ -228,6 +229,7 @@ impl FileView {
             let mark = match (self.edited, self.newer) {
                 (true, true) => "edited · changed on disk",
                 (true, false) => "edited",
+                _ if self.locked => "read-only",
                 _ => "",
             };
             let mw = if mark.is_empty() { 0.0 } else { ui.measure(mark, size, Font::Text) + pad };
@@ -261,7 +263,7 @@ impl FileView {
         if let Some(c) = ui.input.cursor.filter(|_| ui.input.pressed) {
             self.focus = field.contains(c) || (self.focus && area.contains(c));
         }
-        let typing = keys && self.focus;
+        let typing = keys && self.focus && !self.locked;
         if ui.vim_escape(self.input, vim && typing) {
         } else if keys && self.asking && ui.key(NamedKey::Escape) {
             self.asking = false;

@@ -8,6 +8,7 @@ mod remote;
 mod schedule;
 mod scene;
 mod setup;
+mod memory;
 mod splash;
 mod term;
 mod ui;
@@ -1151,7 +1152,6 @@ impl State {
     fn slash(&mut self, agent: Option<String>, name: &str, args: &str) {
         let a = agent.as_deref().and_then(|id| self.store.get(id));
         let folder = a.map(|a| a.folder.clone()).or_else(|| self.shell.config.folder.clone()).unwrap_or_else(|| config::scratch_dir().unwrap_or_default());
-        let open = |path: &std::path::Path| _ = std::process::Command::new("explorer").arg(path).spawn();
         let notice = |s: &mut Shell, ok: bool, text: String| (s.notice_ok, s.notice) = (ok, Some(text));
         match name {
             "config" => self.shell.toggle_settings(&mut self.ui),
@@ -1188,13 +1188,7 @@ impl State {
                 Some(id) => self.rename(&id, args),
                 None => notice(&mut self.shell, false, "Open a chat to rename it".into()),
             },
-            "memory" => {
-                let file = folder.join("CLAUDE.md");
-                if !file.exists() {
-                    _ = std::fs::write(&file, "");
-                }
-                open(&file);
-            }
+            "memory" => self.shell.open_memory(&mut self.ui, a.map(|a| a.folder.clone()).or_else(|| self.shell.config.folder.clone()), a.is_some(), true),
             "agents" | "plugin" | "output-style" => {
                 let folder = a.map(|a| a.folder.clone()).or_else(|| self.shell.config.folder.clone());
                 self.shell.open_claude(&mut self.ui, folder, false);

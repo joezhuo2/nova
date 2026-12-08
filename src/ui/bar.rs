@@ -19,6 +19,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use winit::keyboard::NamedKey;
 
+#[path = "memory_card.rs"]
+mod memory_card;
+
 type Choices = [(&'static str, &'static str)];
 const CLAUDE_MODELS: &Choices = &crate::config::CLAUDE_MODELS;
 static MODEL_LIST: std::sync::RwLock<&'static Choices> = std::sync::RwLock::new(CLAUDE_MODELS);
@@ -327,6 +330,8 @@ pub struct Shell {
     want_remotes: bool,
     secret: String,
     distros: Arc<Mutex<Vec<String>>>,
+    memory: crate::memory::Shared,
+    memory_at: f32,
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -432,11 +437,12 @@ struct Panel {
     menu: Option<(usize, Rect, Menu)>,
     file: Option<FileView>,
     kept: Vec<FileView>,
+    memory: bool,
 }
 
 impl Panel {
     fn card(&self) -> bool {
-        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes
+        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory
     }
 }
 
@@ -968,6 +974,8 @@ impl Shell {
             want_remotes: false,
             secret: String::new(),
             distros: Arc::default(),
+            memory: Arc::default(),
+            memory_at: 0.0,
         }
     }
 
@@ -1028,7 +1036,7 @@ impl Shell {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
-        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.claude && p.claude && p.folder == new.folder);
+        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.claude && p.claude && p.folder == new.folder);
         match self.panels.iter().position(same) {
             Some(i) => {
                 let top = self.panels.remove(i);
@@ -3362,7 +3370,7 @@ impl Shell {
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
         ui.text_in(MORE, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
         let tip = match tasks {
-            0 => "More: Claude settings, background tasks, connectors and setup".to_string(),
+            0 => "More: Claude settings, background tasks, connectors, setup and memory".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
@@ -3411,7 +3419,7 @@ impl Shell {
                 n => format!("{n} running"),
             };
             let cli = crate::setup::lock(&self.setup).hint();
-            let items = ["Claude settings	settings.json".to_string(), format!("Background tasks	{running} · {}", self.config.key("tasks")), "Connectors	MCP servers and claude.ai connectors".to_string(), format!("Setup	{cli}")];
+            let items = ["Claude settings	settings.json".to_string(), format!("Background tasks	{running} · {}", self.config.key("tasks")), "Connectors	MCP servers and claude.ai connectors".to_string(), format!("Setup	{cli}"), "Memory	CLAUDE.md files and auto memory".to_string()];
             match ui.menu(&mut menu, at, true, ui.px(160.0), &items) {
                 Some(picked) => {
                     menu.closing = true;
@@ -3421,7 +3429,8 @@ impl Shell {
                         (0, None) => self.open_claude(ui, folder, false),
                         (1, _) => self.toggle_tasks(ui),
                         (2, _) => self.toggle_connectors(ui, folder),
-                        _ => self.toggle_setup(ui),
+                        (3, _) => self.toggle_setup(ui),
+                        _ => self.toggle_memory(ui, folder, target.is_some()),
                     }
                 }
                 None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, at)) => menu.closing = true,
@@ -3503,7 +3512,7 @@ impl Shell {
         let want = if p.settings {
             list
         } else if p.card() && !tasks {
-            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup || p.remotes { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
+            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
         } else {
             list
         };
@@ -3862,17 +3871,18 @@ impl Shell {
                 ui.hint(at, &line);
                 ui.describe("statusline", Role::Label, line.clone(), at);
             }
-        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes {
+        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory {
             let (icon, name, body, key) = match (p.tasks, p.schedules, p.setup) {
                 _ if p.remotes => (FOLDER_ICON, "Remotes", "remotes", "remotes-title"),
                 (true, ..) => (ACTIVITY, "Background tasks", "tasks", "tasks-title"),
                 (_, true, _) => (CLOCK, "Scheduled prompts", "scheduled prompts", "schedules-title"),
                 (.., true) => (EXPORT, "Setup", "setup", "setup-title"),
+                _ if p.memory => (memory_card::NOTES, "Memory", "memory", "memory-title"),
                 _ => (PLUG, "Connectors", "connectors", "connectors-title"),
             };
             let place = match p.folder.as_deref().filter(|_| p.setup).and_then(crate::remote::name) {
                 Some(n) => Some(format!("{name} · {n}")),
-                None => p.folder.as_ref().filter(|_| p.connectors).and_then(|f| f.file_name()).map(|n| format!("{name} · {}", n.to_string_lossy())),
+                None => p.folder.as_deref().filter(|_| p.connectors || p.memory).and_then(crate::config::folder_name).map(|n| format!("{name} · {n}")),
             };
             let name = place.as_deref().unwrap_or(name);
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
@@ -3882,7 +3892,7 @@ impl Shell {
             ui.text_in(name, title, ui.px(14.0), TEXT, Font::Title, Some(title));
             ui.describe(key, Role::Label, name, title);
             p.handle = Rect { w: pin.x - x, ..row };
-            if focused && p.adding.is_none() && ui.key(NamedKey::Tab) {
+            if focused && p.adding.is_none() && !p.file.as_ref().is_some_and(|f| f.focus) && ui.key(NamedKey::Tab) {
                 p.expanded = !p.expanded;
             }
             let area = Rect::new(x, row.y + head, inner_w, history - ui.px(6.0));
@@ -3894,6 +3904,8 @@ impl Shell {
                 self.setup_card(ui, p, area, focused);
             } else if history > 1.0 && p.remotes {
                 self.remotes_card(ui, p, area, focused);
+            } else if history > 1.0 && p.memory {
+                self.memory_card(ui, p, area, focused);
             } else if history > 1.0 {
                 self.schedules_card(ui, p, area);
             }
@@ -6373,6 +6385,82 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Text("abc".into())]);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         assert!(shell.top().adding.is_none() && crate::setup::lock(&shell.setup).code.is_none(), "the demo sends no code");
+    }
+
+    #[test]
+    fn the_memory_card_opens_from_the_more_menu_and_creates_edits_and_deletes_memory_files() {
+        let home = std::env::temp_dir().join(format!("nova-memory-home-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("nova-memory-card-{}", std::process::id()));
+        let project = base.join("api");
+        _ = (std::fs::remove_dir_all(&home), std::fs::remove_dir_all(&base));
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("CLAUDE.md"), "# Me\n").unwrap();
+        let mut ui = Ui::new();
+        let mut config = Config::default();
+        config.folder = Some(project.clone());
+        let mut shell = Shell::new(&mut ui, config);
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        let by = |ui: &Ui, label: &str| ui.access.iter().find(|a| a.label == label).map(|a| a.key.clone()).unwrap_or_else(|| panic!("{label} is not on screen"));
+        let loaded = |ui: &mut Ui, shell: &mut Shell| {
+            for _ in 0..200 {
+                if shell.top().file.as_ref().is_some_and(|f| matches!(f.body, editor::Body::Text { .. })) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                frame(ui, shell, Vec::new());
+            }
+        };
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:4:Memory");
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().memory && ui.access.iter().any(|a| a.key == "memory-place" && a.label == "Project: api, the bar's folder"));
+        assert!(ui.access.iter().any(|a| a.label == "Local: CLAUDE.local.md, not created"));
+        assert!(!ui.access.iter().any(|a| a.label == "Delete CLAUDE.md"), "CLAUDE.md files are never deleted from the card");
+        let user = by(&ui, "User: CLAUDE.md");
+        click(&mut ui, &mut shell, &user);
+        loaded(&mut ui, &mut shell);
+        assert_eq!(shell.top().file.as_ref().map(|f| f.path.clone()), Some(home.join("CLAUDE.md")), "a click opens the file beside the list");
+        let create = by(&ui, "Create CLAUDE.md in Project");
+        click(&mut ui, &mut shell, &create);
+        assert!(project.join("CLAUDE.md").is_file() && shell.top().file.as_ref().is_some_and(|f| f.path == project.join("CLAUDE.md")));
+        loaded(&mut ui, &mut shell);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "file-text");
+        frame(&mut ui, &mut shell, vec![Key::Text("x".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+S".into())]);
+        assert_eq!(std::fs::read_to_string(project.join("CLAUDE.md")).unwrap(), "x");
+        assert_eq!(shell.notice.as_deref(), Some("Saved CLAUDE.md"));
+        let new = by(&ui, "New file in Project rules");
+        click(&mut ui, &mut shell, &new);
+        assert!(shell.top().adding.is_some());
+        frame(&mut ui, &mut shell, vec![Key::Text("a/b".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(!shell.notice_ok && !project.join(".claude").exists(), "a name with a slash is refused");
+        let input = shell.top().input;
+        ui.set_input(input, "testing");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        let rule = project.join(".claude").join("rules").join("testing.md");
+        assert_eq!(std::fs::read_to_string(&rule).unwrap(), "# testing\n");
+        settle(&mut ui, &mut shell);
+        let delete = by(&ui, "Delete testing.md");
+        click(&mut ui, &mut shell, &delete);
+        assert!(rule.is_file(), "the first click asks again");
+        click(&mut ui, &mut shell, &delete);
+        assert!(!rule.exists() && shell.top().file.is_none());
+        assert_eq!(shell.notice.as_deref(), Some("Moved testing.md to the Recycle Bin"));
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        settle(&mut ui, &mut shell);
+        shell.open_prompt(&mut ui, "/memory");
+        let action = frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(matches!(action, Some(Action::Slash(None, name, _)) if name == "memory"));
+        shell.open_memory(&mut ui, Some(project.clone()), true, true);
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().memory && shell.top().file.as_ref().is_some_and(|f| f.path == project.join("CLAUDE.md")), "/memory opens the card with the folder's CLAUDE.md");
+        assert!(ui.access.iter().any(|a| a.label == "Project: api, the open chat's folder"));
+        _ = (std::fs::remove_dir_all(&home), std::fs::remove_dir_all(&base));
     }
 
     #[test]

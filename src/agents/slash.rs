@@ -10,7 +10,7 @@ pub const NATIVE: [(&str, &str); 19] = [
     ("mcp", "Show MCP servers; /mcp enable, disable or login NAME"),
     ("permissions", "Show the permission rules"),
     ("hooks", "Show the hooks for each event"),
-    ("memory", "Open this folder's CLAUDE.md"),
+    ("memory", "Open the Memory card: CLAUDE.md files and auto memory"),
     ("agents", "Create and edit subagents in the Claude settings card"),
     ("plugin", "Install plugins and switch them on or off in the Claude settings card"),
     ("output-style", "Pick the output style in the Claude settings card"),

@@ -315,6 +315,19 @@ Get the latest installer from
   installed and the newest version; **Update** runs `claude update` hidden.
   Nova never updates the CLI by itself. Starting an agent while the CLI is
   missing opens the card.
+- **Memory**, also in the bar's `⋯` menu and opened by `/memory`, lists every
+  memory file the CLI loads, grouped by level with a line on when each loads:
+  the organization's `CLAUDE.md` (read-only), your `~/.claude/CLAUDE.md` and
+  `~/.claude/rules`, `CLAUDE.md` files in the folders above the project, the
+  project's `CLAUDE.md`, `.claude/CLAUDE.md` and `.claude/rules`,
+  `CLAUDE.local.md`, and the auto memory notes (`MEMORY.md` and its topic
+  files, following `autoMemoryDirectory`). The project is the open chat's
+  folder, else the bar's; the scratch folder has none. Files a `@path` line
+  imports are listed under it. Click a file to edit it beside the list
+  (`Ctrl+S` saves). A missing level shows **Create**; rules and auto memory
+  have **New file**. Rules and notes can be deleted (click twice; the file
+  goes to the Recycle Bin); `CLAUDE.md` files cannot. `/memory` opens the
+  card with the chat's `CLAUDE.md` selected.
 
 ### Usage and tray
 
