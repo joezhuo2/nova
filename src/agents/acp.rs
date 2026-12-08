@@ -14,15 +14,16 @@ pub struct Provider {
     args: &'static [&'static str],
     list: &'static [&'static str],
     pub install: &'static str,
+    pub login: &'static [&'static str],
 }
 
 pub const PROVIDERS: [Provider; 6] = [
-    Provider { id: "codex", name: "Codex", cmd: "codex", args: &["app-server"], list: &["debug", "models"], install: "npm install -g @openai/codex" },
-    Provider { id: "opencode", name: "opencode", cmd: "opencode", args: &["acp"], list: &["models"], install: "npm install -g opencode-ai" },
-    Provider { id: "kiro", name: "Kiro", cmd: "kiro-cli", args: &["acp"], list: &["chat", "--list-models", "--format", "json"], install: "https://kiro.dev/cli/" },
-    Provider { id: "copilot", name: "Copilot", cmd: "copilot", args: &["--acp"], list: &[], install: "npm install -g @github/copilot" },
-    Provider { id: "gemini", name: "Gemini", cmd: "gemini", args: &["--acp"], list: &["--list-models"], install: "npm install -g @google/gemini-cli" },
-    Provider { id: "qwen", name: "Qwen", cmd: "qwen", args: &["--acp"], list: &[], install: "npm install -g @qwen-code/qwen-code" },
+    Provider { id: "codex", name: "Codex", cmd: "codex", args: &["app-server"], list: &["debug", "models"], install: "npm install -g @openai/codex", login: &["login"] },
+    Provider { id: "opencode", name: "opencode", cmd: "opencode", args: &["acp"], list: &["models"], install: "npm install -g opencode-ai", login: &["auth", "login"] },
+    Provider { id: "kiro", name: "Kiro", cmd: "kiro-cli", args: &["acp"], list: &["chat", "--list-models", "--format", "json"], install: "https://kiro.dev/cli/", login: &["login"] },
+    Provider { id: "copilot", name: "Copilot", cmd: "copilot", args: &["--acp"], list: &[], install: "npm install -g @github/copilot", login: &["login"] },
+    Provider { id: "gemini", name: "Gemini", cmd: "gemini", args: &["--acp"], list: &["--list-models"], install: "npm install -g @google/gemini-cli", login: &[] },
+    Provider { id: "qwen", name: "Qwen", cmd: "qwen", args: &["--acp"], list: &[], install: "npm install -g @qwen-code/qwen-code", login: &[] },
 ];
 
 static SESSIONS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);

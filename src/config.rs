@@ -144,11 +144,15 @@ fn parse(text: &str) -> Config {
     let models: Vec<(String, String)> = t.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(pair).collect();
     if !models.is_empty() {
         c.models = models;
+        for (name, id) in CLAUDE_MODELS {
+            if !c.models.iter().any(|m| m.0 == id) {
+                c.models.push((id.into(), name.into()));
+            }
+        }
     }
     c.step_text = text_of("step_text").unwrap_or(c.step_text);
     let colors = t.get("strand_colors").and_then(Value::as_table).into_iter().flatten();
-    let known = |k: &String| crate::scene::live::MODEL_COLORS.iter().any(|f| f.0 == k);
-    c.strand_colors = colors.filter(|(k, _)| known(k)).filter_map(|(k, v)| Some((k.clone(), u32::from_str_radix(v.as_str()?.strip_prefix('#')?, 16).ok().filter(|&n| n > 0 && n <= 0xFF_FFFF)?))).collect();
+    c.strand_colors = colors.filter_map(|(k, v)| Some((k.clone(), u32::from_str_radix(v.as_str()?.strip_prefix('#')?, 16).ok().filter(|&n| n > 0 && n <= 0xFF_FFFF)?))).collect();
     c.hotkeys = keys.filter(|(k, _)| HOTKEYS.iter().any(|h| h.0 == *k)).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
     c
 }
@@ -261,23 +265,28 @@ impl Config {
         args
     }
 
-    pub fn model_choices(&self) -> Vec<(String, String)> {
+    pub fn model_rows(&self) -> Vec<(String, String, bool)> {
         let of = |id: &str| crate::agents::acp::provider(id).map(|p| p.0);
         let shown: Vec<&(String, String)> = self.models.iter().filter(|m| of(&m.0).is_none_or(|p| self.providers.iter().any(|x| x == p.id))).collect();
         let label = |(id, name): &&(String, String)| {
             let shared = shown.iter().any(|o| o.1.eq_ignore_ascii_case(name) && of(&o.0).map(|p| p.id) != of(id).map(|p| p.id));
+            let on = !self.hidden_models.contains(id);
             match of(id).filter(|_| shared) {
-                Some(p) => (format!("{name} ({})", p.name), id.clone()),
-                None => (name.clone(), id.clone()),
+                Some(p) => (format!("{name} ({})", p.name), id.clone(), on),
+                None => (name.clone(), id.clone(), on),
             }
         };
         shown.iter().map(label).collect()
     }
 
+    pub fn model_choices(&self) -> Vec<(String, String)> {
+        self.model_rows().into_iter().filter(|m| m.2).map(|m| (m.0, m.1)).collect()
+    }
+
     pub fn add_models(&mut self, ids: &[String]) -> bool {
         let before = self.models.len();
         for id in ids {
-            if let Some((p, bare)) = crate::agents::acp::provider(id).filter(|_| !self.models.iter().any(|m| m.0 == *id) && !self.hidden_models.contains(id)) {
+            if let Some((p, bare)) = crate::agents::acp::provider(id).filter(|_| !self.models.iter().any(|m| m.0 == *id)) {
                 let name = match bare {
                     "" => p.name.to_string(),
                     "auto" => format!("{} Auto", p.name),
@@ -289,39 +298,36 @@ impl Config {
         self.models.len() != before
     }
 
-    pub fn move_model(&mut self, id: &str, up: bool) {
-        let shown: Vec<String> = self.model_choices().into_iter().map(|m| m.1).collect();
+    pub fn move_model(&mut self, id: &str, up: bool, far: bool) {
+        let shown: Vec<String> = self.model_rows().into_iter().map(|m| m.1).collect();
         let Some(k) = shown.iter().position(|m| m == id) else { return };
-        let Some(other) = (if up { k.checked_sub(1) } else { Some(k + 1) }).and_then(|j| shown.get(j)) else { return };
+        let to = match (up, far) {
+            (true, true) => 0,
+            (true, false) => k.saturating_sub(1),
+            (false, true) => shown.len() - 1,
+            (false, false) => (k + 1).min(shown.len() - 1),
+        };
         let at = |x: &str| self.models.iter().position(|m| m.0 == x);
-        if let (Some(a), Some(b)) = (at(id), at(other)) {
-            self.models.swap(a, b);
+        if let (Some(a), Some(b)) = (at(id), at(&shown[to])) {
+            let m = self.models.remove(a);
+            self.models.insert(b, m);
         }
     }
 
-    pub fn remove_model(&mut self, id: &str) {
-        if self.model_choices().len() < 2 {
-            return;
-        }
-        self.models.retain(|m| m.0 != id);
-        self.hidden_models.push(id.into());
-        if self.model == id {
-            self.model = self.model_choices().swap_remove(0).1;
+    pub fn toggle_model(&mut self, id: &str) {
+        if self.hidden_models.iter().any(|h| h == id) {
+            self.hidden_models.retain(|h| h != id);
+        } else if self.model_choices().len() > 1 {
+            self.hidden_models.push(id.into());
+            if self.model == id {
+                self.model = self.model_choices().swap_remove(0).1;
+            }
         }
     }
 
     pub fn rename_model(&mut self, id: &str, name: &str) {
         if let Some(m) = self.models.iter_mut().find(|m| m.0 == id) {
             m.1 = name.into();
-        }
-    }
-
-    pub fn restore_models(&mut self) {
-        self.hidden_models.clear();
-        for (name, id) in CLAUDE_MODELS {
-            if !self.models.iter().any(|m| m.0 == id) {
-                self.models.push((id.into(), name.into()));
-            }
         }
     }
 
@@ -398,17 +404,28 @@ mod tests {
         let names: Vec<String> = c.model_choices().into_iter().map(|m| m.0).collect();
         assert_eq!(names[..4], ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]);
         assert_eq!(names[4..], ["Opus 5.5 (Kiro)", "Kiro Auto", "Gemini Auto", "Copilot"]);
-        c.move_model("kiro:auto", true);
+        c.move_model("kiro:auto", true, false);
         c.rename_model("kiro:auto", "Kiro picks");
-        c.remove_model("claude-fable-5-2");
+        c.toggle_model("claude-fable-5-2");
         let names: Vec<String> = c.model_choices().into_iter().map(|m| m.0).collect();
         assert_eq!(names, ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5", "Kiro picks", "Opus 5.5 (Kiro)", "Gemini Auto", "Copilot"]);
-        assert_eq!(c.model, "claude-opus-5-5", "a removed default hands over to the first model left");
+        assert_eq!(c.model, "claude-opus-5-5", "a default that is switched off hands over to the first model left");
+        assert_eq!(c.model_rows()[0], ("Fable 5.2".into(), "claude-fable-5-2".into(), false), "a model that is off keeps its row");
         assert_eq!(parse(&render(&c)), c);
-        c.remove_model("kiro:auto");
-        assert!(!c.add_models(&found), "a removed model stays out when its provider lists it again");
-        c.restore_models();
-        assert!(c.add_models(&found) && c.models.iter().any(|m| m.0 == "claude-fable-5-2"));
+        c.toggle_model("kiro:auto");
+        assert!(!c.add_models(&found), "a model that is off stays off when its provider lists it again");
+        c.move_model("copilot:", true, true);
+        c.move_model("claude-opus-5-5", false, true);
+        let ids: Vec<String> = c.model_rows().into_iter().map(|m| m.1).collect();
+        assert_eq!((ids[0].as_str(), ids[1].as_str(), ids[7].as_str()), ("copilot:", "claude-fable-5-2", "claude-opus-5-5"), "to the top and to the bottom");
+        c.toggle_model("claude-fable-5-2");
+        assert_eq!(c.model_choices()[1].1, "claude-fable-5-2", "switched on again, it is back in its place");
+        let mut one = Config::default();
+        CLAUDE_MODELS.iter().for_each(|m| one.toggle_model(m.1));
+        assert_eq!(one.model_choices(), [("Haiku 5.5".to_string(), "claude-haiku-5-5".to_string())], "the last model on stays on");
+        let old = parse("models = [[\"claude-opus-5-5\", \"Opus\"]]
+hidden_models = [\"claude-fable-5-2\"]");
+        assert_eq!(old.model_rows().iter().filter(|m| m.2).count(), 3, "a model an older version removed comes back switched off");
     }
 
     #[test]
@@ -459,8 +476,8 @@ bad line
         assert_eq!(parse(&render(&c)), c);
         assert_eq!(parse("[strand_colors]
 opus = \"#7fe3c4\"
-bogus = \"#FFFFFF\"
-haiku = \"blue\"").strand_colors, c.strand_colors, "unknown families and bad colours are dropped");
+bogus = \"#GGGGGG\"
+haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         assert_eq!((c.key("model"), c.key("allow"), c.key("nope")), ("Ctrl+Shift+M", "Ctrl+Y", ""));
         assert!(parse("[hotkeys]\nbogus = \"Ctrl+B\"").hotkeys.is_empty(), "unknown actions are dropped");
         assert_eq!(parse("window = [1, 2, 3]").window, None, "a short window list is ignored");

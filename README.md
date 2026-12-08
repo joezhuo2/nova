@@ -62,7 +62,8 @@ Get the latest installer from
 
 - **Strands**: each agent is one strand leaving the nucleus. Colour shows the
   model (Fable gold, Opus orange, Sonnet pale blue, Haiku ice white, grey if
-  unknown), and length shows how much of the context window is used.
+  unknown), and length shows how much of the context window is used. Settings >
+  General has a colour row for each model in the model list.
 - **Activity**: a bright pulse runs along the strand on each tool call.
 - **Tip label**: a short title and a status: `working`, `waiting`,
   `needs permission`, `done` or `error`. The tip glows amber when the agent
@@ -86,8 +87,10 @@ Get the latest installer from
   folder, the agent runs in its own scratch directory.
 - Settings > Providers turns on Codex, opencode, Kiro, GitHub Copilot, Gemini
   and Qwen. Each runs through its own CLI and sign-in, and its models join the
-  model list, where you can rename, reorder and remove them. A provider whose
-  CLI is missing has a Download button.
+  model list, where you can rename and reorder them and switch each one on or
+  off. Hold `Shift` on a move button to send a model to the top or the bottom.
+  A provider whose CLI is missing has a Download button, and Settings >
+  Accounts has a sign-in row for each provider CLI that is installed.
 
 ### Inspect and talk
 

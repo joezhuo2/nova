@@ -9,7 +9,7 @@ use crate::agents::{Agent, Permission, Source, Store, Usage, Window};
 use crate::config::{Config, HOTKEYS};
 use crate::platform::TrayEvent;
 use crate::agents::acp::PROVIDERS;
-use crate::scene::live::{MODEL_COLORS, model_color};
+use crate::scene::live::{family_rgb, model_color, model_rgb};
 use glam::Vec2;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -85,8 +85,10 @@ const STEP_ROW: [&str; 2] = ["Current step line shows", "The line above a collap
 const STEP_TEXTS: &Choices = &[("Task in progress, else latest tool", "auto"), ("Latest tool", "tool"), ("Latest file read or edited", "file"), ("Latest words", "text"), ("Latest error", "error"), ("Nothing", "off")];
 const FILE_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"];
 const ENV_FILE_HEAD: &str = "# One KEY=value per line, set for every agent Nova starts\n";
-const CHEVRON_UP: &str = "\u{E70E}";
-const CHEVRON_DOWN: &str = "\u{E70D}";
+pub(super) const CHEVRON_UP: &str = "\u{E70E}";
+pub(super) const CHEVRON_DOWN: &str = "\u{E70D}";
+const TO_TOP: &str = "\u{E898}";
+const TO_BOTTOM: &str = "\u{E896}";
 const PROMPT_LINES: usize = 6;
 const PRESS_SECONDS: f32 = 0.22;
 const MINIMIZE: &str = "\u{E921}";
@@ -122,7 +124,8 @@ const CONFIRM_SECS: f32 = 4.0;
 /// The open colour picker of one strand colour row in Settings.
 #[derive(Default)]
 struct Picker {
-    family: usize,
+    key: String,
+    name: String,
     hsv: [f32; 3],
     anchor: Rect,
     rect: Rect,
@@ -187,7 +190,7 @@ pub enum Action {
     Export(String, String),
     Remote(String),
     Provider(&'static str),
-    RestoreModels,
+    SignIn(&'static str),
     ChooseFolder,
     AddDir,
     Slash(Option<String>, String, String),
@@ -550,15 +553,15 @@ fn cycle(at: usize, step: isize, len: usize) -> usize {
     (at as isize + step).rem_euclid(len as isize) as usize
 }
 
-fn item_key(i: usize) -> String {
+fn item_key(i: usize, colors: usize) -> String {
     match HOTKEYS.get(i) {
         Some(h) => format!("hotkey:{}", h.0),
         None if i == HOTKEYS.len() => "restore".into(),
         None if i == HOTKEYS.len() + 1 + TOGGLES.len() => "fade".into(),
         None if i == HOTKEYS.len() + 2 + TOGGLES.len() => "strands".into(),
         None if i == HOTKEYS.len() + 3 + TOGGLES.len() => "step".into(),
-        None if i > HOTKEYS.len() + 3 + TOGGLES.len() + MODEL_COLORS.len() => format!("launch:{}", i - HOTKEYS.len() - 4 - TOGGLES.len() - MODEL_COLORS.len()),
-        None if i > HOTKEYS.len() + 3 + TOGGLES.len() => format!("color:{}", MODEL_COLORS[i - HOTKEYS.len() - 4 - TOGGLES.len()].0),
+        None if i > HOTKEYS.len() + 3 + TOGGLES.len() + colors => format!("launch:{}", i - HOTKEYS.len() - 4 - TOGGLES.len() - colors),
+        None if i > HOTKEYS.len() + 3 + TOGGLES.len() => format!("color:{}", i - HOTKEYS.len() - 4 - TOGGLES.len()),
         None => format!("toggle:{}", i - HOTKEYS.len() - 1),
     }
 }
@@ -816,7 +819,7 @@ impl Shell {
                 Some(p) if p.settings && p.adding.is_some() => "account-field".into(),
                 Some(p) if p.settings && p.typing.is_some() => "number-field".into(),
                 Some(p) if p.settings && p.finding => "settings-search".into(),
-                Some(p) if p.settings => item_key(self.row.unwrap_or(0)),
+                Some(p) if p.settings => item_key(self.row.unwrap_or(0), self.color_rows().len()),
                 Some(p) if p.claude && p.adding.is_some() => "claude-field".into(),
                 Some(p) if p.claude => format!("claude:{}", p.row.unwrap_or(0)),
                 _ => "prompt".into(),
@@ -2844,16 +2847,18 @@ impl Shell {
         let step_row = fade_row + 2;
         let colors = step_row + 1;
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
-        let launch = colors + MODEL_COLORS.len();
+        let color_rows = self.color_rows();
+        let launch = colors + color_rows.len();
         let dirs = self.config.add_dirs.len();
         let items = launch + LAUNCH.len() + dirs + 2;
         self.refresh_accounts(ui);
         let known = self.accounts.1.len();
-        let accounts_end = items + known + ACCOUNT_ADDS.len() + 1;
         if ui.time - self.clis.0 > RECHECK_SECS {
             self.clis = (ui.time, PROVIDERS.each_ref().map(|p| crate::agents::acp::find(p.cmd).is_some()));
         }
-        let (models_at, model_rows) = (accounts_end + PROVIDERS.len(), self.config.model_choices());
+        let logins: Vec<usize> = (0..PROVIDERS.len()).filter(|&k| self.clis.1[k]).collect();
+        let accounts_end = items + known + ACCOUNT_ADDS.len() + logins.len() + 1;
+        let (models_at, model_rows) = (accounts_end + PROVIDERS.len(), self.config.model_rows());
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -2915,9 +2920,9 @@ impl Shell {
         }
         ui.alpha = alpha;
         let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
-        let sections = [HOTKEYS.len() + 1..launch, launch..items, 0..HOTKEYS.len() + 1, items..accounts_end, accounts_end..models_at + model_rows.len() + 1];
+        let sections = [HOTKEYS.len() + 1..launch, launch..items, 0..HOTKEYS.len() + 1, items..accounts_end, accounts_end..models_at + model_rows.len()];
         let rows: Vec<usize> = match searching {
-            true => sections.iter().cloned().flatten().filter(|&i| self.setting_words(i, [colors, launch, items]).to_lowercase().contains(&q)).collect(),
+            true => sections.iter().cloned().flatten().filter(|&i| self.setting_words(i, [colors, launch, items], &color_rows, &logins, &model_rows).to_lowercase().contains(&q)).collect(),
             false => sections[self.settings_tab].clone().collect(),
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
@@ -2974,7 +2979,7 @@ impl Shell {
                 if !capturing {
                     ui.hint(shown, "Click, then press the new keys");
                 }
-                ui.describe(item_key(i), Role::Button, format!("{name}, {chord}"), shown);
+                ui.describe(item_key(i, color_rows.len()), Role::Button, format!("{name}, {chord}"), shown);
                 ui.access[node].value = capturing.then(|| "press keys".into());
                 if picked {
                     self.binding = if capturing { None } else { Some(id) };
@@ -2985,7 +2990,7 @@ impl Shell {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
                 ui.text_in("Restore default hotkeys", label, size, if changed { TEXT } else { DIM }, Font::Text, Some(view));
-                ui.describe(item_key(i), Role::Button, if changed { "Restore default hotkeys" } else { "Hotkeys are at their defaults" }, shown);
+                ui.describe(item_key(i, color_rows.len()), Role::Button, if changed { "Restore default hotkeys" } else { "Hotkeys are at their defaults" }, shown);
                 if picked && changed {
                     self.config.hotkeys.clear();
                     self.config.save();
@@ -3045,7 +3050,7 @@ impl Shell {
                     ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
                     ui.text_in(&value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
                     ui.hint(shown, tip);
-                    ui.describe(item_key(i), Role::Button, format!("{name} {value}, click to type a new value"), shown);
+                    ui.describe(item_key(i, color_rows.len()), Role::Button, format!("{name} {value}, click to type a new value"), shown);
                     if picked {
                         p.typing = Some(i);
                         ui.set_input(p.input, "");
@@ -3061,7 +3066,7 @@ impl Shell {
                 if !busy {
                     ui.hint(shown, STEP_ROW[1]);
                 }
-                ui.describe(item_key(i), Role::ComboBox, STEP_ROW[0], shown);
+                ui.describe(item_key(i, color_rows.len()), Role::ComboBox, STEP_ROW[0], shown);
                 ui.access[node].value = Some(STEP_TEXTS[at].0.into());
                 if let Some(m) = p.menu.as_mut() {
                     (m.1, anchored) = (anchor, true);
@@ -3077,7 +3082,7 @@ impl Shell {
                 if ui.hovered(shown) || renaming {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
-                if let Some((name, id)) = model_rows.get(i - models_at).cloned() {
+                if let Some((name, id, on)) = model_rows.get(i - models_at).cloned() {
                     if renaming {
                         let enter = focused && ui.key(NamedKey::Enter);
                         let h = (size * LINE).round();
@@ -3102,38 +3107,58 @@ impl Shell {
                             ui.set_input(p.input, "");
                         }
                     } else {
-                        ui.text_in(&name, label, size, TEXT, Font::Text, Some(view));
+                        ui.text_in(&name, label, size, if on { TEXT } else { DIM }, Font::Text, Some(view));
+                        ui.describe(format!("model:{id}"), Role::Button, format!("{name}, click to rename"), shown);
+                        ui.access[node].value = Some(if on { "on" } else { "off" }.into());
+                        let (tw, th, side) = (ui.px(30.0), ui.px(16.0), ui.px(24.0));
+                        let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+                        if track.intersect(&view) == track {
+                            ui.switch(&format!("switch:model:{id}"), track, on, super::KEY);
+                        }
+                        let zone = Rect::new(track.x - ui.px(4.0), r.y, tw + ui.px(4.0) + inset, row).intersect(&view);
+                        let on_switch = ui.hovered(zone);
+                        let last = on && model_rows.iter().filter(|m| m.2).count() < 2;
+                        let tip = if last { "The model list keeps at least one model" } else if on { "Take it off the model list" } else { "Put it on the model list" };
+                        ui.describe(format!("model-switch:{id}"), Role::CheckBox, format!("{name} in the model list"), zone);
+                        let far = ui.input.mods.shift_key();
                         let mut over = None;
-                        for (k, icon, what) in [(3.0, CHEVRON_UP, "Move up"), (2.0, CHEVRON_DOWN, "Move down"), (1.0, CROSS, "Remove from the model list")] {
-                            let zone = Rect::new(label.x + label.w - ui.px(24.0) * k, r.y, ui.px(24.0), row);
-                            let on = ui.hovered(zone);
+                        for (k, up) in [(2.0, true), (1.0, false)] {
+                            let zone = Rect::new(track.x - ui.px(8.0) - side * k, r.y + ((row - side) * 0.5).round(), side, side);
+                            let lit = ui.hovered(zone.intersect(&view));
+                            if zone.intersect(&view) == zone {
+                                ui.button(zone);
+                            }
+                            let icon = match (up, far && lit) {
+                                (true, false) => CHEVRON_UP,
+                                (false, false) => CHEVRON_DOWN,
+                                (true, true) => TO_TOP,
+                                (false, true) => TO_BOTTOM,
+                            };
                             let w = ui.measure(icon, small, Font::Icon);
-                            ui.text_in(icon, Rect { x: zone.x + (zone.w - w) * 0.5, ..zone }, small, if on { TEXT } else { DIM }, Font::Icon, Some(view));
-                            if on {
-                                over = Some(what);
+                            ui.text_in(icon, Rect { x: zone.x + ((side - w) * 0.5).round(), y: r.y, h: row, ..zone }, small, if lit { TEXT } else { DIM }, Font::Icon, Some(view));
+                            let what = match (up, far) {
+                                (true, false) => "Move up (hold Shift to move it to the top)",
+                                (false, false) => "Move down (hold Shift to move it to the bottom)",
+                                (true, true) => "Move to the top",
+                                (false, true) => "Move to the bottom",
+                            };
+                            ui.describe(format!("model-{}:{id}", if up { "up" } else { "down" }), Role::Button, format!("{name}: {what}"), zone.intersect(&view));
+                            if lit {
+                                over = Some((up, what));
                             }
                         }
-                        ui.hint(shown, over.unwrap_or("Click to rename"));
-                        ui.describe(format!("model:{id}"), Role::Button, format!("{name}, click to rename"), shown);
-                        match over.filter(|_| hit) {
-                            Some("Move up") => self.config.move_model(&id, true),
-                            Some("Move down") => self.config.move_model(&id, false),
-                            Some(_) => self.config.remove_model(&id),
-                            None if picked => {
+                        ui.hint(shown, over.map_or(if on_switch { tip } else { "Click to rename" }, |o| o.1));
+                        match (over, on_switch) {
+                            (Some((up, _)), _) if hit => self.config.move_model(&id, up, far),
+                            (None, true) if hit => self.config.toggle_model(&id),
+                            (None, false) if picked => {
                                 p.typing = Some(i);
                                 let stored = self.config.models.iter().find(|m| m.0 == id).map_or(name.clone(), |m| m.1.clone());
                                 ui.set_input(p.input, &stored);
                             }
-                            None => {}
+                            _ => {}
                         }
-                        edited |= hit && over.is_some();
-                    }
-                } else {
-                    let any = !self.config.hidden_models.is_empty();
-                    ui.text_in("Restore removed models", label, size, if any { TEXT } else { DIM }, Font::Text, Some(view));
-                    ui.describe("models-restore", Role::Button, if any { "Restore removed models" } else { "No models are removed" }, shown);
-                    if picked && any {
-                        action = Some(Action::RestoreModels);
+                        edited |= hit && (over.is_some() || on_switch);
                     }
                 }
             } else if i >= accounts_end {
@@ -3195,7 +3220,7 @@ impl Shell {
                     }
                     let tip = if on_cross { "Remove this account" } else if active { "New agents use this account" } else { "Click to use this account for new agents" };
                     ui.hint(shown, tip);
-                    ui.describe(item_key(i), Role::RadioButton, format!("{}, {}", a.name, a.kind), shown);
+                    ui.describe(item_key(i, color_rows.len()), Role::RadioButton, format!("{}, {}", a.name, a.kind), shown);
                     ui.access[node].value = Some(if active { "in use" } else { "not in use" }.into());
                     if hit && on_cross && confirm {
                         crate::accounts::remove(&a.name);
@@ -3231,7 +3256,7 @@ impl Shell {
                     } else {
                         ui.text_in(text, label, size, TEXT, Font::Text, Some(view));
                         ui.hint(shown, tip);
-                        ui.describe(item_key(i), Role::Button, text.trim_end_matches('…'), shown);
+                        ui.describe(item_key(i, color_rows.len()), Role::Button, text.trim_end_matches('…'), shown);
                         if picked && j == 1 {
                             let out = self.prompted.clone();
                             std::thread::spawn(move || *out.lock().unwrap() = Some(crate::accounts::prompt_api_key()));
@@ -3240,10 +3265,19 @@ impl Shell {
                             ui.set_input(p.input, "");
                         }
                     }
+                } else if let Some(provider) = logins.get(k - known - ACCOUNT_ADDS.len()).map(|&j| &PROVIDERS[j]) {
+                    let text = format!("Sign in to {}…", provider.name);
+                    let line = std::iter::once(provider.cmd).chain(provider.login.iter().copied()).collect::<Vec<_>>().join(" ");
+                    ui.text_in(&text, label, size, TEXT, Font::Text, Some(view));
+                    ui.hint(shown, &if provider.login.is_empty() { format!("Opens {line} in a console window, where it asks you to sign in") } else { format!("Opens {line} in a console window") });
+                    ui.describe(format!("signin:{}", provider.id), Role::Button, text.trim_end_matches('…'), shown);
+                    if picked {
+                        action = Some(Action::SignIn(provider.id));
+                    }
                 } else {
                     ui.text_in("Open the accounts folder…", label, size, TEXT, Font::Text, Some(view));
                     ui.hint(shown, "Each account is a .env file of variables: edit one to change it");
-                    ui.describe(item_key(i), Role::Button, "Open the accounts folder", shown);
+                    ui.describe(item_key(i, color_rows.len()), Role::Button, "Open the accounts folder", shown);
                     if let Some(dir) = crate::accounts::folder().filter(|_| picked) {
                         _ = std::fs::create_dir_all(&dir);
                         _ = std::process::Command::new("explorer").arg(&dir).spawn();
@@ -3264,7 +3298,7 @@ impl Shell {
                         ui.switch(&format!("switch:{name}"), track, on, super::KEY);
                     }
                     ui.hint(shown, tip);
-                    ui.describe(item_key(i), Role::CheckBox, name, shown);
+                    ui.describe(item_key(i, color_rows.len()), Role::CheckBox, name, shown);
                     ui.access[node].value = Some(if on { "on" } else { "off" }.into());
                     if picked {
                         let c = &mut self.config;
@@ -3283,7 +3317,7 @@ impl Shell {
                     let w = ui.measure(CROSS, small, Font::Icon);
                     ui.text_in(CROSS, Rect { x: label.x + label.w - w, ..label }, small, DIM, Font::Icon, Some(view));
                     ui.hint(shown, &if fitted == path { "Click to stop giving new agents this folder".into() } else { format!("{path}. Click to stop giving new agents this folder") });
-                    ui.describe(item_key(i), Role::Button, format!("Remove extra folder {path}"), shown);
+                    ui.describe(item_key(i, color_rows.len()), Role::Button, format!("Remove extra folder {path}"), shown);
                     if picked {
                         self.config.add_dirs.retain(|d| *d != dir);
                         self.config.save();
@@ -3291,7 +3325,7 @@ impl Shell {
                 } else if k == LAUNCH.len() + dirs {
                     ui.text_in("Add a folder agents can use…", label, size, TEXT, Font::Text, Some(view));
                     ui.hint(shown, "New agents get this folder with --add-dir");
-                    ui.describe(item_key(i), Role::Button, "Add a folder agents can use", shown);
+                    ui.describe(item_key(i, color_rows.len()), Role::Button, "Add a folder agents can use", shown);
                     if picked {
                         action = Some(Action::AddDir);
                     }
@@ -3306,7 +3340,7 @@ impl Shell {
                     ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
                     ui.text_in(&value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
                     ui.hint(shown, "Opens env.txt: one KEY=value per line for every new agent");
-                    ui.describe(item_key(i), Role::Button, format!("Environment variables, {value}"), shown);
+                    ui.describe(item_key(i, color_rows.len()), Role::Button, format!("Environment variables, {value}"), shown);
                     if let Some(path) = crate::config::env_path().filter(|_| picked) {
                         if !path.exists() {
                             _ = path.parent().map(std::fs::create_dir_all);
@@ -3318,14 +3352,15 @@ impl Shell {
                 }
             } else if i >= colors {
                 let f = i - colors;
-                let (key, name, default) = MODEL_COLORS[f];
-                let now = crate::scene::live::family_rgb(f);
+                let (key, name) = color_rows[f].clone();
+                let (default, now) = (family_rgb(&key), model_rgb(&key));
                 let tint = |rgb: u32| crate::scene::srgb(rgb).extend(1.0).to_array();
                 if ui.hovered(shown) {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
-                let w = ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                 let (dot, d, step) = (ui.px(10.0), ui.px(12.0), ui.px(20.0));
+                let fitted = ui.fit(&name, size, Font::Text, label.w - step * (PALETTE.len() + 1) as f32 - dot - ui.px(20.0));
+                let w = ui.text_in(&fitted, label, size, TEXT, Font::Text, Some(view));
                 let at = Rect::new(label.x + w + ui.px(8.0), r.y + ((row - dot) * 0.5).round(), dot, dot);
                 if at.intersect(&view) == at {
                     ui.fill(at, dot, tint(now));
@@ -3346,7 +3381,7 @@ impl Shell {
                     let tip = if c == default { format!("{cname}, the default") } else { cname.to_string() };
                     ui.hint(cell, &tip);
                     let n = ui.access.len();
-                    ui.describe(format!("color:{key}:{j}"), Role::RadioButton, format!("{name} {tip}"), cell);
+                    ui.describe(format!("color:{f}:{j}"), Role::RadioButton, format!("{name} {tip}"), cell);
                     ui.access[n].value = Some(if c == now { "chosen" } else { "not chosen" }.into());
                     over = over.or(ui.hovered(cell).then_some(j));
                 }
@@ -3360,9 +3395,9 @@ impl Shell {
                         ui.ring(Rect::new(sw.x - g, sw.y - g, d + g * 2.0, d + g * 2.0), d);
                     }
                     ui.hint(cell, "Any colour");
-                    ui.describe(format!("color:{key}:any"), Role::Button, format!("{name}, pick any colour"), cell);
+                    ui.describe(format!("color:{f}:any"), Role::Button, format!("{name}, pick any colour"), cell);
                     over = over.or(ui.hovered(cell).then_some(any));
-                    if let Some(k) = self.picker.as_mut().filter(|k| k.family == f) {
+                    if let Some(k) = self.picker.as_mut().filter(|k| k.key == key) {
                         (k.anchor, k.seen) = (cell, true);
                     }
                 }
@@ -3370,17 +3405,17 @@ impl Shell {
                     ui.hint(shown, "Click a swatch; strands already in the scene change too");
                 }
                 let current = PALETTE.iter().find(|p| p.1 == now).map_or("custom", |p| p.0);
-                ui.describe(item_key(i), Role::Button, format!("{name}, {current}, Enter picks the next colour"), shown);
+                ui.describe(item_key(i, color_rows.len()), Role::Button, format!("{name}, {current}, Enter picks the next colour"), shown);
                 let chosen = if hit { over } else if picked { Some(PALETTE.iter().position(|p| p.1 == now).map_or(0, |j| (j + 1) % PALETTE.len())) } else { None };
                 if chosen == Some(any) {
                     self.picker = match self.picker.take() {
-                        Some(k) if k.family == f && !k.closing => Some(Picker { closing: true, ..k }),
-                        _ => Some(Picker { family: f, hsv: to_hsv(now), anchor: cell, seen: true, ..Picker::default() }),
+                        Some(k) if k.key == key && !k.closing => Some(Picker { closing: true, ..k }),
+                        _ => Some(Picker { key: key.clone(), name: name.clone(), hsv: to_hsv(now), anchor: cell, seen: true, ..Picker::default() }),
                     };
                 } else if let Some(c) = chosen.map(|j| PALETTE[j].1) {
-                    self.set_strand_color(f, c);
+                    self.set_strand_color(&key, c);
                     self.config.save();
-                    if let Some(k) = self.picker.as_mut().filter(|k| k.family == f) {
+                    if let Some(k) = self.picker.as_mut().filter(|k| k.key == key) {
                         k.hsv = to_hsv(c);
                     }
                 }
@@ -3396,7 +3431,7 @@ impl Shell {
                 if track.intersect(&view) == track {
                     ui.switch(&format!("switch:{name}"), track, on, super::KEY);
                 }
-                ui.describe(item_key(i), Role::CheckBox, name, shown);
+                ui.describe(item_key(i, color_rows.len()), Role::CheckBox, name, shown);
                 ui.access[node].value = Some(if on { "on" } else { "off" }.into());
                 if picked {
                     action = Some(Action::Tray(event));
@@ -3459,14 +3494,18 @@ impl Shell {
         action
     }
 
-    fn set_strand_color(&mut self, family: usize, rgb: u32) {
-        let (key, _, default) = MODEL_COLORS[family];
-        if rgb == default {
-            self.config.strand_colors.remove(key);
-        } else {
-            self.config.strand_colors.insert(key.into(), rgb);
-        }
+    fn color_rows(&self) -> Vec<(String, String)> {
+        let models = self.config.model_choices().into_iter().map(|(name, id)| (id.to_lowercase(), format!("{name} strands")));
+        models.chain([("other".to_string(), "Other model strands".to_string())]).collect()
+    }
+
+    fn set_strand_color(&mut self, key: &str, rgb: u32) {
+        self.config.strand_colors.remove(key);
         crate::scene::live::set_model_colors(&self.config.strand_colors);
+        if model_rgb(key) != rgb {
+            self.config.strand_colors.insert(key.into(), rgb);
+            crate::scene::live::set_model_colors(&self.config.strand_colors);
+        }
     }
 
     /// The picker under a colour row's last swatch: drag in the field for saturation and brightness, along the bar for hue.
@@ -3501,7 +3540,7 @@ impl Shell {
                 let hsv = if on_bar { [across.min(0.999), k.hsv[1], k.hsv[2]] } else { [k.hsv[0], across, (1.0 - (c.y - sv.y) / sv.h).clamp(0.05, 1.0)] };
                 if hsv != k.hsv {
                     k.hsv = hsv;
-                    self.set_strand_color(k.family, from_hsv(hsv));
+                    self.set_strand_color(&k.key.clone(), from_hsv(hsv));
                 }
             }
             let outside = ui.input.pressed && k.drag.is_none() && !ui.input.cursor.is_some_and(|c| rect.contains(c) || k.anchor.contains(c));
@@ -3520,9 +3559,9 @@ impl Shell {
         ui.fill(Rect::new(row.x, row.y + ((foot - dot) * 0.5).round(), dot, dot), dot, crate::scene::srgb(rgb).extend(1.0).to_array());
         let hex = format!("#{rgb:06X}");
         ui.text_in(&hex, Rect { x: row.x + dot + ui.px(8.0), ..row }, ui.px(12.0), TEXT, Font::Text, None);
-        let name = MODEL_COLORS[k.family].1;
-        let nw = ui.measure(name, ui.px(12.0), Font::Text);
-        ui.text_in(name, Rect { x: row.x + row.w - nw, ..row }, ui.px(12.0), DIM, Font::Text, None);
+        let name = ui.fit(&k.name, ui.px(12.0), Font::Text, row.w - dot - ui.px(72.0));
+        let nw = ui.measure(&name, ui.px(12.0), Font::Text);
+        ui.text_in(&name, Rect { x: row.x + row.w - nw, ..row }, ui.px(12.0), DIM, Font::Text, None);
         ui.alpha = alpha;
         let n = ui.access.len();
         ui.describe("color-picker", Role::ColorWell, format!("{name}, any colour: drag the field or the hue bar"), rect);
@@ -3530,17 +3569,18 @@ impl Shell {
         self.picker = Some(k);
     }
 
-    fn setting_words(&self, i: usize, [colors, launch, items]: [usize; 3]) -> String {
+    fn setting_words(&self, i: usize, [colors, launch, items]: [usize; 3], color_rows: &[(String, String)], logins: &[usize], models: &[(String, String, bool)]) -> String {
         let k = i.saturating_sub(launch);
         let dirs = self.config.add_dirs.len();
         let known = self.accounts.1.len();
+        let adds = known + ACCOUNT_ADDS.len();
         match HOTKEYS.get(i) {
             Some(h) => format!("{} {}", h.1, self.config.key(h.0)),
             None if i == HOTKEYS.len() => "Restore default hotkeys".into(),
             None if i < colors - 3 => TOGGLES[i - HOTKEYS.len() - 1].0.into(),
             None if i < colors - 1 => NUMBERS[i + 3 - colors].join(" "),
             None if i < colors => format!("{} {}", STEP_ROW.join(" "), STEP_TEXTS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
-            None if i < launch => format!("{} colour", MODEL_COLORS[i - colors].1),
+            None if i < launch => format!("{} colour", color_rows[i - colors].1),
             None if i < items => match LAUNCH.get(k) {
                 Some(l) => format!("{} {}", l.0, l.1),
                 None if k < LAUNCH.len() + dirs => format!("{} extra folder", self.config.add_dirs[k - LAUNCH.len()].display()),
@@ -3549,12 +3589,13 @@ impl Shell {
             },
             None => match i - items {
                 a if a < known => format!("{} {}", self.accounts.1[a].name, self.accounts.1[a].kind),
-                a if a < known + ACCOUNT_ADDS.len() => format!("{} {}", ACCOUNT_ADDS[a - known].0, ACCOUNT_ADDS[a - known].1),
-                a if a == known + ACCOUNT_ADDS.len() => "Open the accounts folder".into(),
-                a => match (PROVIDERS.get(a - known - ACCOUNT_ADDS.len() - 1), self.config.model_choices().get((a - known - ACCOUNT_ADDS.len() - 1).saturating_sub(PROVIDERS.len()))) {
+                a if a < adds => format!("{} {}", ACCOUNT_ADDS[a - known].0, ACCOUNT_ADDS[a - known].1),
+                a if a < adds + logins.len() => format!("Sign in to {} login account", PROVIDERS[logins[a - adds]].name),
+                a if a == adds + logins.len() => "Open the accounts folder".into(),
+                a => match (PROVIDERS.get(a - adds - logins.len() - 1), models.get((a - adds - logins.len() - 1).saturating_sub(PROVIDERS.len()))) {
                     (Some(p), _) => format!("{} provider models", p.name),
                     (None, Some(m)) => format!("{} model", m.0),
-                    _ => "Restore removed models".into(),
+                    _ => String::new(),
                 },
             },
         }
@@ -4479,6 +4520,35 @@ mod tests {
         for add in ["Add a Claude login", "Add an API key", "Add a Bedrock profile", "Add a Vertex profile"] {
             assert!(ui.access.iter().any(|a| a.label == add), "{add} is offered");
         }
+    }
+
+    #[test]
+    fn each_model_has_a_colour_row_a_switch_and_move_buttons_and_a_provider_has_a_sign_in() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.clis = (f32::MAX, [true, false, false, false, false, false]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let rows = |shell: &Shell| shell.color_rows().into_iter().map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(rows(&shell), ["Fable 5.2 strands", "Opus 5.5 strands", "Sonnet 5.5 strands", "Haiku 5.5 strands", "Other model strands"]);
+        assert!(ui.access.iter().any(|a| a.key == "color:0" && a.label.starts_with("Fable 5.2 strands")), "General lists them");
+        shell.config.toggle_model("claude-opus-5-5");
+        assert_eq!(rows(&shell).len(), 4, "a model that is off has no colour row");
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
+        (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let node = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| (a.label.clone(), a.value.clone())).unwrap_or_else(|| panic!("{key} is not on screen"));
+        assert_eq!(node(&ui, "model:claude-opus-5-5").1.as_deref(), Some("off"), "it keeps its row on Providers");
+        assert_eq!(node(&ui, "model:claude-fable-5-2").1.as_deref(), Some("on"));
+        assert!(node(&ui, "model-switch:claude-opus-5-5").0.contains("Opus 5.5"));
+        assert!(node(&ui, "model-up:claude-haiku-5-5").0.ends_with("Move up (hold Shift to move it to the top)"));
+        ui.input.mods = winit::keyboard::ModifiersState::SHIFT;
+        frame(&mut ui, &mut shell, Vec::new());
+        assert!(node(&ui, "model-down:claude-fable-5-2").0.ends_with("Move to the bottom"), "Shift turns the move buttons into top and bottom");
+        ui.input.mods = winit::keyboard::ModifiersState::empty();
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
+        (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(!ui.access.iter().any(|a| a.key == "signin:gemini"), "a CLI that is not installed has no sign-in row");
+        assert!(matches!(click(&mut ui, &mut shell, "signin:codex"), Some(Action::SignIn("codex"))));
     }
 
     #[test]

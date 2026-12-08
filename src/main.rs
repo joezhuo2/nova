@@ -911,14 +911,7 @@ impl State {
             }
             Some(Action::Remote(id)) => self.remote(&id),
             Some(Action::Provider(id)) => self.provider(id),
-            Some(Action::RestoreModels) => {
-                self.shell.config.restore_models();
-                self.shell.config.save();
-                self.apply_settings();
-                for p in agents::acp::PROVIDERS.iter().filter(|p| self.shell.config.providers.iter().any(|x| x == p.id)) {
-                    self.discover(p);
-                }
-            }
+            Some(Action::SignIn(id)) => self.sign_in(id),
             Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
             Some(Action::TaskOutput(agent, task)) => self.ask_task(agent, "task_output", task),
             Some(Action::StopTask(agent, task)) => self.ask_task(agent, "stop_task", task),
@@ -987,6 +980,15 @@ impl State {
         if on {
             self.discover(p);
         }
+    }
+
+    fn sign_in(&mut self, id: &str) {
+        let Some(p) = agents::acp::PROVIDERS.iter().find(|p| p.id == id) else { return };
+        let line = std::iter::once(p.cmd).chain(p.login.iter().copied()).collect::<Vec<_>>().join(" ");
+        (self.shell.notice_ok, self.shell.notice) = match std::process::Command::new("cmd").args(["/C", "start", "", "cmd", "/K", &line]).spawn() {
+            Ok(_) => (true, Some(format!("Sign in to {} in the console window that opened", p.name))),
+            Err(e) => (false, Some(format!("Could not open the sign-in: {e}"))),
+        };
     }
 
     fn remote(&mut self, id: &str) {

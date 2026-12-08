@@ -6,6 +6,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
@@ -51,36 +52,31 @@ fn hash_of<T: Hash + ?Sized>(v: &T) -> u64 {
     h.finish()
 }
 
-pub const MODEL_COLORS: [(&str, &str, u32); 5] = [
-    ("fable", "Fable strands", 0xFFD36B),
-    ("opus", "Opus strands", 0xFF8A3C),
-    ("sonnet", "Sonnet strands", 0x9CC4FF),
-    ("haiku", "Haiku strands", 0xEAF4FF),
-    ("other", "Other model strands", 0x8A8F98),
-];
+const FAMILIES: [(&str, u32); 5] = [("fable", 0xFFD36B), ("opus", 0xFF8A3C), ("sonnet", 0x9CC4FF), ("haiku", 0xEAF4FF), ("other", 0x8A8F98)];
 
-static CHOSEN: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+static CHOSEN: RwLock<BTreeMap<String, u32>> = RwLock::new(BTreeMap::new());
 
 pub fn set_model_colors(chosen: &BTreeMap<String, u32>) {
-    for (slot, (key, _, _)) in CHOSEN.iter().zip(MODEL_COLORS) {
-        slot.store(chosen.get(key).copied().unwrap_or(0), Ordering::Relaxed);
-    }
+    *CHOSEN.write().unwrap() = chosen.clone();
 }
 
-pub fn family(model: &str) -> usize {
+fn family(model: &str) -> (&'static str, u32) {
+    *FAMILIES[..4].iter().find(|f| model.contains(f.0)).unwrap_or(&FAMILIES[4])
+}
+
+pub fn family_rgb(model: &str) -> u32 {
+    family(&model.to_lowercase()).1
+}
+
+pub fn model_rgb(model: &str) -> u32 {
     let m = model.to_lowercase();
-    MODEL_COLORS[..4].iter().position(|f| m.contains(f.0)).unwrap_or(4)
-}
-
-pub fn family_rgb(i: usize) -> u32 {
-    match CHOSEN[i].load(Ordering::Relaxed) {
-        0 => MODEL_COLORS[i].2,
-        c => c,
-    }
+    let m = m.trim_end_matches("[1m]");
+    let chosen = CHOSEN.read().unwrap();
+    chosen.get(m).or(chosen.get(family(m).0)).copied().unwrap_or(family(m).1)
 }
 
 pub fn model_color(model: &str) -> Vec3 {
-    srgb(family_rgb(family(model)))
+    srgb(model_rgb(model))
 }
 
 fn token(c: [u8; 4]) -> Vec3 {
@@ -154,8 +150,9 @@ mod tests {
         assert_eq!(model_color("claude-sonnet-5-5"), srgb(0x9CC4FF));
         assert_eq!(model_color("claude-haiku-4"), srgb(0xEAF4FF));
         assert_eq!(model_color("gpt"), srgb(0x8A8F98));
-        set_model_colors(&BTreeMap::from([("haiku".to_string(), 0x7FE3C4)]));
-        assert_eq!((model_color("claude-haiku-4"), family_rgb(3)), (srgb(0x7FE3C4), 0x7FE3C4), "a chosen colour applies at once");
+        set_model_colors(&BTreeMap::from([("haiku".to_string(), 0x7FE3C4), ("claude-haiku-5-5".to_string(), 0xB69CFF), ("other".to_string(), 0xFF8FC7)]));
+        assert_eq!((model_color("claude-haiku-4"), model_rgb("Claude-Haiku-5-5")), (srgb(0x7FE3C4), 0xB69CFF), "a model's own colour comes before its family's");
+        assert_eq!((model_rgb("claude-haiku-5-5[1m]"), model_rgb("codex:gpt-6-luna"), family_rgb("kiro:claude-opus-5.5")), (0xB69CFF, 0xFF8FC7, 0xFF8A3C));
         set_model_colors(&BTreeMap::new());
         assert_eq!(model_color("claude-haiku-4"), srgb(0xEAF4FF), "and goes back to the default");
     }
