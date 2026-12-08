@@ -856,7 +856,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, scroll: &mut Scroll, open: &m
             }
             let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
             let since = copied.filter(|c| a.messages.get(i).is_some_and(|m| c.0 == key(&m.text))).map(|c| ui.time - c.1).filter(|t| *t < COPIED_SECS);
-            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking) {
+            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.live) {
                 let k = key(&m.text);
                 let chip = Vec2::new(ui.px(28.0), ui.px(24.0));
                 let top = (row.y + ui.px(2.0)).min(view.y + view.h - chip.y).max(view.y);
@@ -1005,8 +1005,8 @@ mod tests {
         assert_eq!(labels(&mut ui, vec![tip(9.0), tip(4.0)], folders).len(), 1, "only the label that shows can be clicked");
         assert_eq!(ui.texts.len(), 3 * 25, "one title, one status and the folder label that is clear of them, each over a 24-copy halo");
 
-        let said = |user, text: &str| AgentEvent::Text(Message { user, text: text.into(), thinking: false, id: None });
-        let thought = AgentEvent::Text(Message { user: false, text: "hmm".into(), thinking: true, id: None });
+        let said = |user, text: &str| AgentEvent::Text(Message { user, text: text.into(), thinking: false, id: None, ..Default::default() });
+        let thought = AgentEvent::Text(Message { user: false, text: "hmm".into(), thinking: true, id: None, ..Default::default() });
         let store = agent(vec![said(true, "hi"), said(false, "hello"), thought, AgentEvent::File { path: "C:\\work\\src\\a.rs".into(), added: 3, removed: 1, hunks: Vec::new() }]);
         let view = Rect::new(0.0, 0.0, 400.0, 200.0);
         assert_eq!([40.0, 41.0, 61.0, 81.0].map(|pct| context_color(pct, DIM)), [DIM, ADDED, REMOVED, RED]);
@@ -1023,7 +1023,7 @@ mod tests {
 
     #[test]
     fn thinking_opens_from_its_label_and_shows_its_text_below() {
-        let store = agent(vec![AgentEvent::Text(Message { user: false, text: "plan it".into(), thinking: true, id: None })]);
+        let store = agent(vec![AgentEvent::Text(Message { user: false, text: "plan it".into(), thinking: true, id: None, ..Default::default() })]);
         let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 400.0, 200.0));
         let mut open = HashSet::new();
         let mut ui = ui_at(Vec2::new(300.0, 18.0), true);
@@ -1039,7 +1039,7 @@ mod tests {
 
     #[test]
     fn the_thinking_orb_sits_left_of_the_message_being_answered() {
-        let mut store = agent(vec![AgentEvent::Text(Message { user: true, text: "hi".into(), thinking: false, id: None })]);
+        let mut store = agent(vec![AgentEvent::Text(Message { user: true, text: "hi".into(), thinking: false, id: None, ..Default::default() })]);
         store.agents[0].status = Status::Working;
         let mut ui = ui_at(Vec2::ZERO, false);
         history(&mut ui, store.get("a").unwrap(), 0, &mut Scroll::default(), &mut HashSet::new(), &mut None, Rect::new(0.0, 0.0, 400.0, 200.0), 0.0);
@@ -1050,7 +1050,7 @@ mod tests {
 
     #[test]
     fn hovering_a_sent_message_offers_a_rewind_to_before_it() {
-        let store = agent(vec![AgentEvent::Text(Message { user: true, text: "hi".into(), thinking: false, id: Some("u1".into()) })]);
+        let store = agent(vec![AgentEvent::Text(Message { user: true, text: "hi".into(), thinking: false, id: Some("u1".into()), ..Default::default() })]);
         let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 400.0, 200.0));
         let mut ui = ui_at(Vec2::new(40.0, 18.0), false);
         let draw = |ui: &mut Ui| history(ui, a, 0, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0);

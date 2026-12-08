@@ -72,7 +72,7 @@ pub fn store() -> Store {
         on(E::Init { source: Source::Spawned, folder: format!("C:\\dev\\{folder}").into(), model: model.into(), mode: "auto".into() });
         on(E::Effort(effort.into()));
         on(E::Title(title.into()));
-        on(E::Text(Message { user: true, text: ask.into(), thinking: false, id: Some(format!("demo-ask-{i}")) }));
+        on(E::Text(Message { user: true, text: ask.into(), thinking: false, id: Some(format!("demo-ask-{i}")), ..Default::default() }));
         on(E::Message { id: "m".into(), context, output: context / 40 });
         for &(tool, arg) in &TOOLS[..3 + i % 4] {
             on(E::Step(Step { tool: tool.into(), arg: arg.into() }));
@@ -82,9 +82,9 @@ pub fn store() -> Store {
             let (old, new) = (format!("fn update() {{\n    start();\n{}}}\n", body(removed, "old")), format!("fn update() {{\n    start();\n{}}}\n", body(added, "new")));
             on(E::File { path: path.into(), added, removed, hunks: super::diff::hunks(&old, &new) });
         }
-        on(E::Text(Message { user: false, text: reply.into(), thinking: false, id: None }));
+        on(E::Text(Message { user: false, text: reply.into(), thinking: false, id: None, ..Default::default() }));
         if state == State::Working {
-            on(E::Text(Message { user: false, text: "The next step depends on the test results, so run them before changing more code.".into(), thinking: true, id: None }));
+            on(E::Text(Message { user: false, text: "The next step depends on the test results, so run them before changing more code.".into(), thinking: true, id: None, ..Default::default() }));
             let todo = |text: &str, active: &str, status: &str| Todo { id: String::new(), text: text.into(), active: active.into(), status: status.into() };
             on(E::Todos(vec![todo("Read the loader", "Reading the loader", "completed"), todo("Split the parser", "Splitting the parser", "in_progress"), todo("Run the tests", "Running the tests", "pending")]));
             let started_ms = (now() - 140 - 60 * i as u64) * 1000;

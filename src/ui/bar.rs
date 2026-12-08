@@ -3807,7 +3807,7 @@ mod tests {
         assert_eq!(press(NamedKey::ArrowDown), "second");
         assert_eq!(press(NamedKey::ArrowDown), "");
         store.apply("b", AgentEvent::Init { source: Source::External, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
-        store.apply("b", AgentEvent::Text(Message { user: true, text: "typed in a terminal".into(), thinking: false, id: None }));
+        store.apply("b", AgentEvent::Text(Message { user: true, text: "typed in a terminal".into(), thinking: false, id: None, ..Default::default() }));
         shell.open_aimed(&mut ui, "b".into());
         let input = shell.top().input;
         let mut up = || {
@@ -3943,7 +3943,7 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
-        let say = |store: &mut Store, i: usize| store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: format!("line {i}"), thinking: false, id: None }));
+        let say = |store: &mut Store, i: usize| store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: format!("line {i}"), thinking: false, id: None, ..Default::default() }));
         say(&mut store, 0);
         shell.open_aimed(&mut ui, "a".into());
         (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+1".into())], &store, true)));
@@ -3969,7 +3969,7 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
-        (0..12).for_each(|i| store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: format!("line {i}"), thinking: false, id: None })));
+        (0..12).for_each(|i| store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: format!("line {i}"), thinking: false, id: None, ..Default::default() })));
         shell.open_aimed(&mut ui, "a".into());
         (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+1".into())], &store, true)));
         let was = shell.top().rect;
@@ -3998,7 +3998,7 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
-        (0..12).for_each(|i| store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: format!("line {i}"), thinking: false, id: None })));
+        (0..12).for_each(|i| store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: format!("line {i}"), thinking: false, id: None, ..Default::default() })));
         shell.open_aimed(&mut ui, "a".into());
         let mut drag = |at: Vec2, pressed: bool, down: bool| {
             (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(at), pressed, down);

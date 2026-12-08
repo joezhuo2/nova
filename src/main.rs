@@ -333,7 +333,7 @@ impl State {
     }
 
     fn said(&mut self, id: &str, text: &str, uuid: Option<String>) {
-        self.store.apply(id, AgentEvent::Text(Message { user: true, text: text.into(), thinking: false, id: uuid }));
+        self.store.apply(id, AgentEvent::Text(Message { user: true, text: text.into(), thinking: false, id: uuid, ..Default::default() }));
         self.store.apply(id, AgentEvent::Status(Status::Working));
         self.scene.sync(&self.store);
     }
@@ -823,7 +823,7 @@ impl State {
                     }
                     Some((agent, name, args)) => {
                         let text = agents::slash::note(&name, &args, reply);
-                        self.store.apply(&agent, AgentEvent::Text(Message { user: false, text, thinking: false, id: None }));
+                        self.store.apply(&agent, AgentEvent::Text(Message { user: false, text, thinking: false, id: None, ..Default::default() }));
                     }
                     None => {}
                 }

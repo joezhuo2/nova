@@ -80,7 +80,7 @@ impl Driver {
         let in_place = launch.resume.clone().filter(|_| !launch.fork);
         let id = in_place.clone().unwrap_or_else(uuid);
         let mut cmd = Command::new("claude");
-        cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events"]);
+        cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--include-partial-messages"]);
         cmd.args(["--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
         if in_place.is_none() {
             cmd.args(["--session-id", &id]);

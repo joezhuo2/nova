@@ -78,12 +78,14 @@ pub struct Step {
     pub arg: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Message {
     pub user: bool,
     pub text: String,
     pub thinking: bool,
     pub id: Option<String>,
+    pub at: u64,
+    pub live: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -143,6 +145,8 @@ pub enum AgentEvent {
     Message { id: String, context: u64, output: u64 },
     Step(Step),
     Text(Message),
+    Delta(String),
+    Failed(String),
     Todos(Vec<Todo>),
     Tasks(Vec<Task>),
     Limited(Option<u64>),
@@ -184,6 +188,7 @@ pub struct Agent {
     pub limited_until: Option<u64>,
     pub retry: Option<(u32, u32, u64, String)>,
     pub pending_permission: Option<Permission>,
+    pub error: Option<String>,
     last_message: String,
 }
 
@@ -215,6 +220,7 @@ impl Agent {
             limited_until: None,
             retry: None,
             pending_permission: None,
+            error: None,
             last_message: String::new(),
         }
     }
@@ -232,6 +238,16 @@ impl Agent {
     pub fn fade(&self, now: SystemTime) -> f32 {
         let age = self.ended.map_or(Duration::ZERO, |e| now.duration_since(e).unwrap_or_default());
         (1.0 - age.as_secs_f32() / fade_time().as_secs_f32()).max(0.0)
+    }
+
+    fn say(&mut self, mut m: Message) {
+        if m.at == 0 {
+            m.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        }
+        if self.messages.len() == MESSAGES {
+            self.messages.pop_front();
+        }
+        self.messages.push_back(m);
     }
 
     fn set_status(&mut self, status: Status) {
@@ -268,15 +284,23 @@ impl Agent {
                 self.steps_total += 1;
             }
             AgentEvent::Text(mut m) => {
-                if self.messages.len() == MESSAGES {
-                    self.messages.pop_front();
-                }
+                let streamed = self.messages.iter_mut().rev().find(|s| s.live).filter(|s| !m.user && !m.thinking && m.text.starts_with(s.text.trim()));
                 if let Some((at, _)) = m.text.char_indices().nth(MESSAGE_CHARS) {
                     m.text.truncate(at);
                     m.text.push('…');
                 }
-                self.messages.push_back(m);
+                match streamed {
+                    Some(s) => *s = Message { at: s.at, ..m },
+                    None => self.say(m),
+                }
             }
+            AgentEvent::Delta(text) => match self.messages.iter_mut().rev().find(|m| m.live) {
+                Some(m) if m.text.len() < MESSAGE_CHARS => m.text.push_str(&text),
+                Some(_) => {}
+                None if text.trim().is_empty() => {}
+                None => self.say(Message { text: text.trim_start().into(), live: true, ..Default::default() }),
+            },
+            AgentEvent::Failed(e) => self.error = Some(e),
             AgentEvent::File { path, added, removed, mut hunks } => {
                 let f = self.files.entry(path.clone()).or_default();
                 f.added += added;
@@ -300,6 +324,7 @@ impl Agent {
             AgentEvent::Limited(until) => self.limited_until = until,
             AgentEvent::Retry { attempt, max, at, error } => self.retry = Some((attempt, max, at, error)),
             AgentEvent::TurnEnd { duration_ms, windows, error } => {
+                self.messages.iter_mut().for_each(|m| m.live = false);
                 self.retry = None;
                 self.duration_ms += duration_ms;
                 if let Some((_, w)) = windows.iter().find(|(m, _)| *m == self.model) {
@@ -324,6 +349,7 @@ impl Agent {
                 }
             }
             AgentEvent::Exited => {
+                self.messages.iter_mut().for_each(|m| m.live = false);
                 self.tasks.clear();
                 let busy = matches!(self.status, Status::Working | Status::NeedsPermission);
                 self.pending_permission = None;
@@ -485,6 +511,29 @@ mod tests {
         store.fork_at("a", "b", 1);
         let b = store.get("b").unwrap();
         assert_eq!((b.messages.len(), b.steps.len(), b.source), (1, 0, Source::Spawned));
+    }
+
+    #[test]
+    fn streamed_text_grows_one_message_until_the_finished_text_takes_its_place() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: ".".into(), model: "m".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Text(Message { user: true, text: "hi".into(), ..Default::default() }));
+        store.apply("a", AgentEvent::Delta("\n\n".into()));
+        store.apply("a", AgentEvent::Delta("Hel".into()));
+        store.apply("a", AgentEvent::Delta("lo **there**".into()));
+        let a = store.get("a").unwrap();
+        assert_eq!((a.messages.len(), a.messages[1].text.as_str(), a.messages[1].live), (2, "Hello **there**", true), "text streams into one message");
+        store.apply("a", AgentEvent::Text(Message { text: "Hello **there**, done".into(), ..Default::default() }));
+        let a = store.get("a").unwrap();
+        assert_eq!((a.messages.len(), a.messages[1].text.as_str(), a.messages[1].live), (2, "Hello **there**, done", false), "the finished text takes its place");
+        store.apply("a", AgentEvent::Delta("cut off".into()));
+        store.apply("a", AgentEvent::Text(Message { text: "**Hook changed** `Bash` before it ran".into(), ..Default::default() }));
+        store.apply("a", AgentEvent::TurnEnd { duration_ms: 0, windows: Vec::new(), error: false });
+        let said: Vec<_> = store.get("a").unwrap().messages.iter().skip(2).map(|m| (m.text.as_str(), m.live)).collect();
+        assert_eq!(said, [("cut off", false), ("**Hook changed** `Bash` before it ran", false)], "a note is not the stream's end, the turn's end is");
+        let line = serde_json::json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "more"}}, "parent_tool_use_id": null});
+        store.apply_line("a", &line);
+        assert_eq!(store.get("a").unwrap().messages.back().map(|m| (m.text.as_str(), m.live)), Some(("more", true)));
     }
 
     fn lines(text: &str) -> impl Iterator<Item = Value> + '_ {
