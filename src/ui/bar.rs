@@ -380,6 +380,14 @@ struct DiffMenu {
     menu: Menu,
 }
 
+fn elicit(p: &Permission, a: &Asked) -> Result<Value, String> {
+    let answer = ask::elicited(p, a)?;
+    if let Some(url) = p.input["url"].as_str().filter(|u| answer["action"] == "accept" && (u.starts_with("https://") || u.starts_with("http://"))) {
+        _ = std::process::Command::new("explorer").arg(url).spawn();
+    }
+    Ok(answer)
+}
+
 fn label(choices: &Choices, id: &str) -> String {
     choices.iter().find(|c| c.1 == id).map_or(id, |c| c.0).to_string()
 }
@@ -905,6 +913,8 @@ impl Shell {
             (Some(p), true) if p.tool == "ExitPlanMode" => return Some(Action::Respond(id, ask::approve(p, "default"))),
             (Some(p), false) if p.tool == "ExitPlanMode" => return Some(Action::Respond(id, ask::deny("Keep planning."))),
             (Some(p), true) if p.tool == "AskUserQuestion" => return ask::answers(p, &self.asked).map(|r| Action::Respond(id, r)),
+            (Some(p), true) if p.tool == "Elicitation" => return elicit(p, &self.asked).ok().map(|r| Action::Respond(id, r)),
+            (Some(p), false) if p.tool == "Elicitation" => return Some(Action::Respond(id, ask::declined())),
             _ => {}
         }
         Some(match (self.edited(p, id, allow), p.and_then(|p| Some((p, p.standing()?))).filter(|_| always)) {
@@ -942,7 +952,15 @@ impl Shell {
                 ui.set_input(other, a.other.get(a.page).map_or("", String::as_str));
                 None
             }
+            Step::Submit if p.tool == "Elicitation" => match elicit(p, a) {
+                Ok(r) => Some(Action::Respond(id.into(), r)),
+                Err(e) => {
+                    (self.notice_ok, self.notice) = (false, Some(e));
+                    None
+                }
+            },
             Step::Submit => ask::answers(p, a).map(|r| Action::Respond(id.into(), r)),
+            Step::Decline => Some(Action::Respond(id.into(), ask::declined())),
         }
     }
 

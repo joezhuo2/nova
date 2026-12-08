@@ -134,6 +134,40 @@ pub fn commands(line: &Value) -> Option<Vec<(String, String)>> {
     Some(named.collect())
 }
 
+fn elicitation(r: &Value) -> Value {
+    let (server, message) = (text(&r["mcp_server_name"]), text(&r["message"]));
+    if let Some(url) = r["url"].as_str() {
+        let options = json!([{"label": "Open the link", "description": url}, {"label": "Decline"}]);
+        return json!({"url": url, "questions": [{"question": message, "header": server, "kind": "confirm", "options": options}]});
+    }
+    let schema = &r["requested_schema"];
+    let required = |name: &str| schema["required"].as_array().is_some_and(|a| a.iter().any(|k| k == name));
+    let names: Vec<String> = match r["property_order"].as_array() {
+        Some(order) => order.iter().filter_map(|k| k.as_str().map(String::from)).collect(),
+        None => schema["properties"].as_object().map_or(Vec::new(), |m| m.keys().cloned().collect()),
+    };
+    let ask = |name: &String| {
+        let p = &schema["properties"][name.as_str()];
+        let kind = p["type"].as_str().unwrap_or("string");
+        let choices = if kind == "array" { &p["items"] } else { p };
+        let label = |v: &Value| v.as_str().map_or(v.to_string(), str::to_string);
+        let options: Vec<Value> = match (choices["enum"].as_array(), choices["oneOf"].as_array().or(choices["anyOf"].as_array())) {
+            (Some(values), _) => values.iter().enumerate().map(|(i, v)| json!({"label": label(v), "description": choices["enumNames"][i].as_str().unwrap_or_default()})).collect(),
+            (None, Some(values)) => values.iter().map(|v| json!({"label": label(&v["const"]), "description": v["title"].as_str().unwrap_or_default()})).collect(),
+            _ if kind == "boolean" => vec![json!({"label": "Yes"}), json!({"label": "No"})],
+            _ => Vec::new(),
+        };
+        let title = p["title"].as_str().unwrap_or(name);
+        let about = p["description"].as_str().map_or(String::new(), |d| format!(": {d}"));
+        json!({"question": format!("{message}\n{title}{about}"), "header": server, "key": name, "kind": kind, "optional": !required(name), "multiSelect": kind == "array", "options": options})
+    };
+    let mut questions: Vec<Value> = names.iter().map(ask).collect();
+    if questions.is_empty() {
+        questions.push(json!({"question": message, "header": server, "kind": "confirm", "options": [{"label": "Accept"}, {"label": "Decline"}]}));
+    }
+    json!({ "questions": questions })
+}
+
 pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
     let own = line["parent_tool_use_id"].as_str().unwrap_or(id);
     let mut out = Vec::new();
@@ -223,6 +257,18 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 input: r["input"].clone(),
                 tool_use: text(&r["tool_use_id"]),
                 suggestions: r["permission_suggestions"].clone(),
+            };
+            emit(own, AgentEvent::Permission(Some(permission)));
+        }
+        ("control_request", _) if line["request"]["subtype"] == "elicitation" => {
+            let r = &line["request"];
+            let permission = Permission {
+                request_id: text(&line["request_id"]),
+                tool: "Elicitation".into(),
+                description: text(&r["message"]),
+                input: elicitation(r),
+                tool_use: String::new(),
+                suggestions: Value::Null,
             };
             emit(own, AgentEvent::Permission(Some(permission)));
         }

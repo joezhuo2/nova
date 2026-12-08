@@ -24,10 +24,37 @@ pub enum Step {
     Next,
     Back,
     Submit,
+    Decline,
 }
 
 pub fn is_card(p: &Permission) -> bool {
-    matches!(p.tool.as_str(), "ExitPlanMode" | "AskUserQuestion")
+    matches!(p.tool.as_str(), "ExitPlanMode" | "AskUserQuestion" | "Elicitation")
+}
+
+pub fn declined() -> Value {
+    json!({"action": "decline"})
+}
+
+pub fn elicited(p: &Permission, a: &Asked) -> Result<Value, String> {
+    let mut content = Map::new();
+    for (i, q) in questions(p).iter().enumerate() {
+        let said = answer(q, a.picks.get(i).map(Vec::as_slice).unwrap_or_default(), a.other.get(i).map_or("", String::as_str));
+        let name = q["question"].as_str().unwrap_or_default().lines().last().unwrap_or_default();
+        let number = || format!("{name} needs a number");
+        let value: Value = match q["kind"].as_str() {
+            _ if said.is_empty() && q["optional"] == true => continue,
+            _ if said.is_empty() => return Err(format!("{name} needs an answer")),
+            Some("confirm") if said == "Decline" => return Ok(declined()),
+            Some("confirm") => continue,
+            Some("boolean") => (said == "Yes").into(),
+            Some("integer") => said.parse::<i64>().map_err(|_| number())?.into(),
+            Some("number") => said.parse::<f64>().map_err(|_| number())?.into(),
+            Some("array") => said.split(", ").collect::<Vec<_>>().into(),
+            _ => said.into(),
+        };
+        content.insert(q["key"].as_str().unwrap_or_default().into(), value);
+    }
+    Ok(if p.input["url"].is_string() { json!({"action": "accept"}) } else { json!({"action": "accept", "content": content}) })
 }
 
 fn questions(p: &Permission) -> &[Value] {
@@ -116,6 +143,9 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, input: usize
     let multi = q["multiSelect"] == true;
     a.picks.resize(qs.len(), Vec::new());
     a.other.resize(qs.len(), String::new());
+    if options.is_empty() && a.picks[a.page].is_empty() {
+        (a.picks[a.page], a.typing) = (vec![0], true);
+    }
     let mut y = area.y;
     let head = format!("Question {} of {} · {}", a.page + 1, qs.len(), q["header"].as_str().unwrap_or_default());
     ui.text(&head, Vec2::new(area.x, y), size, DIM, Font::Text, Some(area));
@@ -157,7 +187,8 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, input: usize
                 ui.input_text(input, field);
             }
             if a.other[a.page].trim().is_empty() {
-                ui.text_in("Other: type your own answer", Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Text, Some(r));
+                let ask = if options.is_empty() { "Type your answer" } else { "Other: type your own answer" };
+                ui.text_in(ask, Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Text, Some(r));
             }
         } else {
             let room = (r.x + r.w - lx - ui.px(8.0)).max(0.0);
@@ -175,10 +206,18 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, input: usize
         ui.access[node].value = Some(if picked { "selected" } else { "not selected" }.into());
     }
     let last = a.page + 1 == qs.len();
-    let ready = !answer(q, &a.picks[a.page], &a.other[a.page]).is_empty();
+    let ready = q["optional"] == true || !answer(q, &a.picks[a.page], &a.other[a.page]).is_empty();
     let (next, go) = button(ui, area.x + area.w, bottom, if last { "Submit" } else { "Next" }, ready, if last { "question:submit" } else { "question:next" });
-    if a.page > 0 && button(ui, next.x - gap, bottom, "Back", false, "question:back").1 {
-        step = Some(Step::Back);
+    let mut left = next.x;
+    if a.page > 0 {
+        let (back, went) = button(ui, left - gap, bottom, "Back", false, "question:back");
+        left = back.x;
+        if went {
+            step = Some(Step::Back);
+        }
+    }
+    if p.tool == "Elicitation" && button(ui, left - gap, bottom, "Decline", false, "question:decline").1 {
+        step = Some(Step::Decline);
     }
     if (go || enter) && ready {
         step = Some(if last { Step::Submit } else { Step::Next });
@@ -202,6 +241,33 @@ mod tests {
         let sent = answers(&p, &a).unwrap();
         assert_eq!(sent["updatedInput"]["answers"], json!({"Which?": "A, C", "Why?": "Speed"}));
         assert_eq!(approve(&p, "acceptEdits")["updatedPermissions"][0]["mode"], "acceptEdits");
+    }
+
+    #[test]
+    fn an_mcp_form_answers_with_typed_values_and_can_be_declined() {
+        let request = json!({"type": "control_request", "request_id": "e1", "request": {"subtype": "elicitation", "mcp_server_name": "deploy", "message": "Where should this deploy?", "mode": "form",
+            "requested_schema": {"type": "object", "required": ["environment", "replicas"], "properties": {
+                "environment": {"type": "string", "title": "Environment", "enum": ["staging", "production"], "enumNames": ["Staging", "Production"]},
+                "replicas": {"type": "integer", "title": "Replicas"},
+                "notify": {"type": "boolean", "title": "Notify the team"},
+                "note": {"type": "string"}}},
+            "property_order": ["environment", "replicas", "notify", "note"]}});
+        let events = crate::agents::parse::parse(&request, "a");
+        let Some((_, crate::agents::AgentEvent::Permission(Some(p)))) = events.into_iter().next() else { panic!("an elicitation becomes a card") };
+        assert!(is_card(&p) && p.request_id == "e1");
+        assert_eq!(p.input["questions"][0]["question"], "Where should this deploy?\nEnvironment");
+        assert_eq!(p.input["questions"][0]["options"][1], json!({"label": "production", "description": "Production"}));
+        let mut a = Asked { picks: vec![vec![0], vec![0], vec![1], vec![0]], other: vec![String::new(), "two".into(), String::new(), String::new()], ..Asked::default() };
+        assert_eq!(elicited(&p, &a), Err("Replicas needs a number".into()));
+        a.other[1] = "2".into();
+        assert_eq!(elicited(&p, &a), Ok(json!({"action": "accept", "content": {"environment": "staging", "replicas": 2, "notify": false}})), "the empty optional note is left out");
+        a.picks[0].clear();
+        assert_eq!(elicited(&p, &a), Err("Environment needs an answer".into()));
+
+        let link = json!({"type": "control_request", "request_id": "e2", "request": {"subtype": "elicitation", "mcp_server_name": "deploy", "message": "Sign in to continue", "mode": "url", "url": "https://example.com/login"}});
+        let Some((_, crate::agents::AgentEvent::Permission(Some(p)))) = crate::agents::parse::parse(&link, "a").into_iter().next() else { panic!() };
+        assert_eq!(elicited(&p, &Asked { picks: vec![vec![0]], ..Asked::default() }), Ok(json!({"action": "accept"})));
+        assert_eq!(elicited(&p, &Asked { picks: vec![vec![1]], ..Asked::default() }), Ok(declined()));
     }
 
     #[test]
