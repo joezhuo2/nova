@@ -911,6 +911,14 @@ impl State {
             }
             Some(Action::Remote(id)) => self.remote(&id),
             Some(Action::Provider(id)) => self.provider(id),
+            Some(Action::RestoreModels) => {
+                self.shell.config.restore_models();
+                self.shell.config.save();
+                self.apply_settings();
+                for p in agents::acp::PROVIDERS.iter().filter(|p| self.shell.config.providers.iter().any(|x| x == p.id)) {
+                    self.discover(p);
+                }
+            }
             Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
             Some(Action::TaskOutput(agent, task)) => self.ask_task(agent, "task_output", task),
             Some(Action::StopTask(agent, task)) => self.ask_task(agent, "stop_task", task),

@@ -34,6 +34,7 @@ pub const CLAUDE_MODELS: [(&str, &str); 4] = [("Fable 5.2", "claude-fable-5-2"),
 pub struct Config {
     pub providers: Vec<String>,
     pub models: Vec<(String, String)>,
+    pub hidden_models: Vec<String>,
     pub model: String,
     pub effort: String,
     pub mode: String,
@@ -68,6 +69,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             providers: Vec::new(),
+            hidden_models: Vec::new(),
             models: CLAUDE_MODELS.iter().map(|m| (m.1.to_string(), m.0.to_string())).collect(),
             model: "claude-fable-5-2".into(),
             effort: "high".into(),
@@ -133,6 +135,7 @@ fn parse(text: &str) -> Config {
     }
     c.account = text_of("account");
     c.providers = t.get("providers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    c.hidden_models = t.get("hidden_models").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     let pair = |m: &Value| Some((m.get(0)?.as_str()?.to_string(), m.get(1)?.as_str()?.to_string()));
     let models: Vec<(String, String)> = t.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(pair).collect();
     if !models.is_empty() {
@@ -151,6 +154,7 @@ fn render(c: &Config) -> String {
     let mut t = Table::new();
     t.insert("model".into(), Value::String(c.model.clone()));
     t.insert("providers".into(), Value::Array(c.providers.iter().cloned().map(Value::String).collect()));
+    t.insert("hidden_models".into(), Value::Array(c.hidden_models.iter().cloned().map(Value::String).collect()));
     let pair = |(id, name): &(String, String)| Value::Array(vec![Value::String(id.clone()), Value::String(name.clone())]);
     t.insert("models".into(), Value::Array(c.models.iter().map(pair).collect()));
     t.insert("effort".into(), Value::String(c.effort.clone()));
@@ -265,7 +269,7 @@ impl Config {
     pub fn add_models(&mut self, ids: &[String]) -> bool {
         let before = self.models.len();
         for id in ids {
-            if let Some((p, bare)) = crate::agents::acp::provider(id).filter(|_| !self.models.iter().any(|m| m.0 == *id)) {
+            if let Some((p, bare)) = crate::agents::acp::provider(id).filter(|_| !self.models.iter().any(|m| m.0 == *id) && !self.hidden_models.contains(id)) {
                 let name = match bare {
                     "" => p.name.to_string(),
                     "auto" => format!("{} Auto", p.name),
@@ -275,6 +279,42 @@ impl Config {
             }
         }
         self.models.len() != before
+    }
+
+    pub fn move_model(&mut self, id: &str, up: bool) {
+        let shown: Vec<String> = self.model_choices().into_iter().map(|m| m.1).collect();
+        let Some(k) = shown.iter().position(|m| m == id) else { return };
+        let Some(other) = (if up { k.checked_sub(1) } else { Some(k + 1) }).and_then(|j| shown.get(j)) else { return };
+        let at = |x: &str| self.models.iter().position(|m| m.0 == x);
+        if let (Some(a), Some(b)) = (at(id), at(other)) {
+            self.models.swap(a, b);
+        }
+    }
+
+    pub fn remove_model(&mut self, id: &str) {
+        if self.model_choices().len() < 2 {
+            return;
+        }
+        self.models.retain(|m| m.0 != id);
+        self.hidden_models.push(id.into());
+        if self.model == id {
+            self.model = self.model_choices().swap_remove(0).1;
+        }
+    }
+
+    pub fn rename_model(&mut self, id: &str, name: &str) {
+        if let Some(m) = self.models.iter_mut().find(|m| m.0 == id) {
+            m.1 = name.into();
+        }
+    }
+
+    pub fn restore_models(&mut self) {
+        self.hidden_models.clear();
+        for (name, id) in CLAUDE_MODELS {
+            if !self.models.iter().any(|m| m.0 == id) {
+                self.models.push((id.into(), name.into()));
+            }
+        }
     }
 
     pub fn model_for(&self, model: &str) -> String {
@@ -350,7 +390,17 @@ mod tests {
         let names: Vec<String> = c.model_choices().into_iter().map(|m| m.0).collect();
         assert_eq!(names[..4], ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]);
         assert_eq!(names[4..], ["Opus 5.5 (Kiro)", "Kiro Auto", "Gemini Auto", "Copilot"]);
+        c.move_model("kiro:auto", true);
+        c.rename_model("kiro:auto", "Kiro picks");
+        c.remove_model("claude-fable-5-2");
+        let names: Vec<String> = c.model_choices().into_iter().map(|m| m.0).collect();
+        assert_eq!(names, ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5", "Kiro picks", "Opus 5.5 (Kiro)", "Gemini Auto", "Copilot"]);
+        assert_eq!(c.model, "claude-opus-5-5", "a removed default hands over to the first model left");
         assert_eq!(parse(&render(&c)), c);
+        c.remove_model("kiro:auto");
+        assert!(!c.add_models(&found), "a removed model stays out when its provider lists it again");
+        c.restore_models();
+        assert!(c.add_models(&found) && c.models.iter().any(|m| m.0 == "claude-fable-5-2"));
     }
 
     #[test]

@@ -186,6 +186,7 @@ pub enum Action {
     Export(String, String),
     Remote(String),
     Provider(&'static str),
+    RestoreModels,
     ChooseFolder,
     AddDir,
     Slash(Option<String>, String, String),
@@ -2848,6 +2849,8 @@ impl Shell {
         if ui.time - self.clis.0 > RECHECK_SECS {
             self.clis = (ui.time, PROVIDERS.each_ref().map(|p| crate::agents::acp::find(p.cmd).is_some()));
         }
+        let (models_at, model_rows) = (accounts_end + PROVIDERS.len(), self.config.model_choices());
+        let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
                 p.adding = None;
@@ -2908,7 +2911,7 @@ impl Shell {
         }
         ui.alpha = alpha;
         let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
-        let sections = [HOTKEYS.len() + 1..launch, launch..items, 0..HOTKEYS.len() + 1, items..accounts_end, accounts_end..accounts_end + PROVIDERS.len()];
+        let sections = [HOTKEYS.len() + 1..launch, launch..items, 0..HOTKEYS.len() + 1, items..accounts_end, accounts_end..models_at + model_rows.len() + 1];
         let rows: Vec<usize> = match searching {
             true => sections.iter().cloned().flatten().filter(|&i| self.setting_words(i, [colors, launch, items]).to_lowercase().contains(&q)).collect(),
             false => sections[self.settings_tab].clone().collect(),
@@ -3063,6 +3066,70 @@ impl Shell {
                     match &mut p.menu {
                         Some(m) if busy => m.2.closing = true,
                         _ => (p.menu, anchored) = (Some((i, anchor, Menu { sel: at, right: true, ..Menu::default() })), true),
+                    }
+                }
+            } else if i >= models_at {
+                let renaming = p.typing == Some(i);
+                if ui.hovered(shown) || renaming {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                if let Some((name, id)) = model_rows.get(i - models_at).cloned() {
+                    if renaming {
+                        let enter = focused && ui.key(NamedKey::Enter);
+                        let h = (size * LINE).round();
+                        let field = Rect::new(label.x, r.y + ((row - h) * 0.5).round(), label.w, h);
+                        if focused {
+                            ui.input_field(p.input, field, size);
+                        } else {
+                            ui.input_text(p.input, field);
+                        }
+                        let typed = ui.inputs[p.input].text();
+                        ui.describe("model-field", Role::TextInput, format!("Name for {name}, Enter saves, Esc cancels"), shown);
+                        ui.access[node].value = Some(typed.clone());
+                        if enter {
+                            if !typed.trim().is_empty() {
+                                self.config.rename_model(&id, typed.trim());
+                                edited = true;
+                            }
+                            p.typing = None;
+                            ui.set_input(p.input, "");
+                        } else if ui.input.pressed && !ui.hovered(shown) {
+                            p.typing = None;
+                            ui.set_input(p.input, "");
+                        }
+                    } else {
+                        ui.text_in(&name, label, size, TEXT, Font::Text, Some(view));
+                        let mut over = None;
+                        for (k, icon, what) in [(3.0, CHEVRON_UP, "Move up"), (2.0, CHEVRON_DOWN, "Move down"), (1.0, CROSS, "Remove from the model list")] {
+                            let zone = Rect::new(label.x + label.w - ui.px(24.0) * k, r.y, ui.px(24.0), row);
+                            let on = ui.hovered(zone);
+                            let w = ui.measure(icon, small, Font::Icon);
+                            ui.text_in(icon, Rect { x: zone.x + (zone.w - w) * 0.5, ..zone }, small, if on { TEXT } else { DIM }, Font::Icon, Some(view));
+                            if on {
+                                over = Some(what);
+                            }
+                        }
+                        ui.hint(shown, over.unwrap_or("Click to rename"));
+                        ui.describe(format!("model:{id}"), Role::Button, format!("{name}, click to rename"), shown);
+                        match over.filter(|_| hit) {
+                            Some("Move up") => self.config.move_model(&id, true),
+                            Some("Move down") => self.config.move_model(&id, false),
+                            Some(_) => self.config.remove_model(&id),
+                            None if picked => {
+                                p.typing = Some(i);
+                                let stored = self.config.models.iter().find(|m| m.0 == id).map_or(name.clone(), |m| m.1.clone());
+                                ui.set_input(p.input, &stored);
+                            }
+                            None => {}
+                        }
+                        edited |= hit && over.is_some();
+                    }
+                } else {
+                    let any = !self.config.hidden_models.is_empty();
+                    ui.text_in("Restore removed models", label, size, if any { TEXT } else { DIM }, Font::Text, Some(view));
+                    ui.describe("models-restore", Role::Button, if any { "Restore removed models" } else { "No models are removed" }, shown);
+                    if picked && any {
+                        action = Some(Action::RestoreModels);
                     }
                 }
             } else if i >= accounts_end {
@@ -3334,6 +3401,10 @@ impl Shell {
                 ui.ring(shown, ui.px(7.0));
             }
         }
+        if edited {
+            self.config.save();
+            set_models(self.config.model_choices());
+        }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         if let Some((c, anchor, mut menu)) = p.menu.take() {
             let items: Vec<String> = STEP_TEXTS.iter().map(|c| c.0.to_string()).collect();
@@ -3475,7 +3546,11 @@ impl Shell {
                 a if a < known => format!("{} {}", self.accounts.1[a].name, self.accounts.1[a].kind),
                 a if a < known + ACCOUNT_ADDS.len() => format!("{} {}", ACCOUNT_ADDS[a - known].0, ACCOUNT_ADDS[a - known].1),
                 a if a == known + ACCOUNT_ADDS.len() => "Open the accounts folder".into(),
-                a => format!("{} provider models", PROVIDERS[a - known - ACCOUNT_ADDS.len() - 1].name),
+                a => match (PROVIDERS.get(a - known - ACCOUNT_ADDS.len() - 1), self.config.model_choices().get((a - known - ACCOUNT_ADDS.len() - 1).saturating_sub(PROVIDERS.len()))) {
+                    (Some(p), _) => format!("{} provider models", p.name),
+                    (None, Some(m)) => format!("{} model", m.0),
+                    _ => "Restore removed models".into(),
+                },
             },
         }
     }
