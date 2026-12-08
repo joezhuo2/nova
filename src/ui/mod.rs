@@ -10,7 +10,7 @@ mod sessions;
 mod syntax;
 
 use glam::Vec2;
-use glyphon::cosmic_text::{Feature, FeatureTag, FontFeatures};
+use glyphon::cosmic_text::{Feature, FeatureTag, FontFeatures, Motion};
 use glyphon::{Attrs,Buffer, Color, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache, TextArea, TextBounds, Weight};
 use input::TextInput;
 use std::collections::HashMap;
@@ -407,12 +407,39 @@ impl Ui {
             self.selection = None;
             self.grid = None;
         }
+        self.selection_keys();
         self.quads.clear();
         self.texts.clear();
         self.hits.clear();
         self.access.clear();
         self.menus.clear();
         (self.origin, self.caret) = (Vec2::ZERO, None);
+    }
+
+    /// Shift with the arrows, Home or End moves the end of a selection made in a label (Ctrl by words); typing hands the keys back to the text field.
+    fn selection_keys(&mut self) {
+        let Some(s) = self.selection.as_mut().filter(|s| !s.dragging) else { return };
+        if self.input.keys.iter().any(|k| matches!(k, Key::Text(_) | Key::Preedit(_))) {
+            return self.selection = None;
+        }
+        let (shift, ctrl) = (self.input.mods.shift_key(), self.input.mods.control_key());
+        let Some(label) = self.cache.get_mut(&s.key).filter(|_| shift) else { return };
+        let fonts = &mut self.fonts;
+        self.input.keys.retain(|k| {
+            let motion = match k {
+                Key::Named(NamedKey::ArrowLeft) => if ctrl { Motion::LeftWord } else { Motion::Left },
+                Key::Named(NamedKey::ArrowRight) => if ctrl { Motion::RightWord } else { Motion::Right },
+                Key::Named(NamedKey::ArrowUp) => Motion::Up,
+                Key::Named(NamedKey::ArrowDown) => Motion::Down,
+                Key::Named(NamedKey::Home) => if ctrl { Motion::BufferStart } else { Motion::Home },
+                Key::Named(NamedKey::End) => if ctrl { Motion::BufferEnd } else { Motion::End },
+                _ => return true,
+            };
+            if let Some((to, _)) = label.buffer.cursor_motion(fonts, s.head, None, motion) {
+                s.head = to;
+            }
+            false
+        });
     }
 
     pub fn describe(&mut self, key: impl Into<String>, role: accesskit::Role, label: impl Into<String>, rect: Rect) {
@@ -1100,6 +1127,20 @@ mod tests {
         draw(&mut ui, 100.0 + extent.x * 0.8, false, true);
         let s = ui.selection.as_ref().unwrap();
         assert_eq!((s.anchor.index, s.head.index), (0, 11), "dragging on from a double click selects by word");
+        ui.input.mods = ModifiersState::SHIFT;
+        draw(&mut ui, 0.0, false, false);
+        let keyed = |ui: &mut Ui, keys: Vec<Key>| {
+            ui.input.keys = keys;
+            draw(ui, 0.0, false, false);
+            ui.selection.as_ref().map(|s| (s.anchor.index, s.head.line, s.head.index))
+        };
+        assert_eq!(keyed(&mut ui, vec![Key::Named(NamedKey::ArrowLeft)]), Some((0, 0, 10)), "Shift+Left pulls the end of the selection back");
+        assert_eq!(keyed(&mut ui, vec![Key::Named(NamedKey::ArrowDown), Key::Named(NamedKey::End)]), Some((0, 1, 11)));
+        assert!(ui.input.keys.is_empty(), "the text field does not get those keys");
+        ui.input.mods |= ModifiersState::CONTROL;
+        assert_eq!(keyed(&mut ui, vec![Key::Named(NamedKey::ArrowLeft)]), Some((0, 1, 7)), "with Ctrl it moves by a word");
+        assert_eq!(keyed(&mut ui, vec![Key::Text("a".into())]), None, "typing lets the selection go");
+        assert_eq!(ui.input.keys.len(), 1, "and the text field gets the letter");
         assert_eq!(word_at("go to src/main.rs now", 8), (6, 9));
     }
 
