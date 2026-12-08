@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.1] - 2026-12-07
+
+- Fixed: an option of a question that is too long for its row ends in … where the card's border cut it off, and resting the cursor on it shows it in full.
+
 ## [0.3.0] - 2026-12-07
 
 - A chat's ⋯ menu has Remote control. Turned on, the chat can be continued from the Claude app or claude.ai/code and its link is copied; the menu copies the link again or turns it off. A permission answered there clears its card in Nova.
