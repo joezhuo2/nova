@@ -3778,15 +3778,17 @@ impl Shell {
             Some(Err(e)) => (None, Some(e.clone())),
             None => (None, None),
         };
-        let choices: [(&str, &[&str], &[(&str, &str)]); 6] = [
+        let styles: Vec<(&str, &str)> = ex.styles.iter().map(|s| (if s == "default" { "Default" } else { s.as_str() }, s.as_str())).collect();
+        let choices: [(&str, &[&str], &[(&str, &str)]); 7] = [
             ("Model", &["model"], CLAUDE_MODELS),
             ("Effort", &["effortLevel"], &EFFORTS[..4]),
             ("Permission mode", &["permissions", "defaultMode"], JSON_MODES),
+            ("Output style", &["outputStyle"], &styles),
             ("Sandbox for commands", &["sandbox", "enabled"], ON_OFF),
             ("Sandboxed commands run without asking", &["sandbox", "autoAllowBashIfSandboxed"], ON_OFF),
             ("Commands may leave the sandbox", &["sandbox", "allowUnsandboxedCommands"], ON_OFF),
         ];
-        let switches = 3..choices.len();
+        let switches = 4..choices.len();
         let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
         let mut lists: Vec<Vec<String>> = doc.as_ref().map_or(Vec::new(), |v| (0..cs::LISTS.len()).map(|k| cs::entries(v, k)).collect());
         if doc.is_some() {
