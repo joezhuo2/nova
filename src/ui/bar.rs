@@ -2231,14 +2231,11 @@ impl Shell {
         ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 33.0 } else { 14.0 }, motion);
         p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / SLOW).clamp(0.0, 1.0);
         p.tab_pos = p.tab_glide.toward(p.tab as f32, motion);
-        let hug = agent.is_some() && p.tab < 3 && p.grow.y == 0.0;
         let tasks = p.tasks && v.store.agents.iter().any(|a| !a.tasks.is_empty());
         let want = if p.settings {
             list
         } else if p.card() && !tasks {
             if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
-        } else if hug {
-            (p.scroll.content + ui.px(22.0)).min(list)
         } else {
             list
         };
@@ -4590,7 +4587,7 @@ mod tests {
     }
 
     #[test]
-    fn a_short_chat_hugs_its_messages_and_grows_as_they_come() {
+    fn an_open_chat_keeps_one_size_on_every_tab() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
@@ -4598,13 +4595,16 @@ mod tests {
         let say = |store: &mut Store, i: usize| store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: format!("line {i}"), thinking: false, id: None, ..Default::default() }));
         say(&mut store, 0);
         shell.open_aimed(&mut ui, "a".into());
-        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+1".into())], &store, true)));
-        let short = shell.top().rect;
+        let mut on = |store: &Store, tab: &str| {
+            (0..60).for_each(|_| drop(frame_with(&mut ui, &mut shell, vec![Key::Shortcut(tab.into())], store, true)));
+            shell.top().rect
+        };
+        let short = on(&store, "Ctrl+1");
+        for tab in ["Ctrl+2", "Ctrl+3", "Ctrl+4"] {
+            assert_eq!(on(&store, tab), short, "{tab}");
+        }
         (1..12).for_each(|i| say(&mut store, i));
-        (0..60).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
-        let long = shell.top().rect;
-        assert!(long.h > short.h + 100.0, "{} grows to {}", short.h, long.h);
-        assert_eq!(long.y + long.h, short.y + short.h, "it grows upward from the message box");
+        assert_eq!(on(&store, "Ctrl+1"), short, "more messages scroll inside the same card");
     }
 
     #[test]
