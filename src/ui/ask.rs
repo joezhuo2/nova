@@ -160,9 +160,14 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, input: usize
                 ui.text_in("Other: type your own answer", Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Text, Some(r));
             }
         } else {
-            let lw = ui.text_in(&label, Rect { x: lx, ..r }, size, TEXT, Font::Text, Some(r));
-            if !about.is_empty() {
-                ui.text_in(about, Rect { x: lx + lw + ui.px(10.0), ..r }, size, DIM, Font::Text, Some(r));
+            let room = (r.x + r.w - lx - ui.px(8.0)).max(0.0);
+            let name = ui.fit(&label, size, Font::Text, room);
+            let lw = ui.text_in(&name, Rect { x: lx, ..r }, size, TEXT, Font::Text, Some(r));
+            let rest = room - lw - ui.px(10.0);
+            let said = if name == label && rest > 0.0 { ui.fit(about, size, Font::Text, rest) } else { String::new() };
+            ui.text_in(&said, Rect { x: lx + lw + ui.px(10.0), ..r }, size, DIM, Font::Text, Some(r));
+            if said != about {
+                ui.hint(r, &if about.is_empty() { label.clone() } else { format!("{label}: {about}") });
             }
         }
         let node = ui.access.len();
@@ -197,5 +202,24 @@ mod tests {
         let sent = answers(&p, &a).unwrap();
         assert_eq!(sent["updatedInput"]["answers"], json!({"Which?": "A, C", "Why?": "Speed"}));
         assert_eq!(approve(&p, "acceptEdits")["updatedPermissions"][0]["mode"], "acceptEdits");
+    }
+
+    #[test]
+    fn an_option_too_long_for_its_row_ends_in_dots_and_shows_in_full_on_hover() {
+        let about = "a description far too long to fit in a narrow card ".repeat(4);
+        let input = json!({"questions": [{"question": "Which?", "header": "Pick", "options": [{"label": "Long", "description": about}, {"label": "B"}]}]});
+        let p = Permission { request_id: "r".into(), tool: "AskUserQuestion".into(), description: String::new(), input, tool_use: String::new() };
+        let mut ui = Ui::new();
+        let field = ui.new_input();
+        let area = Rect::new(20.0, 20.0, 300.0, 300.0);
+        let over = |ui: &mut Ui, key: &str| {
+            ui.input.cursor = ui.access.iter().find(|n| n.key == key).map(|n| Vec2::new(n.rect.x + 5.0, n.rect.y + 5.0));
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+            card(&mut *ui, &p, &mut Asked::default(), area, field, false);
+            ui.hint.take().map(|h| h.1)
+        };
+        over(&mut ui, "");
+        assert_eq!(over(&mut ui, "option:0"), Some(format!("Long: {about}")));
+        assert_eq!(over(&mut ui, "option:1"), None, "a short option needs no tooltip");
     }
 }
