@@ -783,7 +783,7 @@ pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, selected
 }
 
 /// Draws a history tab; returns a user message picked to rewind to, with its button.
-pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32) -> Option<(String, Rect)> {
+pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32, mark: Option<(usize, bool)>) -> Option<(String, Rect)> {
     let size = ui.px(13.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
     ui.fill(card, ui.px(8.0), BUBBLE);
@@ -836,7 +836,11 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
         })
         .collect();
     let mut rewind = None;
-    let mut y = ui.scroll(scroll, view, heights.iter().sum::<f32>() - gap);
+    let total = heights.iter().sum::<f32>() - gap;
+    if let Some((i, true)) = mark {
+        scroll.target = (total - view.h - heights[..i.min(heights.len())].iter().sum::<f32>() + ui.px(8.0)).max(0.0);
+    }
+    let mut y = ui.scroll(scroll, view, total);
     let x = view.x + shift;
     for (i, ((text, color), h)) in rows.iter().zip(heights).enumerate() {
         let wrap = wrap_at(i);
@@ -849,6 +853,9 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
             };
             let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
             ui.describe(format!("row:{i}"), accesskit::Role::ListItem, said, row);
+            if mark.is_some_and(|m| m.0 == i) {
+                ui.fill(Rect { x: card.x, w: card.w, ..row }, 0.0, super::SELECTED);
+            }
             if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && m.at > 0) {
                 ui.hint(row, &format!("{} ago", ago(now.saturating_sub(m.at))));
             }
@@ -1058,7 +1065,7 @@ mod tests {
         let mut open = HashSet::new();
         for (tab, drawn) in [(0, 4), (1, 1), (2, 3)] {
             let (before, quads) = (ui.texts.len(), ui.quads.len());
-            history(&mut ui, store.get("a").unwrap(), tab, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0);
+            history(&mut ui, store.get("a").unwrap(), tab, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
             assert_eq!(ui.texts.len() - before, drawn, "tab {tab}");
             assert_eq!(ui.quads.len() - quads, 1, "one inner card for the whole section");
         }
@@ -1070,13 +1077,13 @@ mod tests {
         let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 400.0, 200.0));
         let mut open = HashSet::new();
         let mut ui = ui_at(Vec2::new(300.0, 18.0), true);
-        history(&mut ui, a, 0, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0);
+        history(&mut ui, a, 0, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
         assert!(open.is_empty(), "a click past the label leaves it closed");
         let button = ui.access.iter().find(|n| n.key == "thinking:0").map(|n| n.rect).expect("the label is a button");
         assert!(button.w < 120.0, "the button hugs the label, so its tip sits above the text");
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(button.x + 4.0, button.y + 4.0)), true);
-        history(&mut ui, a, 0, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0);
+        history(&mut ui, a, 0, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
         assert_eq!(open.len(), 1);
     }
 
@@ -1085,7 +1092,7 @@ mod tests {
         let mut store = agent(vec![AgentEvent::Text(Message { user: true, text: "hi".into(), thinking: false, id: None, ..Default::default() })]);
         store.agents[0].status = Status::Working;
         let mut ui = ui_at(Vec2::ZERO, false);
-        history(&mut ui, store.get("a").unwrap(), 0, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, Rect::new(0.0, 0.0, 400.0, 200.0), 0.0);
+        history(&mut ui, store.get("a").unwrap(), 0, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, Rect::new(0.0, 0.0, 400.0, 200.0), 0.0, None);
         let text_x = ui.texts.iter().map(|t| t.pos.x).fold(f32::MAX, f32::min);
         let orb_right = ui.quads[1..].iter().map(|q| q.rect[0] + q.rect[2]).fold(0.0, f32::max);
         assert!(ui.quads.len() > 1 && orb_right <= text_x, "orb ends at {orb_right}, text starts at {text_x}");
@@ -1096,7 +1103,7 @@ mod tests {
         let store = agent(vec![AgentEvent::Text(Message { user: true, text: "hi".into(), thinking: false, id: Some("u1".into()), ..Default::default() })]);
         let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 400.0, 200.0));
         let mut ui = ui_at(Vec2::new(40.0, 18.0), false);
-        let draw = |ui: &mut Ui| history(ui, a, 0, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0);
+        let draw = |ui: &mut Ui| history(ui, a, 0, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0, None);
         for _ in 0..30 {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
             draw(&mut ui);
@@ -1113,7 +1120,7 @@ mod tests {
         let view = Rect::new(0.0, 0.0, 400.0, 200.0);
         let hint = |store: &Store, cursor| {
             let mut ui = ui_at(cursor, false);
-            history(&mut ui, store.get("a").unwrap(), 0, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0);
+            history(&mut ui, store.get("a").unwrap(), 0, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0, None);
             ui.hint.take().map(|h| h.1)
         };
         assert_eq!(hint(&store, Vec2::new(40.0, 18.0)).as_deref(), Some("3m ago"));

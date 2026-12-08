@@ -697,6 +697,46 @@ fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&
     Some(Some(picked.to_string()))
 }
 
+/// The find bar of a chat; returns the message to mark and whether to scroll to it.
+fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> Option<(usize, bool)> {
+    let (size, pad, row) = (ui.px(12.5), ui.px(8.0), bar.h);
+    let close = Rect::new(bar.x + bar.w - row, bar.y, row, row);
+    if ui.key(NamedKey::Escape) || ui.button(close) {
+        p.finding = false;
+        return None;
+    }
+    let older = if ui.input.mods.shift_key() { -1 } else { 1 };
+    let step = if ui.key(NamedKey::Enter) { older } else { ui.key(NamedKey::ArrowUp) as i32 - ui.key(NamedKey::ArrowDown) as i32 };
+    let before = ui.inputs[input].text();
+    ui.fill(bar, ui.px(7.0), HOVER);
+    let iw = ui.text_in(FIND, Rect { x: bar.x + pad, ..bar }, size, DIM, Font::Icon, Some(bar));
+    let line = (size * LINE).round();
+    let field = Rect::new(bar.x + pad * 2.0 + iw, bar.y + ((row - line) * 0.5).round(), bar.w - pad * 3.0 - iw - row - ui.px(90.0), line);
+    ui.input_field(input, field, size);
+    let typed = ui.inputs[input].text();
+    let query = typed.trim().to_lowercase();
+    if typed.is_empty() {
+        ui.text_in("Search this chat", Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Text, Some(bar));
+    }
+    let found: Vec<usize> = a.messages.iter().enumerate().rev().filter(|(_, m)| !query.is_empty() && !m.thinking && m.text.to_lowercase().contains(&query)).map(|m| m.0).collect();
+    p.find_sel = if typed == before { (p.find_sel as i32 + step).rem_euclid(found.len().max(1) as i32) as usize } else { 0 };
+    let count = match (query.is_empty(), found.len()) {
+        (true, _) => String::new(),
+        (false, 0) => "No matches".into(),
+        (false, n) => format!("{} of {n}", p.find_sel + 1),
+    };
+    let cw = ui.measure(&count, size, Font::Text);
+    ui.text_in(&count, Rect { x: close.x - cw - pad * 0.5, ..bar }, size, DIM, Font::Text, Some(bar));
+    let w = ui.measure(CROSS, size, Font::Icon);
+    ui.text_in(CROSS, Rect { x: (close.x + (row - w) * 0.5).round(), ..close }, size, DIM, Font::Icon, Some(bar));
+    ui.hint(close, "Close the search (Esc)");
+    ui.describe("find-close", Role::Button, "Close the search", close);
+    let node = ui.access.len();
+    ui.describe("find-field", Role::SearchInput, "Search this chat, Enter for the match before, Shift+Enter for the one after", Rect { w: bar.w - row, ..bar });
+    ui.access[node].value = Some(if count.is_empty() { typed.clone() } else { format!("{typed}, {count}") });
+    found.get(p.find_sel).map(|i| (*i, typed != before || step != 0))
+}
+
 /// Pill tabs along the top of `view`; returns a clicked tab other than `at`.
 fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect, key: &str, tips: &[String]) -> Option<usize> {
     let (h, size) = (ui.px(26.0), ui.px(13.0));
@@ -2459,7 +2499,19 @@ impl Shell {
                 } else if p.tab == TERMINAL_TAB {
                     self.terminal(ui, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, &mut p.scroll);
                 } else {
-                    if let Some((at, button)) = inspect::history(ui, a, p.tab, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0)) {
+                    let (find_input, mut view) = (self.find_input, view);
+                    if p.tab == 0 && focused && shortcut(ui, "Ctrl+F") {
+                        (p.finding, p.find_sel) = (true, 0);
+                        ui.set_input(find_input, "");
+                    }
+                    p.finding &= focused;
+                    let mut mark = None;
+                    if p.tab == 0 && p.finding {
+                        let bar = Rect { x: view.x + slide * ui.px(28.0), h: ui.px(28.0), ..view };
+                        mark = find_chat(ui, p, find_input, a, bar);
+                        view = Rect { y: view.y + bar.h + ui.px(6.0), h: (view.h - bar.h - ui.px(6.0)).max(0.0), ..view };
+                    }
+                    if let Some((at, button)) = inspect::history(ui, a, p.tab, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark) {
                         self.rewind_menu = Some((a.id.clone(), at, button, Menu { right: true, ..Menu::default() }));
                     }
                 }
@@ -4535,6 +4587,32 @@ mod tests {
             assert_eq!(from_hsv(to_hsv(rgb)), rgb, "{rgb:06X}");
         }
         assert_eq!((from_hsv([0.0, 1.0, 1.0]), from_hsv([1.0 / 3.0, 1.0, 1.0]), from_hsv([2.0 / 3.0, 1.0, 0.5])), (0xFF0000, 0x00FF00, 0x000080));
+    }
+
+    #[test]
+    fn ctrl_f_searches_the_chat_and_steps_through_the_matches() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        (0..12).for_each(|i| store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: format!("line {i}"), thinking: false, id: None, ..Default::default() })));
+        shell.open_aimed(&mut ui, "a".into());
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+1".into())], &store, true)));
+        let found = |ui: &Ui| ui.access.iter().find(|n| n.key == "find-field").and_then(|n| n.value.clone());
+        assert_eq!(found(&ui), None, "no search bar until it is asked for");
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("LINE 1".into())], &store, true);
+        assert_eq!(found(&ui).as_deref(), Some("LINE 1, 1 of 3"), "case is ignored and the newest match comes first");
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
+        assert_eq!(found(&ui).as_deref(), Some("LINE 1, 3 of 3"));
+        (0..60).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert!(ui.access.iter().any(|n| n.label == "line 1"), "the chat scrolls to the match");
+        assert!(ui.inputs[shell.top().input].text().is_empty(), "typing goes to the search, not the message box");
+        frame_with(&mut ui, &mut shell, vec![Key::Text("x".into())], &store, true);
+        assert_eq!(found(&ui).as_deref(), Some("LINE 1x, No matches"));
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(found(&ui).is_none() && !shell.top().closing, "Esc closes the search and leaves the chat open");
     }
 
     #[test]
