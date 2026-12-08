@@ -253,6 +253,10 @@ fn shell() -> String {
 #[cfg(windows)]
 impl Term {
     pub fn spawn(folder: &Path, cols: usize, rows: usize) -> io::Result<Term> {
+        Term::run(folder, cols, rows, &shell(), &[])
+    }
+
+    pub fn run(folder: &Path, cols: usize, rows: usize, line: &str, env: &[(String, String)]) -> io::Result<Term> {
         use std::os::windows::ffi::OsStrExt;
         use std::os::windows::io::FromRawHandle;
         use std::ptr::{null, null_mut};
@@ -287,12 +291,16 @@ impl Term {
             info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
             info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
             info.lpAttributeList = list;
-            let mut cmd: Vec<u16> = shell().encode_utf16().chain([0]).collect();
+            let mut cmd: Vec<u16> = line.encode_utf16().chain([0]).collect();
             let dir: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+            let kept = std::env::vars_os().filter(|(k, _)| !env.iter().any(|(e, _)| k.eq_ignore_ascii_case(e)));
+            let vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = kept.chain(env.iter().map(|(k, v)| (k.into(), v.into()))).collect();
+            let block: Vec<u16> = vars.iter().flat_map(|(k, v)| k.encode_wide().chain([b'=' as u16]).chain(v.encode_wide()).chain([0])).chain([0]).collect();
+            let (block, flags) = if env.is_empty() { (null(), 0) } else { (block.as_ptr().cast(), CREATE_UNICODE_ENVIRONMENT) };
             let mut proc: PROCESS_INFORMATION = std::mem::zeroed();
             let started = InitializeProcThreadAttributeList(list, 1, 0, &mut size) != 0
                 && UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize, pty as *const _, size_of::<isize>(), null_mut(), null()) != 0
-                && CreateProcessW(null(), cmd.as_mut_ptr(), null(), null(), 0, EXTENDED_STARTUPINFO_PRESENT, null(), if folder.is_dir() { dir.as_ptr() } else { null() }, &info.StartupInfo, &mut proc) != 0;
+                && CreateProcessW(null(), cmd.as_mut_ptr(), null(), null(), 0, EXTENDED_STARTUPINFO_PRESENT | flags, block, if folder.is_dir() { dir.as_ptr() } else { null() }, &info.StartupInfo, &mut proc) != 0;
             let e = io::Error::last_os_error();
             DeleteProcThreadAttributeList(list);
             if !started {
@@ -324,6 +332,16 @@ impl Term {
 
     pub fn alive(&self) -> bool {
         unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(self.process, 0) != 0 }
+    }
+
+    pub fn exit_code(&self) -> Option<u32> {
+        let mut code = 0;
+        (!self.alive() && unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(self.process, &mut code) } != 0).then_some(code)
+    }
+
+    pub fn text(&self) -> String {
+        let s = self.screen.lock().unwrap();
+        s.lines.iter().map(|l| l.iter().map(|c| c.ch).collect::<String>().trim_end().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
     }
 }
 

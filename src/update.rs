@@ -52,7 +52,7 @@ fn newer(release: &str, current: &str) -> Option<State> {
     (numbers(&version) > numbers(current)).then_some(State::Found { version, url })
 }
 
-fn curl(args: &[&str]) -> Option<Vec<u8>> {
+pub fn curl(args: &[&str]) -> Option<Vec<u8>> {
     let exe = PathBuf::from(std::env::var_os("SystemRoot")?).join("System32").join("curl.exe");
     let out = Command::new(exe).args(["-fsSL", "--max-time", "600"]).args(args).creation_flags(NO_WINDOW).output().ok()?;
     out.status.success().then_some(out.stdout)

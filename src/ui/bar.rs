@@ -43,6 +43,20 @@ const ACTIVITY: &str = "\u{E9D9}";
 const CLOCK: &str = "\u{E823}";
 const LOGIN: &str = "\u{E77B}";
 const MORE: &str = "\u{E712}";
+const PLUG: &str = "\u{E71B}";
+const CLAUDE_CONNECTORS: &str = "https://claude.ai/customize/connectors";
+const REGISTRY: &str = "https://registry.modelcontextprotocol.io/v0/servers?limit=20&version=latest&search=";
+/// Remote servers whose URL and add command were checked against their own docs: name, what it reaches, URL, extra flags, a page to open instead of adding.
+const KNOWN: [(&str, &str, &str, &[&str], Option<&str>); 8] = [
+    ("GitHub", "Needs a personal access token: see GitHub's guide", "https://api.githubcopilot.com/mcp", &[], Some("https://github.com/github/github-mcp-server/blob/main/docs/installation-guides/install-claude.md")),
+    ("Slack", "Channels, messages and search", "https://mcp.slack.com/mcp", &["--client-id", "1601185624273.8899143856786", "--callback-port", "3118"], None),
+    ("Notion", "Pages and databases", "https://mcp.notion.com/mcp", &[], None),
+    ("Linear", "Issues, projects and cycles", "https://mcp.linear.app/mcp", &[], None),
+    ("Sentry", "Errors and performance issues", "https://mcp.sentry.dev/mcp", &[], None),
+    ("Gmail", "Turned on at claude.ai", "https://gmailmcp.googleapis.com/mcp/v1", &[], Some(CLAUDE_CONNECTORS)),
+    ("Google Drive", "Turned on at claude.ai", "https://drivemcp.googleapis.com/mcp/v1", &[], Some(CLAUDE_CONNECTORS)),
+    ("Google Calendar", "Turned on at claude.ai", "https://calendarmcp.googleapis.com/mcp/v1", &[], Some(CLAUDE_CONNECTORS)),
+];
 const FIX_CI: &str = "CI is failing on this branch's pull request. Run `gh pr checks`, read the failing logs with `gh run view --log-failed`, fix the cause, check it locally where you can, then commit and push the fix.";
 const COMMIT: &str = "Commit all current changes with a short, clear commit message. Do not push.";
 const NEW_BRANCH: &str = "Create and switch to a new git branch with a short descriptive name for this work, keeping the current changes.";
@@ -241,7 +255,7 @@ pub struct Shell {
     pub repos: crate::agents::git::Repos,
     git_menu: Option<(String, Rect, Menu)>,
     card_menu: Option<(String, Rect, Menu)>,
-    /// The bar's ⋯ menu: Claude settings and Background tasks.
+    /// The bar's ⋯ menu: Claude settings, Background tasks and Connectors.
     more: Option<Menu>,
     /// Every Claude config folder, where transcripts are looked up.
     pub roots: Vec<PathBuf>,
@@ -296,6 +310,18 @@ pub struct Shell {
     removing: Option<(String, f32)>,
     config_dir: Option<PathBuf>,
     prompted: Arc<Mutex<Option<Result<Option<String>, String>>>>,
+    connectors: Arc<Mutex<Connectors>>,
+}
+
+/// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
+#[derive(Default)]
+struct Connectors {
+    folder: Option<PathBuf>,
+    servers: Option<Result<Vec<crate::agents::settings::Server>, String>>,
+    busy: HashMap<String, &'static str>,
+    failed: HashMap<String, String>,
+    found: Option<Result<Vec<crate::agents::settings::Found>, String>>,
+    searching: bool,
 }
 
 struct Review {
@@ -331,7 +357,6 @@ type Catalog = Arc<Vec<(String, String, String)>>;
 #[derive(Clone, Default)]
 struct Extras {
     styles: Vec<String>,
-    servers: Vec<(String, String)>,
     plugins: Vec<String>,
     agents: Vec<crate::agents::settings::Subagent>,
 }
@@ -367,6 +392,7 @@ struct Panel {
     comment_on: Option<(String, u32, char)>,
     tasks: bool,
     schedules: bool,
+    connectors: bool,
     task: Option<(String, String)>,
     diff_file: Option<String>,
     tree_scroll: Scroll,
@@ -390,7 +416,7 @@ struct Panel {
 
 impl Panel {
     fn card(&self) -> bool {
-        self.settings || self.tasks || self.schedules || self.claude
+        self.settings || self.tasks || self.schedules || self.claude || self.connectors
     }
 }
 
@@ -806,6 +832,33 @@ fn choice_chip(ui: &mut Ui, value: &str, label: Rect, r: Rect, view: Rect) -> Re
     key
 }
 
+fn word_chip(ui: &mut Ui, word: &str, right: f32, r: Rect, view: Rect) -> Rect {
+    let small = ui.px(12.0);
+    let w = ui.measure(word, small, Font::Text) + ui.px(18.0);
+    let key = Rect::new(right - w, r.y + ui.px(5.0), w, r.h - ui.px(10.0));
+    ui.fill(key.intersect(&view), ui.px(6.0), if ui.hovered(key) { FROST } else { super::KEY });
+    ui.text_in(word, Rect { x: key.x + ui.px(9.0), ..key }, small, TEXT, Font::Text, Some(view));
+    key
+}
+
+fn connector_field(ui: &mut Ui, input: usize, (area, r, view): (Rect, Rect, Rect), focused: bool, ghost: &str, (key, what): (&str, &str)) {
+    let size = ui.px(13.0);
+    let h = (size * LINE).round();
+    let field = Rect::new(area.x, r.y + ((r.h - h) * 0.5).round(), area.w, h);
+    let text = ui.inputs[input].text();
+    if text.is_empty() {
+        ui.text_in(ghost, Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Text, Some(view));
+    }
+    ui.describe(key, Role::TextInput, what, r.intersect(&view));
+    let node = ui.access.len() - 1;
+    ui.access[node].value = Some(text);
+    if focused {
+        ui.input_field(input, field, size);
+    } else {
+        ui.input_text(input, field);
+    }
+}
+
 fn stoppable(v: &View, a: &Agent) -> bool {
     let mut root = a;
     while let Some(p) = root.parent.as_deref().and_then(|p| v.store.get(p)) {
@@ -885,6 +938,7 @@ impl Shell {
             catalog_asked: false,
             config_dir: None,
             prompted: Arc::default(),
+            connectors: Arc::default(),
         }
     }
 
@@ -945,7 +999,7 @@ impl Shell {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
-        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.claude && p.claude && p.folder == new.folder);
+        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.claude && p.claude && p.folder == new.folder);
         match self.panels.iter().position(same) {
             Some(i) => {
                 let top = self.panels.remove(i);
@@ -1074,6 +1128,100 @@ impl Shell {
         } else {
             self.focus_on(ui, "", Panel { schedules: true, ..Panel::default() });
         }
+    }
+
+    pub fn toggle_connectors(&mut self, ui: &mut Ui, folder: Option<PathBuf>) {
+        if let Some(p) = self.panels.last_mut().filter(|p| p.connectors && self.open) {
+            (p.closing, self.open) = (true, false);
+            return;
+        }
+        self.focus_on(ui, "", Panel { connectors: true, ..Panel::default() });
+        if let Some(p) = self.panels.last_mut() {
+            p.folder = folder.clone();
+        }
+        let demo = self.repos.demo.is_some();
+        {
+            let mut c = self.connectors.lock().unwrap_or_else(|e| e.into_inner());
+            if c.folder != folder || demo {
+                (c.folder, c.servers, c.failed) = (folder.clone(), demo.then(|| Ok(crate::agents::demo::servers())), HashMap::new());
+            }
+        }
+        self.mcp_job(folder, None, |_| Ok(()));
+    }
+
+    /// Runs `job` with the agent environment on a thread, then lists the servers again; `task` is the row's name, what it shows meanwhile and the notice once done.
+    fn mcp_job(&mut self, folder: Option<PathBuf>, task: Option<(String, &'static str, String)>, job: impl FnOnce(&[(String, String)]) -> Result<(), String> + Send + 'static) {
+        if self.repos.demo.is_some() {
+            if task.is_some() {
+                (self.notice_ok, self.notice) = (true, Some("The demo changes nothing".into()));
+            }
+            return;
+        }
+        let (hub, ran, env) = (self.connectors.clone(), self.ran.clone(), self.config.agent_env());
+        if let Some((name, doing, _)) = &task {
+            hub.lock().unwrap_or_else(|e| e.into_inner()).busy.insert(name.clone(), doing);
+        }
+        std::thread::spawn(move || {
+            use crate::agents::{settings, slash};
+            let done = job(&env);
+            let user = env.iter().rev().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| PathBuf::from(v));
+            let listed = slash::cli(&["mcp".into(), "list".into()], folder.as_deref(), &env).map(|out| settings::mcp_list(&out, folder.as_deref(), user.as_deref()));
+            let mut c = hub.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((name, _, said)) = task {
+                c.busy.remove(&name);
+                match &done {
+                    Ok(()) => c.failed.remove(&name),
+                    Err(e) => c.failed.insert(name, e.clone()),
+                };
+                ran.lock().unwrap_or_else(|e| e.into_inner()).push(done.map(|()| said));
+            }
+            if c.folder == folder {
+                c.servers = Some(listed);
+            }
+        });
+    }
+
+    /// Signs in to an MCP server with no console window; the browser opens and the row shows the outcome.
+    pub fn mcp_login(&mut self, name: &str, folder: Option<PathBuf>) {
+        let (server, here) = (name.to_string(), folder.clone());
+        (self.notice_ok, self.notice) = (true, Some(format!("Signing in to {name} in your browser…")));
+        self.mcp_job(folder, Some((name.into(), "Signing in…", format!("Signed in to {name}"))), move |env| crate::agents::slash::mcp_login(&server, here.as_deref(), env));
+    }
+
+    fn mcp_toggle(&mut self, name: &str, on: bool, folder: Option<PathBuf>) {
+        let (server, here) = (name.to_string(), folder.clone());
+        let said = format!("Turned {name} {} in this folder", if on { "on" } else { "off" });
+        self.mcp_job(folder, Some((name.into(), if on { "Turning on…" } else { "Turning off…" }, said)), move |env| {
+            let ask = serde_json::json!({"subtype": "mcp_toggle", "serverName": server, "enabled": on});
+            let reply = crate::agents::driver::fresh(here.as_deref(), env, &crate::agents::driver::uuid(), &[serde_json::json!({"subtype": "initialize"}), ask]).ok_or("claude did not answer")?;
+            // turning on reconnects it, and a server that wants a sign-in reports that as an error although it was turned on
+            match reply["response"]["error"].as_str().filter(|e| reply["response"]["subtype"] == "error" && !e.starts_with("Server status")) {
+                Some(e) => Err(e.to_string()),
+                None => Ok(()),
+            }
+        });
+    }
+
+    fn mcp_cli(&mut self, name: &str, args: Vec<String>, doing: &'static str, said: String, folder: Option<PathBuf>) {
+        let here = folder.clone();
+        self.mcp_job(folder, Some((name.into(), doing, said)), move |env| crate::agents::slash::cli(&args, here.as_deref(), env).map(drop));
+    }
+
+    fn registry_search(&mut self, query: &str) {
+        let hub = self.connectors.clone();
+        if self.repos.demo.is_some() {
+            hub.lock().unwrap_or_else(|e| e.into_inner()).found = Some(Err("The demo searches nothing".into()));
+            return;
+        }
+        let q: String = query.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        hub.lock().unwrap_or_else(|e| e.into_inner()).searching = true;
+        std::thread::spawn(move || {
+            let url = format!("{REGISTRY}{q}");
+            let got = crate::update::curl(&["--max-time", "20", "-H", "User-Agent: nova", &url]).ok_or("Could not reach the MCP registry".to_string());
+            let found = got.and_then(|b| crate::agents::settings::registry(&String::from_utf8_lossy(&b)));
+            let mut c = hub.lock().unwrap_or_else(|e| e.into_inner());
+            (c.found, c.searching) = (Some(found), false);
+        });
     }
 
     fn raise(&mut self, c: Vec2, dismiss: bool) {
@@ -1717,6 +1865,346 @@ impl Shell {
         }
     }
 
+    fn connectors_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
+        use crate::agents::settings::{self as cs, LEVELS, SCOPES};
+        #[derive(Clone, Copy, PartialEq)]
+        enum Line {
+            Note,
+            Server(usize),
+            Head(usize),
+            Hand,
+            Known(usize),
+            Search,
+            Searched,
+            Found(usize),
+            Url(usize),
+        }
+        const HEADS: [&str; 2] = ["Add by hand", "Browse"];
+        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
+        ui.fill(area, ui.px(8.0), super::BUBBLE);
+        let pad = ui.px(8.0);
+        let view = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
+        let demo = self.repos.demo.is_some();
+        let (servers, busy, failed, found, searching) = {
+            let c = self.connectors.lock().unwrap_or_else(|e| e.into_inner());
+            (c.servers.clone(), c.busy.clone(), c.failed.clone(), c.found.clone(), c.searching)
+        };
+        let list: Vec<cs::Server> = servers.as_ref().and_then(|s| s.as_ref().ok()).cloned().unwrap_or_default();
+        let note = match &servers {
+            None => Some(("Loading…".to_string(), DIM)),
+            Some(Err(e)) => Some((format!("Could not list the servers: {e}"), RED)),
+            Some(Ok(v)) if v.is_empty() => Some(("No MCP servers yet".to_string(), DIM)),
+            _ => None,
+        };
+        let local = |k: usize| KNOWN[k].0.to_lowercase().replace(' ', "-");
+        let has = |k: usize| list.iter().any(|s| s.target.trim_end_matches('/') == KNOWN[k].2 || s.name == local(k) || s.name == format!("claude.ai {}", KNOWN[k].0));
+        let results: Vec<cs::Found> = found.as_ref().and_then(|f| f.as_ref().ok()).cloned().unwrap_or_default();
+        let searched = match &found {
+            _ if searching => Some(("Searching the registry…".to_string(), DIM)),
+            Some(Err(e)) => Some((e.clone(), RED)),
+            Some(Ok(v)) if v.is_empty() => Some(("The registry found nothing".to_string(), DIM)),
+            _ => None,
+        };
+        let levels = if p.folder.is_some() { LEVELS.len() } else { 1 };
+        p.tab = p.tab.min(levels - 1);
+        let scope = SCOPES[p.tab];
+        let mut lines: Vec<Line> = note.iter().map(|_| Line::Note).chain((0..list.len()).map(Line::Server)).collect();
+        lines.extend([Line::Head(0), Line::Hand, Line::Head(1)]);
+        lines.extend((0..KNOWN.len()).filter(|&k| !has(k)).map(Line::Known));
+        lines.push(Line::Search);
+        lines.extend(searched.iter().map(|_| Line::Searched));
+        lines.extend((0..results.len()).flat_map(|i| [Line::Found(i), Line::Url(i)]));
+        let usable = |l: &Line| matches!(l, Line::Server(_) | Line::Hand | Line::Known(_) | Line::Search | Line::Found(_));
+        let keyed = focused && p.adding.is_none();
+        let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+        if step != 0 {
+            let mut i = p.row.filter(|r| *r < lines.len()).map_or(if step > 0 { -1 } else { lines.len() as i32 }, |r| r as i32);
+            while (0..lines.len() as i32).contains(&(i + step)) {
+                i += step;
+                if usable(&lines[i as usize]) {
+                    p.row = Some(i as usize);
+                    let top = i as f32 * row;
+                    p.scroll.target = p.scroll.target.clamp(top + row - view.h, top);
+                    break;
+                }
+            }
+        }
+        let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
+        let activate = keyed && (space || ui.key(NamedKey::Enter));
+        let delete = keyed && ui.key(NamedKey::Delete);
+        if let Some(code) = p.adding.filter(|_| focused) {
+            if ui.key(NamedKey::Escape) {
+                p.adding = None;
+            } else if ui.key(NamedKey::Enter) {
+                let text = ui.inputs[p.input].text().trim().to_string();
+                match code {
+                    _ if text.is_empty() => p.adding = None,
+                    1 => {
+                        self.registry_search(&text);
+                        (p.search, p.adding) = (text, None);
+                    }
+                    _ => match cs::mcp_add(&text, scope) {
+                        Ok(args) => {
+                            let name = args[args.iter().position(|a| a == "--").map_or(args.len() - 2, |at| at - 1)].clone();
+                            self.mcp_cli(&name, args, "Adding…", format!("Added {name}: new chats start it"), p.folder.clone());
+                            p.adding = None;
+                            ui.set_input(p.input, "");
+                        }
+                        Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
+                    },
+                }
+            }
+        }
+        let y0 = ui.scroll_top(&mut p.scroll, view, lines.len() as f32 * row);
+        for (i, &line) in lines.iter().enumerate() {
+            let r = Rect::new(view.x, y0 + i as f32 * row, view.w, row);
+            let shown = r.intersect(&view);
+            if shown.h < 1.0 {
+                continue;
+            }
+            let inset = ui.px(8.0);
+            let label = Rect { x: r.x + inset, w: r.w - inset * 2.0, ..r };
+            let typing = match line {
+                Line::Hand => p.adding == Some(0),
+                Line::Search => p.adding == Some(1),
+                _ => false,
+            };
+            let picked = activate && p.row == Some(i);
+            if usable(&line) && (typing || ui.hovered(shown) || (focused && p.row == Some(i))) {
+                ui.fill(shown, ui.px(7.0), HOVER);
+            }
+            match line {
+                Line::Note | Line::Searched => {
+                    let ((said, tone), key) = if line == Line::Note { (note.clone().unwrap_or_default(), "mcp-note") } else { (searched.clone().unwrap_or_default(), "mcp-searched") };
+                    let fitted = ui.fit(&said, size, Font::Text, label.w);
+                    ui.text_in(&fitted, label, size, tone, Font::Text, Some(view));
+                    ui.hint(shown, &said);
+                    ui.describe(key, if tone == RED { Role::Alert } else { Role::Label }, said, shown);
+                }
+                Line::Head(h) => {
+                    ui.text_in(HEADS[h], Rect { y: r.y + ui.px(4.0), ..label }, small, DIM, Font::Text, Some(view));
+                    ui.describe(format!("mcp-head:{h}"), Role::Heading, HEADS[h], shown);
+                }
+                Line::Server(n) => {
+                    let s = &list[n];
+                    let doing = busy.get(&s.name).copied();
+                    let google = s.scope == "claude.ai" && s.target.contains(".googleapis.com/");
+                    let on = s.state != "off";
+                    let asked = format!("mcp:{}", s.name);
+                    let confirm = self.removing.as_ref().is_some_and(|(n, t)| *n == asked && ui.time - t < CONFIRM_SECS);
+                    let right = label.x + label.w - ui.px(26.0);
+                    let kill = s.added().then(|| Rect::new(right, r.y + ui.px(4.0), ui.px(26.0), row - ui.px(8.0)));
+                    let mut right = right;
+                    let track = (doing.is_none() && !s.state.starts_with("waiting")).then(|| {
+                        let (tw, th) = (ui.px(30.0), ui.px(16.0));
+                        right -= tw + ui.px(10.0);
+                        Rect::new(right, r.y + ((row - th) * 0.5).round(), tw, th)
+                    });
+                    let chip = (doing.is_none() && s.state == "needs sign-in").then(|| {
+                        let c = word_chip(ui, if google { "Open claude.ai" } else { "Sign in" }, right - ui.px(10.0), r, view);
+                        right = c.x;
+                        c
+                    });
+                    let text = Rect { w: (right - label.x - ui.px(8.0)).max(0.0), ..label };
+                    let place = if s.scope.is_empty() { String::new() } else { format!(" · {}", s.scope) };
+                    let (said, tone) = match (doing, failed.get(&s.name)) {
+                        (Some(d), _) => (d.to_string(), DIM),
+                        (_, Some(e)) => (e.clone(), RED),
+                        _ if s.state == "needs sign-in" => (format!("{}{place}", s.state), super::AMBER),
+                        _ if s.state.starts_with("failed") => (format!("{}{place}", s.state), RED),
+                        _ => (format!("{}{place}", s.state), DIM),
+                    };
+                    if confirm {
+                        let ask = ui.fit(&format!("Click again to remove {} from the {} config", s.name, s.scope), size, Font::Text, text.w);
+                        ui.text_in(&ask, text, size, RED, Font::Text, Some(view));
+                    } else {
+                        let name = ui.fit(&s.name, size, Font::Text, text.w * 0.55);
+                        let nw = ui.text_in(&name, text, size, if on { TEXT } else { DIM }, Font::Text, Some(view)) + ui.px(10.0);
+                        let rest = ui.fit(&said, small, Font::Text, (text.w - nw).max(0.0));
+                        ui.text_in(&rest, Rect { x: text.x + nw, w: (text.w - nw).max(0.0), ..text }, small, tone, Font::Text, Some(view));
+                    }
+                    ui.hint(Rect { w: (right - shown.x).max(0.0), ..shown }, &format!("{}: {said}", s.target));
+                    ui.describe(asked.clone(), Role::Label, format!("{}, {said}", s.name), shown);
+                    if let Some(c) = chip {
+                        let (tip, label) = if google { ("Gmail, Google Drive and Google Calendar are turned on at claude.ai", format!("Open claude.ai to connect {}", s.name)) } else { ("Opens your browser to sign in; no console window", format!("Sign in to {}", s.name)) };
+                        ui.hint(c, tip);
+                        ui.describe(format!("mcp-login:{}", s.name), Role::Button, label, c);
+                        if ui.clicked(c) || picked {
+                            match google {
+                                true if !demo => _ = std::process::Command::new("explorer").arg(CLAUDE_CONNECTORS).spawn(),
+                                true => {}
+                                false => self.mcp_login(&s.name, p.folder.clone()),
+                            }
+                        }
+                    }
+                    if let Some(t) = track {
+                        if t.intersect(&view) == t {
+                            ui.switch(&format!("switch:mcp:{}", s.name), t, on, super::KEY);
+                        }
+                        let zone = Rect::new(t.x - ui.px(4.0), r.y, t.w + ui.px(8.0), row).intersect(&view);
+                        ui.hint(zone, if on { "Turn it off in this folder" } else { "Turn it on in this folder" });
+                        ui.describe(format!("mcp-switch:{}", s.name), Role::CheckBox, format!("{} on in this folder", s.name), zone);
+                        let node = ui.access.len() - 1;
+                        ui.access[node].value = Some(if on { "on" } else { "off" }.into());
+                        if ui.clicked(zone) || (picked && chip.is_none()) {
+                            self.mcp_toggle(&s.name, !on, p.folder.clone());
+                        }
+                    }
+                    if let Some(k) = kill {
+                        ui.button(k);
+                        let w = ui.measure(CROSS, small, Font::Icon);
+                        ui.text_in(CROSS, Rect { x: k.x + (k.w - w) * 0.5, ..k }, small, if confirm { RED } else { DIM }, Font::Icon, Some(view));
+                        ui.hint(ui.reach(k), &format!("Remove it from the {} config", s.scope));
+                        ui.describe(format!("mcp-remove:{}", s.name), Role::Button, format!("Remove {} ({} scope)", s.name, s.scope), ui.reach(k));
+                        if ui.clicked(ui.reach(k)) || (delete && p.row == Some(i)) {
+                            if confirm {
+                                self.removing = None;
+                                let args = ["mcp", "remove", "--scope", s.scope.as_str(), s.name.as_str()].map(String::from).to_vec();
+                                self.mcp_cli(&s.name, args, "Removing…", format!("Removed {}", s.name), p.folder.clone());
+                            } else {
+                                self.removing = Some((asked, ui.time));
+                            }
+                        }
+                    }
+                }
+                Line::Hand => {
+                    let names = &LEVELS[..levels];
+                    let chip = word_chip(ui, &format!("{} scope", names[p.tab]), label.x + label.w, r, view);
+                    ui.hint(chip, "Where it is saved: User for every folder, Project in this folder's .mcp.json, Local for you in this folder. Click to change");
+                    ui.describe("mcp-scope", Role::Button, format!("{} scope", names[p.tab]), chip);
+                    if ui.clicked(chip) {
+                        p.tab = (p.tab + 1) % levels;
+                    }
+                    let area = Rect { w: (chip.x - label.x - ui.px(8.0)).max(0.0), ..label };
+                    if typing {
+                        let what = "A name, then its URL or the command that starts it. Enter adds it, Esc cancels";
+                        connector_field(ui, p.input, (area, r, view), focused, "name https://example.com/mcp   or   name npx -y package", ("mcp-field", what));
+                        if ui.input.pressed && !ui.hovered(shown) {
+                            p.adding = None;
+                        }
+                    } else {
+                        ui.text_in("Add a server by hand…", area, size, TEXT, Font::Text, Some(view));
+                        ui.hint(Rect { w: area.w, ..shown }, "A name, then its URL or the command that starts it");
+                        ui.describe("mcp-add", Role::Button, "Add a server by hand", Rect { w: area.w, ..shown });
+                        if ui.clicked(Rect { w: area.w, ..shown }) || picked {
+                            (p.adding, p.row) = (Some(0), Some(i));
+                            ui.set_input_in(p.input, "", Font::Mono);
+                        }
+                    }
+                }
+                Line::Known(k) => {
+                    let (name, about, url, extra, page) = KNOWN[k];
+                    let id = local(k);
+                    let doing = busy.get(&id).copied();
+                    let word = match page {
+                        Some(CLAUDE_CONNECTORS) => "Open claude.ai",
+                        Some(_) => "Guide",
+                        None => "Add",
+                    };
+                    let mut right = label.x + label.w;
+                    let chip = match doing {
+                        Some(d) => {
+                            let w = ui.measure(d, small, Font::Text);
+                            ui.text_in(d, Rect { x: right - w, w, ..label }, small, DIM, Font::Text, Some(view));
+                            right -= w;
+                            None
+                        }
+                        None => Some(word_chip(ui, word, right, r, view)),
+                    };
+                    right = chip.map_or(right, |c| c.x);
+                    let text = Rect { w: (right - label.x - ui.px(8.0)).max(0.0), ..label };
+                    let nw = ui.text_in(name, text, size, TEXT, Font::Text, Some(view)) + ui.px(10.0);
+                    let rest = ui.fit(about, small, Font::Text, (text.w - nw).max(0.0));
+                    ui.text_in(&rest, Rect { x: text.x + nw, w: (text.w - nw).max(0.0), ..text }, small, DIM, Font::Text, Some(view));
+                    ui.hint(Rect { w: (right - shown.x).max(0.0), ..shown }, &format!("{about}. {url}"));
+                    ui.describe(format!("mcp-known:{id}"), Role::Label, format!("{name}, {about}"), shown);
+                    if let Some(c) = chip {
+                        let tip = match page {
+                            Some(page) => format!("Opens {page}"),
+                            None => "Adds it for every folder; sign in once it is listed above".to_string(),
+                        };
+                        ui.hint(c, &tip);
+                        ui.describe(format!("mcp-get:{id}"), Role::Button, format!("{word}: {name}"), c);
+                        if ui.clicked(c) || picked {
+                            match page {
+                                Some(page) if !demo => _ = std::process::Command::new("explorer").arg(page).spawn(),
+                                Some(_) => {}
+                                None => {
+                                    let mut args: Vec<String> = ["mcp", "add", "--scope", "user", "--transport", "http"].iter().chain(extra).map(|a| a.to_string()).collect();
+                                    args.extend([id.clone(), url.to_string()]);
+                                    self.mcp_cli(&id, args, "Adding…", format!("Added {name}: sign in to it above"), p.folder.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                Line::Search => {
+                    if typing {
+                        let what = "Search the MCP registry, Enter searches, Esc cancels";
+                        connector_field(ui, p.input, (label, r, view), focused, "Type, then Enter searches registry.modelcontextprotocol.io", ("mcp-search-field", what));
+                        if ui.input.pressed && !ui.hovered(shown) {
+                            p.adding = None;
+                        }
+                    } else {
+                        let said = if p.search.is_empty() { "Search the registry…".to_string() } else { format!("Registry results for “{}”", p.search) };
+                        ui.text_in(FIND, label, small, DIM, Font::Icon, Some(view));
+                        let fitted = ui.fit(&said, size, Font::Text, label.w - ui.px(22.0));
+                        ui.text_in(&fitted, Rect { x: label.x + ui.px(22.0), w: label.w - ui.px(22.0), ..label }, size, TEXT, Font::Text, Some(view));
+                        ui.hint(shown, "Servers from the public MCP registry. Nova adds only remote https servers that need no key");
+                        ui.describe("mcp-search", Role::Button, said, shown);
+                        if ui.clicked(shown) || picked {
+                            (p.adding, p.row) = (Some(1), Some(i));
+                            let query = p.search.clone();
+                            ui.set_input_in(p.input, &query, Font::Text);
+                        }
+                    }
+                }
+                Line::Found(n) => {
+                    let f = &results[n];
+                    let doing = busy.get(&f.name).copied();
+                    let mut right = label.x + label.w;
+                    let chip = match (doing, &f.url) {
+                        (Some(_), _) | (None, None) => {
+                            let d = doing.unwrap_or("No remote URL");
+                            let w = ui.measure(d, small, Font::Text);
+                            ui.text_in(d, Rect { x: right - w, w, ..label }, small, DIM, Font::Text, Some(view));
+                            right -= w;
+                            None
+                        }
+                        (None, Some(_)) => Some(word_chip(ui, "Add", right, r, view)),
+                    };
+                    right = chip.map_or(right, |c| c.x);
+                    let text = Rect { w: (right - label.x - ui.px(8.0)).max(0.0), ..label };
+                    let name = ui.fit(&f.name, size, Font::Text, text.w * 0.4);
+                    let nw = ui.text_in(&name, text, size, TEXT, Font::Text, Some(view)) + ui.px(10.0);
+                    let rest = ui.fit(&f.about, small, Font::Text, (text.w - nw).max(0.0));
+                    ui.text_in(&rest, Rect { x: text.x + nw, w: (text.w - nw).max(0.0), ..text }, small, DIM, Font::Text, Some(view));
+                    ui.hint(Rect { w: (right - shown.x).max(0.0), ..shown }, &format!("{} in the registry. {}", f.id, f.about));
+                    ui.describe(format!("mcp-found:{n}"), Role::Label, format!("{}, {}", f.name, f.about), shown);
+                    if let (Some(c), Some((url, kind))) = (chip, &f.url) {
+                        ui.hint(c, "Adds it for every folder. Registry entries are not checked by anyone: trust the URL first");
+                        ui.describe(format!("mcp-found-add:{n}"), Role::Button, format!("Add {}", f.name), c);
+                        if ui.clicked(c) || picked {
+                            let args = ["mcp", "add", "--scope", "user", "--transport", kind, f.name.as_str(), url.as_str()].map(String::from).to_vec();
+                            self.mcp_cli(&f.name, args, "Adding…", format!("Added {}: sign in to it above if it asks", f.name), p.folder.clone());
+                        }
+                    }
+                }
+                Line::Url(n) => {
+                    let said = results[n].url.as_ref().map_or("Runs on your computer, so Nova does not add it".to_string(), |u| u.0.clone());
+                    let nested = Rect { x: label.x + ui.px(12.0), w: label.w - ui.px(12.0), ..label };
+                    let fitted = ui.fit(&said, small, Font::Mono, nested.w);
+                    ui.text_in(&fitted, Rect { y: r.y - ui.px(8.0), ..nested }, small, DIM, Font::Mono, Some(view));
+                    ui.describe(format!("mcp-url:{n}"), Role::Label, said, shown);
+                }
+            }
+            if focused && p.row == Some(i) {
+                ui.ring(shown, ui.px(7.0));
+            }
+        }
+        ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
+    }
+
     /// The card header's ⋯ menu: git, fix CI, terminal, Claude settings, remote control and export, each with its hotkey where it has one.
     fn card_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
         let (id, anchor, mut menu) = self.card_menu.take()?;
@@ -2199,7 +2687,7 @@ impl Shell {
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
         ui.text_in(MORE, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
         let tip = match tasks {
-            0 => "More: Claude settings and background tasks".to_string(),
+            0 => "More: Claude settings, background tasks and connectors".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
@@ -2247,14 +2735,16 @@ impl Shell {
                 0 => "None running".to_string(),
                 n => format!("{n} running"),
             };
-            let items = ["Claude settings	settings.json".to_string(), format!("Background tasks	{running} · {}", self.config.key("tasks"))];
+            let items = ["Claude settings	settings.json".to_string(), format!("Background tasks	{running} · {}", self.config.key("tasks")), "Connectors	MCP servers and claude.ai connectors".to_string()];
             match ui.menu(&mut menu, at, true, ui.px(160.0), &items) {
                 Some(picked) => {
                     menu.closing = true;
+                    let folder = target.map(|a| a.folder.clone()).or(self.config.folder.clone());
                     match (picked, self.panels.last_mut().filter(|p| p.claude && self.open)) {
                         (0, Some(p)) => (p.closing, self.open) = (true, false),
-                        (0, None) => self.open_claude(ui, target.map(|a| a.folder.clone()).or(self.config.folder.clone()), false),
-                        _ => self.toggle_tasks(ui),
+                        (0, None) => self.open_claude(ui, folder, false),
+                        (1, _) => self.toggle_tasks(ui),
+                        _ => self.toggle_connectors(ui, folder),
                     }
                 }
                 None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, at)) => menu.closing = true,
@@ -2336,7 +2826,7 @@ impl Shell {
         let want = if p.settings {
             list
         } else if p.card() && !tasks {
-            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
+            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
         } else {
             list
         };
@@ -2688,8 +3178,14 @@ impl Shell {
                 ui.hint(at, &line);
                 ui.describe("statusline", Role::Label, line.clone(), at);
             }
-        } else if p.tasks || p.schedules {
-            let (icon, name, body, key) = if p.tasks { (ACTIVITY, "Background tasks", "tasks", "tasks-title") } else { (CLOCK, "Scheduled prompts", "scheduled prompts", "schedules-title") };
+        } else if p.tasks || p.schedules || p.connectors {
+            let (icon, name, body, key) = match (p.tasks, p.schedules) {
+                (true, _) => (ACTIVITY, "Background tasks", "tasks", "tasks-title"),
+                (_, true) => (CLOCK, "Scheduled prompts", "scheduled prompts", "schedules-title"),
+                _ => (PLUG, "Connectors", "connectors", "connectors-title"),
+            };
+            let place = p.folder.as_ref().filter(|_| p.connectors).and_then(|f| f.file_name()).map(|n| format!("{name} · {}", n.to_string_lossy()));
+            let name = place.as_deref().unwrap_or(name);
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
             let pin = self.header_buttons(ui, p, row, focused, "panel", body);
             ui.text_in(icon, row, small, DIM, Font::Icon, None);
@@ -2697,12 +3193,14 @@ impl Shell {
             ui.text_in(name, title, ui.px(14.0), TEXT, Font::Title, Some(title));
             ui.describe(key, Role::Label, name, title);
             p.handle = Rect { w: pin.x - x, ..row };
-            if focused && ui.key(NamedKey::Tab) {
+            if focused && p.adding.is_none() && ui.key(NamedKey::Tab) {
                 p.expanded = !p.expanded;
             }
             let area = Rect::new(x, row.y + head, inner_w, history - ui.px(6.0));
             if history > 1.0 && p.tasks {
                 action = self.tasks_card(ui, v, p, area);
+            } else if history > 1.0 && p.connectors {
+                self.connectors_card(ui, p, area, focused);
             } else if history > 1.0 {
                 self.schedules_card(ui, p, area);
             }
@@ -3895,18 +4393,16 @@ impl Shell {
             Add(usize),
             Open,
         }
-        const HEADS: [&str; 8] = ["Allow", "Ask first", "Deny", "Environment", "Hooks", "MCP servers", "Plugins", "Subagents"];
-        const ADDS: [&str; 8] = ["Add an allow rule…", "Add an ask rule…", "Add a deny rule…", "Add a variable…", "Add a hook…", "Add an MCP server…", "Install a plugin…", "Add a subagent…"];
-        const EXAMPLES: [&str; 8] =
-            ["Bash(npm test:*)", "Bash(git push:*)", "Read(./secrets/**)", "KEY=value", "PreToolUse Bash = npm run lint", "name https://example.com/mcp", "name@marketplace", "reviewer: reviews a diff for bugs"];
+        const HEADS: [&str; 7] = ["Allow", "Ask first", "Deny", "Environment", "Hooks", "Plugins", "Subagents"];
+        const ADDS: [&str; 7] = ["Add an allow rule…", "Add an ask rule…", "Add a deny rule…", "Add a variable…", "Add a hook…", "Install a plugin…", "Add a subagent…"];
+        const EXAMPLES: [&str; 7] = ["Bash(npm test:*)", "Bash(git push:*)", "Read(./secrets/**)", "KEY=value", "PreToolUse Bash = npm run lint", "name@marketplace", "reviewer: reviews a diff for bugs"];
         const RULE_TIP: &str = "A tool, or a tool with a pattern in brackets";
-        const ADD_TIPS: [&str; 8] = [
+        const ADD_TIPS: [&str; 7] = [
             RULE_TIP,
             RULE_TIP,
             RULE_TIP,
             "Set for every session in this scope",
             "An event, a tool to match if it needs one, then = and the command to run",
-            "A name, then its URL or the command that starts it. Sign in to one with /mcp login NAME",
             "Type to search the marketplaces; Enter installs the first match",
             "A name, a colon, then what it is for",
         ];
@@ -3937,7 +4433,7 @@ impl Shell {
         if p.extras.as_ref().is_none_or(|e| e.0 != path || ((ui.time - e.1 > 2.0 || e.1 < self.ran_at) && !demo)) {
             let (folder, user) = (p.folder.as_deref(), user.as_deref());
             let agents = agents_dir.as_ref().map_or(Vec::new(), |d| cs::subagents(d));
-            let extras = Extras { styles: cs::output_styles(folder, user), servers: cs::mcp_servers(p.tab, folder, user), plugins: cs::plugins(user), agents };
+            let extras = Extras { styles: cs::output_styles(folder, user), plugins: cs::plugins(user), agents };
             p.extras = Some((path.clone(), ui.time, extras));
         }
         let ex = p.extras.as_ref().map(|e| e.2.clone()).unwrap_or_default();
@@ -3960,12 +4456,11 @@ impl Shell {
         let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
         let mut lists: Vec<Vec<String>> = doc.as_ref().map_or(Vec::new(), |v| (0..cs::LISTS.len()).map(|k| cs::entries(v, k)).collect());
         if doc.is_some() {
-            lists.push(ex.servers.iter().map(|(name, about)| format!("{name} = {about}")).collect());
             lists.push(ex.plugins.clone());
             lists.push(ex.agents.iter().map(|a| format!("{}: {}", a.name, a.description)).collect());
         }
         let catalog = self.catalog.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let query = if p.adding == Some(6) { ui.inputs[p.input].text().trim().to_lowercase() } else { String::new() };
+        let query = if p.adding == Some(5) { ui.inputs[p.input].text().trim().to_lowercase() } else { String::new() };
         let found: Vec<(String, String)> = match &catalog {
             Some(all) if !query.is_empty() => all.iter().filter(|c| c.2.contains(&query) && !ex.plugins.contains(&c.0)).take(FOUND).map(|c| (c.0.clone(), c.1.clone())).collect(),
             _ => Vec::new(),
@@ -3976,16 +4471,16 @@ impl Shell {
         }
         if doc.is_some() {
             lines.extend((0..choices.len()).map(Line::Choice));
-            for (k, items) in lists.iter().enumerate().filter(|(k, _)| *k != 7 || agents_dir.is_some()) {
+            for (k, items) in lists.iter().enumerate().filter(|(k, _)| *k != 6 || agents_dir.is_some()) {
                 lines.push(Line::Head(k));
                 for j in 0..items.len() {
                     lines.push(Line::Item(k, j));
-                    if k == 7 && p.sub.as_deref() == Some(ex.agents[j].name.as_str()) {
+                    if k == 6 && p.sub.as_deref() == Some(ex.agents[j].name.as_str()) {
                         lines.extend((0..FIELDS.len() + 2).map(|f| Line::Field(j, f)));
                     }
                 }
                 lines.push(Line::Add(k));
-                if k == 6 && p.adding == Some(6) {
+                if k == 5 && p.adding == Some(5) {
                     lines.extend(if catalog.is_none() { vec![Line::Found(LOADING)] } else { (0..found.len()).map(Line::Found).collect() });
                 }
             }
@@ -4020,16 +4515,11 @@ impl Shell {
                     0..EDITING if text.is_empty() => Ok(false),
                     0..=4 => doc.as_mut().map_or(Ok(false), |v| cs::add(v, code, &text).map(|()| true)),
                     _ if demo => Ok(false),
-                    5 => cs::mcp_add(&text, scope).map(|args| {
-                        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-                        self.run_claude(&args, p.folder.clone(), format!("Added the MCP server {}: new chats start it", text.split_whitespace().next().unwrap_or_default()));
-                        false
-                    }),
-                    6 => {
+                    5 => {
                         self.install_plugin(found.first().map_or(text.as_str(), |f| f.0.as_str()), scope, p.folder.clone());
                         Ok(false)
                     }
-                    7 => agents_dir.as_ref().ok_or("Subagents live in the User and Project scopes".to_string()).and_then(|d| cs::subagent_new(d, &text)).map(|made| {
+                    6 => agents_dir.as_ref().ok_or("Subagents live in the User and Project scopes".to_string()).and_then(|d| cs::subagent_new(d, &text)).map(|made| {
                         p.sub = made.file_stem().map(|n| n.to_string_lossy().into_owned());
                         false
                     }),
@@ -4074,7 +4564,7 @@ impl Shell {
             let node = ui.access.len();
             if typing {
                 let (what, ghost, font, area) = match line {
-                    Line::Add(k) => (ADDS[k].trim_end_matches('…'), EXAMPLES[k], if k <= 5 { Font::Mono } else { Font::Text }, label),
+                    Line::Add(k) => (ADDS[k].trim_end_matches('…'), EXAMPLES[k], if k <= 4 { Font::Mono } else { Font::Text }, label),
                     Line::Field(_, f) => (FIELDS[f].0, FIELDS[f].2, Font::Text, nested),
                     _ => ("", "", Font::Text, label),
                 };
@@ -4133,30 +4623,25 @@ impl Shell {
                 Line::Item(k, j) => {
                     let entry = &lists[k][j];
                     let secret = k == 3 && entry.split_once('=').is_some_and(|(name, _)| SECRET_WORDS.iter().any(|w| name.to_uppercase().contains(w)));
-                    let name = match k {
-                        3 => entry.split('=').next(),
-                        5 => entry.split(" = ").next(),
-                        _ => None,
-                    };
-                    let name = name.unwrap_or(entry).to_string();
+                    let name = entry.split('=').next().filter(|_| k == 3).unwrap_or(entry).to_string();
                     let text = if secret { format!("{name}=••••••") } else { entry.clone() };
                     let asked = format!("{}:{k}:{entry}", path.display());
-                    let confirm = (3..=5).contains(&k) && self.removing.as_ref().is_some_and(|(n, t)| *n == asked && ui.time - t < CONFIRM_SECS);
-                    let font = if k <= 5 { Font::Mono } else { Font::Text };
-                    let state = doc.as_ref().filter(|_| k == 6).and_then(|v| v["enabledPlugins"][entry.as_str()].as_bool());
-                    let open = k == 7 && p.sub.as_deref() == Some(ex.agents[j].name.as_str());
+                    let confirm = (3..=4).contains(&k) && self.removing.as_ref().is_some_and(|(n, t)| *n == asked && ui.time - t < CONFIRM_SECS);
+                    let font = if k <= 4 { Font::Mono } else { Font::Text };
+                    let state = doc.as_ref().filter(|_| k == 5).and_then(|v| v["enabledPlugins"][entry.as_str()].as_bool());
+                    let open = k == 6 && p.sub.as_deref() == Some(ex.agents[j].name.as_str());
                     let (mark, mark_font) = match (k, state) {
-                        (6, Some(true)) => ("On", Font::Text),
-                        (6, Some(false)) => ("Off", Font::Text),
-                        (6, None) => ("Not set", Font::Text),
-                        (7, _) => (if open { CHEVRON_UP } else { CHEVRON_DOWN }, Font::Icon),
+                        (5, Some(true)) => ("On", Font::Text),
+                        (5, Some(false)) => ("Off", Font::Text),
+                        (5, None) => ("Not set", Font::Text),
+                        (6, _) => (if open { CHEVRON_UP } else { CHEVRON_DOWN }, Font::Icon),
                         _ => (CROSS, Font::Icon),
                     };
                     let mw = ui.measure(mark, small, mark_font);
                     let fitted = ui.fit(&text, size, font, label.w - mw - ui.px(12.0));
                     let tip = match k {
-                        6 => "Click to turn it on, off or back to not set in this scope",
-                        7 => "Click to edit",
+                        5 => "Click to turn it on, off or back to not set in this scope",
+                        6 => "Click to edit",
                         _ => "Click to remove",
                     };
                     if confirm {
@@ -4170,15 +4655,14 @@ impl Shell {
                     ui.text_in(mark, Rect { x: label.x + label.w - mw, ..label }, small, tone, mark_font, Some(view));
                     let said = match k {
                         3 => format!("Remove variable {text}"),
-                        5 => format!("Remove MCP server {text}"),
-                        6 => format!("Plugin {text}"),
-                        7 => format!("Subagent {text}"),
+                        5 => format!("Plugin {text}"),
+                        6 => format!("Subagent {text}"),
                         _ => format!("Remove {} {text}", HEADS[k]),
                     };
                     ui.describe(key, Role::Button, said, shown);
-                    ui.access[node].value = if confirm { Some("press again to remove".into()) } else { (k == 6).then(|| mark.to_string()) };
+                    ui.access[node].value = if confirm { Some("press again to remove".into()) } else { (k == 5).then(|| mark.to_string()) };
                     match (k, doc.as_mut().filter(|_| picked)) {
-                        (6, Some(v)) => {
+                        (5, Some(v)) => {
                             let next = match (state, p.tab) {
                                 (Some(true), _) => Some(false),
                                 (Some(false), 1..) => None,
@@ -4187,14 +4671,8 @@ impl Shell {
                             cs::set(v, &["enabledPlugins", entry.as_str()], next.map(Value::Bool));
                             changed = true;
                         }
-                        (7, Some(_)) => p.sub = if open { None } else { Some(ex.agents[j].name.clone()) },
-                        (3..=5, Some(_)) if !confirm => self.removing = Some((asked, ui.time)),
-                        (5, Some(_)) => {
-                            self.removing = None;
-                            if !demo {
-                                self.run_claude(&["mcp", "remove", "--scope", scope, &name], p.folder.clone(), format!("Removed the MCP server {name}"));
-                            }
-                        }
+                        (6, Some(_)) => p.sub = if open { None } else { Some(ex.agents[j].name.clone()) },
+                        (3..=4, Some(_)) if !confirm => self.removing = Some((asked, ui.time)),
                         (_, Some(v)) => {
                             cs::remove(v, k, j);
                             (changed, self.removing) = (true, None);
@@ -4268,8 +4746,8 @@ impl Shell {
                     ui.describe(key, Role::Button, ADDS[k].trim_end_matches('…'), shown);
                     if picked {
                         (p.adding, p.row) = (Some(k), Some(i));
-                        ui.set_input_in(p.input, "", if k <= 5 { Font::Mono } else { Font::Text });
-                        if k == 6 && !demo {
+                        ui.set_input_in(p.input, "", if k <= 4 { Font::Mono } else { Font::Text });
+                        if k == 5 && !demo {
                             self.load_catalog();
                         }
                     }
@@ -5018,6 +5496,39 @@ mod tests {
     }
 
     #[test]
+    fn the_more_menu_opens_connectors_with_each_server_state_and_the_browse_list() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.repos.demo = Some(crate::agents::demo::repo());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:2:Connectors");
+        assert!(shell.top().connectors && shell.prompt_open());
+        settle(&mut ui, &mut shell);
+        let node = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| (a.label.clone(), a.value.clone()));
+        assert!(node(&ui, "mcp:linear").is_some_and(|n| n.0.contains("needs sign-in")) && node(&ui, "mcp-login:linear").is_some());
+        assert_eq!(node(&ui, "mcp-switch:context7").and_then(|n| n.1).as_deref(), Some("off"));
+        assert!(node(&ui, "mcp-remove:docs").is_some() && node(&ui, "mcp-remove:claude.ai Gmail").is_none(), "only servers the user added can be removed");
+        assert!(node(&ui, "mcp-get:notion").is_some() && node(&ui, "mcp-get:gmail").is_none(), "browse skips what is already there");
+        click(&mut ui, &mut shell, "mcp-switch:context7");
+        assert_eq!(shell.notice.as_deref(), Some("The demo changes nothing"), "the switch asks the CLI, which the demo never runs");
+        shell.notice = None;
+        click(&mut ui, &mut shell, "mcp-remove:docs");
+        assert!(shell.removing.as_ref().is_some_and(|r| r.0 == "mcp:docs"), "the first click asks again");
+        click(&mut ui, &mut shell, "mcp-remove:docs");
+        assert_eq!(shell.notice.as_deref(), Some("The demo changes nothing"));
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)])));
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert_eq!(shell.top().adding, Some(1), "the arrows end on the search row and Enter opens it");
+        frame(&mut ui, &mut shell, vec![Key::Text("notion".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        settle(&mut ui, &mut shell);
+        assert!(node(&ui, "mcp-searched").is_some_and(|n| n.0 == "The demo searches nothing"), "the demo never asks the registry");
+    }
+
+    #[test]
     fn the_gear_opens_settings_where_a_row_rebinds_and_a_taken_chord_swaps() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
@@ -5244,6 +5755,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         shell.panels.last_mut().unwrap().scroll.target = 9999.0;
         (0..150).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(!ui.access.iter().any(|n| n.label.contains("MCP")), "MCP servers moved to the Connectors card");
         press(&mut ui, &mut shell, "Add a subagent");
         frame(&mut ui, &mut shell, vec![Key::Text("reviewer: reviews a diff".into())]);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);

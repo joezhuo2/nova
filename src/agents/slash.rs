@@ -78,6 +78,29 @@ pub fn cli(args: &[String], folder: Option<&std::path::Path>, env: &[(String, St
     Err(said.lines().last().unwrap_or("claude did not say why it failed").to_string())
 }
 
+/// `claude mcp login NAME` in a console nobody sees: the CLI wants a terminal, opens the browser and ends on the OAuth callback.
+pub fn mcp_login(name: &str, folder: Option<&std::path::Path>, env: &[(String, String)]) -> Result<(), String> {
+    if !super::settings::mcp_name(name) {
+        return Err(format!("{name} is not a server name"));
+    }
+    let here = folder.unwrap_or(std::path::Path::new(""));
+    let t = crate::term::Term::run(here, 400, 40, &format!("claude mcp login \"{name}\""), env).map_err(|e| format!("Could not start the sign-in: {e}"))?;
+    let start = std::time::Instant::now();
+    while t.alive() && start.elapsed().as_secs() < 600 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    match t.exit_code() {
+        Some(0) => Ok(()),
+        None => Err("The sign-in was not finished within 10 minutes".into()),
+        Some(_) => Err(said(&t.text())),
+    }
+}
+
+fn said(screen: &str) -> String {
+    let why = screen.lines().rev().find_map(|l| l.find("Couldn't").map(|i| l[i..].to_string()));
+    why.or_else(|| screen.lines().last().map(str::to_string)).unwrap_or_else(|| "The sign-in failed".into())
+}
+
 pub fn signed_in(env: &[(String, String)]) -> bool {
     auth_status(env).is_some_and(|s| s["loggedIn"] == true)
 }
@@ -132,7 +155,7 @@ pub fn note(name: &str, args: &str, reply: &Value) -> String {
                     format!("- `{}`: {}{tools}", text(&s["name"]), text(&s["status"]))
                 })
                 .collect();
-            format!("**MCP servers**\n{}\n\n`/mcp enable NAME` or `/mcp disable NAME` turns one on or off and `/mcp login NAME` signs in to one. Add and remove them in the Claude settings card.", rows.join("\n"))
+            format!("**MCP servers**\n{}\n\n`/mcp enable NAME` or `/mcp disable NAME` turns one on or off and `/mcp login NAME` signs in to one. **Connectors** in the bar's ⋯ menu adds, removes, signs in to and switches them all.", rows.join("\n"))
         }
         "permissions" => {
             let rows: Vec<String> = r["state"]["rules"]
@@ -179,5 +202,13 @@ mod tests {
         assert!(context.contains("Messages       ████████████████████████ 5.2k") && !context.contains("Free space"), "{context}");
         let failed = note("status", "", &json!({"subtype": "error", "error": "no session"}));
         assert_eq!(failed, "**/status failed:** no session");
+    }
+
+    #[test]
+    fn a_failed_sign_in_reports_the_line_that_says_why() {
+        let screen = "Starting authentication for \"linear\"…\nWaiting for authorization… (^C to cancel)\nOr paste the redirect URL here: Couldn't complete authentication for \"linear\": Issuer mismatch";
+        assert_eq!(said(screen), "Couldn't complete authentication for \"linear\": Issuer mismatch");
+        assert_eq!(said("Error: unknown server"), "Error: unknown server");
+        assert!(mcp_login("x\" & calc", None, &[]).is_err(), "a name that could break out of its quotes never runs");
     }
 }

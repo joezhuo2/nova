@@ -145,7 +145,8 @@ Get the latest installer from
   turns it on or off for the open chat.
 - Nova answers `/context`, `/status`, `/cost`, `/mcp` and other slash commands
   itself. `/btw` asks a side question while the turn keeps running, `/rename`
-  names the session, and `/mcp login NAME` signs in to an MCP server. A chat also shows the output of your `statusLine` command beside
+  names the session, and `/mcp login NAME` signs in to an MCP server in your
+  browser, with no console window. A chat also shows the output of your `statusLine` command beside
   its stats.
 - Agent messages are drawn from their Markdown: headings, bold, italic, lists,
   tables and inline code. A code block gets its own card with a copy button
@@ -231,9 +232,18 @@ Get the latest installer from
 - The bar's `⋯` menu opens **Claude settings**, which edits
   `settings.json` at user, project and local level: model, effort, permission
   mode, output style, the command sandbox, allow, ask and deny rules,
-  environment variables and hooks. It also adds and removes MCP servers,
-  searches the marketplaces to install plugins and switches them on or off,
-  and creates and edits subagents.
+  environment variables and hooks. It also searches the marketplaces to
+  install plugins and switches them on or off, and creates and edits
+  subagents.
+- **Connectors**, also in the bar's `⋯` menu, lists every MCP server and
+  claude.ai connector the `claude` CLI knows for the open chat's folder, each
+  as connected, needs sign-in, failed or off. Switch one on or off for that
+  folder, remove one you added (its scope shows: user, project or local), and
+  sign in with **Sign in**: your browser opens and no console window appears.
+  Add a server by hand with a name and its URL or command, pick from a short
+  list (Slack, Notion, Linear, Sentry; GitHub links to its token guide; Gmail,
+  Google Drive and Google Calendar open claude.ai, where they are turned on),
+  or search the public MCP registry and add a remote server from it.
 
 ### Usage and tray
 

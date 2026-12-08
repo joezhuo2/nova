@@ -145,3 +145,14 @@ pub fn repo() -> super::git::Repo {
     let pr = super::git::Pr { number: 42, url: "https://github.com/example/demo/pull/42".into(), open: true, ci: Some(super::git::Ci::Failing) };
     super::git::Repo { branch: "feat/rate-limit".into(), main_branch: "main".into(), changed: 3, main_root: None, pr: Some(pr) }
 }
+
+pub fn servers() -> Vec<super::settings::Server> {
+    let row = |name: &str, target: &str, state: &str, scope: &str| super::settings::Server { name: name.into(), target: target.into(), state: state.into(), scope: scope.into() };
+    vec![
+        row("claude.ai Gmail", "https://gmailmcp.googleapis.com/mcp/v1", "connected", "claude.ai"),
+        row("linear", "https://mcp.linear.app/mcp", "needs sign-in", "user"),
+        row("context7", "npx -y @upstash/context7-mcp", "off", "user"),
+        row("docs", "npx -y docs-server", "connected", "project"),
+        row("billing", "https://billing.example.com/mcp", "failed: HTTP 404", "local"),
+    ]
+}

@@ -1111,16 +1111,10 @@ impl State {
             }
             "mcp" if args.starts_with("login") => {
                 let server = args["login".len()..].trim();
-                let plain = |c: char| c.is_alphanumeric() || " .-_:@/".contains(c);
-                if server.is_empty() || !server.chars().all(plain) {
+                if !agents::settings::mcp_name(server) {
                     return notice(&mut self.shell, false, "Name the server: /mcp login NAME".into());
                 }
-                let line = format!("claude mcp login \"{server}\"");
-                let started = std::process::Command::new("cmd").args(["/C", "start", "", "cmd", "/K", &line]).current_dir(&folder).envs(self.shell.config.agent_env()).spawn();
-                match started {
-                    Ok(_) => notice(&mut self.shell, true, format!("Sign in to {server} in the console window that opened")),
-                    Err(e) => notice(&mut self.shell, false, format!("Could not open the sign-in: {e}")),
-                }
+                self.shell.mcp_login(server, Some(folder));
             }
             "export" => match a {
                 Some(a) => self.act(Some(Action::Export(a.id.clone(), a.title.clone()))),

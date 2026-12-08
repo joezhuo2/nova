@@ -26,7 +26,7 @@ pub struct Driver {
     requests: u32,
 }
 
-fn uuid() -> String {
+pub fn uuid() -> String {
     let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
     let (a, b) = (random(), random());
     format!(
@@ -58,24 +58,41 @@ pub fn verdict(permission: &Permission, allow: bool, input: Option<Value>) -> Va
 pub fn probe(folder: PathBuf, on_line: impl Fn(&str, Option<Value>) + Send + 'static) -> String {
     let id = uuid();
     let session = id.clone();
-    std::thread::spawn(move || {
-        let mut cmd = Command::new("claude");
-        cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--session-id", &session]);
-        cmd.args(["--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#]);
-        let spawned = hidden(&mut cmd).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
-        // shortcut: no timeout, a claude that never answers keeps this thread until Nova exits and its job object ends it
-        let answer = spawned.ok().and_then(|mut child| {
-            let request = json!({"type": "control_request", "request_id": "nova-probe", "request": {"subtype": "initialize"}});
-            let sent = child.stdin.take().and_then(|mut stdin| writeln!(stdin, "{request}").ok());
-            let lines = BufReader::new(child.stdout.take()?).lines().map_while(Result::ok);
-            let found = sent.and_then(|()| lines.filter_map(|l| serde_json::from_str::<Value>(&l).ok()).find(|v| v["type"] == "control_response"));
-            let _ = child.kill();
-            let _ = child.wait();
-            found
-        });
-        on_line(&session, answer);
-    });
+    std::thread::spawn(move || on_line(&session, fresh(Some(&folder), &[], &session, &[json!({"subtype": "initialize"})])));
     id
+}
+
+/// Sends `requests` one by one to a claude like the probe's, blocking until the last is answered; for a worker thread.
+pub fn fresh(folder: Option<&std::path::Path>, env: &[(String, String)], session: &str, requests: &[Value]) -> Option<Value> {
+    let mut cmd = Command::new("claude");
+    cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--session-id", session]);
+    cmd.args(["--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#]).envs(env.iter().map(|(k, v)| (k, v)));
+    if let Some(folder) = folder {
+        cmd.current_dir(folder);
+    }
+    let mut child = hidden(&mut cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    // shortcut: no timeout, a claude that never answers keeps this thread until Nova exits and its job object ends it
+    let (mut stdin, out) = (child.stdin.take()?, child.stdout.take()?);
+    let mut lines = BufReader::new(out).lines().map_while(Result::ok);
+    let mut answer = None;
+    for (i, request) in requests.iter().enumerate() {
+        let sent = writeln!(stdin, "{}", json!({"type": "control_request", "request_id": format!("nova-probe-{i}"), "request": request}));
+        answer = sent.ok().and_then(|()| lines.by_ref().filter_map(|l| serde_json::from_str::<Value>(&l).ok()).find(|v| v["type"] == "control_response"));
+        if answer.is_none() {
+            break;
+        }
+    }
+    drop(stdin);
+    // a request that changes settings is saved after its reply, so give claude time to end on its own before it is killed
+    for _ in 0..if requests.len() > 1 { 100 } else { 0 } {
+        if child.try_wait().is_ok_and(|s| s.is_some()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    answer
 }
 
 impl Driver {

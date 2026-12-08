@@ -112,6 +112,9 @@ pub fn mcp_servers(level: usize, folder: Option<&Path>, user: Option<&Path>) -> 
 pub fn mcp_add(text: &str, scope: &str) -> Result<Vec<String>, String> {
     let mut words = text.split_whitespace().map(String::from);
     let (Some(name), Some(target)) = (words.next(), words.next()) else { return Err("Write it as name URL, or name command and its arguments".into()) };
+    if name.starts_with('-') || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+        return Err("A server name takes letters, digits, dots, - and _".into());
+    }
     let mut args: Vec<String> = ["mcp", "add", "--scope", scope].map(String::from).into();
     if target.starts_with("http://") || target.starts_with("https://") {
         args.extend(["--transport".into(), "http".into(), name, target]);
@@ -120,6 +123,86 @@ pub fn mcp_add(text: &str, scope: &str) -> Result<Vec<String>, String> {
         args.extend(words);
     }
     Ok(args)
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Server {
+    pub name: String,
+    pub target: String,
+    pub state: String,
+    pub scope: String,
+}
+
+impl Server {
+    pub fn added(&self) -> bool {
+        SCOPES.contains(&self.scope.as_str())
+    }
+}
+
+/// The servers `claude mcp list` printed, as `name: target - <mark> status`, with the scope each was added in.
+pub fn mcp_list(out: &str, folder: Option<&Path>, user: Option<&Path>) -> Vec<Server> {
+    let scopes: Vec<(usize, Vec<String>)> = [2, 1, 0].into_iter().map(|l| (l, mcp_servers(l, folder, user).into_iter().map(|s| s.0).collect())).collect();
+    out.lines()
+        .filter_map(|line| {
+            let (name, rest) = line.split_once(": ")?;
+            let at = [" - ✔", " - !", " - ✘", " - ⊘", " - ⏸", " - - "].iter().filter_map(|m| rest.find(m)).min()?;
+            let (target, status) = (rest[..at].trim(), rest[at + 3..].trim());
+            let state = match status.chars().next() {
+                Some('✔') => "connected".to_string(),
+                Some('!') => "needs sign-in".to_string(),
+                Some('⊘') => "off".to_string(),
+                Some('⏸') => "waiting for approval: run claude in this folder".to_string(),
+                Some('✘') => status.split_once('—').map_or("failed".to_string(), |(_, why)| format!("failed: {}", why.trim())),
+                _ => status.trim_start_matches(['-', ' ']).split(" (").next().unwrap_or_default().to_lowercase(),
+            };
+            let scope = match name {
+                n if n.starts_with("claude.ai ") => "claude.ai".to_string(),
+                n if n.starts_with("plugin:") => "plugin".to_string(),
+                n => scopes.iter().find(|(_, names)| names.iter().any(|x| x == n)).map_or(String::new(), |(l, _)| SCOPES[*l].to_string()),
+            };
+            Some(Server { name: name.to_string(), target: target.trim_end_matches(" (HTTP)").trim_end_matches(" (SSE)").to_string(), state, scope })
+        })
+        .collect()
+}
+
+pub fn mcp_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_alphanumeric() || " .-_:@/".contains(c))
+}
+
+pub fn https(url: &str) -> bool {
+    url.starts_with("https://") && url.len() <= 500 && url.len() > 8 && !url.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'<>`^|\\{}".contains(c))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    pub url: Option<(String, &'static str)>,
+}
+
+/// Servers from the MCP registry's `GET /v0/servers` reply; each `url` is a remote that needs no key, with its transport.
+pub fn registry(reply: &str) -> Result<Vec<Found>, String> {
+    let v: Value = serde_json::from_str(reply).map_err(|e| format!("The registry sent something unreadable: {e}"))?;
+    let clean = |s: &str, n: usize| s.chars().filter(|c| !c.is_control()).take(n).collect::<String>().trim().to_string();
+    let found = v["servers"].as_array().ok_or("The registry sent no server list")?.iter().filter_map(|e| {
+        let s = &e["server"];
+        let full = s["name"].as_str()?;
+        let (owner, last) = full.rsplit_once('/').unwrap_or(("", full));
+        let short = if last == "mcp" || last == "server" { owner.rsplit('.').next().unwrap_or(last) } else { last };
+        let name: String = short.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).take(40).collect();
+        let remote = s["remotes"].as_array().into_iter().flatten().find_map(|r| {
+            let kind = match r["type"].as_str()? {
+                "streamable-http" => "http",
+                "sse" => "sse",
+                _ => return None,
+            };
+            let url = r["url"].as_str().filter(|u| https(u) && r.get("headers").is_none())?;
+            Some((url.to_string(), kind))
+        });
+        (!name.trim_matches('-').is_empty()).then(|| Found { id: clean(full, 100), name, about: clean(s["description"].as_str().unwrap_or_default(), 200), url: remote })
+    });
+    Ok(found.collect())
 }
 
 pub fn agents_dir(level: usize, folder: Option<&Path>, user: Option<&Path>) -> Option<PathBuf> {
@@ -346,6 +429,46 @@ mod tests {
         assert_eq!(mcp_add("docs https://example.com/mcp", "user").unwrap(), ["mcp", "add", "--scope", "user", "--transport", "http", "docs", "https://example.com/mcp"]);
         assert_eq!(mcp_add("files npx -y files", "local").unwrap(), ["mcp", "add", "--scope", "local", "files", "--", "npx", "-y", "files"]);
         assert!(mcp_add("alone", "user").is_err());
+        assert!(mcp_add("--scope project", "user").is_err(), "a name is never read as a flag");
+    }
+
+    #[test]
+    fn the_mcp_list_output_becomes_servers_with_plain_states_and_scopes() {
+        let dir = std::env::temp_dir().join(format!("nova-mcp-list-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".claude.json"), json!({"mcpServers": {"context7": {"command": "cmd"}}}).to_string()).unwrap();
+        let out = "Checking MCP server health…\n\nclaude.ai Gmail: https://gmailmcp.googleapis.com/mcp/v1 - ✔ Connected\n\
+            context7: cmd /c npx -y @upstash/context7-mcp@latest - ⊘ Disabled for this project (re-enable via /mcp)\n\
+            linear: https://mcp.linear.app/mcp (HTTP) - ! Needs authentication\n\
+            broken: nosuchcmd  - ✘ Failed to connect — CONNECTION_CLOSED: Connection closed\n\
+            plugin:pdf-viewer:pdf: npx -y @modelcontextprotocol/server-pdf --stdio - - Not checked (folder not trusted; run `claude` here)";
+        let servers = mcp_list(out, None, Some(&dir));
+        _ = fs::remove_dir_all(&dir);
+        let rows: Vec<(&str, &str, &str, &str)> = servers.iter().map(|s| (s.name.as_str(), s.target.as_str(), s.state.as_str(), s.scope.as_str())).collect();
+        assert_eq!(rows, [
+            ("claude.ai Gmail", "https://gmailmcp.googleapis.com/mcp/v1", "connected", "claude.ai"),
+            ("context7", "cmd /c npx -y @upstash/context7-mcp@latest", "off", "user"),
+            ("linear", "https://mcp.linear.app/mcp", "needs sign-in", ""),
+            ("broken", "nosuchcmd", "failed: CONNECTION_CLOSED: Connection closed", ""),
+            ("plugin:pdf-viewer:pdf", "npx -y @modelcontextprotocol/server-pdf --stdio", "not checked", "plugin"),
+        ]);
+        assert!(servers[1].added() && !servers[0].added());
+    }
+
+    #[test]
+    fn registry_servers_offer_only_keyless_https_remotes() {
+        let reply = json!({"servers": [
+            {"server": {"name": "com.notion/mcp", "description": "Notion\u{7}", "remotes": [{"type": "streamable-http", "url": "https://mcp.notion.com/mcp"}]}},
+            {"server": {"name": "io.github.someone/files", "description": "Local files", "packages": [{"registryType": "npm"}]}},
+            {"server": {"name": "ai.example/keyed", "remotes": [{"type": "sse", "url": "https://example.com/sse", "headers": [{"name": "X-Key"}]}]}},
+            {"server": {"name": "ai.example/plain", "remotes": [{"type": "sse", "url": "http://example.com/sse"}]}},
+            {"server": {"name": "ai.example/a b;rm", "remotes": [{"type": "streamable-http", "url": "https://example.com/mcp \"x"}]}}
+        ]});
+        let found = registry(&reply.to_string()).unwrap();
+        let rows: Vec<(&str, &str, Option<&str>)> = found.iter().map(|f| (f.name.as_str(), f.about.as_str(), f.url.as_ref().map(|u| u.0.as_str()))).collect();
+        assert_eq!(rows, [("notion", "Notion", Some("https://mcp.notion.com/mcp")), ("files", "Local files", None), ("keyed", "", None), ("plain", "", None), ("a-b-rm", "", None)]);
+        assert_eq!(found[0].url.as_ref().unwrap().1, "http");
+        assert!(registry("<html>").is_err());
     }
 
     #[test]
