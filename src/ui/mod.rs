@@ -7,6 +7,7 @@ pub mod inspect;
 pub mod markdown;
 pub mod render;
 mod sessions;
+mod syntax;
 
 use glam::Vec2;
 use glyphon::cosmic_text::{Feature, FeatureTag, FontFeatures};
@@ -291,7 +292,9 @@ pub struct Ui {
     hint_down: bool,
     pub floor: f32,
     menus: Vec<Rect>,
-    docs: HashMap<TextKey, (std::rc::Rc<Vec<markdown::Piece>>, bool)>,
+    docs: HashMap<TextKey, (std::rc::Rc<(Vec<markdown::Piece>, Vec<String>)>, bool)>,
+    /// The address of a link that was clicked, for the shell to open.
+    pub link: Option<String>,
     copied: Option<(TextKey, f32)>,
     typed_at: f32,
     selection: Option<Selection>,
@@ -374,6 +377,7 @@ impl Ui {
             floor: 0.0,
             menus: Vec::new(),
             docs: HashMap::new(),
+            link: None,
             copied: None,
             typed_at: 0.0,
             selection: None,

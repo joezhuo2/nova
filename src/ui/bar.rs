@@ -1105,6 +1105,9 @@ impl Shell {
             }
         }
         (self.card, self.resize) = (None, Vec2::ZERO);
+        if let Some(url) = ui.link.take().filter(|_| self.repos.demo.is_none()) {
+            _ = std::process::Command::new("explorer").arg(url).spawn();
+        }
         let (keep, gone): (Vec<Panel>, Vec<Panel>) = std::mem::take(&mut self.panels)
             .into_iter()
             .partition(|p| !(p.closing && p.open_t < 0.02) && p.aim.as_deref().is_none_or(|id| v.store.get(id).is_some()));

@@ -715,7 +715,8 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                     if shown.chars().count() > fits {
                         shown = shown.chars().take(fits - 1).chain(['…']).collect();
                     }
-                    ui.text_in(&shown, Rect { x: tx + gap * 1.5, ..cell }, size, if dim { DIM } else { TEXT }, Font::Mono, Some(clip));
+                    let kind = if dim { "" } else { Path::new(files[whose[i]].0).extension().and_then(|x| x.to_str()).unwrap_or_default() };
+                    ui.code_in(&shown, kind, Rect { x: tx + gap * 1.5, ..cell }, size, if dim { DIM } else { TEXT }, clip);
                 }
             }
             Row::Note(text) => {

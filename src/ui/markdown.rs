@@ -1,6 +1,6 @@
-use super::{Cached, DIM, Font, LINE, Rect, TEXT, TextKey, Ui, attrs, extent, input};
+use super::{Cached, DIM, Font, LINE, Rect, Src, TEXT, TextKey, Ui, YOU, attrs, extent, input, syntax};
 use glam::Vec2;
-use glyphon::{Attrs, Buffer, Metrics, Shaping, Weight};
+use glyphon::{Attrs, Buffer, Color, Metrics, Shaping, Weight};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -40,6 +40,8 @@ pub struct Style {
     pub italic: bool,
     pub code: bool,
     pub level: u8,
+    /// One more than the place of its address in the document's links, 0 outside a link.
+    pub link: u16,
 }
 
 #[derive(PartialEq, Debug)]
@@ -50,8 +52,11 @@ pub enum Piece {
 }
 
 impl Style {
-    fn attrs(self, size: f32) -> Attrs<'static> {
+    fn attrs(self, size: f32, tinted: bool) -> Attrs<'static> {
         let mut a = attrs(if self.code { Font::Mono } else { Font::Text });
+        if tinted && self.link > 0 {
+            a = a.color(Color::rgba(YOU[0], YOU[1], YOU[2], YOU[3]));
+        }
         if self.bold {
             a = a.weight(Weight::BOLD);
         }
@@ -72,6 +77,7 @@ struct Builder {
     runs: Vec<(String, Style)>,
     pending: u8,
     table: Option<Vec<Vec<String>>>,
+    links: Vec<String>,
 }
 
 impl Builder {
@@ -105,8 +111,22 @@ impl Builder {
     }
 
     fn flush(&mut self) {
-        if !self.runs.is_empty() {
-            self.out.push(Piece::Text(std::mem::take(&mut self.runs)));
+        let mut runs = Vec::new();
+        for (text, style) in std::mem::take(&mut self.runs) {
+            let mut rest = text.as_str();
+            while style.link == 0 && !style.code {
+                let Some(at) = rest.find("https://").into_iter().chain(rest.find("http://")).min() else { break };
+                let end = rest[at..].find(|c: char| c.is_whitespace() || "<>\"'`)]".contains(c)).map_or(rest.len(), |n| at + n);
+                let url = rest[at..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+                self.links.push(url.into());
+                runs.extend([(rest[..at].to_string(), style), (url.to_string(), Style { link: self.links.len() as u16, ..style })]);
+                rest = &rest[at + url.len()..];
+            }
+            runs.push((rest.to_string(), style));
+        }
+        runs.retain(|r| !r.0.is_empty());
+        if !runs.is_empty() {
+            self.out.push(Piece::Text(runs));
         }
         self.pending = 0;
     }
@@ -152,6 +172,11 @@ fn math_delimiters(src: &str) -> Cow<'_, str> {
 }
 
 pub fn parse(src: &str) -> Vec<Piece> {
+    parse_links(src).0
+}
+
+/// The pieces of a message and the addresses its links point at.
+pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
     let src = math_delimiters(src);
     let mut b = Builder::default();
     let mut style = Style::default();
@@ -201,6 +226,10 @@ pub fn parse(src: &str) -> Vec<Piece> {
                     };
                     style = Style { bold: true, level, ..style };
                 }
+                Tag::Link { dest_url, .. } => {
+                    b.links.push(dest_url.to_string());
+                    style.link = b.links.len() as u16;
+                }
                 Tag::Strong => style.bold = true,
                 Tag::Emphasis => style.italic = true,
                 Tag::BlockQuote(_) => (quotes, style.italic) = (quotes + 1, true),
@@ -234,6 +263,7 @@ pub fn parse(src: &str) -> Vec<Piece> {
                     style = Style { italic: quotes > 0, ..Style::default() };
                     b.end(1);
                 }
+                TagEnd::Link => style.link = 0,
                 TagEnd::Strong => style.bold = style.level > 0,
                 TagEnd::Emphasis => style.italic = quotes > 0,
                 TagEnd::BlockQuote(_) => {
@@ -253,7 +283,7 @@ pub fn parse(src: &str) -> Vec<Piece> {
         }
     }
     b.flush();
-    b.out
+    (b.out, b.links)
 }
 
 /// The text of a message with its markup removed, for one-line previews.
@@ -360,30 +390,83 @@ pub fn latex(src: &str) -> String {
 }
 
 impl Ui {
-    fn doc(&mut self, text: &str) -> (TextKey, Rc<Vec<Piece>>) {
+    fn doc(&mut self, text: &str) -> (TextKey, Rc<(Vec<Piece>, Vec<String>)>) {
         let mut hasher = DefaultHasher::new();
         text.hash(&mut hasher);
         let key = hasher.finish();
-        let d = self.docs.entry(key).or_insert_with(|| (Rc::new(parse(text)), true));
+        let d = self.docs.entry(key).or_insert_with(|| (Rc::new(parse_links(text)), true));
         d.1 = true;
         (key, d.0.clone())
     }
 
     fn rich(&mut self, seed: (TextKey, usize), runs: &[(String, Style)], size: f32, wrap: f32) -> (TextKey, Vec2) {
+        // glyph colours do not fade with the card, so a fading card draws its links plain
+        let tinted = self.alpha >= 1.0 && runs.iter().any(|r| r.1.link > 0);
         let mut hasher = DefaultHasher::new();
-        (seed, (size * 16.0) as u32, wrap as u32).hash(&mut hasher);
+        (seed, (size * 16.0) as u32, wrap as u32, tinted).hash(&mut hasher);
         let key = hasher.finish();
         let fonts = &mut self.fonts;
         let c = self.cache.entry(key).or_insert_with(|| {
             let line = (size * PROSE).round();
             let mut buffer = Buffer::new(fonts, Metrics::new(size, line));
             buffer.set_size(Some(wrap), None);
-            buffer.set_rich_text(runs.iter().map(|(t, s)| (t.as_str(), s.attrs(size))), &attrs(Font::Text), Shaping::Advanced, None);
+            buffer.set_rich_text(runs.iter().map(|(t, s)| (t.as_str(), s.attrs(size, tinted))), &attrs(Font::Text), Shaping::Advanced, None);
             buffer.shape_until_scroll(fonts, false);
             Cached { size: extent(&buffer, line), buffer, used: true }
         });
         c.used = true;
         (key, c.size)
+    }
+
+    fn code(&mut self, text: &str, lang: &str, size: f32, wrap: f32) -> (TextKey, Vec2) {
+        // glyph colours do not fade with the card, so a fading card draws its code plain
+        if self.alpha < 1.0 {
+            return self.cached(text, size, Font::Mono, wrap);
+        }
+        let mut hasher = DefaultHasher::new();
+        (text, lang, (size * 16.0) as u32, wrap as u32, "code").hash(&mut hasher);
+        let key = hasher.finish();
+        let fonts = &mut self.fonts;
+        let c = self.cache.entry(key).or_insert_with(|| {
+            let line = (size * LINE).round();
+            let mut buffer = Buffer::new(fonts, Metrics::new(size, line));
+            buffer.set_size((wrap > 0.0).then_some(wrap), None);
+            let mut at = 0;
+            let runs = syntax::spans(text, lang).into_iter().map(|(end, tone)| {
+                let run = &text[std::mem::replace(&mut at, end)..end];
+                (run, tone.color().map_or(attrs(Font::Mono), |c| attrs(Font::Mono).color(Color::rgba(c[0], c[1], c[2], c[3]))))
+            });
+            buffer.set_rich_text(runs, &attrs(Font::Mono), Shaping::Advanced, None);
+            buffer.shape_until_scroll(fonts, false);
+            Cached { size: extent(&buffer, line), buffer, used: true }
+        });
+        c.used = true;
+        (key, c.size)
+    }
+
+    /// One line of code in the colours of `lang`, a fence label or a file extension.
+    pub fn code_in(&mut self, text: &str, lang: &str, row: Rect, size: f32, color: [u8; 4], clip: Rect) {
+        let key = self.code(text, lang, size, 0.0).0;
+        let color = self.faded(color);
+        self.push_text(Src::Label(key), Vec2::new(row.x, row.y + (row.h - (size * LINE).round()) * 0.5), clip, color);
+    }
+
+    fn link_at(&self, key: TextKey, pos: Vec2, runs: &[(String, Style)]) -> Option<(u16, Rect)> {
+        let p = self.input.cursor.filter(|_| runs.iter().any(|r| r.1.link > 0))?;
+        let (x, y) = (p.x - pos.x, p.y - pos.y);
+        let run = self.cache[&key].buffer.layout_runs().find(|r| y >= r.line_top && y < r.line_top + r.line_height)?;
+        let glyph = run.glyphs.iter().find(|g| x >= g.x && x < g.x + g.w)?;
+        let (mut line, mut column) = (0, 0);
+        for (text, style) in runs {
+            for part in text.split_inclusive('\n') {
+                let body = part.trim_end_matches('\n');
+                if line == run.line_i && (column..column + body.len()).contains(&glyph.start) {
+                    return (style.link > 0).then(|| (style.link, Rect::new(pos.x + glyph.x, pos.y + run.line_top, glyph.w, run.line_height)));
+                }
+                (line, column) = if part.len() > body.len() { (line + 1, 0) } else { (line, column + body.len()) };
+            }
+        }
+        None
     }
 
     pub fn markdown_height(&mut self, text: &str, size: f32, wrap: f32) -> f32 {
@@ -400,18 +483,27 @@ impl Ui {
         let (doc_key, doc) = self.doc(text);
         let (small, pad, head, gap) = (self.px(12.0), self.px(10.0), self.px(26.0), self.px(8.0));
         let mut y = pos.y;
-        for (i, piece) in doc.iter().enumerate() {
+        for (i, piece) in doc.0.iter().enumerate() {
             y += if i > 0 { gap } else { 0.0 };
             match piece {
                 Piece::Text(runs) => {
                     let (key, extent) = self.rich((doc_key, i), runs, size, wrap);
                     if let Some(clip) = draw {
+                        let over = self.link_at(key, Vec2::new(pos.x, y), runs).map(|(n, at)| (&doc.1[n as usize - 1], at.intersect(&clip))).filter(|l| l.1.h > 0.0);
+                        if let Some((url, at)) = over {
+                            let opens = (url.starts_with("https://") || url.starts_with("http://")) && !url.contains(|c: char| c.is_whitespace() || c.is_control());
+                            self.hint(at, &if opens { format!("Open {url}") } else { url.clone() });
+                            self.describe(format!("link:{key}"), accesskit::Role::Link, url.clone(), at);
+                            if opens && self.clicked(at) {
+                                self.link = Some(url.clone());
+                            }
+                        }
                         self.select(key, extent, Vec2::new(pos.x, y), color, clip);
                     }
                     y += extent.y;
                 }
                 Piece::Code { lang, text } => {
-                    let (key, extent) = self.cached(text, small, Font::Mono, wrap - pad * 2.0);
+                    let (key, extent) = self.code(text, lang, small, wrap - pad * 2.0);
                     let card = Rect::new(pos.x, y, wrap, head + extent.y + pad);
                     y += card.h;
                     let Some(clip) = draw.filter(|clip| card.overlaps(clip)) else { continue };
@@ -502,6 +594,49 @@ mod tests {
         assert_eq!(texts("1. a\n2. b\n   - c\n\n| x | y |\n|---|---|\n| `1` | 2 |"), ["1. a\n2. b\n  • c", "x | y\n1 | 2"]);
         assert_eq!(plain("**Done.** See `main.rs`"), "Done. See main.rs");
         assert_eq!(texts("a_b_c and 2 * 3 * 4"), ["a_b_c and 2 * 3 * 4"], "stray markers stay as typed");
+    }
+
+    #[test]
+    fn links_keep_their_address_and_a_bare_address_becomes_one() {
+        let (doc, links) = parse_links("See [the docs](https://example.com/docs) or https://example.com/a_b_c?x=1. Not `https://code.example`.");
+        assert_eq!(links, ["https://example.com/docs", "https://example.com/a_b_c?x=1"]);
+        let Piece::Text(runs) = &doc[0] else { panic!("text first") };
+        let linked: Vec<(&str, u16)> = runs.iter().filter(|r| r.1.link > 0).map(|r| (r.0.as_str(), r.1.link)).collect();
+        assert_eq!(linked, [("the docs", 1), ("https://example.com/a_b_c?x=1", 2)]);
+        assert_eq!(plain("[the docs](https://example.com/docs)."), "the docs.");
+    }
+
+    #[test]
+    fn clicking_a_link_hands_its_address_to_the_shell() {
+        let mut ui = Ui::new();
+        let clip = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let src = "Plain words then [the docs](https://example.com/docs)";
+        let draw = |ui: &mut Ui, x: f32, pressed: bool| {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(x, 28.0)), pressed);
+            ui.markdown(src, Vec2::new(20.0, 20.0), 13.0, TEXT, 400.0, clip);
+            ui.end();
+        };
+        let words = ui.measure("Plain words then ", 13.0, Font::Text);
+        draw(&mut ui, 20.0 + words * 0.5, true);
+        assert_eq!(ui.link, None, "the words before the link are not part of it");
+        draw(&mut ui, 20.0 + words + 10.0, false);
+        assert!(ui.access.iter().any(|a| a.label == "https://example.com/docs") && ui.link.is_none(), "hovering names the address");
+        draw(&mut ui, 20.0 + words + 10.0, true);
+        assert_eq!(ui.link.as_deref(), Some("https://example.com/docs"));
+    }
+
+    #[test]
+    fn code_blocks_are_coloured_by_their_language_and_keep_their_size() {
+        let mut ui = Ui::new();
+        ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+        let (plain, size) = ui.cached("let x = 1; // one", 12.0, Font::Mono, 300.0);
+        let (key, coloured) = ui.code("let x = 1; // one", "rust", 12.0, 300.0);
+        assert!(key != plain && coloured == size, "colour changes no layout");
+        let tones: std::collections::HashSet<_> = ui.cache[&key].buffer.layout_runs().flat_map(|r| r.glyphs.iter().map(|g| g.color_opt.map(|c| c.0))).collect();
+        assert_eq!(tones.len(), 4, "keyword, number, comment and plain text");
+        ui.alpha = 0.5;
+        assert_eq!(ui.code("let x = 1; // one", "rust", 12.0, 300.0).0, plain, "a fading card draws plain code");
     }
 
     #[test]
