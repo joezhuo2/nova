@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.3] - 2026-12-08
+
+- Permission cards have Always allow. It allows the request and saves the rule Claude suggests, so the same kind of request is not asked again.
+- An MCP server that asks for input gets a form card in the chat, or a link to open, each with Decline.
+- `/btw` asks a side question while the turn keeps running.
+- Code blocks and the Diff tab colour their syntax. Links in a message open in the browser.
+- `Ctrl+F` in the Messages tab searches the chat and steps through the messages that match.
+- A hovered session in the session list has a pencil to rename it and a bin that moves its transcript to the Recycle Bin. `/rename` names the open chat.
+- Claude settings has the output style, three switches for the command sandbox, and a Hooks list. It adds and removes MCP servers, searches the marketplaces to install plugins and switches them on or off, and creates and edits subagents. `/mcp login NAME` signs in to an MCP server.
+- Settings > New agents has the most turns for one message, a spend cap for each agent and text added to the system prompt.
+- Settings > General has Vim keys in the message box. Text you are composing with an input method shows underlined at the caret, and the candidate window follows the caret.
+- Fixed: the Update button installs the update and restarts Nova. Before, the installer could start while Nova was still closing and stop without installing.
+
 ## [0.3.2] - 2026-12-08
 
 - Settings > Providers: each model has a switch in place of its ×. A model that is off stays in the list in grey and leaves the model menu. The row that brought removed models back is gone, and models removed in an earlier version come back switched off.

@@ -94,7 +94,8 @@ Get the latest installer from
   earlier prompts.
 - Settings > New agents sets how agents start: a git worktree per session,
   fast mode, the 1M context window on Sonnet, Thinking lines, extra folders
-  they can use, and environment variables in `env.txt`.
+  they can use, environment variables in `env.txt`, the most turns for one
+  message, a spend cap for each agent and text added to the system prompt.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows
   Credential Manager) and Bedrock and Vertex profiles. New agents use the
   account you pick. A sign-in button shows on the bar when you are signed out.
@@ -115,7 +116,10 @@ Get the latest installer from
 - Hover a strand for its card: model, effort, folder, status, context, tokens,
   duration, files changed with lines added and removed, and the latest message.
 - Permission requests appear on the card with Allow and Deny, with the command
-  or path on its own line.
+  or path on its own line. Always allow also saves the rule Claude suggests,
+  so the same kind of request is not asked again.
+- An MCP server that asks for input gets a form card in the chat, or a link to
+  open, each with Decline.
 - Click a strand to send that agent a message. Expand the chat for its tabs:
   Messages, Tool calls, Files, Diff and Terminal.
 - A reply appears as Claude writes it. Rest the cursor on a message to see how
@@ -128,8 +132,8 @@ Get the latest installer from
   click it to read it.
 - **Rewind**: hover a message you sent to fork the chat from before it, with
   or without restoring the files changed since.
-- **Diff tab**: every edit as a unified or side-by-side diff, for the session,
-  the working tree, a branch or a commit. A pending edit opens there with
+- **Diff tab**: every edit as a unified or side-by-side diff with coloured
+  syntax, for the session, the working tree, a branch or a commit. A pending edit opens there with
   Accept and Reject on each hunk, and Allow sends only the accepted ones.
   Click a line to comment on it, then send the comments to the agent.
 - **Terminal tab**: a PowerShell in the agent's folder.
@@ -140,10 +144,14 @@ Get the latest installer from
   Claude app or claude.ai/code. The link is copied when it turns on. `Alt+R`
   turns it on or off for the open chat.
 - Nova answers `/context`, `/status`, `/cost`, `/mcp` and other slash commands
-  itself. A chat also shows the output of your `statusLine` command beside
+  itself. `/btw` asks a side question while the turn keeps running, `/rename`
+  names the session, and `/mcp login NAME` signs in to an MCP server. A chat also shows the output of your `statusLine` command beside
   its stats.
 - Agent messages are drawn from their Markdown: headings, bold, italic, lists,
-  tables and inline code. A code block gets its own card with a copy button.
+  tables and inline code. A code block gets its own card with a copy button
+  and coloured syntax. Click a link to open it in the browser.
+- `Ctrl+F` in the Messages tab searches the chat. `Enter` steps to the match
+  before, `Shift+Enter` to the one after.
   LaTeX maths is shown as one line of Unicode, so `\frac{a}{b}` reads `a/b`.
 - Pin a chat with its pin button or `Ctrl+P` to keep it open while you open
   others. Drag a chat by its title, and drag its edges to resize it; dragging
@@ -161,13 +169,16 @@ Get the latest installer from
   open, the prompt bar opens for them. A pasted image is saved as a PNG first
   and shows as a thumbnail above the message box.
 - In the message box, `Shift+Enter` starts a new line and continues a `- ` or
-  `* ` list. `Up` in an empty box brings back your last prompt, also after a
+  `* ` list. Text you are composing with an input method shows underlined at
+  the caret. Settings > General can turn on Vim keys there. `Up` in an empty box brings back your last prompt, also after a
   restart. Double-click a word in a card to select it, and keep dragging to
   select word by word.
 - The session list (`Ctrl+B`) searches and sorts every session. It closes when
   you click elsewhere. Pin it to keep it open, and rest the cursor on a
-  session for its status, model and folder. Like a chat, it moves by its
-  header, resizes from its edges and folds with its chevron.
+  session for its status, model and folder. A hovered session has a pencil
+  to rename it and a bin that moves its transcript to the Recycle Bin. Like a
+  chat, it moves by its header, resizes from its edges and folds with its
+  chevron.
 - **Background tasks** (`Ctrl+J`) lists each agent's running tasks, with their
   live output and a button to stop them.
 
@@ -202,13 +213,19 @@ Get the latest installer from
   - **Hover tooltips** shows the card when you point at a strand (`Alt+H`).
   - **Empty scene hint**, **Cursor trail**, **Auto update** and **Launch at
     login**, which starts Nova in the tray when you sign in to Windows.
+  - **Vim keys in the message box**: `Esc` leaves insert mode, and normal
+    mode has `h j k l w b e 0 ^ $ gg G`, `i a I A o O`, `x`, `dd`, `dw`, `D`,
+    `cc`, `cw` and `C`. A second `Esc` stops the agent or closes the chat.
   - The fade time of finished strands, the most strands in the scene, the
     current step line, and a strand colour for each model.
 - **Hotkeys**: click a row and press new keys to rebind it. The `[hotkeys]`
   table in `config.toml` can set them too.
 - The `{}` button on the bar opens **Claude settings**, which edits
   `settings.json` at user, project and local level: model, effort, permission
-  mode, allow, ask and deny rules, and environment variables.
+  mode, output style, the command sandbox, allow, ask and deny rules,
+  environment variables and hooks. It also adds and removes MCP servers,
+  searches the marketplaces to install plugins and switches them on or off,
+  and creates and edits subagents.
 
 ### Usage and tray
 
@@ -247,6 +264,7 @@ Every shortcut with a row in Settings > Hotkeys can be changed there.
 | Send | `Enter` |
 | Queue a message until the agent is idle | `Ctrl+Enter` |
 | Search earlier prompts | `Ctrl+R` |
+| Search the chat | `Ctrl+F` in the Messages tab |
 | Pin or unpin the chat | `Ctrl+P` |
 | Close the chat | `Esc`, or click outside it unless it is pinned |
 | Allow a permission | `Ctrl+Y` |
