@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.2] - 2026-12-08
+
+- Settings > Providers: each model has a switch in place of its ×. A model that is off stays in the list in grey and leaves the model menu. The row that brought removed models back is gone, and models removed in an earlier version come back switched off.
+- Hold Shift over a model's move buttons to send it to the top or the bottom of the list. The buttons' tooltips say so.
+- Settings > General has a strand colour row for each model that is on, and one for all other models. The rows follow the model list. A colour chosen earlier for Fable, Opus, Sonnet or Haiku still applies to every model of that family that has no colour of its own.
+- Settings > Accounts has a sign-in row for each provider CLI that is installed: Codex, opencode, Kiro, Copilot, Gemini and Qwen. It opens that CLI's own sign-in in a console window.
+- `Alt+R` turns Remote control on or off for the open chat. Settings > Hotkeys can change it.
+- Fixed: the session list is a card like the chats. Drag its header to move it, drag an edge or a corner to resize it, and fold it to its header with the chevron.
+
 ## [0.3.1] - 2026-12-07
 
 - Fixed: an option of a question that is too long for its row ends in … where the card's border cut it off, and resting the cursor on it shows it in full.
