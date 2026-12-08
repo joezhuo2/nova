@@ -268,11 +268,18 @@ fn segments(ui: &mut Ui, parts: &[Part], pos: Vec2, size: f32, clip: Rect) {
     }
 }
 
-fn stat_parts(a: &Agent, full: bool) -> Vec<Part> {
+fn stat_parts(a: &Agent, full: bool, calls: bool, now: u64, ci: Option<crate::agents::git::Ci>) -> Vec<Part> {
     let pct = a.context_pct();
     let (added, removed) = a.files.values().fold((0, 0), |(x, y), f| (x + f.added, y + f.removed));
     let dot = || ("·".to_string(), DIM);
-    let mut parts = vec![(format!("{pct:.0}% context"), context_color(pct, DIM)), dot(), (plural(a.steps_total as usize, "tool call"), DIM)];
+    let mut parts = vec![(format!("{pct:.0}% ctx"), context_color(pct, DIM))];
+    if let Some(m) = a.messages.back() {
+        parts.extend([dot(), (format!("⏳{}", ago(now.saturating_sub(m.at))), DIM)]);
+    }
+    if calls {
+        parts.extend([dot(), (format!("🛠️ {}", a.steps_total), DIM)]);
+    }
+    parts.extend(ci.into_iter().flat_map(|ci| [dot(), ci_label(ci)]));
     if full {
         parts.extend([dot(), (model_label(&a.model), DIM)]);
         parts.extend(a.effort.iter().flat_map(|e| [dot(), (effort_label(e), DIM)]));
@@ -301,14 +308,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agen
         _ => None,
     };
     let build = |full: bool, calls: bool| {
-        let mut parts = stat_parts(a, full);
-        if !calls {
-            parts.drain(1..3);
-        }
-        if let Some(ci) = ci {
-            let at = if calls { 3 } else { 1 };
-            parts.splice(at..at, [("·".into(), DIM), ci_label(ci)]);
-        }
+        let mut parts = stat_parts(a, full, calls, now, ci);
         if let Some(t) = trouble.clone() {
             parts.splice(0..0, [t, ("·".into(), DIM)]);
         }
@@ -1024,7 +1024,12 @@ mod tests {
         let view = Rect::new(0.0, 0.0, 400.0, 200.0);
         assert_eq!([40.0, 41.0, 61.0, 81.0].map(|pct| context_color(pct, DIM)), [DIM, ADDED, REMOVED, RED]);
         let a = store.get("a").unwrap();
-        assert_eq!((join(&stat_parts(a, true)), join(&stat_parts(a, false))), ("0% context · 0 tool calls · Opus 5.5 · +3 −1".into(), "0% context · 0 tool calls · +3 −1".into()));
+        let last = a.messages.back().unwrap().at;
+        let parts = |full, calls, later, ci| join(&stat_parts(a, full, calls, last + later, ci));
+        assert_eq!(parts(true, true, 15, None), "0% ctx · ⏳15s · 🛠️ 0 · Opus 5.5 · +3 −1");
+        assert_eq!(parts(false, true, 200, None), "0% ctx · ⏳3m · 🛠️ 0 · +3 −1");
+        assert_eq!(parts(false, false, 7300, Some(crate::agents::git::Ci::Passing)), "0% ctx · ⏳2h · passing CI · +3 −1");
+        assert_eq!((ago(59).as_str(), ago(60).as_str(), ago(86_399).as_str(), ago(200_000).as_str()), ("59s", "1m", "23h", "2d"));
         let mut open = HashSet::new();
         for (tab, drawn) in [(0, 4), (1, 1), (2, 3)] {
             let (before, quads) = (ui.texts.len(), ui.quads.len());
