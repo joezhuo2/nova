@@ -1636,7 +1636,8 @@ impl ApplicationHandler<UserEvent> for App {
                 MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
             }),
             WindowEvent::ModifiersChanged(m) => s.ui.input.mods = m.state(),
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+            // winit replays every key still held when the window gains focus: the show hotkey's letter, Alt+Tab's Tab
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state.is_pressed() => {
                 let mods = s.ui.input.mods;
                 match (&event.logical_key, &event.text) {
                     (WinitKey::Character(c), _) if mods.control_key() && !mods.alt_key() && c.to_lowercase() == "q" => {
