@@ -22,7 +22,7 @@ SolidCompression=yes
 WizardStyle=modern
 SetupIconFile=..\assets\nova.ico
 UninstallDisplayIcon={app}\nova.exe
-CloseApplications=yes
+CloseApplications=force
 
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; DestName: "nova.exe"; Flags: ignoreversion
@@ -33,3 +33,21 @@ Name: "{autoprograms}\Nova"; Filename: "{app}\nova.exe"
 [Run]
 Filename: "{app}\nova.exe"; Description: "Launch Nova"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\nova.exe"; Flags: nowait skipifnotsilent
+
+[Code]
+function InitializeSetup(): Boolean;
+var
+  Tries: Integer;
+begin
+  Tries := 0;
+  if WizardSilent then
+  begin
+    while CheckForMutexes('NovaSingleInstance') and (Tries < 150) do
+    begin
+      Sleep(100);
+      Tries := Tries + 1;
+    end;
+    Sleep(300);
+  end;
+  Result := True;
+end;

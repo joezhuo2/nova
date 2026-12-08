@@ -588,7 +588,10 @@ impl State {
                 }
             }
             TrayEvent::Downloaded(true) if self.may_quit() => match update::run_installer() {
-                Ok(()) => return true,
+                Ok(()) => {
+                    self.tray = None;
+                    std::process::exit(0)
+                }
                 Err(e) => self.shell.notice = Some(format!("Could not start the update: {e}")),
             },
             TrayEvent::Downloaded(true) => {}
