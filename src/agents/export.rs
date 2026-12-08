@@ -43,6 +43,18 @@ pub fn find_in(root: &Path, id: &str) -> Option<PathBuf> {
     projects.map(|dir| dir.path().join(format!("{id}.jsonl"))).find(|p| p.exists())
 }
 
+/// Names a stored session the way the CLI's own rename does: a `custom-title` entry at the end of its transcript.
+pub fn retitle(transcript: &Path, id: &str, title: &str) -> io::Result<()> {
+    use io::{Read, Seek, Write};
+    let mut file = fs::OpenOptions::new().read(true).append(true).open(transcript)?;
+    let mut last = [b'\n'];
+    if file.seek(io::SeekFrom::End(-1)).is_ok() {
+        file.read_exact(&mut last)?;
+    }
+    let entry = serde_json::json!({"type": "custom-title", "customTitle": title, "sessionId": id});
+    file.write_all(format!("{}{entry}\n", if last[0] == b'\n' { "" } else { "\n" }).as_bytes())
+}
+
 /// The entry before message `uuid` in a transcript, where a fork that drops that message resumes.
 pub fn parent_of(transcript: &Path, uuid: &str) -> Option<String> {
     let text = fs::read_to_string(transcript).ok()?;
@@ -72,6 +84,19 @@ mod tests {
         let (b, a) = (parent_of(&path, "b"), parent_of(&path, "a"));
         _ = fs::remove_file(path);
         assert_eq!((b.as_deref(), a), (Some("a"), None));
+    }
+
+    #[test]
+    fn a_stored_session_is_renamed_by_a_title_entry_on_its_own_line() {
+        let path = std::env::temp_dir().join(format!("nova-retitle-{}.jsonl", std::process::id()));
+        fs::write(&path, "{\"type\":\"user\"}").unwrap();
+        retitle(&path, "s", "Fix the \"bar\"").unwrap();
+        retitle(&path, "s", "Again").unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        _ = fs::remove_file(path);
+        let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert!(text.ends_with('\n') && lines.len() == 3, "an unfinished last line is closed first: {text}");
+        assert_eq!(lines[1], serde_json::json!({"type": "custom-title", "customTitle": "Fix the \"bar\"", "sessionId": "s"}));
     }
 
     #[test]

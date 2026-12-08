@@ -930,6 +930,27 @@ impl State {
                     Err(e) => format!("Could not remove the worktree: {e}"),
                 });
             }
+            Some(Action::Rename(id, name)) => self.rename(&id, &name),
+            Some(Action::Delete(id)) => {
+                let transcript = self.shell.roots.iter().find_map(|r| agents::export::find_in(r, &id));
+                let busy = self.drivers.iter().any(|d| d.id == id) || self.store.get(&id).is_some_and(|a| a.status == agents::Status::Working);
+                let removed = match transcript {
+                    _ if busy => Err("Stop the session before deleting it"),
+                    None => Err("That session has no transcript to delete"),
+                    Some(path) if !platform::recycle(&path) => Err("Could not move the transcript to the Recycle Bin"),
+                    Some(path) => {
+                        let extras = path.with_extension("");
+                        if extras.is_dir() {
+                            platform::recycle(&extras);
+                        }
+                        Ok(())
+                    }
+                };
+                if removed.is_ok() {
+                    self.store.agents.retain(|a| a.id != id && a.parent.as_deref() != Some(id.as_str()));
+                }
+                (self.shell.notice_ok, self.shell.notice) = (removed.is_ok(), Some(removed.map_or_else(String::from, |()| "Moved the session to the Recycle Bin".into())));
+            }
             Some(Action::ChooseFolder) => self.choose_folder(),
             Some(Action::AddDir) => {
                 if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
@@ -1036,6 +1057,10 @@ impl State {
                 }
                 notice(&mut self.shell, true, format!("New agents can use {}", dir.display()));
             }
+            "rename" => match agent {
+                Some(id) => self.rename(&id, args),
+                None => notice(&mut self.shell, false, "Open a chat to rename it".into()),
+            },
             "memory" => {
                 let file = folder.join("CLAUDE.md");
                 if !file.exists() {
@@ -1104,6 +1129,21 @@ impl State {
                 }
             }
         }
+    }
+
+    fn rename(&mut self, id: &str, name: &str) {
+        let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
+        let live = self.drivers.iter_mut().find(|d| d.id == id && !name.is_empty()).map(|d| d.ask(serde_json::json!({"subtype": "rename_session", "title": name})).map(|_| ()));
+        let stored = || self.shell.roots.iter().find_map(|r| agents::export::find_in(r, id)).ok_or("That session has no transcript to rename".to_string());
+        let done = match live {
+            _ if name.is_empty() => Err("Type the new name after /rename".to_string()),
+            Some(asked) => asked.map_err(|e| format!("Could not rename: {e}")),
+            None => stored().and_then(|path| agents::export::retitle(&path, id, &name).map_err(|e| format!("Could not rename: {e}"))),
+        };
+        if done.is_ok() {
+            self.store.apply(id, AgentEvent::Title(name.clone()));
+        }
+        (self.shell.notice_ok, self.shell.notice) = (done.is_ok(), Some(done.map_or_else(|e| e, |()| format!("Renamed to {name}"))));
     }
 
     fn choose_folder(&mut self) {

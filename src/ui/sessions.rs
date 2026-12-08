@@ -1,6 +1,6 @@
-use super::bar::{CHEVRON_DOWN, CHEVRON_UP, CROSS, PIN, PINNED, edge_at, model_label, shortcut};
+use super::bar::{CHEVRON_DOWN, CHEVRON_UP, CONFIRM_SECS, CROSS, PIN, PINNED, edge_at, model_label, shortcut};
 use super::inspect::{status_color, status_icon};
-use super::{DIM, Font, HOVER, KEY, LINE, Rect, Scroll, TEXT, Ui};
+use super::{DIM, Font, HOVER, KEY, LINE, RED, Rect, Scroll, TEXT, Ui};
 use crate::agents::{Agent, Status, Store};
 use accesskit::Role;
 use glam::Vec2;
@@ -11,6 +11,8 @@ const SORTS: [&str; 4] = ["Recent", "Status", "Name", "Folder"];
 pub const TOGGLE: &str = "\u{E700}";
 const SEARCH: &str = "\u{E721}";
 const TOP: &str = "\u{E70E}";
+const RENAME: &str = "\u{E70F}";
+const DELETE: &str = "\u{E74D}";
 
 pub struct Sessions {
     pub open: bool,
@@ -28,6 +30,11 @@ pub struct Sessions {
     resize: Option<(Vec2, Vec2, Vec2, Vec2)>,
     folded: bool,
     pub pull: Vec2,
+    name: usize,
+    renaming: Option<String>,
+    removing: Option<(String, f32)>,
+    /// A session and its new name, or no name when it is to be deleted.
+    pub did: Option<(String, Option<String>)>,
 }
 
 fn folder(a: &Agent) -> String {
@@ -81,11 +88,15 @@ impl Sessions {
             resize: None,
             folded: false,
             pull: Vec2::ZERO,
+            name: ui.new_input(),
+            renaming: None,
+            removing: None,
+            did: None,
         }
     }
 
     pub fn searching(&self) -> bool {
-        self.open && self.searching
+        self.open && (self.searching || self.renaming.is_some())
     }
 
     pub fn toggle(&mut self, ui: &mut Ui) {
@@ -96,11 +107,12 @@ impl Sessions {
 
     pub fn dismiss(&mut self) {
         self.open &= self.pinned;
-        self.searching = false;
+        (self.searching, self.renaming) = (false, None);
     }
 
     pub fn escape(&mut self, ui: &mut Ui) {
-        if ui.inputs[self.input].text().is_empty() {
+        if self.renaming.take().is_some() {
+        } else if ui.inputs[self.input].text().is_empty() {
             (self.open, self.searching) = (false, false);
         } else {
             ui.set_input(self.input, "");
@@ -269,27 +281,71 @@ impl Sessions {
             if shown.h < 1.0 {
                 continue;
             }
-            if (ui.hovered(shown) && !on_back) || (self.searching && i == self.sel) {
+            let hot = ui.hovered(shown) && !on_back;
+            if hot || (self.searching && i == self.sel) {
                 ui.fill(shown, ui.px(7.0), HOVER);
             }
             let line = Rect { x: r.x + ui.px(8.0), w: r.w - ui.px(16.0), ..r };
             ui.text_in(status_icon(a.status), line, small, status_color(a.status), Font::Icon, Some(view));
             let place = folder(a);
-            let pw = ui.measure(&place, small, Font::Text).min(line.w * 0.4);
             let name = if a.title.is_empty() { "Untitled session" } else { a.title.as_str() };
+            let editing = self.renaming.as_deref() == Some(a.id.as_str());
+            let confirm = self.removing.as_ref().is_some_and(|(id, t)| *id == a.id && ui.time - t < CONFIRM_SECS);
+            let tools = (hot || confirm) && !editing;
+            let tool = ui.px(26.0);
+            let erase = Rect::new(line.x + line.w - tool + ui.px(4.0), r.y, tool, row).intersect(&view);
+            let edit = Rect { x: erase.x - tool, ..erase };
+            let pw = if tools { tool * 2.0 - ui.px(12.0) } else if editing { 0.0 } else { ui.measure(&place, small, Font::Text).min(line.w * 0.4) };
             let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(34.0) - pw, ..line };
-            let fitted = ui.fit(name, size, Font::Text, title.w);
-            ui.text_in(&fitted, title, size, TEXT, Font::Text, Some(title.intersect(&view)));
+            if editing {
+                if self.searching || (ui.input.pressed && !ui.hovered(shown)) {
+                    self.renaming = None;
+                } else if ui.key(NamedKey::Enter) {
+                    self.did = Some((a.id.clone(), Some(ui.inputs[self.name].text())));
+                    self.renaming = None;
+                }
+                let h = (size * LINE).round();
+                ui.input_field(self.name, Rect::new(title.x, r.y + ((row - h) * 0.5).round(), title.w, h), size);
+                let node = ui.access.len();
+                ui.describe("session-name", Role::TextInput, format!("New name for {name}, Enter saves it, Esc cancels"), shown);
+                ui.access[node].value = Some(ui.inputs[self.name].text());
+                continue;
+            }
+            if confirm {
+                ui.text_in("Click the bin again to delete", title, size, RED, Font::Text, Some(title.intersect(&view)));
+            } else {
+                let fitted = ui.fit(name, size, Font::Text, title.w);
+                ui.text_in(&fitted, title, size, TEXT, Font::Text, Some(title.intersect(&view)));
+            }
             if !on_back {
                 let (state, model, folder) = (a.status.label(), model_label(&a.model), if place.is_empty() { "No folder".into() } else { a.folder.display().to_string() });
                 let state = format!("{}{}", state[..1].to_uppercase(), &state[1..]);
                 let about = [state, model, folder].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
                 ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{about}"));
             }
-            let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
-            ui.text_in(&place, at, small, DIM, Font::Text, Some(at.intersect(&view)));
-            ui.describe(format!("session:{}", a.id), Role::Button, format!("{name}, {:?}, {place}", a.status), shown);
-            if ui.clicked(shown) && !on_back && self.pull == Vec2::ZERO {
+            if tools {
+                for (at, icon, tip, key) in [(edit, RENAME, "Rename", "rename"), (erase, DELETE, "Delete: the transcript goes to the Recycle Bin", "delete")] {
+                    let tone = if confirm && key == "delete" { RED } else if ui.hovered(at) { TEXT } else { DIM };
+                    let w = ui.measure(icon, small, Font::Icon);
+                    ui.text_in(icon, Rect { x: (at.x + (at.w - w) * 0.5).round(), ..at }, small, tone, Font::Icon, Some(view));
+                    ui.hint(at, tip);
+                    ui.describe(format!("{key}:{}", a.id), Role::Button, format!("{} {name}", if key == "delete" { "Delete" } else { "Rename" }), at);
+                }
+                if ui.clicked(edit) {
+                    (self.renaming, self.searching, self.removing) = (Some(a.id.clone()), false, None);
+                    ui.set_input(self.name, &a.title);
+                } else if ui.clicked(erase) && confirm {
+                    (self.did, self.removing) = (Some((a.id.clone(), None)), None);
+                } else if ui.clicked(erase) {
+                    self.removing = Some((a.id.clone(), ui.time));
+                }
+            } else {
+                let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
+                ui.text_in(&place, at, small, DIM, Font::Text, Some(at.intersect(&view)));
+            }
+            let on_tool = tools && (ui.hovered(edit) || ui.hovered(erase));
+            ui.describe(format!("session:{}", a.id), Role::Button, format!("{name}, {:?}, {place}", a.status), if tools { Rect { w: (edit.x - shown.x).max(0.0), ..shown } } else { shown });
+            if ui.clicked(shown) && !on_back && !on_tool && self.pull == Vec2::ZERO {
                 opened = Some(a.id.clone());
             }
         }
@@ -324,6 +380,7 @@ impl Sessions {
 mod tests {
     use super::*;
     use crate::agents::{AgentEvent, Source};
+    use crate::ui::Key;
     use std::time::Duration;
 
     #[test]
@@ -374,6 +431,36 @@ mod tests {
         frame(&mut s, pin, true);
         s.dismiss();
         assert!(s.pinned && s.open, "unless it is pinned");
+    }
+
+    #[test]
+    fn a_hovered_row_renames_its_session_in_place_and_deletes_on_a_second_click() {
+        let mut store = Store::default();
+        store.apply("s0", AgentEvent::Init { source: Source::External, folder: "C:\\work\\nova".into(), model: String::new(), mode: "auto".into() });
+        store.apply("s0", AgentEvent::Title("Old name".into()));
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.open = true;
+        let mut frame = |s: &mut Sessions, at: Option<&str>, pressed: bool, keys: Vec<Key>| {
+            let centre = at.and_then(|key| ui.access.iter().find(|a| a.key == key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
+            (ui.input.cursor, ui.input.pressed, ui.input.keys) = (centre.or(ui.input.cursor), pressed, keys);
+            let opened = s.build(&mut ui, &store, &[], "Ctrl+P");
+            (opened, ui.access.iter().map(|a| a.key.clone()).collect::<Vec<_>>())
+        };
+        frame(&mut s, None, false, Vec::new());
+        let (_, keys) = frame(&mut s, Some("session:s0"), false, Vec::new());
+        assert!(keys.contains(&"rename:s0".to_string()) && keys.contains(&"delete:s0".to_string()), "a hovered row offers both: {keys:?}");
+        assert_eq!(frame(&mut s, Some("rename:s0"), true, Vec::new()).0, None, "the pencil does not open the session");
+        let (_, keys) = frame(&mut s, None, false, vec![Key::Shortcut("Ctrl+A".into()), Key::Text("New name".into())]);
+        assert!(keys.contains(&"session-name".to_string()) && s.searching(), "the title turns into a field that takes the keys");
+        frame(&mut s, None, false, vec![Key::Named(NamedKey::Enter)]);
+        assert_eq!(s.did.take(), Some(("s0".into(), Some("New name".into()))));
+        frame(&mut s, Some("session:s0"), false, Vec::new());
+        assert_eq!(frame(&mut s, Some("delete:s0"), true, Vec::new()).0, None);
+        assert_eq!(s.did, None, "the first click on the bin only asks");
+        frame(&mut s, Some("delete:s0"), true, Vec::new());
+        assert_eq!(s.did.take(), Some(("s0".into(), None)));
     }
 
     #[test]

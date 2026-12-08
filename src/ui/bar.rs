@@ -125,7 +125,7 @@ const PALETTE: [(&str, u32); 8] = [
     ("Violet", 0xB69CFF),
     ("Pink", 0xFF8FC7),
 ];
-const CONFIRM_SECS: f32 = 4.0;
+pub(super) const CONFIRM_SECS: f32 = 4.0;
 
 /// The open colour picker of one strand colour row in Settings.
 #[derive(Default)]
@@ -203,6 +203,8 @@ pub enum Action {
     TaskOutput(String, String),
     StopTask(String, String),
     RemoveWorktree(String, PathBuf, PathBuf),
+    Rename(String, String),
+    Delete(String),
     Minimize,
     Maximize,
     Close,
@@ -1255,6 +1257,7 @@ impl Shell {
             if let Some(id) = self.sessions.build(ui, v.store, &rects, self.config.key("pin")) {
                 self.open_aimed(ui, id);
             }
+            action = self.sessions.did.take().map(|(id, name)| name.map_or(Action::Delete(id.clone()), |name| Action::Rename(id.clone(), name))).or(action);
             if self.sessions.pull != Vec2::ZERO {
                 self.resize = self.sessions.pull;
             }
@@ -1351,6 +1354,7 @@ impl Shell {
             if let Some(id) = self.sessions.build(ui, v.store, &[], self.config.key("pin")) {
                 self.open_aimed(ui, id);
             }
+            action = self.sessions.did.take().map(|(id, name)| name.map_or(Action::Delete(id.clone()), |name| Action::Rename(id.clone(), name))).or(action);
             if self.sessions.pull != Vec2::ZERO {
                 self.resize = self.sessions.pull;
             }
