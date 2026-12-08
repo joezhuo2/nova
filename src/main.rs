@@ -1074,7 +1074,11 @@ impl State {
                 }
             }
             _ => {
-                let Some(request) = agents::slash::request(name, args) else { return };
+                let Some(request) = agents::slash::request(name, args) else {
+                    return if name == "btw" {
+                        notice(&mut self.shell, false, "Type the question after /btw".into())
+                    };
+                };
                 let Some(id) = agent.filter(|id| self.store.get(id).is_some()) else {
                     return notice(&mut self.shell, false, format!("Open a chat with a running agent to use /{name}"));
                 };

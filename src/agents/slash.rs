@@ -1,11 +1,12 @@
 use serde_json::{Value, json};
 
 /// Commands Nova answers itself, because the CLI only runs them in its interactive terminal.
-pub const NATIVE: [(&str, &str); 14] = [
+pub const NATIVE: [(&str, &str); 15] = [
     ("clear", "Start a new agent in this folder"),
     ("context", "Show what fills the context window"),
     ("status", "Show the session, account and environment"),
     ("cost", "Show this session's cost and time"),
+    ("btw", "Ask a side question; the running turn carries on"),
     ("mcp", "Show MCP servers; /mcp enable NAME or /mcp disable NAME"),
     ("permissions", "Show the permission rules"),
     ("hooks", "Show the hooks for each event"),
@@ -30,6 +31,7 @@ pub fn request(name: &str, args: &str) -> Option<Value> {
         ("context", _) => json!({"subtype": "get_context_usage"}),
         ("status", _) => json!({"subtype": "get_status"}),
         ("cost", _) => json!({"subtype": "get_session_cost"}),
+        ("btw", _) if !args.trim().is_empty() => json!({"subtype": "side_question", "question": args.trim()}),
         ("mcp", Some((on @ ("enable" | "disable"), server))) => json!({"subtype": "mcp_toggle", "serverName": server.trim(), "enabled": on == "enable"}),
         ("mcp", _) => json!({"subtype": "mcp_status"}),
         ("permissions", _) => json!({"subtype": "list_permission_rules"}),
@@ -97,6 +99,7 @@ pub fn note(name: &str, args: &str, reply: &Value) -> String {
             .collect::<Vec<_>>()
             .join("\n\n"),
         "cost" => format!("**Cost**\n```\n{}\n```", text(&r["text"])),
+        "btw" => format!("**Side question:** {args}\n\n{}", text(&r["response"])),
         "mcp" if request(name, args).is_some_and(|q| q["subtype"] == "mcp_toggle") => format!("**MCP:** {args}d"),
         "mcp" => {
             let rows: Vec<String> = r["mcpServers"]
@@ -143,6 +146,10 @@ mod tests {
         assert_eq!(native("/compact keep the plan"), None, "the CLI runs /compact itself");
         assert_eq!(request("mcp", "disable context7").unwrap()["enabled"], false);
         assert!(request("memory", "").is_none());
+        assert_eq!(request("btw", "which file has the parser?").unwrap(), json!({"subtype": "side_question", "question": "which file has the parser?"}));
+        assert!(request("btw", " ").is_none(), "nothing to ask");
+        let aside = note("btw", "which file?", &json!({"subtype": "success", "response": {"response": "parse.rs", "synthetic": false}}));
+        assert_eq!(aside, "**Side question:** which file?\n\nparse.rs");
         let reply = json!({"subtype": "success", "response": {"totalTokens": 30883, "maxTokens": 1000000, "percentage": 3, "categories": [
             {"name": "System prompt", "tokens": 2681, "kind": "used"}, {"name": "Messages", "tokens": 5223, "kind": "used"}, {"name": "Free space", "tokens": 936117, "kind": "free"}
         ]}});
