@@ -555,8 +555,12 @@ fn usage_rings(ui: &mut Ui, usage: Option<Usage>, now: u64, at: Rect, open: bool
 /// Menu rows `/name\tdescription` for the commands whose name, or the part after a plugin's `:`, starts with what was typed.
 fn matches(commands: &[(String, String)], text: &str) -> Vec<String> {
     let Some(q) = text.strip_prefix('/').filter(|q| !q.contains(char::is_whitespace)) else { return Vec::new() };
-    let hit = |name: &str| name != q && (name.starts_with(q) || name.rsplit(':').next().is_some_and(|short| short.starts_with(q)));
+    let hit = |name: &str| name.starts_with(q) || name.rsplit(':').next().is_some_and(|short| short.starts_with(q));
     let native = crate::agents::slash::NATIVE.iter().copied();
+    // a full command name is run by Enter, so no longer name may take its place
+    if native.clone().map(|n| n.0).chain(commands.iter().map(|c| c.0.as_str())).any(|n| n == q) {
+        return Vec::new();
+    }
     let theirs = commands.iter().map(|(n, about)| (n.as_str(), about.as_str())).filter(|c| !crate::agents::slash::NATIVE.iter().any(|n| n.0 == c.0));
     native.chain(theirs).filter(|c| hit(c.0)).map(|(name, about)| format!("/{name}\t{about}")).collect()
 }
@@ -6169,6 +6173,7 @@ mod tests {
         assert_eq!(matches(&commands, "/brain"), ["/superpowers:brainstorming\tabout superpowers:brainstorming"], "plugin commands match after their colon");
         assert_eq!(matches(&commands, "/").len(), 3 + crate::agents::slash::NATIVE.len());
         assert!(matches(&commands, "/clear").is_empty());
+        assert!(matches(&[("plug:cost-report".into(), String::new())], "/cost").is_empty(), "a full name is not replaced by a longer one");
         assert!(matches(&commands, "/c x").is_empty());
         assert!(matches(&commands, "hello").is_empty());
     }
