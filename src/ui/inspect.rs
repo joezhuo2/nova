@@ -11,6 +11,16 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 pub const TABS: [&str; 5] = ["Messages", "Tool calls", "Files", "Diff", "Terminal"];
+pub const TEAM_TAB: usize = TABS.len();
+
+pub fn tabs(a: &Agent) -> Vec<&'static str> {
+    let team = match (a.runs.is_empty(), a.mail.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some("Workflow"),
+        _ => Some("Team"),
+    };
+    TABS.iter().copied().chain(team).collect()
+}
 const FOLDER_GLYPH: &str = "\u{E8B7}";
 const COMMENT: &str = "\u{E90A}";
 const CHEVRON: &str = "\u{E76C}";
@@ -1066,6 +1076,213 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
         y += h;
     }
     rewind
+}
+
+fn run_status(state: &str) -> Status {
+    match state {
+        "running" | "" => Status::Working,
+        "done" => Status::Done,
+        "failed" => Status::Error,
+        _ => Status::Waiting,
+    }
+}
+
+fn phase_state(states: &[&str], run: &str) -> &'static str {
+    let has = |s: &str| states.contains(&s);
+    if has("failed") {
+        "failed"
+    } else if has("running") || (has("done") && has("waiting")) {
+        "running"
+    } else if has("done") || (states.is_empty() && run == "done") {
+        "done"
+    } else {
+        "waiting"
+    }
+}
+
+fn mark(ui: &mut Ui, s: Status, row: Rect, clip: Rect) -> f32 {
+    if s == Status::Working {
+        return ui.row_orb(row, Some(clip));
+    }
+    ui.text_in(status_icon(s), row, ui.px(12.0), status_color(s), Font::Icon, Some(clip));
+    ui.px(22.0)
+}
+
+#[derive(Clone, Copy)]
+enum TeamLine {
+    Run(usize),
+    Phase(usize, usize),
+    Agent(usize, usize),
+    Head(usize),
+    Mate(usize),
+}
+
+const TEAM_HEADS: [&str; 2] = ["Teammates", "Messages"];
+
+pub fn team(ui: &mut Ui, a: &Agent, agents: &[Agent], now: u64, scroll: &mut Scroll, shut: &mut HashSet<u64>, card: Rect, shift: f32) -> Option<String> {
+    let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(28.0));
+    let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
+    ui.fill(card, ui.px(8.0), BUBBLE);
+    let view = Rect::new(card.x + pad.x, card.y + pad.y, card.w - pad.x * 2.0, (card.h - pad.y * 2.0).max(0.0));
+    let key = |i: usize, title: &str| {
+        let mut h = DefaultHasher::new();
+        format!("phase:{i}:{title}").hash(&mut h);
+        h.finish()
+    };
+    let named = |who: &str| if who.is_empty() { "lead".to_string() } else { who.to_string() };
+    let mates: Vec<&Agent> = agents.iter().filter(|c| c.parent.as_deref() == Some(a.id.as_str()) && (!c.name.is_empty() || a.mail.iter().any(|m| m.from == c.known_as() || m.to == c.known_as()))).collect();
+    let groups: Vec<Vec<(&str, Vec<usize>)>> = a
+        .runs
+        .iter()
+        .map(|r| {
+            let mut g: Vec<(&str, Vec<usize>)> = r.phases.iter().map(|p| (p.as_str(), Vec::new())).collect();
+            for (j, ag) in r.agents.iter().enumerate() {
+                match g.iter_mut().find(|p| p.0 == ag.phase) {
+                    Some(p) => p.1.push(j),
+                    None => g.push((ag.phase.as_str(), vec![j])),
+                }
+            }
+            g
+        })
+        .collect();
+    let (mut lines, mut folds) = (Vec::new(), Vec::new());
+    for (i, g) in groups.iter().enumerate() {
+        lines.push(TeamLine::Run(i));
+        for (k, (title, members)) in g.iter().enumerate() {
+            lines.push(TeamLine::Phase(i, k));
+            folds.resize(lines.len(), 1.0);
+            let e = ui.collapse(&format!("phase-fold:{}:{i}:{title}", a.id), !shut.contains(&key(i, title)));
+            if e > 0.0 {
+                lines.extend(members.iter().map(|&j| TeamLine::Agent(i, j)));
+                folds.resize(lines.len(), e);
+            }
+        }
+        folds.resize(lines.len(), 1.0);
+    }
+    if !mates.is_empty() {
+        lines.push(TeamLine::Head(0));
+        lines.extend((0..mates.len()).map(TeamLine::Mate));
+    }
+    if !a.mail.is_empty() {
+        lines.push(TeamLine::Head(1));
+    }
+    folds.resize(lines.len(), 1.0);
+    let (tops, tall) = super::bar::fold_tops(&folds, row);
+    let (inset, gap, who_h) = (ui.px(4.0), ui.px(8.0), (small * LINE).round());
+    let wrap = view.w - inset * 2.0;
+    let heights: Vec<f32> = a.mail.iter().map(|m| who_h + ui.wrapped_height(&m.text, size, wrap) + gap).collect();
+    let y0 = ui.scroll_top(scroll, view, tall + heights.iter().sum::<f32>() + ui.px(6.0));
+    let x = view.x + shift;
+    let (solid, mut picked) = (ui.alpha, None);
+    for (n, &line) in lines.iter().enumerate() {
+        let r = Rect::new(x, y0 + tops[n].0, view.w, row);
+        let clip = if folds[n] < 1.0 { view.intersect(&Rect { h: tops[n].1, ..r }) } else { view };
+        ui.alpha = solid * folds[n];
+        let shown = r.intersect(&clip);
+        if shown.h < 1.0 {
+            continue;
+        }
+        let label = Rect { x: r.x + inset, w: r.w - inset * 2.0, ..r };
+        let right = |ui: &mut Ui, text: &str, room: Rect| {
+            let w = ui.measure(text, small, Font::Text);
+            ui.text_in(text, Rect { x: room.x + room.w - w, ..room }, small, DIM, Font::Text, Some(clip));
+            if w > 0.0 { w + ui.px(10.0) } else { 0.0 }
+        };
+        match line {
+            TeamLine::Run(i) => {
+                let run = &a.runs[i];
+                let state = if run.state.is_empty() { "running" } else { run.state.as_str() };
+                let lead = mark(ui, run_status(state), label, clip);
+                let count = plural(run.agents.len(), "agent");
+                let cw = right(ui, &count, label);
+                let name = if run.name.is_empty() { "Workflow" } else { run.name.as_str() };
+                let fitted = ui.fit(name, size, Font::Title, (label.w - lead - cw).max(0.0));
+                ui.text_in(&fitted, Rect { x: label.x + lead, ..label }, size, TEXT, Font::Title, Some(clip));
+                ui.hint(shown, &format!("Workflow {name}: {state}"));
+                ui.describe(format!("run:{i}"), accesskit::Role::Heading, format!("Workflow {name}, {state}, {count}"), shown);
+            }
+            TeamLine::Phase(i, k) => {
+                let (title, members) = &groups[i][k];
+                let states: Vec<&str> = members.iter().map(|&j| a.runs[i].agents[j].state.as_str()).collect();
+                let state = phase_state(&states, &a.runs[i].state);
+                let (open, empty) = (!shut.contains(&key(i, title)), members.is_empty());
+                let hover = ui.hovered(shown) && !empty;
+                if hover {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                let fold = ui.px(18.0);
+                if !empty {
+                    ui.text_in(if open { CHEVRON_DOWN } else { CHEVRON }, Rect { x: label.x + ui.px(4.0), w: fold, ..label }, ui.px(10.0), if hover { TEXT } else { DIM }, Font::Icon, Some(clip));
+                }
+                let at = Rect { x: label.x + ui.px(4.0) + fold, w: label.w - ui.px(4.0) - fold, ..label };
+                let lead = mark(ui, run_status(state), at, clip);
+                let count = if empty { state.to_string() } else { plural(members.len(), "agent") };
+                let cw = right(ui, &count, at);
+                let name = if title.is_empty() { "Agents" } else { *title };
+                let fitted = ui.fit(name, size, Font::Text, (at.w - lead - cw).max(0.0));
+                ui.text_in(&fitted, Rect { x: at.x + lead, ..at }, size, TEXT, Font::Text, Some(clip));
+                if empty {
+                    ui.hint(shown, &format!("{name}: no agents yet"));
+                    ui.describe(format!("phase:{i}:{k}"), accesskit::Role::Label, format!("Phase {name}, {state}, no agents yet"), shown);
+                    continue;
+                }
+                ui.hint(shown, &format!("{name}: {state}. Click to {} its agents", if open { "hide" } else { "show" }));
+                let node = ui.access.len();
+                ui.describe(format!("phase:{i}:{k}"), accesskit::Role::Button, format!("Phase {name}, {state}, {count}"), shown);
+                ui.access[node].value = Some(if open { "expanded" } else { "collapsed" }.into());
+                if ui.clicked(shown) && !shut.remove(&key(i, title)) {
+                    shut.insert(key(i, title));
+                }
+            }
+            TeamLine::Agent(i, j) => {
+                let ag = &a.runs[i].agents[j];
+                let at = Rect { x: label.x + ui.px(26.0), w: label.w - ui.px(26.0), ..label };
+                let lead = mark(ui, run_status(&ag.state), at, clip);
+                let model = if ag.model.is_empty() { String::new() } else { model_label(&ag.model) };
+                let mw = right(ui, &model, at);
+                let fitted = ui.fit(&ag.label, size, Font::Text, (at.w - lead - mw).max(0.0));
+                ui.text_in(&fitted, Rect { x: at.x + lead, ..at }, size, TEXT, Font::Text, Some(clip));
+                ui.hint(shown, &format!("{}: {}", ag.label, ag.state));
+                ui.describe(format!("run-agent:{i}:{j}"), accesskit::Role::ListItem, format!("{}, {}, {}", ag.label, if model.is_empty() { "model not known" } else { &model }, ag.state), shown);
+            }
+            TeamLine::Head(h) => {
+                ui.text_in(TEAM_HEADS[h], Rect { y: r.y + ui.px(4.0), ..label }, small, DIM, Font::Text, Some(clip));
+                ui.describe(format!("team-head:{h}"), accesskit::Role::Heading, TEAM_HEADS[h], shown);
+            }
+            TeamLine::Mate(c) => {
+                let m = mates[c];
+                if ui.hovered(shown) {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                let lead = mark(ui, m.status, label, clip);
+                let model = model_label(&m.model);
+                let mw = right(ui, &model, label);
+                let fitted = ui.fit(m.known_as(), size, Font::Text, (label.w - lead - mw).max(0.0));
+                ui.text_in(&fitted, Rect { x: label.x + lead, ..label }, size, TEXT, Font::Text, Some(clip));
+                ui.hint(shown, &format!("{}: {}. Click to open its chat", m.known_as(), m.status.label()));
+                ui.describe(format!("mate:{c}"), accesskit::Role::Button, format!("{}, {model}, {}, opens its chat", m.known_as(), m.status.label()), shown);
+                if ui.clicked(shown) {
+                    picked = Some(m.id.clone());
+                }
+            }
+        }
+    }
+    ui.alpha = solid;
+    let mut y = y0 + tall;
+    for (n, (m, h)) in a.mail.iter().zip(heights).enumerate() {
+        if y + h > view.y && y < view.y + view.h {
+            let r = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
+            let (from, to) = (named(&m.from), named(&m.to));
+            ui.text(&format!("{from} → {to}"), Vec2::new(x + inset, y), small, DIM, Font::Text, Some(view));
+            ui.selectable(&m.text, Vec2::new(x + inset, y + who_h), size, TEXT, Font::Text, wrap, Some(view));
+            if m.at > 0 {
+                ui.hint(r, &format!("{} ago", ago(now.saturating_sub(m.at))));
+            }
+            ui.describe(format!("mail:{n}"), accesskit::Role::ListItem, format!("{from} to {to}: {}", m.text), r);
+        }
+        y += h;
+    }
+    picked
 }
 
 #[cfg(test)]

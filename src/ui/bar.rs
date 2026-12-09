@@ -4381,13 +4381,15 @@ impl Shell {
             if focused && shortcut(ui, self.config.key("export")) {
                 action = Some(Action::Export(a.id.clone(), a.title.clone()));
             }
+            let names = inspect::tabs(a);
+            p.tab = p.tab.min(names.len() - 1);
             for (i, hotkey) in TAB_KEYS.iter().take(inspect::TABS.len()).enumerate() {
                 if focused && shortcut(ui, self.config.key(hotkey)) {
                     (p.expanded, p.tab, p.scroll) = (true, i, Scroll::default());
                 }
             }
             if let Some(step) = focused.then(|| self.tab_step(ui)).flatten() {
-                (p.expanded, p.tab, p.scroll) = (true, cycle(p.tab, step, inspect::TABS.len()), Scroll::default());
+                (p.expanded, p.tab, p.scroll) = (true, cycle(p.tab, step, names.len()), Scroll::default());
             }
             if let Some(f) = p.file.as_mut().filter(|_| p.tab != 2 || !p.expanded) {
                 f.focus = false;
@@ -4404,9 +4406,9 @@ impl Shell {
             let mut y = row.y + head;
             if history > 1.0 {
                 let area = Rect::new(x, y, inner_w, history);
-                let mut spans = [Rect::default(); inspect::TABS.len()];
+                let mut spans = vec![Rect::default(); names.len()];
                 let mut tx = x;
-                for (span, name) in spans.iter_mut().zip(inspect::TABS) {
+                for (span, &name) in spans.iter_mut().zip(&names) {
                     *span = Rect::new(tx, y, ui.measure(name, small, Font::Text) + ui.px(20.0), tabs - ui.px(6.0));
                     tx += span.w + ui.px(2.0);
                 }
@@ -4420,7 +4422,7 @@ impl Shell {
                 let (l, r) = at(p.tab_pos);
                 let pill = Rect { x: l, w: r - l, ..spans[0] };
                 ui.fill(pill.intersect(&area), ui.px(7.0), FROST);
-                for (i, (span, name)) in spans.into_iter().zip(inspect::TABS).enumerate() {
+                for (i, (span, name)) in spans.into_iter().zip(names).enumerate() {
                     let r = span.intersect(&area);
                     let hit = Rect { h: span.h.max(ui.px(28.0)), ..span }.intersect(&area);
                     let near = (1.0 - (p.tab_pos - i as f32).abs()).clamp(0.0, 1.0);
@@ -4428,7 +4430,8 @@ impl Shell {
                         (p.tab, p.scroll) = (i, Scroll::default());
                     }
                     let node = ui.access.len();
-                    ui.describe(format!("tab:{i}"), Role::Tab, format!("{name}, {}", self.config.key(TAB_KEYS[i])), hit);
+                    let said = TAB_KEYS.get(i).map_or(name.to_string(), |k| format!("{name}, {}", self.config.key(k)));
+                    ui.describe(format!("tab:{i}"), Role::Tab, said, hit);
                     ui.access[node].value = (i == p.tab).then(|| "selected".into());
                     ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, small, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(area));
                 }
@@ -4539,6 +4542,10 @@ impl Shell {
                     }
                 } else if p.tab == TERMINAL_TAB {
                     self.terminal(ui, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, &mut p.scroll);
+                } else if p.tab == inspect::TEAM_TAB {
+                    if let Some(id) = inspect::team(ui, a, &v.store.agents, v.now, &mut p.scroll, &mut p.thoughts, view, slide * ui.px(28.0)) {
+                        action = Some(Action::Open(id));
+                    }
                 } else if p.tab == 2 && p.file.is_some() {
                     self.file_tab(ui, p, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused);
                 } else {
