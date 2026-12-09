@@ -195,7 +195,7 @@ impl Shell {
         };
         let sub = p.sub.clone();
         let opened = |s: &sk::Skill| sub.as_deref() == Some(s.dir.to_string_lossy().as_ref());
-        let mut lines = Vec::new();
+        let (mut lines, mut folds) = (Vec::new(), Vec::new());
         for (s, scope) in ["user", "project"].iter().enumerate().take(dirs.len()) {
             lines.push(Line::Head(s));
             let mine: Vec<usize> = (0..all.len()).filter(|&i| all[i].scope == *scope).collect();
@@ -204,9 +204,12 @@ impl Shell {
             }
             for i in mine {
                 lines.push(Line::Skill(i));
-                if opened(&all[i]) {
+                folds.resize(lines.len(), 1.0);
+                let e = ui.collapse(&format!("fold:skill:{}", all[i].dir.display()), opened(&all[i]));
+                if e > 0.0 {
                     lines.extend((0..all[i].files.len()).map(|f| Line::File(i, f)));
                     lines.push(Line::Delete(i));
+                    folds.resize(lines.len(), e);
                 }
             }
         }
@@ -257,9 +260,14 @@ impl Shell {
             }
         }
         let mut remove = None;
-        let y0 = ui.scroll_top(&mut p.scroll, view, lines.len() as f32 * row + ui.px(6.0));
+        folds.resize(lines.len(), 1.0);
+        let (tops, tall) = fold_tops(&folds, row);
+        let y0 = ui.scroll_top(&mut p.scroll, view, tall + ui.px(6.0));
+        let solid = ui.alpha;
         for (i, &line) in lines.iter().enumerate() {
-            let r = Rect::new(view.x, y0 + i as f32 * row, view.w, row);
+            let r = Rect::new(view.x, y0 + tops[i], view.w, row);
+            let view = if folds[i] < 1.0 { view.intersect(&Rect { h: (row * folds[i]).round(), ..r }) } else { view };
+            ui.alpha = solid * folds[i];
             let shown = r.intersect(&view);
             if shown.h < 1.0 {
                 continue;
@@ -369,6 +377,7 @@ impl Shell {
                 ui.ring(shown, ui.px(7.0));
             }
         }
+        ui.alpha = solid;
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         if let Some(path) = open {
             self.show_skill_file(ui, p, Some(path));
@@ -415,10 +424,14 @@ impl Shell {
             _ => None,
         };
         let mut lines: Vec<Line> = note.iter().map(|_| Line::Note).collect();
+        let mut folds = Vec::new();
         for (n, m) in list.iter().enumerate() {
             lines.push(Line::Market(n));
-            if p.sub.as_deref() == Some(m.name.as_str()) {
+            folds.resize(lines.len(), 1.0);
+            let e = ui.collapse(&format!("fold:market:{}", m.name), p.sub.as_deref() == Some(m.name.as_str()));
+            if e > 0.0 {
                 lines.extend((0..m.plugins.len()).map(|j| Line::Plugin(n, j)));
+                folds.resize(lines.len(), e);
             }
         }
         lines.push(Line::Add);
@@ -456,9 +469,14 @@ impl Shell {
                 }
             }
         }
-        let y0 = ui.scroll_top(&mut p.scroll, view, lines.len() as f32 * row + ui.px(6.0));
+        folds.resize(lines.len(), 1.0);
+        let (tops, tall) = fold_tops(&folds, row);
+        let y0 = ui.scroll_top(&mut p.scroll, view, tall + ui.px(6.0));
+        let solid = ui.alpha;
         for (i, &line) in lines.iter().enumerate() {
-            let r = Rect::new(view.x, y0 + i as f32 * row, view.w, row);
+            let r = Rect::new(view.x, y0 + tops[i], view.w, row);
+            let view = if folds[i] < 1.0 { view.intersect(&Rect { h: (row * folds[i]).round(), ..r }) } else { view };
+            ui.alpha = solid * folds[i];
             let shown = r.intersect(&view);
             if shown.h < 1.0 {
                 continue;
@@ -605,6 +623,7 @@ impl Shell {
                 ui.ring(shown, ui.px(7.0));
             }
         }
+        ui.alpha = solid;
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
     }
 

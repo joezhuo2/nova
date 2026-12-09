@@ -915,6 +915,13 @@ pub(super) fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect
     picked
 }
 
+/// Where each row of a list starts when a row that is folding open or shut takes `open` of its height, and the list's whole height.
+fn fold_tops(open: &[f32], row: f32) -> (Vec<f32>, f32) {
+    let mut y = 0.0;
+    let tops = open.iter().map(|e| (y, y += (row * e).round()).0).collect();
+    (tops, y)
+}
+
 fn current_step(a: &Agent, kind: &str) -> Option<String> {
     let call = |s: &crate::agents::Step| format!("{} {}", s.tool, s.arg);
     let text = match kind {
@@ -2914,7 +2921,10 @@ impl Shell {
             return self.mcp_logs(ui, p, view, focused, &name, &state);
         }
         let opened = open.and_then(|o| list.iter().position(|s| s.name == o));
-        let names = opened.map_or(Vec::new(), |n| mcp::tools(tools.as_ref().and_then(|t| t.as_ref().ok()), &rules, &list[n].name));
+        let folding: Vec<f32> = list.iter().enumerate().map(|(n, s)| ui.collapse(&format!("fold:mcp:{}", s.name), opened == Some(n))).collect();
+        // one server's rows at a time: the open one, or the one still folding shut
+        let unfolded = opened.or_else(|| folding.iter().position(|e| *e > 0.0));
+        let names = unfolded.map_or(Vec::new(), |n| mcp::tools(tools.as_ref().and_then(|t| t.as_ref().ok()), &rules, &list[n].name));
         let note = match &servers {
             None => Some(("Loading…".to_string(), DIM)),
             Some(Err(e)) => Some((format!("Could not list the servers: {e}"), RED)),
@@ -2934,12 +2944,15 @@ impl Shell {
         p.tab = p.tab.min(levels - 1);
         let scope = SCOPES[p.tab];
         let mut lines: Vec<Line> = note.iter().map(|_| Line::Note).collect();
+        let mut folds = Vec::new();
         for n in 0..list.len() {
             lines.push(Line::Server(n));
-            if opened == Some(n) {
+            folds.resize(lines.len(), 1.0);
+            if unfolded == Some(n) {
                 lines.push(Line::Tools(n));
                 lines.extend((0..names.len()).map(Line::Tool));
                 lines.push(Line::Logs(n));
+                folds.resize(lines.len(), folding[n]);
             }
         }
         lines.extend([Line::Head(0), Line::Hand, Line::Head(1)]);
@@ -2995,9 +3008,14 @@ impl Shell {
                 }
             }
         }
-        let y0 = ui.scroll_top(&mut p.scroll, view, lines.len() as f32 * row);
+        folds.resize(lines.len(), 1.0);
+        let (tops, tall) = fold_tops(&folds, row);
+        let y0 = ui.scroll_top(&mut p.scroll, view, tall);
+        let solid = ui.alpha;
         for (i, &line) in lines.iter().enumerate() {
-            let r = Rect::new(view.x, y0 + i as f32 * row, view.w, row);
+            let r = Rect::new(view.x, y0 + tops[i], view.w, row);
+            let view = if folds[i] < 1.0 { view.intersect(&Rect { h: (row * folds[i]).round(), ..r }) } else { view };
+            ui.alpha = solid * folds[i];
             let shown = r.intersect(&view);
             if shown.h < 1.0 {
                 continue;
@@ -3334,6 +3352,7 @@ impl Shell {
                 ui.ring(shown, ui.px(7.0));
             }
         }
+        ui.alpha = solid;
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
     }
 
@@ -6015,7 +6034,7 @@ impl Shell {
             Some(all) if !query.is_empty() => all.iter().filter(|c| c.2.contains(&query) && !ex.plugins.contains(&c.0)).take(FOUND).map(|c| (c.0.clone(), c.1.clone())).collect(),
             _ => Vec::new(),
         };
-        let mut lines = Vec::new();
+        let (mut lines, mut folds) = (Vec::new(), Vec::new());
         if error.is_some() {
             lines.push(Line::Error);
         }
@@ -6027,8 +6046,11 @@ impl Shell {
                 }
                 for j in 0..items.len() {
                     lines.push(Line::Item(k, j));
-                    if k == 6 && p.sub.as_deref() == Some(ex.agents[j].name.as_str()) {
+                    folds.resize(lines.len(), 1.0);
+                    let e = if k == 6 { ui.collapse(&format!("fold:agent:{}", ex.agents[j].name), p.sub.as_deref() == Some(ex.agents[j].name.as_str())) } else { 0.0 };
+                    if e > 0.0 {
                         lines.extend((0..FIELDS.len() + 2).map(|f| Line::Field(j, f)));
+                        folds.resize(lines.len(), e);
                     }
                 }
                 lines.push(Line::Add(k));
@@ -6091,9 +6113,14 @@ impl Shell {
             }
         }
         let label_of = |list: &[(&str, &str)], id: &str| label(list, id);
-        let y0 = ui.scroll_top(&mut p.scroll, view, lines.len() as f32 * row + inset);
+        folds.resize(lines.len(), 1.0);
+        let (tops, tall) = fold_tops(&folds, row);
+        let y0 = ui.scroll_top(&mut p.scroll, view, tall + inset);
+        let solid = ui.alpha;
         for (i, &line) in lines.iter().enumerate() {
-            let r = Rect::new(view.x, y0 + i as f32 * row, view.w, row);
+            let r = Rect::new(view.x, y0 + tops[i], view.w, row);
+            let view = if folds[i] < 1.0 { view.intersect(&Rect { h: (row * folds[i]).round(), ..r }) } else { view };
+            ui.alpha = solid * folds[i];
             let shown = r.intersect(&view);
             if shown.h < 1.0 {
                 continue;
@@ -6328,6 +6355,7 @@ impl Shell {
                 ui.ring(shown, ui.px(7.0));
             }
         }
+        ui.alpha = solid;
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         if let Some((c, anchor, mut menu)) = p.menu.take() {
             let (_, keys, list) = choices[c];
@@ -6387,6 +6415,11 @@ mod tests {
 
     fn frame(ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>) -> Option<Action> {
         frame_with(ui, shell, keys, &Store::default(), true)
+    }
+
+    #[test]
+    fn a_folding_row_takes_its_share_of_the_height_and_moves_the_rows_under_it() {
+        assert_eq!(fold_tops(&[1.0, 0.5, 0.5, 1.0], 32.0), (vec![0.0, 32.0, 48.0, 64.0], 96.0));
     }
 
     #[test]
