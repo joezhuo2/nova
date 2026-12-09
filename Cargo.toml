@@ -1,6 +1,6 @@
 [package]
 name = "nova"
-version = "0.3.11"
+version = "0.3.12"
 edition = "2024"
 description = "Native visual client for Claude Code"
 license = "MIT"

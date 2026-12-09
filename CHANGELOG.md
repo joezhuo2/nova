@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.12] - 2026-12-09
+
+- macOS and Linux: Nova builds and runs there, and a release carries an archive for each. There is no tray, splash, global hotkey, dictation or Launch at login, so closing the window quits. Settings are kept in `~/Library/Application Support/nova` or `~/.config/nova`, API keys in the Keychain or the Linux keyring, alerts come through `osascript` or `notify-send`, and a found update opens the release page. The Linux build was run under WSL; the macOS build has not been run by hand yet.
+- Handoff: the Handoff row in a chat card's ⋯ menu, or `Alt+G` for the open chat, asks the chat for a summary and starts a fresh chat from it with the same folder, model, effort and mode. It is meant for a chat near its context limit, and works on a chat that is running in Nova: send a reopened chat a message first. Stop cancels it.
+- Undo one turn: a message's Rewind menu has "Undo this turn's file changes", which puts back only the files that turn changed and leaves the chat as it is. A second click confirms it, a file the turn created goes to the Recycle Bin, and Redo in the same menu brings the changes back.
+- Drafts: text typed into a chat and not sent is back in that chat after a restart.
+- Keep awake: a switch in Settings > General keeps the computer from sleeping while agents work.
+- Quiet hours: Settings > General holds notifications during hours you type, such as `22-7`, and on Windows while an app is full screen. When the quiet time ends they arrive as one notification.
+- The More menu has a Check for updates row, which installs an update once one is found.
+- Icons draw from a bundled icon font where the Segoe icon fonts are missing, and code uses an installed monospaced font where Cascadia Mono is missing.
+
 ## [0.3.11] - 2026-12-09
 
 - Dispatch from phone: the More menu's row or `Alt+D` keeps Claude Remote Control running in the bar's folder, so agents you start from the Claude app or claude.ai/code show up in Nova as strands. It comes back after a restart and retries by itself if it stops.
