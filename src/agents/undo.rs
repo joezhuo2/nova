@@ -74,6 +74,12 @@ pub fn plan_in(text: &str, history: &Path, turn: &str, folder: &Path) -> Option<
     paths.extend(after.iter().filter(|(k, b)| before.get(*k).is_none_or(|was| was.is_some() && b.is_none())).map(|(k, _)| k.clone()));
     paths.sort();
     paths.dedup();
+    let mut made: BTreeMap<PathBuf, bool> = BTreeMap::new();
+    for r in during.iter().map(|v| &v["toolUseResult"]) {
+        if let Some(p) = r["filePath"].as_str() {
+            made.entry(full(p)).or_insert(r["type"] == "create");
+        }
+    }
     let mut turns = vec![turn.to_string()];
     turns.extend(during.iter().filter(|v| v["type"] == "user" && v["message"]["content"].is_string()).filter_map(|v| v["uuid"].as_str().map(String::from)));
     let time = |v: &Value| v["timestamp"].as_str().or(v["snapshot"]["timestamp"].as_str()).and_then(super::parse::instant);
@@ -88,7 +94,8 @@ pub fn plan_in(text: &str, history: &Path, turn: &str, folder: &Path) -> Option<
                 Some(None) => Some(None),
                 None => match read(&format!("{}@v1", backup(&path))) {
                     Some(b) => Some(Some(b)),
-                    None => history.is_dir().then_some(None),
+                    // a missing copy alone proves nothing: Claude Code leaves some edited files without one
+                    None => made.get(&path).copied().unwrap_or(false).then_some(None),
                 },
             };
             let Some(then) = then else { return Some(Item { path, fate: Fate::Lost, ..Item::default() }) };
@@ -202,7 +209,15 @@ fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(dir)?;
     }
     let tmp = path.with_file_name(format!(".{}.nova-undo", path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())));
-    let done = fs::File::create(&tmp).and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all())).and_then(|_| fs::rename(&tmp, path));
+    let keep = fs::metadata(path).map(|m| m.permissions());
+    let fill = |mut f: fs::File| {
+        f.write_all(bytes)?;
+        if let Ok(p) = keep {
+            f.set_permissions(p)?;
+        }
+        f.sync_all()
+    };
+    let done = fs::File::create(&tmp).and_then(fill).and_then(|_| fs::rename(&tmp, path));
     if done.is_err() {
         _ = fs::remove_file(&tmp);
     }
@@ -281,13 +296,13 @@ mod tests {
         fs::write(history.join("gonebackup@v1"), b"keep me\r\n").unwrap();
         fs::write(&edited, b"one\r\nTWO\r\n").unwrap();
         fs::write(&made, b"new\n").unwrap();
-        let result = |p: &Path| serde_json::json!({"type": "user", "timestamp": "2020-01-01T00:00:05Z", "message": {"content": [{"type": "tool_result"}]}, "toolUseResult": {"filePath": p.to_string_lossy()}}).to_string();
+        let result = |p: &Path, kind: &str| serde_json::json!({"type": "user", "timestamp": "2020-01-01T00:00:05Z", "message": {"content": [{"type": "tool_result"}]}, "toolUseResult": {"type": kind, "filePath": p.to_string_lossy()}}).to_string();
         [
             snap("u0", &[("gone.txt", Some("gonebackup@v1"))], "2020-01-01T00:00:00Z"),
             serde_json::json!({"type": "user", "uuid": "u1", "timestamp": "2020-01-01T00:00:01Z", "message": {"content": "change things"}}).to_string(),
             snap("u1", &[("gone.txt", Some("gonebackup@v1"))], "2020-01-01T00:00:01Z"),
-            result(&edited),
-            result(&made),
+            result(&edited, "update"),
+            result(&made, "create"),
             serde_json::json!({"type": "assistant", "timestamp": "2020-01-01T00:00:09Z", "message": {"content": []}}).to_string(),
         ]
         .join("\n")
@@ -356,14 +371,16 @@ mod tests {
     #[test]
     fn binary_files_and_files_with_no_copy_are_reported_not_undone() {
         let (base, work, history) = fixture("binary");
-        let (png, lost) = (work.join("a.png"), work.join("b.txt"));
+        let (png, lost, bare) = (work.join("a.png"), work.join("b.txt"), work.join("c.txt"));
+        fs::write(&bare, b"y").unwrap();
         fs::write(history.join(format!("{}@v1", backup(&png))), b"\x89PNG\0\0").unwrap();
         fs::write(&png, b"\x89PNG\0\x01").unwrap();
-        let text = [snap("u1", &[("b.txt", Some("missing@v3"))], "2020-01-01T00:00:01Z"), format!(r#"{{"type":"user","toolUseResult":{{"filePath":{:?}}}}}"#, png.to_string_lossy()), format!(r#"{{"type":"user","toolUseResult":{{"filePath":{:?}}}}}"#, lost.to_string_lossy())].join("\n");
+        let text = [snap("u1", &[("b.txt", Some("missing@v3"))], "2020-01-01T00:00:01Z"), format!(r#"{{"type":"user","toolUseResult":{{"filePath":{:?}}}}}"#, png.to_string_lossy()), format!(r#"{{"type":"user","toolUseResult":{{"filePath":{:?}}}}}"#, lost.to_string_lossy()), format!(r#"{{"type":"user","toolUseResult":{{"filePath":{:?}}}}}"#, bare.to_string_lossy())].join("\n");
         fs::write(&lost, b"x").unwrap();
         let plan = plan_in(&text, &history, "u1", &work).unwrap();
-        assert_eq!(plan.items.iter().map(|i| i.fate).collect::<Vec<_>>(), [Fate::Binary, Fate::Lost]);
-        assert_eq!(apply(&plan).2, "Undid no files; left 1 binary, 1 with no copy from before");
+        assert_eq!(plan.items.iter().map(|i| i.fate).collect::<Vec<_>>(), [Fate::Binary, Fate::Lost, Fate::Lost], "an edited file with no copy is never taken for one the turn made");
+        assert_eq!(apply(&plan).2, "Undid no files; left 1 binary, 2 with no copy from before");
+        assert_eq!(fs::read(&bare).unwrap(), b"y");
         assert_eq!(fs::read(&png).unwrap(), b"\x89PNG\0\x01");
         _ = fs::remove_dir_all(base);
     }

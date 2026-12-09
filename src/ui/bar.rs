@@ -87,6 +87,7 @@ const NOTICE_SECS: f32 = 3.0;
 const NOTICE_FADE: f32 = 0.4;
 const PROMPTS: usize = 100;
 const DRAFT_SECS: f32 = 1.0;
+const TURNED: usize = 16;
 const FILES: usize = 20_000;
 const MENU_FILES: usize = 40;
 const SHELL_CHARS: usize = 8_000;
@@ -360,6 +361,7 @@ pub struct Shell {
     other_input: usize,
     claude_for: Option<PathBuf>,
     rewind_menu: Option<(String, String, Rect, Menu, Option<String>, Option<crate::agents::undo::Plan>)>,
+    turned: Vec<(String, String, PathBuf, Vec<String>, crate::agents::undo::Saved, Vec<PathBuf>)>,
     accounts: (f32, Vec<crate::accounts::Account>),
     clis: (f32, [bool; PROVIDERS.len()]),
     signed: (f32, Arc<Mutex<[bool; PROVIDERS.len()]>>),
@@ -395,7 +397,7 @@ enum Undo {
     Folder(usize, PathBuf),
     Remote(usize, crate::remote::Host),
     Connector(String, String, Value, Option<PathBuf>),
-    Turn(String, PathBuf, Vec<String>, crate::agents::undo::Saved, Vec<PathBuf>),
+    Turn(String),
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -1100,6 +1102,7 @@ impl Shell {
             other_input: ui.new_input(),
             claude_for: None,
             rewind_menu: None,
+            turned: Vec::new(),
             accounts: (f32::MIN, Vec::new()),
             clis: (f32::MIN, [false; PROVIDERS.len()]),
             signed: (f32::MIN, Arc::default()),
@@ -1665,16 +1668,22 @@ impl Shell {
                 self.mcp_cli(&name, args.to_vec(), "Putting back…", format!("Put back {name}"), folder);
                 return None;
             }
-            Undo::Turn(id, folder, turns, saved, paths) => {
-                let (paths, said) = if self.repos.demo.is_some() { let said = crate::agents::undo::back_said(paths.len(), 0); (paths, said) } else { crate::agents::undo::put_back(&saved) };
-                self.disk_changed(&id, &folder);
-                (self.notice_ok, self.notice, self.notice_at.0) = (!paths.is_empty(), Some(said), String::new());
-                return Some(Action::Undone(id, turns, paths, true));
-            }
+            Undo::Turn(key) => return self.redo_turn(&key),
         };
         self.config.save();
         (self.notice_ok, self.notice, self.notice_at.0) = (true, Some(said), String::new());
         None
+    }
+
+    fn redo_turn(&mut self, key: &str) -> Option<Action> {
+        let (_, id, folder, turns, saved, paths) = self.turned.remove(self.turned.iter().position(|t| t.0 == key)?);
+        let (paths, said) = match self.repos.demo {
+            Some(_) => (paths.clone(), crate::agents::undo::back_said(paths.len(), 0)),
+            None => crate::agents::undo::put_back(&saved),
+        };
+        self.disk_changed(&id, &folder);
+        (self.notice_ok, self.notice, self.notice_at.0, self.undo) = (!paths.is_empty(), Some(said), String::new(), None);
+        Some(Action::Undone(id, turns, paths, true))
     }
 
     fn disk_changed(&mut self, id: &str, folder: &Path) {
@@ -3851,6 +3860,11 @@ impl Shell {
             None => vec!["Fork from here\tA new chat with the history before this message; files stay as they are".to_string(), "Fork and restore files\tAlso put files back as they were before this message".to_string()],
             Some(_) => vec!["Resend\tYour edit, from before that message; files stay as they are".to_string(), "Resend and restore files\tAlso put files back as they were before that message".to_string()],
         };
+        let redo = resend.is_none().then(|| format!("{id}:{at}")).filter(|k| self.turned.iter().any(|t| t.0 == *k));
+        let plan = plan.filter(|_| redo.is_none());
+        if redo.is_some() {
+            items.push("Redo this turn's file changes\tPut its files back as the turn left them".into());
+        }
         let asked = format!("undo-turn:{id}:{at}");
         let confirm = plan.is_some() && self.removing.as_ref().is_some_and(|r| r.0 == asked);
         let folder = v.store.get(&id).map_or(PathBuf::new(), |a| a.folder.clone());
@@ -3871,6 +3885,10 @@ impl Shell {
         let widest = items.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or_default(), ui.px(13.0), Font::Text)).fold(0.0, f32::max);
         let mut action = None;
         match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
+            Some(2) if redo.is_some() => {
+                menu.closing = true;
+                action = redo.as_deref().and_then(|k| self.redo_turn(k));
+            }
             Some(2) if plan.is_some() && !confirm => self.removing = Some((asked.clone(), ui.time)),
             Some(2) if confirm => {
                 menu.closing = true;
@@ -3910,7 +3928,11 @@ impl Shell {
         self.disk_changed(id, &folder);
         (self.notice_ok, self.notice, self.notice_at.0) = (!done.is_empty(), Some(said.clone()), String::new());
         if !done.is_empty() {
-            self.undo = Some((said, Undo::Turn(id.into(), folder, p.turns.clone(), saved, done.clone())));
+            let key = format!("{id}:{}", p.turns[0]);
+            self.turned.retain(|t| t.0 != key);
+            self.turned.push((key.clone(), id.into(), folder, p.turns.clone(), saved, done.clone()));
+            self.turned.drain(..self.turned.len().saturating_sub(TURNED));
+            self.undo = Some((said, Undo::Turn(key)));
         }
         Action::Undone(id.into(), p.turns.clone(), done, false)
     }
@@ -8498,6 +8520,13 @@ mod tests {
         assert_eq!(std::fs::read(&edited).unwrap(), b"a\r\n");
         let back = press(&mut ui, &mut shell, &store, "undo");
         assert!(matches!(back, Some(Action::Undone(_, _, _, true))), "the notice's Undo brings the files back");
+        assert_eq!(std::fs::read(&edited).unwrap(), b"b\r\n");
+        assert!(open(&mut ui, &mut shell, &store, 2));
+        press(&mut ui, &mut shell, &store, "menu:2:Undo this turn");
+        press(&mut ui, &mut shell, &store, "menu:2:Click again");
+        shell.undo = None;
+        assert!(!open(&mut ui, &mut shell, &store, 2) && ui.access.iter().any(|n| n.key == "menu:2:Redo this turn's file changes"), "an undone turn offers its changes back after the notice is gone");
+        assert!(matches!(press(&mut ui, &mut shell, &store, "menu:2:Redo this turn"), Some(Action::Undone(_, _, _, true))));
         assert_eq!(std::fs::read(&edited).unwrap(), b"b\r\n");
         _ = std::fs::remove_dir_all(base);
     }
