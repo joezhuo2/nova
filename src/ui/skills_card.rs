@@ -50,7 +50,7 @@ impl Shell {
         if let Some(p) = self.panels.last_mut() {
             p.folder = folder.clone();
         }
-        self.plugin_job(folder, None, |_, _| Ok(()));
+        self.plugin_job(folder, None, |_, _| Ok(String::new()));
     }
 
     // The demo keeps its skills, plugins and settings under the private APPDATA.
@@ -61,7 +61,7 @@ impl Shell {
         self.repos.demo.as_ref().and_then(|_| crate::agents::demo::claude_home()).or_else(|| self.config_dir.clone())
     }
 
-    fn plugin_job(&mut self, folder: Option<PathBuf>, task: Option<(String, &'static str, String)>, job: impl FnOnce(&[(String, String)], &Mutex<Hub>) -> Result<(), String> + Send + 'static) {
+    fn plugin_job(&mut self, folder: Option<PathBuf>, task: Option<(String, &'static str)>, job: impl FnOnce(&[(String, String)], &Mutex<Hub>) -> Result<String, String> + Send + 'static) {
         if cfg!(test) {
             return lock(&self.skills).markets = Some(Ok(Vec::new()));
         }
@@ -73,7 +73,7 @@ impl Shell {
             return;
         }
         let (hub, ran, env) = (self.skills.clone(), self.ran.clone(), self.config.agent_env());
-        if let Some((name, doing, _)) = &task {
+        if let Some((name, doing)) = &task {
             let mut h = lock(&hub);
             h.busy.insert(name.clone(), doing.to_string());
             h.failed.remove(name);
@@ -82,12 +82,12 @@ impl Shell {
             let done = job(&env, &hub);
             let listed = sk::markets(|args| crate::agents::slash::cli(args, folder.as_deref(), &env));
             let mut h = lock(&hub);
-            if let Some((name, _, said)) = task {
+            if let Some((name, _)) = task {
                 h.busy.remove(&name);
                 if let Err(e) = &done {
                     h.failed.insert(name, e.clone());
                 }
-                ran.lock().unwrap_or_else(|e| e.into_inner()).push(done.map(|()| said));
+                ran.lock().unwrap_or_else(|e| e.into_inner()).push(done);
             }
             h.markets = Some(listed);
         });
@@ -99,7 +99,7 @@ impl Shell {
             Err(e) => return (self.notice_ok, self.notice) = (false, Some(e)),
         };
         let here = folder.clone();
-        self.plugin_job(folder, Some((name.into(), doing, said)), move |env, _| crate::agents::slash::cli(&args, here.as_deref(), env).map(drop));
+        self.plugin_job(folder, Some((name.into(), doing)), move |env, _| crate::agents::slash::cli(&args, here.as_deref(), env).map(|_| said));
     }
 
     fn show_skill_file(&mut self, ui: &mut Ui, p: &mut Panel, path: Option<PathBuf>) {
@@ -664,7 +664,11 @@ impl Shell {
         }
         let scope = install.scope.clone();
         if ui.clicked(update) {
-            self.plugin_cli(id, sk::plugin_args("update", id, &scope), "Updating…", format!("Updated {id}: new chats load it"), folder);
+            let (args, before, root, here) = (sk::plugin_args("update", id, &scope), vec![install.clone()], self.skills_root(), folder.clone());
+            match args {
+                Ok(args) => self.plugin_job(folder, Some((id.into(), "Updating…")), move |env, _| crate::agents::slash::cli(&args, here.as_deref(), env).map(|_| sk::updated(&before, &sk::installed(root.as_deref())))),
+                Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
+            }
         } else if ui.clicked(reach) {
             if confirm {
                 self.removing = None;
@@ -687,8 +691,8 @@ impl Shell {
             return;
         }
         let all: Vec<(String, String)> = installs.iter().map(|i| (i.id.clone(), i.scope.clone())).collect();
-        let (here, said) = (folder.clone(), format!("Updated {}: new chats load them", inspect::plural(all.len(), "plugin")));
-        self.plugin_job(folder, Some((ALL.into(), "Updating…", said)), move |env, hub| {
+        let (here, before, root) = (folder.clone(), installs.to_vec(), self.skills_root());
+        self.plugin_job(folder, Some((ALL.into(), "Updating…")), move |env, hub| {
             let mut failed = Vec::new();
             for (k, (id, scope)) in all.iter().enumerate() {
                 {
@@ -705,7 +709,7 @@ impl Shell {
                     failed.push(id.clone());
                 }
             }
-            if failed.is_empty() { Ok(()) } else { Err(format!("Could not update {}", failed.join(", "))) }
+            if failed.is_empty() { Ok(sk::updated(&before, &sk::installed(root.as_deref()))) } else { Err(format!("Could not update {}", failed.join(", "))) }
         });
     }
 }

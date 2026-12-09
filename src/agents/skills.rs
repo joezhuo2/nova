@@ -20,6 +20,7 @@ pub struct Install {
     pub id: String,
     pub scope: String,
     pub path: PathBuf,
+    pub version: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -100,9 +101,19 @@ pub fn installed(user: Option<&Path>) -> Vec<Install> {
     let doc: Value = file.and_then(|f| fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let each = doc["plugins"].as_object().into_iter().flatten().filter_map(|(id, all)| {
         let first = all.as_array()?.first()?;
-        Some(Install { id: id.clone(), scope: first["scope"].as_str().unwrap_or("user").to_string(), path: first["installPath"].as_str().map(PathBuf::from).unwrap_or_default() })
+        Some(Install { id: id.clone(), scope: first["scope"].as_str().unwrap_or("user").to_string(), path: first["installPath"].as_str().map(PathBuf::from).unwrap_or_default(), version: first["version"].as_str().unwrap_or_default().to_string() })
     });
     each.collect()
+}
+
+pub fn updated(before: &[Install], after: &[Install]) -> String {
+    let name = |i: &Install| i.id.split('@').next().unwrap_or_default().to_string();
+    let moved: Vec<String> = before.iter().filter_map(|b| after.iter().find(|a| a.id == b.id && a.version != b.version).map(|a| format!("{} {} → {}", name(b), b.version, a.version))).collect();
+    match before {
+        [one] if moved.is_empty() => format!("{} {} is already the newest version", name(one), one.version),
+        _ if moved.is_empty() => "Every plugin is already the newest version".into(),
+        _ => format!("Updated {}: new chats load {}", moved.join(", "), if moved.len() == 1 { "it" } else { "them" }),
+    }
 }
 
 pub fn plugin_skills(installs: &[Install]) -> Vec<Skill> {
@@ -279,6 +290,16 @@ mod tests {
         for bad in ["", "--scope project", "owner", "a/b/c d", "https://x.com/a b", "C:\\x\" & calc", "market\n"] {
             assert!(market_add(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn an_update_names_each_plugin_with_its_old_and_new_version() {
+        let at = |id: &str, version: &str| Install { id: id.into(), version: version.into(), ..Install::default() };
+        let before = [at("stop-yap@market", "1.2.0"), at("gearshift@market", "0.4.1")];
+        assert_eq!(updated(&before[..1], &[at("stop-yap@market", "1.3.0")]), "Updated stop-yap 1.2.0 → 1.3.0: new chats load it");
+        assert_eq!(updated(&before[..1], &before), "stop-yap 1.2.0 is already the newest version");
+        assert_eq!(updated(&before, &[at("stop-yap@market", "1.3.0"), at("gearshift@market", "0.5.0")]), "Updated stop-yap 1.2.0 → 1.3.0, gearshift 0.4.1 → 0.5.0: new chats load them");
+        assert_eq!(updated(&before, &before), "Every plugin is already the newest version");
     }
 
     #[test]
