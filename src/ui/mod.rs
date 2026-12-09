@@ -73,8 +73,8 @@ pub fn attrs(font: Font) -> Attrs<'static> {
     let a = Attrs::new().family(Family::Name(match font {
         Font::Text | Font::Label => "Inter",
         Font::Title => "Literata",
-        // shortcut: Windows 11 system icon font, bundle Phosphor when other platforms are built
-        Font::Icon => "Segoe Fluent Icons",
+        // shortcut: Windows system icon fonts, bundle Phosphor when other platforms are built
+        Font::Icon => ICON_FONT.get().copied().unwrap_or(ICON_FONTS[0]),
         // shortcut: Windows 11 terminal font, the default font stands in where it is missing
         Font::Mono => "Cascadia Mono",
     }));
@@ -99,11 +99,19 @@ fn runs(text: &str, font: Font) -> Vec<(&str, Attrs<'static>)> {
         .collect()
 }
 
+const ICON_FONTS: [&str; 2] = ["Segoe Fluent Icons", "Segoe MDL2 Assets"];
+static ICON_FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+fn icon_font(installed: impl Fn(&str) -> bool) -> &'static str {
+    ICON_FONTS.into_iter().find(|f| installed(f)).unwrap_or(ICON_FONTS[0])
+}
+
 fn fonts() -> FontSystem {
     let mut fonts = FontSystem::new();
     for data in FONTS {
         fonts.db_mut().load_font_source(glyphon::fontdb::Source::Binary(std::sync::Arc::new(data)));
     }
+    ICON_FONT.get_or_init(|| icon_font(|name| fonts.db().faces().any(|f| f.families.iter().any(|(n, _)| n == name))));
     fonts
 }
 
@@ -1089,6 +1097,13 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_font_falls_back_to_mdl2_without_fluent() {
+        assert_eq!(icon_font(|_| true), "Segoe Fluent Icons");
+        assert_eq!(icon_font(|n| n == "Segoe MDL2 Assets"), "Segoe MDL2 Assets");
+        assert_eq!(icon_font(|_| false), "Segoe Fluent Icons");
+    }
 
     #[test]
     fn chords_name_held_modifiers_in_order() {
