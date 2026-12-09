@@ -223,7 +223,7 @@ impl Driver {
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        if self.acp.is_some() {
+        if cfg!(windows) && self.acp.is_some() {
             let _ = hidden(Command::new("taskkill").args(["/T", "/F", "/PID", &self.child.id().to_string()])).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         }
         let _ = self.child.kill();

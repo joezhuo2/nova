@@ -208,6 +208,8 @@ fn askpass_env(target: &str) -> Vec<(String, String)> {
 fn hidden(cmd: &mut Command) {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(cmd, 0x0800_0000);
+    #[cfg(unix)]
+    let _ = cmd;
 }
 
 fn build(ssh: &str, host: &Host, folder: Option<&str>, argv: Option<&[&str]>, env: &[(String, String)]) -> Command {

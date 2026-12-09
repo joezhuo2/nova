@@ -42,7 +42,10 @@ impl Statuslines {
 }
 
 pub fn shell() -> Command {
+    #[cfg(windows)]
     let git_bash = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH").map(PathBuf::from).or_else(|| Some(PathBuf::from(r"C:\Program Files\Git\bin\bash.exe")).filter(|p| p.exists()));
+    #[cfg(unix)]
+    let git_bash = Some(PathBuf::from("/bin/sh"));
     match git_bash {
         Some(bash) => {
             let mut cmd = Command::new(bash);

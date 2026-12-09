@@ -43,7 +43,8 @@ pub fn provider(model: &str) -> Option<(&'static Provider, &str)> {
 
 pub fn find(cmd: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
-    let found = std::env::split_paths(&paths).flat_map(|d| ["exe", "cmd", "bat"].map(|e| d.join(format!("{cmd}.{e}")))).find(|p| p.is_file());
+    let kinds: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
+    let found = std::env::split_paths(&paths).flat_map(|d| kinds.iter().map(move |e| d.join(format!("{cmd}{e}")))).find(|p| p.is_file());
     // these installers add their folder to the user PATH, which a Nova started before the install does not see
     let home = match cmd {
         "agy" => std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"agy\bin\agy.exe")),

@@ -93,12 +93,13 @@ pub fn checks(f: &Found) -> Vec<Check> {
             if bad.is_empty() { check("MCP servers", Pass, format!("{on} connected"), "") } else { check("MCP servers", Warn, bad.join(", "), "Open Connectors in the bar's ⋯ menu to sign in to or fix them") }
         }
     });
-    out.push(if f.git { check("Git", Pass, "Found", "") } else { check("Git", Warn, "Not found", "Install Git for Windows so agents can show diffs, branches and worktrees") });
+    out.push(if f.git { check("Git", Pass, "Found", "") } else { check("Git", Warn, "Not found", if cfg!(windows) { "Install Git for Windows so agents can show diffs, branches and worktrees" } else { "Install Git so agents can show diffs, branches and worktrees" }) });
     out.push(if f.gh { check("GitHub CLI", Pass, "Found", "") } else { check("GitHub CLI", Warn, "Not found", "Install gh so agents can open pull requests and read CI") });
     out.push(match &f.config {
         Ok(true) => check("Nova settings", Pass, "Readable", ""),
         Ok(false) => check("Nova settings", Pass, "Not saved yet, so the defaults apply", ""),
-        Err(e) => check("Nova settings", Fail, e.as_str(), "Fix or delete config.toml in %APPDATA%\\nova; Nova uses its defaults meanwhile"),
+        Err(e) if cfg!(windows) => check("Nova settings", Fail, e.as_str(), "Fix or delete config.toml in %APPDATA%\\nova; Nova uses its defaults meanwhile"),
+        Err(e) => check("Nova settings", Fail, e.as_str(), format!("Fix or delete config.toml in {}; Nova uses its defaults meanwhile", crate::config::dir().unwrap_or_default().display())),
     });
     out
 }

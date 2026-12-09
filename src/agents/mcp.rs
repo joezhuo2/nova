@@ -145,7 +145,12 @@ pub fn log_dir(folder: Option<&Path>, server: &str) -> Option<PathBuf> {
         return None;
     }
     let cwd = folder.map(Path::to_path_buf).or_else(|| std::env::current_dir().ok())?;
+    #[cfg(windows)]
     let cache = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("claude-cli-nodejs").join("Cache");
+    #[cfg(target_os = "macos")]
+    let cache = std::env::home_dir()?.join("Library").join("Caches").join("claude-cli-nodejs");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|d| d.is_absolute()).or_else(|| Some(std::env::home_dir()?.join(".cache")))?.join("claude-cli-nodejs");
     Some(cache.join(dashed(&cwd.to_string_lossy())).join(format!("mcp-logs-{}", dashed(server))))
 }
 
@@ -229,6 +234,6 @@ mod tests {
         assert_eq!(got.len(), 5);
         assert_eq!(got[3], (false, "23:03:31  line 199 [0m".to_string()), "control characters are dropped");
         assert_eq!(got[4], (true, "23:04:00  Connection failed".to_string()));
-        assert_eq!(log_dir(Some(Path::new("C:\\Users\\Joe\\.claude\\x")), "claude.ai Gmail").map(|d| d.ends_with("C--Users-Joe--claude-x\\mcp-logs-claude-ai-Gmail")), std::env::var_os("LOCALAPPDATA").map(|_| true));
+        assert!(log_dir(Some(Path::new("C:\\Users\\Joe\\.claude\\x")), "claude.ai Gmail").is_none_or(|d| d.ends_with(Path::new("C--Users-Joe--claude-x").join("mcp-logs-claude-ai-Gmail"))));
     }
 }
