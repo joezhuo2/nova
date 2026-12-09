@@ -164,7 +164,7 @@ const TERMINAL_TAB: usize = 4;
 const SETTINGS_TABS: [&str; 5] = ["General", "New agents", "Hotkeys", "Accounts", "Providers"];
 const ACCOUNT_ADDS: [(&str, &str); 4] = [
     ("Add a Claude login…", "A separate Claude sign-in with its own folder; the sign-in opens next"),
-    ("Add an API key…", "Windows asks for the key and keeps it in Credential Manager"),
+    ("Add an API key…", if cfg!(windows) { "Windows asks for the key and keeps it in Credential Manager" } else if cfg!(target_os = "macos") { "macOS asks for the key and keeps it in the Keychain" } else { "zenity asks for the key and secret-tool keeps it in the system keyring" }),
     ("Add a Bedrock profile…", "Opens its file to set the AWS region and profile"),
     ("Add a Vertex profile…", "Opens its file to set the region and project"),
 ];

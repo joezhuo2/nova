@@ -1,14 +1,15 @@
 use std::path::PathBuf;
-use std::ptr::{null, null_mut};
-use windows_sys::Win32::Security::Credentials::{
-    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CREDUI_FLAGS_ALWAYS_SHOW_UI, CREDUI_FLAGS_DO_NOT_PERSIST, CREDUI_FLAGS_GENERIC_CREDENTIALS, CREDUI_INFOW,
-    CredDeleteW, CredFree, CredReadW, CredUIPromptForCredentialsW, CredWriteW,
-};
 
 pub const DEFAULT: &str = "Claude subscription";
 pub const KINDS: [&str; 4] = ["Claude login", "API key", "Bedrock", "Vertex"];
 const HEAD: &str = "# Nova account: ";
 const KEY_TARGET: &str = "nova/";
+#[cfg(windows)]
+pub const STORE: &str = "Windows Credential Manager";
+#[cfg(target_os = "macos")]
+pub const STORE: &str = "the macOS Keychain";
+#[cfg(all(unix, not(target_os = "macos")))]
+pub const STORE: &str = "the system keyring";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Account {
@@ -83,7 +84,7 @@ pub fn env(name: Option<&str>) -> Vec<(String, String)> {
 fn template(kind: &str, name: &str) -> Option<String> {
     let body = match kind {
         "Claude login" => format!("CLAUDE_CONFIG_DIR={}\n", dir()?.join(name).display()),
-        "API key" => format!("# The key is kept in Windows Credential Manager as {KEY_TARGET}{name}\n"),
+        "API key" => format!("# The key is kept in {STORE} as {KEY_TARGET}{name}\n"),
         "Bedrock" => "CLAUDE_CODE_USE_BEDROCK=1\nAWS_REGION=us-east-1\nAWS_PROFILE=default\n".into(),
         _ => "CLAUDE_CODE_USE_VERTEX=1\nCLOUD_ML_REGION=us-east5\nANTHROPIC_VERTEX_PROJECT_ID=your-project-id\n".into(),
     };
@@ -106,69 +107,172 @@ pub fn remove(name: &str) {
     if let Some(f) = file(name) {
         _ = std::fs::remove_file(f);
     }
-    let target = wide(&format!("{KEY_TARGET}{name}"));
-    unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
+    keys::delete(&format!("{KEY_TARGET}{name}"), name);
 }
 
 fn read_key(name: &str) -> Option<String> {
-    let target = wide(&format!("{KEY_TARGET}{name}"));
-    let mut cred: *mut CREDENTIALW = null_mut();
-    if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred) } == 0 {
-        return None;
-    }
-    let key = unsafe { std::slice::from_raw_parts((*cred).CredentialBlob, (*cred).CredentialBlobSize as usize) };
-    let key = String::from_utf8(key.to_vec()).ok();
-    unsafe { CredFree(cred as *const _) };
-    key
+    keys::read(&format!("{KEY_TARGET}{name}"), name)
 }
 
 fn write_key(name: &str, key: &str) -> bool {
-    let (mut target, mut user) = (wide(&format!("{KEY_TARGET}{name}")), wide(name));
-    let mut blob = key.as_bytes().to_vec();
-    let cred = CREDENTIALW {
-        Type: CRED_TYPE_GENERIC,
-        TargetName: target.as_mut_ptr(),
-        CredentialBlobSize: blob.len() as u32,
-        CredentialBlob: blob.as_mut_ptr(),
-        Persist: CRED_PERSIST_LOCAL_MACHINE,
-        UserName: user.as_mut_ptr(),
-        ..Default::default()
-    };
-    let ok = unsafe { CredWriteW(&cred, 0) } != 0;
-    blob.fill(0);
-    ok
+    keys::write(&format!("{KEY_TARGET}{name}"), name, key)
 }
 
-/// Windows' own credential prompt asks for a name and the key, which goes to Credential Manager; blocks, so call it off the UI thread.
+/// The OS asks for a name and the key, which goes to the OS's own key store; blocks, so call it off the UI thread.
 pub fn prompt_api_key() -> Result<Option<String>, String> {
-    let (caption, message) = (wide("Nova: add an API key"), wide("User name names this account. Paste your Anthropic API key as the password; it is kept in Windows Credential Manager."));
-    let info = CREDUI_INFOW { cbSize: size_of::<CREDUI_INFOW>() as u32, hwndParent: null_mut(), pszMessageText: message.as_ptr(), pszCaptionText: caption.as_ptr(), hbmBanner: null_mut() };
-    let target = wide("Nova API key");
-    let (mut user, mut pass) = (vec![0u16; 514], vec![0u16; 1281]);
-    user[..7].copy_from_slice(&"API key".encode_utf16().collect::<Vec<_>>());
-    let mut save = 0;
-    let flags = CREDUI_FLAGS_GENERIC_CREDENTIALS | CREDUI_FLAGS_ALWAYS_SHOW_UI | CREDUI_FLAGS_DO_NOT_PERSIST;
-    let err = unsafe { CredUIPromptForCredentialsW(&info, target.as_ptr(), null(), 0, user.as_mut_ptr(), user.len() as u32, pass.as_mut_ptr(), pass.len() as u32, &mut save, flags) };
-    let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
-    let (name, key) = (text(&user), text(&pass).trim().to_string());
-    pass.fill(0);
-    match err {
-        0 if key.is_empty() => Err("No key was given".into()),
-        0 => {
-            let (name, path) = create("API key", &name)?;
-            if write_key(&name, &key) {
-                Ok(Some(name))
-            } else {
-                _ = std::fs::remove_file(path);
-                Err("Could not save the key in Credential Manager".into())
-            }
+    let Some((name, key)) = keys::ask()? else { return Ok(None) };
+    if key.is_empty() {
+        return Err("No key was given".into());
+    }
+    let (name, path) = create("API key", &name)?;
+    if write_key(&name, &key) {
+        Ok(Some(name))
+    } else {
+        _ = std::fs::remove_file(path);
+        Err(format!("Could not save the key in {STORE}"))
+    }
+}
+
+#[cfg(windows)]
+mod keys {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Security::Credentials::{
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CREDUI_FLAGS_ALWAYS_SHOW_UI, CREDUI_FLAGS_DO_NOT_PERSIST, CREDUI_FLAGS_GENERIC_CREDENTIALS, CREDUI_INFOW,
+        CredDeleteW, CredFree, CredReadW, CredUIPromptForCredentialsW, CredWriteW,
+    };
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain([0]).collect()
+    }
+
+    pub fn delete(target: &str, _: &str) {
+        let target = wide(target);
+        unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
+    }
+
+    pub fn read(target: &str, _: &str) -> Option<String> {
+        let target = wide(target);
+        let mut cred: *mut CREDENTIALW = null_mut();
+        if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred) } == 0 {
+            return None;
         }
-        1223 => Ok(None),
-        e => Err(format!("The credential prompt failed ({e})")),
+        let key = unsafe { std::slice::from_raw_parts((*cred).CredentialBlob, (*cred).CredentialBlobSize as usize) };
+        let key = String::from_utf8(key.to_vec()).ok();
+        unsafe { CredFree(cred as *const _) };
+        key
+    }
+
+    pub fn write(target: &str, name: &str, key: &str) -> bool {
+        let (mut target, mut user) = (wide(target), wide(name));
+        let mut blob = key.as_bytes().to_vec();
+        let cred = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: target.as_mut_ptr(),
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            UserName: user.as_mut_ptr(),
+            ..Default::default()
+        };
+        let ok = unsafe { CredWriteW(&cred, 0) } != 0;
+        blob.fill(0);
+        ok
+    }
+
+    pub fn ask() -> Result<Option<(String, String)>, String> {
+        let (caption, message) = (wide("Nova: add an API key"), wide("User name names this account. Paste your Anthropic API key as the password; it is kept in Windows Credential Manager."));
+        let info = CREDUI_INFOW { cbSize: size_of::<CREDUI_INFOW>() as u32, hwndParent: null_mut(), pszMessageText: message.as_ptr(), pszCaptionText: caption.as_ptr(), hbmBanner: null_mut() };
+        let target = wide("Nova API key");
+        let (mut user, mut pass) = (vec![0u16; 514], vec![0u16; 1281]);
+        user[..7].copy_from_slice(&"API key".encode_utf16().collect::<Vec<_>>());
+        let mut save = 0;
+        let flags = CREDUI_FLAGS_GENERIC_CREDENTIALS | CREDUI_FLAGS_ALWAYS_SHOW_UI | CREDUI_FLAGS_DO_NOT_PERSIST;
+        let err = unsafe { CredUIPromptForCredentialsW(&info, target.as_ptr(), null(), 0, user.as_mut_ptr(), user.len() as u32, pass.as_mut_ptr(), pass.len() as u32, &mut save, flags) };
+        let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
+        let (name, key) = (text(&user), text(&pass).trim().to_string());
+        pass.fill(0);
+        match err {
+            0 => Ok(Some((name, key))),
+            1223 => Ok(None),
+            e => Err(format!("The credential prompt failed ({e})")),
+        }
+    }
+}
+
+#[cfg(unix)]
+mod keys {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    const TITLE: &str = "Nova: add an API key";
+    #[cfg(target_os = "macos")]
+    const MISSING: &str = "the security tool is missing";
+    #[cfg(not(target_os = "macos"))]
+    const MISSING: &str = "Nova keeps API keys with secret-tool and asks for them with zenity: install libsecret-tools and zenity";
+
+    fn run(args: &[&str], input: Option<&str>) -> Result<String, String> {
+        let tool = if cfg!(target_os = "macos") { "security" } else { "secret-tool" };
+        let mut child = Command::new(tool).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| MISSING.to_string())?;
+        if let (Some(mut stdin), Some(text)) = (child.stdin.take(), input) {
+            _ = stdin.write_all(text.as_bytes());
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string()).ok_or_else(|| format!("{tool} failed"))
+    }
+
+    pub fn delete(target: &str, name: &str) {
+        _ = match cfg!(target_os = "macos") {
+            true => run(&["delete-generic-password", "-s", target, "-a", name], None),
+            false => run(&["clear", "service", target, "account", name], None),
+        };
+    }
+
+    pub fn read(target: &str, name: &str) -> Option<String> {
+        let found = match cfg!(target_os = "macos") {
+            true => run(&["find-generic-password", "-s", target, "-a", name, "-w"], None),
+            false => run(&["lookup", "service", target, "account", name], None),
+        };
+        found.ok().filter(|k| !k.is_empty())
+    }
+
+    // the key goes in on stdin, never on a command line other programs can read
+    pub fn write(target: &str, name: &str, key: &str) -> bool {
+        let stored = match cfg!(target_os = "macos") {
+            true => plain(key) && run(&["-i"], Some(&format!("add-generic-password -U -s \"{target}\" -a \"{name}\" -w \"{key}\"\n"))).is_ok(),
+            false => run(&["store", "--label", &format!("Nova {target}"), "service", target, "account", name], Some(key)).is_ok(),
+        };
+        stored && read(target, name).as_deref() == Some(key)
+    }
+
+    fn plain(key: &str) -> bool {
+        key.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '\''))
+    }
+
+    pub fn ask() -> Result<Option<(String, String)>, String> {
+        let out = if cfg!(target_os = "macos") {
+            let name = format!("set n to text returned of (display dialog \"Name this account\" default answer \"API key\" with title \"{TITLE}\")");
+            let key = format!("set k to text returned of (display dialog \"Paste your Anthropic API key. It is kept in the macOS Keychain.\" default answer \"\" with hidden answer with title \"{TITLE}\")");
+            Command::new("osascript").args(["-e", &name, "-e", &key, "-e", "return n & linefeed & k"]).output()
+        } else {
+            let text = "Name the account and paste your Anthropic API key; it is kept in the system keyring";
+            Command::new("zenity").args(["--forms", "--title", TITLE, "--text", text, "--add-entry", "Name", "--add-password", "API key"]).output()
+        };
+        let out = out.map_err(|_| MISSING.to_string())?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let said = String::from_utf8_lossy(&out.stdout);
+        let parts = if cfg!(target_os = "macos") { said.split_once('\n') } else { said.trim_end_matches('\n').rsplit_once('|') };
+        Ok(parts.map(|(name, key)| (name.trim().to_string(), key.trim().to_string())))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn only_a_plain_key_goes_through_the_keychain_prompt() {
+            assert!(super::plain("sk-ant-api03-AbC_12"));
+            assert!(!super::plain("sk\" -w \"x") && !super::plain("a b") && !super::plain("a\\b") && !super::plain("ü"));
+        }
     }
 }
 
@@ -186,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "writes to Windows Credential Manager"]
+    #[ignore = "writes to the OS key store"]
     fn keys_round_trip_through_credential_manager() {
         let name = "nova-selftest";
         assert!(write_key(name, "sk-ant-test-ü"));
