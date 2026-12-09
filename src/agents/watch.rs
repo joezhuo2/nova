@@ -30,6 +30,7 @@ pub struct Watcher {
     pub waiting: usize,
     loader: Option<(Sender<PathBuf>, Receiver<(PathBuf, Option<Loaded>)>)>,
     loading: HashSet<PathBuf>,
+    wanted: Option<String>,
 }
 
 #[cfg(windows)]
@@ -51,6 +52,10 @@ fn alive(pid: u32) -> bool {
 #[cfg(not(windows))]
 fn alive(_pid: u32) -> bool {
     true
+}
+
+fn first_ask(a: &Agent) -> String {
+    a.messages.iter().find(|m| m.user).map_or(String::new(), |m| m.text.chars().take(60).collect())
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -91,7 +96,7 @@ fn load(path: &Path) -> Option<Loaded> {
 
 impl Watcher {
     pub fn new(home: PathBuf) -> Self {
-        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new() }
+        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: None }
     }
 
     /// Walks the project folders and reads old transcripts on threads of its own: a walk of hundreds of folders costs
@@ -151,11 +156,44 @@ impl Watcher {
         store.apply(id, AgentEvent::Init { source: Source::External, folder, model: String::new(), mode: String::new() });
     }
 
+    // a session asked for by id (a notification click) is read even when it is older than the fade time or past the strand limit
+    pub fn want(&mut self, store: &mut Store, id: &str) {
+        if self.wanted.as_deref() == Some(id) || store.get(id).is_some() {
+            return;
+        }
+        self.wanted = Some(id.into());
+        // shortcut: finds the transcript with one walk of the project folders on the UI thread, once per click; move it to the loader thread if that walk gets slow
+        let Some(path) = self.transcript(id) else { return };
+        match &self.loader {
+            Some((want, _)) => {
+                if want.send(path.clone()).is_ok() {
+                    self.loading.insert(path);
+                }
+            }
+            None => {
+                if let Some(found) = load(&path) {
+                    self.merge(store, found);
+                }
+            }
+        }
+    }
+
     fn merge(&mut self, store: &mut Store, (agents, tails): Loaded) {
-        let room = self.limit == 0 || store.agents.len() < self.limit;
-        if room && agents.first().is_some_and(|a| store.get(&a.id).is_none()) {
+        let Some(id) = agents.first().map(|a| a.id.clone()) else { return };
+        let wanted = self.wanted.as_deref() == Some(id.as_str());
+        let room = wanted || self.limit == 0 || store.agents.len() < self.limit;
+        if room && store.get(&id).is_none() {
             store.agents.extend(agents);
             self.tails.extend(tails);
+        }
+        if wanted {
+            for a in store.agents.iter_mut().filter(|a| (a.id == id && a.ended.is_none()) || (a.parent.as_deref() == Some(&id) && a.busy())) {
+                a.set_status(Status::Done);
+                a.ended.get_or_insert_with(SystemTime::now);
+                if a.title.is_empty() {
+                    a.title = first_ask(a);
+                }
+            }
         }
     }
 
@@ -220,7 +258,7 @@ impl Watcher {
             self.tail_session(store, id);
             let Some(a) = store.agents.iter_mut().find(|a| a.id == id) else { continue };
             if a.title.is_empty() {
-                a.title = a.messages.iter().find(|m| m.user).map_or(String::new(), |m| m.text.chars().take(60).collect());
+                a.title = first_ask(a);
             }
             if a.ended.is_none() && !(a.status == Status::Working && age < STALL) {
                 a.set_status(Status::Done);
@@ -371,6 +409,32 @@ mod tests {
         watcher.poll(&mut store);
         let a = store.get(SESSION).unwrap();
         assert_eq!((a.ended, a.steps.len()), (touched, 3), "a second poll neither replays nor resets the fade");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_session_asked_for_by_id_is_read_even_when_old_and_past_the_limit() {
+        let home = std::env::temp_dir().join(format!("nova-wanted-{}", std::process::id()));
+        let project = home.join("projects").join("C--work");
+        fs::create_dir_all(&project).unwrap();
+        let file = project.join(format!("{SESSION}.jsonl"));
+        fs::write(&file, include_str!("fixtures/transcript.jsonl")).unwrap();
+        let stale = SystemTime::now() - fade_time() * 3;
+        fs::File::options().write(true).open(&file).unwrap().set_modified(stale).unwrap();
+        let mut store = Store::default();
+        store.apply("other", AgentEvent::Init { source: Source::Spawned, folder: "C:\\w".into(), model: String::new(), mode: String::new() });
+        let mut watcher = Watcher::new(home.clone());
+        watcher.limit = 1;
+        watcher.poll(&mut store);
+        assert!(store.get(SESSION).is_none());
+        watcher.want(&mut store, "44444444-4444-4444-8444-444444444444");
+        assert_eq!(store.agents.len(), 1, "an unknown id reads nothing");
+        watcher.want(&mut store, SESSION);
+        let a = store.get(SESSION).unwrap();
+        assert_eq!((a.status, a.fade(SystemTime::now()) > 0.9), (Status::Done, true), "it starts its fade now");
+        watcher.poll(&mut store);
+        store.expire(SystemTime::now());
+        assert!(store.get(SESSION).is_some(), "the next poll keeps it");
         fs::remove_dir_all(&home).unwrap();
     }
 }

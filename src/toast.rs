@@ -1,0 +1,388 @@
+use crate::agents::{Agent, Store};
+use std::sync::atomic::AtomicBool;
+
+#[cfg_attr(test, allow(dead_code))]
+pub const APP_ID: &str = "joezhuo2.Nova";
+pub const SCHEME: &str = "nova-toast";
+const ID_MAX: usize = 100;
+
+// demo runs print toasts instead of showing them
+pub static OFF: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Alert {
+    Permission,
+    Finished,
+    Failed,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Act {
+    Show,
+    Open(String),
+    Answer { chat: String, request: String, allow: bool },
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Verdict {
+    Answer(String),
+    Gone,
+    Ended,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Toast {
+    pub tag: &'static str,
+    pub group: String,
+    pub lines: Vec<String>,
+    pub launch: String,
+    pub answer: Option<(String, String)>,
+}
+
+fn id_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= ID_MAX && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn uri(act: &Act) -> String {
+    match act {
+        Act::Show => format!("{SCHEME}:show"),
+        Act::Open(chat) => format!("{SCHEME}:open/{chat}"),
+        Act::Answer { chat, request, allow } => format!("{SCHEME}:{}/{chat}/{request}", if *allow { "allow" } else { "deny" }),
+    }
+}
+
+pub fn parse(uri: &str) -> Option<Act> {
+    let (scheme, rest) = uri.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case(SCHEME) || uri.len() > 3 * ID_MAX {
+        return None;
+    }
+    let parts: Vec<&str> = rest.strip_suffix('/').unwrap_or(rest).split('/').collect();
+    match parts[..] {
+        ["show"] => Some(Act::Show),
+        ["open", chat] if id_ok(chat) => Some(Act::Open(chat.into())),
+        [verb @ ("allow" | "deny"), chat, request] if id_ok(chat) && id_ok(request) => Some(Act::Answer { chat: chat.into(), request: request.into(), allow: verb == "allow" }),
+        _ => None,
+    }
+}
+
+// a request is answered only while the chat runs in this Nova and that exact request is still pending
+pub fn verdict(store: &Store, running: bool, chat: &str, request: &str) -> Verdict {
+    if !running {
+        return Verdict::Ended;
+    }
+    let mine = |a: &&Agent| crate::root_of(store, &a.id) == chat;
+    let asking = store.agents.iter().filter(mine).find(|a| a.pending_permission.as_ref().is_some_and(|p| p.request_id == request && answerable(p)));
+    asking.map_or(Verdict::Gone, |a| Verdict::Answer(a.id.clone()))
+}
+
+fn answerable(p: &crate::agents::Permission) -> bool {
+    id_ok(&p.request_id) && !crate::ui::ask::is_card(p)
+}
+
+pub fn escape(s: &str) -> String {
+    s.chars().fold(String::with_capacity(s.len()), |mut out, c| {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+        out
+    })
+}
+
+fn unlink(line: &str) -> String {
+    let mut s = line.to_string();
+    while let Some(mid) = s.find("](") {
+        let (Some(open), Some(close)) = (s[..mid].rfind('['), s[mid..].find(')').map(|k| mid + k)) else { break };
+        s = format!("{}{}{}", &s[..open], &s[open + 1..mid], &s[close + 1..]);
+    }
+    s
+}
+
+// the first `lines` lines of prose, without Markdown marks or control characters, at most `max` characters
+pub fn clean(text: &str, lines: usize, max: usize) -> String {
+    let mut fenced = false;
+    let prose = text.lines().map(str::trim).filter(|l| {
+        fenced ^= l.starts_with("```");
+        !fenced && !l.starts_with("```") && !l.is_empty() && !l.starts_with('|')
+    });
+    let out: Vec<String> = prose
+        .take(lines)
+        .map(|l| {
+            let l = l.trim_start_matches(['#', '>']).trim_start();
+            let l = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")).unwrap_or(l);
+            unlink(l).chars().filter(|c| !c.is_control() && !matches!(c, '*' | '`' | '~')).collect::<String>().trim().to_string()
+        })
+        .collect();
+    crate::ui::inspect::short(&out.join(" "), max)
+}
+
+fn arg(input: &serde_json::Value) -> Option<&str> {
+    ["command", "file_path", "notebook_path", "url", "query", "pattern", "prompt"].iter().find_map(|k| input[*k].as_str())
+}
+
+pub fn for_agent(store: &Store, a: &Agent, kind: Alert, chat: &str, running: bool, now: u64) -> Toast {
+    let title = store.get(chat).map(|c| clean(&c.title, 1, 60)).filter(|t| !t.is_empty()).unwrap_or_else(|| "Nova".into());
+    let p = a.pending_permission.as_ref().filter(|_| kind == Alert::Permission);
+    let (tag, what, detail) = match (kind, p) {
+        (Alert::Permission, Some(p)) => {
+            let first = |k: &str| p.input[k].as_str().or_else(|| p.input["questions"][0][k].as_str()).map(|t| clean(t, 1, 160));
+            let (what, detail) = match p.tool.as_str() {
+                "AskUserQuestion" => ("Has a question".to_string(), first("question")),
+                "ExitPlanMode" => ("Has a plan ready for review".into(), first("plan")),
+                "Elicitation" => ("Needs your input".into(), first("message").or_else(|| Some(clean(&p.description, 1, 160)))),
+                tool => (format!("Needs permission for {}", clean(tool, 1, 60)), arg(&p.input).or(Some(p.description.as_str())).map(|t| clean(t, 1, 160))),
+            };
+            ("permission", what, detail)
+        }
+        (Alert::Permission, None) => ("permission", "Needs permission".into(), None),
+        (Alert::Finished, _) => {
+            let reply = a.messages.iter().rev().find(|m| !m.user && !m.thinking).map(|m| clean(&m.text, 2, 180)).filter(|r| !r.is_empty());
+            let asked = a.messages.iter().rev().find(|m| m.user).map(|m| m.at).filter(|&at| at > 0 && at <= now);
+            let took = asked.map_or("Finished".into(), |at| format!("Finished in {}", crate::ui::inspect::duration((now - at) * 1000)));
+            ("finished", reply.unwrap_or_else(|| took.clone()), Some(took))
+        }
+        (Alert::Failed, _) => {
+            let limited = a.limited_until.map(|_| "Reached a usage limit".to_string());
+            let reason = a.error.clone().or_else(|| a.retry.as_ref().map(|r| r.3.clone())).map(|e| clean(&e, 2, 180)).or(limited);
+            ("failed", "Stopped with an error".into(), reason.filter(|r| !r.is_empty()))
+        }
+    };
+    let detail = detail.filter(|d| !d.is_empty() && *d != what);
+    let answer = p.filter(|p| running && answerable(p) && id_ok(chat)).map(|p| (chat.to_string(), p.request_id.clone()));
+    let launch = if id_ok(chat) { uri(&Act::Open(chat.into())) } else { uri(&Act::Show) };
+    Toast { tag, group: chat.into(), lines: [Some(title), Some(what), detail].into_iter().flatten().collect(), launch, answer }
+}
+
+pub fn note(title: &str, text: &str) -> Toast {
+    Toast { tag: "note", group: "nova".into(), lines: vec![title.into(), text.into()], launch: uri(&Act::Show), answer: None }
+}
+
+pub fn xml(t: &Toast, silent: bool) -> String {
+    let texts: String = t.lines.iter().map(|l| format!("<text>{}</text>", escape(l))).collect();
+    let button = |label: &str, allow: bool, (chat, request): &(String, String)| {
+        let act = Act::Answer { chat: chat.clone(), request: request.clone(), allow };
+        format!(r#"<action content="{label}" activationType="protocol" arguments="{}"/>"#, escape(&uri(&act)))
+    };
+    let actions = t.answer.as_ref().map_or(String::new(), |a| format!("<actions>{}{}</actions>", button("Allow", true, a), button("Deny", false, a)));
+    let audio = if silent { r#"<audio silent="true"/>"# } else { "" };
+    format!(r#"<toast launch="{}" activationType="protocol"><visual><binding template="ToastGeneric">{texts}</binding></visual>{actions}{audio}</toast>"#, escape(&t.launch))
+}
+
+#[cfg_attr(test, allow(dead_code))]
+enum Job {
+    Register(bool),
+    Show(String, &'static str, String),
+    Remove(&'static str, String),
+    Clear(String),
+}
+
+#[cfg(not(test))]
+fn post(job: Job) {
+    static JOBS: std::sync::OnceLock<std::sync::mpsc::Sender<Job>> = std::sync::OnceLock::new();
+    if OFF.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let jobs = JOBS.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || rx.into_iter().for_each(run));
+        tx
+    });
+    _ = jobs.send(job);
+}
+
+#[cfg(test)]
+fn post(_: Job) {}
+
+pub fn show(t: &Toast, silent: bool) {
+    post(Job::Show(xml(t, silent), t.tag, t.group.clone()));
+}
+
+pub fn remove(tag: &'static str, group: &str) {
+    post(Job::Remove(tag, group.into()));
+}
+
+pub fn clear(group: &str) {
+    post(Job::Clear(group.into()));
+}
+
+// `force` points an existing registration at this exe; without it only a missing one is written
+pub fn register(force: bool) {
+    post(Job::Register(force));
+}
+
+#[cfg(not(test))]
+fn run(job: Job) {
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use windows::core::HSTRING;
+    let id = HSTRING::from(APP_ID);
+    let done = match job {
+        Job::Register(force) => {
+            registry::write(force);
+            Ok(())
+        }
+        Job::Show(xml, tag, group) => (|| -> windows::core::Result<()> {
+            let doc = XmlDocument::new()?;
+            doc.LoadXml(&HSTRING::from(xml))?;
+            let toast = ToastNotification::CreateToastNotification(&doc)?;
+            toast.SetTag(&HSTRING::from(tag))?;
+            toast.SetGroup(&HSTRING::from(group))?;
+            ToastNotificationManager::CreateToastNotifierWithId(&id)?.Show(&toast)
+        })(),
+        Job::Remove(tag, group) => ToastNotificationManager::History().and_then(|h| h.RemoveGroupedTagWithId(&HSTRING::from(tag), &HSTRING::from(group), &id)),
+        Job::Clear(group) => ToastNotificationManager::History().and_then(|h| h.RemoveGroupWithId(&HSTRING::from(group), &id)),
+    };
+    if let Err(e) = done {
+        eprintln!("toast: {e}");
+    }
+}
+
+#[cfg(not(test))]
+mod registry {
+    use super::{APP_ID, SCHEME};
+    use crate::platform::wide;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::System::LibraryLoader::{FindResourceW, GetModuleHandleW, LoadResource, LockResource, SizeofResource};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{LookupIconIdFromDirectoryEx, RT_GROUP_ICON, RT_ICON};
+
+    fn read(key: &str, value: &str) -> Option<String> {
+        let (key, value) = (wide(key), wide(value));
+        let (mut text, mut bytes) = ([0u16; 1024], 2048u32);
+        let found = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, null_mut(), text.as_mut_ptr() as _, &mut bytes) == 0 };
+        found.then(|| String::from_utf16_lossy(&text[..(bytes as usize / 2).min(1024)]).trim_end_matches('\0').to_string())
+    }
+
+    fn set(key: &str, value: &str, data: &str) {
+        let (key, value, data) = (wide(key), wide(value), wide(data));
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), REG_SZ, data.as_ptr() as _, (data.len() * 2) as u32) };
+    }
+
+    // the 64 px PNG of the icon built into nova.exe, so the notification centre shows Nova's own icon
+    fn icon() -> Option<&'static [u8]> {
+        unsafe {
+            let module = GetModuleHandleW(null());
+            let group = FindResourceW(module, 1 as _, RT_GROUP_ICON);
+            let dir = LockResource(LoadResource(module, group)) as *const u8;
+            if group.is_null() || dir.is_null() {
+                return None;
+            }
+            let entry = FindResourceW(module, LookupIconIdFromDirectoryEx(dir, 1, 64, 64, 0) as usize as _, RT_ICON);
+            let data = LockResource(LoadResource(module, entry)) as *const u8;
+            let bytes = (!entry.is_null() && !data.is_null()).then(|| std::slice::from_raw_parts(data, SizeofResource(module, entry) as usize))?;
+            bytes.starts_with(b"\x89PNG").then_some(bytes)
+        }
+    }
+
+    pub fn write(force: bool) {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let command = format!("\"{}\" --toast \"%1\"", exe.display());
+        let open = format!("Software\\Classes\\{SCHEME}\\shell\\open\\command");
+        let now = read(&open, "");
+        if now.as_deref() == Some(command.as_str()) || (!force && now.is_some()) {
+            return;
+        }
+        let app = format!("Software\\Classes\\AppUserModelId\\{APP_ID}");
+        let png = std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join("nova").join("nova.png"));
+        if let (Some(png), Some(bytes)) = (&png, icon()) {
+            _ = png.parent().map(std::fs::create_dir_all);
+            if std::fs::write(png, bytes).is_ok() {
+                set(&app, "IconUri", &png.display().to_string());
+            }
+        }
+        set(&app, "DisplayName", "Nova");
+        set(&format!("Software\\Classes\\{SCHEME}"), "", "URL:Nova notification");
+        set(&format!("Software\\Classes\\{SCHEME}"), "URL Protocol", "");
+        set(&open, "", &command);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::{AgentEvent as E, Message, Permission, Source, Status};
+
+    fn chat(store: &mut Store, id: &str, title: &str) {
+        store.apply(id, E::Init { source: Source::Spawned, folder: "C:\\w".into(), model: String::new(), mode: String::new() });
+        store.apply(id, E::Title(title.into()));
+    }
+
+    fn ask(store: &mut Store, id: &str, request: &str, tool: &str, input: serde_json::Value) {
+        let p = Permission { request_id: request.into(), tool: tool.into(), description: String::new(), input, tool_use: "t".into(), suggestions: Default::default() };
+        store.apply(id, E::Permission(Some(p)));
+    }
+
+    #[test]
+    fn activation_arguments_accept_only_known_actions_with_plain_ids() {
+        assert_eq!(parse("nova-toast:show"), Some(Act::Show));
+        assert_eq!(parse("NOVA-TOAST:open/abc-1_2/"), Some(Act::Open("abc-1_2".into())));
+        assert_eq!(parse("nova-toast:deny/c/r"), Some(Act::Answer { chat: "c".into(), request: "r".into(), allow: false }));
+        let act = Act::Answer { chat: "6f3c2a8e-4b1d".into(), request: "a9dbc826-2c85".into(), allow: true };
+        assert_eq!(parse(&uri(&act)), Some(act), "what a toast carries parses back");
+        let long = format!("nova-toast:open/{}", "a".repeat(101));
+        for hostile in ["", "nova-toast:", "nova-toast:run/x", "other:open/x", "nova-toast:open/../x", "nova-toast:open/a b", "nova-toast:allow/c", "nova-toast:allow/c/r/x", "nova-toast:allow//r", "nova-toast:open/x%20y", "nova-toast:open/x\"&calc", "nova-toast:open/é", &long] {
+            assert_eq!(parse(hostile), None, "{hostile}");
+        }
+    }
+
+    #[test]
+    fn allow_answers_only_the_exact_pending_request_of_that_chat() {
+        let mut store = Store::default();
+        chat(&mut store, "a", "First");
+        chat(&mut store, "b", "Second");
+        ask(&mut store, "a", "req-1", "Bash", serde_json::json!({"command": "ls"}));
+        store.apply("a", E::Subagent { id: "sub".into(), title: "Helper".into(), model: None });
+        ask(&mut store, "sub", "req-2", "Write", serde_json::json!({"file_path": "x"}));
+        assert_eq!(verdict(&store, true, "a", "req-1"), Verdict::Answer("a".into()));
+        assert_eq!(verdict(&store, true, "a", "req-2"), Verdict::Answer("sub".into()), "a subagent's request belongs to its chat");
+        assert_eq!(verdict(&store, true, "b", "req-1"), Verdict::Gone, "another chat's request id does not answer it");
+        assert_eq!(verdict(&store, true, "a", "req-9"), Verdict::Gone);
+        assert_eq!(verdict(&store, false, "a", "req-1"), Verdict::Ended, "an agent that ended with Nova cannot be answered");
+        store.apply("a", E::Permission(None));
+        assert_eq!(verdict(&store, true, "a", "req-1"), Verdict::Gone, "an answered request is not answered twice");
+        ask(&mut store, "b", "req-3", "AskUserQuestion", serde_json::json!({}));
+        assert_eq!(verdict(&store, true, "b", "req-3"), Verdict::Gone, "a question needs its card, not Allow");
+    }
+
+    #[test]
+    fn toast_text_says_what_happened_and_escapes_what_agents_wrote() {
+        let mut store = Store::default();
+        chat(&mut store, "a", "Fix <the> \"build\" & ship\u{7}");
+        ask(&mut store, "a", "req-1", "Bash", serde_json::json!({"command": "rm -rf target && echo '<done>'\nsecond line"}));
+        let a = store.get("a").unwrap();
+        let t = for_agent(&store, a, Alert::Permission, "a", true, 0);
+        assert_eq!(t.lines, ["Fix <the> \"build\" & ship", "Needs permission for Bash", "rm -rf target && echo '<done>'"]);
+        let x = xml(&t, true);
+        assert!(x.contains("<text>Fix &lt;the&gt; &quot;build&quot; &amp; ship</text>") && x.contains("echo &apos;&lt;done&gt;&apos;"), "{x}");
+        assert!(x.contains(r#"arguments="nova-toast:allow/a/req-1""#) && x.contains(r#"arguments="nova-toast:deny/a/req-1""#) && x.contains(r#"<audio silent="true"/>"#));
+        assert!(x.contains(r#"launch="nova-toast:open/a""#) && !x.contains('\u{7}'));
+        assert!(for_agent(&store, a, Alert::Permission, "a", false, 0).answer.is_none(), "no buttons for a chat this Nova does not run");
+
+        store.apply("a", E::Text(Message { user: true, text: "go".into(), at: 1000, ..Default::default() }));
+        store.apply("a", E::Text(Message { user: false, text: "## Done\n\nThe **build** passes, see [the log](https://x.y/log).\n```\ncode\n```\nThird line".into(), ..Default::default() }));
+        store.apply("a", E::Status(Status::Waiting));
+        let t = for_agent(&store, store.get("a").unwrap(), Alert::Finished, "a", true, 1125);
+        assert_eq!(t.lines[1..], ["Done The build passes, see the log.", "Finished in 2m05s"]);
+        assert_eq!((t.tag, t.answer.as_ref()), ("finished", None));
+
+        store.apply("a", E::Failed(format!("API error: {}", "x".repeat(400))));
+        let t = for_agent(&store, store.get("a").unwrap(), Alert::Failed, "a", true, 0);
+        assert_eq!(t.lines[1], "Stopped with an error");
+        assert!(t.lines[2].starts_with("API error: xxx") && t.lines[2].chars().count() == 180 && t.lines[2].ends_with('…'));
+    }
+
+    #[test]
+    fn a_question_toast_shows_the_question() {
+        let mut store = Store::default();
+        chat(&mut store, "a", "");
+        ask(&mut store, "a", "req-1", "AskUserQuestion", serde_json::json!({"questions": [{"question": "Which **database**?", "options": []}]}));
+        let t = for_agent(&store, store.get("a").unwrap(), Alert::Permission, "a", true, 0);
+        assert_eq!(t.lines, ["Nova", "Has a question", "Which database?"]);
+        assert!(t.answer.is_none());
+    }
+}

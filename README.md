@@ -325,9 +325,23 @@ Get the latest installer from
 
 ### Alerts
 
-- Windows toast and taskbar flash for `needs permission` and `finished`. Click
-  a toast to focus that strand.
-- Turn off **Notifications** in Settings > General to stop them.
+- Windows notifications from "Nova" and a taskbar flash when an agent needs
+  permission, asks a question, finishes or stops with an error. The title is
+  the chat's name; the text says what happened: the tool and its command, file
+  or URL, the question, the first lines of Claude's reply with how long the
+  turn took, or the error.
+- A permission notification has **Allow** and **Deny** buttons that answer
+  that request, even while Nova is hidden in the tray. A click on any
+  notification shows Nova and opens the chat.
+- Notifications stay in the Windows notification centre after Nova quits. A
+  click then starts Nova and opens the session; Allow or Deny opens it and
+  says the agent stopped with Nova, so send a message to carry on.
+- A chat's notifications are removed once you open it, and a permission
+  notification is removed when the request is answered in Nova.
+- Turn off **Notifications** in Settings > General to stop them. Nova
+  registers itself for notifications under
+  `HKCU\Software\Classes\AppUserModelId\joezhuo2.Nova` and the `nova-toast:`
+  link type; the uninstaller removes both.
 
 ### Settings
 

@@ -12,6 +12,7 @@ mod setup;
 mod memory;
 mod splash;
 mod term;
+mod toast;
 mod ui;
 mod update;
 mod usage;
@@ -36,6 +37,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use toast::Alert;
 use ui::bar::{Action, Pick, Shell, View};
 use ui::inspect::Tip;
 use ui::{Key, Ui};
@@ -57,6 +59,7 @@ const PICK_RADIUS: f32 = 9.0;
 const POLL: Duration = Duration::from_secs(1);
 const HIDDEN_CHECK: Duration = Duration::from_secs(20);
 const ROOTS_EVERY: Duration = Duration::from_secs(10);
+const OPEN_WAIT: Duration = Duration::from_secs(30);
 const FOLDER_LABEL_GAP: f32 = 1.2;
 const DRAG_STRIP: f32 = 32.0;
 const RESIZE_EDGE: f32 = 6.0;
@@ -83,13 +86,6 @@ impl From<accesskit_winit::Event> for UserEvent {
     fn from(e: accesskit_winit::Event) -> Self {
         UserEvent::Access(e)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Alert {
-    Permission,
-    Finished,
-    Failed,
 }
 
 fn usage_path() -> Option<PathBuf> {
@@ -141,15 +137,24 @@ struct Args {
     hidden: bool,
     demo: bool,
     script: VecDeque<String>,
+    toast: Option<String>,
 }
 
 impl Args {
     fn plain() -> bool {
-        std::env::args().skip(1).all(|a| a == "--hidden")
+        let mut it = std::env::args().skip(1);
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "--hidden" => {}
+                "--toast" => _ = it.next(),
+                _ => return false,
+            }
+        }
+        true
     }
 
     fn parse() -> Self {
-        let mut a = Args { strands: 0, working: true, stats: false, hidden: false, demo: false, script: VecDeque::new() };
+        let mut a = Args { strands: 0, working: true, stats: false, hidden: false, demo: false, script: VecDeque::new(), toast: None };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
             match arg.as_str() {
@@ -159,6 +164,7 @@ impl Args {
                 "--hidden" => a.hidden = true,
                 "--demo" => a.demo = true,
                 "--script" => a.script = it.next().unwrap_or_default().split(';').map(Into::into).collect(),
+                "--toast" => a.toast = it.next(),
                 _ => eprintln!("unknown argument {arg}"),
             }
         }
@@ -207,7 +213,8 @@ struct State {
     selected: Option<String>,
     seen: HashMap<String, Status>,
     focused: bool,
-    toast_for: Option<String>,
+    toasted: HashSet<String>,
+    toast_open: Option<(String, Instant, Option<&'static str>)>,
     normal: Option<[i32; 4]>,
     edge: Option<ResizeDirection>,
     icon: CursorIcon,
@@ -329,7 +336,6 @@ impl State {
         let reduced = c.reduced_motion.unwrap_or_else(platform::reduced_motion);
         platform::REDUCED.store(reduced, Relaxed);
         platform::ADAPTIVE.store(c.adaptive_frame_rate, Relaxed);
-        platform::SOUND.store(c.alert_sound, Relaxed);
         platform::AUTO_UPDATE.store(c.auto_update, Relaxed);
         platform::TIPS.store(c.hover_tips, Relaxed);
         agents::set_fade_minutes(c.fade_minutes);
@@ -564,6 +570,9 @@ impl State {
         let store = &self.store;
         self.drivers.retain(|d| store.get(&d.id).is_some());
         self.scene.sync(&self.store);
+        if let Some((chat, since, note)) = self.toast_open.take() {
+            self.open_chat(chat, since, note);
+        }
         self.alert();
     }
 
@@ -606,38 +615,95 @@ impl State {
     }
 
     fn alert(&mut self) {
-        let mut fired = None;
+        let (mut fired, mut answered) = (Vec::new(), Vec::new());
         for a in &self.store.agents {
             let was = match self.seen.get_mut(&a.id) {
                 Some(seen) => Some(std::mem::replace(seen, a.status)),
                 None => self.seen.insert(a.id.clone(), a.status),
             };
             if let Some(kind) = was.and_then(|w| alert_for(w, a.status, a.parent.is_none())) {
-                fired = Some((a, kind));
+                fired.push((a.id.clone(), kind));
+            }
+            if was == Some(Status::NeedsPermission) && a.status != Status::NeedsPermission {
+                answered.push(root_of(&self.store, &a.id));
             }
         }
         if self.seen.len() != self.store.agents.len() {
             let ids: HashSet<&str> = self.store.agents.iter().map(|a| a.id.as_str()).collect();
             self.seen.retain(|id, _| ids.contains(id.as_str()));
         }
-        let Some((a, kind)) = fired else { return };
-        let c = &self.shell.config;
-        let wanted = if kind == Alert::Permission { c.alert_permission } else { c.alert_finished };
-        if !wanted || (self.focused && !self.hidden) {
-            return;
+        for chat in answered.into_iter().filter(|c| self.toasted.contains(*c)) {
+            toast::remove("permission", chat);
         }
-        let text = match (kind, &a.pending_permission) {
-            (Alert::Permission, Some(p)) => format!("Needs permission for {}", p.tool),
-            (Alert::Permission, None) => "Needs permission".into(),
-            (Alert::Finished, _) => "Finished".into(),
-            (Alert::Failed, _) => "Stopped with an error".into(),
-        };
-        let title = if a.title.is_empty() { "Nova".to_string() } else { ui::inspect::short(&a.title, 60) };
-        if let Some(tray) = &self.tray {
-            tray.notify(&title, &text);
+        if let Some(chat) = self.shell.showing().filter(|_| self.focused && !self.hidden).map(|id| root_of(&self.store, id)) {
+            if self.toasted.remove(chat) {
+                toast::clear(chat);
+            }
         }
-        self.toast_for = Some(a.id.clone());
-        platform::flash(platform::hwnd(&self.window));
+        let (c, now) = (&self.shell.config, SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+        let mut flash = false;
+        for (id, kind) in fired {
+            let wanted = if kind == Alert::Permission { c.alert_permission } else { c.alert_finished };
+            let Some(a) = self.store.get(&id).filter(|_| wanted && !(self.focused && !self.hidden)) else { continue };
+            let chat = root_of(&self.store, &id);
+            self.toast(&toast::for_agent(&self.store, a, kind, chat, self.drivers.iter().any(|d| d.id == chat), now));
+            self.toasted.insert(chat.to_string());
+            flash = true;
+        }
+        if flash {
+            platform::flash(platform::hwnd(&self.window));
+        }
+    }
+
+    fn toast(&self, t: &toast::Toast) {
+        let silent = !self.shell.config.alert_sound;
+        if self.demo || self.scripted {
+            eprintln!("toast\t{}", toast::xml(t, silent));
+        }
+        toast::show(t, silent);
+    }
+
+    fn toasted(&mut self, uri: &str, primary: bool) {
+        use toast::{Act, Verdict};
+        match toast::parse(uri) {
+            Some(Act::Show) if primary => self.show(),
+            Some(Act::Open(chat)) if primary => {
+                self.show();
+                self.open_chat(chat, Instant::now(), None);
+            }
+            Some(Act::Answer { chat, request, allow }) => {
+                let running = self.demo || self.drivers.iter().any(|d| d.id == chat);
+                match toast::verdict(&self.store, running, &chat, &request) {
+                    Verdict::Answer(id) if self.demo => self.store.apply(&id, AgentEvent::Permission(None)),
+                    Verdict::Answer(id) => self.answer(&id, allow, None),
+                    Verdict::Gone if primary => (self.shell.notice_ok, self.shell.notice) = (true, Some("That permission was already answered".into())),
+                    Verdict::Ended if primary => {
+                        self.show();
+                        self.open_chat(chat, Instant::now(), Some("Nova was closed, so the agent that asked for this permission has stopped. Send a message to carry on"));
+                    }
+                    _ => {}
+                }
+                self.scene.sync(&self.store);
+            }
+            _ => {}
+        }
+        self.window.request_redraw();
+    }
+
+    // a chat Nova was started for shows up once the watcher has read its transcript
+    fn open_chat(&mut self, chat: String, since: Instant, note: Option<&'static str>) {
+        if self.store.get(&chat).is_some() {
+            if let Some(note) = note {
+                self.store.apply(&chat, AgentEvent::Text(Message { user: false, text: format!("**{note}.**"), thinking: false, id: None, ..Default::default() }));
+            }
+            self.selected = Some(chat.clone());
+            self.open_strand(chat);
+        } else if since.elapsed() < OPEN_WAIT {
+            self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, &chat));
+            self.toast_open = Some((chat, since, note));
+        } else {
+            (self.shell.notice_ok, self.shell.notice) = (false, Some("That chat is no longer in Nova's list".into()));
+        }
     }
 
     fn show(&mut self) {
@@ -649,8 +715,8 @@ impl State {
     }
 
     fn hide(&mut self) {
-        if let (false, Some(tray)) = (self.shell.config.tray_notice, &self.tray) {
-            tray.notify("Nova is still running", "Agents keep working. Click the tray icon to reopen Nova, right-click it to quit.");
+        if let (false, Some(_)) = (self.shell.config.tray_notice, &self.tray) {
+            self.toast(&toast::note("Nova is still running", "Agents keep working. Click the tray icon to reopen Nova, right-click it to quit."));
             self.shell.config.tray_notice = true;
         }
         self.save_window();
@@ -737,8 +803,8 @@ impl State {
                     _ if ok => Some(("Nova is up to date", format!("v{} is the latest version.", env!("CARGO_PKG_VERSION")))),
                     _ => Some(("Could not check for updates", "GitHub could not be reached, or Nova has no release yet.".into())),
                 };
-                if let (Some((title, text)), Some(tray)) = (note, &self.tray) {
-                    tray.notify(title, &text);
+                if let Some((title, text)) = note {
+                    self.toast(&toast::note(title, &text));
                 }
             }
             TrayEvent::Downloaded(true) if self.may_quit() => match update::run_installer() {
@@ -749,11 +815,7 @@ impl State {
                 Err(e) => self.shell.notice = Some(format!("Could not start the update: {e}")),
             },
             TrayEvent::Downloaded(true) => {}
-            TrayEvent::Downloaded(false) => {
-                if let Some(tray) = &self.tray {
-                    tray.notify("Update failed", "The download did not finish. Try again from the tray menu.");
-                }
-            }
+            TrayEvent::Downloaded(false) => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the tray menu.")),
             TrayEvent::ReduceMotion | TrayEvent::AdaptiveFrameRate | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::VimKeys | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
@@ -772,11 +834,9 @@ impl State {
                 self.window.request_redraw();
             }
             TrayEvent::Login => platform::toggle_launch_at_login(),
-            TrayEvent::ToastClicked => {
-                self.show();
-                if let Some(id) = self.toast_for.take().filter(|id| self.store.get(id).is_some()) {
-                    self.selected = Some(id.clone());
-                    self.open_strand(id);
+            TrayEvent::Handed => {
+                for uri in platform::handed() {
+                    self.toasted(&uri, Args::plain());
                 }
             }
         }
@@ -1514,6 +1574,8 @@ impl State {
             "askpass" if self.demo => remote::demo_ask(arg),
             "paste" if self.demo => self.shell.demo_paste(&mut self.ui, arg.parse().unwrap_or(40)),
             "notes" => self.shell.demo_notes(&mut self.ui, arg),
+            "blur" => self.focused = false,
+            "toast" => self.toasted(arg, true),
             "hoverfile" => self.dropping = true,
             "leavefile" => {
                 self.dropping = false;
@@ -1773,7 +1835,8 @@ impl ApplicationHandler<UserEvent> for App {
             selected: None,
             seen: HashMap::new(),
             focused: true,
-            toast_for: None,
+            toasted: HashSet::new(),
+            toast_open: None,
             normal,
             edge: None,
             icon: CursorIcon::Default,
@@ -1820,6 +1883,13 @@ impl ApplicationHandler<UserEvent> for App {
             } else {
                 s.window.set_visible(true);
                 s.window.focus_window();
+            }
+            toast::OFF.store(s.demo, std::sync::atomic::Ordering::Relaxed);
+            if !s.demo {
+                toast::register(Args::plain());
+            }
+            if let Some(uri) = self.args.toast.take() {
+                s.toasted(&uri, true);
             }
         }
         drop(splash);
@@ -1935,7 +2005,11 @@ fn main() {
         std::process::exit(code);
     }
     let hidden = std::env::args().any(|a| a == "--hidden");
-    if Args::plain() && platform::nova_is_running(!hidden) {
+    let toast = std::env::args().skip_while(|a| a != "--toast").nth(1);
+    if Args::plain() && platform::nova_is_running(!hidden && toast.is_none()) {
+        if let Some(uri) = toast {
+            platform::hand_over(&uri);
+        }
         return;
     }
     platform::end_children_with_nova();

@@ -1130,6 +1130,10 @@ impl Shell {
         self.focus_on(ui, text, Panel { aim: Some(id), expanded: true, ..Panel::default() });
     }
 
+    pub fn showing(&self) -> Option<&str> {
+        self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref())
+    }
+
     /// The settings.json card for a project folder, on its User tab or, for a folder, its Project tab.
     pub fn open_claude(&mut self, ui: &mut Ui, folder: Option<PathBuf>, project: bool) {
         let tab = (project && folder.is_some()) as usize;

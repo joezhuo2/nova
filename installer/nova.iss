@@ -30,6 +30,13 @@ Source: "{#Exe}"; DestDir: "{app}"; DestName: "nova.exe"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\Nova"; Filename: "{app}\nova.exe"
 
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\joezhuo2.Nova"; Flags: uninsdeletekey dontcreatekey
+Root: HKCU; Subkey: "Software\Classes\nova-toast"; Flags: uninsdeletekey dontcreatekey
+
+[UninstallDelete]
+Type: files; Name: "{userappdata}\nova\nova.png"
+
 [Run]
 Filename: "{app}\nova.exe"; Description: "Launch Nova"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\nova.exe"; Flags: nowait skipifnotsilent

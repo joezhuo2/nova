@@ -1,6 +1,6 @@
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VkKeyScanW};
@@ -17,9 +17,11 @@ use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMA
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW,
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_NOSOUND, NIIF_RESPECT_QUIET_TIME, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
-    NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION,
+    NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, FindWindowExW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIcon, CreatePopupMenu, FindWindowW, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
     FlashWindowEx, GetCursorPos, GetSystemMetrics, HICON, MF_GRAYED, MF_SEPARATOR, MF_STRING,
@@ -38,7 +40,7 @@ pub enum TrayEvent {
     ReduceMotion,
     AdaptiveFrameRate,
     AlertSound,
-    ToastClicked,
+    Handed,
     Update,
     AutoUpdate,
     HoverTips,
@@ -61,7 +63,6 @@ const TRAY_CLASS: &str = "NovaTray";
 
 pub static REDUCED: AtomicBool = AtomicBool::new(false);
 pub static ADAPTIVE: AtomicBool = AtomicBool::new(true);
-pub static SOUND: AtomicBool = AtomicBool::new(true);
 pub static AUTO_UPDATE: AtomicBool = AtomicBool::new(true);
 pub static TIPS: AtomicBool = AtomicBool::new(true);
 pub static NOTIFY: AtomicBool = AtomicBool::new(true);
@@ -202,6 +203,47 @@ pub fn nova_is_running(show: bool) -> bool {
     }
 }
 
+const HAND_OVER: usize = 0x4e6f_7661;
+static HANDED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn handed() -> Vec<String> {
+    HANDED.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default()
+}
+
+fn received(data: &COPYDATASTRUCT) -> Option<String> {
+    let bytes = data.cbData as usize;
+    if data.dwData != HAND_OVER || bytes % 2 != 0 || bytes > 2048 || data.lpData.is_null() {
+        return None;
+    }
+    String::from_utf16(unsafe { std::slice::from_raw_parts(data.lpData as *const u16, bytes / 2) }).ok()
+}
+
+// every running Nova gets it and acts only on what is its own; a Nova still starting gets a few seconds to make its window
+pub fn hand_over(text: &str) -> bool {
+    let data: Vec<u16> = text.encode_utf16().collect();
+    let copy = COPYDATASTRUCT { dwData: HAND_OVER, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as _ };
+    let class = wide(TRAY_CLASS);
+    for _ in 0..40 {
+        let (mut w, mut taken) = (null_mut(), false);
+        unsafe {
+            AllowSetForegroundWindow(ASFW_ANY);
+            loop {
+                w = FindWindowExW(null_mut(), w, class.as_ptr(), null());
+                if w.is_null() {
+                    break;
+                }
+                let mut result = 0;
+                taken |= SendMessageTimeoutW(w, WM_COPYDATA, 0, &copy as *const _ as LPARAM, SMTO_ABORTIFHUNG, 5000, &mut result) != 0 && result == 1;
+            }
+        }
+        if taken {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    false
+}
+
 pub fn round_corners(hwnd: HWND) {
     let round = DWMWCP_ROUND;
     unsafe { DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &round as *const _ as _, size_of_val(&round) as u32) };
@@ -312,9 +354,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         CALLBACK => match (l & 0xffff) as u32 {
             NIN_SELECT | KEY_SELECT | WM_LBUTTONUP => send(TrayEvent::Show),
             WM_CONTEXTMENU => unsafe { menu(hwnd) },
-            NIN_BALLOONUSERCLICK => send(TrayEvent::ToastClicked),
             _ => {}
         },
+        WM_COPYDATA => {
+            let Some(text) = unsafe { (l as *const COPYDATASTRUCT).as_ref() }.and_then(received) else { return 0 };
+            if let Ok(mut h) = HANDED.lock() {
+                h.push(text);
+            }
+            send(TrayEvent::Handed);
+            return 1;
+        }
         WM_HOTKEY => send(TrayEvent::Toggle),
         m if TASKBAR_CREATED.get() == Some(&m) => add(hwnd),
         _ => return unsafe { DefWindowProcW(hwnd, msg, w, l) },
@@ -362,14 +411,6 @@ impl Tray {
         }
     }
 
-    pub fn notify(&self, title: &str, text: &str) {
-        let mut d = data(self.hwnd);
-        d.uFlags = NIF_INFO;
-        d.dwInfoFlags = NIIF_RESPECT_QUIET_TIME | if SOUND.load(Ordering::Relaxed) { 0 } else { NIIF_NOSOUND };
-        fill(&mut d.szInfoTitle, title);
-        fill(&mut d.szInfo, text);
-        unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
-    }
 }
 
 impl Drop for Tray {
@@ -406,6 +447,28 @@ mod tests {
         assert!(alpha(8, 8) == 255 && alpha(8, 5) == 255, "solid core");
         assert!(alpha(8, 1) > 100 && alpha(1, 8) > 100 && alpha(14, 8) > 100, "the long rays run to the edge");
         assert!(alpha(0, 0) < 30 && alpha(4, 1) < 30, "clear between the rays");
+    }
+
+    #[test]
+    fn a_toast_handed_over_reaches_the_running_window_and_a_stranger_message_does_not() {
+        use super::*;
+        let class = wide("NovaTrayHandOverTest");
+        let hwnd = unsafe {
+            let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(null()), lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+            RegisterClassW(&wc);
+            CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, null_mut(), null_mut(), wc.hInstance, null())
+        };
+        let text: Vec<u16> = "nova-toast:open/abc".encode_utf16().collect();
+        let mut copy = COPYDATASTRUCT { dwData: HAND_OVER, cbData: (text.len() * 2) as u32, lpData: text.as_ptr() as _ };
+        let deliver = |c: &COPYDATASTRUCT| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(hwnd, WM_COPYDATA, 0, c as *const _ as LPARAM) };
+        assert_eq!(deliver(&copy), 1);
+        copy.dwData = 7;
+        assert_eq!(deliver(&copy), 0, "another program's WM_COPYDATA is refused");
+        (copy.dwData, copy.cbData) = (HAND_OVER, 3);
+        assert_eq!(deliver(&copy), 0, "half a character is refused");
+        assert_eq!(handed(), ["nova-toast:open/abc"]);
+        assert!(handed().is_empty(), "each hand-over is taken once");
+        unsafe { DestroyWindow(hwnd) };
     }
 
     #[test]
