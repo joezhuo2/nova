@@ -940,10 +940,16 @@ pub(super) fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect
     picked
 }
 
-/// Where each row of a list starts when a row that is folding open or shut takes `open` of its height, and the list's whole height.
-fn fold_tops(open: &[f32], row: f32) -> (Vec<f32>, f32) {
-    let mut y = 0.0;
-    let tops = open.iter().map(|e| (y, y += (row * e).round()).0).collect();
+/// Where each row of a list starts and how much of it shows when a run of rows folding open or shut shows `open` of its height, and the list's whole height.
+fn fold_tops(open: &[f32], row: f32) -> (Vec<(f32, f32)>, f32) {
+    let (mut y, mut tops) = (0.0, Vec::with_capacity(open.len()));
+    while tops.len() < open.len() {
+        let e = open[tops.len()];
+        let n = if e < 1.0 { open[tops.len()..].iter().take_while(|&&f| f == e).count() } else { 1 };
+        let h = (row * n as f32 * e).round();
+        tops.extend((0..n).map(|k| (y + k as f32 * row, (h - k as f32 * row).clamp(0.0, row))));
+        y += h;
+    }
     (tops, y)
 }
 
@@ -2955,7 +2961,7 @@ impl Shell {
             Found(usize),
             Url(usize),
             Tools(usize),
-            Tool(usize),
+            Tool(usize, usize),
             Logs(usize),
         }
         const HEADS: [&str; 2] = ["Add by hand", "Browse"];
@@ -2979,9 +2985,7 @@ impl Shell {
         }
         let opened = open.and_then(|o| list.iter().position(|s| s.name == o));
         let folding: Vec<f32> = list.iter().enumerate().map(|(n, s)| ui.collapse(&format!("fold:mcp:{}", s.name), opened == Some(n))).collect();
-        // one server's rows at a time: the open one, or the one still folding shut
-        let unfolded = opened.or_else(|| folding.iter().position(|e| *e > 0.0));
-        let names = unfolded.map_or(Vec::new(), |n| mcp::tools(tools.as_ref().and_then(|t| t.as_ref().ok()), &rules, &list[n].name));
+        let names: Vec<Vec<String>> = list.iter().zip(&folding).map(|(s, e)| if *e > 0.0 { mcp::tools(tools.as_ref().and_then(|t| t.as_ref().ok()), &rules, &s.name) } else { Vec::new() }).collect();
         let note = match &servers {
             None => Some(("Loading…".to_string(), DIM)),
             Some(Err(e)) => Some((format!("Could not list the servers: {e}"), RED)),
@@ -3005,9 +3009,9 @@ impl Shell {
         for n in 0..list.len() {
             lines.push(Line::Server(n));
             folds.resize(lines.len(), 1.0);
-            if unfolded == Some(n) {
+            if folding[n] > 0.0 {
                 lines.push(Line::Tools(n));
-                lines.extend((0..names.len()).map(Line::Tool));
+                lines.extend((0..names[n].len()).map(|k| Line::Tool(n, k)));
                 lines.push(Line::Logs(n));
                 folds.resize(lines.len(), folding[n]);
             }
@@ -3017,7 +3021,7 @@ impl Shell {
         lines.push(Line::Search);
         lines.extend(searched.iter().map(|_| Line::Searched));
         lines.extend((0..results.len()).flat_map(|i| [Line::Found(i), Line::Url(i)]));
-        let usable = |l: &Line| matches!(l, Line::Server(_) | Line::Hand | Line::Known(_) | Line::Search | Line::Found(_) | Line::Tools(_) | Line::Tool(_) | Line::Logs(_));
+        let usable = |l: &Line| matches!(l, Line::Server(_) | Line::Hand | Line::Known(_) | Line::Search | Line::Found(_) | Line::Tools(_) | Line::Tool(..) | Line::Logs(_));
         let keyed = focused && p.adding.is_none();
         if let Some(Line::Server(n)) = p.row.and_then(|r| lines.get(r)).copied().filter(|_| keyed) {
             if opened != Some(n) && ui.key(NamedKey::ArrowRight) {
@@ -3070,8 +3074,8 @@ impl Shell {
         let y0 = ui.scroll_top(&mut p.scroll, view, tall);
         let solid = ui.alpha;
         for (i, &line) in lines.iter().enumerate() {
-            let r = Rect::new(view.x, y0 + tops[i], view.w, row);
-            let view = if folds[i] < 1.0 { view.intersect(&Rect { h: (row * folds[i]).round(), ..r }) } else { view };
+            let r = Rect::new(view.x, y0 + tops[i].0, view.w, row);
+            let view = if folds[i] < 1.0 { view.intersect(&Rect { h: tops[i].1, ..r }) } else { view };
             ui.alpha = solid * folds[i];
             let shown = r.intersect(&view);
             if shown.h < 1.0 {
@@ -3324,7 +3328,7 @@ impl Shell {
                     ui.describe(format!("mcp-url:{n}"), Role::Label, said, shown);
                 }
                 Line::Tools(n) => {
-                    let s = &list[n];
+                    let (s, names) = (&list[n], &names[n]);
                     let nested = Rect { x: label.x + ui.px(18.0), w: label.w - ui.px(18.0), ..label };
                     let states: Vec<Switch> = names.iter().map(|t| mcp::state(&rules, &s.name, t)).collect();
                     let any_on = states.contains(&Switch::On);
@@ -3347,13 +3351,12 @@ impl Shell {
                         ui.hint(c, &tip);
                         ui.describe(format!("mcp-all:{}", s.name), Role::Button, format!("Turn every {} tool {}", s.name, if any_on { "off" } else { "on" }), c);
                         if ui.clicked(c) || picked {
-                            self.tool_switch(&s.name, &names, None, !any_on, p.folder.as_deref());
+                            self.tool_switch(&s.name, names, None, !any_on, p.folder.as_deref());
                         }
                     }
                 }
-                Line::Tool(k) => {
-                    let Some(s) = opened.map(|n| &list[n]) else { continue };
-                    let t = &names[k];
+                Line::Tool(n, k) => {
+                    let (s, t) = (&list[n], &names[n][k]);
                     let st = mcp::state(&rules, &s.name, t);
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -3384,7 +3387,7 @@ impl Shell {
                     if ui.clicked(zone) || picked {
                         match &st {
                             Switch::Locked(why) => (self.notice_ok, self.notice) = (false, Some(format!("{why}, so it stays off here"))),
-                            _ => self.tool_switch(&s.name, &names, Some(t), st != Switch::On, p.folder.as_deref()),
+                            _ => self.tool_switch(&s.name, &names[n], Some(t), st != Switch::On, p.folder.as_deref()),
                         }
                     }
                 }
@@ -6261,8 +6264,8 @@ impl Shell {
         let y0 = ui.scroll_top(&mut p.scroll, view, tall + inset);
         let solid = ui.alpha;
         for (i, &line) in lines.iter().enumerate() {
-            let r = Rect::new(view.x, y0 + tops[i], view.w, row);
-            let view = if folds[i] < 1.0 { view.intersect(&Rect { h: (row * folds[i]).round(), ..r }) } else { view };
+            let r = Rect::new(view.x, y0 + tops[i].0, view.w, row);
+            let view = if folds[i] < 1.0 { view.intersect(&Rect { h: tops[i].1, ..r }) } else { view };
             ui.alpha = solid * folds[i];
             let shown = r.intersect(&view);
             if shown.h < 1.0 {
@@ -6562,7 +6565,8 @@ mod tests {
 
     #[test]
     fn a_folding_row_takes_its_share_of_the_height_and_moves_the_rows_under_it() {
-        assert_eq!(fold_tops(&[1.0, 0.5, 0.5, 1.0], 32.0), (vec![0.0, 32.0, 48.0, 64.0], 96.0));
+        assert_eq!(fold_tops(&[1.0, 0.5, 0.5, 1.0], 32.0), (vec![(0.0, 32.0), (32.0, 32.0), (64.0, 0.0), (64.0, 32.0)], 96.0));
+        assert_eq!(fold_tops(&[1.0, 0.25, 0.25, 0.25, 0.25, 1.0], 32.0).0[1..5], [(32.0, 32.0), (64.0, 0.0), (96.0, 0.0), (128.0, 0.0)], "the run shows from its top, rows keep their places");
     }
 
     #[test]

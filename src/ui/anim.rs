@@ -98,9 +98,22 @@ impl Ui {
         self.counts.values().any(|c| c.t < 1.0)
     }
 
-    /// How open the fold `key` is, easing over SLOW either way.
+    /// How open the fold `key` is, easing out over SLOW either way and reversing from where it is.
     pub fn collapse(&mut self, key: &str, open: bool) -> f32 {
-        bezier(EASE, self.transition(key, open, SLOW))
+        let step = if self.reduced { 1.0 } else { self.dt / SLOW };
+        let t = self.tweens.entry(key.to_string()).or_insert((open as u8 as f32, true));
+        t.1 = true;
+        let left = if open { 1.0 - t.0 } else { t.0 };
+        if left > 0.0 {
+            let (mut lo, mut hi) = (0.0, 1.0);
+            for _ in 0..20 {
+                let mid = (lo + hi) * 0.5;
+                if bezier(EASE, mid) < 1.0 - left { lo = mid } else { hi = mid }
+            }
+            let gone = if hi + step >= 1.0 { 1.0 } else { bezier(EASE, hi + step) };
+            t.0 = if open { gone } else { 1.0 - gone };
+        }
+        t.0
     }
 
     /// Progress of `key` toward `on`, moving at 1/`secs` per second and reversing from where it is.
@@ -266,6 +279,19 @@ mod tests {
         assert_eq!(ui.collapse("f", true), 1.0);
         ui.reduced = true;
         assert_eq!(ui.collapse("f", false), 0.0);
+    }
+
+    #[test]
+    fn a_fold_eases_out_both_ways_and_reverses_without_a_jump() {
+        let mut ui = Ui::new();
+        ui.dt = 0.032;
+        ui.collapse("f", true);
+        let shut: Vec<f32> = (0..12).map(|_| ui.collapse("f", false)).collect();
+        assert!(1.0 - shut[0] > 4.0 * (shut[7] - shut[8]), "shutting starts fast and settles slowly: {shut:?}");
+        assert_eq!(shut[11], 0.0);
+        let (a, b) = (ui.collapse("f", true), ui.collapse("f", true));
+        let back = ui.collapse("f", false);
+        assert!(back < b && b - back <= a + 1e-3, "turning back moves no faster than a fold starts: {a} {b} {back}");
     }
 
     #[test]

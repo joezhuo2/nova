@@ -265,8 +265,8 @@ impl Shell {
         let y0 = ui.scroll_top(&mut p.scroll, view, tall + ui.px(6.0));
         let solid = ui.alpha;
         for (i, &line) in lines.iter().enumerate() {
-            let r = Rect::new(view.x, y0 + tops[i], view.w, row);
-            let view = if folds[i] < 1.0 { view.intersect(&Rect { h: (row * folds[i]).round(), ..r }) } else { view };
+            let r = Rect::new(view.x, y0 + tops[i].0, view.w, row);
+            let view = if folds[i] < 1.0 { view.intersect(&Rect { h: tops[i].1, ..r }) } else { view };
             ui.alpha = solid * folds[i];
             let shown = r.intersect(&view);
             if shown.h < 1.0 {
@@ -474,8 +474,8 @@ impl Shell {
         let y0 = ui.scroll_top(&mut p.scroll, view, tall + ui.px(6.0));
         let solid = ui.alpha;
         for (i, &line) in lines.iter().enumerate() {
-            let r = Rect::new(view.x, y0 + tops[i], view.w, row);
-            let view = if folds[i] < 1.0 { view.intersect(&Rect { h: (row * folds[i]).round(), ..r }) } else { view };
+            let r = Rect::new(view.x, y0 + tops[i].0, view.w, row);
+            let view = if folds[i] < 1.0 { view.intersect(&Rect { h: tops[i].1, ..r }) } else { view };
             ui.alpha = solid * folds[i];
             let shown = r.intersect(&view);
             if shown.h < 1.0 {
