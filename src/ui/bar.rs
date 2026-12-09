@@ -24,6 +24,8 @@ use winit::keyboard::NamedKey;
 mod memory_card;
 #[path = "skills_card.rs"]
 mod skills;
+#[path = "help_card.rs"]
+mod help;
 
 type Choices = [(&'static str, &'static str)];
 const CLAUDE_MODELS: &Choices = &crate::config::CLAUDE_MODELS;
@@ -353,6 +355,8 @@ pub struct Shell {
     skills: Arc<Mutex<skills::Hub>>,
     pub history: super::history::Card,
     stashes: HashMap<String, Draft>,
+    doctor: crate::doctor::Hub,
+    release: crate::notes::Hub,
 }
 
 enum Undo {
@@ -484,11 +488,13 @@ struct Panel {
     history: bool,
     pastes: Vec<String>,
     outside: Option<Outside>,
+    doctor: bool,
+    notes: bool,
 }
 
 impl Panel {
     fn card(&self) -> bool {
-        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills || self.history
+        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills || self.history || self.doctor || self.notes
     }
 }
 
@@ -1031,6 +1037,8 @@ impl Shell {
             skills: Arc::default(),
             history: Default::default(),
             stashes: HashMap::new(),
+            doctor: Arc::default(),
+            release: Arc::default(),
         }
     }
 
@@ -1091,7 +1099,7 @@ impl Shell {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
-        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder);
+        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder) || (new.doctor && p.doctor) || (new.notes && p.notes);
         match self.panels.iter().position(same) {
             Some(i) => {
                 let top = self.panels.remove(i);
@@ -2379,6 +2387,9 @@ impl Shell {
                 rows.push(line("setup-failed", e, RED, Some(("Retry", Do::Run(*j), "Run it again"))));
                 rows.extend(out(3).into_iter().filter(|r| r.text != *e));
             }
+            if p.sub.as_deref() == Some(help::SIGN_OUT) && s.signed_in && far.is_none() {
+                rows.push(line("setup-sign-out", "Sign out of Claude on this PC?", TEXT, Some(("Sign out", Do::Run(Job::SignOut), "Runs claude auth logout with no console window; agents cannot run until you sign in again"))));
+            }
             match step {
                 _ if s.failed.as_ref().is_some_and(|f| f.0 as usize == step) => {}
                 0 if far.is_some() => rows.push(line("setup-install", &format!("Claude Code is not on {} yet", far.as_ref().map_or(String::new(), |f| f.0.name.clone())), TEXT, Some(("Install", Do::Run(Job::Install), "Runs curl -fsSL https://claude.ai/install.sh | bash on the remote, only when you click")))),
@@ -2469,7 +2480,10 @@ impl Shell {
         match did {
             Some(Do::Run(job)) if !demo && far.is_some() => crate::remote::start(&hub, job, far.map(|f| f.1).unwrap_or_default()),
             Some(Do::Check) if !demo && far.is_some() => crate::remote::check(&hub, far.map(|f| f.1).unwrap_or_default()),
-            Some(Do::Run(job)) if far.is_none() => self.setup_job(job),
+            Some(Do::Run(job)) if far.is_none() => {
+                p.sub = None;
+                self.setup_job(job);
+            }
             Some(Do::Check) if !demo => self.check_cli(),
             Some(Do::Open) if !demo => _ = s.url.as_ref().map(|u| std::process::Command::new("explorer").arg(u).spawn()),
             Some(Do::Paste) if p.adding.is_none() => {
@@ -3865,7 +3879,7 @@ impl Shell {
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
         ui.text_in(MORE, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
         let tip = match tasks {
-            0 => "More: Claude settings, background tasks, connectors, setup, memory, skills and plugins".to_string(),
+            0 => "More: Claude settings, background tasks, connectors, setup, memory, skills and plugins, usage history, release notes and feedback".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
@@ -3914,7 +3928,7 @@ impl Shell {
                 n => format!("{n} running"),
             };
             let cli = crate::setup::lock(&self.setup).hint();
-            let items = ["Claude settings	settings.json".to_string(), format!("Background tasks	{running} · {}", self.config.key("tasks")), "Connectors	MCP servers and claude.ai connectors".to_string(), format!("Setup	{cli}"), "Memory	CLAUDE.md files and auto memory".to_string(), "Skills and plugins	skills, plugins, marketplaces, hooks".to_string(), "Usage history	Tokens by day and by project".to_string()];
+            let items = ["Claude settings	settings.json".to_string(), format!("Background tasks	{running} · {}", self.config.key("tasks")), "Connectors	MCP servers and claude.ai connectors".to_string(), format!("Setup	{cli}"), "Memory	CLAUDE.md files and auto memory".to_string(), "Skills and plugins	skills, plugins, marketplaces, hooks".to_string(), "Usage history	Tokens by day and by project".to_string(), "Release notes	Nova and Claude Code".to_string(), "Send feedback	A new issue on GitHub".to_string()];
             match ui.menu(&mut menu, at, true, ui.px(160.0), &items) {
                 Some(picked) => {
                     menu.closing = true;
@@ -3927,7 +3941,9 @@ impl Shell {
                         (3, _) => self.toggle_setup(ui),
                         (4, _) => self.toggle_memory(ui, folder, target.is_some()),
                         (5, _) => self.toggle_skills(ui, folder),
-                        _ => self.toggle_history(ui),
+                        (6, _) => self.toggle_history(ui),
+                        (7, _) => self.toggle_notes(ui),
+                        _ => self.feedback(ui, ""),
                     }
                 }
                 None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, at)) => menu.closing = true,
@@ -4006,10 +4022,10 @@ impl Shell {
         p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / SLOW).clamp(0.0, 1.0);
         p.tab_pos = p.tab_glide.toward(p.tab as f32, motion);
         let tasks = p.tasks && v.store.agents.iter().any(|a| !a.tasks.is_empty());
-        let want = if p.settings {
+        let want = if p.settings || p.notes {
             list
         } else if p.card() && !tasks {
-            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.history { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
+            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.history || p.doctor { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
         } else {
             list
         };
@@ -4402,10 +4418,12 @@ impl Shell {
                 ui.hint(at, &line);
                 ui.describe("statusline", Role::Label, line.clone(), at);
             }
-        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.skills || p.history {
+        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.skills || p.history || p.doctor || p.notes {
             let (icon, name, body, key) = match (p.tasks, p.schedules, p.setup) {
                 _ if p.remotes => (FOLDER_ICON, "Remotes", "remotes", "remotes-title"),
                 _ if p.history => (CHART, "Usage history", "usage history", "history-title"),
+                _ if p.doctor => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
+                _ if p.notes => (help::NOTES, "Release notes", "release notes", "notes-title"),
                 (true, ..) => (ACTIVITY, "Background tasks", "tasks", "tasks-title"),
                 (_, true, _) => (CLOCK, "Scheduled prompts", "scheduled prompts", "schedules-title"),
                 (.., true) => (EXPORT, "Setup", "setup", "setup-title"),
@@ -4447,6 +4465,10 @@ impl Shell {
                     Some(super::history::Event::Open(path)) => _ = std::process::Command::new("explorer").arg(path).spawn(),
                     None => {}
                 }
+            } else if history > 1.0 && p.doctor {
+                self.doctor_card(ui, p, area, focused);
+            } else if history > 1.0 && p.notes {
+                self.notes_card(ui, p, area, focused);
             } else if history > 1.0 {
                 self.schedules_card(ui, p, area);
             }
@@ -7187,6 +7209,56 @@ mod tests {
         assert!(shell.top().memory && shell.top().file.as_ref().is_some_and(|f| f.path == project.join("CLAUDE.md")), "/memory opens the card with the folder's CLAUDE.md");
         assert!(ui.access.iter().any(|a| a.label == "Project: api, the open chat's folder"));
         _ = (std::fs::remove_dir_all(&home), std::fs::remove_dir_all(&base));
+    }
+
+    #[test]
+    fn the_more_menu_opens_release_notes_and_feedback_and_the_commands_open_doctor_and_sign_out() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.repos.demo = Some(crate::agents::demo::repo());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:7:Release notes");
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().notes);
+        assert!(ui.access.iter().any(|a| a.key == "notes-section:0:0" && a.label.starts_with(env!("CARGO_PKG_VERSION")) && a.label.ends_with("· running")), "Nova's newest entry comes first and is marked");
+        click(&mut ui, &mut shell, "notes-tab:Claude Code");
+        settle(&mut ui, &mut shell);
+        assert!(ui.access.iter().any(|a| a.key == "notes-section:1:0" && a.label == "2.1.340"));
+        assert!(ui.access.iter().any(|a| a.key == "notes-section:1:2" && a.label == "2.1.337 · installed"), "the demo's installed CLI is marked");
+        shell.demo_notes(&mut ui, "offline");
+        settle(&mut ui, &mut shell);
+        assert!(ui.access.iter().any(|a| a.key == "notes-offline") && ui.access.iter().any(|a| a.key == "notes-retry"));
+        click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        assert!(!ui.access.iter().any(|a| a.key == "menu:8:Send feedback"), "the menu shows eight rows and scrolls to the ninth");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:8:Send feedback");
+        assert_eq!(shell.notice.as_deref(), Some("The demo opens no browser"));
+        shell.feedback(&mut ui, "Paste & crash");
+        let url = ui.link.take().unwrap_or_default();
+        assert!(url.starts_with("https://github.com/joezhuo2/nova/issues/new?body=") && url.ends_with("&title=Paste%20%26%20crash"), "{url}");
+        assert!(!url.contains("Users") && !url.contains("%5C"), "no paths go into the link: {url}");
+        for name in ["doctor", "logout", "release-notes", "feedback", "bug"] {
+            shell.open_prompt(&mut ui, &format!("/{name}"));
+            let action = frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+            assert!(matches!(action, Some(Action::Slash(None, ref n, _)) if n == name), "/{name} is Nova's own");
+        }
+        shell.open_doctor(&mut ui, None);
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().doctor && ui.access.iter().any(|a| a.key == "doctor-again"));
+        assert!(ui.access.iter().any(|a| a.key.starts_with("doctor-check:") && a.key.ends_with(":fail") && a.label.starts_with("Project settings")));
+        *crate::setup::lock(&shell.setup) = crate::setup::demo("done").unwrap();
+        shell.sign_out(&mut ui);
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().setup && ui.access.iter().any(|a| a.key == "setup-sign-out-button"), "/logout asks once more in the Setup card");
+        click(&mut ui, &mut shell, "setup-sign-out-button");
+        assert_eq!(shell.notice.as_deref(), Some("The demo changes nothing"));
+        settle(&mut ui, &mut shell);
+        assert!(!ui.access.iter().any(|a| a.key == "setup-sign-out-button"), "the question goes once answered");
     }
 
     #[test]

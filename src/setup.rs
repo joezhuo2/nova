@@ -13,6 +13,7 @@ pub enum Job {
     Install,
     SignIn,
     Update,
+    SignOut,
 }
 
 impl Job {
@@ -21,6 +22,7 @@ impl Job {
             Job::Install => INSTALL,
             Job::SignIn => "claude auth login",
             Job::Update => "claude update",
+            Job::SignOut => "claude auth logout",
         }
     }
 
@@ -29,6 +31,7 @@ impl Job {
             Job::Install => "Installing Claude Code…",
             Job::SignIn => "Waiting for you to sign in in your browser…",
             Job::Update => "Updating Claude Code…",
+            Job::SignOut => "Signing out of Claude…",
         }
     }
 }
@@ -118,7 +121,7 @@ fn on_path() {
     }
 }
 
-fn detect(hub: &Hub, env: &[(String, String)]) {
+pub fn detect(hub: &Hub, env: &[(String, String)]) {
     on_path();
     let have = crate::agents::slash::cli(&["--version".into()], None, env).ok().and_then(|o| version(&o));
     let (signed_in, account) = have.as_ref().and_then(|_| crate::agents::slash::auth_status(env)).map(|s| account(&s)).unwrap_or_default();
@@ -282,5 +285,17 @@ mod tests {
         assert!(!paste(&hub, "late"), "no code once the sign-in ended");
         assert!(!watch(&hub, Job::Update, "no-such-program-nova-test.exe", &[]));
         assert!(lock(&hub).failed.as_ref().is_some_and(|f| f.0 == Job::Update && f.1.starts_with("Could not start it")));
+    }
+
+    #[test]
+    fn signing_out_runs_the_cli_logout_hidden_and_reports_its_output() {
+        assert_eq!(Job::SignOut.line(), "claude auth logout");
+        let hub: Hub = Arc::default();
+        lock(&hub).job = Some(Job::SignOut);
+        assert!(watch(&hub, Job::SignOut, "cmd.exe /c \"echo Successfully logged out from your Anthropic account.\"", &[]), "a stand-in for claude, so no real account signs out");
+        let s = lock(&hub).clone();
+        assert!(s.job.is_none() && s.failed.is_none() && !s.signed && s.lines.iter().any(|l| l.contains("logged out")), "{s:?}");
+        assert!(!watch(&hub, Job::SignOut, "cmd.exe /c \"echo Not logged in& exit 1\"", &[]));
+        assert_eq!(lock(&hub).failed, Some((Job::SignOut, "Not logged in".into())));
     }
 }

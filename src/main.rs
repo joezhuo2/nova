@@ -15,6 +15,8 @@ mod term;
 mod ui;
 mod update;
 mod usage;
+mod doctor;
+mod notes;
 
 use agents::driver::{Driver, Launch};
 use agents::watch::Watcher;
@@ -1320,10 +1322,16 @@ impl State {
                 self.shell.insights(Some(folder));
             }
             "doctor" => {
-                let started = std::process::Command::new("cmd").args(["/C", "start", "", "cmd", "/K", "claude doctor"]).current_dir(&folder).spawn();
-                if let Err(e) = started {
-                    notice(&mut self.shell, false, format!("Could not open a terminal: {e}"));
-                }
+                let folder = a.map(|a| a.folder.clone()).or_else(|| self.shell.config.folder.clone());
+                self.shell.open_doctor(&mut self.ui, folder);
+            }
+            "logout" => self.shell.sign_out(&mut self.ui),
+            "release-notes" => self.shell.open_notes(&mut self.ui),
+            "feedback" | "bug" => self.shell.feedback(&mut self.ui, args),
+            "vim" => {
+                _ = self.tray_event(TrayEvent::VimKeys);
+                let on = self.shell.config.vim;
+                notice(&mut self.shell, true, format!("Vim keys are {} in the message box", if on { "on" } else { "off" }));
             }
             _ => {
                 let Some(request) = agents::slash::request(name, args) else {
@@ -1505,6 +1513,7 @@ impl State {
             "setup" => self.shell.demo_setup(&mut self.ui, arg),
             "askpass" if self.demo => remote::demo_ask(arg),
             "paste" if self.demo => self.shell.demo_paste(&mut self.ui, arg.parse().unwrap_or(40)),
+            "notes" => self.shell.demo_notes(&mut self.ui, arg),
             "hoverfile" => self.dropping = true,
             "leavefile" => {
                 self.dropping = false;

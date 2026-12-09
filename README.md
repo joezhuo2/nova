@@ -419,6 +419,29 @@ Get the latest installer from
   https URL, or a folder path. **Hooks** edits the hooks in user, project and
   local `settings.json` (`Event Matcher = command`). New chats pick up the
   changes. A remote folder shows only this computer's skills and plugins.
+- `/logout` asks once more in the Setup card, then runs `claude auth logout`
+  with no console window.
+- `/doctor` opens the **Doctor** card. It checks, off the UI thread, the CLI and
+  its version, whether an update is out, the sign-in and its method, whether
+  the user, project and local `settings.json` parse, the MCP servers' state,
+  Git and the GitHub CLI, and Nova's own `config.toml`. Each check shows ok, a
+  warning or a problem with a one-line fix. Below them is the text the CLI's
+  own `claude doctor` prints, run hidden. **Run again** (or `Enter`) checks
+  everything again. For a folder on a remote, only this PC is checked.
+- **Release notes**, in the bar's `⋯` menu or `/release-notes`, has two tabs.
+  **Nova** shows the changelog built into this version, newest first, with the
+  running version marked. **Claude Code** shows the newest entries of the
+  CLI's `CHANGELOG.md` from github.com/anthropics/claude-code (up to 25
+  versions or 120 KB), with the installed version marked. It is downloaded once a day into
+  `%APPDATA%\nova\claude-changelog.md`; offline, the saved copy shows, or a
+  line with **Retry**. Links open in the browser only when clicked.
+- **Send feedback** in the bar's `⋯` menu, `/feedback` or `/bug` opens a new
+  issue on Nova's GitHub page in your browser, filled in with the Nova,
+  Windows and Claude CLI versions and an empty "What happened" section; text
+  after the command becomes its title. Nothing else goes in the link: no
+  paths, folders, session names, account or transcript. You review and submit
+  it there.
+- `/vim` turns Vim keys in the message box on or off.
 
 ### Usage and tray
 
@@ -583,6 +606,9 @@ CPU is the share of all cores, and memory is the private working set.
   server refuses it. It is never written to `config.toml`, logs or notices and
   never put on a command line; `ssh` gets it from Nova over a local
   connection that only answers with a per-run token.
+- Release notes download Claude Code's public changelog and send nothing about
+  you. Feedback only opens a link in your browser; nothing is sent until you
+  submit the issue on GitHub.
 
 ## Project layout
 

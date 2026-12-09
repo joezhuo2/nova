@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 /// Commands Nova answers itself, because the CLI only runs them in its interactive terminal.
-pub const NATIVE: [(&str, &str); 21] = [
+pub const NATIVE: [(&str, &str); 26] = [
     ("clear", "Start a new agent in this folder"),
     ("context", "Show what fills the context window"),
     ("status", "Show the session, account and environment"),
@@ -20,9 +20,14 @@ pub const NATIVE: [(&str, &str); 21] = [
     ("rename", "Name this session: /rename NEW NAME"),
     ("schedule", "Start a new agent on a timer: /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT"),
     ("login", "Sign in to Claude in the Setup card"),
-    ("doctor", "Check the Claude Code install in a terminal"),
+    ("doctor", "Check the Claude Code install, sign-in, settings and MCP servers"),
     ("stats", "Show tokens by day and by project in the Usage history card"),
     ("insights", "Create Claude Code's insights report in the background and open it"),
+    ("logout", "Sign out of Claude in the Setup card"),
+    ("release-notes", "Show what changed in Nova and in Claude Code"),
+    ("feedback", "Open a new Nova issue on GitHub: /feedback TITLE"),
+    ("bug", "Report a Nova bug on GitHub: /bug TITLE"),
+    ("vim", "Turn Vim keys in the message box on or off"),
 ];
 
 pub fn native(prompt: &str) -> Option<(&str, &str)> {

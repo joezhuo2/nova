@@ -381,6 +381,22 @@ impl Drop for Tray {
     }
 }
 
+pub fn windows_version() -> String {
+    use windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    let key = wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+    let text = |name: &str| {
+        let (mut buf, mut bytes, value) = ([0u16; 64], 128u32, wide(name));
+        let ok = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut bytes) } == 0;
+        if ok { String::from_utf16_lossy(&buf[..(bytes as usize / 2).min(64)]).chars().filter(char::is_ascii_alphanumeric).collect() } else { String::new() }
+    };
+    let (mut ubr, mut size, value) = (0u32, 4u32, wide("UBR"));
+    unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut ubr as *mut _ as _, &mut size) };
+    let build = text("CurrentBuild");
+    // the registry's ProductName still says Windows 10 on Windows 11
+    let name = if build.parse::<u32>().unwrap_or(0) >= 22000 { "Windows 11" } else { "Windows 10" };
+    format!("{name} {} (build {build}.{ubr})", text("DisplayVersion"))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
