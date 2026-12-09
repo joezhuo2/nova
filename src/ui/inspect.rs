@@ -521,11 +521,40 @@ fn unmodified<'a>(rows: &mut Vec<Row<'a>>, (k, file, split): (usize, usize, bool
     }
 }
 
+#[derive(Debug, PartialEq)]
 pub struct Note {
     pub path: String,
     pub line: u32,
     pub sign: char,
     pub text: String,
+}
+
+pub type Notes = HashMap<String, Vec<Note>>;
+
+fn notes_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPDATA").filter(|_| !cfg!(test)).map(|d| std::path::PathBuf::from(d).join("nova").join("comments.json"))
+}
+
+pub fn parse_notes(text: &str) -> Notes {
+    let Ok(serde_json::Value::Object(all)) = serde_json::from_str(text) else { return Notes::new() };
+    let note = |n: &serde_json::Value| Some(Note { path: n["path"].as_str()?.into(), line: n["line"].as_u64()?.try_into().ok()?, sign: n["sign"].as_str()?.chars().next()?, text: n["text"].as_str()?.into() });
+    all.iter().map(|(id, list)| (id.clone(), list.as_array().map_or(Vec::new(), |l| l.iter().filter_map(note).collect()))).filter(|n| !n.1.is_empty()).collect()
+}
+
+pub fn notes_json(notes: &Notes) -> String {
+    let list = |l: &Vec<Note>| l.iter().map(|n| serde_json::json!({"path": n.path, "line": n.line, "sign": n.sign.to_string(), "text": n.text})).collect::<Vec<_>>();
+    serde_json::Value::Object(notes.iter().filter(|n| !n.1.is_empty()).map(|(id, l)| (id.clone(), list(l).into())).collect()).to_string()
+}
+
+pub fn load_notes() -> Notes {
+    notes_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(Notes::new, |t| parse_notes(&t))
+}
+
+pub fn save_notes(notes: &Notes) {
+    if let Some(f) = notes_file() {
+        _ = f.parent().map(std::fs::create_dir_all);
+        _ = std::fs::write(f, notes_json(notes));
+    }
 }
 
 fn pair<'a>(rows: &mut Vec<Row<'a>>, k: usize, dels: &mut Vec<Side<'a>>, adds: &mut Vec<Side<'a>>, split: bool) {
@@ -1028,6 +1057,19 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diff_comments_round_trip_and_bad_files_load_as_none() {
+        let mut notes = Notes::new();
+        notes.insert("s1".into(), vec![Note { path: "C:\\a\\b.rs".into(), line: 7, sign: '-', text: "why \"this\"?".into() }]);
+        notes.insert("empty".into(), Vec::new());
+        let back = parse_notes(&notes_json(&notes));
+        assert_eq!(back.len(), 1);
+        assert_eq!(back["s1"], notes["s1"]);
+        for bad in ["", "{", "[1]", "{\"s\": 3}", "{\"s\": [{\"path\": 1}]}"] {
+            assert!(parse_notes(bad).is_empty(), "{bad}");
+        }
+    }
 
     const KEYS: [&str; 2] = ["Ctrl+Y", "Ctrl+N"];
     const NOW: u64 = 1_796_700_000;

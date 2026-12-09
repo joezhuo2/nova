@@ -304,7 +304,7 @@ pub struct Shell {
     /// Every Claude config folder, where transcripts are looked up.
     pub roots: Vec<PathBuf>,
     settings_tab: usize,
-    notes: HashMap<String, Vec<inspect::Note>>,
+    notes: inspect::Notes,
     pub task_output: HashMap<String, String>,
     task_asked: f32,
     settings_pill: Glide,
@@ -1033,7 +1033,7 @@ impl Shell {
             more: None,
             roots: Vec::new(),
             settings_tab: 0,
-            notes: HashMap::new(),
+            notes: inspect::load_notes(),
             task_output: HashMap::new(),
             task_asked: f32::MIN,
             settings_pill: Glide::default(),
@@ -4384,6 +4384,7 @@ impl Shell {
                             let lines: Vec<String> = notes.iter().map(|n| format!("- `{}` {}line {}: {}", rel(&n.path), if n.sign == '-' { "removed " } else { "" }, n.line, n.text)).collect();
                             action = Some(Action::Send(a.id.clone(), format!("Review comments on your changes:\n{}\n\nPlease address each one.", lines.join("\n"))));
                             self.notes.remove(&a.id);
+                            inspect::save_notes(&self.notes);
                         }
                     }
                 }
@@ -4879,6 +4880,7 @@ impl Shell {
             } else if let Some((path, line, sign)) = comment.filter(|_| ui.key(NamedKey::Enter)) {
                 let id = agent.map_or(String::new(), |a| a.id.clone());
                 self.notes.entry(id).or_default().push(inspect::Note { path, line, sign, text: text.trim().to_string() });
+                inspect::save_notes(&self.notes);
                 ui.set_input(p.input, "");
                 p.comment_on = None;
             } else if let Some(a) = running.filter(|_| ui.key(NamedKey::Escape)) {
