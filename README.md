@@ -441,6 +441,9 @@ What is different there:
     mode has `h j k l w b e 0 ^ $ gg G`, `i a I A o O`, `x`, `dd`, `dw`, `D`,
     `cc`, `cw`, `C`, and `u` and `Ctrl+R` to undo and redo. A second `Esc`
     stops the agent or closes the chat.
+  - **Keep the PC awake while agents work** stops the computer from going to
+    sleep for as long as an agent is working; the screen can still turn off.
+    macOS runs `caffeinate` for it and Linux `systemd-inhibit`.
   - The fade time of finished strands, the most strands in the scene, the
     current step line, and a strand colour for each model.
 - **Hotkeys**: click a row and press new keys to rebind it. The `[hotkeys]`
