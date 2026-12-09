@@ -332,6 +332,7 @@ pub struct Shell {
     distros: Arc<Mutex<Vec<String>>>,
     memory: crate::memory::Shared,
     memory_at: f32,
+    transcript_paths: Cache<String, Option<PathBuf>>,
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -980,6 +981,7 @@ impl Shell {
             distros: Arc::default(),
             memory: Arc::default(),
             memory_at: 0.0,
+            transcript_paths: Cache::default(),
         }
     }
 
@@ -3581,8 +3583,10 @@ impl Shell {
             let pin = self.header_buttons(ui, p, row, focused, "chat", "history");
             let status = inspect::status_icon(a.status);
             let known = self.transcripts.get(&a.id).copied();
-            if known.is_none_or(|(found, at)| !found && ui.time - at > RECHECK_SECS) {
-                let found = self.roots.iter().any(|r| crate::agents::export::find_in(r, &a.id).is_some());
+            if known.is_none_or(|(found, _)| !found) {
+                let (roots, id) = (self.roots.clone(), a.id.clone());
+                // looking through every project folder takes milliseconds, so it runs on a thread and is picked up on a later frame
+                let found = self.transcript_paths.get(&a.id, Duration::from_secs_f32(RECHECK_SECS), move || roots.iter().find_map(|r| crate::agents::export::find_in(r, &id))).flatten().is_some();
                 self.transcripts.insert(a.id.clone(), (found, ui.time));
             }
             let more = Rect { x: pin.x - ui.px(32.0), ..pin };
@@ -3852,7 +3856,7 @@ impl Shell {
             }
             let used = inspect::stats(ui, a, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci)) + ui.px(18.0);
             let input = || {
-                let transcript = self.roots.iter().find_map(|r| crate::agents::export::find_in(r, &a.id));
+                let transcript = self.transcript_paths.get(&a.id, Duration::MAX, || None).flatten();
                 let folder = a.folder.display().to_string();
                 serde_json::json!({
                     "session_id": a.id, "transcript_path": transcript, "cwd": folder,

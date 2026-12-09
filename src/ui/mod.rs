@@ -296,6 +296,7 @@ pub struct Ui {
     pub floor: f32,
     menus: Vec<Rect>,
     docs: HashMap<TextKey, (std::rc::Rc<(Vec<markdown::Piece>, Vec<String>)>, bool)>,
+    heights: HashMap<TextKey, (f32, Vec<TextKey>, bool)>,
     /// The address of a link that was clicked, for the shell to open.
     pub link: Option<String>,
     /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
@@ -382,6 +383,7 @@ impl Ui {
             floor: 0.0,
             menus: Vec::new(),
             docs: HashMap::new(),
+            heights: HashMap::new(),
             link: None,
             caret: None,
             copied: None,
@@ -517,6 +519,7 @@ impl Ui {
     pub fn end(&mut self) {
         self.cache.retain(|_, c| std::mem::take(&mut c.used));
         self.docs.retain(|_, d| std::mem::take(&mut d.1));
+        self.heights.retain(|_, h| std::mem::take(&mut h.2));
         self.tweens.retain(|_, t| std::mem::take(&mut t.1));
         let i = &mut self.input;
         (i.pressed, i.double, i.moved, i.scroll) = (false, false, false, 0.0);
@@ -537,7 +540,7 @@ impl Ui {
             return self.texts.push(TextItem { src, pos, clip, color });
         }
         let mut parts = vec![clip];
-        for c in &self.cover {
+        for c in self.cover.iter().filter(|c| c.overlaps(&clip)) {
             parts = parts.iter().flat_map(|r| r.minus(c)).collect();
         }
         self.texts.extend(parts.into_iter().map(|clip| TextItem { src, pos, clip, color }));

@@ -481,6 +481,16 @@ impl Ui {
     // shortcut: wrapped list lines start at the margin and a table wider than the message squeezes its columns and clips cells, give those their own layout if it reads badly
     fn lay(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], wrap: f32, draw: Option<Rect>) -> f32 {
         let (doc_key, doc) = self.doc(text);
+        let mut hasher = DefaultHasher::new();
+        (doc_key, size.to_bits(), wrap.to_bits(), self.scale.to_bits(), self.alpha >= 0.99).hash(&mut hasher);
+        let memo = hasher.finish();
+        // a remembered height still marks its shaped pieces used, so a row scrolling into view finds them shaped
+        if let Some(h) = self.heights.get_mut(&memo).filter(|_| draw.is_none()) {
+            h.2 = true;
+            h.1.iter().for_each(|k| _ = self.cache.get_mut(k).map(|c| c.used = true));
+            return h.0;
+        }
+        let mut keys = Vec::new();
         let (small, pad, head, gap) = (self.px(12.0), self.px(10.0), self.px(26.0), self.px(8.0));
         let mut y = pos.y;
         for (i, piece) in doc.0.iter().enumerate() {
@@ -488,6 +498,7 @@ impl Ui {
             match piece {
                 Piece::Text(runs) => {
                     let (key, extent) = self.rich((doc_key, i), runs, size, wrap);
+                    keys.push(key);
                     if let Some(clip) = draw {
                         let over = self.link_at(key, Vec2::new(pos.x, y), runs).map(|(n, at)| (&doc.1[n as usize - 1], at.intersect(&clip))).filter(|l| l.1.h > 0.0);
                         if let Some((url, at)) = over {
@@ -504,6 +515,7 @@ impl Ui {
                 }
                 Piece::Code { lang, text } => {
                     let (key, extent) = self.code(text, lang, small, wrap - pad * 2.0);
+                    keys.push(key);
                     let card = Rect::new(pos.x, y, wrap, head + extent.y + pad);
                     y += card.h;
                     let Some(clip) = draw.filter(|clip| card.overlaps(clip)) else { continue };
@@ -533,7 +545,9 @@ impl Ui {
                     for (r, row) in rows.iter().enumerate() {
                         widths.resize(widths.len().max(row.len()), 0.0);
                         for (c, cell) in row.iter().enumerate() {
-                            widths[c] = widths[c].max(self.measure(cell, size, font(r)).ceil());
+                            let (key, extent) = self.cached(cell, size, font(r), 0.0);
+                            keys.push(key);
+                            widths[c] = widths[c].max(extent.x.ceil());
                         }
                     }
                     let gaps = space * widths.len().saturating_sub(1) as f32;
@@ -561,6 +575,9 @@ impl Ui {
                     }
                 }
             }
+        }
+        if draw.is_none() {
+            self.heights.insert(memo, (y - pos.y, keys, true));
         }
         y - pos.y
     }
@@ -679,5 +696,22 @@ mod tests {
         assert_eq!(xs.len(), 2, "two columns: {xs:?}");
         assert!(xs[1] > 20.0 + ui.measure("a wide first cell", 13.0, Font::Text), "the second column starts past the widest first cell");
         assert_eq!(ui.quads.len(), 1, "one hairline under the header");
+    }
+
+    #[test]
+    fn a_remembered_height_changes_with_the_text_and_the_width() {
+        let mut ui = Ui::new();
+        ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+        let long = "a sentence that wraps onto more lines when the message is narrow ".repeat(4);
+        let wide = ui.markdown_height(&long, 13.0, 400.0);
+        assert_eq!(wide, ui.markdown_height(&long, 13.0, 400.0));
+        assert!(ui.markdown_height(&long, 13.0, 200.0) > wide, "a narrower message is taller");
+        assert!(ui.markdown_height(&format!("{long}\n\n```sh\nls\n```"), 13.0, 400.0) > wide, "added code makes it taller");
+        ui.end();
+        ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+        assert_eq!(wide, ui.markdown_height(&long, 13.0, 400.0));
+        ui.end();
+        ui.end();
+        assert!(ui.heights.is_empty() && ui.cache.is_empty(), "an unused height and its shaped text are dropped");
     }
 }
