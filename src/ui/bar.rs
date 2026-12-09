@@ -3496,8 +3496,8 @@ impl Shell {
         let place = crate::config::folder_name(&a.folder).unwrap_or("this folder".into());
         let mut items: Vec<(String, &str)> = Vec::new();
         if let Some(url) = &a.cloud {
-            items.push((format!("Teleport\tBring this cloud session into a new chat in {place} · {}", self.config.key("teleport")), "teleport"));
-            items.push((format!("Open on claude.ai\t{url}"), "open"));
+            items.push((format!("{CLOUD} Teleport\tBring this cloud session into a new chat in {place} · {}", self.config.key("teleport")), "teleport"));
+            items.push((format!("{GLOBE} Open on claude.ai\t{url}"), "open"));
         }
         if let Some(r) = self.repos.get(&a.folder) {
             let changes = match r.changed {
