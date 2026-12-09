@@ -917,6 +917,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
     let (wrap, chip_w) = (view.w - indent - if tab == 0 { ui.px(34.0) } else { 0.0 }, ui.px(32.0));
     let wrap_at = |i: usize| wrap - lead_at(i) - if rewindable(i) { chip_w * 2.0 } else { 0.0 };
     let rich = |color: [u8; 4]| tab == 0 && color == TEXT;
+    let detail = |i: usize| a.steps.get(i).filter(|s| tab == 1 && !s.detail.is_empty()).map(|s| s.detail.as_str());
     let folds: Vec<f32> = if tab == 0 { a.messages.iter().map(|m| if m.thinking { ui.collapse(&format!("thinking-fold:{}", key(&m.text)), open.contains(&key(&m.text))) } else { 0.0 }).collect() } else { Vec::new() };
     let heights: Vec<f32> = rows
         .iter()
@@ -925,7 +926,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
             (match a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
                 Some(m) => ui.wrapped_height("Thinking", size, 0.0) + ui.wrapped_height(&m.text, size, wrap_at(i)) * folds[i],
                 None if rich(*color) => ui.markdown_height(text, size, wrap_at(i)),
-                None => ui.wrapped_height(text, size, wrap_at(i)),
+                None => ui.wrapped_height(text, size, wrap_at(i)) + detail(i).map_or(0.0, |d| gap + ui.markdown_height(d, size, wrap_at(i))),
             }) + gap
         })
         .collect();
@@ -1022,7 +1023,10 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
                         ui.alpha = alpha;
                     }
                 }
-                ui.selectable(text, Vec2::new(x + indent + shift, y), size, *color, Font::Text, wrap, Some(view));
+                let line = ui.selectable(text, Vec2::new(x + indent + shift, y), size, *color, Font::Text, wrap, Some(view)).y;
+                if let Some(d) = detail(i) {
+                    ui.markdown(d, Vec2::new(x + indent, y + line + gap), size, TEXT, wrap, view);
+                }
             }
             let since = copied.filter(|c| a.messages.get(i).is_some_and(|m| c.0 == key(&m.text))).map(|c| ui.time - c.1).filter(|t| *t < COPIED_SECS);
             if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.live && !m.marker) {

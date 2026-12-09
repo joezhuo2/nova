@@ -90,7 +90,14 @@ impl Bucket {
     }
 }
 "#;
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x10\x08\x06\0\0\0";
+const NOTEBOOK: &str = r###"{"nbformat": 4, "nbformat_minor": 5, "metadata": {"language_info": {"name": "python"}}, "cells": [
+  {"cell_type": "markdown", "id": "intro", "metadata": {}, "source": ["## Request log\n", "Counts the 429 answers per key over the last day."]},
+  {"cell_type": "code", "id": "load", "execution_count": 1, "metadata": {}, "source": ["import pandas as pd\n", "log = pd.read_csv(\"requests.csv\")\n", "print(len(log), \"requests\")"], "outputs": [{"output_type": "stream", "name": "stdout", "text": ["48210 requests\n"]}]},
+  {"cell_type": "code", "id": "count", "execution_count": 2, "metadata": {}, "source": "limited = log[log.status == 429]\nlimited.groupby(\"key\").size().nlargest(3)", "outputs": [{"output_type": "execute_result", "execution_count": 2, "metadata": {}, "data": {"text/plain": ["key\n", "k_93  412\n", "k_17  250\n", "k_02   98"]}}]},
+  {"cell_type": "code", "id": "plot", "execution_count": 3, "metadata": {}, "source": "limited.resample(\"1h\", on=\"at\").size().plot()", "outputs": [{"output_type": "display_data", "metadata": {}, "data": {"image/png": "iVBORw0KGgo=", "text/plain": ["<Figure size 640x480>"]}}]},
+  {"cell_type": "code", "id": "retry", "execution_count": 4, "metadata": {}, "source": "log.retry_after.mean()", "outputs": [{"output_type": "error", "ename": "AttributeError", "evalue": "'DataFrame' object has no attribute 'retry_after'", "traceback": ["\u001b[0;31mAttributeError\u001b[0m: 'DataFrame' object has no attribute 'retry_after'"]}]}
+]}"###;
+const PNG: &[u8] =b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x10\x08\x06\0\0\0";
 
 pub fn folder(folder: &std::path::Path) -> Option<std::path::PathBuf> {
     Some(demo_dir()?.join(folder.file_name()?))
@@ -100,7 +107,12 @@ pub fn fixture(folder: &std::path::Path, rel: &std::path::Path) -> Option<std::p
     let path = self::folder(folder).filter(|_| rel.is_relative())?.join(rel);
     if !path.exists() {
         std::fs::create_dir_all(path.parent()?).ok()?;
-        std::fs::write(&path, if rel.extension().is_some_and(|e| e == "png") { PNG } else { SOURCE.as_bytes() }).ok()?;
+        let body = match rel.extension().and_then(|e| e.to_str()) {
+            Some("png") => PNG,
+            Some("ipynb") => NOTEBOOK.as_bytes(),
+            _ => SOURCE.as_bytes(),
+        };
+        std::fs::write(&path, body).ok()?;
     }
     Some(path)
 }
@@ -163,6 +175,11 @@ pub fn store() -> Store {
         }
         if i == 0 {
             on(E::File { path: "assets/logo.png".into(), added: 0, removed: 0, hunks: Vec::new() });
+            on(E::File { path: "notebooks/requests.ipynb".into(), added: 8, removed: 0, hunks: super::diff::hunks("", NOTEBOOK) });
+            let cells = super::notebook::file(NOTEBOOK).unwrap_or_default();
+            on(E::Step(Step { tool: "Read".into(), arg: "requests.ipynb".into(), detail: cells, ..Default::default() }));
+            let edit = serde_json::json!({"notebook_path": "notebooks/requests.ipynb", "cell_id": "retry", "cell_type": "code", "edit_mode": "replace", "new_source": "limited.groupby(\"key\").at.diff().mean()"});
+            on(E::Step(Step { tool: "NotebookEdit".into(), arg: "requests.ipynb".into(), detail: super::notebook::edit(&edit), ..Default::default() }));
             for rel in ["src/limits.rs", "src/middleware.rs", "tests/limits.rs"] {
                 fixture(&place, std::path::Path::new(rel));
             }
@@ -261,6 +278,7 @@ mod tests {
         let before = steps(&store);
         tick(&mut store);
         assert!(steps(&store) > before);
+        assert!(super::super::notebook::file(NOTEBOOK).is_some_and(|n| n.contains("*image output*") && n.contains("AttributeError")), "the demo notebook reads as cells");
     }
 }
 

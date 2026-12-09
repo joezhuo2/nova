@@ -9,6 +9,7 @@ pub mod export;
 pub mod git;
 pub mod limits;
 pub mod mcp;
+pub mod notebook;
 pub mod parse;
 pub mod search;
 pub mod settings;
@@ -85,6 +86,7 @@ pub struct Step {
     pub tool: String,
     pub arg: String,
     pub at: u64,
+    pub detail: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -203,6 +205,7 @@ pub enum AgentEvent {
     Status(Status),
     Message { id: String, context: u64, output: u64 },
     Step(Step),
+    Detail { arg: String, detail: String },
     Text(Message),
     Delta(String),
     Failed(String),
@@ -409,6 +412,11 @@ impl Agent {
                 }
                 self.steps.push_back(s);
                 self.steps_total += 1;
+            }
+            AgentEvent::Detail { arg, detail } => {
+                if let Some(s) = self.steps.iter_mut().rev().find(|s| s.tool == "Read" && s.arg == arg && s.detail.is_empty()) {
+                    s.detail = detail;
+                }
             }
             AgentEvent::Text(mut m) => {
                 if let Some(s) = self.messages.back_mut().filter(|s| m.marker && s.marker && s.text == parse::COMPACTING) {

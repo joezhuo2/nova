@@ -447,7 +447,8 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                     continue;
                 }
                 let (name, input) = (b["name"].as_str().unwrap_or_default(), &b["input"]);
-                emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input), ..Default::default() }));
+                let detail = if name == "NotebookEdit" { super::notebook::edit(input) } else { String::new() };
+                emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input), detail, ..Default::default() }));
                 let todo = |t: &Value| Todo { id: text(&t["taskId"]), text: text(t.get("content").unwrap_or(&t["subject"])), active: text(&t["activeForm"]), status: t["status"].as_str().unwrap_or("pending").into() };
                 match name {
                     "TodoWrite" => emit(own, AgentEvent::Todos(input["todos"].as_array().into_iter().flatten().map(todo).collect())),
@@ -501,6 +502,10 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 let count = |sign: char| hunks.iter().flat_map(|h| &h.lines).filter(|l| l.starts_with(sign)).count() as u32;
                 let (added, removed) = (count('+'), count('-'));
                 emit(own, AgentEvent::File { path: path.into(), added, removed, hunks });
+            }
+            // shortcut: the notebook shape of a Read result was not seen in a real transcript, check it on the first notebook read
+            if let (Some(path), Some(cells)) = (result["file"]["filePath"].as_str().filter(|p| p.ends_with(".ipynb")), result["file"]["cells"].as_array()) {
+                emit(own, AgentEvent::Detail { arg: main_arg(&json!({ "file_path": path })), detail: super::notebook::cells(cells, "python") });
             }
             for b in content.as_array().into_iter().flatten() {
                 let to = b["tool_use_id"].as_str().unwrap_or_default();
@@ -623,6 +628,22 @@ mod tests {
             store.apply(&id, e);
         }
         assert_eq!(store.get("s").unwrap().todos.len(), 1);
+    }
+
+    #[test]
+    fn a_notebook_edit_and_a_notebook_read_carry_their_cells_on_the_step() {
+        let mut store = crate::agents::Store::default();
+        store.apply("s", AgentEvent::Init { source: Source::Spawned, folder: "w".into(), model: "m".into(), mode: "auto".into() });
+        let lines = [
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": "C:\\w\\nb.ipynb"}}]}}),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}, "toolUseResult": {"type": "notebook", "file": {"filePath": "C:\\w\\nb.ipynb", "cells": [{"cellType": "code", "source": "1 + 1", "execution_count": 1, "outputs": [{"output_type": "execute_result", "text": "2"}]}]}}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "NotebookEdit", "input": {"notebook_path": "C:\\w\\nb.ipynb", "cell_id": "a", "new_source": "2 + 2", "edit_mode": "replace"}}]}}),
+        ];
+        for (id, e) in lines.iter().flat_map(|l| parse(l, "s")) {
+            store.apply(&id, e);
+        }
+        let steps: Vec<_> = store.get("s").unwrap().steps.iter().map(|s| (s.arg.as_str(), s.detail.as_str())).collect();
+        assert_eq!(steps, [("nb.ipynb", "**In [1]**\n\n```python\n1 + 1\n```\n\n```output\n2\n```"),("nb.ipynb", "**Replace · cell a · code**\n\n```python\n2 + 2\n```")]);
     }
 
     #[test]

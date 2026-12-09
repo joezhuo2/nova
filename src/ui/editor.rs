@@ -90,12 +90,14 @@ pub struct FileView {
     far: bool,
     saving: Option<(Receiver<Result<Option<SystemTime>, Option<String>>>, String)>,
     pub locked: bool,
+    cells: Option<String>,
+    scroll: super::Scroll,
 }
 
 impl FileView {
     pub fn open(ui: &mut Ui, input: usize, key: String, path: PathBuf) -> Self {
         let far = crate::remote::local(&path).is_none();
-        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, loading: None, far, saving: None, locked: false };
+        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, loading: None, far, saving: None, locked: false, cells: None, scroll: super::Scroll::default() };
         f.load(true);
         f
     }
@@ -124,6 +126,7 @@ impl FileView {
         if let Body::Text { text, .. } = &body {
             let syntax = self.path.extension().map_or(String::new(), |e| e.to_string_lossy().into_owned());
             ui.inputs[self.input].set_file(text, &syntax, self.body != Body::Loading);
+            self.cells = (syntax == "ipynb").then(|| crate::agents::notebook::file(text)).flatten();
         }
         (self.body, self.stamp, self.edited, self.newer, self.asking) = (body, stamp, false, false, false);
     }
@@ -270,6 +273,14 @@ impl FileView {
             }
             let h = ui.wrapped(&said, at, size, if matches!(self.body, Body::Failed(_)) { RED } else { DIM }, Font::Text, body.w - ui.px(8.0), Some(body)).y;
             ui.describe("file-said", Role::Label, said, Rect { h, ..body }.intersect(&body));
+            return event;
+        }
+        if let Some(cells) = &self.cells {
+            let wrap = body.w - ui.px(8.0);
+            let total = ui.markdown_height(cells, size, wrap);
+            let top = ui.scroll_top(&mut self.scroll, body, total);
+            ui.markdown(cells, Vec2::new(body.x + ui.px(4.0), top), size, TEXT, wrap, body);
+            ui.describe("file-text", Role::Document, format!("{title}, notebook cells"), body);
             return event;
         }
         let lines = ui.inputs[self.input].buffer().lines.len();
