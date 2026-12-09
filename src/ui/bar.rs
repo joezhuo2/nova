@@ -4787,10 +4787,11 @@ impl Shell {
                 p.recall = (i + 1 < self.prompts.len()).then_some(i + 1);
                 ui.set_input(p.input, p.recall.map_or("", |i| self.prompts[i].as_str()));
             }
-            let anchor = if ui.menu_fits(rect, found.len().max(self.shown.len())) { rect } else { Rect { y: input_y - stats - thumbs, h: rect.y + rect.h - input_y + stats + thumbs, ..rect } };
+            let below = ui.menu_rows(rect).1 >= super::MENU_FLOOR;
+            let anchor = if below { rect } else { Rect { y: input_y - stats - thumbs, h: rect.y + rect.h - input_y + stats + thumbs, ..rect } };
             if !found.is_empty() {
                 self.complete.closing = false;
-                let picked = ui.menu(&mut self.complete, anchor, true, rect.w, &found);
+                let picked = ui.menu(&mut self.complete, anchor, !below, rect.w, &found);
                 if let Some(i) = picked.or(tab.then_some(self.complete.sel)) {
                     let keep = if at.is_some() { &text[..token] } else { "" };
                     ui.set_input(p.input, &format!("{keep}{} ", found[i].split('\t').next().unwrap_or_default()));
@@ -4811,7 +4812,7 @@ impl Shell {
                 }
                 if !self.shown.is_empty() {
                     self.complete.closing = true;
-                    ui.menu(&mut self.complete, anchor, true, rect.w, &self.shown);
+                    ui.menu(&mut self.complete, anchor, !below, rect.w, &self.shown);
                     if self.complete.done() {
                         (self.complete, self.shown) = (Menu::default(), Vec::new());
                     }

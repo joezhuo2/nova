@@ -947,11 +947,6 @@ impl Ui {
         (rows(anchor.y - self.px(CAPTION)), rows(self.bottom() - anchor.y - anchor.h))
     }
 
-    pub fn menu_fits(&self, anchor: Rect, items: usize) -> bool {
-        let (up, down) = self.menu_rows(anchor);
-        up.max(down) >= items.min(MENU_FLOOR)
-    }
-
     /// A closing menu shrinks back to its anchor and takes no input; drop it once `Menu::done`.
     pub fn menu(&mut self, m: &mut Menu, anchor: Rect, above: bool, width: f32, items: &[String]) -> Option<usize> {
         let (row, pad, size) = (self.px(30.0), self.px(6.0), self.px(13.0));
@@ -969,7 +964,7 @@ impl Ui {
         let (gap, want) = (self.px(8.0), items.len().min(MENU_ROWS));
         let (up, down) = self.menu_rows(anchor);
         let (near, far) = if above { (up, down) } else { (down, up) };
-        let above = if near < want && far > near { !above } else { above };
+        let above = if near < want.min(MENU_FLOOR) && far > near { !above } else { above };
         let shown = want.min(if above { up } else { down }.max(MENU_FLOOR));
         let full = shown as f32 * row + pad * 2.0;
         let live = !m.closing;
@@ -1133,6 +1128,20 @@ mod tests {
         assert!(!m.done());
         (0..60).for_each(|_| _ = frame(&mut ui, &mut m, Vec::new()));
         assert!(m.done());
+    }
+
+    #[test]
+    fn a_menu_stays_on_its_side_while_five_rows_fit_there() {
+        let mut ui = Ui::new();
+        let anchor = Rect::new(100.0, 300.0, 80.0, 30.0);
+        let below = |ui: &mut Ui, n: usize| {
+            let items: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+            let mut m = Menu { t: 1.0, ..Menu::default() };
+            ui.begin(Vec2::new(800.0, 550.0), 1.0, 0.016);
+            ui.menu(&mut m, anchor, false, 120.0, &items);
+            m.rect.y > anchor.y
+        };
+        assert!(below(&mut ui, 10) && below(&mut ui, 3), "six rows fit below, so ten items scroll there rather than jump above");
     }
 
     #[test]
