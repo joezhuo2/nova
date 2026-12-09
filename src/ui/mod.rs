@@ -2,6 +2,7 @@ mod anim;
 mod orb;
 pub mod ask;
 pub mod bar;
+mod diagram;
 pub mod editor;
 pub mod input;
 pub mod inspect;
@@ -308,6 +309,8 @@ pub struct Ui {
     pub textured: Vec<(u32, u64)>,
     /// The folder of the chat being drawn, for images a message names by a relative path.
     pub folder: std::path::PathBuf,
+    /// Diagram blocks switched to show their source.
+    sources: std::collections::HashSet<TextKey>,
     hint: Option<(Rect, String)>,
     hint_side: bool,
     hint_from: Option<(Rect, f32)>,
@@ -462,6 +465,7 @@ impl Ui {
             media: media::Media::default(),
             textured: Vec::new(),
             folder: std::path::PathBuf::new(),
+            sources: std::collections::HashSet::new(),
             hint: None,
             hint_side: false,
             hint_from: None,

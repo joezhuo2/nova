@@ -1,4 +1,4 @@
-use super::{Cached, DIM, Font, LINE, Rect, Src, TEXT, TextKey, Ui, YOU, attrs, extent, input, media, syntax};
+use super::{Cached, DIM, Font, LINE, Rect, Src, TEXT, TextKey, Ui, YOU, attrs, diagram, extent, input, media, syntax};
 use glam::Vec2;
 use glyphon::{Attrs, Buffer, Color, Metrics, Shaping, Weight};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -9,6 +9,8 @@ use std::rc::Rc;
 
 const COPY: &str = "\u{E8C8}";
 const COPIED: &str = "\u{E73E}";
+const SOURCE: &str = "\u{E943}";
+const PICTURE: &str = "\u{E91B}";
 const COPIED_SECONDS: f32 = 1.5;
 const RULE: &str = "────────────────";
 const GAP: u8 = 4;
@@ -639,6 +641,17 @@ impl Ui {
                 Piece::Code { lang, text } => {
                     let (key, extent) = self.code(text, lang, small, wrap - pad * 2.0);
                     keys.push(key);
+                    let mermaid = diagram::is_mermaid(lang).then(|| {
+                        let mut hasher = DefaultHasher::new();
+                        text.hash(&mut hasher);
+                        hasher.finish()
+                    });
+                    let picture = match mermaid.filter(|id| !self.sources.contains(id)).map(|_| self.diagram(text, wrap - pad * 2.0)) {
+                        Some(media::Look::Ready(tex)) => Some(tex),
+                        _ => None,
+                    };
+                    let fit = picture.map_or(1.0, |t| ((wrap - pad * 2.0) / t.w as f32).min(1.0));
+                    let extent = picture.map_or(extent, |t| Vec2::new((t.w as f32 * fit).round(), (t.h as f32 * fit).round()));
                     let card = Rect::new(pos.x, y, wrap, head + extent.y + pad);
                     y += card.h;
                     let Some(clip) = draw.filter(|clip| card.overlaps(clip)) else {
@@ -667,8 +680,23 @@ impl Ui {
                         self.describe(format!("copy:{key}"), accesskit::Role::Button, "Copy code", copy);
                         let tone = if self.hovered(copy) { TEXT } else { DIM };
                         self.morph(&format!("code-copy:{key}"), (COPY, tone), (COPIED, tone), done, copy, small);
+                        let swap = Rect { x: copy.x - copy.w - self.px(4.0), ..copy };
+                        if let Some(id) = mermaid.filter(|id| picture.is_some() || self.sources.contains(id)) {
+                            let source = self.sources.contains(&id);
+                            let label = if source { "Show the diagram" } else { "Show the source" };
+                            if self.button(swap) && !self.sources.remove(&id) {
+                                self.sources.insert(id);
+                            }
+                            self.hint(swap, label);
+                            self.describe(format!("diagram:{id}"), accesskit::Role::Button, label, swap);
+                            let tone = if self.hovered(swap) { TEXT } else { DIM };
+                            self.morph(&format!("diagram:{id}"), (SOURCE, tone), (PICTURE, tone), source, swap, small);
+                        }
                     }
-                    self.select(key, extent, Vec2::new(card.x + pad, card.y + head), color, clip);
+                    match picture {
+                        Some(tex) => self.texture(&tex, Rect::new(card.x + pad, card.y + head, extent.x, extent.y), clip, [1.0; 4], 0.0),
+                        None => self.select(key, extent, Vec2::new(card.x + pad, card.y + head), color, clip),
+                    }
                 }
                 Piece::Table(rows) => {
                     let (row_h, space) = ((size * PROSE).round(), self.px(18.0));

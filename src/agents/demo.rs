@@ -343,8 +343,27 @@ fn chart() -> Option<std::path::PathBuf> {
 
 fn rich() -> String {
     let chart = chart().map_or(String::new(), |p| format!("![Tokens left in one key's bucket over a minute](<{}>)\n\n", p.display().to_string().replace('\\', "/")));
-    format!("Here is how a request moves through the limiter.\n\n{chart}")
+    format!("Here is how a request moves through the limiter.\n\n{chart}{DIAGRAMS}")
 }
+
+const DIAGRAMS: &str = r#"```mermaid
+flowchart LR
+  A[Request] --> B{Token left?}
+  B -- yes --> C[Handle it]
+  B -- no --> D[429 with Retry-After]
+```
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant A as API
+  participant B as Bucket
+  C->>A: GET /orders
+  A->>B: allow(now)
+  B-->>A: false
+  A-->>C: 429, retry in 1 s
+```
+"#;
 
 fn demo_dir() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(std::env::var_os("APPDATA").filter(|_| !cfg!(test))?).join("nova").join("demo"))

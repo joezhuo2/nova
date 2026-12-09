@@ -53,11 +53,13 @@ pub struct Media {
     pub uploads: Vec<(u64, Raster)>,
     pub dropped: Vec<u64>,
     pub changed: u64,
+    /// The interface's fonts, shared with the diagram renderer.
+    pub fonts: Option<std::sync::Arc<glyphon::fontdb::Database>>,
 }
 
 impl Default for Media {
     fn default() -> Self {
-        Media { entries: HashMap::new(), latest: HashMap::new(), jobs: None, done: channel(), uploads: Vec::new(), dropped: Vec::new(), changed: 0 }
+        Media { entries: HashMap::new(), latest: HashMap::new(), jobs: None, done: channel(), uploads: Vec::new(), dropped: Vec::new(), changed: 0, fonts: None }
     }
 }
 
@@ -103,16 +105,27 @@ impl Media {
         }
     }
 
+    /// The newest picture made for `family`, kept in use.
+    pub fn latest(&mut self, family: u64, time: f32) -> Option<Tex> {
+        let e = self.entries.get_mut(self.latest.get(&family)?)?;
+        e.used = time;
+        match e.state {
+            State::Ready(tex, since) => Some(Tex { fade: ((time - since) / FADE).clamp(0.0, 1.0), ..tex }),
+            _ => None,
+        }
+    }
+
     pub fn poll(&mut self, time: f32) {
         while let Ok((key, raster)) = self.done.1.try_recv() {
             let Some(e) = self.entries.get_mut(&key) else { continue };
             self.changed += 1;
             e.state = match raster {
                 Some(r) => {
-                    self.latest.insert(e.family, key);
+                    // a new size of a picture already shown replaces it without fading in again
+                    let since = if self.latest.insert(e.family, key).is_some() { time - FADE } else { time };
                     let tex = Tex { key, w: r.w, h: r.h, meta: r.meta, fade: 0.0 };
                     self.uploads.push((key, r));
-                    State::Ready(tex, time)
+                    State::Ready(tex, since)
                 }
                 None => State::Failed,
             };
