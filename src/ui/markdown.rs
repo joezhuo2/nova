@@ -544,6 +544,32 @@ impl Ui {
         None
     }
 
+    // counted once per text and query: the find bar asks for every message each frame
+    pub fn occurrences(&mut self, text: &str, rich: bool) -> usize {
+        if self.found.0 != self.find {
+            self.found = (self.find.clone(), Default::default());
+        }
+        let mut hasher = DefaultHasher::new();
+        (text, rich).hash(&mut hasher);
+        let key = hasher.finish();
+        if let Some(&n) = self.found.1.get(&key) {
+            return n;
+        }
+        let query = self.find.clone();
+        let lines = |t: &str| t.lines().map(|l| super::find_spans(l, &query).len()).sum::<usize>();
+        let n = if !rich {
+            lines(text)
+        } else {
+            self.doc(text).1 .0.iter().map(|p| match p {
+                Piece::Text(runs) => lines(&runs.iter().map(|r| r.0.as_str()).collect::<String>()),
+                Piece::Code { text, .. } => lines(text),
+                Piece::Table(rows) => rows.iter().flatten().map(|c| lines(c)).sum(),
+            }).sum()
+        };
+        self.found.1.insert(key, n);
+        n
+    }
+
     pub fn markdown_height(&mut self, text: &str, size: f32, wrap: f32) -> f32 {
         self.lay(text, Vec2::ZERO, size, TEXT, wrap, None)
     }
@@ -602,7 +628,16 @@ impl Ui {
                     keys.push(key);
                     let card = Rect::new(pos.x, y, wrap, head + extent.y + pad);
                     y += card.h;
-                    let Some(clip) = draw.filter(|clip| card.overlaps(clip)) else { continue };
+                    let Some(clip) = draw.filter(|clip| card.overlaps(clip)) else {
+                        if draw.is_some() && !self.find.is_empty() {
+                            let n = text.lines().map(|l| super::find_spans(l, &self.find).len()).sum::<usize>();
+                            if self.find_now.is_some_and(|k| (self.find_seen..self.find_seen + n).contains(&k)) {
+                                self.find_at.get_or_insert(card.y + head);
+                            }
+                            self.find_seen += n;
+                        }
+                        continue;
+                    };
                     self.fill(card.intersect(&clip), self.px(7.0), super::BUBBLE);
                     self.text_in(lang, Rect::new(card.x + pad, card.y, card.w, head), self.px(11.0), DIM, Font::Text, Some(clip));
                     let top = (card.y + self.px(3.0)).max(clip.y + self.px(3.0)).min(card.y + card.h - head + self.px(3.0));
@@ -778,6 +813,24 @@ mod tests {
         let target = ui.link.take().and_then(|l| l.strip_prefix(LOCAL).map(String::from)).expect("a click hands over the file");
         assert_eq!(file_ref(&target).map(|t| (t.1, Path::new(t.0).is_file())), Some((2, true)));
         _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_marks_each_match_in_text_code_and_tables_and_the_current_one_brighter() {
+        let mut ui = Ui::new();
+        ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+        let src = "A bucket and a **Bucket**\n\n```rust\nlet bucket = 1;\n```\n\n| x |\n|---|\n| bucket |";
+        ui.find = "bucket".into();
+        assert_eq!((ui.occurrences(src, true), ui.occurrences("bucket, bucket", false)), (4, 2));
+        let marks = |ui: &Ui| ui.quads.iter().filter(|q| q.color[..3] == [1.0, 0.72, 0.3]).map(|q| (q.rect[1], q.color[3])).collect::<Vec<_>>();
+        ui.find_now = Some(2);
+        ui.markdown(src, Vec2::new(20.0, 20.0), 13.0, TEXT, 400.0, Rect::new(0.0, 0.0, 800.0, 600.0));
+        let all = marks(&ui);
+        assert_eq!(all.len(), 4, "{all:?}");
+        let bright: Vec<_> = all.iter().filter(|m| m.1 > 0.2).collect();
+        assert_eq!(bright.len(), 1, "only the current match is bright");
+        assert_eq!(ui.find_at, Some(bright[0].0), "and its place is kept for scrolling");
+        assert!(bright[0].0 > all[1].0, "the third match is the one in the code");
     }
 
     #[test]

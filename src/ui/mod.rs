@@ -317,7 +317,11 @@ pub struct Ui {
     pub folder: Option<std::path::PathBuf>,
     files: HashMap<std::path::PathBuf, (bool, f32)>,
     pub find: String,
-    pub find_now: bool,
+    pub find_now: Option<usize>,
+    pub find_seen: usize,
+    pub find_at: Option<f32>,
+    pub find_seek: f32,
+    found: (String, HashMap<TextKey, usize>),
     /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
     pub caret: Option<Rect>,
     copied: Option<(TextKey, f32)>,
@@ -463,7 +467,11 @@ impl Ui {
             folder: None,
             files: HashMap::new(),
             find: String::new(),
-            find_now: false,
+            find_now: None,
+            find_seen: 0,
+            find_at: None,
+            find_seek: f32::NEG_INFINITY,
+            found: (String::new(), HashMap::new()),
             caret: None,
             copied: None,
             typed_at: 0.0,
@@ -780,14 +788,22 @@ impl Ui {
         let at = ((pos.x - self.origin.x).round() as i32, (pos.y - self.origin.y).round() as i32);
         let buffer = &self.cache[&key].buffer;
         if !self.find.is_empty() {
-            let tone = [1.0, 0.72, 0.3, if self.find_now { 0.32 } else { 0.12 }];
-            for run in buffer.layout_runs() {
-                let Some(line) = buffer.lines.get(run.line_i) else { continue };
+            let runs: Vec<_> = buffer.layout_runs().collect();
+            for (i, line) in buffer.lines.iter().enumerate() {
                 for (s, e) in find_spans(line.text(), &self.find) {
-                    for (x, w) in run.highlight(Cursor::new(run.line_i, s), Cursor::new(run.line_i, e)) {
-                        let r = Rect::new(pos.x + x, pos.y + run.line_top, w, run.line_height).intersect(&clip);
-                        if r.w > 0.0 && r.h > 0.0 {
-                            self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], color: tone, border: [0.0; 4], params: [self.px(3.0), 0.0, 0.0, self.alpha], extra: [0.0; 4] });
+                    let now = self.find_now == Some(self.find_seen);
+                    self.find_seen += 1;
+                    let tone = [1.0, 0.72, 0.3, if now { 0.45 } else { 0.08 }];
+                    for run in runs.iter().filter(|r| r.line_i == i) {
+                        for (x, w) in run.highlight(Cursor::new(i, s), Cursor::new(i, e)) {
+                            let full = Rect::new(pos.x + x, pos.y + run.line_top, w, run.line_height);
+                            if now {
+                                self.find_at.get_or_insert(full.y);
+                            }
+                            let r = full.intersect(&clip);
+                            if r.w > 0.0 && r.h > 0.0 {
+                                self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], color: tone, border: [0.0; 4], params: [self.px(3.0), 0.0, 0.0, self.alpha], extra: [0.0; 4] });
+                            }
                         }
                     }
                 }

@@ -865,8 +865,8 @@ fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&
     Some(Some(picked.to_string()))
 }
 
-/// The find bar of a chat; returns the message to mark and whether to scroll to it.
-fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> Option<(usize, bool)> {
+/// The find bar of a chat; returns the message and the match in it to mark, and whether to scroll to it.
+fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> Option<(usize, usize, bool)> {
     let (size, pad, row) = (ui.px(12.5), ui.px(8.0), bar.h);
     let close = Rect::new(bar.x + bar.w - row, bar.y, row, row);
     if ui.key(NamedKey::Escape) || ui.button(close) {
@@ -886,7 +886,12 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
     if typed.is_empty() {
         ui.text_in("Search this chat", Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Text, Some(bar));
     }
-    let found: Vec<usize> = a.messages.iter().enumerate().rev().filter(|(_, m)| !query.is_empty() && m.text.to_lowercase().contains(&query)).map(|m| m.0).collect();
+    ui.find = query.clone();
+    let mut found = Vec::new();
+    for (i, m) in a.messages.iter().enumerate().rev().filter(|m| !query.is_empty() && !m.1.marker) {
+        let n = ui.occurrences(&m.text, !m.user && !m.thinking);
+        found.extend((0..n).rev().map(|k| (i, k)));
+    }
     p.find_sel = if typed == before { (p.find_sel as i32 + step).rem_euclid(found.len().max(1) as i32) as usize } else { 0 };
     let count = match (query.is_empty(), found.len()) {
         (true, _) => String::new(),
@@ -903,8 +908,7 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
     ui.describe("find-field", Role::SearchInput, "Search this chat, Enter for the match before, Shift+Enter for the one after", Rect { w: bar.w - row, ..bar });
     ui.access[node].value = Some(if count.is_empty() { typed.clone() } else { format!("{typed}, {count}") });
     let jump = std::mem::take(&mut p.find_jump);
-    ui.find = query;
-    found.get(p.find_sel).map(|i| (*i, typed != before || step != 0 || jump))
+    found.get(p.find_sel).map(|&(i, k)| (i, k, typed != before || step != 0 || jump))
 }
 
 /// Pill tabs along the top of `view`; returns a clicked tab other than `at`.
@@ -7063,6 +7067,9 @@ mod tests {
         frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         assert!(found(&ui).is_none() && !shell.top().closing, "Esc closes the search and leaves the chat open");
+        store.apply("a", AgentEvent::Text(Message { text: "Line 1 and `line 1` twice".into(), ..Default::default() }));
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("line 1".into())], &store, true);
+        assert_eq!(found(&ui).as_deref(), Some("line 1, 1 of 5"), "each match counts, not each message");
     }
 
     #[test]

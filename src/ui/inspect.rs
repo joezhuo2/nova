@@ -874,7 +874,7 @@ pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, selected
 }
 
 /// Draws a history tab; returns a user message picked to rewind to (or, when the flag is set, to edit) with its button, or on the Files tab a file clicked to open with its row.
-pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32, mark: Option<(usize, bool)>) -> Option<(String, Rect, bool)> {
+pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32, mark: Option<(usize, usize, bool)>) -> Option<(String, Rect, bool)> {
     let size = ui.px(13.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
     ui.fill(card, ui.px(8.0), BUBBLE);
@@ -886,7 +886,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
         text.hash(&mut h);
         h.finish()
     };
-    if let Some(m) = mark.filter(|m| m.1).and_then(|m| a.messages.get(m.0)).filter(|m| m.thinking) {
+    if let Some(m) = mark.filter(|m| m.2).and_then(|m| a.messages.get(m.0)).filter(|m| m.thinking) {
         open.insert(key(&m.text));
     }
     let thought = |m: &crate::agents::Message| -> Cow<str> {
@@ -931,9 +931,13 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
         .collect();
     let mut rewind = None;
     let total = heights.iter().sum::<f32>() - gap;
-    if let Some((i, true)) = mark {
-        scroll.target = (total - view.h - heights[..i.min(heights.len())].iter().sum::<f32>() + ui.px(8.0)).max(0.0);
+    if mark.is_some_and(|m| m.2) {
+        ui.find_seek = ui.time;
     }
+    // for a moment after a jump the match is followed until it is in view, so it is never pinned against a scroll by hand
+    let seek = mark.filter(|_| ui.time - ui.find_seek < 0.6).map(|m| (m.0, heights[..m.0.min(heights.len())].iter().sum::<f32>()));
+    let (mut row_y, line) = (None, (size * LINE).round());
+    ui.find_at = None;
     let mut y = ui.scroll(scroll, view, total);
     let x = view.x + shift;
     for (i, ((text, color), h)) in rows.iter().zip(heights).enumerate() {
@@ -956,7 +960,11 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
                     rewind = Some((path.clone(), row, false));
                 }
             }
-            ui.find_now = mark.is_some_and(|m| m.0 == i);
+            ui.find_now = mark.filter(|m| m.0 == i).map(|m| m.1);
+            ui.find_seen = 0;
+            if seek.is_some_and(|s| s.0 == i) {
+                row_y = Some(y);
+            }
             let at = match tab {
                 0 => a.messages.get(i).map(|m| m.at),
                 1 => a.steps.get(i).map(|s| s.at),
@@ -1074,6 +1082,12 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
             }
         }
         y += h;
+    }
+    ui.find_now = None;
+    match (seek, row_y.zip(ui.find_at)) {
+        (Some((_, top)), Some((row, at))) if at < view.y || at + line > view.y + view.h => scroll.target = (total - view.h - top - (at - row) + view.h * 0.4).max(0.0),
+        (Some((_, top)), None) => scroll.target = (total - view.h - top + ui.px(8.0)).max(0.0),
+        _ => {}
     }
     rewind
 }
