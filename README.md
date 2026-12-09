@@ -104,8 +104,9 @@ Get the latest installer from
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows
   Credential Manager) and Bedrock and Vertex profiles. New agents use the
   account you pick. A sign-in button shows on the bar when you are signed out.
-- Settings > Providers turns on Codex, opencode, Kiro, GitHub Copilot, Gemini
-  and Qwen. Each runs through its own CLI and sign-in, and its models join the
+- Settings > Providers turns on Codex, opencode, Kiro, GitHub Copilot, Gemini,
+  Qwen and Antigravity (Google's `agy` CLI, with its effort levels as separate
+  models). Each runs through its own CLI and sign-in, and its models join the
   model list, where you can rename and reorder them and switch each one on or
   off. Hold `Shift` on a move button to send a model to the top or the bottom.
   A provider whose CLI is missing has a Download button, and Settings >

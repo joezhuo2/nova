@@ -17,13 +17,14 @@ pub struct Provider {
     pub login: &'static [&'static str],
 }
 
-pub const PROVIDERS: [Provider; 6] = [
+pub const PROVIDERS: [Provider; 7] = [
     Provider { id: "codex", name: "Codex", cmd: "codex", args: &["app-server"], list: &["debug", "models"], install: "npm install -g @openai/codex", login: &["login"] },
     Provider { id: "opencode", name: "opencode", cmd: "opencode", args: &["acp"], list: &["models"], install: "npm install -g opencode-ai", login: &["auth", "login"] },
     Provider { id: "kiro", name: "Kiro", cmd: "kiro-cli", args: &["acp"], list: &["chat", "--list-models", "--format", "json"], install: "https://kiro.dev/cli/", login: &["login"] },
     Provider { id: "copilot", name: "Copilot", cmd: "copilot", args: &["--acp"], list: &[], install: "npm install -g @github/copilot", login: &["login"] },
     Provider { id: "gemini", name: "Gemini", cmd: "gemini", args: &["--acp"], list: &["--list-models"], install: "npm install -g @google/gemini-cli", login: &[] },
     Provider { id: "qwen", name: "Qwen", cmd: "qwen", args: &["--acp"], list: &[], install: "npm install -g @qwen-code/qwen-code", login: &[] },
+    Provider { id: "antigravity", name: "Antigravity", cmd: "agy", args: &["acp"], list: &["models"], install: "irm https://antigravity.google/cli/install.ps1 | iex", login: &["acp", "--login"] },
 ];
 
 static SESSIONS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
@@ -41,7 +42,13 @@ pub fn provider(model: &str) -> Option<(&'static Provider, &str)> {
 
 pub fn find(cmd: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths).flat_map(|d| ["exe", "cmd", "bat"].map(|e| d.join(format!("{cmd}.{e}")))).find(|p| p.is_file())
+    let found = std::env::split_paths(&paths).flat_map(|d| ["exe", "cmd", "bat"].map(|e| d.join(format!("{cmd}.{e}")))).find(|p| p.is_file());
+    // these installers add their folder to the user PATH, which a Nova started before the install does not see
+    let home = match cmd {
+        "agy" => std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"agy\bin\agy.exe")),
+        _ => None,
+    };
+    found.or(home.filter(|p| p.is_file()))
 }
 
 fn hidden(cmd: &mut Command) -> &mut Command {
@@ -66,6 +73,7 @@ fn listed(out: &str) -> Vec<String> {
         return shown.filter_map(|m| m["model_id"].as_str().or(m["slug"].as_str()).map(Into::into)).collect();
     }
     let id = |l: &str| match l.split_once(' ') {
+        _ if l.contains('\t') => l.split('\t').next().map(Into::into),
         None => Some(l.to_string()),
         Some((id, rest)) => rest.starts_with('(').then(|| id.to_string()),
     };
@@ -360,7 +368,9 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 }
                 SESSIONS.lock().unwrap().get_or_insert_default().insert(self.id.clone(), self.sid.clone());
                 let options = r["configOptions"].as_array().map(Vec::as_slice).unwrap_or_default();
-                let by = |category: &str| options.iter().find(|o| o["category"] == category || o["id"] == category);
+                // Antigravity's model option drops the effort variants that session/set_model and `agy models` use
+                let skip = |category: &str| category == "model" && self.p.id == "antigravity";
+                let by = |category: &str| options.iter().find(|o| (o["category"] == category || o["id"] == category) && !skip(category));
                 let values = |o: &Value, key: &str| o.as_array().into_iter().flatten().map(|m| text(&m[key])).collect::<Vec<_>>();
                 let models = by("model").map_or_else(|| values(&r["models"]["availableModels"], "modelId"), |o| values(&o["options"], "value"));
                 self.modes = by("mode").map_or_else(|| values(&r["modes"]["availableModes"], "id"), |o| values(&o["options"], "value"));
@@ -423,6 +433,9 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         let mut input = t.input.clone();
         if input["description"].is_null() {
             input["description"] = t.title.clone().into();
+        }
+        if name == "Bash" && input["command"].is_null() {
+            input["command"] = t.title.clone().into();
         }
         if !said {
             t.said = true;
@@ -594,6 +607,7 @@ mod tests {
         assert_eq!(listed("opencode/big-pickle\nopencode/iceman-free\n"), ["opencode/big-pickle", "opencode/iceman-free"]);
         assert_eq!(listed(r#"{"models":[{"model_name":"auto","model_id":"auto"},{"model_id":"claude-opus-5.5"}]}"#), ["auto", "claude-opus-5.5"]);
         assert_eq!(listed("Available Gemini Models:\n\nauto (Auto)\n  Description: x\n\ngemini-2.5-pro (gemini-2.5-pro)\n"), ["auto", "gemini-2.5-pro"]);
+        assert_eq!(listed("gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"), ["gemini-4-hydrogen-high", "gemini-4-hydrogen-low"], "agy models");
         assert_eq!(provider("kiro:claude-opus-5.5").map(|(p, m)| (p.name, m)), Some(("Kiro", "claude-opus-5.5")));
         assert!(provider("claude-opus-5-5").is_none());
     }
@@ -633,6 +647,47 @@ mod tests {
         let said: Vec<(&str, bool)> = a.messages.iter().map(|m| (m.text.as_str(), m.thinking)).collect();
         assert_eq!(said, [("hm", true), ("done", false)]);
         assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Bash", "echo pong")]);
+    }
+
+    #[test]
+    fn an_antigravity_turn_recorded_from_agy_acp_reads_like_claude() {
+        let lines = Mutex::new(Vec::new());
+        let emit = |_: &str, line: Option<Value>| lines.lock().unwrap().extend(line);
+        let mut s = Session::new(provider("antigravity:").unwrap().0, "chat", Vec::new(), emit, Path::new("C:/work"), "gemini-4-hydrogen-low", "auto", None);
+        let sent = |s: &Session<_, Vec<u8>>| String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>();
+        let heard = |s: &mut Session<_, Vec<u8>>, line: &str| s.agent(&serde_json::from_str(line).unwrap());
+        s.start();
+        s.nova(&json!({"type": "user", "message": {"content": "List the files in this folder"}}));
+        heard(&mut s, r#"{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.27"},"authMethods":[{"id":"oauth-personal","name":"Log in with Google"}]},"id":1}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","result":{"sessionId":"fea4","models":{"availableModels":[{"modelId":"gemini-4-hydrogen-high","name":"Gemini 4 Hydrogen (High)"},{"modelId":"gemini-4-hydrogen-low","name":"Gemini 4 Hydrogen (Low)"}],"currentModelId":"gemini-4-hydrogen-high"},"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-4-hydrogen","options":[{"value":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"}]},{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"}]}]},"id":2}"#);
+        let out = sent(&s);
+        assert_eq!((out[2]["method"].as_str(), out[2]["params"]["modelId"].as_str()), (Some("session/set_model"), Some("gemini-4-hydrogen-low")), "the effort variants live in the model list, not the model option");
+        let models = lines.lock().unwrap().iter().find(|l| l["type"] == "nova_models").cloned().unwrap();
+        assert_eq!(models["models"], json!(["antigravity:gemini-4-hydrogen-high", "antigravity:gemini-4-hydrogen-low"]));
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fea4","update":{"sessionUpdate":"tool_call","toolCallId":"call_28","name":"run_command","args":{"CommandLine":"Get-ChildItem -Force","toolSummary":"List directory contents"},"status":"in_progress","kind":"execute","title":"Get-ChildItem -Force","rawInput":{"CommandLine":"Get-ChildItem -Force","toolSummary":"List directory contents"}}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"fea4","toolCall":{"sessionUpdate":"tool_call","toolCallId":"call_28","name":"run_command","status":"pending","kind":"execute","title":"Get-ChildItem -Force","rawInput":{"CommandLine":"Get-ChildItem -Force"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]},"id":"1"}"#);
+        let ask = lines.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((ask["request"]["tool_name"].as_str(), ask["request"]["input"]["command"].as_str()), (Some("Bash"), Some("Get-ChildItem -Force")));
+        s.nova(&json!({"type": "control_response", "response": {"request_id": ask["request_id"], "response": {"behavior": "allow"}}}));
+        assert_eq!(sent(&s).last().unwrap(), &json!({"jsonrpc": "2.0", "id": "1", "result": {"outcome": {"outcome": "selected", "optionId": "allow"}}}));
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fea4","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_28","status":"completed","kind":"execute","title":"Get-ChildItem -Force","rawOutput":{"output":"a.txt","exit_code":0},"content":[{"type":"content","content":{"type":"text","text":"Command exited with code 0.\n\na.txt"}}]}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fea4","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"The files are "}}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fea4","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"a.txt"}}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fea4","update":{"sessionUpdate":"usage_update","used":16090,"size":1048576}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":18012,"outputTokens":219,"thoughtTokens":80,"totalTokens":31921}},"id":4}"#);
+        s.nova(&json!({"type": "user", "message": {"content": "Count from 1 to 300"}}));
+        s.nova(&json!({"type": "control_request", "request_id": "n", "request": {"subtype": "interrupt"}}));
+        assert_eq!(sent(&s).last().unwrap(), &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "fea4"}}));
+        let prompt = sent(&s).iter().rev().find(|m| m["method"] == "session/prompt").unwrap()["id"].clone();
+        s.agent(&json!({"jsonrpc": "2.0", "result": {"stopReason": "cancelled"}, "id": prompt}));
+        let mut store = crate::agents::Store::default();
+        for line in lines.lock().unwrap().iter() {
+            store.apply_live("chat", line);
+        }
+        let a = store.get("chat").unwrap();
+        assert_eq!((a.model.as_str(), a.status, a.context_tokens, a.context_window), ("antigravity:gemini-4-hydrogen-low", crate::agents::Status::Waiting, 16090, 1048576));
+        assert_eq!(a.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["The files are a.txt"]);
+        assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Bash", "Get-ChildItem -Force")]);
     }
 
     #[test]

@@ -1243,7 +1243,13 @@ impl State {
         let Some(p) = agents::acp::PROVIDERS.iter().find(|p| p.id == id) else { return };
         if agents::acp::find(p.cmd).is_none() {
             let mut cmd = std::process::Command::new(if p.install.starts_with("http") { "explorer" } else { "cmd" });
-            let started = if p.install.starts_with("http") { cmd.arg(p.install).spawn() } else { cmd.args(["/C", "start", "", "cmd", "/K", p.install]).spawn() };
+            let started = if p.install.starts_with("http") {
+                cmd.arg(p.install).spawn()
+            } else if p.install.starts_with("irm ") {
+                cmd.args(["/C", "start", "", "powershell", "-NoExit", "-Command", p.install]).spawn()
+            } else {
+                cmd.args(["/C", "start", "", "cmd", "/K", p.install]).spawn()
+            };
             (self.shell.notice_ok, self.shell.notice) = match started {
                 Ok(_) => (true, Some(format!("Getting {}: turn it on here once it is installed", p.name))),
                 Err(e) => (false, Some(format!("Could not start the download: {e}"))),

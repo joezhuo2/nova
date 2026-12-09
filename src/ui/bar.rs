@@ -7359,7 +7359,7 @@ mod tests {
     fn each_model_has_a_colour_row_a_switch_and_move_buttons_and_a_provider_has_a_sign_in() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
-        shell.clis = (f32::MAX, [true, false, false, false, false, false]);
+        shell.clis = (f32::MAX, std::array::from_fn(|k| k == 0));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let rows = |shell: &Shell| shell.color_rows().into_iter().map(|r| r.1).collect::<Vec<_>>();
@@ -7384,6 +7384,22 @@ mod tests {
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(!ui.access.iter().any(|a| a.key == "signin:gemini"), "a CLI that is not installed has no sign-in row");
         assert!(matches!(click(&mut ui, &mut shell, "signin:codex"), Some(Action::SignIn("codex"))));
+    }
+
+    #[test]
+    fn a_provider_row_is_on_off_or_offers_a_download() {
+        let mut ui = Ui::new();
+        let mut config = Config::default();
+        config.providers = vec!["antigravity".into()];
+        let mut shell = Shell::new(&mut ui, config);
+        let at = |id: &str| PROVIDERS.iter().position(|p| p.id == id).unwrap();
+        shell.clis = (f32::MAX, std::array::from_fn(|k| k == at("antigravity") || k == at("codex")));
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let value = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).and_then(|a| a.value.clone()).unwrap_or_else(|| panic!("{key} is not on screen"));
+        assert_eq!([value(&ui, "provider:antigravity"), value(&ui, "provider:codex"), value(&ui, "provider:qwen")], ["on", "off", "not installed"]);
+        assert!(matches!(click(&mut ui, &mut shell, "provider:antigravity"), Some(Action::Provider("antigravity"))));
     }
 
     #[test]
