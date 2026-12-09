@@ -1,0 +1,201 @@
+use super::{Quad, Rect, Ui};
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+const KEEP: f32 = 60.0;
+const FADE: f32 = super::anim::FAST;
+
+pub struct Raster {
+    pub w: u32,
+    pub h: u32,
+    pub pixels: Vec<u8>,
+    pub meta: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tex {
+    pub key: u64,
+    pub w: u32,
+    pub h: u32,
+    pub meta: [f32; 2],
+    pub fade: f32,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Look {
+    Ready(Tex),
+    Pending,
+    Failed,
+}
+
+enum State {
+    Waiting(f32),
+    Pending,
+    Ready(Tex, f32),
+    Failed,
+}
+
+struct Entry {
+    state: State,
+    used: f32,
+    family: u64,
+}
+
+pub type Job = Box<dyn FnOnce() -> Option<Raster> + Send>;
+
+/// Pictures made off the UI thread, kept as textures while they are drawn and dropped a while after.
+pub struct Media {
+    entries: HashMap<u64, Entry>,
+    latest: HashMap<u64, u64>,
+    jobs: Option<Sender<(u64, Job)>>,
+    done: (Sender<(u64, Option<Raster>)>, Receiver<(u64, Option<Raster>)>),
+    pub uploads: Vec<(u64, Raster)>,
+    pub dropped: Vec<u64>,
+    pub changed: u64,
+}
+
+impl Default for Media {
+    fn default() -> Self {
+        Media { entries: HashMap::new(), latest: HashMap::new(), jobs: None, done: channel(), uploads: Vec::new(), dropped: Vec::new(), changed: 0 }
+    }
+}
+
+/// The largest side a picture may have, inside every GPU's texture limit.
+pub const SIDE: u32 = 4096;
+
+fn run(job: Job) -> Option<Raster> {
+    let fits = |r: &Raster| (1..=SIDE).contains(&r.w) && (1..=SIDE).contains(&r.h) && r.pixels.len() == (r.w * r.h * 4) as usize;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).ok().flatten().filter(fits)
+}
+
+impl Media {
+    /// The picture for `key`, starting `job` once it has been asked for `settle` seconds; `alone` runs it on its own
+    /// thread so a slow download does not hold up the rest. While it is made, the last picture of the same `family` stands in.
+    pub fn look(&mut self, key: u64, family: u64, time: f32, settle: f32, alone: bool, job: impl FnOnce() -> Job) -> Look {
+        let e = self.entries.entry(key).or_insert(Entry { state: State::Waiting(time), used: time, family });
+        e.used = time;
+        if matches!(e.state, State::Waiting(t) if time - t >= settle) {
+            e.state = State::Pending;
+            let done = self.done.0.clone();
+            if alone {
+                let job = job();
+                std::thread::spawn(move || _ = done.send((key, run(job))));
+            } else {
+                let jobs = self.jobs.get_or_insert_with(|| {
+                    let (tx, rx) = channel::<(u64, Job)>();
+                    std::thread::spawn(move || rx.into_iter().for_each(|(key, job)| _ = done.send((key, run(job)))));
+                    tx
+                });
+                _ = jobs.send((key, job()));
+            }
+        }
+        match self.entries[&key].state {
+            State::Ready(tex, since) => Look::Ready(Tex { fade: ((time - since) / FADE).clamp(0.0, 1.0), ..tex }),
+            State::Failed => Look::Failed,
+            _ => match self.latest.get(&family).and_then(|k| self.entries.get_mut(k)) {
+                Some(Entry { state: State::Ready(tex, _), used, .. }) => {
+                    *used = time;
+                    Look::Ready(Tex { fade: 1.0, ..*tex })
+                }
+                _ => Look::Pending,
+            },
+        }
+    }
+
+    pub fn poll(&mut self, time: f32) {
+        while let Ok((key, raster)) = self.done.1.try_recv() {
+            let Some(e) = self.entries.get_mut(&key) else { continue };
+            self.changed += 1;
+            e.state = match raster {
+                Some(r) => {
+                    self.latest.insert(e.family, key);
+                    let tex = Tex { key, w: r.w, h: r.h, meta: r.meta, fade: 0.0 };
+                    self.uploads.push((key, r));
+                    State::Ready(tex, time)
+                }
+                None => State::Failed,
+            };
+        }
+    }
+
+    pub fn trim(&mut self, time: f32) {
+        let dropped = &mut self.dropped;
+        self.entries.retain(|key, e| {
+            let keep = time - e.used < KEEP || matches!(e.state, State::Pending);
+            if !keep && matches!(e.state, State::Ready(..)) {
+                dropped.push(*key);
+            }
+            keep
+        });
+        let entries = &self.entries;
+        self.latest.retain(|_, key| entries.contains_key(key));
+    }
+}
+
+impl Ui {
+    /// Draws `tex` stretched over `rect`, cut to `clip`, multiplied by `tint` and faded with the card.
+    pub fn texture(&mut self, tex: &Tex, rect: Rect, clip: Rect, tint: [f32; 4], radius: f32) {
+        let v = rect.intersect(&clip);
+        if v.w <= 0.0 || v.h <= 0.0 || rect.w <= 0.0 || rect.h <= 0.0 {
+            return;
+        }
+        let uv = [(v.x - rect.x) / rect.w, (v.y - rect.y) / rect.h, (v.x + v.w - rect.x) / rect.w, (v.y + v.h - rect.y) / rect.h];
+        self.textured.push((self.quads.len() as u32, tex.key));
+        self.quads.push(Quad { rect: [v.x, v.y, v.w, v.h], color: tint, border: uv, params: [radius, 0.0, 0.0, self.alpha * tex.fade], extra: [3.0, 0.0, 0.0, 0.0] });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dot() -> Job {
+        Box::new(|| Some(Raster { w: 1, h: 1, pixels: vec![255; 4], meta: [0.0; 2] }))
+    }
+
+    fn settle(m: &mut Media, time: f32) {
+        for _ in 0..200 {
+            m.poll(time);
+            if m.changed > 0 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_picture_is_made_once_fades_in_and_is_dropped_when_unused() {
+        let mut m = Media::default();
+        assert_eq!(m.look(1, 1, 0.0, 0.0, false, dot), Look::Pending);
+        settle(&mut m, 0.0);
+        assert_eq!(m.uploads.len(), 1);
+        let Look::Ready(tex) = m.look(1, 1, 0.06, 0.0, false, || panic!("made twice")) else { panic!("not ready") };
+        assert!(tex.fade > 0.4 && tex.fade < 0.6, "half way through its fade: {}", tex.fade);
+        assert_eq!(m.look(2, 1, 1.0, 0.0, false, || Box::new(|| None)), Look::Ready(Tex { fade: 1.0, ..tex }), "the last size stands in for a new one");
+        m.trim(30.0);
+        assert!(m.dropped.is_empty());
+        m.trim(1.0 + KEEP);
+        assert_eq!(m.dropped, [1]);
+    }
+
+    #[test]
+    fn a_job_that_fails_or_panics_says_so() {
+        let mut m = Media::default();
+        m.look(1, 1, 0.0, 0.0, true, || Box::new(|| panic!("bad input")));
+        settle(&mut m, 0.0);
+        assert_eq!(m.look(1, 1, 0.1, 0.0, false, dot), Look::Failed);
+    }
+
+    #[test]
+    fn a_settling_job_waits_until_asked_for_long_enough() {
+        let mut m = Media::default();
+        m.look(1, 1, 0.0, 0.3, false, dot);
+        m.look(1, 1, 0.2, 0.3, false, dot);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        m.poll(0.2);
+        assert_eq!(m.changed, 0, "not started yet");
+        m.look(1, 1, 0.31, 0.3, false, dot);
+        settle(&mut m, 0.31);
+        assert_eq!(m.changed, 1);
+    }
+}

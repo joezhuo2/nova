@@ -6,6 +6,7 @@ pub mod editor;
 pub mod input;
 pub mod inspect;
 pub mod markdown;
+pub mod media;
 pub mod render;
 mod sessions;
 mod syntax;
@@ -302,6 +303,9 @@ pub struct Ui {
     pub alpha: f32,
     pub cover: Vec<Rect>,
     pub thumbs: Thumbs,
+    pub media: media::Media,
+    /// Quads that sample a media texture instead of the thumbnail strip, with the texture's key.
+    pub textured: Vec<(u32, u64)>,
     hint: Option<(Rect, String)>,
     hint_side: bool,
     hint_from: Option<(Rect, f32)>,
@@ -453,6 +457,8 @@ impl Ui {
             alpha: 1.0,
             cover: Vec::new(),
             thumbs: Thumbs::default(),
+            media: media::Media::default(),
+            textured: Vec::new(),
             hint: None,
             hint_side: false,
             hint_from: None,
@@ -499,7 +505,9 @@ impl Ui {
             self.grid = None;
         }
         self.selection_keys();
+        self.media.poll(self.time);
         self.quads.clear();
+        self.textured.clear();
         self.texts.clear();
         self.hits.clear();
         self.access.clear();
@@ -636,6 +644,7 @@ impl Ui {
         self.heights.retain(|_, h| std::mem::take(&mut h.2));
         self.tweens.retain(|_, t| std::mem::take(&mut t.1));
         self.counts.retain(|_, c| std::mem::take(&mut c.used));
+        self.media.trim(self.time);
         let i = &mut self.input;
         (i.pressed, i.double, i.moved, i.scroll) = (false, false, false, 0.0);
         i.keys.clear();

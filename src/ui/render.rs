@@ -23,6 +23,8 @@ pub struct UiRenderer {
     sampler: wgpu::Sampler,
     thumbs: wgpu::Texture,
     bind: Option<wgpu::BindGroup>,
+    images: std::collections::HashMap<u64, (wgpu::Texture, Option<wgpu::BindGroup>)>,
+    spans: Vec<(u32, u64)>,
     count: u32,
     viewport: Viewport,
     atlas: TextAtlas,
@@ -67,6 +69,8 @@ impl UiRenderer {
                 view_formats: &[],
             }),
             bind: None,
+            images: std::collections::HashMap::new(),
+            spans: Vec::new(),
             count: 0,
             viewport: Viewport::new(device, &cache),
             atlas,
@@ -74,25 +78,27 @@ impl UiRenderer {
         }
     }
 
-    pub fn set_backdrop(&mut self, device: &wgpu::Device, backdrop: &wgpu::TextureView) {
-        let thumbs = self.thumbs.create_view(&wgpu::TextureViewDescriptor::default());
+    fn bind_with(&self, device: &wgpu::Device, backdrop: &wgpu::TextureView, image: &wgpu::Texture) -> wgpu::BindGroup {
+        let image = image.create_view(&wgpu::TextureViewDescriptor::default());
         let resources = [
             self.globals.as_entire_binding(),
             self.quads.as_entire_binding(),
             wgpu::BindingResource::TextureView(backdrop),
             wgpu::BindingResource::Sampler(&self.sampler),
-            wgpu::BindingResource::TextureView(&thumbs),
+            wgpu::BindingResource::TextureView(&image),
         ];
         let entries: Vec<_> = resources
             .into_iter()
             .enumerate()
             .map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource })
             .collect();
-        self.bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ui"),
-            layout: &self.pipe.get_bind_group_layout(0),
-            entries: &entries,
-        }));
+        device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("ui"), layout: &self.pipe.get_bind_group_layout(0), entries: &entries })
+    }
+
+    pub fn set_backdrop(&mut self, device: &wgpu::Device, backdrop: &wgpu::TextureView) {
+        self.bind = Some(self.bind_with(device, backdrop, &self.thumbs));
+        let binds: Vec<_> = self.images.iter().map(|(k, (t, _))| (*k, self.bind_with(device, backdrop, t))).collect();
+        binds.into_iter().for_each(|(k, b)| _ = self.images.get_mut(&k).map(|i| i.1 = Some(b)));
         self.backdrop = Some(backdrop.clone());
     }
 
@@ -106,6 +112,26 @@ impl UiRenderer {
                 wgpu::Extent3d { width: THUMB, height: THUMB, depth_or_array_layers: 1 },
             );
         }
+        for (key, r) in std::mem::take(&mut ui.media.uploads) {
+            let size = wgpu::Extent3d { width: r.w, height: r.h, depth_or_array_layers: 1 };
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ui image"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.thumbs.format(),
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(texture.as_image_copy(), &r.pixels, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(r.w * 4), rows_per_image: Some(r.h) }, size);
+            let bind = self.backdrop.as_ref().map(|b| self.bind_with(device, b, &texture));
+            self.images.insert(key, (texture, bind));
+        }
+        for key in std::mem::take(&mut ui.media.dropped) {
+            self.images.remove(&key);
+        }
+        self.spans = std::mem::take(&mut ui.textured);
         if ui.quads.len() > self.capacity {
             self.capacity = ui.quads.len().next_power_of_two();
             self.quads = quad_buffer(device, self.capacity);
@@ -128,8 +154,22 @@ impl UiRenderer {
     pub fn draw(&mut self, pass: &mut wgpu::RenderPass) {
         if let (Some(bind), true) = (&self.bind, self.count > 0) {
             pass.set_pipeline(&self.pipe);
-            pass.set_bind_group(0, bind, &[]);
-            pass.draw(0..6, 0..self.count);
+            let mut at = 0;
+            for &(i, key) in self.spans.iter().filter(|s| s.0 < self.count) {
+                if at < i {
+                    pass.set_bind_group(0, bind, &[]);
+                    pass.draw(0..6, at..i);
+                }
+                if let Some((_, Some(image))) = self.images.get(&key) {
+                    pass.set_bind_group(0, image, &[]);
+                    pass.draw(0..6, i..i + 1);
+                }
+                at = i + 1;
+            }
+            if at < self.count {
+                pass.set_bind_group(0, bind, &[]);
+                pass.draw(0..6, at..self.count);
+            }
         }
         if let Err(e) = self.text.render(&self.atlas, &self.viewport, pass) {
             eprintln!("text render failed: {e}");

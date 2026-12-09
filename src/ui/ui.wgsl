@@ -111,7 +111,7 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
     }
     if (q.extra.x > 2.5) {
         let f = clamp(i.local / q.rect.zw + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
-        let c = textureSampleLevel(thumbs, samp, mix(q.border.xy, q.border.zw, f), 0.0);
+        let c = textureSampleLevel(thumbs, samp, mix(q.border.xy, q.border.zw, f), 0.0) * q.color;
         let ia = c.a * inside * q.params.w;
         return vec4<f32>(c.rgb * ia, ia);
     }
