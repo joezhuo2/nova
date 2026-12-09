@@ -96,7 +96,7 @@ impl Shell {
             _ if d.checks.is_empty() => "Not checked yet".to_string(),
             _ => format!("{} passed · {} · {}", count(Mark::Pass), inspect::plural(count(Mark::Warn), "warning"), inspect::plural(count(Mark::Fail), "problem")),
         };
-        let mut rows = vec![Row { chip: !d.running, ..row("doctor-status".into(), &status, "", TEXT) }];
+        let mut rows = vec![Row { chip: !d.running, icon: (d.running && d.checks.is_empty()).then_some(("", DIM)), ..row("doctor-status".into(), &status, "", TEXT) }];
         for (i, c) in d.checks.iter().enumerate() {
             let icon = match c.mark {
                 Mark::Pass => (inspect::status_icon(crate::agents::Status::Done), crate::ui::ADDED),
@@ -143,8 +143,10 @@ impl Shell {
                 again |= ui.clicked(c);
             }
             let x = at.x + inset;
-            if let Some((icon, tone)) = r.icon {
-                ui.text_in(icon, Rect { x, ..at }, small, tone, Font::Icon, Some(view));
+            match r.icon {
+                Some(("", _)) => _ = ui.row_orb(Rect { x, ..at }, Some(view)),
+                Some((icon, tone)) => _ = ui.text_in(icon, Rect { x, ..at }, small, tone, Font::Icon, Some(view)),
+                None => {}
             }
             let indent = if r.icon.is_some() || r.thin { x + ui.px(22.0) } else { x };
             let name_w = if r.said.is_empty() { right - indent } else if r.name.is_empty() { 0.0 } else { column - (indent - x) };
@@ -227,8 +229,12 @@ impl Shell {
                 retry |= ui.clicked(c);
             }
             let text = Rect { w: (right - at.x).max(0.0), ..at };
-            let fitted = ui.fit(said, size, Font::Text, text.w);
-            ui.text_in(&fitted, text, size, if can_retry { crate::ui::AMBER } else { DIM }, Font::Text, Some(view));
+            if loading && nkey == "notes-loading" {
+                ui.loading(said, text, size, DIM, Some(view));
+            } else {
+                let fitted = ui.fit(said, size, Font::Text, text.w);
+                ui.text_in(&fitted, text, size, if can_retry { crate::ui::AMBER } else { DIM }, Font::Text, Some(view));
+            }
             ui.describe(nkey, if can_retry { Role::Alert } else { Role::Label }, said, at.intersect(&view));
         }
         for (i, (s, h)) in secs.iter().zip(heights).enumerate() {

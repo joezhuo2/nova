@@ -263,6 +263,11 @@ impl FileView {
         };
         if let Some(said) = said {
             let at = Vec2::new(body.x + ui.px(4.0), body.y + ui.px(4.0));
+            if self.body == Body::Loading {
+                ui.loading(&said, Rect::new(at.x, at.y, body.w - ui.px(8.0), (size * super::LINE).round()), size, DIM, Some(body));
+                ui.describe("file-said", Role::Label, said, body);
+                return event;
+            }
             let h = ui.wrapped(&said, at, size, if matches!(self.body, Body::Failed(_)) { RED } else { DIM }, Font::Text, body.w - ui.px(8.0), Some(body)).y;
             ui.describe("file-said", Role::Label, said, Rect { h, ..body }.intersect(&body));
             return event;

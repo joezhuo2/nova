@@ -17,6 +17,9 @@ pub(super) struct Hub {
     markets: Option<Result<Vec<sk::Market>, String>>,
     busy: HashMap<String, String>,
     failed: HashMap<String, String>,
+    /// The skill folders last read off the UI thread, with the folders they were read from.
+    scan: Option<(Vec<PathBuf>, Vec<sk::Skill>, Vec<Install>)>,
+    scanning: bool,
 }
 
 fn lock(hub: &Mutex<Hub>) -> std::sync::MutexGuard<'_, Hub> {
@@ -118,7 +121,8 @@ impl Shell {
         let tips = SECTION_TIPS.map(String::from);
         let free = focused && p.adding.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
         let step = free.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.section, s, SECTIONS.len()));
-        if let Some(i) = pills(ui, &SECTIONS, p.section, p.section as f32, area, "skills-section", &tips).or(step) {
+        let pos = p.section_glide.toward(p.section as f32, ui.motion_dt());
+        if let Some(i) = pills(ui, &SECTIONS, p.section, pos, area, "skills-section", &tips).or(step) {
             (p.section, p.tab, p.row, p.adding, p.scroll, p.sub, p.doc, p.extras, p.menu) = (i, 0, None, None, Scroll::default(), None, None, None, None);
             self.show_skill_file(ui, p, None);
         }
@@ -153,11 +157,21 @@ impl Shell {
         }
         p.tab = p.tab.min(dirs.len() - 1);
         let key = PathBuf::from("skills");
-        if p.extras.as_ref().is_none_or(|e| e.0 != key || ui.time - e.1 > 2.0 || e.1 < self.ran_at) {
-            let installs = sk::installed(user.as_deref());
-            let mut skills: Vec<sk::Skill> = dirs.iter().zip(["user", "project"]).flat_map(|(d, s)| sk::list(d, s)).collect();
-            skills.extend(sk::plugin_skills(&installs));
-            p.extras = Some((key, ui.time, Extras { skills, installs, ..Extras::default() }));
+        let stale = p.extras.as_ref().is_none_or(|e| e.0 != key || ui.time - e.1 > 2.0 || e.1 < self.ran_at);
+        if stale && !std::mem::replace(&mut lock(&self.skills).scanning, true) {
+            let (hub, dirs, user) = (self.skills.clone(), dirs.clone(), user.clone());
+            // reading every skill folder can take longer than a frame, so it is done off the UI thread
+            let scan = move || {
+                let installs = sk::installed(user.as_deref());
+                let mut skills: Vec<sk::Skill> = dirs.iter().zip(["user", "project"]).flat_map(|(d, s)| sk::list(d, s)).collect();
+                skills.extend(sk::plugin_skills(&installs));
+                let mut h = lock(&hub);
+                (h.scan, h.scanning) = (Some((dirs, skills, installs)), false);
+            };
+            if cfg!(test) { scan() } else { _ = std::thread::spawn(scan) }
+        }
+        if let Some((_, skills, installs)) = lock(&self.skills).scan.take_if(|s| s.0 == dirs) {
+            p.extras = Some((key.clone(), ui.time, Extras { skills, installs, ..Extras::default() }));
         }
         if let Some(f) = p.file.as_mut() {
             let title = dirs.iter().find_map(|d| f.path.strip_prefix(d).ok()).map_or(f.path.display().to_string(), |r| r.display().to_string());
@@ -172,7 +186,13 @@ impl Shell {
             p.scroll.content = ui.px(4000.0);
             return;
         }
-        let all = p.extras.as_ref().map(|e| e.2.skills.clone()).unwrap_or_default();
+        let Some(all) = p.extras.as_ref().filter(|e| e.0 == key).map(|e| e.2.skills.clone()) else {
+            let at = Rect::new(view.x + ui.px(8.0), view.y, view.w - ui.px(16.0), row);
+            ui.loading("Reading your skills…", at, size, DIM, Some(view));
+            ui.describe("skills-loading", Role::Label, "Reading your skills…", at.intersect(&view));
+            p.scroll.content = row;
+            return;
+        };
         let sub = p.sub.clone();
         let opened = |s: &sk::Skill| sub.as_deref() == Some(s.dir.to_string_lossy().as_ref());
         let mut lines = Vec::new();
@@ -459,9 +479,13 @@ impl Shell {
             match line {
                 Line::Note => {
                     let (said, tone) = note.clone().unwrap_or_default();
-                    let fitted = ui.fit(&said, size, Font::Text, label.w);
-                    ui.text_in(&fitted, label, size, tone, Font::Text, Some(view));
-                    ui.hint(shown, &said);
+                    if markets.is_none() {
+                        ui.loading(&said, label, size, tone, Some(view));
+                    } else {
+                        let fitted = ui.fit(&said, size, Font::Text, label.w);
+                        ui.text_in(&fitted, label, size, tone, Font::Text, Some(view));
+                        ui.hint(shown, &said);
+                    }
                     ui.describe("markets-note", if tone == RED { Role::Alert } else { Role::Label }, said, shown);
                 }
                 Line::Market(n) => {
@@ -599,7 +623,8 @@ impl Shell {
             right - w - ui.px(8.0)
         };
         if let Some(d) = doing {
-            return (note(ui, &d, right, DIM, area.w * 0.5) - area.x, false);
+            let left = note(ui, &d, right, DIM, area.w * 0.5);
+            return (left - ui.row_orb(Rect { x: left - ui.px(16.0), ..area }, Some(view)) - area.x, false);
         }
         let asked = format!("plugin:{id}");
         let confirm = self.removing.as_ref().is_some_and(|(k, t)| *k == asked && ui.time - t < CONFIRM_SECS);

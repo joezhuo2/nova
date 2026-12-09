@@ -270,6 +270,8 @@ pub struct Menu {
     pub closing: bool,
     /// Lines the menu's right edge up with its anchor's, for buttons at the right of a card.
     pub right: bool,
+    /// Rows show their name only and the description as a tooltip beside the row.
+    pub tips: bool,
     pub rect: Rect,
     t: f32,
     scroll: f32,
@@ -356,6 +358,14 @@ fn extent(buffer: &Buffer, line: f32) -> Vec2 {
 
 fn code(item: &str) -> Font {
     if item.starts_with(['/', '@']) { Font::Mono } else { Font::Text }
+}
+
+/// Splits an icon glyph off the front of a menu row's name.
+fn lead_icon(name: &str) -> (Option<&str>, &str) {
+    match name.chars().next() {
+        Some(c) if ('\u{E000}'..='\u{F8FF}').contains(&c) => (Some(&name[..c.len_utf8()]), name[c.len_utf8()..].trim_start()),
+        _ => (None, name),
+    }
 }
 
 pub fn ease(value: &mut f32, target: f32, rate: f32, dt: f32) {
@@ -760,14 +770,18 @@ impl Ui {
         self.hint_warm = self.time;
         let (size, pad) = (self.px(12.0), Vec2::new(self.px(9.0), self.px(5.0)));
         let table = text.contains('\t');
-        let wrap = if !table && self.measure(&text, size, Font::Text) > self.px(380.0) { self.px(380.0) } else { 0.0 };
+        // a tooltip beside its row wraps to the wider side's room, so it does not fall back to covering the rows above
+        let beside = (self.size.x - anchor.x - anchor.w).max(anchor.x) - self.px(12.0) - pad.x * 2.0;
+        let most = if self.hint_side { self.px(380.0).min(beside).max(self.px(120.0)) } else { self.px(380.0) };
+        let wrap = if !table && self.measure(&text, size, Font::Text) > most { most } else { 0.0 };
         let extent = if table { self.columns(&text, None, size, None) } else { self.cached(&text, size, Font::Text, wrap).1 };
         let (w, h) = (extent.x + pad.x * 2.0, extent.y + pad.y * 2.0);
         let x = (anchor.x + (anchor.w - w) * 0.5).min(self.size.x - w - pad.y).max(pad.y).round();
         let above = anchor.y - h - self.px(8.0);
         let right = anchor.x + anchor.w + self.px(8.0);
-        let rect = if self.hint_side && right + w <= self.size.x {
-            Rect::new(right, (anchor.y + (anchor.h - h) * 0.5).min(self.size.y - h - pad.y).max(pad.y).round(), w, h)
+        let left = anchor.x - self.px(8.0) - w;
+        let rect = if self.hint_side && (right + w <= self.size.x || left >= 0.0) {
+            Rect::new(if right + w <= self.size.x { right } else { left }, (anchor.y + (anchor.h - h) * 0.5).min(self.size.y - h - pad.y).max(pad.y).round(), w, h)
         } else {
             Rect::new(x, if above < 0.0 { anchor.y + anchor.h + self.px(8.0) } else { above }, w, h)
         };
@@ -944,8 +958,9 @@ impl Ui {
         let (mut col, mut need): (f32, f32) = (0.0, 0.0);
         for item in items {
             let (name, about) = item.split_once('\t').unwrap_or((item, ""));
-            col = col.max(self.measure(name, size, code(name)));
-            if !about.is_empty() {
+            let (lead, name) = lead_icon(name);
+            col = col.max(self.measure(name, size, code(name)) + lead.map_or(0.0, |_| self.px(24.0)));
+            if !about.is_empty() && !m.tips {
                 need = need.max(self.px(12.0) + self.measure(about, size, Font::Text));
             }
         }
@@ -1012,6 +1027,7 @@ impl Ui {
                 self.fill(visible, self.px(7.0), HOVER);
             }
             let (name, about) = item.split_once('\t').unwrap_or((item, ""));
+            let (lead, name) = lead_icon(name);
             let (name, icon) = match name.char_indices().last() {
                 Some((at, c)) if ('\u{E000}'..='\u{F8FF}').contains(&c) => (name[..at].trim_end(), Some(&name[at..])),
                 _ => (name, None),
@@ -1020,7 +1036,15 @@ impl Ui {
                 let said = if about.is_empty() { name.to_string() } else { format!("{name}, {about}") };
                 self.describe(format!("menu:{i}:{name}"), accesskit::Role::MenuItem, said, visible);
             }
-            let label = Rect { x: r.x + self.px(10.0), ..r };
+            let mut label = Rect { x: r.x + self.px(10.0), ..r };
+            if let Some(lead) = lead {
+                self.text_in(lead, label, size, alpha(if i == m.sel { TEXT } else { DIM }), Font::Icon, Some(visible));
+                label.x += self.px(24.0);
+            }
+            let (col, about) = (col - (label.x - r.x - self.px(10.0)), if m.tips { "" } else { about });
+            if live && m.tips {
+                self.hint_beside(visible, item.split_once('\t').map_or("", |i| i.1));
+            }
             let mark = icon.map_or(0.0, |icon| self.measure(icon, size, Font::Icon) + self.px(8.0));
             let fitted = self.fit(name, size, code(name), if about.is_empty() { r.w - self.px(20.0) } else { col } - mark);
             if live && fitted != name {

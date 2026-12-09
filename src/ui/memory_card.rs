@@ -197,7 +197,10 @@ impl Shell {
                         };
                         said(ui, "memory-place".into(), &text, label, DIM, Font::Text, Role::Label);
                     }
-                    Line::Loading => said(ui, "memory-loading".into(), "Looking for memory files…", label, DIM, Font::Text, Role::Label),
+                    Line::Loading => {
+                        ui.loading("Looking for memory files…", label, small, DIM, Some(view));
+                        ui.describe("memory-loading", Role::Label, "Looking for memory files…", shown);
+                    }
                     Line::Head(g) => said(ui, format!("memory-head:{g}"), gs[g].title, Rect { y: r.y + ui.px(4.0), ..label }, TEXT, Font::Title, Role::Heading),
                     Line::About(g) => said(ui, format!("memory-about:{g}"), gs[g].about, Rect { y: r.y - ui.px(3.0), ..label }, FAINT, Font::Text, Role::Label),
                     Line::File(g, f) => {

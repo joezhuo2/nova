@@ -22,7 +22,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-use super::{Rect, Ui};
+use super::{Font, Rect, Ui};
 
 const BASE: f32 = 32.0;
 const SPEED: f32 = 2.7776;
@@ -82,6 +82,24 @@ impl Ui {
     /// The thinking-orbs "composing" ribbon, `size` wide and centred in `at`.
     pub fn orb(&mut self, at: Rect, size: f32) {
         self.orb_at(at, size, true);
+    }
+
+    /// The orb where a row's icon goes, at the row's left edge; returns the room it takes.
+    pub fn row_orb(&mut self, row: Rect, clip: Option<Rect>) -> f32 {
+        let orb = self.px(16.0);
+        let at = Rect::new(row.x, row.y + ((row.h - orb) * 0.5).round(), orb, orb);
+        if clip.is_none_or(|c| c.intersect(&at) == at) {
+            self.orb(at, orb);
+        }
+        orb + self.px(6.0)
+    }
+
+    /// A line that is still loading: the orb, then `text` cut to the row.
+    pub fn loading(&mut self, text: &str, row: Rect, size: f32, tone: [u8; 4], clip: Option<Rect>) {
+        let lead = self.row_orb(row, clip);
+        let rest = Rect { x: row.x + lead, w: (row.w - lead).max(0.0), ..row };
+        let fitted = self.fit(text, size, Font::Text, rest.w);
+        self.text_in(&fitted, rest, size, tone, Font::Text, clip);
     }
 
     pub fn orb_at(&mut self, at: Rect, size: f32, moving: bool) {

@@ -15,6 +15,9 @@ pub struct Card {
     range: Range,
     shown: Option<(Range, u64, i64, Summary)>,
     row: bool,
+    pill: super::anim::Glide,
+    by_sessions: bool,
+    ascending: bool,
 }
 
 pub enum Event {
@@ -55,6 +58,10 @@ impl Card {
             self.row = (self.row || ui.key(NamedKey::ArrowDown)) && !ui.key(NamedKey::ArrowUp);
         }
         let range = self.range;
+        let at = RANGES.iter().position(|r| r.0 == range).unwrap_or(1);
+        if self.shown.is_none() {
+            self.pill = super::anim::Glide::new(at as f32);
+        }
         let s = match self.shown.take() {
             Some(s) if (s.0, s.1, s.2) == (range, version, day) => s.3,
             _ => usage::summary(&files, range, now, offset),
@@ -63,24 +70,17 @@ impl Card {
         let waiting = files.is_empty();
         let explain_h = ui.wrapped_height(EXPLAIN, small, view.w) + ui.px(6.0);
         let body = if waiting { line } else { line + ch + ui.px(18.0) + line + explain_h + ui.px(10.0) + line + s.projects.len() as f32 * prow };
-        let content = row + if report.is_some() { row } else { 0.0 } + body;
+        let content = if report.is_some() { row } else { 0.0 } + body;
+        // the range tabs and the report button stay put above the list
+        let top = Rect::new(view.x, view.y, view.w, row);
+        let view = Rect { y: view.y + row, h: (view.h - row).max(0.0), ..view };
         let mut y = ui.scroll_top(scroll, view, content);
 
-        let top = Rect::new(view.x, y, view.w, row);
-        y += row;
-        let mut x = view.x;
-        for (i, (r, word)) in RANGES.iter().enumerate() {
-            let w = ui.measure(word, small, Font::Text) + ui.px(18.0);
-            let on = *r == self.range;
-            if on {
-                ui.fill(Rect::new(x, top.y + ui.px(5.0), w, row - ui.px(10.0)).intersect(&view), ui.px(6.0), super::SELECTED);
-            }
-            let c = super::bar::word_chip(ui, word, x + w, top, view);
-            if ui.clicked(c.intersect(&view)) {
-                pick = Some(*r);
-            }
-            ui.describe(format!("usage-range:{i}"), Role::Button, format!("Show {word}{}", if on { ", shown" } else { "" }), c.intersect(&view));
-            x += w + ui.px(6.0);
+        let names = RANGES.map(|r| r.1);
+        let tips = names.map(|n| format!("Show {}", n.to_lowercase()));
+        let pos = self.pill.toward(at as f32, ui.motion_dt());
+        if let Some(i) = super::bar::pills(ui, &names, at, pos, Rect { y: top.y + ui.px(3.0), h: row - ui.px(3.0), ..top }, "usage-range", &tips) {
+            pick = Some(RANGES[i].0);
         }
         let word = match running {
             Some(ms) => format!("Creating the report… {}", duration(ms)),
@@ -88,9 +88,12 @@ impl Card {
         };
         if focused && self.row && running.is_none() {
             let w = ui.measure(&word, small, Font::Text) + ui.px(18.0);
-            ui.fill(Rect::new(view.x + view.w - w, top.y + ui.px(5.0), w, row - ui.px(10.0)).intersect(&view), ui.px(6.0), super::bar::FROST);
+            ui.fill(Rect::new(view.x + view.w - w, top.y + ui.px(5.0), w, row - ui.px(10.0)), ui.px(6.0), super::bar::FROST);
         }
-        let c = super::bar::word_chip(ui, &word, view.x + view.w, top, view).intersect(&view);
+        let c = super::bar::word_chip(ui, &word, view.x + view.w, top, top);
+        if running.is_some() {
+            ui.row_orb(Rect { x: c.x - ui.px(24.0), ..c }, Some(top));
+        }
         if running.is_none() {
             ui.hint(c, "Runs Claude Code's own /insights in the background. It reads your sessions, uses tokens from your plan and can take a few minutes. The report opens in your browser");
             if ui.clicked(c) || (focused && self.row && ui.key(NamedKey::Enter)) {
@@ -133,11 +136,16 @@ impl Card {
         };
         let at = Rect::new(view.x + ui.px(8.0), y, view.w - ui.px(16.0), line);
         y += line;
-        let fitted = ui.fit(&totals, size, Font::Text, at.w);
-        ui.text_in(&fitted, at, size, if waiting { DIM } else { TEXT }, Font::Text, Some(view));
+        let lead = if scanning.is_some() { ui.row_orb(at, Some(view)) } else { 0.0 };
+        let fitted = ui.fit(&totals, size, Font::Text, at.w - lead);
+        ui.text_in(&fitted, Rect { x: at.x + lead, ..at }, size, if waiting { DIM } else { TEXT }, Font::Text, Some(view));
         ui.describe("usage-totals", Role::Label, totals.clone(), at.intersect(&view));
+        if fitted != totals {
+            ui.hint(at.intersect(&view), &totals);
+        }
         if waiting {
             ui.scroll_cue(scroll.pos, scroll.content, view);
+            scroll.content += row;
             (self.range, self.shown) = (pick.unwrap_or(range), Some((range, version, day, s)));
             return event;
         }
@@ -226,10 +234,32 @@ impl Card {
             ui.text_in(text, Rect { x: r - w, w, ..at }, small, tone, Font::Text, Some(view));
         };
         ui.text_in("Project", Rect { x: view.x + inset, ..head }, small, DIM, Font::Text, Some(view));
-        right(ui, "Sessions", sessions_r, head, DIM);
-        right(ui, "Tokens", tokens_r, head, DIM);
+        for (word, r, sessions) in [("Sessions", sessions_r, true), ("Tokens", tokens_r, false)] {
+            let on = self.by_sessions == sessions;
+            let (w, caret) = (ui.measure(word, small, Font::Text), ui.px(14.0));
+            let hit = Rect { x: r - w - caret, w: w + caret, ..head }.intersect(&view);
+            let lit = on || ui.hovered(hit);
+            right(ui, word, r, head, if lit { TEXT } else { DIM });
+            if on {
+                let mark = if self.ascending { super::bar::CHEVRON_UP } else { super::bar::CHEVRON_DOWN };
+                ui.text_in(mark, Rect { x: r - w - caret, ..head }, ui.px(9.0), TEXT, Font::Icon, Some(view));
+            }
+            let order = if self.ascending { "fewest first" } else { "most first" };
+            ui.hint(hit, &if on { format!("Sorted by {}, {order}. Click to turn it around", word.to_lowercase()) } else { format!("Sort by {}", word.to_lowercase()) });
+            ui.describe(format!("usage-sort:{}", word.to_lowercase()), Role::Button, if on { format!("Sorted by {}, {order}", word.to_lowercase()) } else { format!("Sort by {}", word.to_lowercase()) }, hit);
+            if ui.clicked(hit) {
+                (self.by_sessions, self.ascending) = (sessions, on && !self.ascending);
+            }
+        }
         let total = s.tokens.counted().max(1) as f32;
-        for (i, p) in s.projects.iter().enumerate() {
+        let mut order: Vec<&usage::Project> = s.projects.iter().collect();
+        if self.by_sessions {
+            order.sort_by(|a, b| b.sessions.cmp(&a.sessions));
+        }
+        if self.ascending {
+            order.reverse();
+        }
+        for (i, p) in order.into_iter().enumerate() {
             let r = Rect::new(view.x, y, view.w, prow);
             y += prow;
             let shown = r.intersect(&view);
@@ -257,6 +287,7 @@ impl Card {
             ui.describe(format!("usage-project:{i}"), Role::Label, format!("{}: {}, {} tokens, {:.0}% of the total", p.name, plural(p.sessions, "session"), count(p.tokens.counted()), share * 100.0), shown);
         }
         ui.scroll_cue(scroll.pos, scroll.content, view);
+        scroll.content += row;
         (self.range, self.shown) = (pick.unwrap_or(range), Some((range, version, day, s)));
         event
     }

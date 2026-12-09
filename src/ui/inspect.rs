@@ -76,7 +76,8 @@ pub(crate) fn count(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
         1000..=999_999 => format!("{:.1}k", n as f64 / 1e3),
-        _ => format!("{:.1}M", n as f64 / 1e6),
+        1_000_000..=999_949_999 => format!("{:.1}M", n as f64 / 1e6),
+        _ => format!("{:.1}B", n as f64 / 1e9),
     }
 }
 
@@ -546,7 +547,10 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
     let view = Rect::new(card.x + pad.x, card.y + pad.y, card.w - pad.x * 2.0, (card.h - pad.y * 2.0).max(0.0));
     let split = split && view.w >= ui.measure("M", size, Font::Mono) * 100.0;
     if files.is_empty() {
-        ui.text(d.empty, Vec2::new(view.x + shift, view.y), ui.px(13.0), DIM, Font::Text, Some(view));
+        match d.empty.ends_with('…') {
+            true => ui.loading(d.empty, Rect::new(view.x + shift, view.y, view.w - shift, (ui.px(13.0) * LINE).round()), ui.px(13.0), DIM, Some(view)),
+            false => _ = ui.text(d.empty, Vec2::new(view.x + shift, view.y), ui.px(13.0), DIM, Font::Text, Some(view)),
+        }
         return None;
     }
     let mut rows = Vec::new();
@@ -1057,7 +1061,7 @@ mod tests {
 
     #[test]
     fn numbers_read_short() {
-        assert_eq!((count(950).as_str(), count(12_340).as_str(), count(2_500_000).as_str()), ("950", "12.3k", "2.5M"));
+        assert_eq!([950, 12_340, 2_500_000, 999_960_000, 1_240_000_000].map(count), ["950", "12.3k", "2.5M", "1.0B", "1.2B"]);
         assert_eq!((duration(42_000).as_str(), duration(65_000).as_str()), ("42s", "1m05s"));
         assert_eq!((plural(1, "file").as_str(), plural(3, "file").as_str()), ("1 file", "3 files"));
         assert_eq!(short("first line\nsecond", 40), "first line");
