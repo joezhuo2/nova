@@ -340,7 +340,8 @@ impl Sessions {
                 Row::Sub(s) => {
                     let line = Rect { x: line.x + ui.px(20.0), w: line.w - ui.px(20.0), ..line };
                     ui.text_in(status_icon(s.status), line, small, status_color(s.status), Font::Icon, Some(view));
-                    let name = if s.title.is_empty() { "Subagent" } else { s.title.as_str() };
+                    let titled = relay::clean(&s.title, relay::NAME);
+                    let name = if titled.is_empty() { "Subagent" } else { titled.as_str() };
                     let state = match s.status { Status::Done | Status::Waiting => "Done", Status::Error => "Failed", Status::NeedsPermission => "Needs permission", Status::Working => "Running" };
                     let took = if s.busy() { now.duration_since(s.started).map_or(0, |d| d.as_millis() as u64) } else { s.duration_ms };
                     let took = if took > 0 { duration(took) } else { String::new() };
@@ -384,7 +385,7 @@ impl Sessions {
                         let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
                         ui.text_in(&took, at, small, DIM, Font::Text, Some(at.intersect(&view)));
                     }
-                    let about = [s.kind.clone(), model_label(&s.model), took].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                    let about = [relay::clean(&s.kind, relay::KIND), model_label(&s.model), took].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
                     let write = writable.as_ref().map_or_else(|e| e.clone(), |()| "Shift+Enter or the send button writes to it".into());
                     if !on_back {
                         let tip = [state, about.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");

@@ -270,8 +270,8 @@ Get the latest installer from
   and its subagents together.
 - **Message a subagent**: Nova asks the chat's main agent to pass your
   message on to the subagent word for word, through Claude Code's
-  SendMessage tool. A running subagent gets it at its next tool call, and a
-  finished one starts again with it. Two ways: the send button on a hovered
+  SendMessage tool. A subagent running in the background gets it at its next
+  tool call, and a finished one starts again with it. Two ways: the send button on a hovered
   subagent row in the session list (or `Shift+Enter` on a selected row) turns
   the row into a small message box; `Enter` sends, `Esc` closes. Or start a chat
   message with `@` and the subagent's name: typing `@` lists the chat's
@@ -487,8 +487,8 @@ Get the latest installer from
   Providers it gets its own rings beside Claude's, marked with its initial:
   Codex's rate-limit windows (for example 5h and 7d, or 30 days on the free
   plan) and Kiro's plan credits until the billing reset. They refresh after
-  that provider's turns, at most once a minute. opencode, Copilot, Gemini and
-  Qwen report no usage limits, so they get no rings. Settings > Providers >
+  that provider's turns, at most once a minute. opencode, Copilot, Gemini,
+  Qwen, Antigravity and Grok give Nova no usage limits, so they get no rings. Settings > Providers >
   **Usage rings on the bar** picks side by side (the default) or one set at a
   time, where a click shows the next provider and `Shift`+click opens the
   details of every provider.

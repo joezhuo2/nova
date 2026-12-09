@@ -2003,15 +2003,18 @@ impl Shell {
         for (target, said) in std::mem::take(&mut *self.shelled.lock().unwrap()) {
             match target {
                 Some(id) => {
-                    let q = self.queued.entry(id).or_default();
-                    *q = format!("{q}{}{said}", if q.is_empty() { "" } else { "\n\n" });
+                    crate::agents::relay::enqueue(self.queued.entry(id).or_default(), &said);
                 }
                 None => action = action.or(Some(Action::Launch(said))),
             }
         }
         let due = self.queued.keys().find(|id| v.store.get(id).is_none_or(|a| !a.busy())).cloned();
         if let Some((id, text)) = due.filter(|_| action.is_none()).and_then(|id| self.queued.remove_entry(&id)) {
-            action = v.store.get(&id).map(|_| Action::Send(id, text));
+            let (first, rest) = crate::agents::relay::dequeue(&text);
+            if !rest.is_empty() && v.store.get(&id).is_some() {
+                self.queued.insert(id.clone(), rest.into());
+            }
+            action = v.store.get(&id).map(|_| Action::Send(id, first.into()));
         }
         if let Some((centre, radius)) = v.nucleus.filter(|_| self.panels.is_empty() && self.config.empty_hint) {
             let (text, size) = ("Type to start an agent", ui.px(13.0));
@@ -4816,8 +4819,7 @@ impl Shell {
                     match agent {
                         Some(a) if waits || (ui.input.mods.control_key() && a.busy()) => {
                             ui.set_input(p.input, "");
-                            let q = self.queued.entry(a.id.clone()).or_default();
-                            *q = format!("{q}{}{prompt}", if q.is_empty() { "" } else { "\n\n" });
+                            crate::agents::relay::enqueue(self.queued.entry(a.id.clone()).or_default(), &prompt);
                         }
                         Some(a) => {
                             ui.set_input(p.input, "");
@@ -4830,7 +4832,7 @@ impl Shell {
                     }
                 }
             } else if text.is_empty() && agent.is_some_and(|a| self.queued.contains_key(&a.id)) && ui.key(NamedKey::Backspace) {
-                ui.set_input(p.input, &agent.and_then(|a| self.queued.remove(&a.id)).unwrap_or_default());
+                ui.set_input(p.input, &agent.and_then(|a| self.queued.remove(&a.id)).map(|q| crate::agents::relay::queued(&q, crate::agents::relay::typed, "\n\n")).unwrap_or_default());
             }
             if let Some(back) = (sent && !p.closing && ui.inputs[p.input].text().is_empty()).then(|| self.stashes.remove(&here)).flatten() {
                 ui.set_input(p.input, &back.text);
@@ -4839,7 +4841,7 @@ impl Shell {
         }
         let text = ui.inputs[p.input].text();
         let inner = Rect::new(x, input_y + pad, inner_w, PROMPT_LINES as f32 * line);
-        let queued = agent.and_then(|a| self.queued.get(&a.id)).map(|q| format!("Queued until idle: {}. Backspace edits it", inspect::short(&crate::agents::relay::shown(q).unwrap_or_else(|| q.clone()).replace('\n', " "), 48)));
+        let queued = agent.and_then(|a| self.queued.get(&a.id)).map(|q| format!("Queued until idle: {}. Backspace edits it", inspect::short(&crate::agents::relay::queued(q, crate::agents::relay::shown, " ").replace('\n', " "), 48)));
         let dropping = focused && blocked.is_none() && self.drop.is_some();
         if dropping {
             let edge = ui.px(4.0);

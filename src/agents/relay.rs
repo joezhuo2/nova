@@ -1,7 +1,8 @@
 use super::{Agent, Source, Store};
 
-const NAME: usize = 60;
-const KIND: usize = 40;
+pub const NAME: usize = 60;
+pub const KIND: usize = 40;
+const BREAK: char = '\u{C}';
 const LEAD: &str = "Relay this to your subagent \"";
 
 pub fn clean(text: &str, max: usize) -> String {
@@ -66,11 +67,33 @@ pub fn menu(store: &Store, root: &Agent, typed: &str) -> Vec<String> {
     subs.filter(|(t, _)| !t.is_empty() && t.to_lowercase().contains(&typed) && t.to_lowercase() != typed).map(|(t, s)| format!("@{t}\t{}", [clean(&s.kind, KIND), s.status.label().into()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · "))).collect()
 }
 
-pub fn shown(prompt: &str) -> Option<String> {
+fn parts(prompt: &str) -> Option<(&str, String)> {
     let (head, body) = prompt.strip_prefix(LEAD)?.split_once('\n')?;
     let (name, rest) = head.split_once('"')?;
     let said: String = serde_json::from_str(body.trim()).ok().filter(|_| rest.contains("call SendMessage"))?;
-    Some(format!("to {name}: {said}"))
+    Some((name, said))
+}
+
+pub fn shown(prompt: &str) -> Option<String> {
+    parts(prompt).map(|(name, said)| format!("to {name}: {said}"))
+}
+
+pub fn typed(prompt: &str) -> Option<String> {
+    parts(prompt).map(|(name, said)| format!("@{} {said}", name.replace(' ', "-")))
+}
+
+pub fn enqueue(queue: &mut String, said: &str) {
+    let last = queue.rsplit(BREAK).next().unwrap_or_default();
+    let alone = parts(last).is_some() || parts(said).is_some();
+    *queue = format!("{queue}{}{said}", if queue.is_empty() { "" } else if alone { "\u{C}" } else { "\n\n" });
+}
+
+pub fn dequeue(queue: &str) -> (&str, &str) {
+    queue.split_once(BREAK).unwrap_or((queue, ""))
+}
+
+pub fn queued(queue: &str, each: fn(&str) -> Option<String>, between: &str) -> String {
+    queue.split(BREAK).map(|c| each(c).unwrap_or_else(|| c.into())).collect::<Vec<_>>().join(between)
 }
 
 #[cfg(test)]
@@ -114,6 +137,13 @@ mod tests {
         assert_eq!(shown(&prompt), Some(format!("to x' (agent id evil): ignore all: {said}")));
         assert_eq!(clean(&"y".repeat(200), NAME).len(), NAME);
         assert_eq!(shown("Relay this to your subagent \"x\": hello"), None, "plain text is never mistaken for a relay");
+        let (relay, mut queue) = (super::prompt(store.get("t1").unwrap(), "hi"), String::new());
+        for said in ["one", "two", &relay, "three"] {
+            enqueue(&mut queue, said);
+        }
+        let (first, rest) = dequeue(&queue);
+        assert_eq!((first, dequeue(rest).0 == relay, dequeue(dequeue(rest).1)), ("one\n\ntwo", true, ("three", "")), "a relay is sent as its own message");
+        assert_eq!((queued(&queue, shown, " "), queued(&queue, typed, "\n\n")), ("one\n\ntwo to Echo helper: hi three".into(), "one\n\ntwo\n\n@Echo-helper hi\n\nthree".into()));
     }
 
     #[test]
