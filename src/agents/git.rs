@@ -62,11 +62,8 @@ impl Repos {
 }
 
 fn output(folder: &Path, program: &str, args: &[&str]) -> Result<String, String> {
-    let mut cmd = Command::new(program);
-    cmd.args(args).current_dir(folder);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-    let out = cmd.output().map_err(|e| e.to_string())?;
+    let argv: Vec<&str> = std::iter::once(program).chain(args.iter().copied()).collect();
+    let out = crate::remote::output(folder, &argv, None).map_err(|e| e.to_string())?;
     if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
 
@@ -104,9 +101,9 @@ pub fn refs(folder: &Path) -> Option<Refs> {
     Some(Refs { main, branches, commits })
 }
 
-fn top(folder: &Path) -> Result<PathBuf, String> {
+fn top(folder: &Path) -> Result<String, String> {
     let top = run(folder, "git", &["rev-parse", "--show-toplevel"]).ok_or("Not a git repository")?;
-    Ok(PathBuf::from(top.replace('/', MAIN_SEPARATOR_STR)))
+    Ok(if crate::remote::split(folder).is_some() { top } else { top.replace('/', MAIN_SEPARATOR_STR) })
 }
 
 /// The files `source` changed, with absolute paths so they match the session's own edits.
@@ -122,17 +119,22 @@ pub fn diff(folder: &Path, source: &DiffSource) -> Result<Files, String> {
         DiffSource::Branches { base, head: Some(head) } => git(&["diff", "--no-color", "--no-ext-diff", "-U3", &format!("{base}...{head}")])?,
         DiffSource::Commit(rev) => git(&["show", "--no-color", "--no-ext-diff", "-U3", "--format=", "--diff-merges=first-parent", rev])?,
     };
-    Ok(parse_unified(&text).into_iter().map(|(path, hunks)| (top.join(path.replace('/', MAIN_SEPARATOR_STR)).to_string_lossy().into_owned(), hunks)).collect())
+    let far = crate::remote::split(folder).is_some();
+    let full = |path: String| if far { format!("{}/{path}", top.trim_end_matches('/')) } else { Path::new(&top).join(path.replace('/', MAIN_SEPARATOR_STR)).to_string_lossy().into_owned() };
+    Ok(parse_unified(&text).into_iter().map(|(path, hunks)| (full(path), hunks)).collect())
 }
 
 /// The new side of `path` as `source` sees it, to fill in the unmodified lines between hunks.
 pub fn text(folder: &Path, source: &DiffSource, path: &str) -> Option<String> {
     let rev = match source {
-        DiffSource::Session | DiffSource::Branches { head: None, .. } => return std::fs::read_to_string(path).ok(),
+        DiffSource::Session | DiffSource::Branches { head: None, .. } => {
+            let at = crate::remote::locate(folder, path).unwrap_or_else(|| PathBuf::from(path));
+            return crate::remote::read(&at).ok().and_then(|b| String::from_utf8(b).ok());
+        }
         DiffSource::Branches { head: Some(rev), .. } | DiffSource::Commit(rev) => rev,
     };
     let top = top(folder).ok()?;
-    let rel = Path::new(path).strip_prefix(&top).ok()?.to_string_lossy().replace('\\', "/");
+    let rel = path.replace('\\', "/").strip_prefix(&format!("{}/", top.replace('\\', "/").trim_end_matches('/')))?.to_string();
     output(folder, "git", &["show", &format!("{rev}:{rel}")]).ok()
 }
 
@@ -213,6 +215,7 @@ fn read(folder: &Path) -> Option<Repo> {
     let dirs = run(folder, "git", &["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]).unwrap_or_default();
     let dirs: Vec<&str> = dirs.lines().collect();
     let main_root = match dirs[..] {
+        _ if crate::remote::split(folder).is_some() => None,
         [own, common] if Path::new(own) != Path::new(common) => Path::new(common).parent().map(Path::to_path_buf),
         _ => None,
     };

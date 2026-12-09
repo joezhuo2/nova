@@ -124,6 +124,8 @@ const RESTORE: &str = "\u{E923}";
 const CLOSE: &str = "\u{E8BB}";
 pub(super) const PIN: &str = "\u{E718}";
 pub(super) const PINNED: &str = "\u{E842}";
+const FOLDER: usize = 10;
+const SECRET: usize = 11;
 const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
 const TAB_KEYS: [&str; 5] = ["messages", "tools", "files", "diff", "terminal"];
 const TERMINAL: &str = "\u{E756}";
@@ -318,6 +320,13 @@ pub struct Shell {
     connectors: Arc<Mutex<Connectors>>,
     pub setup: crate::setup::Hub,
     setup_auto: bool,
+    remote_for: Option<usize>,
+    remote_draft: Option<(Option<usize>, crate::remote::Host)>,
+    remote_hubs: HashMap<String, crate::setup::Hub>,
+    remote_watch: Option<PathBuf>,
+    want_remotes: bool,
+    secret: String,
+    distros: Arc<Mutex<Vec<String>>>,
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -401,6 +410,7 @@ struct Panel {
     schedules: bool,
     connectors: bool,
     setup: bool,
+    remotes: bool,
     task: Option<(String, String)>,
     diff_file: Option<String>,
     tree_scroll: Scroll,
@@ -426,7 +436,7 @@ struct Panel {
 
 impl Panel {
     fn card(&self) -> bool {
-        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup
+        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes
     }
 }
 
@@ -577,8 +587,8 @@ fn take_images(text: &str) -> (String, Vec<PathBuf>) {
     (out, found)
 }
 
-fn attach(text: &str, images: &[PathBuf]) -> String {
-    let paths: String = images.iter().map(|p| super::input::path_text(p)).collect();
+fn attach(text: &str, images: &[PathBuf], folder: &Path) -> String {
+    let paths: String = images.iter().filter_map(|p| crate::remote::seen(folder, p)).map(|p| super::input::path_text(&p)).collect();
     format!("{text} {paths}").trim().to_string()
 }
 
@@ -951,6 +961,13 @@ impl Shell {
             connectors: Arc::default(),
             setup: Arc::default(),
             setup_auto: true,
+            remote_for: None,
+            remote_draft: None,
+            remote_hubs: HashMap::new(),
+            remote_watch: None,
+            want_remotes: false,
+            secret: String::new(),
+            distros: Arc::default(),
         }
     }
 
@@ -1011,7 +1028,7 @@ impl Shell {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
-        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup) || (new.claude && p.claude && p.folder == new.folder);
+        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.claude && p.claude && p.folder == new.folder);
         match self.panels.iter().position(same) {
             Some(i) => {
                 let top = self.panels.remove(i);
@@ -1169,6 +1186,27 @@ impl Shell {
         }
     }
 
+    pub fn open_remotes(&mut self, ui: &mut Ui) {
+        self.focus_on(ui, "", Panel { remotes: true, ..Panel::default() });
+    }
+
+    // asks the remote for its claude off the UI thread; the Setup card for it opens if claude is missing or signed out
+    pub fn check_remote(&mut self, folder: PathBuf) {
+        let Some(h) = crate::remote::host(&folder) else { return };
+        crate::remote::check(self.remote_hubs.entry(h.remote.target().into()).or_default(), folder.clone());
+        self.remote_watch = Some(folder);
+    }
+
+    fn pick_remote(&mut self, ui: &mut Ui, i: usize) {
+        (self.remote_draft, self.remote_for) = (None, None);
+        self.open_remotes(ui);
+        if let (Some(p), Some(h)) = (self.panels.last_mut(), self.config.remotes.get(i)) {
+            let last = self.config.recent.iter().find_map(|r| crate::remote::split(r).filter(|s| s.0 == h.remote).map(|s| s.1));
+            ui.set_input(p.input, &last.unwrap_or(h.folder.clone()));
+            (p.adding, p.row, self.remote_for) = (Some(FOLDER), Some(0), Some(i));
+        }
+    }
+
     pub fn open_setup(&mut self, ui: &mut Ui) {
         self.setup_auto = false;
         self.focus_on(ui, "", Panel { setup: true, ..Panel::default() });
@@ -1188,6 +1226,14 @@ impl Shell {
     }
 
     pub fn demo_setup(&mut self, ui: &mut Ui, name: &str) {
+        if let (Some(state), Some(h)) = (name.strip_prefix("remote-"), self.config.remotes.first().filter(|_| self.repos.demo.is_some()).cloned()) {
+            let folder = h.remote.path("/home/dev/tide-cli");
+            if let Some(s) = crate::setup::demo(state) {
+                *crate::setup::lock(self.remote_hubs.entry(h.remote.target().into()).or_default()) = s;
+                self.focus_on(ui, "", Panel { setup: true, folder: Some(folder), ..Panel::default() });
+            }
+            return;
+        }
         if let Some(s) = crate::setup::demo(name).filter(|_| self.repos.demo.is_some()) {
             *crate::setup::lock(&self.setup) = s;
             self.open_setup(ui);
@@ -1484,6 +1530,19 @@ impl Shell {
                 self.resize = self.sessions.pull;
             }
         }
+        if std::mem::take(&mut self.want_remotes) || (!cfg!(test) && crate::remote::question().is_some() && !self.panels.iter().any(|p| p.remotes && !p.closing)) {
+            self.open_remotes(ui);
+        }
+        let watched = self.remote_watch.clone().and_then(|f| Some((self.remote_hubs.get(crate::remote::host(&f)?.remote.target())?.clone(), f)));
+        if let Some((hub, folder)) = watched {
+            let s = crate::setup::lock(&hub).clone();
+            if s.checked && !s.checking {
+                self.remote_watch = None;
+                if s.step() < 2 || s.failed.is_some() {
+                    self.focus_on(ui, "", Panel { setup: true, folder: Some(folder), ..Panel::default() });
+                }
+            }
+        }
         if self.setup_auto && self.panels.iter().all(|p| p.closing) {
             let s = crate::setup::lock(&self.setup);
             let (checked, step) = (s.checked, s.step());
@@ -1501,10 +1560,11 @@ impl Shell {
         }
         self.sessions_top |= self.sessions.open && !listed;
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
-            let name = |p: &PathBuf| p.file_name().map_or(p.display().to_string(), |n| n.to_string_lossy().into_owned());
+            let name = |p: &PathBuf| crate::config::folder_name(p).unwrap_or_else(|| p.display().to_string());
             let recent = self.config.recent.iter().map(name);
+            let hosts = self.config.remotes.iter().map(|h| format!("On {}…\t{}", h.name, h.remote.label()));
             let items: Vec<String> = match kind {
-                Pick::Folder => ["Choose folder…".to_string(), "No folder".to_string()].into_iter().chain(recent).collect(),
+                Pick::Folder => ["Choose folder…".to_string(), "No folder".to_string()].into_iter().chain(recent).chain(hosts).collect(),
                 other => other.choices().iter().map(|c| if c.1 == "max" { format!("{} {MAX_WARNING}", c.0) } else { c.0.to_string() }).collect(),
             };
             let size = ui.px(13.0);
@@ -1520,6 +1580,7 @@ impl Shell {
             if let Some(i) = picked {
                 match kind {
                     Pick::Folder if i == 0 => action = Some(Action::ChooseFolder),
+                    Pick::Folder if i >= 2 + self.config.recent.len() => self.pick_remote(ui, i - 2 - self.config.recent.len()),
                     Pick::Folder => {
                         let folder = if i == 1 { None } else { self.config.recent.get(i - 2).cloned() };
                         self.config.set_folder(folder);
@@ -1665,7 +1726,7 @@ impl Shell {
         let path = match &self.repos.demo {
             _ if rel.components().any(|c| c == std::path::Component::ParentDir) => None,
             Some(_) => crate::agents::demo::fixture(folder, rel),
-            None => Some(folder.join(rel)),
+            None => Some(crate::remote::locate(folder, &key).unwrap_or_else(|| folder.join(rel))),
         };
         let Some(path) = path else {
             (self.notice_ok, self.notice) = (false, Some("Nova opens only the files this tab lists".into()));
@@ -1707,7 +1768,7 @@ impl Shell {
             ui.text_in("The demo starts no shell", Rect { x: view.x + pad, h: lh, ..view }, size, DIM, Font::Text, Some(view));
             return;
         }
-        if !a.folder.is_dir() {
+        if !a.folder.is_dir() && crate::remote::split(&a.folder).is_none() {
             let name = a.folder.file_name().map_or(a.folder.display().to_string(), |n| n.to_string_lossy().into_owned());
             let cwd = std::env::current_dir().map_or(String::new(), |d| d.display().to_string());
             ui.text_in(&format!("{name} was not found, so this shell started in {cwd}"), Rect { x: view.x + pad, h: lh, ..view }, size, super::AMBER, Font::Text, Some(view));
@@ -2004,7 +2065,12 @@ impl Shell {
         let pad = ui.px(8.0);
         let view = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
         let demo = self.repos.demo.is_some();
-        let s = setup::lock(&self.setup).clone();
+        let far = p.folder.clone().and_then(|f| Some((crate::remote::host(&f)?, f)));
+        let hub = far.as_ref().map_or(self.setup.clone(), |(h, _)| self.remote_hubs.entry(h.remote.target().into()).or_default().clone());
+        let mut s = setup::lock(&hub).clone();
+        if far.is_some() {
+            s.newest = setup::lock(&self.setup).newest.clone();
+        }
         let step = s.step();
         let line = |key: &str, text: &str, tone: [u8; 4], chip: Option<(&'static str, Do, &'static str)>| Row { key: key.into(), text: text.into(), tone, chip, ..Row::default() };
         let mut rows: Vec<Row> = ["Install Claude Code", "Sign in", "Done"]
@@ -2041,6 +2107,8 @@ impl Shell {
             }
             match step {
                 _ if s.failed.as_ref().is_some_and(|f| f.0 as usize == step) => {}
+                0 if far.is_some() => rows.push(line("setup-install", &format!("Claude Code is not on {} yet", far.as_ref().map_or(String::new(), |f| f.0.name.clone())), TEXT, Some(("Install", Do::Run(Job::Install), "Runs curl -fsSL https://claude.ai/install.sh | bash on the remote, only when you click")))),
+                1 if far.is_some() => rows.push(line("setup-sign-in", "Sign in there: Nova opens the link here and you paste the code back", TEXT, Some(("Sign in", Do::Run(Job::SignIn), "Runs claude auth login on the remote")))),
                 0 => rows.push(line("setup-install", "Install it with Anthropic's script in a hidden PowerShell", TEXT, Some(("Install", Do::Run(Job::Install), "Runs irm https://claude.ai/install.ps1 | iex with no window")))),
                 1 => rows.push(line("setup-sign-in", "Sign in to your Claude account in your browser", TEXT, Some(("Sign in", Do::Run(Job::SignIn), "Runs claude auth login with no console window")))),
                 _ => {
@@ -2125,7 +2193,9 @@ impl Shell {
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         match did {
-            Some(Do::Run(job)) => self.setup_job(job),
+            Some(Do::Run(job)) if !demo && far.is_some() => crate::remote::start(&hub, job, far.map(|f| f.1).unwrap_or_default()),
+            Some(Do::Check) if !demo && far.is_some() => crate::remote::check(&hub, far.map(|f| f.1).unwrap_or_default()),
+            Some(Do::Run(job)) if far.is_none() => self.setup_job(job),
             Some(Do::Check) if !demo => self.check_cli(),
             Some(Do::Open) if !demo => _ = s.url.as_ref().map(|u| std::process::Command::new("explorer").arg(u).spawn()),
             Some(Do::Paste) if p.adding.is_none() => {
@@ -2137,7 +2207,7 @@ impl Shell {
                 let code = ui.inputs[p.input].text();
                 let (ok, said) = match () {
                     _ if demo => (true, "The demo changes nothing"),
-                    _ if setup::paste(&self.setup, &code) => (true, "Sent the code to Claude Code"),
+                    _ if setup::paste(&hub, &code) => (true, "Sent the code to Claude Code"),
                     _ => (false, "Paste the code the sign-in page shows"),
                 };
                 (self.notice_ok, self.notice) = (ok, Some(said.into()));
@@ -2146,6 +2216,321 @@ impl Shell {
             }
             Some(_) => (self.notice_ok, self.notice) = (true, Some("The demo changes nothing".into())),
             None => {}
+        }
+    }
+
+    fn remotes_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
+        use crate::remote::{self, Host, Remote};
+        #[derive(Clone, Copy, PartialEq)]
+        enum Do {
+            Add,
+            Edit(usize),
+            Remove(usize),
+            Use(usize),
+            Type(usize),
+            Kind,
+            Distro,
+            Password,
+            Keep,
+            Drop,
+            Open,
+            Send(u64),
+            Refuse(u64),
+        }
+        #[derive(Default)]
+        struct Row {
+            key: String,
+            text: String,
+            side: String,
+            tone: [u8; 4],
+            mono: bool,
+            chips: Vec<(&'static str, Option<Do>, String)>,
+            field: Option<usize>,
+        }
+        let (size, small, row, lh) = (ui.px(13.0), ui.px(12.0), ui.px(32.0), ui.px(18.0));
+        ui.fill(area, ui.px(8.0), super::BUBBLE);
+        let pad = ui.px(8.0);
+        let view = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
+        let demo = self.repos.demo.is_some();
+        let line = |key: &str, text: &str, tone: [u8; 4], chips: Vec<(&'static str, Option<Do>, String)>| Row { key: key.into(), text: text.into(), tone, chips, ..Row::default() };
+        let mut rows: Vec<Row> = Vec::new();
+        let question = remote::question();
+        if let Some(q) = &question {
+            let name = self.config.remotes.iter().find(|h| h.remote.target() == q.target).map_or(q.target.clone(), |h| h.name.clone());
+            rows.push(line("ask-head", &format!("{name} ({}) asks:", q.target), TEXT, Vec::new()));
+            let (width, mut lines) = (view.w - ui.px(16.0), Vec::new());
+            // wrapped at spaces, never cut, so the whole fingerprint shows
+            for l in q.prompt.lines().filter(|l| !l.trim().is_empty()) {
+                let mut cur = String::new();
+                for w in l.split(' ') {
+                    let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+                    match !cur.is_empty() && ui.measure(&next, small, Font::Mono) > width {
+                        true => lines.push(std::mem::replace(&mut cur, w.to_string())),
+                        false => cur = next,
+                    }
+                }
+                lines.push(cur);
+            }
+            rows.extend(lines.iter().enumerate().map(|(k, l)| Row { mono: true, ..line(&format!("ask-line:{k}"), l, DIM, Vec::new()) }));
+            if q.refused {
+                rows.push(line("ask-refused", "The last password was refused, so Nova asks instead of trying it again", super::AMBER, Vec::new()));
+            }
+            rows.push(match q.secret {
+                true => Row { field: Some(SECRET), ..line("ask-secret", "Type it here", TEXT, vec![("Send", Some(Do::Send(q.id)), "Nova keeps it in memory until it quits and never saves it".into()), ("Cancel", Some(Do::Refuse(q.id)), "Stops asking for this remote until you reconnect".into())]) },
+                false => line("ask-trust", "Trust it only if the fingerprint matches", TEXT, vec![("Trust", Some(Do::Send(q.id)), "Answers yes: ssh remembers the key in known_hosts".into()), ("Don't trust", Some(Do::Refuse(q.id)), "Answers no: ssh stops and nothing is saved".into())]),
+            });
+        } else if let Some(h) = self.remote_for.and_then(|i| self.config.remotes.get(i)) {
+            rows.push(Row { field: Some(FOLDER), ..line("remote-folder", &format!("Folder on {}", h.name), TEXT, vec![("Open", Some(Do::Open), format!("New agents start in this folder on {}", h.remote.label()))]) });
+            rows.push(line("remote-folder-note", "A path there, like ~/project. Enter opens it, Esc goes back", DIM, Vec::new()));
+        } else if let Some((_, d)) = &self.remote_draft {
+            let tip = |t: &str| t.to_string();
+            rows.push(Row { field: Some(0), side: d.name.clone(), ..line("draft-name", "Name", TEXT, Vec::new()) });
+            let kind = if matches!(d.remote, Remote::Ssh { .. }) { "SSH" } else { "WSL" };
+            rows.push(Row { side: kind.into(), ..line("draft-kind", "Kind", TEXT, vec![("Switch", Some(Do::Kind), tip("SSH reaches another machine, WSL a Linux distro on this PC"))]) });
+            match &d.remote {
+                Remote::Ssh { target, port } => {
+                    rows.push(Row { field: Some(1), side: target.clone(), ..line("draft-target", "Target, user@host", TEXT, Vec::new()) });
+                    rows.push(Row { field: Some(2), side: port.map_or("22".into(), |p| p.to_string()), ..line("draft-port", "Port", TEXT, Vec::new()) });
+                    let on = if d.password { "on" } else { "off: keys only" };
+                    rows.push(Row { side: on.into(), ..line("draft-password", "Ask for a password", TEXT, vec![("Switch", Some(Do::Password), tip("Keys are the recommended way. With this on, Nova asks once per run and never saves the password"))]) });
+                }
+                Remote::Wsl { distro } => rows.push(Row { field: Some(1), side: distro.clone(), ..line("draft-target", "Distro", TEXT, vec![("Next", Some(Do::Distro), tip("Picks the next distro wsl.exe lists"))]) }),
+            }
+            rows.push(Row { field: Some(3), side: d.folder.clone(), ..line("draft-folder", "Default folder", TEXT, Vec::new()) });
+            rows.push(line("draft-save", "Click a row to change it", DIM, vec![("Save", Some(Do::Keep), tip("Keeps this remote in config.toml, with no password")), ("Cancel", Some(Do::Drop), tip("Drops the changes"))]));
+        } else {
+            for (i, h) in self.config.remotes.iter().enumerate() {
+                let chips = vec![("Use", Some(Do::Use(i)), format!("Pick a folder on {} for new agents", h.name)), ("Edit", Some(Do::Edit(i)), "Change this remote".into()), ("Remove", Some(Do::Remove(i)), "Forget this remote".into())];
+                rows.push(Row { side: format!("{} · {}{}", h.remote.label(), h.folder, if h.password { " · password" } else { "" }), ..line(&format!("remote:{i}"), &h.name, TEXT, chips) });
+            }
+            if rows.is_empty() {
+                rows.push(line("remotes-none", "No remotes yet. Agents, git, the terminal and files then run on that machine", DIM, Vec::new()));
+            }
+            rows.push(line("remote-add", "Add an SSH machine or a WSL distro", TEXT, vec![("Add", Some(Do::Add), "Name it, then give its address or distro and a default folder".into())]));
+        }
+        let keyed = focused && p.adding.is_none();
+        let secret = question.as_ref().is_some_and(|q| q.secret) && focused;
+        let mut did = None;
+        if secret {
+            for k in std::mem::take(&mut ui.input.keys) {
+                match k {
+                    Key::Text(t) => self.secret.extend(t.chars().filter(|c| !c.is_control())),
+                    Key::Named(NamedKey::Backspace) => _ = self.secret.pop(),
+                    Key::Named(NamedKey::Enter) => did = question.as_ref().map(|q| Do::Send(q.id)),
+                    Key::Named(NamedKey::Escape) => did = question.as_ref().map(|q| Do::Refuse(q.id)),
+                    Key::Shortcut(c) if c == "Ctrl+V" => self.secret.extend(arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default().chars().filter(|c| !c.is_control())),
+                    other => ui.input.keys.push(other),
+                }
+            }
+        }
+        let usable: Vec<usize> = (0..rows.len()).filter(|&i| !rows[i].chips.is_empty() || rows[i].field.is_some()).collect();
+        let step_by = if keyed && !secret { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+        if step_by != 0 && !usable.is_empty() {
+            let at = p.row.and_then(|r| usable.iter().position(|&u| u == r));
+            let next = at.map_or(if step_by > 0 { 0 } else { usable.len() - 1 }, |k| (k as i32 + step_by).clamp(0, usable.len() as i32 - 1) as usize);
+            p.row = Some(usable[next]);
+        }
+        let activate = keyed && !secret && ui.key(NamedKey::Enter);
+        let mut typed = None;
+        if let Some(code) = p.adding.filter(|_| focused) {
+            if ui.key(NamedKey::Escape) {
+                p.adding = None;
+                if code == FOLDER {
+                    self.remote_for = None;
+                }
+            } else if ui.key(NamedKey::Enter) {
+                typed = Some((code, ui.inputs[p.input].text().trim().to_string()));
+            }
+        } else if keyed && !secret && ui.key(NamedKey::Escape) && (self.remote_draft.is_some() || self.remote_for.is_some()) {
+            (self.remote_draft, self.remote_for) = (None, None);
+        }
+        let heights: Vec<f32> = rows.iter().map(|r| if r.mono { lh } else { row }).collect();
+        let mut y = ui.scroll_top(&mut p.scroll, view, heights.iter().sum());
+        for (i, (r, h)) in rows.iter().zip(heights).enumerate() {
+            let at = Rect::new(view.x, y, view.w, h);
+            y += h;
+            let shown = at.intersect(&view);
+            if shown.h < 1.0 {
+                continue;
+            }
+            if (!r.chips.is_empty() || r.field.is_some()) && (ui.hovered(shown) || (focused && p.row == Some(i))) {
+                ui.fill(shown, ui.px(7.0), HOVER);
+            }
+            let inset = ui.px(8.0);
+            let label = Rect { x: at.x + inset, w: at.w - inset * 2.0, ..at };
+            let mut right = label.x + label.w;
+            for (k, (word, act, tip)) in r.chips.iter().enumerate().rev() {
+                let c = word_chip(ui, word, right, at, view);
+                right = c.x - ui.px(6.0);
+                ui.hint(c, tip);
+                ui.describe(format!("{}-{}", r.key, word.to_lowercase().replace(' ', "-")), Role::Button, format!("{word}: {}", r.text), c);
+                if ui.clicked(c) || (activate && p.row == Some(i) && k == 0) {
+                    did = *act;
+                }
+            }
+            let typing = r.field.is_some() && p.adding == r.field;
+            let cut = if typing || r.field == Some(SECRET) { ui.measure(&r.text, size, Font::Text).min((right - label.x) * 0.4) + ui.px(12.0) } else { 0.0 };
+            if !r.side.is_empty() && !typing {
+                let side = ui.fit(&r.side, small, Font::Text, (right - label.x) * 0.55);
+                let sw = ui.measure(&side, small, Font::Text);
+                ui.text_in(&side, Rect { x: right - sw, w: sw, ..label }, small, DIM, Font::Text, Some(view));
+                right -= sw + ui.px(10.0);
+            }
+            let text = Rect { w: (right - label.x).max(0.0), ..label };
+            if r.field != Some(SECRET) || cut > 0.0 {
+                let (font, tsize) = if r.mono { (Font::Mono, small) } else { (Font::Text, size) };
+                let room = if cut > 0.0 { cut - ui.px(12.0) } else { text.w };
+                let fitted = ui.fit(&r.text, tsize, font, room);
+                ui.text_in(&fitted, text, tsize, r.tone, font, Some(view));
+                if fitted != r.text {
+                    ui.hint(text.intersect(&view), &r.text);
+                }
+            }
+            let rest = Rect { x: text.x + cut, w: (text.w - cut).max(0.0), ..text };
+            if r.field == Some(SECRET) {
+                let dots = "•".repeat(self.secret.chars().count());
+                ui.text_in(if dots.is_empty() { "Type, then press Enter" } else { &dots }, rest, size, if dots.is_empty() { DIM } else { TEXT }, Font::Text, Some(view));
+                let node = ui.access.len();
+                ui.describe("ask-secret-field", Role::PasswordInput, "Password, Enter sends it, Esc cancels", shown);
+                ui.access[node].value = Some(super::inspect::plural(self.secret.chars().count(), "character"));
+            } else if typing {
+                connector_field(ui, p.input, (rest, at, view), focused, "", (&format!("{}-field", r.key), &format!("{}, Enter keeps it, Esc cancels", r.text)));
+            } else {
+                let spoken = if r.side.is_empty() { r.text.clone() } else { format!("{}, {}", r.text, r.side) };
+                ui.describe(r.key.clone(), if r.field.is_some() { Role::Button } else { Role::Label }, spoken, shown);
+                let hit = ui.clicked(Rect { w: (right - shown.x).max(0.0), ..shown }) || (activate && p.row == Some(i) && r.chips.is_empty());
+                if let (Some(f), true) = (r.field, hit) {
+                    did = Some(Do::Type(f));
+                }
+            }
+        }
+        ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
+        let notice = |s: &mut Self, ok: bool, said: &str| (s.notice_ok, s.notice) = (ok, Some(said.to_string()));
+        if let Some((code, text)) = typed {
+            match (code, &mut self.remote_draft) {
+                (FOLDER, _) => did = Some(Do::Open),
+                (0, Some((_, d))) if !text.is_empty() => d.name = text.chars().filter(|c| !c.is_control()).take(40).collect(),
+                (1, Some((_, d))) => match &mut d.remote {
+                    Remote::Ssh { target, .. } if remote::valid_target(&text) => *target = text,
+                    Remote::Wsl { distro } if remote::valid_distro(&text) => *distro = text,
+                    _ => notice(self, false, "Use user@host or a host name from your ssh config, with letters, digits, dots, dashes and one @"),
+                },
+                (2, Some((_, d))) => match (&mut d.remote, text.parse::<u16>()) {
+                    (Remote::Ssh { port, .. }, Ok(n)) if n > 0 => *port = (n != 22).then_some(n),
+                    (Remote::Ssh { port, .. }, _) if text.is_empty() => *port = None,
+                    _ => notice(self, false, "A port is a number from 1 to 65535"),
+                },
+                (3, Some((_, d))) if remote::valid_folder(&text) => d.folder = text,
+                (3, Some(_)) => notice(self, false, "A folder starts with / or ~/"),
+                _ => {}
+            }
+            if code != FOLDER {
+                p.adding = None;
+            }
+        }
+        match did {
+            Some(Do::Add) => self.remote_draft = Some((None, Host { name: format!("Remote {}", self.config.remotes.len() + 1), remote: Remote::Ssh { target: String::new(), port: None }, folder: "~".into(), password: false })),
+            Some(Do::Edit(i)) => self.remote_draft = self.config.remotes.get(i).map(|h| (Some(i), h.clone())),
+            Some(Do::Remove(i)) => {
+                self.config.remotes.remove(i);
+                self.config.save();
+                remote::set_hosts(&self.config.remotes);
+            }
+            Some(Do::Use(i)) => {
+                self.remote_for = Some(i);
+                let h = &self.config.remotes[i];
+                let last = self.config.recent.iter().find_map(|r| remote::split(r).filter(|s| s.0 == h.remote).map(|s| s.1));
+                ui.set_input(p.input, &last.unwrap_or(h.folder.clone()));
+                (p.adding, p.row) = (Some(FOLDER), Some(0));
+            }
+            Some(Do::Type(f)) => {
+                let d = self.remote_draft.as_ref().map(|d| &d.1);
+                let now = match (f, d) {
+                    (0, Some(d)) => d.name.clone(),
+                    (1, Some(d)) => d.remote.target().to_string(),
+                    (2, Some(Host { remote: Remote::Ssh { port, .. }, .. })) => port.map_or(String::new(), |p| p.to_string()),
+                    (3, Some(d)) => d.folder.clone(),
+                    _ => ui.inputs[p.input].text(),
+                };
+                ui.set_input(p.input, &now);
+                p.adding = Some(f);
+            }
+            Some(Do::Kind) => {
+                self.load_distros(demo);
+                if let Some((_, d)) = &mut self.remote_draft {
+                    d.remote = match d.remote {
+                        Remote::Ssh { .. } => Remote::Wsl { distro: self.distros.lock().unwrap().first().cloned().unwrap_or("Ubuntu".into()) },
+                        Remote::Wsl { .. } => Remote::Ssh { target: String::new(), port: None },
+                    };
+                }
+            }
+            Some(Do::Distro) => {
+                let list = self.distros.lock().unwrap().clone();
+                if let Some((_, Host { remote: Remote::Wsl { distro }, .. })) = &mut self.remote_draft {
+                    let at = list.iter().position(|d| d == distro).map_or(0, |k| (k + 1) % list.len().max(1));
+                    match list.get(at) {
+                        Some(next) => *distro = next.clone(),
+                        None => notice(self, false, "wsl.exe lists no distro: type its name instead"),
+                    }
+                }
+            }
+            Some(Do::Password) => _ = self.remote_draft.as_mut().map(|d| d.1.password ^= true),
+            Some(Do::Keep) => match self.remote_draft.take() {
+                Some((_, d)) if !remote::valid_target(d.remote.target()) && matches!(d.remote, Remote::Ssh { .. }) => {
+                    notice(self, false, "Give the target as user@host first");
+                    self.remote_draft = Some((None, d));
+                }
+                Some((at, d)) => {
+                    match at.filter(|&i| i < self.config.remotes.len()) {
+                        Some(i) => self.config.remotes[i] = d,
+                        None => self.config.remotes.push(d),
+                    }
+                    self.config.save();
+                    remote::set_hosts(&self.config.remotes);
+                }
+                None => {}
+            },
+            Some(Do::Drop) => self.remote_draft = None,
+            Some(Do::Open) => {
+                let text = ui.inputs[p.input].text().trim().to_string();
+                match self.remote_for.and_then(|i| self.config.remotes.get(i)).cloned() {
+                    Some(h) if remote::valid_folder(&text) => {
+                        let folder = h.remote.path(&text);
+                        self.config.set_folder(Some(folder.clone()));
+                        self.config.save();
+                        (self.remote_for, p.adding) = (None, None);
+                        if !demo {
+                            remote::retry(h.remote.target());
+                            self.check_remote(folder);
+                        }
+                        notice(self, true, &format!("New agents start in {text} on {}", h.name));
+                        (p.closing, self.open) = (true, false);
+                    }
+                    Some(_) => notice(self, false, "A folder there starts with / or ~/"),
+                    None => {}
+                }
+            }
+            Some(Do::Send(id)) => {
+                let secret = question.as_ref().is_some_and(|q| q.secret);
+                remote::answer(id, Some(if secret { std::mem::take(&mut self.secret) } else { "yes".into() }));
+            }
+            Some(Do::Refuse(id)) => {
+                self.secret.clear();
+                remote::answer(id, None);
+            }
+            None => {}
+        }
+    }
+
+    fn load_distros(&mut self, demo: bool) {
+        if !self.distros.lock().unwrap().is_empty() {
+            return;
+        }
+        if demo {
+            *self.distros.lock().unwrap() = vec!["Ubuntu-24.04".into(), "Debian".into()];
+        } else if !cfg!(test) {
+            let found = self.distros.clone();
+            std::thread::spawn(move || *found.lock().unwrap() = crate::remote::list_distros());
         }
     }
 
@@ -3118,7 +3503,7 @@ impl Shell {
         let want = if p.settings {
             list
         } else if p.card() && !tasks {
-            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
+            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup || p.remotes { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
         } else {
             list
         };
@@ -3477,14 +3862,18 @@ impl Shell {
                 ui.hint(at, &line);
                 ui.describe("statusline", Role::Label, line.clone(), at);
             }
-        } else if p.tasks || p.schedules || p.connectors || p.setup {
+        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes {
             let (icon, name, body, key) = match (p.tasks, p.schedules, p.setup) {
+                _ if p.remotes => (FOLDER_ICON, "Remotes", "remotes", "remotes-title"),
                 (true, ..) => (ACTIVITY, "Background tasks", "tasks", "tasks-title"),
                 (_, true, _) => (CLOCK, "Scheduled prompts", "scheduled prompts", "schedules-title"),
                 (.., true) => (EXPORT, "Setup", "setup", "setup-title"),
                 _ => (PLUG, "Connectors", "connectors", "connectors-title"),
             };
-            let place = p.folder.as_ref().filter(|_| p.connectors).and_then(|f| f.file_name()).map(|n| format!("{name} · {}", n.to_string_lossy()));
+            let place = match p.folder.as_deref().filter(|_| p.setup).and_then(crate::remote::name) {
+                Some(n) => Some(format!("{name} · {n}")),
+                None => p.folder.as_ref().filter(|_| p.connectors).and_then(|f| f.file_name()).map(|n| format!("{name} · {}", n.to_string_lossy())),
+            };
             let name = place.as_deref().unwrap_or(name);
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
             let pin = self.header_buttons(ui, p, row, focused, "panel", body);
@@ -3503,6 +3892,8 @@ impl Shell {
                 self.connectors_card(ui, p, area, focused);
             } else if history > 1.0 && p.setup {
                 self.setup_card(ui, p, area, focused);
+            } else if history > 1.0 && p.remotes {
+                self.remotes_card(ui, p, area, focused);
             } else if history > 1.0 {
                 self.schedules_card(ui, p, area);
             }
@@ -3700,8 +4091,10 @@ impl Shell {
                 action = Some(Action::Stop(a.id.clone()));
             } else if ui.key(NamedKey::Escape) {
                 (p.closing, self.open) = (true, false);
+            } else if blocked.is_none() && !ui.input.mods.shift_key() && p.images.iter().any(|f| crate::remote::seen(&folder, f).is_none()) && ui.key(NamedKey::Enter) {
+                (self.notice_ok, self.notice) = (false, Some("Images on this PC cannot reach an SSH machine: remove them, or copy them there and give the path".into()));
             } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !(text.trim().is_empty() && p.images.is_empty()) {
-                let prompt = attach(text.trim(), &std::mem::take(&mut p.images));
+                let prompt = attach(text.trim(), &std::mem::take(&mut p.images), &folder);
                 self.prompts.retain(|old| *old != prompt);
                 self.prompts.push(prompt.clone());
                 if self.prompts.len() > PROMPTS {
@@ -3716,8 +4109,9 @@ impl Shell {
                 let run = prompt.strip_prefix('!').map(str::trim).filter(|c| !c.is_empty());
                 if let Some(line) = memory {
                     ui.set_input(p.input, "");
-                    let file = folder.join("CLAUDE.md");
-                    let added = std::fs::OpenOptions::new().create(true).append(true).open(&file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("\n- {line}\n").as_bytes()));
+                    let file = crate::remote::local(&folder).unwrap_or_default().join("CLAUDE.md");
+                    let far = crate::remote::local(&folder).is_none().then(|| std::io::Error::other("it is on an SSH machine, so ask the agent to add the line there"));
+                    let added = far.map_or_else(|| std::fs::OpenOptions::new().create(true).append(true).open(&file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("\n- {line}\n").as_bytes())), Err);
                     self.notice_ok = added.is_ok();
                     self.notice = Some(match added {
                         Ok(()) => format!("Added to {}", file.display()),
@@ -3737,7 +4131,8 @@ impl Shell {
                         cmd.arg(&command).current_dir(&dir);
                         #[cfg(windows)]
                         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-                        let out = cmd.output().map_or_else(|e| e.to_string(), |o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)));
+                        let far = crate::remote::split(&dir).is_some();
+                        let out = if far { crate::remote::output(&dir, &["sh", "-c", &command], None) } else { cmd.output() }.map_or_else(|e| e.to_string(), |o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)));
                         let mut out: String = out.trim_end().chars().take(SHELL_CHARS).collect();
                         if out.is_empty() {
                             out = "(no output)".into();
@@ -3886,7 +4281,7 @@ impl Shell {
         let launch = colors + color_rows.len();
         let dirs = self.config.add_dirs.len();
         let limits = launch + LAUNCH.len() + dirs + 2;
-        let items = limits + 3;
+        let items = limits + 4;
         self.refresh_accounts(ui);
         let known = self.accounts.1.len();
         if ui.time - self.clis.0 > RECHECK_SECS {
@@ -4104,6 +4499,20 @@ impl Shell {
                         ui.set_input(p.input, if words { &said } else { "" });
                     }
                 }
+            } else if i == limits + 3 {
+                if ui.hovered(shown) {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                ui.text_in("Remotes", label, size, TEXT, Font::Text, Some(view));
+                let names: Vec<&str> = self.config.remotes.iter().map(|h| h.name.as_str()).collect();
+                let value = if names.is_empty() { "None".to_string() } else { ui.fit(&names.join(", "), small, Font::Text, label.w * 0.5) };
+                let cw = ui.measure(&value, small, Font::Text) + ui.px(16.0);
+                let key = Rect::new(label.x + label.w - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
+                ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
+                ui.text_in(&value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+                ui.hint(shown, "SSH machines and WSL distros agents can run on");
+                ui.describe("settings-remotes", Role::Button, format!("Remotes {value}, click to add or change them"), shown);
+                self.want_remotes |= picked;
             } else if i == step_row {
                 let at = STEP_TEXTS.iter().position(|c| c.1 == self.config.step_text).unwrap_or(0);
                 if ui.hovered(shown) || busy {
@@ -4636,6 +5045,7 @@ impl Shell {
                 None if k < LAUNCH.len() + dirs => format!("{} extra folder", self.config.add_dirs[k - LAUNCH.len()].display()),
                 None if k == LAUNCH.len() + dirs => "Add a folder agents can use --add-dir".into(),
                 None if k == LAUNCH.len() + dirs + 1 => "Environment variables env.txt".into(),
+                None if k == LAUNCH.len() + dirs + 5 => "Remotes SSH WSL machines distros".into(),
                 None => NUMBERS[k - LAUNCH.len() - dirs].join(" "),
             },
             None => match i - items {
@@ -5681,7 +6091,10 @@ mod tests {
         let (kept, found) = take_images(&text);
         assert_eq!(kept, "look at and C:\\missing.png please");
         assert_eq!(found, [shot.clone()]);
-        assert_eq!(attach("fix it", &found), format!("fix it \"{}\"", shot.display()), "paths go back into the prompt when it is sent");
+        assert_eq!(attach("fix it", &found, Path::new("C:\\dev")), format!("fix it \"{}\"", shot.display()), "paths go back into the prompt when it is sent");
+        let wsl = crate::remote::Remote::Wsl { distro: "Ubuntu".into() }.path("/home/u");
+        assert_eq!(attach("see", &[PathBuf::from("C:\\Users\\Me\\a b.png")], &wsl), "see \"/mnt/c/Users/Me/a b.png\"", "a WSL agent reads the image through /mnt");
+        assert_eq!(crate::remote::seen(&crate::remote::Remote::Ssh { target: "u@h".into(), port: None }.path("/srv"), &shot), None, "an SSH machine cannot see it");
         _ = std::fs::remove_dir_all(dir);
     }
 
@@ -5807,6 +6220,52 @@ mod tests {
         assert_eq!(shell.config.mode, "manual", "changing an agent leaves the defaults alone");
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+P".into())], &store, false).is_none());
         assert_eq!(shell.config.mode, "acceptEdits", "a session Nova does not drive is read-only, so the key sets the default");
+    }
+
+    #[test]
+    fn a_remote_in_the_folder_menu_asks_for_its_path_and_new_agents_launch_there() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { remotes: crate::agents::demo::remotes(), ..Config::default() });
+        shell.repos.demo = Some(crate::agents::demo::repo());
+        let _one = crate::remote::ASKING.lock().unwrap_or_else(|e| e.into_inner());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "bar:0");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:2:On devbox…");
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().remotes && shell.top().adding == Some(FOLDER), "picking a remote asks for the folder there");
+        assert_eq!(ui.inputs[shell.top().input].text(), "/home/dev", "its default folder is filled in");
+        ui.set_input(shell.top().input, "/home/dev/tide-cli");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        let there = shell.config.remotes[0].remote.path("/home/dev/tide-cli");
+        assert_eq!(shell.config.folder.as_ref(), Some(&there));
+        assert_eq!(shell.notice.as_deref(), Some("New agents start in /home/dev/tide-cli on devbox"));
+        settle(&mut ui, &mut shell);
+        assert!(ui.access.iter().any(|a| a.key == "bar:0" && a.label.contains("tide-cli (")), "the bar names the machine");
+        shell.open_prompt(&mut ui, "hello");
+        assert!(matches!(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]), Some(Action::Launch(p)) if p == "hello"));
+    }
+
+    #[test]
+    fn a_typed_password_shows_as_dots_and_reaches_no_config_notice_or_access_node() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { remotes: crate::agents::demo::remotes(), ..Config::default() });
+        shell.repos.demo = Some(crate::agents::demo::repo());
+        let _one = crate::remote::ASKING.lock().unwrap_or_else(|e| e.into_inner());
+        crate::remote::demo_ask("password");
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        shell.open_remotes(&mut ui);
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().remotes && ui.access.iter().any(|a| a.key == "ask-secret-field"), "the Remotes card shows the question");
+        frame(&mut ui, &mut shell, vec![Key::Text("pw-7Qx".into())]);
+        settle(&mut ui, &mut shell);
+        assert!(ui.access.iter().all(|a| !a.label.contains("pw-7Qx") && !a.value.as_deref().unwrap_or("").contains("pw-7Qx")));
+        assert!(ui.access.iter().any(|a| a.key == "ask-secret-field" && a.value.as_deref() == Some("6 characters")));
+        assert!(!crate::config::render(&shell.config).contains("pw-7Qx") && !shell.notice.as_deref().unwrap_or("").contains("pw-7Qx"));
+        click(&mut ui, &mut shell, "ask-secret-cancel");
+        assert!(shell.secret.is_empty() && crate::remote::question().is_none_or(|q| q.target != "dev@devbox.local"));
+        crate::remote::retry("dev@devbox.local");
     }
 
     fn click(ui: &mut Ui, shell: &mut Shell, key: &str) -> Option<Action> {

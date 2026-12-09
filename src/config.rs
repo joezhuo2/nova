@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use crate::remote::{Host, Remote};
 use crate::schedule::Schedule;
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
@@ -75,6 +76,7 @@ pub struct Config {
     pub step_text: String,
     pub catch_up: bool,
     pub schedules: Vec<Schedule>,
+    pub remotes: Vec<Host>,
 }
 
 impl Default for Config {
@@ -119,6 +121,7 @@ impl Default for Config {
             step_text: "auto".into(),
             catch_up: false,
             schedules: Vec::new(),
+            remotes: Vec::new(),
         }
     }
 }
@@ -178,13 +181,22 @@ fn parse(text: &str) -> Config {
         Some(Schedule { when, prompt: text("prompt")?, folder: text("folder").map(PathBuf::from), model: text("model")?, effort: text("effort")?, mode: text("mode")?, next: s.get("next")?.as_integer()?.try_into().ok()? })
     };
     c.schedules = t.get("schedules").and_then(Value::as_array).into_iter().flatten().filter_map(schedule).collect();
+    let remote = |r: &Value| {
+        let text = |k: &str| r.get(k).and_then(Value::as_str);
+        let kind = match text("kind")? {
+            "wsl" => Remote::Wsl { distro: text("distro").filter(|d| crate::remote::valid_distro(d))?.into() },
+            _ => Remote::Ssh { target: text("target").filter(|t| crate::remote::valid_target(t))?.into(), port: r.get("port").and_then(Value::as_integer).and_then(|p| u16::try_from(p).ok()).filter(|&p| p > 0) },
+        };
+        Some(Host { name: text("name")?.chars().filter(|c| !c.is_control()).take(40).collect(), remote: kind, folder: text("folder").filter(|f| crate::remote::valid_folder(f)).unwrap_or("~").into(), password: r.get("password").and_then(Value::as_bool).unwrap_or(false) })
+    };
+    c.remotes = t.get("remotes").and_then(Value::as_array).into_iter().flatten().filter_map(remote).collect();
     let colors = t.get("strand_colors").and_then(Value::as_table).into_iter().flatten();
     c.strand_colors = colors.filter_map(|(k, v)| Some((k.clone(), u32::from_str_radix(v.as_str()?.strip_prefix('#')?, 16).ok().filter(|&n| n > 0 && n <= 0xFF_FFFF)?))).collect();
     c.hotkeys = keys.filter(|(k, _)| HOTKEYS.iter().any(|h| h.0 == *k)).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
     c
 }
 
-fn render(c: &Config) -> String {
+pub fn render(c: &Config) -> String {
     let path = |p: &PathBuf| Value::String(p.to_string_lossy().into_owned());
     let mut t = Table::new();
     t.insert("model".into(), Value::String(c.model.clone()));
@@ -251,6 +263,29 @@ fn render(c: &Config) -> String {
     };
     if !c.schedules.is_empty() {
         t.insert("schedules".into(), Value::Array(c.schedules.iter().map(schedule).collect()));
+    }
+    let remote = |h: &Host| {
+        let mut row = Table::new();
+        row.insert("name".into(), Value::String(h.name.clone()));
+        match &h.remote {
+            Remote::Ssh { target, port } => {
+                row.insert("kind".into(), Value::String("ssh".into()));
+                row.insert("target".into(), Value::String(target.clone()));
+                if let Some(p) = port {
+                    row.insert("port".into(), Value::Integer((*p).into()));
+                }
+            }
+            Remote::Wsl { distro } => {
+                row.insert("kind".into(), Value::String("wsl".into()));
+                row.insert("distro".into(), Value::String(distro.clone()));
+            }
+        }
+        row.insert("folder".into(), Value::String(h.folder.clone()));
+        row.insert("password".into(), Value::Boolean(h.password));
+        Value::Table(row)
+    };
+    if !c.remotes.is_empty() {
+        t.insert("remotes".into(), Value::Array(c.remotes.iter().map(remote).collect()));
     }
     t.to_string()
 }
@@ -441,7 +476,8 @@ pub fn launch_env() -> Vec<(String, String)> {
 
 pub fn folder_name(folder: &Path) -> Option<String> {
     let scratch = folder.parent().is_some_and(|p| p.ends_with("nova/scratch"));
-    folder.file_name().filter(|_| !scratch).map(|n| n.to_string_lossy().into_owned())
+    let name = folder.file_name().filter(|_| !scratch).map(|n| n.to_string_lossy().into_owned())?;
+    Some(crate::remote::name(folder).map_or(name.clone(), |r| format!("{name} ({r})")))
 }
 
 pub fn scratch_dir() -> std::io::Result<PathBuf> {
@@ -540,7 +576,23 @@ bad line
         let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000 };
         c.schedules = vec![every.clone(), Schedule { when: crate::schedule::When::Daily(545), folder: None, ..every }];
         c.catch_up = true;
+        c.remotes = vec![
+            Host { name: "Dev box".into(), remote: Remote::Ssh { target: "joe@dev.example.com".into(), port: Some(2222) }, folder: "/home/joe/it's here".into(), password: true },
+            Host { name: "Ubuntu".into(), remote: Remote::Wsl { distro: "Ubuntu-24.04".into() }, folder: "~".into(), password: false },
+        ];
+        c.set_folder(Some(c.remotes[0].remote.path("/home/joe/api")));
         assert_eq!(parse(&render(&c)), c);
+        assert!(!render(&c).contains("hunter2") && !render(&c).contains("secret"), "a remote stores a switch, never a password");
+        let bad = parse("[[remotes]]
+name = \"x\"
+kind = \"ssh\"
+target = \"-oProxyCommand=calc\"
+[[remotes]]
+name = \"y\"
+kind = \"wsl\"
+distro = \"Ubuntu\"
+folder = \"relative\"");
+        assert_eq!((bad.remotes.len(), bad.remotes[0].folder.as_str()), (1, "~"), "a target that could become an ssh option is dropped, a bad folder falls back to home");
         assert_eq!(parse("[strand_colors]
 opus = \"#7fe3c4\"
 bogus = \"#GGGGGG\"

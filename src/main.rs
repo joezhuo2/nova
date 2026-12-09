@@ -4,6 +4,7 @@ mod accounts;
 mod agents;
 mod config;
 mod platform;
+mod remote;
 mod schedule;
 mod scene;
 mod setup;
@@ -191,6 +192,7 @@ struct State {
     early: Vec<(String, String, Value)>,
     restarts: Vec<String>,
     rewound: Option<Receiver<Result<(), String>>>,
+    listed: ((Sender<Vec<agents::Agent>>, Receiver<Vec<agents::Agent>>), Option<Instant>),
     lines: (Sender<Line>, Receiver<Line>),
     proxy: EventLoopProxy<UserEvent>,
     access: accesskit_winit::Adapter,
@@ -328,6 +330,7 @@ impl State {
         scene::live::set_model_colors(&c.strand_colors);
         ui::bar::set_models(c.model_choices());
         platform::NOTIFY.store(c.alert_permission || c.alert_finished, Relaxed);
+        remote::set_hosts(&c.remotes);
         (self.ui.reduced, self.scene.reduced) = (reduced, reduced);
         (self.text_scale, self.ui.contrast) = (platform::text_scale(), platform::high_contrast());
     }
@@ -361,6 +364,13 @@ impl State {
 
     fn resume(&mut self, from: &str, text: &str) {
         let Some(a) = self.store.get(from).filter(|a| a.parent.is_none() && !(a.source == Source::External && a.busy())) else { return };
+        if a.folder.to_str().is_some_and(|f| f.starts_with('/')) {
+            let said = format!("This session ran on another machine in {}: add that machine under Settings > Remotes, with a default folder that holds it, then send again", a.folder.display());
+            return (self.shell.notice_ok, self.shell.notice) = (false, Some(said));
+        }
+        if let Some(h) = remote::host(&a.folder) {
+            remote::retry(h.remote.target());
+        }
         let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
         let fork = a.source == Source::External && a.ended.is_none();
         let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.shell.config.agent_env() };
@@ -409,10 +419,7 @@ impl State {
         };
         let parent = agents::export::parent_of(&transcript, at);
         if restore {
-            let mut cmd = std::process::Command::new("claude");
-            cmd.args(["-p", "--resume", from, "--rewind-files", at]).current_dir(&a.folder).envs(env.iter().map(|(k, v)| (k, v)));
-            #[cfg(windows)]
-            std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
+            let mut cmd = remote::command(&a.folder, &["claude", "-p", "--resume", from, "--rewind-files", at], &env);
             let (tx, rx) = channel();
             self.rewound = Some(rx);
             std::thread::spawn(move || {
@@ -435,6 +442,10 @@ impl State {
     }
 
     fn start(&mut self, launch: &Launch, prompt: &str) -> Option<(String, Option<String>)> {
+        if let Some(name) = remote::name(&launch.folder).filter(|_| self.demo) {
+            (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("The demo starts nothing on {name}")));
+            return None;
+        }
         let (tx, proxy) = (self.lines.0.clone(), self.proxy.clone());
         let on_line = move |id: &str, line| {
             let _ = tx.send((id.to_string(), line));
@@ -483,6 +494,7 @@ impl State {
             watcher.limit = self.shell.config.max_strands as usize;
             watcher.poll(&mut self.store);
         }
+        self.list_remotes();
         if self.demo {
             agents::demo::tick(&mut self.store);
         }
@@ -493,6 +505,29 @@ impl State {
         self.drivers.retain(|d| store.get(&d.id).is_some());
         self.scene.sync(&self.store);
         self.alert();
+    }
+
+    // sessions on each remote are listed on a thread now and then; a password remote waits until this run already knows its password
+    fn list_remotes(&mut self) {
+        let hosts = &self.shell.config.remotes;
+        for a in self.store.agents.iter_mut().filter(|a| a.folder.to_str().is_some_and(|f| f.starts_with('/'))) {
+            if let Some(f) = remote::adopt(&a.folder, hosts) {
+                a.folder = f;
+            }
+        }
+        if self.watch && self.listed.1.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            self.listed.1 = Some(Instant::now());
+            for h in hosts.iter().filter(|h| !h.password || remote::has_password(h.remote.target())).cloned() {
+                let tx = self.listed.0.0.clone();
+                std::thread::spawn(move || _ = tx.send(remote::sessions(&h)));
+            }
+        }
+        let room = |s: &Store, max: u32| max == 0 || s.agents.len() < max as usize;
+        for a in self.listed.0.1.try_iter().flatten().collect::<Vec<_>>() {
+            if self.store.get(&a.id).is_none() && room(&self.store, self.shell.config.max_strands) {
+                self.store.agents.push(a);
+            }
+        }
     }
 
     fn alert(&mut self) {
@@ -877,6 +912,18 @@ impl State {
                 if self.shell.config.add_models(&ids) {
                     self.shell.config.save();
                     ui::bar::set_models(self.shell.config.model_choices());
+                }
+                continue;
+            }
+            if line.as_ref().is_some_and(|l| l["type"] == "nova_remote_lost") {
+                let mine = self.drivers.iter().any(|d| d.id == id) && !self.restarts.iter().any(|r| *r == id);
+                if let (true, Some(folder)) = (mine, self.store.get(&id).map(|a| a.folder.clone())) {
+                    let said = line.as_ref().and_then(|l| l["said"].as_str()).filter(|s| !s.is_empty()).map_or(String::new(), |s| format!(" ({s})"));
+                    let text = format!("**The connection to {} ended{said}.** Send a message to resume this session there.", remote::name(&folder).unwrap_or_default());
+                    self.store.apply(&id, AgentEvent::Text(Message { user: false, text, thinking: false, id: None, ..Default::default() }));
+                    if said.contains("claude: not found") || said.contains("claude: command not found") {
+                        self.shell.check_remote(folder);
+                    }
                 }
                 continue;
             }
@@ -1351,6 +1398,7 @@ impl State {
             }
             "dump" => self.ui.access.iter().for_each(|a| eprintln!("{}\t{}\t{},{},{},{}", a.key, a.label, a.rect.x, a.rect.y, a.rect.w, a.rect.h)),
             "setup" => self.shell.demo_setup(&mut self.ui, arg),
+            "askpass" if self.demo => remote::demo_ask(arg),
             "hoverfile" => self.dropping = true,
             "leavefile" => {
                 self.dropping = false;
@@ -1569,6 +1617,7 @@ impl ApplicationHandler<UserEvent> for App {
         let mut shell = Shell::new(&mut ui, config);
         if self.args.demo {
             shell.repos.demo = Some(agents::demo::repo());
+            shell.config.remotes = agents::demo::remotes();
         }
         let proxy = Mutex::new(self.proxy.clone());
         let tray = Tray::new(move |e| {
@@ -1595,6 +1644,7 @@ impl ApplicationHandler<UserEvent> for App {
             early: Vec::new(),
             restarts: Vec::new(),
             rewound: None,
+            listed: (channel(), None),
             lines: channel(),
             proxy: self.proxy.clone(),
             access,
@@ -1760,6 +1810,9 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 fn main() {
+    if let Some(code) = remote::askpass_client() {
+        std::process::exit(code);
+    }
     let hidden = std::env::args().any(|a| a == "--hidden");
     if Args::plain() && platform::nova_is_running(!hidden) {
         return;

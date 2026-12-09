@@ -115,7 +115,8 @@ pub fn store() -> Store {
     for (i, &(folder, model, effort, title, context, ask, reply, state)) in AGENTS.iter().enumerate() {
         let id = format!("demo-{i}");
         let mut on = |e| store.apply(&id, e);
-        on(E::Init { source: Source::Spawned, folder: format!("C:\\dev\\{folder}").into(), model: model.into(), mode: "auto".into() });
+        let place = if folder == "tide-cli" { remotes()[0].remote.path("/home/dev/tide-cli") } else { format!("C:\\dev\\{folder}").into() };
+        on(E::Init { source: Source::Spawned, folder: place, model: model.into(), mode: "auto".into() });
         on(E::Effort(effort.into()));
         on(E::Title(title.into()));
         on(E::Text(Message { user: true, text: ask.into(), thinking: false, id: Some(format!("demo-ask-{i}")), ..Default::default() }));
@@ -190,12 +191,20 @@ mod tests {
         for s in [Status::Working, Status::Waiting, Status::NeedsPermission, Status::Done, Status::Error] {
             assert!(store.agents.iter().any(|a| a.status == s), "no agent is {}", s.label());
         }
-        assert!(store.agents.iter().all(|a| a.folder.starts_with("C:\\dev")));
+        assert!(store.agents.iter().all(|a| a.folder.starts_with("C:\\dev") || crate::remote::split(&a.folder).is_some()));
         let steps = |s: &Store| s.agents.iter().map(|a| a.steps_total).sum::<u32>();
         let before = steps(&store);
         tick(&mut store);
         assert!(steps(&store) > before);
     }
+}
+
+pub fn remotes() -> Vec<crate::remote::Host> {
+    use crate::remote::{Host, Remote};
+    vec![
+        Host { name: "devbox".into(), remote: Remote::Ssh { target: "dev@devbox.local".into(), port: None }, folder: "/home/dev".into(), password: true },
+        Host { name: "Ubuntu".into(), remote: Remote::Wsl { distro: "Ubuntu-24.04".into() }, folder: "~".into(), password: false },
+    ]
 }
 
 pub fn repo() -> super::git::Repo {

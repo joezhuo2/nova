@@ -223,6 +223,42 @@ Get the latest installer from
 > [!NOTE]
 > Resuming forks the session. The original transcript is left untouched.
 
+### SSH and WSL
+
+- Settings > New agents > **Remotes** keeps a list of other machines: an SSH
+  target (`user@host` or a host from your ssh config, with an optional port)
+  or a WSL distro (picked from `wsl.exe -l`), each with a name and a default
+  folder. Add, edit and remove them there.
+- The bar's folder menu lists each remote as **On <name>…**. Pick one, type
+  the folder on that machine (the default is filled in) and press Enter. New
+  agents then start there, and the bar, the chat card and the session rows
+  name the machine, as in `api (devbox)`.
+- Everything for that agent runs on the machine: the chat (the remote
+  `claude`, through `ssh` or `wsl.exe`), git status and the Diff tab, the
+  Terminal tab (an interactive login shell in the folder) and the Files tab,
+  which reads and saves files there and keeps the 1 MB and binary rules.
+  Sessions on a remote show up as strands and resume there.
+- SSH uses the Windows `ssh` with your keys, agent, config and known_hosts, as
+  your terminal does. For a host Nova has not met, the Remotes card shows the
+  host key fingerprint and asks whether to trust it. Turn on **Ask for a
+  password** for a remote without keys: Nova asks once per run, keeps the
+  password in memory only and never saves it. A refused password is not tried
+  again; Nova asks once more and says why.
+- When the remote has no `claude`, or it is signed out, the Setup card for that
+  remote offers to install it with Anthropic's script
+  (`curl -fsSL https://claude.ai/install.sh | bash`, only when you click) and
+  to sign in there.
+- When the connection drops, the chat says so; send a message to resume the
+  session on that machine.
+
+> [!NOTE]
+> On a remote, `--add-dir` folders and the worktree option are left out, Claude
+> in Chrome is off (it drives this PC's browser), and only `CLAUDE_CODE_*`
+> environment variables go along. Images reach a WSL agent through `/mnt/c`,
+> but not an SSH one. `#` lines and Show in Explorer work for WSL folders only,
+> through `\\wsl.localhost`. Rewind needs the transcript on this PC, so it does
+> not work for remote sessions, and other providers' CLIs run on this PC only.
+
 ### Alerts
 
 - Windows toast and taskbar flash for `needs permission` and `finished`. Click
@@ -413,6 +449,10 @@ CPU is the share of all cores, and memory is the private working set.
 - Tokens are never logged or sent anywhere but Anthropic, and the session
   `.key` files are never read.
 - Settings live in `%APPDATA%/nova/config.toml`.
+- An SSH password you type stays in Nova's memory until Nova quits or the
+  server refuses it. It is never written to `config.toml`, logs or notices and
+  never put on a command line; `ssh` gets it from Nova over a local
+  connection that only answers with a per-run token.
 
 ## Project layout
 

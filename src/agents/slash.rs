@@ -62,14 +62,9 @@ pub fn auth_status(env: &[(String, String)]) -> Option<Value> {
 }
 
 pub fn cli(args: &[String], folder: Option<&std::path::Path>, env: &[(String, String)]) -> Result<String, String> {
-    let mut cmd = std::process::Command::new("claude");
-    cmd.args(args).envs(env.iter().map(|(k, v)| (k, v))).stdin(std::process::Stdio::null());
-    if let Some(folder) = folder {
-        cmd.current_dir(folder);
-    }
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-    let out = cmd.output().map_err(|e| format!("Could not run claude: {e}"))?;
+    let argv: Vec<&str> = std::iter::once("claude").chain(args.iter().map(String::as_str)).collect();
+    let mut cmd = crate::remote::command(folder.unwrap_or(std::path::Path::new("")), &argv, env);
+    let out = cmd.stdin(std::process::Stdio::null()).output().map_err(|e| format!("Could not run claude: {e}"))?;
     let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
     if out.status.success() {
         return Ok(text(&out.stdout));

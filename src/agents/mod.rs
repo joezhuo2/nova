@@ -451,7 +451,11 @@ impl Store {
                     self.agents.push(Agent::new(id, None, source, folder.clone()));
                 }
                 let a = self.agents.iter_mut().find(|a| a.id == id).unwrap();
-                a.folder = folder;
+                // a remote claude reports its cwd as a path on that machine
+                a.folder = match crate::remote::split(&a.folder) {
+                    Some((r, _)) if crate::remote::split(&folder).is_none() => r.path(&folder.to_string_lossy()),
+                    _ => folder,
+                };
                 if !model.is_empty() {
                     a.model = model;
                 }
@@ -543,6 +547,15 @@ mod tests {
         store.fork_at("a", "b", 1);
         let b = store.get("b").unwrap();
         assert_eq!((b.messages.len(), b.steps.len(), b.source), (1, 0, Source::Spawned));
+    }
+
+    #[test]
+    fn a_remote_agent_keeps_its_machine_when_claude_reports_its_folder() {
+        let mut store = Store::default();
+        let wsl = crate::remote::Remote::Wsl { distro: "Ubuntu".into() };
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: wsl.path("~/api"), model: "m".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/home/u/api".into(), model: String::new(), mode: String::new() });
+        assert_eq!(store.get("a").unwrap().folder, wsl.path("/home/u/api"));
     }
 
     #[test]

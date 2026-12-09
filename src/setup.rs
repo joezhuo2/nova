@@ -136,6 +136,11 @@ pub fn check(hub: &Hub, env: Vec<(String, String)>) {
 }
 
 pub fn start(hub: &Hub, job: Job, env: Vec<(String, String)>) {
+    let kept = env.clone();
+    run(hub, job, job.line().into(), env, move |hub| detect(hub, &kept));
+}
+
+pub fn run(hub: &Hub, job: Job, line: String, env: Vec<(String, String)>, after: impl FnOnce(&Hub) + Send + 'static) {
     {
         let mut s = lock(hub);
         if s.job.is_some() {
@@ -145,9 +150,9 @@ pub fn start(hub: &Hub, job: Job, env: Vec<(String, String)>) {
     }
     let hub = hub.clone();
     std::thread::spawn(move || {
-        watch(&hub, job, job.line(), &env);
+        watch(&hub, job, &line, &env);
         lock(&hub).checking = true;
-        detect(&hub, &env);
+        after(&hub);
     });
 }
 

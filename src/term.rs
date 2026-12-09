@@ -253,7 +253,10 @@ fn shell() -> String {
 #[cfg(windows)]
 impl Term {
     pub fn spawn(folder: &Path, cols: usize, rows: usize) -> io::Result<Term> {
-        Term::run(folder, cols, rows, &shell(), &[])
+        match crate::remote::shell_line(folder) {
+            Some((line, env)) => Term::run(Path::new(""), cols, rows, &line, &env),
+            None => Term::run(folder, cols, rows, &shell(), &[]),
+        }
     }
 
     pub fn run(folder: &Path, cols: usize, rows: usize, line: &str, env: &[(String, String)]) -> io::Result<Term> {

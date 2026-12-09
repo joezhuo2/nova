@@ -315,7 +315,7 @@ fn stat_parts(a: &Agent, full: bool, calls: bool, now: u64, ci: Option<crate::ag
     }
     parts.extend(ci.into_iter().flat_map(|ci| [dot(), ci_label(ci)]));
     if full {
-        parts.extend([dot(), (model_label(&a.model), DIM)]);
+        parts.extend(Some(model_label(&a.model)).filter(|m| !m.is_empty()).into_iter().flat_map(|m| [dot(), (m, DIM)]));
         parts.extend(a.effort.iter().flat_map(|e| [dot(), (effort_label(e), DIM)]));
     }
     parts.extend([dot(), (format!("+{added}"), ADDED), (format!("−{removed}"), REMOVED)]);
@@ -345,6 +345,9 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agen
         let mut parts = stat_parts(a, full, calls, now, ci);
         if let Some(t) = trouble.clone() {
             parts.splice(0..0, [t, ("·".into(), DIM)]);
+        }
+        if let Some(n) = crate::remote::name(&a.folder) {
+            parts.splice(0..0, [(format!("on {n}"), TEXT), ("·".into(), DIM)]);
         }
         parts
     };

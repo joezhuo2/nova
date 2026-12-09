@@ -2,6 +2,7 @@ use super::bar::{shortcut, word_chip, FROST};
 use super::{Font, Key, Rect, Ui, AMBER, BUBBLE, DIM, FAINT, RED, TEXT};
 use accesskit::Role;
 use glam::Vec2;
+use crate::remote::Meta;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::SystemTime;
@@ -27,19 +28,16 @@ pub enum Body {
 }
 
 pub fn read(path: &Path) -> Read {
-    let meta = match std::fs::metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Body::Missing, None),
+    let (len, stamp) = match crate::remote::meta(path) {
+        Ok(Meta::File(len, stamp)) => (len, stamp),
+        Ok(Meta::Missing) => return (Body::Missing, None),
+        Ok(Meta::Other) => return (Body::Failed("it is not a regular file".into()), None),
         Err(e) => return (Body::Failed(e.to_string()), None),
     };
-    let stamp = meta.modified().ok();
-    if !meta.is_file() {
-        return (Body::Failed("it is not a regular file".into()), stamp);
+    if len > MAX_BYTES {
+        return (Body::TooBig(len), stamp);
     }
-    if meta.len() > MAX_BYTES {
-        return (Body::TooBig(meta.len()), stamp);
-    }
-    let bytes = match std::fs::read(path) {
+    let bytes = match crate::remote::read(path) {
         Ok(b) => b,
         Err(e) => return (Body::Failed(e.to_string()), stamp),
     };
@@ -59,7 +57,10 @@ pub fn encode(text: &str, crlf: bool, bom: bool) -> Vec<u8> {
 }
 
 fn stamp(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).ok().and_then(|m| m.modified().ok())
+    match crate::remote::meta(path) {
+        Ok(Meta::File(_, at)) => at,
+        _ => None,
+    }
 }
 
 pub enum Event {
@@ -79,11 +80,14 @@ pub struct FileView {
     asking: bool,
     pub focus: bool,
     loading: Option<(Receiver<Read>, bool)>,
+    far: bool,
+    saving: Option<(Receiver<Result<Option<SystemTime>, Option<String>>>, String)>,
 }
 
 impl FileView {
     pub fn open(ui: &mut Ui, input: usize, key: String, path: PathBuf) -> Self {
-        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, loading: None };
+        let far = crate::remote::local(&path).is_none();
+        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, loading: None, far, saving: None };
         f.load(true);
         f
     }
@@ -91,8 +95,9 @@ impl FileView {
     // Reads the file on a thread, so a slow disk or a virus scan does not hold up the window; `force` drops edits made meanwhile.
     fn load(&mut self, force: bool) {
         let (tx, rx) = std::sync::mpsc::channel();
-        let path = self.path.clone();
-        std::thread::spawn(move || _ = tx.send(read(&path)));
+        let (path, known) = (self.path.clone(), (self.far && !force).then_some(self.stamp));
+        // over SSH the change check is a round trip, so it runs here and reads the file only when its time changed
+        std::thread::spawn(move || _ = tx.send(match known.map(|k| (k, stamp(&path))) { Some((k, now)) if k == now => (Body::Loading, k), _ => read(&path) }));
         self.loading = Some((rx, force));
     }
 
@@ -101,6 +106,9 @@ impl FileView {
         let got = if wait { rx.recv().ok() } else { match rx.try_recv() { Err(TryRecvError::Empty) => return, r => r.ok() } };
         let ((body, stamp), force) = (got.unwrap_or((Body::Failed("the read stopped".into()), None)), *force);
         self.loading = None;
+        if body == Body::Loading {
+            return;
+        }
         if self.edited && !force {
             self.newer = true;
             return;
@@ -114,7 +122,11 @@ impl FileView {
 
     pub fn sync(&mut self, ui: &mut Ui) {
         self.seen = ui.time;
-        if self.loading.is_none() && stamp(&self.path) != self.stamp {
+        if self.far {
+            if self.loading.is_none() && self.saving.is_none() {
+                self.load(false);
+            }
+        } else if self.loading.is_none() && stamp(&self.path) != self.stamp {
             if self.edited { self.newer = true } else { self.load(false) }
         }
     }
@@ -130,7 +142,17 @@ impl FileView {
             return None;
         }
         let text = ui.inputs[self.input].text();
-        if let Err(e) = std::fs::write(&self.path, encode(&text, crlf, bom)) {
+        if self.far {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (path, known, bytes) = (self.path.clone(), self.stamp, encode(&text, crlf, bom));
+            std::thread::spawn(move || {
+                let now = stamp(&path);
+                _ = tx.send(if !over && now != known { Err(None) } else { crate::remote::write(&path, &bytes).map(|()| stamp(&path)).map_err(|e| Some(e.to_string())) });
+            });
+            self.saving = Some((rx, text));
+            return None;
+        }
+        if let Err(e) = crate::remote::write(&self.path, &encode(&text, crlf, bom)) {
             return Some(Event::Notice(false, format!("Could not save {}: {e}", self.name())));
         }
         (self.body, self.stamp, self.edited, self.newer, self.asking) = (Body::Text { text, crlf, bom }, stamp(&self.path), false, false, false);
@@ -139,14 +161,29 @@ impl FileView {
 
     pub fn draw(&mut self, ui: &mut Ui, area: Rect, title: &str, keys: bool, save_key: &str, vim: bool, demo: bool) -> Option<Event> {
         self.arrive(ui, false);
-        if ui.time - self.seen > CHECK_SECS {
+        if ui.time - self.seen > if self.far { CHECK_SECS * 5.0 } else { CHECK_SECS } {
             self.sync(ui);
+        }
+        let mut saved = None;
+        if let Some((rx, text)) = self.saving.take() {
+            let (crlf, bom) = if let Body::Text { crlf, bom, .. } = self.body { (crlf, bom) } else { (false, false) };
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => self.saving = Some((rx, text)),
+                Ok(Ok(at)) => {
+                    self.edited = ui.inputs[self.input].text() != text;
+                    (self.body, self.stamp, self.newer, self.asking) = (Body::Text { text, crlf, bom }, at, false, false);
+                    saved = Some(Event::Notice(true, format!("Saved {}", self.name())));
+                }
+                Ok(Err(None)) => (self.asking, self.newer) = (true, true),
+                Ok(Err(Some(e))) => saved = Some(Event::Notice(false, format!("Could not save {}: {e}", self.name()))),
+                Err(_) => saved = Some(Event::Notice(false, format!("Could not save {}: the save stopped", self.name()))),
+            }
         }
         let (size, row, pad) = (ui.px(12.5), ui.px(28.0), ui.px(8.0));
         ui.fill(area, ui.px(8.0), BUBBLE);
         let head = Rect::new(area.x + pad, area.y + ui.px(4.0), area.w - pad * 2.0, row);
         let text = matches!(self.body, Body::Text { .. });
-        let mut event = None;
+        let mut event = saved;
         let mut right = head.x + head.w;
         let mut button = |ui: &mut Ui, icon: &str, key: &str, tip: &str, lit: Option<bool>| {
             let r = Rect::new(right - row, head.y, row, row);
@@ -164,9 +201,9 @@ impl FileView {
         if button(ui, CLOSE, "file-close", "Close the file (Esc)", None) {
             event = Some(Event::Close);
         }
-        let path = &self.path;
-        let mut outside = |ui: &mut Ui, icon, key, tip| button(ui, icon, key, tip, None).then(|| if demo { Event::Notice(true, "The demo opens nothing".into()) } else { launch(path, key == "file-explore") });
-        if self.body != Body::Missing {
+        let path = crate::remote::local(&self.path);
+        let mut outside = |ui: &mut Ui, icon, key, tip| button(ui, icon, key, tip, None).then(|| if demo { Event::Notice(true, "The demo opens nothing".into()) } else { launch(path.as_deref().unwrap_or(Path::new("")), key == "file-explore") });
+        if self.body != Body::Missing && path.is_some() {
             event = outside(ui, EXPLORE, "file-explore", "Show in File Explorer").or(event);
             event = outside(ui, OPEN, "file-open", "Open in its default app").or(event);
         }

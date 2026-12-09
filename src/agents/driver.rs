@@ -64,13 +64,9 @@ pub fn probe(folder: PathBuf, on_line: impl Fn(&str, Option<Value>) + Send + 'st
 
 /// Sends `requests` one by one to a claude like the probe's, blocking until the last is answered; for a worker thread.
 pub fn fresh(folder: Option<&std::path::Path>, env: &[(String, String)], session: &str, requests: &[Value]) -> Option<Value> {
-    let mut cmd = Command::new("claude");
-    cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--session-id", session]);
-    cmd.args(["--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#]).envs(env.iter().map(|(k, v)| (k, v)));
-    if let Some(folder) = folder {
-        cmd.current_dir(folder);
-    }
-    let mut child = hidden(&mut cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let argv = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--session-id", session, "--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#];
+    let mut cmd = crate::remote::command(folder.unwrap_or(std::path::Path::new("")), &argv, env);
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     // shortcut: no timeout, a claude that never answers keeps this thread until Nova exits and its job object ends it
     let (mut stdin, out) = (child.stdin.take()?, child.stdout.take()?);
     let mut lines = BufReader::new(out).lines().map_while(Result::ok);
@@ -105,34 +101,53 @@ impl Driver {
             let (child, acp) = acp::spawn(p, &id, &launch.folder, (model, mode, thoughts), launch.resume.as_deref(), on_line)?;
             return Ok(Driver { id, child, stdin: None, acp: Some(acp), requests: 0 });
         }
-        let mut cmd = Command::new("claude");
-        cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--include-partial-messages"]);
-        cmd.args(["--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
+        let mut argv: Vec<&str> = vec!["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--include-partial-messages"];
+        argv.extend(["--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
         if in_place.is_none() {
-            cmd.args(["--session-id", &id]);
+            argv.extend(["--session-id", &id]);
         }
         for (flag, value) in [("--model", &launch.model), ("--effort", &launch.effort), ("--permission-mode", &launch.mode)] {
             if let Some(value) = value {
-                cmd.args([flag, value]);
+                argv.extend([flag, value]);
             }
         }
-        cmd.env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1");
-        cmd.args(&launch.args).envs(launch.env.iter().map(|(k, v)| (k, v)));
+        let args = crate::remote::trim_args(&launch.folder, &launch.args);
+        argv.extend(args.iter().map(String::as_str));
         if let Some(from) = &launch.resume {
-            cmd.args(["--resume", from]);
+            argv.extend(["--resume", from]);
             if launch.fork {
-                cmd.arg("--fork-session");
+                argv.push("--fork-session");
             }
         }
-        let mut child = hidden(&mut cmd).current_dir(&launch.folder).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let env: Vec<(String, String)> = std::iter::once(("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING".to_string(), "1".to_string())).chain(launch.env.iter().cloned()).collect();
+        let far = crate::remote::split(&launch.folder).is_some();
+        let mut cmd = crate::remote::command(&launch.folder, &argv, &env);
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(if far { Stdio::piped() } else { Stdio::inherit() }).spawn()?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stdin = child.stdin.take().expect("piped stdin");
+        let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        if let Some(err) = child.stderr.take() {
+            let (said, folder) = (said.clone(), launch.folder.clone());
+            std::thread::spawn(move || {
+                for line in BufReader::new(err).lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()) {
+                    if line.contains("Permission denied") {
+                        crate::remote::host(&folder).map(|h| crate::remote::forget(h.remote.target()));
+                    }
+                    *said.lock().unwrap_or_else(|e| e.into_inner()) = line.chars().take(300).collect();
+                }
+            });
+        }
         let reader_id = id.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Ok(value) = serde_json::from_str(&line) {
                     on_line(&reader_id, Some(value));
                 }
+            }
+            if far {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let last = said.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                on_line(&reader_id, Some(json!({"type": "nova_remote_lost", "said": last})));
             }
             on_line(&reader_id, None);
         });
