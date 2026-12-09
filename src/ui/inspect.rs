@@ -904,8 +904,13 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
                 let lift = ui.px(4.0);
                 ui.fill(Rect::new(view.x - lift, y - lift, view.w + lift * 2.0, h - gap + lift * 2.0).intersect(&card), ui.px(6.0), [0.35, 0.55, 1.0, 0.09]);
             }
-            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && m.at > 0) {
-                ui.hint(row, &format!("{} ago", ago(now.saturating_sub(m.at))));
+            let at = match tab {
+                0 => a.messages.get(i).map(|m| m.at),
+                1 => a.steps.get(i).map(|s| s.at),
+                _ => None,
+            };
+            if let Some(at) = at.filter(|&at| at > 0) {
+                ui.hint(row, &format!("{} ago", ago(now.saturating_sub(at))));
             }
             if let Some((added, removed)) = counts.get(i) {
                 ui.text(added, Vec2::new(x, y), size, ADDED, Font::Text, Some(view));
@@ -1093,9 +1098,21 @@ mod tests {
     }
 
     #[test]
+    fn hovering_a_tool_call_says_when_it_ran() {
+        let line = json!({"type": "assistant", "timestamp": "2026-12-09T10:00:00Z", "message": {"content": [{"type": "tool_use", "id": "t", "name": "Read", "input": {"file_path": "main.rs"}}]}});
+        let mut store = agent(Vec::new());
+        store.apply_line("a", &line);
+        let a = store.get("a").unwrap();
+        let mut ui = ui_at(Vec2::new(20.0, 10.0), false);
+        history(&mut ui, a, 1, a.steps[0].at + 90, &mut Scroll::default(), &mut HashSet::new(), &mut None, Rect::new(0.0, 0.0, 400.0, 200.0), 0.0, None);
+        assert!(a.steps[0].at > 0, "the transcript's time");
+        assert_eq!(ui.hint.take().map(|h| h.1).as_deref(), Some("1m ago"));
+    }
+
+    #[test]
     fn card_stays_inside_the_window_and_asks_only_when_pending() {
         let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}), tool_use: String::new(), suggestions: Default::default() };
-        let store = agent(vec![AgentEvent::Step(Step { tool: "Read".into(), arg: "main.rs".into() })]);
+        let store = agent(vec![AgentEvent::Step(Step { tool: "Read".into(), arg: "main.rs".into(), ..Default::default() })]);
         let mut ui = ui_at(Vec2::new(1270.0, 790.0), true);
         let (rect, answer) = card(&mut ui, store.get("a").unwrap(), 2, Vec2::new(1270.0, 790.0), None, KEYS, &mut false);
         assert!(rect.x + rect.w <= 1280.0 && rect.y + rect.h <= 800.0);

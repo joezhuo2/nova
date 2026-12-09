@@ -228,7 +228,7 @@ mod tests {
         scene.sync(&store);
         assert_eq!((scene.strands.len(), scene.flare), (2, 0.0));
 
-        store.apply("a", AgentEvent::Step(Step { tool: "Read".into(), arg: "x".into() }));
+        store.apply("a", AgentEvent::Step(Step { tool: "Read".into(), arg: "x".into(), ..Default::default() }));
         scene.sync(&store);
         assert_eq!(scene.strands[0].pulse, Some(0.0));
         scene.strands[0].pulse = None;

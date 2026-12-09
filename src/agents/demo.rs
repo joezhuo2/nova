@@ -128,7 +128,7 @@ pub fn store() -> Store {
         }
         on(E::Message { id: "m".into(), context, output: context / 40 });
         for &(tool, arg) in &TOOLS[..3 + i % 4] {
-            on(E::Step(Step { tool: tool.into(), arg: arg.into() }));
+            on(E::Step(Step { tool: tool.into(), arg: arg.into(), ..Default::default() }));
         }
         for &(path, added, removed) in &FILES[i % 3..i % 3 + 2] {
             let body = |n: u32, word: &str| (0..n).map(|k| format!("    let {word}_{k} = step({k});\n")).collect::<String>();
@@ -191,7 +191,7 @@ pub fn tick(store: &mut Store) {
     let (tool, arg) = TOOLS[t % TOOLS.len()];
     let due = |(i, a): (usize, &super::Agent)| (a.status == Status::Working && (t + i * 2) % 3 == 0).then(|| a.id.clone());
     for id in store.agents.iter().enumerate().filter_map(due).collect::<Vec<_>>() {
-        store.apply(&id, E::Step(Step { tool: tool.into(), arg: arg.into() }));
+        store.apply(&id, E::Step(Step { tool: tool.into(), arg: arg.into(), ..Default::default() }));
     }
 }
 

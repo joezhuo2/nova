@@ -79,10 +79,11 @@ pub struct FileStat {
     pub removed: u32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Step {
     pub tool: String,
     pub arg: String,
+    pub at: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -324,7 +325,10 @@ impl Agent {
                     self.last_message = id;
                 }
             }
-            AgentEvent::Step(s) => {
+            AgentEvent::Step(mut s) => {
+                if s.at == 0 {
+                    s.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                }
                 if self.steps.len() == STEPS {
                     self.steps.pop_front();
                 }
@@ -570,7 +574,7 @@ mod tests {
         store.apply("a", AgentEvent::Init { source: Source::External, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
         store.apply_line("a", &serde_json::json!({"type": "user", "uuid": "u1", "message": {"content": "first"}}));
         store.apply_line("a", &serde_json::json!({"type": "user", "uuid": "u2", "message": {"content": "second"}}));
-        store.apply("a", AgentEvent::Step(Step { tool: "Edit".into(), arg: "x".into() }));
+        store.apply("a", AgentEvent::Step(Step { tool: "Edit".into(), arg: "x".into(), ..Default::default() }));
         assert_eq!(store.get("a").unwrap().messages.iter().filter_map(|m| m.id.as_deref()).collect::<Vec<_>>(), ["u1", "u2"]);
         store.fork_at("a", "b", 1);
         let b = store.get("b").unwrap();
@@ -671,7 +675,8 @@ mod tests {
         for id in [SESSION, CHILD] {
             let (a, b) = (live.get(id).unwrap(), disk.get(id).unwrap());
             assert_eq!((a.status, &a.model, &a.parent, &a.title), (b.status, &b.model, &b.parent, &b.title));
-            assert_eq!((&a.files, &a.steps, a.context_tokens), (&b.files, &b.steps, b.context_tokens));
+            let calls = |s: &VecDeque<Step>| s.iter().map(|s| format!("{} {}", s.tool, s.arg)).collect::<Vec<_>>();
+            assert_eq!((&a.files, calls(&a.steps), a.context_tokens), (&b.files, calls(&b.steps), b.context_tokens));
         }
         let b = disk.get(SESSION).unwrap();
         assert_eq!((b.source, b.mode.as_str(), b.effort.as_deref()), (Source::External, "acceptEdits", Some("medium")));

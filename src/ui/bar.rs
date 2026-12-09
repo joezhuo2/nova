@@ -8028,7 +8028,7 @@ mod tests {
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
         let current_step = |a: &Agent| super::current_step(a, "auto");
         assert_eq!(current_step(store.get("a").unwrap()), None, "no row before any work");
-        store.apply("a", AgentEvent::Step(crate::agents::Step { tool: "Bash".into(), arg: "cargo test\n  --all".into() }));
+        store.apply("a", AgentEvent::Step(crate::agents::Step { tool: "Bash".into(), arg: "cargo test\n  --all".into(), ..Default::default() }));
         assert_eq!(current_step(store.get("a").unwrap()).as_deref(), Some("Bash cargo test --all"));
         let todo = |status: &str, active: &str| crate::agents::Todo { id: status.into(), text: "Split the parser".into(), active: active.into(), status: status.into() };
         store.apply("a", AgentEvent::Todos(vec![todo("completed", ""), todo("in_progress", "Splitting the parser")]));

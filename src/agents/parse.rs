@@ -348,7 +348,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                     continue;
                 }
                 let (name, input) = (b["name"].as_str().unwrap_or_default(), &b["input"]);
-                emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input) }));
+                emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input), ..Default::default() }));
                 let todo = |t: &Value| Todo { id: text(&t["taskId"]), text: text(t.get("content").unwrap_or(&t["subject"])), active: text(&t["activeForm"]), status: t["status"].as_str().unwrap_or("pending").into() };
                 match name {
                     "TodoWrite" => emit(own, AgentEvent::Todos(input["todos"].as_array().into_iter().flatten().map(todo).collect())),
@@ -410,8 +410,10 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
     }
     let at = line["timestamp"].as_str().and_then(instant).unwrap_or(0);
     for (_, event) in &mut out {
-        if let AgentEvent::Text(m) = event {
-            m.at = at;
+        match event {
+            AgentEvent::Text(m) => m.at = at,
+            AgentEvent::Step(s) => s.at = at,
+            _ => {}
         }
     }
     out
