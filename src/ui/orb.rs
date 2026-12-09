@@ -24,6 +24,7 @@
 
 use super::{Font, Rect, Ui};
 
+pub const ORB: &str = "\u{E000}";
 const BASE: f32 = 32.0;
 const SPEED: f32 = 2.7776;
 const GHOSTS: usize = 15;
@@ -87,7 +88,7 @@ impl Ui {
     /// The orb where a row's icon goes, at the row's left edge; returns the room it takes.
     pub fn row_orb(&mut self, row: Rect, clip: Option<Rect>) -> f32 {
         let orb = self.px(16.0);
-        let at = Rect::new(row.x, row.y + ((row.h - orb) * 0.5).round(), orb, orb);
+        let at = Rect::new(row.x.round(), (row.y + (row.h - orb) * 0.5).round(), orb.round(), orb.round());
         if clip.is_none_or(|c| c.intersect(&at) == at) {
             self.orb(at, orb);
         }
@@ -100,6 +101,15 @@ impl Ui {
         let rest = Rect { x: row.x + lead, w: (row.w - lead).max(0.0), ..row };
         let fitted = self.fit(text, size, Font::Text, rest.w);
         self.text_in(&fitted, rest, size, tone, Font::Text, clip);
+    }
+
+    /// A loading note that ends at `right` with the orb to its left; returns where the orb starts.
+    pub fn loading_before(&mut self, text: &str, right: f32, row: Rect, size: f32, tone: [u8; 4], clip: Option<Rect>) -> f32 {
+        let w = self.measure(text, size, Font::Text);
+        self.text_in(text, Rect { x: right - w, w, ..row }, size, tone, Font::Text, clip);
+        let x = right - w - self.px(22.0);
+        self.row_orb(Rect { x, ..row }, clip);
+        x
     }
 
     pub fn orb_at(&mut self, at: Rect, size: f32, moving: bool) {

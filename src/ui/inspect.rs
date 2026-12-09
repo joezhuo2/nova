@@ -508,16 +508,19 @@ pub struct Diffs<'a> {
 }
 
 /// Rows for `count` unmodified new-side lines from `start`, as a fold or, once opened, as context lines.
-fn unmodified<'a>(rows: &mut Vec<Row<'a>>, (k, file, split): (usize, usize, bool), start: u32, count: u32, shift: i64, open: Option<&'a [String]>) {
+fn unmodified<'a>(rows: &mut Vec<Row<'a>>, folds: &mut Vec<f32>, (k, file, split): (usize, usize, bool), start: u32, count: u32, shift: i64, (lines, open, e): (Option<&'a [String]>, bool, f32)) {
     if count == 0 {
         return;
     }
-    rows.push(Row::Fold { file, start, count, open: open.is_some() });
-    let Some(lines) = open else { return };
+    folds.resize(rows.len(), 1.0);
+    rows.push(Row::Fold { file, start, count, open });
+    folds.push(1.0);
+    let Some(lines) = lines.filter(|_| e > 0.0) else { return };
     for n in start..start + count {
         let Some(text) = lines.get(n as usize - 1) else { break };
         let o = (n as i64 + shift).max(0) as u32;
         rows.push(Row::Line(k, Some((' ', text, if split { o } else { n })), split.then_some((' ', text.as_str(), n))));
+        folds.push(e);
     }
 }
 
@@ -584,6 +587,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
         return None;
     }
     let mut rows = Vec::new();
+    let mut folds = Vec::new();
     let mut owner = Vec::new();
     let mut k = 0;
     for (f, (path, hunks)) in files.iter().enumerate() {
@@ -594,14 +598,17 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
             rows.push(Row::File(Path::new(path).strip_prefix(folder).map_or(path.to_string(), |p| p.display().to_string())));
         }
         let text = d.texts.get(*path).filter(|_| d.foldable.get(f).copied().unwrap_or(false)).map(Vec::as_slice);
-        let open = |start: u32| text.filter(|_| d.unfolded.contains(&(path.to_string(), start)));
+        let open = |ui: &mut Ui, start: u32| {
+            let on = text.is_some() && d.unfolded.contains(&(path.to_string(), start));
+            (text, on, ui.collapse(&format!("fold:diff:{path}:{start}"), on))
+        };
         let mut end = (0u32, 0u32);
         for h in hunks.iter() {
             if accepted.is_some() {
                 rows.push(Row::Head(k, h));
             } else {
                 let start = end.1 + 1;
-                unmodified(&mut rows, (k, f, split), start, h.new_start.saturating_sub(start), h.old_start as i64 - h.new_start as i64, open(start));
+                unmodified(&mut rows, &mut folds, (k, f, split), start, h.new_start.saturating_sub(start), h.old_start as i64 - h.new_start as i64, open(ui, start));
             }
             let (mut o, mut n, mut dels, mut adds) = (h.old_start, h.new_start, Vec::new(), Vec::new());
             for l in &h.lines {
@@ -628,27 +635,32 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
         }
         if let Some(lines) = text.filter(|_| accepted.is_none()) {
             let start = end.1 + 1;
-            unmodified(&mut rows, (k.saturating_sub(1), f, split), start, (lines.len() as u32 + 1).saturating_sub(start), end.0 as i64 - end.1 as i64, open(start));
+            unmodified(&mut rows, &mut folds, (k.saturating_sub(1), f, split), start, (lines.len() as u32 + 1).saturating_sub(start), end.0 as i64 - end.1 as i64, open(ui, start));
         }
         owner.resize(rows.len(), f);
     }
+    folds.resize(rows.len(), 1.0);
     let mut placed = Vec::with_capacity(rows.len());
     let mut whose = Vec::with_capacity(rows.len());
-    for (row, f) in rows.into_iter().zip(owner) {
+    let mut part = Vec::with_capacity(rows.len());
+    for ((row, f), e) in rows.into_iter().zip(owner).zip(folds) {
         let said: Vec<String> = match &row {
             Row::Line(_, l, r) => [l, r].into_iter().flatten().flat_map(|&(sign, _, no)| notes.iter().filter(move |n| n.path == files[f].0 && n.line == no && n.sign == sign)).map(|n| n.text.clone()).collect(),
             _ => Vec::new(),
         };
         placed.push(row);
         whose.push(f);
+        part.push(e);
         for text in said {
             placed.push(Row::Note(text));
             whose.push(f);
+            part.push(e);
         }
     }
     let rows = placed;
-    let top = ui.scroll_top(scroll, view, rows.len() as f32 * lh);
-    let mut y = top;
+    let (tops, tall) = super::bar::fold_tops(&part, lh);
+    let top = ui.scroll_top(scroll, view, tall);
+    let solid = ui.alpha;
     let (x, number, gap) = (view.x + shift, ui.measure("00000", size, Font::Mono), ui.px(8.0));
     let cw = ui.measure("M", size, Font::Mono).max(1.0);
     let half = if split { ((view.w - gap) * 0.5).floor() } else { view.w };
@@ -675,9 +687,10 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
         Ui::copy(lines.join("\n"));
     }
     for (i, row) in rows.iter().enumerate() {
-        let r = Rect::new(x, y, view.w, lh);
-        y += lh;
-        if r.y + lh <= view.y || r.y >= view.y + view.h {
+        let r = Rect::new(x, top + tops[i].0, view.w, lh);
+        let view = if part[i] < 1.0 { view.intersect(&Rect { h: tops[i].1, ..r }) } else { view };
+        ui.alpha = solid * part[i];
+        if view.h < 1.0 || r.y + lh <= view.y || r.y >= view.y + view.h {
             continue;
         }
         match row {
@@ -796,6 +809,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
             }
         }
     }
+    ui.alpha = solid;
     picked
 }
 
@@ -1107,6 +1121,19 @@ mod tests {
         assert!(draw(&unfolded, false).is_empty(), "a fold that cannot open is not a button");
         unfolded.insert((files[0].0.to_string(), 1));
         assert_eq!(draw(&unfolded, true), ["Hide 9 unmodified lines", "Show 8 unmodified lines"], "an opened run can fold again");
+        let mut ui = Ui::new();
+        let mut tall = |unfolded: &HashSet<(String, u32)>| {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.05);
+            let d = Diffs { files: &files, folder: Path::new("C:\\work"), accepted: None, split: false, notes: &[], commenting: None, unfolded, texts: &texts, foldable: &[true], empty: "" };
+            let mut scroll = Scroll::default();
+            diffs(&mut ui, &d, &mut scroll, card, 0.0);
+            scroll.content
+        };
+        let shut = tall(&HashSet::new());
+        let (opening, more) = (tall(&unfolded), tall(&unfolded));
+        let open = (0..20).map(|_| tall(&unfolded)).last().unwrap();
+        assert!(shut < opening && opening < more && more < open, "the lines fold open over a few frames: {shut} {opening} {more} {open}");
+        assert!(tall(&HashSet::new()) > shut, "and fold shut the same way");
     }
 
     #[test]

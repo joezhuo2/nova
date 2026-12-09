@@ -322,6 +322,7 @@ pub struct Shell {
     ran_at: f32,
     catalog: Arc<Mutex<Option<Catalog>>>,
     catalog_asked: bool,
+    plugins_found: Vec<(String, String)>,
     panels: Vec<Panel>,
     spare: Vec<usize>,
     open: bool,
@@ -941,7 +942,7 @@ pub(super) fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect
 }
 
 /// Where each row of a list starts and how much of it shows when a run of rows folding open or shut shows `open` of its height, and the list's whole height.
-fn fold_tops(open: &[f32], row: f32) -> (Vec<(f32, f32)>, f32) {
+pub(super) fn fold_tops(open: &[f32], row: f32) -> (Vec<(f32, f32)>, f32) {
     let (mut y, mut tops) = (0.0, Vec::with_capacity(open.len()));
     while tops.len() < open.len() {
         let e = open[tops.len()];
@@ -1084,6 +1085,7 @@ impl Shell {
             ran_at: 0.0,
             catalog: Arc::default(),
             catalog_asked: false,
+            plugins_found: Vec::new(),
             config_dir: None,
             prompted: Arc::default(),
             connectors: Arc::default(),
@@ -3145,8 +3147,13 @@ impl Shell {
                     } else {
                         let name = ui.fit(&s.name, size, Font::Text, text.w * 0.55);
                         let nw = ui.text_in(&name, text, size, if on { TEXT } else { DIM }, Font::Text, Some(view)) + ui.px(10.0);
-                        let rest = ui.fit(&said, small, Font::Text, (text.w - nw).max(0.0));
-                        ui.text_in(&rest, Rect { x: text.x + nw, w: (text.w - nw).max(0.0), ..text }, small, tone, Font::Text, Some(view));
+                        let after = Rect { x: text.x + nw, w: (text.w - nw).max(0.0), ..text };
+                        if doing.is_some() {
+                            ui.loading(&said, after, small, tone, Some(view));
+                        } else {
+                            let rest = ui.fit(&said, small, Font::Text, after.w);
+                            ui.text_in(&rest, after, small, tone, Font::Text, Some(view));
+                        }
                     }
                     ui.hint(Rect { w: (right - shown.x).max(0.0), ..shown }, &format!("{}: {said}", s.target));
                     ui.describe(asked.clone(), Role::Label, format!("{}, {said}", s.name), shown);
@@ -3234,9 +3241,7 @@ impl Shell {
                     let mut right = label.x + label.w;
                     let chip = match doing {
                         Some(d) => {
-                            let w = ui.measure(d, small, Font::Text);
-                            ui.text_in(d, Rect { x: right - w, w, ..label }, small, DIM, Font::Text, Some(view));
-                            right -= w;
+                            right = ui.loading_before(d, right, label, small, DIM, Some(view));
                             None
                         }
                         None => Some(word_chip(ui, word, right, r, view)),
@@ -3294,8 +3299,12 @@ impl Shell {
                     let doing = busy.get(&f.name).copied();
                     let mut right = label.x + label.w;
                     let chip = match (doing, &f.url) {
-                        (Some(_), _) | (None, None) => {
-                            let d = doing.unwrap_or("No remote URL");
+                        (Some(d), _) => {
+                            right = ui.loading_before(d, right, label, small, DIM, Some(view));
+                            None
+                        }
+                        (None, None) => {
+                            let d = "No remote URL";
                             let w = ui.measure(d, small, Font::Text);
                             ui.text_in(d, Rect { x: right - w, w, ..label }, small, DIM, Font::Text, Some(view));
                             right -= w;
@@ -3783,7 +3792,7 @@ impl Shell {
                     ("Commit\tThe changes of one commit".into(), Some(DiffSource::Commit(rev))),
                 ]
             }
-            (_, None) => vec![("Loading…".into(), None)],
+            (_, None) => vec![(format!("{}Loading…", super::orb::ORB), None)],
             (_, Some(None)) => vec![("Not a git repository".into(), None)],
             (Chip::Base, Some(Some(r))) => r.branches.iter().map(|b| (b.clone(), Some(DiffSource::Branches { base: b.clone(), head: head.clone() }))).collect(),
             (Chip::Head, Some(Some(r))) => std::iter::once(("Working tree\tCommitted and uncommitted changes".into(), Some(DiffSource::Branches { base: base.clone(), head: None })))
@@ -3956,13 +3965,21 @@ impl Shell {
         if let Some(notice) = self.notice.clone() {
             let fade = 1.0 - ((age - NOTICE_SECS) / NOTICE_FADE).clamp(0.0, 1.0);
             let (icon, tone) = if self.notice_ok { (inspect::status_icon(crate::agents::Status::Done), super::ADDED) } else { (CROSS, RED) };
-            let iw = ui.measure(icon, size, Font::Icon) + ui.px(8.0);
+            let loading = self.notice_ok && notice.ends_with('…');
+            let iw = if loading { ui.px(22.0) } else { ui.measure(icon, size, Font::Icon) + ui.px(8.0) };
             let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
             let uw = if undo { ui.measure("Undo", size, Font::Label) + ui.px(16.0) } else { 0.0 };
             let w = ui.measure(&notice, size, Font::Text) + iw;
             let at = Rect::new(((ui.size.x - w - uw) * 0.5).round(), bar.y - ui.px(28.0), w, (size * LINE).round());
             let a = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * fade) as u8];
-            ui.text(icon, Vec2::new(at.x, at.y + ui.px(2.0)), size, a(tone), Font::Icon, None);
+            if loading {
+                let solid = ui.alpha;
+                ui.alpha *= fade;
+                ui.row_orb(at, None);
+                ui.alpha = solid;
+            } else {
+                ui.text(icon, Vec2::new(at.x, at.y + ui.px(2.0)), size, a(tone), Font::Icon, None);
+            }
             ui.text(&notice, Vec2::new(at.x + iw, at.y), size, a(if self.notice_ok { TEXT } else { RED }), Font::Text, None);
             ui.describe("notice", Role::Alert, notice.clone(), at);
             if undo {
@@ -6180,6 +6197,11 @@ impl Shell {
             Some(all) if !query.is_empty() => all.iter().filter(|c| c.2.contains(&query) && !ex.plugins.contains(&c.0)).take(FOUND).map(|c| (c.0.clone(), c.1.clone())).collect(),
             _ => Vec::new(),
         };
+        let searching = ui.collapse("fold:plugin-search", p.adding == Some(5) && (catalog.is_none() || !found.is_empty()));
+        if !found.is_empty() {
+            self.plugins_found.clone_from(&found);
+        }
+        let found = if found.is_empty() && searching > 0.0 { self.plugins_found.clone() } else { found };
         let (mut lines, mut folds) = (Vec::new(), Vec::new());
         if error.is_some() {
             lines.push(Line::Error);
@@ -6200,8 +6222,10 @@ impl Shell {
                     }
                 }
                 lines.push(Line::Add(k));
-                if k == 5 && p.adding == Some(5) {
+                if k == 5 && searching > 0.0 {
+                    folds.resize(lines.len(), 1.0);
                     lines.extend(if catalog.is_none() { vec![Line::Found(LOADING)] } else { (0..found.len()).map(Line::Found).collect() });
+                    folds.resize(lines.len(), searching);
                 }
                 if k == 5 && !ex.installs.is_empty() {
                     lines.push(Line::All);
@@ -6709,6 +6733,13 @@ mod tests {
         assert!(shell.notice.is_some(), "still shown after two seconds");
         (0..120).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         assert!(shell.notice.is_none(), "gone after the fade");
+        let mut dots = |said: &str| {
+            (shell.notice_ok, shell.notice) = (true, Some(said.into()));
+            drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
+            ui.quads.len()
+        };
+        let (busy, done) = (dots("Signing in to linear in your browser…"), dots("Signed in to linear"));
+        assert!(busy > done + 50, "a notice still under way shows the orb: {busy} {done}");
     }
 
     #[test]

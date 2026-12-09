@@ -1136,7 +1136,11 @@ impl Ui {
             }
             let mut label = Rect { x: r.x + self.px(10.0), ..r };
             if let Some(lead) = lead {
-                self.text_in(lead, label, size, alpha(if i == m.sel { TEXT } else { DIM }), Font::Icon, Some(visible));
+                if lead == orb::ORB {
+                    self.row_orb(label, Some(visible));
+                } else {
+                    self.text_in(lead, label, size, alpha(if i == m.sel { TEXT } else { DIM }), Font::Icon, Some(visible));
+                }
                 label.x += self.px(24.0);
             }
             let (col, about) = (col - (label.x - r.x - self.px(10.0)), if m.tips { "" } else { about });
@@ -1298,6 +1302,20 @@ mod tests {
             m.rect.y > anchor.y
         };
         assert!(below(&mut ui, 10) && below(&mut ui, 3), "six rows fit below, so ten items scroll there rather than jump above");
+    }
+
+    #[test]
+    fn a_menu_row_led_by_the_orb_mark_draws_the_orb() {
+        let mut ui = Ui::new();
+        let mut m = Menu::default();
+        let items = [format!("{}Loading…", orb::ORB)];
+        let quads = (0..30).map(|_| {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.menu(&mut m, Rect::new(100.0, 300.0, 80.0, 30.0), true, 120.0, &items);
+            ui.quads.len()
+        });
+        assert!(quads.last().unwrap() > 50, "the orb's dots");
+        assert!(ui.access.iter().any(|a| a.label == "Loading…"), "the mark is not read out");
     }
 
     #[test]

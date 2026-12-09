@@ -514,7 +514,7 @@ impl Shell {
                     let mut right = label.x + label.w;
                     let mut chips = None;
                     match busy.get(&m.name) {
-                        Some(doing) => right = side(ui, doing, right),
+                        Some(doing) => right = ui.loading_before(doing, right, label, small, DIM, Some(view)) - ui.px(8.0),
                         None => {
                             let k = kill_button(ui, right, r, view, confirm);
                             let u = word_chip(ui, "Update", k.x - ui.px(6.0), r, view);
@@ -573,7 +573,7 @@ impl Shell {
                             None
                         }
                         Some(doing) => {
-                            right = side(ui, doing, right);
+                            right = ui.loading_before(doing, right, label, small, DIM, Some(view)) - ui.px(8.0);
                             None
                         }
                         None => Some(word_chip(ui, "Install", right, r, view)),
@@ -608,8 +608,12 @@ impl Shell {
                             (_, Some(e)) => (format!("Could not add it: {e}"), RED),
                             _ => ("Add a marketplace…".to_string(), TEXT),
                         };
-                        let fitted = ui.fit(&said, size, Font::Text, label.w);
-                        ui.text_in(&fitted, label, size, tone, Font::Text, Some(view));
+                        if busy.contains_key(ADDING) {
+                            ui.loading(&said, label, size, tone, Some(view));
+                        } else {
+                            let fitted = ui.fit(&said, size, Font::Text, label.w);
+                            ui.text_in(&fitted, label, size, tone, Font::Text, Some(view));
+                        }
                         ui.hint(shown, &if tone == RED { said.clone() } else { "A GitHub owner/repo, a git or https URL, or a folder path".to_string() });
                         ui.describe("market-add", Role::Button, said, shown);
                         if picked {
@@ -683,8 +687,12 @@ impl Shell {
     pub(super) fn update_all_row(&mut self, ui: &mut Ui, installs: &[Install], (label, shown, view): (Rect, Rect, Rect), picked: bool, folder: Option<PathBuf>) {
         let doing = lock(&self.skills).busy.get(ALL).cloned();
         let said = doing.clone().unwrap_or_else(|| "Update all plugins".into());
-        let fitted = ui.fit(&said, ui.px(14.0), Font::Text, label.w);
-        ui.text_in(&fitted, label, ui.px(14.0), if doing.is_some() { DIM } else { TEXT }, Font::Text, Some(view));
+        if doing.is_some() {
+            ui.loading(&said, label, ui.px(14.0), DIM, Some(view));
+        } else {
+            let fitted = ui.fit(&said, ui.px(14.0), Font::Text, label.w);
+            ui.text_in(&fitted, label, ui.px(14.0), TEXT, Font::Text, Some(view));
+        }
         ui.hint(shown, "Updates every installed plugin, one after another");
         ui.describe("plugins-update-all", Role::Button, said, shown);
         if !picked || doing.is_some() {
