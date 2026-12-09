@@ -1171,7 +1171,7 @@ impl Shell {
                 let draft = new.aim.as_ref().and_then(|id| self.drafts.remove(id)).filter(|_| text.is_empty()).unwrap_or_default();
                 ui.set_input(input, if text.is_empty() { &draft.text } else { text });
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
-                let grow = if new.card() { Vec2::new(-ui.px(160.0), if new.settings { ui.px(SETTINGS_GROW) } else { f32::INFINITY }) } else { Vec2::ZERO };
+                let grow = if new.card() { Vec2::new(-ui.px(160.0), if new.settings { ui.px(SETTINGS_GROW) } else { f32::INFINITY }) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
                 self.panels.push(Panel { input, expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), pastes: draft.pastes, images: draft.images, ..new });
             }
         }
@@ -4175,7 +4175,12 @@ impl Shell {
                 p.expanded |= dir.y != 0.0 && to.y > grow.y + ui.px(4.0);
                 p.grow = if p.expanded { to } else { Vec2::new(to.x, p.grow.y) };
             }
-            (Some(_), _) if !ui.input.down => p.resize = None,
+            (Some(_), _) if !ui.input.down => {
+                p.resize = None;
+                if let Some(id) = &p.aim {
+                    self.sessions.keep_chat_size(id, p.grow);
+                }
+            }
             (None, Some(c)) if ui.input.pressed && near != Vec2::ZERO => {
                 let held = fit(p.grow);
                 let list = if !p.expanded { -tab_row } else if p.grow.y == 0.0 || p.card() { p.list_h.max(least.y) } else { held.y };

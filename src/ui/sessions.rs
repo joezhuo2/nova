@@ -7,6 +7,7 @@ use accesskit::Role;
 use glam::Vec2;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use serde_json::{Value, json};
 use std::time::SystemTime;
 use winit::keyboard::NamedKey;
 
@@ -19,6 +20,7 @@ const DELETE: &str = "\u{E74D}";
 const MESSAGE: &str = "\u{E724}";
 // past this many subagents under one session the older ones fold into a "+N more" row
 const SUBS: usize = 4;
+const CHAT_SIZES: usize = 100;
 
 pub struct Sessions {
     pub open: bool,
@@ -48,6 +50,7 @@ pub struct Sessions {
     kept: Vec<Hit>,
     found: Option<Arc<Mutex<Found>>>,
     pub find: Option<(String, String)>,
+    cards: Value,
 }
 
 #[derive(Clone, Copy)]
@@ -81,6 +84,26 @@ pub fn rows<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: &[S
         }
     }
     out
+}
+
+fn cards_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPDATA").filter(|_| !cfg!(test)).map(|d| std::path::PathBuf::from(d).join("nova").join("cards.json"))
+}
+
+fn load_cards() -> Value {
+    cards_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
+}
+
+fn save_cards(cards: &Value) {
+    if let Some(f) = cards_file() {
+        _ = f.parent().map(std::fs::create_dir_all);
+        _ = std::fs::write(f, cards.to_string());
+    }
+}
+
+fn pair(v: &Value) -> Option<Vec2> {
+    let a = v.as_array()?;
+    Some(Vec2::new(a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32)).filter(|p| p.is_finite())
 }
 
 fn folder(a: &Agent) -> String {
@@ -145,7 +168,37 @@ impl Sessions {
             kept: Vec::new(),
             found: None,
             find: None,
+            cards: json!({}),
         }
+        .restored(load_cards())
+    }
+
+    fn restored(mut self, cards: Value) -> Self {
+        let v = &cards["sessions"];
+        self.offset = pair(&v["offset"]).unwrap_or_default().max(Vec2::ZERO);
+        self.size = pair(&v["size"]).unwrap_or_default().max(Vec2::ZERO);
+        self.folded = v["folded"].as_bool().unwrap_or_default();
+        self.pinned = v["pinned"].as_bool().unwrap_or_default();
+        self.open = self.pinned && v["open"].as_bool().unwrap_or_default();
+        self.cards = cards;
+        self
+    }
+
+    fn layout(&self) -> Option<Value> {
+        (self.grab.is_none() && self.resize.is_none()).then(|| json!({"offset": [self.offset.x, self.offset.y], "size": [self.size.x, self.size.y], "folded": self.folded, "pinned": self.pinned, "open": self.open && self.pinned}))
+    }
+
+    pub fn chat_size(&self, id: &str) -> Vec2 {
+        self.cards["chats"].as_array().and_then(|l| l.iter().find(|c| c[0] == id)).and_then(|c| pair(&c[1])).unwrap_or_default()
+    }
+
+    pub fn keep_chat_size(&mut self, id: &str, grow: Vec2) {
+        let mut list = self.cards["chats"].as_array().cloned().unwrap_or_default();
+        list.retain(|c| c[0] != id);
+        list.push(json!([id, [grow.x, grow.y]]));
+        let over = list.len().saturating_sub(CHAT_SIZES);
+        self.cards["chats"] = list.split_off(over).into();
+        save_cards(&self.cards);
     }
 
     pub fn searching(&self) -> bool {
@@ -183,6 +236,10 @@ impl Sessions {
             self.asked = asked;
         }
         let e = super::anim::bezier(super::anim::EASE, ui.transition("sessions", self.open, if self.open { super::anim::BASE } else { super::anim::FAST }));
+        if let Some(now) = self.layout().filter(|l| *l != self.cards["sessions"]) {
+            self.cards["sessions"] = now;
+            save_cards(&self.cards);
+        }
         let last = self.rect.take();
         self.pull = Vec2::ZERO;
         if e <= 0.0 {
@@ -591,6 +648,26 @@ mod tests {
     use crate::agents::{AgentEvent, Source};
     use crate::ui::Key;
     use std::time::Duration;
+
+    #[test]
+    fn a_saved_layout_comes_back_and_still_fits_the_window() {
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        (s.offset, s.size, s.folded, s.pinned, s.open) = (Vec2::new(5000.0, 4000.0), Vec2::new(9000.0, 9000.0), false, true, true);
+        let saved = json!({"sessions": s.layout().unwrap()});
+        let mut back = Sessions::new(&mut ui).restored(saved);
+        assert!(back.open && back.pinned && back.size.x == 9000.0);
+        ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
+        back.build(&mut ui, &Store::default(), &[], "Ctrl+P");
+        let r = back.rect.unwrap();
+        assert!(r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= 1280.0 && r.y + r.h <= 800.0, "{r:?}");
+        let bad = Sessions::new(&mut ui).restored(json!({"sessions": {"offset": "x", "size": [1], "pinned": 3}}));
+        assert!(bad.offset == Vec2::ZERO && bad.size == Vec2::ZERO && !bad.pinned && !bad.open);
+        back.keep_chat_size("a", Vec2::new(40.0, -20.0));
+        back.keep_chat_size("a", Vec2::new(80.0, 10.0));
+        assert_eq!((back.chat_size("a"), back.chat_size("b")), (Vec2::new(80.0, 10.0), Vec2::ZERO));
+        assert_eq!(back.cards["chats"].as_array().map(Vec::len), Some(1));
+    }
 
     #[test]
     fn the_list_filters_and_sorts_root_sessions() {
