@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/joezhuo2/nova/releases/latest"><img src="https://img.shields.io/github/v/release/joezhuo2/nova?logo=github&color=orange" alt="release"></a>
   <a href="https://github.com/joezhuo2/nova/releases"><img src="https://img.shields.io/github/downloads/joezhuo2/nova/total?logo=github&color=blue" alt="downloads"></a>
-  <img src="https://img.shields.io/badge/platform-Windows-lightgrey" alt="platform: Windows">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="platform: Windows, macOS, Linux">
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-wgpu-DEA584?logo=rust&logoColor=white" alt="Rust, wgpu"></a>
 </p>
 
@@ -21,7 +21,7 @@
   <a href="#project-layout">Layout</a>
 </p>
 
-> Nova is a native Windows app for working with Claude Code, built to replace
+> Nova is a native app for working with Claude Code, built to replace
 > the desktop app and the terminal with something easier to navigate and more
 > quality-of-life features. Every agent is a strand of light leaving an orange
 > nucleus: launch agents, watch them work, answer permission requests and
@@ -57,8 +57,35 @@ Get the latest installer from
 > running. Click the tray icon to bring it back, or right-click it and pick
 > Quit. Nova tells you this once, the first time you close it.
 
-> [!NOTE]
-> Nova is Windows only for now. The OS-specific code sits behind one module.
+### macOS and Linux
+
+Releases also carry `nova-VERSION-macos-arm64.tar.gz` and
+`nova-VERSION-linux-x64.tar.gz`: unpack one and run `./nova`. They are plain
+binaries with no `.app` bundle, package or signature; on macOS, clear the
+download quarantine first with `xattr -d com.apple.quarantine nova`.
+
+What is different there:
+
+- No tray, splash or global show hotkey. Closing the window quits Nova (it
+  asks first while agents are working), and Settings has no **Launch at
+  login**.
+- Settings live in `~/Library/Application Support/nova` on macOS and in
+  `$XDG_CONFIG_HOME/nova` (else `~/.config/nova`) on Linux. A second launch
+  hands over to the Nova already running.
+- Notifications come from `osascript` (macOS) or `notify-send` (Linux) and have
+  no Allow or Deny buttons.
+- API keys are kept in the Keychain through `security` (macOS), or in the
+  system keyring through `secret-tool` after `zenity` asks for them (Linux).
+- Deleting a session, skill or memory file moves it to the Trash through Finder
+  (macOS) or `gio trash` (Linux); without them the delete fails and the file
+  stays.
+- The terminal tab runs your `$SHELL` in a pseudo-terminal. Dictation is
+  Windows only.
+- Updates are found as on Windows; installing one opens its release page.
+- Shortcuts use Ctrl on macOS too.
+- Children of Nova end when it quits, not when it crashes or is killed.
+- On Linux, Nova needs these libraries and tools:
+  `sudo apt install libxkbcommon-x11-0 libwayland-client0 libxcursor1 libxi6 mesa-vulkan-drivers xdg-utils libnotify-bin libsecret-tools zenity libglib2.0-bin`.
 
 ## What you see
 
@@ -618,7 +645,9 @@ cd nova
 cargo build --release
 ```
 
-The binary is `target/release/nova.exe`.
+The binary is `target/release/nova.exe`, or `target/release/nova` on macOS and
+Linux. On Linux the build needs a C toolchain (`sudo apt install
+build-essential`); no other development packages.
 
 ## Command line
 

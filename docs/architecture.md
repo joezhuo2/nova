@@ -7,7 +7,7 @@ src/
   agents/    agent model, CLI driver, transcript watcher, usage   (no GPU, unit-tested)
   scene/     camera, strand simulation, stars, nucleus, picking
   ui/        glass panels, text, text input, lists, popups, bar, prompt bar, hover card
-  platform.rs  tray, toasts, taskbar flash, job object, console    (Windows only for now)
+  platform/  tray, single instance, taskbar flash, child cleanup, OS settings; windows.rs and unix.rs behind one surface
   config.rs  defaults and recent folders in config.toml, scratch directories
   main.rs    winit event loop, app state, agent launch, frame pacing
 ```
@@ -26,7 +26,8 @@ src/
 | Folder dialog | `rfd` |
 | Clipboard | `arboard` (text only) |
 | Settings file | `toml` |
-| Tray, toasts, taskbar flash, job object | `windows-sys` (Shell_NotifyIcon, FlashWindowEx, job objects) |
+| Tray, toasts, taskbar flash, job object (Windows) | `windows-sys` (Shell_NotifyIcon, FlashWindowEx, job objects), `windows` (WinRT toasts, SAPI dictation) |
+| Terminal tab, process group, time zone (macOS, Linux) | `libc` (openpty, setpgid, localtime_r) |
 | Accessibility | `accesskit`, `accesskit_winit` |
 | Icons | Segoe Fluent Icons (Windows 11 system font), or Segoe MDL2 Assets where it is missing (Windows 10), through the text renderer; Phosphor once other platforms are built |
 
@@ -43,7 +44,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
        --permission-mode <auto|manual|acceptEdits|plan> --permission-prompts host --permission-prompt-tool stdio
 ```
 
-These flags exist in the installed CLI (2.1.337). Stdin stays open so further messages go to the same session. Stdout is read line by line into `AgentEvent`s. Permission requests arrive on stdout and are answered on stdin; message shapes are in [spikes/1-stream-json.md](spikes/1-stream-json.md). All children sit in one Windows job object so none outlives Nova.
+These flags exist in the installed CLI (2.1.337). Stdin stays open so further messages go to the same session. Stdout is read line by line into `AgentEvent`s. Permission requests arrive on stdout and are answered on stdin; message shapes are in [spikes/1-stream-json.md](spikes/1-stream-json.md). On Windows all children sit in one job object so none outlives Nova; on macOS and Linux Nova leads its own process group and signals it on exit.
 
 **Subagents.** Stream messages from a subagent carry the parent's tool-use id; the parent's Agent tool call gives the description, type and model. On disk they are `~/.claude/projects/<slug>/<session>/subagents/agent-<id>.jsonl` with a `.meta.json` holding `agentType`, `description`, `toolUseId` and `spawnDepth` (seen on this machine).
 
@@ -101,7 +102,8 @@ As built in M5:
 As built in M6:
 
 - Window: undecorated `winit` window with the native shadow and DWM rounded corners. `Shell::chrome` draws minimise, maximise and close at the top right; a press in the top 32 px drags the window (`drag_window`, so Aero snap works) and a double press maximises; within 6 px of an edge the cursor changes and a press resizes (`drag_resize_window`). Close hides to the tray; Ctrl+Q or the tray menu quits, asking first when agents are busy.
-- `platform.rs` (Windows only): the tray icon is a hidden window on the winit thread (winit's message loop dispatches it) with `Shell_NotifyIconW`; left click shows Nova, right click opens Show Nova / Quit, and it is re-added on `TaskbarCreated`. Toasts are tray balloons (Windows 11 shows them as toasts); clicking one opens the aimed prompt bar on that agent. No AUMID or COM activator, so a toast click does nothing once Nova has quit. `FlashWindowEx` flashes the taskbar button. At start Nova puts itself in a job object with `KILL_ON_JOB_CLOSE`, so every `claude` child and its own children end with Nova, even on a crash or a forced kill.
+- `platform/windows.rs`: the tray icon is a hidden window on the winit thread (winit's message loop dispatches it) with `Shell_NotifyIconW`; left click shows Nova, right click opens Show Nova / Quit, and it is re-added on `TaskbarCreated`. Toasts are tray balloons (Windows 11 shows them as toasts); clicking one opens the aimed prompt bar on that agent. No AUMID or COM activator, so a toast click does nothing once Nova has quit. `FlashWindowEx` flashes the taskbar button. At start Nova puts itself in a job object with `KILL_ON_JOB_CLOSE`, so every `claude` child and its own children end with Nova, even on a crash or a forced kill.
+- `platform/unix.rs` (macOS and Linux) has the same functions, so callers have no OS branches. There is no tray, splash or global hotkey: `Tray::new` only keeps the event sink and returns `None`, so closing the window quits and `--hidden` still shows it. A second launch connects to `nova.sock` in the settings folder (`~/Library/Application Support/nova` on macOS, `$XDG_CONFIG_HOME/nova` or `~/.config/nova` on Linux), hands over its request and exits. Nova calls `setpgid(0, 0)` at start and sends SIGTERM to its group at exit, so its children end with it; a crash or SIGKILL leaves them running. Notifications go through `osascript` or `notify-send` with no buttons, API keys through `security` (Keychain) or `secret-tool` (libsecret), deletes through Finder or `gio trash`, and links through `open` or `xdg-open`. The terminal tab is a PTY from `openpty` running `$SHELL`. Dictation is Windows only. The updater opens the release page instead of running an installer.
 - Alerts: `main.rs` remembers each agent's last status; a new permission request, or a root agent going from working to waiting, done or error, raises a toast and a flash when Nova is not focused. `alert_permission` and `alert_finished` in `config.toml` turn each kind off.
 - Settings file: `config.toml` also holds `window = [x, y, w, h]` (physical pixels of the last normal size) and `maximized`, saved when the window hides or Nova quits. A saved position on a monitor that is gone is ignored.
 - Accessibility: widgets call `Ui::describe(key, role, label, rect)`; `main.rs` turns the list into one AccessKit tree per frame (only while a screen reader is active, through `accesskit_winit`). Nodes: window controls, bar pickers and usage, menu items, the prompt input with its text, Allow and Deny, and one button per strand. A Click action replays a pointer click at the node's centre through the script queue.
