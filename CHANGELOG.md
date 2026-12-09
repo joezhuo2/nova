@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.4] - 2026-12-08
+
+- SSH and WSL: Settings > New agents > Remotes keeps a list of other machines, and the bar's folder menu starts agents on them. The chat, git, the Diff, Terminal and Files tabs all run on that machine. A host key or a password is asked for in a card, and a password is kept in memory only.
+- A Setup card installs the Claude CLI, signs in and updates it, with no terminal. It opens on start when the CLI is missing or signed out, and from the bar's `⋯` menu.
+- A Memory card, in the bar's `⋯` menu or with `/memory`, lists every `CLAUDE.md`, rule and auto memory note the CLI loads, and edits, creates and deletes them.
+- A Connectors card, in the bar's `⋯` menu, lists every MCP server and claude.ai connector with its state. It switches them on or off, signs in with no console window, and adds servers by hand, from a short list or from the public MCP registry.
+- A file clicked in the Files tab opens beside the list with syntax colours and line numbers, and can be edited. `Ctrl+S` saves with the file's own line endings and asks before overwriting a file that changed on disk.
+- Scheduled prompts: `/schedule every 30m PROMPT` or `/schedule daily 09:00 PROMPT` starts a new agent on a timer. A clock on the bar lists them.
+- Claude in Chrome: a switch under Settings > New agents, one in each chat's `⋯` menu, and `Alt+B`. A browser permission shows the site with Allow once, Always allow this site and Deny.
+- The bar has a `⋯` menu. Claude settings and Background tasks moved into it.
+- A session's subagents show indented under it in the session list, with their state and run time. Click one to open its chat.
+- Shift with the arrow keys, Home and End extends a selection in message text, by words with Ctrl.
+- An open chat keeps one size on every tab.
+- Many open chats stay smooth. Message heights are remembered, and the search for a chat's transcript no longer runs on the drawing thread, which caused a stutter every few seconds.
+- Fixed: keys still held when Nova gains focus are ignored, so the show hotkey's letter no longer lands in the message box.
+- Fixed: a slash command typed in full runs when you press Enter, even when a longer command starts the same way.
+
 ## [0.3.3] - 2026-12-08
 
 - Permission cards have Always allow. It allows the request and saves the rule Claude suggests, so the same kind of request is not asked again.
