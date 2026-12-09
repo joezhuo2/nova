@@ -6,6 +6,7 @@ pub mod dirs;
 pub mod driver;
 pub mod export;
 pub mod git;
+pub mod mcp;
 pub mod parse;
 pub mod settings;
 pub mod skills;

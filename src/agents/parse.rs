@@ -135,8 +135,22 @@ pub fn load_usage(v: &Value) -> Option<Usage> {
 
 /// Slash commands with their descriptions, from the answer to an `initialize` control request.
 pub fn commands(line: &Value) -> Option<Vec<(String, String)>> {
-    let list = line["response"]["response"]["commands"].as_array().filter(|_| line["type"] == "control_response")?;
-    let named = list.iter().filter_map(|c| Some((c["name"].as_str()?.to_string(), c["description"].as_str().unwrap_or_default().lines().next().unwrap_or_default().trim().to_string())));
+    let list = match line["type"].as_str() {
+        Some("control_response") => line["response"]["response"]["commands"].as_array(),
+        Some("system") if line["subtype"] == "commands_changed" => line["commands"].as_array(),
+        _ => None,
+    }?;
+    let named = list.iter().filter_map(|c| {
+        let name = c["name"].as_str().filter(|n| n.len() <= 120 && !n.contains(char::is_control))?;
+        let about = c["description"].as_str().unwrap_or_default().lines().next().unwrap_or_default().trim();
+        // MCP prompts come as `server:prompt (MCP)` and run under that exact name
+        let about = match name.strip_suffix(" (MCP)").and_then(|n| n.rsplit_once(':')) {
+            Some((server, _)) if about.is_empty() => server.to_string(),
+            Some((server, _)) => format!("{server} · {}", super::mcp::clean(about, 200)),
+            None => about.to_string(),
+        };
+        Some((name.to_string(), about))
+    });
     Some(named.collect())
 }
 
@@ -504,6 +518,17 @@ mod tests {
         let list = commands(&line).unwrap();
         assert_eq!(list, [("clear".to_string(), "Clear the chat".to_string()), ("superpowers:brainstorming".to_string(), String::new())]);
         assert!(commands(&json!({"type": "system", "subtype": "init"})).is_none());
+    }
+
+    #[test]
+    fn mcp_prompts_from_commands_changed_keep_their_name_and_show_their_server() {
+        let line = json!({"type": "system", "subtype": "commands_changed", "commands": [
+            {"name": "tiny:greet (MCP)", "description": "Write a greeting\u{7}", "argumentHint": ""},
+            {"name": "plugin:x:db:plain (MCP)"},
+            {"name": "evil\nname"}
+        ]});
+        let list = commands(&line).unwrap();
+        assert_eq!(list, [("tiny:greet (MCP)".to_string(), "tiny · Write a greeting".to_string()), ("plugin:x:db:plain (MCP)".to_string(), "plugin:x:db".to_string())]);
     }
 
     #[test]

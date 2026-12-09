@@ -1624,7 +1624,10 @@ impl State {
         let action = self.shell.build(&mut self.ui, view);
         self.act(action);
         if let Some(folder) = self.shell.want.take() {
-            self.probe(folder);
+            match self.shell.repos.demo.is_some() {
+                true => self.learn_commands(folder, agents::demo::commands()),
+                false => self.probe(folder),
+            }
         }
         let show = self.shell.config.key("show");
         if show != self.show_key {

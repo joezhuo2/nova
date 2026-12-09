@@ -85,7 +85,9 @@ Get the latest installer from
 
 - Click the nucleus or start typing to open the prompt bar, then press Enter
   to launch. Press `/` to open it with the slash menu: skills, plugins and
-  built-in commands, each with its description.
+  built-in commands, each with its description. Prompts from MCP servers show
+  as `/server:prompt (MCP)` with the server's name once a chat in that folder
+  has connected its servers; type arguments after the name and send.
 - The bottom bar sets folder, model, effort and permission mode (Auto, Manual,
   Accept Edits or Plan). `Alt+F`, `Alt+M`, `Alt+E` and `Alt+P` cycle them.
   While the chat of a running agent is open, the last three change that agent.
@@ -337,6 +339,17 @@ Get the latest installer from
   list (Slack, Notion, Linear, Sentry; GitHub links to its token guide; Gmail,
   Google Drive and Google Calendar open claude.ai, where they are turned on),
   or search the public MCP registry and add a remote server from it.
+  Click a server (or press Right) to unfold its tools, each with a switch:
+  off adds a deny rule `mcp__<server>__<tool>` to your user
+  `~/.claude/settings.json`, on removes it, and **All off** / **All on** does
+  the whole server with `mcp__<server>__*`. A tool denied in the project or
+  local settings shows locked with the rule that turns it off. New chats follow
+  the switches; restart a running chat. The tool list comes from starting the
+  servers once in a hidden `claude` (no tokens, no saved session).
+  **Server logs** under the tools shows the newest lines the CLI wrote for that
+  server in this folder (`%LOCALAPPDATA%\claude-cli-nodejs\Cache\<folder>\mcp-logs-<server>\`),
+  refreshed while open, with **Show folder** to open it in Explorer. Switches
+  and logs are off for SSH and WSL folders.
 - **Setup**, also in the bar's `⋯` menu (its line there shows the installed
   CLI version), walks through Install, Sign in and Done. **Install** runs
   Anthropic's installer (`irm https://claude.ai/install.ps1 | iex`) in a

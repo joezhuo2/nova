@@ -276,3 +276,41 @@ pub fn markets() -> Vec<super::skills::Market> {
         super::skills::Market { name: "claude-code-plugins".into(), source: "anthropics/claude-code".into(), plugins: plugins(&[("pr-review-toolkit", "Review agents for comments, tests and types"), ("hookify", "Turns a conversation into hooks")]) },
     ]
 }
+
+pub fn mcp_tools() -> super::mcp::Status {
+    let tools = |t: &[&str]| t.iter().map(|s| s.to_string()).collect();
+    [("claude_ai_Gmail", "connected", tools(&["search_threads", "read_thread", "create_draft"])), ("docs", "connected", tools(&["search", "fetch_page", "list_spaces", "export_pdf"])), ("billing", "failed", Vec::new())]
+        .into_iter()
+        .map(|(s, state, t)| (s.to_string(), (state.to_string(), t)))
+        .collect()
+}
+
+pub fn mcp_rules() -> super::mcp::Rules {
+    super::mcp::Rules { user: vec!["mcp__docs__export_pdf".into()], other: vec![(1, "mcp__docs__fetch_page".into())] }
+}
+
+pub fn mcp_log() -> Vec<(bool, String)> {
+    let lines = [
+        (false, "09:14:02  Starting connection with timeout of 30000ms"),
+        (false, "09:14:03  Server stderr: docs-server 2.1.0 listening on stdio"),
+        (false, "09:14:03  Successfully connected (transport: stdio) in 1180ms"),
+        (false, "09:14:03  Connection established with capabilities: {\"hasTools\":true,\"hasPrompts\":true}"),
+        (false, "09:21:40  Calling MCP tool: search"),
+        (false, "09:21:41  Tool search completed successfully in 812ms"),
+        (true, "09:30:12  Tool fetch_page failed: page not found"),
+        (false, "09:42:55  Closing MCP server stdin"),
+    ];
+    lines.iter().map(|(e, l)| (*e, l.to_string())).collect()
+}
+
+pub fn commands() -> Vec<(String, String)> {
+    let line = serde_json::json!({"type": "system", "subtype": "commands_changed", "commands": [
+        {"name": "compact", "description": "Clear the chat but keep a summary in context"},
+        {"name": "init", "description": "Write a CLAUDE.md for this folder"},
+        {"name": "review", "description": "Review a pull request"},
+        {"name": "security-review", "description": "Review the pending changes for security issues"},
+        {"name": "docs:summarize (MCP)", "description": "Summarize a page from the docs space"},
+        {"name": "docs:release-notes (MCP)", "description": "Draft release notes from merged pages"}
+    ]});
+    super::parse::commands(&line).unwrap_or_default()
+}

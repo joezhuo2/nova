@@ -125,6 +125,10 @@ const FILE_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "MultiEdit", "NotebookEd
 const ENV_FILE_HEAD: &str = "# One KEY=value per line, set for every agent Nova starts\n";
 pub(super) const CHEVRON_UP: &str = "\u{E70E}";
 pub(super) const CHEVRON_DOWN: &str = "\u{E70D}";
+const CHEVRON_RIGHT: &str = "\u{E76C}";
+const CHEVRON_LEFT: &str = "\u{E76B}";
+const LOCK: &str = "\u{E72E}";
+const LOG: &str = "\u{E8A5}";
 const TO_TOP: &str = "\u{E898}";
 const TO_BOTTOM: &str = "\u{E896}";
 const PROMPT_LINES: usize = 6;
@@ -355,6 +359,14 @@ struct Connectors {
     failed: HashMap<String, String>,
     found: Option<Result<Vec<crate::agents::settings::Found>, String>>,
     searching: bool,
+    open: Option<String>,
+    tools: Option<Result<crate::agents::mcp::Status, String>>,
+    looking: bool,
+    rules: crate::agents::mcp::Rules,
+    logs: Option<String>,
+    log: Option<Result<Vec<(bool, String)>, String>>,
+    log_at: f32,
+    log_busy: bool,
 }
 
 struct Review {
@@ -1205,7 +1217,9 @@ impl Shell {
             let mut c = self.connectors.lock().unwrap_or_else(|e| e.into_inner());
             if c.folder != folder || demo {
                 (c.folder, c.servers, c.failed) = (folder.clone(), demo.then(|| Ok(crate::agents::demo::servers())), HashMap::new());
+                (c.tools, c.rules) = (None, Default::default());
             }
+            (c.open, c.logs) = (None, None);
         }
         self.mcp_job(folder, None, |_| Ok(()));
     }
@@ -1328,6 +1342,81 @@ impl Shell {
     fn mcp_cli(&mut self, name: &str, args: Vec<String>, doing: &'static str, said: String, folder: Option<PathBuf>) {
         let here = folder.clone();
         self.mcp_job(folder, Some((name.into(), doing, said)), move |env| crate::agents::slash::cli(&args, here.as_deref(), env).map(drop));
+    }
+
+    fn mcp_open(&mut self, name: Option<String>, folder: Option<PathBuf>) {
+        use crate::agents::{demo, mcp};
+        let (hub, env) = (self.connectors.clone(), self.config.agent_env());
+        let mut c = hub.lock().unwrap_or_else(|e| e.into_inner());
+        c.open = name;
+        if c.open.is_none() || c.looking {
+            return;
+        }
+        let user = mcp::config_dir(&env);
+        let far = folder.as_deref().is_some_and(|f| crate::remote::split(f).is_some());
+        match (self.repos.demo.is_some(), c.tools.is_some()) {
+            (true, _) => (c.tools, c.rules) = (Some(Ok(demo::mcp_tools())), demo::mcp_rules()),
+            // shortcut: switches write this computer's settings, which a remote claude does not read; go through crate::remote when someone needs it
+            (false, _) if far => c.tools = Some(Err("tool switches work for folders on this computer only".into())),
+            (false, true) => c.rules = mcp::rules(folder.as_deref(), user.as_deref()),
+            (false, false) => {
+                c.looking = true;
+                let hub = hub.clone();
+                std::thread::spawn(move || {
+                    let rules = mcp::rules(folder.as_deref(), user.as_deref());
+                    let found = mcp::look_up(folder.as_deref(), &env);
+                    let mut c = hub.lock().unwrap_or_else(|e| e.into_inner());
+                    if c.folder == folder {
+                        (c.rules, c.tools) = (rules, Some(found));
+                    }
+                    c.looking = false;
+                });
+            }
+        }
+    }
+
+    fn tool_switch(&mut self, server: &str, known: &[String], tool: Option<&str>, on: bool, folder: Option<&Path>) {
+        use crate::agents::{mcp, settings as cs};
+        if self.repos.demo.is_some() {
+            return (self.notice_ok, self.notice) = (true, Some("The demo changes nothing".into()));
+        }
+        let user = mcp::config_dir(&self.config.agent_env());
+        let Some(path) = cs::path(0, folder, user.as_deref()) else { return };
+        let saved = cs::load(&path).and_then(|mut v| {
+            mcp::switch(&mut v, server, known, tool, on);
+            cs::save(&path, &v).map(|()| cs::entries(&v, 2))
+        });
+        let what = tool.map_or(format!("every {server} tool"), |t| t.to_string());
+        (self.notice_ok, self.notice) = match saved {
+            Ok(deny) => {
+                self.connectors.lock().unwrap_or_else(|e| e.into_inner()).rules.user = deny;
+                (true, Some(format!("Turned {what} {} for new chats; restart a running chat to use it", if on { "on" } else { "off" })))
+            }
+            Err(e) => (false, Some(e)),
+        };
+    }
+
+    fn mcp_log(&mut self, time: f32, server: &str, folder: Option<PathBuf>) {
+        let hub = self.connectors.clone();
+        let mut c = hub.lock().unwrap_or_else(|e| e.into_inner());
+        if c.log_busy || time - c.log_at < 1.0 {
+            return;
+        }
+        c.log_at = time;
+        if self.repos.demo.is_some() {
+            return c.log = Some(Ok(crate::agents::demo::mcp_log()));
+        }
+        c.log_busy = true;
+        let (hub, server) = (hub.clone(), server.to_string());
+        std::thread::spawn(move || {
+            let dir = crate::agents::mcp::log_dir(folder.as_deref(), &server).ok_or("No logs on this computer for this folder".to_string());
+            let got = dir.and_then(|d| crate::agents::mcp::tail(&d, 64 * 1024, 400));
+            let mut c = hub.lock().unwrap_or_else(|e| e.into_inner());
+            if c.logs.as_deref() == Some(server.as_str()) {
+                c.log = Some(got);
+            }
+            c.log_busy = false;
+        });
     }
 
     fn registry_search(&mut self, query: &str) {
@@ -2603,6 +2692,7 @@ impl Shell {
 
     fn connectors_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
         use crate::agents::settings::{self as cs, LEVELS, SCOPES};
+        use crate::agents::mcp::{self, Switch};
         #[derive(Clone, Copy, PartialEq)]
         enum Line {
             Note,
@@ -2614,6 +2704,9 @@ impl Shell {
             Searched,
             Found(usize),
             Url(usize),
+            Tools(usize),
+            Tool(usize),
+            Logs(usize),
         }
         const HEADS: [&str; 2] = ["Add by hand", "Browse"];
         let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
@@ -2625,7 +2718,17 @@ impl Shell {
             let c = self.connectors.lock().unwrap_or_else(|e| e.into_inner());
             (c.servers.clone(), c.busy.clone(), c.failed.clone(), c.found.clone(), c.searching)
         };
+        let (open, tools, looking, rules, logs) = {
+            let c = self.connectors.lock().unwrap_or_else(|e| e.into_inner());
+            (c.open.clone(), c.tools.clone(), c.looking, c.rules.clone(), c.logs.clone())
+        };
         let list: Vec<cs::Server> = servers.as_ref().and_then(|s| s.as_ref().ok()).cloned().unwrap_or_default();
+        if let Some(name) = logs {
+            let state = list.iter().find(|s| s.name == name).map_or(String::new(), |s| s.state.clone());
+            return self.mcp_logs(ui, p, view, focused, &name, &state);
+        }
+        let opened = open.and_then(|o| list.iter().position(|s| s.name == o));
+        let names = opened.map_or(Vec::new(), |n| mcp::tools(tools.as_ref().and_then(|t| t.as_ref().ok()), &rules, &list[n].name));
         let note = match &servers {
             None => Some(("Loading…".to_string(), DIM)),
             Some(Err(e)) => Some((format!("Could not list the servers: {e}"), RED)),
@@ -2644,14 +2747,29 @@ impl Shell {
         let levels = if p.folder.is_some() { LEVELS.len() } else { 1 };
         p.tab = p.tab.min(levels - 1);
         let scope = SCOPES[p.tab];
-        let mut lines: Vec<Line> = note.iter().map(|_| Line::Note).chain((0..list.len()).map(Line::Server)).collect();
+        let mut lines: Vec<Line> = note.iter().map(|_| Line::Note).collect();
+        for n in 0..list.len() {
+            lines.push(Line::Server(n));
+            if opened == Some(n) {
+                lines.push(Line::Tools(n));
+                lines.extend((0..names.len()).map(Line::Tool));
+                lines.push(Line::Logs(n));
+            }
+        }
         lines.extend([Line::Head(0), Line::Hand, Line::Head(1)]);
         lines.extend((0..KNOWN.len()).filter(|&k| !has(k)).map(Line::Known));
         lines.push(Line::Search);
         lines.extend(searched.iter().map(|_| Line::Searched));
         lines.extend((0..results.len()).flat_map(|i| [Line::Found(i), Line::Url(i)]));
-        let usable = |l: &Line| matches!(l, Line::Server(_) | Line::Hand | Line::Known(_) | Line::Search | Line::Found(_));
+        let usable = |l: &Line| matches!(l, Line::Server(_) | Line::Hand | Line::Known(_) | Line::Search | Line::Found(_) | Line::Tools(_) | Line::Tool(_) | Line::Logs(_));
         let keyed = focused && p.adding.is_none();
+        if let Some(Line::Server(n)) = p.row.and_then(|r| lines.get(r)).copied().filter(|_| keyed) {
+            if opened != Some(n) && ui.key(NamedKey::ArrowRight) {
+                self.mcp_open(Some(list[n].name.clone()), p.folder.clone());
+            } else if opened == Some(n) && ui.key(NamedKey::ArrowLeft) {
+                self.mcp_open(None, None);
+            }
+        }
         let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
         if step != 0 {
             let mut i = p.row.filter(|r| *r < lines.len()).map_or(if step > 0 { -1 } else { lines.len() as i32 }, |r| r as i32);
@@ -2741,7 +2859,9 @@ impl Shell {
                         right = c.x;
                         c
                     });
-                    let text = Rect { w: (right - label.x - ui.px(8.0)).max(0.0), ..label };
+                    let fold = ui.px(18.0);
+                    ui.text_in(if opened == Some(n) { CHEVRON_DOWN } else { CHEVRON_RIGHT }, Rect { w: fold, ..label }, ui.px(10.0), DIM, Font::Icon, Some(view));
+                    let text = Rect { x: label.x + fold, w: (right - label.x - fold - ui.px(8.0)).max(0.0), ..label };
                     let place = if s.scope.is_empty() { String::new() } else { format!(" · {}", s.scope) };
                     let (said, tone) = match (doing, failed.get(&s.name)) {
                         (Some(d), _) => (d.to_string(), DIM),
@@ -2761,6 +2881,12 @@ impl Shell {
                     }
                     ui.hint(Rect { w: (right - shown.x).max(0.0), ..shown }, &format!("{}: {said}", s.target));
                     ui.describe(asked.clone(), Role::Label, format!("{}, {said}", s.name), shown);
+                    let fold_zone = Rect { w: (right - shown.x).max(0.0), ..shown };
+                    let unfold = if opened == Some(n) { format!("Hide the tools and logs of {}", s.name) } else { format!("Show the tools and logs of {}", s.name) };
+                    ui.describe(format!("mcp-open:{}", s.name), Role::Button, unfold, fold_zone);
+                    if ui.clicked(fold_zone) {
+                        self.mcp_open((opened != Some(n)).then(|| s.name.clone()), p.folder.clone());
+                    }
                     if let Some(c) = chip {
                         let (tip, label) = if google { ("Gmail, Google Drive and Google Calendar are turned on at claude.ai", format!("Open claude.ai to connect {}", s.name)) } else { ("Opens your browser to sign in; no console window", format!("Sign in to {}", s.name)) };
                         ui.hint(c, tip);
@@ -2933,12 +3059,151 @@ impl Shell {
                     ui.text_in(&fitted, Rect { y: r.y - ui.px(8.0), ..nested }, small, DIM, Font::Mono, Some(view));
                     ui.describe(format!("mcp-url:{n}"), Role::Label, said, shown);
                 }
+                Line::Tools(n) => {
+                    let s = &list[n];
+                    let nested = Rect { x: label.x + ui.px(18.0), w: label.w - ui.px(18.0), ..label };
+                    let states: Vec<Switch> = names.iter().map(|t| mcp::state(&rules, &s.name, t)).collect();
+                    let any_on = states.contains(&Switch::On);
+                    let free = states.iter().any(|st| !matches!(st, Switch::Locked(_)));
+                    let chip = free.then(|| word_chip(ui, if any_on { "All off" } else { "All on" }, label.x + label.w, r, view));
+                    let reported = tools.as_ref().and_then(|t| t.as_ref().ok()).and_then(|t| t.get(&mcp::key(&s.name)));
+                    let (said, tone) = match &tools {
+                        _ if looking && names.is_empty() => ("Looking up tools: this starts the servers once and uses no tokens".to_string(), DIM),
+                        Some(Err(e)) if names.is_empty() => (format!("Could not look up the tools: {e}"), RED),
+                        _ if names.is_empty() => (reported.map_or("This server reported no tools".to_string(), |r| format!("No tools: the server is {}", r.0)), DIM),
+                        _ => (format!("{} · new chats follow these, restart a running one", inspect::plural(names.len(), "tool")), DIM),
+                    };
+                    let room = Rect { w: (chip.map_or(label.x + label.w, |c| c.x) - nested.x - ui.px(8.0)).max(0.0), ..nested };
+                    let fitted = ui.fit(&said, small, Font::Text, room.w);
+                    ui.text_in(&fitted, room, small, tone, Font::Text, Some(view));
+                    ui.hint(room, &format!("{said}. Off adds a deny rule to your user settings.json"));
+                    ui.describe(format!("mcp-tools:{}", s.name), Role::Label, said, room);
+                    if let Some(c) = chip {
+                        let tip = if any_on { format!("Adds mcp__{}__* to the deny list in your user settings", mcp::key(&s.name)) } else { format!("Removes the deny rules for {} from your user settings", s.name) };
+                        ui.hint(c, &tip);
+                        ui.describe(format!("mcp-all:{}", s.name), Role::Button, format!("Turn every {} tool {}", s.name, if any_on { "off" } else { "on" }), c);
+                        if ui.clicked(c) || picked {
+                            self.tool_switch(&s.name, &names, None, !any_on, p.folder.as_deref());
+                        }
+                    }
+                }
+                Line::Tool(k) => {
+                    let Some(s) = opened.map(|n| &list[n]) else { continue };
+                    let t = &names[k];
+                    let st = mcp::state(&rules, &s.name, t);
+                    let (tw, th) = (ui.px(30.0), ui.px(16.0));
+                    let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+                    let nested = Rect { x: label.x + ui.px(18.0), w: (track.x - label.x - ui.px(28.0)).max(0.0), ..label };
+                    let name = ui.fit(t, small, Font::Mono, nested.w * 0.6);
+                    let nw = ui.text_in(&name, nested, small, if st == Switch::On { TEXT } else { DIM }, Font::Mono, Some(view)) + ui.px(10.0);
+                    let rule = format!("mcp__{}__{t}", mcp::key(&s.name));
+                    ui.hint(Rect { w: nw, ..nested }.intersect(&view), &rule);
+                    if let Switch::Locked(why) = &st {
+                        let rest = ui.fit(why, small, Font::Text, (nested.w - nw).max(0.0));
+                        ui.text_in(&rest, Rect { x: nested.x + nw, w: (nested.w - nw).max(0.0), ..nested }, small, super::AMBER, Font::Text, Some(view));
+                        let w = ui.measure(LOCK, small, Font::Icon);
+                        ui.text_in(LOCK, Rect { x: track.x + (track.w - w) * 0.5, w, ..label }, small, DIM, Font::Icon, Some(view));
+                    } else if track.intersect(&view) == track {
+                        ui.switch(&format!("switch:mcp-tool:{rule}"), track, st == Switch::On, super::KEY);
+                    }
+                    let zone = Rect::new(track.x - ui.px(4.0), r.y, track.w + ui.px(8.0), row).intersect(&view);
+                    let tip = match &st {
+                        Switch::Locked(why) => format!("{why}: change it there"),
+                        Switch::On => format!("Turn it off for new chats: adds {rule} to the deny list in your user settings"),
+                        Switch::Off => "Turn it on for new chats: removes its deny rule from your user settings".to_string(),
+                    };
+                    ui.hint(zone, &tip);
+                    let locked = if let Switch::Locked(why) = &st { format!(", locked: {why}") } else { String::new() };
+                    ui.describe(format!("mcp-tool:{t}"), Role::CheckBox, format!("{t} tool of {}{locked}", s.name), zone);
+                    let node = ui.access.len() - 1;
+                    ui.access[node].value = Some(if st == Switch::On { "on" } else { "off" }.into());
+                    if ui.clicked(zone) || picked {
+                        match &st {
+                            Switch::Locked(why) => (self.notice_ok, self.notice) = (false, Some(format!("{why}, so it stays off here"))),
+                            _ => self.tool_switch(&s.name, &names, Some(t), st != Switch::On, p.folder.as_deref()),
+                        }
+                    }
+                }
+                Line::Logs(n) => {
+                    let s = &list[n];
+                    let nested = Rect { x: label.x + ui.px(18.0), w: label.w - ui.px(18.0), ..label };
+                    ui.text_in(LOG, nested, small, DIM, Font::Icon, Some(view));
+                    let text = Rect { x: nested.x + ui.px(22.0), w: (nested.w - ui.px(22.0)).max(0.0), ..nested };
+                    let nw = ui.text_in("Server logs", text, size, TEXT, Font::Text, Some(view)) + ui.px(10.0);
+                    let rest = ui.fit("The newest lines the CLI wrote for this server", small, Font::Text, (text.w - nw).max(0.0));
+                    ui.text_in(&rest, Rect { x: text.x + nw, w: (text.w - nw).max(0.0), ..text }, small, DIM, Font::Text, Some(view));
+                    ui.hint(shown, "Opens the newest log of this server in this folder");
+                    ui.describe(format!("mcp-logs:{}", s.name), Role::Button, format!("Show the logs of {}", s.name), shown);
+                    if ui.clicked(shown) || picked {
+                        let mut c = self.connectors.lock().unwrap_or_else(|e| e.into_inner());
+                        (c.logs, c.log, c.log_at) = (Some(s.name.clone()), None, f32::MIN);
+                        p.tree_scroll = Scroll::default();
+                    }
+                }
             }
             if focused && p.row == Some(i) {
                 ui.ring(shown, ui.px(7.0));
             }
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
+    }
+
+    fn mcp_logs(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool, name: &str, state: &str) {
+        let (size, small, row, line) = (ui.px(13.0), ui.px(12.0), ui.px(32.0), ui.px(18.0));
+        self.mcp_log(ui.time, name, p.folder.clone());
+        let log = self.connectors.lock().unwrap_or_else(|e| e.into_inner()).log.clone();
+        let head = Rect { h: row, ..view };
+        let back = Rect::new(head.x, head.y + ui.px(4.0), ui.px(26.0), row - ui.px(8.0));
+        ui.button(back);
+        let w = ui.measure(CHEVRON_LEFT, small, Font::Icon);
+        ui.text_in(CHEVRON_LEFT, Rect { x: back.x + (back.w - w) * 0.5, ..back }, small, TEXT, Font::Icon, None);
+        ui.hint(ui.reach(back), "Back to the servers · Esc");
+        ui.describe("mcp-logs-back", Role::Button, "Back to the servers", ui.reach(back));
+        let chip = word_chip(ui, "Show folder", head.x + head.w, head, view);
+        let title = Rect { x: back.x + back.w + ui.px(8.0), w: (chip.x - back.x - back.w - ui.px(16.0)).max(0.0), ..head };
+        let named = ui.fit(&format!("{name} logs"), size, Font::Text, title.w * 0.6);
+        let tw = ui.text_in(&named, title, size, TEXT, Font::Text, None) + ui.px(10.0);
+        let sub = if state.is_empty() { "newest first, times in UTC".to_string() } else { format!("{state} · newest first, times in UTC") };
+        let subbed = ui.fit(&sub, small, Font::Text, (title.w - tw).max(0.0));
+        ui.text_in(&subbed, Rect { x: title.x + tw, w: (title.w - tw).max(0.0), ..title }, small, DIM, Font::Text, None);
+        ui.describe("mcp-logs-title", Role::Heading, format!("{name} logs, {sub}"), title);
+        let dir = crate::agents::mcp::log_dir(p.folder.as_deref(), name);
+        ui.hint(chip, &dir.as_ref().map_or("The CLI's cache folder was not found".to_string(), |d| format!("Opens {}", d.display())));
+        ui.describe("mcp-logs-folder", Role::Button, "Show the log folder in Explorer", chip);
+        if ui.clicked(chip) {
+            match dir.filter(|d| d.is_dir()) {
+                _ if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some("The demo opens nothing".into())),
+                Some(d) => _ = std::process::Command::new("explorer").arg(d).spawn(),
+                None => (self.notice_ok, self.notice) = (false, Some("No log folder yet: the server has not started in this folder".into())),
+            }
+        }
+        if ui.clicked(ui.reach(back)) || (focused && ui.key(NamedKey::Escape)) {
+            self.connectors.lock().unwrap_or_else(|e| e.into_inner()).logs = None;
+        }
+        let body = Rect { y: view.y + row + ui.px(4.0), h: (view.h - row - ui.px(4.0)).max(0.0), ..view };
+        ui.fill(body, ui.px(7.0), [0.0, 0.0, 0.0, 0.18]);
+        let inner = Rect::new(body.x + ui.px(8.0), body.y + ui.px(6.0), body.w - ui.px(16.0), (body.h - ui.px(12.0)).max(0.0));
+        let lines: Vec<(bool, String)> = match &log {
+            None => vec![(false, "Reading…".into())],
+            Some(Err(e)) => std::iter::once((false, e.clone())).chain((!state.is_empty()).then(|| (state.starts_with("failed"), format!("Status from claude mcp list: {state}")))).collect(),
+            Some(Ok(l)) if l.is_empty() => vec![(false, "The log is empty".into())],
+            Some(Ok(l)) => l.iter().rev().cloned().collect(),
+        };
+        let y0 = ui.scroll_top(&mut p.tree_scroll, inner, lines.len() as f32 * line);
+        for (i, (bad, text)) in lines.iter().enumerate() {
+            let r = Rect::new(inner.x, y0 + i as f32 * line, inner.w, line);
+            let shown = r.intersect(&inner);
+            if shown.h < 1.0 {
+                continue;
+            }
+            let fitted = ui.fit(text, small, Font::Mono, r.w);
+            ui.text_in(&fitted, r, small, if *bad { RED } else { TEXT }, Font::Mono, Some(inner));
+            if fitted != *text {
+                ui.hint(shown, text);
+            }
+            ui.describe(format!("mcp-log:{i}"), if *bad { Role::Alert } else { Role::Label }, text.clone(), shown);
+        }
+        ui.scroll_cue(p.tree_scroll.pos, p.tree_scroll.content, inner);
     }
 
     /// The card header's ⋯ menu: git, fix CI, terminal, Claude settings, remote control, Claude in Chrome and export, each with its hotkey where it has one.
