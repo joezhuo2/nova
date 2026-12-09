@@ -7398,7 +7398,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let value = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).and_then(|a| a.value.clone()).unwrap_or_else(|| panic!("{key} is not on screen"));
-        assert_eq!([value(&ui, "provider:antigravity"), value(&ui, "provider:codex"), value(&ui, "provider:qwen")], ["on", "off", "not installed"]);
+        assert_eq!([value(&ui, "provider:antigravity"), value(&ui, "provider:codex"), value(&ui, "provider:qwen"), value(&ui, "provider:grok")], ["on", "off", "not installed", "not installed"]);
         assert!(matches!(click(&mut ui, &mut shell, "provider:antigravity"), Some(Action::Provider("antigravity"))));
     }
 

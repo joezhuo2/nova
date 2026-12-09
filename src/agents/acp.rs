@@ -17,7 +17,7 @@ pub struct Provider {
     pub login: &'static [&'static str],
 }
 
-pub const PROVIDERS: [Provider; 7] = [
+pub const PROVIDERS: [Provider; 8] = [
     Provider { id: "codex", name: "Codex", cmd: "codex", args: &["app-server"], list: &["debug", "models"], install: "npm install -g @openai/codex", login: &["login"] },
     Provider { id: "opencode", name: "opencode", cmd: "opencode", args: &["acp"], list: &["models"], install: "npm install -g opencode-ai", login: &["auth", "login"] },
     Provider { id: "kiro", name: "Kiro", cmd: "kiro-cli", args: &["acp"], list: &["chat", "--list-models", "--format", "json"], install: "https://kiro.dev/cli/", login: &["login"] },
@@ -25,6 +25,7 @@ pub const PROVIDERS: [Provider; 7] = [
     Provider { id: "gemini", name: "Gemini", cmd: "gemini", args: &["--acp"], list: &["--list-models"], install: "npm install -g @google/gemini-cli", login: &[] },
     Provider { id: "qwen", name: "Qwen", cmd: "qwen", args: &["--acp"], list: &[], install: "npm install -g @qwen-code/qwen-code", login: &[] },
     Provider { id: "antigravity", name: "Antigravity", cmd: "agy", args: &["acp"], list: &["models"], install: "irm https://antigravity.google/cli/install.ps1 | iex", login: &["acp", "--login"] },
+    Provider { id: "grok", name: "Grok", cmd: "grok", args: &["agent", "stdio"], list: &["models"], install: "irm https://x.ai/cli/install.ps1 | iex", login: &["login"] },
 ];
 
 static SESSIONS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
@@ -46,6 +47,7 @@ pub fn find(cmd: &str) -> Option<PathBuf> {
     // these installers add their folder to the user PATH, which a Nova started before the install does not see
     let home = match cmd {
         "agy" => std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"agy\bin\agy.exe")),
+        "grok" => std::env::var_os("USERPROFILE").map(|d| PathBuf::from(d).join(r".grok\bin\grok.exe")),
         _ => None,
     };
     found.or(home.filter(|p| p.is_file()))
@@ -71,6 +73,9 @@ fn listed(out: &str) -> Vec<String> {
     if let Ok(v) = serde_json::from_str::<Value>(out) {
         let shown = v["models"].as_array().into_iter().flatten().filter(|m| m["visibility"] != "hide");
         return shown.filter_map(|m| m["model_id"].as_str().or(m["slug"].as_str()).map(Into::into)).collect();
+    }
+    if let Some((_, rest)) = out.split_once("Available models:") {
+        return rest.lines().filter_map(|l| l.trim().trim_start_matches(['*', '-', ' ']).split_whitespace().next().map(Into::into)).collect();
     }
     let id = |l: &str| match l.split_once(' ') {
         _ if l.contains('\t') => l.split('\t').next().map(Into::into),
@@ -447,7 +452,11 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         }
         self.tools.remove(&id);
         let parts = u["content"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let out: Vec<&str> = parts.iter().filter_map(|c| c["content"]["text"].as_str()).collect();
+        let mut out: Vec<&str> = parts.iter().filter_map(|c| c["content"]["text"].as_str()).collect();
+        if out.is_empty() {
+            // Grok puts a tool's output only in rawOutput
+            out.extend(u["rawOutput"]["Content"]["content"].as_str().or(u["rawOutput"]["output"].as_str()));
+        }
         let mut line = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": out.join("\n"), "is_error": status == "failed"}]}});
         if let Some(d) = parts.iter().find(|c| c["type"] == "diff") {
             line["toolUseResult"] = json!({"filePath": d["path"], "oldText": d["oldText"].as_str().unwrap_or_default(), "newText": d["newText"]});
@@ -608,6 +617,7 @@ mod tests {
         assert_eq!(listed(r#"{"models":[{"model_name":"auto","model_id":"auto"},{"model_id":"claude-opus-5.5"}]}"#), ["auto", "claude-opus-5.5"]);
         assert_eq!(listed("Available Gemini Models:\n\nauto (Auto)\n  Description: x\n\ngemini-2.5-pro (gemini-2.5-pro)\n"), ["auto", "gemini-2.5-pro"]);
         assert_eq!(listed("gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"), ["gemini-4-hydrogen-high", "gemini-4-hydrogen-low"], "agy models");
+        assert_eq!(listed("You are logged in with grok.com.\n\nDefault model: grok-4.7\n\nAvailable models:\n  * grok-4.7 (default)\n    grok-4.6\n"), ["grok-4.7", "grok-4.6"], "grok models");
         assert_eq!(provider("kiro:claude-opus-5.5").map(|(p, m)| (p.name, m)), Some(("Kiro", "claude-opus-5.5")));
         assert!(provider("claude-opus-5-5").is_none());
     }
@@ -688,6 +698,43 @@ mod tests {
         assert_eq!((a.model.as_str(), a.status, a.context_tokens, a.context_window), ("antigravity:gemini-4-hydrogen-low", crate::agents::Status::Waiting, 16090, 1048576));
         assert_eq!(a.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["The files are a.txt"]);
         assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Bash", "Get-ChildItem -Force")]);
+    }
+
+    #[test]
+    fn a_grok_turn_recorded_from_grok_agent_stdio_reads_like_claude() {
+        let lines = Mutex::new(Vec::new());
+        let emit = |_: &str, line: Option<Value>| lines.lock().unwrap().extend(line);
+        let mut s = Session::new(provider("grok:").unwrap().0, "chat", Vec::new(), emit, Path::new("C:/work"), "grok-4.7", "plan", None);
+        let sent = |s: &Session<_, Vec<u8>>| String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>();
+        let heard = |s: &mut Session<_, Vec<u8>>, line: &str| s.agent(&serde_json::from_str(line).unwrap());
+        s.start();
+        s.nova(&json!({"type": "user", "message": {"content": "List the files in this folder"}}));
+        heard(&mut s, r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{},"resume":{},"close":{}},"auth":{}},"authMethods":[{"id":"cached_token","name":"cached_token","description":"Cached token from ~/.grok/auth.json"},{"id":"grok.com","name":"Grok","description":"Sign in with Grok"}]}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"_x.ai/session/setup","params":{"method":"session/new","phase":"auth","sessionId":null}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"01a2","models":{"currentModelId":"grok-4.7","availableModels":[{"modelId":"grok-4.7","name":"Grok 4.7","_meta":{"totalContextTokens":256000}}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"grok-4.7","options":[{"value":"grok-4.7","name":"Grok 4.7"}]},{"id":"reasoning_effort","name":"Reasoning Effort","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"high","name":"High"}]}]}}"#);
+        let out = sent(&s);
+        assert_eq!(out.iter().map(|m| m["method"].as_str().unwrap()).collect::<Vec<_>>(), ["initialize", "session/new", "session/set_config_option", "session/prompt"], "Grok offers no modes, so plan asks for nothing");
+        assert_eq!((out[2]["params"]["configId"].as_str(), out[2]["params"]["value"].as_str()), (Some("model"), Some("grok-4.7")));
+        assert_eq!(lines.lock().unwrap().iter().find(|l| l["type"] == "nova_models").unwrap()["models"], json!(["grok:grok-4.7"]));
+        heard(&mut s, r#"{"jsonrpc":"2.0","id":"skills-reload","result":{"result":{"reloaded":1}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a2","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"The user wants the files"}},"_meta":{"totalTokens":1441}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a2","update":{"sessionUpdate":"tool_call","toolCallId":"call-ead-0","title":"list_dir","rawInput":{"target_directory":"C:\\work"},"_meta":{"x.ai/tool":{"name":"list_dir","kind":"list","read_only":true}}}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"01a2","update":{"sessionUpdate":"pending_interaction","tool_call_id":"call-ead-0","kind":"permission"}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a2","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-ead-0","kind":"other","title":"List `C:\\work`","locations":[{"path":"C:\\work"}],"rawInput":{"variant":"ListDir","target_directory":"C:\\work"}}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a2","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-ead-0","status":"completed","rawOutput":{"type":"ListDir","Content":{"content":"- C:\\work/\n  - a.txt\n  - b.txt","absolute_root_path":"C:\\work"}}}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a2","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"a.txt and b.txt"}}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","_meta":{"sessionId":"01a2","modelId":"grok-4.7","usage":{"inputTokens":57332,"outputTokens":105}}}}"#);
+        assert_eq!(sent(&s).len(), 4, "Grok's own notifications and replies get no answer");
+        let result = lines.lock().unwrap().iter().find(|l| l["message"]["content"][0]["type"] == "tool_result").cloned().unwrap();
+        assert_eq!(result["message"]["content"][0]["content"], "- C:\\work/\n  - a.txt\n  - b.txt", "the output comes from rawOutput");
+        let mut store = crate::agents::Store::default();
+        for line in lines.lock().unwrap().iter() {
+            store.apply_live("chat", line);
+        }
+        let a = store.get("chat").unwrap();
+        assert_eq!((a.model.as_str(), a.status), ("grok:grok-4.7", crate::agents::Status::Waiting));
+        assert_eq!(a.messages.iter().map(|m| (m.text.as_str(), m.thinking)).collect::<Vec<_>>(), [("The user wants the files", true), ("a.txt and b.txt", false)]);
+        assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Tool", "List `C:\\work`")]);
     }
 
     #[test]

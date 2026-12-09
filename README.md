@@ -105,17 +105,18 @@ Get the latest installer from
   Credential Manager) and Bedrock and Vertex profiles. New agents use the
   account you pick. A sign-in button shows on the bar when you are signed out.
 - Settings > Providers turns on Codex, opencode, Kiro, GitHub Copilot, Gemini,
-  Qwen and Antigravity (Google's `agy` CLI, with its effort levels as separate
-  models). Each runs through its own CLI and sign-in, and its models join the
-  model list, where you can rename and reorder them and switch each one on or
-  off. Hold `Shift` on a move button to send a model to the top or the bottom.
+  Qwen, Antigravity (Google's `agy` CLI, with its effort levels as separate
+  models) and Grok (xAI's `grok` CLI). Each runs through its own CLI and
+  sign-in, and its models join the model list, where you can rename and
+  reorder them and switch each one on or off. Hold `Shift` on a move button to send a model to the top or the bottom.
   A provider whose CLI is missing has a Download button, and Settings >
   Accounts has a sign-in row for each provider CLI that is installed.
 
 > [!NOTE]
 > Effort, the usage rings, `/context`, rewind and Remote control work with
 > Claude only, and another provider's chats are not listed again after Nova
-> restarts.
+> restarts. Grok chats have no plan mode, because its CLI offers no modes to
+> other apps.
 
 ### Inspect and talk
 
