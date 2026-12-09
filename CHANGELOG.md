@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.7] - 2026-12-08
+
+- Antigravity and Grok join Settings > Providers. Each has a Download button, a sign-in row under Accounts, and its models in the model list. Grok chats have no plan mode.
+- Usage rings for Codex and Kiro sit beside Claude's when the provider is on. A new setting under Providers shows them side by side or one set at a time, where a click shows the next provider and Shift+click opens the details.
+- Message a subagent: its row in the session list has a send button (or `Shift+Enter`), and a chat message that starts with `@name` goes to that subagent. The main agent passes the text on.
+- Frame rate, under Settings > General, replaces the Adaptive frame rate switch: 15, 30, 60, 120, 240 fps or Adaptive.
+- Strands no longer shake when you zoom in close.
+
 ## [0.3.6] - 2026-12-08
 
 - Windows notifications replace the tray balloons. Each names the chat and says what happened, a permission has Allow and Deny buttons, and a click opens the chat, starting Nova if it was closed.
