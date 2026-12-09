@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 // the message box shows 6 lines, so a longer paste would flood it
@@ -6,6 +7,8 @@ const PASTE_CHARS: usize = 800;
 const PASTE_LINES: usize = 6;
 const LOOK_SECS: f32 = 0.5;
 const PREFIX: &str = "[Pasted text #";
+const KEEP_CHATS: usize = 50;
+const KEEP_BYTES: usize = 100_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Draft {
@@ -18,6 +21,41 @@ impl Draft {
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.images.is_empty()
     }
+}
+
+pub fn kept(id: &str, text: String, pastes: Vec<String>) -> Option<(String, Draft)> {
+    let size = text.len() + pastes.iter().map(String::len).sum::<usize>();
+    (!text.trim().is_empty() && size <= KEEP_BYTES).then(|| (id.into(), Draft { text, pastes, images: Vec::new() }))
+}
+
+pub fn merge(old: &[(String, Draft)], now: Vec<(String, Draft)>) -> Vec<(String, Draft)> {
+    let mut out: Vec<(String, Draft)> = old.iter().filter(|e| now.contains(e)).cloned().collect();
+    let fresh: Vec<_> = now.into_iter().filter(|n| !out.contains(n)).collect();
+    out.extend(fresh);
+    out.split_off(out.len().saturating_sub(KEEP_CHATS))
+}
+
+pub fn read(path: &Path) -> Vec<(String, Draft)> {
+    let Some(Value::Array(items)) = std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()) else { return Vec::new() };
+    let all: Vec<_> = items
+        .iter()
+        .filter_map(|v| {
+            let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+            let pastes = v.get("pastes").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+            kept(&text("id")?, text("text")?, pastes)
+        })
+        .collect();
+    merge(&[], all)
+}
+
+pub fn write(path: &Path, list: &[(String, Draft)]) -> std::io::Result<()> {
+    let body = Value::Array(list.iter().map(|(id, d)| json!({"id": id, "text": d.text, "pastes": d.pastes})).collect());
+    let tmp = path.with_extension("json.tmp");
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&tmp, body.to_string())?;
+    std::fs::rename(&tmp, path)
 }
 
 pub fn token(n: usize, text: &str) -> String {
@@ -150,5 +188,57 @@ mod tests {
         assert_eq!(o.saved(2.0).as_deref(), Some("better\ndraft"));
         drop(o);
         assert!(!path.exists());
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nova-drafts-test-{}-{name}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        dir.join("drafts.json")
+    }
+
+    #[test]
+    fn drafts_come_back_from_disk_without_the_text_that_was_sent_or_emptied() {
+        let file = scratch("round");
+        let a = kept("a", "half a thought".into(), vec!["pasted".into()]).unwrap();
+        let b = kept("b", "other chat".into(), Vec::new()).unwrap();
+        assert!(kept("c", "  \n".into(), Vec::new()).is_none(), "an empty box is no draft");
+        write(&file, &[a.clone(), b.clone()]).unwrap();
+        assert_eq!(read(&file), [a.clone(), b.clone()]);
+        assert!(!file.with_extension("json.tmp").exists(), "the temp file is renamed away");
+        write(&file, &merge(&[a.clone(), b.clone()], vec![b.clone()])).unwrap();
+        assert_eq!(read(&file), [b], "a draft that was sent is gone for good");
+        _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_missing_or_corrupt_file_is_ignored() {
+        let file = scratch("corrupt");
+        assert!(read(&file).is_empty());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for bad in ["{not json", "{\"id\":\"a\"}", "[1, {\"id\": \"a\"}, {\"text\": \"x\"}]", ""] {
+            std::fs::write(&file, bad).unwrap();
+            assert!(read(&file).is_empty(), "{bad}");
+        }
+        std::fs::write(&file, "[{\"id\": \"a\", \"text\": \"fine\"}, 7]").unwrap();
+        assert_eq!(read(&file).len(), 1, "one good entry survives a bad one");
+        _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn the_file_is_capped_in_chats_and_in_bytes_per_draft() {
+        assert!(kept("big", "x".repeat(KEEP_BYTES + 1), Vec::new()).is_none());
+        assert!(kept("big", "x".into(), vec!["y".repeat(KEEP_BYTES)]).is_none(), "pastes count toward the cap");
+        assert!(kept("ok", "x".repeat(KEEP_BYTES), Vec::new()).is_some());
+        let many: Vec<_> = (0..KEEP_CHATS + 5).map(|i| kept(&i.to_string(), format!("t{i}"), Vec::new()).unwrap()).collect();
+        let merged = merge(&[], many.clone());
+        assert_eq!((merged.len(), merged[0].0.as_str()), (KEEP_CHATS, "5"), "the oldest go first");
+        let edited = kept("10", "changed".into(), Vec::new()).unwrap();
+        let mut now = merged.clone();
+        now[5] = edited.clone();
+        assert_eq!(merge(&merged, now).last(), Some(&edited), "a draft just changed is the newest");
+        let file = scratch("cap");
+        write(&file, &many).unwrap();
+        assert_eq!(read(&file).len(), KEEP_CHATS, "a hand-made file is capped on load too");
+        _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 }

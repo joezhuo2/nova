@@ -506,6 +506,10 @@ impl Config {
     }
 }
 
+pub fn drafts_path() -> Option<PathBuf> {
+    config_path().map(|p| p.with_file_name("drafts.json"))
+}
+
 pub fn env_path() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nova").join("env.txt"))
 }
