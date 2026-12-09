@@ -45,6 +45,10 @@ impl Chat {
     }
 }
 
+fn unseen(list: Vec<Comment>, seen: &[String], manual: bool) -> Vec<Comment> {
+    list.into_iter().filter(|x| !seen.contains(&x.id) && (manual || !x.mine)).collect()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comment {
     pub id: String,
@@ -156,8 +160,11 @@ impl Pilot {
                     });
                 }
                 Done::Comments(id, n, Ok(list), manual) => {
-                    let sent = self.sent().get(&id).cloned().unwrap_or_default();
-                    let new: Vec<Comment> = list.into_iter().filter(|x| !sent.contains(&x.id) && (manual || !x.mine)).collect();
+                    let mut seen = self.sent().get(&id).cloned().unwrap_or_default();
+                    if !manual {
+                        seen.extend(self.chat(&id, c).outbox.iter().flat_map(|o| o.1.clone()));
+                    }
+                    let new = unseen(list, &seen, manual);
                     let ids: Vec<String> = new.iter().map(|x| x.id.clone()).collect();
                     match (new.is_empty(), manual) {
                         (true, true) => out.push(Do::Notice(true, format!("No new review comments on pull request #{n}"))),
@@ -199,7 +206,7 @@ impl Pilot {
                 self.fetch(id, folder, n, false);
             }
             let chat = self.chat(id, c);
-            if let Some((text, ids)) = chat.outbox.pop().filter(|_| *idle) {
+            if let Some((text, ids)) = chat.outbox.pop_if(|_| *idle) {
                 self.mark(id, ids);
                 out.push(Do::Send(id.clone(), text));
             }
@@ -391,6 +398,9 @@ mod tests {
 
     #[test]
     fn review_comments_skip_resolved_threads_and_are_quoted_cleanly() {
+        let note = |id: &str, mine| Comment { id: id.into(), path: String::new(), line: None, author: "ana".into(), text: "x".into(), mine };
+        let ids = |seen: &[&str], manual| unseen(vec![note("a", false), note("b", false), note("c", true)], &seen.iter().map(|s| s.to_string()).collect::<Vec<_>>(), manual).into_iter().map(|x| x.id).collect::<Vec<_>>();
+        assert_eq!((ids(&["a"], false), ids(&["a"], true), ids(&["a", "b"], false)), (vec!["b".to_string()], vec!["b".to_string(), "c".to_string()], Vec::new()), "a comment already sent or waiting in the outbox is not queued again");
         let v = json!({"data": {"viewer": {"login": "me"}, "repository": {"pullRequest": {
             "reviews": {"nodes": [
                 {"id": "R1", "state": "CHANGES_REQUESTED", "body": "Please add a test.", "author": {"login": "ana"}},
