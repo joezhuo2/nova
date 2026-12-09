@@ -14,6 +14,7 @@ mod splash;
 mod term;
 mod ui;
 mod update;
+mod usage;
 
 use agents::driver::{Driver, Launch};
 use agents::watch::Watcher;
@@ -1312,6 +1313,11 @@ impl State {
             "login" => {
                 self.shell.open_setup(&mut self.ui);
                 self.shell.setup_job(setup::Job::SignIn);
+            }
+            "stats" => self.shell.open_history(&mut self.ui),
+            "insights" => {
+                self.shell.open_history(&mut self.ui);
+                self.shell.insights(Some(folder));
             }
             "doctor" => {
                 let started = std::process::Command::new("cmd").args(["/C", "start", "", "cmd", "/K", "claude doctor"]).current_dir(&folder).spawn();

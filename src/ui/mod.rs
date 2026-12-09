@@ -9,6 +9,7 @@ pub mod markdown;
 pub mod render;
 mod sessions;
 mod syntax;
+pub mod history;
 
 use glam::Vec2;
 use glyphon::cosmic_text::{Feature, FeatureTag, FontFeatures, Motion};

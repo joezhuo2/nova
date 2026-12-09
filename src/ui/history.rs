@@ -1,0 +1,263 @@
+use super::inspect::{count, duration, plural};
+use super::{Font, Rect, Scroll, Ui, DIM, RED, TEXT};
+use crate::usage::{self, Range, Summary, Tokens, FAMILIES, RANGES};
+use accesskit::Role;
+use glam::Vec2;
+use std::path::PathBuf;
+use winit::keyboard::NamedKey;
+
+const NAMES: [&str; 5] = ["Fable", "Opus", "Sonnet", "Haiku", "Other"];
+const EXPLAIN: &str = "Tokens are input, output and cache writes. Cache reads, the context sent again on every turn, are counted apart so they do not drown the rest.";
+
+#[derive(Default)]
+pub struct Card {
+    pub hub: usage::Hub,
+    range: Range,
+    shown: Option<(Range, u64, i64, Summary)>,
+    row: bool,
+}
+
+pub enum Event {
+    Insights,
+    Open(PathBuf),
+}
+
+pub fn exact(n: u64) -> String {
+    let digits = n.to_string();
+    digits.chars().enumerate().flat_map(|(i, c)| [(i > 0 && (digits.len() - i) % 3 == 0).then_some(','), Some(c)]).flatten().collect()
+}
+
+fn tint(family: usize, alpha: f32) -> [f32; 4] {
+    crate::scene::srgb(crate::scene::live::model_rgb(FAMILIES[family])).extend(alpha).to_array()
+}
+
+fn split(t: &Tokens) -> String {
+    format!("Input\t{}\nOutput\t{}\nCache writes\t{}\nCache reads\t{}", exact(t.input), exact(t.output), exact(t.write), exact(t.read))
+}
+
+impl Card {
+    pub fn draw(&mut self, ui: &mut Ui, scroll: &mut Scroll, area: Rect, focused: bool) -> Option<Event> {
+        let (size, small, row, line, prow, ch) = (ui.px(13.0), ui.px(12.0), ui.px(32.0), ui.px(22.0), ui.px(28.0), ui.px(120.0));
+        ui.fill(area, ui.px(8.0), super::BUBBLE);
+        let pad = ui.px(8.0);
+        let view = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
+        let (files, version, scanning, running, report) = {
+            let h = usage::lock(&self.hub);
+            (h.files.clone(), h.version, h.scanning, h.insights.map(|t| t.elapsed().as_millis() as u64), h.report.clone())
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let offset = crate::platform::utc_offset();
+        let day = (now as i64 + offset).div_euclid(86_400);
+        if focused {
+            let step = i32::from(ui.key(NamedKey::ArrowRight)) - i32::from(ui.key(NamedKey::ArrowLeft));
+            let at = RANGES.iter().position(|r| r.0 == self.range).unwrap_or(1) as i32;
+            self.range = RANGES[(at + step).clamp(0, 2) as usize].0;
+            self.row = (self.row || ui.key(NamedKey::ArrowDown)) && !ui.key(NamedKey::ArrowUp);
+        }
+        let range = self.range;
+        let s = match self.shown.take() {
+            Some(s) if (s.0, s.1, s.2) == (range, version, day) => s.3,
+            _ => usage::summary(&files, range, now, offset),
+        };
+        let (mut event, mut pick) = (None, None);
+        let waiting = files.is_empty();
+        let explain_h = ui.wrapped_height(EXPLAIN, small, view.w) + ui.px(6.0);
+        let body = if waiting { line } else { line + ch + ui.px(18.0) + line + explain_h + ui.px(10.0) + line + s.projects.len() as f32 * prow };
+        let content = row + if report.is_some() { row } else { 0.0 } + body;
+        let mut y = ui.scroll_top(scroll, view, content);
+
+        let top = Rect::new(view.x, y, view.w, row);
+        y += row;
+        let mut x = view.x;
+        for (i, (r, word)) in RANGES.iter().enumerate() {
+            let w = ui.measure(word, small, Font::Text) + ui.px(18.0);
+            let on = *r == self.range;
+            if on {
+                ui.fill(Rect::new(x, top.y + ui.px(5.0), w, row - ui.px(10.0)).intersect(&view), ui.px(6.0), super::SELECTED);
+            }
+            let c = super::bar::word_chip(ui, word, x + w, top, view);
+            if ui.clicked(c.intersect(&view)) {
+                pick = Some(*r);
+            }
+            ui.describe(format!("usage-range:{i}"), Role::Button, format!("Show {word}{}", if on { ", shown" } else { "" }), c.intersect(&view));
+            x += w + ui.px(6.0);
+        }
+        let word = match running {
+            Some(ms) => format!("Creating the report… {}", duration(ms)),
+            None => "Create insights report".to_string(),
+        };
+        if focused && self.row && running.is_none() {
+            let w = ui.measure(&word, small, Font::Text) + ui.px(18.0);
+            ui.fill(Rect::new(view.x + view.w - w, top.y + ui.px(5.0), w, row - ui.px(10.0)).intersect(&view), ui.px(6.0), super::bar::FROST);
+        }
+        let c = super::bar::word_chip(ui, &word, view.x + view.w, top, view).intersect(&view);
+        if running.is_none() {
+            ui.hint(c, "Runs Claude Code's own /insights in the background. It reads your sessions, uses tokens from your plan and can take a few minutes. The report opens in your browser");
+            if ui.clicked(c) || (focused && self.row && ui.key(NamedKey::Enter)) {
+                event = Some(Event::Insights);
+            }
+        }
+        ui.describe("usage-insights", Role::Button, word.clone(), c);
+
+        if let Some(r) = &report {
+            let at = Rect::new(view.x, y, view.w, row);
+            y += row;
+            let label = Rect { x: at.x + ui.px(8.0), w: at.w - ui.px(16.0), ..at };
+            let (text, tone, chip) = match r {
+                Ok(_) => ("The insights report opened in your browser".to_string(), DIM, Some("Open again")),
+                Err(e) => (format!("The insights report failed: {e}"), RED, None),
+            };
+            let mut room = label.w;
+            if let (Some(word), Ok(path)) = (chip, r) {
+                let c = super::bar::word_chip(ui, word, label.x + label.w, at, view).intersect(&view);
+                room = c.x - label.x - ui.px(8.0);
+                ui.hint(c, &path.display().to_string());
+                ui.describe("usage-report-open", Role::Button, "Open the insights report again", c);
+                if ui.clicked(c) {
+                    event = Some(Event::Open(path.clone()));
+                }
+            }
+            let fitted = ui.fit(&text, size, Font::Text, room);
+            ui.text_in(&fitted, label, size, tone, Font::Text, Some(view));
+            ui.describe("usage-report", if tone == RED { Role::Alert } else { Role::Label }, text.clone(), at.intersect(&view));
+            if fitted != text {
+                ui.hint(at.intersect(&view), &text);
+            }
+        }
+
+        let totals = match scanning {
+            Some((done, total)) if waiting && total > 0 => format!("Reading transcripts: {} of {} files…", exact(done as u64), exact(total as u64)),
+            Some(_) if waiting => "Looking for transcripts…".to_string(),
+            _ if waiting => "No token use found in Claude Code's transcripts yet".to_string(),
+            _ => format!("{} · {} · {} tokens · {} cache reads{}", plural(s.sessions, "session"), plural(s.messages, "message"), count(s.tokens.counted()), count(s.tokens.read), if scanning.is_some() { " · updating…" } else { "" }),
+        };
+        let at = Rect::new(view.x + ui.px(8.0), y, view.w - ui.px(16.0), line);
+        y += line;
+        let fitted = ui.fit(&totals, size, Font::Text, at.w);
+        ui.text_in(&fitted, at, size, if waiting { DIM } else { TEXT }, Font::Text, Some(view));
+        ui.describe("usage-totals", Role::Label, totals.clone(), at.intersect(&view));
+        if waiting {
+            ui.scroll_cue(scroll.pos, scroll.content, view);
+            (self.range, self.shown) = (pick.unwrap_or(range), Some((range, version, day, s)));
+            return event;
+        }
+
+        let chart = Rect::new(view.x, y, view.w, ch);
+        y += ch;
+        let max = s.buckets.iter().map(|b| b.total().counted()).max().unwrap_or(0).max(1) as f32;
+        let n = s.buckets.len().max(1) as f32;
+        let gap = if n > 40.0 { ui.px(1.0) } else { ui.px(2.0) };
+        let bw = ((chart.w - gap * (n - 1.0)) / n).max(1.0);
+        ui.fill(Rect::new(chart.x, chart.y + chart.h - ui.px(1.0), chart.w, ui.px(1.0)).intersect(&view), 0.0, [1.0, 1.0, 1.0, 0.08]);
+        let mut by = [0u64; 5];
+        for (i, b) in s.buckets.iter().enumerate() {
+            let col = Rect::new(chart.x + i as f32 * (bw + gap), chart.y, bw, chart.h);
+            let shown = col.intersect(&view);
+            if shown.h < 1.0 {
+                continue;
+            }
+            if ui.hovered(shown) {
+                ui.fill(shown, ui.px(3.0), [1.0, 1.0, 1.0, 0.05]);
+            }
+            let mut base = chart.y + chart.h;
+            for (f, t) in b.by.iter().enumerate().filter(|(_, t)| t.counted() > 0) {
+                by[f] += t.counted();
+                let h = (t.counted() as f32 / max * chart.h).max(ui.px(1.0));
+                let seg = Rect::new(col.x, base - h, bw, h).intersect(&view);
+                base -= h;
+                if seg.h > 0.0 {
+                    ui.fill(seg, ui.px(1.5).min(bw * 0.5), tint(f, 0.9));
+                }
+            }
+            let total = b.total();
+            let parts: String = b.by.iter().enumerate().filter(|(_, t)| t.counted() > 0).map(|(f, t)| format!("\n{}\t{}", NAMES[f], exact(t.counted()))).collect();
+            ui.hint(shown, &format!("{}\t{} tokens{parts}\nCache reads\t{}", b.label, exact(total.counted()), exact(total.read)));
+        }
+        let what = match (self.range, s.step) {
+            (Range::Week, _) => "Tokens per day, last 7 days",
+            (Range::Month, _) => "Tokens per day, last 30 days",
+            (_, "week") => "Tokens per week, all time",
+            _ => "Tokens per month, all time",
+        };
+        let listed: Vec<String> = s.buckets.iter().filter(|b| b.total().counted() > 0).map(|b| format!("{} {}", b.label, count(b.total().counted()))).collect();
+        ui.describe("usage-chart", Role::Image, format!("{what}: {}", if listed.is_empty() { "none".to_string() } else { listed.join(", ") }), chart.intersect(&view));
+
+        let axis = Rect::new(view.x, y, view.w, ui.px(18.0));
+        y += axis.h;
+        let last = s.buckets.len().saturating_sub(1);
+        let mut drawn = Vec::new();
+        for (k, i) in [0, last / 2, last].into_iter().enumerate() {
+            let Some(b) = s.buckets.get(i).filter(|_| !drawn.contains(&i)) else { continue };
+            drawn.push(i);
+            let w = ui.measure(&b.label, small, Font::Text);
+            let x = match k {
+                0 => chart.x,
+                1 => chart.x + i as f32 * (bw + gap) + (bw - w) * 0.5,
+                _ => chart.x + chart.w - w,
+            };
+            ui.text_in(&b.label, Rect { x, w, ..axis }, small, DIM, Font::Text, Some(view));
+        }
+
+        let legend = Rect::new(view.x, y, view.w, line);
+        y += line;
+        let (dot, mut x) = (ui.px(8.0), legend.x);
+        let used: Vec<usize> = (0..5).filter(|&f| by[f] > 0).collect();
+        for &f in &used {
+            let d = Rect::new(x, legend.y + ((line - dot) * 0.5).round(), dot, dot);
+            if d.intersect(&view) == d {
+                ui.fill(d, dot, tint(f, 1.0));
+            }
+            x += dot + ui.px(5.0);
+            x += ui.text_in(NAMES[f], Rect { x, ..legend }, small, DIM, Font::Text, Some(view)) + ui.px(14.0);
+        }
+        ui.describe("usage-legend", Role::Label, format!("Colours by model: {}", used.iter().map(|&f| NAMES[f]).collect::<Vec<_>>().join(", ")), legend.intersect(&view));
+        ui.wrapped(EXPLAIN, Vec2::new(view.x, y), small, DIM, Font::Text, view.w, Some(view));
+        ui.describe("usage-explain", Role::Label, EXPLAIN, Rect::new(view.x, y, view.w, explain_h).intersect(&view));
+        y += explain_h + ui.px(10.0);
+
+        let head = Rect::new(view.x, y, view.w, line);
+        y += line;
+        let inset = ui.px(8.0);
+        let (tokens_r, sessions_r) = (view.x + view.w - inset, view.x + view.w - inset - ui.px(76.0));
+        let name_w = (view.w * 0.34).max(ui.px(90.0));
+        let (bar_x, bar_r) = (view.x + inset + name_w + ui.px(10.0), sessions_r - ui.px(64.0));
+        let right = |ui: &mut Ui, text: &str, r: f32, at: Rect, tone: [u8; 4]| {
+            let w = ui.measure(text, small, Font::Text);
+            ui.text_in(text, Rect { x: r - w, w, ..at }, small, tone, Font::Text, Some(view));
+        };
+        ui.text_in("Project", Rect { x: view.x + inset, ..head }, small, DIM, Font::Text, Some(view));
+        right(ui, "Sessions", sessions_r, head, DIM);
+        right(ui, "Tokens", tokens_r, head, DIM);
+        let total = s.tokens.counted().max(1) as f32;
+        for (i, p) in s.projects.iter().enumerate() {
+            let r = Rect::new(view.x, y, view.w, prow);
+            y += prow;
+            let shown = r.intersect(&view);
+            if shown.h < 1.0 {
+                continue;
+            }
+            if ui.hovered(shown) {
+                ui.fill(shown, ui.px(7.0), super::HOVER);
+            }
+            let share = p.tokens.counted() as f32 / total;
+            let name = Rect { x: view.x + inset, w: name_w, ..r };
+            let fitted = ui.fit(&p.name, size, Font::Text, name_w);
+            ui.text_in(&fitted, name, size, TEXT, Font::Text, Some(view));
+            if bar_r > bar_x {
+                let track = Rect::new(bar_x, r.y + ((prow - ui.px(6.0)) * 0.5).round(), bar_r - bar_x, ui.px(6.0));
+                if track.intersect(&view) == track {
+                    ui.fill(track, ui.px(3.0), [1.0, 1.0, 1.0, 0.06]);
+                    ui.fill(Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, ui.px(3.0), [0.67, 0.82, 1.0, 0.75]);
+                }
+            }
+            right(ui, &p.sessions.to_string(), sessions_r, r, DIM);
+            right(ui, &count(p.tokens.counted()), tokens_r, r, TEXT);
+            let place = if p.path.is_empty() { p.name.clone() } else { p.path.clone() };
+            ui.hint(shown, &format!("{place}\nSessions\t{}\nTokens\t{} ({:.0}%)\n{}", exact(p.sessions as u64), exact(p.tokens.counted()), share * 100.0, split(&p.tokens)));
+            ui.describe(format!("usage-project:{i}"), Role::Label, format!("{}: {}, {} tokens, {:.0}% of the total", p.name, plural(p.sessions, "session"), count(p.tokens.counted()), share * 100.0), shown);
+        }
+        ui.scroll_cue(scroll.pos, scroll.content, view);
+        (self.range, self.shown) = (pick.unwrap_or(range), Some((range, version, day, s)));
+        event
+    }
+}

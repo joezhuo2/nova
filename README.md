@@ -400,6 +400,21 @@ Get the latest installer from
   week outside. Each turns yellow past 60%, pale orange past 75% and red past
   90%. Hover them for every limit with its time to reset, Fable usage and
   credits.
+- **Usage history**, in the bar's `⋯` menu and opened by `/stats`, charts
+  the tokens of every Claude Code session on this computer: per day for the
+  last 7 or 30 days, or all time per week or month, stacked by model. Below
+  are the session and message totals and a table of projects (folder name,
+  sessions, tokens, share), busiest first. Hover a bar or a row for exact
+  numbers. Tokens are input, output and cache writes; cache reads are counted
+  apart so they do not drown the rest. There are no dollar amounts. Nova reads
+  the transcripts under `~/.claude/projects` (subagents included, each message
+  counted once) in the background and keeps what it read in
+  `%APPDATA%\nova\usage-history.txt`, so the next open only reads files that
+  changed. Sessions on SSH and WSL machines are not counted.
+- **Create insights report** in that card, or `/insights`, runs Claude Code's
+  own `/insights` in the background (`claude -p /insights`) and opens the
+  report it writes under `~/.claude/usage-data` in your browser. It uses
+  tokens from your plan and can take a few minutes.
 - Close hides Nova to the tray, and agents keep running. Quit asks first if
   agents are running.
 - Opening Nova again while it runs shows the window that is already open.

@@ -82,7 +82,7 @@ fn window(v: &Value) -> Option<Window> {
     Some(Window { used: v["utilization"].as_f64()?, resets_at: v["resetsAt"].as_u64()? })
 }
 
-fn instant(iso: &str) -> Option<u64> {
+pub fn instant(iso: &str) -> Option<u64> {
     let (date, time) = iso.split_once('T')?;
     let mut d = date.split('-').map(|n| n.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);

@@ -51,6 +51,7 @@ const LOGIN: &str = "\u{E77B}";
 const MORE: &str = "\u{E712}";
 const PLUG: &str = "\u{E71B}";
 const RING: &str = "\u{EA3A}";
+const CHART: &str = "\u{E9D2}";
 const DOT: &str = "\u{EA3B}";
 const CLAUDE_CONNECTORS: &str = "https://claude.ai/customize/connectors";
 const REGISTRY: &str = "https://registry.modelcontextprotocol.io/v0/servers?limit=20&version=latest&search=";
@@ -348,6 +349,7 @@ pub struct Shell {
     transcript_paths: Cache<String, Option<PathBuf>>,
     pub pilot: crate::pr::Pilot,
     skills: Arc<Mutex<skills::Hub>>,
+    pub history: super::history::Card,
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -467,11 +469,12 @@ struct Panel {
     editing: Option<(String, String, Rect)>,
     skills: bool,
     section: usize,
+    history: bool,
 }
 
 impl Panel {
     fn card(&self) -> bool {
-        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills
+        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills || self.history
     }
 }
 
@@ -1012,6 +1015,7 @@ impl Shell {
             transcript_paths: Cache::default(),
             pilot: crate::pr::Pilot::default(),
             skills: Arc::default(),
+            history: Default::default(),
         }
     }
 
@@ -1072,7 +1076,7 @@ impl Shell {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
-        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.claude && p.claude && p.folder == new.folder);
+        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder);
         match self.panels.iter().position(same) {
             Some(i) => {
                 let top = self.panels.remove(i);
@@ -1283,6 +1287,36 @@ impl Shell {
         if let Some(s) = crate::setup::demo(name).filter(|_| self.repos.demo.is_some()) {
             *crate::setup::lock(&self.setup) = s;
             self.open_setup(ui);
+        }
+    }
+
+    pub fn toggle_history(&mut self, ui: &mut Ui) {
+        if let Some(p) = self.panels.last_mut().filter(|p| p.history && self.open) {
+            (p.closing, self.open) = (true, false);
+        } else {
+            self.open_history(ui);
+        }
+    }
+
+    pub fn open_history(&mut self, ui: &mut Ui) {
+        self.focus_on(ui, "", Panel { history: true, ..Panel::default() });
+        if self.repos.demo.is_none() {
+            return crate::usage::refresh(&self.history.hub, self.roots.clone(), crate::usage::cache_path());
+        }
+        let mut h = crate::usage::lock(&self.history.hub);
+        if !h.loaded {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            (h.files, h.loaded, h.version) = (Arc::new(crate::usage::demo(now)), true, h.version + 1);
+        }
+    }
+
+    pub fn insights(&mut self, folder: Option<PathBuf>) {
+        if self.repos.demo.is_some() {
+            return (self.notice_ok, self.notice) = (true, Some("The demo changes nothing".into()));
+        }
+        match folder.or_else(|| self.config.folder.clone()).filter(|f| crate::remote::split(f).is_none()).map_or_else(crate::config::scratch_dir, Ok) {
+            Ok(folder) => crate::usage::insights(&self.history.hub, folder, self.config.agent_env()),
+            Err(e) => (self.notice_ok, self.notice) = (false, Some(format!("Could not make a folder for /insights: {e}"))),
         }
     }
 
@@ -3804,7 +3838,7 @@ impl Shell {
                 n => format!("{n} running"),
             };
             let cli = crate::setup::lock(&self.setup).hint();
-            let items = ["Claude settings	settings.json".to_string(), format!("Background tasks	{running} · {}", self.config.key("tasks")), "Connectors	MCP servers and claude.ai connectors".to_string(), format!("Setup	{cli}"), "Memory	CLAUDE.md files and auto memory".to_string(), "Skills and plugins	skills, plugins, marketplaces, hooks".to_string()];
+            let items = ["Claude settings	settings.json".to_string(), format!("Background tasks	{running} · {}", self.config.key("tasks")), "Connectors	MCP servers and claude.ai connectors".to_string(), format!("Setup	{cli}"), "Memory	CLAUDE.md files and auto memory".to_string(), "Skills and plugins	skills, plugins, marketplaces, hooks".to_string(), "Usage history	Tokens by day and by project".to_string()];
             match ui.menu(&mut menu, at, true, ui.px(160.0), &items) {
                 Some(picked) => {
                     menu.closing = true;
@@ -3816,7 +3850,8 @@ impl Shell {
                         (2, _) => self.toggle_connectors(ui, folder),
                         (3, _) => self.toggle_setup(ui),
                         (4, _) => self.toggle_memory(ui, folder, target.is_some()),
-                        _ => self.toggle_skills(ui, folder),
+                        (5, _) => self.toggle_skills(ui, folder),
+                        _ => self.toggle_history(ui),
                     }
                 }
                 None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, at)) => menu.closing = true,
@@ -3898,7 +3933,7 @@ impl Shell {
         let want = if p.settings {
             list
         } else if p.card() && !tasks {
-            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
+            if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.history { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
         } else {
             list
         };
@@ -4288,9 +4323,10 @@ impl Shell {
                 ui.hint(at, &line);
                 ui.describe("statusline", Role::Label, line.clone(), at);
             }
-        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.skills {
+        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.skills || p.history {
             let (icon, name, body, key) = match (p.tasks, p.schedules, p.setup) {
                 _ if p.remotes => (FOLDER_ICON, "Remotes", "remotes", "remotes-title"),
+                _ if p.history => (CHART, "Usage history", "usage history", "history-title"),
                 (true, ..) => (ACTIVITY, "Background tasks", "tasks", "tasks-title"),
                 (_, true, _) => (CLOCK, "Scheduled prompts", "scheduled prompts", "schedules-title"),
                 (.., true) => (EXPORT, "Setup", "setup", "setup-title"),
@@ -4326,6 +4362,12 @@ impl Shell {
                 self.remotes_card(ui, p, area, focused);
             } else if history > 1.0 && p.memory {
                 self.memory_card(ui, p, area, focused);
+            } else if history > 1.0 && p.history {
+                match self.history.draw(ui, &mut p.scroll, area, focused) {
+                    Some(super::history::Event::Insights) => self.insights(None),
+                    Some(super::history::Event::Open(path)) => _ = std::process::Command::new("explorer").arg(path).spawn(),
+                    None => {}
+                }
             } else if history > 1.0 {
                 self.schedules_card(ui, p, area);
             }
@@ -7487,5 +7529,27 @@ mod tests {
         assert_eq!(click_away(&mut shell), (false, false));
         shell.sessions.pinned = true;
         assert_eq!(click_away(&mut shell), (true, false), "a pinned list stays open and only gives up the keys");
+    }
+
+    #[test]
+    fn the_more_menu_opens_usage_history_with_its_chart_projects_and_range_switch() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.repos.demo = Some(crate::agents::demo::repo());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:6:Usage history");
+        assert!(shell.top().history && shell.prompt_open());
+        settle(&mut ui, &mut shell);
+        let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();
+        assert!(label(&ui, "usage-chart").starts_with("Tokens per day, last 30 days: "));
+        assert!(label(&ui, "usage-project:0").starts_with("nova: "), "the busiest project comes first");
+        click(&mut ui, &mut shell, "usage-range:0");
+        settle(&mut ui, &mut shell);
+        assert!(label(&ui, "usage-chart").starts_with("Tokens per day, last 7 days"));
+        click(&mut ui, &mut shell, "usage-insights");
+        assert_eq!(shell.notice.as_deref(), Some("The demo changes nothing"));
     }
 }

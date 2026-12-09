@@ -1,0 +1,510 @@
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+pub const FAMILIES: [&str; 5] = ["fable", "opus", "sonnet", "haiku", "other"];
+const HEADER: &str = "nova usage history 1";
+const DAY: i64 = 86_400;
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    pub write: u64,
+    pub read: u64,
+}
+
+impl Tokens {
+    pub fn counted(&self) -> u64 {
+        self.input + self.output + self.write
+    }
+
+    fn add(&mut self, o: &Tokens) {
+        (self.input, self.output, self.write, self.read) = (self.input + o.input, self.output + o.output, self.write + o.write, self.read + o.read);
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Reply {
+    pub id: u64,
+    pub at: u64,
+    pub family: u8,
+    pub tokens: Tokens,
+}
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Transcript {
+    pub path: PathBuf,
+    pub size: u64,
+    pub modified: u64,
+    pub session: bool,
+    pub project: String,
+    pub prompts: Vec<u64>,
+    pub replies: Vec<Reply>,
+}
+
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+pub fn family(model: &str) -> u8 {
+    let m = model.to_lowercase();
+    FAMILIES[..4].iter().position(|f| m.contains(f)).unwrap_or(4) as u8
+}
+
+pub fn parse(mut read: impl BufRead, session: bool) -> Transcript {
+    let mut t = Transcript { session, ..Transcript::default() };
+    let (mut at_id, mut buf) = (HashMap::<u64, usize>::new(), Vec::new());
+    while read.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
+        let line = std::str::from_utf8(&buf).unwrap_or_default();
+        // a raw `"tool_result"` only appears as JSON syntax, so it marks tool output rather than a typed prompt
+        let wanted = (line.contains("\"type\":\"assistant\"") && line.contains("\"usage\"")) || (line.contains("\"type\":\"user\"") && !line.contains("\"tool_result\""));
+        if let Some(v) = wanted.then(|| serde_json::from_str::<Value>(line).ok()).flatten() {
+            if t.project.is_empty() {
+                t.project = v["cwd"].as_str().unwrap_or_default().replace(['\t', '\n', '\r'], " ");
+            }
+            let at = v["timestamp"].as_str().and_then(crate::agents::parse::instant).unwrap_or(0);
+            match v["type"].as_str() {
+                Some("assistant") => {
+                    if let Some(r) = reply(&v["message"], at) {
+                        match at_id.get(&r.id) {
+                            Some(&i) => {
+                                let (old, new) = (&mut t.replies[i].tokens, r.tokens);
+                                *old =Tokens { input: old.input.max(new.input), output: old.output.max(new.output), write: old.write.max(new.write), read: old.read.max(new.read) };
+                            }
+                            None => {
+                                at_id.insert(r.id, t.replies.len());
+                                t.replies.push(r);
+                            }
+                        }
+                    }
+                }
+                Some("user") if prompt(&v) => t.prompts.push(at),
+                _ => {}
+            }
+        }
+        buf.clear();
+    }
+    t
+}
+
+fn reply(m: &Value, at: u64) -> Option<Reply> {
+    let u = m["usage"].as_object()?;
+    let model = m["model"].as_str().filter(|m| !m.starts_with('<'))?;
+    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let tokens = Tokens { input: n("input_tokens"), output: n("output_tokens"), write: n("cache_creation_input_tokens"), read: n("cache_read_input_tokens") };
+    Some(Reply { id: fnv(m["id"].as_str()?), at, family: family(model), tokens })
+}
+
+fn prompt(v: &Value) -> bool {
+    v["isSidechain"] != true
+        && v["isMeta"] != true
+        && match &v["message"]["content"] {
+            Value::String(_) => true,
+            Value::Array(blocks) => !blocks.iter().any(|b| b["type"] == "tool_result"),
+            _ => false,
+        }
+}
+
+fn list(dir: &Path) -> Vec<(PathBuf, bool)> {
+    std::fs::read_dir(dir).map_or_else(|_| Vec::new(), |d| d.flatten().map(|e| (e.path(), e.file_type().is_ok_and(|t| t.is_dir()))).collect())
+}
+
+fn jsonl(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e == "jsonl")
+}
+
+pub fn transcripts(roots: &[PathBuf]) -> Vec<(PathBuf, bool)> {
+    let mut found = Vec::new();
+    for (project, _) in roots.iter().flat_map(|r| list(&r.join("projects"))).filter(|e| e.1) {
+        for (path, dir) in list(&project) {
+            if dir {
+                found.extend(list(&path.join("subagents")).into_iter().filter(|(p, d)| !d && jsonl(p)).map(|(p, _)| (p, false)));
+            } else if jsonl(&path) {
+                found.push((path, true));
+            }
+        }
+    }
+    found
+}
+
+fn stamp(path: &Path) -> Option<(u64, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64))
+}
+
+pub fn scan(roots: &[PathBuf], old: Vec<Transcript>, progress: &(dyn Fn(usize, usize) + Sync)) -> (Vec<Transcript>, bool) {
+    let before = old.len();
+    let mut kept: HashMap<PathBuf, Transcript> = old.into_iter().map(|t| (t.path.clone(), t)).collect();
+    let (mut out, mut todo) = (Vec::new(), Vec::new());
+    for (path, session) in transcripts(roots) {
+        let Some((size, modified)) = stamp(&path) else { continue };
+        match kept.remove(&path).filter(|t| t.size == size && t.modified == modified && t.session == session) {
+            Some(t) => out.push(t),
+            None => todo.push((path, session, size, modified)),
+        }
+    }
+    let changed = !todo.is_empty() || out.len() != before;
+    let (next, done, parsed) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(Vec::new()));
+    progress(0, todo.len());
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4) {
+            s.spawn(|| {
+                while let Some((path, session, size, modified)) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if let Ok(f) = std::fs::File::open(path) {
+                        let t = Transcript { path: path.clone(), size: *size, modified: *modified, ..parse(std::io::BufReader::new(f), *session) };
+                        parsed.lock().unwrap_or_else(|e| e.into_inner()).push(t);
+                    }
+                    progress(done.fetch_add(1, Ordering::Relaxed) + 1, todo.len());
+                }
+            });
+        }
+    });
+    out.extend(parsed.into_inner().unwrap_or_else(|e| e.into_inner()));
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    (out, changed)
+}
+
+pub fn cache_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").filter(|_| !cfg!(test)).map(|d| PathBuf::from(d).join("nova").join("usage-history.txt"))
+}
+
+pub fn render(files: &[Transcript]) -> String {
+    let mut s = format!("{HEADER}\n");
+    for t in files {
+        _ = writeln!(s, "F\t{}\t{}\t{}\t{}\t{}", t.size, t.modified, u8::from(t.session), t.path.display(), t.project);
+        if !t.prompts.is_empty() {
+            _ = writeln!(s, "P\t{}", t.prompts.iter().map(u64::to_string).collect::<Vec<_>>().join(","));
+        }
+        for r in &t.replies {
+            let k = &r.tokens;
+            _ = writeln!(s, "R\t{:x}\t{}\t{}\t{}\t{}\t{}\t{}", r.id, r.at, r.family, k.input, k.output, k.write, k.read);
+        }
+    }
+    s
+}
+
+pub fn load(text: &str) -> Vec<Transcript> {
+    let mut lines = text.lines();
+    if lines.next() != Some(HEADER) {
+        return Vec::new();
+    }
+    let mut files: Vec<Transcript> = Vec::new();
+    for line in lines {
+        let f: Vec<&str> = line.split('\t').collect();
+        let n = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok());
+        match (f[0], files.last_mut()) {
+            ("F", _) if f.len() == 6 => {
+                let (Some(size), Some(modified)) = (n(1), n(2)) else { continue };
+                files.push(Transcript { path: PathBuf::from(f[4]), size, modified, session: f[3] == "1", project: f[5].into(), ..Transcript::default() });
+            }
+            ("P", Some(t)) if f.len() == 2 => t.prompts = f[1].split(',').filter_map(|v| v.parse().ok()).collect(),
+            ("R", Some(t)) if f.len() == 8 => {
+                let (Ok(id), Some(at), Some(family), Some(input), Some(output), Some(write), Some(read)) = (u64::from_str_radix(f[1], 16), n(2), n(3), n(4), n(5), n(6), n(7)) else { continue };
+                t.replies.push(Reply { id, at, family: family.min(4) as u8, tokens: Tokens { input, output, write, read } });
+            }
+            _ => {}
+        }
+    }
+    files
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Range {
+    Week,
+    #[default]
+    Month,
+    All,
+}
+
+pub const RANGES: [(Range, &str); 3] = [(Range::Week, "7 days"), (Range::Month, "30 days"), (Range::All, "All time")];
+
+#[derive(Default, Debug)]
+pub struct Bucket {
+    pub label: String,
+    pub by: [Tokens; 5],
+}
+
+impl Bucket {
+    pub fn total(&self) -> Tokens {
+        let mut t = Tokens::default();
+        self.by.iter().for_each(|b| t.add(b));
+        t
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct Project {
+    pub path: String,
+    pub name: String,
+    pub sessions: usize,
+    pub tokens: Tokens,
+}
+
+#[derive(Default, Debug)]
+pub struct Summary {
+    pub step: &'static str,
+    pub buckets: Vec<Bucket>,
+    pub projects: Vec<Project>,
+    pub sessions: usize,
+    pub messages: usize,
+    pub tokens: Tokens,
+}
+
+fn civil(day: i64) -> (i64, usize, i64) {
+    let z = day + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m as usize, doy - (153 * mp + 2) / 5 + 1)
+}
+
+fn first_of(y: i64, m: usize) -> i64 {
+    let (y, m) = if m > 12 { (y + 1, 1) } else { (y, m) };
+    crate::agents::parse::instant(&format!("{y}-{m:02}-01T00:00Z")).map_or(0, |t| t as i64 / DAY)
+}
+
+pub fn label(day: i64, step: &str) -> String {
+    let (y, m, d) = civil(day);
+    if step == "month" { format!("{} {y}", MONTHS[m - 1]) } else { format!("{} {d}", MONTHS[m - 1]) }
+}
+
+pub fn summary(files: &[Transcript], range: Range, now: u64, offset: i64) -> Summary {
+    let day = |t: u64| (t as i64 + offset).div_euclid(DAY);
+    let today = day(now);
+    let week = |d: i64| d - (d + 3).rem_euclid(7);
+    let first = files.iter().flat_map(|f| &f.replies).map(|r| r.at).filter(|&t| t > 0).min().map_or(today, day).min(today);
+    let (step, mut d) = match range {
+        Range::Week => ("day", today - 6),
+        Range::Month => ("day", today - 29),
+        Range::All if today - first <= 26 * 7 => ("week", week(first)),
+        Range::All => ("month", first_of(civil(first).0, civil(first).1)),
+    };
+    let mut starts = Vec::new();
+    while d <= today {
+        starts.push(d);
+        d = match step {
+            "day" => d + 1,
+            "week" => d + 7,
+            _ => first_of(civil(d).0, civil(d).1 + 1),
+        };
+    }
+    let slot = |t: u64| Some(day(t)).filter(|&k| t > 0 && k >= starts[0] && k <= today).map(|k| starts.partition_point(|&b| b <= k) - 1);
+    let mut s = Summary { step, buckets: starts.iter().map(|&d| Bucket { label: label(d, step), ..Bucket::default() }).collect(), ..Summary::default() };
+    let (mut seen, mut projects) = (HashSet::new(), HashMap::<String, Project>::new());
+    for f in files {
+        let mut tokens = Tokens::default();
+        for r in f.replies.iter().filter(|r| seen.insert(r.id)) {
+            if let Some(i) = slot(r.at) {
+                s.buckets[i].by[usize::from(r.family.min(4))].add(&r.tokens);
+                tokens.add(&r.tokens);
+                s.messages += 1;
+            }
+        }
+        s.messages += f.prompts.iter().filter(|&&t| slot(t).is_some()).count();
+        let begun = f.session && f.replies.iter().map(|r| r.at).chain(f.prompts.iter().copied()).filter(|&t| t > 0).min().and_then(slot).is_some();
+        s.tokens.add(&tokens);
+        s.sessions += usize::from(begun);
+        let (key, name) = match crate::config::folder_name(Path::new(&f.project)) {
+            Some(n) => (f.project.as_str(), n),
+            None if f.project.is_empty() => ("", "Unknown folder".into()),
+            None => ("scratch", "Scratch folders".into()),
+        };
+        let path = if key == f.project { key.to_string() } else { String::new() };
+        let row = projects.entry(key.to_string()).or_insert_with(|| Project { path, name, ..Project::default() });
+        row.tokens.add(&tokens);
+        row.sessions += usize::from(begun);
+    }
+    s.projects = projects.into_values().filter(|p| p.sessions > 0 || p.tokens.counted() > 0).collect();
+    s.projects.sort_by(|a, b| b.tokens.counted().cmp(&a.tokens.counted()).then(b.sessions.cmp(&a.sessions)).then(a.name.cmp(&b.name)));
+    s
+}
+
+#[derive(Default)]
+pub struct History {
+    pub files: Arc<Vec<Transcript>>,
+    pub version: u64,
+    pub loaded: bool,
+    pub scanning: Option<(usize, usize)>,
+    pub insights: Option<Instant>,
+    pub report: Option<Result<PathBuf, String>>,
+}
+
+pub type Hub = Arc<Mutex<History>>;
+
+pub fn lock(hub: &Hub) -> MutexGuard<'_, History> {
+    hub.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn publish(hub: &Hub, files: Vec<Transcript>, scanning: Option<(usize, usize)>) {
+    let mut h = lock(hub);
+    (h.files, h.scanning, h.loaded) = (Arc::new(files), scanning, true);
+    h.version += 1;
+}
+
+pub fn refresh(hub: &Hub, roots: Vec<PathBuf>, cache: Option<PathBuf>) {
+    let old = {
+        let mut h = lock(hub);
+        if h.scanning.is_some() {
+            return;
+        }
+        h.scanning = Some((0, 0));
+        h.loaded.then(|| h.files.clone())
+    };
+    let hub = hub.clone();
+    std::thread::spawn(move || {
+        let old = match old {
+            Some(files) => (*files).clone(),
+            None => {
+                let files = cache.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map_or_else(Vec::new, |t| load(&t));
+                publish(&hub, files.clone(), Some((0, 0)));
+                files
+            }
+        };
+        let (files, changed) = scan(&roots, old, &|done, total| lock(&hub).scanning = Some((done, total)));
+        if let Some(path) = cache.filter(|_| changed) {
+            let tmp = path.with_extension("tmp");
+            if std::fs::write(&tmp, render(&files)).is_ok() {
+                _ = std::fs::rename(&tmp, &path);
+            }
+        }
+        publish(&hub, files, None);
+    });
+}
+
+pub fn newest_report(dir: &Path, since: SystemTime) -> Option<PathBuf> {
+    let since = since - std::time::Duration::from_secs(2);
+    let fresh = |p: &Path| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("report-") && n.ends_with(".html"));
+    list(dir).into_iter().filter(|(p, d)| !d && fresh(p)).filter_map(|(p, _)| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p))).filter(|(m, _)| *m >= since).max().map(|(_, p)| p)
+}
+
+pub fn insights(hub: &Hub, folder: PathBuf, env: Vec<(String, String)>) {
+    {
+        let mut h = lock(hub);
+        if h.insights.is_some() {
+            return;
+        }
+        (h.insights, h.report) = (Some(Instant::now()), None);
+    }
+    let hub = hub.clone();
+    std::thread::spawn(move || {
+        let since = SystemTime::now();
+        let home = env.iter().rev().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| PathBuf::from(v)).or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from)).or_else(|| std::env::home_dir().map(|h| h.join(".claude")));
+        let said = crate::agents::slash::cli(&["-p".into(), "/insights".into(), "--no-session-persistence".into()], Some(&folder), &env);
+        let report = match (home.and_then(|h| newest_report(&h.join("usage-data"), since)), said) {
+            (Some(path), _) => {
+                _ = std::process::Command::new("explorer").arg(&path).spawn();
+                Ok(path)
+            }
+            (None, Ok(text)) => Err(text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("Claude Code wrote no report").to_string()),
+            (None, Err(e)) => Err(e),
+        };
+        let mut h = lock(&hub);
+        (h.insights, h.report) = (None, Some(report));
+    });
+}
+
+pub fn demo(now: u64) -> Vec<Transcript> {
+    let projects = [("C:/Users/you/Documents/nova", 9), ("C:/Users/you/Documents/portfolio", 4), ("C:/Users/you/Documents/tickr", 3), ("C:/Users/you/Documents/crystal-os", 2), ("C:/Users/you/AppData/Local/nova/scratch/1-2", 1)];
+    let mut seed = 7u64;
+    let mut next = |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    let mut files = Vec::new();
+    for (p, (folder, weight)) in projects.iter().enumerate() {
+        for day in 0..120u64 {
+            if next(10) >= *weight + 2 || (day >= 70 && p >= 3) {
+                continue;
+            }
+            let start = now - day * 86_400 - next(30_000);
+            let family = [1, 2, 1, 3, 0][(next(5) as usize + p) % 5];
+            let replies = (0..2 + next(14)).map(|i| Reply { id: fnv(&format!("{folder}{day}{i}")), at: start + i * 90, family, tokens: Tokens { input: 40 + next(400), output: 300 + next(2_400), write: 2_000 + next(9_000), read: 30_000 + next(160_000) } }).collect();
+            files.push(Transcript { path: PathBuf::from(format!("demo/{p}/{day}.jsonl")), session: true, project: folder.to_string(), prompts: vec![start; 1 + next(4) as usize], replies, ..Transcript::default() });
+        }
+    }
+    files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINES: &str = concat!(
+        r#"{"type":"user","cwd":"C:\\work\\nova","timestamp":"2026-12-08T03:00:00Z","message":{"role":"user","content":"hello"}}"#, "\n",
+        r#"{"type":"assistant","timestamp":"2026-12-08T03:00:05Z","message":{"id":"msg_1","model":"claude-opus-5","usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000}}}"#, "\n",
+        r#"{"type":"assistant","timestamp":"2026-12-08T03:00:06Z","message":{"id":"msg_1","model":"claude-opus-5","usage":{"input_tokens":10,"output_tokens":40,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000}}}"#, "\n",
+        r#"{"type":"user","timestamp":"2026-12-08T03:00:07Z","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}"#, "\n",
+        r#"{"type":"assistant","timestamp":"2026-12-08T03:00:09Z","message":{"id":"msg_2","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0}}}"#, "\n",
+        r#"{"type":"assistant","timestamp":"2026-12-08T05:30:00Z","message":{"id":"msg_3","model":"claude-haiku-5-5","usage":{"input_tokens":1,"output_tokens":2}}}"#, "\n",
+    );
+
+    #[test]
+    fn a_message_split_over_several_lines_counts_once_and_tool_results_are_not_prompts() {
+        let t = parse(LINES.as_bytes(), true);
+        assert_eq!(t.project, r"C:\work\nova");
+        assert_eq!(t.prompts.len(), 1);
+        assert_eq!(t.replies.len(), 2, "the synthetic reply is skipped");
+        assert_eq!(t.replies[0].tokens, Tokens { input: 10, output: 40, write: 100, read: 1000 });
+        assert_eq!((t.replies[0].family, t.replies[1].family), (1, 3));
+    }
+
+    #[test]
+    fn days_follow_the_local_time_zone_and_projects_merge_by_folder() {
+        let t = parse(LINES.as_bytes(), true);
+        let now = crate::agents::parse::instant("2026-12-08T12:00:00Z").unwrap();
+        let utc = summary(std::slice::from_ref(&t), Range::Week, now, 0);
+        assert_eq!(utc.buckets.last().map(|b| (b.label.as_str(), b.total().counted())), Some(("Dec 8", 153)));
+        let toronto = summary(std::slice::from_ref(&t), Range::Week, now, -5 * 3600);
+        let (dec7, dec8) = (&toronto.buckets[5], &toronto.buckets[6]);
+        assert_eq!((dec7.label.as_str(), dec7.total().counted(), dec8.label.as_str(), dec8.total().counted()), ("Dec 7", 150, "Dec 8", 3));
+        let again = Transcript { path: "b.jsonl".into(), replies: vec![Reply { id: 9, at: now - 60, family: 2, tokens: Tokens { input: 1000, ..Tokens::default() } }], ..t.clone() };
+        let s = summary(&[t.clone(), again, t], Range::Month, now, 0);
+        assert_eq!((s.projects.len(), s.projects[0].name.as_str(), s.projects[0].sessions, s.projects[0].tokens.counted()), (1, "nova", 3, 1153));
+        assert_eq!((s.sessions, s.tokens.read), (3, 1000), "a message copied into a resumed transcript counts once");
+    }
+
+    #[test]
+    fn the_cache_keeps_unchanged_files_and_reads_changed_ones_again() {
+        let root = std::env::temp_dir().join(format!("nova-usage-test-{}", std::process::id()));
+        let folder = root.join("projects").join("C--work-nova");
+        std::fs::create_dir_all(folder.join("abc").join("subagents")).unwrap();
+        let (main, side) = (folder.join("abc.jsonl"), folder.join("abc").join("subagents").join("agent-1.jsonl"));
+        let first: String = LINES.lines().take(3).map(|l| format!("{l}\n")).collect();
+        std::fs::write(&main, &first).unwrap();
+        std::fs::write(&side, LINES.lines().last().unwrap()).unwrap();
+        let roots = [root.clone()];
+        let (files, changed) = scan(&roots, Vec::new(), &|_, _| {});
+        assert!(changed && files.len() == 2 && files.iter().filter(|f| f.session).count() == 1);
+        let cached = load(&render(&files));
+        assert_eq!(cached, files);
+        let reads = AtomicUsize::new(0);
+        let (same, changed) = scan(&roots, cached, &|_, total| _ = reads.fetch_max(total, Ordering::Relaxed));
+        assert!(!changed && same == files && reads.load(Ordering::Relaxed) == 0);
+        std::fs::write(&main, LINES).unwrap();
+        let (fresh, changed) = scan(&roots, same, &|_, total| _ = reads.fetch_max(total, Ordering::Relaxed));
+        assert!(changed && reads.load(Ordering::Relaxed) == 1);
+        assert_eq!([&files, &fresh].map(|all| all.iter().find(|f| f.session).map(|f| f.replies.len())), [Some(1), Some(2)]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_newest_report_written_since_the_start_is_found() {
+        let dir = std::env::temp_dir().join(format!("nova-insights-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let since = SystemTime::now();
+        assert_eq!(newest_report(&dir, since), None);
+        std::fs::write(dir.join("report.html"), "x").unwrap();
+        std::fs::write(dir.join("report-2026-12-08-120000.html"), "x").unwrap();
+        assert_eq!(newest_report(&dir, since), Some(dir.join("report-2026-12-08-120000.html")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
