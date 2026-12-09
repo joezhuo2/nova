@@ -174,7 +174,16 @@ What is different there:
 - To-do lists and tasks show as a live checklist. Thinking folds to one line;
   click it to read it.
 - **Rewind**: hover a message you sent to fork the chat from before it, with
-  or without restoring the files changed since.
+  or without restoring the files changed since. **Undo this turn's file
+  changes** in the same menu puts back only the files that turn changed and
+  leaves the chat as it is: it lists the files, a second click confirms, a
+  file the turn created goes to the Recycle Bin, and **Redo this turn's file
+  changes** brings them back while Nova stays open.
+- **Handoff**: the row in a chat's ⋯ menu, or `Alt+G`, asks the chat for a
+  summary and starts a fresh chat from it in the same folder with the same
+  model, effort and mode. Use it when a chat is near its context limit. The
+  chat has to be running in Nova, so send a reopened chat a message first;
+  `Esc` or Stop cancels it.
 - **Edit and resend**: the pencil beside a message you sent puts its text in
   the message box with an "Editing an earlier message" row. `Enter` asks the
   Rewind question (Resend, or Resend and restore files) and sends the edit from
@@ -273,7 +282,7 @@ What is different there:
   others. Drag a chat by its title, and drag its edges to resize it; dragging
   the top or bottom edge of a collapsed chat opens its history. Click a chat
   to type in it, and press `Esc` to close it. An unsent draft comes back when
-  the chat reopens.
+  the chat reopens, also after Nova restarts.
 - Rest the cursor on the status icon, the pin or the chevron of a chat for a
   tooltip.
 - A collapsed chat shows one line for the current step. Settings > General
@@ -584,7 +593,8 @@ What is different there:
 - Right-click the tray icon for Show, the update item and Quit. **Up to
   date** checks GitHub for a new release. **Update found** downloads the
   installer, closes Nova and installs it. A download button also shows beside
-  the gear when an update is found.
+  the gear when an update is found, and the More menu's **Check for updates**
+  row does the same as the tray item.
 - Nova follows the Windows text size and contrast theme settings.
 
 > [!TIP]
@@ -629,6 +639,7 @@ Every shortcut with a row in Settings > Hotkeys can be changed there.
 | Dictate into the message box | `Alt+V` |
 | Send a prompt to a new cloud session | `Alt+K` |
 | Teleport the open cloud session into a local chat | `Alt+T` |
+| Hand the open chat off to a fresh chat with its summary | `Alt+G` |
 | Auto-fix CI, Auto-merge when green, Auto-send review comments on or off (the open chat, else new chats) | `Alt+Shift+F`, `Alt+Shift+M`, `Alt+Shift+C` |
 | Address review comments | `Alt+C` |
 | Review, Security review | `Alt+Shift+R`, `Alt+Shift+S` |
