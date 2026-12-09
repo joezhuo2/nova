@@ -1,6 +1,6 @@
 struct Globals {
     view_proj: mat4x4<f32>,
-    cam_right: vec4<f32>,
+    cam_right: vec4<f32>, // xyz, then the share of light a crowded strand keeps at its root (the square root of it at the tip)
     cam_up: vec4<f32>,
     viewport: vec4<f32>, // width px, height px, scale factor, time
     cursor: vec4<f32>,   // lens x px, y px, strength 0..1, pieces drawn between two strand points
@@ -181,7 +181,9 @@ fn vs_strand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     let lum_f = (1.0 - 0.5 * tf) * (1.0 - smoothstep(0.8, 1.0, tf)) * shade;
     o.pos = clip;
     let tip = (t - 0.93) / 0.05;
-    o.col = mix(ps.color.rgb * ps.color.a * lum_f, st.color.rgb * st.color.a * lum, k) * emerge + st.alert.rgb * (st.alert.a * 7.0 * exp(-tip * tip));
+    let crowd = g.cam_right.w;
+    let root = select(mix(crowd, sqrt(crowd), smoothstep(0.3, 1.0, t)), 1.0, st.fork.x >= 0.0);
+    o.col = mix(ps.color.rgb * ps.color.a * lum_f, st.color.rgb * st.color.a * lum, k) * emerge * root + st.alert.rgb * (st.alert.a * 7.0 * exp(-tip * tip));
     o.across = c.y;
     return o;
 }

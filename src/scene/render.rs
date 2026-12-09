@@ -128,6 +128,13 @@ fn pieces(home_ratio: f32) -> u32 {
     if home_ratio >= 1.0 { 1 } else { ((1.5 / home_ratio).ceil() as u32).clamp(2, 6) }
 }
 
+fn crowd(strands: usize) -> f32 {
+    const FULL: f32 = 20.0;
+    const MORE: f32 = 10.0;
+    let n = strands as f32;
+    if n <= FULL { 1.0 } else { (FULL + MORE * (1.0 - (-(n - FULL) / MORE).exp())) / n }
+}
+
 fn bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindingResource]) -> wgpu::BindGroup {
     let entries: Vec<_> = entries
         .iter()
@@ -376,7 +383,7 @@ impl Renderer {
         let pieces = pieces(scene.camera.home_ratio());
         let globals = Globals {
             view_proj: vp.to_cols_array_2d(),
-            cam_right: right.extend(0.0).to_array(),
+            cam_right: right.extend(crowd(scene.strands.iter().filter(|s| s.fork.is_none()).count())).to_array(),
             cam_up: up.extend(0.0).to_array(),
             viewport: [size.x, size.y, scale, scene.time],
             cursor: [lens.0.x, lens.0.y, lens.1, pieces as f32],
@@ -461,5 +468,19 @@ impl Renderer {
         self.queue.submit([enc.finish()]);
         self.queue.present(frame);
         waited
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crowded_nucleus_saturates_instead_of_summing() {
+        assert!((1..=20).all(|n| crowd(n) == 1.0));
+        let total = |n: usize| crowd(n) * n as f32;
+        assert!((21..120).all(|n| total(n) > total(n - 1)));
+        assert!((21..5000).all(|n| total(n) < 30.001));
+        assert!((total(21) - 21.0).abs() < 0.05);
     }
 }
