@@ -99,9 +99,9 @@ pub fn encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-pub fn feedback_url(title: &str, nova: &str, windows: &str, cli: Option<&str>) -> String {
+pub fn feedback_url(title: &str, nova: &str, os: &str, cli: Option<&str>) -> String {
     let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_CHARS).collect();
-    let body = format!("- Nova: {nova}\n- Windows: {windows}\n- Claude CLI: {}\n\n## What happened\n\n", cli.unwrap_or("not found"));
+    let body = format!("- Nova: {nova}\n- OS: {os}\n- Claude CLI: {}\n\n## What happened\n\n", cli.unwrap_or("not found"));
     let titled = if title.is_empty() { String::new() } else { format!("&title={}", encode(&title)) };
     format!("{NEW_ISSUE}?body={}{titled}", encode(&body))
 }

@@ -401,7 +401,7 @@ pub fn insights(hub: &Hub, folder: PathBuf, env: Vec<(String, String)>) {
         let said = crate::agents::slash::cli(&["-p".into(), "/insights".into(), "--no-session-persistence".into()], Some(&folder), &env);
         let report = match (home.and_then(|h| newest_report(&h.join("usage-data"), since)), said) {
             (Some(path), _) => {
-                _ = std::process::Command::new("explorer").arg(&path).spawn();
+                _ = crate::platform::open(&path);
                 Ok(path)
             }
             (None, Ok(text)) => Err(text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("Claude Code wrote no report").to_string()),

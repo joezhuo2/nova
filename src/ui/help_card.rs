@@ -68,7 +68,7 @@ impl Shell {
 
     pub fn feedback(&mut self, ui: &mut Ui, title: &str) {
         let cli = crate::setup::lock(&self.setup).version.clone();
-        ui.link = Some(notes::feedback_url(title, env!("CARGO_PKG_VERSION"), &crate::platform::windows_version(), cli.as_deref()));
+        ui.link = Some(notes::feedback_url(title, env!("CARGO_PKG_VERSION"), &crate::platform::os_version(), cli.as_deref()));
         let said = if self.repos.demo.is_some() { "The demo opens no browser" } else { "Opened a new Nova issue in your browser: say what happened, then submit it" };
         (self.notice_ok, self.notice) = (true, Some(said.into()));
     }

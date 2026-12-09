@@ -11,6 +11,7 @@ mod schedule;
 mod scene;
 mod setup;
 mod memory;
+#[cfg(windows)]
 mod splash;
 mod term;
 mod toast;
@@ -48,8 +49,11 @@ use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
+#[cfg(windows)]
 use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
-use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowId};
+#[cfg(windows)]
+use winit::window::Icon;
+use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 
 const USAGE_EVERY: Duration = Duration::from_secs(60);
 const AMBIENT_FRAME: Duration = Duration::from_millis(66);
@@ -763,6 +767,11 @@ impl State {
     }
 
     fn hide(&mut self) {
+        // with no tray to reopen it from, hiding would lose the window, so closing quits
+        if self.tray.is_none() {
+            _ = self.proxy.send_event(UserEvent::Tray(TrayEvent::Quit));
+            return;
+        }
         if let (false, Some(_)) = (self.shell.config.tray_notice, &self.tray) {
             self.toast(&toast::note("Nova is still running", "Agents keep working. Click the tray icon to reopen Nova, right-click it to quit."));
             self.shell.config.tray_notice = true;
@@ -1407,14 +1416,7 @@ impl State {
     fn provider(&mut self, id: &str) {
         let Some(p) = agents::acp::PROVIDERS.iter().find(|p| p.id == id) else { return };
         if agents::acp::find(p.cmd).is_none() {
-            let mut cmd = std::process::Command::new(if p.install.starts_with("http") { "explorer" } else { "cmd" });
-            let started = if p.install.starts_with("http") {
-                cmd.arg(p.install).spawn()
-            } else if p.install.starts_with("irm ") {
-                cmd.args(["/C", "start", "", "powershell", "-NoExit", "-Command", p.install]).spawn()
-            } else {
-                cmd.args(["/C", "start", "", "cmd", "/K", p.install]).spawn()
-            };
+            let started = if p.install.starts_with("http") { platform::open(p.install) } else { platform::console(p.install, p.install.starts_with("irm ")) };
             (self.shell.notice_ok, self.shell.notice) = match started {
                 Ok(_) => (true, Some(format!("Getting {}: turn it on here once it is installed", p.name))),
                 Err(e) => (false, Some(format!("Could not start the download: {e}"))),
@@ -1442,7 +1444,7 @@ impl State {
     fn sign_in(&mut self, id: &str) {
         let Some(p) = agents::acp::PROVIDERS.iter().find(|p| p.id == id) else { return };
         let line = std::iter::once(p.cmd).chain(p.login.iter().copied()).collect::<Vec<_>>().join(" ");
-        (self.shell.notice_ok, self.shell.notice) = match std::process::Command::new("cmd").args(["/C", "start", "", "cmd", "/K", &line]).spawn() {
+        (self.shell.notice_ok, self.shell.notice) = match platform::console(&line, false) {
             Ok(_) => (true, Some(format!("Sign in to {} in the console window that opened", p.name))),
             Err(e) => (false, Some(format!("Could not open the sign-in: {e}"))),
         };
@@ -1911,7 +1913,7 @@ impl State {
         self.step();
         if self.dropping {
             // winit reports no cursor while files are dragged over the window
-            let at = if self.scripted { self.cursor } else { platform::cursor_in(platform::hwnd(&self.window)) };
+            let at = if self.scripted { self.cursor } else { platform::cursor_in(platform::hwnd(&self.window)).or(self.cursor) };
             if !self.scripted {
                 self.pointer(at);
             }
@@ -2040,10 +2042,12 @@ impl ApplicationHandler<UserEvent> for App {
             .with_title("Nova")
             .with_min_inner_size(LogicalSize::new(640.0, 420.0))
             .with_decorations(false)
-            .with_undecorated_shadow(true)
             .with_visible(false)
-            .with_maximized(config.maximized)
-            .with_window_icon(Icon::from_resource(1, None).ok());
+            .with_maximized(config.maximized);
+        #[cfg(windows)]
+        {
+            attrs = attrs.with_undecorated_shadow(true).with_window_icon(Icon::from_resource(1, None).ok());
+        }
         let on_screen = |x: i32, y: i32| el.available_monitors().any(|m| {
             let (p, s) = (m.position(), m.size());
             x >= p.x && y >= p.y && x < p.x + s.width as i32 && y < p.y + s.height as i32
@@ -2054,9 +2058,12 @@ impl ApplicationHandler<UserEvent> for App {
             let (w, h) = (((1280.0 * k) as u32).min(s.width * 4 / 5), ((800.0 * k) as u32).min(s.height * 4 / 5));
             [p.x + (s.width - w) as i32 / 2, p.y + (s.height - h) as i32 / 2, w as i32, h as i32]
         });
-        let scale = el.primary_monitor().map_or(1.0, |m| m.scale_factor() as f32);
-        let still = config.reduced_motion.unwrap_or_else(platform::reduced_motion);
-        let splash = saved.or(centred).filter(|_| !self.args.hidden).map(|at| splash::Splash::show(at, scale, still));
+        #[cfg(windows)]
+        let splash = {
+            let scale = el.primary_monitor().map_or(1.0, |m| m.scale_factor() as f32);
+            let still = config.reduced_motion.unwrap_or_else(platform::reduced_motion);
+            saved.or(centred).filter(|_| !self.args.hidden).map(|at| splash::Splash::show(at, scale, still))
+        };
         if let Some([x, y, w, h]) = saved.or(centred) {
             attrs = attrs.with_position(PhysicalPosition::new(x, y)).with_inner_size(PhysicalSize::new(w as u32, h as u32));
         }
@@ -2174,6 +2181,7 @@ impl ApplicationHandler<UserEvent> for App {
                 s.toasted(&uri, true);
             }
         }
+        #[cfg(windows)]
         drop(splash);
     }
 

@@ -126,7 +126,7 @@ impl Outside {
         let path = std::env::temp_dir().join(format!("nova-draft-{}-{input}.md", std::process::id()));
         if !demo {
             std::fs::write(&path, text).map_err(|e| format!("Could not write the draft: {e}"))?;
-            std::process::Command::new("explorer").arg(&path).spawn().map_err(|e| format!("Could not open your editor: {e}"))?;
+            crate::platform::open(&path).map_err(|e| format!("Could not open your editor: {e}"))?;
         }
         Ok(Outside { stamp: stamp(&path), path, looked: now, before: text.to_string() })
     }

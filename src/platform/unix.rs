@@ -1,0 +1,220 @@
+use super::{HANDED, SINK, TrayEvent, send};
+use std::io::{self, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use winit::window::Window;
+
+const SHOW_ME: &str = "nova:show";
+static LISTENER: Mutex<Option<UnixListener>> = Mutex::new(None);
+
+fn opener() -> &'static str {
+    if cfg!(target_os = "macos") { "open" } else { "xdg-open" }
+}
+
+// its own process group, so quitting Nova does not end the app it opened
+fn detach(cmd: &mut Command) -> io::Result<()> {
+    let mut child = cmd.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+fn quiet(cmd: &mut Command) -> bool {
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+pub fn recycle(path: &Path) -> bool {
+    if cfg!(target_os = "macos") {
+        let Ok(full) = std::path::absolute(path) else { return false };
+        let script = ["on run argv", "set f to (POSIX file (item 1 of argv)) as alias", "tell application \"Finder\" to delete f", "end run"];
+        return quiet(Command::new("osascript").args(script.iter().flat_map(|l| ["-e", l])).arg(full));
+    }
+    quiet(Command::new("gio").args(["trash", "--"]).arg(path))
+}
+
+pub fn browse(url: &str) {
+    let image = |p: &Path| p.is_file() && p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "gif", "webp", "bmp"].contains(&e.to_ascii_lowercase().as_str()));
+    if url.starts_with("https://") || url.starts_with("http://") || image(Path::new(url)) {
+        _ = detach(Command::new(opener()).arg(url));
+    }
+}
+
+pub fn open(path: impl AsRef<std::ffi::OsStr>) -> io::Result<()> {
+    detach(Command::new(opener()).arg(path))
+}
+
+pub fn reveal(path: &Path) -> io::Result<()> {
+    match cfg!(target_os = "macos") {
+        true => detach(Command::new("open").arg("-R").arg(path)),
+        false => open(path.parent().unwrap_or(path)),
+    }
+}
+
+pub fn console(line: &str, powershell: bool) -> io::Result<()> {
+    if powershell {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "its installer runs on Windows only, so install it from its website"));
+    }
+    if cfg!(target_os = "macos") {
+        let script = ["on run argv", "tell application \"Terminal\"", "activate", "do script (item 1 of argv)", "end tell", "end run"];
+        return detach(Command::new("osascript").args(script.iter().flat_map(|l| ["-e", l])).arg(line));
+    }
+    let kept = format!("{line}; exec \"${{SHELL:-/bin/sh}}\"");
+    for (term, run) in [("x-terminal-emulator", "-e"), ("gnome-terminal", "--"), ("konsole", "-e"), ("xterm", "-e")] {
+        match detach(Command::new(term).args([run, "sh", "-c", &kept])) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            done => return done,
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::NotFound, "no terminal app was found"))
+}
+
+pub fn hwnd(window: &Window) -> &Window {
+    window
+}
+
+// Nova leads its own process group; on a normal exit the group, its children included, gets SIGTERM
+pub fn end_children_with_nova() {
+    extern "C" fn end() {
+        unsafe {
+            if libc::getpgrp() == libc::getpid() {
+                libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                libc::kill(0, libc::SIGTERM);
+            }
+        }
+    }
+    unsafe {
+        libc::setpgid(0, 0);
+        libc::atexit(end);
+    }
+}
+
+pub fn attach_console() {}
+
+pub fn reduced_motion() -> bool {
+    false
+}
+
+pub fn high_contrast() -> bool {
+    false
+}
+
+pub fn text_scale() -> f32 {
+    1.0
+}
+
+pub fn utc_offset() -> i64 {
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() { 0 } else { tm.tm_gmtoff.into() }
+    }
+}
+
+pub fn launches_at_login() -> bool {
+    false
+}
+
+pub fn toggle_launch_at_login() {}
+
+pub fn login_starts_hidden() {}
+
+pub fn cursor_in(_: &Window) -> Option<glam::Vec2> {
+    None
+}
+
+fn socket() -> Option<PathBuf> {
+    crate::config::dir().map(|d| d.join("nova.sock"))
+}
+
+// a second launch finds the first one's socket; the first Nova binds it and listens once its event loop runs
+pub fn nova_is_running(show: bool) -> bool {
+    let Some(path) = socket() else { return false };
+    if let Ok(mut running) = UnixStream::connect(&path) {
+        if show {
+            _ = running.write_all(SHOW_ME.as_bytes());
+        }
+        return true;
+    }
+    _ = std::fs::remove_file(&path);
+    _ = path.parent().map(std::fs::create_dir_all);
+    if let (Ok(l), Ok(mut kept)) = (UnixListener::bind(&path), LISTENER.lock()) {
+        *kept = Some(l);
+    }
+    false
+}
+
+pub fn hand_over(text: &str) -> bool {
+    for _ in 0..40 {
+        if let Some(mut running) = socket().and_then(|p| UnixStream::connect(p).ok()) {
+            return running.write_all(text.as_bytes()).is_ok();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    false
+}
+
+fn received(text: String) {
+    match text.as_str() {
+        "" => {}
+        SHOW_ME => send(TrayEvent::Show),
+        _ => {
+            if let Ok(mut h) = HANDED.lock() {
+                h.push(text);
+            }
+            send(TrayEvent::Handed);
+        }
+    }
+}
+
+pub fn round_corners(_: &Window) {}
+
+pub fn flash(window: &Window) {
+    window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+}
+
+pub enum Tray {}
+
+impl Tray {
+    // no tray: only the sink and the hand-over listener, so None keeps closing and starting hidden from losing the window
+    pub fn new(sink: impl Fn(TrayEvent) + Send + Sync + 'static) -> Option<Tray> {
+        let listener = LISTENER.lock().ok().and_then(|mut l| l.take());
+        if let (Ok(()), Some(listener)) = (SINK.set(Box::new(sink)), listener) {
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let mut text = String::new();
+                    if stream.take(2048).read_to_string(&mut text).is_ok() {
+                        received(text);
+                    }
+                }
+            });
+        }
+        None
+    }
+
+    pub fn set_hotkey(&self, _: &str) -> bool {
+        match *self {}
+    }
+}
+
+pub fn os_version() -> String {
+    if cfg!(target_os = "macos") {
+        let out = Command::new("sw_vers").arg("-productVersion").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        return format!("macOS {out}").trim_end().to_string();
+    }
+    let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    release.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|n| n.trim_matches('"').to_string()).unwrap_or_else(|| "Linux".into())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_hand_over_reaches_the_running_nova_and_a_show_request_shows_it() {
+        super::received("nova-toast:open/abc".into());
+        super::received(String::new());
+        assert_eq!(crate::platform::handed(), ["nova-toast:open/abc"]);
+        assert!(crate::platform::handed().is_empty(), "each hand-over is taken once");
+        assert!(super::utc_offset().abs() <= 14 * 3600);
+    }
+}

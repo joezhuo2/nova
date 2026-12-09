@@ -3616,7 +3616,7 @@ impl Shell {
         if ui.clicked(chip) {
             match dir.filter(|d| d.is_dir()) {
                 _ if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some("The demo opens nothing".into())),
-                Some(d) => _ = std::process::Command::new("explorer").arg(d).spawn(),
+                Some(d) => _ = crate::platform::open(d),
                 None => (self.notice_ok, self.notice) = (false, Some("No log folder yet: the server has not started in this folder".into())),
             }
         }
@@ -4959,7 +4959,7 @@ impl Shell {
             } else if history > 1.0 && p.history {
                 match self.history.draw(ui, &mut p.scroll, area, focused) {
                     Some(super::history::Event::Insights) => self.insights(None),
-                    Some(super::history::Event::Open(path)) => _ = std::process::Command::new("explorer").arg(path).spawn(),
+                    Some(super::history::Event::Open(path)) => _ = crate::platform::open(path),
                     None => {}
                 }
             } else if history > 1.0 && p.doctor {
@@ -5537,7 +5537,7 @@ impl Shell {
                         if j == 0 {
                             return Some(Action::Slash(None, "login".into(), String::new()));
                         }
-                        _ = std::process::Command::new("explorer").arg(&path).spawn();
+                        _ = crate::platform::open(&path);
                     }
                     Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
                 }
@@ -5998,7 +5998,7 @@ impl Shell {
                     ui.describe(item_key(i, color_rows.len()), Role::Button, "Open the accounts folder", shown);
                     if let Some(dir) = crate::accounts::folder().filter(|_| picked) {
                         _ = std::fs::create_dir_all(&dir);
-                        _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                        _ = crate::platform::open(&dir);
                     }
                 }
             } else if i >= launch {
@@ -6091,7 +6091,7 @@ impl Shell {
                             _ = std::fs::write(&path, ENV_FILE_HEAD);
                         }
                         self.env_seen.0 = f32::MIN;
-                        _ = std::process::Command::new("explorer").arg(&path).spawn();
+                        _ = crate::platform::open(&path);
                     }
                 }
             } else if i >= colors {
@@ -6759,7 +6759,7 @@ impl Shell {
                     ui.hint(shown, &if removes { format!("Deletes {}", a.path.display()) } else { format!("Opens {} in your editor", a.path.display()) });
                     ui.describe(key, Role::Button, format!("{said} {}", a.name), shown);
                     match (picked, removes, confirm) {
-                        (true, false, _) => _ = std::process::Command::new("explorer").arg(&a.path).spawn(),
+                        (true, false, _) => _ = crate::platform::open(&a.path),
                         (true, true, false) => self.removing = Some((asked, ui.time)),
                         (true, true, true) if !demo => {
                             let removed = std::fs::remove_file(&a.path);
@@ -6813,7 +6813,7 @@ impl Shell {
                             _ = std::fs::write(&path, "{}\n");
                         }
                         p.doc = None;
-                        _ = std::process::Command::new("explorer").arg(&path).spawn();
+                        _ = crate::platform::open(&path);
                     }
                 }
             }

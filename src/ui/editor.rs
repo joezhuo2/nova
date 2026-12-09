@@ -334,8 +334,16 @@ impl FileView {
 // Kinds whose default app runs them as a program, which an agent could have written.
 const RUNS: [&str; 16] = ["bat", "cmd", "com", "cpl", "exe", "hta", "js", "jse", "lnk", "msi", "pif", "reg", "scr", "vbe", "vbs", "wsf"];
 
+#[cfg(unix)]
+const UNIX_RUNS: [&str; 10] = ["app", "appimage", "command", "desktop", "jar", "scpt", "sh", "terminal", "tool", "workflow"];
+
 fn runs(path: &Path) -> bool {
-    path.extension().is_some_and(|e| RUNS.iter().any(|r| e.eq_ignore_ascii_case(r)))
+    let kind = |list: &[&str]| path.extension().is_some_and(|e| list.iter().any(|r| e.eq_ignore_ascii_case(r)));
+    #[cfg(unix)]
+    if kind(&UNIX_RUNS) || std::fs::metadata(path).is_ok_and(|m| m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0) {
+        return true;
+    }
+    kind(&RUNS)
 }
 
 const GOTO: [&str; 5] = ["code", "code-insiders", "codium", "cursor", "windsurf"];
@@ -361,7 +369,10 @@ pub fn open_at(target: &str) -> Event {
     let Some(program) = program else { return launch(Path::new(path), false) };
     let mut cmd = std::process::Command::new(program);
     cmd.arg("-g").arg(format!("{path}:{line}:{}", column.max(1)));
+    #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     match cmd.spawn() {
         Ok(_) => Event::Notice(true, format!("Opened {path} at line {line}")),
         Err(e) => Event::Notice(false, format!("Could not open your editor: {e}")),
@@ -372,14 +383,7 @@ fn launch(path: &Path, select: bool) -> Event {
     if !select && runs(path) {
         return Event::Notice(false, "Nova does not start programs: use Show in File Explorer".into());
     }
-    let mut cmd = std::process::Command::new("explorer");
-    if select {
-        // explorer reads /select only when the quoted path follows the comma with no space
-        std::os::windows::process::CommandExt::raw_arg(&mut cmd, format!("/select,\"{}\"", path.display()));
-    } else {
-        cmd.arg(path);
-    }
-    match cmd.spawn() {
+    match if select { crate::platform::reveal(path) } else { crate::platform::open(path) } {
         Ok(_) => Event::Notice(true, if select { "Shown in File Explorer".into() } else { "Opened in its default app".into() }),
         Err(e) => Event::Notice(false, format!("Could not open it: {e}")),
     }
