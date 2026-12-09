@@ -1,14 +1,20 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+#[cfg(windows)]
 use windows::Win32::Media::Speech::*;
+#[cfg(windows)]
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+#[cfg(windows)]
 use windows::core::{IUnknown, Interface, PWSTR};
 
+#[cfg(windows)]
 const NO_ENGINE: &str = "Windows has no speech recognizer for dictation: add a language with speech recognition in Settings > Time & language > Language & region";
+#[cfg(windows)]
 const NO_MIC: &str = "Nova could not use a microphone: plug one in, and turn on Settings > Privacy & security > Microphone > Let desktop apps access your microphone";
 
 pub enum Heard {
+    #[cfg_attr(unix, allow(dead_code))]
     Text(String),
     Failed(String),
 }
@@ -45,6 +51,12 @@ impl Drop for Dictation {
     }
 }
 
+#[cfg(unix)]
+fn run(_: &AtomicBool, _: &Sender<Heard>) -> Result<(), &'static str> {
+    Err("Dictation uses Windows speech recognition, so it is not available on this system")
+}
+
+#[cfg(windows)]
 fn run(stop: &AtomicBool, tx: &Sender<Heard>) -> Result<(), &'static str> {
     unsafe { _ = CoInitializeEx(None, COINIT_MULTITHREADED) };
     let ended = listen(stop, tx);
@@ -52,6 +64,7 @@ fn run(stop: &AtomicBool, tx: &Sender<Heard>) -> Result<(), &'static str> {
     ended
 }
 
+#[cfg(windows)]
 fn listen(stop: &AtomicBool, tx: &Sender<Heard>) -> Result<(), &'static str> {
     unsafe {
         let recognizer: ISpRecognizer = CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_ALL).map_err(|_| NO_ENGINE)?;
