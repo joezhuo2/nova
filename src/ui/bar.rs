@@ -11,6 +11,8 @@ use crate::agents::{Agent, Permission, Source, Store, Usage, Window};
 use crate::config::{Config, HOTKEYS};
 use crate::platform::TrayEvent;
 use crate::agents::acp::PROVIDERS;
+use crate::agents::limits::Limits;
+use std::collections::BTreeMap;
 use crate::scene::live::{family_rgb, model_color, model_rgb};
 use glam::Vec2;
 use serde_json::Value;
@@ -127,6 +129,8 @@ const MERGE_ROW: usize = 9;
 const STEP_ROW: [&str; 2] = ["Current step line shows", "The line above a collapsed chat's stats"];
 const STEP_TEXTS: &Choices = &[("Task in progress, else latest tool", "auto"), ("Latest tool", "tool"), ("Latest file read or edited", "file"), ("Latest words", "text"), ("Latest error", "error"), ("Nothing", "off")];
 const RATE_ROW: [&str; 2] = ["Frame rate", "How often Nova draws. Adaptive draws less while nothing moves and at the display's rate while you work or zoom in close"];
+const RINGS_ROW: [&str; 2] = ["Usage rings on the bar", "Claude's rings are always there. A provider switched on above gets its own rings when it reports usage (Codex and Kiro do)"];
+const RINGS: &Choices = &[("Side by side", "side"), ("One set, click for the next", "cycle")];
 const FILE_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"];
 const ENV_FILE_HEAD: &str = "# One KEY=value per line, set for every agent Nova starts\n";
 pub(super) const CHEVRON_UP: &str = "\u{E70E}";
@@ -590,19 +594,39 @@ fn usage_lines(usage: Option<Usage>, now: u64) -> String {
     lines.join("\n")
 }
 
-/// Two rings: 5h usage inside, the week outside.
-fn usage_rings(ui: &mut Ui, usage: Option<Usage>, now: u64, at: Rect, open: bool) {
-    let centre = Vec2::new(at.x + at.w * 0.5, at.y + at.h * 0.5);
-    let (outer, thick) = (ui.px(11.0), ui.px(2.5).max(2.0));
-    for (window, radius) in [(usage.map(|u| u.seven_day), outer), (usage.map(|u| u.five_hour), outer - thick - ui.px(2.0))] {
-        let used = window.map_or(0.0, |w| w.used);
-        ui.arc(centre, radius, thick, used as f32, usage_color(used), [1.0, 1.0, 1.0, 0.1]);
+type RingSet = (&'static str, &'static str, Vec<Window>, String);
+
+fn ring_sets(on: &[String], usage: Option<Usage>, limits: &BTreeMap<String, Limits>, now: u64) -> Vec<RingSet> {
+    let zero = Window { used: 0.0, resets_at: 0 };
+    let claude = ("claude", "Claude", vec![usage.map_or(zero, |u| u.seven_day), usage.map_or(zero, |u| u.five_hour)], usage_lines(usage, now));
+    let others = PROVIDERS.iter().filter(|p| on.iter().any(|x| x == p.id)).filter_map(|p| limits.get(p.id).filter(|l| !l.is_empty()).map(|l| (p.id, p.name, l.iter().map(|w| w.1).collect(), l.iter().map(|w| usage_text(&w.0, Some(w.1), now)).collect::<Vec<_>>().join("\n"))));
+    let mut sets: Vec<RingSet> = std::iter::once(claude).chain(others).collect();
+    if sets.len() > 1 {
+        sets.iter_mut().for_each(|s| s.3 = format!("{}\n{}", s.1, s.3));
     }
-    let tip = usage_lines(usage, now);
+    sets
+}
+
+fn next_ring(sets: &[RingSet], shown: usize) -> &'static str {
+    sets[(shown + 1) % sets.len()].0
+}
+
+fn usage_rings(ui: &mut Ui, (id, name, windows, tip): &RingSet, (first, mark, cycle): (bool, f32, bool), at: Rect, open: bool) {
+    let centre = Vec2::new(at.x + mark + (at.w - mark) * 0.5, at.y + at.h * 0.5);
+    let (outer, thick) = (ui.px(11.0), ui.px(2.5).max(2.0));
+    for (k, w) in windows.iter().enumerate() {
+        ui.arc(centre, outer - k as f32 * (thick + ui.px(2.0)), thick, w.used as f32, usage_color(w.used), [1.0, 1.0, 1.0, 0.1]);
+    }
+    if mark > 0.0 {
+        let (letter, size) = (name[..1].to_uppercase(), ui.px(11.0));
+        let w = ui.measure(&letter, size, Font::Label);
+        ui.text_in(&letter, Rect { x: (at.x + (mark + ui.px(5.0) - w) * 0.5).round(), w, ..at }, size, DIM, Font::Label, None);
+    }
+    let tip = if cycle { format!("{tip}\nClick for the next provider, Shift+click for details") } else { tip.clone() };
     if !open {
         ui.hint(at, &tip);
     }
-    ui.describe("usage:rings", Role::Button, spoken(&tip), at);
+    ui.describe(if first { "usage:rings".to_string() } else { format!("usage:rings:{id}") }, Role::Button, spoken(&tip), at);
 }
 
 /// Menu rows `/name\tdescription` for the commands whose name, or the part after a plugin's `:`, starts with what was typed.
@@ -1834,7 +1858,7 @@ impl Shell {
             }
         }
         let tasks = v.store.agents.iter().map(|a| a.tasks.len()).sum();
-        action = self.bar(ui, v.store.usage, v.now, target, v.store.signed_out, tasks).or(action);
+        action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, target, v.store.signed_out, tasks).or(action);
         if let Some(p) = self.pick.as_mut().filter(|_| self.sessions.open && !listed) {
             p.2.closing = true;
         }
@@ -3737,8 +3761,23 @@ impl Shell {
         None
     }
 
-    fn bar(&mut self, ui: &mut Ui, usage: Option<Usage>, now: u64, target: Option<&Agent>, signed_out: bool, tasks: usize) -> Option<Action> {
+    fn ring_click(&mut self, next: Option<&str>, shift: bool) {
+        match next.filter(|_| !shift) {
+            Some(id) => {
+                self.config.rings_shown = if id == "claude" { String::new() } else { id.into() };
+                self.config.save();
+            }
+            None => self.usage_open ^= true,
+        }
+    }
+
+    fn bar(&mut self, ui: &mut Ui, (usage, limits): (Option<Usage>, &BTreeMap<String, Limits>), now: u64, target: Option<&Agent>, signed_out: bool, tasks: usize) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(40.0), ui.px(10.0), ui.px(4.0));
+        let sets = ring_sets(&self.config.providers, usage, limits, now);
+        let cycle = self.config.usage_rings == "cycle" && sets.len() > 1;
+        let shown = sets.iter().position(|s| s.0 == self.config.rings_shown).unwrap_or(0);
+        let drawn = if cycle { &sets[shown..=shown] } else { &sets[..] };
+        let next = cycle.then(|| next_ring(&sets, shown));
         let folder = target.map(|a| Some(a.folder.clone())).unwrap_or(self.config.folder.clone());
         let folder = folder.as_deref().and_then(crate::config::folder_name);
         let current = |what: Pick| {
@@ -3761,7 +3800,8 @@ impl Shell {
             crate::update::State::Downloading(version) => Some((version, true)),
             _ => None,
         };
-        let extras = (4 + update.is_some() as u8 + signed_out as u8) as f32 * (gear_w + gap);
+        let marks: Vec<f32> = drawn.iter().map(|s| if sets.len() > 1 && s.0 != "claude" { ui.px(9.0) } else { 0.0 }).collect();
+        let extras = (3 + drawn.len() + update.is_some() as usize + signed_out as usize) as f32 * (gear_w + gap) + marks.iter().sum::<f32>();
         let texts: Vec<f32> = segments.iter().map(|s| ui.measure(&s.1, size, Font::Label)).collect();
         let over = texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + extras + gap * (segments.len() + 2) as f32 - (ui.size.x - ui.px(36.0));
         let cap = shrink(texts[0], texts[1], over);
@@ -3823,12 +3863,16 @@ impl Shell {
         let tip = format!("Session list ({})", self.config.key("sessions"));
         ui.hint(list, &tip);
         ui.describe("sessions", Role::Button, tip, list);
-        let rings = Rect { x: list.x + gear_w + gap, ..list };
-        if ui.button(rings) {
-            self.usage_open ^= true;
+        let rings = Rect { x: list.x + gear_w + gap, w: drawn.len() as f32 * (gear_w + gap) - gap + marks.iter().sum::<f32>(), ..list };
+        let mut x = rings.x;
+        for (k, (set, mark)) in drawn.iter().zip(&marks).enumerate() {
+            let at = Rect { x, w: gear_w + mark, ..rings };
+            if ui.button(at) {
+                self.ring_click(next, ui.input.mods.shift_key());
+            }
+            usage_rings(ui, set, (k == 0, *mark, cycle), at, self.usage_open);
+            x += at.w + gap;
         }
-        usage_rings(ui, usage, now, rings, self.usage_open);
-        let mut x = list.x + (gear_w + gap) * 2.0;
         let mut segs = [Rect::default(); 4];
         for (i, (((kind, text, index), w), fitted)) in segments.into_iter().zip(widths).zip(shown).enumerate() {
             let seg = Rect::new(x, bar.y + gap, w, h - gap * 2.0);
@@ -3898,7 +3942,7 @@ impl Shell {
         ui.describe("more", Role::Button, tip, at);
         let open = ui.transition("usage", self.usage_open, if self.usage_open { BASE } else { FAST });
         if open > 0.0 {
-            let (text, pad) = (usage_lines(usage, now), ui.px(12.0));
+            let (text, pad) = (sets.iter().map(|s| s.3.as_str()).collect::<Vec<_>>().join("\n"), ui.px(12.0));
             let extent = ui.columns(&text, None, size, None);
             let (w, full) = (extent.x + pad * 2.0, extent.y + pad * 2.0);
             let h = (full * bezier(EASE, open)).round();
@@ -3921,7 +3965,7 @@ impl Shell {
         let keyed = self.bar_keys(ui, &[list, rings, segs[0], segs[1], segs[2], segs[3], gear, clock, at], target);
         match keyed {
             Some(0) => self.sessions.toggle(ui),
-            Some(1) => self.usage_open ^= true,
+            Some(1) => self.ring_click(next, ui.input.mods.shift_key()),
             Some(6) => self.toggle_settings(ui),
             Some(7) => self.toggle_schedules(ui),
             _ => {}
@@ -4988,7 +5032,8 @@ impl Shell {
         }
         let logins: Vec<usize> = (0..PROVIDERS.len()).filter(|&k| self.clis.1[k]).collect();
         let accounts_end = items + known + ACCOUNT_ADDS.len() + logins.len() + 1;
-        let (models_at, model_rows) = (accounts_end + PROVIDERS.len(), self.config.model_rows());
+        let rings_row = accounts_end + PROVIDERS.len();
+        let (models_at, model_rows) = (rings_row + 1, self.config.model_rows());
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -5225,6 +5270,27 @@ impl Shell {
                 }
                 ui.describe(item_key(i, color_rows.len()), Role::ComboBox, head[0], shown);
                 ui.access[node].value = Some(list[at].0.into());
+                if let Some(m) = p.menu.as_mut().filter(|m| m.0 == i) {
+                    (m.1, anchored) = (anchor, true);
+                }
+                if picked {
+                    match &mut p.menu {
+                        Some(m) if busy => m.2.closing = true,
+                        _ => (p.menu, anchored) = (Some((i, anchor, Menu { sel: at, right: true, ..Menu::default() })), true),
+                    }
+                }
+            } else if i == rings_row {
+                let at = RINGS.iter().position(|c| c.1 == self.config.usage_rings).unwrap_or(0);
+                if ui.hovered(shown) || busy {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                ui.text_in(RINGS_ROW[0], label, size, TEXT, Font::Text, Some(view));
+                let anchor = choice_chip(ui, RINGS[at].0, label, r, view);
+                if !busy {
+                    ui.hint(shown, RINGS_ROW[1]);
+                }
+                ui.describe("settings-rings", Role::ComboBox, format!("{}. {}", RINGS_ROW[0], RINGS_ROW[1]), shown);
+                ui.access[node].value = Some(RINGS[at].0.into());
                 if let Some(m) = p.menu.as_mut().filter(|m| m.0 == i) {
                     (m.1, anchored) = (anchor, true);
                 }
@@ -5630,13 +5696,13 @@ impl Shell {
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         if let Some((c, anchor, mut menu)) = p.menu.take() {
-            let list: &Choices = if c == step_row { STEP_TEXTS } else if c == rate_row { &crate::config::FRAME_RATES } else { &crate::pr::METHODS };
+            let list: &Choices = if c == step_row { STEP_TEXTS } else if c == rate_row { &crate::config::FRAME_RATES } else if c == rings_row { RINGS } else { &crate::pr::METHODS };
             let items: Vec<String> = list.iter().map(|c| c.0.to_string()).collect();
             let widest = items.iter().map(|i| ui.measure(i, ui.px(13.0), Font::Text)).fold(0.0, f32::max);
             match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
                 Some(k) => {
                     menu.closing = true;
-                    *if c == step_row { &mut self.config.step_text } else if c == rate_row { &mut self.config.frame_rate } else { &mut self.config.merge_method } = list[k].1.into();
+                    *if c == step_row { &mut self.config.step_text } else if c == rate_row { &mut self.config.frame_rate } else if c == rings_row { &mut self.config.usage_rings } else { &mut self.config.merge_method } = list[k].1.into();
                     self.config.save();
                 }
                 None if !menu.closing && (!focused || !anchored || ui.key(NamedKey::Escape) || strayed(ui, &menu, Rect::new(view.x, anchor.y - ui.px(5.0), view.w, row))) => menu.closing = true,
@@ -5779,8 +5845,9 @@ impl Shell {
                 a if a < adds => format!("{} {}", ACCOUNT_ADDS[a - known].0, ACCOUNT_ADDS[a - known].1),
                 a if a < adds + logins.len() => format!("Sign in to {} login account", PROVIDERS[logins[a - adds]].name),
                 a if a == adds + logins.len() => "Open the accounts folder".into(),
-                a => match (PROVIDERS.get(a - adds - logins.len() - 1), models.get((a - adds - logins.len() - 1).saturating_sub(PROVIDERS.len()))) {
+                a => match (PROVIDERS.get(a - adds - logins.len() - 1), models.get((a - adds - logins.len() - 1).saturating_sub(PROVIDERS.len() + 1))) {
                     (Some(p), _) => format!("{} provider models", p.name),
+                    _ if a - adds - logins.len() - 1 == PROVIDERS.len() => format!("{} {} usage {}", RINGS_ROW[0], RINGS_ROW[1], RINGS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
                     (None, Some(m)) => format!("{} model", m.0),
                     _ => String::new(),
                 },
@@ -6819,6 +6886,54 @@ mod tests {
         let first = height(&mut shell, Some(Vec2::new(rings.x + 4.0, rings.y + 4.0))).0.unwrap();
         let settled = (0..30).map(|_| height(&mut shell, None)).last().unwrap().0.unwrap();
         assert!(first < settled, "clicking the rings grows the details open: {first} {settled}");
+    }
+
+    #[test]
+    fn rings_show_for_enabled_providers_that_report_usage_in_settings_order_after_claude() {
+        let w = |used| Window { used, resets_at: 0 };
+        let limits = BTreeMap::from([("kiro".to_string(), vec![("Credits".to_string(), w(0.25))]), ("codex".to_string(), vec![("7d".to_string(), w(0.1)), ("5h".to_string(), w(0.5))]), ("gemini".to_string(), Vec::new())]);
+        let on = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let ids = |sets: &[RingSet]| sets.iter().map(|s| s.0).collect::<Vec<_>>();
+        assert_eq!(ids(&ring_sets(&on(&[]), None, &limits, 0)), ["claude"]);
+        assert_eq!(ring_sets(&on(&[]), None, &limits, 0)[0].3, "Usage: not known yet", "only Claude: the tooltip is as before");
+        let sets = ring_sets(&on(&["kiro", "copilot", "codex", "gemini", "qwen"]), None, &limits, 0);
+        assert_eq!(ids(&sets), ["claude", "codex", "kiro"], "Codex comes before Kiro as in Settings; Copilot, Gemini and Qwen have no numbers");
+        assert_eq!((sets[1].2.len(), sets[2].3.as_str()), (2, "Kiro\nCredits\t25%"));
+        assert_eq!(ids(&ring_sets(&on(&["kiro"]), None, &limits, 0)), ["claude", "kiro"], "Codex is off");
+        assert_eq!([0, 1, 2].map(|k| next_ring(&sets, k)), ["codex", "kiro", "claude"], "the cycle wraps back to Claude");
+    }
+
+    #[test]
+    fn the_cycle_layout_shows_one_set_and_a_click_moves_on_while_shift_click_opens_details() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { providers: vec!["codex".into(), "kiro".into()], ..Config::default() });
+        let mut store = Store::default();
+        store.limits.insert("kiro".into(), vec![("Credits".into(), Window { used: 0.3, resets_at: 0 })]);
+        let keys = |ui: &Ui| ui.access.iter().filter(|a| a.key.starts_with("usage:rings")).map(|a| a.key.clone()).collect::<Vec<_>>();
+        let shown = |ui: &Ui| ui.access.iter().find(|a| a.key == "usage:rings").map(|a| a.label.split(' ').next().unwrap_or_default().to_string()).unwrap_or_default();
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert_eq!(keys(&ui), ["usage:rings", "usage:rings:kiro"], "side by side by default; Codex has no numbers yet");
+        shell.config.usage_rings = "cycle".into();
+        let press = |ui: &mut Ui, shell: &mut Shell, key: &str, shift: bool| {
+            let r = ui.access.iter().find(|a| a.key == key).map(|a| a.rect).unwrap();
+            ui.input.mods = if shift { winit::keyboard::ModifiersState::SHIFT } else { Default::default() };
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + 4.0, r.y + 4.0)), true);
+            frame_with(ui, shell, Vec::new(), &store, true);
+            (ui.input.pressed, ui.input.mods) = (false, Default::default());
+            (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+        };
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert_eq!(keys(&ui), ["usage:rings"]);
+        assert!(ui.access.iter().any(|a| a.key == "usage:rings" && a.label.contains("Click for the next provider")));
+        assert_eq!(shown(&ui), "Claude,");
+        press(&mut ui, &mut shell, "usage:rings", false);
+        assert_eq!((keys(&ui).len(), shown(&ui).as_str(), shell.config.rings_shown.as_str(), shell.usage_open), (1, "Kiro,", "kiro", false));
+        press(&mut ui, &mut shell, "usage:rings", true);
+        assert!(shell.usage_open, "Shift+click still opens the details");
+        assert!(ui.access.iter().any(|a| a.key == "usage-details" && a.label.contains("Claude") && a.label.contains("Kiro, Credits 30%")), "the details list every provider");
+        shell.usage_open = false;
+        press(&mut ui, &mut shell, "usage:rings", false);
+        assert_eq!((shown(&ui).as_str(), shell.config.rings_shown.as_str()), ("Claude,", ""), "wraps back to Claude");
     }
 
     #[test]

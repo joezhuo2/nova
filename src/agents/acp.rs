@@ -212,6 +212,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 }
                 vec![json!({"id": id, "method": "turn/start", "params": start})]
             }
+            Some(m @ "account/rateLimits/read") => vec![json!({"id": id, "method": m, "params": params})],
             Some("session/cancel") => {
                 self.next += 1;
                 vec![json!({"id": self.next, "method": "turn/interrupt", "params": {"threadId": thread(), "turnId": self.turn_id}})]
@@ -410,6 +411,11 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 self.pump();
             }
             ("set", Some(e)) => self.say(format!("**{} did not change it:** {e}", self.p.name)),
+            ("limits", None) => {
+                if let Some(l) = super::limits::read(self.p.id, r) {
+                    self.line(json!({"type": "nova_limits", "provider": self.p.id, "windows": super::limits::save(&l)}));
+                }
+            }
             _ => {}
         }
     }
@@ -562,6 +568,11 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             }
             ("control_request", "set_model") => self.set_model(r["model"].as_str().unwrap_or_default()),
             ("control_request", "set_permission_mode") => self.set_mode(r["mode"].as_str().unwrap_or_default()),
+            ("control_request", "get_usage") if self.ready => match self.p.id {
+                "codex" => self.call("limits", "account/rateLimits/read", json!({"excludeResetCreditDetails": true})),
+                "kiro" => self.call("limits", "_kiro.dev/commands/execute", json!({"sessionId": self.sid, "command": {"command": "usage", "args": {}}})),
+                _ => {}
+            },
             ("control_request", "initialize" | "get_usage" | "apply_flag_settings") => {}
             ("control_request", _) => {
                 let error = format!("{} chats do not have this", self.p.name);
@@ -771,5 +782,30 @@ mod tests {
         assert_eq!((a.model.as_str(), a.status, a.context_tokens, a.context_window), ("codex:gpt-6-luna", crate::agents::Status::Waiting, 500, 2000));
         assert_eq!(a.messages.back().map(|m| m.text.as_str()), Some("done"));
         assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Bash", "echo pong")]);
+    }
+
+    #[test]
+    fn asking_for_usage_reads_codex_rate_limits_and_kiro_usage_and_hands_back_windows() {
+        for (id, method, answer) in [
+            ("codex:", "account/rateLimits/read", json!({"rateLimits": {"primary": {"usedPercent": 40, "windowDurationMins": 300, "resetsAt": 9}, "secondary": null}})),
+            ("kiro:", "_kiro.dev/commands/execute", json!({"success": true, "data": {"billingCycleReset": "2027-01-01", "usageBreakdowns": [{"displayName": "Credits", "used": 400.0, "limit": 1000.0, "hasLimit": true}]}})),
+        ] {
+            let lines = Mutex::new(Vec::new());
+            let emit = |_: &str, line: Option<Value>| lines.lock().unwrap().extend(line);
+            let mut s = Session::new(provider(id).unwrap().0, "chat", Vec::new(), emit, Path::new("C:/work"), "", "auto", None);
+            let sent = |s: &Session<_, Vec<u8>>| String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>();
+            let usage = json!({"type": "control_request", "request_id": "u", "request": {"subtype": "get_usage"}});
+            s.start();
+            s.nova(&usage);
+            assert_eq!(sent(&s).len(), 1, "{id} not asked before the session is ready");
+            s.agent(&json!({"id": 1, "result": {}}));
+            s.agent(&json!({"id": 2, "result": {"sessionId": "S", "thread": {"id": "S"}}}));
+            s.nova(&usage);
+            let ask = sent(&s).last().cloned().unwrap();
+            assert_eq!(ask["method"], method);
+            s.agent(&json!({"id": ask["id"], "result": answer}));
+            let said = lines.lock().unwrap().last().cloned().unwrap();
+            assert_eq!((said["type"].as_str(), said["provider"].as_str(), said["windows"][0]["used"].as_f64()), (Some("nova_limits"), Some(&id[..id.len() - 1]), Some(0.4)));
+        }
     }
 }

@@ -91,6 +91,8 @@ pub struct Config {
     pub auto_comments: bool,
     pub merge_method: String,
     pub suggestions: bool,
+    pub usage_rings: String,
+    pub rings_shown: String,
 }
 
 impl Default for Config {
@@ -141,6 +143,8 @@ impl Default for Config {
             auto_comments: false,
             merge_method: "squash".into(),
             suggestions: false,
+            usage_rings: "side".into(),
+            rings_shown: String::new(),
         }
     }
 }
@@ -217,6 +221,8 @@ fn parse(text: &str) -> Config {
     let colors = t.get("strand_colors").and_then(Value::as_table).into_iter().flatten();
     c.strand_colors = colors.filter_map(|(k, v)| Some((k.clone(), u32::from_str_radix(v.as_str()?.strip_prefix('#')?, 16).ok().filter(|&n| n > 0 && n <= 0xFF_FFFF)?))).collect();
     c.hotkeys = keys.filter(|(k, _)| HOTKEYS.iter().any(|h| h.0 == *k)).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+    c.usage_rings = text_of("usage_rings").filter(|r| r == "cycle").unwrap_or(c.usage_rings);
+    c.rings_shown = text_of("rings_shown").filter(|p| crate::agents::acp::PROVIDERS.iter().any(|x| x.id == p)).unwrap_or_default();
     c
 }
 
@@ -316,6 +322,8 @@ pub fn render(c: &Config) -> String {
     t.insert("auto_merge".into(), Value::Boolean(c.auto_merge));
     t.insert("auto_comments".into(), Value::Boolean(c.auto_comments));
     t.insert("merge_method".into(), Value::String(c.merge_method.clone()));
+    t.insert("usage_rings".into(), Value::String(c.usage_rings.clone()));
+    t.insert("rings_shown".into(), Value::String(c.rings_shown.clone()));
     t.to_string()
 }
 
@@ -668,6 +676,14 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         let d = parse("");
         assert_eq!((d.auto_fix, d.auto_merge, d.auto_comments, d.merge_method.as_str()), (false, false, false, "squash"));
         assert_eq!(parse("merge_method = \"--admin\"").merge_method, "squash");
+    }
+
+    #[test]
+    fn the_usage_ring_layout_and_the_shown_provider_round_trip_and_bad_values_fall_back() {
+        let c = Config { usage_rings: "cycle".into(), rings_shown: "kiro".into(), ..Config::default() };
+        assert_eq!(parse(&render(&c)), c);
+        assert_eq!((parse("").usage_rings.as_str(), parse("").rings_shown.as_str()), ("side", ""), "side by side is the default");
+        assert_eq!((parse("usage_rings = \"x\"\nrings_shown = \"nope\"").usage_rings.as_str(), parse("rings_shown = \"nope\"").rings_shown.as_str()), ("side", ""));
     }
 
     #[test]

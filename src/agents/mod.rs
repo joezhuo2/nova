@@ -6,6 +6,7 @@ pub mod dirs;
 pub mod driver;
 pub mod export;
 pub mod git;
+pub mod limits;
 pub mod mcp;
 pub mod parse;
 pub mod settings;
@@ -420,6 +421,7 @@ pub struct Store {
     pub agents: Vec<Agent>,
     pub usage: Option<Usage>,
     pub signed_out: bool,
+    pub limits: BTreeMap<String, limits::Limits>,
 }
 
 impl Store {

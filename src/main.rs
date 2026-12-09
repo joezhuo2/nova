@@ -99,6 +99,11 @@ fn cached_usage() -> Option<agents::Usage> {
     agents::parse::load_usage(&serde_json::from_str(&text).ok()?)
 }
 
+fn cached_limits() -> Option<std::collections::BTreeMap<String, agents::limits::Limits>> {
+    let text = std::fs::read_to_string(usage_path()?.with_file_name("limits.json")).ok()?;
+    Some(agents::limits::load_all(&serde_json::from_str(&text).ok()?))
+}
+
 fn alert_for(was: Status, now: Status, root: bool) -> Option<Alert> {
     use Status::*;
     match (was, now) {
@@ -200,7 +205,7 @@ struct State {
     watchers: Vec<Watcher>,
     rooted: Option<Instant>,
     polled: Option<Instant>,
-    usage_asked: Option<Instant>,
+    usage_asked: HashMap<&'static str, Instant>,
     asked: HashMap<(String, String), (String, String, String)>,
     early: Vec<(String, String, Value)>,
     restarts: Vec<String>,
@@ -1039,7 +1044,7 @@ impl State {
     }
 
     fn pump(&mut self) {
-        let before = self.store.usage;
+        let (before, limits) = (self.store.usage, self.store.limits.clone());
         while let Ok((id, line)) = self.lines.1.try_recv() {
             if let Some(folder) = self.probes.remove(&id) {
                 self.learn_commands(folder, line.as_ref().and_then(agents::parse::commands).unwrap_or_default());
@@ -1050,6 +1055,12 @@ impl State {
                 if self.shell.config.add_models(&ids) {
                     self.shell.config.save();
                     ui::bar::set_models(self.shell.config.model_choices());
+                }
+                continue;
+            }
+            if let Some(l) = line.as_ref().filter(|l| l["type"] == "nova_limits") {
+                if let (Some(p), Some(windows)) = (l["provider"].as_str(), agents::limits::load(&l["windows"])) {
+                    self.store.limits.insert(p.into(), windows);
                 }
                 continue;
             }
@@ -1123,9 +1134,10 @@ impl State {
             if line["type"] == "result" {
                 self.early.retain(|e| e.0 != id);
             }
-            if turned && self.usage_asked.is_none_or(|t| t.elapsed() >= USAGE_EVERY) {
-                if let Some(d) = self.drivers.iter_mut().find(|d| d.id == id) {
-                    self.usage_asked = d.usage().is_ok().then(Instant::now).or(self.usage_asked);
+            let source = self.store.get(&id).and_then(|a| agents::acp::provider(&a.model)).map_or("claude", |p| p.0.id);
+            if turned && self.usage_asked.get(source).is_none_or(|t| t.elapsed() >= USAGE_EVERY) {
+                if self.drivers.iter_mut().find(|d| d.id == id).is_some_and(|d| d.usage().is_ok()) {
+                    self.usage_asked.insert(source, Instant::now());
                 }
             }
         }
@@ -1149,6 +1161,11 @@ impl State {
         if self.store.usage != before && !self.demo {
             if let (Some(path), Some(u)) = (usage_path(), &self.store.usage) {
                 _ = std::fs::write(path, agents::parse::save_usage(u).to_string());
+            }
+        }
+        if self.store.limits != limits && !self.demo {
+            if let Some(path) = usage_path() {
+                _ = std::fs::write(path.with_file_name("limits.json"), agents::limits::save_all(&self.store.limits).to_string());
             }
         }
         self.scene.sync(&self.store);
@@ -1824,7 +1841,7 @@ impl ApplicationHandler<UserEvent> for App {
             scene,
             ui,
             shell,
-            store: if self.args.demo { agents::demo::store() } else { Store { usage: cached_usage(), ..Store::default() } },
+            store: if self.args.demo { agents::demo::store() } else { Store { usage: cached_usage(), limits: cached_limits().unwrap_or_default(), ..Store::default() } },
             drivers: Vec::new(),
             probes: HashMap::new(),
             show_key: String::new(),
@@ -1833,7 +1850,7 @@ impl ApplicationHandler<UserEvent> for App {
             watchers: Vec::new(),
             rooted: None,
             polled: None,
-            usage_asked: None,
+            usage_asked: HashMap::new(),
             asked: HashMap::new(),
             early: Vec::new(),
             restarts: Vec::new(),

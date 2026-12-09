@@ -181,6 +181,8 @@ pub fn store() -> Store {
     }
     let window = |used, left| Window { used, resets_at: now() + left };
     store.usage = Some(Usage { five_hour: window(0.34, 8_100), seven_day: window(0.62, 281_000), fable: Some(window(0.48, 281_000)), credits: Some(super::Credits { used: 12.4, limit: Some(50.0), usd: true }) });
+    store.limits.insert("codex".into(), vec![("7d".into(), window(0.18, 412_000)), ("5h".into(), window(0.81, 5_400))]);
+    store.limits.insert("kiro".into(), vec![("Credits".into(), window(0.27, 1_900_000))]);
     store
 }
 

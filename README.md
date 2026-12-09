@@ -113,10 +113,10 @@ Get the latest installer from
   Accounts has a sign-in row for each provider CLI that is installed.
 
 > [!NOTE]
-> Effort, the usage rings, `/context`, rewind and Remote control work with
-> Claude only, and another provider's chats are not listed again after Nova
-> restarts. Grok chats have no plan mode, because its CLI offers no modes to
-> other apps.
+> Effort, `/context`, rewind and Remote control work with Claude only, usage
+> rings with Claude, Codex and Kiro, and another provider's chats are not
+> listed again after Nova restarts. Grok chats have no plan mode, because its
+> CLI offers no modes to other apps.
 
 ### Inspect and talk
 
@@ -483,6 +483,15 @@ Get the latest installer from
   week outside. Each turns yellow past 60%, pale orange past 75% and red past
   90%. Hover them for every limit with its time to reset, Fable usage and
   credits.
+- Codex and Kiro report their own usage, so when one is on in Settings >
+  Providers it gets its own rings beside Claude's, marked with its initial:
+  Codex's rate-limit windows (for example 5h and 7d, or 30 days on the free
+  plan) and Kiro's plan credits until the billing reset. They refresh after
+  that provider's turns, at most once a minute. opencode, Copilot, Gemini and
+  Qwen report no usage limits, so they get no rings. Settings > Providers >
+  **Usage rings on the bar** picks side by side (the default) or one set at a
+  time, where a click shows the next provider and `Shift`+click opens the
+  details of every provider.
 - **Usage history**, in the bar's `⋯` menu and opened by `/stats`, charts
   the tokens of every Claude Code session on this computer: per day for the
   last 7 or 30 days, or all time per week or month, stacked by model. Below
