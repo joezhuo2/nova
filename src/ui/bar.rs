@@ -1967,8 +1967,10 @@ impl Shell {
         }
         if shortcut(ui, self.config.key("handoff")) {
             let chat = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
-            if let Some(a) = chat.filter(|a| a.parent.is_none() && a.cloud.is_none() && ((v.live)(&a.id) || self.repos.demo.is_some())) {
-                action = self.hand_off(a).or(action);
+            match chat.filter(|a| a.parent.is_none() && a.cloud.is_none()) {
+                Some(a) if (v.live)(&a.id) || self.repos.demo.is_some() => action = self.hand_off(a).or(action),
+                Some(_) => (self.notice_ok, self.notice) = (false, Some("Send this chat a message first: a handoff needs the chat running in Nova".into())),
+                None => {}
             }
         }
         if shortcut(ui, self.config.key("cloud")) {

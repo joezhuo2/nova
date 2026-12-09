@@ -899,15 +899,15 @@ impl State {
             TrayEvent::Update => update::check(true),
             TrayEvent::Checked { manual, ok } => {
                 let note = match update::state() {
-                    update::State::Found { version, .. } => Some(("Update found", format!("Nova v{version} is ready. Install it from the More menu."))),
+                    update::State::Found { version, .. } => Some((true, "Update found", format!("Nova v{version} is ready. Install it from the More menu."))),
                     _ if !manual => None,
-                    _ if ok => Some(("Nova is up to date", format!("v{} is the latest version.", env!("CARGO_PKG_VERSION")))),
-                    _ => Some(("Could not check for updates", "GitHub could not be reached, or Nova has no release yet.".into())),
+                    _ if ok => Some((true, "Nova is up to date", format!("v{} is the latest version.", env!("CARGO_PKG_VERSION")))),
+                    _ => Some((false, "Could not check for updates", "GitHub could not be reached, or Nova has no release yet.".into())),
                 };
                 match note {
-                    Some((title, text)) if manual && self.focused => self.shell.notice = Some(format!("{title}. {text}")),
-                    Some((title, text)) if manual => self.toast(&toast::note(title, &text)),
-                    Some((title, text)) => _ = self.notify(toast::note(title, &text)),
+                    Some((good, title, text)) if manual && self.focused => (self.shell.notice_ok, self.shell.notice) = (good, Some(format!("{title}. {text}"))),
+                    Some((_, title, text)) if manual => self.toast(&toast::note(title, &text)),
+                    Some((_, title, text)) => _ = self.notify(toast::note(title, &text)),
                     None => {}
                 }
             }

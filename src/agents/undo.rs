@@ -62,7 +62,11 @@ pub fn plan_in(text: &str, history: &Path, turn: &str, folder: &Path) -> Option<
     }
     let start = lines.iter().position(|v| snapshot(v) && v["messageId"] == turn)?;
     let end = lines.iter().skip(start).position(|v| snapshot(v) && v["messageId"] != turn && v["isSnapshotUpdate"] != true).map_or(lines.len(), |i| start + i);
-    let full = |k: &str| if Path::new(k).is_absolute() { PathBuf::from(k) } else { folder.join(k) };
+    // a tool call may spell a Windows path with forward slashes, but Claude Code names the backup after the path with backslashes
+    let full = |k: &str| {
+        let k = if cfg!(windows) { k.replace('/', "\\") } else { k.to_string() };
+        if Path::new(&k).is_absolute() { PathBuf::from(k) } else { folder.join(k) }
+    };
     let tracked = |v: &Value| -> Vec<(PathBuf, Option<String>)> { v["snapshot"]["trackedFileBackups"].as_object().into_iter().flatten().map(|(k, b)| (full(k), b["backupFileName"].as_str().map(String::from))).collect() };
     let during = &lines[start..end];
     let mut before = BTreeMap::new();
@@ -312,6 +316,17 @@ mod tests {
 
     fn old(path: &Path) {
         fs::File::options().write(true).open(path).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_577_836_803)).unwrap();
+    }
+
+    #[test]
+    fn a_path_spelled_with_forward_slashes_still_finds_its_backup() {
+        let (base, work, history) = fixture("slashes");
+        let text = turn(&work, &history).replace("\\\\", "/");
+        ["edited.txt", "made.txt"].iter().for_each(|f| old(&work.join(f)));
+        let plan = plan_in(&text, &history, "u1", &work).unwrap();
+        let fates: Vec<(PathBuf, Fate)> = plan.items.iter().map(|i| (i.path.clone(), i.fate)).collect();
+        assert_eq!(fates, [(work.join("edited.txt"), Fate::Back), (work.join("gone.txt"), Fate::Back), (work.join("made.txt"), Fate::Recycle)]);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
