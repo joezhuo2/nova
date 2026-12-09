@@ -2448,11 +2448,24 @@ impl Shell {
         }
     }
 
-    fn setup_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
+    fn refresh_providers(&mut self, ui: &Ui) {
+        if ui.time - self.clis.0 > RECHECK_SECS {
+            self.clis = (ui.time, PROVIDERS.each_ref().map(|p| crate::agents::acp::find(p.cmd).is_some()));
+        }
+        if ui.time - self.signed.0 > RECHECK_SECS * 4.0 && self.repos.demo.is_none() && !cfg!(test) {
+            let (out, installed, home) = (self.signed.1.clone(), self.clis.1, std::env::var_os("USERPROFILE").map(PathBuf::from));
+            self.signed.0 = ui.time;
+            std::thread::spawn(move || *out.lock().unwrap() = std::array::from_fn(|k| installed[k] && home.as_deref().is_some_and(|h| crate::agents::acp::signed_in(&PROVIDERS[k], h))));
+        }
+    }
+
+    fn setup_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) -> Option<Action> {
         use crate::setup::{self, Job};
         #[derive(Clone, Copy, PartialEq)]
         enum Do {
             Run(Job),
+            Get(&'static str),
+            SignIn(&'static str),
             Check,
             Open,
             Paste,
@@ -2531,6 +2544,18 @@ impl Shell {
                         (None, None) => line("setup-newest", "Could not look up the newest version", DIM, None),
                     });
                 }
+            }
+        }
+        if far.is_none() {
+            self.refresh_providers(ui);
+            let signed = *self.signed.1.lock().unwrap();
+            for (k, pr) in PROVIDERS.iter().enumerate().filter(|(_, pr)| self.config.providers.iter().any(|x| x == pr.id)) {
+                let (side, icon, tone, chip) = match (self.clis.1[k], signed[k]) {
+                    (false, _) => ("not installed", RING, DIM, Some(("Download", Do::Get(pr.id), "Gets its CLI in a console window, or opens its download page"))),
+                    (true, false) => ("installed", DOT, super::YOU, Some(("Sign in", Do::SignIn(pr.id), "Opens its own sign-in in a console window"))),
+                    (true, true) => ("signed in", inspect::status_icon(crate::agents::Status::Done), super::ADDED, None),
+                };
+                rows.push(Row { key: format!("setup-provider:{}", pr.id), icon: Some((icon, tone)), text: pr.name.into(), side: side.into(), tone: TEXT, chip, ..Row::default() });
             }
         }
         let keyed = focused && p.adding.is_none();
@@ -2613,6 +2638,8 @@ impl Shell {
                 self.setup_job(job);
             }
             Some(Do::Check) if !demo => self.check_cli(),
+            Some(Do::Get(id)) if !demo => return Some(Action::Provider(id)),
+            Some(Do::SignIn(id)) if !demo => return Some(Action::SignIn(id)),
             Some(Do::Open) if !demo => _ = s.url.as_deref().map(crate::platform::browse),
             Some(Do::Paste) if p.adding.is_none() => {
                 p.adding = Some(0);
@@ -2633,6 +2660,7 @@ impl Shell {
             Some(_) => (self.notice_ok, self.notice) = (true, Some("The demo changes nothing".into())),
             None => {}
         }
+        None
     }
 
     fn remotes_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
@@ -4668,7 +4696,7 @@ impl Shell {
             } else if history > 1.0 && p.connectors {
                 self.connectors_card(ui, p, area, focused);
             } else if history > 1.0 && p.setup {
-                self.setup_card(ui, p, area, focused);
+                action = self.setup_card(ui, p, area, focused);
             } else if history > 1.0 && p.remotes {
                 self.remotes_card(ui, p, area, focused);
             } else if history > 1.0 && p.memory {
@@ -5235,14 +5263,7 @@ impl Shell {
         let items = limits + 4;
         self.refresh_accounts(ui);
         let known = self.accounts.1.len();
-        if ui.time - self.clis.0 > RECHECK_SECS {
-            self.clis = (ui.time, PROVIDERS.each_ref().map(|p| crate::agents::acp::find(p.cmd).is_some()));
-        }
-        if ui.time - self.signed.0 > RECHECK_SECS * 4.0 && self.repos.demo.is_none() && !cfg!(test) {
-            let (out, installed, home) = (self.signed.1.clone(), self.clis.1, std::env::var_os("USERPROFILE").map(PathBuf::from));
-            self.signed.0 = ui.time;
-            std::thread::spawn(move || *out.lock().unwrap() = std::array::from_fn(|k| installed[k] && home.as_deref().is_some_and(|h| crate::agents::acp::signed_in(&PROVIDERS[k], h))));
-        }
+        self.refresh_providers(ui);
         let logins: Vec<usize> = (0..PROVIDERS.len()).filter(|&k| self.clis.1[k]).collect();
         let accounts_end = items + known + ACCOUNT_ADDS.len() + logins.len() + 1;
         let rings_row = accounts_end + PROVIDERS.len();
@@ -7574,6 +7595,21 @@ mod tests {
         settle(&mut ui, &mut shell);
         assert!(shell.top().setup && node(&ui, "setup-step:2:done").is_some());
         assert!(node(&ui, "setup-newest-button").is_some_and(|l| l == "Update: Version 2.1.340 is out"));
+        assert!(!ui.access.iter().any(|a| a.key.starts_with("setup-provider:")), "a provider that is off has no row");
+        shell.config.providers = vec!["codex".into(), "kiro".into()];
+        shell.clis = (f32::MAX, std::array::from_fn(|k| PROVIDERS[k].id != "kiro"));
+        settle(&mut ui, &mut shell);
+        assert_eq!(node(&ui, "setup-provider:codex").as_deref(), Some("Codex, installed"));
+        assert_eq!(node(&ui, "setup-provider:kiro-button").as_deref(), Some("Download: Kiro"));
+        click(&mut ui, &mut shell, "setup-provider:codex-button");
+        assert_eq!(shell.notice.take().as_deref(), Some("The demo changes nothing"));
+        let demo = shell.repos.demo.take();
+        assert!(matches!(click(&mut ui, &mut shell, "setup-provider:codex-button"), Some(Action::SignIn("codex"))));
+        assert!(matches!(click(&mut ui, &mut shell, "setup-provider:kiro-button"), Some(Action::Provider("kiro"))));
+        *shell.signed.1.lock().unwrap() = std::array::from_fn(|k| PROVIDERS[k].id == "codex");
+        settle(&mut ui, &mut shell);
+        assert!(node(&ui, "setup-provider:codex").is_some_and(|l| l == "Codex, signed in") && node(&ui, "setup-provider:codex-button").is_none());
+        shell.repos.demo = demo;
         assert!(node(&ui, "setup-step:1:done").is_some_and(|l| l.contains("you@example.com")));
         *crate::setup::lock(&shell.setup) = crate::setup::demo("signing-in").unwrap();
         settle(&mut ui, &mut shell);
