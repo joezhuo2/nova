@@ -56,7 +56,8 @@ pub fn lock(hub: &Shared) -> MutexGuard<'_, Hub> {
 
 pub fn roots(env: &[(String, String)], folder: Option<&Path>, demo: bool) -> Option<Roots> {
     let var = |k: &str| env.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.clone()).filter(|v| !v.trim().is_empty());
-    let project = folder.filter(|f| crate::config::folder_name(f).is_some()).map(Path::to_path_buf);
+    // shortcut: a remote folder shows only this computer's memory, read the remote's files over ssh when someone needs them
+    let project = folder.filter(|f| crate::config::folder_name(f).is_some() && crate::remote::split(f).is_none()).map(Path::to_path_buf);
     if demo {
         let base = PathBuf::from(std::env::var_os("APPDATA").filter(|_| !cfg!(test))?).join("nova").join("demo");
         let project = project.and_then(|p| Some(base.join(p.file_name()?)));
