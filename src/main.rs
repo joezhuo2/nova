@@ -1288,6 +1288,7 @@ impl State {
             Some(Action::Maximize) => self.window.set_maximized(!self.window.is_maximized()),
             Some(Action::Close) => self.hide(),
             Some(Action::Dirs(id, dirs)) => self.set_dirs(&id, dirs),
+            Some(Action::Open(id)) => self.open_chat(id, Instant::now(), None),
             None => {}
         }
     }

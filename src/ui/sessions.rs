@@ -1,9 +1,12 @@
 use super::bar::{CHEVRON_DOWN, CHEVRON_UP, CONFIRM_SECS, CROSS, PIN, PINNED, edge_at, model_label, shortcut};
 use super::inspect::{duration, plural, status_color, status_icon};
 use super::{DIM, Font, HOVER, KEY, LINE, RED, Rect, Scroll, TEXT, Ui};
+use crate::agents::search::{self, Found, Hit};
 use crate::agents::{Agent, Status, Store, relay};
 use accesskit::Role;
 use glam::Vec2;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 use winit::keyboard::NamedKey;
 
@@ -41,6 +44,10 @@ pub struct Sessions {
     unfolded: Vec<String>,
     messaging: Option<String>,
     pub relay: Option<(String, String)>,
+    asked: String,
+    kept: Vec<Hit>,
+    found: Option<Arc<Mutex<Found>>>,
+    pub find: Option<(String, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -48,6 +55,8 @@ pub enum Row<'a> {
     Session(&'a Agent),
     Sub(&'a Agent),
     More(&'a str, usize),
+    Label(&'a str, bool),
+    Found(&'a Hit),
 }
 
 fn matches(a: &Agent, q: &str) -> bool {
@@ -131,6 +140,10 @@ impl Sessions {
             unfolded: Vec::new(),
             messaging: None,
             relay: None,
+            asked: String::new(),
+            kept: Vec::new(),
+            found: None,
+            find: None,
         }
     }
 
@@ -159,8 +172,15 @@ impl Sessions {
     }
 
     /// The side list of sessions; returns the session the user opened.
-    pub fn build(&mut self, ui: &mut Ui, store: &Store, panels: &[Rect], pin_key: &str) -> Option<String> {
+    pub fn build(&mut self, ui: &mut Ui, store: &Store, panels: &[Rect], pin_key: &str, roots: &[PathBuf]) -> Option<String> {
         let (size, small, pad, row) = (ui.px(14.0), ui.px(12.0), ui.px(12.0), ui.px(30.0));
+        let asked = ui.inputs[self.input].text().trim().to_lowercase();
+        if asked != self.asked {
+            let deep = asked.chars().count() >= 2;
+            self.kept = if deep { search::in_store(store, &asked) } else { Vec::new() };
+            self.found = deep.then(|| search::start(roots.to_vec(), asked.clone()));
+            self.asked = asked;
+        }
         let e = super::anim::bezier(super::anim::EASE, ui.transition("sessions", self.open, if self.open { super::anim::BASE } else { super::anim::FAST }));
         let last = self.rect.take();
         self.pull = Vec2::ZERO;
@@ -171,7 +191,25 @@ impl Sessions {
         let query = ui.inputs[self.input].text();
         let now = SystemTime::now();
         let list = listed(store, &query, self.sort, now);
-        let items = rows(store, &list, &query, &self.unfolded);
+        let (mut hits, done) = self.found.as_ref().map_or((Vec::new(), true), |f| {
+            let f = f.lock().unwrap_or_else(|e| e.into_inner());
+            (self.kept.iter().chain(&f.hits).cloned().collect::<Vec<_>>(), f.done)
+        });
+        if !hits.is_empty() {
+            let mut seen: std::collections::HashSet<String> = list.iter().map(|a| a.id.clone()).collect();
+            hits.retain(|h| seen.insert(h.id.clone()));
+        }
+        let mut items = rows(store, &list, &query, &self.unfolded);
+        if self.found.is_some() {
+            let label = match (done, hits.is_empty()) {
+                (false, _) => "Searching transcripts…",
+                (true, false) => "In transcripts",
+                (true, true) if list.is_empty() => "No sessions or transcripts match",
+                _ => "No other matches in transcripts",
+            };
+            items.push(Row::Label(label, !done));
+            items.extend(hits.iter().map(Row::Found));
+        }
         let width = ui.px(300.0).min(ui.size.x * 0.4);
         let fits = pad * 2.0 + row * 2.0 + ui.px(12.0) + items.len().max(1) as f32 * row;
         let cursor = ui.input.cursor;
@@ -280,12 +318,14 @@ impl Sessions {
         }
         let mut opened = None;
         if self.searching {
-            if ui.key(NamedKey::ArrowDown) {
-                self.sel = (self.sel + 1).min(items.len().saturating_sub(1));
-            }
-            if ui.key(NamedKey::ArrowUp) {
-                self.sel = self.sel.saturating_sub(1);
-            }
+            let step = ui.key(NamedKey::ArrowDown) as isize - ui.key(NamedKey::ArrowUp) as isize;
+            let next = |i: usize| i.saturating_add_signed(step).min(items.len().saturating_sub(1));
+            let to = next(self.sel);
+            self.sel = match items.get(to) {
+                Some(Row::Label(..)) if next(to) != to => next(to),
+                Some(Row::Label(..)) => self.sel,
+                _ => to,
+            };
             if ui.key(NamedKey::Enter) {
                 match items.get(self.sel) {
                     Some(Row::Sub(s)) if ui.input.mods.shift_key() && relay::able(store, s).is_ok() => {
@@ -294,7 +334,8 @@ impl Sessions {
                     }
                     Some(Row::Session(a) | Row::Sub(a)) => opened = Some(a.id.clone()),
                     Some(Row::More(p, _)) => self.unfolded.push(p.to_string()),
-                    None => {}
+                    Some(Row::Found(h)) => self.find = Some((h.id.clone(), self.asked.clone())),
+                    Some(Row::Label(..)) | None => {}
                 }
             }
             ui.input_field(self.input, text, size);
@@ -302,15 +343,18 @@ impl Sessions {
             ui.input_text(self.input, text);
         }
         if query.is_empty() {
-            ui.text_in("Search sessions", Rect { x: text.x + ui.caret_room(), ..text }, size, DIM, Font::Text, Some(field));
+            ui.text_in("Search sessions and transcripts", Rect { x: text.x + ui.caret_room(), ..text }, size, DIM, Font::Text, Some(field));
         }
         let access = ui.access.len();
-        ui.describe("sessions-search", Role::SearchInput, "Search sessions", field);
+        ui.describe("sessions-search", Role::SearchInput, "Search sessions and what was said in every transcript", field);
         ui.access[access].value = Some(query.clone());
         if ui.inputs[self.input].text() != query {
             self.sel = 0;
         }
         self.sel = self.sel.min(items.len().saturating_sub(1));
+        if matches!(items.get(self.sel), Some(Row::Label(..))) && self.sel + 1 < items.len() {
+            self.sel += 1;
+        }
 
         let view = Rect::new(inner.x - ui.px(4.0), field.y + row + ui.px(8.0), inner.w + ui.px(8.0), inner.y + inner.h - field.y - row - ui.px(8.0));
         let side = ui.px(28.0);
@@ -319,7 +363,7 @@ impl Sessions {
         let lifted = ui.transition("sessions-top", self.scroll.pos > 1.0 && view.h > side + ui.px(12.0), super::anim::FAST);
         let back = Rect::new(view.x + view.w - side - ui.px(6.0), view.y + view.h - side - ui.px(6.0), side, side);
         let on_back = lifted > 0.0 && ui.hovered(back);
-        if list.is_empty() {
+        if items.is_empty() {
             ui.text_in(if query.is_empty() { "No sessions yet" } else { "No sessions match" }, Rect { x: view.x + ui.px(8.0), h: row, ..view }, size, DIM, Font::Text, Some(view));
         }
         for (i, entry) in items.iter().enumerate() {
@@ -330,7 +374,7 @@ impl Sessions {
                 continue;
             }
             let hot = ui.hovered(shown) && !on_back;
-            if hot || (self.searching && i == self.sel) {
+            if (hot || (self.searching && i == self.sel)) && !matches!(entry, Row::Label(..)) {
                 ui.fill(shown, ui.px(7.0), HOVER);
             }
             let line = Rect { x: r.x + ui.px(8.0), w: r.w - ui.px(16.0), ..r };
@@ -402,6 +446,32 @@ impl Sessions {
                     ui.describe(format!("subagents-more:{p}"), Role::Button, format!("Show {}", plural(n, "more subagent")), shown);
                     if picked {
                         self.unfolded.push(p.to_string());
+                    }
+                    continue;
+                }
+                Row::Label(said, busy) => {
+                    let lead = if busy { ui.row_orb(line, Some(view)) } else { 0.0 };
+                    ui.text_in(said, Rect { x: line.x + lead, ..line }, small, DIM, Font::Text, Some(view));
+                    ui.describe("sessions-transcripts", Role::Label, said, shown);
+                    continue;
+                }
+                Row::Found(h) => {
+                    let name = store.get(&h.id).map_or(h.title.as_str(), |a| a.title.as_str());
+                    let name = if name.is_empty() { "Untitled session" } else { name };
+                    ui.text_in(MESSAGE, line, small, DIM, Font::Icon, Some(view));
+                    let pw = ui.measure(name, small, Font::Text).min(line.w * 0.3);
+                    let said = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(34.0) - pw, ..line };
+                    let fitted = ui.fit(&h.line, size, Font::Text, said.w);
+                    ui.text_in(&fitted, said, size, TEXT, Font::Text, Some(said.intersect(&view)));
+                    let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
+                    let fitted = ui.fit(name, small, Font::Text, pw);
+                    ui.text_in(&fitted, at, small, DIM, Font::Text, Some(at.intersect(&view)));
+                    if !on_back {
+                        ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{}\n{}", h.line, h.folder.display()));
+                    }
+                    ui.describe(format!("transcript:{}", h.id), Role::Button, format!("{name}: {}", h.line), shown);
+                    if picked {
+                        self.find = Some((h.id.clone(), self.asked.clone()));
                     }
                     continue;
                 }
@@ -489,7 +559,7 @@ impl Sessions {
         }
         ui.alpha = alpha;
         ui.input.cursor = cursor;
-        if opened.is_some() {
+        if opened.is_some() || self.find.is_some() {
             self.searching = false;
         }
         opened
@@ -540,7 +610,7 @@ mod tests {
     }
 
     fn shape(rows: &[Row]) -> Vec<String> {
-        rows.iter().map(|r| match r { Row::Session(a) => a.id.clone(), Row::Sub(s) => format!("  {}:{}", s.id, s.status.label()), Row::More(p, n) => format!("  {p}+{n}") }).collect()
+        rows.iter().map(|r| match r { Row::Session(a) => a.id.clone(), Row::Sub(s) => format!("  {}:{}", s.id, s.status.label()), Row::More(p, n) => format!("  {p}+{n}"), Row::Label(said, _) => said.to_string(), Row::Found(h) => format!("~{}", h.id) }).collect()
     }
 
     #[test]
@@ -573,7 +643,7 @@ mod tests {
             let centre = at.and_then(|key| ui.access.iter().find(|a| a.key == key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
             (ui.input.cursor, ui.input.pressed, ui.input.keys) = (centre.or(Some(Vec2::ZERO)), centre.is_some(), keys);
-            let opened = s.build(&mut ui, &store, &[], "Ctrl+P");
+            let opened = s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
             (opened, ui.access.iter().map(|a| a.key.clone()).collect::<Vec<_>>())
         };
         let (_, keys) = frame(&mut s, None, Vec::new());
@@ -605,7 +675,7 @@ mod tests {
             let centre = at.and_then(|key| ui.access.iter().find(|a| a.key == key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
             (ui.input.cursor, ui.input.pressed, ui.input.keys) = (centre.or(ui.input.cursor), pressed, keys);
-            let opened = s.build(&mut ui, &store, &[], "Ctrl+P");
+            let opened = s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
             (opened, ui.access.iter().map(|a| a.key.clone()).collect::<Vec<_>>())
         };
         frame(&mut s, None, false, Vec::new());
@@ -630,6 +700,26 @@ mod tests {
     }
 
     #[test]
+    fn a_search_also_lists_sessions_whose_text_matches_and_enter_picks_one_to_find_in() {
+        let mut store = family();
+        store.apply("b", AgentEvent::Text(crate::agents::Message { user: false, text: "Done.\nThe bucket refills each second".into(), ..Default::default() }));
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.toggle(&mut ui);
+        let mut frame = |s: &mut Sessions, keys: Vec<Key>| {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
+            (ui.input.cursor, ui.input.keys) = (Some(Vec2::ZERO), keys);
+            s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
+            ui.access.iter().filter(|a| a.key.starts_with("transcript:")).map(|a| a.label.clone()).collect::<Vec<_>>()
+        };
+        frame(&mut s, vec![Key::Text("REFILLS".into())]);
+        assert_eq!(frame(&mut s, Vec::new()), ["Add alerts: The bucket refills each second"], "the matching line, under the session's title");
+        frame(&mut s, vec![Key::Named(NamedKey::ArrowDown)]);
+        frame(&mut s, vec![Key::Named(NamedKey::Enter)]);
+        assert_eq!(s.find, Some(("b".into(), "refills".into())), "the heading is skipped and Enter hands the query on");
+    }
+
+    #[test]
     fn row_tooltips_stay_warm_between_sessions_and_a_pinned_list_survives_a_dismissal() {
         let mut store = Store::default();
         for id in ["s0", "s1"] {
@@ -641,7 +731,7 @@ mod tests {
         let mut frame = |s: &mut Sessions, cursor: Vec2, pressed: bool| {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
             (ui.input.cursor, ui.input.pressed) = (Some(cursor), pressed);
-            s.build(&mut ui, &store, &[], "Ctrl+P");
+            s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
             let centre = |key: &str| ui.access.iter().find(|a| a.key == key).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5)).unwrap();
             let found = [centre("session:s0"), centre("session:s1"), centre("sessions-pin")];
             let before = ui.quads.len();
@@ -672,7 +762,7 @@ mod tests {
             let centre = at.and_then(|key| ui.access.iter().find(|a| a.key == key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
             (ui.input.cursor, ui.input.pressed, ui.input.keys) = (centre.or(ui.input.cursor), pressed, keys);
-            let opened = s.build(&mut ui, &store, &[], "Ctrl+P");
+            let opened = s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
             (opened, ui.access.iter().map(|a| a.key.clone()).collect::<Vec<_>>())
         };
         frame(&mut s, None, false, Vec::new());
@@ -702,7 +792,7 @@ mod tests {
         let mut frame = |s: &mut Sessions, cursor: Vec2, pressed: bool, down: bool| {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
             (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(cursor), pressed, down);
-            let opened = s.build(&mut ui, &store, &[], "Ctrl+P");
+            let opened = s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
             let fold = ui.access.iter().find(|a| a.key == "sessions-fold").map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5)).unwrap();
             (s.rect.unwrap(), fold, opened, ui.access.iter().any(|a| a.key == "sessions-search"))
         };
@@ -739,7 +829,7 @@ mod tests {
         let mut frame = |s: &mut Sessions, cursor: Vec2, pressed: bool, wheel: f32| {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
             (ui.input.cursor, ui.input.pressed, ui.input.scroll) = (Some(cursor), pressed, wheel);
-            let opened = s.build(&mut ui, &store, &[], "Ctrl+P");
+            let opened = s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
             let back = ui.access.iter().find(|a| a.key == "sessions-top").map(|a| a.rect);
             (opened, back)
         };

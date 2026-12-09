@@ -9,6 +9,7 @@ pub mod git;
 pub mod limits;
 pub mod mcp;
 pub mod parse;
+pub mod search;
 pub mod settings;
 pub mod skills;
 pub mod slash;

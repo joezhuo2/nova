@@ -260,6 +260,7 @@ pub enum Action {
     Maximize,
     Close,
     Dirs(String, Vec<PathBuf>),
+    Open(String),
 }
 
 pub struct View<'a> {
@@ -365,6 +366,7 @@ pub struct Shell {
     stashes: HashMap<String, Draft>,
     doctor: crate::doctor::Hub,
     release: crate::notes::Hub,
+    find: Option<(String, String)>,
 }
 
 enum Undo {
@@ -477,6 +479,7 @@ struct Panel {
     file_t: f32,
     finding: bool,
     find_sel: usize,
+    find_jump: bool,
     claude: bool,
     folder: Option<PathBuf>,
     doc: Option<(PathBuf, Result<Value, String>, f32)>,
@@ -879,7 +882,8 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
     let node = ui.access.len();
     ui.describe("find-field", Role::SearchInput, "Search this chat, Enter for the match before, Shift+Enter for the one after", Rect { w: bar.w - row, ..bar });
     ui.access[node].value = Some(if count.is_empty() { typed.clone() } else { format!("{typed}, {count}") });
-    found.get(p.find_sel).map(|i| (*i, typed != before || step != 0))
+    let jump = std::mem::take(&mut p.find_jump);
+    found.get(p.find_sel).map(|i| (*i, typed != before || step != 0 || jump))
 }
 
 /// Pill tabs along the top of `view`; returns a clicked tab other than `at`.
@@ -1076,6 +1080,7 @@ impl Shell {
             stashes: HashMap::new(),
             doctor: Arc::default(),
             release: Arc::default(),
+            find: None,
         }
     }
 
@@ -1159,7 +1164,12 @@ impl Shell {
     }
 
     pub fn open_aimed(&mut self, ui: &mut Ui, id: String) {
+        let find = self.find.take_if(|f| f.0 == id).map(|f| f.1);
         self.focus_on(ui, "", Panel { aim: Some(id), ..Panel::default() });
+        if let (Some(query), Some(p)) = (find, self.panels.last_mut()) {
+            (p.expanded, p.finding, p.find_sel, p.find_jump) = (true, true, 0, true);
+            ui.set_input(self.find_input, &query);
+        }
     }
 
     /// A chat with `text` waiting in its prompt and its history open.
@@ -1829,6 +1839,7 @@ impl Shell {
         }
         action = self.chrome(ui, v.maximized).or(action);
         let listed = self.sessions.open;
+        let roots = if self.pilot.demo { Vec::new() } else { self.roots.clone() };
         if shortcut(ui, self.config.key("sessions")) {
             self.sessions.toggle(ui);
             self.sessions_top |= self.sessions.open;
@@ -1840,7 +1851,7 @@ impl Shell {
         self.sessions.searching &= self.sessions_top || !self.open;
         if !self.sessions_top {
             let rects: Vec<Rect> = self.panels.iter().map(|p| p.rect).collect();
-            if let Some(id) = self.sessions.build(ui, v.store, &rects, self.config.key("pin")) {
+            if let Some(id) = self.sessions.build(ui, v.store, &rects, self.config.key("pin"), &roots) {
                 self.open_aimed(ui, id);
             }
             action = self.sessions.did.take().map(|(id, name)| name.map_or(Action::Delete(id.clone()), |name| Action::Rename(id.clone(), name))).or(action);
@@ -1966,7 +1977,7 @@ impl Shell {
             self.dictation = None;
         }
         if self.sessions_top {
-            if let Some(id) = self.sessions.build(ui, v.store, &[], self.config.key("pin")) {
+            if let Some(id) = self.sessions.build(ui, v.store, &[], self.config.key("pin"), &roots) {
                 self.open_aimed(ui, id);
             }
             action = self.sessions.did.take().map(|(id, name)| name.map_or(Action::Delete(id.clone()), |name| Action::Rename(id.clone(), name))).or(action);
@@ -1974,6 +1985,10 @@ impl Shell {
                 self.resize = self.sessions.pull;
             }
             self.sessions.searching |= self.sessions.open && !listed;
+        }
+        if let Some(found) = self.sessions.find.take() {
+            action = Some(Action::Open(found.0.clone()));
+            self.find = Some(found);
         }
         match self.sessions.relay.take().map(|(sub, said)| crate::agents::relay::send(v.store, &sub, &said)) {
             Some(Ok((root, prompt))) => action = Some(Action::Send(root, prompt)),
