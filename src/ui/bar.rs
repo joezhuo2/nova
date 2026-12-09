@@ -292,6 +292,7 @@ pub struct Shell {
     pub dictation: Option<(usize, crate::voice::Dictation)>,
     notice_at: (String, f32),
     usage_open: bool,
+    usage_quiet: bool,
     bar_w: [Glide; 5],
     undo: Option<(String, Undo)>,
     transcripts: HashMap<String, (bool, f32)>,
@@ -621,6 +622,8 @@ fn usage_lines(usage: Option<Usage>, now: u64) -> String {
     lines.join("\n")
 }
 
+const CYCLE_TIP: &str = "Click for the next provider, Shift+click keeps this open";
+
 type RingSet = (&'static str, &'static str, Vec<Window>, String);
 
 fn ring_sets(on: &[String], usage: Option<Usage>, limits: &BTreeMap<String, Limits>, now: u64) -> Vec<RingSet> {
@@ -638,7 +641,7 @@ fn next_ring(sets: &[RingSet], shown: usize) -> &'static str {
     sets[(shown + 1) % sets.len()].0
 }
 
-fn usage_rings(ui: &mut Ui, (id, name, windows, tip): &RingSet, (first, mark, cycle): (bool, f32, bool), at: Rect, open: bool) {
+fn usage_rings(ui: &mut Ui, (id, name, windows, tip): &RingSet, (first, mark, cycle): (bool, f32, bool), at: Rect) {
     let centre = Vec2::new(at.x + mark + (at.w - mark) * 0.5, at.y + at.h * 0.5);
     let (outer, thick) = (ui.px(11.0), ui.px(2.5).max(2.0));
     for (k, w) in windows.iter().enumerate() {
@@ -649,10 +652,7 @@ fn usage_rings(ui: &mut Ui, (id, name, windows, tip): &RingSet, (first, mark, cy
         let w = ui.measure(&letter, size, Font::Label);
         ui.text_in(&letter, Rect { x: (at.x + (mark + ui.px(5.0) - w) * 0.5).round(), w, ..at }, size, DIM, Font::Label, None);
     }
-    let tip = if cycle { format!("{tip}\nClick for the next provider, Shift+click for details") } else { tip.clone() };
-    if !open {
-        ui.hint(at, &tip);
-    }
+    let tip = if cycle { format!("{tip}\n{CYCLE_TIP}") } else { tip.clone() };
     ui.describe(if first { "usage:rings".to_string() } else { format!("usage:rings:{id}") }, Role::Button, spoken(&tip), at);
 }
 
@@ -1028,6 +1028,7 @@ impl Shell {
             dictation: None,
             notice_at: (String::new(), 0.0),
             usage_open: false,
+            usage_quiet: false,
             bar_w: Default::default(),
             undo: None,
             transcripts: HashMap::new(),
@@ -4011,7 +4012,7 @@ impl Shell {
             if ui.button(at) {
                 self.ring_click(next, ui.input.mods.shift_key());
             }
-            usage_rings(ui, set, (k == 0, *mark, cycle), at, self.usage_open);
+            usage_rings(ui, set, (k == 0, *mark, cycle), at);
             x += at.w + gap;
         }
         let mut segs = [Rect::default(); 4];
@@ -4068,9 +4069,13 @@ impl Shell {
             ui.hint(at, &tip);
         }
         ui.describe("more", Role::Button, tip, at);
-        let open = ui.transition("usage", self.usage_open, if self.usage_open { BASE } else { FAST });
+        let over = ui.hovered(rings);
+        self.usage_quiet = over && (self.usage_quiet || ui.input.pressed);
+        let rested = ui.transition("usage:hover", over && !self.usage_quiet, super::HINT_DELAY) >= 1.0;
+        let showing = self.usage_open || rested;
+        let open = ui.transition("usage", showing, if showing { BASE } else { FAST });
         if open > 0.0 {
-            let (text, pad) = (sets.iter().map(|s| s.3.as_str()).collect::<Vec<_>>().join("\n"), ui.px(12.0));
+            let (text, pad) = (sets.iter().map(|s| s.3.as_str()).chain(cycle.then_some(CYCLE_TIP)).collect::<Vec<_>>().join("\n"), ui.px(12.0));
             let extent = ui.columns(&text, None, size, None);
             let (w, full) = (extent.x + pad * 2.0, extent.y + pad * 2.0);
             let h = (full * bezier(EASE, open)).round();
@@ -4083,8 +4088,10 @@ impl Shell {
                 ui.columns(&text, Some(Vec2::new(r.x + pad, top + pad)), size, Some(r));
                 ui.alpha = alpha;
             }
-            if self.usage_open {
+            if showing {
                 ui.describe("usage-details", Role::Dialog, spoken(&text), r);
+            }
+            if self.usage_open {
                 if ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.input.cursor.is_some_and(|c| r.contains(c) || rings.contains(c))) {
                     self.usage_open = false;
                 }
@@ -7156,6 +7163,12 @@ mod tests {
         let first = height(&mut shell, Some(Vec2::new(rings.x + 4.0, rings.y + 4.0))).0.unwrap();
         let settled = (0..30).map(|_| height(&mut shell, None)).last().unwrap().0.unwrap();
         assert!(first < settled, "clicking the rings grows the details open: {first} {settled}");
+        shell.usage_open = false;
+        (0..30).for_each(|_| _ = height(&mut shell, None));
+        ui.input.cursor = Some(Vec2::new(rings.x + 4.0, rings.y + 4.0));
+        (0..60).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let rested = ui.access.iter().find(|n| n.key == "usage-details").map(|n| n.rect.h);
+        assert_eq!((rested, shell.usage_open), (Some(settled), false), "resting on the rings shows the same details a click pins");
     }
 
     #[test]
