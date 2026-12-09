@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.8] - 2026-12-08
+
+- A chat's stats line shows the tokens used in the session as a short number (395K, 3.5M, 1.2B) between `ctx` and the time of the last message. The dots between its parts are gone, and a number that changes counts up to its new value.
+- Remote folders: connector sign-in runs on the remote, rewind and edit-and-resend work for remote chats, saving a remote file no longer freezes the window or can cut the file short, and a refused password is always forgotten.
+- Auto-sent review comments are sent once, not once for every minute the chat was busy.
+- `Ctrl+Z`, `Ctrl+Y` and `Ctrl+Shift+Z` work in the file editor, and `Ctrl+Y` redoes text before it allows a waiting permission.
+- A subagent message that waits for the chat to be idle is sent on its own, and Backspace brings it back as `@name text`.
+- `/plugin` opens the Skills and plugins card, a folder that Claude Code refuses to add is no longer listed, and files imported by the organization's CLAUDE.md open read-only.
+
 ## [0.3.7] - 2026-12-08
 
 - Antigravity and Grok join Settings > Providers. Each has a Download button, a sign-in row under Accounts, and its models in the model list. Grok chats have no plan mode.
