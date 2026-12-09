@@ -4207,6 +4207,12 @@ impl Shell {
                 "failed" => format!("{}. Nova tries again by itself; turn it off to stop", d.failed.as_deref().unwrap_or_default().trim_end_matches('.')),
                 _ => format!("Connecting to claude.ai for {}", place(d.folder.as_deref())),
             };
+            let check = match &update {
+                Some((v, false)) => format!("{EXPORT} Install Nova v{v}\tDownloads the update, then closes Nova to install it"),
+                Some((v, true)) => format!("{EXPORT} Downloading Nova v{v}…\tNova closes to install the update when the download ends"),
+                None if crate::update::busy() => format!("{REFRESH} Checking for updates…\tLooking on GitHub for a newer Nova"),
+                None => format!("{REFRESH} Check for updates\tLooks on GitHub for a newer Nova; you have v{}", env!("CARGO_PKG_VERSION")),
+            };
             let items = [
                 format!("{CODE} Claude settings\tPermissions, environment variables, hooks, plugins and subagents in Claude Code's settings.json"),
                 format!("{ACTIVITY} Background tasks\tThe shells and agents your chats left running, with their output · {running} · {}", self.config.key("tasks")),
@@ -4219,6 +4225,7 @@ impl Shell {
                 format!("{} Skills and plugins\tSkills, plugins, marketplaces and hooks: create, install, update and remove them", skills::PUZZLE),
                 format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"),
                 format!("{} Release notes\tWhat changed in each version of Nova and of Claude Code", help::NOTES),
+                check,
                 format!("{FEEDBACK} Send feedback\tOpens a new Nova issue on GitHub in your browser, with your Nova, Windows and CLI versions filled in"),
             ];
             match ui.menu(&mut menu, at, true, ui.px(160.0), &items) {
@@ -4238,6 +4245,7 @@ impl Shell {
                         (8, _) => self.toggle_skills(ui, folder),
                         (9, _) => self.toggle_history(ui),
                         (10, _) => self.toggle_notes(ui),
+                        (11, _) => action = Some(Action::Tray(TrayEvent::Update)),
                         _ => self.feedback(ui, ""),
                     }
                 }
@@ -7797,10 +7805,15 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key == "notes-offline") && ui.access.iter().any(|a| a.key == "notes-retry"));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(!ui.access.iter().any(|a| a.key == "menu:11:Send feedback"), "the menu shows eight rows and scrolls to the twelfth");
+        assert!(!ui.access.iter().any(|a| a.key == "menu:12:Send feedback"), "the menu shows eight rows and scrolls to the thirteenth");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:11:Send feedback");
+        assert!(matches!(click(&mut ui, &mut shell, "menu:11:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
+        click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:12:Send feedback");
         assert_eq!(shell.notice.as_deref(), Some("The demo opens no browser"));
         shell.feedback(&mut ui, "Paste & crash");
         let url = ui.link.take().unwrap_or_default();

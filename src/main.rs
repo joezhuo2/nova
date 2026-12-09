@@ -847,8 +847,10 @@ impl State {
                     _ if ok => Some(("Nova is up to date", format!("v{} is the latest version.", env!("CARGO_PKG_VERSION")))),
                     _ => Some(("Could not check for updates", "GitHub could not be reached, or Nova has no release yet.".into())),
                 };
-                if let Some((title, text)) = note {
-                    self.toast(&toast::note(title, &text));
+                match note {
+                    Some((title, text)) if manual && self.focused => self.shell.notice = Some(format!("{title}. {text}")),
+                    Some((title, text)) => self.toast(&toast::note(title, &text)),
+                    None => {}
                 }
             }
             TrayEvent::Downloaded(true) if self.may_quit() => match update::run_installer() {
