@@ -395,7 +395,7 @@ enum Undo {
     Folder(usize, PathBuf),
     Remote(usize, crate::remote::Host),
     Connector(String, String, Value, Option<PathBuf>),
-    Turn(String, PathBuf, Vec<String>, crate::agents::undo::Saved),
+    Turn(String, PathBuf, Vec<String>, crate::agents::undo::Saved, Vec<PathBuf>),
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -1665,8 +1665,8 @@ impl Shell {
                 self.mcp_cli(&name, args.to_vec(), "Putting back…", format!("Put back {name}"), folder);
                 return None;
             }
-            Undo::Turn(id, folder, turns, saved) => {
-                let (paths, said) = crate::agents::undo::put_back(&saved);
+            Undo::Turn(id, folder, turns, saved, paths) => {
+                let (paths, said) = if self.repos.demo.is_some() { let said = crate::agents::undo::back_said(paths.len(), 0); (paths, said) } else { crate::agents::undo::put_back(&saved) };
                 self.disk_changed(&id, &folder);
                 (self.notice_ok, self.notice, self.notice_at.0) = (!paths.is_empty(), Some(said), String::new());
                 return Some(Action::Undone(id, turns, paths, true));
@@ -3900,11 +3900,17 @@ impl Shell {
     }
 
     fn undo_turn(&mut self, id: &str, folder: PathBuf, p: &crate::agents::undo::Plan) -> Action {
-        let (saved, done, said) = crate::agents::undo::apply(p);
+        let (saved, (done, said)) = match self.repos.demo {
+            Some(_) => (Default::default(), crate::agents::undo::pretend(p)),
+            None => {
+                let (saved, done, said) = crate::agents::undo::apply(p);
+                (saved, (done, said))
+            }
+        };
         self.disk_changed(id, &folder);
         (self.notice_ok, self.notice, self.notice_at.0) = (!done.is_empty(), Some(said.clone()), String::new());
         if !done.is_empty() {
-            self.undo = Some((said, Undo::Turn(id.into(), folder, p.turns.clone(), saved)));
+            self.undo = Some((said, Undo::Turn(id.into(), folder, p.turns.clone(), saved, done.clone())));
         }
         Action::Undone(id.into(), p.turns.clone(), done, false)
     }
@@ -3914,7 +3920,10 @@ impl Shell {
         if crate::remote::split(&a.folder).is_some() || crate::agents::acp::provider(&a.model).is_some() || (a.busy() && last == Some(at)) {
             return None;
         }
-        crate::agents::undo::plan(&self.roots, &a.id, at, &a.folder)
+        match self.repos.demo {
+            Some(_) => crate::agents::demo::undo_plan(a, at),
+            None => crate::agents::undo::plan(&self.roots, &a.id, at, &a.folder),
+        }
     }
 
     fn refs(&mut self, folder: &Path) -> Option<Arc<Option<Refs>>> {

@@ -299,6 +299,18 @@ pub fn repo() -> super::git::Repo {
     super::git::Repo { branch: "feat/rate-limit".into(), main_branch: "main".into(), changed: 3, main_root: None, pr: Some(pr) }
 }
 
+pub fn undo_plan(a: &super::Agent, at: &str) -> Option<super::undo::Plan> {
+    use super::undo::{Fate, Item};
+    let mut edited = [Fate::Changed, Fate::Back].into_iter().cycle();
+    let mut fate = |p: &str, f: &super::FileStat| match () {
+        _ if p.ends_with(".png") => Fate::Binary,
+        _ if f.removed == 0 => Fate::Recycle,
+        _ => edited.next().unwrap_or_default(),
+    };
+    let items: Vec<Item> = a.files.iter().map(|(p, f)| Item { path: p.into(), fate: fate(p, f), ..Item::default() }).collect();
+    (!items.is_empty()).then(|| super::undo::Plan { items, turns: vec![at.into()] })
+}
+
 pub fn servers() -> Vec<super::settings::Server> {
     let row = |name: &str, target: &str, state: &str, scope: &str| super::settings::Server { name: name.into(), target: target.into(), state: state.into(), scope: scope.into() };
     vec![

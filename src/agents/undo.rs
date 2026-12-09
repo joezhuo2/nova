@@ -143,6 +143,12 @@ pub fn apply(plan: &Plan) -> (Saved, Vec<PathBuf>, String) {
     (Saved(saved), done, summary(&tally))
 }
 
+pub fn pretend(plan: &Plan) -> (Vec<PathBuf>, String) {
+    let mut tally = [0; 6];
+    plan.items.iter().for_each(|i| tally[i.fate as usize] += 1);
+    (plan.items.iter().filter(|i| matches!(i.fate, Fate::Back | Fate::Recycle)).map(|i| i.path.clone()).collect(), summary(&tally))
+}
+
 pub fn put_back(saved: &Saved) -> (Vec<PathBuf>, String) {
     let (mut done, mut kept) = (Vec::new(), 0);
     for (path, had, left) in &saved.0 {
@@ -157,7 +163,7 @@ pub fn put_back(saved: &Saved) -> (Vec<PathBuf>, String) {
     (done, said)
 }
 
-fn back_said(done: usize, kept: usize) -> String {
+pub fn back_said(done: usize, kept: usize) -> String {
     let mut said = format!("Put back {} as the turn left them", files(done));
     if kept > 0 {
         said += &format!("; left {kept} changed since the undo");
