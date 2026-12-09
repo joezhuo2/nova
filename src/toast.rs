@@ -1,7 +1,7 @@
 use crate::agents::{Agent, Store};
 use std::sync::atomic::AtomicBool;
 
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(any(test, unix), allow(dead_code))]
 pub const APP_ID: &str = "joezhuo2.Nova";
 pub const SCHEME: &str = "nova-toast";
 const ID_MAX: usize = 100;
@@ -173,7 +173,7 @@ pub fn xml(t: &Toast, silent: bool) -> String {
     format!(r#"<toast launch="{}" activationType="protocol"><visual><binding template="ToastGeneric">{texts}</binding></visual>{actions}{audio}</toast>"#, escape(&t.launch))
 }
 
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(any(test, unix), allow(dead_code))]
 enum Job {
     Register(bool),
     Show(String, &'static str, String),
@@ -199,7 +199,10 @@ fn post(job: Job) {
 fn post(_: Job) {}
 
 pub fn show(t: &Toast, silent: bool) {
+    #[cfg(windows)]
     post(Job::Show(xml(t, silent), t.tag, t.group.clone()));
+    #[cfg(unix)]
+    post(Job::Show(t.lines.join("\n"), if silent { "" } else { "sound" }, t.group.clone()));
 }
 
 pub fn remove(tag: &'static str, group: &str) {
@@ -215,7 +218,29 @@ pub fn register(force: bool) {
     post(Job::Register(force));
 }
 
-#[cfg(not(test))]
+// no buttons, tags or history here: a notification only says what happened; the text goes as arguments, never through a shell
+#[cfg(all(unix, not(test)))]
+fn run(job: Job) {
+    let Job::Show(text, sound, _) = job else { return };
+    let (title, body) = text.split_once('\n').unwrap_or((&text, ""));
+    // an argument that starts with a dash would read as an option
+    let arg = |s: &str| if s.starts_with('-') { format!(" {s}") } else { s.to_string() };
+    let mut cmd = if cfg!(target_os = "macos") {
+        let show = if sound.is_empty() { "display notification (item 2 of argv) with title (item 1 of argv)" } else { "display notification (item 2 of argv) with title (item 1 of argv) sound name \"default\"" };
+        let mut c = std::process::Command::new("osascript");
+        c.args(["-e", "on run argv", "-e", show, "-e", "end run", &arg(title), &arg(body)]);
+        c
+    } else {
+        let mut c = std::process::Command::new("notify-send");
+        c.args(["--app-name", "Nova", "--", title, body]);
+        c
+    };
+    if let Err(e) = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status() {
+        eprintln!("toast: {e}");
+    }
+}
+
+#[cfg(all(windows, not(test)))]
 fn run(job: Job) {
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
@@ -242,7 +267,7 @@ fn run(job: Job) {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(all(windows, not(test)))]
 mod registry {
     use super::{APP_ID, SCHEME};
     use crate::platform::wide;
