@@ -764,6 +764,7 @@ impl State {
             self.shell.config.tray_notice = true;
         }
         self.save_window();
+        self.shell.save_drafts(&self.ui);
         self.window.set_visible(false);
         self.hidden = true;
     }

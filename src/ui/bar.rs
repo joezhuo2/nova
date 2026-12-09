@@ -336,7 +336,7 @@ pub struct Shell {
     drafts: HashMap<String, Draft>,
     drafts_file: Option<PathBuf>,
     drafts_saved: Vec<(String, Draft)>,
-    drafts_since: Option<f32>,
+    drafts_checked: f32,
     drafts_job: Option<std::thread::JoinHandle<()>>,
     sessions_top: bool,
     prompts: Vec<String>,
@@ -1073,7 +1073,7 @@ impl Shell {
             drafts: HashMap::new(),
             drafts_file: None,
             drafts_saved: Vec::new(),
-            drafts_since: None,
+            drafts_checked: 0.0,
             drafts_job: None,
             sessions_top: false,
             prompts: crate::config::prompts_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
@@ -1733,16 +1733,15 @@ impl Shell {
     }
 
     fn keep_drafts(&mut self, ui: &Ui) {
-        let Some(file) = self.drafts_file.clone() else { return };
-        let next = draft::merge(&self.drafts_saved, self.drafts_now(ui));
-        if next == self.drafts_saved {
-            return self.drafts_since = None;
+        if self.drafts_file.is_none() || ui.time - self.drafts_checked < DRAFT_SECS || self.drafts_job.as_ref().is_some_and(|j| !j.is_finished()) {
+            return;
         }
-        let since = *self.drafts_since.get_or_insert(ui.time);
-        if ui.time - since >= DRAFT_SECS && self.drafts_job.as_ref().is_none_or(|j| j.is_finished()) {
+        self.drafts_checked = ui.time;
+        let next = draft::merge(&self.drafts_saved, self.drafts_now(ui));
+        if let Some(file) = self.drafts_file.clone().filter(|_| next != self.drafts_saved) {
             let list = next.clone();
             self.drafts_job = Some(std::thread::spawn(move || _ = draft::write(&file, &list)));
-            (self.drafts_saved, self.drafts_since) = (next, None);
+            self.drafts_saved = next;
         }
     }
 
