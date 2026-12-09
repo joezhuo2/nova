@@ -1738,8 +1738,17 @@ impl Shell {
         (self.card, self.resize) = (None, Vec2::ZERO);
         // the card under an open card menu would take the wheel before the menu is drawn
         let wheel = self.card_menus().iter().any(|m| ui.input.cursor.is_some_and(|c| m.1.rect.contains(c))).then(|| std::mem::take(&mut ui.input.scroll));
-        if let Some(url) = ui.link.take().filter(|_| self.repos.demo.is_none()) {
-            crate::platform::browse(&url);
+        if let Some(url) = ui.link.take() {
+            match (url.strip_prefix(super::markdown::LOCAL), self.repos.demo.is_some()) {
+                (Some(_), true) => (self.notice_ok, self.notice) = (true, Some("The demo opens nothing".into())),
+                (Some(file), false) => {
+                    if let editor::Event::Notice(ok, said) = editor::open_at(file) {
+                        (self.notice_ok, self.notice) = (ok, Some(said));
+                    }
+                }
+                (None, false) => crate::platform::browse(&url),
+                (None, true) => {}
+            }
         }
         let (keep, gone): (Vec<Panel>, Vec<Panel>) = std::mem::take(&mut self.panels)
             .into_iter()
@@ -4556,6 +4565,11 @@ impl Shell {
                     }
                     p.finding &= focused;
                     let mut mark = None;
+                    ui.folder = match (&self.repos.demo, crate::remote::split(&a.folder)) {
+                        (_, Some(_)) => None,
+                        (Some(_), None) => crate::agents::demo::folder(&a.folder),
+                        (None, None) => Some(a.folder.clone()),
+                    };
                     if p.tab == 0 && p.finding {
                         let bar = Rect { x: view.x + slide * ui.px(28.0), h: ui.px(28.0), ..view };
                         mark = find_chat(ui, p, find_input, a, bar);
@@ -4563,6 +4577,7 @@ impl Shell {
                     }
                     let picked = inspect::history(ui, a, p.tab, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
                     ui.find.clear();
+                    ui.folder = None;
                     match picked {
                         Some((path, ..)) if p.tab == 2 => self.show_file(ui, p, &a.folder, Some(path)),
                         Some((at, button, false)) => self.rewind_menu = Some((a.id.clone(), at, button, Menu { right: true, ..Menu::default() }, None)),

@@ -327,6 +327,36 @@ fn runs(path: &Path) -> bool {
     path.extension().is_some_and(|e| RUNS.iter().any(|r| e.eq_ignore_ascii_case(r)))
 }
 
+const GOTO: [&str; 5] = ["code", "code-insiders", "codium", "cursor", "windsurf"];
+
+// the editor Claude Code uses too, when it is one that opens a file at a line with `-g file:line:column`
+fn goto_editor() -> Option<String> {
+    let set = std::env::var("VISUAL").ok().filter(|v| !v.trim().is_empty()).or_else(|| std::env::var("EDITOR").ok())?;
+    let cmd = set.split(" -").next()?.trim().trim_matches('"').to_string();
+    let name = Path::new(&cmd).file_stem()?.to_string_lossy().to_lowercase();
+    GOTO.contains(&name.as_str()).then_some(cmd)
+}
+
+pub fn open_hint(path: &str, line: u32) -> String {
+    match goto_editor().filter(|_| line > 0) {
+        Some(_) => format!("Open {path} at line {line} in your editor"),
+        None => format!("Open {path} in its default app"),
+    }
+}
+
+pub fn open_at(target: &str) -> Event {
+    let Some((path, line, column)) = super::markdown::file_ref(target) else { return Event::Notice(false, "Could not read that file link".into()) };
+    let program = goto_editor().filter(|_| line > 0).and_then(|cmd| if cmd.contains(['\\', '/']) { Some(PathBuf::from(cmd)) } else { crate::agents::acp::find(&cmd) });
+    let Some(program) = program else { return launch(Path::new(path), false) };
+    let mut cmd = std::process::Command::new(program);
+    cmd.arg("-g").arg(format!("{path}:{line}:{}", column.max(1)));
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    match cmd.spawn() {
+        Ok(_) => Event::Notice(true, format!("Opened {path} at line {line}")),
+        Err(e) => Event::Notice(false, format!("Could not open your editor: {e}")),
+    }
+}
+
 fn launch(path: &Path, select: bool) -> Event {
     if !select && runs(path) {
         return Event::Notice(false, "Nova does not start programs: use Show in File Explorer".into());

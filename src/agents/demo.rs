@@ -29,7 +29,9 @@ pub fn allow(&mut self, now: Instant) -> bool {
 | Free | 60 |
 | Pro | 600 |"#;
 
-type Row = (&'static str, &'static str, &'static str, &'static str, u64, &'static str, &'static str, State);
+const WHERE: &str = r"The bucket is in src/limits.rs:79 and the middleware asks it at `src\middleware.rs:12:5` before each request. The bucket tests are in [tests/limits.rs](tests/limits.rs#L1). An empty bucket answers 429 until the bucket refills.";
+
+type Row =(&'static str, &'static str, &'static str, &'static str, u64, &'static str, &'static str, State);
 
 const AGENTS: [Row; 9] = [
     ("orbit-api", "claude-fable-5-2", "high", "Add rate limiting to the API", 412_000, "Add per-key rate limiting to the public API.", REPLY, State::Working),
@@ -90,9 +92,12 @@ impl Bucket {
 "#;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x10\x08\x06\0\0\0";
 
+pub fn folder(folder: &std::path::Path) -> Option<std::path::PathBuf> {
+    Some(demo_dir()?.join(folder.file_name()?))
+}
+
 pub fn fixture(folder: &std::path::Path, rel: &std::path::Path) -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("APPDATA").filter(|_| !cfg!(test) && rel.is_relative())?;
-    let path = std::path::PathBuf::from(base).join("nova").join("demo").join(folder.file_name()?).join(rel);
+    let path = self::folder(folder).filter(|_| rel.is_relative())?.join(rel);
     if !path.exists() {
         std::fs::create_dir_all(path.parent()?).ok()?;
         std::fs::write(&path, if rel.extension().is_some_and(|e| e == "png") { PNG } else { SOURCE.as_bytes() }).ok()?;
@@ -140,7 +145,7 @@ pub fn store() -> Store {
         let id = format!("demo-{i}");
         let mut on = |e| store.apply(&id, e);
         let place = if folder == "tide-cli" { remotes()[0].remote.path("/home/dev/tide-cli") } else { format!("C:\\dev\\{folder}").into() };
-        on(E::Init { source: Source::Spawned, folder: place, model: model.into(), mode: "auto".into() });
+        on(E::Init { source: Source::Spawned, folder: place.clone(), model: model.into(), mode: "auto".into() });
         on(E::Effort(effort.into()));
         on(E::Title(title.into()));
         on(E::Text(Message { user: true, text: ask.into(), thinking: false, id: Some(format!("demo-ask-{i}")), ..Default::default() }));
@@ -158,6 +163,10 @@ pub fn store() -> Store {
         }
         if i == 0 {
             on(E::File { path: "assets/logo.png".into(), added: 0, removed: 0, hunks: Vec::new() });
+            for rel in ["src/limits.rs", "src/middleware.rs", "tests/limits.rs"] {
+                fixture(&place, std::path::Path::new(rel));
+            }
+            on(E::Text(Message { text: WHERE.into(), ..Default::default() }));
         }
         on(E::Text(Message { user: false, text: reply.into(), thinking: false, id: None, ..Default::default() }));
         if state == State::Working {

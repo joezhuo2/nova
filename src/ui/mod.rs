@@ -314,6 +314,8 @@ pub struct Ui {
     heights: HashMap<TextKey, (f32, Vec<TextKey>, bool)>,
     /// The address of a link that was clicked, for the shell to open.
     pub link: Option<String>,
+    pub folder: Option<std::path::PathBuf>,
+    files: HashMap<std::path::PathBuf, (bool, f32)>,
     pub find: String,
     pub find_now: bool,
     /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
@@ -458,6 +460,8 @@ impl Ui {
             docs: HashMap::new(),
             heights: HashMap::new(),
             link: None,
+            folder: None,
+            files: HashMap::new(),
             find: String::new(),
             find_now: false,
             caret: None,

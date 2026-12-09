@@ -4,6 +4,7 @@ use glyphon::{Attrs, Buffer, Color, Metrics, Shaping, Weight};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::Path;
 use std::rc::Rc;
 
 const COPY: &str = "\u{E8C8}";
@@ -173,6 +174,60 @@ fn math_delimiters(src: &str) -> Cow<'_, str> {
 
 pub fn parse(src: &str) -> Vec<Piece> {
     parse_links(src).0
+}
+
+// a control character, so no Markdown link address can forge a resolved file link
+pub const LOCAL: &str = "\u{1}";
+
+fn number(s: &str) -> Option<u32> {
+    s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse().ok()).flatten()
+}
+
+pub fn file_ref(token: &str) -> Option<(&str, u32, u32)> {
+    let (mut path, mut at) = (token, (0, 0));
+    if let Some((p, n)) = token.rsplit_once("#L").and_then(|(p, n)| Some((p, number(n.split(['-', 'C']).next()?)?))) {
+        (path, at) = (p, (n, 0));
+    } else {
+        for _ in 0..2 {
+            let Some((p, n)) = path.rsplit_once(':').and_then(|(p, n)| Some((p, number(n)?))) else { break };
+            (path, at) = (p, (n, at.0));
+        }
+    }
+    let name = path.rsplit(['/', '\\']).next()?;
+    let ext = name.rsplit_once('.').map(|e| e.1);
+    let named = ext.is_some_and(|e| e.len() <= 10 && e.chars().all(|c| c.is_ascii_alphanumeric()) && e.chars().any(|c| c.is_ascii_alphabetic()));
+    let far = path.contains("://") || path.contains("::") || path.starts_with(r"\\") || path.starts_with("//");
+    (!path.is_empty() && !far && (named || path.contains(['/', '\\']))).then_some((path, at.0, at.1))
+}
+
+fn file_refs(text: &str) -> Vec<(usize, usize)> {
+    let words = text.split(|c: char| c.is_whitespace() || "\"'`<>()[]{},;|*?!".contains(c));
+    let at = |w: &str| w.as_ptr() as usize - text.as_ptr() as usize;
+    words.map(|w| w.trim_start_matches('@').trim_end_matches(['.', ':'])).filter(|w| file_ref(w).is_some()).map(|w| (at(w), at(w) + w.len())).collect()
+}
+
+pub fn link_files((pieces, links): &mut (Vec<Piece>, Vec<String>), mut resolve: impl FnMut(&str) -> Option<String>) {
+    for l in links.iter_mut().filter(|l| !l.starts_with("https://") && !l.starts_with("http://")) {
+        if let Some(found) = resolve(l) {
+            *l = found;
+        }
+    }
+    for piece in pieces {
+        let Piece::Text(runs) = piece else { continue };
+        let mut out = Vec::new();
+        for (text, style) in std::mem::take(runs) {
+            let mut at = 0;
+            for (s, e) in file_refs(&text).into_iter().filter(|_| style.link == 0) {
+                let Some(found) = resolve(&text[s..e]) else { continue };
+                links.push(found);
+                out.extend([(text[at..s].to_string(), style), (text[s..e].to_string(), Style { link: links.len() as u16, ..style })]);
+                at = e;
+            }
+            out.push((text[at..].to_string(), style));
+        }
+        out.retain(|r| !r.0.is_empty());
+        *runs = out;
+    }
 }
 
 /// The pieces of a message and the addresses its links point at.
@@ -392,11 +447,31 @@ pub fn latex(src: &str) -> String {
 impl Ui {
     fn doc(&mut self, text: &str) -> (TextKey, Rc<(Vec<Piece>, Vec<String>)>) {
         let mut hasher = DefaultHasher::new();
-        text.hash(&mut hasher);
+        (text, &self.folder).hash(&mut hasher);
         let key = hasher.finish();
-        let d = self.docs.entry(key).or_insert_with(|| (Rc::new(parse_links(text)), true));
+        if !self.docs.contains_key(&key) {
+            let mut doc = parse_links(text);
+            if let Some(folder) = self.folder.clone() {
+                link_files(&mut doc, |r| self.resolve(&folder, r));
+            }
+            self.docs.insert(key, (Rc::new(doc), true));
+        }
+        let d = self.docs.get_mut(&key).expect("inserted above");
         d.1 = true;
         (key, d.0.clone())
+    }
+
+    // a streamed message is parsed again on each change, so a path is looked up on disk at most every two seconds
+    fn resolve(&mut self, folder: &Path, word: &str) -> Option<String> {
+        let (path, line, column) = file_ref(word)?;
+        let full = folder.join(path.trim_start_matches("./").replace('/', std::path::MAIN_SEPARATOR_STR));
+        let fresh = self.files.get(&full).filter(|f| self.time - f.1 < 2.0).map(|f| f.0);
+        let found = fresh.unwrap_or_else(|| {
+            let found = full.is_file();
+            self.files.insert(full.clone(), (found, self.time));
+            found
+        });
+        found.then(|| format!("{LOCAL}{}:{line}:{column}", full.display()))
     }
 
     fn rich(&mut self, seed: (TextKey, usize), runs: &[(String, Style)], size: f32, wrap: f32) -> (TextKey, Vec2) {
@@ -502,9 +577,18 @@ impl Ui {
                     if let Some(clip) = draw {
                         let over = self.link_at(key, Vec2::new(pos.x, y), runs).map(|(n, at)| (&doc.1[n as usize - 1], at.intersect(&clip))).filter(|l| l.1.h > 0.0);
                         if let Some((url, at)) = over {
-                            let opens = (url.starts_with("https://") || url.starts_with("http://")) && !url.contains(|c: char| c.is_whitespace() || c.is_control());
-                            self.hint(at, &if opens { format!("Open {url}") } else { url.clone() });
-                            self.describe(format!("link:{key}"), accesskit::Role::Link, url.clone(), at);
+                            let file = url.strip_prefix(LOCAL).and_then(file_ref);
+                            let opens = file.is_some() || (url.starts_with("https://") || url.starts_with("http://")) && !url.contains(|c: char| c.is_whitespace() || c.is_control());
+                            let said = match file {
+                                Some((path, line, _)) => {
+                                    let near = self.folder.as_deref().and_then(|f| Path::new(path).strip_prefix(f).ok());
+                                    super::editor::open_hint(&near.map_or(path.into(), |p| p.display().to_string()), line)
+                                }
+                                None if opens => format!("Open {url}"),
+                                None => url.clone(),
+                            };
+                            self.hint(at, &said);
+                            self.describe(format!("link:{key}"), accesskit::Role::Link, if file.is_some() { said } else { url.clone() }, at);
                             if opens && self.clicked(at) {
                                 self.link = Some(url.clone());
                             }
@@ -624,6 +708,33 @@ mod tests {
     }
 
     #[test]
+    fn paths_with_a_line_read_as_file_references_and_times_versions_and_addresses_do_not() {
+        assert_eq!(file_ref("src/ui/bar.rs:4012"), Some(("src/ui/bar.rs", 4012, 0)));
+        assert_eq!(file_ref(r"src\main.rs:957:5"), Some((r"src\main.rs", 957, 5)));
+        assert_eq!(file_ref(r"C:\Users\x\a.rs:10"), Some((r"C:\Users\x\a.rs", 10, 0)));
+        assert_eq!(file_ref("src/ui/bar.rs#L12"), Some(("src/ui/bar.rs", 12, 0)));
+        assert_eq!(file_ref("./foo.py"), Some(("./foo.py", 0, 0)));
+        assert_eq!(file_ref("README.md"), Some(("README.md", 0, 0)));
+        for not in ["12:30", "http://x:80", "std::fmt", "1.2.3", "v0.3.10", "C:", "hello", r"\\server\share\a.rs", "..."] {
+            assert_eq!(file_ref(not), None, "{not}");
+        }
+        let text = "See (src/a.rs:3), then `b.rs`. Not 10:30 or e.g. std::io!";
+        let found: Vec<&str> = file_refs(text).into_iter().map(|(s, e)| &text[s..e]).collect();
+        assert_eq!(found, ["src/a.rs:3", "b.rs", "e.g"]);
+    }
+
+    #[test]
+    fn only_references_that_resolve_become_links_and_local_markdown_links_resolve_too() {
+        let mut doc = parse_links("Edit src/a.rs:3 and gone.rs, see `src/a.rs` or [a](src/a.rs#L9) and https://x.dev/a.rs\n\n```\nsrc/a.rs\n```");
+        link_files(&mut doc, |w| w.starts_with("src/a.rs").then(|| format!("{LOCAL}{w}")));
+        let Piece::Text(runs) = &doc.0[0] else { panic!("text first") };
+        let linked: Vec<(&str, &str)> = runs.iter().filter(|r| r.1.link > 0).map(|r| (r.0.as_str(), doc.1[r.1.link as usize - 1].as_str())).collect();
+        assert_eq!(linked, [("src/a.rs:3", "\u{1}src/a.rs:3"), ("src/a.rs", "\u{1}src/a.rs"), ("a", "\u{1}src/a.rs#L9"), ("https://x.dev/a.rs", "https://x.dev/a.rs")]);
+        assert!(runs.iter().any(|r| r.0 == "src/a.rs" && r.1.code), "a path in a code span links and stays code");
+        assert_eq!(doc.0[1], Piece::Code { lang: String::new(), text: "src/a.rs".into() }, "code blocks are left alone");
+    }
+
+    #[test]
     fn clicking_a_link_hands_its_address_to_the_shell() {
         let mut ui = Ui::new();
         let clip = Rect::new(0.0, 0.0, 800.0, 600.0);
@@ -641,6 +752,32 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.label == "https://example.com/docs") && ui.link.is_none(), "hovering names the address");
         draw(&mut ui, 20.0 + words + 10.0, true);
         assert_eq!(ui.link.as_deref(), Some("https://example.com/docs"));
+    }
+
+    #[test]
+    fn a_path_to_a_file_in_the_chat_folder_is_a_link_that_hands_over_the_file_and_line() {
+        let dir = std::env::temp_dir().join(format!("nova-links-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src").join("a.rs"), "fn a() {}\n").unwrap();
+        let mut ui = Ui::new();
+        let src = "Look at src/a.rs:2 and src/b.rs:2";
+        let draw = |ui: &mut Ui, x: f32, pressed: bool| {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.folder = Some(dir.clone());
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(x, 28.0)), pressed);
+            ui.markdown(src, Vec2::new(20.0, 20.0), 13.0, TEXT, 400.0, Rect::new(0.0, 0.0, 800.0, 600.0));
+            ui.end();
+        };
+        let (before, path) = (ui.measure("Look at ", 13.0, Font::Text), ui.measure("Look at src/a.rs:2 and ", 13.0, Font::Text));
+        draw(&mut ui, 20.0 + before + 10.0, false);
+        let label = ui.access.iter().find(|a| a.key.starts_with("link:")).map(|a| a.label.clone()).expect("the path is a link");
+        assert!(label.starts_with("Open ") && label.contains("a.rs"), "{label}");
+        draw(&mut ui, 20.0 + path + 10.0, true);
+        assert!(ui.link.is_none() && !ui.access.iter().any(|a| a.key.starts_with("link:")), "a file that is not there is plain text");
+        draw(&mut ui, 20.0 + before + 10.0, true);
+        let target = ui.link.take().and_then(|l| l.strip_prefix(LOCAL).map(String::from)).expect("a click hands over the file");
+        assert_eq!(file_ref(&target).map(|t| (t.1, Path::new(t.0).is_file())), Some((2, true)));
+        _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
