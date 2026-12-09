@@ -201,6 +201,12 @@ Get the latest installer from
 - **Remote control** in a chat's ⋯ menu lets you continue the chat from the
   Claude app or claude.ai/code. The link is copied when it turns on. `Alt+R`
   turns it on or off for the open chat.
+- **Dispatch from phone** in the bar's `⋯` menu, or `Alt+D`, starts new agents
+  from your phone: it keeps Claude Remote Control running in the bar's folder,
+  so an agent you start there from the Claude app or claude.ai/code shows up
+  in Nova as a strand. The row shows whether it is on and its tooltip has the
+  claude.ai link, which is also copied when it first connects. It comes back
+  after a restart and starts again by itself if it stops.
 - **Claude in Chrome** lets an agent use Chrome or Edge through the
   [Claude in Chrome extension](https://code.claude.com/docs/en/chrome) (a
   claude.ai sign-in is needed). Turn it on for new agents under Settings > New
@@ -220,9 +226,22 @@ Get the latest installer from
 - Agent messages are drawn from their Markdown: headings, bold, italic, lists,
   tables and inline code. A code block gets its own card with a copy button
   and coloured syntax. Click a link to open it in the browser.
-- `Ctrl+F` in the Messages tab searches the chat. `Enter` steps to the match
-  before, `Shift+Enter` to the one after.
-  LaTeX maths is shown as one line of Unicode, so `\frac{a}{b}` reads `a/b`.
+- Replies also show Markdown images inline (click one to open it), Mermaid
+  flowcharts and sequence diagrams as pictures with a button for the source,
+  and LaTeX maths typeset inline and as display equations, with no browser
+  engine.
+- A file path in a reply, such as `src/main.rs:957` or a Markdown link to a
+  local file, is a link that opens the file. It opens at that line when
+  `VISUAL` or `EDITOR` names VS Code, Cursor, Windsurf or VSCodium, and in the
+  file's default app otherwise.
+- `Ctrl+F` in the Messages tab searches the chat and marks every match. The
+  counter counts matches, `Enter` steps to the match before and `Shift+Enter`
+  to the one after.
+- A Jupyter notebook reads as cells with their outputs, not raw JSON: in the
+  Tool calls tab for a notebook Read or NotebookEdit, and when opened from the
+  Files tab.
+- A chat that runs a Workflow or messages teammates gets a **Workflow** or
+  **Team** tab, with each phase's agents and every message between them.
 - Pin a chat with its pin button or `Ctrl+P` to keep it open while you open
   others. Drag a chat by its title, and drag its edges to resize it; dragging
   the top or bottom edge of a collapsed chat opens its history. Click a chat
@@ -433,6 +452,9 @@ Get the latest installer from
   installed and the newest version; **Update** runs `claude update` hidden.
   Nova never updates the CLI by itself. Starting an agent while the CLI is
   missing opens the card.
+  Each other provider that is on in Settings > Providers has a row under
+  these steps that says whether its CLI is installed and signed in, with
+  **Download** and **Sign in**.
 - **Memory**, also in the bar's `⋯` menu and opened by `/memory`, lists every
   memory file the CLI loads, grouped by level with a line on when each loads:
   the organization's `CLAUDE.md` (read-only), your `~/.claude/CLAUDE.md` and
@@ -494,8 +516,8 @@ Get the latest installer from
 
 - The bottom bar shows usage as two rings, the 5-hour window inside and the
   week outside. Each turns yellow past 60%, pale orange past 75% and red past
-  90%. Hover them for every limit with its time to reset, Fable usage and
-  credits.
+  90%. Rest the pointer on them for every limit with its time to reset, Fable
+  usage and credits; a click keeps that panel open.
 - Codex and Kiro report their own usage, so when one is on in Settings >
   Providers it gets its own rings beside Claude's, marked with its initial:
   Codex's rate-limit windows (for example 5h and 7d, or 30 days on the free
@@ -567,6 +589,7 @@ Every shortcut with a row in Settings > Hotkeys can be changed there.
 | Stop a working agent | `Ctrl+.`, or `Esc` in its chat |
 | Export the chat's transcript | `Ctrl+E` |
 | Remote control on or off | `Alt+R` |
+| Dispatch from phone on or off | `Alt+D` |
 | Claude in Chrome on or off (the open chat, else new agents) | `Alt+B` |
 | Dictate into the message box | `Alt+V` |
 | Send a prompt to a new cloud session | `Alt+K` |
@@ -673,6 +696,10 @@ CPU is the share of all cores, and memory is the private working set.
   connection that only answers with a per-run token.
 - Dictation uses the speech recogniser built into Windows, on this PC. The
   microphone is open only while the mic button shows the listening orb.
+- Dispatch from phone runs `claude remote-control`, so sessions started from
+  your phone run on this PC in the bar's folder with the bar's permission
+  mode.
+- An image a reply names by a web address is downloaded from that address.
 - A cloud session runs on Anthropic's servers: Claude Code uploads the
   folder's repository to start it, as `claude --cloud` does in a terminal.
 - Diff tab comments and card sizes are saved in `%APPDATA%/nova`.

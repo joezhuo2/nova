@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.11] - 2026-12-09
+
+- Dispatch from phone: the More menu's row or `Alt+D` keeps Claude Remote Control running in the bar's folder, so agents you start from the Claude app or claude.ai/code show up in Nova as strands. It comes back after a restart and retries by itself if it stops.
+- Messages show images inline, Mermaid diagrams as pictures with a button for the source, and LaTeX maths typeset inline and as display equations.
+- File paths in a chat, such as `src/ui/bar.rs:4012` or a Markdown link to a local file, are links that open the file at that line in your editor.
+- Find in chat marks every match, counts matches instead of messages, and `Enter` steps to the next one with a brighter mark and scrolls it into view.
+- Jupyter notebooks show as cells with their outputs: a notebook Read and a NotebookEdit call in Tool calls, and a notebook opened from Files.
+- A chat that runs a workflow or messages teammates gets a Workflow or Team tab: phases fold open over their agents, messages show as from → to lines, and a teammate row opens its chat.
+- The Setup card lists the other providers that are on, each with whether its CLI is installed and signed in, and Download and Sign in buttons.
+- Fixed: hovering the usage rings and clicking them showed two different tooltips. Resting on the rings now shows the same details a click pins open.
+
 ## [0.3.10] - 2026-12-09
 
 - Dictation: the mic button in the message box, or `Alt+V`, turns speech into text at the caret with Windows' own offline speech recognition. The button, `Alt+V` or `Esc` stops it.
