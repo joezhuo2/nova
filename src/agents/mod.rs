@@ -7,6 +7,7 @@ pub mod dirs;
 pub mod driver;
 pub mod export;
 pub mod git;
+pub mod handoff;
 pub mod limits;
 pub mod mcp;
 pub mod notebook;
