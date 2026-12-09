@@ -3,12 +3,23 @@ use crate::scene::render::pipeline;
 use glam::Vec2;
 use glyphon::{Cache, Resolution, TextAtlas, TextRenderer, Viewport};
 
-const MAX_QUADS: usize = 2048;
+const QUADS: usize = 1024;
+
+fn quad_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ui quads"),
+        size: (capacity * size_of::<Quad>()) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
 
 pub struct UiRenderer {
     pipe: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     quads: wgpu::Buffer,
+    capacity: usize,
+    backdrop: Option<wgpu::TextureView>,
     sampler: wgpu::Sampler,
     thumbs: wgpu::Texture,
     bind: Option<wgpu::BindGroup>,
@@ -37,7 +48,9 @@ impl UiRenderer {
         UiRenderer {
             pipe,
             globals: buffer("ui globals", 16, wgpu::BufferUsages::UNIFORM),
-            quads: buffer("ui quads", MAX_QUADS * size_of::<Quad>(), wgpu::BufferUsages::STORAGE),
+            quads: quad_buffer(device, QUADS),
+            capacity: QUADS,
+            backdrop: None,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
@@ -80,6 +93,7 @@ impl UiRenderer {
             layout: &self.pipe.get_bind_group_layout(0),
             entries: &entries,
         }));
+        self.backdrop = Some(backdrop.clone());
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui, size: Vec2) {
@@ -92,7 +106,14 @@ impl UiRenderer {
                 wgpu::Extent3d { width: THUMB, height: THUMB, depth_or_array_layers: 1 },
             );
         }
-        let quads = &ui.quads[..ui.quads.len().min(MAX_QUADS)];
+        if ui.quads.len() > self.capacity {
+            self.capacity = ui.quads.len().next_power_of_two();
+            self.quads = quad_buffer(device, self.capacity);
+            if let Some(backdrop) = self.backdrop.take() {
+                self.set_backdrop(device, &backdrop);
+            }
+        }
+        let quads = &ui.quads[..];
         self.count = quads.len() as u32;
         if !quads.is_empty() {
             queue.write_buffer(&self.quads, 0, bytemuck::cast_slice(quads));
