@@ -43,7 +43,7 @@ Nova is a native desktop app that shows every working Claude agent as a strand o
 - **Folder clusters**: each folder owns a stable direction on the sphere; its strands leave within a cone around it, with a faint folder label.
 - **Fade**: when an agent ends its strand loses brightness over 10 minutes, then is removed. Interacting with it resets the fade.
 - **Motion**: every spring is critically damped (no overshoot). Scroll input sets a target; the shown value eases toward it. The same easing drives camera zoom and list scrolling. Interface tweens use three durations on one ease-out curve: 120 ms for hovers, presses and fades, 200 ms for menus, tabs and small moves, 320 ms for folds and panels.
-- **Type**: Inter for text, in medium for labels; Literata for titles, the closest open fonts to the Claude app's sans and serif; Cascadia Mono for code and file paths. Both bundled fonts ship with the app. Markdown prose reads at 1.5 leading, interface rows at 1.3.
+- **Type**: Inter for text, in medium for labels; Literata for titles, the closest open fonts to the Claude app's sans and serif; Cascadia Mono for code and file paths. Both bundled fonts ship with the app, and so do the icons: Nova Icons, a subset of Microsoft's Fluent UI System Icons (MIT) mapped onto the Segoe codepoints, which draws wherever the Segoe icon fonts are missing. Markdown prose reads at 1.5 leading, interface rows at 1.3.
 
 ## Interface
 

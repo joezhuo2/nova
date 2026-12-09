@@ -717,4 +717,5 @@ src/
   platform/  window chrome, tray, toasts, taskbar flash, paths
   main.rs    event loop, app state, frame pacing
 docs/        design, architecture, milestones
+assets/fonts Inter and Literata (SIL OFL), Nova Icons (a subset of Fluent UI System Icons, MIT); licences beside them
 ```
