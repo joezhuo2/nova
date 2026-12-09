@@ -6,7 +6,7 @@ use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
 
-pub const HOTKEYS: [(&str, &str, &str); 33] = [
+pub const HOTKEYS: [(&str, &str, &str); 35] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -15,6 +15,8 @@ pub const HOTKEYS: [(&str, &str, &str); 33] = [
     ("remote", "Remote control on or off", "Alt+R"),
     ("chrome", "Claude in Chrome on or off", "Alt+B"),
     ("dictate", "Dictate with the microphone", "Alt+V"),
+    ("cloud", "Send a prompt to a new cloud session", "Alt+K"),
+    ("teleport", "Teleport a cloud session into a local chat", "Alt+T"),
     ("messages", "Messages tab", "Ctrl+1"),
     ("tools", "Tool calls tab", "Ctrl+2"),
     ("files", "Files tab", "Ctrl+3"),

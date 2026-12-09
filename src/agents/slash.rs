@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 /// Commands Nova answers itself, because the CLI only runs them in its interactive terminal.
-pub const NATIVE: [(&str, &str); 26] = [
+pub const NATIVE: [(&str, &str); 27] = [
     ("clear", "Start a new agent in this folder"),
     ("context", "Show what fills the context window"),
     ("status", "Show the session, account and environment"),
@@ -19,6 +19,7 @@ pub const NATIVE: [(&str, &str); 26] = [
     ("export", "Save the transcript to Downloads"),
     ("rename", "Name this session: /rename NEW NAME"),
     ("schedule", "Start a new agent on a timer: /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT"),
+    ("cloud", "Send a prompt to a new cloud session on claude.ai/code: /cloud PROMPT"),
     ("login", "Sign in to Claude in the Setup card"),
     ("doctor", "Check the Claude Code install, sign-in, settings and MCP servers"),
     ("stats", "Show tokens by day and by project in the Usage history card"),

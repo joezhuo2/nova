@@ -51,6 +51,11 @@ fn explain(error: &str) -> Option<&'static str> {
     })
 }
 
+pub fn refusal(line: &Value) -> Option<String> {
+    let said: Vec<&str> = line["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    (line["type"] == "result" && line["num_turns"] == 0 && !said.is_empty()).then(|| said.join(" "))
+}
+
 fn blocked(content: &str) -> Option<String> {
     let (hook, reason) = content.split_once(" hook error: ")?;
     let (event, tool) = hook.split_once(':').filter(|(e, _)| !e.contains(' '))?;
@@ -310,6 +315,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             emit(own, AgentEvent::Permission(Some(permission)));
         }
         ("result", _) => {
+            if let Some(why) = refusal(line) {
+                emit(own, AgentEvent::Text(Message { user: false, text: format!("**Claude Code stopped:** {why}"), thinking: false, id: None, ..Default::default() }));
+            }
             let models = line["modelUsage"].as_object().into_iter().flatten();
             let end = AgentEvent::TurnEnd {
                 duration_ms: line["duration_ms"].as_u64().unwrap_or(0),
@@ -454,6 +462,10 @@ mod tests {
         let next = said(json!({"type": "prompt_suggestion", "suggestion": " one more\u{7}\n", "uuid": "u", "session_id": "s"}));
         assert_eq!(next, [AgentEvent::Suggest(Some("one more".into()))], "the CLI's own guess at the next prompt, cleaned");
         assert_eq!(said(json!({"type": "prompt_suggestion", "suggestion": 3})), [AgentEvent::Suggest(None)]);
+        let dirty = json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "num_turns": 0, "errors": ["You have uncommitted changes. Commit or stash them before using --teleport."]});
+        assert_eq!(refusal(&dirty).as_deref(), Some("You have uncommitted changes. Commit or stash them before using --teleport."));
+        assert!(said(dirty).iter().any(|e| matches!(e, AgentEvent::Text(m) if m.text.contains("uncommitted changes"))));
+        assert_eq!(refusal(&json!({"type": "result", "num_turns": 2, "errors": ["interrupted"]})), None, "a turn that ran says its own error");
     }
 
     #[test]

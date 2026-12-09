@@ -1,4 +1,4 @@
-use super::bar::{CHEVRON_DOWN, CHEVRON_UP, CONFIRM_SECS, CROSS, PIN, PINNED, edge_at, model_label, shortcut};
+use super::bar::{CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, PIN, PINNED, edge_at, model_label, shortcut};
 use super::inspect::{duration, plural, status_color, status_icon};
 use super::{DIM, Font, HOVER, KEY, LINE, RED, Rect, Scroll, TEXT, Ui};
 use crate::agents::search::{self, Found, Hit};
@@ -60,7 +60,8 @@ pub enum Row<'a> {
 }
 
 fn matches(a: &Agent, q: &str) -> bool {
-    q.is_empty() || [a.title.clone(), folder(a), model_label(&a.model), a.kind.clone()].iter().any(|s| s.to_lowercase().contains(q))
+    let cloud = if a.cloud.is_some() { "cloud" } else { "" };
+    q.is_empty() || [a.title.clone(), folder(a), model_label(&a.model), a.kind.clone(), cloud.into()].iter().any(|s| s.to_lowercase().contains(q))
 }
 
 pub fn rows<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: &[String]) -> Vec<Row<'a>> {
@@ -488,7 +489,8 @@ impl Sessions {
                     continue;
                 }
             };
-            ui.text_in(status_icon(a.status), line, small, status_color(a.status), Font::Icon, Some(view));
+            let (icon, tone) = if a.cloud.is_some() { (CLOUD, TEXT) } else { (status_icon(a.status), status_color(a.status)) };
+            ui.text_in(icon, line, small, tone, Font::Icon, Some(view));
             let place = folder(a);
             let name = if a.title.is_empty() { "Untitled session" } else { a.title.as_str() };
             let editing = self.renaming.as_deref() == Some(a.id.as_str());
@@ -522,7 +524,7 @@ impl Sessions {
             }
             if !on_back {
                 let (state, model, folder) = (a.status.label(), model_label(&a.model), if place.is_empty() { "No folder".into() } else { a.folder.display().to_string() });
-                let state = format!("{}{}", state[..1].to_uppercase(), &state[1..]);
+                let state = if a.cloud.is_some() { "Cloud session on claude.ai/code".into() } else { format!("{}{}", state[..1].to_uppercase(), &state[1..]) };
                 let about = [state, model, folder].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
                 ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{about}"));
             }
@@ -547,7 +549,8 @@ impl Sessions {
                 ui.text_in(&place, at, small, DIM, Font::Text, Some(at.intersect(&view)));
             }
             let on_tool = tools && (ui.hovered(edit) || ui.hovered(erase));
-            ui.describe(format!("session:{}", a.id), Role::Button, format!("{name}, {:?}, {place}. F2 renames, Delete deletes", a.status), if tools { Rect { w: (edit.x - shown.x).max(0.0), ..shown } } else { shown });
+            let state = if a.cloud.is_some() { "Cloud session".into() } else { format!("{:?}", a.status) };
+            ui.describe(format!("session:{}", a.id), Role::Button, format!("{name}, {state}, {place}. F2 renames, Delete deletes"), if tools { Rect { w: (edit.x - shown.x).max(0.0), ..shown } } else { shown });
             if picked && !on_tool {
                 opened = Some(a.id.clone());
             }

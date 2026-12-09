@@ -1,4 +1,5 @@
 pub mod acp;
+pub mod cloud;
 pub mod debug;
 pub mod demo;
 pub mod diff;
@@ -189,6 +190,7 @@ pub enum AgentEvent {
     Exited,
     Usage(Usage),
     Remote(Option<String>),
+    Cloud(Option<String>),
     Chrome(bool),
     Kind(String),
     Suggest(Option<String>),
@@ -224,6 +226,7 @@ pub struct Agent {
     pub pending_permission: Option<Permission>,
     pub error: Option<String>,
     pub remote: Option<String>,
+    pub cloud: Option<String>,
     pub chrome: Option<bool>,
     pub dirs: Vec<PathBuf>,
     last_message: String,
@@ -262,6 +265,7 @@ impl Agent {
             pending_permission: None,
             error: None,
             remote: None,
+            cloud: None,
             chrome: None,
             dirs: Vec::new(),
             last_message: String::new(),
@@ -378,6 +382,7 @@ impl Agent {
             }
             AgentEvent::Limited(until) => self.limited_until = until,
             AgentEvent::Remote(url) => self.remote = url,
+            AgentEvent::Cloud(url) => self.cloud = url,
             AgentEvent::Chrome(on) => self.chrome = Some(on),
             AgentEvent::Kind(k) => self.kind = k,
             AgentEvent::Suggest(s) => self.suggestion = s,

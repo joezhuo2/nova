@@ -390,6 +390,10 @@ impl State {
 
     fn resume(&mut self, from: &str, text: &str) {
         let Some(a) = self.store.get(from).filter(|a| a.parent.is_none() && !(a.source == Source::External && a.busy())) else { return };
+        if a.cloud.is_some() {
+            let said = format!("This is a cloud session: teleport it ({}) to send it messages here", self.shell.config.key("teleport"));
+            return (self.shell.notice_ok, self.shell.notice) = (false, Some(said));
+        }
         if a.folder.to_str().is_some_and(|f| f.starts_with('/')) {
             let said = format!("This session ran on another machine in {}: add that machine under Settings > Remotes, with a default folder that holds it, then send again", a.folder.display());
             return (self.shell.notice_ok, self.shell.notice) = (false, Some(said));
@@ -1154,6 +1158,17 @@ impl State {
                 }
                 continue;
             }
+            if let Some(l) = line.as_ref().filter(|l| l["type"] == "nova_cloud") {
+                let text = |k: &str| l[k].as_str().unwrap_or_default().to_string();
+                (self.shell.notice_ok, self.shell.notice) = match l["error"].as_str() {
+                    Some(e) => (false, Some(format!("No cloud session: {e}"))),
+                    None => {
+                        self.add_cloud(PathBuf::from(text("folder")), &text("prompt"), &text("url"), &text("title"));
+                        (true, Some(format!("Cloud session started: find it in the session list ({})", self.shell.config.key("sessions"))))
+                    }
+                };
+                continue;
+            }
             if line.as_ref().is_some_and(|l| l["type"] == "nova_remote_lost") {
                 let mine = self.drivers.iter().any(|d| d.id == id) && !self.restarts.iter().any(|r| *r == id);
                 if let (true, Some(folder)) = (mine, self.store.get(&id).map(|a| a.folder.clone())) {
@@ -1218,6 +1233,9 @@ impl State {
             }
             let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
             self.store.apply_live(&id, &line);
+            if let Some(why) = agents::parse::refusal(&line) {
+                (self.shell.notice_ok, self.shell.notice) = (false, Some(why));
+            }
             let ready = |(a, t, _): &(String, String, Value)| self.store.get(a).and_then(|a| a.pending_permission.as_ref()).is_some_and(|p| !p.request_id.is_empty() && p.tool_use == *t);
             if let Some((agent, _, response)) = self.early.iter().position(ready).map(|k| self.early.swap_remove(k)) {
                 self.respond(&agent, response);
@@ -1297,6 +1315,7 @@ impl State {
             }
             Some(Action::Remote(id)) => self.remote(&id),
             Some(Action::Chrome(id)) => self.browser(&id),
+            Some(Action::Teleport(id)) => self.teleport(&id),
             Some(Action::Provider(id)) => self.provider(id),
             Some(Action::SignIn(id)) => self.sign_in(id),
             Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
@@ -1318,7 +1337,9 @@ impl State {
             Some(Action::Delete(id)) => {
                 let transcript = self.shell.roots.iter().find_map(|r| agents::export::find_in(r, &id));
                 let busy = self.drivers.iter().any(|d| d.id == id) || self.store.get(&id).is_some_and(|a| a.status == agents::Status::Working);
+                let cloud = self.store.get(&id).is_some_and(|a| a.cloud.is_some());
                 let removed = match transcript {
+                    _ if cloud => Ok(()),
                     _ if busy => Err("Stop the session before deleting it"),
                     None => Err("That session has no transcript to delete"),
                     Some(path) if !platform::recycle(&path) => Err("Could not move the transcript to the Recycle Bin"),
@@ -1333,7 +1354,8 @@ impl State {
                 if removed.is_ok() {
                     self.store.agents.retain(|a| a.id != id && a.parent.as_deref() != Some(id.as_str()));
                 }
-                (self.shell.notice_ok, self.shell.notice) = (removed.is_ok(), Some(removed.map_or_else(String::from, |()| "Moved the session to the Recycle Bin".into())));
+                let done = if cloud { "Removed from the list: the cloud session stays on claude.ai/code" } else { "Moved the session to the Recycle Bin" };
+                (self.shell.notice_ok, self.shell.notice) = (removed.is_ok(), Some(removed.map_or_else(String::from, |()| done.into())));
             }
             Some(Action::ChooseFolder) => self.choose_folder(),
             Some(Action::AddDir) => {
@@ -1417,6 +1439,63 @@ impl State {
         }
     }
 
+    fn cloud(&mut self, folder: PathBuf, prompt: &str) {
+        let said = match prompt {
+            "" => (false, "Type the task after /cloud".to_string()),
+            _ if remote::split(&folder).is_some() => (false, "Cloud sessions start from a folder on this computer".into()),
+            _ if self.demo => {
+                let url = format!("https://claude.ai/code/session_01DEMO{}", self.store.agents.len());
+                self.add_cloud(folder, prompt, &url, "");
+                (true, "The demo starts no cloud session: this one is pretend".into())
+            }
+            _ => {
+                let (tx, proxy, env, prompt) = (self.lines.0.clone(), self.proxy.clone(), self.shell.config.agent_env(), prompt.to_string());
+                std::thread::spawn(move || {
+                    let line = match agents::cloud::start(&folder, &prompt, &env) {
+                        Ok((url, title)) => serde_json::json!({"type": "nova_cloud", "folder": folder, "prompt": prompt, "url": url, "title": title}),
+                        Err(e) => serde_json::json!({"type": "nova_cloud", "error": e}),
+                    };
+                    let _ = tx.send((String::new(), Some(line)));
+                    let _ = proxy.send_event(UserEvent::Lines);
+                });
+                (true, "Starting a cloud session…".into())
+            }
+        };
+        (self.shell.notice_ok, self.shell.notice) = (said.0, Some(said.1));
+    }
+
+    fn add_cloud(&mut self, folder: PathBuf, prompt: &str, url: &str, title: &str) {
+        let id = agents::cloud::id(url).unwrap_or(url).to_string();
+        let title = if title.is_empty() { prompt.chars().take(60).collect() } else { title.to_string() };
+        let text = format!("**Running in the cloud:** [{url}]({url})\n\nTeleport it from ⋯ ({}) to carry on in a chat here.", self.shell.config.key("teleport"));
+        self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder, model: String::new(), mode: String::new() });
+        self.store.apply(&id, AgentEvent::Title(title));
+        self.store.apply(&id, AgentEvent::Cloud(Some(url.into())));
+        self.store.apply(&id, AgentEvent::Text(Message { user: true, text: prompt.into(), ..Default::default() }));
+        self.store.apply(&id, AgentEvent::Text(Message { user: false, text, ..Default::default() }));
+        self.scene.sync(&self.store);
+    }
+
+    fn teleport(&mut self, from: &str) {
+        let Some((folder, url)) = self.store.get(from).and_then(|a| Some((a.folder.clone(), a.cloud.clone()?))) else { return };
+        if self.demo {
+            return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo teleports nothing".into()));
+        }
+        let c = self.shell.config.clone();
+        let model = Some(c.model_for(&c.model)).filter(|_| agents::acp::provider(&c.model).is_none());
+        let mut args = c.launch_args(None);
+        args.extend(["--teleport".to_string(), agents::cloud::id(&url).unwrap_or_default().to_string()]);
+        let launch = Launch { folder, model: model.clone(), effort: Some(c.effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env() };
+        let Some((id, _)) = self.start(&launch, "") else { return };
+        self.store.fork(from, &id);
+        let text = format!("**Teleporting** [{url}]({url}) into this chat: its conversation comes along; send a message to carry on.");
+        for event in [AgentEvent::Cloud(None), AgentEvent::Model(model.unwrap_or_default()), AgentEvent::Mode(c.mode), AgentEvent::Effort(c.effort), AgentEvent::Text(Message { user: false, text, ..Default::default() })] {
+            self.store.apply(&id, event);
+        }
+        self.scene.sync(&self.store);
+        self.shell.open_aimed(&mut self.ui, id);
+    }
+
     fn ask_task(&mut self, agent: String, name: &str, task: String) {
         let root = root_of(&self.store, &agent).to_string();
         let request = serde_json::json!({"subtype": if name == "stop_task" { "stop_task" } else { "get_task_output" }, "task_id": task});
@@ -1443,6 +1522,7 @@ impl State {
                 }
                 None => notice(&mut self.shell, false, "Use /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT".into()),
             },
+            "cloud" => self.cloud(folder, args),
             "clear" => {
                 self.shell.config.set_folder(Some(folder));
                 self.shell.config.save();

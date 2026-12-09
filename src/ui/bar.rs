@@ -53,6 +53,7 @@ const IMAGE: &str = "\u{EB9F}";
 const MIC: &str = "\u{E720}";
 const ACTIVITY: &str = "\u{E9D9}";
 const CLOCK: &str = "\u{E823}";
+pub const CLOUD: &str = "\u{E753}";
 const LOGIN: &str = "\u{E77B}";
 const MORE: &str = "\u{E712}";
 const PLUG: &str = "\u{E71B}";
@@ -251,6 +252,7 @@ pub enum Action {
     Export(String, String),
     Remote(String),
     Chrome(String),
+    Teleport(String),
     Provider(&'static str),
     SignIn(&'static str),
     ChooseFolder,
@@ -1179,6 +1181,14 @@ impl Shell {
         self.focus_on(ui, text, Panel::default());
     }
 
+    pub fn cloud_prompt(&mut self, ui: &mut Ui) {
+        match self.panels.last().filter(|p| self.open && p.aim.is_none() && !p.card()).map(|p| p.input) {
+            Some(input) if !ui.inputs[input].text().starts_with("/cloud ") => ui.set_input(input, &format!("/cloud {}", ui.inputs[input].text())),
+            Some(_) => {}
+            None => self.open_prompt(ui, "/cloud "),
+        }
+    }
+
     pub fn open_aimed(&mut self, ui: &mut Ui, id: String) {
         let find = self.find.take_if(|f| f.0 == id).map(|f| f.1);
         self.focus_on(ui, "", Panel { aim: Some(id), ..Panel::default() });
@@ -1793,6 +1803,12 @@ impl Shell {
         }
         if let (true, Some(a)) = (shortcut(ui, self.config.key("remote")), target.filter(|a| crate::agents::acp::provider(&a.model).is_none())) {
             action = Some(Action::Remote(a.id.clone()));
+        }
+        if let (true, Some(a)) = (shortcut(ui, self.config.key("teleport")), focus.filter(|a| a.cloud.is_some())) {
+            action = Some(Action::Teleport(a.id.clone()));
+        }
+        if shortcut(ui, self.config.key("cloud")) {
+            self.cloud_prompt(ui);
         }
         if shortcut(ui, self.config.key("chrome")) {
             match target {
@@ -3464,6 +3480,10 @@ impl Shell {
         let a = v.store.get(&id)?;
         let place = crate::config::folder_name(&a.folder).unwrap_or("this folder".into());
         let mut items: Vec<(String, &str)> = Vec::new();
+        if let Some(url) = &a.cloud {
+            items.push((format!("Teleport\tBring this cloud session into a new chat in {place} · {}", self.config.key("teleport")), "teleport"));
+            items.push((format!("Open on claude.ai\t{url}"), "open"));
+        }
         if let Some(r) = self.repos.get(&a.folder) {
             let changes = match r.changed {
                 0 => "no changes".to_string(),
@@ -3528,6 +3548,8 @@ impl Shell {
                         ui.input.pressed = false;
                     }
                     "ci" => action = Some(Action::Send(id.clone(), FIX_CI.into())),
+                    "teleport" => action = Some(Action::Teleport(id.clone())),
+                    "open" => ui.link = a.cloud.clone(),
                     "terminal" => {
                         if let Some(p) = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(id.as_str())) {
                             (p.expanded, p.tab, p.scroll) = (true, TERMINAL_TAB, Scroll::default());
@@ -4016,7 +4038,7 @@ impl Shell {
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
         ui.text_in(MORE, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
         let tip = match tasks {
-            0 => "More: Claude settings, background tasks, scheduled prompts, connectors, setup, memory, skills and plugins, usage history, release notes and feedback".to_string(),
+            0 => "More: Claude settings, background tasks, scheduled prompts, cloud sessions, connectors, setup, memory, skills and plugins, usage history, release notes and feedback".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
@@ -4072,6 +4094,7 @@ impl Shell {
                 format!("{CODE} Claude settings\tPermissions, environment variables, hooks, plugins and subagents in Claude Code's settings.json"),
                 format!("{ACTIVITY} Background tasks\tThe shells and agents your chats left running, with their output · {running} · {}", self.config.key("tasks")),
                 format!("{CLOCK} Scheduled prompts\tPrompts that start a new agent on a timer; add one with /schedule · {timed}"),
+                format!("{CLOUD} Cloud session\tSend a prompt to a new session on claude.ai/code that runs in Anthropic's cloud; teleport it here later · {}", self.config.key("cloud")),
                 format!("{PLUG} Connectors\tMCP servers and claude.ai connectors: add them, sign in and choose their tools"),
                 format!("{EXPORT} Setup\tInstall, update and sign in to the Claude CLI · {cli}"),
                 format!("{} Memory\tThe CLAUDE.md files and auto memory Claude reads at the start of every chat", memory_card::NOTES),
@@ -4089,12 +4112,13 @@ impl Shell {
                         (0, None) => self.open_claude(ui, folder, false),
                         (1, _) => self.toggle_tasks(ui),
                         (2, _) => self.toggle_schedules(ui),
-                        (3, _) => self.toggle_connectors(ui, folder),
-                        (4, _) => self.toggle_setup(ui),
-                        (5, _) => self.toggle_memory(ui, folder, target.is_some()),
-                        (6, _) => self.toggle_skills(ui, folder),
-                        (7, _) => self.toggle_history(ui),
-                        (8, _) => self.toggle_notes(ui),
+                        (3, _) => self.cloud_prompt(ui),
+                        (4, _) => self.toggle_connectors(ui, folder),
+                        (5, _) => self.toggle_setup(ui),
+                        (6, _) => self.toggle_memory(ui, folder, target.is_some()),
+                        (7, _) => self.toggle_skills(ui, folder),
+                        (8, _) => self.toggle_history(ui),
+                        (9, _) => self.toggle_notes(ui),
                         _ => self.feedback(ui, ""),
                     }
                 }
@@ -4165,7 +4189,7 @@ impl Shell {
         }
         let fitted = fit(p.grow);
         let (w, list) = (fitted.x, fitted.y);
-        let blocked = agent.and_then(|a| a.parent.as_ref().map(|_| "Subagents take no messages"));
+        let blocked = agent.and_then(|a| a.parent.as_ref().map(|_| "Subagents take no messages").or(a.cloud.as_ref().map(|_| "A cloud session: teleport it from ⋯ to chat here")));
         let waits = agent.is_some_and(|a| a.parent.is_none() && !(v.live)(&a.id) && a.source == Source::External && a.busy());
         let resumes = blocked.is_none() && !waits && agent.is_some_and(|a| !(v.live)(&a.id));
         let lines = if blocked.is_some() { 1 } else { ui.inputs[p.input].lines().min(PROMPT_LINES) };
@@ -7425,7 +7449,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:3:Connectors");
+        click(&mut ui, &mut shell, "menu:4:Connectors");
         assert!(shell.top().connectors && shell.prompt_open());
         settle(&mut ui, &mut shell);
         let node = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| (a.label.clone(), a.value.clone()));
@@ -7474,8 +7498,8 @@ mod tests {
         *crate::setup::lock(&shell.setup) = crate::setup::demo("done").unwrap();
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(node(&ui, "menu:4:Setup").is_some_and(|l| l.contains("Claude CLI 2.1.330 · update available")), "{:?}", node(&ui, "menu:4:Setup"));
-        click(&mut ui, &mut shell, "menu:4:Setup");
+        assert!(node(&ui, "menu:5:Setup").is_some_and(|l| l.contains("Claude CLI 2.1.330 · update available")), "{:?}", node(&ui, "menu:5:Setup"));
+        click(&mut ui, &mut shell, "menu:5:Setup");
         settle(&mut ui, &mut shell);
         assert!(shell.top().setup && node(&ui, "setup-step:2:done").is_some());
         assert!(node(&ui, "setup-newest-button").is_some_and(|l| l == "Update: Version 2.1.340 is out"));
@@ -7516,7 +7540,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:5:Memory");
+        click(&mut ui, &mut shell, "menu:6:Memory");
         settle(&mut ui, &mut shell);
         assert!(shell.top().memory && ui.access.iter().any(|a| a.key == "memory-place" && a.label == "Project: api, the bar's folder"));
         assert!(ui.access.iter().any(|a| a.label == "Local: CLAUDE.local.md, not created"));
@@ -7576,7 +7600,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:8:Release notes");
+        click(&mut ui, &mut shell, "menu:9:Release notes");
         settle(&mut ui, &mut shell);
         assert!(shell.top().notes);
         assert!(ui.access.iter().any(|a| a.key == "notes-section:0:0" && a.label.starts_with(env!("CARGO_PKG_VERSION")) && a.label.ends_with("· running")), "Nova's newest entry comes first and is marked");
@@ -7589,10 +7613,10 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key == "notes-offline") && ui.access.iter().any(|a| a.key == "notes-retry"));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(!ui.access.iter().any(|a| a.key == "menu:9:Send feedback"), "the menu shows eight rows and scrolls to the tenth");
+        assert!(!ui.access.iter().any(|a| a.key == "menu:10:Send feedback"), "the menu shows eight rows and scrolls to the eleventh");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:9:Send feedback");
+        click(&mut ui, &mut shell, "menu:10:Send feedback");
         assert_eq!(shell.notice.as_deref(), Some("The demo opens no browser"));
         shell.feedback(&mut ui, "Paste & crash");
         let url = ui.link.take().unwrap_or_default();
@@ -7768,6 +7792,29 @@ mod tests {
         assert!(matches!(frame_with(&mut ui, &mut shell, keys(), &store, true), Some(Action::Remote(id)) if id == "a"));
         shell.open_aimed(&mut ui, "b".into());
         assert!(frame_with(&mut ui, &mut shell, keys(), &store, true).is_none(), "another provider's chat has no remote control");
+    }
+
+    #[test]
+    fn alt_k_starts_a_cloud_prompt_and_a_cloud_session_teleports_from_alt_t_or_its_menu() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("session_01A", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: String::new(), mode: String::new() });
+        store.apply("session_01A", AgentEvent::Cloud(Some("https://claude.ai/code/session_01A".into())));
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+K".into())], &store, false);
+        assert_eq!(ui.inputs[shell.panels.last().unwrap().input].text(), "/cloud ", "the new-prompt bar opens with /cloud");
+        shell.open_aimed(&mut ui, "session_01A".into());
+        assert!(matches!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+T".into())], &store, false), Some(Action::Teleport(id)) if id == "session_01A"));
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, false)));
+        let press = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            let r = ui.access.iter().find(|a| a.key.contains(key)).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            let action = frame_with(ui, shell, Vec::new(), &store, false);
+            ui.input.pressed = false;
+            (0..30).map(|_| frame_with(ui, shell, Vec::new(), &store, false)).fold(action, Option::or)
+        };
+        press(&mut ui, &mut shell, "card-more");
+        assert!(matches!(press(&mut ui, &mut shell, "Teleport"), Some(Action::Teleport(id)) if id == "session_01A"));
     }
 
     #[test]
@@ -8038,7 +8085,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:6:Skills and plugins");
+        click(&mut ui, &mut shell, "menu:7:Skills and plugins");
         settle(&mut ui, &mut shell);
         assert!(shell.top().skills && on(&ui, "skill:user:old"), "the menu item opens the card with the user's skills");
         click(&mut ui, &mut shell, "skill-create");
@@ -8217,7 +8264,9 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:7:Usage history");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:8:Usage history");
         assert!(shell.top().history && shell.prompt_open());
         settle(&mut ui, &mut shell);
         let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();
