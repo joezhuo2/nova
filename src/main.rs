@@ -417,18 +417,27 @@ impl State {
     }
 
     fn set_dirs(&mut self, id: &str, dirs: Vec<PathBuf>) {
-        let Some(a) = self.store.agents.iter_mut().find(|a| a.id == id) else { return };
+        let Some(a) = self.store.agents.iter().find(|a| a.id == id) else { return };
         let said = match (dirs.iter().find(|d| !a.dirs.contains(d)), a.dirs.iter().find(|d| !dirs.contains(d))) {
             (Some(d), _) => format!("Added {}", d.display()),
             (_, Some(d)) => format!("Removed {}", d.display()),
             _ => return,
         };
-        a.dirs.clone_from(&dirs);
+        let before = a.dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>().join("
+");
         let live = match self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.ask(agents::dirs::request(&dirs))) {
-            Some(Ok(request)) => self.asked.insert((id.into(), request), (id.into(), "dirs".into(), String::new())).is_none(),
+            Some(Ok(request)) => self.asked.insert((id.into(), request), (id.into(), "dirs".into(), before)).is_none(),
             Some(Err(e)) => return (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("Could not change the chat's folders: {e}"))),
             None => false,
         };
+        self.keep_dirs(id, dirs);
+        (self.shell.notice_ok, self.shell.notice) = (true, Some(if live { said } else { format!("{said} for when this chat runs again") }));
+    }
+
+    fn keep_dirs(&mut self, id: &str, dirs: Vec<PathBuf>) {
+        if let Some(a) = self.store.agents.iter_mut().find(|a| a.id == id) {
+            a.dirs.clone_from(&dirs);
+        }
         if dirs.is_empty() {
             self.dirs.remove(id);
         } else {
@@ -437,7 +446,6 @@ impl State {
         if !self.demo {
             agents::dirs::save(&self.dirs);
         }
-        (self.shell.notice_ok, self.shell.notice) = (true, Some(if live { said } else { format!("{said} for when this chat runs again") }));
     }
 
     // the CLI cannot turn Claude in Chrome on live (mcp_toggle only knows servers it started with, and saves to ~/.claude.json), so the session restarts
@@ -1113,8 +1121,9 @@ impl State {
                             self.store.apply(&agent, AgentEvent::Remote(url));
                         }
                     }
-                    Some((_, name, _)) if name == "dirs" => {
+                    Some((agent, name, before)) if name == "dirs" => {
                         if reply["subtype"] == "error" {
+                            self.keep_dirs(&agent, before.lines().map(PathBuf::from).collect());
                             (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("Could not change the chat's folders: {}", reply["error"].as_str().unwrap_or("no reason given"))));
                         }
                     }
@@ -1383,7 +1392,8 @@ impl State {
                 None => notice(&mut self.shell, false, "Open a chat to rename it".into()),
             },
             "memory" => self.shell.open_memory(&mut self.ui, a.map(|a| a.folder.clone()).or_else(|| self.shell.config.folder.clone()), a.is_some(), true),
-            "agents" | "plugin" | "output-style" => {
+            "plugin" => self.shell.toggle_skills(&mut self.ui, a.map(|a| a.folder.clone()).or_else(|| self.shell.config.folder.clone())),
+            "agents" | "output-style" => {
                 let folder = a.map(|a| a.folder.clone()).or_else(|| self.shell.config.folder.clone());
                 self.shell.open_claude(&mut self.ui, folder, false);
             }

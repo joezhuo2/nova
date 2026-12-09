@@ -255,7 +255,7 @@ impl Shell {
                         let spoken = if side.is_empty() { format!("{}: {}", gs[g].title, e.name) } else { format!("{}: {}, {side}", gs[g].title, e.name) };
                         ui.describe(format!("memory-file:{g}:{f}"), if e.exists { Role::Button } else { Role::Label }, spoken, row);
                         if e.exists && (ui.clicked(row) || (picked && chip.is_none())) {
-                            did = Some(Do::Open(e.path.clone(), e.kind == Kind::Managed));
+                            did = Some(Do::Open(e.path.clone(), gs[g].files.first().is_some_and(|f| f.kind == Kind::Managed)));
                         }
                     }
                     Line::New(g) => {
