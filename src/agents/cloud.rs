@@ -1,5 +1,8 @@
 use std::path::Path;
+#[cfg(unix)]
+use crate::remote::quote;
 
+#[cfg(windows)]
 fn quote(arg: &str) -> String {
     let mut out = String::from("\"");
     let mut slashes = 0;
@@ -72,6 +75,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(windows)]
     fn arguments_are_quoted_for_the_windows_argv_parser() {
         assert_eq!(quote("Reply with ok"), r#""Reply with ok""#);
         assert_eq!(quote(r#"say "hi" in C:\dir\"#), r#""say \"hi\" in C:\dir\\""#);

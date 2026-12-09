@@ -264,7 +264,7 @@ fn console_line(ssh: &str, host: &Host, folder: Option<&str>, argv: Option<&[&st
         Remote::Ssh { target, port } => (std::iter::once(ssh.to_string()).chain(ssh_args(target, *port, host.password, true, &format!("sh -lc {}", quote(&line)))).collect::<Vec<_>>(), askpass_env(target)),
         Remote::Wsl { distro } => (["wsl.exe", "-d", distro, "--exec", "sh", "-lc", &line].map(String::from).to_vec(), Vec::new()),
     };
-    (words.iter().map(|w| win_quote(w)).collect::<Vec<_>>().join(" "), env)
+    (words.iter().map(|w| if cfg!(windows) { win_quote(w) } else { quote(w) }).collect::<Vec<_>>().join(" "), env)
 }
 
 pub fn shell_line(folder: &Path, argv: Option<&[&str]>) -> Option<(String, Vec<(String, String)>)> {
@@ -717,9 +717,11 @@ mod tests {
         assert_eq!(cmd.get_program(), "wsl.exe");
         assert_eq!(args[..5], ["-d", "Ubuntu-24.04", "--exec", "sh", "-lc"]);
         assert!(args[5].ends_with("cd '/tmp/x y' && exec 'git' 'status'"));
+        let native = |l: String| if cfg!(windows) { l } else { words(&l).unwrap().iter().map(|w| win_quote(w)).collect::<Vec<_>>().join(" ") };
         let (line, env) = console_line("ssh", &ssh, Some("~/a b"), None);
+        let line = native(line);
         assert!(line.starts_with("ssh -t -p 2222 ") && line.contains(" -- joe@dev \"sh -lc '") && env.is_empty(), "{line}");
-        let (login, _) = shell_line(&ssh.remote.path("/srv"), Some(&["claude", "mcp", "login", "my server"])).unwrap();
+        let login = native(shell_line(&ssh.remote.path("/srv"), Some(&["claude", "mcp", "login", "my server"])).unwrap().0);
         assert!(login.contains(r"exec '\''claude'\'' '\''mcp'\'' '\''login'\'' '\''my server'\''"), "connector sign-in runs on the remote: {login}");
         assert_eq!(shell_line(Path::new("C:\\work"), None), None);
         assert_eq!(win_quote("a\"b\\"), "\"a\\\"b\\\\\"");

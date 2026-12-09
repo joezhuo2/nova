@@ -22,6 +22,7 @@ const PALETTE: [[u8; 3]; 16] = [
     [150, 154, 164], [255, 140, 128], [170, 232, 186], [255, 208, 130], [170, 210, 255], [222, 190, 255], [175, 225, 245], [236, 238, 244],
 ];
 
+#[cfg(windows)]
 const THEME: &str = "& { try { $e = [char]27; $d = $e + '[39m'; Set-PSReadLineOption -Colors @{ Command = $d; Keyword = $d; Member = $d; Number = $d; Operator = $d; Parameter = $d; String = $d; Type = $d; Variable = $d; Default = $d; Selection = $e + '[7m' } } catch {} }";
 
 fn color256(n: u16) -> [u8; 3] {
@@ -243,14 +244,21 @@ pub struct Term {
     pty: windows_sys::Win32::System::Console::HPCON,
     #[cfg(windows)]
     process: windows_sys::Win32::Foundation::HANDLE,
+    #[cfg(unix)]
+    child: Mutex<std::process::Child>,
 }
 
+#[cfg(windows)]
 fn shell() -> String {
     let found = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("pwsh.exe").is_file()));
     format!("{} -NoLogo -NoExit -Command \"{THEME}\"", if found { "pwsh.exe" } else { "powershell.exe" })
 }
 
-#[cfg(windows)]
+#[cfg(unix)]
+fn shell() -> String {
+    "exec \"${SHELL:-/bin/sh}\" -l".into()
+}
+
 impl Term {
     pub fn spawn(folder: &Path, cols: usize, rows: usize) -> io::Result<Term> {
         match crate::remote::shell_line(folder, None) {
@@ -259,6 +267,96 @@ impl Term {
         }
     }
 
+    pub fn write(&mut self, bytes: &[u8]) {
+        _ = self.input.write_all(bytes);
+    }
+
+    pub fn text(&self) -> String {
+        let s = self.screen.lock().unwrap();
+        s.lines.iter().map(|l| l.iter().map(|c| c.ch).collect::<String>().trim_end().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+    }
+}
+
+fn read_into(screen: &Arc<Mutex<Screen>>, mut output: File, env: &[(String, String)]) {
+    let (shared, mut refusal) = (screen.clone(), crate::remote::watch_refusal(env));
+    std::thread::spawn(move || {
+        let (mut parser, mut buf) = (vte::Parser::new(), [0u8; 8192]);
+        while let Ok(n) = output.read(&mut buf).map_err(drop).and_then(|n| if n == 0 { Err(()) } else { Ok(n) }) {
+            parser.advance(&mut *shared.lock().unwrap(), &buf[..n]);
+            if let Some(watch) = refusal.as_mut() {
+                watch(&buf[..n]);
+            }
+        }
+    });
+}
+
+#[cfg(unix)]
+impl Term {
+    // the line runs through sh, as a console line does through CreateProcess on Windows
+    pub fn run(folder: &Path, cols: usize, rows: usize, line: &str, env: &[(String, String)]) -> io::Result<Term> {
+        use std::os::fd::FromRawFd;
+        use std::os::unix::process::CommandExt;
+        let mut size = libc::winsize { ws_row: rows as u16, ws_col: cols as u16, ws_xpixel: 0, ws_ypixel: 0 };
+        let (mut master, mut slave) = (0, 0);
+        if unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut::<libc::termios>(), &mut size) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let (master, slave) = unsafe {
+            libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC);
+            libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC);
+            (File::from_raw_fd(master), File::from_raw_fd(slave))
+        };
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.arg("-c").arg(line).envs(env.iter().map(|(k, v)| (k, v))).env("TERM", "xterm-256color");
+        cmd.stdin(slave.try_clone()?).stdout(slave.try_clone()?).stderr(slave);
+        if folder.is_dir() {
+            cmd.current_dir(folder);
+        }
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = cmd.spawn()?;
+        drop(cmd);
+        let screen = Arc::new(Mutex::new(Screen::new(cols, rows)));
+        read_into(&screen, master.try_clone()?, env);
+        Ok(Term { screen, input: master, child: Mutex::new(child) })
+    }
+
+    pub fn resize(&mut self, cols: usize, rows: usize) {
+        use std::os::fd::AsRawFd;
+        self.screen.lock().unwrap().resize(cols, rows);
+        let size = libc::winsize { ws_row: rows as u16, ws_col: cols as u16, ws_xpixel: 0, ws_ypixel: 0 };
+        unsafe { libc::ioctl(self.input.as_raw_fd(), libc::TIOCSWINSZ as _, &size as *const libc::winsize) };
+    }
+
+    pub fn alive(&self) -> bool {
+        self.child.lock().unwrap().try_wait().is_ok_and(|s| s.is_none())
+    }
+
+    pub fn exit_code(&self) -> Option<u32> {
+        self.child.lock().unwrap().try_wait().ok().flatten().map(|s| s.code().map_or(1, |c| c as u32))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Term {
+    fn drop(&mut self) {
+        let Ok(child) = self.child.get_mut() else { return };
+        if child.try_wait().is_ok_and(|s| s.is_none()) {
+            let pid = child.id() as libc::pid_t;
+            unsafe { libc::kill(pid, libc::SIGHUP) };
+            std::thread::spawn(move || unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) });
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Term {
     pub fn run(folder: &Path, cols: usize, rows: usize, line: &str, env: &[(String, String)]) -> io::Result<Term> {
         use std::os::windows::ffi::OsStrExt;
         use std::os::windows::io::FromRawHandle;
@@ -282,7 +380,7 @@ impl Term {
             let made = CreatePseudoConsole(COORD { X: cols as i16, Y: rows as i16 }, in_r, out_w, 0, &mut pty);
             CloseHandle(in_r);
             CloseHandle(out_w);
-            let (input, mut output) = (File::from_raw_handle(in_w), File::from_raw_handle(out_r));
+            let (input, output) = (File::from_raw_handle(in_w), File::from_raw_handle(out_r));
             if made < 0 {
                 return Err(io::Error::other(format!("could not create a console ({made:#x})")));
             }
@@ -312,22 +410,9 @@ impl Term {
             }
             CloseHandle(proc.hThread);
             let screen = Arc::new(Mutex::new(Screen::new(cols, rows)));
-            let (shared, mut refusal) = (screen.clone(), crate::remote::watch_refusal(env));
-            std::thread::spawn(move || {
-                let (mut parser, mut buf) = (vte::Parser::new(), [0u8; 8192]);
-                while let Ok(n) = output.read(&mut buf).map_err(drop).and_then(|n| if n == 0 { Err(()) } else { Ok(n) }) {
-                    parser.advance(&mut *shared.lock().unwrap(), &buf[..n]);
-                    if let Some(watch) = refusal.as_mut() {
-                        watch(&buf[..n]);
-                    }
-                }
-            });
+            read_into(&screen, output, env);
             Ok(Term { screen, input, pty, process: proc.hProcess })
         }
-    }
-
-    pub fn write(&mut self, bytes: &[u8]) {
-        _ = self.input.write_all(bytes);
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -343,11 +428,6 @@ impl Term {
     pub fn exit_code(&self) -> Option<u32> {
         let mut code = 0;
         (!self.alive() && unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(self.process, &mut code) } != 0).then_some(code)
-    }
-
-    pub fn text(&self) -> String {
-        let s = self.screen.lock().unwrap();
-        s.lines.iter().map(|l| l.iter().map(|c| c.ch).collect::<String>().trim_end().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
     }
 }
 

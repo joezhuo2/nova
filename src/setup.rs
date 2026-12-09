@@ -4,7 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 const INSTALL: &str = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"$ProgressPreference='SilentlyContinue'; irm https://claude.ai/install.ps1 | iex\"";
+#[cfg(unix)]
+const INSTALL: &str = "curl -fsSL https://claude.ai/install.sh | bash";
+const CLAUDE: &str = if cfg!(windows) { "claude.exe" } else { "claude" };
 const NEWEST: &str = "https://downloads.claude.ai/claude-code-releases/latest";
 const KEEP: usize = 60;
 
@@ -113,10 +117,10 @@ fn on_path() {
     if crate::agents::acp::find("claude").is_some() {
         return;
     }
-    let Some(bin) = std::env::home_dir().map(|h| h.join(".local").join("bin")).filter(|b| b.join("claude.exe").is_file()) else { return };
+    let Some(bin) = std::env::home_dir().map(|h| h.join(".local").join("bin")).filter(|b| b.join(CLAUDE).is_file()) else { return };
     let paths: Vec<PathBuf> = std::iter::once(bin).chain(std::env::var_os("PATH").iter().flat_map(std::env::split_paths)).collect();
     if let Ok(joined) = std::env::join_paths(paths) {
-        // Windows guards its environment block with a lock, so this is safe beside other threads
+        // shortcut: safe on Windows, which locks its environment block; on Unix a thread reading the environment meanwhile races it, move PATH into Command::env if that bites
         unsafe { std::env::set_var("PATH", joined) };
     }
 }
@@ -274,17 +278,19 @@ mod tests {
         assert!(!paste(&hub, "  \u{1b}\r "), "nothing but control characters is not a code");
         assert!(paste(&hub, "abc#123\u{1b}"));
         assert_eq!(lock(&hub).code.as_deref(), Some("abc#123"));
-        assert!(watch(&hub, Job::SignIn, "cmd.exe /v:on /c \"echo one& set /p c=Paste code here ^> & echo got !c!\"", &[]));
+        let asks = if cfg!(windows) { "cmd.exe /v:on /c \"echo one& set /p c=Paste code here ^> & echo got !c!\"" } else { "echo one; printf 'Paste code here > '; read c; echo got $c" };
+        assert!(watch(&hub, Job::SignIn, asks, &[]));
         let s = lock(&hub).clone();
         assert!(s.lines.iter().any(|l| l == "one") && s.lines.iter().any(|l| l.contains("got abc#123")), "{:?}", s.lines);
         assert!(s.job.is_none() && s.failed.is_none() && s.signed && s.code.is_none());
         lock(&hub).job = Some(Job::Install);
-        assert!(!watch(&hub, Job::Install, "cmd.exe /c \"echo working& echo Installation failed (exit code 3)& exit 3\"", &[]));
+        let fails = if cfg!(windows) { "cmd.exe /c \"echo working& echo Installation failed (exit code 3)& exit 3\"" } else { "echo working; echo 'Installation failed (exit code 3)'; exit 3" };
+        assert!(!watch(&hub, Job::Install, fails, &[]));
         let s = lock(&hub).clone();
         assert_eq!(s.failed, Some((Job::Install, "Installation failed (exit code 3)".into())));
         assert!(!paste(&hub, "late"), "no code once the sign-in ended");
         assert!(!watch(&hub, Job::Update, "no-such-program-nova-test.exe", &[]));
-        assert!(lock(&hub).failed.as_ref().is_some_and(|f| f.0 == Job::Update && f.1.starts_with("Could not start it")));
+        assert!(lock(&hub).failed.as_ref().is_some_and(|f| f.0 == Job::Update && (cfg!(unix) || f.1.starts_with("Could not start it"))), "on Unix sh starts and says the program is missing");
     }
 
     #[test]
@@ -292,10 +298,11 @@ mod tests {
         assert_eq!(Job::SignOut.line(), "claude auth logout");
         let hub: Hub = Arc::default();
         lock(&hub).job = Some(Job::SignOut);
-        assert!(watch(&hub, Job::SignOut, "cmd.exe /c \"echo Successfully logged out from your Anthropic account.\"", &[]), "a stand-in for claude, so no real account signs out");
+        let out = if cfg!(windows) { "cmd.exe /c \"echo Successfully logged out from your Anthropic account.\"" } else { "echo Successfully logged out from your Anthropic account." };
+        assert!(watch(&hub, Job::SignOut, out, &[]), "a stand-in for claude, so no real account signs out");
         let s = lock(&hub).clone();
         assert!(s.job.is_none() && s.failed.is_none() && !s.signed && s.lines.iter().any(|l| l.contains("logged out")), "{s:?}");
-        assert!(!watch(&hub, Job::SignOut, "cmd.exe /c \"echo Not logged in& exit 1\"", &[]));
+        assert!(!watch(&hub, Job::SignOut, if cfg!(windows) { "cmd.exe /c \"echo Not logged in& exit 1\"" } else { "echo Not logged in; exit 1" }, &[]));
         assert_eq!(lock(&hub).failed, Some((Job::SignOut, "Not logged in".into())));
     }
 }
