@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.6] - 2026-12-08
+
+- Windows notifications replace the tray balloons. Each names the chat and says what happened, a permission has Allow and Deny buttons, and a click opens the chat, starting Nova if it was closed.
+- A Usage history card, in the bar's `⋯` menu or with `/stats`, charts tokens per day by model for 7 days, 30 days or all time, and lists projects by use. `/insights` or its button creates Claude Code's insights report and opens it.
+- A long paste folds into a `[Pasted text #1 +141 lines]` token with a chip above the box to expand or remove it. The whole text is still sent.
+- `Ctrl+G` opens the message in your editor, and each save there comes back into the box. `Ctrl+Shift+S` puts the draft aside and brings it back.
+- `Ctrl+Z` and `Ctrl+Y` undo and redo in every text field. A removed schedule, connector, extra folder or remote has Undo on its notice.
+- Next prompt suggestions: a switch under Settings > New agents, off at first. Claude Code's guess at your next message shows dimmed in the empty box, and Tab takes it.
+- `/doctor` opens a Doctor card that checks the CLI, updates, sign-in, settings files, MCP servers, git and gh, each with a fix. No terminal opens.
+- Release notes, in the bar's `⋯` menu, shows what changed in Nova and in Claude Code. Send feedback, `/feedback` and `/bug` open a new issue with the versions filled in.
+- `/logout` signs out of Claude after asking once, and `/vim` turns Vim keys on or off.
+
 ## [0.3.5] - 2026-12-08
 
 - Pull request automation: a chat's `⋯` menu has switches for Auto-fix CI, Auto-merge when green and Auto-send review comments, and actions for Address review comments, Review and Security review. Settings > New agents has their defaults and the merge method. Auto-fix stops after 3 tries, and auto-merge only merges a pull request that is open, mergeable, passing and not waiting on reviews.
