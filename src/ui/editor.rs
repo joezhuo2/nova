@@ -14,7 +14,7 @@ const SAVE: &str = "\u{E74E}";
 const OPEN: &str = "\u{E8A7}";
 const EXPLORE: &str = "\u{E838}";
 const CLOSE: &str = "\u{E711}";
-const EDIT_KEYS: [&str; 4] = ["Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X"];
+const EDIT_KEYS: [&str; 7] = ["Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z"];
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 #[derive(Debug, PartialEq)]

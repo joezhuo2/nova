@@ -1743,8 +1743,10 @@ impl Shell {
         if self.undo.as_ref().is_some_and(|u| self.notice.as_ref() == Some(&u.0)) && !typing.is_some_and(|i| ui.can_undo(i)) && shortcut(ui, "Ctrl+Z") {
             self.take_back(ui);
         }
+        let redo = typing.is_some_and(|i| ui.can_redo(i));
         for (key, allow) in [(self.config.key("allow"), true), (self.config.key("deny"), false)] {
-            if let (true, None, Some(a)) = (asking.is_some() && shortcut(ui, key), &self.pressed, asking) {
+            let redoes = redo && ["Ctrl+Y", "Ctrl+Shift+Z"].contains(&key);
+            if let (true, None, Some(a)) = (asking.is_some() && !redoes && shortcut(ui, key), &self.pressed, asking) {
                 self.pressed = Some((a.id.clone(), allow, 0.0));
             }
         }

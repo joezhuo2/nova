@@ -414,6 +414,10 @@ impl Ui {
         !self.inputs[input].undo.is_empty()
     }
 
+    pub fn can_redo(&self, input: usize) -> bool {
+        !self.inputs[input].redo.is_empty()
+    }
+
     pub fn vim_normal(&self, input: usize) -> bool {
         self.inputs[input].vim && self.inputs[input].normal
     }
