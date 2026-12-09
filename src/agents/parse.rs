@@ -59,6 +59,9 @@ fn blocked(content: &str) -> Option<String> {
 }
 
 pub(super) fn tidy(text: &str) -> String {
+    if let Some(shown) = super::relay::shown(text) {
+        return shown;
+    }
     if text.contains("<task-notification>") {
         return format!("Background task: {}", tag(text, "summary").or(tag(text, "status")).unwrap_or("finished"));
     }
@@ -396,6 +399,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                     emit(to, AgentEvent::Status(Status::Error));
                 } else if result["status"] == "completed" && result["agentId"].is_string() {
                     emit(to, AgentEvent::Status(Status::Done));
+                }
+                if let Some(agent) = result["agentId"].as_str().filter(|_| !to.is_empty() && result["canContinueAgent"] != false) {
+                    emit(to, AgentEvent::AgentId(agent.into()));
                 }
             }
             emit(own, AgentEvent::Status(Status::Working));

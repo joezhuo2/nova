@@ -268,6 +268,20 @@ Get the latest installer from
   type, model and run time, running ones first; with more than four, all but
   the first three fold into a "+N more" row. Click one to open its chat, and a search keeps a session
   and its subagents together.
+- **Message a subagent**: Nova asks the chat's main agent to pass your
+  message on to the subagent word for word, through Claude Code's
+  SendMessage tool. A running subagent gets it at its next tool call, and a
+  finished one starts again with it. Two ways: the send button on a hovered
+  subagent row in the session list (or `Shift+Enter` on a selected row) turns
+  the row into a small message box; `Enter` sends, `Esc` closes. Or start a chat
+  message with `@` and the subagent's name: typing `@` lists the chat's
+  subagents with their type and state, then the folder's files. Spaces in a
+  name are written as hyphens (`@Write-the-bucket-tests check the edge
+  cases`), and case does not matter. A name that matches no subagent sends
+  the message unchanged. The chat shows it as "to NAME: your text". This
+  works only in Claude chats Nova runs, and only once Claude has given the
+  subagent's id (a subagent that failed to start has none); the row's
+  tooltip says when it cannot.
 - **Background tasks** (`Ctrl+J`, or the bar's `⋯` menu) lists each agent's
   running tasks, with their live output and a button to stop them.
 - **Scheduled prompts**: `/schedule every 30m PROMPT`, `/schedule 2h PROMPT`
@@ -542,6 +556,7 @@ Every shortcut with a row in Settings > Hotkeys can be changed there.
 | Settings | `Ctrl+,` |
 | Move the window | Drag the top strip, away from strands |
 | Show or hide Nova | `Ctrl+Alt+N`, from any app |
+| Message the subagent selected in the session list | `Shift+Enter` |
 
 ## Build from source
 

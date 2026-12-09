@@ -13,6 +13,7 @@ pub mod skills;
 pub mod slash;
 pub mod statusline;
 pub mod watch;
+pub mod relay;
 
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -188,6 +189,7 @@ pub enum AgentEvent {
     Chrome(bool),
     Kind(String),
     Suggest(Option<String>),
+    AgentId(String),
 }
 
 #[derive(Clone, Debug)]
@@ -224,6 +226,7 @@ pub struct Agent {
     last_message: String,
     pub kind: String,
     pub suggestion: Option<String>,
+    pub agent_id: String,
 }
 
 impl Agent {
@@ -261,6 +264,7 @@ impl Agent {
             last_message: String::new(),
             kind: String::new(),
             suggestion: None,
+            agent_id: String::new(),
         }
     }
 
@@ -371,6 +375,7 @@ impl Agent {
             AgentEvent::Chrome(on) => self.chrome = Some(on),
             AgentEvent::Kind(k) => self.kind = k,
             AgentEvent::Suggest(s) => self.suggestion = s,
+            AgentEvent::AgentId(id) => self.agent_id = id,
             AgentEvent::Retry { attempt, max, at, error } => self.retry = Some((attempt, max, at, error)),
             AgentEvent::TurnEnd { duration_ms, windows, error } => {
                 self.messages.iter_mut().for_each(|m| m.live = false);

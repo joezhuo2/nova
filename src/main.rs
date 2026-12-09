@@ -358,7 +358,8 @@ impl State {
     }
 
     fn said(&mut self, id: &str, text: &str, uuid: Option<String>) {
-        self.store.apply(id, AgentEvent::Text(Message { user: true, text: text.into(), thinking: false, id: uuid, ..Default::default() }));
+        let text = agents::relay::shown(text).unwrap_or_else(|| text.into());
+        self.store.apply(id, AgentEvent::Text(Message { user: true, text, thinking: false, id: uuid, ..Default::default() }));
         self.store.apply(id, AgentEvent::Status(Status::Working));
         self.scene.sync(&self.store);
     }
@@ -368,6 +369,7 @@ impl State {
         match sent {
             Some(Ok(uuid)) => self.said(id, text, Some(uuid)),
             Some(Err(e)) => self.shell.notice = Some(format!("Could not send: {e}")),
+            None if self.demo => self.said(id, text, None),
             None if self.restarts.iter().any(|r| r == id) => (self.shell.notice_ok, self.shell.notice) = (false, Some("The session is restarting: send again in a moment".into())),
             None => self.resume(id, text),
         }

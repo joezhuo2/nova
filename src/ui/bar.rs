@@ -1933,6 +1933,11 @@ impl Shell {
             }
             self.sessions.searching |= self.sessions.open && !listed;
         }
+        match self.sessions.relay.take().map(|(sub, said)| crate::agents::relay::send(v.store, &sub, &said)) {
+            Some(Ok((root, prompt))) => action = Some(Action::Send(root, prompt)),
+            Some(Err(e)) => (self.notice_ok, self.notice) = (false, Some(e)),
+            None => {}
+        }
         let owner =self.panels.last().filter(|p| self.open && !p.closing).and_then(|p| p.aim.clone());
         self.card_menus().into_iter().filter(|m| Some(m.0) != owner.as_deref()).for_each(|m| m.1.closing = true);
         let prompted = self.prompted.lock().unwrap().take();
@@ -4617,7 +4622,8 @@ impl Shell {
             let at = text[token..].strip_prefix('@').filter(|_| blocked.is_none() && found.is_empty() && !folder.as_os_str().is_empty());
             if let Some(q) = at {
                 let files = self.files.entry(folder.clone()).or_insert_with(|| walk(&folder));
-                found = fuzzy(files, q).into_iter().filter(|f| f[1..] != *q).collect();
+                found = agent.filter(|_| token == 0).map_or(Vec::new(), |a| crate::agents::relay::menu(v.store, a, q));
+                found.extend(fuzzy(files, q).into_iter().filter(|f| f[1..] != *q));
             }
             if let Some(g) = ghost.as_ref().filter(|_| found.is_empty() && (ui.key(NamedKey::Tab) || ui.key(NamedKey::ArrowRight))) {
                 ui.edit_input(p.input, g);
@@ -4757,7 +4763,10 @@ impl Shell {
                     if agent.is_none() {
                         (p.closing, self.open) = (true, false);
                     }
+                } else if let Some(Err(e)) = agent.and_then(|a| crate::agents::relay::to(v.store, a, &prompt)) {
+                    (self.notice_ok, self.notice) = (false, Some(e));
                 } else {
+                    let prompt = agent.and_then(|a| crate::agents::relay::to(v.store, a, &prompt)).and_then(Result::ok).map_or(prompt, |r| r.1);
                     match agent {
                         Some(a) if waits || (ui.input.mods.control_key() && a.busy()) => {
                             ui.set_input(p.input, "");
@@ -4784,7 +4793,7 @@ impl Shell {
         }
         let text = ui.inputs[p.input].text();
         let inner = Rect::new(x, input_y + pad, inner_w, PROMPT_LINES as f32 * line);
-        let queued = agent.and_then(|a| self.queued.get(&a.id)).map(|q| format!("Queued until idle: {}. Backspace edits it", inspect::short(&q.replace('\n', " "), 48)));
+        let queued = agent.and_then(|a| self.queued.get(&a.id)).map(|q| format!("Queued until idle: {}. Backspace edits it", inspect::short(&crate::agents::relay::shown(q).unwrap_or_else(|| q.clone()).replace('\n', " "), 48)));
         let dropping = focused && blocked.is_none() && self.drop.is_some();
         if dropping {
             let edge = ui.px(4.0);
@@ -7879,5 +7888,25 @@ mod tests {
         assert!(label(&ui, "usage-chart").starts_with("Tokens per day, last 7 days"));
         click(&mut ui, &mut shell, "usage-insights");
         assert_eq!(shell.notice.as_deref(), Some("The demo changes nothing"));
+    }
+
+    #[test]
+    fn an_at_name_in_the_message_box_offers_the_subagents_and_relays_through_the_main_agent() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Subagent { id: "t1".into(), title: "Echo helper".into(), model: None });
+        store.apply("t1", AgentEvent::AgentId("a1".into()));
+        shell.open_aimed(&mut ui, "a".into());
+        let input = shell.top().input;
+        frame_with(&mut ui, &mut shell, vec![Key::Text("@ech".into())], &store, true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert_eq!(shell.shown.first().map(String::as_str), Some("@Echo-helper\tworking"));
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Tab)], &store, true);
+        assert_eq!(ui.inputs[input].text(), "@Echo-helper ");
+        frame_with(&mut ui, &mut shell, vec![Key::Text("hi".into())], &store, true);
+        let action = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
+        assert!(matches!(action, Some(Action::Send(id, text)) if id == "a" && crate::agents::relay::shown(&text).as_deref() == Some("to Echo helper: hi")));
     }
 }

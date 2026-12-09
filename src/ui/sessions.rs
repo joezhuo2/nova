@@ -1,7 +1,7 @@
 use super::bar::{CHEVRON_DOWN, CHEVRON_UP, CONFIRM_SECS, CROSS, PIN, PINNED, edge_at, model_label, shortcut};
 use super::inspect::{duration, plural, status_color, status_icon};
 use super::{DIM, Font, HOVER, KEY, LINE, RED, Rect, Scroll, TEXT, Ui};
-use crate::agents::{Agent, Status, Store};
+use crate::agents::{Agent, Status, Store, relay};
 use accesskit::Role;
 use glam::Vec2;
 use std::time::SystemTime;
@@ -13,6 +13,7 @@ const SEARCH: &str = "\u{E721}";
 const TOP: &str = "\u{E70E}";
 const RENAME: &str = "\u{E70F}";
 const DELETE: &str = "\u{E74D}";
+const MESSAGE: &str = "\u{E724}";
 // past this many subagents under one session the older ones fold into a "+N more" row
 const SUBS: usize = 4;
 
@@ -38,6 +39,8 @@ pub struct Sessions {
     /// A session and its new name, or no name when it is to be deleted.
     pub did: Option<(String, Option<String>)>,
     unfolded: Vec<String>,
+    messaging: Option<String>,
+    pub relay: Option<(String, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -126,11 +129,13 @@ impl Sessions {
             removing: None,
             did: None,
             unfolded: Vec::new(),
+            messaging: None,
+            relay: None,
         }
     }
 
     pub fn searching(&self) -> bool {
-        self.open && (self.searching || self.renaming.is_some())
+        self.open && (self.searching || self.renaming.is_some() || self.messaging.is_some())
     }
 
     pub fn toggle(&mut self, ui: &mut Ui) {
@@ -141,11 +146,11 @@ impl Sessions {
 
     pub fn dismiss(&mut self) {
         self.open &= self.pinned;
-        (self.searching, self.renaming) = (false, None);
+        (self.searching, self.renaming, self.messaging) = (false, None, None);
     }
 
     pub fn escape(&mut self, ui: &mut Ui) {
-        if self.renaming.take().is_some() {
+        if self.renaming.take().is_some() || self.messaging.take().is_some() {
         } else if ui.inputs[self.input].text().is_empty() {
             (self.open, self.searching) = (false, false);
         } else {
@@ -283,6 +288,10 @@ impl Sessions {
             }
             if ui.key(NamedKey::Enter) {
                 match items.get(self.sel) {
+                    Some(Row::Sub(s)) if ui.input.mods.shift_key() && relay::able(store, s).is_ok() => {
+                        (self.messaging, self.searching) = (Some(s.id.clone()), false);
+                        ui.set_input(self.name, "");
+                    }
                     Some(Row::Session(a) | Row::Sub(a)) => opened = Some(a.id.clone()),
                     Some(Row::More(p, _)) => self.unfolded.push(p.to_string()),
                     None => {}
@@ -335,19 +344,54 @@ impl Sessions {
                     let state = match s.status { Status::Done | Status::Waiting => "Done", Status::Error => "Failed", Status::NeedsPermission => "Needs permission", Status::Working => "Running" };
                     let took = if s.busy() { now.duration_since(s.started).map_or(0, |d| d.as_millis() as u64) } else { s.duration_ms };
                     let took = if took > 0 { duration(took) } else { String::new() };
-                    let pw = ui.measure(&took, small, Font::Text).min(line.w * 0.3);
+                    let (writable, writing, to) = (relay::able(store, s), self.messaging.as_deref() == Some(s.id.as_str()), relay::name(s));
+                    let offer = hot && writable.is_ok() && !writing;
+                    let send = Rect::new(line.x + line.w - ui.px(22.0), r.y, ui.px(26.0), row).intersect(&view);
+                    let pw = if offer { send.w - ui.px(4.0) } else { ui.measure(&took, small, Font::Text).min(line.w * 0.3) };
                     let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(30.0) - pw, ..line };
+                    if writing {
+                        if self.searching || (ui.input.pressed && !ui.hovered(shown)) {
+                            self.messaging = None;
+                        } else if ui.key(NamedKey::Enter) && !ui.inputs[self.name].text().trim().is_empty() {
+                            (self.relay, self.messaging) = (Some((s.id.clone(), ui.inputs[self.name].text())), None);
+                        }
+                        let h = (size * LINE).round();
+                        let field = Rect { w: line.w - ui.px(22.0), ..title };
+                        ui.fill(Rect::new(field.x - ui.px(8.0), r.y + ui.px(3.0), field.w + ui.px(8.0), row - ui.px(6.0)).intersect(&view), ui.px(6.0), KEY);
+                        ui.input_field(self.name, Rect::new(field.x, r.y + ((row - h) * 0.5).round(), field.w, h), size);
+                        if ui.inputs[self.name].text().is_empty() {
+                            let ghost = ui.fit(&format!("Message {to}"), size, Font::Text, field.w);
+                            ui.text_in(&ghost, Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Text, Some(field.intersect(&view)));
+                        }
+                        let node = ui.access.len();
+                        ui.describe("subagent-message", Role::TextInput, format!("Message to {to}, the main agent passes it on. Enter sends it, Esc closes"), shown);
+                        ui.access[node].value = Some(ui.inputs[self.name].text());
+                        continue;
+                    }
                     let fitted = ui.fit(name, size, Font::Text, title.w);
                     ui.text_in(&fitted, title, size, TEXT, Font::Text, Some(title.intersect(&view)));
-                    let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
-                    ui.text_in(&took, at, small, DIM, Font::Text, Some(at.intersect(&view)));
+                    if offer {
+                        let tone = if ui.hovered(send) { TEXT } else { DIM };
+                        let w = ui.measure(MESSAGE, small, Font::Icon);
+                        ui.text_in(MESSAGE, Rect { x: (send.x + (send.w - w) * 0.5).round(), ..send }, small, tone, Font::Icon, Some(view));
+                        ui.hint(send, "Message it: the main agent passes it on (Shift+Enter)");
+                        ui.describe(format!("message:{}", s.id), Role::Button, format!("Message {to}"), send);
+                        if ui.clicked(send) {
+                            (self.messaging, self.searching, self.renaming) = (Some(s.id.clone()), false, None);
+                            ui.set_input(self.name, "");
+                        }
+                    } else {
+                        let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
+                        ui.text_in(&took, at, small, DIM, Font::Text, Some(at.intersect(&view)));
+                    }
                     let about = [s.kind.clone(), model_label(&s.model), took].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                    let write = writable.as_ref().map_or_else(|e| e.clone(), |()| "Shift+Enter or the send button writes to it".into());
                     if !on_back {
                         let tip = [state, about.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                        ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{tip}"));
+                        ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{tip}\n{write}"));
                     }
-                    ui.describe(format!("subagent:{}", s.id), Role::Button, format!("Subagent {name}, {state}, {about}"), shown);
-                    if picked {
+                    ui.describe(format!("subagent:{}", s.id), Role::Button, format!("Subagent {name}, {state}, {about}. {write}"), if offer { Rect { w: (send.x - shown.x).max(0.0), ..shown } } else { shown });
+                    if picked && !(offer && ui.hovered(send)) {
                         opened = Some(s.id.clone());
                     }
                     continue;
@@ -542,6 +586,46 @@ mod tests {
         frame(&mut s, None, down());
         frame(&mut s, None, down());
         assert_eq!(frame(&mut s, None, vec![Key::Named(NamedKey::Enter)]).0.as_deref(), Some("s4"), "Enter on the row under its session opens it too");
+    }
+
+    #[test]
+    fn a_subagent_row_opens_a_message_box_that_sends_on_enter_and_shift_enter_opens_it_from_the_keyboard() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work\\nova".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Subagent { id: "s0".into(), title: "helper".into(), model: None });
+        store.apply("s0", AgentEvent::AgentId("a0".into()));
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.open = true;
+        let mut frame = |s: &mut Sessions, at: Option<&str>, pressed: bool, mut keys: Vec<Key>| {
+            let shift = keys.first() == Some(&Key::Shortcut("Shift".into()));
+            keys.retain(|k| *k != Key::Shortcut("Shift".into()));
+            ui.input.mods = if shift { winit::keyboard::ModifiersState::SHIFT } else { winit::keyboard::ModifiersState::empty() };
+            let centre = at.and_then(|key| ui.access.iter().find(|a| a.key == key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
+            (ui.input.cursor, ui.input.pressed, ui.input.keys) = (centre.or(ui.input.cursor), pressed, keys);
+            let opened = s.build(&mut ui, &store, &[], "Ctrl+P");
+            (opened, ui.access.iter().map(|a| a.key.clone()).collect::<Vec<_>>())
+        };
+        frame(&mut s, None, false, Vec::new());
+        let (_, keys) = frame(&mut s, Some("subagent:s0"), false, Vec::new());
+        assert!(keys.contains(&"message:s0".to_string()), "a hovered subagent row offers the send button: {keys:?}");
+        assert_eq!(frame(&mut s, Some("message:s0"), true, Vec::new()).0, None, "the button does not open the subagent");
+        let (_, keys) = frame(&mut s, None, false, vec![Key::Named(NamedKey::Enter)]);
+        assert!(keys.contains(&"subagent-message".to_string()) && s.relay.is_none() && s.searching(), "empty text sends nothing and the box stays");
+        frame(&mut s, None, false, vec![Key::Text("use the fast path".into())]);
+        frame(&mut s, None, false, vec![Key::Named(NamedKey::Enter)]);
+        assert_eq!(s.relay.take(), Some(("s0".into(), "use the fast path".into())));
+        let (_, keys) = frame(&mut s, None, false, Vec::new());
+        assert!(!keys.contains(&"subagent-message".to_string()), "sent, the box closes");
+        s.searching = true;
+        frame(&mut s, None, false, vec![Key::Named(NamedKey::ArrowDown)]);
+        let (opened, _) = frame(&mut s, None, false, vec![Key::Shortcut("Shift".into()), Key::Named(NamedKey::Enter)]);
+        let (_, keys) = frame(&mut s, None, false, Vec::new());
+        assert!(opened.is_none() && keys.contains(&"subagent-message".to_string()), "Shift+Enter on the row opens its box");
+        drop(frame);
+        s.escape(&mut ui);
+        assert!(!s.searching() && s.open, "Esc closes the box and keeps the list");
     }
 
     #[test]

@@ -174,6 +174,7 @@ pub fn store() -> Store {
         let id = format!("demo-sub-{n}");
         store.apply(&format!("demo-{parent}"), E::Subagent { id: id.clone(), title: title.into(), model: Some(model.into()) });
         store.apply(&id, E::Kind(kind.into()));
+        store.apply(&id, E::AgentId(format!("ademo{n}")));
         if state != Status::Working {
             store.apply(&id, E::TurnEnd { duration_ms: 38_000 + 17_000 * n as u64, windows: Vec::new(), error: state == Status::Error });
         }
