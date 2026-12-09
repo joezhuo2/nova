@@ -96,7 +96,7 @@ pub fn mcp_login(name: &str, folder: Option<&std::path::Path>, env: &[(String, S
     while t.alive() && start.elapsed().as_secs() < 600 {
         // shortcut: over SSH the browser's localhost callback does not reach the remote claude, forward its port when someone needs SSH connector sign-in
         if let Some(url) = crate::setup::link(&t.text()).filter(|_| !opened) {
-            _ = std::process::Command::new("explorer").arg(url).spawn();
+            crate::platform::browse(&url);
             opened = true;
         }
         std::thread::sleep(std::time::Duration::from_millis(250));

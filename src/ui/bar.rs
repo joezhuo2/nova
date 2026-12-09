@@ -522,7 +522,7 @@ struct DiffMenu {
 fn elicit(p: &Permission, a: &Asked) -> Result<Value, String> {
     let answer = ask::elicited(p, a)?;
     if let Some(url) = p.input["url"].as_str().filter(|u| answer["action"] == "accept" && (u.starts_with("https://") || u.starts_with("http://"))) {
-        _ = std::process::Command::new("explorer").arg(url).spawn();
+        crate::platform::browse(url);
     }
     Ok(answer)
 }
@@ -1679,7 +1679,7 @@ impl Shell {
         // the card under an open card menu would take the wheel before the menu is drawn
         let wheel = self.card_menus().iter().any(|m| ui.input.cursor.is_some_and(|c| m.1.rect.contains(c))).then(|| std::mem::take(&mut ui.input.scroll));
         if let Some(url) = ui.link.take().filter(|_| self.repos.demo.is_none()) {
-            _ = std::process::Command::new("explorer").arg(url).spawn();
+            crate::platform::browse(&url);
         }
         let (keep, gone): (Vec<Panel>, Vec<Panel>) = std::mem::take(&mut self.panels)
             .into_iter()
@@ -2524,7 +2524,7 @@ impl Shell {
                 self.setup_job(job);
             }
             Some(Do::Check) if !demo => self.check_cli(),
-            Some(Do::Open) if !demo => _ = s.url.as_ref().map(|u| std::process::Command::new("explorer").arg(u).spawn()),
+            Some(Do::Open) if !demo => _ = s.url.as_deref().map(crate::platform::browse),
             Some(Do::Paste) if p.adding.is_none() => {
                 p.adding = Some(0);
                 p.row = rows.iter().position(|r| r.key == "setup-code");
@@ -3065,7 +3065,7 @@ impl Shell {
                         ui.describe(format!("mcp-login:{}", s.name), Role::Button, label, c);
                         if ui.clicked(c) || picked {
                             match google {
-                                true if !demo => _ = std::process::Command::new("explorer").arg(CLAUDE_CONNECTORS).spawn(),
+                                true if !demo => crate::platform::browse(CLAUDE_CONNECTORS),
                                 true => {}
                                 false => self.mcp_login(&s.name, p.folder.clone()),
                             }
@@ -3160,7 +3160,7 @@ impl Shell {
                         ui.describe(format!("mcp-get:{id}"), Role::Button, format!("{word}: {name}"), c);
                         if ui.clicked(c) || picked {
                             match page {
-                                Some(page) if !demo => _ = std::process::Command::new("explorer").arg(page).spawn(),
+                                Some(page) if !demo => crate::platform::browse(&page),
                                 Some(_) => {}
                                 None => {
                                     let mut args: Vec<String> = ["mcp", "add", "--scope", "user", "--transport", "http"].iter().chain(extra).map(|a| a.to_string()).collect();
@@ -3542,7 +3542,7 @@ impl Shell {
                 if act.is_some() {
                     self.repos.refresh(&a.folder);
                 } else if let Some(pr) = r.pr.as_ref().filter(|_| label.starts_with("Open PR")) {
-                    _ = std::process::Command::new("explorer").arg(&pr.url).spawn();
+                    crate::platform::browse(&pr.url);
                 }
                 action = act;
             }

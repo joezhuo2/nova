@@ -182,7 +182,7 @@ pub fn watch(hub: &Hub, job: Job, line: &str, env: &[(String, String)]) -> bool 
             s.url = link(&screen);
             // the CLI opens the browser itself unless its local listener could not start
             if let Some(url) = s.url.as_ref().filter(|_| job == Job::SignIn && screen.contains("Sign in at:")) {
-                _ = std::process::Command::new("explorer").arg(url).spawn();
+                crate::platform::browse(url);
             }
         }
         if let Some(code) = s.code.take() {
