@@ -107,11 +107,11 @@ pub fn signed_in(p: &Provider, home: &Path) -> bool {
             let auth = json(std::env::var_os("CODEX_HOME").map_or(home.join(".codex"), PathBuf::from).join("auth.json"));
             filled(&auth["tokens"]) || filled(&auth["OPENAI_API_KEY"])
         }
-        "opencode" => filled(&json(home.join(r".local\share\opencode\auth.json"))),
-        "copilot" => filled(&json(home.join(r".copilot\config.json"))["logged_in_users"]),
-        "gemini" => home.join(r".gemini\oauth_creds.json").is_file(),
-        "qwen" => home.join(r".qwen\oauth_creds.json").is_file(),
-        "grok" => filled(&json(home.join(r".grok\auth.json"))),
+        "opencode" => filled(&json(home.join(".local/share/opencode/auth.json"))),
+        "copilot" => filled(&json(home.join(".copilot/config.json"))["logged_in_users"]),
+        "gemini" => home.join(".gemini/oauth_creds.json").is_file(),
+        "qwen" => home.join(".qwen/oauth_creds.json").is_file(),
+        "grok" => filled(&json(home.join(".grok/auth.json"))),
         "kiro" => find(p.cmd).and_then(|exe| hidden(Command::new(exe).arg("whoami").stdin(Stdio::null()).stderr(Stdio::null())).output().ok()).is_some_and(|o| o.status.success() && o.stdout.starts_with(b"Logged in")),
         _ => false,
     }
@@ -836,10 +836,10 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         };
-        put(r".codex\auth.json", r#"{"auth_mode": "chatgpt", "OPENAI_API_KEY": null, "tokens": {"access_token": "x"}}"#);
-        put(r".grok\auth.json", "{}");
-        put(r".copilot\config.json", "// managed automatically\n{\n  \"firstLaunchAt\": \"2026-01-01\"\n}");
-        put(r".gemini\oauth_creds.json", "{}");
+        put(".codex/auth.json", r#"{"auth_mode": "chatgpt", "OPENAI_API_KEY": null, "tokens": {"access_token": "x"}}"#);
+        put(".grok/auth.json", "{}");
+        put(".copilot/config.json", "// managed automatically\n{\n  \"firstLaunchAt\": \"2026-01-01\"\n}");
+        put(".gemini/oauth_creds.json", "{}");
         let signed = |id: &str| signed_in(provider(&format!("{id}:")).unwrap().0, &home);
         let found: Vec<bool> = ["codex", "grok", "copilot", "gemini", "qwen", "opencode", "antigravity"].map(signed).to_vec();
         _ = std::fs::remove_dir_all(&home);

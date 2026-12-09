@@ -147,6 +147,8 @@ const RUN: [(&str, &str, &str, &str); 5] = [
     ("lazy:themes", "Try lazy loads", "running", "claude-sonnet-5-5"),
 ];
 
+const ROOT: &str = if cfg!(windows) { "C:\\dev" } else { "/home/you/dev" };
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -156,7 +158,7 @@ pub fn store() -> Store {
     for (i, &(folder, model, effort, title, context, ask, reply, state)) in AGENTS.iter().enumerate() {
         let id = format!("demo-{i}");
         let mut on = |e| store.apply(&id, e);
-        let place = if folder == "tide-cli" { remotes()[0].remote.path("/home/dev/tide-cli") } else { format!("C:\\dev\\{folder}").into() };
+        let place = if folder == "tide-cli" { remotes()[0].remote.path("/home/dev/tide-cli") } else { std::path::Path::new(ROOT).join(folder) };
         on(E::Init { source: Source::Spawned, folder: place.clone(), model: model.into(), mode: "auto".into() });
         on(E::Effort(effort.into()));
         on(E::Title(title.into()));
@@ -276,7 +278,7 @@ mod tests {
         for s in [Status::Working, Status::Waiting, Status::NeedsPermission, Status::Done, Status::Error] {
             assert!(store.agents.iter().any(|a| a.status == s), "no agent is {}", s.label());
         }
-        assert!(store.agents.iter().all(|a| a.folder.starts_with("C:\\dev") || crate::remote::split(&a.folder).is_some()));
+        assert!(store.agents.iter().all(|a| a.folder.starts_with(ROOT) || crate::remote::split(&a.folder).is_some()));
         let steps = |s: &Store| s.agents.iter().map(|a| a.steps_total).sum::<u32>();
         let before = steps(&store);
         tick(&mut store);

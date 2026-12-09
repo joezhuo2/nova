@@ -7558,12 +7558,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
             step(&mut ui, &mut shell, Vec::new(), None);
         }
-        assert_eq!(step(&mut ui, &mut shell, Vec::new(), None).as_deref(), Some("src\\a.rs"), "the file opens with its path in the chat's folder");
+        assert_eq!(step(&mut ui, &mut shell, Vec::new(), None).as_deref(), Some(std::path::Path::new("src").join("a.rs").to_str().unwrap()), "the file opens with its path in the chat's folder");
         assert!(ui.access.iter().any(|a| a.key.starts_with("tree:")), "the list stays on the left");
         step(&mut ui, &mut shell, Vec::new(), Some("file-text"));
         assert!(shell.top().file.as_ref().is_some_and(|f| f.focus), "a click in the text gives it the keyboard");
         step(&mut ui, &mut shell, vec![Key::Text("x".into())], None);
-        assert_eq!(step(&mut ui, &mut shell, Vec::new(), None).as_deref(), Some("src\\a.rs, edited"));
+        assert_eq!(step(&mut ui, &mut shell, Vec::new(), None), Some(format!("{}, edited", std::path::Path::new("src").join("a.rs").display())));
         assert_eq!(ui.inputs[shell.top().input].text(), "", "the message box got no keys");
         step(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+S".into())], None);
         let saved = std::fs::read_to_string(&file).unwrap();
@@ -8278,7 +8278,8 @@ mod tests {
         shell.config.folder = Some(PathBuf::from("wsl://Ubuntu/home/joe"));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Alt+D".into())]);
         assert!(shell.config.dispatch.is_none(), "a remote folder is not served");
-        shell.config.folder = Some(PathBuf::from(r"C:\work\api"));
+        let api = std::path::Path::new(r"C:\work").join("api");
+        shell.config.folder = Some(api.clone());
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
@@ -8286,7 +8287,7 @@ mod tests {
         assert!(label.contains("Start new agents in api") && label.ends_with("Alt+D"), "{label}");
         click(&mut ui, &mut shell, "menu:4:Dispatch from phone: off");
         settle(&mut ui, &mut shell);
-        assert_eq!(shell.config.dispatch.as_deref(), Some(std::path::Path::new(r"C:\work\api")));
+        assert_eq!(shell.config.dispatch.as_deref(), Some(api.as_path()));
         assert!(shell.notice.as_deref().is_some_and(|n| n.contains("pretend")), "{:?}", shell.notice);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);

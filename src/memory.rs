@@ -187,16 +187,16 @@ pub fn scan(r: &Roots) -> Vec<Group> {
             .iter()
             .flat_map(|d| ["CLAUDE.md", "CLAUDE.local.md"].map(|n| (d.join(n), n, d.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()))))
             .filter(|(f, ..)| f.is_file())
-            .map(|(f, n, d)| entry(f, format!("{d}\\{n}"), Kind::Level))
+            .map(|(f, n, d)| entry(f, format!("{d}{}{n}", std::path::MAIN_SEPARATOR), Kind::Level))
             .collect();
         if !parents.is_empty() {
             groups.push(Group { title: "Parent folders", about: "CLAUDE.md files in the folders above the project, loaded at launch", files: parents, new_in: None });
         }
-        let mut shared = vec![entry(p.join("CLAUDE.md"), "CLAUDE.md".into(), Kind::Level), entry(p.join(".claude").join("CLAUDE.md"), ".claude\\CLAUDE.md".into(), Kind::Level)];
+        let mut shared = vec![entry(p.join("CLAUDE.md"), "CLAUDE.md".into(), Kind::Level), entry(p.join(".claude").join("CLAUDE.md"), format!(".claude{}CLAUDE.md", std::path::MAIN_SEPARATOR), Kind::Level)];
         shared.extend(Some(p.join("AGENTS.md")).filter(|a| a.is_file()).map(|a| entry(a, "AGENTS.md".into(), Kind::Level)));
         let rules = p.join(".claude").join("rules");
         groups.push(Group { title: "Project", about: "Shared with your team through git, loaded at launch; AGENTS.md only when there is no CLAUDE.md", files: shared, new_in: None });
-        groups.push(Group { title: "Project rules", about: ".claude\\rules, loaded at launch; a rule with paths: loads only for files that match", files: notes(&rules, MOST_DEPTH), new_in: Some(rules) });
+        groups.push(Group { title: "Project rules", about: if cfg!(windows) { ".claude\\rules, loaded at launch; a rule with paths: loads only for files that match" } else { ".claude/rules, loaded at launch; a rule with paths: loads only for files that match" }, files: notes(&rules, MOST_DEPTH), new_in: Some(rules) });
         groups.push(Group { title: "Local", about: "Only for you in this project; keep it out of git", files: vec![entry(p.join("CLAUDE.local.md"), "CLAUDE.local.md".into(), Kind::Level)], new_in: None });
         let dir = auto_dir(r, p);
         let index = dir.join("MEMORY.md");
@@ -327,9 +327,9 @@ mod tests {
         assert_eq!(names("Organization"), [("CLAUDE.md".into(), false, Kind::Managed)]);
         assert_eq!(names("User"), [("CLAUDE.md".into(), true, Kind::Level), ("@extra.md".into(), true, Kind::Import)], "only imports that are regular files and outside code fences");
         assert_eq!(names("User rules"), [("a.md".into(), true, Kind::Note)]);
-        assert!(names("Parent folders").contains(&("code\\CLAUDE.md".into(), true, Kind::Level)));
-        assert_eq!(names("Project"), [("CLAUDE.md".into(), true, Kind::Level), (".claude\\CLAUDE.md".into(), false, Kind::Level)]);
-        assert_eq!(names("Project rules"), [("web\\b.md".into(), true, Kind::Note)], "rules are found in subfolders");
+        assert!(names("Parent folders").contains(&(format!("code{}CLAUDE.md", std::path::MAIN_SEPARATOR), true, Kind::Level)));
+        assert_eq!(names("Project"), [("CLAUDE.md".into(), true, Kind::Level), (format!(".claude{}CLAUDE.md", std::path::MAIN_SEPARATOR), false, Kind::Level)]);
+        assert_eq!(names("Project rules"), [(format!("web{}b.md", std::path::MAIN_SEPARATOR), true, Kind::Note)], "rules are found in subfolders");
         assert_eq!(names("Local"), [("CLAUDE.local.md".into(), false, Kind::Level)]);
         assert_eq!(names("Auto memory"), [("MEMORY.md".into(), true, Kind::Note), ("topic.md".into(), true, Kind::Note)]);
         let worktree = dir.join("wt");

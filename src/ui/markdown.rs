@@ -883,8 +883,9 @@ mod tests {
         assert_eq!(texts("| a |\n|---|\n| ![x](y.png) |"), ["a\nx"], "an image in a table cell keeps its alt text");
         assert_eq!(plain("See ![the chart](c.png)"), "See \nthe chart");
         let folder = std::path::Path::new("C:\\dev\\app");
-        assert_eq!(media::locate("charts/a%20b.png", folder), "C:\\dev\\app\\charts/a b.png");
-        assert_eq!(media::locate("file:///D:/pics/x.png", folder), "D:/pics/x.png");
+        assert_eq!(media::locate("charts/a%20b.png", folder), folder.join("charts/a b.png").to_str().unwrap());
+        let (url, file) = if cfg!(windows) { ("file:///D:/pics/x.png", "D:/pics/x.png") } else { ("file:///pics/x.png", "/pics/x.png") };
+        assert_eq!(media::locate(url, folder), file);
         assert_eq!(media::locate("https://example.com/a%20b.png", folder), "https://example.com/a%20b.png");
     }
 

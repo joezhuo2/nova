@@ -468,7 +468,7 @@ mod tests {
         assert_eq!((dec7.label.as_str(), dec7.total().counted(), dec8.label.as_str(), dec8.total().counted()), ("Dec 7", 150, "Dec 8", 3));
         let again = Transcript { path: "b.jsonl".into(), replies: vec![Reply { id: 9, at: now - 60, family: 2, tokens: Tokens { input: 1000, ..Tokens::default() } }], ..t.clone() };
         let s = summary(&[t.clone(), again, t], Range::Month, now, 0);
-        assert_eq!((s.projects.len(), s.projects[0].name.as_str(), s.projects[0].sessions, s.projects[0].tokens.counted()), (1, "nova", 3, 1153));
+        assert_eq!((s.projects.len(), s.projects[0].name.as_str(), s.projects[0].sessions, s.projects[0].tokens.counted()), (1, if cfg!(windows) { "nova" } else { r"C:\work\nova" }, 3, 1153), "a Windows folder is one name on Unix");
         assert_eq!((s.sessions, s.tokens.read), (3, 1000), "a message copied into a resumed transcript counts once");
     }
 

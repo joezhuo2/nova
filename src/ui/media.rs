@@ -167,7 +167,9 @@ pub fn locate(src: &str, folder: &std::path::Path) -> String {
     if web(src) {
         return src.into();
     }
-    let path = unescape(src.strip_prefix("file:///").or(src.strip_prefix("file://")).unwrap_or(src));
+    // a Windows file URL has a slash before its drive letter; a Unix one keeps it as the root
+    let bare = if cfg!(windows) { src.strip_prefix("file:///").or(src.strip_prefix("file://")) } else { src.strip_prefix("file://") };
+    let path = unescape(bare.unwrap_or(src));
     folder.join(path).to_string_lossy().into()
 }
 

@@ -621,8 +621,8 @@ bad line
 
     #[test]
     fn a_scratch_folder_has_no_name_to_show() {
-        assert_eq!(folder_name(Path::new(r"C:\work\nova")).as_deref(), Some("nova"));
-        assert_eq!(folder_name(Path::new(r"C:\Users\me\AppData\Local\nova\scratch\222124-1796693993000000000")), None);
+        assert_eq!(folder_name(&Path::new(r"C:\work").join("nova")).as_deref(), Some("nova"));
+        assert_eq!(folder_name(&Path::new(r"C:\Users\me\AppData\Local").join("nova").join("scratch").join("222124-1796693993000000000")), None);
     }
 
     #[test]
