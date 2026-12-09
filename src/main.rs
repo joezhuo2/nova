@@ -18,6 +18,7 @@ mod update;
 mod usage;
 mod doctor;
 mod notes;
+mod voice;
 
 use agents::driver::{Driver, Launch};
 use agents::watch::Watcher;
@@ -2004,6 +2005,8 @@ impl ApplicationHandler<UserEvent> for App {
                 s.focused = focused;
                 if focused {
                     s.apply_settings();
+                } else {
+                    s.shell.dictation = None;
                 }
             }
             WindowEvent::Occluded(occluded) => s.hidden = occluded,

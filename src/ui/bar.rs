@@ -50,6 +50,7 @@ const FOLDER_ICON: &str = "\u{E8B7}";
 const GEAR: &str = "\u{E713}";
 const EXPORT: &str = "\u{E896}";
 const IMAGE: &str = "\u{EB9F}";
+const MIC: &str = "\u{E720}";
 const ACTIVITY: &str = "\u{E9D9}";
 const CLOCK: &str = "\u{E823}";
 const LOGIN: &str = "\u{E77B}";
@@ -280,6 +281,7 @@ pub struct Shell {
     pub want: Option<PathBuf>,
     pub notice: Option<String>,
     pub notice_ok: bool,
+    pub dictation: Option<(usize, crate::voice::Dictation)>,
     notice_at: (String, f32),
     usage_open: bool,
     bar_w: [Glide; 5],
@@ -992,6 +994,7 @@ impl Shell {
             latest_commands: Vec::new(),
             notice: None,
             notice_ok: false,
+            dictation: None,
             notice_at: (String::new(), 0.0),
             usage_open: false,
             bar_w: Default::default(),
@@ -1958,6 +1961,10 @@ impl Shell {
             self.panels[i] = p;
         }
         ui.cover.clear();
+        let chat = self.panels.last().filter(|p| self.open && !p.closing && !p.card()).map(|p| p.input);
+        if self.dictation.as_ref().is_some_and(|d| Some(d.0) != chat) {
+            self.dictation = None;
+        }
         if self.sessions_top {
             if let Some(id) = self.sessions.build(ui, v.store, &[], self.config.key("pin")) {
                 self.open_aimed(ui, id);
@@ -4694,6 +4701,10 @@ impl Shell {
         let asking = agent.is_some_and(|a| self.rewind_menu.as_ref().is_some_and(|m| m.0 == a.id && m.4.is_some() && !m.3.closing));
         let ghost = agent.and_then(|a| a.suggestion.clone()).filter(|_| text.is_empty() && blocked.is_none() && !waits && p.editing.is_none());
         if focused {
+            let listening = self.dictation.as_ref().is_some_and(|d| d.0 == p.input);
+            if blocked.is_none() && (shortcut(ui, self.config.key("dictate")) || (listening && ui.key(NamedKey::Escape))) {
+                self.dictate(p.input);
+            }
             if blocked.is_none() && shortcut(ui, self.config.key("stash")) {
                 let now = Draft { text: text.clone(), pastes: std::mem::take(&mut p.pastes), images: std::mem::take(&mut p.images) };
                 let back = self.stashes.remove(&here).unwrap_or_default();
@@ -4893,7 +4904,29 @@ impl Shell {
             }
         }
         let text = ui.inputs[p.input].text();
-        let inner = Rect::new(x, input_y + pad, inner_w, PROMPT_LINES as f32 * line);
+        let mic = if blocked.is_none() { ui.px(30.0) } else { 0.0 };
+        let inner = Rect::new(x, input_y + pad, inner_w - mic, PROMPT_LINES as f32 * line);
+        let dictate_key = self.config.key("dictate").to_string();
+        if blocked.is_none() {
+            let b = Rect::new(x + inner_w - mic + ui.px(6.0), inner.y + ((line - ui.px(24.0)) * 0.5).round(), mic - ui.px(6.0), ui.px(24.0));
+            if ui.button(b) {
+                self.dictate(p.input);
+            }
+            let on = self.dictation.as_ref().is_some_and(|d| d.0 == p.input);
+            if on {
+                let orb = ui.px(16.0);
+                ui.orb(Rect::new((b.x + (b.w - orb) * 0.5).round(), (b.y + (b.h - orb) * 0.5).round(), orb, orb), orb);
+            } else {
+                let w = ui.measure(MIC, small, Font::Icon);
+                ui.text_in(MIC, Rect { x: (b.x + (b.w - w) * 0.5).round(), ..b }, small, DIM, Font::Icon, None);
+            }
+            let tip = if on { format!("Stop dictation ({dictate_key} or Esc)") } else { format!("Dictate with your microphone ({dictate_key})") };
+            ui.hint(b, &tip);
+            let node = ui.access.len();
+            ui.describe("dictate", Role::Button, tip, b);
+            ui.access[node].value = on.then(|| "listening".into());
+        }
+        let listening = self.dictation.as_ref().is_some_and(|d| d.0 == p.input);
         let queued = agent.and_then(|a| self.queued.get(&a.id)).map(|q| format!("Queued until idle: {}. Backspace edits it", inspect::short(&crate::agents::relay::queued(q, crate::agents::relay::shown, " ").replace('\n', " "), 48)));
         let dropping = focused && blocked.is_none() && self.drop.is_some();
         if dropping {
@@ -4916,7 +4949,8 @@ impl Shell {
             None => "Ask a new agent, or type / for commands",
         });
         let normal = blocked.is_none() && ui.vim_normal(p.input);
-        let hint = if normal && !dropping { "Vim normal mode: i to type" } else { hint };
+        let heard = format!("Listening: speak, then {dictate_key} or Esc stops");
+        let hint = if listening && blocked.is_none() { &heard } else if normal && !dropping { "Vim normal mode: i to type" } else { hint };
         if blocked.is_some() || text.is_empty() {
             let indent = if dropping && agent.is_none() { (pad * 0.5).round() } else if normal { (size * 0.55).round() + ui.px(4.0) } else { ui.caret_room() };
             ui.text(hint, Vec2::new(inner.x + indent, inner.y), size, DIM, Font::Text, Some(inner));
@@ -4935,6 +4969,21 @@ impl Shell {
                     }
                     p.images.extend(found.into_iter().filter(|f| !p.images.contains(f)).collect::<Vec<_>>());
                 }
+                let heard: Vec<_> = self.dictation.as_ref().filter(|d| d.0 == p.input).map_or(Vec::new(), |d| d.1.heard.try_iter().collect());
+                let mut said = String::new();
+                for h in heard {
+                    match h {
+                        crate::voice::Heard::Text(t) => said = format!("{said} {t}"),
+                        crate::voice::Heard::Failed(e) => (self.dictation, self.notice_ok, self.notice) = (None, false, Some(e)),
+                    }
+                }
+                if said.is_empty() {
+                } else if ui.vim_normal(p.input) {
+                    let now = ui.inputs[p.input].text();
+                    ui.edit_input(p.input, &format!("{now}{}", crate::voice::spaced((now.chars().last(), None), &said)));
+                } else {
+                    ui.input.keys.push(Key::Text(crate::voice::spaced(ui.inputs[p.input].around_caret(), &said)));
+                }
                 ui.input_field(p.input, inner, size)
             }
             (None, _) => ui.input_text(p.input, inner),
@@ -4942,6 +4991,10 @@ impl Shell {
         }
         ui.alpha = 1.0;
         action
+    }
+
+    fn dictate(&mut self, input: usize) {
+        self.dictation = if self.dictation.take().is_some_and(|d| d.0 == input) { None } else { Some((input, crate::voice::Dictation::start())) };
     }
 
     fn strip(&mut self, ui: &mut Ui, p: &mut Panel, row: Rect, chips: &[(usize, usize, usize)], here: &str) {
@@ -7265,6 +7318,38 @@ mod tests {
         assert!(matches!(sent, Some(Action::Send(id, text)) if id == "a" && text == format!("fix {}", log.trim_end())), "the full paste goes in place of its chip");
         assert_eq!(ui.inputs[shell.top().input].text(), "keep this", "the stashed draft comes back after the send");
         assert!(shell.stashes.is_empty() && shell.top().pastes.is_empty());
+    }
+
+    #[test]
+    fn dictated_text_lands_at_the_caret_and_esc_stops_listening_without_closing_the_chat() {
+        use crate::voice::{Dictation, Heard};
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        let step = |ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>| frame_with(ui, shell, keys, &store, true);
+        step(&mut ui, &mut shell, Vec::new());
+        ui.set_input(shell.top().input, "fix the parser");
+        let (tx, d) = Dictation::fake();
+        shell.dictation = Some((shell.top().input, d));
+        step(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowLeft); 6]);
+        assert_eq!(ui.access.iter().find(|a| a.key == "dictate").and_then(|a| a.value.as_deref()), Some("listening"));
+        tx.send(Heard::Text("tokenizer and".into())).unwrap();
+        step(&mut ui, &mut shell, Vec::new());
+        assert_eq!(ui.inputs[shell.top().input].text(), "fix the tokenizer and parser", "heard words go in at the caret, spaced like typing");
+        step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        assert!(shell.dictation.is_none() && shell.prompt_open(), "Esc stops listening and leaves the chat open");
+        let (tx, d) = Dictation::fake();
+        shell.dictation = Some((shell.top().input, d));
+        step(&mut ui, &mut shell, vec![Key::Shortcut("Alt+V".into())]);
+        assert!(shell.dictation.is_none(), "the hotkey stops it too");
+        tx.send(Heard::Text("lost".into())).unwrap_err();
+        let (tx, d) = Dictation::fake();
+        shell.dictation = Some((shell.top().input, d));
+        tx.send(Heard::Failed("No microphone".into())).unwrap();
+        step(&mut ui, &mut shell, Vec::new());
+        assert_eq!((shell.dictation.is_none(), shell.notice.as_deref()), (true, Some("No microphone")));
     }
 
     #[test]

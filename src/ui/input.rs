@@ -126,6 +126,13 @@ impl TextInput {
         self.buffer().layout_runs().count().max(1)
     }
 
+    pub fn around_caret(&self) -> (Option<char>, Option<char>) {
+        let (at, lines) = (self.editor.cursor(), &self.buffer().lines);
+        let line = lines.get(at.line).map_or("", |l| l.text());
+        let (head, tail) = line.split_at(at.index.min(line.len()));
+        (head.chars().next_back().or((at.line > 0).then_some('\n')), tail.chars().next().or((at.line + 1 < lines.len()).then_some('\n')))
+    }
+
     pub fn set_text(&mut self, fonts: &mut FontSystem, text: &str, font: Font) {
         self.editor.with_buffer_mut(|b| b.set_text(text, &attrs(font), Shaping::Advanced, None));
         (self.file, self.font) = (None, font);
