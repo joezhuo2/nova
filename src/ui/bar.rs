@@ -85,6 +85,7 @@ const RECHECK_SECS: f32 = 3.0;
 const NOTICE_SECS: f32 = 3.0;
 const NOTICE_FADE: f32 = 0.4;
 const PROMPTS: usize = 100;
+const DRAFT_SECS: f32 = 1.0;
 const FILES: usize = 20_000;
 const MENU_FILES: usize = 40;
 const SHELL_CHARS: usize = 8_000;
@@ -333,6 +334,10 @@ pub struct Shell {
     shown: Vec<String>,
     queued: HashMap<String, String>,
     drafts: HashMap<String, Draft>,
+    drafts_file: Option<PathBuf>,
+    drafts_saved: Vec<(String, Draft)>,
+    drafts_since: Option<f32>,
+    drafts_job: Option<std::thread::JoinHandle<()>>,
     sessions_top: bool,
     prompts: Vec<String>,
     labels: Vec<(Rect, String)>,
@@ -1066,6 +1071,10 @@ impl Shell {
             shown: Vec::new(),
             queued: HashMap::new(),
             drafts: HashMap::new(),
+            drafts_file: None,
+            drafts_saved: Vec::new(),
+            drafts_since: None,
+            drafts_job: None,
             sessions_top: false,
             prompts: crate::config::prompts_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             labels: Vec::new(),
@@ -1709,6 +1718,46 @@ impl Shell {
         format!("{}{}", if glued { " " } else { "" }, super::input::path_text(path))
     }
 
+    pub fn load_drafts(&mut self, file: Option<PathBuf>) {
+        if let Some(file) = &file {
+            self.drafts_saved = draft::read(file);
+            self.drafts.extend(self.drafts_saved.iter().cloned());
+        }
+        self.drafts_file = file;
+    }
+
+    fn drafts_now(&self, ui: &Ui) -> Vec<(String, Draft)> {
+        let closed = self.drafts.iter().filter_map(|(id, d)| draft::kept(id, d.text.clone(), d.pastes.clone()));
+        let open = self.panels.iter().filter_map(|p| p.aim.as_ref().and_then(|id| draft::kept(id, ui.inputs[p.input].text(), p.pastes.clone())));
+        closed.chain(open).collect()
+    }
+
+    fn keep_drafts(&mut self, ui: &Ui) {
+        let Some(file) = self.drafts_file.clone() else { return };
+        let next = draft::merge(&self.drafts_saved, self.drafts_now(ui));
+        if next == self.drafts_saved {
+            return self.drafts_since = None;
+        }
+        let since = *self.drafts_since.get_or_insert(ui.time);
+        if ui.time - since >= DRAFT_SECS && self.drafts_job.as_ref().is_none_or(|j| j.is_finished()) {
+            let list = next.clone();
+            self.drafts_job = Some(std::thread::spawn(move || _ = draft::write(&file, &list)));
+            (self.drafts_saved, self.drafts_since) = (next, None);
+        }
+    }
+
+    pub fn save_drafts(&mut self, ui: &Ui) {
+        let Some(file) = self.drafts_file.clone() else { return };
+        if let Some(job) = self.drafts_job.take() {
+            _ = job.join();
+        }
+        let next = draft::merge(&self.drafts_saved, self.drafts_now(ui));
+        if next != self.drafts_saved {
+            _ = draft::write(&file, &next);
+            self.drafts_saved = next;
+        }
+    }
+
     pub fn set_draft(&mut self, ui: &mut Ui, id: String, text: &str) {
         match self.panels.iter().find(|p| p.aim.as_ref() == Some(&id)) {
             Some(p) => ui.set_input(p.input, text),
@@ -1804,6 +1853,7 @@ impl Shell {
         }
         self.spare.extend(gone.iter().flat_map(|p| [p.input].into_iter().chain(p.file.iter().chain(&p.kept).map(|f| f.input))));
         self.panels = keep;
+        self.keep_drafts(ui);
         if let Some(c) = ui.input.cursor.filter(|_| ui.input.pressed) {
             let under = self.panels.iter().any(|p| !p.closing && p.rect.contains(c));
             if self.sessions.rect.is_some_and(|r| r.contains(c)) && (self.sessions_top || !under) {
@@ -7583,6 +7633,39 @@ mod tests {
         assert!(matches!(sent, Some(Action::Send(id, text)) if id == "a" && text == format!("fix {}", log.trim_end())), "the full paste goes in place of its chip");
         assert_eq!(ui.inputs[shell.top().input].text(), "keep this", "the stashed draft comes back after the send");
         assert!(shell.stashes.is_empty() && shell.top().pastes.is_empty());
+    }
+
+    #[test]
+    fn unsent_text_survives_a_restart_for_its_own_chat_only() {
+        let file = std::env::temp_dir().join(format!("nova-drafts-shell-{}", std::process::id())).join("drafts.json");
+        _ = std::fs::remove_dir_all(file.parent().unwrap());
+        let mut store = Store::default();
+        for id in ["a", "b"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
+        }
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.load_drafts(Some(file.clone()));
+        shell.open_aimed(&mut ui, "a".into());
+        ui.set_input(shell.top().input, "half a thought");
+        (0..80).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert!(shell.drafts_job.take().is_some_and(|j| j.join().is_ok()), "the debounced write ran off the frame");
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.load_drafts(Some(file.clone()));
+        shell.open_aimed(&mut ui, "b".into());
+        assert_eq!(ui.inputs[shell.top().input].text(), "", "another chat gets nothing");
+        shell.open_aimed(&mut ui, "a".into());
+        assert_eq!(ui.inputs[shell.top().input].text(), "half a thought");
+        ui.set_input(shell.top().input, "");
+        shell.save_drafts(&ui);
+        assert!(draft::read(&file).is_empty(), "text that was sent or emptied is not brought back");
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.load_drafts(Some(file.clone()));
+        shell.open_aimed(&mut ui, "a".into());
+        assert_eq!(ui.inputs[shell.top().input].text(), "");
+        _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
     #[test]

@@ -856,6 +856,7 @@ impl State {
             TrayEvent::Downloaded(true) if self.may_quit() => match update::run_installer() {
                 Ok(()) => {
                     self.tray = None;
+                    self.shell.save_drafts(&self.ui);
                     std::process::exit(0)
                 }
                 Err(e) => self.shell.notice = Some(format!("Could not start the update: {e}")),
@@ -2026,6 +2027,8 @@ impl ApplicationHandler<UserEvent> for App {
             shell.repos.demo = Some(agents::demo::repo());
             shell.config.remotes = agents::demo::remotes();
             shell.pilot.demo = true;
+        } else {
+            shell.load_drafts(config::drafts_path());
         }
         let proxy = Mutex::new(self.proxy.clone());
         let tray = Tray::new(move |e| {
@@ -2259,6 +2262,9 @@ fn main() {
     let el = EventLoop::with_user_event().build().expect("event loop");
     let mut app = App { args: Args::parse(), proxy: el.create_proxy(), state: None };
     el.run_app(&mut app).expect("event loop failed");
+    if let Some(s) = &mut app.state {
+        s.shell.save_drafts(&s.ui);
+    }
 }
 
 #[cfg(test)]
