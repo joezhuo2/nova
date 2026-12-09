@@ -134,6 +134,18 @@ Get the latest installer from
   click it to read it.
 - **Rewind**: hover a message you sent to fork the chat from before it, with
   or without restoring the files changed since.
+- **Edit and resend**: the pencil beside a message you sent puts its text in
+  the message box with an "Editing an earlier message" row. `Enter` asks the
+  Rewind question (Resend, or Resend and restore files) and sends the edit from
+  before that message in a new chat; `Esc` or Cancel brings your draft back.
+- **Compaction**: a divider line marks where the conversation was compacted
+  (auto or manual, and how many tokens it held before), live and in loaded
+  transcripts; "Compacting the conversation…" shows while it runs.
+- **Extra folders**: `/add-dir PATH` in a chat lets it use another folder at
+  once, without a restart (`~` is your home folder, relative paths count from
+  the chat's folder, and no path opens a folder picker). Add a folder, or remove one, from the
+  chat's ⋯ menu. A chat keeps its folders when it is resumed, forked or
+  rewound, and after Nova restarts. Not for remote chats.
 - **Diff tab**: every edit as a unified or side-by-side diff with coloured
   syntax, for the session, the working tree, a branch or a commit. A pending edit opens there with
   Accept and Reject on each hunk, and Allow sends only the accepted ones.

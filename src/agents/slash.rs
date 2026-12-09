@@ -15,7 +15,7 @@ pub const NATIVE: [(&str, &str); 19] = [
     ("plugin", "Install plugins and switch them on or off in the Claude settings card"),
     ("output-style", "Pick the output style in the Claude settings card"),
     ("config", "Open Settings"),
-    ("add-dir", "Give new agents another folder"),
+    ("add-dir", "Give this chat, or new agents, another folder"),
     ("export", "Save the transcript to Downloads"),
     ("rename", "Name this session: /rename NEW NAME"),
     ("schedule", "Start a new agent on a timer: /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT"),

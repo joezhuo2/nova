@@ -2,6 +2,12 @@ use super::diff::{self, Hunk};
 use super::{AgentEvent, Credits, Message, Permission, Source, Status, Step, Todo, Usage, Window};
 use serde_json::{Value, json};
 
+pub const COMPACTING: &str = "Compacting the conversation…";
+
+fn marker(text: String) -> AgentEvent {
+    AgentEvent::Text(Message { text, marker: true, ..Default::default() })
+}
+
 fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
@@ -191,6 +197,17 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             if let Some(mode) = line["permissionMode"].as_str() {
                 emit(own, AgentEvent::Mode(mode.into()));
             }
+            if line["status"] == "compacting" {
+                emit(own, marker(COMPACTING.into()));
+            } else if line["compact_result"] == "failed" {
+                emit(own, marker(format!("Compaction failed: {}", line["compact_error"].as_str().unwrap_or("no reason given"))));
+            }
+        }
+        ("system", "compact_boundary") => {
+            let m = if line["compact_metadata"].is_object() { &line["compact_metadata"] } else { &line["compactMetadata"] };
+            let trigger = m["trigger"].as_str().map_or(String::new(), |t| format!(" · {t}"));
+            let before = m["pre_tokens"].as_u64().or(m["preTokens"].as_u64()).map_or(String::new(), |n| format!(" · {} tokens before", crate::ui::inspect::count(n)));
+            emit(own, marker(format!("Conversation compacted{trigger}{before}")));
         }
         ("system", "task_notification") => {
             let end = AgentEvent::TurnEnd {
@@ -338,7 +355,8 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             if content.as_str().is_some_and(|c| c.starts_with("<local-command") || c.starts_with("<command-")) {
                 return out;
             }
-            if let Some(said) = content.as_str().filter(|_| line["isReplay"] != true).map(tidy).filter(|s| !s.is_empty()) {
+            let summary = line["isCompactSummary"] == true || (line["isSynthetic"] == true && content.as_str().is_some_and(|c| c.starts_with("This session is being continued")));
+            if let Some(said) = content.as_str().filter(|_| line["isReplay"] != true && !summary).map(tidy).filter(|s| !s.is_empty()) {
                 emit(own, AgentEvent::Text(Message { user: true, text: said, thinking: false, id: line["uuid"].as_str().map(Into::into), ..Default::default() }));
             }
             if let Some(mode) = line["permissionMode"].as_str() {
@@ -494,6 +512,28 @@ mod tests {
         assert!(on(json!([{"name": "claude-in-chrome", "status": "pending", "source": "dynamic"}])));
         assert!(!on(json!([{"name": "claude-in-chrome", "status": "disabled"}])), "switched off in /mcp");
         assert!(!on(json!([{"name": "playwright", "status": "connected"}])));
+    }
+
+    #[test]
+    fn compaction_leaves_one_marker_live_and_in_a_transcript() {
+        let said = |store: &crate::agents::Store| store.get("s").unwrap().messages.iter().map(|m| (m.text.clone(), m.marker, m.user)).collect::<Vec<_>>();
+        let summary = "This session is being continued from a previous conversation that ran out of context.";
+        let mut live = crate::agents::Store::default();
+        live.apply("s", AgentEvent::Init { source: Source::Spawned, folder: "w".into(), model: "m".into(), mode: "auto".into() });
+        live.apply_live("s", &json!({"type": "system", "subtype": "status", "status": "compacting"}));
+        assert_eq!(said(&live), [(COMPACTING.to_string(), true, false)], "the running compaction shows");
+        live.apply_live("s", &json!({"type": "system", "subtype": "status", "status": null, "compact_result": "success"}));
+        live.apply_live("s", &json!({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "manual", "pre_tokens": 45846, "post_tokens": 14490}}));
+        live.apply_live("s", &json!({"type": "user", "message": {"role": "user", "content": summary}, "isSynthetic": true, "uuid": "u9"}));
+        assert_eq!(said(&live), [("Conversation compacted · manual · 45.8k tokens before".to_string(), true, false)], "the boundary takes its place and the summary stays hidden");
+        live.apply_live("s", &json!({"type": "system", "subtype": "status", "status": "compacting"}));
+        live.apply_live("s", &json!({"type": "system", "subtype": "status", "status": null, "compact_result": "failed", "compact_error": "Not enough messages"}));
+        assert_eq!(said(&live)[1].0, "Compaction failed: Not enough messages");
+        let mut disk = crate::agents::Store::default();
+        disk.apply("s", AgentEvent::Init { source: Source::External, folder: "w".into(), model: String::new(), mode: String::new() });
+        disk.apply_line("s", &json!({"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted", "compactMetadata": {"trigger": "auto", "preTokens": 167400}}));
+        disk.apply_line("s", &json!({"type": "user", "isCompactSummary": true, "uuid": "u9", "message": {"role": "user", "content": summary}}));
+        assert_eq!(said(&disk), [("Conversation compacted · auto · 167.4k tokens before".to_string(), true, false)]);
     }
 
     #[test]

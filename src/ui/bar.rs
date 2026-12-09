@@ -218,7 +218,7 @@ pub enum Action {
     Tray(TrayEvent),
     Respond(String, Value),
     Stop(String),
-    Rewind(String, String, bool),
+    Rewind(String, String, bool, Option<String>),
     Export(String, String),
     Remote(String),
     Chrome(String),
@@ -235,6 +235,7 @@ pub enum Action {
     Minimize,
     Maximize,
     Close,
+    Dirs(String, Vec<PathBuf>),
 }
 
 pub struct View<'a> {
@@ -314,7 +315,7 @@ pub struct Shell {
     search_input: usize,
     other_input: usize,
     claude_for: Option<PathBuf>,
-    rewind_menu: Option<(String, String, Rect, Menu)>,
+    rewind_menu: Option<(String, String, Rect, Menu, Option<String>)>,
     accounts: (f32, Vec<crate::accounts::Account>),
     clis: (f32, [bool; PROVIDERS.len()]),
     removing: Option<(String, f32)>,
@@ -439,6 +440,7 @@ struct Panel {
     file: Option<FileView>,
     kept: Vec<FileView>,
     memory: bool,
+    editing: Option<(String, String, Rect)>,
 }
 
 impl Panel {
@@ -1367,6 +1369,13 @@ impl Shell {
         let typed = self.panels.last().map_or(String::new(), |p| ui.inputs[p.input].text());
         let glued = !typed.is_empty() && !typed.ends_with(char::is_whitespace);
         format!("{}{}", if glued { " " } else { "" }, super::input::path_text(path))
+    }
+
+    pub fn set_draft(&mut self, ui: &mut Ui, id: String, text: &str) {
+        match self.panels.iter().find(|p| p.aim.as_ref() == Some(&id)) {
+            Some(p) => ui.set_input(p.input, text),
+            None => _ = self.drafts.insert(id, text.into()),
+        }
     }
 
     pub fn aim_at(&mut self, id: String) {
@@ -2923,6 +2932,10 @@ impl Shell {
         if self.transcripts.get(&id).is_some_and(|t| t.0) {
             items.push((format!("Export transcript\tMarkdown in Downloads · {}", self.config.key("export")), "export"));
         }
+        if a.parent.is_none() && crate::agents::acp::provider(&a.model).is_none() && crate::remote::split(&a.folder).is_none() {
+            items.push(("Add a folder\tLet this chat use another folder · /add-dir".into(), "add-dir"));
+            items.extend(a.dirs.iter().map(|d| (format!("Remove {}\tAn extra folder of this chat: {}", crate::config::folder_name(d).unwrap_or_default(), d.display()), "dir")));
+        }
         let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
         let mut action = None;
         match ui.menu(&mut menu, anchor, false, ui.px(160.0), &labels) {
@@ -2942,6 +2955,11 @@ impl Shell {
                     "claude" => self.claude_for = Some(a.folder.clone()),
                     "remote" => action = Some(Action::Remote(id.clone())),
                     "chrome" => action = Some(Action::Chrome(id.clone())),
+                    "add-dir" => action = Some(Action::Slash(Some(id.clone()), "add-dir".into(), String::new())),
+                    "dir" => {
+                        let gone = i - items.iter().position(|x| x.1 == "dir").unwrap_or(i);
+                        action = Some(Action::Dirs(id.clone(), a.dirs.iter().enumerate().filter(|d| d.0 != gone).map(|d| d.1.clone()).collect()));
+                    }
                     "link" => {
                         Ui::copy(a.remote.clone().unwrap_or_default());
                         (self.notice_ok, self.notice) = (true, Some("Copied the remote control link".into()));
@@ -3012,23 +3030,29 @@ impl Shell {
     }
 
     fn rewind_menu(&mut self, ui: &mut Ui) -> Option<Action> {
-        let (id, at, anchor, mut menu) = self.rewind_menu.take()?;
-        let items = [
-            "Fork from here\tA new chat with the history before this message; files stay as they are".to_string(),
-            "Fork and restore files\tAlso put files back as they were before this message".to_string(),
-        ];
+        let (id, at, anchor, mut menu, resend) = self.rewind_menu.take()?;
+        let items = match resend {
+            None => ["Fork from here\tA new chat with the history before this message; files stay as they are".to_string(), "Fork and restore files\tAlso put files back as they were before this message".to_string()],
+            Some(_) => ["Resend\tYour edit, from before that message; files stay as they are".to_string(), "Resend and restore files\tAlso put files back as they were before that message".to_string()],
+        };
         let widest = items.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or_default(), ui.px(13.0), Font::Text)).fold(0.0, f32::max);
         let mut action = None;
         match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
             Some(i) => {
                 menu.closing = true;
-                action = Some(Action::Rewind(id.clone(), at.clone(), i == 1));
+                action = Some(Action::Rewind(id.clone(), at.clone(), i == 1, resend.clone()));
+                if let Some(p) = self.panels.iter_mut().find(|p| resend.is_some() && p.aim.as_ref() == Some(&id)) {
+                    if let Some((_, draft, _)) = p.editing.take() {
+                        ui.set_input(p.input, &draft);
+                        p.images.clear();
+                    }
+                }
             }
             None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, anchor)) => menu.closing = true,
             None => {}
         }
         if !menu.done() {
-            self.rewind_menu = Some((id, at, anchor, menu));
+            self.rewind_menu = Some((id, at, anchor, menu, resend));
         }
         action
     }
@@ -3805,8 +3829,14 @@ impl Shell {
                         view = Rect { y: view.y + bar.h + ui.px(6.0), h: (view.h - bar.h - ui.px(6.0)).max(0.0), ..view };
                     }
                     match inspect::history(ui, a, p.tab, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark) {
-                        Some((path, _)) if p.tab == 2 => self.show_file(ui, p, &a.folder, Some(path)),
-                        Some((at, button)) => self.rewind_menu = Some((a.id.clone(), at, button, Menu { right: true, ..Menu::default() })),
+                        Some((path, ..)) if p.tab == 2 => self.show_file(ui, p, &a.folder, Some(path)),
+                        Some((at, button, false)) => self.rewind_menu = Some((a.id.clone(), at, button, Menu { right: true, ..Menu::default() }, None)),
+                        Some((at, button, true)) => {
+                            let said = a.messages.iter().find(|m| m.id.as_ref() == Some(&at)).map_or(String::new(), |m| m.text.clone());
+                            let draft = p.editing.take().map_or_else(|| ui.inputs[p.input].text(), |e| e.1);
+                            ui.set_input(p.input, &said);
+                            p.editing = Some((at, draft, button));
+                        }
                         None => {}
                     }
                 }
@@ -3852,6 +3882,29 @@ impl Shell {
                 let shown = ui.fit(c, size, Font::Text, cw - ui.px(16.0));
                 ui.text_in(&shown, Rect { x: r.x + ui.px(8.0), ..r }, size, TEXT, Font::Text, Some(r));
                 ui.describe("commenting", Role::Label, format!("{c}, Enter adds it, Esc cancels"), r);
+                row.w -= cw + ui.px(8.0);
+            }
+            if let Some(e) = &mut p.editing {
+                let (size, label) = (ui.px(12.0), "Editing an earlier message");
+                let bw = ui.measure("Cancel", size, Font::Text) + ui.px(16.0);
+                let cw = (ui.measure(label, size, Font::Text) + ui.px(12.0) + bw).min(inner_w * 0.7);
+                let r = Rect { x: row.x + row.w - cw, w: cw, ..row };
+                ui.fill(r, ui.px(7.0), inspect::NOTE);
+                let shown = ui.fit(label, size, Font::Text, cw - bw - ui.px(8.0));
+                ui.text_in(&shown, Rect { x: r.x + ui.px(8.0), ..r }, size, TEXT, Font::Text, Some(r));
+                ui.describe("editing", Role::Label, format!("{label}, Enter resends it, Esc cancels"), r);
+                let cancel = Rect { x: r.x + r.w - bw, w: bw, ..r };
+                if ui.hovered(cancel) {
+                    ui.fill(cancel, ui.px(7.0), FROST);
+                }
+                ui.text_in("Cancel", Rect { x: cancel.x + ui.px(8.0), ..cancel }, size, TEXT, Font::Text, Some(r));
+                ui.describe("edit-cancel", Role::Button, "Cancel editing and bring back the draft", cancel);
+                e.2 = r;
+                if ui.clicked(cancel) {
+                    let draft = std::mem::take(&mut e.1);
+                    ui.set_input(p.input, &draft);
+                    p.editing = None;
+                }
                 row.w -= cw + ui.px(8.0);
             }
             let used = inspect::stats(ui, a, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci)) + ui.px(18.0);
@@ -4018,6 +4071,7 @@ impl Shell {
             }
         }
         let text = ui.inputs[p.input].text();
+        let asking = agent.is_some_and(|a| self.rewind_menu.as_ref().is_some_and(|m| m.0 == a.id && m.4.is_some() && !m.3.closing));
         if focused {
             let folder = agent.map(|a| a.folder.clone()).or(self.config.folder.clone()).unwrap_or_default();
             if !self.commands.contains_key(&folder) {
@@ -4099,7 +4153,14 @@ impl Shell {
             }
             let running = agent.filter(|a| stoppable(v, a));
             let comment = p.comment_on.clone().filter(|_| !text.trim().is_empty() && !ui.input.mods.shift_key());
-            if ui.vim_escape(p.input, self.config.vim && blocked.is_none()) {
+            let resend = p.editing.as_ref().filter(|_| blocked.is_none() && !ui.input.mods.shift_key() && !(text.trim().is_empty() && p.images.is_empty())).map(|e| (e.0.clone(), e.2));
+            if asking {
+            } else if ui.vim_escape(p.input, self.config.vim && blocked.is_none()) {
+            } else if p.editing.is_some() && ui.key(NamedKey::Escape) {
+                let draft = p.editing.take().map(|e| e.1).unwrap_or_default();
+                ui.set_input(p.input, &draft);
+            } else if let Some(((at, anchor), a)) = resend.zip(agent).filter(|_| ui.key(NamedKey::Enter)) {
+                self.rewind_menu = Some((a.id.clone(), at, anchor, Menu { right: true, ..Menu::default() }, Some(attach(text.trim(), &p.images, &folder))));
             } else if p.comment_on.is_some() && ui.key(NamedKey::Escape) {
                 p.comment_on = None;
             } else if let Some((path, line, sign)) = comment.filter(|_| ui.key(NamedKey::Enter)) {
@@ -4195,7 +4256,8 @@ impl Shell {
             let name = Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned());
             format!("Comment on {name} line {line}, Enter adds it, Esc cancels")
         });
-        let hint = queued.as_deref().or(blocked).or(commenting.as_deref()).unwrap_or(match agent {
+        let editing = p.editing.as_ref().map(|_| "Editing an earlier message, Enter resends it, Esc cancels");
+        let hint = queued.as_deref().or(blocked).or(commenting.as_deref()).or(editing).unwrap_or(match agent {
             _ if dropping => "Drop the files to add them to this message",
             Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "ExitPlanMode") => "Feedback for Keep planning, Enter sends it",
             Some(_) if waits => "Running elsewhere, Enter queues a message until it is idle",
@@ -4215,7 +4277,7 @@ impl Shell {
         ui.access[access].value = Some(text);
         match (blocked, focused) {
             (Some(_), true) => ui.input.keys.clear(),
-            (None, true) if !p.finding && !p.file.as_ref().is_some_and(|f| f.focus) && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion"))) => {
+            (None, true) if !asking && !p.finding && !p.file.as_ref().is_some_and(|f| f.focus) && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion"))) => {
                 let paste = ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+V".into()));
                 if let Some((k, (kept, found))) = paste.and_then(|k| Some((k, take_images(&super::input::pasted()?)))).filter(|f| !f.1.1.is_empty()) {
                     ui.input.keys[k] = Key::Text(kept);
@@ -6673,6 +6735,45 @@ mod tests {
         let Some(Action::Answer(id, true, Some(sent))) = answer else { panic!("Allow sends an edited input") };
         let text = sent["new_string"].as_str().unwrap_or_default();
         assert!(id == "a" && text.contains("line 2\n") && text.contains("line eighteen\n"), "only the accepted hunk is applied");
+    }
+
+    #[test]
+    fn edit_puts_the_message_in_the_box_and_enter_asks_the_rewind_question() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Text(Message { user: true, text: "fix the loader".into(), id: Some("u1".into()), ..Default::default() }));
+        store.apply("a", AgentEvent::Text(Message { text: "Done.".into(), ..Default::default() }));
+        shell.open_aimed_with(&mut ui, "a".into(), "my draft");
+        let run = |ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>| (0..30).fold(None, |got, i| frame_with(ui, shell, if i == 0 { keys.clone() } else { Vec::new() }, &store, false).or(got));
+        let edit = |ui: &mut Ui, shell: &mut Shell| {
+            run(ui, shell, Vec::new());
+            let row = ui.access.iter().find(|n| n.key == "row:0").map(|n| n.rect).expect("the user's message shows");
+            ui.input.cursor = Some(Vec2::new(row.x + 4.0, row.y + row.h * 0.5));
+            run(ui, shell, Vec::new());
+            let r = ui.access.iter().find(|n| n.key == "edit:0").map(|n| n.rect).expect("the user's message has an Edit button");
+            ui.input.cursor = Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5));
+            run(ui, shell, Vec::new());
+            ui.input.pressed = true;
+            frame_with(ui, shell, Vec::new(), &store, false);
+            (ui.input.cursor, ui.input.pressed) = (None, false);
+            run(ui, shell, Vec::new());
+        };
+        edit(&mut ui, &mut shell);
+        assert_eq!(ui.inputs[shell.top().input].text(), "fix the loader");
+        assert!(ui.access.iter().any(|n| n.key == "edit-cancel"), "the editing row shows with a Cancel");
+        run(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        assert_eq!((ui.inputs[shell.top().input].text(), shell.top().editing.is_none()), ("my draft".to_string(), true), "Esc brings the draft back");
+        edit(&mut ui, &mut shell);
+        ui.set_input(shell.top().input, "fix the loader, gently");
+        run(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(ui.access.iter().any(|n| n.key == "menu:0:Resend"), "Enter asks the rewind question");
+        let r = ui.access.iter().find(|n| n.key == "menu:1:Resend and restore files").map(|n| n.rect).unwrap();
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+        let picked = frame_with(&mut ui, &mut shell, Vec::new(), &store, false);
+        assert!(matches!(picked, Some(Action::Rewind(id, at, true, Some(text))) if id == "a" && at == "u1" && text == "fix the loader, gently"));
+        assert_eq!(ui.inputs[shell.top().input].text(), "my draft", "the draft comes back once the edit is sent");
     }
 
     #[test]

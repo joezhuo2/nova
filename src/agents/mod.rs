@@ -2,6 +2,7 @@ pub mod acp;
 pub mod debug;
 pub mod demo;
 pub mod diff;
+pub mod dirs;
 pub mod driver;
 pub mod export;
 pub mod git;
@@ -87,6 +88,7 @@ pub struct Message {
     pub id: Option<String>,
     pub at: u64,
     pub live: bool,
+    pub marker: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -215,6 +217,7 @@ pub struct Agent {
     pub error: Option<String>,
     pub remote: Option<String>,
     pub chrome: Option<bool>,
+    pub dirs: Vec<PathBuf>,
     last_message: String,
     pub kind: String,
 }
@@ -250,6 +253,7 @@ impl Agent {
             error: None,
             remote: None,
             chrome: None,
+            dirs: Vec::new(),
             last_message: String::new(),
             kind: String::new(),
         }
@@ -314,6 +318,9 @@ impl Agent {
                 self.steps_total += 1;
             }
             AgentEvent::Text(mut m) => {
+                if let Some(s) = self.messages.back_mut().filter(|s| m.marker && s.marker && s.text == parse::COMPACTING) {
+                    return *s = Message { at: s.at, ..m };
+                }
                 let streamed = self.messages.iter_mut().rev().find(|s| s.live).filter(|s| !m.user && !m.thinking && m.text.starts_with(s.text.trim()));
                 if let Some((at, _)) = m.text.char_indices().nth(MESSAGE_CHARS) {
                     m.text.truncate(at);

@@ -123,6 +123,9 @@ pub fn store() -> Store {
         on(E::Effort(effort.into()));
         on(E::Title(title.into()));
         on(E::Text(Message { user: true, text: ask.into(), thinking: false, id: Some(format!("demo-ask-{i}")), ..Default::default() }));
+        if i == 1 {
+            on(E::Text(Message { text: "Conversation compacted · auto · 167.4k tokens before".into(), marker: true, ..Default::default() }));
+        }
         on(E::Message { id: "m".into(), context, output: context / 40 });
         for &(tool, arg) in &TOOLS[..3 + i % 4] {
             on(E::Step(Step { tool: tool.into(), arg: arg.into() }));

@@ -46,6 +46,8 @@ pub fn status_color(status: Status) -> [u8; 4] {
 const TODOS: usize = 8;
 const COPY: &str = "\u{E8C8}";
 const REWIND: &str = "\u{E7A7}";
+const EDIT: &str = "\u{E70F}";
+const RULE: [f32; 4] = [1.0, 1.0, 1.0, 0.08];
 const CHEVRON_UP: &str = "\u{E70E}";
 const CHEVRON_DOWN: &str = "\u{E70D}";
 const COPIED_SECS: f32 = 1.5;
@@ -70,7 +72,7 @@ pub fn short(text: &str, max: usize) -> String {
     line.chars().take(max - 1).chain(['…']).collect()
 }
 
-fn count(n: u64) -> String {
+pub(crate) fn count(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
         1000..=999_999 => format!("{:.1}k", n as f64 / 1e3),
@@ -786,8 +788,8 @@ pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, selected
     picked
 }
 
-/// Draws a history tab; returns a user message picked to rewind to with its button, or on the Files tab a file clicked to open with its row.
-pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32, mark: Option<(usize, bool)>) -> Option<(String, Rect)> {
+/// Draws a history tab; returns a user message picked to rewind to (or, when the flag is set, to edit) with its button, or on the Files tab a file clicked to open with its row.
+pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32, mark: Option<(usize, bool)>) -> Option<(String, Rect, bool)> {
     let size = ui.px(13.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
     ui.fill(card, ui.px(8.0), BUBBLE);
@@ -803,7 +805,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
         if open.contains(&key(&m.text)) { format!("Thinking\n{}", m.text).into() } else { "Thinking…".into() }
     };
     let rows: Vec<(Cow<str>, [u8; 4])> = match tab {
-        0 => a.messages.iter().map(|m| if m.thinking { (thought(m), DIM) } else { (Cow::from(m.text.as_str()), if m.user { YOU } else { TEXT }) }).collect(),
+        0 => a.messages.iter().map(|m| if m.thinking { (thought(m), DIM) } else { (Cow::from(m.text.as_str()), if m.user { YOU } else if m.marker { DIM } else { TEXT }) }).collect(),
         1 => a.steps.iter().map(|s| (s.arg.as_str().into(), DIM)).collect(),
         _ => a.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
@@ -825,7 +827,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
     let lead_at = |i: usize| if thinking > 0.0 && last_user == Some(i) { lead } else { 0.0 };
     let rewindable = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.user && m.id.is_some());
     let (wrap, chip_w) = (view.w - indent - if tab == 0 { ui.px(34.0) } else { 0.0 }, ui.px(32.0));
-    let wrap_at = |i: usize| wrap - lead_at(i) - if rewindable(i) { chip_w } else { 0.0 };
+    let wrap_at = |i: usize| wrap - lead_at(i) - if rewindable(i) { chip_w * 2.0 } else { 0.0 };
     let rich = |color: [u8; 4]| tab == 0 && color == TEXT;
     let folds: Vec<f32> = if tab == 0 { a.messages.iter().map(|m| if m.thinking { ui.collapse(&format!("thinking-fold:{}", key(&m.text)), open.contains(&key(&m.text))) } else { 0.0 }).collect() } else { Vec::new() };
     let heights: Vec<f32> = rows
@@ -863,7 +865,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
                     ui.fill(Rect::new(view.x - lift, y - lift * 0.5, view.w + lift * 2.0, h - gap + lift).intersect(&card), ui.px(6.0), HOVER);
                 }
                 if ui.clicked(row) {
-                    rewind = Some((path.clone(), row));
+                    rewind = Some((path.clone(), row, false));
                 }
             }
             if mark.is_some_and(|m| m.0 == i) {
@@ -901,6 +903,12 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
                 if ui.clicked(button) && !open.remove(&k) {
                     open.insert(k);
                 }
+            } else if a.messages.get(i).is_some_and(|m| tab == 0 && m.marker) {
+                let (w, space) = (ui.measure(text, size, Font::Text).min(view.w), ui.px(10.0));
+                let (left, mid) = (view.x + ((view.w - w) * 0.5).round(), (y + (size * LINE * 0.5).round()).round());
+                ui.fill(Rect::new(view.x, mid, (left - space - view.x).max(0.0), ui.px(1.0)).intersect(&view), 0.0, RULE);
+                ui.fill(Rect::new(left + w + space, mid, (view.x + view.w - left - w - space).max(0.0), ui.px(1.0)).intersect(&view), 0.0, RULE);
+                ui.text(text, Vec2::new(left, y), size, DIM, Font::Text, Some(view));
             } else if rich(*color) {
                 ui.markdown(text, Vec2::new(x + indent, y), size, *color, wrap, view);
             } else {
@@ -917,13 +925,14 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
                 ui.selectable(text, Vec2::new(x + indent + shift, y), size, *color, Font::Text, wrap, Some(view));
             }
             let since = copied.filter(|c| a.messages.get(i).is_some_and(|m| c.0 == key(&m.text))).map(|c| ui.time - c.1).filter(|t| *t < COPIED_SECS);
-            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.live) {
+            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.live && !m.marker) {
                 let k = key(&m.text);
                 let chip = Vec2::new(ui.px(28.0), ui.px(24.0));
                 let top = (row.y + ui.px(2.0)).min(view.y + view.h - chip.y).max(view.y);
                 let copy = Rect::new(view.x + view.w - chip.x, top, chip.x, chip.y);
                 let back = Rect { x: copy.x - chip.x - ui.px(4.0), ..copy };
-                let fade = ui.transition(&format!("copy:{k}"), ui.hovered(row) || ui.hovered(copy) || (rewindable(i) && ui.hovered(back)) || since.is_some(), super::anim::FAST);
+                let edit = Rect { x: back.x - chip.x - ui.px(4.0), ..back };
+                let fade = ui.transition(&format!("copy:{k}"), ui.hovered(row) || ui.hovered(copy) || (rewindable(i) && (ui.hovered(back) || ui.hovered(edit))) || since.is_some(), super::anim::FAST);
                 let shown = fade > 0.0 && view.h >= chip.y;
                 if shown {
                     let alpha = ui.alpha;
@@ -947,7 +956,18 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
                     ui.hint(back, "Rewind: fork the chat from before this message");
                     ui.describe(format!("rewind:{i}"), accesskit::Role::Button, "Rewind to before this message", back);
                     if fade > 0.5 && ui.clicked(back) {
-                        rewind = m.id.clone().map(|id| (id, back));
+                        rewind = m.id.clone().map(|id| (id, back, false));
+                    }
+                    let alpha = ui.alpha;
+                    ui.alpha *= fade;
+                    ui.fill(edit, ui.px(6.0), if ui.hovered(edit) { KEY } else { CHIP });
+                    let w = ui.measure(EDIT, ui.px(13.0), Font::Icon);
+                    ui.text_in(EDIT, Rect { x: (edit.x + (edit.w - w) * 0.5).round(), ..edit }, ui.px(13.0), TEXT, Font::Icon, None);
+                    ui.alpha = alpha;
+                    ui.hint(edit, "Edit and resend: change this message, then send it from here again");
+                    ui.describe(format!("edit:{i}"), accesskit::Role::Button, "Edit and resend this message", edit);
+                    if fade > 0.5 && ui.clicked(edit) {
+                        rewind = m.id.clone().map(|id| (id, edit, true));
                     }
                 }
                 if shown && fade > 0.5 && ui.clicked(copy) {
