@@ -146,20 +146,24 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, input: usize
     if options.is_empty() && a.picks[a.page].is_empty() {
         (a.picks[a.page], a.typing) = (vec![0], true);
     }
-    let mut y = area.y;
-    let head = format!("Question {} of {} · {}", a.page + 1, qs.len(), q["header"].as_str().unwrap_or_default());
-    ui.text(&head, Vec2::new(area.x, y), size, DIM, Font::Text, Some(area));
-    y += (size * LINE).round();
-    let asked = q["question"].as_str().unwrap_or_default();
-    y += ui.wrapped(asked, Vec2::new(area.x, y), ui.px(14.0), TEXT, Font::Text, area.w, Some(area)).y + ui.px(8.0);
     let (other, typing, line) = (options.len(), a.typing && focused, (size * LINE).round());
+    let view = Rect::new(area.x, area.y, area.w, (bottom - gap - area.y).max(0.0));
+    let asked = q["question"].as_str().unwrap_or_default();
+    let content = line + ui.wrapped_height(asked, ui.px(14.0), area.w) + ui.px(8.0) + (options.len() + 1) as f32 * row;
+    let mut y = ui.scroll_top(&mut a.scroll, view, content);
+    ui.scroll_cue(a.scroll.pos, content, view);
+    let head = format!("Question {} of {} · {}", a.page + 1, qs.len(), q["header"].as_str().unwrap_or_default());
+    ui.text(&head, Vec2::new(area.x, y), size, DIM, Font::Text, Some(view));
+    y += line;
+    y += ui.wrapped(asked, Vec2::new(area.x, y), ui.px(14.0), TEXT, Font::Text, area.w, Some(view)).y + ui.px(8.0);
     let mut enter = false;
     for k in 0..=options.len() {
-        let r = Rect::new(area.x, y, area.w, row).intersect(&area);
+        let full = Rect::new(area.x, y, area.w, row);
+        let r = full.intersect(&view);
         y += row;
-        let mark = Rect::new(r.x + ui.px(4.0), r.y + ((row - ui.px(18.0)) * 0.5).round(), ui.px(18.0), ui.px(18.0));
+        let mark = Rect::new(r.x + ui.px(4.0), full.y + ((row - ui.px(18.0)) * 0.5).round(), ui.px(18.0), ui.px(18.0));
         let lx = mark.x + mark.w + ui.px(10.0);
-        let field = Rect::new(lx, r.y + ((row - line) * 0.5).round(), (r.x + r.w - lx - ui.px(8.0)).max(0.0), line).intersect(&r);
+        let field = Rect::new(lx, full.y + ((row - line) * 0.5).round(), (r.x + r.w - lx - ui.px(8.0)).max(0.0), line).intersect(&r);
         let picked = a.picks[a.page].contains(&k);
         if ui.button(r) && !(k == other && picked && ui.hovered(field)) {
             let picks = &mut a.picks[a.page];
@@ -172,7 +176,9 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, input: usize
         if k == other && ui.input.pressed {
             a.typing = ui.hovered(r) && a.picks[a.page].contains(&k);
         }
-        ui.checkbox(&format!("option:{}:{k}", a.page), mark, picked, false);
+        if mark.intersect(&view) == mark {
+            ui.checkbox(&format!("option:{}:{k}", a.page), mark, picked, false);
+        }
         let (label, about) = match options.get(k) {
             Some(o) => (o["label"].as_str().unwrap_or_default().to_string(), o["description"].as_str().unwrap_or_default()),
             None => (format!("Other: {}", a.other[a.page].trim()), ""),
@@ -188,22 +194,24 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, input: usize
             }
             if a.other[a.page].trim().is_empty() {
                 let ask = if options.is_empty() { "Type your answer" } else { "Other: type your own answer" };
-                ui.text_in(ask, Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Text, Some(r));
+                ui.text_in(ask, Rect { x: field.x + ui.caret_room(), ..full }, size, DIM, Font::Text, Some(r));
             }
         } else {
             let room = (r.x + r.w - lx - ui.px(8.0)).max(0.0);
             let name = ui.fit(&label, size, Font::Text, room);
-            let lw = ui.text_in(&name, Rect { x: lx, ..r }, size, TEXT, Font::Text, Some(r));
+            let lw = ui.text_in(&name, Rect { x: lx, ..full }, size, TEXT, Font::Text, Some(r));
             let rest = room - lw - ui.px(10.0);
             let said = if name == label && rest > 0.0 { ui.fit(about, size, Font::Text, rest) } else { String::new() };
-            ui.text_in(&said, Rect { x: lx + lw + ui.px(10.0), ..r }, size, DIM, Font::Text, Some(r));
+            ui.text_in(&said, Rect { x: lx + lw + ui.px(10.0), ..full }, size, DIM, Font::Text, Some(r));
             if said != about {
                 ui.hint(r, &if about.is_empty() { label.clone() } else { format!("{label}: {about}") });
             }
         }
-        let node = ui.access.len();
-        ui.describe(format!("option:{k}"), if multi { Role::CheckBox } else { Role::RadioButton }, format!("{label}. {about}"), r);
-        ui.access[node].value = Some(if picked { "selected" } else { "not selected" }.into());
+        if r.h > 0.0 {
+            let node = ui.access.len();
+            ui.describe(format!("option:{k}"), if multi { Role::CheckBox } else { Role::RadioButton }, format!("{label}. {about}"), r);
+            ui.access[node].value = Some(if picked { "selected" } else { "not selected" }.into());
+        }
     }
     let last = a.page + 1 == qs.len();
     let ready = q["optional"] == true || !answer(q, &a.picks[a.page], &a.other[a.page]).is_empty();
@@ -268,6 +276,29 @@ mod tests {
         let Some((_, crate::agents::AgentEvent::Permission(Some(p)))) = crate::agents::parse::parse(&link, "a").into_iter().next() else { panic!() };
         assert_eq!(elicited(&p, &Asked { picks: vec![vec![0]], ..Asked::default() }), Ok(json!({"action": "accept"})));
         assert_eq!(elicited(&p, &Asked { picks: vec![vec![1]], ..Asked::default() }), Ok(declined()));
+    }
+
+    #[test]
+    fn options_in_a_short_card_scroll_above_the_buttons() {
+        let options: Vec<Value> = (0..6).map(|i| json!({"label": format!("Option {i}")})).collect();
+        let input = json!({"questions": [{"question": "Which?", "header": "Pick", "options": options}]});
+        let p = Permission { request_id: "r".into(), tool: "AskUserQuestion".into(), description: String::new(), input, tool_use: String::new(), suggestions: Default::default() };
+        let (mut ui, mut a) = (Ui::new(), Asked::default());
+        let field = ui.new_input();
+        let area = Rect::new(20.0, 20.0, 300.0, 160.0);
+        let frame = |ui: &mut Ui, a: &mut Asked, wheel: f32| {
+            ui.input.cursor = Some(Vec2::new(100.0, 60.0));
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+            ui.input.scroll = wheel;
+            card(&mut *ui, &p, a, area, field, false);
+            let submit = ui.access.iter().find(|n| n.key == "question:submit").unwrap().rect.y;
+            assert!(ui.access.iter().filter(|n| n.key.starts_with("option:")).all(|n| n.rect.y + n.rect.h <= submit), "no option row reaches the buttons");
+            ui.access.iter().any(|n| n.key == "option:6")
+        };
+        assert!(!frame(&mut ui, &mut a, 0.0), "Other is below the fold at first");
+        frame(&mut ui, &mut a, -20.0);
+        let shown = (0..120).map(|_| frame(&mut ui, &mut a, 0.0)).last().unwrap();
+        assert!(shown, "scrolling reaches the last row");
     }
 
     #[test]
