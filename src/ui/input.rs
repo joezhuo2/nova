@@ -8,6 +8,7 @@ use winit::keyboard::NamedKey;
 const BLINK_SECONDS: f32 = 0.53;
 const SHAPE_BUDGET: usize = 300;
 const UNDO_STEPS: usize = 200;
+const COUNT_MAX: usize = 9999;
 const CHIP: [f32; 4] = [1.0, 1.0, 1.0, 0.09];
 
 pub struct TextInput {
@@ -18,6 +19,10 @@ pub struct TextInput {
     vim: bool,
     normal: bool,
     pending: Option<char>,
+    count: usize,
+    pre: usize,
+    reg: (String, bool),
+    visual: Option<(Cursor, bool)>,
     /// The text an input method is still composing, from its start to its end.
     marked: Option<(Cursor, Cursor)>,
     file: Option<String>,
@@ -53,7 +58,7 @@ pub(super) fn pasted() -> Option<String> {
 
 impl TextInput {
     pub fn new(fonts: &mut FontSystem) -> Self {
-        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, marked: None, file: None, font: Font::Text, undo: Vec::new(), redo: Vec::new(), group: 0 }
+        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, count: 0, pre: 0, reg: (String::new(), false), visual: None, marked: None, file: None, font: Font::Text, undo: Vec::new(), redo: Vec::new(), group: 0 }
     }
 
     pub fn scroll(&self) -> f32 {
@@ -140,7 +145,7 @@ impl TextInput {
 
     pub fn set_text(&mut self, fonts: &mut FontSystem, text: &str, font: Font) {
         self.editor.with_buffer_mut(|b| b.set_text(text, &attrs(font), Shaping::Advanced, None));
-        (self.file, self.font) = (None, font);
+        (self.file, self.font, self.visual) = (None, font, None);
         self.forget();
         let b = self.buffer();
         let end = Cursor::new(b.lines.len().saturating_sub(1), b.lines.last().map_or(0, |l| l.text().len()));
@@ -173,7 +178,7 @@ impl TextInput {
         self.editor.with_buffer_mut(|b| b.set_text(&text, &font, Shaping::Advanced, None));
         self.editor.set_cursor(at);
         self.editor.set_selection(Selection::None);
-        (self.group, self.marked) = (0, None);
+        (self.group, self.marked, self.visual) = (0, None, None);
     }
 
     pub fn replace(&mut self, fonts: &mut FontSystem, text: &str) {
@@ -213,18 +218,197 @@ impl TextInput {
         if word + gap == rest.len() && c.line + 1 < lines.len() { Cursor::new(c.line + 1, 0) } else { Cursor::new(c.line, c.index + word + gap) }
     }
 
-    fn cut(&mut self, fonts: &mut FontSystem, to: Motion) {
-        self.motion(fonts, to, true);
-        self.editor.delete_selection();
+    fn line_len(&self, line: usize) -> usize {
+        self.buffer().lines.get(line).map_or(0, |l| l.text().len())
     }
 
-    // shortcut: the everyday normal-mode keys only, with no counts, registers or visual mode; add them if Vim users ask
+    fn after(&self, c: Cursor) -> Cursor {
+        let t = self.buffer().lines.get(c.line).map_or("", |l| l.text());
+        t.get(c.index..).and_then(|r| r.chars().next()).map_or(c, |ch| Cursor::new(c.line, c.index + ch.len_utf8()))
+    }
+
+    fn keep(&mut self, text: String, line: bool, append: bool) {
+        match (text.is_empty() && !line, append) {
+            (true, _) => {}
+            (false, true) => self.reg.0.push_str(&text),
+            (false, false) => self.reg = (text, line),
+        }
+    }
+
+    fn to_line(&mut self, fonts: &mut FontSystem, line: usize) {
+        let line = line.min(self.buffer().lines.len().saturating_sub(1));
+        self.editor.set_cursor(Cursor::new(line, 0));
+        self.editor.action(fonts, Action::Motion(Motion::SoftHome));
+    }
+
+    fn go(&mut self, fonts: &mut FontSystem, c: char, n: usize, counted: bool) -> bool {
+        let m = match c {
+            'h' => Motion::Left,
+            'l' => Motion::Right,
+            'j' => Motion::Down,
+            'k' => Motion::Up,
+            'e' => {
+                for m in [Motion::Right, Motion::RightWord, Motion::Left].repeat(n) {
+                    self.editor.action(fonts, Action::Motion(m));
+                }
+                return true;
+            }
+            'b' => Motion::LeftWord,
+            '0' => Motion::Home,
+            '^' => Motion::SoftHome,
+            '$' => Motion::End,
+            'G' if counted => {
+                self.to_line(fonts, n - 1);
+                return true;
+            }
+            'G' => Motion::BufferEnd,
+            'w' => {
+                for _ in 0..n {
+                    let to = self.next_word();
+                    self.editor.set_cursor(to);
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        (0..n).for_each(|_| self.editor.action(fonts, Action::Motion(m)));
+        true
+    }
+
+    fn span(&mut self, a: Cursor, b: Cursor, op: char) {
+        self.editor.set_selection(Selection::Normal(a));
+        self.editor.set_cursor(b);
+        let text = self.editor.copy_selection().unwrap_or_default();
+        self.keep(text, false, false);
+        if op == 'y' {
+            self.editor.set_selection(Selection::None);
+            self.editor.set_cursor(a);
+        } else {
+            self.editor.delete_selection();
+            self.normal = op != 'c';
+        }
+    }
+
+    fn linewise(&mut self, fonts: &mut FontSystem, op: char, first: usize, last: usize) {
+        let all = self.buffer().lines.len();
+        let last = last.min(all.saturating_sub(1));
+        let text = (first..=last).map(|i| self.buffer().lines[i].text()).collect::<Vec<_>>().join("\n");
+        self.keep(text, true, false);
+        let end = |s: &Self, i: usize| Cursor::new(i, s.line_len(i));
+        let (from, to) = match op {
+            'y' => return,
+            'c' => (Cursor::new(first, 0), end(self, last)),
+            _ if last + 1 < all => (Cursor::new(first, 0), Cursor::new(last + 1, 0)),
+            _ if first > 0 => (end(self, first - 1), end(self, last)),
+            _ => (Cursor::new(0, 0), end(self, last)),
+        };
+        self.editor.set_selection(Selection::Normal(from));
+        self.editor.set_cursor(to);
+        self.editor.delete_selection();
+        if op == 'c' {
+            self.normal = false;
+        } else {
+            let line = self.editor.cursor().line;
+            self.to_line(fonts, line);
+        }
+    }
+
+    fn operate(&mut self, fonts: &mut FontSystem, op: char, m: char, n: usize, counted: bool) {
+        let from = self.editor.cursor();
+        let m = if op == 'c' && m == 'w' { 'e' } else { m };
+        if m == 'w' {
+            for k in 0..n {
+                let (c, to) = (self.editor.cursor(), self.next_word());
+                self.editor.set_cursor(if to.line != c.line && k + 1 == n { Cursor::new(c.line, self.line_len(c.line)) } else { to });
+            }
+        } else if !self.go(fonts, m, n, counted) {
+            return;
+        }
+        let to = self.editor.cursor();
+        if matches!(m, 'j' | 'k' | 'G') {
+            self.editor.set_cursor(from);
+            return self.linewise(fonts, op, from.line.min(to.line), from.line.max(to.line));
+        }
+        let (a, b) = if (to.line, to.index) < (from.line, from.index) { (to, from) } else { (from, to) };
+        let b = if m == 'e' { self.after(b) } else { b };
+        self.span(a, b, op);
+    }
+
+    fn put(&mut self, fonts: &mut FontSystem, after: bool, n: usize) {
+        let (text, line) = self.reg.clone();
+        let c = self.editor.cursor();
+        self.editor.set_selection(Selection::None);
+        if line {
+            let body = vec![text.as_str(); n].join("\n");
+            let (at, text, to) = if after { (Cursor::new(c.line, self.line_len(c.line)), format!("\n{body}"), c.line + 1) } else { (Cursor::new(c.line, 0), format!("{body}\n"), c.line) };
+            self.editor.set_cursor(at);
+            self.editor.insert_string(&text, None);
+            self.to_line(fonts, to);
+        } else if !text.is_empty() {
+            if after && c.index < self.line_len(c.line) {
+                self.editor.action(fonts, Action::Motion(Motion::Right));
+            }
+            self.editor.insert_string(&text.repeat(n), None);
+            self.editor.action(fonts, Action::Motion(Motion::Left));
+        }
+    }
+
+    fn show_visual(&mut self) {
+        let sel = match self.visual {
+            None => Selection::None,
+            Some((a, true)) => Selection::Line(a),
+            Some((a, false)) => {
+                let c = self.editor.cursor();
+                Selection::Normal(if (c.line, c.index) < (a.line, a.index) { self.after(a) } else { a })
+            }
+        };
+        self.editor.set_selection(sel);
+    }
+
+    fn visual_key(&mut self, fonts: &mut FontSystem, c: char, pending: Option<char>, n: usize, counted: bool) {
+        let Some((anchor, line)) = self.visual else { return };
+        match (pending, c) {
+            (Some('g'), 'g') => self.to_line(fonts, if counted { n - 1 } else { 0 }),
+            (None, 'g') => (self.pending, self.pre) = (Some('g'), if counted { n } else { 0 }),
+            (None, 'v' | 'V') if (c == 'V') == line => self.visual = None,
+            (None, 'v' | 'V') => self.visual = Some((anchor, c == 'V')),
+            (None, 'd' | 'x' | 'y' | 'c') => {
+                let op = if c == 'x' { 'd' } else { c };
+                let at = self.editor.cursor();
+                let (a, b) = if (at.line, at.index) < (anchor.line, anchor.index) { (at, anchor) } else { (anchor, at) };
+                self.visual = None;
+                if line {
+                    self.editor.set_cursor(Cursor::new(a.line, 0));
+                    self.linewise(fonts, op, a.line, b.line);
+                } else {
+                    let end = if b.index < self.line_len(b.line) { self.after(b) } else if b.line + 1 < self.buffer().lines.len() { Cursor::new(b.line + 1, 0) } else { b };
+                    self.span(a, end, op);
+                }
+            }
+            (None, m) => _ = self.go(fonts, m, n, counted),
+            _ => {}
+        }
+        self.show_visual();
+    }
+
+    // shortcut: one unnamed register per field, with no named registers, text objects or dot repeat; add them if Vim users ask
     fn command(&mut self, fonts: &mut FontSystem, c: char) {
+        if let Some(d) = c.to_digit(10).filter(|d| *d > 0 || self.count > 0) {
+            self.count = (self.count * 10 + d as usize).min(COUNT_MAX);
+            return;
+        }
+        let pending = self.pending.take();
+        let (n, counted) = (self.pre.max(1) * self.count.max(1), self.pre > 0 || self.count > 0);
+        (self.pre, self.count) = (0, 0);
+        if self.visual.is_some() {
+            return self.visual_key(fonts, c, pending, n, counted);
+        }
         let mut insert = |s: &mut Self, to: Option<Motion>| {
             to.into_iter().for_each(|m| s.motion(fonts, m, false));
             s.normal = false;
         };
-        match (self.pending.take(), c) {
+        let at = self.editor.cursor();
+        match (pending, c) {
             (None, 'i') => insert(self, None),
             (None, 'a') => insert(self, Some(Motion::Right)),
             (None, 'I') => insert(self, Some(Motion::SoftHome)),
@@ -238,53 +422,38 @@ impl TextInput {
                 self.editor.action(fonts, Action::Enter);
                 self.motion(fonts, Motion::Up, false);
             }
-            (None, 'h') => self.motion(fonts, Motion::Left, false),
-            (None, 'l') => self.motion(fonts, Motion::Right, false),
-            (None, 'j') => self.motion(fonts, Motion::Down, false),
-            (None, 'k') => self.motion(fonts, Motion::Up, false),
-            (None, 'w') => {
+            (None, 'v' | 'V') => {
+                self.visual = Some((at, c == 'V'));
+                self.show_visual();
+            }
+            (Some('g'), 'g') => {
                 self.editor.set_selection(Selection::None);
-                self.editor.set_cursor(self.next_word());
+                if counted { self.to_line(fonts, n - 1) } else { self.editor.action(fonts, Action::Motion(Motion::BufferStart)) }
             }
-            (None, 'e') => self.motion(fonts, Motion::RightWord, false),
-            (None, 'b') => self.motion(fonts, Motion::LeftWord, false),
-            (None, '0') => self.motion(fonts, Motion::Home, false),
-            (None, '^') => self.motion(fonts, Motion::SoftHome, false),
-            (None, '$') => self.motion(fonts, Motion::End, false),
-            (None, 'G') => self.motion(fonts, Motion::BufferEnd, false),
-            (Some('g'), 'g') => self.motion(fonts, Motion::BufferStart, false),
-            (None, 'x') => self.editor.action(fonts, Action::Delete),
-            (None, 'D') | (Some('d'), '$') => self.cut(fonts, Motion::End),
-            (None, 'C') | (Some('c'), '$') => {
-                self.cut(fonts, Motion::End);
-                self.normal = false;
-            }
-            (Some('d'), 'w') if self.next_word().line == self.editor.cursor().line => {
-                self.editor.set_selection(Selection::Normal(self.editor.cursor()));
-                self.editor.set_cursor(self.next_word());
-                self.editor.delete_selection();
-            }
-            (Some('d'), 'w') => self.cut(fonts, Motion::End),
-            (Some(op @ ('d' | 'c')), 'w' | 'e') => {
-                self.cut(fonts, Motion::RightWord);
-                self.normal = op == 'd';
-            }
-            (Some('d'), 'b') => self.cut(fonts, Motion::LeftWord),
-            (Some(op @ ('d' | 'c')), same) if same == op => {
-                self.motion(fonts, Motion::Home, false);
-                self.cut(fonts, Motion::End);
-                let (line, lines) = (self.editor.cursor().line, self.buffer().lines.len());
-                match (op, line + 1 < lines) {
-                    ('c', _) => self.normal = false,
-                    (_, true) => self.editor.action(fonts, Action::Delete),
-                    (_, false) if line > 0 => {
-                        self.editor.action(fonts, Action::Backspace);
-                        self.motion(fonts, Motion::Home, false);
+            (None, 'x') => {
+                self.editor.set_selection(Selection::None);
+                for k in 0..n {
+                    let c = self.editor.cursor();
+                    if c.index >= self.line_len(c.line) {
+                        break;
                     }
-                    _ => {}
+                    self.motion(fonts, Motion::Right, true);
+                    let text = self.editor.copy_selection().unwrap_or_default();
+                    self.editor.delete_selection();
+                    self.keep(text, false, k > 0);
                 }
             }
-            (None, 'd' | 'c' | 'g') => self.pending = Some(c),
+            (None, 'D') => self.operate(fonts, 'd', '$', 1, false),
+            (None, 'C') => self.operate(fonts, 'c', '$', 1, false),
+            (None, 'Y') => self.linewise(fonts, 'y', at.line, at.line + n - 1),
+            (None, 'p' | 'P') => self.put(fonts, c == 'p', n),
+            (Some(op @ ('d' | 'c' | 'y')), same) if same == op => self.linewise(fonts, op, at.line, at.line + n - 1),
+            (Some(op @ ('d' | 'c' | 'y')), m) => self.operate(fonts, op, m, n, counted),
+            (None, 'd' | 'c' | 'y' | 'g') => (self.pending, self.pre) = (Some(c), if counted { n } else { 0 }),
+            (None, m) => {
+                self.editor.set_selection(Selection::None);
+                self.go(fonts, m, n, counted);
+            }
             _ => {}
         }
     }
@@ -408,10 +577,13 @@ impl Ui {
     pub fn vim_escape(&mut self, input: usize, on: bool) -> bool {
         let inp = &mut self.inputs[input];
         (inp.vim, inp.normal) = (on, inp.normal && on);
-        let esc = self.input.keys.iter().position(|k| *k == Key::Named(NamedKey::Escape)).filter(|_| on && !inp.normal);
+        let esc = self.input.keys.iter().position(|k| *k == Key::Named(NamedKey::Escape)).filter(|_| on && (!inp.normal || inp.visual.is_some()));
         if let Some(i) = esc {
             self.input.keys.remove(i);
-            (inp.normal, inp.pending) = (true, None);
+            if inp.visual.take().is_some() {
+                inp.editor.set_selection(Selection::None);
+            }
+            (inp.normal, inp.pending, inp.count, inp.pre) = (true, None, 0, 0);
             self.typed_at = self.time;
         }
         esc.is_some()
@@ -603,6 +775,39 @@ mod tests {
         ui.input_field(input, Rect::new(0.0, 0.0, 300.0, 80.0), 14.0);
         assert!(ui.inputs[input].text().starts_with("C:\\a.png "), "a dropped path is text in any mode");
         assert!(!ui.vim_escape(input, false) && !ui.vim_normal(input), "turning the setting off returns to plain typing");
+    }
+
+    #[test]
+    fn vim_counts_yank_and_paste_and_visual_mode_share_one_register() {
+        let mut ui = Ui::new();
+        let input = ui.new_input();
+        let press = |ui: &mut Ui, keys: &str| {
+            for key in keys.chars() {
+                ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+                ui.input.keys = vec![if key == '~' { Key::Named(NamedKey::Escape) } else { Key::Text(key.to_string()) }];
+                ui.vim_escape(input, true);
+                ui.input_field(input, Rect::new(0.0, 0.0, 300.0, 80.0), 14.0);
+            }
+            ui.inputs[input].text()
+        };
+        ui.set_input(input, "one\ntwo\nthree\nfour");
+        assert_eq!(press(&mut ui, "~gg2dd"), "three\nfour");
+        assert_eq!(press(&mut ui, "p"), "three\none\ntwo\nfour", "p puts deleted lines below");
+        assert_eq!(press(&mut ui, "u"), "three\nfour");
+        assert_eq!(press(&mut ui, "yyjp"), "three\nfour\nthree");
+        assert_eq!(press(&mut ui, "gg0vlld"), "ee\nfour\nthree", "v takes the character under the caret too");
+        assert_eq!(press(&mut ui, "$p"), "eethr\nfour\nthree");
+        assert_eq!(press(&mut ui, "jVjd"), "eethr");
+        assert_eq!(press(&mut ui, "3x"), "hr");
+        assert_eq!(press(&mut ui, "P"), "eethr");
+        assert_eq!(press(&mut ui, "0cwnew~"), "new");
+        ui.set_input(input, "a b c d e");
+        assert_eq!(press(&mut ui, "03wx"), "a b c  e", "3w moves three words");
+        press(&mut ui, "0vl~");
+        assert!(ui.inputs[input].visual.is_none() && ui.vim_normal(input) && ui.inputs[input].editor.selection() == Selection::None, "Esc leaves visual mode for normal mode");
+        assert_eq!(press(&mut ui, "0vly$p"), "a b c  ea ");
+        ui.set_input(input, "say hi now");
+        assert_eq!(press(&mut ui, "0wvey$p"), "say hi nowhi", "e stops on the last letter of the word");
     }
 
     #[test]
