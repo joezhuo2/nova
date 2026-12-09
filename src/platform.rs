@@ -27,6 +27,7 @@ pub enum TrayEvent {
     EmptyHint,
     CursorTrail,
     VimKeys,
+    KeepAwake,
     #[cfg_attr(unix, allow(dead_code))]
     Login,
     Checked { manual: bool, ok: bool },

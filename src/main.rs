@@ -228,6 +228,7 @@ struct State {
     seen: HashMap<String, Status>,
     focused: bool,
     toasted: HashSet<String>,
+    awake: bool,
     toast_open: Option<(String, Instant, Option<&'static str>)>,
     normal: Option<[i32; 4]>,
     edge: Option<ResizeDirection>,
@@ -705,6 +706,11 @@ impl State {
         if flash {
             platform::flash(platform::hwnd(&self.window));
         }
+        let awake = !self.demo && self.shell.config.keep_awake && self.store.agents.iter().any(|a| a.status == Status::Working);
+        if awake != self.awake {
+            self.awake = awake;
+            platform::keep_awake(awake);
+        }
     }
 
     fn toast(&self, t: &toast::Toast) {
@@ -877,13 +883,14 @@ impl State {
             },
             TrayEvent::Downloaded(true) | TrayEvent::FrameRate => {}
             TrayEvent::Downloaded(false) => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::VimKeys | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
                     TrayEvent::AutoUpdate => c.auto_update ^= true,
                     TrayEvent::HoverTips => c.hover_tips ^= true,
                     TrayEvent::VimKeys => c.vim ^= true,
+                    TrayEvent::KeepAwake => c.keep_awake ^= true,
                     TrayEvent::EmptyHint => c.empty_hint ^= true,
                     TrayEvent::CursorTrail => c.cursor_trail ^= true,
                     TrayEvent::Notifications => (c.alert_permission, c.alert_finished) = [!(c.alert_permission || c.alert_finished); 2].into(),
@@ -2119,6 +2126,7 @@ impl ApplicationHandler<UserEvent> for App {
             seen: HashMap::new(),
             focused: true,
             toasted: HashSet::new(),
+            awake: false,
             toast_open: None,
             normal,
             edge: None,

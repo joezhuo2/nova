@@ -72,6 +72,7 @@ pub struct Config {
     pub fade_minutes: u32,
     pub empty_hint: bool,
     pub cursor_trail: bool,
+    pub keep_awake: bool,
     pub max_strands: u32,
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
@@ -125,6 +126,7 @@ impl Default for Config {
             fade_minutes: 10,
             empty_hint: true,
             cursor_trail: true,
+            keep_awake: false,
             max_strands: 0,
             window: None,
             maximized: false,
@@ -196,6 +198,7 @@ fn parse(text: &str) -> Config {
     c.fade_minutes = t.get("fade_minutes").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(c.fade_minutes);
     c.max_strands = t.get("max_strands").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
     (c.empty_hint, c.cursor_trail) = (flag("empty_hint", true), flag("cursor_trail", true));
+    c.keep_awake = flag("keep_awake", false);
     c.window = numbers.and_then(|n| n.try_into().ok());
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
     (c.worktree, c.fast_mode, c.wide_context) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true));
@@ -278,6 +281,7 @@ pub fn render(c: &Config) -> String {
     t.insert("fade_minutes".into(), Value::Integer(c.fade_minutes.into()));
     t.insert("empty_hint".into(), Value::Boolean(c.empty_hint));
     t.insert("cursor_trail".into(), Value::Boolean(c.cursor_trail));
+    t.insert("keep_awake".into(), Value::Boolean(c.keep_awake));
     t.insert("max_strands".into(), Value::Integer(c.max_strands.into()));
     if let Some(w) = c.window {
         t.insert("window".into(), Value::Array(w.iter().map(|&n| Value::Integer(n.into())).collect()));

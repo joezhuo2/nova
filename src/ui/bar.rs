@@ -98,7 +98,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 10] = [
+const TOGGLES: [(&str, TrayEvent); 11] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -109,10 +109,11 @@ const TOGGLES: [(&str, TrayEvent); 10] = [
     ("Auto update", TrayEvent::AutoUpdate),
     ("Launch at login", TrayEvent::Login),
     ("Vim keys in the message box", TrayEvent::VimKeys),
+    ("Keep the PC awake while agents work", TrayEvent::KeepAwake),
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 9] = [
+const TOGGLES: [(&str, TrayEvent); 10] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -122,6 +123,7 @@ const TOGGLES: [(&str, TrayEvent); 9] = [
     ("Cursor trail", TrayEvent::CursorTrail),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Vim keys in the message box", TrayEvent::VimKeys),
+    ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
 ];
 const LAUNCH: [(&str, &str); 11] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
@@ -5498,6 +5500,7 @@ impl Shell {
             TrayEvent::CursorTrail => c.cursor_trail,
             TrayEvent::AutoUpdate => c.auto_update,
             TrayEvent::VimKeys => c.vim,
+            TrayEvent::KeepAwake => c.keep_awake,
             _ => crate::platform::launches_at_login(),
         }
     }
@@ -8738,6 +8741,9 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config::default());
         shell.toggle_settings(&mut ui);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let card = shell.top().rect;
+        (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5)), -3.0);
+        (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "step");
         assert!(shell.top().menu.is_some(), "the row opens a menu of choices");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);

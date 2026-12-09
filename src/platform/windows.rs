@@ -12,6 +12,7 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
+use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
 use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -243,6 +244,11 @@ pub fn round_corners(hwnd: HWND) {
     unsafe { DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &round as *const _ as _, size_of_val(&round) as u32) };
 }
 
+// the request belongs to the calling thread, so the same thread has to take it back
+pub fn keep_awake(on: bool) {
+    unsafe { SetThreadExecutionState(if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
+}
+
 pub fn flash(hwnd: HWND) {
     let info = FLASHWINFO { cbSize: size_of::<FLASHWINFO>() as u32, hwnd, dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG, uCount: 0, dwTimeout: 0 };
     unsafe { FlashWindowEx(&info) };
@@ -428,6 +434,17 @@ pub fn os_version() -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState, keep_awake};
+
+    #[test]
+    fn keeping_awake_asks_windows_not_to_sleep_and_takes_it_back() {
+        keep_awake(true);
+        assert_eq!(unsafe { SetThreadExecutionState(ES_CONTINUOUS) }, ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+        keep_awake(true);
+        keep_awake(false);
+        assert_eq!(unsafe { SetThreadExecutionState(ES_CONTINUOUS) }, ES_CONTINUOUS);
+    }
+
     #[test]
     fn tray_star_reaches_the_edges_of_its_square() {
         let px = super::star(16);

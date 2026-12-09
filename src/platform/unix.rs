@@ -90,6 +90,26 @@ pub fn end_children_with_nova() {
     }
 }
 
+// a helper holds the lock while it runs; it watches Nova's pid, so a crash does not leave the lock behind
+pub fn keep_awake(on: bool) {
+    static HELPER: Mutex<Option<std::process::Child>> = Mutex::new(None);
+    let mut helper = HELPER.lock().unwrap();
+    if let Some(mut c) = helper.take() {
+        unsafe { libc::kill(-(c.id() as i32), libc::SIGTERM) };
+        _ = c.wait();
+    }
+    if on {
+        let me = std::process::id().to_string();
+        let mut cmd = Command::new(if cfg!(target_os = "macos") { "caffeinate" } else { "systemd-inhibit" });
+        if cfg!(target_os = "macos") {
+            cmd.args(["-i", "-w", &me]);
+        } else {
+            cmd.args(["--what=sleep:idle", "--who=Nova", "--why=Agents are working", "tail", "-f", "/dev/null", "--pid", &me]);
+        }
+        *helper = cmd.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok();
+    }
+}
+
 pub fn attach_console() {}
 
 pub fn reduced_motion() -> bool {
