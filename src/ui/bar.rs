@@ -183,6 +183,7 @@ struct Picker {
     key: String,
     name: String,
     hsv: [f32; 3],
+    start: u32,
     anchor: Rect,
     rect: Rect,
     /// What the pointer holds: the hue bar when true, the colour field when false.
@@ -206,6 +207,10 @@ fn from_hsv([h, s, v]: [f32; 3]) -> u32 {
         ((v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0).round() as u32
     };
     part(5.0) << 16 | part(3.0) << 8 | part(1.0)
+}
+
+fn nudge([h, s, v]: [f32; 3], hue: bool, x: f32, y: f32) -> [f32; 3] {
+    if hue { [(h + x + y).clamp(0.0, 0.999), s, v] } else { [h, (s + x).clamp(0.0, 1.0), (v + y).clamp(0.05, 1.0)] }
 }
 const CODE: &str = "\u{E943}";
 const JSON_MODES: &Choices = &[("Auto", "auto"), ("Manual", "default"), ("Accept edits", "acceptEdits"), ("Plan", "plan")];
@@ -4634,7 +4639,7 @@ impl Shell {
             let fw = (pin.x - title.x - tw - ui.px(24.0)).min(ui.px(220.0));
             let field = Rect::new(pin.x - ui.px(8.0) - fw, row.y + ui.px(3.0), fw, row.h - ui.px(6.0));
             p.handle = Rect { w: if history > 1.0 { field.x } else { pin.x } - x, ..row };
-            if focused && p.adding.is_none() && ui.key(NamedKey::Tab) {
+            if focused && p.adding.is_none() && self.picker.as_ref().is_none_or(|k| k.closing) && ui.key(NamedKey::Tab) {
                 p.expanded = !p.expanded;
             }
             if history > 1.0 {
@@ -5159,6 +5164,7 @@ impl Shell {
         let rate_row = HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == TrayEvent::FrameRate).unwrap_or(0);
         let colors = step_row + 1;
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
+        let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
         let color_rows = self.color_rows();
         let launch = colors + color_rows.len();
         let dirs = self.config.add_dirs.len();
@@ -5201,13 +5207,13 @@ impl Shell {
         if (focused && shortcut(ui, "Ctrl+F")) || (ui.input.pressed && ui.hovered(field)) {
             (p.finding, p.typing, p.adding, self.binding) = (true, None, None, None);
         }
-        if focused && p.adding.is_none() && p.typing.is_none() && !busy && ui.key(NamedKey::Escape) {
+        if focused && p.adding.is_none() && p.typing.is_none() && !busy && !picking && ui.key(NamedKey::Escape) {
             match query.is_empty() {
                 true => (p.closing, self.open) = (true, false),
                 false => ui.set_input(self.search_input, ""),
             }
         }
-        let keyed = focused && self.binding.is_none() && p.adding.is_none() && p.typing.is_none() && !busy;
+        let keyed = focused && self.binding.is_none() && p.adding.is_none() && p.typing.is_none() && !busy && !picking;
         let mut tab = None;
         for (i, hotkey) in TAB_KEYS.iter().take(SETTINGS_TABS.len()).enumerate() {
             if focused && shortcut(ui, self.config.key(hotkey)) {
@@ -5798,7 +5804,7 @@ impl Shell {
                 if chosen == Some(any) {
                     self.picker = match self.picker.take() {
                         Some(k) if k.key == key && !k.closing => Some(Picker { closing: true, ..k }),
-                        _ => Some(Picker { key: key.clone(), name: name.clone(), hsv: to_hsv(now), anchor: cell, seen: true, ..Picker::default() }),
+                        _ => Some(Picker { key: key.clone(), name: name.clone(), hsv: to_hsv(now), start: now, anchor: cell, seen: true, ..Picker::default() }),
                     };
                 } else if let Some(c) = chosen.map(|j| PALETTE[j].1) {
                     self.set_strand_color(&key, c);
@@ -5851,7 +5857,7 @@ impl Shell {
                 p.menu = Some((c, anchor, menu));
             }
         }
-        p.finding &= p.typing.is_none() && p.adding.is_none() && self.binding.is_none();
+        p.finding &= p.typing.is_none() && p.adding.is_none() && self.binding.is_none() && self.picker.as_ref().is_none_or(|k| k.closing);
         ui.fill(field, ui.px(7.0), if p.finding && focused { HOVER } else { super::KEY });
         let icon_w = ui.measure(FIND, small, Font::Icon) + ui.px(8.0);
         ui.text_in(FIND, Rect { x: field.x + ui.px(8.0), ..field }, small, DIM, Font::Icon, Some(field));
@@ -5879,7 +5885,7 @@ impl Shell {
         let n = ui.access.len();
         ui.describe("settings-search", Role::SearchInput, "Search settings, Ctrl+F", field);
         ui.access[n].value = Some(query);
-        self.color_picker(ui, view);
+        self.color_picker(ui, view, focused);
         action
     }
 
@@ -5898,7 +5904,7 @@ impl Shell {
     }
 
     /// The picker under a colour row's last swatch: drag in the field for saturation and brightness, along the bar for hue.
-    fn color_picker(&mut self, ui: &mut Ui, view: Rect) {
+    fn color_picker(&mut self, ui: &mut Ui, view: Rect, focused: bool) {
         let Some(mut k) = self.picker.take().filter(|k| k.seen) else { return };
         k.seen = false;
         k.t = (k.t + ui.motion_dt() / if k.closing { -FAST } else { FAST }).clamp(0.0, 1.0);
@@ -5932,8 +5938,25 @@ impl Shell {
                     self.set_strand_color(&k.key.clone(), from_hsv(hsv));
                 }
             }
+            if focused {
+                let step = if ui.input.mods.shift_key() { 0.1 } else { 0.02 };
+                let (x, y) = ((ui.key(NamedKey::ArrowRight) as i32 - ui.key(NamedKey::ArrowLeft) as i32) as f32 * step, (ui.key(NamedKey::ArrowUp) as i32 - ui.key(NamedKey::ArrowDown) as i32) as f32 * step);
+                let hsv = nudge(k.hsv, ui.ring.as_deref() == Some("color-hue"), x, y);
+                if hsv != k.hsv {
+                    k.hsv = hsv;
+                    self.set_strand_color(&k.key.clone(), from_hsv(hsv));
+                }
+            }
+            let (accept, cancel) = (focused && ui.key(NamedKey::Enter), focused && ui.key(NamedKey::Escape));
+            if cancel {
+                k.hsv = to_hsv(k.start);
+                self.set_strand_color(&k.key.clone(), k.start);
+            }
+            if accept || cancel {
+                self.config.save();
+            }
             let outside = ui.input.pressed && k.drag.is_none() && !ui.input.cursor.is_some_and(|c| rect.contains(c) || k.anchor.contains(c));
-            k.closing = outside || ui.key(NamedKey::Escape);
+            k.closing = outside || accept || cancel;
         }
         let shown = bezier(EASE, k.t);
         ui.occlude(rect);
@@ -5953,8 +5976,12 @@ impl Shell {
         ui.text_in(&name, Rect { x: row.x + row.w - nw, ..row }, ui.px(12.0), DIM, Font::Text, None);
         ui.alpha = alpha;
         let n = ui.access.len();
-        ui.describe("color-picker", Role::ColorWell, format!("{name}, any colour: drag the field or the hue bar"), rect);
+        ui.describe("color-picker", Role::ColorWell, format!("{name}, any colour: drag the field or use the arrows, Shift for bigger steps, Tab for the hue bar, Enter keeps it, Esc cancels"), sv);
+        ui.describe("color-hue", Role::Slider, format!("{name} hue: drag or use the arrows"), bar);
         ui.access[n].value = Some(hex);
+        if focused && !k.closing {
+            ui.scope(n, true);
+        }
         self.picker = Some(k);
     }
 
@@ -6862,6 +6889,14 @@ mod tests {
         }
         (1..12).for_each(|i| say(&mut store, i));
         assert_eq!(on(&store, "Ctrl+1"), short, "more messages scroll inside the same card");
+    }
+
+    #[test]
+    fn picker_arrows_move_saturation_and_value_or_the_hue_and_stop_at_the_edges() {
+        assert_eq!(nudge([0.5, 0.5, 0.5], false, 0.25, -0.25), [0.5, 0.75, 0.25], "right adds saturation, down takes value");
+        assert_eq!(nudge([0.5, 0.5, 0.5], true, 0.25, 0.0), [0.75, 0.5, 0.5], "on the hue bar the arrows move the hue");
+        assert_eq!(nudge([0.9, 1.0, 0.1], false, 0.5, -0.5), [0.9, 1.0, 0.05], "never past full or down to black");
+        assert_eq!(nudge([0.9, 1.0, 0.1], true, 0.5, 0.0)[0], 0.999);
     }
 
     #[test]
