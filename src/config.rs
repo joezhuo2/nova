@@ -6,7 +6,7 @@ use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
 
-pub const HOTKEYS: [(&str, &str, &str); 24] = [
+pub const HOTKEYS: [(&str, &str, &str); 30] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -31,6 +31,12 @@ pub const HOTKEYS: [(&str, &str, &str); 24] = [
     ("tasks", "Background tasks", "Ctrl+J"),
     ("tips", "Hover tooltips on or off", "Alt+H"),
     ("show", "Show or hide Nova from anywhere", "Ctrl+Alt+N"),
+    ("auto_fix", "Auto-fix CI on or off", "Alt+Shift+F"),
+    ("auto_merge", "Auto-merge when green on or off", "Alt+Shift+M"),
+    ("auto_comments", "Auto-send review comments on or off", "Alt+Shift+C"),
+    ("comments", "Address review comments", "Alt+C"),
+    ("review", "Review (/review)", "Alt+Shift+R"),
+    ("security", "Security review (/security-review)", "Alt+Shift+S"),
 ];
 
 pub const CLAUDE_MODELS: [(&str, &str); 4] = [("Fable 5.2", "claude-fable-5-2"), ("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Haiku 5.5", "claude-haiku-5-5")];
@@ -77,6 +83,10 @@ pub struct Config {
     pub catch_up: bool,
     pub schedules: Vec<Schedule>,
     pub remotes: Vec<Host>,
+    pub auto_fix: bool,
+    pub auto_merge: bool,
+    pub auto_comments: bool,
+    pub merge_method: String,
 }
 
 impl Default for Config {
@@ -122,6 +132,10 @@ impl Default for Config {
             catch_up: false,
             schedules: Vec::new(),
             remotes: Vec::new(),
+            auto_fix: false,
+            auto_merge: false,
+            auto_comments: false,
+            merge_method: "squash".into(),
         }
     }
 }
@@ -190,6 +204,8 @@ fn parse(text: &str) -> Config {
         Some(Host { name: text("name")?.chars().filter(|c| !c.is_control()).take(40).collect(), remote: kind, folder: text("folder").filter(|f| crate::remote::valid_folder(f)).unwrap_or("~").into(), password: r.get("password").and_then(Value::as_bool).unwrap_or(false) })
     };
     c.remotes = t.get("remotes").and_then(Value::as_array).into_iter().flatten().filter_map(remote).collect();
+    (c.auto_fix, c.auto_merge, c.auto_comments) = (flag("auto_fix", false), flag("auto_merge", false), flag("auto_comments", false));
+    c.merge_method = text_of("merge_method").filter(|m| crate::pr::METHODS.iter().any(|x| x.1 == m)).unwrap_or(c.merge_method);
     let colors = t.get("strand_colors").and_then(Value::as_table).into_iter().flatten();
     c.strand_colors = colors.filter_map(|(k, v)| Some((k.clone(), u32::from_str_radix(v.as_str()?.strip_prefix('#')?, 16).ok().filter(|&n| n > 0 && n <= 0xFF_FFFF)?))).collect();
     c.hotkeys = keys.filter(|(k, _)| HOTKEYS.iter().any(|h| h.0 == *k)).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
@@ -287,6 +303,10 @@ pub fn render(c: &Config) -> String {
     if !c.remotes.is_empty() {
         t.insert("remotes".into(), Value::Array(c.remotes.iter().map(remote).collect()));
     }
+    t.insert("auto_fix".into(), Value::Boolean(c.auto_fix));
+    t.insert("auto_merge".into(), Value::Boolean(c.auto_merge));
+    t.insert("auto_comments".into(), Value::Boolean(c.auto_comments));
+    t.insert("merge_method".into(), Value::String(c.merge_method.clone()));
     t.to_string()
 }
 
@@ -611,6 +631,15 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         assert!(c.hotkeys.is_empty(), "both are back on their defaults");
         assert_eq!(c.bind("model", "Alt+J"), None);
         assert_eq!(c.hotkeys.get("model").map(String::as_str), Some("Alt+J"));
+    }
+
+    #[test]
+    fn pull_request_automation_defaults_round_trip_and_a_bad_merge_method_falls_back() {
+        let c = Config { auto_fix: true, auto_merge: true, auto_comments: true, merge_method: "rebase".into(), ..Config::default() };
+        assert_eq!(parse(&render(&c)), c);
+        let d = parse("");
+        assert_eq!((d.auto_fix, d.auto_merge, d.auto_comments, d.merge_method.as_str()), (false, false, false, "squash"));
+        assert_eq!(parse("merge_method = \"--admin\"").merge_method, "squash");
     }
 
     #[test]

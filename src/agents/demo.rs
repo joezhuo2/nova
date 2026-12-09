@@ -219,7 +219,8 @@ pub fn remotes() -> Vec<crate::remote::Host> {
 }
 
 pub fn repo() -> super::git::Repo {
-    let pr = super::git::Pr { number: 42, url: "https://github.com/example/demo/pull/42".into(), open: true, ci: Some(super::git::Ci::Failing) };
+    let failing = vec![("test (windows-latest)".to_string(), String::new())];
+    let pr = super::git::Pr { number: 42, url: "https://github.com/example/demo/pull/42".into(), open: true, ci: Some(super::git::Ci::Failing), head: "feat/rate-limit".into(), sha: "d3m0".into(), mergeable: "MERGEABLE".into(), failing, ..Default::default() };
     super::git::Repo { branch: "feat/rate-limit".into(), main_branch: "main".into(), changed: 3, main_root: None, pr: Some(pr) }
 }
 

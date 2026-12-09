@@ -5,6 +5,7 @@ mod agents;
 mod config;
 mod platform;
 mod remote;
+mod pr;
 mod schedule;
 mod scene;
 mod setup;
@@ -555,6 +556,7 @@ impl State {
                 a.dirs.clone_from(d);
             }
         }
+        self.pilot();
         self.store.expire(SystemTime::now());
         let store = &self.store;
         self.drivers.retain(|d| store.get(&d.id).is_some());
@@ -581,6 +583,21 @@ impl State {
         for a in self.listed.0.1.try_iter().flatten().collect::<Vec<_>>() {
             if self.store.get(&a.id).is_none() && room(&self.store, self.shell.config.max_strands) {
                 self.store.agents.push(a);
+            }
+        }
+    }
+
+    // only chats Nova runs itself: never another session, never a resume
+    fn pilot(&mut self) {
+        let store = &self.store;
+        let live: Vec<(String, PathBuf, bool)> = self.drivers.iter().filter_map(|d| store.get(&d.id)).filter(|a| a.parent.is_none() && agents::acp::provider(&a.model).is_none()).map(|a| (a.id.clone(), a.folder.clone(), !a.busy() && a.pending_permission.is_none())).collect();
+        let s = &mut self.shell;
+        for d in s.pilot.tick(&live, &mut s.repos, &s.config) {
+            match d {
+                pr::Do::Send(id, text) if self.drivers.iter().any(|d| d.id == id) => self.send(&id, &text),
+                pr::Do::Send(..) => {}
+                pr::Do::Say(id, text) => self.store.apply(&id, AgentEvent::Text(Message { user: false, text, thinking: false, id: None, ..Default::default() })),
+                pr::Do::Notice(ok, text) => (self.shell.notice_ok, self.shell.notice) = (ok, Some(text)),
             }
         }
     }
@@ -1700,6 +1717,7 @@ impl ApplicationHandler<UserEvent> for App {
         if self.args.demo {
             shell.repos.demo = Some(agents::demo::repo());
             shell.config.remotes = agents::demo::remotes();
+            shell.pilot.demo = true;
         }
         let proxy = Mutex::new(self.proxy.clone());
         let tray = Tray::new(move |e| {

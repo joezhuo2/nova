@@ -95,13 +95,17 @@ const TOGGLES: [(&str, TrayEvent); 10] = [
     ("Launch at login", TrayEvent::Login),
     ("Vim keys in the message box", TrayEvent::VimKeys),
 ];
-const LAUNCH: [(&str, &str); 6] = [
+const LAUNCH: [(&str, &str); 10] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("Fast mode", "New agents start with fast mode on"),
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
     ("Run missed schedules", "A scheduled prompt whose time passed while Nova was closed runs once when Nova opens"),
     ("Claude in Chrome", "New agents can use Chrome or Edge through the Claude in Chrome extension; off keeps it off even when /chrome turned it on"),
+    ("Auto-fix CI", "New chats send a fix prompt when their pull request's checks fail, up to 3 times"),
+    ("Auto-merge when green", "New chats merge their pull request with gh once checks pass and reviews allow it"),
+    ("Auto-send review comments", "New chats get new review comments on their pull request as they arrive"),
+    ("Merge method", "How auto-merge merges a pull request"),
 ];
 const NUMBERS: [[&str; 2]; 5] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
@@ -111,6 +115,8 @@ const NUMBERS: [[&str; 2]; 5] = [
     ["Added to the system prompt", "Text every new agent gets after Claude Code's own instructions"],
 ];
 const SETTINGS_GROW: f32 = 200.0;
+const PR_SWITCHES: [(&str, &str); 3] = [("Auto-fix CI", "auto_fix"), ("Auto-merge when green", "auto_merge"), ("Auto-send review comments", "auto_comments")];
+const MERGE_ROW: usize = 9;
 const STEP_ROW: [&str; 2] = ["Current step line shows", "The line above a collapsed chat's stats"];
 const STEP_TEXTS: &Choices = &[("Task in progress, else latest tool", "auto"), ("Latest tool", "tool"), ("Latest file read or edited", "file"), ("Latest words", "text"), ("Latest error", "error"), ("Nothing", "off")];
 const FILE_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"];
@@ -334,6 +340,7 @@ pub struct Shell {
     memory: crate::memory::Shared,
     memory_at: f32,
     transcript_paths: Cache<String, Option<PathBuf>>,
+    pub pilot: crate::pr::Pilot,
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -984,6 +991,7 @@ impl Shell {
             memory: Arc::default(),
             memory_at: 0.0,
             transcript_paths: Cache::default(),
+            pilot: crate::pr::Pilot::default(),
         }
     }
 
@@ -1424,6 +1432,8 @@ impl Shell {
             }
         }
         (self.card, self.resize) = (None, Vec2::ZERO);
+        // the card under an open card menu would take the wheel before the menu is drawn
+        let wheel = self.card_menus().iter().any(|m| ui.input.cursor.is_some_and(|c| m.1.rect.contains(c))).then(|| std::mem::take(&mut ui.input.scroll));
         if let Some(url) = ui.link.take().filter(|_| self.repos.demo.is_none()) {
             _ = std::process::Command::new("explorer").arg(url).spawn();
         }
@@ -1505,6 +1515,29 @@ impl Shell {
                     self.config.save();
                     (self.notice_ok, self.notice) = (true, Some(format!("Claude in Chrome {} for new agents", if self.config.chrome { "on" } else { "off" })));
                 }
+            }
+        }
+        let chat = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
+        let chat = chat.filter(|a| a.parent.is_none() && ((v.live)(&a.id) || self.repos.demo.is_some()) && crate::agents::acp::provider(&a.model).is_none());
+        for what in ["auto_fix", "auto_merge", "auto_comments", "comments", "review", "security"] {
+            if !shortcut(ui, self.config.key(what)) {
+                continue;
+            }
+            match (chat, PR_SWITCHES.iter().position(|s| s.1 == what)) {
+                (Some(a), _) => action = self.pr_do(a, what).or(action),
+                (None, Some(k)) => {
+                    let c = &mut self.config;
+                    let on = match k {
+                        0 => &mut c.auto_fix,
+                        1 => &mut c.auto_merge,
+                        _ => &mut c.auto_comments,
+                    };
+                    *on ^= true;
+                    let said = format!("{} {} for new chats", PR_SWITCHES[k].0, if *on { "on" } else { "off" });
+                    c.save();
+                    (self.notice_ok, self.notice) = (true, Some(said));
+                }
+                (None, None) => (self.notice_ok, self.notice) = (false, Some("Open a chat first".into())),
             }
         }
         if shortcut(ui, self.config.key("settings")) {
@@ -1686,6 +1719,9 @@ impl Shell {
         }
         if let Some(folder) = self.claude_for.take() {
             self.open_claude(ui, Some(folder), true);
+        }
+        if let Some(wheel) = wheel {
+            ui.input.scroll = wheel;
         }
         action = self.card_menu(ui, &v).or(action);
         action = self.git_menu(ui, &v).or(action);
@@ -2936,6 +2972,26 @@ impl Shell {
             items.push(("Add a folder\tLet this chat use another folder · /add-dir".into(), "add-dir"));
             items.extend(a.dirs.iter().map(|d| (format!("Remove {}\tAn extra folder of this chat: {}", crate::config::folder_name(d).unwrap_or_default(), d.display()), "dir")));
         }
+        if ((v.live)(&id) || self.repos.demo.is_some()) && crate::agents::acp::provider(&a.model).is_none() {
+            let repo = self.repos.get(&a.folder);
+            if repo.is_some() {
+                let chat = self.pilot.chat(&id, &self.config).clone();
+                let method = crate::pr::METHODS.iter().find(|m| m.1 == self.config.merge_method).map_or("Squash", |m| m.0);
+                let tips = [format!("Send a fix prompt when the pull request's checks fail, up to {} times", crate::pr::TRIES), format!("{method} the pull request once checks pass and reviews allow it"), "Send new review comments to the chat as they arrive".into()];
+                for (k, (name, key)) in PR_SWITCHES.into_iter().enumerate() {
+                    let state = match ([chat.fix, chat.merge, chat.comments][k], k == 0 && chat.fix && chat.stopped) {
+                        (_, true) => format!("stopped after {} tries", crate::pr::TRIES),
+                        (on, _) => if on { "on" } else { "off" }.into(),
+                    };
+                    items.push((format!("{name}: {state}\t{} · {}", tips[k], self.config.key(key)), key));
+                }
+            }
+            if let Some(pr) = repo.and_then(|r| r.pr.filter(|p| p.open)) {
+                items.push((format!("Address review comments\tPull new review comments on PR #{} into the chat · {}", pr.number, self.config.key("comments")), "comments"));
+            }
+            items.push((format!("Review\tSend /review to review the changes · {}", self.config.key("review")), "review"));
+            items.push((format!("Security review\tSend /security-review · {}", self.config.key("security")), "security"));
+        }
         let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
         let mut action = None;
         match ui.menu(&mut menu, anchor, false, ui.px(160.0), &labels) {
@@ -2964,6 +3020,7 @@ impl Shell {
                         Ui::copy(a.remote.clone().unwrap_or_default());
                         (self.notice_ok, self.notice) = (true, Some("Copied the remote control link".into()));
                     }
+                    w @ ("auto_fix" | "auto_merge" | "auto_comments" | "comments" | "review" | "security") => action = self.pr_do(a, w),
                     _ => action = Some(Action::Export(id.clone(), a.title.clone())),
                 }
             }
@@ -2974,6 +3031,31 @@ impl Shell {
             self.card_menu = Some((id, anchor, menu));
         }
         action
+    }
+
+    fn pr_do(&mut self, a: &Agent, what: &str) -> Option<Action> {
+        let notice = |s: &mut Shell, ok: bool, text: String| (s.notice_ok, s.notice) = (ok, Some(text));
+        if let Some(k) = PR_SWITCHES.iter().position(|s| s.1 == what) {
+            let on = self.pilot.chat(&a.id, &self.config).flip(k);
+            notice(self, true, format!("{} {} for this chat", PR_SWITCHES[k].0, if on { "on" } else { "off" }));
+            return None;
+        }
+        if self.pilot.demo {
+            notice(self, true, "The demo sends nothing".into());
+            return None;
+        }
+        match what {
+            "comments" => match self.repos.get(&a.folder).and_then(|r| r.pr.clone().filter(|p| p.open && p.head == r.branch)) {
+                Some(pr) => {
+                    self.pilot.pull(&a.id, &a.folder, pr.number);
+                    notice(self, true, format!("Reading the review comments on PR #{}", pr.number));
+                }
+                None => notice(self, false, "This chat's branch has no open pull request".into()),
+            },
+            "review" => return Some(Action::Send(a.id.clone(), "/review".into())),
+            _ => return Some(Action::Send(a.id.clone(), "/security-review".into())),
+        }
+        None
     }
 
     fn git_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
@@ -4461,7 +4543,7 @@ impl Shell {
             if shown.h < 1.0 {
                 continue;
             }
-            let hit = ui.clicked(shown) && !over_picker && (!busy || i == step_row);
+            let hit = ui.clicked(shown) && !over_picker && (!busy || p.menu.as_ref().is_some_and(|m| m.0 == i));
             let picked = hit || (activate && self.row == Some(i));
             if hit {
                 self.row = None;
@@ -4607,7 +4689,7 @@ impl Shell {
                 }
                 ui.describe(item_key(i, color_rows.len()), Role::ComboBox, STEP_ROW[0], shown);
                 ui.access[node].value = Some(STEP_TEXTS[at].0.into());
-                if let Some(m) = p.menu.as_mut() {
+                if let Some(m) = p.menu.as_mut().filter(|m| m.0 == i) {
                     (m.1, anchored) = (anchor, true);
                 }
                 if picked {
@@ -4827,9 +4909,28 @@ impl Shell {
                 if ui.hovered(shown) {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
-                if let Some(&(name, tip)) = LAUNCH.get(k) {
+                if k == MERGE_ROW {
+                    let (methods, (name, tip)) = (crate::pr::METHODS, LAUNCH[k]);
+                    let at = methods.iter().position(|m| m.1 == self.config.merge_method).unwrap_or(0);
+                    ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
+                    let anchor = choice_chip(ui, methods[at].0, label, r, view);
+                    if !busy {
+                        ui.hint(shown, tip);
+                    }
+                    ui.describe(item_key(i, color_rows.len()), Role::ComboBox, name, shown);
+                    ui.access[node].value = Some(methods[at].0.into());
+                    if let Some(m) = p.menu.as_mut().filter(|m| m.0 == i) {
+                        (m.1, anchored) = (anchor, true);
+                    }
+                    if picked {
+                        match &mut p.menu {
+                            Some(m) if busy => m.2.closing = true,
+                            _ => (p.menu, anchored) = (Some((i, anchor, Menu { sel: at, right: true, ..Menu::default() })), true),
+                        }
+                    }
+                } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome][k];
+                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -4847,7 +4948,10 @@ impl Shell {
                             2 => c.fast_mode ^= true,
                             3 => c.wide_context ^= true,
                             4 => c.catch_up ^= true,
-                            _ => c.chrome ^= true,
+                            5 => c.chrome ^= true,
+                            6 => c.auto_fix ^= true,
+                            7 => c.auto_merge ^= true,
+                            _ => c.auto_comments ^= true,
                         }
                         c.save();
                     }
@@ -4988,12 +5092,13 @@ impl Shell {
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         if let Some((c, anchor, mut menu)) = p.menu.take() {
-            let items: Vec<String> = STEP_TEXTS.iter().map(|c| c.0.to_string()).collect();
+            let list: &Choices = if c == step_row { STEP_TEXTS } else { &crate::pr::METHODS };
+            let items: Vec<String> = list.iter().map(|c| c.0.to_string()).collect();
             let widest = items.iter().map(|i| ui.measure(i, ui.px(13.0), Font::Text)).fold(0.0, f32::max);
             match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
                 Some(k) => {
                     menu.closing = true;
-                    self.config.step_text = STEP_TEXTS[k].1.into();
+                    *if c == step_row { &mut self.config.step_text } else { &mut self.config.merge_method } = list[k].1.into();
                     self.config.save();
                 }
                 None if !menu.closing && (!focused || !anchored || ui.key(NamedKey::Escape) || strayed(ui, &menu, Rect::new(view.x, anchor.y - ui.px(5.0), view.w, row))) => menu.closing = true,
@@ -6570,7 +6675,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:6", "hotkey:folder"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:10", "hotkey:folder"], "rows from New agents then Hotkeys, by label or tip, any case");
         frame(&mut ui, &mut shell, vec![Key::Text("zzz".into())]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!ui.access.iter().any(|a| a.key.starts_with("launch:") || a.key.starts_with("hotkey:")), "nothing matches");
@@ -6604,7 +6709,16 @@ mod tests {
         assert!(click(&mut ui, &mut shell, "launch:2").is_none());
         assert!(shell.config.fast_mode, "launch options flip in the config");
         assert!(click(&mut ui, &mut shell, "launch:5").is_none() && shell.config.chrome, "Claude in Chrome for new agents");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:6"), Some(Action::AddDir)));
+        assert!(click(&mut ui, &mut shell, "launch:7").is_none() && shell.config.auto_merge, "Auto-merge when green for new chats");
+        click(&mut ui, &mut shell, "launch:9");
+        (0..20).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let rebase = ui.access.iter().find(|a| a.label.starts_with("Rebase")).map(|a| a.key.clone()).expect("the merge method dropdown lists Rebase");
+        click(&mut ui, &mut shell, &rebase);
+        assert_eq!(shell.config.merge_method, "rebase", "the dropdown picks the merge method");
+        (0..20).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        shell.panels.last_mut().unwrap().scroll.target = 200.0;
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(matches!(click(&mut ui, &mut shell, "launch:10"), Some(Action::AddDir)));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+4 opens Accounts with the default first");
@@ -6682,6 +6796,58 @@ mod tests {
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         press(&mut ui, &mut shell, "card-more");
         assert!(matches!(press(&mut ui, &mut shell, "Claude in Chrome: on"), Some(Action::Chrome(id)) if id == "a"), "the menu says its state and flips it");
+    }
+
+    #[test]
+    fn pull_request_switches_and_reviews_work_from_the_card_menu_and_their_hotkeys() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { auto_merge: true, ..Config::default() });
+        shell.repos.demo = Some(crate::agents::demo::repo());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        let press = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            let r = ui.access.iter().find(|a| a.key.contains(key)).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            let action = frame_with(ui, shell, Vec::new(), &store, true);
+            ui.input.pressed = false;
+            (0..30).map(|_| frame_with(ui, shell, Vec::new(), &store, true)).fold(action, Option::or)
+        };
+        let scroll = |ui: &mut Ui, shell: &mut Shell| {
+            let (mut seen, r) = (Vec::new(), ui.access.iter().find(|a| a.key.starts_with("menu:0:")).map(|a| a.rect).expect("the menu is open"));
+            for i in 0..40 {
+                seen.extend(ui.access.iter().map(|a| a.key.clone()));
+                (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), if i % 10 == 0 { -1.0 } else { 0.0 });
+                frame_with(ui, shell, Vec::new(), &store, true);
+            }
+            seen
+        };
+        shell.open_aimed(&mut ui, "a".into());
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        press(&mut ui, &mut shell, "card-more");
+        let seen = scroll(&mut ui, &mut shell);
+        for shown in ["Auto-fix CI: off", "Auto-merge when green: on", "Auto-send review comments: off", "Address review comments", "Security review"] {
+            assert!(seen.iter().any(|k| k.contains(shown)), "{shown} is in the menu, each switch starting from its Settings default");
+        }
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
+        (0..20).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        press(&mut ui, &mut shell, "card-more");
+        assert!(press(&mut ui, &mut shell, "Auto-fix CI: off").is_none() && shell.pilot.chats["a"].fix, "the menu flips the chat's switch");
+        assert_eq!(shell.notice.as_deref(), Some("Auto-fix CI on for this chat"));
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+M".into())], &store, true);
+        assert!(!shell.pilot.chats["a"].merge && shell.config.auto_merge, "the hotkey flips the open chat, not the default");
+        shell.pilot.chats.get_mut("a").unwrap().stopped = true;
+        (0..10).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        press(&mut ui, &mut shell, "card-more");
+        assert!(ui.access.iter().any(|a| a.key.contains("Auto-fix CI: stopped after 3 tries")), "the card marks a stopped auto-fix");
+        scroll(&mut ui, &mut shell);
+        assert!(matches!(press(&mut ui, &mut shell, "Security review"), Some(Action::Send(id, text)) if id == "a" && text == "/security-review"));
+        assert!(matches!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+R".into())], &store, true), Some(Action::Send(_, text)) if text == "/review"));
+        shell.pilot.demo = true;
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+C".into())], &store, true);
+        assert_eq!(shell.notice.as_deref(), Some("The demo sends nothing"), "the demo reads no comments");
+        shell.open = false;
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+C".into())], &store, true);
+        assert!(shell.config.auto_comments, "with no chat open the hotkey flips the default for new chats");
     }
 
     #[test]

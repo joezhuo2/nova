@@ -95,7 +95,8 @@ Get the latest installer from
   output, and `#` adds a line to the folder's `CLAUDE.md`. `Ctrl+R` searches
   earlier prompts.
 - Settings > New agents sets how agents start: a git worktree per session,
-  fast mode, the 1M context window on Sonnet, Thinking lines, Claude in Chrome, extra folders
+  fast mode, the 1M context window on Sonnet, Thinking lines, Claude in Chrome,
+  pull request automation defaults and the merge method, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows
@@ -163,6 +164,27 @@ Get the latest installer from
 - A chat's ⋯ menu has git (branch, pull request and CI status; commit, new
   branch, open a PR; send failing CI to the agent), the terminal, Claude
   settings and transcript export to Markdown in Downloads.
+- **Pull request automation** in a chat's ⋯ menu, for chats Nova runs in a git
+  folder, each switch starting from its default under Settings > New agents:
+  - **Auto-fix CI**: when the checks on the chat's pull request fail and the
+    agent is idle, Nova sends it a prompt naming the failing checks with the end
+    of the failed log (`gh run view --log-failed`). One try per commit, at most
+    3 per pull request; then it stops, says so in a notice and in the chat, and
+    the menu shows "stopped after 3 tries" until the checks pass or you turn it
+    off and on.
+  - **Auto-merge when green**: once the pull request is open, not a draft,
+    mergeable, its checks pass and its reviews and branch protection allow it,
+    Nova runs `gh pr merge <number> --squash|--merge|--rebase
+    --match-head-commit <sha>` once (the method is the Merge method dropdown in
+    Settings). It never uses `--admin`, never merges a pull request from another
+    branch and does not retry after a failure; a notice says what happened.
+  - **Auto-send review comments**: new unresolved review threads and review
+    summaries are sent to the agent as one prompt, quoted as reviewer comments
+    with file, line and author. Comments already sent are remembered across
+    restarts. **Address review comments** pulls them in now.
+  - **Review** sends `/review` and **Security review** sends
+    `/security-review` to the chat.
+  These need the GitHub CLI (`gh`) signed in.
 - **Remote control** in a chat's ⋯ menu lets you continue the chat from the
   Claude app or claude.ai/code. The link is copied when it turns on. `Alt+R`
   turns it on or off for the open chat.
@@ -389,6 +411,9 @@ Every shortcut with a row in Settings > Hotkeys can be changed there.
 | Export the chat's transcript | `Ctrl+E` |
 | Remote control on or off | `Alt+R` |
 | Claude in Chrome on or off (the open chat, else new agents) | `Alt+B` |
+| Auto-fix CI, Auto-merge when green, Auto-send review comments on or off (the open chat, else new chats) | `Alt+Shift+F`, `Alt+Shift+M`, `Alt+Shift+C` |
+| Address review comments | `Alt+C` |
+| Review, Security review | `Alt+Shift+R`, `Alt+Shift+S` |
 | Next model, effort, permission mode | `Alt+M`, `Alt+E`, `Alt+P` |
 | Next recent folder | `Alt+F` |
 | Hover tooltips on or off | `Alt+H` |

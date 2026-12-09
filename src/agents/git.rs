@@ -16,12 +16,19 @@ pub enum Ci {
     Pending,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pr {
     pub number: u64,
     pub url: String,
     pub open: bool,
     pub ci: Option<Ci>,
+    pub draft: bool,
+    pub mergeable: String,
+    pub merge_state: String,
+    pub review: String,
+    pub head: String,
+    pub sha: String,
+    pub failing: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -61,7 +68,7 @@ impl Repos {
     }
 }
 
-fn output(folder: &Path, program: &str, args: &[&str]) -> Result<String, String> {
+pub fn output(folder: &Path, program: &str, args: &[&str]) -> Result<String, String> {
     let argv: Vec<&str> = std::iter::once(program).chain(args.iter().copied()).collect();
     let out = crate::remote::output(folder, &argv, None).map_err(|e| e.to_string())?;
     if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
@@ -220,18 +227,28 @@ fn read(folder: &Path) -> Option<Repo> {
         _ => None,
     };
     let main_branch = run(folder, "git", &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).map_or("main".into(), |r| r.trim_start_matches("origin/").to_string());
-    let pr = run(folder, "gh", &["pr", "view", "--json", "number,url,state,statusCheckRollup"]).and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| pr(&v));
+    let fields = "number,url,state,statusCheckRollup,isDraft,mergeable,mergeStateStatus,reviewDecision,headRefName,headRefOid";
+    let pr = run(folder, "gh", &["pr", "view", "--json", fields]).and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| pr(&v));
     Some(Repo { branch, main_branch, changed: lines.count(), main_root, pr })
 }
 
 pub fn pr(v: &Value) -> Option<Pr> {
     let checks = v["statusCheckRollup"].as_array().map_or(&[][..], Vec::as_slice);
-    Some(Pr { number: v["number"].as_u64()?, url: v["url"].as_str().unwrap_or_default().into(), open: v["state"] == "OPEN", ci: ci(checks) })
+    let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let failing = checks.iter().filter(|c| failed(c)).map(|c| (c["name"].as_str().or(c["context"].as_str()).unwrap_or("a check").to_string(), c["detailsUrl"].as_str().or(c["targetUrl"].as_str()).unwrap_or_default().to_string())).collect();
+    let (draft, mergeable, merge_state, review, head, sha) = (v["isDraft"] == true, text("mergeable"), text("mergeStateStatus"), text("reviewDecision"), text("headRefName"), text("headRefOid"));
+    Some(Pr { number: v["number"].as_u64()?, url: text("url"), open: v["state"] == "OPEN", ci: ci(checks), draft, mergeable, merge_state, review, head, sha, failing })
+}
+
+fn word(c: &Value, k: &str) -> String {
+    c[k].as_str().unwrap_or_default().to_uppercase()
+}
+
+fn failed(c: &Value) -> bool {
+    ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"].iter().any(|w| word(c, "conclusion") == *w || word(c, "state") == *w)
 }
 
 fn ci(checks: &[Value]) -> Option<Ci> {
-    let word = |c: &Value, k: &str| c[k].as_str().unwrap_or_default().to_uppercase();
-    let failed = |c: &Value| ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"].iter().any(|w| word(c, "conclusion") == *w || word(c, "state") == *w);
     let waiting = |c: &Value| if c.get("state").is_some_and(|s| !s.is_null()) { ["PENDING", "EXPECTED"].contains(&word(c, "state").as_str()) } else { word(c, "status") != "COMPLETED" };
     match checks {
         [] => None,
@@ -278,5 +295,9 @@ mod tests {
         assert_eq!(ci(&[ctx("PENDING")]), Some(Ci::Pending));
         let p = pr(&json!({"number": 12, "url": "u", "state": "OPEN", "statusCheckRollup": [ctx("ERROR")]})).unwrap();
         assert_eq!((p.number, p.open, p.ci), (12, true, Some(Ci::Failing)));
+        let run = json!({"name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://github.com/o/r/actions/runs/7/job/8"});
+        let p = pr(&json!({"number": 3, "state": "OPEN", "isDraft": true, "headRefName": "feat", "headRefOid": "abc", "mergeable": "MERGEABLE", "statusCheckRollup": [run, {"context": "ci/lint", "state": "ERROR"}, ctx("SUCCESS")]})).unwrap();
+        assert_eq!(p.failing, [("test".to_string(), "https://github.com/o/r/actions/runs/7/job/8".to_string()), ("ci/lint".into(), String::new())], "failing checks keep their name and log link");
+        assert_eq!((p.draft, p.head.as_str(), p.sha.as_str(), p.mergeable.as_str()), (true, "feat", "abc", "MERGEABLE"));
     }
 }
