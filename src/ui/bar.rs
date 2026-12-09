@@ -254,6 +254,7 @@ pub enum Action {
     Remote(String),
     Chrome(String),
     Teleport(String),
+    Handoff(String),
     Provider(&'static str),
     SignIn(&'static str),
     ChooseFolder,
@@ -290,6 +291,7 @@ pub struct Shell {
     pub want: Option<PathBuf>,
     pub notice: Option<String>,
     pub notice_ok: bool,
+    pub handoff: Option<String>,
     pub dictation: Option<(usize, crate::voice::Dictation)>,
     notice_at: (String, f32),
     usage_open: bool,
@@ -592,6 +594,7 @@ const REMOVE: &str = "\u{E738}";
 const COMMENTS: &str = "\u{E90A}";
 const VIEW: &str = "\u{E890}";
 const SHIELD: &str = "\u{EA18}";
+const HANDOFF: &str = "\u{E8AB}";
 
 fn usage_text(name: &str, window: Option<Window>, now: u64) -> String {
     match window {
@@ -1035,6 +1038,7 @@ impl Shell {
             latest_commands: Vec::new(),
             notice: None,
             notice_ok: false,
+            handoff: None,
             dictation: None,
             notice_at: (String::new(), 0.0),
             usage_open: false,
@@ -1912,6 +1916,12 @@ impl Shell {
         }
         if let (true, Some(a)) = (shortcut(ui, self.config.key("teleport")), focus.filter(|a| a.cloud.is_some())) {
             action = Some(Action::Teleport(a.id.clone()));
+        }
+        if shortcut(ui, self.config.key("handoff")) {
+            let chat = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
+            if let Some(a) = chat.filter(|a| a.parent.is_none() && a.cloud.is_none() && ((v.live)(&a.id) || self.repos.demo.is_some())) {
+                action = self.hand_off(a).or(action);
+            }
         }
         if shortcut(ui, self.config.key("cloud")) {
             self.cloud_prompt(ui);
@@ -3635,6 +3645,9 @@ impl Shell {
                 items.push((format!("{REPAIR} Fix CI\tHave the agent read and fix the failing checks on PR #{}", pr.number), "ci"));
             }
         }
+        if a.parent.is_none() && a.cloud.is_none() && ((v.live)(&id) || self.repos.demo.is_some()) {
+            items.push((format!("{HANDOFF} Handoff\tSummarise this chat and carry on in a fresh chat in {place} with that summary · {}", self.config.key("handoff")), "handoff"));
+        }
         items.push((format!("{TERMINAL} Terminal\tA shell in {place}, in the chat's Terminal tab · {}", self.config.key("terminal")), "terminal"));
         items.push((format!("{CODE} Claude settings\tPermissions, hooks, plugins and environment variables in settings.json for {place}"), "claude"));
         if (v.live)(&id) && crate::agents::acp::provider(&a.model).is_none() {
@@ -3690,6 +3703,7 @@ impl Shell {
                     }
                     "ci" => action = Some(Action::Send(id.clone(), FIX_CI.into())),
                     "teleport" => action = Some(Action::Teleport(id.clone())),
+                    "handoff" => action = self.hand_off(a),
                     "open" => ui.link = a.cloud.clone(),
                     "terminal" => {
                         if let Some(p) = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(id.as_str())) {
@@ -3719,6 +3733,19 @@ impl Shell {
             self.card_menu = Some((id, anchor, menu));
         }
         action
+    }
+
+    fn hand_off(&mut self, a: &Agent) -> Option<Action> {
+        let said = match (&self.handoff, a.busy()) {
+            (Some(_), _) => return None,
+            (_, true) => "Wait for this turn to end before a handoff",
+            _ => {
+                self.handoff = Some(a.id.clone());
+                return Some(Action::Handoff(a.id.clone()));
+            }
+        };
+        (self.notice_ok, self.notice) = (false, Some(said.into()));
+        None
     }
 
     fn pr_do(&mut self, a: &Agent, what: &str) -> Option<Action> {
@@ -4393,7 +4420,7 @@ impl Shell {
         }
         let history = ((tab_row + p.list_h) * bezier(EASE, p.expand_t)).round();
         let stats = if agent.is_some() { ui.px(24.0) } else { 0.0 };
-        let doing = agent.and_then(|a| current_step(a, &self.config.step_text));
+        let doing = agent.and_then(|a| if self.handoff.as_deref() == Some(a.id.as_str()) { Some("Writing the handoff summary…".to_string()) } else { current_step(a, &self.config.step_text) });
         let now = if doing.is_some() { (ui.px(24.0) * (1.0 - bezier(EASE, p.expand_t))).round() } else { 0.0 };
         let card = agent.and_then(|a| a.pending_permission.as_ref()).filter(|q| ask::is_card(q));
         let stamp = card.map(|q| if q.tool_use.is_empty() { q.request_id.clone() } else { q.tool_use.clone() });
@@ -8101,6 +8128,35 @@ mod tests {
     }
 
     #[test]
+    fn handoff_comes_from_the_card_menu_or_alt_g_once_and_only_when_the_chat_is_idle() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: String::new(), mode: String::new() });
+        store.apply("a", AgentEvent::Status(crate::agents::Status::Waiting));
+        shell.open_aimed(&mut ui, "a".into());
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let press = |ui: &mut Ui, shell: &mut Shell, store: &Store, key: &str| {
+            let r = ui.access.iter().find(|a| a.key.contains(key)).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            let action = frame_with(ui, shell, Vec::new(), store, true);
+            ui.input.pressed = false;
+            (0..30).map(|_| frame_with(ui, shell, Vec::new(), store, true)).fold(action, Option::or)
+        };
+        press(&mut ui, &mut shell, &store, "card-more");
+        assert!(matches!(press(&mut ui, &mut shell, &store, "Handoff"), Some(Action::Handoff(id)) if id == "a"));
+        assert_eq!(shell.handoff.as_deref(), Some("a"));
+        assert!(ui.access.iter().any(|a| a.label.contains("Writing the handoff summary")), "the chat shows the handoff is in progress");
+        assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+G".into())], &store, true).is_none(), "a second request while one runs is ignored");
+        shell.handoff = None;
+        assert!(matches!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+G".into())], &store, true), Some(Action::Handoff(id)) if id == "a"));
+        shell.handoff = None;
+        store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
+        assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+G".into())], &store, true).is_none());
+        assert!(shell.handoff.is_none() && shell.notice.as_deref().is_some_and(|n| n.contains("Wait for this turn")), "a busy chat is refused with a notice");
+    }
+
+    #[test]
     fn dispatch_from_phone_turns_on_for_the_bar_s_folder_from_the_more_menu_and_off_with_alt_d() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
@@ -8185,6 +8241,7 @@ mod tests {
         frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
         (0..20).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         press(&mut ui, &mut shell, "card-more");
+        scroll(&mut ui, &mut shell);
         assert!(press(&mut ui, &mut shell, "Auto-fix CI: off").is_none() && shell.pilot.chats["a"].fix, "the menu flips the chat's switch");
         assert_eq!(shell.notice.as_deref(), Some("Auto-fix CI on for this chat"));
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+M".into())], &store, true);
@@ -8192,8 +8249,8 @@ mod tests {
         shell.pilot.chats.get_mut("a").unwrap().stopped = true;
         (0..10).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         press(&mut ui, &mut shell, "card-more");
-        assert!(ui.access.iter().any(|a| a.key.contains("Auto-fix CI: stopped after 3 tries")), "the card marks a stopped auto-fix");
         scroll(&mut ui, &mut shell);
+        assert!(ui.access.iter().any(|a| a.key.contains("Auto-fix CI: stopped after 3 tries")), "the card marks a stopped auto-fix");
         assert!(matches!(press(&mut ui, &mut shell, "Security review"), Some(Action::Send(id, text)) if id == "a" && text == "/security-review"));
         assert!(matches!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+R".into())], &store, true), Some(Action::Send(_, text)) if text == "/review"));
         shell.pilot.demo = true;

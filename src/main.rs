@@ -1103,22 +1103,23 @@ impl State {
         }
     }
 
-    fn launch_as(&mut self, c: Config, prompt: &str) {
+    fn launch_as(&mut self, c: Config, prompt: &str) -> Option<String> {
         let folder = match c.folder.clone().map_or_else(config::scratch_dir, Ok) {
             Ok(folder) => folder,
             Err(e) => {
                 self.shell.notice = Some(format!("Could not start claude: {e}"));
-                return;
+                return None;
             }
         };
         let args = c.launch_args(Some(&folder));
         let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(c.effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env() };
-        let Some((id, uuid)) = self.start(&launch, prompt) else { return };
+        let (id, uuid) = self.start(&launch, prompt)?;
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: launch.folder, model: c.model, mode: c.mode });
         self.store.apply(&id, AgentEvent::Effort(c.effort));
         self.store.apply(&id, AgentEvent::Chrome(c.chrome));
         self.store.apply(&id, AgentEvent::Title(prompt.chars().take(60).collect()));
         self.said(&id, prompt, uuid);
+        Some(id)
     }
 
     fn probe(&mut self, folder: PathBuf) {
@@ -1187,6 +1188,10 @@ impl State {
                 continue;
             }
             let Some(line) = line else {
+                if self.shell.handoff.as_deref() == Some(id.as_str()) {
+                    self.shell.handoff = None;
+                    (self.shell.notice_ok, self.shell.notice) = (false, Some("The chat ended before its handoff summary, so no new chat was started".into()));
+                }
                 self.store.apply(&id, AgentEvent::Exited);
                 self.drivers.retain(|d| d.id != id);
                 if let Some(k) = self.restarts.iter().position(|r| *r == id) {
@@ -1247,6 +1252,9 @@ impl State {
             }
             if line["type"] == "result" {
                 self.early.retain(|e| e.0 != id);
+                if self.shell.handoff.as_deref() == Some(id.as_str()) {
+                    self.finish_handoff(&id, &line);
+                }
             }
             let source = self.store.get(&id).and_then(|a| agents::acp::provider(&a.model)).map_or("claude", |p| p.0.id);
             if turned && self.usage_asked.get(source).is_none_or(|t| t.elapsed() >= USAGE_EVERY) {
@@ -1321,6 +1329,7 @@ impl State {
             Some(Action::Remote(id)) => self.remote(&id),
             Some(Action::Chrome(id)) => self.browser(&id),
             Some(Action::Teleport(id)) => self.teleport(&id),
+            Some(Action::Handoff(id)) => self.handoff(&id),
             Some(Action::Provider(id)) => self.provider(id),
             Some(Action::SignIn(id)) => self.sign_in(id),
             Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
@@ -1499,6 +1508,35 @@ impl State {
         }
         self.scene.sync(&self.store);
         self.shell.open_aimed(&mut self.ui, id);
+    }
+
+    fn handoff(&mut self, id: &str) {
+        if self.demo {
+            self.shell.handoff = None;
+            return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo hands off nothing".into()));
+        }
+        if self.drivers.iter().any(|d| d.id == id) {
+            self.send(id, agents::handoff::PROMPT);
+        }
+        if !self.store.get(id).is_some_and(|a| a.busy()) {
+            self.shell.handoff = None;
+        }
+    }
+
+    fn finish_handoff(&mut self, id: &str, line: &Value) {
+        self.shell.handoff = None;
+        let Some(a) = self.store.get(id) else { return };
+        let (title, c) = (a.title.clone(), a.clone());
+        match agents::handoff::continuation(&title, line) {
+            Ok(text) => {
+                let config = Config { folder: Some(c.folder), model: if c.model.is_empty() { self.shell.config.model.clone() } else { c.model }, effort: c.effort.unwrap_or_else(|| self.shell.config.effort.clone()), mode: if c.mode.is_empty() { self.shell.config.mode.clone() } else { c.mode }, chrome: c.chrome.unwrap_or(self.shell.config.chrome), ..self.shell.config.clone() };
+                let Some(new) = self.launch_as(config, &text) else { return };
+                self.store.apply(&new, AgentEvent::Title(format!("Handoff: {title}").chars().take(60).collect()));
+                self.scene.sync(&self.store);
+                self.shell.open_aimed(&mut self.ui, new);
+            }
+            Err(e) => (self.shell.notice_ok, self.shell.notice) = (false, Some(e)),
+        }
     }
 
     fn ask_task(&mut self, agent: String, name: &str, task: String) {
