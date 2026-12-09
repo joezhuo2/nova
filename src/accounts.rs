@@ -17,7 +17,7 @@ pub struct Account {
 }
 
 fn dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nova").join("accounts"))
+    crate::config::dir().map(|d| d.join("accounts"))
 }
 
 fn file(name: &str) -> Option<PathBuf> {
@@ -95,7 +95,7 @@ pub fn create(kind: &str, name: &str) -> Result<(String, PathBuf), String> {
     let base = Some(clean(name)).filter(|n| !n.is_empty() && n != DEFAULT).unwrap_or_else(|| kind.to_string());
     let taken: Vec<String> = list().into_iter().map(|a| a.name.to_lowercase()).collect();
     let name = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") }).find(|n| !taken.contains(&n.to_lowercase())).unwrap_or(base);
-    let (Some(path), Some(text)) = (file(&name), template(kind, &name)) else { return Err("APPDATA is not set".into()) };
+    let (Some(path), Some(text)) = (file(&name), template(kind, &name)) else { return Err(crate::config::DIR_UNSET.into()) };
     _ = path.parent().map(std::fs::create_dir_all);
     std::fs::write(&path, text).map_err(|e| format!("Could not save the account: {e}"))?;
     Ok((name, path))

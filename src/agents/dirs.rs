@@ -20,7 +20,7 @@ pub fn request(dirs: &[PathBuf]) -> Value {
 }
 
 fn file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nova").join("dirs.json"))
+    crate::config::dir().map(|d| d.join("dirs.json"))
 }
 
 pub fn load() -> Saved {

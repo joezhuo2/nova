@@ -545,7 +545,7 @@ pub struct Note {
 pub type Notes = HashMap<String, Vec<Note>>;
 
 fn notes_file() -> Option<std::path::PathBuf> {
-    std::env::var_os("APPDATA").filter(|_| !cfg!(test)).map(|d| std::path::PathBuf::from(d).join("nova").join("comments.json"))
+    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("comments.json"))
 }
 
 pub fn parse_notes(text: &str) -> Notes {

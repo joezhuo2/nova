@@ -156,8 +156,20 @@ impl Default for Config {
     }
 }
 
+pub const DIR_UNSET: &str = if cfg!(windows) { "APPDATA is not set" } else { "HOME is not set" };
+
+pub fn dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::home_dir().map(|h| h.join("Library").join("Application Support"));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|d| d.is_absolute()).or_else(|| Some(std::env::home_dir()?.join(".config")));
+    base.map(|d| d.join("nova"))
+}
+
 pub fn config_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nova").join("config.toml"))
+    dir().map(|d| d.join("config.toml"))
 }
 
 fn parse(text: &str) -> Config {
@@ -512,11 +524,11 @@ pub fn drafts_path() -> Option<PathBuf> {
 }
 
 pub fn env_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nova").join("env.txt"))
+    dir().map(|d| d.join("env.txt"))
 }
 
 pub fn prompts_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").filter(|_| !cfg!(test)).map(|d| PathBuf::from(d).join("nova").join("prompts.json"))
+    dir().filter(|_| !cfg!(test)).map(|d| d.join("prompts.json"))
 }
 
 pub fn env_vars(text: &str) -> Vec<(String, String)> {

@@ -99,7 +99,7 @@ fn spawn(folder: &Path, out: &Arc<Mutex<Vec<Done>>>, job: impl FnOnce(Run) -> Do
 }
 
 fn sent_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").filter(|_| !cfg!(test)).map(|d| PathBuf::from(d).join("nova").join("review-sent.json"))
+    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("review-sent.json"))
 }
 
 impl Pilot {

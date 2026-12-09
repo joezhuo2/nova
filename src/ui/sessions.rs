@@ -87,7 +87,7 @@ pub fn rows<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: &[S
 }
 
 fn cards_file() -> Option<std::path::PathBuf> {
-    std::env::var_os("APPDATA").filter(|_| !cfg!(test)).map(|d| std::path::PathBuf::from(d).join("nova").join("cards.json"))
+    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("cards.json"))
 }
 
 fn load_cards() -> Value {

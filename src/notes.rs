@@ -55,7 +55,7 @@ pub fn sections(text: &str, current: Option<&str>, tag: &str) -> Vec<String> {
 }
 
 fn cache() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").filter(|_| !cfg!(test)).map(|d| PathBuf::from(d).join("nova").join("claude-changelog.md"))
+    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("claude-changelog.md"))
 }
 
 fn fresh(path: &Path, now: SystemTime) -> bool {

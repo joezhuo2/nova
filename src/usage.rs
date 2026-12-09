@@ -172,7 +172,7 @@ pub fn scan(roots: &[PathBuf], old: Vec<Transcript>, progress: &(dyn Fn(usize, u
 }
 
 pub fn cache_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").filter(|_| !cfg!(test)).map(|d| PathBuf::from(d).join("nova").join("usage-history.txt"))
+    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("usage-history.txt"))
 }
 
 pub fn render(files: &[Transcript]) -> String {

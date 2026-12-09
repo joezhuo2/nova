@@ -59,7 +59,7 @@ pub fn roots(env: &[(String, String)], folder: Option<&Path>, demo: bool) -> Opt
     // shortcut: a remote folder shows only this computer's memory, read the remote's files over ssh when someone needs them
     let project = folder.filter(|f| crate::config::folder_name(f).is_some() && crate::remote::split(f).is_none()).map(Path::to_path_buf);
     if demo {
-        let base = PathBuf::from(std::env::var_os("APPDATA").filter(|_| !cfg!(test))?).join("nova").join("demo");
+        let base = crate::config::dir().filter(|_| !cfg!(test))?.join("demo");
         let project = project.and_then(|p| Some(base.join(p.file_name()?)));
         return Some(Roots { home: base.join("memory-home").join(".claude"), project, managed: base.join("memory-managed").join("CLAUDE.md"), name: None, demo: true });
     }

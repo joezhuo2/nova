@@ -382,7 +382,7 @@ $$T_{\text{retry}} = \left\lceil \frac{1 - t}{r} \right\rceil$$
 "#;
 
 fn demo_dir() -> Option<std::path::PathBuf> {
-    Some(std::path::PathBuf::from(std::env::var_os("APPDATA").filter(|_| !cfg!(test))?).join("nova").join("demo"))
+    Some(crate::config::dir().filter(|_| !cfg!(test))?.join("demo"))
 }
 
 pub fn claude_home() -> Option<std::path::PathBuf> {

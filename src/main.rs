@@ -93,7 +93,7 @@ impl From<accesskit_winit::Event> for UserEvent {
 }
 
 fn usage_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("nova").join("usage.json"))
+    crate::config::dir().map(|d| d.join("usage.json"))
 }
 
 fn cached_usage() -> Option<agents::Usage> {

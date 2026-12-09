@@ -104,7 +104,7 @@ pub fn checks(f: &Found) -> Vec<Check> {
 }
 
 pub fn config(path: Option<&Path>) -> Result<bool, String> {
-    let path = path.ok_or("APPDATA is not set")?;
+    let path = path.ok_or(crate::config::DIR_UNSET)?;
     match std::fs::read_to_string(path) {
         Ok(text) => toml::from_str::<toml::Table>(&text).map(|_| true).map_err(|e| format!("config.toml does not parse: {}", e.message())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
