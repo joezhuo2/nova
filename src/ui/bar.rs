@@ -21,6 +21,8 @@ use winit::keyboard::NamedKey;
 
 #[path = "memory_card.rs"]
 mod memory_card;
+#[path = "skills_card.rs"]
+mod skills;
 
 type Choices = [(&'static str, &'static str)];
 const CLAUDE_MODELS: &Choices = &crate::config::CLAUDE_MODELS;
@@ -341,6 +343,7 @@ pub struct Shell {
     memory_at: f32,
     transcript_paths: Cache<String, Option<PathBuf>>,
     pub pilot: crate::pr::Pilot,
+    skills: Arc<Mutex<skills::Hub>>,
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -389,6 +392,8 @@ struct Extras {
     styles: Vec<String>,
     plugins: Vec<String>,
     agents: Vec<crate::agents::settings::Subagent>,
+    installs: Vec<crate::agents::skills::Install>,
+    skills: Vec<crate::agents::skills::Skill>,
 }
 
 #[derive(Default)]
@@ -448,11 +453,13 @@ struct Panel {
     kept: Vec<FileView>,
     memory: bool,
     editing: Option<(String, String, Rect)>,
+    skills: bool,
+    section: usize,
 }
 
 impl Panel {
     fn card(&self) -> bool {
-        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory
+        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills
     }
 }
 
@@ -992,6 +999,7 @@ impl Shell {
             memory_at: 0.0,
             transcript_paths: Cache::default(),
             pilot: crate::pr::Pilot::default(),
+            skills: Arc::default(),
         }
     }
 
@@ -1052,7 +1060,7 @@ impl Shell {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
-        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.claude && p.claude && p.folder == new.folder);
+        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.claude && p.claude && p.folder == new.folder);
         match self.panels.iter().position(same) {
             Some(i) => {
                 let top = self.panels.remove(i);
@@ -3482,7 +3490,7 @@ impl Shell {
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
         ui.text_in(MORE, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
         let tip = match tasks {
-            0 => "More: Claude settings, background tasks, connectors, setup and memory".to_string(),
+            0 => "More: Claude settings, background tasks, connectors, setup, memory, skills and plugins".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
@@ -3531,7 +3539,7 @@ impl Shell {
                 n => format!("{n} running"),
             };
             let cli = crate::setup::lock(&self.setup).hint();
-            let items = ["Claude settings	settings.json".to_string(), format!("Background tasks	{running} · {}", self.config.key("tasks")), "Connectors	MCP servers and claude.ai connectors".to_string(), format!("Setup	{cli}"), "Memory	CLAUDE.md files and auto memory".to_string()];
+            let items = ["Claude settings	settings.json".to_string(), format!("Background tasks	{running} · {}", self.config.key("tasks")), "Connectors	MCP servers and claude.ai connectors".to_string(), format!("Setup	{cli}"), "Memory	CLAUDE.md files and auto memory".to_string(), "Skills and plugins	skills, plugins, marketplaces, hooks".to_string()];
             match ui.menu(&mut menu, at, true, ui.px(160.0), &items) {
                 Some(picked) => {
                     menu.closing = true;
@@ -3542,7 +3550,8 @@ impl Shell {
                         (1, _) => self.toggle_tasks(ui),
                         (2, _) => self.toggle_connectors(ui, folder),
                         (3, _) => self.toggle_setup(ui),
-                        _ => self.toggle_memory(ui, folder, target.is_some()),
+                        (4, _) => self.toggle_memory(ui, folder, target.is_some()),
+                        _ => self.toggle_skills(ui, folder),
                     }
                 }
                 None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, at)) => menu.closing = true,
@@ -4014,18 +4023,19 @@ impl Shell {
                 ui.hint(at, &line);
                 ui.describe("statusline", Role::Label, line.clone(), at);
             }
-        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory {
+        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.skills {
             let (icon, name, body, key) = match (p.tasks, p.schedules, p.setup) {
                 _ if p.remotes => (FOLDER_ICON, "Remotes", "remotes", "remotes-title"),
                 (true, ..) => (ACTIVITY, "Background tasks", "tasks", "tasks-title"),
                 (_, true, _) => (CLOCK, "Scheduled prompts", "scheduled prompts", "schedules-title"),
                 (.., true) => (EXPORT, "Setup", "setup", "setup-title"),
                 _ if p.memory => (memory_card::NOTES, "Memory", "memory", "memory-title"),
+                _ if p.skills => (skills::PUZZLE, "Skills and plugins", "skills and plugins", "skills-title"),
                 _ => (PLUG, "Connectors", "connectors", "connectors-title"),
             };
             let place = match p.folder.as_deref().filter(|_| p.setup).and_then(crate::remote::name) {
                 Some(n) => Some(format!("{name} · {n}")),
-                None => p.folder.as_deref().filter(|_| p.connectors || p.memory).and_then(crate::config::folder_name).map(|n| format!("{name} · {n}")),
+                None => p.folder.as_deref().filter(|_| p.connectors || p.memory || p.skills).and_then(crate::config::folder_name).map(|n| format!("{name} · {n}")),
             };
             let name = place.as_deref().unwrap_or(name);
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
@@ -4041,6 +4051,8 @@ impl Shell {
             let area = Rect::new(x, row.y + head, inner_w, history - ui.px(6.0));
             if history > 1.0 && p.tasks {
                 action = self.tasks_card(ui, v, p, area);
+            } else if history > 1.0 && p.skills {
+                self.skills_card(ui, p, area, focused);
             } else if history > 1.0 && p.connectors {
                 self.connectors_card(ui, p, area, focused);
             } else if history > 1.0 && p.setup {
@@ -4092,7 +4104,7 @@ impl Shell {
                 p.expanded = !p.expanded;
             }
             if history > 1.0 {
-                self.claude_card(ui, p, Rect::new(x - ui.px(6.0), row.y + head, inner_w + ui.px(12.0), history), focused);
+                self.claude_card(ui, p, Rect::new(x - ui.px(6.0), row.y + head, inner_w + ui.px(12.0), history), focused, None);
             }
             if focused && ui.key(NamedKey::Escape) {
                 (p.closing, self.open) = (true, false);
@@ -5280,7 +5292,7 @@ impl Shell {
         });
     }
 
-    fn claude_card(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) {
+    fn claude_card(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool, only: Option<usize>) {
         use crate::agents::settings::{self as cs, LEVELS, SCOPES};
         #[derive(Clone, Copy, PartialEq)]
         enum Line {
@@ -5291,6 +5303,7 @@ impl Shell {
             Field(usize, usize),
             Found(usize),
             Add(usize),
+            All,
             Open,
         }
         const HEADS: [&str; 7] = ["Allow", "Ask first", "Deny", "Environment", "Hooks", "Plugins", "Subagents"];
@@ -5316,11 +5329,16 @@ impl Shell {
         let (size, small, row, inset, tab_h) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0), ui.px(32.0));
         let levels = if p.folder.is_some() { LEVELS.len() } else { 1 };
         self.refresh_accounts(ui);
-        let user = self.config_dir.clone();
+        let user = if only.is_some() { self.skills_root() } else { self.config_dir.clone() };
         let Some(paths) = (0..levels).map(|l| cs::path(l, p.folder.as_deref(), user.as_deref())).collect::<Option<Vec<_>>>() else { return };
         p.tab = p.tab.min(paths.len() - 1);
         let tips: Vec<String> = paths.iter().zip(LEVELS).map(|(path, name)| format!("{name}: {}", path.display())).collect();
-        let step = focused.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.tab, s, paths.len()));
+        let arrows = |ui: &mut Ui| Some(ui.key(NamedKey::ArrowRight) as isize - ui.key(NamedKey::ArrowLeft) as isize).filter(|s| *s != 0);
+        let step = match only {
+            Some(_) => (focused && p.adding.is_none()).then(|| arrows(ui)).flatten(),
+            None => focused.then(|| self.tab_step(ui)).flatten(),
+        };
+        let step = step.map(|s| cycle(p.tab, s, paths.len()));
         if let Some(i) = pills(ui, &LEVELS[..paths.len()], p.tab, p.tab_pos, view, "claude-level", &tips).or(step) {
             (p.tab, p.row, p.adding, p.scroll, p.sub) = (i, None, None, Scroll::default(), None);
         }
@@ -5333,7 +5351,7 @@ impl Shell {
         if p.extras.as_ref().is_none_or(|e| e.0 != path || ((ui.time - e.1 > 2.0 || e.1 < self.ran_at) && !demo)) {
             let (folder, user) = (p.folder.as_deref(), user.as_deref());
             let agents = agents_dir.as_ref().map_or(Vec::new(), |d| cs::subagents(d));
-            let extras = Extras { styles: cs::output_styles(folder, user), plugins: cs::plugins(user), agents };
+            let extras = Extras { styles: cs::output_styles(folder, user), plugins: cs::plugins(user), agents, installs: crate::agents::skills::installed(user), skills: Vec::new() };
             p.extras = Some((path.clone(), ui.time, extras));
         }
         let ex = p.extras.as_ref().map(|e| e.2.clone()).unwrap_or_default();
@@ -5370,9 +5388,11 @@ impl Shell {
             lines.push(Line::Error);
         }
         if doc.is_some() {
-            lines.extend((0..choices.len()).map(Line::Choice));
-            for (k, items) in lists.iter().enumerate().filter(|(k, _)| *k != 6 || agents_dir.is_some()) {
-                lines.push(Line::Head(k));
+            lines.extend((0..choices.len()).filter(|_| only.is_none()).map(Line::Choice));
+            for (k, items) in lists.iter().enumerate().filter(|(k, _)| (*k != 6 || agents_dir.is_some()) && only.map_or(*k != 4 && *k != 5, |o| o == *k)) {
+                if only.is_none() {
+                    lines.push(Line::Head(k));
+                }
                 for j in 0..items.len() {
                     lines.push(Line::Item(k, j));
                     if k == 6 && p.sub.as_deref() == Some(ex.agents[j].name.as_str()) {
@@ -5382,6 +5402,9 @@ impl Shell {
                 lines.push(Line::Add(k));
                 if k == 5 && p.adding == Some(5) {
                     lines.extend(if catalog.is_none() { vec![Line::Found(LOADING)] } else { (0..found.len()).map(Line::Found).collect() });
+                }
+                if k == 5 && !ex.installs.is_empty() {
+                    lines.push(Line::All);
                 }
             }
         }
@@ -5538,7 +5561,9 @@ impl Shell {
                         _ => (CROSS, Font::Icon),
                     };
                     let mw = ui.measure(mark, small, mark_font);
-                    let fitted = ui.fit(&text, size, font, label.w - mw - ui.px(12.0));
+                    let (room, over) = if k == 5 { self.plugin_chips(ui, entry, &ex.installs, Rect { w: label.w - mw - ui.px(10.0), ..label }, r, view, p.folder.clone()) } else { (label.w - mw - ui.px(12.0), false) };
+                    let picked = picked && !over;
+                    let fitted = ui.fit(&text, size, font, room);
                     let tip = match k {
                         5 => "Click to turn it on, off or back to not set in this scope",
                         6 => "Click to edit",
@@ -5652,6 +5677,7 @@ impl Shell {
                         }
                     }
                 }
+                Line::All => self.update_all_row(ui, &ex.installs, (label, shown, view), picked, p.folder.clone()),
                 Line::Open => {
                     ui.text_in("Open the file…", label, size, TEXT, Font::Text, Some(view));
                     ui.hint(shown, &format!("Other keys stay as they are. {}", path.display()));
@@ -7012,12 +7038,10 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        press(&mut ui, &mut shell, "Add a hook");
-        frame(&mut ui, &mut shell, vec![Key::Text("Stop = say done".into())]);
-        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         shell.panels.last_mut().unwrap().scroll.target = 9999.0;
         (0..150).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(!ui.access.iter().any(|n| n.label.contains("MCP")), "MCP servers moved to the Connectors card");
+        assert!(!ui.access.iter().any(|n| n.label == "Add a hook" || n.label == "Install a plugin" || n.label == "Hooks" || n.label == "Plugins"), "hooks and plugins moved to the Skills and plugins card");
         press(&mut ui, &mut shell, "Add a subagent");
         frame(&mut ui, &mut shell, vec![Key::Text("reviewer: reviews a diff".into())]);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
@@ -7026,8 +7050,55 @@ mod tests {
         let (saved, made) = (read(), std::fs::read_to_string(dir.join(".claude").join("agents").join("reviewer.md")));
         _ = std::fs::remove_dir_all(&dir);
         assert_eq!(saved["sandbox"], serde_json::json!({"enabled": true}), "a switch is saved as a JSON boolean");
-        assert_eq!(saved["hooks"], serde_json::json!({"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}));
         assert!(made.is_ok_and(|text| text.contains("description: reviews a diff")) && fields, "a new subagent is written and opens for editing");
+    }
+
+    #[test]
+    fn skills_and_plugins_opens_from_the_more_menu_creates_and_deletes_a_skill_lists_plugins_and_edits_hooks() {
+        let home = std::env::temp_dir().join(format!("nova-skills-home-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("skills").join("old")).unwrap();
+        std::fs::create_dir_all(home.join("plugins")).unwrap();
+        std::fs::write(home.join("skills").join("old").join("SKILL.md"), "---\nname: old\ndescription: An old skill\n---\n").unwrap();
+        std::fs::write(home.join("plugins").join("installed_plugins.json"), r#"{"version": 2, "plugins": {"hello@m": [{"scope": "user", "installPath": "C:\\nowhere"}]}}"#).unwrap();
+        std::fs::write(home.join("settings.json"), r#"{"enabledPlugins": {"hello@m": true}}"#).unwrap();
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        let on = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:5:Skills and plugins");
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().skills && on(&ui, "skill:user:old"), "the menu item opens the card with the user's skills");
+        click(&mut ui, &mut shell, "skill-create");
+        frame(&mut ui, &mut shell, vec![Key::Text("notes: Takes notes".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        let made = home.join("skills").join("notes").join("SKILL.md");
+        assert!(made.is_file() && shell.top().file.as_ref().is_some_and(|f| f.path == made), "a new skill is written and opens to edit");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "file-close");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "skill-delete:notes");
+        assert!(made.is_file(), "the first click only asks");
+        click(&mut ui, &mut shell, "skill-delete:notes");
+        assert!(!home.join("skills").join("notes").exists() && home.join("skills").join("old").exists());
+        click(&mut ui, &mut shell, "skills-section:Plugins");
+        settle(&mut ui, &mut shell);
+        assert!(on(&ui, "plugin-update:hello@m") && on(&ui, "plugin-uninstall:hello@m") && on(&ui, "plugins-update-all"));
+        click(&mut ui, &mut shell, "skills-section:Hooks");
+        settle(&mut ui, &mut shell);
+        let r = ui.access.iter().find(|n| n.label == "Add a hook").map(|n| n.rect).expect("the hooks editor is in this card");
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+        frame(&mut ui, &mut shell, Vec::new());
+        ui.input.pressed = false;
+        frame(&mut ui, &mut shell, vec![Key::Text("Stop = say done".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(home.join("settings.json")).unwrap()).unwrap();
+        _ = std::fs::remove_dir_all(&home);
+        assert_eq!(saved["hooks"], serde_json::json!({"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}));
+        assert_eq!(saved["enabledPlugins"]["hello@m"], true, "other keys are kept");
     }
 
     #[test]

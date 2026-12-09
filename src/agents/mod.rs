@@ -8,6 +8,7 @@ pub mod export;
 pub mod git;
 pub mod parse;
 pub mod settings;
+pub mod skills;
 pub mod slash;
 pub mod statusline;
 pub mod watch;

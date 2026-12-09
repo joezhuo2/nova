@@ -20,7 +20,7 @@ pub struct Subagent {
     pub path: PathBuf,
 }
 
-fn root(user: Option<&Path>) -> Option<PathBuf> {
+pub fn root(user: Option<&Path>) -> Option<PathBuf> {
     user.map(Path::to_path_buf).or_else(|| Some(std::env::home_dir()?.join(".claude")))
 }
 
@@ -213,7 +213,7 @@ pub fn agents_dir(level: usize, folder: Option<&Path>, user: Option<&Path>) -> O
     }
 }
 
-fn front(text: &str) -> Option<(&str, &str)> {
+pub fn front(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim_start_matches('\u{feff}').strip_prefix("---")?;
     let end = rest.find("\n---")?;
     Some((&rest[..end], rest[end + 4..].trim_start_matches(['\r', '\n'])))

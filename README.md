@@ -327,9 +327,7 @@ Get the latest installer from
 - The bar's `⋯` menu opens **Claude settings**, which edits
   `settings.json` at user, project and local level: model, effort, permission
   mode, output style, the command sandbox, allow, ask and deny rules,
-  environment variables and hooks. It also searches the marketplaces to
-  install plugins and switches them on or off, and creates and edits
-  subagents.
+  and environment variables. It also creates and edits subagents.
 - **Connectors**, also in the bar's `⋯` menu, lists every MCP server and
   claude.ai connector the `claude` CLI knows for the open chat's folder, each
   as connected, needs sign-in, failed or off. Switch one on or off for that
@@ -362,6 +360,26 @@ Get the latest installer from
   have **New file**. Rules and notes can be deleted (click twice; the file
   goes to the Recycle Bin); `CLAUDE.md` files cannot. `/memory` opens the
   card with the chat's `CLAUDE.md` selected.
+- **Skills and plugins**, also in the bar's `⋯` menu, has four tabs.
+  **Skills** lists your skills (`~/.claude/skills`), the project's
+  (`.claude/skills` in the bar's folder) and, read-only, the ones installed
+  plugins bring, each with the name and description from its `SKILL.md`; a
+  broken one says what is wrong. Click a skill to list its files and edit any
+  of them in the card (`Ctrl+S` saves). **Create a skill** takes
+  `name: what it does and when to use it` (lowercase letters, digits and
+  hyphens), writes `<name>/SKILL.md` with a starter body in the scope its chip
+  shows (User or Project) and opens it. **Delete this skill** asks once more,
+  then moves the whole folder to the Recycle Bin. **Plugins** switches each
+  plugin on, off or back to not set at user, project or local level, searches
+  the marketplaces to install one, and has **Update** and **Uninstall** (asks
+  once more) on each installed plugin and **Update all plugins**; they run
+  `claude plugin` hidden and show progress and errors on the row.
+  **Marketplaces** lists each marketplace with its source and plugin count,
+  with **Update** and remove (asks once more); click one to browse its plugins
+  and install them. **Add a marketplace** takes a GitHub `owner/repo`, a git or
+  https URL, or a folder path. **Hooks** edits the hooks in user, project and
+  local `settings.json` (`Event Matcher = command`). New chats pick up the
+  changes. A remote folder shows only this computer's skills and plugins.
 
 ### Usage and tray
 

@@ -234,3 +234,45 @@ pub fn servers() -> Vec<super::settings::Server> {
         row("billing", "https://billing.example.com/mcp", "failed: HTTP 404", "local"),
     ]
 }
+
+fn seed(base: std::path::PathBuf, files: &[(&str, &str)]) -> Option<std::path::PathBuf> {
+    let fresh = !base.exists();
+    for (rel, text) in files.iter().filter(|_| fresh) {
+        let path = base.join(rel);
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::write(&path, text.replace("{base}", &base.to_string_lossy().replace('\\', "\\\\"))).ok()?;
+    }
+    Some(base)
+}
+
+fn demo_dir() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("APPDATA").filter(|_| !cfg!(test))?).join("nova").join("demo"))
+}
+
+pub fn claude_home() -> Option<std::path::PathBuf> {
+    seed(demo_dir()?.join("claude"), &[
+        ("skills/code-review/SKILL.md", "---\nname: code-review\ndescription: Reviews the current diff for bugs and missing tests before a commit\n---\n\n# Code review\n\n1. Read `git diff`.\n2. List each bug with its file and line.\n3. See [checklist.md](checklist.md).\n"),
+        ("skills/code-review/checklist.md", "# Checklist\n\n- Errors handled\n- Tests added\n"),
+        ("skills/release-notes/SKILL.md", "---\nname: release-notes\ndescription: Writes release notes from the git log since the last tag\n---\n\nRead `git log $(git describe --tags --abbrev=0)..HEAD`.\n"),
+        ("skills/old-notes/notes.txt", "a folder with no SKILL.md\n"),
+        ("plugins/installed_plugins.json", r#"{"version": 2, "plugins": {"superpowers@claude-plugins-official": [{"scope": "user", "installPath": "{base}\\plugins\\cache\\superpowers", "version": "5.0.1"}], "pr-review-toolkit@claude-code-plugins": [{"scope": "user", "installPath": "{base}\\plugins\\cache\\pr-review", "version": "1.2.0"}]}}"#),
+        ("plugins/cache/superpowers/skills/brainstorming/SKILL.md", "---\nname: brainstorming\ndescription: Turns a rough idea into a design before any code\n---\n"),
+        ("plugins/cache/superpowers/skills/systematic-debugging/SKILL.md", "---\nname: systematic-debugging\ndescription: Finds the root cause of a bug before fixing it\n---\n"),
+        ("settings.json", r#"{"enabledPlugins": {"superpowers@claude-plugins-official": true, "pr-review-toolkit@claude-code-plugins": false}, "hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "cargo fmt"}]}], "Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}"#),
+    ])
+}
+
+pub fn project_home(folder: &std::path::Path) -> Option<std::path::PathBuf> {
+    seed(demo_dir()?.join(folder.file_name()?), &[
+        (".claude/skills/api-conventions/SKILL.md", "---\nname: api-conventions\ndescription: How this repo names routes, errors and status codes\n---\n\nRoutes are kebab-case.\n"),
+        (".claude/settings.json", r#"{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "npm run lint"}]}]}}"#),
+    ])
+}
+
+pub fn markets() -> Vec<super::skills::Market> {
+    let plugins = |all: &[(&str, &str)]| all.iter().map(|(n, d)| (n.to_string(), d.to_string())).collect();
+    vec![
+        super::skills::Market { name: "claude-plugins-official".into(), source: "anthropics/claude-plugins-official".into(), plugins: plugins(&[("superpowers", "Core skills: TDD, debugging and planning"), ("frontend-design", "Distinctive, production-grade interfaces"), ("commit-commands", "Commit, push and open a pull request")]) },
+        super::skills::Market { name: "claude-code-plugins".into(), source: "anthropics/claude-code".into(), plugins: plugins(&[("pr-review-toolkit", "Review agents for comments, tests and types"), ("hookify", "Turns a conversation into hooks")]) },
+    ]
+}
