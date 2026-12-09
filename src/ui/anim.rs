@@ -12,8 +12,12 @@ const CHECK: &str = "\u{E73E}";
 const MOTES: usize = 60;
 const MOTE_LIFE: f32 = 1.0;
 
-const COUNT: f32 = 1.0;
-const COUNT_EASE: [f32; 4] = [0.33, 1.0, 0.68, 1.0];
+// the crystal-design animated number: 600 ms, ease-out cubic
+const COUNT: f32 = 0.6;
+
+fn count_ease(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
 
 pub(super) struct Count {
     from: f64,
@@ -82,12 +86,12 @@ impl Ui {
             self.counts.insert(key.to_string(), Count { from: to, to, t: 1.0, used: true });
         }
         let Some(c) = self.counts.get_mut(key) else { return to };
-        let at = c.from + (c.to - c.from) * bezier(COUNT_EASE, c.t) as f64;
+        let at = c.from + (c.to - c.from) * count_ease(c.t) as f64;
         if c.to != to {
             *c = Count { from: at, to, t: 0.0, used: true };
         }
         (c.t, c.used) = ((c.t + step).min(1.0), true);
-        if c.t >= 1.0 { c.to } else { c.from + (c.to - c.from) * bezier(COUNT_EASE, c.t) as f64 }
+        if c.t >= 1.0 { c.to } else { c.from + (c.to - c.from) * count_ease(c.t) as f64 }
     }
 
     pub fn counting(&self) -> bool {

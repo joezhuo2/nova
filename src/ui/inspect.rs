@@ -396,8 +396,9 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
     let (title, size, small, pad) = (ui.px(15.0), ui.px(13.0), ui.px(12.0), ui.px(12.0));
     let folder = crate::config::folder_name(&a.folder).unwrap_or("none".into());
     let effort = a.effort.as_deref().map_or(String::new(), |e| format!(" · {}", effort_label(e)));
-    let (tone, pct) = (status_color(a.status), a.context_pct());
-    let state = vec![(format!("{} ·", a.status.label()), tone), (format!("{pct:.0}% context"), context_color(pct, tone)), (format!("· {} tokens · {}", count(a.tokens), duration(a.duration_ms)), tone)];
+    let (tone, pct) = (status_color(a.status), ui.count(&format!("card:{}:ctx", a.id), a.context_pct() as f64) as f32);
+    let tokens = ui.count(&format!("card:{}:tokens", a.id), a.tokens as f64).round() as u64;
+    let state = vec![(format!("{} ·", a.status.label()), tone), (format!("{pct:.0}% context"), context_color(pct, tone)), (format!("· {} tokens · {}", count(tokens), duration(a.duration_ms)), tone)];
     let mut rows = vec![
         (short(&a.title, 60), TEXT),
         (format!("{}{effort} · {folder}", model_label(&a.model)), DIM),

@@ -3800,6 +3800,16 @@ impl Shell {
 
     fn bar(&mut self, ui: &mut Ui, (usage, limits): (Option<Usage>, &BTreeMap<String, Limits>), now: u64, target: Option<&Agent>, signed_out: bool, tasks: usize) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(40.0), ui.px(10.0), ui.px(4.0));
+        let usage = usage.map(|mut u| {
+            (u.five_hour.used, u.seven_day.used) = (ui.count("ring:5h", u.five_hour.used), ui.count("ring:7d", u.seven_day.used));
+            u.fable = u.fable.map(|f| Window { used: ui.count("ring:fable", f.used), ..f });
+            u
+        });
+        let mut limits = limits.clone();
+        for (id, windows) in limits.iter_mut() {
+            windows.iter_mut().for_each(|w| w.1.used = ui.count(&format!("ring:{id}:{}", w.0), w.1.used));
+        }
+        let limits = &limits;
         let sets = ring_sets(&self.config.providers, usage, limits, now);
         let cycle = self.config.usage_rings == "cycle" && sets.len() > 1;
         let shown = sets.iter().position(|s| s.0 == self.config.rings_shown).unwrap_or(0);

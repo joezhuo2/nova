@@ -128,20 +128,24 @@ impl Card {
             }
         }
 
-        let totals = match scanning {
-            Some((done, total)) if waiting && total > 0 => format!("Reading transcripts: {} of {} files…", exact(done as u64), exact(total as u64)),
+        let roll = |ui: &mut Ui, key: &str, n: u64| ui.count(&format!("usage:{key}"), n as f64).round() as u64;
+        let said = |[sessions, messages, tokens, read, done]: [u64; 5]| match scanning {
+            Some((_, total)) if waiting && total > 0 => format!("Reading transcripts: {} of {} files…", exact(done), exact(total as u64)),
             Some(_) if waiting => "Looking for transcripts…".to_string(),
             _ if waiting => "No token use found in Claude Code's transcripts yet".to_string(),
-            _ => format!("{} · {} · {} tokens · {} cache reads{}", plural(s.sessions, "session"), plural(s.messages, "message"), count(s.tokens.counted()), count(s.tokens.read), if scanning.is_some() { " · updating…" } else { "" }),
+            _ => format!("{} · {} · {} tokens · {} cache reads{}", plural(sessions as usize, "session"), plural(messages as usize, "message"), count(tokens), count(read), if scanning.is_some() { " · updating…" } else { "" }),
         };
+        let goal = [s.sessions as u64, s.messages as u64, s.tokens.counted(), s.tokens.read, scanning.map_or(0, |d| d.0 as u64)];
+        let now_at = [roll(ui, "sessions", goal[0]), roll(ui, "messages", goal[1]), roll(ui, "tokens", goal[2]), roll(ui, "read", goal[3]), roll(ui, "done", goal[4])];
+        let (totals, spoken) = (said(now_at), said(goal));
         let at = Rect::new(view.x + ui.px(8.0), y, view.w - ui.px(16.0), line);
         y += line;
         let lead = if scanning.is_some() { ui.row_orb(at, Some(view)) } else { 0.0 };
         let fitted = ui.fit(&totals, size, Font::Text, at.w - lead);
         ui.text_in(&fitted, Rect { x: at.x + lead, ..at }, size, if waiting { DIM } else { TEXT }, Font::Text, Some(view));
-        ui.describe("usage-totals", Role::Label, totals.clone(), at.intersect(&view));
+        ui.describe("usage-totals", Role::Label, spoken.clone(), at.intersect(&view));
         if fitted != totals {
-            ui.hint(at.intersect(&view), &totals);
+            ui.hint(at.intersect(&view), &spoken);
         }
         if waiting {
             ui.scroll_cue(scroll.pos, scroll.content, view);
@@ -280,8 +284,10 @@ impl Card {
                     ui.fill(Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, ui.px(3.0), [0.67, 0.82, 1.0, 0.75]);
                 }
             }
-            right(ui, &p.sessions.to_string(), sessions_r, r, DIM);
-            right(ui, &count(p.tokens.counted()), tokens_r, r, TEXT);
+            let place = if p.path.is_empty() { &p.name } else { &p.path };
+            let (sessions, tokens) = (roll(ui, &format!("{place}:sessions"), p.sessions as u64), roll(ui, &format!("{place}:tokens"), p.tokens.counted()));
+            right(ui, &sessions.to_string(), sessions_r, r, DIM);
+            right(ui, &count(tokens), tokens_r, r, TEXT);
             let place = if p.path.is_empty() { p.name.clone() } else { p.path.clone() };
             ui.hint(shown, &format!("{place}\nSessions\t{}\nTokens\t{} ({:.0}%)\n{}", exact(p.sessions as u64), exact(p.tokens.counted()), share * 100.0, split(&p.tokens)));
             ui.describe(format!("usage-project:{i}"), Role::Label, format!("{}: {}, {} tokens, {:.0}% of the total", p.name, plural(p.sessions, "session"), count(p.tokens.counted()), share * 100.0), shown);
