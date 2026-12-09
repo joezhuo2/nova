@@ -97,6 +97,7 @@ const REFS_EVERY: Duration = Duration::from_secs(30);
 const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
+#[cfg(windows)]
 const TOGGLES: [(&str, TrayEvent); 10] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
@@ -107,6 +108,19 @@ const TOGGLES: [(&str, TrayEvent); 10] = [
     ("Cursor trail", TrayEvent::CursorTrail),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Launch at login", TrayEvent::Login),
+    ("Vim keys in the message box", TrayEvent::VimKeys),
+];
+// no Launch at login: it starts Nova in the tray, which only Windows has
+#[cfg(unix)]
+const TOGGLES: [(&str, TrayEvent); 9] = [
+    ("Reduce motion", TrayEvent::ReduceMotion),
+    ("Frame rate", TrayEvent::FrameRate),
+    ("Notifications", TrayEvent::Notifications),
+    ("Alert sound", TrayEvent::AlertSound),
+    ("Hover tooltips", TrayEvent::HoverTips),
+    ("Empty scene hint", TrayEvent::EmptyHint),
+    ("Cursor trail", TrayEvent::CursorTrail),
+    ("Auto update", TrayEvent::AutoUpdate),
     ("Vim keys in the message box", TrayEvent::VimKeys),
 ];
 const LAUNCH: [(&str, &str); 11] = [
@@ -2588,7 +2602,7 @@ impl Shell {
             self.clis = (ui.time, PROVIDERS.each_ref().map(|p| crate::agents::acp::find(p.cmd).is_some()));
         }
         if ui.time - self.signed.0 > RECHECK_SECS * 4.0 && self.repos.demo.is_none() && !cfg!(test) {
-            let (out, installed, home) = (self.signed.1.clone(), self.clis.1, std::env::var_os("USERPROFILE").map(PathBuf::from));
+            let (out, installed, home) = (self.signed.1.clone(), self.clis.1, std::env::home_dir());
             self.signed.0 = ui.time;
             std::thread::spawn(move || *out.lock().unwrap() = std::array::from_fn(|k| installed[k] && home.as_deref().is_some_and(|h| crate::agents::acp::signed_in(&PROVIDERS[k], h))));
         }
@@ -4080,7 +4094,7 @@ impl Shell {
 
     fn chrome(&mut self, ui: &mut Ui, maximized: bool) -> Option<Action> {
         let (w, h, size) = (ui.px(46.0), ui.px(super::CAPTION), ui.px(10.0));
-        let controls = [(MINIMIZE, "Minimise"), (if maximized { RESTORE } else { MAXIMIZE }, if maximized { "Restore" } else { "Maximise" }), (CLOSE, "Close to tray")];
+        let controls = [(MINIMIZE, "Minimise"), (if maximized { RESTORE } else { MAXIMIZE }, if maximized { "Restore" } else { "Maximise" }), (CLOSE, if cfg!(windows) { "Close to tray" } else { "Close" })];
         let mut action = None;
         for (i, (icon, name)) in controls.into_iter().enumerate() {
             let r = Rect::new(ui.size.x - w * (3 - i) as f32, 0.0, w, h);
