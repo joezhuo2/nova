@@ -162,6 +162,30 @@ pub fn note(title: &str, text: &str) -> Toast {
     Toast { tag: "note", group: "nova".into(), lines: vec![title.into(), text.into()], launch: uri(&Act::Show), answer: None }
 }
 
+// "22-7" or "22:30-07:00" as minutes of the day
+pub fn hours(text: &str) -> Option<(u32, u32)> {
+    let minute = |t: &str| {
+        let (h, m) = t.trim().split_once(':').unwrap_or((t.trim(), "0"));
+        let (h, m) = (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
+        (h < 24 && m < 60).then_some(h * 60 + m)
+    };
+    let (from, to) = text.split_once(['-', '\u{2013}'])?;
+    Some((minute(from)?, minute(to)?)).filter(|(from, to)| from != to)
+}
+
+pub fn within((from, to): (u32, u32), minute: u32) -> bool {
+    if from < to { (from..to).contains(&minute) } else { minute >= from || minute < to }
+}
+
+// what was held while quiet, as one notification; a single one arrives as itself, buttons included
+pub fn digest(mut held: Vec<Toast>) -> Toast {
+    if held.len() == 1 {
+        return held.remove(0);
+    }
+    let said: Vec<String> = held.iter().map(|t| t.lines.iter().take(2).map(String::as_str).collect::<Vec<_>>().join(": ")).collect();
+    note(&format!("{} notifications while quiet", held.len()), &crate::ui::inspect::short(&said.join(" \u{B7} "), 240))
+}
+
 pub fn xml(t: &Toast, silent: bool) -> String {
     let texts: String = t.lines.iter().map(|l| format!("<text>{}</text>", escape(l))).collect();
     let button = |label: &str, allow: bool, (chat, request): &(String, String)| {
@@ -331,6 +355,26 @@ mod registry {
 mod tests {
     use super::*;
     use crate::agents::{AgentEvent as E, Message, Permission, Source, Status};
+
+    #[test]
+    fn quiet_hours_read_plain_or_clock_times_and_wrap_past_midnight() {
+        assert_eq!((hours("22-7"), hours(" 22:30 - 07:00 "), hours("9\u{2013}17")), (Some((1320, 420)), Some((1350, 420)), Some((540, 1020))));
+        assert_eq!([hours(""), hours("22"), hours("24-7"), hours("22:60-7"), hours("7-7"), hours("a-b")], [None; 6]);
+        let night = hours("22-7").unwrap();
+        assert!(within(night, 1320) && within(night, 1439) && within(night, 0) && within(night, 419));
+        assert!(!within(night, 420) && !within(night, 720) && !within(night, 1319));
+        assert!(within((540, 1020), 540) && !within((540, 1020), 1020) && !within((540, 1020), 60));
+    }
+
+    #[test]
+    fn held_notifications_arrive_as_one_and_a_single_one_as_itself() {
+        let one = Toast { tag: "permission", group: "c1".into(), lines: vec!["Fix CI".into(), "Needs permission for Bash".into(), "cargo test".into()], launch: uri(&Act::Open("c1".into())), answer: Some(("c1".into(), "r1".into())) };
+        let two = note("Update found", "Nova v9 is ready.");
+        let d = digest(vec![Toast { lines: one.lines.clone(), group: "c1".into(), launch: one.launch.clone(), answer: one.answer.clone(), tag: "permission" }, two]);
+        assert_eq!((d.tag, d.group.as_str(), d.launch.as_str(), &d.answer), ("note", "nova", "nova-toast:show", &None));
+        assert_eq!(d.lines, ["2 notifications while quiet", "Fix CI: Needs permission for Bash \u{B7} Update found: Nova v9 is ready."]);
+        assert_eq!(digest(vec![Toast { lines: one.lines.clone(), group: "c1".into(), launch: one.launch.clone(), answer: one.answer.clone(), tag: "permission" }]), one);
+    }
 
     fn chat(store: &mut Store, id: &str, title: &str) {
         store.apply(id, E::Init { source: Source::Spawned, folder: "C:\\w".into(), model: String::new(), mode: String::new() });

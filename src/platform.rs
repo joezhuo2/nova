@@ -29,6 +29,9 @@ pub enum TrayEvent {
     VimKeys,
     KeepAwake,
     #[cfg_attr(unix, allow(dead_code))]
+    QuietFullscreen,
+    QuietHours,
+    #[cfg_attr(unix, allow(dead_code))]
     Login,
     Checked { manual: bool, ok: bool },
     Downloaded(bool),

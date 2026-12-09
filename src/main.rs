@@ -229,6 +229,8 @@ struct State {
     focused: bool,
     toasted: HashSet<String>,
     awake: bool,
+    held: Vec<toast::Toast>,
+    quiet_at: Instant,
     toast_open: Option<(String, Instant, Option<&'static str>)>,
     normal: Option<[i32; 4]>,
     edge: Option<ResizeDirection>,
@@ -687,21 +689,25 @@ impl State {
         }
         for chat in answered.into_iter().filter(|c| self.toasted.contains(*c)) {
             toast::remove("permission", chat);
+            self.held.retain(|t| t.tag != "permission" || t.group != chat);
         }
         if let Some(chat) = self.shell.showing().filter(|_| self.focused && !self.hidden).map(|id| root_of(&self.store, id)) {
             if self.toasted.remove(chat) {
                 toast::clear(chat);
+                self.held.retain(|t| t.group != chat);
             }
         }
         let (c, now) = (&self.shell.config, SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
-        let mut flash = false;
+        let (mut flash, mut ready) = (false, Vec::new());
         for (id, kind) in fired {
             let wanted = if kind == Alert::Permission { c.alert_permission } else { c.alert_finished };
             let Some(a) = self.store.get(&id).filter(|_| wanted && !(self.focused && !self.hidden)) else { continue };
             let chat = root_of(&self.store, &id);
-            self.toast(&toast::for_agent(&self.store, a, kind, chat, self.drivers.iter().any(|d| d.id == chat), now));
+            ready.push(toast::for_agent(&self.store, a, kind, chat, self.drivers.iter().any(|d| d.id == chat), now));
             self.toasted.insert(chat.to_string());
-            flash = true;
+        }
+        for t in ready {
+            flash |= self.notify(t);
         }
         if flash {
             platform::flash(platform::hwnd(&self.window));
@@ -710,6 +716,37 @@ impl State {
         if awake != self.awake {
             self.awake = awake;
             platform::keep_awake(awake);
+        }
+        self.release();
+    }
+
+    fn quiet(&self) -> bool {
+        let c = &self.shell.config;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) + platform::utc_offset();
+        let minute = (now.rem_euclid(86_400) / 60) as u32;
+        toast::hours(&c.quiet_hours).is_some_and(|h| toast::within(h, minute)) || (c.quiet_fullscreen && platform::fullscreen())
+    }
+
+    // shows the notification now, or holds it for the digest while quiet; true when it was shown
+    fn notify(&mut self, t: toast::Toast) -> bool {
+        if self.quiet() {
+            self.held.retain(|h| h.tag != t.tag || h.group != t.group);
+            self.held.push(t);
+            return false;
+        }
+        self.toast(&t);
+        true
+    }
+
+    fn release(&mut self) {
+        if self.held.is_empty() || self.quiet_at.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.quiet_at = Instant::now();
+        if !self.quiet() {
+            let held = std::mem::take(&mut self.held);
+            self.toast(&toast::digest(held));
+            platform::flash(platform::hwnd(&self.window));
         }
     }
 
@@ -869,7 +906,8 @@ impl State {
                 };
                 match note {
                     Some((title, text)) if manual && self.focused => self.shell.notice = Some(format!("{title}. {text}")),
-                    Some((title, text)) => self.toast(&toast::note(title, &text)),
+                    Some((title, text)) if manual => self.toast(&toast::note(title, &text)),
+                    Some((title, text)) => _ = self.notify(toast::note(title, &text)),
                     None => {}
                 }
             }
@@ -881,9 +919,9 @@ impl State {
                 }
                 Err(e) => self.shell.notice = Some(format!("Could not start the update: {e}")),
             },
-            TrayEvent::Downloaded(true) | TrayEvent::FrameRate => {}
+            TrayEvent::Downloaded(true) | TrayEvent::FrameRate | TrayEvent::QuietHours => {}
             TrayEvent::Downloaded(false) => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
@@ -891,6 +929,7 @@ impl State {
                     TrayEvent::HoverTips => c.hover_tips ^= true,
                     TrayEvent::VimKeys => c.vim ^= true,
                     TrayEvent::KeepAwake => c.keep_awake ^= true,
+                    TrayEvent::QuietFullscreen => c.quiet_fullscreen ^= true,
                     TrayEvent::EmptyHint => c.empty_hint ^= true,
                     TrayEvent::CursorTrail => c.cursor_trail ^= true,
                     TrayEvent::Notifications => (c.alert_permission, c.alert_finished) = [!(c.alert_permission || c.alert_finished); 2].into(),
@@ -2127,6 +2166,8 @@ impl ApplicationHandler<UserEvent> for App {
             focused: true,
             toasted: HashSet::new(),
             awake: false,
+            held: Vec::new(),
+            quiet_at: Instant::now(),
             toast_open: None,
             normal,
             edge: None,
@@ -2280,7 +2321,8 @@ impl ApplicationHandler<UserEvent> for App {
         if s.hidden {
             // no frames are drawn while hidden, so wake for the next schedule
             s.run_schedules(true);
-            el.set_control_flow(if s.shell.config.schedules.is_empty() { ControlFlow::Wait } else { ControlFlow::WaitUntil(Instant::now() + HIDDEN_CHECK) });
+            s.release();
+            el.set_control_flow(if s.shell.config.schedules.is_empty() && s.held.is_empty() { ControlFlow::Wait } else { ControlFlow::WaitUntil(Instant::now() + HIDDEN_CHECK) });
             return;
         }
         let now = Instant::now();

@@ -73,6 +73,8 @@ pub struct Config {
     pub empty_hint: bool,
     pub cursor_trail: bool,
     pub keep_awake: bool,
+    pub quiet_fullscreen: bool,
+    pub quiet_hours: String,
     pub max_strands: u32,
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
@@ -127,6 +129,8 @@ impl Default for Config {
             empty_hint: true,
             cursor_trail: true,
             keep_awake: false,
+            quiet_fullscreen: false,
+            quiet_hours: String::new(),
             max_strands: 0,
             window: None,
             maximized: false,
@@ -199,6 +203,8 @@ fn parse(text: &str) -> Config {
     c.max_strands = t.get("max_strands").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
     (c.empty_hint, c.cursor_trail) = (flag("empty_hint", true), flag("cursor_trail", true));
     c.keep_awake = flag("keep_awake", false);
+    c.quiet_fullscreen = flag("quiet_fullscreen", false);
+    c.quiet_hours = text_of("quiet_hours").filter(|h| crate::toast::hours(h).is_some()).unwrap_or_default();
     c.window = numbers.and_then(|n| n.try_into().ok());
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
     (c.worktree, c.fast_mode, c.wide_context) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true));
@@ -282,6 +288,8 @@ pub fn render(c: &Config) -> String {
     t.insert("empty_hint".into(), Value::Boolean(c.empty_hint));
     t.insert("cursor_trail".into(), Value::Boolean(c.cursor_trail));
     t.insert("keep_awake".into(), Value::Boolean(c.keep_awake));
+    t.insert("quiet_fullscreen".into(), Value::Boolean(c.quiet_fullscreen));
+    t.insert("quiet_hours".into(), Value::String(c.quiet_hours.clone()));
     t.insert("max_strands".into(), Value::Integer(c.max_strands.into()));
     if let Some(w) = c.window {
         t.insert("window".into(), Value::Array(w.iter().map(|&n| Value::Integer(n.into())).collect()));
@@ -646,6 +654,7 @@ bad line
         (c.frame_rate, c.alert_sound, c.tray_notice, c.hover_tips) = ("30".into(), false, true, false);
         (c.diff_split, c.fade_minutes, c.account, c.step_text) = (true, 0, Some("Work key".into()), "error".into());
         (c.empty_hint, c.max_strands, c.cursor_trail, c.chrome) = (false, 12, false, true);
+        (c.keep_awake, c.quiet_fullscreen, c.quiet_hours) = (true, true, "22:30-07:00".into());
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
         c.strand_colors.insert("opus".into(), 0x7FE3C4);
         let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000 };

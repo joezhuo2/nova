@@ -98,7 +98,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 11] = [
+const TOGGLES: [(&str, TrayEvent); 13] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -110,10 +110,12 @@ const TOGGLES: [(&str, TrayEvent); 11] = [
     ("Launch at login", TrayEvent::Login),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Keep the PC awake while agents work", TrayEvent::KeepAwake),
+    ("Hold notifications while an app is full screen", TrayEvent::QuietFullscreen),
+    ("Quiet hours", TrayEvent::QuietHours),
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 10] = [
+const TOGGLES: [(&str, TrayEvent); 11] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -124,6 +126,7 @@ const TOGGLES: [(&str, TrayEvent); 10] = [
     ("Auto update", TrayEvent::AutoUpdate),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
+    ("Quiet hours", TrayEvent::QuietHours),
 ];
 const LAUNCH: [(&str, &str); 11] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
@@ -138,12 +141,13 @@ const LAUNCH: [(&str, &str); 11] = [
     ("Merge method", "How auto-merge merges a pull request"),
     ("Next prompt suggestions", "After each turn Claude Code guesses your next message and it shows dimmed in the empty message box; Tab or Right takes it. Claude Code spends a few tokens on each guess"),
 ];
-const NUMBERS: [[&str; 2]; 5] = [
+const NUMBERS: [[&str; 2]; 6] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
     ["Most strands in the scene", "Type a number; 0 means no limit"],
     ["Most turns for one message", "New agents stop after this many turns; 0 means no limit"],
     ["Spend cap for each agent", "New agents stop after spending this many dollars; 0 means no cap"],
     ["Added to the system prompt", "Text every new agent gets after Claude Code's own instructions"],
+    ["Quiet hours", "Notifications wait during these hours, then arrive as one. Type them like 22-7 or 22:30-07:00; nothing turns them off"],
 ];
 const SETTINGS_GROW: f32 = 200.0;
 const PR_SWITCHES: [(&str, &str); 3] = [("Auto-fix CI", "auto_fix"), ("Auto-merge when green", "auto_merge"), ("Auto-send review comments", "auto_comments")];
@@ -5501,6 +5505,7 @@ impl Shell {
             TrayEvent::AutoUpdate => c.auto_update,
             TrayEvent::VimKeys => c.vim,
             TrayEvent::KeepAwake => c.keep_awake,
+            TrayEvent::QuietFullscreen => c.quiet_fullscreen,
             _ => crate::platform::launches_at_login(),
         }
     }
@@ -5525,6 +5530,7 @@ impl Shell {
         let fade_row = HOTKEYS.len() + 1 + TOGGLES.len();
         let step_row = fade_row + 2;
         let rate_row = HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == TrayEvent::FrameRate).unwrap_or(0);
+        let quiet_row = HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == TrayEvent::QuietHours).unwrap_or(0);
         let colors = step_row + 1;
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
@@ -5676,18 +5682,18 @@ impl Shell {
                     self.config.hotkeys.clear();
                     self.config.save();
                 }
-            } else if let Some(which) = [fade_row, fade_row + 1, limits, limits + 1, limits + 2].iter().position(|&x| x == i) {
+            } else if let Some(which) = [fade_row, fade_row + 1, limits, limits + 1, limits + 2, quiet_row].iter().position(|&x| x == i) {
                 let [name, tip] = NUMBERS[which];
                 let c = &self.config;
-                let (n, zero, unit) = [(c.fade_minutes, "Never", " min"), (c.max_strands, "No limit", ""), (c.max_turns, "No limit", " turns"), (c.max_budget, "No cap", " USD"), (0, "None", "")][which];
-                let words = which == 4;
+                let (n, zero, unit) = [(c.fade_minutes, "Never", " min"), (c.max_strands, "No limit", ""), (c.max_turns, "No limit", " turns"), (c.max_budget, "No cap", " USD"), (0, "None", ""), (0, "Off", "")][which];
+                let (words, hours) = (which >= 4, which == 5);
                 if ui.hovered(shown) || p.typing == Some(i) {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
                 ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                 if p.typing == Some(i) {
                     let enter = focused && ui.key(NamedKey::Enter);
-                    let w = if words { (label.w * 0.62).round() } else { ui.px(84.0) };
+                    let w = if hours { ui.px(110.0) } else if words { (label.w * 0.62).round() } else { ui.px(84.0) };
                     let key = Rect::new(label.x + label.w - w, r.y + ui.px(5.0), w, row - ui.px(10.0));
                     ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
                     let h = (small * LINE).round();
@@ -5703,12 +5709,14 @@ impl Shell {
                         ui.set_input(p.input, &digits);
                     }
                     if digits.is_empty() {
-                        ui.text_in(&if words { "Text to add".to_string() } else { n.to_string() }, Rect { x: field.x + ui.caret_room(), ..field }, small, DIM, Font::Text, Some(view));
+                        ui.text_in(&if hours { "22-7".to_string() } else if words { "Text to add".to_string() } else { n.to_string() }, Rect { x: field.x + ui.caret_room(), ..field }, small, DIM, Font::Text, Some(view));
                     }
                     ui.describe("number-field", Role::TextInput, format!("{name}, {tip}, Enter saves, Esc cancels"), shown);
                     ui.access[node].value = Some(digits.clone());
                     if enter && digits.is_empty() && !words {
                         p.typing = None;
+                    } else if enter && hours && !digits.trim().is_empty() && crate::toast::hours(&digits).is_none() {
+                        (self.notice_ok, self.notice) = (false, Some("Type quiet hours like 22-7 or 22:30-07:00".into()));
                     } else if enter {
                         let n = digits.parse().unwrap_or(0);
                         match which {
@@ -5722,7 +5730,8 @@ impl Shell {
                             }
                             2 => self.config.max_turns = n,
                             3 => self.config.max_budget = n,
-                            _ => self.config.append_prompt = digits.trim().to_string(),
+                            4 => self.config.append_prompt = digits.trim().to_string(),
+                            _ => self.config.quiet_hours = crate::toast::hours(&digits).map(|(a, b)| format!("{:02}:{:02}-{:02}:{:02}", a / 60, a % 60, b / 60, b % 60)).unwrap_or_default(),
                         }
                         self.config.save();
                         p.typing = None;
@@ -5732,7 +5741,7 @@ impl Shell {
                         ui.set_input(p.input, "");
                     }
                 } else {
-                    let said = self.config.append_prompt.clone();
+                    let said = if hours { self.config.quiet_hours.clone() } else { self.config.append_prompt.clone() };
                     let value = match (words && !said.is_empty(), n) {
                         (true, _) => ui.fit(&said, small, Font::Text, label.w * 0.5),
                         (false, 0) => zero.to_string(),
@@ -6361,6 +6370,7 @@ impl Shell {
             Some(h) => format!("{} {}", h.1, self.config.key(h.0)),
             None if i == HOTKEYS.len() => "Restore default hotkeys".into(),
             None if i < colors - 3 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::FrameRate => format!("{} {}", RATE_ROW.join(" "), crate::config::FRAME_RATES.map(|c| c.0).join(" ")),
+            None if i < colors - 3 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::QuietHours => NUMBERS[5].join(" "),
             None if i < colors - 3 => TOGGLES[i - HOTKEYS.len() - 1].0.into(),
             None if i < colors - 1 => NUMBERS[i + 3 - colors].join(" "),
             None if i < colors => format!("{} {}", STEP_ROW.join(" "), STEP_TEXTS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
@@ -6912,6 +6922,19 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config::default());
         shell.toggle_settings(&mut ui);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let card = shell.top().rect;
+        (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5)), -3.0);
+        (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let quiet = format!("toggle:{}", TOGGLES.iter().position(|t| t.1 == TrayEvent::QuietHours).unwrap());
+        click(&mut ui, &mut shell, &quiet);
+        frame(&mut ui, &mut shell, vec![Key::Text("22-7".into()), Key::Named(NamedKey::Enter)]);
+        assert_eq!(shell.config.quiet_hours, "22:00-07:00", "quiet hours are kept as clock times");
+        frame(&mut ui, &mut shell, Vec::new());
+        click(&mut ui, &mut shell, &quiet);
+        frame(&mut ui, &mut shell, vec![Key::Text("x".into()), Key::Named(NamedKey::Enter)]);
+        assert!(shell.config.quiet_hours == "22:00-07:00" && shell.notice.as_deref().is_some_and(|n| n.contains("22-7")), "hours that cannot be read are refused");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        frame(&mut ui, &mut shell, Vec::new());
         click(&mut ui, &mut shell, "strands");
         frame(&mut ui, &mut shell, Vec::new());
         assert!(ui.access.iter().any(|a| a.key == "number-field"));

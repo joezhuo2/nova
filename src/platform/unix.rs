@@ -110,6 +110,10 @@ pub fn keep_awake(on: bool) {
     }
 }
 
+pub fn fullscreen() -> bool {
+    false
+}
+
 pub fn attach_console() {}
 
 pub fn reduced_motion() -> bool {

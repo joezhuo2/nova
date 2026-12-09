@@ -444,6 +444,11 @@ What is different there:
   - **Keep the PC awake while agents work** stops the computer from going to
     sleep for as long as an agent is working; the screen can still turn off.
     macOS runs `caffeinate` for it and Linux `systemd-inhibit`.
+  - **Hold notifications while an app is full screen** (Windows) and **Quiet
+    hours**, typed like `22-7` or `22:30-07:00`, hold notifications back.
+    When the quiet time ends they arrive as one notification that lists them;
+    a single held one arrives as itself, buttons included. One for a chat you
+    opened or a request you answered in the meantime is dropped.
   - The fade time of finished strands, the most strands in the scene, the
     current step line, and a strand colour for each model.
 - **Hotkeys**: click a row and press new keys to rebind it. The `[hotkeys]`
