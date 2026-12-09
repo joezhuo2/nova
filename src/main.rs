@@ -3,6 +3,7 @@
 mod accounts;
 mod agents;
 mod config;
+mod dispatch;
 mod platform;
 mod remote;
 mod pr;
@@ -2100,6 +2101,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             s.shell.check_cli();
             s.run_schedules(s.shell.config.catch_up);
+            if let Some(folder) = s.shell.config.dispatch.clone().filter(|_| s.schedules || s.demo) {
+                dispatch::start(&s.shell.dispatch, folder, &s.shell.config.mode, s.shell.config.agent_env(), s.demo, false);
+            }
             s.apply_settings();
             for p in agents::acp::PROVIDERS.iter().filter(|p| !s.demo && s.shell.config.providers.iter().any(|x| x == p.id)) {
                 s.discover(p);

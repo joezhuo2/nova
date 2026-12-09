@@ -6,7 +6,7 @@ use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
 
-pub const HOTKEYS: [(&str, &str, &str); 35] = [
+pub const HOTKEYS: [(&str, &str, &str); 36] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -17,6 +17,7 @@ pub const HOTKEYS: [(&str, &str, &str); 35] = [
     ("dictate", "Dictate with the microphone", "Alt+V"),
     ("cloud", "Send a prompt to a new cloud session", "Alt+K"),
     ("teleport", "Teleport a cloud session into a local chat", "Alt+T"),
+    ("dispatch", "Dispatch from phone on or off", "Alt+D"),
     ("messages", "Messages tab", "Ctrl+1"),
     ("tools", "Tool calls tab", "Ctrl+2"),
     ("files", "Files tab", "Ctrl+3"),
@@ -96,6 +97,7 @@ pub struct Config {
     pub suggestions: bool,
     pub usage_rings: String,
     pub rings_shown: String,
+    pub dispatch: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -148,6 +150,7 @@ impl Default for Config {
             suggestions: false,
             usage_rings: "side".into(),
             rings_shown: String::new(),
+            dispatch: None,
         }
     }
 }
@@ -164,6 +167,7 @@ fn parse(text: &str) -> Config {
     c.effort = text_of("effort").unwrap_or(c.effort);
     c.mode = text_of("mode").unwrap_or(c.mode);
     c.folder = text_of("folder").map(PathBuf::from);
+    c.dispatch = text_of("dispatch").map(PathBuf::from);
     if let Some(list) = t.get("recent").and_then(Value::as_array) {
         c.recent = list.iter().filter_map(Value::as_str).map(PathBuf::from).take(RECENT_MAX).collect();
     }
@@ -241,6 +245,9 @@ pub fn render(c: &Config) -> String {
     t.insert("mode".into(), Value::String(c.mode.clone()));
     if let Some(f) = &c.folder {
         t.insert("folder".into(), path(f));
+    }
+    if let Some(f) = &c.dispatch {
+        t.insert("dispatch".into(), path(f));
     }
     t.insert("recent".into(), Value::Array(c.recent.iter().map(path).collect()));
     t.insert("alert_permission".into(), Value::Boolean(c.alert_permission));
@@ -627,6 +634,7 @@ bad line
             Host { name: "Dev box".into(), remote: Remote::Ssh { target: "joe@dev.example.com".into(), port: Some(2222) }, folder: "/home/joe/it's here".into(), password: true },
             Host { name: "Ubuntu".into(), remote: Remote::Wsl { distro: "Ubuntu-24.04".into() }, folder: "~".into(), password: false },
         ];
+        c.dispatch = c.folder.clone();
         c.set_folder(Some(c.remotes[0].remote.path("/home/joe/api")));
         assert_eq!(parse(&render(&c)), c);
         assert!(!render(&c).contains("hunter2") && !render(&c).contains("secret"), "a remote stores a switch, never a password");
