@@ -78,8 +78,7 @@ pub fn attrs(font: Font) -> Attrs<'static> {
         Font::Text | Font::Label => "Inter",
         Font::Title => "Literata",
         Font::Icon => ICON_FONT.get().copied().unwrap_or(ICON_FONTS[0]),
-        // shortcut: Windows 11 terminal font, the default font stands in where it is missing
-        Font::Mono => "Cascadia Mono",
+        Font::Mono => MONO_FONT.get().copied().unwrap_or(MONO_FONTS[0]),
     }));
     if font == Font::Label { a.weight(Weight::MEDIUM) } else { a }
 }
@@ -108,6 +107,8 @@ fn is_icon(c: char) -> bool {
 
 const ICON_FONTS: [&str; 3] = ["Segoe Fluent Icons", "Segoe MDL2 Assets", "Nova Icons"];
 static ICON_FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+const MONO_FONTS: [&str; 8] = ["Cascadia Mono", "Consolas", "Menlo", "SF Mono", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono"];
+static MONO_FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 fn icon_font(installed: impl Fn(&str) -> bool) -> &'static str {
     ICON_FONTS.into_iter().find(|f| installed(f)).unwrap_or(ICON_FONTS[2])
@@ -118,7 +119,11 @@ fn fonts() -> FontSystem {
     for data in FONTS {
         fonts.db_mut().load_font_source(glyphon::fontdb::Source::Binary(std::sync::Arc::new(data)));
     }
-    ICON_FONT.get_or_init(|| icon_font(|name| fonts.db().faces().any(|f| f.families.iter().any(|(n, _)| n == name))));
+    let has = |name: &str| fonts.db().faces().any(|f| f.families.iter().any(|(n, _)| n == name));
+    ICON_FONT.get_or_init(|| icon_font(has));
+    // code and the terminal need fixed-width cells, so any monospaced face beats the default font
+    let any_mono = || fonts.db().faces().find(|f| f.monospaced).and_then(|f| f.families.first()).map(|f| &*f.0.clone().leak());
+    MONO_FONT.get_or_init(|| MONO_FONTS.into_iter().find(|f| has(f)).or_else(any_mono).unwrap_or(MONO_FONTS[0]));
     fonts
 }
 
