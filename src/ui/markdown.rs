@@ -473,6 +473,14 @@ pub fn latex(src: &str) -> String {
     lines.join("\n").trim().to_string()
 }
 
+fn diagram_id(lang: &str, text: &str) -> Option<u64> {
+    diagram::is_mermaid(lang).then(|| {
+        let mut hasher = DefaultHasher::new();
+        text.hash(&mut hasher);
+        hasher.finish()
+    })
+}
+
 impl Ui {
     fn doc(&mut self, text: &str) -> (TextKey, Rc<(Vec<Piece>, Vec<String>)>) {
         let mut hasher = DefaultHasher::new();
@@ -606,9 +614,9 @@ impl Ui {
         } else {
             self.doc(text).1 .0.iter().map(|p| match p {
                 Piece::Text(runs) => lines(&runs.iter().map(|r| r.0.as_str()).collect::<String>()),
-                Piece::Code { text, .. } => lines(text),
+                Piece::Code { lang, text } if diagram_id(lang, text).is_none_or(|id| self.sources.contains(&id)) => lines(text),
                 Piece::Table(rows) => rows.iter().flatten().map(|c| lines(c)).sum(),
-                Piece::Image { .. } | Piece::Math(_) => 0,
+                Piece::Code { .. } | Piece::Image { .. } | Piece::Math(_) => 0,
             }).sum()
         };
         self.found.1.insert(key, n);
@@ -714,11 +722,9 @@ impl Ui {
                 Piece::Code { lang, text } => {
                     let (key, extent) = self.code(text, lang, small, wrap - pad * 2.0);
                     keys.push(key);
-                    let mermaid = diagram::is_mermaid(lang).then(|| {
-                        let mut hasher = DefaultHasher::new();
-                        text.hash(&mut hasher);
-                        hasher.finish()
-                    });
+                    let mermaid = diagram_id(lang, text);
+                    // a block shown as a diagram has no text to mark, so find skips it until it is switched to its source
+                    let pictured = mermaid.is_some_and(|id| !self.sources.contains(&id));
                     let picture = match mermaid.filter(|id| !self.sources.contains(id)).map(|_| self.diagram(text, wrap - pad * 2.0)) {
                         Some(media::Look::Ready(tex)) => Some(tex),
                         _ => None,
@@ -728,7 +734,7 @@ impl Ui {
                     let card = Rect::new(pos.x, y, wrap, head + extent.y + pad);
                     y += card.h;
                     let Some(clip) = draw.filter(|clip| card.overlaps(clip)) else {
-                        if draw.is_some() && !self.find.is_empty() {
+                        if draw.is_some() && !self.find.is_empty() && !pictured {
                             let n = text.lines().map(|l| super::find_spans(l, &self.find).len()).sum::<usize>();
                             if self.find_now.is_some_and(|k| (self.find_seen..self.find_seen + n).contains(&k)) {
                                 self.find_at.get_or_insert(card.y + head);
@@ -757,8 +763,11 @@ impl Ui {
                         if let Some(id) = mermaid.filter(|id| picture.is_some() || self.sources.contains(id)) {
                             let source = self.sources.contains(&id);
                             let label = if source { "Show the diagram" } else { "Show the source" };
-                            if self.button(swap) && !self.sources.remove(&id) {
-                                self.sources.insert(id);
+                            if self.button(swap) {
+                                if !self.sources.remove(&id) {
+                                    self.sources.insert(id);
+                                }
+                                self.found.1.clear();
                             }
                             self.hint(swap, label);
                             self.describe(format!("diagram:{id}"), accesskit::Role::Button, label, swap);
@@ -768,7 +777,13 @@ impl Ui {
                     }
                     match picture {
                         Some(tex) => self.texture(&tex, Rect::new(card.x + pad, card.y + head, extent.x, extent.y), clip, [1.0; 4], 0.0),
-                        None => self.select(key, extent, Vec2::new(card.x + pad, card.y + head), color, clip),
+                        None => {
+                            let find = pictured.then(|| std::mem::take(&mut self.find));
+                            self.select(key, extent, Vec2::new(card.x + pad, card.y + head), color, clip);
+                            if let Some(find) = find {
+                                self.find = find;
+                            }
+                        }
                     }
                 }
                 Piece::Table(rows) => {
@@ -1008,6 +1023,11 @@ mod tests {
         let src = "A bucket and a **Bucket**\n\n```rust\nlet bucket = 1;\n```\n\n| x |\n|---|\n| bucket |";
         ui.find = "bucket".into();
         assert_eq!((ui.occurrences(src, true), ui.occurrences("bucket, bucket", false)), (4, 2));
+        let drawn = "```mermaid\nflowchart LR\n  A[bucket] --> B\n```";
+        assert_eq!(ui.occurrences(drawn, true), 0, "a diagram has no text to mark");
+        ui.sources.insert(diagram_id("mermaid", "flowchart LR\n  A[bucket] --> B").unwrap());
+        ui.found.1.clear();
+        assert_eq!(ui.occurrences(drawn, true), 1, "its source does");
         let marks = |ui: &Ui| ui.quads.iter().filter(|q| q.color[..3] == [1.0, 0.72, 0.3]).map(|q| (q.rect[1], q.color[3])).collect::<Vec<_>>();
         ui.find_now = Some(2);
         ui.markdown(src, Vec2::new(20.0, 20.0), 13.0, TEXT, 400.0, Rect::new(0.0, 0.0, 800.0, 600.0));
