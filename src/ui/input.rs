@@ -122,6 +122,11 @@ impl TextInput {
         self.buffer().lines.iter().map(|l| l.text()).collect::<Vec<_>>().join("\n")
     }
 
+    pub fn at_end(&self) -> bool {
+        let (b, c) = (self.buffer(), self.editor.cursor());
+        self.editor.selection() == Selection::None && c.line + 1 >= b.lines.len() && c.index >= b.lines.last().map_or(0, |l| l.text().len())
+    }
+
     pub fn lines(&self) -> usize {
         self.buffer().layout_runs().count().max(1)
     }

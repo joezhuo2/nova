@@ -1672,6 +1672,8 @@ impl State {
             NamedKey::ArrowRight,
             NamedKey::Backspace,
             NamedKey::F6,
+            NamedKey::F2,
+            NamedKey::Delete,
         ];
         match op {
             "move" => {

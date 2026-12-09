@@ -38,7 +38,7 @@ pub struct Sessions {
     pub pull: Vec2,
     name: usize,
     renaming: Option<String>,
-    removing: Option<(String, f32)>,
+    removing: Option<(String, f32, bool)>,
     /// A session and its new name, or no name when it is to be deleted.
     pub did: Option<(String, Option<String>)>,
     unfolded: Vec<String>,
@@ -318,6 +318,18 @@ impl Sessions {
         }
         let mut opened = None;
         if self.searching {
+            if let Some(i) = ui.ring.as_deref().and_then(|k| k.strip_prefix("session:")).and_then(|id| items.iter().position(|r| matches!(r, Row::Session(a) if a.id == id))) {
+                self.sel = i;
+            }
+            if let Some(Row::Session(a)) = items.get(self.sel) {
+                if ui.key(NamedKey::F2) {
+                    (self.renaming, self.searching, self.removing, ui.ring) = (Some(a.id.clone()), false, None, None);
+                    ui.set_input(self.name, &a.title);
+                } else if ui.inputs[self.input].at_end() && ui.key(NamedKey::Delete) {
+                    let again = self.removing.as_ref().is_some_and(|(id, t, _)| *id == a.id && ui.time - t < CONFIRM_SECS);
+                    (self.did, self.removing) = if again { (Some((a.id.clone(), None)), None) } else { (None, Some((a.id.clone(), ui.time, true))) };
+                }
+            }
             let step = ui.key(NamedKey::ArrowDown) as isize - ui.key(NamedKey::ArrowUp) as isize;
             let next = |i: usize| i.saturating_add_signed(step).min(items.len().saturating_sub(1));
             let to = next(self.sel);
@@ -480,7 +492,8 @@ impl Sessions {
             let place = folder(a);
             let name = if a.title.is_empty() { "Untitled session" } else { a.title.as_str() };
             let editing = self.renaming.as_deref() == Some(a.id.as_str());
-            let confirm = self.removing.as_ref().is_some_and(|(id, t)| *id == a.id && ui.time - t < CONFIRM_SECS);
+            let confirm = self.removing.as_ref().is_some_and(|(id, t, _)| *id == a.id && ui.time - t < CONFIRM_SECS);
+            let keyed = self.removing.as_ref().is_some_and(|r| r.2);
             let tools = (hot || confirm) && !editing;
             let tool = ui.px(26.0);
             let erase = Rect::new(line.x + line.w - tool + ui.px(4.0), r.y, tool, row).intersect(&view);
@@ -502,7 +515,7 @@ impl Sessions {
                 continue;
             }
             if confirm {
-                ui.text_in("Click the bin again to delete", title, size, RED, Font::Text, Some(title.intersect(&view)));
+                ui.text_in(if keyed { "Press Delete again" } else { "Click the bin again to delete" }, title, size, RED, Font::Text, Some(title.intersect(&view)));
             } else {
                 let fitted = ui.fit(name, size, Font::Text, title.w);
                 ui.text_in(&fitted, title, size, TEXT, Font::Text, Some(title.intersect(&view)));
@@ -514,7 +527,7 @@ impl Sessions {
                 ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{about}"));
             }
             if tools {
-                for (at, icon, tip, key) in [(edit, RENAME, "Rename", "rename"), (erase, DELETE, "Delete: the transcript goes to the Recycle Bin", "delete")] {
+                for (at, icon, tip, key) in [(edit, RENAME, "Rename (F2)", "rename"), (erase, DELETE, "Delete: the transcript goes to the Recycle Bin (Delete)", "delete")] {
                     let tone = if confirm && key == "delete" { RED } else if ui.hovered(at) { TEXT } else { DIM };
                     let w = ui.measure(icon, small, Font::Icon);
                     ui.text_in(icon, Rect { x: (at.x + (at.w - w) * 0.5).round(), ..at }, small, tone, Font::Icon, Some(view));
@@ -527,14 +540,14 @@ impl Sessions {
                 } else if ui.clicked(erase) && confirm {
                     (self.did, self.removing) = (Some((a.id.clone(), None)), None);
                 } else if ui.clicked(erase) {
-                    self.removing = Some((a.id.clone(), ui.time));
+                    self.removing = Some((a.id.clone(), ui.time, false));
                 }
             } else {
                 let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
                 ui.text_in(&place, at, small, DIM, Font::Text, Some(at.intersect(&view)));
             }
             let on_tool = tools && (ui.hovered(edit) || ui.hovered(erase));
-            ui.describe(format!("session:{}", a.id), Role::Button, format!("{name}, {:?}, {place}", a.status), if tools { Rect { w: (edit.x - shown.x).max(0.0), ..shown } } else { shown });
+            ui.describe(format!("session:{}", a.id), Role::Button, format!("{name}, {:?}, {place}. F2 renames, Delete deletes", a.status), if tools { Rect { w: (edit.x - shown.x).max(0.0), ..shown } } else { shown });
             if picked && !on_tool {
                 opened = Some(a.id.clone());
             }
@@ -781,6 +794,35 @@ mod tests {
         assert_eq!(s.did, None, "the first click on the bin only asks");
         frame(&mut s, Some("delete:s0"), true, Vec::new());
         assert_eq!(s.did.take(), Some(("s0".into(), None)));
+    }
+
+    #[test]
+    fn f2_renames_and_delete_twice_deletes_the_selected_session() {
+        let mut store = Store::default();
+        store.apply("s0", AgentEvent::Init { source: Source::External, folder: "C:\\work\\nova".into(), model: String::new(), mode: "auto".into() });
+        store.apply("s0", AgentEvent::Title("Old name".into()));
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.toggle(&mut ui);
+        let mut frame = |s: &mut Sessions, keys: Vec<Key>| {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
+            (ui.input.cursor, ui.input.keys) = (None, keys);
+            s.build(&mut ui, &store, &[], "Ctrl+P");
+            ui.access.iter().map(|a| a.key.clone()).collect::<Vec<_>>()
+        };
+        frame(&mut s, Vec::new());
+        assert!(frame(&mut s, vec![Key::Named(NamedKey::F2)]).contains(&"session-name".to_string()), "F2 turns the title into a field");
+        frame(&mut s, vec![Key::Shortcut("Ctrl+A".into()), Key::Text("New name".into())]);
+        frame(&mut s, vec![Key::Named(NamedKey::Enter)]);
+        assert_eq!(s.did.take(), Some(("s0".into(), Some("New name".into()))));
+        s.searching = true;
+        frame(&mut s, vec![Key::Named(NamedKey::Delete)]);
+        assert_eq!(s.did, None, "the first Delete only asks");
+        frame(&mut s, vec![Key::Named(NamedKey::Delete)]);
+        assert_eq!(s.did.take(), Some(("s0".into(), None)));
+        frame(&mut s, vec![Key::Text("ol".into()), Key::Named(NamedKey::ArrowLeft)]);
+        frame(&mut s, vec![Key::Named(NamedKey::Delete)]);
+        assert_eq!((s.did.take(), ui.inputs[s.input].text()), (None, "o".to_string()), "inside typed text Delete edits the search");
     }
 
     #[test]
