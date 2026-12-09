@@ -91,7 +91,7 @@ const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens 
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 const TOGGLES: [(&str, TrayEvent); 10] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
-    ("Adaptive frame rate", TrayEvent::AdaptiveFrameRate),
+    ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
     ("Alert sound", TrayEvent::AlertSound),
     ("Hover tooltips", TrayEvent::HoverTips),
@@ -126,6 +126,7 @@ const PR_SWITCHES: [(&str, &str); 3] = [("Auto-fix CI", "auto_fix"), ("Auto-merg
 const MERGE_ROW: usize = 9;
 const STEP_ROW: [&str; 2] = ["Current step line shows", "The line above a collapsed chat's stats"];
 const STEP_TEXTS: &Choices = &[("Task in progress, else latest tool", "auto"), ("Latest tool", "tool"), ("Latest file read or edited", "file"), ("Latest words", "text"), ("Latest error", "error"), ("Nothing", "off")];
+const RATE_ROW: [&str; 2] = ["Frame rate", "How often Nova draws. Adaptive draws less while nothing moves and at the display's rate while you work or zoom in close"];
 const FILE_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"];
 const ENV_FILE_HEAD: &str = "# One KEY=value per line, set for every agent Nova starts\n";
 pub(super) const CHEVRON_UP: &str = "\u{E70E}";
@@ -4933,7 +4934,6 @@ impl Shell {
         let c = &self.config;
         match e {
             TrayEvent::ReduceMotion => ui.reduced,
-            TrayEvent::AdaptiveFrameRate => c.adaptive_frame_rate,
             TrayEvent::Notifications => c.alert_permission || c.alert_finished,
             TrayEvent::AlertSound => c.alert_sound,
             TrayEvent::HoverTips => c.hover_tips,
@@ -4964,6 +4964,7 @@ impl Shell {
         let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
         let fade_row = HOTKEYS.len() + 1 + TOGGLES.len();
         let step_row = fade_row + 2;
+        let rate_row = HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == TrayEvent::FrameRate).unwrap_or(0);
         let colors = step_row + 1;
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let color_rows = self.color_rows();
@@ -5202,18 +5203,19 @@ impl Shell {
                 ui.hint(shown, "SSH machines and WSL distros agents can run on");
                 ui.describe("settings-remotes", Role::Button, format!("Remotes {value}, click to add or change them"), shown);
                 self.want_remotes |= picked;
-            } else if i == step_row {
-                let at = STEP_TEXTS.iter().position(|c| c.1 == self.config.step_text).unwrap_or(0);
+            } else if i == step_row || i == rate_row {
+                let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
+                let at = list.iter().position(|c| c.1 == now).unwrap_or(0);
                 if ui.hovered(shown) || busy {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
-                ui.text_in(STEP_ROW[0], label, size, TEXT, Font::Text, Some(view));
-                let anchor = choice_chip(ui, STEP_TEXTS[at].0, label, r, view);
+                ui.text_in(head[0], label, size, TEXT, Font::Text, Some(view));
+                let anchor = choice_chip(ui, list[at].0, label, r, view);
                 if !busy {
-                    ui.hint(shown, STEP_ROW[1]);
+                    ui.hint(shown, head[1]);
                 }
-                ui.describe(item_key(i, color_rows.len()), Role::ComboBox, STEP_ROW[0], shown);
-                ui.access[node].value = Some(STEP_TEXTS[at].0.into());
+                ui.describe(item_key(i, color_rows.len()), Role::ComboBox, head[0], shown);
+                ui.access[node].value = Some(list[at].0.into());
                 if let Some(m) = p.menu.as_mut().filter(|m| m.0 == i) {
                     (m.1, anchored) = (anchor, true);
                 }
@@ -5619,13 +5621,13 @@ impl Shell {
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         if let Some((c, anchor, mut menu)) = p.menu.take() {
-            let list: &Choices = if c == step_row { STEP_TEXTS } else { &crate::pr::METHODS };
+            let list: &Choices = if c == step_row { STEP_TEXTS } else if c == rate_row { &crate::config::FRAME_RATES } else { &crate::pr::METHODS };
             let items: Vec<String> = list.iter().map(|c| c.0.to_string()).collect();
             let widest = items.iter().map(|i| ui.measure(i, ui.px(13.0), Font::Text)).fold(0.0, f32::max);
             match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
                 Some(k) => {
                     menu.closing = true;
-                    *if c == step_row { &mut self.config.step_text } else { &mut self.config.merge_method } = list[k].1.into();
+                    *if c == step_row { &mut self.config.step_text } else if c == rate_row { &mut self.config.frame_rate } else { &mut self.config.merge_method } = list[k].1.into();
                     self.config.save();
                 }
                 None if !menu.closing && (!focused || !anchored || ui.key(NamedKey::Escape) || strayed(ui, &menu, Rect::new(view.x, anchor.y - ui.px(5.0), view.w, row))) => menu.closing = true,
@@ -5750,6 +5752,7 @@ impl Shell {
         match HOTKEYS.get(i) {
             Some(h) => format!("{} {}", h.1, self.config.key(h.0)),
             None if i == HOTKEYS.len() => "Restore default hotkeys".into(),
+            None if i < colors - 3 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::FrameRate => format!("{} {}", RATE_ROW.join(" "), crate::config::FRAME_RATES.map(|c| c.0).join(" ")),
             None if i < colors - 3 => TOGGLES[i - HOTKEYS.len() - 1].0.into(),
             None if i < colors - 1 => NUMBERS[i + 3 - colors].join(" "),
             None if i < colors => format!("{} {}", STEP_ROW.join(" "), STEP_TEXTS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
@@ -7319,9 +7322,9 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config::default());
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        let toggle = ui.access.iter().find(|a| a.key == "toggle:1").expect("General shows the toggles");
-        assert_eq!(toggle.value.as_deref(), Some("on"), "adaptive frame rate starts on");
-        assert!(matches!(click(&mut ui, &mut shell, "toggle:1"), Some(Action::Tray(TrayEvent::AdaptiveFrameRate))));
+        let toggle = ui.access.iter().find(|a| a.key == "toggle:2").expect("General shows the toggles");
+        assert_eq!(toggle.value.as_deref(), Some("on"), "notifications start on");
+        assert!(matches!(click(&mut ui, &mut shell, "toggle:2"), Some(Action::Tray(TrayEvent::Notifications))));
         shell.config.hotkeys.insert("model".into(), "Alt+J".into());
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+3".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
@@ -7782,6 +7785,21 @@ mod tests {
         assert_eq!(shell.config.step_text, "tool");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(shell.top().menu.is_none() && shell.open, "the menu closes and the card stays");
+    }
+
+    #[test]
+    fn the_frame_rate_row_is_a_dropdown_that_sets_the_rate() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.toggle_settings(&mut ui);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let row = ui.access.iter().find(|a| a.key == "toggle:1").expect("the frame rate row");
+        assert_eq!((row.label.as_str(), row.value.as_deref()), ("Frame rate", Some("Adaptive")));
+        click(&mut ui, &mut shell, "toggle:1");
+        assert!(shell.top().menu.is_some(), "the row opens a menu of rates");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert_eq!(shell.config.frame_rate, "240");
     }
 
     #[test]

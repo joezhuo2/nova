@@ -2,6 +2,7 @@ use glam::camera::rh;
 use glam::{Mat4, Vec2, Vec3};
 
 const ORBIT: f32 = 0.0035;
+const HOME: f32 = 34.0;
 
 pub struct Camera {
     yaw: f32,
@@ -14,7 +15,7 @@ pub struct Camera {
 
 impl Camera {
     pub fn new() -> Self {
-        let (yaw, pitch, dist) = (0.6, 0.35, 34.0);
+        let (yaw, pitch, dist) = (0.6, 0.35, HOME);
         Camera { yaw, pitch, dist, target_yaw: yaw, target_pitch: pitch, target_dist: dist }
     }
 
@@ -38,6 +39,10 @@ impl Camera {
         (self.target_yaw - self.yaw).abs() < 1e-4
             && (self.target_pitch - self.pitch).abs() < 1e-4
             && (self.target_dist - self.dist).abs() < 1e-3
+    }
+
+    pub fn home_ratio(&self) -> f32 {
+        (self.dist / HOME).min(1.0)
     }
 
     pub fn eye(&self) -> Vec3 {

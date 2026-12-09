@@ -81,6 +81,7 @@ impl Scene {
         self.breath += drift * (0.6 + 0.15 * working);
         self.flare *= (-3.0 * dt).exp();
         fake::tick(&mut self.strands, dt, &mut self.rng);
+        let zoom = self.camera.home_ratio();
         for i in 0..self.strands.len() {
             let me = &self.strands[i];
             let fork = me.branch.as_ref().and_then(|(parent, at)| {
@@ -101,7 +102,7 @@ impl Scene {
             }
             s.owed += dt;
             let still = (carry - s.carry).length_squared() < 1e-8 && was.map(|f| f.2) == s.fork.map(|f| f.2);
-            if !(still && s.idle(cursor_ray)) {
+            if !(still && s.idle(cursor_ray, zoom)) {
                 let owed = std::mem::take(&mut s.owed);
                 s.step(owed, self.time, cursor_ray, carry);
             }
@@ -163,6 +164,18 @@ mod tests {
         assert!(scene.tip_on_screen(&s, size));
         s.pts[POINTS - 1] = Vec3::new(500.0, 0.0, 0.0);
         assert!(!scene.tip_on_screen(&s, size));
+    }
+
+    #[test]
+    fn the_scene_moves_the_same_at_15_and_240_frames_a_second() {
+        let run = |fps: f32| {
+            let mut scene = Scene::new(6, false);
+            (0..(3.0 * fps) as usize).for_each(|_| scene.update(1.0 / fps, None));
+            (scene.time, scene.strands.iter().map(|s| s.pts[POINTS - 1]).collect::<Vec<_>>())
+        };
+        let ((slow, a), (fast, b)) = (run(15.0), run(240.0));
+        assert!((slow - fast).abs() < 1e-3, "{slow} {fast}");
+        assert!(a.iter().zip(&b).all(|(p, q)| p.distance(*q) < 0.05), "{a:?} {b:?}");
     }
 
     #[test]

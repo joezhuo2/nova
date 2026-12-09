@@ -53,6 +53,8 @@ const USAGE_EVERY: Duration = Duration::from_secs(60);
 const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 const ANIMATED_FRAME: Duration = Duration::from_millis(16);
 const INPUT_ACTIVE: Duration = Duration::from_millis(1500);
+// closer than half the home distance the strands' drift is several pixels a second, so adaptive draws at the display's rate
+const CLOSE_UP: f32 = 0.5;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const HOVER_LINGER: f32 = 0.12;
 const PICK_RADIUS: f32 = 9.0;
@@ -234,6 +236,7 @@ struct State {
     demo: bool,
     hold: u32,
     last_frame: Instant,
+    due: Instant,
     last_input: Instant,
     display_frame: Duration,
     hidden: bool,
@@ -335,7 +338,6 @@ impl State {
         let c = &self.shell.config;
         let reduced = c.reduced_motion.unwrap_or_else(platform::reduced_motion);
         platform::REDUCED.store(reduced, Relaxed);
-        platform::ADAPTIVE.store(c.adaptive_frame_rate, Relaxed);
         platform::AUTO_UPDATE.store(c.auto_update, Relaxed);
         platform::TIPS.store(c.hover_tips, Relaxed);
         agents::set_fade_minutes(c.fade_minutes);
@@ -814,9 +816,9 @@ impl State {
                 }
                 Err(e) => self.shell.notice = Some(format!("Could not start the update: {e}")),
             },
-            TrayEvent::Downloaded(true) => {}
+            TrayEvent::Downloaded(true) | TrayEvent::FrameRate => {}
             TrayEvent::Downloaded(false) => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the tray menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AdaptiveFrameRate | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::VimKeys | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::VimKeys | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
@@ -826,7 +828,6 @@ impl State {
                     TrayEvent::EmptyHint => c.empty_hint ^= true,
                     TrayEvent::CursorTrail => c.cursor_trail ^= true,
                     TrayEvent::Notifications => (c.alert_permission, c.alert_finished) = [!(c.alert_permission || c.alert_finished); 2].into(),
-                    TrayEvent::AdaptiveFrameRate => c.adaptive_frame_rate ^= true,
                     _ => c.alert_sound ^= true,
                 }
                 c.save();
@@ -1636,8 +1637,12 @@ impl State {
 
     fn frame(&mut self, report: bool) {
         let start = Instant::now();
-        let dt = (start - self.last_frame).as_secs_f32().min(0.05);
+        let dt = (start - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = start;
+        if let Some(cap) = self.shell.config.frame_cap() {
+            // frames start on a vsync after their due time, so pacing from due times rather than from the last frame keeps the average at the cap
+            self.due = (self.due + cap).max(start + self.display_frame);
+        }
         if self.polled.is_none_or(|t| t.elapsed() >= POLL) {
             self.poll();
         }
@@ -1862,6 +1867,7 @@ impl ApplicationHandler<UserEvent> for App {
             script: std::mem::take(&mut self.args.script),
             hold: 0,
             last_frame: now,
+            due: now,
             last_input: now,
             display_frame: Duration::ZERO,
             hidden: false,
@@ -1990,13 +1996,14 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let now = Instant::now();
-        let active = now - s.last_input < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping;
-        let frame = match (active || !s.shell.config.adaptive_frame_rate, s.scene.animating()) {
-            (true, _) => s.display_frame,
-            (false, true) => ANIMATED_FRAME.max(s.display_frame),
-            (false, false) => AMBIENT_FRAME,
+        let close = s.scene.camera.home_ratio() < CLOSE_UP && !s.scene.reduced;
+        let active = now - s.last_input < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping || close;
+        let next = match (s.shell.config.frame_cap(), active, s.scene.animating()) {
+            (Some(_), ..) => s.due,
+            (None, true, _) => s.last_frame + s.display_frame,
+            (None, false, true) => s.last_frame + ANIMATED_FRAME.max(s.display_frame),
+            (None, false, false) => s.last_frame + AMBIENT_FRAME,
         };
-        let next = s.last_frame + frame;
         if next <= now {
             s.window.request_redraw();
             el.set_control_flow(ControlFlow::Wait);

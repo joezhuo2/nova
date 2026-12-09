@@ -38,7 +38,7 @@ pub enum TrayEvent {
     Notifications,
     Quit,
     ReduceMotion,
-    AdaptiveFrameRate,
+    FrameRate,
     AlertSound,
     Handed,
     Update,
@@ -62,7 +62,6 @@ const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const TRAY_CLASS: &str = "NovaTray";
 
 pub static REDUCED: AtomicBool = AtomicBool::new(false);
-pub static ADAPTIVE: AtomicBool = AtomicBool::new(true);
 pub static AUTO_UPDATE: AtomicBool = AtomicBool::new(true);
 pub static TIPS: AtomicBool = AtomicBool::new(true);
 pub static NOTIFY: AtomicBool = AtomicBool::new(true);

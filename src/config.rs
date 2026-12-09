@@ -42,6 +42,7 @@ pub const HOTKEYS: [(&str, &str, &str); 32] = [
 ];
 
 pub const CLAUDE_MODELS: [(&str, &str); 4] = [("Fable 5.2", "claude-fable-5-2"), ("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Haiku 5.5", "claude-haiku-5-5")];
+pub const FRAME_RATES: [(&str, &str); 6] = [("15 fps", "15"), ("30 fps", "30"), ("60 fps", "60"), ("120 fps", "120"), ("240 fps", "240"), ("Adaptive", "adaptive")];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -56,7 +57,7 @@ pub struct Config {
     pub alert_permission: bool,
     pub alert_finished: bool,
     pub reduced_motion: Option<bool>,
-    pub adaptive_frame_rate: bool,
+    pub frame_rate: String,
     pub alert_sound: bool,
     pub tray_notice: bool,
     pub auto_update: bool,
@@ -106,7 +107,7 @@ impl Default for Config {
             alert_permission: true,
             alert_finished: true,
             reduced_motion: None,
-            adaptive_frame_rate: true,
+            frame_rate: "adaptive".into(),
             alert_sound: true,
             tray_notice: false,
             auto_update: true,
@@ -162,7 +163,10 @@ fn parse(text: &str) -> Config {
     let flag = |k: &str, default| t.get(k).and_then(Value::as_bool).unwrap_or(default);
     (c.alert_permission, c.alert_finished, c.maximized) = (flag("alert_permission", true), flag("alert_finished", true), flag("maximized", false));
     c.reduced_motion = t.get("reduced_motion").and_then(Value::as_bool);
-    (c.adaptive_frame_rate, c.alert_sound, c.tray_notice) = (flag("adaptive_frame_rate", true), flag("alert_sound", true), flag("tray_notice", false));
+    (c.alert_sound, c.tray_notice) = (flag("alert_sound", true), flag("tray_notice", false));
+    // adaptive_frame_rate = false drew at the display's rate, which 240 fps now does on any display up to 240 Hz
+    let old = t.get("adaptive_frame_rate").and_then(Value::as_bool).map(|on| if on { "adaptive" } else { "240" }.to_string());
+    c.frame_rate = text_of("frame_rate").filter(|r| FRAME_RATES.iter().any(|x| x.1 == r)).or(old).unwrap_or(c.frame_rate);
     (c.auto_update, c.hover_tips, c.diff_split, c.vim) = (flag("auto_update", true), flag("hover_tips", true), flag("diff_split", false), flag("vim_keys", false));
     let numbers: Option<Vec<i32>> = t.get("window").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_integer()?.try_into().ok()).collect());
     c.fade_minutes = t.get("fade_minutes").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(c.fade_minutes);
@@ -235,7 +239,7 @@ pub fn render(c: &Config) -> String {
     if let Some(on) = c.reduced_motion {
         t.insert("reduced_motion".into(), Value::Boolean(on));
     }
-    t.insert("adaptive_frame_rate".into(), Value::Boolean(c.adaptive_frame_rate));
+    t.insert("frame_rate".into(), Value::String(c.frame_rate.clone()));
     t.insert("alert_sound".into(), Value::Boolean(c.alert_sound));
     t.insert("tray_notice".into(), Value::Boolean(c.tray_notice));
     t.insert("auto_update".into(), Value::Boolean(c.auto_update));
@@ -336,6 +340,10 @@ impl Config {
             let _ = std::fs::create_dir_all(dir);
         }
         let _ = std::fs::write(p, render(self));
+    }
+
+    pub fn frame_cap(&self) -> Option<std::time::Duration> {
+        self.frame_rate.parse::<u32>().ok().filter(|&n| n > 0).map(|n| std::time::Duration::from_secs(1) / n)
     }
 
     pub fn key(&self, action: &str) -> &str {
@@ -596,7 +604,7 @@ bad line
         c.model = "claude-opus-4".into();
         c.set_folder(Some(PathBuf::from("C:\\Users\\Joe's Stuff\\my project")));
         (c.alert_finished, c.reduced_motion, c.window, c.maximized) = (false, Some(true), Some([-1200, 40, 1280, 800]), true);
-        (c.adaptive_frame_rate, c.alert_sound, c.tray_notice, c.hover_tips) = (false, false, true, false);
+        (c.frame_rate, c.alert_sound, c.tray_notice, c.hover_tips) = ("30".into(), false, true, false);
         (c.diff_split, c.fade_minutes, c.account, c.step_text) = (true, 0, Some("Work key".into()), "error".into());
         (c.empty_hint, c.max_strands, c.cursor_trail, c.chrome) = (false, 12, false, true);
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
@@ -628,6 +636,18 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         assert_eq!((c.key("model"), c.key("allow"), c.key("nope")), ("Ctrl+Shift+M", "Ctrl+Y", ""));
         assert!(parse("[hotkeys]\nbogus = \"Ctrl+B\"").hotkeys.is_empty(), "unknown actions are dropped");
         assert_eq!(parse("window = [1, 2, 3]").window, None, "a short window list is ignored");
+    }
+
+    #[test]
+    fn the_old_adaptive_switch_maps_to_a_frame_rate_and_each_choice_caps_the_frame_interval() {
+        let rate = |text: &str| parse(text).frame_rate;
+        assert_eq!((rate(""), rate("adaptive_frame_rate = true"), rate("adaptive_frame_rate = false")), ("adaptive".into(), "adaptive".into(), "240".into()));
+        assert_eq!(rate("adaptive_frame_rate = false\nframe_rate = \"60\""), "60", "the new key wins");
+        assert_eq!(rate("frame_rate = \"0\"\nadaptive_frame_rate = false"), "240", "an unknown rate falls back to the old key");
+        assert!(!render(&parse("adaptive_frame_rate = false")).contains("adaptive_frame_rate"), "the old key is not written back");
+        let cap = |r: &str| Config { frame_rate: r.into(), ..Config::default() }.frame_cap().map(|d| d.as_secs_f64() * 1000.0);
+        let ms: Vec<_> = FRAME_RATES.iter().map(|r| cap(r.1).map(|m| (m * 100.0).round() / 100.0)).collect();
+        assert_eq!(ms, [Some(66.67), Some(33.33), Some(16.67), Some(8.33), Some(4.17), None]);
     }
 
     #[test]

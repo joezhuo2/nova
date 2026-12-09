@@ -143,15 +143,18 @@ impl Ui {
             self.motes.clear();
             return;
         }
-        let dt = self.dt.min(0.05);
+        let dt = self.dt.min(0.1);
+        let spawn = ((dt * MOTES as f32 / MOTE_LIFE).round() as usize).max(1);
         if let Some(c) = self.input.cursor.filter(|&c| self.input.moved && self.motes.len() < MOTES && !self.over_ui(c)) {
-            let mut r = || {
-                self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (self.seed >> 8) as f32 / (1u32 << 24) as f32
-            };
-            let (jx, jy, vx, vy, s, ph) = (r() - 0.5, r() - 0.5, r() - 0.5, r() - 0.5, r(), r());
-            let px = self.scale;
-            self.motes.push(Mote { pos: c + Vec2::new(jx, jy) * 8.0 * px, vel: Vec2::new(vx * 34.0, vy * 34.0 + 12.0) * px, age: 0.0, size: 1.4 * (0.3 + s * 0.9) * px, phase: ph * 6.28 });
+            for _ in 0..spawn.min(MOTES - self.motes.len()) {
+                let mut r = || {
+                    self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (self.seed >> 8) as f32 / (1u32 << 24) as f32
+                };
+                let (jx, jy, vx, vy, s, ph) = (r() - 0.5, r() - 0.5, r() - 0.5, r() - 0.5, r(), r());
+                let px = self.scale;
+                self.motes.push(Mote { pos: c + Vec2::new(jx, jy) * 8.0 * px, vel: Vec2::new(vx * 34.0, vy * 34.0 + 12.0) * px, age: 0.0, size: 1.4 * (0.3 + s * 0.9) * px, phase: ph * 6.28 });
+            }
         }
         self.motes.retain_mut(|m| {
             m.age += dt / MOTE_LIFE;
@@ -203,6 +206,9 @@ mod tests {
         ui.input.moved = true;
         ui.stardust();
         assert!(ui.motes.is_empty(), "no stardust with reduced motion");
+        (ui.reduced, ui.dt, ui.input.cursor) = (false, 1.0 / 15.0, Some(Vec2::new(100.0, 100.0)));
+        ui.stardust();
+        assert_eq!(ui.motes.len(), 4, "at 15 fps a frame sheds what four frames at 60 fps would");
     }
 
     #[test]

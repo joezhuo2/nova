@@ -86,12 +86,13 @@ impl Strand {
     }
 
     /// True when nothing acts on the strand, the cursor is not coming and its last step is recent enough to skip this frame.
-    pub(super) fn idle(&self, ray: Option<(Vec3, Vec3)>) -> bool {
+    pub(super) fn idle(&self, ray: Option<(Vec3, Vec3)>, zoom: f32) -> bool {
         let coming = |(o, d)| self.at_rest.iter().step_by(POINTS / 4 - 1).any(|p| {
             let (off, radius) = offset(*p, o, d);
             reach(off, radius) < 1.5
         });
-        self.quiet && self.owed < QUIET_STEP * (0.75 + 0.5 * (self.seed * 7.31).fract()) && !ray.is_some_and(coming)
+        // a skipped step shows as a jump that grows on screen as the camera comes closer, so close up they are skipped less
+        self.quiet && self.owed < QUIET_STEP * zoom * zoom * (0.75 + 0.5 * (self.seed * 7.31).fract()) && !ray.is_some_and(coming)
     }
 
     pub fn rest(&self, i: usize, time: f32) -> Vec3 {
@@ -219,10 +220,12 @@ mod tests {
         assert!(bend(&s) < straight + 0.08, "sharp bend: {} from {straight}", bend(&s));
         let behind = offset(Vec3::new(0.0, 0.0, 50.0), ray.0, ray.1);
         assert_eq!(reach(behind.0, behind.1), f32::MAX, "nothing behind the camera moves");
-        assert!(!s.idle(None), "a bent strand is simulated every frame");
+        assert!(!s.idle(None, 1.0), "a bent strand is simulated every frame");
         (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, None, Vec3::ZERO));
         assert!((s.pts[POINTS / 2] - mid).length() < 0.01, "it springs back");
-        assert!(s.idle(None) && !s.idle(Some(ray)), "and then only sways until the cursor comes back");
+        assert!(s.idle(None, 1.0) && !s.idle(Some(ray), 1.0), "and then only sways until the cursor comes back");
+        s.owed = QUIET_STEP * 0.3;
+        assert!(s.idle(None, 1.0) && !s.idle(None, 8.0 / 34.0), "close up a quiet strand is simulated more often");
         let over_nucleus = (Vec3::new(0.02, 0.05, 40.0), Vec3::NEG_Z);
         (0..180).for_each(|_| s.step(1.0 / 60.0, 0.0, Some(over_nucleus), Vec3::ZERO));
         assert!(s.pts[0].distance(s.rest(0, 0.0)) < 1e-3, "the root stays on the nucleus");

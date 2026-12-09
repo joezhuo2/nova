@@ -352,8 +352,12 @@ Get the latest installer from
 - **General**:
   - **Reduce motion** holds the strands still and drops the decorative
     animation. It follows the Windows animation setting until you change it.
-  - **Adaptive frame rate** draws at 60 fps while agents work and 15 fps while
-    nothing moves. Turn it off to always draw at the display rate.
+  - **Frame rate** caps how often Nova draws: 15, 30, 60, 120 or 240 fps, or
+    **Adaptive** (the default), which draws at 60 fps while agents work, 15 fps
+    while nothing moves, and at the display rate while you interact or zoom in
+    close. A cap above your display's refresh rate draws at the display rate.
+    Motion moves at the same speed at every choice. Configs that turned the old
+    **Adaptive frame rate** switch off now read as 240 fps.
   - **Notifications** shows a toast and flashes the taskbar when an agent
     needs permission or finishes. **Alert sound** plays the Windows sound
     with each toast.
@@ -586,8 +590,11 @@ nova --agents --prompt "list the files here" --cwd . --model sonnet --mode plan
 - **External sessions**: Nova reads Claude's session registry and transcripts
   once a second, using the same event model as launched agents.
 - **Rendering**: wgpu with HDR bloom and an adaptive frame rate: the display
-  rate while you interact, 60 fps while agents work, 15 fps when nothing
-  moves and nothing at all while minimised or hidden.
+  rate while you interact or zoom in close, 60 fps while agents work, 15 fps
+  when nothing moves and nothing at all while minimised or hidden. Strands
+  nothing touches are simulated about ten times a second at the default zoom,
+  more often as the camera comes closer and every frame at the closest zoom,
+  so they drift without visible jumps.
 
 ## Performance
 
