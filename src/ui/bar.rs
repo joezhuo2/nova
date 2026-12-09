@@ -1976,7 +1976,9 @@ impl Shell {
             ui.input.cursor = cursor;
             if p.closing {
                 ui.access.truncate(first);
-            } else if !focused {
+            } else if focused {
+                ui.scope(first, false);
+            } else {
                 let aim = p.aim.as_deref().unwrap_or_default();
                 ui.access[first..].iter_mut().for_each(|a| a.key = format!("{}@{aim}", a.key));
             }

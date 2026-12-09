@@ -294,6 +294,9 @@ pub struct Ui {
     pub time: f32,
     pub inputs: Vec<TextInput>,
     pub access: Vec<Access>,
+    pub ring: Option<String>,
+    pub spare_tab: bool,
+    scope: Option<std::ops::Range<usize>>,
     pub reduced: bool,
     pub contrast: bool,
     pub alpha: f32,
@@ -376,6 +379,19 @@ fn lead_icon(name: &str) -> (Option<&str>, &str) {
     }
 }
 
+const TAB_STOPS: [accesskit::Role; 15] = {
+    use accesskit::Role::*;
+    [Button, CheckBox, ComboBox, Tab, RadioButton, MenuItem, ListItem, TreeItem, Link, ColorWell, Slider, TextInput, SearchInput, MultilineTextInput, PasswordInput]
+};
+
+fn reading_order(rects: &[Rect]) -> Vec<usize> {
+    let mid = |i: usize| rects[i].y + rects[i].h * 0.5;
+    let mut order: Vec<usize> = (0..rects.len()).collect();
+    order.sort_by(|&a, &b| mid(a).total_cmp(&mid(b)));
+    order.chunk_by_mut(|&a, &b| mid(b) - mid(a) <= rects[a].h.min(rects[b].h) * 0.5).for_each(|row| row.sort_by(|&a, &b| rects[a].x.total_cmp(&rects[b].x)));
+    order
+}
+
 pub fn ease(value: &mut f32, target: f32, rate: f32, dt: f32) {
     *value += (target - *value) * (1.0 - (-rate * dt).exp());
 }
@@ -390,6 +406,9 @@ impl Ui {
             time: 0.0,
             inputs: Vec::new(),
             access: Vec::new(),
+            ring: None,
+            spare_tab: false,
+            scope: None,
             reduced: false,
             contrast: false,
             alpha: 1.0,
@@ -437,6 +456,7 @@ impl Ui {
         self.texts.clear();
         self.hits.clear();
         self.access.clear();
+        (self.scope, self.spare_tab) = (None, false);
         self.menus.clear();
         (self.origin, self.caret) = (Vec2::ZERO, None);
     }
@@ -469,6 +489,31 @@ impl Ui {
 
     pub fn describe(&mut self, key: impl Into<String>, role: accesskit::Role, label: impl Into<String>, rect: Rect) {
         self.access.push(Access { key: key.into(), role, label: label.into(), value: None, rect });
+    }
+
+    pub fn scope(&mut self, from: usize, top: bool) {
+        if top || self.scope.is_none() {
+            self.scope = Some(from..self.access.len());
+        }
+    }
+
+    pub fn tab_stops(&self) -> Vec<&Access> {
+        let Some(scope) = self.scope.clone() else { return Vec::new() };
+        let stops: Vec<&Access> = self.access[scope].iter().filter(|a| a.rect.w > 0.0 && a.rect.h > 0.0 && TAB_STOPS.contains(&a.role)).collect();
+        reading_order(&stops.iter().map(|a| a.rect).collect::<Vec<_>>()).into_iter().map(|i| stops[i]).collect()
+    }
+
+    pub fn tab_from(&self, at: Option<&str>, back: bool) -> Option<&Access> {
+        let stops = self.tab_stops();
+        let n = stops.len();
+        let i = at.and_then(|k| stops.iter().position(|a| a.key == k));
+        let next = match (i, back) {
+            (None, false) => 0,
+            (None, true) => n.checked_sub(1)?,
+            (Some(i), false) => (i + 1) % n,
+            (Some(i), true) => (i + n - 1) % n,
+        };
+        stops.get(next).copied()
     }
 
     pub fn image(&mut self, path: &std::path::Path, rect: Rect, radius: f32) -> bool {
@@ -1012,6 +1057,7 @@ impl Ui {
 
         let mut picked = (live && !items.is_empty() && self.key(NamedKey::Enter)).then_some(m.sel);
         let alpha = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * m.t.min(1.0)) as u8];
+        let first = self.access.len();
         for (i, item) in items.iter().enumerate() {
             let r = Rect::new(x + pad, top + pad + i as f32 * row - m.scroll, width - pad * 2.0, row);
             let visible = r.intersect(&list);
@@ -1066,6 +1112,12 @@ impl Ui {
                 }
             }
         }
+        if live {
+            self.scope(first, true);
+        }
+        if let Some(i) = self.ring.as_deref().filter(|k| self.access[first..].iter().any(|a| a.key == *k)).and_then(|k| k.split(':').nth(1)?.parse().ok()) {
+            m.sel = i;
+        }
         picked
     }
 
@@ -1110,6 +1162,25 @@ mod tests {
         assert_eq!(chord(ModifiersState::CONTROL, "y"), "Ctrl+Y");
         assert_eq!(chord(ModifiersState::ALT, "m"), "Alt+M");
         assert_eq!(chord(ModifiersState::CONTROL | ModifiersState::SHIFT, "p"), "Ctrl+Shift+P");
+    }
+
+    #[test]
+    fn tab_walks_the_scope_controls_in_reading_order_and_wraps() {
+        let mut ui = Ui::new();
+        ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+        ui.describe("behind", accesskit::Role::Button, "", Rect::new(0.0, 0.0, 40.0, 40.0));
+        let first = ui.access.len();
+        ui.describe("swatch", accesskit::Role::RadioButton, "", Rect::new(300.0, 106.0, 20.0, 20.0));
+        ui.describe("row", accesskit::Role::Button, "", Rect::new(100.0, 100.0, 400.0, 32.0));
+        ui.describe("title", accesskit::Role::Label, "", Rect::new(100.0, 60.0, 200.0, 32.0));
+        ui.describe("close", accesskit::Role::Button, "", Rect::new(480.0, 64.0, 24.0, 24.0));
+        ui.describe("next", accesskit::Role::Button, "", Rect::new(100.0, 140.0, 400.0, 32.0));
+        ui.scope(first, false);
+        let order: Vec<&str> = ui.tab_stops().iter().map(|a| a.key.as_str()).collect();
+        assert_eq!(order, ["close", "row", "swatch", "next"], "labels and controls outside the card are skipped");
+        let step = |at: Option<&str>, back| ui.tab_from(at, back).map(|a| a.key.clone());
+        assert_eq!((step(None, false), step(None, true)), (Some("close".into()), Some("next".into())));
+        assert_eq!((step(Some("next"), false), step(Some("close"), true)), (Some("close".into()), Some("next".into())), "both ends wrap");
     }
 
     #[test]

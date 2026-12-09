@@ -446,6 +446,7 @@ impl Ui {
             self.typed_at = self.time;
         }
         for key in std::mem::take(&mut self.input.keys) {
+            self.spare_tab |= key == Key::Named(NamedKey::Tab);
             inp.key(&mut self.fonts, &key, shift, ctrl);
         }
         let hovered = self.input.cursor.is_some_and(|p| rect.contains(p));

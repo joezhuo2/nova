@@ -250,6 +250,8 @@ struct State {
     dropping: bool,
     stats: Stats,
     read_aloud: bool,
+    ring_back: Option<String>,
+    ring_press: bool,
 }
 
 struct App {
@@ -920,7 +922,7 @@ impl State {
             kids.push(id);
         }
         nodes[0].1.set_label("Nova");
-        let focus = shell.focus_key().or(selected.as_ref().map(|id| format!("strand:{id}"))).map(|k| node_id(&k));
+        let focus = ui.ring.clone().or(shell.focus_key()).or(selected.as_ref().map(|id| format!("strand:{id}"))).map(|k| node_id(&k));
         let focus = focus.filter(|f| seen.contains(f)).unwrap_or(root);
         nodes[0].1.set_children(kids);
         TreeUpdate { nodes, tree: Some(Tree::new(root)), tree_id: TreeId::ROOT, focus }
@@ -935,12 +937,72 @@ impl State {
             }
             accesskit_winit::WindowEvent::ActionRequested(req) if req.action == accesskit::Action::Click => {
                 let Some(a) = self.ui.access.iter().find(|a| node_id(&a.key) == req.target_node) else { return };
-                let c = Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5) / self.renderer.size();
-                for step in ["up".to_string(), "down".into(), format!("move:{},{}", c.x, c.y)] {
-                    self.script.push_front(step);
-                }
+                self.press(a.rect);
             }
             _ => {}
+        }
+    }
+
+    fn press(&mut self, r: ui::Rect) {
+        let c = Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5) / self.renderer.size();
+        for step in ["up".to_string(), "down".into(), format!("move:{},{}", c.x, c.y)] {
+            self.script.push_front(step);
+        }
+    }
+
+    fn ring_key(&mut self, key: &Key) -> bool {
+        let bar = !self.shell.prompt_open() && self.shell.focus_key().is_some();
+        if !self.shell.wants_keys() || bar {
+            return false;
+        }
+        let back = self.ui.input.mods.shift_key();
+        let Some(at) = self.ui.ring.clone() else {
+            if *key == Key::Named(NamedKey::F6) {
+                self.ui.ring = self.ui.tab_from(None, back).map(|a| a.key.clone());
+                return self.ui.ring.is_some();
+            }
+            return false;
+        };
+        let held = self.ui.tab_stops().into_iter().find(|a| a.key == at).map(|a| (a.role, a.rect));
+        let own = held.is_some_and(|h| matches!(h.0, Role::ColorWell | Role::Slider));
+        match key {
+            Key::Named(NamedKey::Tab) => self.ui.ring = self.ui.tab_from(Some(&at), back).map(|a| a.key.clone()),
+            Key::Named(NamedKey::F6) => self.ui.ring = None,
+            _ if own => return false,
+            Key::Named(NamedKey::Escape) => self.ui.ring = None,
+            k if *k == Key::Named(NamedKey::Enter) || *k == Key::Text(" ".into()) => {
+                let Some((role, rect)) = held else { return false };
+                if matches!(role, Role::TextInput | Role::SearchInput | Role::MultilineTextInput | Role::PasswordInput) {
+                    self.ui.ring = None;
+                }
+                self.ring_press = true;
+                self.press(rect);
+            }
+            Key::Text(_) | Key::Preedit(_) | Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::ArrowLeft | NamedKey::ArrowRight) => {
+                self.ui.ring = None;
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn draw_ring(&mut self) {
+        let tab = self.ui.spare_tab || self.ui.input.keys.contains(&Key::Named(NamedKey::Tab));
+        if self.ui.ring.is_none() && tab && self.shell.wants_keys() {
+            self.ui.ring = self.ui.tab_from(None, self.ui.input.mods.shift_key()).map(|a| a.key.clone());
+        }
+        let Some(at) = self.ui.ring.clone() else { return };
+        let stops = self.ui.tab_stops();
+        let here = stops.iter().find(|a| a.key == at);
+        let found = here.or_else(|| stops.iter().find(|a| Some(&a.key) == self.ring_back.as_ref())).or(stops.first()).map(|a| (a.key.clone(), a.rect));
+        if here.is_none() {
+            self.ring_back = Some(at);
+        }
+        self.ui.ring = found.as_ref().map(|f| f.0.clone());
+        if let Some((_, r)) = found {
+            let radius = self.ui.px(7.0);
+            self.ui.ring(r, radius);
         }
     }
 
@@ -1548,6 +1610,9 @@ impl State {
         let now = Instant::now();
         let strip = DRAG_STRIP * self.window.scale_factor() as f32;
         let caption = free && !self.scripted && self.cursor.is_some_and(|p| p.y < strip && !self.over_nucleus(p) && self.strand_at(p).is_none() && self.shell.label_at(p).is_none());
+        if pressed && !std::mem::take(&mut self.ring_press) {
+            self.ui.ring = None;
+        }
         let i = &mut self.ui.input;
         if pressed {
             let double = now - self.last_press < DOUBLE_CLICK;
@@ -1671,6 +1736,9 @@ impl State {
     }
 
     fn key(&mut self, key: Key) {
+        if self.ring_key(&key) {
+            return;
+        }
         if self.shell.wants_keys() || (key == Key::Named(NamedKey::Escape) && self.shell.lists_sessions()) {
             return self.ui.input.keys.push(key);
         }
@@ -1773,6 +1841,7 @@ impl State {
             nucleus: self.scene.strands.is_empty().then(|| self.nucleus()),
         };
         let action = self.shell.build(&mut self.ui, view);
+        self.draw_ring();
         self.act(action);
         if let Some(folder) = self.shell.want.take() {
             match self.shell.repos.demo.is_some() {
@@ -1937,6 +2006,8 @@ impl ApplicationHandler<UserEvent> for App {
             dropping: false,
             stats: Stats::default(),
             read_aloud: false,
+            ring_back: None,
+            ring_press: false,
         });
         if let Some(s) = &mut self.state {
             if Args::plain() {

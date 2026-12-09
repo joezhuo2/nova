@@ -252,7 +252,7 @@ impl Sessions {
         self.offset = at - home;
         let rect = Rect::new(at.x - (1.0 - e) * ui.px(24.0), at.y, w, h);
         self.rect = Some(rect);
-        let alpha = ui.alpha;
+        let (alpha, first) = (ui.alpha, ui.access.len());
         ui.alpha *= e;
         ui.panel(rect, ui.px(12.0), e);
         let inner = Rect::new(rect.x + pad, rect.y + pad, rect.w - pad * 2.0, rect.h - pad * 2.0);
@@ -561,6 +561,9 @@ impl Sessions {
         ui.input.cursor = cursor;
         if opened.is_some() || self.find.is_some() {
             self.searching = false;
+        }
+        if self.searching() {
+            ui.scope(first, false);
         }
         opened
     }
