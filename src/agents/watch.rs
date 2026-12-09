@@ -271,7 +271,7 @@ impl Watcher {
     }
 
     fn transcript(&mut self, id: &str) -> Option<PathBuf> {
-        if let Some((path, _)) = self.tails.iter().find(|(_, tail)| tail.0 == id) {
+        if let Some((path, _)) = self.tails.iter().find(|(path, tail)| tail.0 == id && path.file_stem().is_some_and(|s| s == id)) {
             return Some(path.clone());
         }
         let projects = fs::read_dir(self.home.join("projects")).ok()?.flatten();
@@ -297,6 +297,23 @@ impl Watcher {
                 store.apply(&child, AgentEvent::Status(Status::Done));
             }
         }
+        let dir = path.with_extension("");
+        for run in fs::read_dir(dir.join("subagents").join("workflows")).into_iter().flatten().flatten() {
+            let journal = run.path().join("journal.jsonl");
+            self.tails.entry(journal.clone()).or_insert((id.into(), 0));
+            self.tail(store, &journal);
+        }
+        for entry in fs::read_dir(dir.join("workflows")).into_iter().flatten().flatten() {
+            let file = entry.path();
+            let len = entry.metadata().map_or(0, |m| m.len());
+            if file.extension().is_none_or(|e| e != "json") || self.tails.get(&file).is_some_and(|t| t.1 == len) {
+                continue;
+            }
+            self.tails.insert(file.clone(), (id.into(), len));
+            if let Some(v) = read_json(&file) {
+                store.apply(id, super::parse::run_file(&v));
+            }
+        }
     }
 
     fn tail(&mut self, store: &mut Store, path: &Path) {
@@ -308,12 +325,19 @@ impl Watcher {
         if file.seek(SeekFrom::Start(*offset)).is_err() {
             return;
         }
+        let run = path.file_name().filter(|n| *n == "journal.jsonl").and(path.parent()).and_then(Path::file_name).map(|r| r.to_string_lossy().into_owned());
         // line by line, so a 60 MB transcript is never held whole
         let (mut lines, mut line) = (BufReader::with_capacity(1 << 16, file), Vec::new());
         while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) && line.ends_with(b"\n") {
             *offset += line.len() as u64;
-            if let Ok(line) = serde_json::from_slice::<Value>(&line) {
-                store.apply_line(id, &line);
+            match (serde_json::from_slice::<Value>(&line), &run) {
+                (Ok(line), Some(run)) => {
+                    if let Some(e) = super::parse::journal(run, &line) {
+                        store.apply(id, e);
+                    }
+                }
+                (Ok(line), None) => store.apply_line(id, &line),
+                _ => {}
             }
             line.clear();
         }
@@ -435,6 +459,31 @@ mod tests {
         watcher.poll(&mut store);
         store.expire(SystemTime::now());
         assert!(store.get(SESSION).is_some(), "the next poll keeps it");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_workflow_beside_a_transcript_is_followed_from_its_journal_then_its_run_file() {
+        let home = std::env::temp_dir().join(format!("nova-workflow-{}", std::process::id()));
+        let project = home.join("projects").join("C--work");
+        let runs = project.join(SESSION).join("subagents").join("workflows").join("wf_1");
+        fs::create_dir_all(&runs).unwrap();
+        fs::write(project.join(format!("{SESSION}.jsonl")), include_str!("fixtures/transcript.jsonl")).unwrap();
+        let journal = runs.join("journal.jsonl");
+        fs::write(&journal, "{\"type\":\"launched\"}\n{\"type\":\"started\",\"agentId\":\"a1\",\"label\":\"scan\",\"phase\":\"Look\"}\n").unwrap();
+        let mut store = Store::default();
+        let mut watcher = Watcher::new(home.clone());
+        watcher.poll(&mut store);
+        let run = |store: &Store| store.get(SESSION).unwrap().runs.clone();
+        assert_eq!(run(&store).first().map(|r| (r.run.clone(), r.agents[0].state.clone())), Some(("wf_1".into(), "running".into())));
+        fs::write(&journal, "{\"type\":\"launched\"}\n{\"type\":\"started\",\"agentId\":\"a1\",\"label\":\"scan\",\"phase\":\"Look\"}\n{\"type\":\"result\",\"agentId\":\"a1\",\"result\":\"x\"}\n").unwrap();
+        fs::create_dir_all(project.join(SESSION).join("workflows")).unwrap();
+        fs::write(project.join(SESSION).join("workflows").join("wf_1.json"), json!({"runId": "wf_1", "taskId": "k1", "workflowName": "scan-all", "status": "completed", "phases": [{"title": "Look"}, {"title": "Fix"}]}).to_string()).unwrap();
+        let note = json!({"type": "user", "message": {"content": "<task-notification>\n<status>completed</status>\n<summary>Dynamic workflow \"scan-all\" completed</summary>\n</task-notification>"}});
+        fs::write(project.join(format!("{SESSION}.jsonl")), format!("{}{note}\n", include_str!("fixtures/transcript.jsonl"))).unwrap();
+        watcher.poll(&mut store);
+        let r = &run(&store)[0];
+        assert_eq!((r.name.as_str(), r.state.as_str(), r.phases.len(), r.agents.len(), r.agents[0].state.as_str()), ("scan-all", "done", 2, 1, "done"));
         fs::remove_dir_all(&home).unwrap();
     }
 }

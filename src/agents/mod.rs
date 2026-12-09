@@ -114,6 +114,35 @@ pub struct Todo {
     pub status: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Run {
+    pub call: String,
+    pub id: String,
+    pub run: String,
+    pub name: String,
+    pub state: String,
+    pub phases: Vec<String>,
+    pub agents: Vec<RunAgent>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunAgent {
+    pub id: String,
+    pub label: String,
+    pub phase: String,
+    pub state: String,
+    pub model: String,
+}
+
+// an empty `from` or `to` is the agent whose line it was, until the store names it
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mail {
+    pub from: String,
+    pub to: String,
+    pub text: String,
+    pub at: u64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Permission {
     pub request_id: String,
@@ -195,6 +224,9 @@ pub enum AgentEvent {
     Kind(String),
     Suggest(Option<String>),
     AgentId(String),
+    Name(String),
+    Run(Run),
+    Mail(Mail),
 }
 
 #[derive(Clone, Debug)]
@@ -233,6 +265,15 @@ pub struct Agent {
     pub kind: String,
     pub suggestion: Option<String>,
     pub agent_id: String,
+    pub name: String,
+    pub runs: Vec<Run>,
+    pub mail: VecDeque<Mail>,
+}
+
+fn fill(old: &mut String, new: String) {
+    if !new.is_empty() {
+        *old = new;
+    }
 }
 
 impl Agent {
@@ -272,6 +313,36 @@ impl Agent {
             kind: String::new(),
             suggestion: None,
             agent_id: String::new(),
+            name: String::new(),
+            runs: Vec::new(),
+            mail: VecDeque::new(),
+        }
+    }
+
+    pub fn known_as(&self) -> &str {
+        [&self.name, &self.title, &self.agent_id].into_iter().find(|s| !s.is_empty()).map_or(&self.id, |s| s.as_str())
+    }
+
+    fn run(&mut self, r: Run) {
+        let same = |o: &Run| [(&o.call, &r.call), (&o.id, &r.id), (&o.run, &r.run)].iter().any(|(a, b)| !b.is_empty() && a == b);
+        let Some(o) = self.runs.iter_mut().find(|o| same(o)) else {
+            // a state change for a task that is not a workflow names nothing to show
+            if !(r.name.is_empty() && r.phases.is_empty() && r.agents.is_empty()) {
+                self.runs.push(r);
+            }
+            return;
+        };
+        for (old, new) in [(&mut o.call, r.call), (&mut o.id, r.id), (&mut o.run, r.run), (&mut o.name, r.name), (&mut o.state, r.state)] {
+            fill(old, new);
+        }
+        if !r.phases.is_empty() {
+            o.phases = r.phases;
+        }
+        for n in r.agents {
+            match o.agents.iter_mut().find(|a| a.id == n.id) {
+                Some(a) => [(&mut a.label, n.label), (&mut a.phase, n.phase), (&mut a.state, n.state), (&mut a.model, n.model)].into_iter().for_each(|(old, new)| fill(old, new)),
+                None => o.agents.push(n),
+            }
         }
     }
 
@@ -387,6 +458,8 @@ impl Agent {
             AgentEvent::Kind(k) => self.kind = k,
             AgentEvent::Suggest(s) => self.suggestion = s,
             AgentEvent::AgentId(id) => self.agent_id = id,
+            AgentEvent::Name(n) => self.name = n,
+            AgentEvent::Run(r) => self.run(r),
             AgentEvent::Retry { attempt, max, at, error } => self.retry = Some((attempt, max, at, error)),
             AgentEvent::TurnEnd { duration_ms, windows, error } => {
                 self.messages.iter_mut().for_each(|m| m.live = false);
@@ -421,7 +494,7 @@ impl Agent {
                 self.pending_permission = None;
                 self.set_status(if busy { Status::Error } else { Status::Done });
             }
-            AgentEvent::Init { .. } | AgentEvent::Subagent { .. } | AgentEvent::Usage(_) => {}
+            AgentEvent::Init { .. } | AgentEvent::Subagent { .. } | AgentEvent::Usage(_) | AgentEvent::Mail(_) => {}
         }
     }
 }
@@ -511,6 +584,34 @@ impl Store {
                 a.title = title;
                 a.status = Status::Working;
                 self.agents.push(a);
+            }
+            AgentEvent::Mail(mut m) => {
+                let Some(a) = self.get(id) else { return };
+                let me = if a.parent.is_some() { a.known_as().to_string() } else { String::new() };
+                let root = a.parent.clone().unwrap_or_else(|| id.to_string());
+                for side in [&mut m.from, &mut m.to] {
+                    let mate = self.agents.iter().find(|c| c.parent.as_deref() == Some(&root) && (c.agent_id == *side || c.name == *side));
+                    *side = match side.as_str() {
+                        "" => me.clone(),
+                        "team-lead" => String::new(),
+                        _ => mate.map_or(side.clone(), |c| c.known_as().to_string()),
+                    };
+                }
+                if m.at == 0 {
+                    m.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                }
+                if let Some((at, _)) = m.text.char_indices().nth(MESSAGE_CHARS) {
+                    m.text.truncate(at);
+                    m.text.push('…');
+                }
+                let Some(r) = self.agents.iter_mut().find(|a| a.id == root) else { return };
+                // the sender's SendMessage and the receiver's copy of it are one message
+                if !r.mail.iter().any(|o| o.text == m.text && o.at.abs_diff(m.at) <= 5) {
+                    if r.mail.len() == MESSAGES {
+                        r.mail.pop_front();
+                    }
+                    r.mail.push_back(m);
+                }
             }
             other => {
                 if let Some(a) = self.agents.iter_mut().find(|a| a.id == id) {

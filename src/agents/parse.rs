@@ -1,5 +1,5 @@
 use super::diff::{self, Hunk};
-use super::{AgentEvent, Credits, Message, Permission, Source, Status, Step, Todo, Usage, Window};
+use super::{AgentEvent, Credits, Mail, Message, Permission, Run, RunAgent, Source, Status, Step, Todo, Usage, Window};
 use serde_json::{Value, json};
 
 pub const COMPACTING: &str = "Compacting the conversation…";
@@ -84,6 +84,83 @@ pub(super) fn tidy(text: &str) -> String {
         text.replace_range(a..b + "</system-reminder>".len(), "");
     }
     text.trim().to_string()
+}
+
+fn state(s: &str) -> String {
+    match s {
+        "done" | "completed" | "success" => "done",
+        "error" | "failed" | "killed" | "stopped" | "cancelled" | "skipped" => "failed",
+        "queued" | "pending" | "waiting" => "waiting",
+        _ => "running",
+    }
+    .into()
+}
+
+fn progress(list: &Value) -> (Vec<String>, Vec<RunAgent>) {
+    let items = list.as_array().map(Vec::as_slice).unwrap_or_default();
+    let phases = items.iter().filter(|i| i["type"] == "workflow_phase").map(|i| text(&i["title"])).collect();
+    let agent = |i: &Value| RunAgent {
+        id: i["agentId"].as_str().map_or_else(|| format!("#{}", i["index"]), String::from),
+        label: text(&i["label"]),
+        phase: text(&i["phaseTitle"]),
+        state: state(i["state"].as_str().unwrap_or_default()),
+        model: text(&i["model"]),
+    };
+    (phases, items.iter().filter(|i| i["type"] == "workflow_agent").map(agent).collect())
+}
+
+fn quoted(after_key: &str) -> Option<&str> {
+    let s = after_key.trim_start().strip_prefix(':')?.trim_start();
+    let q = s.chars().next().filter(|c| matches!(c, '\'' | '"' | '`'))?;
+    s[1..].split(q).next()
+}
+
+// a Workflow script opens with `export const meta = {...}`, a plain literal naming the run and its phases
+fn meta(script: &str) -> (String, Vec<String>) {
+    let Some(start) = script.find("meta").and_then(|at| script[at..].find('{').map(|b| at + b)) else { return Default::default() };
+    let mut depth = 0;
+    let end = script[start..].char_indices().find_map(|(i, c)| {
+        depth += (c == '{') as i32 - (c == '}') as i32;
+        (depth == 0).then_some(start + i)
+    });
+    let m = &script[start..end.unwrap_or(script.len())];
+    let name = m.match_indices("name").find_map(|(i, _)| quoted(&m[i + 4..])).unwrap_or_default().to_string();
+    let phases = m.find("phases").map_or(Vec::new(), |i| {
+        let list = &m[i..i + m[i..].find(']').unwrap_or(m.len() - i)];
+        list.match_indices("title").filter_map(|(k, _)| quoted(&list[k + 5..])).map(String::from).collect()
+    });
+    (name, phases)
+}
+
+fn teammates(text: &str) -> Vec<Mail> {
+    let said = |head: &str, body: &str| {
+        let attr = |k: &str| head.split(&format!("{k}=\"")).nth(1).and_then(|v| v.split('"').next()).unwrap_or_default().to_string();
+        let body = body.trim();
+        let said = match serde_json::from_str::<Value>(body) {
+            Ok(v) if v["type"].is_string() => v["type"].as_str().unwrap_or_default().replace('_', " "),
+            _ if body.is_empty() => attr("summary"),
+            _ => body.to_string(),
+        };
+        Mail { from: attr("teammate_id"), to: String::new(), text: said, at: 0 }
+    };
+    let blocks = text.split("<teammate-message").skip(1);
+    blocks.filter_map(|b| b.split_once('>')).map(|(head, rest)| said(head, rest.split("</teammate-message>").next().unwrap_or_default())).collect()
+}
+
+pub fn journal(run: &str, line: &Value) -> Option<AgentEvent> {
+    let state = match line["type"].as_str()? {
+        "started" => "running",
+        "result" => "done",
+        _ => return None,
+    };
+    let agent = RunAgent { id: text(&line["agentId"]), label: text(&line["label"]), phase: text(&line["phase"]), state: state.into(), model: String::new() };
+    Some(AgentEvent::Run(Run { run: run.into(), agents: vec![agent], ..Default::default() }))
+}
+
+pub fn run_file(v: &Value) -> AgentEvent {
+    let (phases, agents) = progress(&v["workflowProgress"]);
+    let phases = if phases.is_empty() { v["phases"].as_array().into_iter().flatten().map(|p| text(&p["title"])).collect() } else { phases };
+    AgentEvent::Run(Run { call: String::new(), id: text(&v["taskId"]), run: text(&v["runId"]), name: text(&v["workflowName"]), state: state(v["status"].as_str().unwrap_or("done")), phases, agents })
 }
 
 fn window(v: &Value) -> Option<Window> {
@@ -238,6 +315,20 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 error: line["status"] != "completed",
             };
             emit(line["tool_use_id"].as_str().unwrap_or_default(), end);
+            let (phases, agents) = progress(&line["workflow_progress"]);
+            emit(own, AgentEvent::Run(Run { call: text(&line["tool_use_id"]), id: text(&line["task_id"]), state: state(line["status"].as_str().unwrap_or_default()), phases, agents, ..Default::default() }));
+        }
+        ("system", "task_started") if line["task_type"] == "local_workflow" => {
+            emit(own, AgentEvent::Run(Run { call: text(&line["tool_use_id"]), id: text(&line["task_id"]), name: text(&line["workflow_name"]), state: "running".into(), ..Default::default() }));
+        }
+        ("system", "task_progress") => {
+            let (phases, agents) = progress(&line["workflow_progress"]);
+            emit(own, AgentEvent::Run(Run { call: text(&line["tool_use_id"]), id: text(&line["task_id"]), phases, agents, ..Default::default() }));
+        }
+        ("system", "task_updated") => {
+            if let Some(s) = line["patch"]["status"].as_str() {
+                emit(own, AgentEvent::Run(Run { id: text(&line["task_id"]), state: state(s), ..Default::default() }));
+            }
         }
         ("system", "hook_response") if line["hook_event"] == "PreToolUse" && line["output"].as_str().is_some_and(|o| o.contains("\"updatedInput\"")) => {
             let tool = line["hook_name"].as_str().and_then(|n| n.split_once(':')).map_or("a tool", |n| n.1);
@@ -366,12 +457,24 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                             emit(own, AgentEvent::TodoSet { id: text(&input["taskId"]), status: status.into() });
                         }
                     }
+                    "Workflow" => {
+                        let (named, phases) = meta(input["script"].as_str().unwrap_or_default());
+                        let name = input["name"].as_str().map_or(named, String::from);
+                        emit(own, AgentEvent::Run(Run { call: text(&b["id"]), name, phases, state: "running".into(), ..Default::default() }));
+                    }
+                    "SendMessage" => {
+                        let said = input["message"].as_str().or(input["summary"].as_str()).map_or_else(|| text(&input["message"]["type"]).replace('_', " "), String::from);
+                        emit(own, AgentEvent::Mail(Mail { from: String::new(), to: text(&input["to"]), text: said, at: 0 }));
+                    }
                     _ => {}
                 }
                 if name == "Agent" || name == "Task" {
                     let model = input["model"].as_str().map(Into::into);
                     emit(own, AgentEvent::Subagent { id: text(&b["id"]), title: text(&input["description"]), model });
                     emit(&text(&b["id"]), AgentEvent::Kind(text(&input["subagent_type"])));
+                    if let Some(n) = input["name"].as_str() {
+                        emit(&text(&b["id"]), AgentEvent::Name(n.into()));
+                    }
                 }
             }
             emit(own, AgentEvent::Status(if m["stop_reason"] == "end_turn" { Status::Waiting } else { Status::Working }));
@@ -382,8 +485,12 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 return out;
             }
             let summary = line["isCompactSummary"] == true || (line["isSynthetic"] == true && content.as_str().is_some_and(|c| c.starts_with("This session is being continued")));
-            if let Some(said) = content.as_str().filter(|_| line["isReplay"] != true && !summary).map(tidy).filter(|s| !s.is_empty()) {
+            let mail = content.as_str().map_or(Vec::new(), teammates);
+            if let Some(said) = content.as_str().filter(|_| line["isReplay"] != true && !summary && mail.is_empty()).map(tidy).filter(|s| !s.is_empty()) {
                 emit(own, AgentEvent::Text(Message { user: true, text: said, thinking: false, id: line["uuid"].as_str().map(Into::into), ..Default::default() }));
+            }
+            for m in mail {
+                emit(own, AgentEvent::Mail(m));
             }
             if let Some(mode) = line["permissionMode"].as_str() {
                 emit(own, AgentEvent::Mode(mode.into()));
@@ -411,6 +518,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 if let Some(agent) = result["agentId"].as_str().filter(|_| !to.is_empty() && result["canContinueAgent"] != false) {
                     emit(to, AgentEvent::AgentId(agent.into()));
                 }
+                if result["taskType"] == "local_workflow" && !to.is_empty() {
+                    emit(own, AgentEvent::Run(Run { call: to.into(), id: text(&result["taskId"]), run: text(&result["runId"]), name: text(&result["workflowName"]), ..Default::default() }));
+                }
             }
             emit(own, AgentEvent::Status(Status::Working));
         }
@@ -421,6 +531,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
         match event {
             AgentEvent::Text(m) => m.at = at,
             AgentEvent::Step(s) => s.at = at,
+            AgentEvent::Mail(m) => m.at = at,
             _ => {}
         }
     }
@@ -583,6 +694,80 @@ mod tests {
         disk.apply_line("s", &json!({"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted", "compactMetadata": {"trigger": "auto", "preTokens": 167400}}));
         disk.apply_line("s", &json!({"type": "user", "isCompactSummary": true, "uuid": "u9", "message": {"role": "user", "content": summary}}));
         assert_eq!(said(&disk), [("Conversation compacted · auto · 167.4k tokens before".to_string(), true, false)]);
+    }
+
+    fn session() -> crate::agents::Store {
+        let mut store = crate::agents::Store::default();
+        store.apply("s", AgentEvent::Init { source: Source::Spawned, folder: "w".into(), model: "m".into(), mode: "auto".into() });
+        store
+    }
+
+    const SCRIPT: &str = "export const meta = {\n  description: 'rename the files, then check',\n  name: 'tidy-up',\n  phases: [{ title: 'Rename' }, { title: \"Check\", detail: 'x' }, { title: `Ship` }],\n}\nconst phases = [{ title: 'not a phase' }]";
+
+    #[test]
+    fn a_workflow_reads_its_phases_from_the_script_and_its_agents_from_the_stream() {
+        assert_eq!(meta(SCRIPT), ("tidy-up".to_string(), vec!["Rename".to_string(), "Check".to_string(), "Ship".to_string()]));
+        assert_eq!(meta("no metadata here"), (String::new(), Vec::new()));
+        let mut store = session();
+        let agent = |n: u32, label: &str, phase: &str, state: &str| json!({"type": "workflow_agent", "index": n, "label": label, "phaseIndex": 1, "phaseTitle": phase, "agentId": format!("a{n}"), "model": "claude-haiku-5-5", "state": state});
+        let phases = [json!({"type": "workflow_phase", "index": 1, "title": "Rename"}), json!({"type": "workflow_phase", "index": 2, "title": "Check"}), json!({"type": "workflow_phase", "index": 3, "title": "Ship"})];
+        let lines = [
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Workflow", "input": {"script": SCRIPT}}]}}),
+            json!({"type": "system", "subtype": "task_started", "task_id": "k1", "tool_use_id": "t1", "task_type": "local_workflow", "workflow_name": "tidy-up"}),
+            json!({"type": "system", "subtype": "task_progress", "task_id": "k1", "tool_use_id": "t1", "workflow_progress": [phases[0], phases[1], phases[2], agent(1, "rename:a", "Rename", "done"), agent(2, "check:a", "Check", "start")]}),
+            json!({"type": "system", "subtype": "task_progress", "task_id": "other", "tool_use_id": "t9", "usage": {}}),
+        ];
+        for l in &lines {
+            store.apply_line("s", l);
+        }
+        let run = |store: &crate::agents::Store| store.get("s").unwrap().runs.clone();
+        let [r] = &run(&store)[..] else { panic!("{:?}", run(&store)) };
+        assert_eq!((r.name.as_str(), r.id.as_str(), r.state.as_str(), r.phases.len()), ("tidy-up", "k1", "running", 3));
+        let states: Vec<_> = r.agents.iter().map(|a| (a.label.as_str(), a.phase.as_str(), a.state.as_str())).collect();
+        assert_eq!(states, [("rename:a", "Rename", "done"), ("check:a", "Check", "running")]);
+        store.apply_line("s", &json!({"type": "system", "subtype": "task_notification", "task_id": "k1", "tool_use_id": "t1", "status": "completed", "workflow_progress": [phases[0], agent(2, "check:a", "Check", "done")]}));
+        let r = &run(&store)[0];
+        assert_eq!((r.state.as_str(), r.agents[1].state.as_str(), r.agents.len()), ("done", "done", 2));
+        store.apply_line("s", &json!({"type": "system", "subtype": "task_updated", "task_id": "bash1", "patch": {"status": "completed"}}));
+        assert_eq!(run(&store).len(), 1, "another task's end adds no run");
+    }
+
+    #[test]
+    fn a_workflow_in_a_transcript_fills_in_from_its_journal_and_run_file() {
+        let mut store = session();
+        store.apply_line("s", &json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Workflow", "input": {"script": SCRIPT}}]}}));
+        store.apply_line("s", &json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "Workflow launched"}]},
+            "toolUseResult": {"status": "async_launched", "taskId": "k1", "taskType": "local_workflow", "workflowName": "tidy-up", "runId": "wf_1"}}));
+        for l in [json!({"type": "launched"}), json!({"type": "started", "agentId": "a1", "label": "rename:a", "phase": "Rename"}), json!({"type": "result", "agentId": "a1", "result": "ok"}), json!({"type": "started", "agentId": "a2", "label": "check:a", "phase": "Check"})] {
+            if let Some(e) = journal("wf_1", &l) {
+                store.apply("s", e);
+            }
+        }
+        let r = &store.get("s").unwrap().runs[0];
+        let states: Vec<_> = r.agents.iter().map(|a| (a.label.as_str(), a.state.as_str())).collect();
+        assert_eq!((r.run.as_str(), r.phases.len(), states), ("wf_1", 3, vec![("rename:a", "done"), ("check:a", "running")]));
+        let done = json!({"runId": "wf_1", "taskId": "k1", "workflowName": "tidy-up", "status": "completed", "phases": [{"title": "Rename"}, {"title": "Check"}, {"title": "Ship"}],
+            "workflowProgress": [{"type": "workflow_agent", "index": 2, "label": "check:a", "phaseTitle": "Check", "agentId": "a2", "model": "claude-haiku-5-5", "state": "error"}]});
+        store.apply("s", run_file(&done));
+        let r = &store.get("s").unwrap().runs[0];
+        assert_eq!((store.get("s").unwrap().runs.len(), r.state.as_str(), r.agents[1].state.as_str(), r.agents[1].model.as_str()), (1, "done", "failed", "claude-haiku-5-5"));
+    }
+
+    #[test]
+    fn teammates_and_their_messages_come_from_send_message_and_teammate_tags() {
+        let mut store = session();
+        store.apply_line("s", &json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Agent", "input": {"description": "Write the parser", "name": "parser", "prompt": "go"}}]}}));
+        store.apply_line("s", &json!({"type": "assistant", "timestamp": "2026-12-09T10:00:00Z", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "SendMessage", "input": {"to": "parser", "message": "Start with the header", "summary": "start"}}]}}));
+        store.apply_line("s", &json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t3", "name": "SendMessage", "input": {"to": "parser", "message": {"type": "shutdown_request", "reason": "done"}, "summary": "Ask parser to stop"}}]}}));
+        let tag = "<teammate-message teammate_id=\"parser\" color=\"blue\" summary=\"header done\">\nThe header parses now.\n</teammate-message>";
+        store.apply_line("s", &json!({"type": "user", "timestamp": "2026-12-09T10:01:00Z", "message": {"content": tag}}));
+        store.apply_line("t1", &json!({"type": "user", "timestamp": "2026-12-09T10:00:02Z", "message": {"content": "<teammate-message teammate_id=\"team-lead\">Start with the header</teammate-message>"}}));
+        let s = store.get("s").unwrap();
+        assert_eq!(store.get("t1").unwrap().name, "parser");
+        let said: Vec<_> = s.mail.iter().map(|m| (m.from.as_str(), m.to.as_str(), m.text.as_str())).collect();
+        assert_eq!(said, [("", "parser", "Start with the header"), ("", "parser", "Ask parser to stop"), ("parser", "", "The header parses now.")], "the receiver's copy is not a second message");
+        assert!(s.messages.iter().all(|m| !m.text.contains("teammate-message")), "the tag is not a chat line");
+        assert_eq!(s.mail[0].at, instant("2026-12-09T10:00:00Z").unwrap());
     }
 
     #[test]
