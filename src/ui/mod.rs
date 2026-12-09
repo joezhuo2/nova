@@ -57,10 +57,11 @@ pub const CAPTION: f32 = 32.0;
 const MENU_ROWS: usize = 8;
 const MENU_FLOOR: usize = 5;
 
-const FONTS: [&[u8]; 3] = [
+const FONTS: [&[u8]; 4] = [
     include_bytes!("../../assets/fonts/Inter.ttf"),
     include_bytes!("../../assets/fonts/Inter-Italic.ttf"),
     include_bytes!("../../assets/fonts/Literata.ttf"),
+    include_bytes!("../../assets/fonts/NovaIcons.ttf"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -76,7 +77,6 @@ pub fn attrs(font: Font) -> Attrs<'static> {
     let a = Attrs::new().family(Family::Name(match font {
         Font::Text | Font::Label => "Inter",
         Font::Title => "Literata",
-        // shortcut: Windows system icon fonts, bundle Phosphor when other platforms are built
         Font::Icon => ICON_FONT.get().copied().unwrap_or(ICON_FONTS[0]),
         // shortcut: Windows 11 terminal font, the default font stands in where it is missing
         Font::Mono => "Cascadia Mono",
@@ -90,23 +90,27 @@ fn runs(text: &str, font: Font) -> Vec<(&str, Attrs<'static>)> {
         return vec![(text, plain)];
     }
     let tabular = plain.clone().font_features(FontFeatures { features: vec![Feature { tag: FeatureTag::new(b"tnum"), value: 1 }] });
-    let mut at = 0;
-    let digits = |c: &[u8]| c[0].is_ascii_digit();
-    text.as_bytes()
-        .chunk_by(|a, b| a.is_ascii_digit() == b.is_ascii_digit())
+    let icon = attrs(Font::Icon);
+    let kind = |c: char| if is_icon(c) { 2 } else if c.is_ascii_digit() { 1 } else { 0 };
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    chars
+        .chunk_by(|a, b| kind(a.1) == kind(b.1))
         .map(|c| {
-            let run = &text[at..at + c.len()];
-            at += c.len();
-            (run, if digits(c) { tabular.clone() } else { plain.clone() })
+            let run = &text[c[0].0..c[0].0 + c.iter().map(|x| x.1.len_utf8()).sum::<usize>()];
+            (run, match kind(c[0].1) { 2 => icon.clone(), 1 => tabular.clone(), _ => plain.clone() })
         })
         .collect()
 }
 
-const ICON_FONTS: [&str; 2] = ["Segoe Fluent Icons", "Segoe MDL2 Assets"];
+fn is_icon(c: char) -> bool {
+    ('\u{E000}'..='\u{F8FF}').contains(&c)
+}
+
+const ICON_FONTS: [&str; 3] = ["Segoe Fluent Icons", "Segoe MDL2 Assets", "Nova Icons"];
 static ICON_FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 fn icon_font(installed: impl Fn(&str) -> bool) -> &'static str {
-    ICON_FONTS.into_iter().find(|f| installed(f)).unwrap_or(ICON_FONTS[0])
+    ICON_FONTS.into_iter().find(|f| installed(f)).unwrap_or(ICON_FONTS[2])
 }
 
 fn fonts() -> FontSystem {
@@ -421,7 +425,7 @@ fn code(item: &str) -> Font {
 /// Splits an icon glyph off the front of a menu row's name.
 fn lead_icon(name: &str) -> (Option<&str>, &str) {
     match name.chars().next() {
-        Some(c) if ('\u{E000}'..='\u{F8FF}').contains(&c) => (Some(&name[..c.len_utf8()]), name[c.len_utf8()..].trim_start()),
+        Some(c) if is_icon(c) => (Some(&name[..c.len_utf8()]), name[c.len_utf8()..].trim_start()),
         _ => (None, name),
     }
 }
@@ -1241,7 +1245,44 @@ mod tests {
     fn icon_font_falls_back_to_mdl2_without_fluent() {
         assert_eq!(icon_font(|_| true), "Segoe Fluent Icons");
         assert_eq!(icon_font(|n| n == "Segoe MDL2 Assets"), "Segoe MDL2 Assets");
-        assert_eq!(icon_font(|_| false), "Segoe Fluent Icons");
+        assert_eq!(icon_font(|_| false), "Nova Icons");
+    }
+
+    #[test]
+    fn nova_icons_has_every_private_use_glyph_the_sources_use() {
+        fn walk(dir: &std::path::Path, found: &mut std::collections::BTreeSet<u32>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    for part in text.split("\\u{").skip(1) {
+                        if let Some(code) = part.split('}').next().and_then(|h| u32::from_str_radix(h, 16).ok()) {
+                            found.insert(code);
+                        }
+                    }
+                }
+            }
+        }
+        let mut found = std::collections::BTreeSet::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+        let face = ttf_parser::Face::parse(FONTS[3], 0).unwrap();
+        let missing: Vec<String> = found
+            .into_iter()
+            .filter(|c| (0xE000..=0xF8FF).contains(c) && !matches!(c, 0xE000 | 0xF8FF))
+            .filter(|c| face.glyph_index(char::from_u32(*c).unwrap()).is_none())
+            .map(|c| format!("{c:X}"))
+            .collect();
+        assert!(missing.is_empty(), "NovaIcons.ttf lacks {missing:?}");
+    }
+
+    #[test]
+    fn icons_inside_text_are_shaped_in_the_icon_font() {
+        let runs = runs("\u{E72C} Refresh 12", Font::Label);
+        assert_eq!(runs.iter().map(|r| r.0).collect::<Vec<_>>(), ["\u{E72C}", " Refresh ", "12"]);
+        assert_eq!(runs[0].1.family, attrs(Font::Icon).family);
+        assert_eq!(runs[1].1.family, attrs(Font::Label).family);
     }
 
     #[test]
