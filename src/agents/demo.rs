@@ -186,6 +186,9 @@ pub fn store() -> Store {
             on(E::Text(Message { text: WHERE.into(), ..Default::default() }));
         }
         on(E::Text(Message { user: false, text: reply.into(), thinking: false, id: None, ..Default::default() }));
+        if i == 0 {
+            on(E::Text(Message { text: rich(), ..Default::default() }));
+        }
         if state == State::Working {
             on(E::Text(Message { user: false, text: "The next step depends on the test results, so run them before changing more code.".into(), thinking: true, id: None, ..Default::default() }));
             let todo = |text: &str, active: &str, status: &str| Todo { id: String::new(), text: text.into(), active: active.into(), status: status.into() };
@@ -315,6 +318,32 @@ fn seed(base: std::path::PathBuf, files: &[(&str, &str)]) -> Option<std::path::P
         std::fs::write(&path, text.replace("{base}", &base.to_string_lossy().replace('\\', "\\\\"))).ok()?;
     }
     Some(base)
+}
+
+/// A small chart of one key's tokens over a minute, drawn here so the demo bundles no picture.
+fn chart() -> Option<std::path::PathBuf> {
+    let path = demo_dir()?.join("orbit-api").join("refill.png");
+    if !path.exists() {
+        let (w, h) = (240.0, 96.0);
+        let level = |x: f32| h - 12.0 - (h - 24.0) * ((x / 60.0).fract() * 1.4).min(1.0);
+        let img = image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
+            let (x, y) = (x as f32, y as f32);
+            match y - level(x) {
+                d if d.abs() < 1.2 => image::Rgba([170, 210, 255, 255]),
+                d if d > 0.0 && y < h - 12.0 => image::Rgba([170, 210, 255, 24]),
+                _ if (y - (h - 12.0)).abs() < 0.6 => image::Rgba([236, 238, 244, 90]),
+                _ => image::Rgba([0, 0, 0, 0]),
+            }
+        });
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        img.save(&path).ok()?;
+    }
+    Some(path)
+}
+
+fn rich() -> String {
+    let chart = chart().map_or(String::new(), |p| format!("![Tokens left in one key's bucket over a minute](<{}>)\n\n", p.display().to_string().replace('\\', "/")));
+    format!("Here is how a request moves through the limiter.\n\n{chart}")
 }
 
 fn demo_dir() -> Option<std::path::PathBuf> {

@@ -1,4 +1,4 @@
-use super::{Cached, DIM, Font, LINE, Rect, Src, TEXT, TextKey, Ui, YOU, attrs, extent, input, syntax};
+use super::{Cached, DIM, Font, LINE, Rect, Src, TEXT, TextKey, Ui, YOU, attrs, extent, input, media, syntax};
 use glam::Vec2;
 use glyphon::{Attrs, Buffer, Color, Metrics, Shaping, Weight};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -14,6 +14,7 @@ const RULE: &str = "────────────────";
 const GAP: u8 = 4;
 const PROSE: f32 = 1.5;
 const SCALES: [f32; 5] = [1.0, 1.08, 1.2, 1.38, 0.45];
+const IMAGE_HEIGHT: f32 = 360.0;
 const SUPER: (&str, &str) = ("0123456789+-=()nixyabcdefghjklmoprstuvwzT", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱˣʸᵃᵇᶜᵈᵉᶠᵍʰʲᵏˡᵐᵒᵖʳˢᵗᵘᵛʷᶻᵀ");
 const SUB: (&str, &str) = ("0123456789+-=()aehijklmnoprstuvx", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ");
 const BLACKBOARD: (&str, &str) = ("RNZQCPE", "ℝℕℤℚℂℙ𝔼");
@@ -50,6 +51,7 @@ pub enum Piece {
     Text(Vec<(String, Style)>),
     Code { lang: String, text: String },
     Table(Vec<Vec<String>>),
+    Image { alt: String, src: String },
 }
 
 impl Style {
@@ -237,6 +239,7 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
     let mut style = Style::default();
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut code: Option<(String, String)> = None;
+    let mut image: Option<(String, String)> = None;
     let mut quotes = 0;
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_MATH;
     for event in Parser::new_ext(&src, options) {
@@ -252,9 +255,10 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
                 b.flush();
                 b.out.extend(code.take().map(|(lang, text)| Piece::Code { lang, text: text.trim_end().into() }));
             }
-            Event::Text(t) => match &mut code {
-                Some(c) => c.1.push_str(&t),
-                None => b.push(&t, style),
+            Event::Text(t) => match (&mut code, &mut image) {
+                (Some(c), _) => c.1.push_str(&t),
+                (_, Some(i)) => i.1.push_str(&t),
+                _ => b.push(&t, style),
             },
             Event::Html(t) | Event::InlineHtml(t) => b.push(&t, style),
             Event::Code(t) => b.push(&t, Style { code: true, ..style }),
@@ -285,6 +289,7 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
                     b.links.push(dest_url.to_string());
                     style.link = b.links.len() as u16;
                 }
+                Tag::Image { dest_url, .. } if b.table.is_none() => image = Some((dest_url.to_string(), String::new())),
                 Tag::Strong => style.bold = true,
                 Tag::Emphasis => style.italic = true,
                 Tag::BlockQuote(_) => (quotes, style.italic) = (quotes + 1, true),
@@ -319,6 +324,13 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
                     b.end(1);
                 }
                 TagEnd::Link => style.link = 0,
+                // shortcut: an image inside a line of text becomes its own block, lay it out inline if messages mix them
+                TagEnd::Image => {
+                    if let Some((src, alt)) = image.take() {
+                        b.flush();
+                        b.out.push(Piece::Image { alt, src });
+                    }
+                }
                 TagEnd::Strong => style.bold = style.level > 0,
                 TagEnd::Emphasis => style.italic = quotes > 0,
                 TagEnd::BlockQuote(_) => {
@@ -347,6 +359,7 @@ pub fn plain(src: &str) -> String {
         Piece::Text(runs) => runs.into_iter().filter(|r| r.1.level != GAP).map(|r| r.0).collect(),
         Piece::Code { text, .. } => text,
         Piece::Table(rows) => rows.iter().map(|r| r.join("  ")).collect::<Vec<_>>().join("\n"),
+        Piece::Image { alt, .. } => alt,
     });
     lines.collect::<Vec<String>>().join("\n")
 }
@@ -583,7 +596,7 @@ impl Ui {
     fn lay(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], wrap: f32, draw: Option<Rect>) -> f32 {
         let (doc_key, doc) = self.doc(text);
         let mut hasher = DefaultHasher::new();
-        (doc_key, size.to_bits(), wrap.to_bits(), self.scale.to_bits(), self.alpha >= 0.99).hash(&mut hasher);
+        (doc_key, size.to_bits(), wrap.to_bits(), self.scale.to_bits(), self.alpha >= 0.99, self.media.changed).hash(&mut hasher);
         let memo = hasher.finish();
         // a remembered height still marks its shaped pieces used, so a row scrolling into view finds them shaped
         if let Some(h) = self.heights.get_mut(&memo).filter(|_| draw.is_none()) {
@@ -693,6 +706,38 @@ impl Ui {
                         }
                     }
                 }
+                Piece::Image { alt, src } => match self.picture(src) {
+                    (target, media::Look::Ready(tex)) => {
+                        let (w, h) = (tex.meta[0] * self.scale, tex.meta[1] * self.scale);
+                        let fit = (wrap / w).min(self.px(IMAGE_HEIGHT) / h).min(1.0);
+                        let at = Rect::new(pos.x, y, (w * fit).round(), (h * fit).round());
+                        y += at.h;
+                        let Some(clip) = draw else { continue };
+                        self.texture(&tex, at, clip, [1.0; 4], self.px(6.0));
+                        let shown = at.intersect(&clip);
+                        let name = if alt.is_empty() { target.rsplit(['/', '\\']).next().unwrap_or_default() } else { alt };
+                        self.hint(shown, name);
+                        self.describe(format!("image:{target}"), accesskit::Role::Image, name, shown);
+                        if self.clicked(shown) {
+                            self.link = Some(target);
+                        }
+                    }
+                    (_, look) => {
+                        let text = if alt.is_empty() { src } else { alt };
+                        let (key, extent) = self.cached(text, size, Font::Text, wrap);
+                        keys.push(key);
+                        let Some(clip) = draw else {
+                            y += extent.y;
+                            continue;
+                        };
+                        if look == media::Look::Pending {
+                            self.loading(text, Rect::new(pos.x, y, wrap, (size * LINE).round()), size, DIM, Some(clip));
+                        } else {
+                            self.select(key, extent, Vec2::new(pos.x, y), DIM, clip);
+                        }
+                        y += extent.y;
+                    }
+                },
             }
         }
         if draw.is_none() {
@@ -711,7 +756,46 @@ mod tests {
             Piece::Text(runs) => runs.into_iter().map(|r| r.0).collect(),
             Piece::Code { lang, text } => format!("<{lang}>{text}"),
             Piece::Table(rows) => rows.iter().map(|r| r.join(" | ")).collect::<Vec<_>>().join("\n"),
+            Piece::Image { alt, src } => format!("![{alt}]({src})"),
         }).collect()
+    }
+
+    #[test]
+    fn an_image_becomes_its_own_piece_with_its_alt_text() {
+        assert_eq!(texts("Before\n\n![A chart](charts/a%20b.png)\n\nafter"), ["Before", "![A chart](charts/a%20b.png)", "after"]);
+        assert_eq!(texts("| a |\n|---|\n| ![x](y.png) |"), ["a\nx"], "an image in a table cell keeps its alt text");
+        assert_eq!(plain("See ![the chart](c.png)"), "See \nthe chart");
+        let folder = std::path::Path::new("C:\\dev\\app");
+        assert_eq!(media::locate("charts/a%20b.png", folder), "C:\\dev\\app\\charts/a b.png");
+        assert_eq!(media::locate("file:///D:/pics/x.png", folder), "D:/pics/x.png");
+        assert_eq!(media::locate("https://example.com/a%20b.png", folder), "https://example.com/a%20b.png");
+    }
+
+    #[test]
+    fn an_image_shows_its_alt_text_until_it_loads_then_the_picture_fitted_to_the_message() {
+        let dir = std::env::temp_dir().join(format!("nova-md-image-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        image::RgbaImage::from_pixel(800, 100, image::Rgba([200, 100, 50, 255])).save(dir.join("wide.png")).unwrap();
+        let mut ui = Ui::new();
+        ui.folder = dir.clone();
+        let clip = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let src = "![A wide bar](wide.png)\n\n![gone](missing.png)";
+        let mut h = 0.0;
+        for _ in 0..200 {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            h = ui.markdown(src, Vec2::new(20.0, 20.0), 13.0, TEXT, 400.0, clip);
+            let done = ui.textured.len() == 1;
+            ui.end();
+            if done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(ui.textured.len(), 1, "the picture is drawn");
+        assert!((h - (50.0 + 8.0 + 13.0 * LINE)).abs() < 2.0, "800x100 fits 400 wide, then the missing one's alt text: {h}");
+        assert!(ui.access.iter().any(|a| a.label == "A wide bar" && a.role == accesskit::Role::Image));
+        assert_eq!(ui.markdown_height(src, 13.0, 400.0), h);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

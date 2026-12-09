@@ -306,6 +306,8 @@ pub struct Ui {
     pub media: media::Media,
     /// Quads that sample a media texture instead of the thumbnail strip, with the texture's key.
     pub textured: Vec<(u32, u64)>,
+    /// The folder of the chat being drawn, for images a message names by a relative path.
+    pub folder: std::path::PathBuf,
     hint: Option<(Rect, String)>,
     hint_side: bool,
     hint_from: Option<(Rect, f32)>,
@@ -459,6 +461,7 @@ impl Ui {
             thumbs: Thumbs::default(),
             media: media::Media::default(),
             textured: Vec::new(),
+            folder: std::path::PathBuf::new(),
             hint: None,
             hint_side: false,
             hint_from: None,

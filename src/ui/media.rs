@@ -1,5 +1,6 @@
 use super::{Quad, Rect, Ui};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 const KEEP: f32 = 60.0;
@@ -132,7 +133,69 @@ impl Media {
     }
 }
 
+fn web(src: &str) -> bool {
+    src.starts_with("https://") || src.starts_with("http://")
+}
+
+fn unescape(s: &str) -> String {
+    let b = s.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        match (b[i], s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(byte)) => (out.push(byte), i += 3),
+            (c, _) => (out.push(c), i += 1),
+        };
+    }
+    String::from_utf8_lossy(&out).into()
+}
+
+/// Where an image in a message lives: a web address as written, or a file path with a relative one taken from `folder`.
+pub fn locate(src: &str, folder: &std::path::Path) -> String {
+    if web(src) {
+        return src.into();
+    }
+    let path = unescape(src.strip_prefix("file:///").or(src.strip_prefix("file://")).unwrap_or(src));
+    folder.join(path).to_string_lossy().into()
+}
+
+fn decode(bytes: &[u8]) -> Option<Raster> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(16_384), Some(16_384), Some(256 << 20));
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    let meta = [img.width() as f32, img.height() as f32];
+    let img = if img.width() > 2048 || img.height() > 1024 { img.thumbnail(2048, 1024) } else { img }.into_rgba8();
+    Some(Raster { w: img.width(), h: img.height(), pixels: img.into_raw(), meta })
+}
+
+const MAX_BYTES: &str = "25000000";
+
+fn fetch(target: &str) -> Option<Vec<u8>> {
+    if web(target) {
+        return crate::update::curl(&["--max-time", "30", "--max-filesize", MAX_BYTES, "--proto", "=http,https", target]);
+    }
+    let file = std::fs::File::open(target).ok()?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_BYTES.parse().ok()?), &mut bytes).ok()?;
+    Some(bytes)
+}
+
 impl Ui {
+    /// The image a message names, read or downloaded and decoded off the UI thread, with where it lives.
+    pub fn picture(&mut self, src: &str) -> (String, Look) {
+        let target = locate(src, &self.folder);
+        let mut hasher = DefaultHasher::new();
+        ("image", &target).hash(&mut hasher);
+        let key = hasher.finish();
+        let job = || -> Job {
+            let target = target.clone();
+            Box::new(move || decode(&fetch(&target)?))
+        };
+        let look = self.media.look(key, key, self.time, 0.0, web(&target), job);
+        (target, look)
+    }
+
     /// Draws `tex` stretched over `rect`, cut to `clip`, multiplied by `tint` and faded with the card.
     pub fn texture(&mut self, tex: &Tex, rect: Rect, clip: Rect, tint: [f32; 4], radius: f32) {
         let v = rect.intersect(&clip);

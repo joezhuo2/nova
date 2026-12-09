@@ -78,9 +78,10 @@ pub fn recycle(path: &std::path::Path) -> bool {
     unsafe { SHFileOperationW(&mut op) == 0 }
 }
 
-/// Opens a web page in the default browser. `explorer URL` opens the Documents folder instead when the address has a query.
+/// Opens a web page in the default browser, or an image file in the system viewer. `explorer URL` opens the Documents folder instead when the address has a query.
 pub fn browse(url: &str) {
-    if url.starts_with("https://") || url.starts_with("http://") {
+    let image = |p: &std::path::Path| p.is_file() && p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "gif", "webp", "bmp"].contains(&e.to_ascii_lowercase().as_str()));
+    if url.starts_with("https://") || url.starts_with("http://") || image(std::path::Path::new(url)) {
         unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(url).as_ptr(), null(), null(), 1) };
     }
 }
