@@ -856,7 +856,7 @@ impl State {
             TrayEvent::Update => update::check(true),
             TrayEvent::Checked { manual, ok } => {
                 let note = match update::state() {
-                    update::State::Found { version, .. } => Some(("Update found", format!("Nova v{version} is ready. Install it from the tray menu."))),
+                    update::State::Found { version, .. } => Some(("Update found", format!("Nova v{version} is ready. Install it from the More menu."))),
                     _ if !manual => None,
                     _ if ok => Some(("Nova is up to date", format!("v{} is the latest version.", env!("CARGO_PKG_VERSION")))),
                     _ => Some(("Could not check for updates", "GitHub could not be reached, or Nova has no release yet.".into())),
@@ -876,7 +876,7 @@ impl State {
                 Err(e) => self.shell.notice = Some(format!("Could not start the update: {e}")),
             },
             TrayEvent::Downloaded(true) | TrayEvent::FrameRate => {}
-            TrayEvent::Downloaded(false) => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the tray menu.")),
+            TrayEvent::Downloaded(false) => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
             TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::VimKeys | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {

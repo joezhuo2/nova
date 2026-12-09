@@ -4410,7 +4410,7 @@ impl Shell {
                 format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"),
                 format!("{} Release notes\tWhat changed in each version of Nova and of Claude Code", help::NOTES),
                 check,
-                format!("{FEEDBACK} Send feedback\tOpens a new Nova issue on GitHub in your browser, with your Nova, Windows and CLI versions filled in"),
+                format!("{FEEDBACK} Send feedback\tOpens a new Nova issue on GitHub in your browser, with your Nova, OS and CLI versions filled in"),
             ];
             match ui.menu(&mut menu, at, true, ui.px(160.0), &items) {
                 Some(picked) => {
