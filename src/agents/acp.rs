@@ -94,6 +94,28 @@ pub fn models(p: &Provider) -> Vec<String> {
     ids.into_iter().map(|m| format!("{}:{m}", p.id)).collect()
 }
 
+pub fn signed_in(p: &Provider, home: &Path) -> bool {
+    let json = |path: PathBuf| {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let kept: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
+        serde_json::from_str::<Value>(&kept.join("\n")).unwrap_or_default()
+    };
+    let filled = |v: &Value| v.as_object().is_some_and(|o| !o.is_empty()) || v.as_array().is_some_and(|a| !a.is_empty()) || v.as_str().is_some_and(|s| !s.is_empty());
+    match p.id {
+        "codex" => {
+            let auth = json(std::env::var_os("CODEX_HOME").map_or(home.join(".codex"), PathBuf::from).join("auth.json"));
+            filled(&auth["tokens"]) || filled(&auth["OPENAI_API_KEY"])
+        }
+        "opencode" => filled(&json(home.join(r".local\share\opencode\auth.json"))),
+        "copilot" => filled(&json(home.join(r".copilot\config.json"))["logged_in_users"]),
+        "gemini" => home.join(r".gemini\oauth_creds.json").is_file(),
+        "qwen" => home.join(r".qwen\oauth_creds.json").is_file(),
+        "grok" => filled(&json(home.join(r".grok\auth.json"))),
+        "kiro" => find(p.cmd).and_then(|exe| hidden(Command::new(exe).arg("whoami").stdin(Stdio::null()).stderr(Stdio::null())).output().ok()).is_some_and(|o| o.status.success() && o.stdout.starts_with(b"Logged in")),
+        _ => false,
+    }
+}
+
 fn tool_name(kind: &str) -> &'static str {
     match kind {
         "execute" => "Bash",
@@ -134,6 +156,7 @@ struct Session<F, W> {
     model_option: Option<String>,
     mode_option: Option<String>,
     modes: Vec<String>,
+    allow: Option<(String, String)>,
     tools: HashMap<String, Tool>,
     asks: HashMap<String, (Value, Vec<Value>)>,
     text: String,
@@ -172,6 +195,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             model_option: None,
             mode_option: None,
             modes: Vec::new(),
+            allow: None,
             tools: HashMap::new(),
             asks: HashMap::new(),
             text: String::new(),
@@ -347,10 +371,24 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         }
     }
 
+    fn own_auto(&self) -> bool {
+        self.allow.is_some() || self.modes.iter().any(|m| m == "auto")
+    }
+
     fn set_mode(&mut self, mode: &str) {
         self.mode = mode.into();
+        if let Some((option, was)) = self.allow.clone().filter(|_| self.ready) {
+            let value = if mode == "auto" { "auto".to_string() } else { was };
+            self.call("set", "session/set_config_option", json!({"sessionId": self.sid, "configId": option, "value": value}));
+        }
         let plan = self.modes.iter().find(|m| m.to_lowercase().contains("plan"));
-        let Some(target) = (if mode == "plan" { plan } else { self.modes.first() }).cloned().filter(|_| self.ready) else { return };
+        let auto = self.modes.iter().find(|m| *m == "auto");
+        let target = match mode {
+            "plan" => plan,
+            "auto" => auto.or(self.modes.first()),
+            _ => self.modes.first(),
+        };
+        let Some(target) = target.cloned().filter(|_| self.ready) else { return };
         match self.mode_option.clone() {
             Some(option) => self.call("set", "session/set_config_option", json!({"sessionId": self.sid, "configId": option, "value": target})),
             None => self.call("set", "session/set_mode", json!({"sessionId": self.sid, "modeId": target})),
@@ -381,13 +419,14 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 let models = by("model").map_or_else(|| values(&r["models"]["availableModels"], "modelId"), |o| values(&o["options"], "value"));
                 self.modes = by("mode").map_or_else(|| values(&r["modes"]["availableModes"], "id"), |o| values(&o["options"], "value"));
                 (self.model_option, self.mode_option) = (by("model").map(|o| text(&o["id"])), by("mode").map(|o| text(&o["id"])));
+                self.allow = by("permissions").filter(|o| values(&o["options"], "value").iter().any(|v| v == "auto")).map(|o| (text(&o["id"]), text(&o["currentValue"])));
                 self.ready = true;
                 if !models.is_empty() {
                     self.line(json!({"type": "nova_models", "models": models.iter().map(|m| format!("{}:{m}", self.p.id)).collect::<Vec<_>>()}));
                 }
                 let (model, mode) = (self.model.clone(), self.mode.clone());
                 self.set_model(&model);
-                if mode == "plan" {
+                if mode == "plan" || (mode == "auto" && self.own_auto()) {
                     self.set_mode(&mode);
                 }
                 self.pump();
@@ -496,6 +535,10 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
     }
 
     fn ask(&mut self, rpc: Value, params: &Value) {
+        let options = params["options"].as_array().cloned().unwrap_or_default();
+        if self.mode == "auto" && !self.own_auto() && options.iter().any(|o| o["kind"] == "allow_once") {
+            return self.answer(rpc, &options, &["allow_once"]);
+        }
         let call = &params["toolCall"];
         let id = text(&call["toolCallId"]);
         let known = self.tools.get(&id);
@@ -507,7 +550,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         }
         self.next += 1;
         let request = format!("acp-{}", self.next);
-        self.asks.insert(request.clone(), (rpc, params["options"].as_array().cloned().unwrap_or_default()));
+        self.asks.insert(request.clone(), (rpc, options));
         self.line(json!({"type": "control_request", "request_id": request, "request": {"subtype": "can_use_tool", "tool_name": name, "description": title, "input": input, "tool_use_id": id}}));
     }
 
@@ -637,7 +680,7 @@ mod tests {
     fn a_turn_reads_like_claude() {
         let lines = Mutex::new(Vec::new());
         let emit = |_: &str, line: Option<Value>| lines.lock().unwrap().extend(line);
-        let mut s = Session::new(provider("kiro:").unwrap().0, "chat", Vec::new(), emit, Path::new("C:/work"), "claude-opus-5.5", "auto", None);
+        let mut s = Session::new(provider("kiro:").unwrap().0, "chat", Vec::new(), emit, Path::new("C:/work"), "claude-opus-5.5", "manual", None);
         let sent = |s: &Session<_, Vec<u8>>| String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>();
         s.start();
         s.nova(&json!({"type": "user", "message": {"content": "hi"}}));
@@ -674,7 +717,7 @@ mod tests {
     fn an_antigravity_turn_recorded_from_agy_acp_reads_like_claude() {
         let lines = Mutex::new(Vec::new());
         let emit = |_: &str, line: Option<Value>| lines.lock().unwrap().extend(line);
-        let mut s = Session::new(provider("antigravity:").unwrap().0, "chat", Vec::new(), emit, Path::new("C:/work"), "gemini-4-hydrogen-low", "auto", None);
+        let mut s = Session::new(provider("antigravity:").unwrap().0, "chat", Vec::new(), emit, Path::new("C:/work"), "gemini-4-hydrogen-low", "manual", None);
         let sent = |s: &Session<_, Vec<u8>>| String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>();
         let heard = |s: &mut Session<_, Vec<u8>>, line: &str| s.agent(&serde_json::from_str(line).unwrap());
         s.start();
@@ -782,6 +825,63 @@ mod tests {
         assert_eq!((a.model.as_str(), a.status, a.context_tokens, a.context_window), ("codex:gpt-6-luna", crate::agents::Status::Waiting, 500, 2000));
         assert_eq!(a.messages.back().map(|m| m.text.as_str()), Some("done"));
         assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Bash", "echo pong")]);
+    }
+
+    #[test]
+    fn signed_in_reads_each_providers_own_auth_file_and_stays_unmarked_when_unsure() {
+        let home = std::env::temp_dir().join(format!("nova-signed-{}", std::process::id()));
+        let put = |rel: &str, text: &str| {
+            let path = home.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        put(r".codex\auth.json", r#"{"auth_mode": "chatgpt", "OPENAI_API_KEY": null, "tokens": {"access_token": "x"}}"#);
+        put(r".grok\auth.json", "{}");
+        put(r".copilot\config.json", "// managed automatically\n{\n  \"firstLaunchAt\": \"2026-01-01\"\n}");
+        put(r".gemini\oauth_creds.json", "{}");
+        let signed = |id: &str| signed_in(provider(&format!("{id}:")).unwrap().0, &home);
+        let found: Vec<bool> = ["codex", "grok", "copilot", "gemini", "qwen", "opencode", "antigravity"].map(signed).to_vec();
+        _ = std::fs::remove_dir_all(&home);
+        assert_eq!(found, [true, false, false, true, false, false, false]);
+    }
+
+    #[test]
+    fn auto_mode_uses_the_providers_own_auto_or_allows_each_tool_call_once() {
+        let ask = json!({"id": 9, "method": "session/request_permission", "params": {"toolCall": {"toolCallId": "t", "title": "echo pong"}, "options": [{"optionId": "always", "kind": "allow_always"}, {"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]}});
+        let agy = json!({"sessionId": "S", "modes": {"availableModes": [{"id": "default"}, {"id": "accept-edits"}, {"id": "auto"}, {"id": "plan"}]}, "configOptions": [{"id": "mode", "category": "mode", "options": [{"value": "default"}, {"value": "auto"}]}]});
+        let copilot = json!({"sessionId": "S", "configOptions": [{"id": "mode", "category": "mode", "options": [{"value": "agent"}, {"value": "plan"}]}, {"id": "allow_all", "category": "permissions", "currentValue": "off", "options": [{"value": "off"}, {"value": "auto"}, {"value": "on"}]}]});
+        for (id, mode, session, carded, set) in [
+            ("kiro:", "auto", json!({"sessionId": "S"}), false, vec![]),
+            ("kiro:", "manual", json!({"sessionId": "S"}), true, vec![]),
+            ("antigravity:", "auto", agy, true, vec![("mode", "auto")]),
+            ("copilot:", "auto", copilot.clone(), true, vec![("allow_all", "auto"), ("mode", "agent")]),
+            ("copilot:", "acceptEdits", copilot, true, vec![]),
+        ] {
+            let lines = Mutex::new(Vec::new());
+            let emit = |_: &str, line: Option<Value>| lines.lock().unwrap().extend(line);
+            let mut s = Session::new(provider(id).unwrap().0, "chat", Vec::new(), emit, Path::new("C:/work"), "", mode, None);
+            let sent = |s: &Session<_, Vec<u8>>| String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>();
+            s.start();
+            s.agent(&json!({"id": 1, "result": {}}));
+            s.agent(&json!({"id": 2, "result": session}));
+            let options: Vec<(String, String)> = sent(&s).iter().filter(|m| m["method"] == "session/set_config_option").map(|m| (text(&m["params"]["configId"]), text(&m["params"]["value"]))).collect();
+            assert_eq!(options, set.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>(), "{id} {mode}");
+            s.agent(&ask);
+            let asked = lines.lock().unwrap().iter().any(|l| l["type"] == "control_request");
+            assert_eq!(asked, carded, "{id} {mode} shows the card");
+            if !carded {
+                assert_eq!(sent(&s).last().unwrap()["result"]["outcome"]["optionId"], "yes", "allowed once, not always");
+            }
+        }
+        let lines = Mutex::new(Vec::new());
+        let emit = |_: &str, line: Option<Value>| lines.lock().unwrap().extend(line);
+        let mut s = Session::new(provider("codex:").unwrap().0, "chat", Vec::new(), emit, Path::new("C:/work"), "", "auto", None);
+        s.start();
+        s.agent(&json!({"id": 1, "result": {}}));
+        s.agent(&json!({"id": 2, "result": {"thread": {"id": "T"}}}));
+        s.agent(&json!({"id": 0, "method": "item/commandExecution/requestApproval", "params": {"itemId": "x", "command": "echo pong", "availableDecisions": ["accept", "acceptForSession", "cancel"]}}));
+        let out = String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).last().unwrap();
+        assert_eq!(out, json!({"id": 0, "result": {"decision": "accept"}}), "Codex in Auto accepts the command once");
     }
 
     #[test]

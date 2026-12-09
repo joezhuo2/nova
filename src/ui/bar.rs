@@ -352,6 +352,7 @@ pub struct Shell {
     rewind_menu: Option<(String, String, Rect, Menu, Option<String>)>,
     accounts: (f32, Vec<crate::accounts::Account>),
     clis: (f32, [bool; PROVIDERS.len()]),
+    signed: (f32, Arc<Mutex<[bool; PROVIDERS.len()]>>),
     removing: Option<(String, f32)>,
     config_dir: Option<PathBuf>,
     prompted: Arc<Mutex<Option<Result<Option<String>, String>>>>,
@@ -1079,6 +1080,7 @@ impl Shell {
             rewind_menu: None,
             accounts: (f32::MIN, Vec::new()),
             clis: (f32::MIN, [false; PROVIDERS.len()]),
+            signed: (f32::MIN, Arc::default()),
             removing: None,
             always: false,
             ran: Arc::default(),
@@ -5229,6 +5231,11 @@ impl Shell {
         if ui.time - self.clis.0 > RECHECK_SECS {
             self.clis = (ui.time, PROVIDERS.each_ref().map(|p| crate::agents::acp::find(p.cmd).is_some()));
         }
+        if ui.time - self.signed.0 > RECHECK_SECS * 4.0 && self.repos.demo.is_none() && !cfg!(test) {
+            let (out, installed, home) = (self.signed.1.clone(), self.clis.1, std::env::var_os("USERPROFILE").map(PathBuf::from));
+            self.signed.0 = ui.time;
+            std::thread::spawn(move || *out.lock().unwrap() = std::array::from_fn(|k| installed[k] && home.as_deref().is_some_and(|h| crate::agents::acp::signed_in(&PROVIDERS[k], h))));
+        }
         let logins: Vec<usize> = (0..PROVIDERS.len()).filter(|&k| self.clis.1[k]).collect();
         let accounts_end = items + known + ACCOUNT_ADDS.len() + logins.len() + 1;
         let rings_row = accounts_end + PROVIDERS.len();
@@ -5687,12 +5694,18 @@ impl Shell {
                             ui.set_input(p.input, "");
                         }
                     }
-                } else if let Some(provider) = logins.get(k - known - ACCOUNT_ADDS.len()).map(|&j| &PROVIDERS[j]) {
+                } else if let Some(&j) = logins.get(k - known - ACCOUNT_ADDS.len()) {
+                    let provider = &PROVIDERS[j];
                     let text = format!("Sign in to {}…", provider.name);
                     let line = std::iter::once(provider.cmd).chain(provider.login.iter().copied()).collect::<Vec<_>>().join(" ");
-                    ui.text_in(&text, label, size, TEXT, Font::Text, Some(view));
+                    let w = ui.text_in(&text, label, size, TEXT, Font::Text, Some(view));
+                    let signed = self.signed.1.lock().unwrap()[j];
+                    if signed {
+                        ui.text_in("Signed in", Rect { x: label.x + w + ui.px(10.0), w: (label.w - w - ui.px(10.0)).max(0.0), ..label }, small, DIM, Font::Text, Some(view));
+                    }
                     ui.hint(shown, &if provider.login.is_empty() { format!("Opens {line} in a console window, where it asks you to sign in") } else { format!("Opens {line} in a console window") });
                     ui.describe(format!("signin:{}", provider.id), Role::Button, text.trim_end_matches('…'), shown);
+                    ui.access[node].value = signed.then(|| "signed in".into());
                     if picked {
                         action = Some(Action::SignIn(provider.id));
                     }
@@ -7804,6 +7817,10 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(!ui.access.iter().any(|a| a.key == "signin:gemini"), "a CLI that is not installed has no sign-in row");
+        assert_eq!(node(&ui, "signin:codex").1, None, "unknown stays unmarked");
+        shell.signed.1.lock().unwrap()[0] = true;
+        frame(&mut ui, &mut shell, Vec::new());
+        assert_eq!(node(&ui, "signin:codex").1.as_deref(), Some("signed in"));
         assert!(matches!(click(&mut ui, &mut shell, "signin:codex"), Some(Action::SignIn("codex"))));
     }
 
