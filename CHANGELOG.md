@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.9] - 2026-12-08
+
+- The More menu shows an icon and a name on each row, and the description as a tooltip beside the row. Scheduled prompts moved into it from the bar.
+- Usage history: 7 days, 30 days and All time are tabs, a click on Sessions or Tokens sorts the projects and a second click turns the order around, the totals line shows whole on hover, and counts past 1000M read in B.
+- Skills and plugins opens at once: skill folders are read in the background. Its tabs glide, and the card keeps one size, as do Claude settings and Connectors.
+- Rows that expand fold open and shut in the skills, marketplaces, connectors and subagents lists.
+- Numbers that change often count to their new value: usage rings, the hover card, and the usage history totals and projects.
+- A line that is loading shows the thinking orb before its text.
+- Send feedback opens the new issue in the browser, not the Documents folder. The same fix covers every web link with a query, such as sign-in pages.
+- Strands are drawn as smooth curves when the camera is close.
+- The schedule card cuts long text with an ellipsis and shows the whole prompt on hover.
+
 ## [0.3.8] - 2026-12-08
 
 - A chat's stats line shows the tokens used in the session as a short number (395K, 3.5M, 1.2B) between `ctx` and the time of the last message. The dots between its parts are gone, and a number that changes counts up to its new value.
