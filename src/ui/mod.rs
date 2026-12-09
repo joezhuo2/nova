@@ -1184,6 +1184,19 @@ mod tests {
     }
 
     #[test]
+    fn thumbnails_decode_common_image_formats() {
+        let dir = std::env::temp_dir().join(format!("nova-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for ext in ["png", "jpg", "gif", "webp", "bmp"] {
+            let path = dir.join(format!("a.{ext}"));
+            image::save_buffer(&path, &[200u8; 4 * 3 * 2], 4, 2, image::ExtendedColorType::Rgb8).unwrap();
+            let (_, size) = thumbnail(&path).unwrap_or_else(|| panic!("{ext} did not decode"));
+            assert_eq!(size[0], size[1] * 2.0, "{ext}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn ease_reaches_target_without_overshoot() {
         let mut v = 0.0;
         for _ in 0..240 {
