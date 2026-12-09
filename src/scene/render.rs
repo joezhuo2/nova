@@ -123,6 +123,11 @@ fn filaments(strands: usize) -> u32 {
     }
 }
 
+/// Pieces drawn between two simulated points: one from the home distance out, more as the camera comes closer and a bend covers more pixels.
+fn pieces(home_ratio: f32) -> u32 {
+    if home_ratio >= 1.0 { 1 } else { ((1.5 / home_ratio).ceil() as u32).clamp(2, 6) }
+}
+
 fn bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindingResource]) -> wgpu::BindGroup {
     let entries: Vec<_> = entries
         .iter()
@@ -368,12 +373,13 @@ impl Renderer {
         let vp = scene.camera.view_proj(size.x / size.y);
         let view = scene.camera.view();
         let (right, up) = (view.row(0).truncate(), view.row(1).truncate());
+        let pieces = pieces(scene.camera.home_ratio());
         let globals = Globals {
             view_proj: vp.to_cols_array_2d(),
             cam_right: right.extend(0.0).to_array(),
             cam_up: up.extend(0.0).to_array(),
             viewport: [size.x, size.y, scale, scene.time],
-            cursor: [lens.0.x, lens.0.y, lens.1, 0.0],
+            cursor: [lens.0.x, lens.0.y, lens.1, pieces as f32],
             misc: [scene.breath, scene.flare, scene.usage, filaments(scene.strands.len()) as f32],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -430,7 +436,7 @@ impl Renderer {
             if !strands.is_empty() {
                 p.set_pipeline(&self.strand_pipe);
                 p.set_bind_group(0, &self.strand_bg, &[]);
-                p.draw(0..(POINTS as u32 - 1) * 6, 0..strands.len() as u32 * filaments(strands.len()));
+                p.draw(0..(POINTS as u32 - 1) * 6 * pieces, 0..strands.len() as u32 * filaments(strands.len()));
             }
         }
         for (m, bg) in t.down.iter().enumerate() {

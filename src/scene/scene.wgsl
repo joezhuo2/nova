@@ -3,7 +3,7 @@ struct Globals {
     cam_right: vec4<f32>,
     cam_up: vec4<f32>,
     viewport: vec4<f32>, // width px, height px, scale factor, time
-    cursor: vec4<f32>,   // lens x px, y px, strength 0..1, unused
+    cursor: vec4<f32>,   // lens x px, y px, strength 0..1, pieces drawn between two strand points
     misc: vec4<f32>,     // nucleus breath, flare, 5h usage, filaments per strand
 };
 
@@ -123,13 +123,21 @@ fn vs_strand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     let f = ii % fil;
     let st = strands[s];
     let c = ends[vi % 6u];
-    let i = vi / 6u + u32(c.x);
+    let pieces = u32(g.cursor.w);
+    let j = vi / 6u + u32(c.x);
+    let i = j / pieces;
+    let u = f32(j % pieces) / f32(pieces);
     let base = s * PTS;
-    let p = points[base + i].xyz;
-    let nxt = points[base + min(i + 1u, PTS - 1u)].xyz;
-    let prv = points[base + max(i, 1u) - 1u].xyz;
-    let tan = normalize(nxt - prv + vec3<f32>(1e-6));
-    let t = f32(i) / f32(PTS - 1u);
+    let p0 = points[base + max(i, 1u) - 1u].xyz;
+    let p1 = points[base + i].xyz;
+    let p2 = points[base + min(i + 1u, PTS - 1u)].xyz;
+    let p3 = points[base + min(i + 2u, PTS - 1u)].xyz;
+    // a Catmull-Rom curve through the simulated points, so a bend seen close up is not straight pieces
+    let ca = 2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3;
+    let cb = 3.0 * (p1 - p2) + p3 - p0;
+    let p = p1 + 0.5 * u * ((p2 - p0) + u * (ca + u * cb));
+    let tan = normalize((p2 - p0) + u * (2.0 * ca + 3.0 * u * cb) + vec3<f32>(1e-6));
+    let t = f32(j) / f32((PTS - 1u) * pieces);
     var ps = st;
     var k = 1.0;
     var emerge = 1.0;
