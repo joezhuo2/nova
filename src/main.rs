@@ -2017,7 +2017,7 @@ impl ApplicationHandler<UserEvent> for App {
         let now = Instant::now();
         let close = s.scene.camera.home_ratio() < CLOSE_UP && !s.scene.reduced;
         let active = now - s.last_input < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping || close;
-        let next = match (s.shell.config.frame_cap(), active, s.scene.animating()) {
+        let next = match (s.shell.config.frame_cap(), active, s.scene.animating() || s.ui.counting()) {
             (Some(_), ..) => s.due,
             (None, true, _) => s.last_frame + s.display_frame,
             (None, false, true) => s.last_frame + ANIMATED_FRAME.max(s.display_frame),

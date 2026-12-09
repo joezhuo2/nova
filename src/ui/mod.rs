@@ -315,6 +315,7 @@ pub struct Ui {
     texts: Vec<TextItem>,
     hits: Vec<Rect>,
     tweens: HashMap<String, (f32, bool)>,
+    counts: HashMap<String, anim::Count>,
     motes: Vec<anim::Mote>,
     seed: u32,
 }
@@ -400,6 +401,7 @@ impl Ui {
             texts: Vec::new(),
             hits: Vec::new(),
             tweens: HashMap::new(),
+            counts: HashMap::new(),
             motes: Vec::new(),
             seed: 0x9E37_79B9,
         }
@@ -523,6 +525,7 @@ impl Ui {
         self.docs.retain(|_, d| std::mem::take(&mut d.1));
         self.heights.retain(|_, h| std::mem::take(&mut h.2));
         self.tweens.retain(|_, t| std::mem::take(&mut t.1));
+        self.counts.retain(|_, c| std::mem::take(&mut c.used));
         let i = &mut self.input;
         (i.pressed, i.double, i.moved, i.scroll) = (false, false, false, 0.0);
         i.keys.clear();

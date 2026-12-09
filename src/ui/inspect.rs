@@ -80,6 +80,17 @@ pub(crate) fn count(n: u64) -> String {
     }
 }
 
+pub(crate) fn compact(n: u64) -> String {
+    let (mut v, mut unit) = (n as f64, 0);
+    loop {
+        let shown = if unit > 0 && v < 9.95 { (v * 10.0).round() / 10.0 } else { v.round() };
+        if shown < 1000.0 || unit == 4 {
+            return format!("{shown}{}", ["", "K", "M", "B", "T"][unit]);
+        }
+        (v, unit) = (v / 1e3, unit + 1);
+    }
+}
+
 pub fn duration(ms: u64) -> String {
     let s = ms / 1000;
     if s < 60 { format!("{s}s") } else { format!("{}m{:02}s", s / 60, s % 60) }
@@ -289,9 +300,14 @@ fn join(parts: &[Part]) -> String {
 }
 
 fn segments(ui: &mut Ui, parts: &[Part], pos: Vec2, size: f32, clip: Rect) {
+    spaced(ui, parts, pos, size, clip, 1.0);
+}
+
+fn spaced(ui: &mut Ui, parts: &[Part], pos: Vec2, size: f32, clip: Rect, gap: f32) {
     let space = ui.measure("a a", size, Font::Text) - ui.measure("aa", size, Font::Text);
     let mut x = pos.x;
     for (part, color) in parts {
+        x += if x > pos.x && !part.starts_with('−') { space * (gap - 1.0) } else { 0.0 };
         let room = clip.x + clip.w - x;
         if room <= 0.0 {
             break;
@@ -304,23 +320,33 @@ fn segments(ui: &mut Ui, parts: &[Part], pos: Vec2, size: f32, clip: Rect) {
     }
 }
 
-fn stat_parts(a: &Agent, full: bool, calls: bool, now: u64, ci: Option<crate::agents::git::Ci>) -> Vec<Part> {
-    let pct = a.context_pct();
+fn spaced_width(ui: &mut Ui, parts: &[Part], size: f32, gap: f32) -> f32 {
+    let space = ui.measure("a a", size, Font::Text) - ui.measure("aa", size, Font::Text);
+    let wide = parts.iter().skip(1).filter(|p| !p.0.starts_with('−')).count() as f32;
+    ui.measure(&join(parts), size, Font::Text) + wide * space * (gap - 1.0)
+}
+
+const STAT_GAP: f32 = 3.0;
+
+fn stat_nums(a: &Agent) -> [f64; 5] {
     let (added, removed) = a.files.values().fold((0, 0), |(x, y), f| (x + f.added, y + f.removed));
-    let dot = || ("·".to_string(), DIM);
-    let mut parts = vec![(format!("{pct:.0}% ctx"), context_color(pct, DIM))];
+    [a.context_pct() as f64, a.tokens as f64, a.steps_total as f64, added as f64, removed as f64]
+}
+
+fn stat_parts(a: &Agent, [pct, tokens, steps, added, removed]: [f64; 5], full: bool, calls: bool, now: u64, ci: Option<crate::agents::git::Ci>) -> Vec<Part> {
+    let mut parts = vec![(format!("{pct:.0}% ctx"), context_color(pct as f32, DIM)), (compact(tokens.round() as u64), DIM)];
     if let Some(m) = a.messages.back() {
-        parts.extend([dot(), (format!("⏳{}", ago(now.saturating_sub(m.at))), DIM)]);
+        parts.push((format!("⏳{}", ago(now.saturating_sub(m.at))), DIM));
     }
     if calls {
-        parts.extend([dot(), (format!("🛠️ {}", a.steps_total), DIM)]);
+        parts.push((format!("🛠️ {steps:.0}"), DIM));
     }
-    parts.extend(ci.into_iter().flat_map(|ci| [dot(), ci_label(ci)]));
+    parts.extend(ci.map(ci_label));
     if full {
-        parts.extend(Some(model_label(&a.model)).filter(|m| !m.is_empty()).into_iter().flat_map(|m| [dot(), (m, DIM)]));
-        parts.extend(a.effort.iter().flat_map(|e| [dot(), (effort_label(e), DIM)]));
+        parts.extend(Some(model_label(&a.model)).filter(|m| !m.is_empty()).map(|m| (m, DIM)));
+        parts.extend(a.effort.iter().map(|e| (effort_label(e), DIM)));
     }
-    parts.extend([dot(), (format!("+{added}"), ADDED), (format!("−{removed}"), REMOVED)]);
+    parts.extend([(format!("+{added:.0}"), ADDED), (format!("−{removed:.0}"), REMOVED)]);
     parts
 }
 
@@ -343,25 +369,26 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agen
         }
         _ => None,
     };
-    let build = |full: bool, calls: bool| {
-        let mut parts = stat_parts(a, full, calls, now, ci);
-        if let Some(t) = trouble.clone() {
-            parts.splice(0..0, [t, ("·".into(), DIM)]);
-        }
-        if let Some(n) = crate::remote::name(&a.folder) {
-            parts.splice(0..0, [(format!("on {n}"), TEXT), ("·".into(), DIM)]);
-        }
+    let (goal, mut nums) = (stat_nums(a), [0.0; 5]);
+    for (i, n) in nums.iter_mut().enumerate() {
+        *n = ui.count(&format!("stat:{}:{i}", a.id), goal[i]);
+    }
+    let build = |nums: [f64; 5], full: bool, calls: bool| {
+        let mut parts = stat_parts(a, nums, full, calls, now, ci);
+        parts.splice(0..0, trouble.clone());
+        parts.splice(0..0, crate::remote::name(&a.folder).map(|n| (format!("on {n}"), TEXT)));
         parts
     };
-    let mut parts = build(true, true);
-    for (full, calls) in [(false, true), (false, false)] {
-        if ui.measure(&join(&parts), size, Font::Text) > row.w {
-            parts = build(full, calls);
+    let (mut full, mut calls) = (true, true);
+    for narrower in [(false, true), (false, false)] {
+        if spaced_width(ui, &build(goal, full, calls), size, STAT_GAP) > row.w {
+            (full, calls) = narrower;
         }
     }
-    ui.describe("stats", accesskit::Role::Label, join(&parts), row);
-    segments(ui, &parts, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row);
-    ui.measure(&join(&parts), size, Font::Text)
+    let parts = build(nums, full, calls);
+    ui.describe("stats", accesskit::Role::Label, join(&build(goal, full, calls)), row);
+    spaced(ui, &parts, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row, STAT_GAP);
+    spaced_width(ui, &build(goal, full, calls), size, STAT_GAP)
 }
 
 pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>, keys: [&str; 2], always: &mut bool) -> (Rect, Option<bool>) {
@@ -1091,10 +1118,17 @@ mod tests {
         assert_eq!([40.0, 41.0, 61.0, 81.0].map(|pct| context_color(pct, DIM)), [DIM, ADDED, REMOVED, RED]);
         let a = store.get("a").unwrap();
         let last = a.messages.back().unwrap().at;
-        let parts = |full, calls, later, ci| join(&stat_parts(a, full, calls, last + later, ci));
-        assert_eq!(parts(true, true, 15, None), "0% ctx · ⏳15s · 🛠️ 0 · Opus 5.5 · +3 −1");
-        assert_eq!(parts(false, true, 200, None), "0% ctx · ⏳3m · 🛠️ 0 · +3 −1");
-        assert_eq!(parts(false, false, 7300, Some(crate::agents::git::Ci::Passing)), "0% ctx · ⏳2h · passing CI · +3 −1");
+        let parts = |full, calls, later, ci| join(&stat_parts(a, stat_nums(a), full, calls, last + later, ci));
+        assert_eq!(parts(true, true, 15, None), "0% ctx 0 ⏳15s 🛠️ 0 Opus 5.5 +3 −1");
+        assert_eq!(parts(false, true, 200, None), "0% ctx 0 ⏳3m 🛠️ 0 +3 −1");
+        assert_eq!(parts(false, false, 7300, Some(crate::agents::git::Ci::Passing)), "0% ctx 0 ⏳2h passing CI +3 −1");
+        assert_eq!([0, 999, 1000, 395_400, 999_600, 3_540_000, 55_200_000, 1_240_000_000].map(compact), ["0", "999", "1K", "395K", "1M", "3.5M", "55M", "1.2B"]);
+        let mut counting = ui_at(Vec2::ZERO, false);
+        counting.dt = 0.5;
+        assert_eq!((counting.count("n", 100.0), counting.counting()), (100.0, false), "a number starts at its value");
+        let mid = counting.count("n", 200.0);
+        assert!(mid > 150.0 && mid < 200.0 && counting.counting(), "a change counts up, fast first: {mid}");
+        assert_eq!((counting.count("n", 200.0), counting.counting()), (200.0, false));
         assert_eq!((ago(59).as_str(), ago(60).as_str(), ago(86_399).as_str(), ago(200_000).as_str()), ("59s", "1m", "23h", "2d"));
         let mut open = HashSet::new();
         for (tab, drawn) in [(0, 4), (1, 1), (2, 3)] {

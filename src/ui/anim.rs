@@ -12,6 +12,16 @@ const CHECK: &str = "\u{E73E}";
 const MOTES: usize = 60;
 const MOTE_LIFE: f32 = 1.0;
 
+const COUNT: f32 = 1.0;
+const COUNT_EASE: [f32; 4] = [0.33, 1.0, 0.68, 1.0];
+
+pub(super) struct Count {
+    from: f64,
+    to: f64,
+    t: f32,
+    pub(super) used: bool,
+}
+
 pub struct Mote {
     pos: Vec2,
     vel: Vec2,
@@ -66,6 +76,24 @@ pub fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
 }
 
 impl Ui {
+    pub fn count(&mut self, key: &str, to: f64) -> f64 {
+        let step = if self.reduced { 1.0 } else { self.dt / COUNT };
+        if !self.counts.contains_key(key) {
+            self.counts.insert(key.to_string(), Count { from: to, to, t: 1.0, used: true });
+        }
+        let Some(c) = self.counts.get_mut(key) else { return to };
+        let at = c.from + (c.to - c.from) * bezier(COUNT_EASE, c.t) as f64;
+        if c.to != to {
+            *c = Count { from: at, to, t: 0.0, used: true };
+        }
+        (c.t, c.used) = ((c.t + step).min(1.0), true);
+        if c.t >= 1.0 { c.to } else { c.from + (c.to - c.from) * bezier(COUNT_EASE, c.t) as f64 }
+    }
+
+    pub fn counting(&self) -> bool {
+        self.counts.values().any(|c| c.t < 1.0)
+    }
+
     /// How open the fold `key` is, easing over SLOW either way.
     pub fn collapse(&mut self, key: &str, open: bool) -> f32 {
         bezier(EASE, self.transition(key, open, SLOW))
