@@ -55,6 +55,7 @@ ICONS = [
     (0xE898, "TO_TOP", "arrow_upload"),
     (0xE8A5, "LOG", "document"),
     (0xE8A7, "OPEN", "open"),
+    (0xE8AB, "HANDOFF", "arrow_swap"),
     (0xE8B7, "FOLDER_ICON", "folder"),
     (0xE8BB, "CLOSE", "dismiss", 1.67),
     (0xE8C8, "COPY", "copy", 1.05),

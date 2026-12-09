@@ -365,6 +365,10 @@ impl State {
         if let Some(Err(e)) = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.interrupt()) {
             self.shell.notice = Some(format!("Could not stop: {e}"));
         }
+        if self.shell.handoff.as_deref() == Some(root) {
+            self.shell.handoff = None;
+            (self.shell.notice_ok, self.shell.notice) = (false, Some("Handoff stopped, so no new chat was started".into()));
+        }
     }
 
     fn said(&mut self, id: &str, text: &str, uuid: Option<String>) {
@@ -1527,7 +1531,8 @@ impl State {
         self.shell.handoff = None;
         let Some(a) = self.store.get(id) else { return };
         let (title, c) = (a.title.clone(), a.clone());
-        match agents::handoff::continuation(&title, line) {
+        let said = c.messages.iter().rev().take_while(|m| !m.user).find(|m| !m.thinking).map(|m| m.text.as_str());
+        match agents::handoff::continuation(&title, line, said) {
             Ok(text) => {
                 let config = Config { folder: Some(c.folder), model: if c.model.is_empty() { self.shell.config.model.clone() } else { c.model }, effort: c.effort.unwrap_or_else(|| self.shell.config.effort.clone()), mode: if c.mode.is_empty() { self.shell.config.mode.clone() } else { c.mode }, chrome: c.chrome.unwrap_or(self.shell.config.chrome), ..self.shell.config.clone() };
                 let Some(new) = self.launch_as(config, &text) else { return };
