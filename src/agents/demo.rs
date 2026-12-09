@@ -1,4 +1,4 @@
-use super::{AgentEvent as E, Message, Permission, Source, Status, Step, Store, Todo, Usage, Window};
+use super::{AgentEvent as E, Mail, Message, Permission, Run, RunAgent, Source, Status, Step, Store, Todo, Usage, Window};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -109,6 +109,27 @@ const SUBAGENTS: [(usize, &str, &str, &str, Status); 6] = [
     (0, "Benchmark the bucket", "claude-sonnet-5-5", "general-purpose", Status::Working),
 ];
 
+const TEAM: [(&str, &str, &str, Status); 2] = [
+    ("tokens", "Map the colours to tokens", "claude-sonnet-5-5", Status::Working),
+    ("contrast", "Check contrast in both themes", "claude-haiku-5-5", Status::Done),
+];
+
+const MAIL: [(&str, &str, &str, u64); 5] = [
+    ("", "tokens", "Map every hard-coded colour in `settings.css` to the nearest theme token, and list the ones with no match.", 540),
+    ("tokens", "team-lead", "41 of 44 colours map cleanly. Three greys have no token: #2B2D31, #3A3C42 and #9A9CA3.", 410),
+    ("", "contrast", "Once the tokens are in, check the settings page contrast in the light and dark themes.", 380),
+    ("contrast", "team-lead", "Both themes pass AA except the disabled button label in dark mode, at 3.9:1.", 200),
+    ("", "tokens", "Add the three greys as neutral-750, neutral-700 and neutral-400, then finish the swap.", 90),
+];
+
+const RUN: [(&str, &str, &str, &str); 5] = [
+    ("time:plugins", "Measure", "done", "claude-haiku-5-5"),
+    ("time:config", "Measure", "done", "claude-haiku-5-5"),
+    ("time:network", "Measure", "failed", "claude-haiku-5-5"),
+    ("lazy:plugins", "Try lazy loads", "running", "claude-sonnet-5-5"),
+    ("lazy:themes", "Try lazy loads", "running", "claude-sonnet-5-5"),
+];
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -179,6 +200,22 @@ pub fn store() -> Store {
             store.apply(&id, E::TurnEnd { duration_ms: 38_000 + 17_000 * n as u64, windows: Vec::new(), error: state == Status::Error });
         }
     }
+    for (n, &(name, title, model, state)) in TEAM.iter().enumerate() {
+        let id = format!("demo-mate-{n}");
+        store.apply("demo-3", E::Subagent { id: id.clone(), title: title.into(), model: Some(model.into()) });
+        store.apply(&id, E::Name(name.into()));
+        store.apply(&id, E::AgentId(format!("ademo-mate{n}")));
+        if state == Status::Done {
+            store.apply(&id, E::TurnEnd { duration_ms: 64_000, windows: Vec::new(), error: false });
+        }
+    }
+    for &(from, to, text, ago) in &MAIL {
+        let sender = TEAM.iter().position(|t| t.0 == from).map_or("demo-3".to_string(), |n| format!("demo-mate-{n}"));
+        store.apply(&sender, E::Mail(Mail { from: String::new(), to: to.into(), text: text.into(), at: now() - ago }));
+    }
+    let agents = RUN.iter().enumerate().map(|(n, &(label, phase, state, model))| RunAgent { id: format!("ademo-run-{n}"), label: label.into(), phase: phase.into(), state: state.into(), model: model.into() });
+    let phases = ["Measure", "Try lazy loads", "Report"].map(String::from).to_vec();
+    store.apply("demo-6", E::Run(Run { call: "demo-run".into(), name: "cold-start-profile".into(), state: "running".into(), phases, agents: agents.collect(), ..Default::default() }));
     let window = |used, left| Window { used, resets_at: now() + left };
     store.usage = Some(Usage { five_hour: window(0.34, 8_100), seven_day: window(0.62, 281_000), fable: Some(window(0.48, 281_000)), credits: Some(super::Credits { used: 12.4, limit: Some(50.0), usd: true }) });
     store.limits.insert("codex".into(), vec![("7d".into(), window(0.18, 412_000)), ("5h".into(), window(0.81, 5_400))]);
@@ -202,7 +239,11 @@ mod tests {
     #[test]
     fn placeholder_agents_cover_every_status_and_keep_stepping() {
         let mut store = store();
-        assert_eq!(store.agents.len(), AGENTS.len() + SUBAGENTS.len());
+        assert_eq!(store.agents.len(), AGENTS.len() + SUBAGENTS.len() + TEAM.len());
+        let team = store.get("demo-3").unwrap();
+        let said: Vec<_> = team.mail.iter().map(|m| (m.from.as_str(), m.to.as_str())).collect();
+        assert_eq!(said, [("", "tokens"), ("tokens", ""), ("", "contrast"), ("contrast", ""), ("", "tokens")], "the lead is blank and teammates go by name");
+        assert_eq!(store.get("demo-6").unwrap().runs[0].agents.len(), RUN.len());
         for s in [Status::Working, Status::Waiting, Status::NeedsPermission, Status::Done, Status::Error] {
             assert!(store.agents.iter().any(|a| a.status == s), "no agent is {}", s.label());
         }
