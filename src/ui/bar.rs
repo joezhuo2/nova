@@ -565,6 +565,17 @@ pub fn remaining(secs: u64) -> String {
 
 const YELLOW: [u8; 4] = [255, 221, 112, 255];
 const REFRESH: &str = "\u{E72C}";
+const BRANCH: &str = "\u{F003}";
+const BOLT: &str = "\u{E945}";
+const CHATS: &str = "\u{E8F2}";
+const REPAIR: &str = "\u{E90F}";
+const PHONE: &str = "\u{E8EA}";
+const GLOBE: &str = "\u{E774}";
+const NEW_FOLDER: &str = "\u{E8F4}";
+const REMOVE: &str = "\u{E738}";
+const COMMENTS: &str = "\u{E90A}";
+const VIEW: &str = "\u{E890}";
+const SHIELD: &str = "\u{EA18}";
 
 fn usage_text(name: &str, window: Option<Window>, now: u64) -> String {
     match window {
@@ -3451,33 +3462,33 @@ impl Shell {
                 0 => "no changes".to_string(),
                 n => inspect::plural(n, "changed file"),
             };
-            items.push((format!("Git\t{}, {changes}", r.branch), "git"));
+            items.push((format!("{BRANCH} Git\t{}, {changes}: commit, push, switch branch or open a pull request", r.branch), "git"));
             if let Some(pr) = r.pr.as_ref().filter(|p| p.open && p.ci == Some(Ci::Failing)) {
-                items.push((format!("Fix CI\tHave the agent fix the failing checks on PR #{}", pr.number), "ci"));
+                items.push((format!("{REPAIR} Fix CI\tHave the agent read and fix the failing checks on PR #{}", pr.number), "ci"));
             }
         }
-        items.push((format!("Terminal\tIn {place} · {}", self.config.key("terminal")), "terminal"));
-        items.push((format!("Claude settings\tsettings.json for {place}"), "claude"));
+        items.push((format!("{TERMINAL} Terminal\tA shell in {place}, in the chat's Terminal tab · {}", self.config.key("terminal")), "terminal"));
+        items.push((format!("{CODE} Claude settings\tPermissions, hooks, plugins and environment variables in settings.json for {place}"), "claude"));
         if (v.live)(&id) && crate::agents::acp::provider(&a.model).is_none() {
             match &a.remote {
                 Some(url) => {
-                    items.push((format!("Copy remote link\t{url}"), "link"));
-                    items.push((format!("Stop remote control\tThe chat stays here; the phone and claude.ai/code let go · {}", self.config.key("remote")), "remote"));
+                    items.push((format!("{PLUG} Copy remote link\tCopies {url}"), "link"));
+                    items.push((format!("{PHONE} Stop remote control\tThe chat stays here; the phone and claude.ai/code let go · {}", self.config.key("remote")), "remote"));
                 }
-                None => items.push((format!("Remote control\tContinue this chat from your phone or claude.ai/code · {}", self.config.key("remote")), "remote")),
+                None => items.push((format!("{PHONE} Remote control\tContinue this chat from your phone or claude.ai/code · {}", self.config.key("remote")), "remote")),
             }
         }
         if ((v.live)(&id) || self.repos.demo.is_some()) && crate::agents::acp::provider(&a.model).is_none() {
             let (on, key) = (a.chrome.unwrap_or(self.config.chrome), self.config.key("chrome"));
             let (state, turn) = if on { ("on", "Turn it off") } else { ("off", "Turn it on") };
-            items.push((format!("Claude in Chrome: {state}\t{turn}; the chat's session restarts · {key}"), "chrome"));
+            items.push((format!("{GLOBE} Claude in Chrome: {state}\tLets Claude use your Chrome browser. {turn}; the chat's session restarts · {key}"), "chrome"));
         }
         if self.transcripts.get(&id).is_some_and(|t| t.0) {
-            items.push((format!("Export transcript\tMarkdown in Downloads · {}", self.config.key("export")), "export"));
+            items.push((format!("{EXPORT} Export transcript\tSaves the whole chat as Markdown in Downloads · {}", self.config.key("export")), "export"));
         }
         if a.parent.is_none() && crate::agents::acp::provider(&a.model).is_none() && crate::remote::split(&a.folder).is_none() {
-            items.push(("Add a folder\tLet this chat use another folder · /add-dir".into(), "add-dir"));
-            items.extend(a.dirs.iter().map(|d| (format!("Remove {}\tAn extra folder of this chat: {}", crate::config::folder_name(d).unwrap_or_default(), d.display()), "dir")));
+            items.push((format!("{NEW_FOLDER} Add a folder\tLet this chat read and edit another folder too · /add-dir"), "add-dir"));
+            items.extend(a.dirs.iter().map(|d| (format!("{REMOVE} Remove {}\tAn extra folder of this chat: {}", crate::config::folder_name(d).unwrap_or_default(), d.display()), "dir")));
         }
         if ((v.live)(&id) || self.repos.demo.is_some()) && crate::agents::acp::provider(&a.model).is_none() {
             let repo = self.repos.get(&a.folder);
@@ -3485,19 +3496,19 @@ impl Shell {
                 let chat = self.pilot.chat(&id, &self.config).clone();
                 let method = crate::pr::METHODS.iter().find(|m| m.1 == self.config.merge_method).map_or("Squash", |m| m.0);
                 let tips = [format!("Send a fix prompt when the pull request's checks fail, up to {} times", crate::pr::TRIES), format!("{method} the pull request once checks pass and reviews allow it"), "Send new review comments to the chat as they arrive".into()];
-                for (k, (name, key)) in PR_SWITCHES.into_iter().enumerate() {
+                for (k, ((name, key), icon)) in PR_SWITCHES.into_iter().zip([REPAIR, BOLT, COMMENTS]).enumerate() {
                     let state = match ([chat.fix, chat.merge, chat.comments][k], k == 0 && chat.fix && chat.stopped) {
                         (_, true) => format!("stopped after {} tries", crate::pr::TRIES),
                         (on, _) => if on { "on" } else { "off" }.into(),
                     };
-                    items.push((format!("{name}: {state}\t{} · {}", tips[k], self.config.key(key)), key));
+                    items.push((format!("{icon} {name}: {state}\t{} · {}", tips[k], self.config.key(key)), key));
                 }
             }
             if let Some(pr) = repo.and_then(|r| r.pr.filter(|p| p.open)) {
-                items.push((format!("Address review comments\tPull new review comments on PR #{} into the chat · {}", pr.number, self.config.key("comments")), "comments"));
+                items.push((format!("{CHATS} Address review comments\tPull new review comments on PR #{} into the chat · {}", pr.number, self.config.key("comments")), "comments"));
             }
-            items.push((format!("Review\tSend /review to review the changes · {}", self.config.key("review")), "review"));
-            items.push((format!("Security review\tSend /security-review · {}", self.config.key("security")), "security"));
+            items.push((format!("{VIEW} Review\tSend /review so the agent reviews the changes · {}", self.config.key("review")), "review"));
+            items.push((format!("{SHIELD} Security review\tSend /security-review to check the pending changes for security issues · {}", self.config.key("security")), "security"));
         }
         let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
         let mut action = None;
@@ -4238,7 +4249,7 @@ impl Shell {
             if ui.button(more) {
                 match &mut self.card_menu {
                     Some(m) if m.0 == a.id => m.2.closing = !m.2.closing,
-                    _ => self.card_menu = Some((a.id.clone(), more, Menu { right: true, ..Menu::default() })),
+                    _ => self.card_menu = Some((a.id.clone(), more, Menu { right: true, tips: true, ..Menu::default() })),
                 }
             }
             let w = ui.measure(MORE, small, Font::Icon);
