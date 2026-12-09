@@ -658,7 +658,7 @@ mod tests {
         let mut back = Sessions::new(&mut ui).restored(saved);
         assert!(back.open && back.pinned && back.size.x == 9000.0);
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
-        back.build(&mut ui, &Store::default(), &[], "Ctrl+P");
+        back.build(&mut ui, &Store::default(), &[], "Ctrl+P", &[]);
         let r = back.rect.unwrap();
         assert!(r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= 1280.0 && r.y + r.h <= 800.0, "{r:?}");
         let bad = Sessions::new(&mut ui).restored(json!({"sessions": {"offset": "x", "size": [1], "pinned": 3}}));
@@ -887,7 +887,7 @@ mod tests {
         let mut frame = |s: &mut Sessions, keys: Vec<Key>| {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
             (ui.input.cursor, ui.input.keys) = (None, keys);
-            s.build(&mut ui, &store, &[], "Ctrl+P");
+            s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
             ui.access.iter().map(|a| a.key.clone()).collect::<Vec<_>>()
         };
         frame(&mut s, Vec::new());
