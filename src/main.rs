@@ -1321,6 +1321,7 @@ impl State {
             Some(Action::Respond(id, response)) => self.respond(&id, response),
             Some(Action::Stop(id)) => self.stop(&id),
             Some(Action::Rewind(id, at, restore, resend)) => self.rewind(&id, &at, restore, resend, None),
+            Some(Action::Undone(id, turns, paths, back)) => self.store.undo_turn(&id, &turns, &paths, back),
             Some(Action::Export(id, title)) => {
                 let home = std::env::home_dir().unwrap_or_default();
                 let saved = agents::export::save(&home, &self.shell.roots, &id, &title);

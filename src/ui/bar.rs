@@ -12,6 +12,7 @@ use crate::config::{Config, HOTKEYS};
 use crate::platform::TrayEvent;
 use crate::agents::acp::PROVIDERS;
 use crate::agents::limits::Limits;
+use crate::agents::undo::Fate;
 use std::collections::BTreeMap;
 use crate::scene::live::{family_rgb, model_color, model_rgb};
 use glam::Vec2;
@@ -250,6 +251,7 @@ pub enum Action {
     Respond(String, Value),
     Stop(String),
     Rewind(String, String, bool, Option<String>),
+    Undone(String, Vec<String>, Vec<PathBuf>, bool),
     Export(String, String),
     Remote(String),
     Chrome(String),
@@ -357,7 +359,7 @@ pub struct Shell {
     search_input: usize,
     other_input: usize,
     claude_for: Option<PathBuf>,
-    rewind_menu: Option<(String, String, Rect, Menu, Option<String>)>,
+    rewind_menu: Option<(String, String, Rect, Menu, Option<String>, Option<crate::agents::undo::Plan>)>,
     accounts: (f32, Vec<crate::accounts::Account>),
     clis: (f32, [bool; PROVIDERS.len()]),
     signed: (f32, Arc<Mutex<[bool; PROVIDERS.len()]>>),
@@ -393,6 +395,7 @@ enum Undo {
     Folder(usize, PathBuf),
     Remote(usize, crate::remote::Host),
     Connector(String, String, Value, Option<PathBuf>),
+    Turn(String, PathBuf, Vec<String>, crate::agents::undo::Saved),
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -1629,14 +1632,15 @@ impl Shell {
         self.undo = Some((said, undo));
     }
 
-    fn take_back(&mut self, ui: &mut Ui) {
-        let Some((_, undo)) = self.undo.take() else { return };
+    fn take_back(&mut self, ui: &mut Ui) -> Option<Action> {
+        let (_, undo) = self.undo.take()?;
         let c = &mut self.config;
         let said = match undo {
             Undo::Settings(path, before) => {
                 let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
                 if let Err(e) = if self.repos.demo.is_some() { Ok(()) } else { crate::agents::settings::save(&path, &before) } {
-                    return (self.notice_ok, self.notice) = (false, Some(e));
+                    (self.notice_ok, self.notice) = (false, Some(e));
+                    return None;
                 }
                 for p in self.panels.iter_mut().filter(|p| p.doc.as_ref().is_some_and(|d| d.0 == path)) {
                     p.doc = Some((path.clone(), Ok(before.clone()), ui.time));
@@ -1658,11 +1662,26 @@ impl Shell {
             }
             Undo::Connector(name, scope, config, folder) => {
                 let args = ["mcp".into(), "add-json".into(), "--scope".into(), scope, name.clone(), config.to_string()];
-                return self.mcp_cli(&name, args.to_vec(), "Putting back…", format!("Put back {name}"), folder);
+                self.mcp_cli(&name, args.to_vec(), "Putting back…", format!("Put back {name}"), folder);
+                return None;
+            }
+            Undo::Turn(id, folder, turns, saved) => {
+                let (paths, said) = crate::agents::undo::put_back(&saved);
+                self.disk_changed(&id, &folder);
+                (self.notice_ok, self.notice, self.notice_at.0) = (!paths.is_empty(), Some(said), String::new());
+                return Some(Action::Undone(id, turns, paths, true));
             }
         };
         self.config.save();
         (self.notice_ok, self.notice, self.notice_at.0) = (true, Some(said), String::new());
+        None
+    }
+
+    fn disk_changed(&mut self, id: &str, folder: &Path) {
+        for p in self.panels.iter_mut().filter(|p| p.aim.as_deref() == Some(id)) {
+            self.git_diffs.forget(&(folder.to_path_buf(), p.diff_source.clone()));
+            (p.texts, p.unfolded) = Default::default();
+        }
     }
 
     fn registry_search(&mut self, query: &str) {
@@ -1899,7 +1918,7 @@ impl Shell {
         let asking = focus.filter(|a| a.pending_permission.is_some()).or_else(|| v.store.agents.iter().find(|a| a.pending_permission.is_some()));
         let typing = self.panels.last().filter(|_| self.open).map(|p| p.file.as_ref().filter(|f| f.focus).map_or(p.input, |f| f.input));
         if self.undo.as_ref().is_some_and(|u| self.notice.as_ref() == Some(&u.0)) && !typing.is_some_and(|i| ui.can_undo(i)) && shortcut(ui, "Ctrl+Z") {
-            self.take_back(ui);
+            action = self.take_back(ui).or(action);
         }
         let redo = typing.is_some_and(|i| ui.can_redo(i));
         for (key, allow) in [(self.config.key("allow"), true), (self.config.key("deny"), false)] {
@@ -2164,7 +2183,7 @@ impl Shell {
         }
         action = self.card_menu(ui, &v).or(action);
         action = self.git_menu(ui, &v).or(action);
-        action = self.rewind_menu(ui).or(action);
+        action = self.rewind_menu(ui, &v).or(action);
         self.diff_menu(ui, &v);
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
             (self.open, self.focus) = (false, None);
@@ -3826,15 +3845,38 @@ impl Shell {
         action
     }
 
-    fn rewind_menu(&mut self, ui: &mut Ui) -> Option<Action> {
-        let (id, at, anchor, mut menu, resend) = self.rewind_menu.take()?;
-        let items = match resend {
-            None => ["Fork from here\tA new chat with the history before this message; files stay as they are".to_string(), "Fork and restore files\tAlso put files back as they were before this message".to_string()],
-            Some(_) => ["Resend\tYour edit, from before that message; files stay as they are".to_string(), "Resend and restore files\tAlso put files back as they were before that message".to_string()],
+    fn rewind_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
+        let (id, at, anchor, mut menu, resend, plan) = self.rewind_menu.take()?;
+        let mut items = match resend {
+            None => vec!["Fork from here\tA new chat with the history before this message; files stay as they are".to_string(), "Fork and restore files\tAlso put files back as they were before this message".to_string()],
+            Some(_) => vec!["Resend\tYour edit, from before that message; files stay as they are".to_string(), "Resend and restore files\tAlso put files back as they were before that message".to_string()],
         };
+        let asked = format!("undo-turn:{id}:{at}");
+        let confirm = plan.is_some() && self.removing.as_ref().is_some_and(|r| r.0 == asked);
+        let folder = v.store.get(&id).map_or(PathBuf::new(), |a| a.folder.clone());
+        if let Some(p) = &plan {
+            let counts = [(&[Fate::Back][..], "put back"), (&[Fate::Recycle], "to the Recycle Bin"), (&[Fate::Changed, Fate::Binary, Fate::Lost], "left as they are")];
+            let counts: Vec<String> = counts.iter().map(|(f, said)| (p.items.iter().filter(|i| f.contains(&i.fate)).count(), said)).filter(|c| c.0 > 0).map(|(n, said)| format!("{n} {said}")).collect();
+            items.push(match confirm {
+                false => "Undo this turn's file changes\tPut back only this turn's files; the chat stays as it is".into(),
+                true => format!("Click again to undo them\t{}", counts.join(", ")),
+            });
+            if confirm {
+                items.extend(p.items.iter().map(|i| {
+                    let shown = i.path.strip_prefix(&folder).unwrap_or(&i.path).display().to_string();
+                    format!("{shown}{}\t{}", if i.fate == Fate::Changed { format!(" {MAX_WARNING}") } else { String::new() }, i.fate.said())
+                }));
+            }
+        }
         let widest = items.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or_default(), ui.px(13.0), Font::Text)).fold(0.0, f32::max);
         let mut action = None;
         match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
+            Some(2) if plan.is_some() && !confirm => self.removing = Some((asked.clone(), ui.time)),
+            Some(2) if confirm => {
+                menu.closing = true;
+                action = plan.as_ref().map(|p| self.undo_turn(&id, folder, p));
+            }
+            Some(i) if i >= 2 => {}
             Some(i) => {
                 menu.closing = true;
                 action = Some(Action::Rewind(id.clone(), at.clone(), i == 1, resend.clone()));
@@ -3848,10 +3890,31 @@ impl Shell {
             None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, anchor)) => menu.closing = true,
             None => {}
         }
+        if menu.closing && self.removing.as_ref().is_some_and(|r| r.0 == asked) {
+            self.removing = None;
+        }
         if !menu.done() {
-            self.rewind_menu = Some((id, at, anchor, menu, resend));
+            self.rewind_menu = Some((id, at, anchor, menu, resend, plan));
         }
         action
+    }
+
+    fn undo_turn(&mut self, id: &str, folder: PathBuf, p: &crate::agents::undo::Plan) -> Action {
+        let (saved, done, said) = crate::agents::undo::apply(p);
+        self.disk_changed(id, &folder);
+        (self.notice_ok, self.notice, self.notice_at.0) = (!done.is_empty(), Some(said.clone()), String::new());
+        if !done.is_empty() {
+            self.undo = Some((said, Undo::Turn(id.into(), folder, p.turns.clone(), saved)));
+        }
+        Action::Undone(id.into(), p.turns.clone(), done, false)
+    }
+
+    fn turn_plan(&self, a: &Agent, at: &str) -> Option<crate::agents::undo::Plan> {
+        let last = a.messages.iter().rev().find(|m| m.user && m.id.is_some()).and_then(|m| m.id.as_deref());
+        if crate::remote::split(&a.folder).is_some() || crate::agents::acp::provider(&a.model).is_some() || (a.busy() && last == Some(at)) {
+            return None;
+        }
+        crate::agents::undo::plan(&self.roots, &a.id, at, &a.folder)
     }
 
     fn refs(&mut self, folder: &Path) -> Option<Arc<Option<Refs>>> {
@@ -4114,6 +4177,7 @@ impl Shell {
             self.notice_at = (self.notice.clone().unwrap_or_default(), ui.time);
         }
         let age = ui.time - self.notice_at.1;
+        let mut action = None;
         if age > NOTICE_SECS + NOTICE_FADE {
             (self.notice, self.notice_ok, self.notice_at.0, self.undo) = (None, false, String::new(), None);
         }
@@ -4145,7 +4209,7 @@ impl Shell {
                 ui.describe("undo", Role::Button, format!("Undo: {notice}, Ctrl+Z"), r);
                 ui.hint(r, "Undo (Ctrl+Z)");
                 if clicked {
-                    self.take_back(ui);
+                    action = self.take_back(ui);
                 }
             }
         }
@@ -4209,7 +4273,6 @@ impl Shell {
         ui.hint(gear, &format!("Settings ({key})"));
         ui.describe("gear", Role::Button, format!("Settings, {key}"), gear);
         let mut at = Rect { x: gear.x + gear_w + gap, ..gear };
-        let mut action = None;
         let more_clicked = ui.button(at);
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
         ui.text_in(MORE, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
@@ -4629,7 +4692,7 @@ impl Shell {
                             let all: Vec<(&str, &[Hunk])> = match git.as_deref() {
                                 Some(Ok(files)) => files.iter().map(|f| (f.0.as_str(), f.1.as_slice())).collect(),
                                 _ if source == DiffSource::Session => {
-                                    let mut all: Vec<(&str, &[Hunk])> = a.diffs.iter().map(|d| (d.path.as_str(), d.hunks.as_slice())).collect();
+                                    let mut all: Vec<(&str, &[Hunk])> = a.diffs.iter().filter(|d| !d.undone).map(|d| (d.path.as_str(), d.hunks.as_slice())).collect();
                                     all.sort_by_key(|d| d.0);
                                     all
                                 }
@@ -4716,7 +4779,10 @@ impl Shell {
                     ui.folder = None;
                     match picked {
                         Some((path, ..)) if p.tab == 2 => self.show_file(ui, p, &a.folder, Some(path)),
-                        Some((at, button, false)) => self.rewind_menu = Some((a.id.clone(), at, button, Menu { right: true, ..Menu::default() }, None)),
+                        Some((at, button, false)) => {
+                            let plan = self.turn_plan(a, &at);
+                            self.rewind_menu = Some((a.id.clone(), at, button, Menu { right: true, ..Menu::default() }, None, plan));
+                        }
                         Some((at, button, true)) => {
                             let said = a.messages.iter().find(|m| m.id.as_ref() == Some(&at)).map_or(String::new(), |m| m.text.clone());
                             let draft = p.editing.take().map_or_else(|| ui.inputs[p.input].text(), |e| e.1);
@@ -5094,7 +5160,7 @@ impl Shell {
                 let draft = p.editing.take().map(|e| e.1).unwrap_or_default();
                 ui.set_input(p.input, &draft);
             } else if let Some(((at, anchor), a)) = resend.zip(agent).filter(|_| ui.key(NamedKey::Enter)) {
-                self.rewind_menu = Some((a.id.clone(), at, anchor, Menu { right: true, ..Menu::default() }, Some(attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder))));
+                self.rewind_menu = Some((a.id.clone(), at, anchor, Menu { right: true, ..Menu::default() }, Some(attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder)), None));
             } else if p.comment_on.is_some() && ui.key(NamedKey::Escape) {
                 p.comment_on = None;
             } else if let Some((path, line, sign)) = comment.filter(|_| ui.key(NamedKey::Enter)) {
@@ -8351,6 +8417,80 @@ mod tests {
         let picked = frame_with(&mut ui, &mut shell, Vec::new(), &store, false);
         assert!(matches!(picked, Some(Action::Rewind(id, at, true, Some(text))) if id == "a" && at == "u1" && text == "fix the loader, gently"));
         assert_eq!(ui.inputs[shell.top().input].text(), "my draft", "the draft comes back once the edit is sent");
+    }
+
+    #[test]
+    fn undo_this_turn_shows_only_for_a_finished_turn_that_changed_files_and_asks_before_it_writes() {
+        let base = std::env::temp_dir().join(format!("nova-undo-ui-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&base);
+        let (work, claude) = (base.join("work"), base.join("claude"));
+        let (history, projects) = (claude.join("file-history").join("sess"), claude.join("projects").join("p"));
+        [&work, &history, &projects].iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+        let edited = work.join("edited.txt");
+        std::fs::write(history.join("e@v1"), b"a\r\n").unwrap();
+        std::fs::write(&edited, b"b\r\n").unwrap();
+        let snap = |id: &str, files: Value| serde_json::json!({"type": "file-history-snapshot", "messageId": id, "snapshot": {"trackedFileBackups": files}}).to_string();
+        let tracked = serde_json::json!({"edited.txt": {"backupFileName": "e@v1", "version": 1}});
+        let lines = [
+            snap("u0", tracked.clone()),
+            snap("u1", tracked),
+            serde_json::json!({"type": "user", "timestamp": "2099-01-01T00:00:00Z", "toolUseResult": {"filePath": edited.to_string_lossy()}}).to_string(),
+        ];
+        std::fs::write(projects.join("sess.jsonl"), lines.join("\n")).unwrap();
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.roots = vec![claude];
+        let mut store = Store::default();
+        store.apply("sess", AgentEvent::Init { source: Source::Spawned, folder: work.clone(), model: "m".into(), mode: "auto".into() });
+        for (id, text) in [("u0", "look around"), ("u1", "fix it")] {
+            store.apply("sess", AgentEvent::Text(Message { user: true, text: text.into(), id: Some(id.into()), ..Default::default() }));
+            store.apply("sess", AgentEvent::Text(Message { text: "Done.".into(), ..Default::default() }));
+        }
+        shell.open_aimed_with(&mut ui, "sess".into(), "");
+        let run = |ui: &mut Ui, shell: &mut Shell, store: &Store, keys: Vec<Key>| (0..30).fold(None, |got, i| frame_with(ui, shell, if i == 0 { keys.clone() } else { Vec::new() }, store, false).or(got));
+        let press = |ui: &mut Ui, shell: &mut Shell, store: &Store, key: &str| {
+            let r = ui.access.iter().find(|n| n.key.starts_with(key)).map(|n| n.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            ui.input.cursor = Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5));
+            run(ui, shell, store, Vec::new());
+            ui.input.pressed = true;
+            let got = frame_with(ui, shell, Vec::new(), store, false);
+            ui.input.pressed = false;
+            run(ui, shell, store, Vec::new()).or(got)
+        };
+        let open = |ui: &mut Ui, shell: &mut Shell, store: &Store, row: usize| {
+            let r = ui.access.iter().find(|n| n.key == format!("row:{row}")).map(|n| n.rect).expect("the message shows");
+            ui.input.cursor = Some(Vec2::new(r.x + 4.0, r.y + r.h * 0.5));
+            run(ui, shell, store, Vec::new());
+            press(ui, shell, store, &format!("rewind:{row}"));
+            ui.access.iter().any(|n| n.key == "menu:2:Undo this turn's file changes")
+        };
+        let offered = |ui: &mut Ui, shell: &mut Shell, store: &Store, row: usize| {
+            let shown = open(ui, shell, store, row);
+            run(ui, shell, store, vec![Key::Named(NamedKey::Escape)]);
+            shown
+        };
+        run(&mut ui, &mut shell, &store, Vec::new());
+        assert!(!offered(&mut ui, &mut shell, &store, 0), "a turn that changed no files offers no undo");
+        store.apply("sess", AgentEvent::Status(crate::agents::Status::Working));
+        assert!(!offered(&mut ui, &mut shell, &store, 2), "not while that turn still runs");
+        store.apply("sess", AgentEvent::Status(crate::agents::Status::Waiting));
+        store.apply("sess", AgentEvent::Model("codex:gpt-5".into()));
+        assert!(!offered(&mut ui, &mut shell, &store, 2), "not in another provider's chat");
+        store.apply("sess", AgentEvent::Model("m".into()));
+        let mut far = store.get("sess").unwrap().clone();
+        far.folder = "ssh://box/work".into();
+        assert!(shell.turn_plan(&far, "u1").is_none(), "not in a remote folder");
+        assert!(open(&mut ui, &mut shell, &store, 2), "a finished turn that changed a file offers it");
+        press(&mut ui, &mut shell, &store, "menu:2:Undo this turn");
+        assert!(ui.access.iter().any(|n| n.key == "menu:3:edited.txt"), "the first click lists the files");
+        assert_eq!(std::fs::read(&edited).unwrap(), b"b\r\n", "and writes nothing");
+        let undone = press(&mut ui, &mut shell, &store, "menu:2:Click again");
+        assert!(matches!(&undone, Some(Action::Undone(id, turns, paths, false)) if id == "sess" && turns == &["u1"] && paths == &[edited.clone()]));
+        assert_eq!(std::fs::read(&edited).unwrap(), b"a\r\n");
+        let back = press(&mut ui, &mut shell, &store, "undo");
+        assert!(matches!(back, Some(Action::Undone(_, _, _, true))), "the notice's Undo brings the files back");
+        assert_eq!(std::fs::read(&edited).unwrap(), b"b\r\n");
+        _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

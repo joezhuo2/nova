@@ -19,6 +19,7 @@ pub mod slash;
 pub mod statusline;
 pub mod watch;
 pub mod relay;
+pub mod undo;
 
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -74,6 +75,9 @@ pub enum Source {
 pub struct Diff {
     pub path: String,
     pub hunks: Vec<diff::Hunk>,
+    pub turn: String,
+    pub stat: FileStat,
+    pub undone: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -451,7 +455,8 @@ impl Agent {
                     !h.lines.is_empty()
                 });
                 if !hunks.is_empty() {
-                    self.diffs.push_front(Diff { path, hunks });
+                    let turn = self.messages.iter().rev().find(|m| m.user).and_then(|m| m.id.clone()).unwrap_or_default();
+                    self.diffs.push_front(Diff { path, hunks, turn, stat: FileStat { added, removed }, undone: false });
                     self.diffs.truncate(DIFFS);
                 }
             }
@@ -555,6 +560,18 @@ impl Store {
         a.messages.truncate(keep);
         (a.steps, a.diffs, a.files, a.todos, a.tasks, a.steps_total) = Default::default();
         self.agents.push(a);
+    }
+
+    pub fn undo_turn(&mut self, id: &str, turns: &[String], paths: &[PathBuf], back: bool) {
+        let Some(a) = self.agents.iter_mut().find(|a| a.id == id) else { return };
+        for d in a.diffs.iter_mut().filter(|d| d.undone == back && turns.contains(&d.turn) && paths.iter().any(|p| std::path::Path::new(&d.path) == p)) {
+            d.undone = !back;
+            let f = a.files.entry(d.path.clone()).or_default();
+            (f.added, f.removed) = if back { (f.added + d.stat.added, f.removed + d.stat.removed) } else { (f.added.saturating_sub(d.stat.added), f.removed.saturating_sub(d.stat.removed)) };
+            if *f == FileStat::default() {
+                a.files.remove(&d.path);
+            }
+        }
     }
 
     pub fn apply(&mut self, id: &str, event: AgentEvent) {
@@ -694,6 +711,27 @@ mod tests {
         store.fork_at("a", "b", 1);
         let b = store.get("b").unwrap();
         assert_eq!((b.messages.len(), b.steps.len(), b.source), (1, 0, Source::Spawned));
+    }
+
+    #[test]
+    fn an_undone_turn_leaves_the_diffs_and_file_counts_and_comes_back_with_its_undo() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        let edit = |store: &mut Store, path: &str, added| store.apply("a", AgentEvent::File { path: path.into(), added, removed: 1, hunks: diff::hunks("a\n", "b\n") });
+        for (uuid, added) in [("u1", 2), ("u2", 3)] {
+            store.apply_line("a", &serde_json::json!({"type": "user", "uuid": uuid, "message": {"content": "go"}}));
+            edit(&mut store, "C:\\work\\a.rs", added);
+        }
+        edit(&mut store, "C:\\work\\new.rs", 4);
+        let seen = |store: &Store| {
+            let a = store.get("a").unwrap();
+            (a.files.iter().map(|(k, f)| (k.clone(), f.added)).collect::<Vec<_>>(), a.diffs.iter().filter(|d| !d.undone).count())
+        };
+        let paths = [PathBuf::from("C:\\work\\a.rs"), PathBuf::from("C:\\work\\new.rs")];
+        store.undo_turn("a", &["u2".into()], &paths, false);
+        assert_eq!(seen(&store), (vec![("C:\\work\\a.rs".into(), 2)], 1), "only the second turn's edits go");
+        store.undo_turn("a", &["u2".into()], &paths, true);
+        assert_eq!(seen(&store), (vec![("C:\\work\\a.rs".into(), 5), ("C:\\work\\new.rs".into(), 4)], 3));
     }
 
     #[test]
