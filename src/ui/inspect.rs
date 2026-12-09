@@ -833,6 +833,9 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
         text.hash(&mut h);
         h.finish()
     };
+    if let Some(m) = mark.filter(|m| m.1).and_then(|m| a.messages.get(m.0)).filter(|m| m.thinking) {
+        open.insert(key(&m.text));
+    }
     let thought = |m: &crate::agents::Message| -> Cow<str> {
         if open.contains(&key(&m.text)) { format!("Thinking\n{}", m.text).into() } else { "Thinking…".into() }
     };
@@ -900,10 +903,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
                     rewind = Some((path.clone(), row, false));
                 }
             }
-            if mark.is_some_and(|m| m.0 == i) {
-                let lift = ui.px(4.0);
-                ui.fill(Rect::new(view.x - lift, y - lift, view.w + lift * 2.0, h - gap + lift * 2.0).intersect(&card), ui.px(6.0), [0.35, 0.55, 1.0, 0.09]);
-            }
+            ui.find_now = mark.is_some_and(|m| m.0 == i);
             let at = match tab {
                 0 => a.messages.get(i).map(|m| m.at),
                 1 => a.steps.get(i).map(|s| s.at),

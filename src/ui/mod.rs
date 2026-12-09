@@ -314,6 +314,8 @@ pub struct Ui {
     heights: HashMap<TextKey, (f32, Vec<TextKey>, bool)>,
     /// The address of a link that was clicked, for the shell to open.
     pub link: Option<String>,
+    pub find: String,
+    pub find_now: bool,
     /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
     pub caret: Option<Rect>,
     copied: Option<(TextKey, f32)>,
@@ -361,6 +363,37 @@ fn word_at(text: &str, at: usize) -> (usize, usize) {
     let start = text[..at].char_indices().rev().take_while(|c| word(c.1)).last().map_or(at, |c| c.0);
     let end = at + text[at..].char_indices().find(|c| !word(c.1)).map_or(text.len() - at, |c| c.0);
     (start, end)
+}
+
+fn find_spans(text: &str, query: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    if query.is_empty() {
+        return spans;
+    }
+    let mut from = 0;
+    for (i, _) in text.char_indices() {
+        if i < from {
+            continue;
+        }
+        let mut want = query.chars();
+        let mut end = None;
+        'scan: for (j, c) in text[i..].char_indices() {
+            for l in c.to_lowercase() {
+                if want.next() != Some(l) {
+                    break 'scan;
+                }
+            }
+            if want.as_str().is_empty() {
+                end = Some(i + j + c.len_utf8());
+                break;
+            }
+        }
+        if let Some(e) = end {
+            spans.push((i, e));
+            from = e;
+        }
+    }
+    spans
 }
 
 fn extent(buffer: &Buffer, line: f32) -> Vec2 {
@@ -425,6 +458,8 @@ impl Ui {
             docs: HashMap::new(),
             heights: HashMap::new(),
             link: None,
+            find: String::new(),
+            find_now: false,
             caret: None,
             copied: None,
             typed_at: 0.0,
@@ -740,6 +775,20 @@ impl Ui {
         let area = Rect::new(pos.x, pos.y, extent.x.max(1.0), extent.y).intersect(&clip);
         let at = ((pos.x - self.origin.x).round() as i32, (pos.y - self.origin.y).round() as i32);
         let buffer = &self.cache[&key].buffer;
+        if !self.find.is_empty() {
+            let tone = [1.0, 0.72, 0.3, if self.find_now { 0.32 } else { 0.12 }];
+            for run in buffer.layout_runs() {
+                let Some(line) = buffer.lines.get(run.line_i) else { continue };
+                for (s, e) in find_spans(line.text(), &self.find) {
+                    for (x, w) in run.highlight(Cursor::new(run.line_i, s), Cursor::new(run.line_i, e)) {
+                        let r = Rect::new(pos.x + x, pos.y + run.line_top, w, run.line_height).intersect(&clip);
+                        if r.w > 0.0 && r.h > 0.0 {
+                            self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], color: tone, border: [0.0; 4], params: [self.px(3.0), 0.0, 0.0, self.alpha], extra: [0.0; 4] });
+                        }
+                    }
+                }
+            }
+        }
         if let Some(p) = self.input.cursor {
             let hit = buffer.hit(p.x - pos.x, p.y - pos.y);
             let word = |c: Cursor| buffer.lines.get(c.line).map_or((c, c), |l| {
@@ -1181,6 +1230,14 @@ mod tests {
         let step = |at: Option<&str>, back| ui.tab_from(at, back).map(|a| a.key.clone());
         assert_eq!((step(None, false), step(None, true)), (Some("close".into()), Some("next".into())));
         assert_eq!((step(Some("next"), false), step(Some("close"), true)), (Some("close".into()), Some("next".into())), "both ends wrap");
+    }
+
+    #[test]
+    fn find_spans_mark_every_match_ignoring_case() {
+        assert_eq!(find_spans("Foo bar FOO", "foo"), [(0, 3), (8, 11)]);
+        assert_eq!(find_spans("aaaa", "aa"), [(0, 2), (2, 4)]);
+        assert_eq!(find_spans("Ünïcode ünï", "ünï"), [(0, 5), (10, 15)]);
+        assert!(find_spans("abc", "").is_empty());
     }
 
     #[test]

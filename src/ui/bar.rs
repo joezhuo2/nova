@@ -884,7 +884,7 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
     if typed.is_empty() {
         ui.text_in("Search this chat", Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Text, Some(bar));
     }
-    let found: Vec<usize> = a.messages.iter().enumerate().rev().filter(|(_, m)| !query.is_empty() && !m.thinking && m.text.to_lowercase().contains(&query)).map(|m| m.0).collect();
+    let found: Vec<usize> = a.messages.iter().enumerate().rev().filter(|(_, m)| !query.is_empty() && m.text.to_lowercase().contains(&query)).map(|m| m.0).collect();
     p.find_sel = if typed == before { (p.find_sel as i32 + step).rem_euclid(found.len().max(1) as i32) as usize } else { 0 };
     let count = match (query.is_empty(), found.len()) {
         (true, _) => String::new(),
@@ -901,6 +901,7 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
     ui.describe("find-field", Role::SearchInput, "Search this chat, Enter for the match before, Shift+Enter for the one after", Rect { w: bar.w - row, ..bar });
     ui.access[node].value = Some(if count.is_empty() { typed.clone() } else { format!("{typed}, {count}") });
     let jump = std::mem::take(&mut p.find_jump);
+    ui.find = query;
     found.get(p.find_sel).map(|i| (*i, typed != before || step != 0 || jump))
 }
 
@@ -4490,7 +4491,9 @@ impl Shell {
                         mark = find_chat(ui, p, find_input, a, bar);
                         view = Rect { y: view.y + bar.h + ui.px(6.0), h: (view.h - bar.h - ui.px(6.0)).max(0.0), ..view };
                     }
-                    match inspect::history(ui, a, p.tab, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark) {
+                    let picked = inspect::history(ui, a, p.tab, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
+                    ui.find.clear();
+                    match picked {
                         Some((path, ..)) if p.tab == 2 => self.show_file(ui, p, &a.folder, Some(path)),
                         Some((at, button, false)) => self.rewind_menu = Some((a.id.clone(), at, button, Menu { right: true, ..Menu::default() }, None)),
                         Some((at, button, true)) => {
