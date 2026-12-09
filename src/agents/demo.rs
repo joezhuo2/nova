@@ -363,6 +363,10 @@ sequenceDiagram
   B-->>A: false
   A-->>C: 429, retry in 1 s
 ```
+
+Each key refills at rate $r$ up to its capacity $c$, so after $\Delta t$ seconds it holds $\min(c,\; t + r\,\Delta t)$ tokens. A refused request waits
+
+$$T_{\text{retry}} = \left\lceil \frac{1 - t}{r} \right\rceil$$
 "#;
 
 fn demo_dir() -> Option<std::path::PathBuf> {

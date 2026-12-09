@@ -197,7 +197,7 @@ fn fetch(target: &str) -> Option<Vec<u8>> {
 impl Ui {
     /// The image a message names, read or downloaded and decoded off the UI thread, with where it lives.
     pub fn picture(&mut self, src: &str) -> (String, Look) {
-        let target = locate(src, &self.folder);
+        let target = locate(src, self.folder.as_deref().unwrap_or(std::path::Path::new("")));
         let mut hasher = DefaultHasher::new();
         ("image", &target).hash(&mut hasher);
         let key = hasher.finish();

@@ -877,7 +877,6 @@ pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, selected
 pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32, mark: Option<(usize, usize, bool)>) -> Option<(String, Rect, bool)> {
     let size = ui.px(13.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
-    ui.folder.clone_from(&a.folder);
     ui.fill(card, ui.px(8.0), BUBBLE);
     let view = Rect::new(card.x + pad.x, card.y + pad.y, card.w - pad.x * 2.0, (card.h - pad.y * 2.0).max(0.0));
     let gap = ui.px(if tab == 0 { 10.0 } else { 4.0 });

@@ -7,6 +7,7 @@ pub mod editor;
 pub mod input;
 pub mod inspect;
 pub mod markdown;
+mod math;
 pub mod media;
 pub mod render;
 mod sessions;
@@ -307,8 +308,6 @@ pub struct Ui {
     pub media: media::Media,
     /// Quads that sample a media texture instead of the thumbnail strip, with the texture's key.
     pub textured: Vec<(u32, u64)>,
-    /// The folder of the chat being drawn, for images a message names by a relative path.
-    pub folder: std::path::PathBuf,
     /// Diagram blocks switched to show their source.
     sources: std::collections::HashSet<TextKey>,
     hint: Option<(Rect, String)>,
@@ -464,7 +463,6 @@ impl Ui {
             thumbs: Thumbs::default(),
             media: media::Media::default(),
             textured: Vec::new(),
-            folder: std::path::PathBuf::new(),
             sources: std::collections::HashSet::new(),
             hint: None,
             hint_side: false,

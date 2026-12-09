@@ -1,4 +1,4 @@
-use super::{Cached, DIM, Font, LINE, Rect, Src, TEXT, TextKey, Ui, YOU, attrs, diagram, extent, input, media, syntax};
+use super::{Cached, DIM, Font, LINE, Rect, Src, TEXT, TextKey, Ui, YOU, attrs, diagram, extent, input, math, media, syntax};
 use glam::Vec2;
 use glyphon::{Attrs, Buffer, Color, Metrics, Shaping, Weight};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -17,6 +17,7 @@ const GAP: u8 = 4;
 const PROSE: f32 = 1.5;
 const SCALES: [f32; 5] = [1.0, 1.08, 1.2, 1.38, 0.45];
 const IMAGE_HEIGHT: f32 = 360.0;
+const SLOT: &str = "\u{FFFC}";
 const SUPER: (&str, &str) = ("0123456789+-=()nixyabcdefghjklmoprstuvwzT", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱˣʸᵃᵇᶜᵈᵉᶠᵍʰʲᵏˡᵐᵒᵖʳˢᵗᵘᵛʷᶻᵀ");
 const SUB: (&str, &str) = ("0123456789+-=()aehijklmnoprstuvx", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ");
 const BLACKBOARD: (&str, &str) = ("RNZQCPE", "ℝℕℤℚℂℙ𝔼");
@@ -38,7 +39,7 @@ const SYMBOLS: &[(&str, &str)] = &[
     ("top", "⊤"), ("bot", "⊥"), ("vdash", "⊢"), ("models", "⊨"), ("lVert", "‖"), ("rVert", "‖"),
 ];
 
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Hash, Debug)]
 pub struct Style {
     pub bold: bool,
     pub italic: bool,
@@ -46,6 +47,8 @@ pub struct Style {
     pub level: u8,
     /// One more than the place of its address in the document's links, 0 outside a link.
     pub link: u16,
+    /// The run's text is TeX, typeset in the line.
+    pub math: bool,
 }
 
 #[derive(PartialEq, Debug)]
@@ -54,9 +57,14 @@ pub enum Piece {
     Code { lang: String, text: String },
     Table(Vec<Vec<String>>),
     Image { alt: String, src: String },
+    Math(String),
 }
 
 impl Style {
+    fn size(self, size: f32) -> f32 {
+        if self.level > 0 { (size * SCALES[self.level as usize]).round() } else { size }
+    }
+
     fn attrs(self, size: f32, tinted: bool) -> Attrs<'static> {
         let mut a = attrs(if self.code { Font::Mono } else { Font::Text });
         if tinted && self.link > 0 {
@@ -69,7 +77,7 @@ impl Style {
             a = a.style(glyphon::Style::Italic);
         }
         if self.level > 0 {
-            let z = (size * SCALES[self.level as usize]).round();
+            let z = self.size(size);
             a = a.metrics(Metrics::new(z, (z * LINE).round()));
         }
         a
@@ -88,7 +96,7 @@ struct Builder {
 impl Builder {
     fn add(&mut self, text: &str, style: Style) {
         match self.runs.last_mut() {
-            Some((t, s)) if *s == style => t.push_str(text),
+            Some((t, s)) if *s == style && !style.math => t.push_str(text),
             _ => self.runs.push((text.into(), style)),
         }
     }
@@ -102,7 +110,7 @@ impl Builder {
             return cell.push_str(text);
         }
         if !self.runs.is_empty() && self.pending > 0 {
-            self.add("\n", style);
+            self.add("\n", Style { math: false, ..style });
             if self.pending == 2 {
                 self.add("\u{a0}\n", Style { level: GAP, ..Style::default() });
             }
@@ -119,7 +127,7 @@ impl Builder {
         let mut runs = Vec::new();
         for (text, style) in std::mem::take(&mut self.runs) {
             let mut rest = text.as_str();
-            while style.link == 0 && !style.code {
+            while style.link == 0 && !style.code && !style.math {
                 let Some(at) = rest.find("https://").into_iter().chain(rest.find("http://")).min() else { break };
                 let end = rest[at..].find(|c: char| c.is_whitespace() || "<>\"'`)]".contains(c)).map_or(rest.len(), |n| at + n);
                 let url = rest[at..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
@@ -135,6 +143,10 @@ impl Builder {
         }
         self.pending = 0;
     }
+}
+
+fn ink(c: [u8; 4]) -> [f32; 4] {
+    crate::scene::srgb(u32::from_be_bytes([0, c[0], c[1], c[2]])).extend(c[3] as f32 / 255.0).to_array()
 }
 
 fn pairs(text: &str, open: &str, close: &str, mark: &str) -> String {
@@ -244,7 +256,7 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
     let mut image: Option<(String, String)> = None;
     let mut quotes = 0;
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_MATH;
-    for event in Parser::new_ext(&src, options) {
+    for (event, at) in Parser::new_ext(&src, options).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(kind)) => {
                 let lang = match kind {
@@ -264,11 +276,12 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
             },
             Event::Html(t) | Event::InlineHtml(t) => b.push(&t, style),
             Event::Code(t) => b.push(&t, Style { code: true, ..style }),
-            Event::InlineMath(t) => b.push(&latex(&t), Style { italic: true, ..style }),
+            Event::InlineMath(t) | Event::DisplayMath(t) if b.table.is_some() => b.push(&latex(&t), Style { italic: true, ..style }),
+            Event::InlineMath(t) if math::inline(&t, &src[at.end..]) => b.push(&t, Style { math: true, ..style }),
+            Event::InlineMath(t) => b.push(&format!("${t}$"), style),
             Event::DisplayMath(t) => {
-                b.end(1);
-                b.push(&latex(&t), Style { italic: true, ..style });
-                b.end(1);
+                b.flush();
+                b.out.push(Piece::Math(t.into_string()));
             }
             Event::SoftBreak => b.push(" ", style),
             Event::HardBreak => b.push("\n", style),
@@ -358,10 +371,11 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
 /// The text of a message with its markup removed, for one-line previews.
 pub fn plain(src: &str) -> String {
     let lines = parse(src).into_iter().map(|p| match p {
-        Piece::Text(runs) => runs.into_iter().filter(|r| r.1.level != GAP).map(|r| r.0).collect(),
+        Piece::Text(runs) => runs.into_iter().filter(|r| r.1.level != GAP).map(|r| if r.1.math { latex(&r.0) } else { r.0 }).collect(),
         Piece::Code { text, .. } => text,
         Piece::Table(rows) => rows.iter().map(|r| r.join("  ")).collect::<Vec<_>>().join("\n"),
         Piece::Image { alt, .. } => alt,
+        Piece::Math(tex) => latex(&tex),
     });
     lines.collect::<Vec<String>>().join("\n")
 }
@@ -452,7 +466,7 @@ fn group(c: &[char], i: &mut usize, braced: bool) -> String {
     out
 }
 
-// shortcut: LaTeX maths becomes one line of Unicode (fractions as a/b), typeset it in two dimensions if stacked fractions or matrices matter
+// shortcut: maths in a table cell, in a preview or still being typeset reads as one line of Unicode (fractions as a/b)
 pub fn latex(src: &str) -> String {
     let chars: Vec<char> = src.chars().collect();
     let lines: Vec<String> = group(&chars, &mut 0, false).lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
@@ -489,18 +503,33 @@ impl Ui {
         found.then(|| format!("{LOCAL}{}:{line}:{column}", full.display()))
     }
 
-    fn rich(&mut self, seed: (TextKey, usize), runs: &[(String, Style)], size: f32, wrap: f32) -> (TextKey, Vec2) {
+    /// Each math run is one invisible `SLOT` as wide as its picture in `maths`, tagged with its place, and a line tall enough for it.
+    fn rich(&mut self, seed: (TextKey, usize), runs: &[(String, Style)], maths: &[media::Tex], size: f32, wrap: f32) -> (TextKey, Vec2) {
         // glyph colours do not fade with the card, so a fading card draws its links plain
         let tinted = self.alpha >= 0.99 && runs.iter().any(|r| r.1.link > 0);
         let mut hasher = DefaultHasher::new();
         (seed, (size * 16.0) as u32, wrap as u32, tinted).hash(&mut hasher);
+        maths.iter().for_each(|t| t.key.hash(&mut hasher));
         let key = hasher.finish();
+        let slot = if maths.is_empty() { 0.0 } else { self.measure(SLOT, size, Font::Text) / size };
         let fonts = &mut self.fonts;
         let c = self.cache.entry(key).or_insert_with(|| {
             let line = (size * PROSE).round();
             let mut buffer = Buffer::new(fonts, Metrics::new(size, line));
             buffer.set_size(Some(wrap), None);
-            buffer.set_rich_text(runs.iter().map(|(t, s)| (t.as_str(), s.attrs(size, tinted))), &attrs(Font::Text), Shaping::Advanced, None);
+            let mut n = 0;
+            let spans = runs.iter().map(|(t, s)| {
+                let a = s.attrs(size, tinted);
+                let Some(tex) = maths.get(n).filter(|_| s.math) else { return (t.as_str(), a) };
+                n += 1;
+                let (z, pad) = (s.size(size), tex.meta[1]);
+                let (up, down) = (tex.meta[0] - pad, tex.h as f32 - tex.meta[0] - pad);
+                // the baseline sits about 0.4 em below a line's middle, so the line grows only as far as the maths reaches past it
+                let tall = (if s.level > 0 { (z * LINE).round() } else { line }).max(2.0 * up - 0.8 * z).max(2.0 * down + 0.8 * z).ceil();
+                let a = a.color(Color::rgba(0, 0, 0, 0)).metadata(n).letter_spacing((tex.w as f32 - pad * 2.0) / z - slot).metrics(Metrics::new(z, tall));
+                (t.as_str(), a)
+            });
+            buffer.set_rich_text(spans, &attrs(Font::Text), Shaping::Advanced, None);
             buffer.shape_until_scroll(fonts, false);
             Cached { size: extent(&buffer, line), buffer, used: true }
         });
@@ -579,6 +608,7 @@ impl Ui {
                 Piece::Text(runs) => lines(&runs.iter().map(|r| r.0.as_str()).collect::<String>()),
                 Piece::Code { text, .. } => lines(text),
                 Piece::Table(rows) => rows.iter().flatten().map(|c| lines(c)).sum(),
+                Piece::Image { .. } | Piece::Math(_) => 0,
             }).sum()
         };
         self.found.1.insert(key, n);
@@ -613,10 +643,27 @@ impl Ui {
             y += if i > 0 { gap } else { 0.0 };
             match piece {
                 Piece::Text(runs) => {
-                    let (key, extent) = self.rich((doc_key, i), runs, size, wrap);
+                    let mut maths = Vec::new();
+                    let (runs, seed): (Cow<[(String, Style)]>, _) = if runs.iter().any(|r| r.1.math) {
+                        let runs: Vec<_> = runs.iter().map(|(t, s)| match s.math.then(|| self.math(t, false, s.size(size))) {
+                            None => (t.clone(), *s),
+                            Some(media::Look::Ready(tex)) => {
+                                maths.push(tex);
+                                (SLOT.into(), *s)
+                            }
+                            Some(media::Look::Pending) => (latex(t), Style { italic: true, math: false, ..*s }),
+                            Some(media::Look::Failed) => (format!("${t}$"), Style { math: false, ..*s }),
+                        }).collect();
+                        let mut hasher = DefaultHasher::new();
+                        runs.hash(&mut hasher);
+                        (runs.into(), (doc_key, hasher.finish() as usize))
+                    } else {
+                        (runs.into(), (doc_key, i))
+                    };
+                    let (key, extent) = self.rich(seed, &runs, &maths, size, wrap);
                     keys.push(key);
                     if let Some(clip) = draw {
-                        let over = self.link_at(key, Vec2::new(pos.x, y), runs).map(|(n, at)| (&doc.1[n as usize - 1], at.intersect(&clip))).filter(|l| l.1.h > 0.0);
+                        let over = self.link_at(key, Vec2::new(pos.x, y), &runs).map(|(n, at)| (&doc.1[n as usize - 1], at.intersect(&clip))).filter(|l| l.1.h > 0.0);
                         if let Some((url, at)) = over {
                             let file = url.strip_prefix(LOCAL).and_then(file_ref);
                             let opens = file.is_some() || (url.starts_with("https://") || url.starts_with("http://")) && !url.contains(|c: char| c.is_whitespace() || c.is_control());
@@ -635,9 +682,35 @@ impl Ui {
                             }
                         }
                         self.select(key, extent, Vec2::new(pos.x, y), color, clip);
+                        let slots: Vec<(usize, f32, f32)> = self.cache[&key].buffer.layout_runs().flat_map(|r| r.glyphs.iter().filter(|g| g.metadata > 0).map(move |g| (g.metadata - 1, g.x, r.line_y))).collect();
+                        for (n, x, base) in slots {
+                            let tex = maths[n];
+                            let at = Rect::new((pos.x + x - tex.meta[1]).round(), (y + base - tex.meta[0]).round(), tex.w as f32, tex.h as f32);
+                            self.texture(&tex, at, clip, ink(color), 0.0);
+                        }
                     }
                     y += extent.y;
                 }
+                Piece::Math(tex) => match self.math(tex, true, size) {
+                    media::Look::Ready(t) => {
+                        let fit = (wrap / t.w as f32).min(1.0);
+                        let (w, h) = ((t.w as f32 * fit).round(), (t.h as f32 * fit).round());
+                        let at = Rect::new((pos.x + (wrap - w) * 0.5).round(), y, w, h);
+                        y += h;
+                        let Some(clip) = draw else { continue };
+                        self.texture(&t, at, clip, ink(color), 0.0);
+                        self.describe(format!("math:{}", t.key), accesskit::Role::Math, tex.clone(), at.intersect(&clip));
+                    }
+                    look => {
+                        let text = if look == media::Look::Pending { latex(tex) } else { format!("$${tex}$$") };
+                        let (key, extent) = self.cached(&text, size, Font::Text, wrap);
+                        keys.push(key);
+                        if let Some(clip) = draw {
+                            self.select(key, extent, Vec2::new(pos.x, y), color, clip);
+                        }
+                        y += extent.y;
+                    }
+                },
                 Piece::Code { lang, text } => {
                     let (key, extent) = self.code(text, lang, small, wrap - pad * 2.0);
                     keys.push(key);
@@ -781,10 +854,11 @@ mod tests {
 
     fn texts(src: &str) -> Vec<String> {
         parse(src).into_iter().map(|p| match p {
-            Piece::Text(runs) => runs.into_iter().map(|r| r.0).collect(),
+            Piece::Text(runs) => runs.into_iter().map(|r| if r.1.math { latex(&r.0) } else { r.0 }).collect(),
             Piece::Code { lang, text } => format!("<{lang}>{text}"),
             Piece::Table(rows) => rows.iter().map(|r| r.join(" | ")).collect::<Vec<_>>().join("\n"),
             Piece::Image { alt, src } => format!("![{alt}]({src})"),
+            Piece::Math(tex) => latex(&tex),
         }).collect()
     }
 
@@ -805,7 +879,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         image::RgbaImage::from_pixel(800, 100, image::Rgba([200, 100, 50, 255])).save(dir.join("wide.png")).unwrap();
         let mut ui = Ui::new();
-        ui.folder = dir.clone();
+        ui.folder = Some(dir.clone());
         let clip = Rect::new(0.0, 0.0, 800.0, 600.0);
         let src = "![A wide bar](wide.png)\n\n![gone](missing.png)";
         let mut h = 0.0;
@@ -969,6 +1043,51 @@ mod tests {
         for (from, to) in [SUPER, SUB, BLACKBOARD] {
             assert_eq!(from.chars().count(), to.chars().count());
         }
+    }
+
+    #[test]
+    fn maths_needs_tight_dollars_and_never_comes_from_code() {
+        let maths = |src: &str| -> Vec<String> {
+            parse(src).into_iter().flat_map(|p| match p {
+                Piece::Text(runs) => runs.into_iter().filter(|r| r.1.math).map(|r| r.0).collect(),
+                Piece::Math(tex) => vec![tex],
+                _ => Vec::new(),
+            }).collect()
+        };
+        assert_eq!(maths(r"rate $r$ and $\min(c, t)$ here"), ["r", r"\min(c, t)"]);
+        assert_eq!(maths("$$a^2$$\n\n\\[ b \\]"), ["a^2", "b"]);
+        for text in ["Costs $5 and $10 today", "a $ x $ b", "`$x$`", "$x$5 left", "echo $HOME and $PATH", "```\n$x$\n```"] {
+            assert!(maths(text).is_empty(), "{text}");
+        }
+        assert_eq!(texts("echo $HOME and $PATH"), ["echo $HOME and $PATH"]);
+    }
+
+    #[test]
+    fn maths_is_typeset_on_the_baseline_without_growing_the_line() {
+        let mut ui = Ui::new();
+        let clip = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let src = "A rate $r\\,\\Delta t$ here\n\n$$x = \\frac{1}{2}$$";
+        ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+        let plain = ui.markdown_height("A rate r here", 13.0, 400.0);
+        ui.end();
+        for _ in 0..200 {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.markdown(src, Vec2::new(20.0, 20.0), 13.0, TEXT, 400.0, clip);
+            let done = ui.textured.len() == 2;
+            ui.end();
+            if done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(ui.textured.len(), 2, "the inline and the display maths are drawn");
+        let quad = |n: usize| ui.quads[ui.textured[n].0 as usize].rect;
+        let (inline, display) = (quad(0), quad(1));
+        assert!(inline[1] > 20.0 && inline[1] + inline[3] < 20.0 + plain, "inside its line: {inline:?}");
+        assert!(display[0] > 20.0 + 100.0 && display[1] > 20.0 + plain, "centred below: {display:?}");
+        assert!(ui.access.iter().any(|a| a.role == accesskit::Role::Math && a.label == "x = \\frac{1}{2}"));
+        let first = ui.cache.values().find(|c| c.buffer.lines.first().is_some_and(|l| l.text() == "A rate \u{fffc} here")).map(|c| c.size.y);
+        assert_eq!(first, Some(plain), "the line keeps its height");
     }
 
     #[test]
