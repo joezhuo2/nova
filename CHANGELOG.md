@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.3.10] - 2026-12-09
+
+- Dictation: the mic button in the message box, or `Alt+V`, turns speech into text at the caret with Windows' own offline speech recognition. The button, `Alt+V` or `Esc` stops it.
+- Cloud sessions: `/cloud`, the More menu's Cloud session row or `Alt+K` sends a prompt to a new session on claude.ai/code. It shows in the session list with a cloud icon and its link, and Teleport in its ⋯ menu or `Alt+T` brings it into a local chat.
+- The session list search also looks inside every transcript. Matching lines show under "In transcripts", and picking one opens that session with the words marked.
+- Keyboard: cards, the session list and menus have a focus ring. `F6` (or `Tab` where it has no other job) puts it on the first control, `Tab` and `Shift+Tab` move it, `Enter` or `Space` presses the control, and `Esc` leaves. In the session list `F2` renames and `Delete` deletes the focused session. The colour picker works with the arrow keys.
+- Find in chat marks the matching words, not whole messages, and searches thinking blocks too.
+- Diff tab comments, the size of a resized chat, and the session list's pin, place, size and fold are kept across restarts.
+- Vim keys gain counts (`3w`, `2dd`), yank and paste (`y`, `yy`, `p`, `P`) and visual mode (`v`, `V`).
+- JPEG, GIF, WebP and BMP images show previews, not only PNG.
+- Auto mode approves tool calls in provider chats, and Settings > Accounts shows "Signed in" beside a provider you are signed in to.
+- The chat card's ⋯ menu shows an icon and a name on each row, with the description as a tooltip beside it, like the More menu.
+- Rows that expand fold smoothly both ways, and opening a second connector folds the first one shut. The diff tab's unmodified lines and the plugin search results fold too, and more loading lines show the thinking orb.
+- Question cards scroll their options, so Back and Submit are never covered and every option can be reached at any card size.
+- The slash command list stays below the chat card while you type.
+- A plugin update says which version it went from and to.
+- Hovering a tool call in the Tool calls tab shows how long ago it ran.
+- Fixed: card backgrounds vanished when about eight or more agents were working at once.
+- Fixed: a thinking block's fold arrow floated above the chat when its header scrolled out of view.
+- On Windows 10 the icons use Segoe MDL2 Assets instead of showing as empty boxes.
+- With hundreds of agents the nucleus keeps its hot core instead of turning into a white blob.
+
 ## [0.3.9] - 2026-12-08
 
 - The More menu shows an icon and a name on each row, and the description as a tooltip beside the row. Scheduled prompts moved into it from the bar.

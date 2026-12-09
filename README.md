@@ -130,7 +130,16 @@ Get the latest installer from
 - Click a strand to send that agent a message. Expand the chat for its tabs:
   Messages, Tool calls, Files, Diff and Terminal.
 - A reply appears as Claude writes it. Rest the cursor on a message to see how
-  long ago it was sent, and to copy it.
+  long ago it was sent, and to copy it. A row in the Tool calls tab shows how
+  long ago that call ran.
+- The mic button in the message box, or `Alt+V`, dictates: Windows' own
+  offline speech recognition turns what you say into text at the caret. The
+  button, `Alt+V` or `Esc` stops it.
+- `/cloud PROMPT`, the More menu's **Cloud session** row or `Alt+K` sends a
+  prompt to a new cloud session on claude.ai/code. It shows in the session
+  list with a cloud icon and its link. **Teleport** in its ⋯ menu, or `Alt+T`,
+  brings it into a local chat. Nova lists only the cloud sessions it started,
+  until it restarts.
 - `Enter` on a working agent steers it at once, `Ctrl+Enter` queues the
   message until it is idle, and `Esc` stops the turn.
 - Plans and questions appear as cards in the chat: approve a plan or keep
@@ -259,7 +268,11 @@ Get the latest installer from
   guesses your next message after each turn from the second one on, and it
   shows dimmed in the empty message box. `Tab` or `Right` takes it into the
   box; it is never sent by itself. Claude Code spends a few tokens on each guess.
-- The session list (`Ctrl+B`) searches and sorts every session. It closes when
+- The session list (`Ctrl+B`) searches and sorts every session. Its search
+  also looks inside every transcript: matching lines show under "In
+  transcripts", and picking one opens that session with the words marked.
+  `F2` renames the selected session and `Delete`, pressed twice, deletes it.
+  Its pin, place, size and fold are kept across restarts. It closes when
   you click elsewhere. Pin it to keep it open, and rest the cursor on a
   session for its status, model and folder. A hovered session has a pencil
   to rename it and a bin that moves its transcript to the Recycle Bin. Like a
@@ -532,6 +545,7 @@ Every shortcut with a row in Settings > Hotkeys can be changed there.
 | Open a strand | Click it, or Tab to select and Enter |
 | Cycle strands | `Tab` and `Shift+Tab` |
 | Reach the bottom bar | `F6`, then arrows or `Tab` |
+| Move through a card's controls | `F6` in the card, then `Tab` and `Shift+Tab`; `Enter` or `Space` presses, `Esc` leaves |
 | Expand the bar | Chevron, or `Tab` |
 | Messages, Tool calls, Files, Diff, Terminal | `Ctrl+1` to `Ctrl+5` |
 | Next or previous tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
@@ -554,6 +568,9 @@ Every shortcut with a row in Settings > Hotkeys can be changed there.
 | Export the chat's transcript | `Ctrl+E` |
 | Remote control on or off | `Alt+R` |
 | Claude in Chrome on or off (the open chat, else new agents) | `Alt+B` |
+| Dictate into the message box | `Alt+V` |
+| Send a prompt to a new cloud session | `Alt+K` |
+| Teleport the open cloud session into a local chat | `Alt+T` |
 | Auto-fix CI, Auto-merge when green, Auto-send review comments on or off (the open chat, else new chats) | `Alt+Shift+F`, `Alt+Shift+M`, `Alt+Shift+C` |
 | Address review comments | `Alt+C` |
 | Review, Security review | `Alt+Shift+R`, `Alt+Shift+S` |
@@ -561,6 +578,7 @@ Every shortcut with a row in Settings > Hotkeys can be changed there.
 | Next recent folder | `Alt+F` |
 | Hover tooltips on or off | `Alt+H` |
 | Session list | `Ctrl+B` |
+| Rename or delete the selected session in the list | `F2`, `Delete` twice |
 | Background tasks | `Ctrl+J` |
 | Settings | `Ctrl+,` |
 | Move the window | Drag the top strip, away from strands |
@@ -653,6 +671,11 @@ CPU is the share of all cores, and memory is the private working set.
   server refuses it. It is never written to `config.toml`, logs or notices and
   never put on a command line; `ssh` gets it from Nova over a local
   connection that only answers with a per-run token.
+- Dictation uses the speech recogniser built into Windows, on this PC. The
+  microphone is open only while the mic button shows the listening orb.
+- A cloud session runs on Anthropic's servers: Claude Code uploads the
+  folder's repository to start it, as `claude --cloud` does in a terminal.
+- Diff tab comments and card sizes are saved in `%APPDATA%/nova`.
 - Release notes download Claude Code's public changelog and send nothing about
   you. Feedback only opens a link in your browser; nothing is sent until you
   submit the issue on GitHub.

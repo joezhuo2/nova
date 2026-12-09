@@ -28,7 +28,7 @@ src/
 | Settings file | `toml` |
 | Tray, toasts, taskbar flash, job object | `windows-sys` (Shell_NotifyIcon, FlashWindowEx, job objects) |
 | Accessibility | `accesskit`, `accesskit_winit` |
-| Icons | Segoe Fluent Icons (Windows 11 system font) through the text renderer; Phosphor once other platforms are built |
+| Icons | Segoe Fluent Icons (Windows 11 system font), or Segoe MDL2 Assets where it is missing (Windows 10), through the text renderer; Phosphor once other platforms are built |
 
 ## Agents
 
