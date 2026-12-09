@@ -1,3 +1,4 @@
+import copy
 import json
 import math
 import pathlib
@@ -13,7 +14,7 @@ CACHE = HERE.parents[1] / "target" / "fluent"
 BASE = "https://raw.githubusercontent.com/microsoft/fluentui-system-icons/main/"
 
 SCALE = 1.2
-DISC = (0xEA3B, "DOT", 0.43)
+DISC = (0xEA3B, "DOT", 0.465)
 
 ICONS = [
     (0xE700, "TOGGLE", "navigation"),
@@ -24,16 +25,16 @@ ICONS = [
     (0xE711, "CROSS", "dismiss"),
     (0xE712, "MORE", "more_horizontal"),
     (0xE713, "GEAR", "settings"),
-    (0xE718, "PIN", "pin"),
+    (0xE718, "PIN", "pin", 1.3),
     (0xE71A, "STOP_ICON", "stop"),
-    (0xE71B, "PLUG", "plug_connected"),
+    (0xE71B, "PLUG", "link"),
     (0xE720, "MIC", "mic"),
     (0xE721, "FIND", "search"),
     (0xE724, "MESSAGE", "send"),
-    (0xE72C, "REFRESH", "arrow_clockwise"),
+    (0xE72C, "REFRESH", "arrow_clockwise", 1.4),
     (0xE72E, "LOCK", "lock_closed"),
     (0xE738, "REMOVE", "subtract"),
-    (0xE73E, "CHECK", "checkmark"),
+    (0xE73E, "CHECK", "checkmark", 0.97),
     (0xE74D, "DELETE", "delete"),
     (0xE74E, "SAVE", "save"),
     (0xE753, "CLOUD", "cloud"),
@@ -49,25 +50,25 @@ ICONS = [
     (0xE838, "EXPLORE", "folder_open"),
     (0xE842, "PINNED", "pin"),
     (0xE890, "VIEW", "eye"),
-    (0xE895, "Status::Working", "arrow_sync"),
+    (0xE895, "Status::Working", "arrow_sync", 1.07),
     (0xE896, "EXPORT", "arrow_download"),
     (0xE898, "TO_TOP", "arrow_upload"),
     (0xE8A5, "LOG", "document"),
     (0xE8A7, "OPEN", "open"),
     (0xE8B7, "FOLDER_ICON", "folder"),
-    (0xE8BB, "CLOSE", "dismiss"),
-    (0xE8C8, "COPY", "copy"),
+    (0xE8BB, "CLOSE", "dismiss", 1.67),
+    (0xE8C8, "COPY", "copy", 1.05),
     (0xE8EA, "PHONE", "phone"),
     (0xE8F2, "CHATS", "chat_multiple"),
     (0xE8F4, "NEW_FOLDER", "folder_add"),
     (0xE90A, "COMMENTS", "comment"),
     (0xE90F, "REPAIR", "wrench"),
     (0xE91B, "PICTURE", "image"),
-    (0xE921, "MINIMIZE", "subtract"),
-    (0xE922, "MAXIMIZE", "square"),
-    (0xE923, "RESTORE", "square_multiple"),
+    (0xE921, "MINIMIZE", "subtract", 1.4),
+    (0xE922, "MAXIMIZE", "square", 1.4),
+    (0xE923, "RESTORE", "square_multiple", 1.25),
     (0xE930, "ALWAYS_ICON", "checkmark_circle"),
-    (0xE943, "CODE", "code"),
+    (0xE943, "CODE", "code", 1.0),
     (0xE945, "BOLT", "flash"),
     (0xE95E, "HEALTH", "heart_pulse"),
     (0xE9D2, "CHART", "data_area"),
@@ -92,8 +93,7 @@ def fetch(name):
 def main():
     ttf = fetch("fonts/FluentSystemIcons-Regular.ttf")
     names = json.loads(fetch("fonts/FluentSystemIcons-Regular.json").read_text())
-    wanted = {cp: names[f"ic_fluent_{icon}_20_regular"] for cp, _, icon in ICONS}
-    scales = {names[f"ic_fluent_{icon}_20_regular"]: SCALE for _, _, icon in ICONS}
+    wanted = {cp: names[f"ic_fluent_{icon}_20_regular"] for cp, _, icon, *_ in ICONS}
 
     font = TTFont(ttf)
     options = subset.Options()
@@ -108,17 +108,20 @@ def main():
     source = font.getBestCmap()
     upem = font["head"].unitsPerEm
     glyf = font["glyf"]
-    for code, scale in scales.items():
-        glyph = glyf[source[code]]
-        if glyph.numberOfContours <= 0:
-            continue
+    cmap = {}
+    for cp, _, icon, *extra in ICONS:
+        name = f"icon{cp:04X}"
+        glyph = copy.deepcopy(glyf[source[wanted[cp]]])
         glyph.recalcBounds(glyf)
+        scale = extra[0] if extra else SCALE
         cx, cy = (glyph.xMin + glyph.xMax) / 2, (glyph.yMin + glyph.yMax) / 2
         glyph.coordinates.translate((-cx, -cy))
         glyph.coordinates.scale((scale, scale))
         glyph.coordinates.translate((upem / 2, upem / 2))
         glyph.recalcBounds(glyf)
-        font["hmtx"][source[code]] = (upem, glyph.xMin)
+        glyf[name] = glyph
+        font["hmtx"][name] = (upem, glyph.xMin)
+        cmap[cp] = name
 
     pen = TTGlyphPen(None)
     radius = DISC[2] * upem / math.cos(math.pi / 8)
@@ -127,12 +130,14 @@ def main():
     glyf["disc"] = pen.glyph()
     glyf["disc"].recalcBounds(glyf)
     font["hmtx"]["disc"] = (upem, glyf["disc"].xMin)
-
-    cmap = {cp: source[fluent] for cp, fluent in wanted.items()}
     cmap[DISC[0]] = "disc"
+
     for table in font["cmap"].tables:
         table.cmap = dict(cmap) if table.isUnicode() else {}
     font["cmap"].tables = [t for t in font["cmap"].tables if t.cmap]
+    sub = subset.Subsetter(options)
+    sub.populate(unicodes=set(cmap))
+    sub.subset(font)
 
     for tag in ("GSUB", "GPOS", "GDEF", "DSIG", "kern"):
         if tag in font:
