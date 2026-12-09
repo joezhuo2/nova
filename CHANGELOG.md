@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.5] - 2026-12-08
+
+- Pull request automation: a chat's `⋯` menu has switches for Auto-fix CI, Auto-merge when green and Auto-send review comments, and actions for Address review comments, Review and Security review. Settings > New agents has their defaults and the merge method. Auto-fix stops after 3 tries, and auto-merge only merges a pull request that is open, mergeable, passing and not waiting on reviews.
+- A Skills and plugins card, in the bar's `⋯` menu, has four tabs. Skills lists your, project and plugin skills and creates, edits and deletes them. Plugins updates and uninstalls. Marketplaces adds, updates, removes and browses them. Hooks moved here from Claude settings.
+- `/add-dir PATH` gives an open chat another folder at once, with no restart. The chat's `⋯` menu adds and removes them, and a chat keeps its folders after a restart.
+- A divider in the Messages tab marks where the conversation was compacted, with the token count before it.
+- A pencil beside your own message puts it back in the box to edit and send again from that point, with or without restoring files.
+- MCP prompts show in the slash menu as `/server:prompt (MCP)`.
+- Connectors: click a server to see its tools, each with a switch that allows or denies it for new chats, and Server logs shows the server's newest log lines.
+- Fixed: the mouse wheel scrolls a chat's `⋯` menu when it is longer than it can show.
+
 ## [0.3.4] - 2026-12-08
 
 - SSH and WSL: Settings > New agents > Remotes keeps a list of other machines, and the bar's folder menu starts agents on them. The chat, git, the Diff, Terminal and Files tabs all run on that machine. A host key or a password is asked for in a card, and a password is kept in memory only.
