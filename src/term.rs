@@ -253,7 +253,7 @@ fn shell() -> String {
 #[cfg(windows)]
 impl Term {
     pub fn spawn(folder: &Path, cols: usize, rows: usize) -> io::Result<Term> {
-        match crate::remote::shell_line(folder) {
+        match crate::remote::shell_line(folder, None) {
             Some((line, env)) => Term::run(Path::new(""), cols, rows, &line, &env),
             None => Term::run(folder, cols, rows, &shell(), &[]),
         }
@@ -312,11 +312,14 @@ impl Term {
             }
             CloseHandle(proc.hThread);
             let screen = Arc::new(Mutex::new(Screen::new(cols, rows)));
-            let shared = screen.clone();
+            let (shared, mut refusal) = (screen.clone(), crate::remote::watch_refusal(env));
             std::thread::spawn(move || {
                 let (mut parser, mut buf) = (vte::Parser::new(), [0u8; 8192]);
                 while let Ok(n) = output.read(&mut buf).map_err(drop).and_then(|n| if n == 0 { Err(()) } else { Ok(n) }) {
                     parser.advance(&mut *shared.lock().unwrap(), &buf[..n]);
+                    if let Some(watch) = refusal.as_mut() {
+                        watch(&buf[..n]);
+                    }
                 }
             });
             Ok(Term { screen, input, pty, process: proc.hProcess })

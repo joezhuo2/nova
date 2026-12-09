@@ -63,6 +63,13 @@ fn stamp(path: &Path) -> Option<SystemTime> {
     }
 }
 
+fn changed(now: std::io::Result<Meta>, known: Option<SystemTime>) -> Result<bool, String> {
+    match now.map_err(|e| e.to_string())? {
+        Meta::File(_, at) => Ok(at != known),
+        _ => Ok(known.is_some()),
+    }
+}
+
 pub enum Event {
     Close,
     Notice(bool, String),
@@ -138,7 +145,7 @@ impl FileView {
 
     pub fn save(&mut self, ui: &mut Ui, over: bool) -> Option<Event> {
         let Body::Text { crlf, bom, .. } = self.body else { return None };
-        if !over && stamp(&self.path) != self.stamp {
+        if !self.far && !over && stamp(&self.path) != self.stamp {
             (self.asking, self.newer) = (true, true);
             return None;
         }
@@ -147,8 +154,11 @@ impl FileView {
             let (tx, rx) = std::sync::mpsc::channel();
             let (path, known, bytes) = (self.path.clone(), self.stamp, encode(&text, crlf, bom));
             std::thread::spawn(move || {
-                let now = stamp(&path);
-                _ = tx.send(if !over && now != known { Err(None) } else { crate::remote::write(&path, &bytes).map(|()| stamp(&path)).map_err(|e| Some(e.to_string())) });
+                _ = tx.send(match (over, changed(crate::remote::meta(&path), known)) {
+                    (false, Err(e)) => Err(Some(e)),
+                    (false, Ok(true)) => Err(None),
+                    _ => crate::remote::write(&path, &bytes).map(|()| stamp(&path)).map_err(|e| Some(e.to_string())),
+                });
             });
             self.saving = Some((rx, text));
             return None;
@@ -401,5 +411,14 @@ mod tests {
         follow(&mut f, &mut ui);
         assert_eq!(f.body, Body::Missing);
         _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_remote_save_that_cannot_reach_the_file_says_why_instead_of_changed_on_disk() {
+        let at = Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5));
+        assert_eq!(changed(Ok(Meta::File(3, at)), at), Ok(false));
+        assert_eq!((changed(Ok(Meta::File(3, None)), at), changed(Ok(Meta::Missing), at), changed(Ok(Meta::Missing), None)), (Ok(true), Ok(true), Ok(false)));
+        let lost = std::io::Error::other("ssh: connect to host dev port 22: Connection timed out");
+        assert_eq!(changed(Err(lost), at), Err("ssh: connect to host dev port 22: Connection timed out".into()));
     }
 }

@@ -17,6 +17,11 @@ ls -t -- */*.jsonl 2>/dev/null | grep -v '/agent-' | head -n 12 | while IFS= rea
   head -n 60 -- "$f" | head -c 150000; echo
 done"#;
 const META: &str = r#"if [ -f "$1" ]; then stat -c '%s %Y' -- "$1" 2>/dev/null || stat -f '%z %m' -- "$1"; elif [ -e "$1" ]; then echo other; else echo missing; fi"#;
+const SAVE: &str = r#"t="$1.nova-save.$$"
+cat > "$t" && n=$(wc -c < "$t") && { [ $n -eq "$2" ] || { echo 'the file did not arrive whole, so it was left as it was' >&2; false; }; } && cat -- "$t" > "$1"
+s=$?; rm -f -- "$t"; exit $s"#;
+const PARENT: &str = r#"for f in ~/.claude/projects/*/"$1".jsonl; do [ -f "$f" ] && exec grep -F -- "$2" "$f"; done; exit 3"#;
+const REFUSED: &str = "Permission denied (";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Remote {
@@ -262,17 +267,32 @@ fn console_line(ssh: &str, host: &Host, folder: Option<&str>, argv: Option<&[&st
     (words.iter().map(|w| win_quote(w)).collect::<Vec<_>>().join(" "), env)
 }
 
-pub fn shell_line(folder: &Path) -> Option<(String, Vec<(String, String)>)> {
+pub fn shell_line(folder: &Path, argv: Option<&[&str]>) -> Option<(String, Vec<(String, String)>)> {
     let (h, (_, f)) = (host(folder)?, split(folder)?);
-    Some(console_line("ssh", &h, Some(&f), None))
+    Some(console_line("ssh", &h, Some(&f), argv))
+}
+
+pub fn refused(folder: &Path, said: &str) {
+    if let Some((Remote::Ssh { target, .. }, _)) = split(folder).filter(|_| said.contains(REFUSED)) {
+        forget(&target);
+    }
+}
+
+pub fn watch_refusal(env: &[(String, String)]) -> Option<impl FnMut(&[u8]) + Send + 'static> {
+    let target = env.iter().find(|(k, _)| k == "NOVA_ASKPASS")?.1.splitn(3, ' ').nth(2)?.to_string();
+    let mut seen = Vec::new();
+    Some(move |bytes: &[u8]| {
+        seen = [&seen[seen.len().saturating_sub(REFUSED.len())..], bytes].concat();
+        if String::from_utf8_lossy(&seen).contains(REFUSED) {
+            forget(&target);
+            seen.clear();
+        }
+    })
 }
 
 fn denied(folder: &Path, out: &Output) {
-    let said = String::from_utf8_lossy(&out.stderr);
-    if let (false, Some(Remote::Ssh { target, .. })) = (out.status.success(), split(folder).map(|s| s.0)) {
-        if said.contains("Permission denied") {
-            forget(&target);
-        }
+    if !out.status.success() {
+        refused(folder, &String::from_utf8_lossy(&out.stderr));
     }
 }
 
@@ -336,10 +356,20 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
 
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let Some(at) = local(path) else {
-        let out = output(path, &["sh", "-c", "cat > \"$1\"", "sh", &split(path).map(|s| s.1).unwrap_or_default()], Some(bytes))?;
+        let out = output(path, &["sh", "-c", SAVE, "sh", &split(path).map(|s| s.1).unwrap_or_default(), &bytes.len().to_string()], Some(bytes))?;
         return if out.status.success() { Ok(()) } else { Err(failed(&out)) };
     };
     std::fs::write(at, bytes)
+}
+
+pub fn parent(folder: &Path, session: &str, at: &str) -> io::Result<Option<String>> {
+    let home = split(folder).map_or_else(PathBuf::new, |(r, _)| r.path("~"));
+    let out = output(&home, &["sh", "-c", PARENT, "sh", session, at], None)?;
+    match out.status.code() {
+        Some(0 | 1) => Ok(crate::agents::export::parent_in(&String::from_utf8_lossy(&out.stdout), at)),
+        Some(3) => Err(io::Error::other("This session has no transcript to rewind")),
+        _ => Err(failed(&out)),
+    }
 }
 
 struct Ask {
@@ -689,6 +719,9 @@ mod tests {
         assert!(args[5].ends_with("cd '/tmp/x y' && exec 'git' 'status'"));
         let (line, env) = console_line("ssh", &ssh, Some("~/a b"), None);
         assert!(line.starts_with("ssh -t -p 2222 ") && line.contains(" -- joe@dev \"sh -lc '") && env.is_empty(), "{line}");
+        let (login, _) = shell_line(&ssh.remote.path("/srv"), Some(&["claude", "mcp", "login", "my server"])).unwrap();
+        assert!(login.contains(r"exec '\''claude'\'' '\''mcp'\'' '\''login'\'' '\''my server'\''"), "connector sign-in runs on the remote: {login}");
+        assert_eq!(shell_line(Path::new("C:\\work"), None), None);
         assert_eq!(win_quote("a\"b\\"), "\"a\\\"b\\\\\"");
         assert_eq!(win_quote("plain"), "plain");
     }
@@ -722,6 +755,59 @@ mod tests {
         let cmd = build("ssh", &ssh, None, Some(&["true"]), &[]);
         assert!(!format!("{cmd:?}").contains("hunter2"), "the password is in no command line or environment");
         asks().list.retain(|q| q.target != target);
+    }
+
+    #[test]
+    fn one_refused_login_on_any_path_forgets_the_password() {
+        let target = "tester@refused.test";
+        let folder = Remote::Ssh { target: target.into(), port: None }.path("/srv");
+        let keep = |p: &str| {
+            asks().saved.insert(target.into(), p.into());
+        };
+        keep("hunter2");
+        refused(&folder, "cat: /srv/x: Permission denied");
+        assert!(has_password(target), "a file the remote user cannot read is not a refused login");
+        refused(&folder, "tester@refused.test: Permission denied (publickey,password).");
+        assert!(!has_password(target));
+        keep("hunter3");
+        let mut watch = watch_refusal(&[("NOVA_ASKPASS".into(), format!("1 token {target}"))]).expect("a console that can ask for a password watches for a refusal");
+        watch(&b"tester@refused.test: Permission den"[..]);
+        assert!(has_password(target));
+        watch(&b"ied (password).\r\n"[..]);
+        assert!(!has_password(target), "a refusal split across two reads still counts");
+        assert!(watch_refusal(&[]).is_none());
+        asks().refused.remove(target);
+    }
+
+    #[test]
+    fn a_remote_save_lands_whole_or_not_at_all_and_a_rewind_finds_its_parent() {
+        let sh = Path::new(r"C:\Program Files\Git\bin\sh.exe");
+        if !sh.exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("nova-remote-sh-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".claude/projects/-srv")).unwrap();
+        let unix = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let run = |script: &str, args: &[&str], input: &[u8]| {
+            let mut child = Command::new(sh).args(["-c", script, "sh"]).args(args).env("HOME", unix(&dir)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            child.wait_with_output().unwrap()
+        };
+        let file = dir.join("a b.txt");
+        std::fs::write(&file, "old text\n").unwrap();
+        let cut = run(SAVE, &[&unix(&file), "100"], b"new");
+        assert!(!cut.status.success() && String::from_utf8_lossy(&cut.stderr).contains("did not arrive whole"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old text\n", "a save cut short leaves the file as it was");
+        assert!(run(SAVE, &[&unix(&file), "9"], b"new text\n").status.success());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new text\n");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "the temporary file is removed");
+        let id = "11111111-1111-4111-8111-111111111111";
+        std::fs::write(dir.join(format!(".claude/projects/-srv/{id}.jsonl")), "{\"uuid\":\"a\",\"parentUuid\":null}\n{\"uuid\":\"b\",\"parentUuid\":\"a\"}\n{\"uuid\":\"c\",\"parentUuid\":\"b\"}\n").unwrap();
+        let found = run(PARENT, &[id, "b"], b"");
+        assert_eq!(crate::agents::export::parent_in(&String::from_utf8_lossy(&found.stdout), "b").as_deref(), Some("a"));
+        assert_eq!(run(PARENT, &["22222222-2222-4222-8222-222222222222", "b"], b"").status.code(), Some(3), "no transcript there");
+        _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

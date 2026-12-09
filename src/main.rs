@@ -210,6 +210,7 @@ struct State {
     early: Vec<(String, String, Value)>,
     restarts: Vec<String>,
     rewound: Option<Receiver<Result<(), String>>>,
+    looked: Option<Receiver<(String, String, bool, Option<String>, Result<Option<String>, String>)>>,
     listed: ((Sender<Vec<agents::Agent>>, Receiver<Vec<agents::Agent>>), Option<Instant>),
     resend: Option<(String, String)>,
     dirs: agents::dirs::Saved,
@@ -473,25 +474,43 @@ impl State {
     }
 
     /// Forks the session from just before user message `at`, with that message back in the prompt; `restore` also puts files back as they were then.
-    fn rewind(&mut self, from: &str, at: &str, restore: bool, resend: Option<String>) {
+    fn rewind(&mut self, from: &str, at: &str, restore: bool, resend: Option<String>, found: Option<Option<String>>) {
         let Some(a) = self.store.get(from).cloned() else { return };
         let Some(keep) = a.messages.iter().position(|m| m.id.as_deref() == Some(at)) else { return };
         if restore && a.busy() {
             return (self.shell.notice_ok, self.shell.notice) = (false, Some("Stop the agent before restoring files".into()));
         }
         let env = self.shell.config.agent_env();
-        let Some(transcript) = self.shell.roots.iter().find_map(|r| agents::export::find_in(r, from)) else {
-            return (self.shell.notice_ok, self.shell.notice) = (false, Some("This session has no transcript to rewind".into()));
+        let parent = match found {
+            Some(parent) => parent,
+            None if remote::split(&a.folder).is_some() => {
+                let (tx, rx) = channel();
+                let (folder, from, at) = (a.folder.clone(), from.to_string(), at.to_string());
+                std::thread::spawn(move || {
+                    let found = remote::parent(&folder, &from, &at).map_err(|e| e.to_string());
+                    _ = tx.send((from, at, restore, resend, found));
+                });
+                self.looked = Some(rx);
+                return (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Reading this session on {}…", remote::name(&a.folder).unwrap_or_default())));
+            }
+            None => {
+                let Some(transcript) = self.shell.roots.iter().find_map(|r| agents::export::find_in(r, from)) else {
+                    return (self.shell.notice_ok, self.shell.notice) = (false, Some("This session has no transcript to rewind".into()));
+                };
+                agents::export::parent_of(&transcript, at)
+            }
         };
-        let parent = agents::export::parent_of(&transcript, at);
         if restore {
             let mut cmd = remote::command(&a.folder, &["claude", "-p", "--resume", from, "--rewind-files", at], &env);
-            let (tx, rx) = channel();
+            let ((tx, rx), folder) = (channel(), a.folder.clone());
             self.rewound = Some(rx);
             std::thread::spawn(move || {
                 _ = tx.send(match cmd.output() {
                     Ok(o) if o.status.success() => Ok(()),
-                    Ok(o) => Err(format!("Could not restore files: {}", String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("claude failed"))),
+                    Ok(o) => {
+                        remote::refused(&folder, &String::from_utf8_lossy(&o.stderr));
+                        Err(format!("Could not restore files: {}", String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("claude failed")))
+                    }
                     Err(e) => Err(format!("Could not restore files: {e}")),
                 });
             });
@@ -1163,6 +1182,18 @@ impl State {
                 None => {}
             }
         }
+        if let Some((from, at, restore, resend, found)) = self.looked.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.looked = None;
+            match found {
+                Ok(parent) => self.rewind(&from, &at, restore, resend, Some(parent)),
+                Err(e) => {
+                    (self.shell.notice_ok, self.shell.notice) = (false, Some(e));
+                    if let Some(text) = resend {
+                        self.shell.set_draft(&mut self.ui, from, &text);
+                    }
+                }
+            }
+        }
         if std::mem::take(&mut setup::lock(&self.shell.setup).signed) {
             self.store.signed_out = false;
             (self.shell.notice_ok, self.shell.notice) = (true, Some("Signed in to Claude".into()));
@@ -1191,7 +1222,7 @@ impl State {
             Some(Action::Tray(e)) => _ = self.tray_event(e),
             Some(Action::Respond(id, response)) => self.respond(&id, response),
             Some(Action::Stop(id)) => self.stop(&id),
-            Some(Action::Rewind(id, at, restore, resend)) => self.rewind(&id, &at, restore, resend),
+            Some(Action::Rewind(id, at, restore, resend)) => self.rewind(&id, &at, restore, resend, None),
             Some(Action::Export(id, title)) => {
                 let home = std::env::home_dir().unwrap_or_default();
                 let saved = agents::export::save(&home, &self.shell.roots, &id, &title);
@@ -1865,6 +1896,7 @@ impl ApplicationHandler<UserEvent> for App {
             early: Vec::new(),
             restarts: Vec::new(),
             rewound: None,
+            looked: None,
             listed: (channel(), None),
             resend: None,
             dirs: if self.args.demo { Default::default() } else { agents::dirs::load() },

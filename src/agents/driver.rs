@@ -66,7 +66,11 @@ pub fn probe(folder: PathBuf, on_line: impl Fn(&str, Option<Value>) + Send + 'st
 pub fn fresh(folder: Option<&std::path::Path>, env: &[(String, String)], session: &str, requests: &[Value]) -> Option<Value> {
     let argv = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--session-id", session, "--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#];
     let mut cmd = crate::remote::command(folder.unwrap_or(std::path::Path::new("")), &argv, env);
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let far = folder.filter(|f| crate::remote::split(f).is_some()).map(std::path::Path::to_path_buf);
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(if far.is_some() { Stdio::piped() } else { Stdio::null() }).spawn().ok()?;
+    if let (Some(folder), Some(err)) = (far, child.stderr.take()) {
+        std::thread::spawn(move || crate::remote::refused(&folder, &io::read_to_string(err).unwrap_or_default()));
+    }
     // shortcut: no timeout, a claude that never answers keeps this thread until Nova exits and its job object ends it
     let (mut stdin, out) = (child.stdin.take()?, child.stdout.take()?);
     let mut lines = BufReader::new(out).lines().map_while(Result::ok);
@@ -130,9 +134,7 @@ impl Driver {
             let (said, folder) = (said.clone(), launch.folder.clone());
             std::thread::spawn(move || {
                 for line in BufReader::new(err).lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()) {
-                    if line.contains("Permission denied") {
-                        crate::remote::host(&folder).map(|h| crate::remote::forget(h.remote.target()));
-                    }
+                    crate::remote::refused(&folder, &line);
                     *said.lock().unwrap_or_else(|e| e.into_inner()) = line.chars().take(300).collect();
                 }
             });

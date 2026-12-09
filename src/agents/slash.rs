@@ -77,6 +77,9 @@ pub fn cli(args: &[String], folder: Option<&std::path::Path>, env: &[(String, St
         return Ok(text(&out.stdout));
     }
     let said = Some(text(&out.stderr)).filter(|e| !e.is_empty()).unwrap_or_else(|| text(&out.stdout));
+    if let Some(f) = folder {
+        crate::remote::refused(f, &said);
+    }
     Err(said.lines().last().unwrap_or("claude did not say why it failed").to_string())
 }
 
@@ -86,9 +89,16 @@ pub fn mcp_login(name: &str, folder: Option<&std::path::Path>, env: &[(String, S
         return Err(format!("{name} is not a server name"));
     }
     let here = folder.unwrap_or(std::path::Path::new(""));
-    let t = crate::term::Term::run(here, 400, 40, &format!("claude mcp login \"{name}\""), env).map_err(|e| format!("Could not start the sign-in: {e}"))?;
-    let start = std::time::Instant::now();
+    let far = crate::remote::shell_line(here, Some(&["claude", "mcp", "login", name]));
+    let (start, mut opened) = (std::time::Instant::now(), far.is_none());
+    let (line, env) = far.unwrap_or_else(|| (format!("claude mcp login \"{name}\""), env.to_vec()));
+    let t = crate::term::Term::run(here, 400, 40, &line, &env).map_err(|e| format!("Could not start the sign-in: {e}"))?;
     while t.alive() && start.elapsed().as_secs() < 600 {
+        // shortcut: over SSH the browser's localhost callback does not reach the remote claude, forward its port when someone needs SSH connector sign-in
+        if let Some(url) = crate::setup::link(&t.text()).filter(|_| !opened) {
+            _ = std::process::Command::new("explorer").arg(url).spawn();
+            opened = true;
+        }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     match t.exit_code() {

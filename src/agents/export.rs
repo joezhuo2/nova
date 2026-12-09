@@ -57,7 +57,10 @@ pub fn retitle(transcript: &Path, id: &str, title: &str) -> io::Result<()> {
 
 /// The entry before message `uuid` in a transcript, where a fork that drops that message resumes.
 pub fn parent_of(transcript: &Path, uuid: &str) -> Option<String> {
-    let text = fs::read_to_string(transcript).ok()?;
+    parent_in(&fs::read_to_string(transcript).ok()?, uuid)
+}
+
+pub fn parent_in(text: &str, uuid: &str) -> Option<String> {
     let line = text.lines().filter(|l| l.contains(uuid)).filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v["uuid"] == uuid)?;
     line["parentUuid"].as_str().map(Into::into)
 }
