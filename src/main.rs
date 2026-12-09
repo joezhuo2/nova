@@ -1504,6 +1504,7 @@ impl State {
             "dump" => self.ui.access.iter().for_each(|a| eprintln!("{}\t{}\t{},{},{},{}", a.key, a.label, a.rect.x, a.rect.y, a.rect.w, a.rect.h)),
             "setup" => self.shell.demo_setup(&mut self.ui, arg),
             "askpass" if self.demo => remote::demo_ask(arg),
+            "paste" if self.demo => self.shell.demo_paste(&mut self.ui, arg.parse().unwrap_or(40)),
             "hoverfile" => self.dropping = true,
             "leavefile" => {
                 self.dropping = false;

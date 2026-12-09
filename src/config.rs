@@ -6,7 +6,7 @@ use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
 
-pub const HOTKEYS: [(&str, &str, &str); 30] = [
+pub const HOTKEYS: [(&str, &str, &str); 32] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -37,6 +37,8 @@ pub const HOTKEYS: [(&str, &str, &str); 30] = [
     ("comments", "Address review comments", "Alt+C"),
     ("review", "Review (/review)", "Alt+Shift+R"),
     ("security", "Security review (/security-review)", "Alt+Shift+S"),
+    ("editor", "Write the message in your editor", "Ctrl+G"),
+    ("stash", "Put the draft aside or bring it back", "Ctrl+Shift+S"),
 ];
 
 pub const CLAUDE_MODELS: [(&str, &str); 4] = [("Fable 5.2", "claude-fable-5-2"), ("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Haiku 5.5", "claude-haiku-5-5")];
@@ -87,6 +89,7 @@ pub struct Config {
     pub auto_merge: bool,
     pub auto_comments: bool,
     pub merge_method: String,
+    pub suggestions: bool,
 }
 
 impl Default for Config {
@@ -136,6 +139,7 @@ impl Default for Config {
             auto_merge: false,
             auto_comments: false,
             merge_method: "squash".into(),
+            suggestions: false,
         }
     }
 }
@@ -188,7 +192,7 @@ fn parse(text: &str) -> Config {
         }
     }
     c.step_text = text_of("step_text").unwrap_or(c.step_text);
-    c.catch_up = flag("catch_up", false);
+    (c.catch_up, c.suggestions) = (flag("catch_up", false), flag("suggestions", false));
     let schedule = |s: &Value| {
         let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_owned);
         let when = crate::schedule::parse(&text("when")?)?.0;
@@ -266,6 +270,7 @@ pub fn render(c: &Config) -> String {
         t.insert("strand_colors".into(), Value::Table(c.strand_colors.iter().map(|(k, v)| (k.clone(), Value::String(format!("#{v:06X}")))).collect()));
     }
     t.insert("catch_up".into(), Value::Boolean(c.catch_up));
+    t.insert("suggestions".into(), Value::Boolean(c.suggestions));
     let schedule = |s: &Schedule| {
         let mut row = Table::new();
         for (k, v) in [("when", &s.when.label()), ("prompt", &s.prompt), ("model", &s.model), ("effort", &s.effort), ("mode", &s.mode)] {
@@ -375,6 +380,9 @@ impl Config {
         }
         if !self.append_prompt.trim().is_empty() {
             args.extend(["--append-system-prompt".to_string(), self.append_prompt.trim().to_string()]);
+        }
+        if self.suggestions {
+            args.extend(["--prompt-suggestions".to_string(), "true".to_string()]);
         }
         if self.worktree && fresh_in.is_some_and(|f| f.join(".git").exists()) {
             args.push("--worktree".into());
@@ -559,8 +567,8 @@ hidden_models = [\"claude-fable-5-2\"]");
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");
         let capped = Config { max_turns: 12, max_budget: 5, append_prompt: " Answer in French. ".into(), ..Config::default() };
         assert_eq!(parse(&render(&capped)).launch_args(None), ["--no-chrome", "--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", "Answer in French."]);
-        let shown = Config { thinking: true, ..Config::default() };
-        assert_eq!(parse(&render(&shown)).launch_args(None), ["--no-chrome", "--thinking-display", "summarized"]);
+        let shown = Config { thinking: true, suggestions: true, ..Config::default() };
+        assert_eq!(parse(&render(&shown)).launch_args(None), ["--no-chrome", "--thinking-display", "summarized", "--prompt-suggestions", "true"]);
         assert_eq!(env_vars("# note
 FOO=1
  BAR = \"two words\" 

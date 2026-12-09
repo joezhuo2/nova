@@ -149,7 +149,8 @@ pub fn store() -> Store {
         on(E::TurnEnd { duration_ms: 95_000 + 41_000 * i as u64, windows: Vec::new(), error: state == State::Error });
         match state {
             State::Working => on(E::Status(Status::Working)),
-            State::Waiting | State::Error => {}
+            State::Waiting => on(E::Suggest(Some("Run the tests again and fix what fails".into()))),
+            State::Error => {}
             State::Done => on(E::Exited),
             State::Asking if folder == "field-notes" => on(E::Permission(Some(Permission {
                 request_id: "demo".into(),

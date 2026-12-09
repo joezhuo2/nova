@@ -1,5 +1,6 @@
 use super::anim::{bezier, Glide, BASE, EASE, FAST, SLOW};
 use super::ask::{self, Asked, Step};
+use super::draft::{self, Draft, Outside};
 use super::editor::{self, FileView};
 use super::inspect::{self, Tip};
 use super::{CLOSE_HOVER, DIM, Font, HOVER, Key, LINE, Menu, RED, Rect, Scroll, TEXT, Ui, ease};
@@ -98,7 +99,7 @@ const TOGGLES: [(&str, TrayEvent); 10] = [
     ("Launch at login", TrayEvent::Login),
     ("Vim keys in the message box", TrayEvent::VimKeys),
 ];
-const LAUNCH: [(&str, &str); 10] = [
+const LAUNCH: [(&str, &str); 11] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("Fast mode", "New agents start with fast mode on"),
@@ -109,6 +110,7 @@ const LAUNCH: [(&str, &str); 10] = [
     ("Auto-merge when green", "New chats merge their pull request with gh once checks pass and reviews allow it"),
     ("Auto-send review comments", "New chats get new review comments on their pull request as they arrive"),
     ("Merge method", "How auto-merge merges a pull request"),
+    ("Next prompt suggestions", "After each turn Claude Code guesses your next message and it shows dimmed in the empty message box; Tab or Right takes it. Claude Code spends a few tokens on each guess"),
 ];
 const NUMBERS: [[&str; 2]; 5] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
@@ -273,7 +275,7 @@ pub struct Shell {
     notice_at: (String, f32),
     usage_open: bool,
     bar_w: [Glide; 5],
-    undo: Option<(String, PathBuf, Value)>,
+    undo: Option<(String, Undo)>,
     transcripts: HashMap<String, (bool, f32)>,
     statuslines: crate::agents::statusline::Statuslines,
     pub repos: crate::agents::git::Repos,
@@ -310,7 +312,7 @@ pub struct Shell {
     complete: Menu,
     shown: Vec<String>,
     queued: HashMap<String, String>,
-    drafts: HashMap<String, String>,
+    drafts: HashMap<String, Draft>,
     sessions_top: bool,
     prompts: Vec<String>,
     labels: Vec<(Rect, String)>,
@@ -350,6 +352,15 @@ pub struct Shell {
     pub pilot: crate::pr::Pilot,
     skills: Arc<Mutex<skills::Hub>>,
     pub history: super::history::Card,
+    stashes: HashMap<String, Draft>,
+}
+
+enum Undo {
+    Settings(PathBuf, Value),
+    Schedule(usize, crate::schedule::Schedule),
+    Folder(usize, PathBuf),
+    Remote(usize, crate::remote::Host),
+    Connector(String, String, Value, Option<PathBuf>),
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -369,6 +380,7 @@ struct Connectors {
     log: Option<Result<Vec<(bool, String)>, String>>,
     log_at: f32,
     log_busy: bool,
+    removed: Option<(String, Undo)>,
 }
 
 struct Review {
@@ -470,6 +482,8 @@ struct Panel {
     skills: bool,
     section: usize,
     history: bool,
+    pastes: Vec<String>,
+    outside: Option<Outside>,
 }
 
 impl Panel {
@@ -1016,6 +1030,7 @@ impl Shell {
             pilot: crate::pr::Pilot::default(),
             skills: Arc::default(),
             history: Default::default(),
+            stashes: HashMap::new(),
         }
     }
 
@@ -1084,11 +1099,11 @@ impl Shell {
             }
             None => {
                 let input = self.spare.pop().unwrap_or_else(|| ui.new_input());
-                let draft = new.aim.as_ref().and_then(|id| self.drafts.remove(id));
-                ui.set_input(input, draft.as_deref().filter(|_| text.is_empty()).unwrap_or(text));
+                let draft = new.aim.as_ref().and_then(|id| self.drafts.remove(id)).filter(|_| text.is_empty()).unwrap_or_default();
+                ui.set_input(input, if text.is_empty() { &draft.text } else { text });
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
                 let grow = if new.card() { Vec2::new(-ui.px(160.0), if new.settings { ui.px(SETTINGS_GROW) } else { f32::INFINITY }) } else { Vec2::ZERO };
-                self.panels.push(Panel { input, expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), ..new });
+                self.panels.push(Panel { input, expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), pastes: draft.pastes, images: draft.images, ..new });
             }
         }
         ui.input.pressed = false;
@@ -1275,6 +1290,14 @@ impl Shell {
         crate::setup::start(&self.setup, job, self.config.agent_env());
     }
 
+    pub fn demo_paste(&mut self, ui: &mut Ui, lines: usize) {
+        let Some(p) = self.panels.last_mut() else { return };
+        let text: String = (1..=lines).map(|i| format!("log line {i}\n")).collect();
+        let token = draft::fold(&mut p.pastes, text.trim_end());
+        let now = ui.inputs[p.input].text();
+        ui.edit_input(p.input, &format!("{now}{token}"));
+    }
+
     pub fn demo_setup(&mut self, ui: &mut Ui, name: &str) {
         if let (Some(state), Some(h)) = (name.strip_prefix("remote-"), self.config.remotes.first().filter(|_| self.repos.demo.is_some()).cloned()) {
             let folder = h.remote.path("/home/dev/tide-cli");
@@ -1453,6 +1476,59 @@ impl Shell {
         });
     }
 
+    fn mcp_remove(&mut self, name: &str, scope: &str, folder: Option<PathBuf>) {
+        let (hub, server, scope, here, said) = (self.connectors.clone(), name.to_string(), scope.to_string(), folder.clone(), format!("Removed {name}"));
+        let note = said.clone();
+        self.mcp_job(folder, Some((name.into(), "Removing…", said)), move |env| {
+            let user = env.iter().rev().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| PathBuf::from(v));
+            let kept = crate::agents::settings::mcp_config(&scope, &server, here.as_deref(), user.as_deref());
+            crate::agents::slash::cli(&["mcp".into(), "remove".into(), "--scope".into(), scope.clone(), server.clone()], here.as_deref(), env)?;
+            hub.lock().unwrap_or_else(|e| e.into_inner()).removed = kept.map(|v| (note, Undo::Connector(server, scope, v, here)));
+            Ok(())
+        });
+    }
+
+    fn removed(&mut self, said: String, undo: Undo) {
+        (self.notice_ok, self.notice, self.notice_at.0) = (true, Some(said.clone()), String::new());
+        self.undo = Some((said, undo));
+    }
+
+    fn take_back(&mut self, ui: &mut Ui) {
+        let Some((_, undo)) = self.undo.take() else { return };
+        let c = &mut self.config;
+        let said = match undo {
+            Undo::Settings(path, before) => {
+                let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                if let Err(e) = if self.repos.demo.is_some() { Ok(()) } else { crate::agents::settings::save(&path, &before) } {
+                    return (self.notice_ok, self.notice) = (false, Some(e));
+                }
+                for p in self.panels.iter_mut().filter(|p| p.doc.as_ref().is_some_and(|d| d.0 == path)) {
+                    p.doc = Some((path.clone(), Ok(before.clone()), ui.time));
+                }
+                format!("Put back {name}")
+            }
+            Undo::Schedule(i, s) => {
+                c.schedules.insert(i.min(c.schedules.len()), s);
+                "Put back the schedule".into()
+            }
+            Undo::Folder(i, d) => {
+                c.add_dirs.insert(i.min(c.add_dirs.len()), d);
+                "Put back the extra folder".into()
+            }
+            Undo::Remote(i, h) => {
+                c.remotes.insert(i.min(c.remotes.len()), h);
+                crate::remote::set_hosts(&c.remotes);
+                "Put back the remote".into()
+            }
+            Undo::Connector(name, scope, config, folder) => {
+                let args = ["mcp".into(), "add-json".into(), "--scope".into(), scope, name.clone(), config.to_string()];
+                return self.mcp_cli(&name, args.to_vec(), "Putting back…", format!("Put back {name}"), folder);
+            }
+        };
+        self.config.save();
+        (self.notice_ok, self.notice, self.notice_at.0) = (true, Some(said), String::new());
+    }
+
     fn registry_search(&mut self, query: &str) {
         let hub = self.connectors.clone();
         if self.repos.demo.is_some() {
@@ -1513,7 +1589,7 @@ impl Shell {
     pub fn set_draft(&mut self, ui: &mut Ui, id: String, text: &str) {
         match self.panels.iter().find(|p| p.aim.as_ref() == Some(&id)) {
             Some(p) => ui.set_input(p.input, text),
-            None => _ = self.drafts.insert(id, text.into()),
+            None => _ = self.drafts.insert(id, Draft { text: text.into(), ..Draft::default() }),
         }
     }
 
@@ -1576,11 +1652,11 @@ impl Shell {
                 (self.notice_ok, self.notice) = (false, Some(format!("Closed without saving {}", f.name())));
             }
             if let Some(id) = &p.aim {
-                let text = ui.inputs[p.input].text();
-                if text.trim().is_empty() {
+                let kept = Draft { text: ui.inputs[p.input].text(), pastes: p.pastes.clone(), images: p.images.clone() };
+                if kept.is_empty() {
                     self.drafts.remove(id);
                 } else {
-                    self.drafts.insert(id.clone(), text);
+                    self.drafts.insert(id.clone(), kept);
                 }
             }
         }
@@ -1626,8 +1702,12 @@ impl Shell {
         let target = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
         let target = target.filter(|a| a.parent.is_none() && (v.live)(&a.id));
         let asking = focus.filter(|a| a.pending_permission.is_some()).or_else(|| v.store.agents.iter().find(|a| a.pending_permission.is_some()));
+        let typing = self.panels.last().filter(|_| self.open).map(|p| p.file.as_ref().filter(|f| f.focus).map_or(p.input, |f| f.input));
+        if self.undo.as_ref().is_some_and(|u| self.notice.as_ref() == Some(&u.0)) && !typing.is_some_and(|i| ui.can_undo(i)) && shortcut(ui, "Ctrl+Z") {
+            self.take_back(ui);
+        }
         for (key, allow) in [(self.config.key("allow"), true), (self.config.key("deny"), false)] {
-            if let (true, None, Some(a)) = (shortcut(ui, key), &self.pressed, asking) {
+            if let (true, None, Some(a)) = (asking.is_some() && shortcut(ui, key), &self.pressed, asking) {
                 self.pressed = Some((a.id.clone(), allow, 0.0));
             }
         }
@@ -1872,6 +1952,9 @@ impl Shell {
                 Ok(said) => (true, Some(said)),
                 Err(e) => (false, Some(e)),
             };
+        }
+        if let Some(gone) = self.connectors.lock().unwrap_or_else(|e| e.into_inner()).removed.take() {
+            self.undo = Some(gone);
         }
         for (target, said) in std::mem::take(&mut *self.shelled.lock().unwrap()) {
             match target {
@@ -2226,8 +2309,9 @@ impl Shell {
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         if let Some(i) = removed {
-            self.config.schedules.remove(i);
+            let s = self.config.schedules.remove(i);
             self.config.save();
+            self.removed(format!("Removed the schedule: {}", inspect::short(&s.prompt.replace('\n', " "), 40)), Undo::Schedule(i, s));
         }
     }
 
@@ -2622,9 +2706,10 @@ impl Shell {
             Some(Do::Add) => self.remote_draft = Some((None, Host { name: format!("Remote {}", self.config.remotes.len() + 1), remote: Remote::Ssh { target: String::new(), port: None }, folder: "~".into(), password: false })),
             Some(Do::Edit(i)) => self.remote_draft = self.config.remotes.get(i).map(|h| (Some(i), h.clone())),
             Some(Do::Remove(i)) => {
-                self.config.remotes.remove(i);
+                let h = self.config.remotes.remove(i);
                 self.config.save();
                 remote::set_hosts(&self.config.remotes);
+                self.removed(format!("Removed {}", h.name), Undo::Remote(i, h));
             }
             Some(Do::Use(i)) => {
                 self.remote_for = Some(i);
@@ -2955,8 +3040,7 @@ impl Shell {
                         if ui.clicked(ui.reach(k)) || (delete && p.row == Some(i)) {
                             if confirm {
                                 self.removing = None;
-                                let args = ["mcp", "remove", "--scope", s.scope.as_str(), s.name.as_str()].map(String::from).to_vec();
-                                self.mcp_cli(&s.name, args, "Removing…", format!("Removed {}", s.name), p.folder.clone());
+                                self.mcp_remove(&s.name, &s.scope, p.folder.clone());
                             } else {
                                 self.removing = Some((asked, ui.time));
                             }
@@ -3700,18 +3784,10 @@ impl Shell {
                 ui.hits.push(r);
                 let clicked = ui.button(r);
                 ui.text_in("Undo", Rect { x: r.x + ui.px(8.0), ..r }, size, a(super::YOU), Font::Label, None);
-                ui.describe("undo", Role::Button, format!("Undo: {notice}"), r);
-                if let Some((_, path, before)) = self.undo.take_if(|_| clicked) {
-                    let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-                    match if self.repos.demo.is_some() { Ok(()) } else { crate::agents::settings::save(&path, &before) } {
-                        Ok(()) => {
-                            for p in self.panels.iter_mut().filter(|p| p.doc.as_ref().is_some_and(|d| d.0 == path)) {
-                                p.doc = Some((path.clone(), Ok(before.clone()), ui.time));
-                            }
-                            (self.notice_ok, self.notice) = (true, Some(format!("Put back {name}")));
-                        }
-                        Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
-                    }
+                ui.describe("undo", Role::Button, format!("Undo: {notice}, Ctrl+Z"), r);
+                ui.hint(r, "Undo (Ctrl+Z)");
+                if clicked {
+                    self.take_back(ui);
                 }
             }
         }
@@ -3957,7 +4033,10 @@ impl Shell {
             None => ask,
         };
         let body = if p.card() { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 }) };
-        let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(68.0) };
+        let here = p.aim.clone().unwrap_or_default();
+        let chips = if p.card() { Vec::new() } else { draft::chips(&ui.inputs[p.input].text(), &p.pastes) };
+        let strip = if p.card() || (chips.is_empty() && p.outside.is_none() && !self.stashes.contains_key(&here)) { 0.0 } else { ui.px(30.0) };
+        let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(68.0) } + strip;
         let above = head + now + stats + body + thumbs;
         let height = above + if p.card() { ui.px(8.0) } else { lines as f32 * line + pad * 2.0 };
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), (base_y - above).min(floor - height).max(if p.card() { top } else { f32::MIN }));
@@ -4471,9 +4550,31 @@ impl Shell {
                 p.images.remove(k);
             }
         }
+        if let Some(back) = p.outside.as_mut().and_then(|o| o.saved(ui.time)) {
+            ui.edit_input(p.input, &back);
+        }
+        if strip > 0.0 {
+            self.strip(ui, p, Rect::new(x, input_y - strip + ui.px(3.0), inner_w, ui.px(24.0)), &chips, &here);
+        }
         let text = ui.inputs[p.input].text();
         let asking = agent.is_some_and(|a| self.rewind_menu.as_ref().is_some_and(|m| m.0 == a.id && m.4.is_some() && !m.3.closing));
+        let ghost = agent.and_then(|a| a.suggestion.clone()).filter(|_| text.is_empty() && blocked.is_none() && !waits && p.editing.is_none());
         if focused {
+            if blocked.is_none() && shortcut(ui, self.config.key("stash")) {
+                let now = Draft { text: text.clone(), pastes: std::mem::take(&mut p.pastes), images: std::mem::take(&mut p.images) };
+                let back = self.stashes.remove(&here).unwrap_or_default();
+                if !now.is_empty() {
+                    self.stashes.insert(here.clone(), now);
+                }
+                ui.edit_input(p.input, &back.text);
+                (p.pastes, p.images) = (back.pastes, back.images);
+            }
+            if blocked.is_none() && p.outside.is_none() && shortcut(ui, self.config.key("editor")) {
+                match Outside::open(&text, p.input, self.repos.demo.is_some(), ui.time) {
+                    Ok(o) => p.outside = Some(o),
+                    Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
+                }
+            }
             let folder = agent.map(|a| a.folder.clone()).or(self.config.folder.clone()).unwrap_or_default();
             if !self.commands.contains_key(&folder) {
                 self.want = Some(folder.clone());
@@ -4491,6 +4592,9 @@ impl Shell {
                 let files = self.files.entry(folder.clone()).or_insert_with(|| walk(&folder));
                 found = fuzzy(files, q).into_iter().filter(|f| f[1..] != *q).collect();
             }
+            if let Some(g) = ghost.as_ref().filter(|_| found.is_empty() && (ui.key(NamedKey::Tab) || ui.key(NamedKey::ArrowRight))) {
+                ui.edit_input(p.input, g);
+            }
             let tab = ui.key(NamedKey::Tab);
             let recalled = p.recall.filter(|&i| self.prompts.get(i) == Some(&text));
             if found.is_empty() && blocked.is_none() && (text.is_empty() || recalled.is_some()) && ui.key(NamedKey::ArrowUp) {
@@ -4506,7 +4610,7 @@ impl Shell {
                     p.recall = Some(at - 1);
                     ui.set_input(p.input, &self.prompts[at - 1]);
                 }
-            } else if blocked.is_none() && shortcut(ui, "Ctrl+R") {
+            } else if blocked.is_none() && !ui.vim_normal(p.input) && shortcut(ui, "Ctrl+R") {
                 if recalled.is_none() {
                     p.search = text.trim().to_lowercase();
                 }
@@ -4555,13 +4659,14 @@ impl Shell {
             let running = agent.filter(|a| stoppable(v, a));
             let comment = p.comment_on.clone().filter(|_| !text.trim().is_empty() && !ui.input.mods.shift_key());
             let resend = p.editing.as_ref().filter(|_| blocked.is_none() && !ui.input.mods.shift_key() && !(text.trim().is_empty() && p.images.is_empty())).map(|e| (e.0.clone(), e.2));
+            let mut sent = false;
             if asking {
             } else if ui.vim_escape(p.input, self.config.vim && blocked.is_none()) {
             } else if p.editing.is_some() && ui.key(NamedKey::Escape) {
                 let draft = p.editing.take().map(|e| e.1).unwrap_or_default();
                 ui.set_input(p.input, &draft);
             } else if let Some(((at, anchor), a)) = resend.zip(agent).filter(|_| ui.key(NamedKey::Enter)) {
-                self.rewind_menu = Some((a.id.clone(), at, anchor, Menu { right: true, ..Menu::default() }, Some(attach(text.trim(), &p.images, &folder))));
+                self.rewind_menu = Some((a.id.clone(), at, anchor, Menu { right: true, ..Menu::default() }, Some(attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder))));
             } else if p.comment_on.is_some() && ui.key(NamedKey::Escape) {
                 p.comment_on = None;
             } else if let Some((path, line, sign)) = comment.filter(|_| ui.key(NamedKey::Enter)) {
@@ -4576,7 +4681,8 @@ impl Shell {
             } else if blocked.is_none() && !ui.input.mods.shift_key() && p.images.iter().any(|f| crate::remote::seen(&folder, f).is_none()) && ui.key(NamedKey::Enter) {
                 (self.notice_ok, self.notice) = (false, Some("Images on this PC cannot reach an SSH machine: remove them, or copy them there and give the path".into()));
             } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !(text.trim().is_empty() && p.images.is_empty()) {
-                let prompt = attach(text.trim(), &std::mem::take(&mut p.images), &folder);
+                let prompt = attach(draft::unfold(text.trim(), &std::mem::take(&mut p.pastes)).trim(), &std::mem::take(&mut p.images), &folder);
+                (p.outside, sent) = (None, true);
                 self.prompts.retain(|old| *old != prompt);
                 self.prompts.push(prompt.clone());
                 if self.prompts.len() > PROMPTS {
@@ -4644,6 +4750,10 @@ impl Shell {
             } else if text.is_empty() && agent.is_some_and(|a| self.queued.contains_key(&a.id)) && ui.key(NamedKey::Backspace) {
                 ui.set_input(p.input, &agent.and_then(|a| self.queued.remove(&a.id)).unwrap_or_default());
             }
+            if let Some(back) = (sent && !p.closing && ui.inputs[p.input].text().is_empty()).then(|| self.stashes.remove(&here)).flatten() {
+                ui.set_input(p.input, &back.text);
+                (p.pastes, p.images) = (back.pastes, back.images);
+            }
         }
         let text = ui.inputs[p.input].text();
         let inner = Rect::new(x, input_y + pad, inner_w, PROMPT_LINES as f32 * line);
@@ -4658,7 +4768,8 @@ impl Shell {
             format!("Comment on {name} line {line}, Enter adds it, Esc cancels")
         });
         let editing = p.editing.as_ref().map(|_| "Editing an earlier message, Enter resends it, Esc cancels");
-        let hint = queued.as_deref().or(blocked).or(commenting.as_deref()).or(editing).unwrap_or(match agent {
+        let suggested = ghost.filter(|_| !dropping).map(|g| format!("{g}   Tab takes it"));
+        let hint = queued.as_deref().or(blocked).or(commenting.as_deref()).or(editing).or(suggested.as_deref()).unwrap_or(match agent {
             _ if dropping => "Drop the files to add them to this message",
             Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "ExitPlanMode") => "Feedback for Keep planning, Enter sends it",
             Some(_) if waits => "Running elsewhere, Enter queues a message until it is idle",
@@ -4680,8 +4791,11 @@ impl Shell {
             (Some(_), true) => ui.input.keys.clear(),
             (None, true) if !asking && !p.finding && !p.file.as_ref().is_some_and(|f| f.focus) && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion"))) => {
                 let paste = ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+V".into()));
-                if let Some((k, (kept, found))) = paste.and_then(|k| Some((k, take_images(&super::input::pasted()?)))).filter(|f| !f.1.1.is_empty()) {
-                    ui.input.keys[k] = Key::Text(kept);
+                if let Some((k, (kept, found))) = paste.and_then(|k| Some((k, take_images(&super::input::pasted()?)))) {
+                    let folded = draft::fold(&mut p.pastes, &kept);
+                    if !found.is_empty() || folded != kept {
+                        ui.input.keys[k] = Key::Text(folded);
+                    }
                     p.images.extend(found.into_iter().filter(|f| !p.images.contains(f)).collect::<Vec<_>>());
                 }
                 ui.input_field(p.input, inner, size)
@@ -4691,6 +4805,72 @@ impl Shell {
         }
         ui.alpha = 1.0;
         action
+    }
+
+    fn strip(&mut self, ui: &mut Ui, p: &mut Panel, row: Rect, chips: &[(usize, usize, usize)], here: &str) {
+        let small = ui.px(12.0);
+        let mut tx = row.x;
+        if p.outside.is_some() {
+            let said = "Editing in your editor";
+            let r = Rect { x: tx, w: ui.measure(said, small, Font::Text), ..row };
+            ui.text_in(said, r, small, DIM, Font::Text, None);
+            ui.describe("outside", Role::Label, "Editing in your editor; saving the file there brings the text back", r);
+            tx += r.w + ui.px(6.0);
+            let mut done = None;
+            for (finish, word, about) in [(true, "Done", "Done: take the text from your editor and stop watching"), (false, "Cancel", "Cancel: put back the text from before and stop watching")] {
+                let r = Rect { x: tx, w: ui.measure(word, small, Font::Label) + ui.px(16.0), ..row };
+                tx += r.w + ui.px(2.0);
+                if ui.button(r) {
+                    done = Some(finish);
+                }
+                ui.text_in(word, Rect { x: r.x + ui.px(8.0), ..r }, small, super::YOU, Font::Label, None);
+                ui.describe(format!("outside:{word}"), Role::Button, about, r);
+            }
+            if let Some(finish) = done {
+                let back = p.outside.take().and_then(|o| if finish { o.read() } else { Some(o.before.clone()) });
+                if let Some(t) = back {
+                    ui.edit_input(p.input, &t);
+                }
+            }
+            tx += ui.px(10.0);
+        }
+        let text = ui.inputs[p.input].text();
+        let mut change = None;
+        // shortcut: chips past the row's end are not drawn (Backspace still removes them), scroll the row if people paste that many
+        for (n, &(s, e, i)) in chips.iter().enumerate() {
+            let lines = p.pastes[i].lines().count();
+            let label = format!("Pasted text · {lines} {}", if lines == 1 { "line" } else { "lines" });
+            let r = Rect { x: tx, w: ui.measure(&label, small, Font::Text) + ui.px(64.0), ..row };
+            tx += r.w + ui.px(6.0);
+            if r.x + r.w > row.x + row.w {
+                break;
+            }
+            ui.fill(r, ui.px(6.0), super::KEY);
+            ui.text_in(&label, Rect { x: r.x + ui.px(10.0), ..r }, small, TEXT, Font::Text, None);
+            ui.describe(format!("paste:{n}"), Role::Label, label.clone(), r);
+            for (k, icon, tip, put) in [(1.0, CHEVRON_DOWN, "Expand into the text", p.pastes[i].as_str()), (0.0, CROSS, "Remove this paste", "")] {
+                let b = Rect { x: r.x + r.w - ui.px(26.0) - k * ui.px(24.0), w: ui.px(24.0), ..r };
+                if ui.button(b) {
+                    change = Some(format!("{}{put}{}", &text[..s], &text[e..]));
+                }
+                let w = ui.measure(icon, small, Font::Icon);
+                ui.text_in(icon, Rect { x: b.x + (b.w - w) * 0.5, ..b }, small, DIM, Font::Icon, None);
+                ui.hint(b, tip);
+                ui.describe(format!("paste:{n}:{k}"), Role::Button, format!("{tip}: {label}"), b);
+            }
+        }
+        if let Some(t) = change {
+            ui.edit_input(p.input, &t);
+        }
+        if let Some(d) = self.stashes.get(here) {
+            let key = self.config.key("stash");
+            let said = "1 stashed draft";
+            let w = ui.measure(said, small, Font::Text);
+            let r = Rect { x: row.x + row.w - w, w, ..row };
+            ui.text_in(said, r, small, DIM, Font::Text, None);
+            ui.hint(r, &format!("{}. {key} brings it back, or it comes back after you send", inspect::short(&d.text.replace('\n', " "), 60)));
+            ui.describe("stashed", Role::Label, format!("1 stashed draft, {key} brings it back"), r);
+        }
     }
 
     fn header_buttons(&self, ui: &mut Ui, p: &mut Panel, row: Rect, focused: bool, noun: &str, body: &str) -> Rect {
@@ -5249,7 +5429,7 @@ impl Shell {
                     }
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments][k];
+                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -5270,7 +5450,8 @@ impl Shell {
                             5 => c.chrome ^= true,
                             6 => c.auto_fix ^= true,
                             7 => c.auto_merge ^= true,
-                            _ => c.auto_comments ^= true,
+                            8 => c.auto_comments ^= true,
+                            _ => c.suggestions ^= true,
                         }
                         c.save();
                     }
@@ -5285,6 +5466,7 @@ impl Shell {
                     if picked {
                         self.config.add_dirs.retain(|d| *d != dir);
                         self.config.save();
+                        self.removed(format!("Removed the extra folder {path}"), Undo::Folder(k - LAUNCH.len(), dir));
                     }
                 } else if k == LAUNCH.len() + dirs {
                     ui.text_in("Add a folder agents can use…", label, size, TEXT, Font::Text, Some(view));
@@ -6030,7 +6212,7 @@ impl Shell {
                 Ok(()) => {
                     let said = format!("Saved {}", path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
                     (self.notice_ok, self.notice, self.notice_at.0) = (true, Some(said.clone()), String::new());
-                    self.undo = before.map(|b| (said, path.clone(), b));
+                    self.undo = before.map(|b| (said, Undo::Settings(path.clone(), b)));
                     p.doc = Some((path, Ok(v), ui.time));
                 }
                 Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
@@ -6821,6 +7003,41 @@ mod tests {
         assert_eq!(rows, ["schedule:1", "schedule:0"]);
         click(&mut ui, &mut shell, "remove-schedule:1");
         assert_eq!(shell.config.schedules, [at("later", u64::MAX)]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Z".into())]);
+        assert_eq!(shell.config.schedules, [at("later", u64::MAX), at("sooner", 0)], "Ctrl+Z puts a removed schedule back in its place");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "remove-schedule:0");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "undo");
+        assert_eq!((shell.config.schedules.len(), shell.notice.as_deref()), (2, Some("Put back the schedule")), "and so does the Undo on its notice");
+    }
+
+    #[test]
+    fn a_folded_paste_is_sent_whole_and_a_stashed_draft_comes_back_after_the_send() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Suggest(Some("run the tests".into())));
+        shell.open_aimed(&mut ui, "a".into());
+        let step = |ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>| frame_with(ui, shell, keys, &store, true);
+        step(&mut ui, &mut shell, Vec::new());
+        assert!(ui.access.iter().any(|a| a.key == "prompt" && a.label.starts_with("run the tests")), "the CLI's guess shows in the empty box");
+        step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Tab)]);
+        assert_eq!(ui.inputs[shell.top().input].text(), "run the tests", "Tab takes it into the box");
+        ui.set_input(shell.top().input, "keep this");
+        step(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Shift+S".into())]);
+        step(&mut ui, &mut shell, Vec::new());
+        assert!(ui.inputs[shell.top().input].text().is_empty() && ui.access.iter().any(|a| a.key == "stashed"), "the draft is put aside with a mark");
+        let log: String = (1..=142).map(|i| format!("line {i}\n")).collect();
+        let token = draft::fold(&mut shell.panels.last_mut().unwrap().pastes, log.trim_end());
+        ui.edit_input(shell.top().input, &format!("fix {token}"));
+        step(&mut ui, &mut shell, Vec::new());
+        assert_eq!(ui.access.iter().find(|a| a.key == "paste:0").map(|a| a.label.as_str()), Some("Pasted text · 142 lines"));
+        let sent = step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(matches!(sent, Some(Action::Send(id, text)) if id == "a" && text == format!("fix {}", log.trim_end())), "the full paste goes in place of its chip");
+        assert_eq!(ui.inputs[shell.top().input].text(), "keep this", "the stashed draft comes back after the send");
+        assert!(shell.stashes.is_empty() && shell.top().pastes.is_empty());
     }
 
     #[test]
@@ -7008,7 +7225,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:10", "hotkey:folder"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:11", "hotkey:folder"], "rows from New agents then Hotkeys, by label or tip, any case");
         frame(&mut ui, &mut shell, vec![Key::Text("zzz".into())]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!ui.access.iter().any(|a| a.key.starts_with("launch:") || a.key.starts_with("hotkey:")), "nothing matches");
@@ -7051,7 +7268,8 @@ mod tests {
         (0..20).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         shell.panels.last_mut().unwrap().scroll.target = 200.0;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        assert!(matches!(click(&mut ui, &mut shell, "launch:10"), Some(Action::AddDir)));
+        assert!(click(&mut ui, &mut shell, "launch:10").is_none() && shell.config.suggestions, "next prompt suggestions");
+        assert!(matches!(click(&mut ui, &mut shell, "launch:11"), Some(Action::AddDir)));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+4 opens Accounts with the default first");

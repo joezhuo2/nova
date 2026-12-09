@@ -268,6 +268,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
         }
         ("ai-title", _) => emit(own, AgentEvent::Title(text(&line["aiTitle"]))),
         ("custom-title", _) => emit(own, AgentEvent::Title(text(&line["customTitle"]))),
+        ("prompt_suggestion", _) => emit(own, AgentEvent::Suggest(line["suggestion"].as_str().map(|s| s.trim().chars().filter(|c| !c.is_control()).take(300).collect()).filter(|s: &String| !s.is_empty()))),
         ("rate_limit_event", _) => {
             let info = &line["rate_limit_info"];
             emit(own, AgentEvent::Limited(info["resetsAt"].as_u64().filter(|_| info["status"] == "rejected")));
@@ -442,6 +443,9 @@ mod tests {
         assert!(matches!(&tasks[..], [AgentEvent::Tasks(t)] if t[0].id == "b1" && t[0].description == "Run the tests" && t[0].started_ms == 5));
         let limit = said(json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 99}}));
         assert_eq!(limit.first(), Some(&AgentEvent::Limited(Some(99))));
+        let next = said(json!({"type": "prompt_suggestion", "suggestion": " one more\u{7}\n", "uuid": "u", "session_id": "s"}));
+        assert_eq!(next, [AgentEvent::Suggest(Some("one more".into()))], "the CLI's own guess at the next prompt, cleaned");
+        assert_eq!(said(json!({"type": "prompt_suggestion", "suggestion": 3})), [AgentEvent::Suggest(None)]);
     }
 
     #[test]

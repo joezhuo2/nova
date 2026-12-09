@@ -7,6 +7,8 @@ use winit::keyboard::NamedKey;
 
 const BLINK_SECONDS: f32 = 0.53;
 const SHAPE_BUDGET: usize = 300;
+const UNDO_STEPS: usize = 200;
+const CHIP: [f32; 4] = [1.0, 1.0, 1.0, 0.09];
 
 pub struct TextInput {
     editor: Editor<'static>,
@@ -19,6 +21,11 @@ pub struct TextInput {
     /// The text an input method is still composing, from its start to its end.
     marked: Option<(Cursor, Cursor)>,
     file: Option<String>,
+    font: Font,
+    undo: Vec<(String, Cursor)>,
+    redo: Vec<(String, Cursor)>,
+    // what the last edit was, so a typed run undoes as one step: 1 a character, 2 a space, 3 a deletion, 4 anything else
+    group: u8,
 }
 
 pub(super) fn clipboard() -> Option<arboard::Clipboard> {
@@ -46,7 +53,7 @@ pub(super) fn pasted() -> Option<String> {
 
 impl TextInput {
     pub fn new(fonts: &mut FontSystem) -> Self {
-        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, marked: None, file: None }
+        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, marked: None, file: None, font: Font::Text, undo: Vec::new(), redo: Vec::new(), group: 0 }
     }
 
     pub fn scroll(&self) -> f32 {
@@ -56,7 +63,10 @@ impl TextInput {
     pub fn set_file(&mut self, text: &str, syntax: &str, keep: bool) {
         let at = self.editor.cursor();
         self.editor.with_buffer_mut(|b| b.set_text(text, &attrs(Font::Mono), Shaping::Advanced, None));
-        self.file = Some(syntax.into());
+        (self.file, self.font) = (Some(syntax.into()), Font::Mono);
+        if !keep {
+            self.forget();
+        }
         let lines = &self.buffer().lines;
         let line = if keep { at.line.min(lines.len().saturating_sub(1)) } else { 0 };
         let t = lines.get(line).map_or("", |l| l.text());
@@ -118,12 +128,49 @@ impl TextInput {
 
     pub fn set_text(&mut self, fonts: &mut FontSystem, text: &str, font: Font) {
         self.editor.with_buffer_mut(|b| b.set_text(text, &attrs(font), Shaping::Advanced, None));
-        self.file = None;
+        (self.file, self.font) = (None, font);
+        self.forget();
         let b = self.buffer();
         let end = Cursor::new(b.lines.len().saturating_sub(1), b.lines.last().map_or(0, |l| l.text().len()));
         self.editor.set_cursor(end);
         self.editor.set_selection(Selection::None);
         self.editor.shape_as_needed(fonts, false);
+    }
+
+    fn forget(&mut self) {
+        (self.undo, self.redo, self.group) = (Vec::new(), Vec::new(), 0);
+    }
+
+    fn snapshot(&self) -> (String, Cursor) {
+        (self.text(), self.editor.cursor())
+    }
+
+    fn remember(&mut self, before: (String, Cursor)) {
+        if self.undo.len() == UNDO_STEPS {
+            self.undo.remove(0);
+        }
+        self.undo.push(before);
+        self.redo.clear();
+    }
+
+    fn step(&mut self, back: bool) {
+        let Some((text, at)) = (if back { &mut self.undo } else { &mut self.redo }).pop() else { return };
+        let now = self.snapshot();
+        (if back { &mut self.redo } else { &mut self.undo }).push(now);
+        let font = attrs(self.font);
+        self.editor.with_buffer_mut(|b| b.set_text(&text, &font, Shaping::Advanced, None));
+        self.editor.set_cursor(at);
+        self.editor.set_selection(Selection::None);
+        (self.group, self.marked) = (0, None);
+    }
+
+    pub fn replace(&mut self, fonts: &mut FontSystem, text: &str) {
+        let (before, kept) = (self.snapshot(), std::mem::take(&mut self.undo));
+        self.set_text(fonts, text, self.font);
+        self.undo = kept;
+        if before.0 != text {
+            self.remember(before);
+        }
     }
 
     fn motion(&mut self, fonts: &mut FontSystem, motion: Motion, select: bool) {
@@ -159,7 +206,7 @@ impl TextInput {
         self.editor.delete_selection();
     }
 
-    // shortcut: the everyday normal-mode keys only, with no counts, registers, undo or visual mode; add them if Vim users ask
+    // shortcut: the everyday normal-mode keys only, with no counts, registers or visual mode; add them if Vim users ask
     fn command(&mut self, fonts: &mut FontSystem, c: char) {
         let mut insert = |s: &mut Self, to: Option<Motion>| {
             to.into_iter().for_each(|m| s.motion(fonts, m, false));
@@ -231,6 +278,34 @@ impl TextInput {
     }
 
     fn key(&mut self, fonts: &mut FontSystem, key: &Key, shift: bool, ctrl: bool) {
+        let normal = self.vim && self.normal && self.marked.is_none();
+        let kind = match key {
+            Key::Shortcut(c) if c == "Ctrl+Z" => return self.step(true),
+            Key::Shortcut(c) if c == "Ctrl+Y" || c == "Ctrl+Shift+Z" || (c == "Ctrl+R" && normal) => return self.step(false),
+            Key::Text(t) if normal && t == "u" => return self.step(true),
+            Key::Text(t) if !normal && t.chars().count() == 1 => if t.chars().all(char::is_whitespace) { 2 } else { 1 },
+            Key::Named(NamedKey::Backspace | NamedKey::Delete) => 3,
+            Key::Text(_) | Key::Named(NamedKey::Enter) => 4,
+            Key::Shortcut(c) if c == "Ctrl+X" || c == "Ctrl+V" => 4,
+            _ => 0,
+        };
+        if let (Key::Text(_), false) = (key, normal) {
+            self.unmark();
+        }
+        let before = (kind != 0 && (kind != self.group || kind == 4) && !(self.group == 2 && kind == 1)).then(|| self.snapshot());
+        self.act(fonts, key, shift, ctrl);
+        match before {
+            Some(b) if b.0 != self.text() => {
+                self.remember(b);
+                self.group = kind;
+            }
+            Some(_) => self.group = 0,
+            None if !matches!(key, Key::Preedit(_)) => self.group = kind,
+            None => {}
+        }
+    }
+
+    fn act(&mut self, fonts: &mut FontSystem, key: &Key, shift: bool, ctrl: bool) {
         let word = |plain, word| if ctrl { word } else { plain };
         match key {
             Key::Text(t) if self.vim && self.normal && self.marked.is_none() && t.chars().count() == 1 => self.command(fonts, t.chars().next().unwrap_or(' ')),
@@ -265,7 +340,18 @@ impl TextInput {
                 }
                 self.editor.delete_selection();
             }
-            Key::Named(NamedKey::Backspace) => self.editor.action(fonts, Action::Backspace),
+            Key::Named(NamedKey::Backspace) => {
+                let c = self.editor.cursor();
+                let line = self.buffer().lines.get(c.line).map_or("", |l| l.text());
+                let chip = super::draft::tokens(line).into_iter().find(|t| t.1 == c.index).filter(|_| self.editor.selection() == Selection::None);
+                match chip {
+                    Some((from, _)) => {
+                        self.editor.set_selection(Selection::Normal(Cursor::new(c.line, from)));
+                        self.editor.delete_selection();
+                    }
+                    None => self.editor.action(fonts, Action::Backspace),
+                }
+            }
             Key::Named(NamedKey::Delete) => self.editor.action(fonts, Action::Delete),
             Key::Named(NamedKey::ArrowLeft) => self.motion(fonts, word(Motion::Left, Motion::LeftWord), shift),
             Key::Named(NamedKey::ArrowRight) => self.motion(fonts, word(Motion::Right, Motion::RightWord), shift),
@@ -319,6 +405,15 @@ impl Ui {
         esc.is_some()
     }
 
+    pub fn edit_input(&mut self, input: usize, text: &str) {
+        self.inputs[input].replace(&mut self.fonts, text);
+        self.typed_at = self.time;
+    }
+
+    pub fn can_undo(&self, input: usize) -> bool {
+        !self.inputs[input].undo.is_empty()
+    }
+
     pub fn vim_normal(&self, input: usize) -> bool {
         self.inputs[input].vim && self.inputs[input].normal
     }
@@ -346,7 +441,7 @@ impl Ui {
         if let Some(p) = self.input.cursor {
             let (x, y) = ((p.x - rect.x) as i32, (p.y - rect.y + inp.scroll) as i32);
             if self.input.pressed && rect.contains(p) {
-                inp.dragging = true;
+                (inp.dragging, inp.group) = (true, 0);
                 let action = if self.input.double { Action::DoubleClick { x, y } } else { Action::Click { x, y } };
                 inp.editor.action(&mut self.fonts, action);
             } else if inp.dragging && self.input.down && self.input.moved {
@@ -378,6 +473,11 @@ impl Ui {
         if let Some((start, end)) = inp.editor.selection_bounds() {
             for run in inp.buffer().layout_runs().filter(|r| (start.line..=end.line).contains(&r.line_i)) {
                 self.quads.extend(run.highlight(start, end).filter_map(|(x, w)| quad(x, run.line_top, w, super::SELECTED)));
+            }
+        }
+        for run in inp.buffer().layout_runs() {
+            for (s, e) in super::draft::tokens(run.text) {
+                self.quads.extend(run.highlight(Cursor::new(run.line_i, s), Cursor::new(run.line_i, e)).filter_map(|(x, w)| quad(x, run.line_top, w, CHIP)));
             }
         }
         if let Some((from, to)) = inp.marked {
@@ -527,6 +627,53 @@ mod tests {
         assert!(ui.caret.is_none(), "no caret while another control has the keyboard");
         ui.set_input(input, "plain");
         assert!(ui.inputs[input].file.is_none(), "a field that gets plain text again stops colouring");
+    }
+
+    #[test]
+    fn undo_takes_back_a_typed_word_at_a_time_and_redo_brings_it_again() {
+        let mut ui = Ui::new();
+        let input = ui.new_input();
+        let press = |ui: &mut Ui, keys: Vec<Key>| {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.input.keys = keys;
+            ui.vim_escape(input, ui.inputs[input].vim);
+            ui.input_field(input, Rect::new(0.0, 0.0, 300.0, 80.0), 14.0);
+            ui.inputs[input].text()
+        };
+        let typed = |s: &str| s.chars().map(|c| Key::Text(c.to_string())).collect::<Vec<_>>();
+        let chord = |c: &str| vec![Key::Shortcut(c.into())];
+        press(&mut ui, typed("hello big world"));
+        assert_eq!(press(&mut ui, chord("Ctrl+Z")), "hello big");
+        assert_eq!(press(&mut ui, chord("Ctrl+Z")), "hello");
+        assert_eq!(press(&mut ui, chord("Ctrl+Y")), "hello big");
+        assert_eq!(press(&mut ui, chord("Ctrl+Shift+Z")), "hello big world");
+        press(&mut ui, vec![Key::Named(NamedKey::Backspace); 3]);
+        assert_eq!(press(&mut ui, chord("Ctrl+Z")), "hello big world", "a run of Backspace is one step");
+        press(&mut ui, chord("Ctrl+Z"));
+        assert_eq!(press(&mut ui, typed("!")), "hello big!", "typing after an undo drops what redo held");
+        assert_eq!(press(&mut ui, chord("Ctrl+Y")), "hello big!");
+        ui.edit_input(input, "replaced");
+        assert_eq!(press(&mut ui, chord("Ctrl+Z")), "hello big!", "a change made for the user can be undone too");
+        ui.set_input(input, "fresh");
+        assert!(!ui.can_undo(input), "new text from elsewhere starts a new history");
+        ui.inputs[input].vim = true;
+        press(&mut ui, typed(" text"));
+        let mut esc = vec![Key::Named(NamedKey::Escape)];
+        esc.extend(typed("u"));
+        assert_eq!(press(&mut ui, esc), "fresh", "u undoes in Vim normal mode");
+        assert_eq!(press(&mut ui, chord("Ctrl+R")), "fresh text", "and Ctrl+R redoes");
+    }
+
+    #[test]
+    fn backspace_after_a_pasted_text_chip_removes_the_whole_chip() {
+        let mut ui = Ui::new();
+        let input = ui.new_input();
+        ui.set_input(input, "fix [Pasted text #1 +141 lines]");
+        ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+        ui.input.keys = vec![Key::Named(NamedKey::Backspace)];
+        ui.input_field(input, Rect::new(0.0, 0.0, 300.0, 80.0), 14.0);
+        assert_eq!(ui.inputs[input].text(), "fix ");
+        assert!(ui.quads.iter().all(|q| q.color != CHIP), "no chip is left to shade");
     }
 
     #[test]

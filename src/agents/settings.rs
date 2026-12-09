@@ -98,10 +98,19 @@ pub fn mcp_file(level: usize, folder: Option<&Path>, user: Option<&Path>) -> Opt
     }
 }
 
-pub fn mcp_servers(level: usize, folder: Option<&Path>, user: Option<&Path>) -> Vec<(String, String)> {
+fn mcp_table(level: usize, folder: Option<&Path>, user: Option<&Path>) -> Value {
     let doc: Value = mcp_file(level, folder, user).and_then(|f| fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let project = folder.map(|f| f.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-    let servers = if level == 2 { &doc["projects"][project.as_str()]["mcpServers"] } else { &doc["mcpServers"] };
+    if level == 2 { doc["projects"][project.as_str()]["mcpServers"].clone() } else { doc["mcpServers"].clone() }
+}
+
+pub fn mcp_config(scope: &str, name: &str, folder: Option<&Path>, user: Option<&Path>) -> Option<Value> {
+    let level = SCOPES.iter().position(|s| *s == scope)?;
+    Some(mcp_table(level, folder, user).get(name)?.clone()).filter(Value::is_object)
+}
+
+pub fn mcp_servers(level: usize, folder: Option<&Path>, user: Option<&Path>) -> Vec<(String, String)> {
+    let servers = &mcp_table(level, folder, user);
     let about = |s: &Value| match s["url"].as_str() {
         Some(url) => url.to_string(),
         None => std::iter::once(s["command"].as_str().unwrap_or_default()).chain(s["args"].as_array().into_iter().flatten().filter_map(Value::as_str)).collect::<Vec<_>>().join(" "),
@@ -422,7 +431,9 @@ mod tests {
         fs::write(dir.join(".mcp.json"), r#"{"mcpServers": {"docs": {"type": "http", "url": "https://example.com/mcp"}}}"#).unwrap();
         fs::write(dir.join(".claude.json"), json!({"mcpServers": {"files": {"command": "npx", "args": ["-y", "files"]}}, "projects": {project: {"mcpServers": {"mine": {"command": "run"}}}}}).to_string()).unwrap();
         let listed = [0, 1, 2].map(|level| mcp_servers(level, Some(&dir), Some(&dir)));
+        let kept = (mcp_config("local", "mine", Some(&dir), Some(&dir)), mcp_config("user", "mine", Some(&dir), Some(&dir)), mcp_config("plugin", "docs", Some(&dir), Some(&dir)));
         _ = fs::remove_dir_all(&dir);
+        assert_eq!(kept, (Some(json!({"command": "run"})), None, None), "a removed server's exact config can be put back with mcp add-json");
         assert_eq!(listed[0], [("files".to_string(), "npx -y files".to_string())]);
         assert_eq!(listed[1], [("docs".to_string(), "https://example.com/mcp".to_string())]);
         assert_eq!(listed[2], [("mine".to_string(), "run".to_string())]);

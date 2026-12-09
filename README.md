@@ -98,7 +98,7 @@ Get the latest installer from
   earlier prompts.
 - Settings > New agents sets how agents start: a git worktree per session,
   fast mode, the 1M context window on Sonnet, Thinking lines, Claude in Chrome,
-  pull request automation defaults and the merge method, extra folders
+  pull request automation defaults and the merge method, next prompt suggestions, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows
@@ -232,6 +232,31 @@ Get the latest installer from
   the caret. Settings > General can turn on Vim keys there. `Up` in an empty box brings back your last prompt, also after a
   restart. Double-click a word in a card to select it, and keep dragging to
   select word by word.
+- A paste longer than 6 lines or 800 characters folds into a chip,
+  `[Pasted text #1 +141 lines]` in the text and **Pasted text · 142 lines**
+  above it. The whole paste is sent in its place. `Backspace` after the chip
+  or its ✕ removes it, its chevron expands it into the text, and a chat's
+  draft keeps its chips when you close the chat.
+- `Ctrl+G` opens the message in your default app for `.md` files. Each time
+  you save there, the text comes back into the box; the row above it says
+  **Editing in your editor**, with **Done** to take the text and stop and
+  **Cancel** to put back what you had. Sending or closing the chat stops it
+  and deletes the temporary file.
+- `Ctrl+Shift+S` puts the draft (text, chips and images) aside and empties the
+  box; **1 stashed draft** shows above it. The same keys bring it back, and it
+  comes back by itself after your next message is sent. Each chat keeps its own.
+- Every text field, the file editor included, has undo and redo: `Ctrl+Z`,
+  `Ctrl+Y` or `Ctrl+Shift+Z`, a typed word at a time. With Vim keys, `u` and
+  `Ctrl+R` in normal mode. While an agent asks for permission, `Ctrl+Y`
+  allows it instead, and `Ctrl+Shift+Z` still redoes.
+- Removing a schedule, a connector, an extra folder or a remote, or saving a
+  change in Claude settings (a rule, a hook, an extra folder there), shows a
+  notice with **Undo** for a few seconds; `Ctrl+Z` does the same while no text
+  field has anything to undo.
+- With **Next prompt suggestions** on (Settings > New agents), Claude Code
+  guesses your next message after each turn from the second one on, and it
+  shows dimmed in the empty message box. `Tab` or `Right` takes it into the
+  box; it is never sent by itself. Claude Code spends a few tokens on each guess.
 - The session list (`Ctrl+B`) searches and sorts every session. It closes when
   you click elsewhere. Pin it to keep it open, and rest the cursor on a
   session for its status, model and folder. A hovered session has a pencil
@@ -321,7 +346,8 @@ Get the latest installer from
     login**, which starts Nova in the tray when you sign in to Windows.
   - **Vim keys in the message box**: `Esc` leaves insert mode, and normal
     mode has `h j k l w b e 0 ^ $ gg G`, `i a I A o O`, `x`, `dd`, `dw`, `D`,
-    `cc`, `cw` and `C`. A second `Esc` stops the agent or closes the chat.
+    `cc`, `cw`, `C`, and `u` and `Ctrl+R` to undo and redo. A second `Esc`
+    stops the agent or closes the chat.
   - The fade time of finished strands, the most strands in the scene, the
     current step line, and a strand colour for each model.
 - **Hotkeys**: click a row and press new keys to rebind it. The `[hotkeys]`
@@ -446,12 +472,17 @@ Every shortcut with a row in Settings > Hotkeys can be changed there.
 | Send | `Enter` |
 | Queue a message until the agent is idle | `Ctrl+Enter` |
 | Search earlier prompts | `Ctrl+R` |
+| Write the message in your editor | `Ctrl+G` |
+| Put the draft aside or bring it back | `Ctrl+Shift+S` |
+| Undo, redo in a text field | `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z` |
+| Undo a removal while its notice shows | `Ctrl+Z`, or **Undo** on the notice |
+| Take the suggested next prompt | `Tab` or `Right` in the empty box |
 | Search the chat | `Ctrl+F` in the Messages tab |
 | Save the file open in the Files tab | `Ctrl+S` |
 | Close that file | `Esc` while its text has the keyboard |
 | Pin or unpin the chat | `Ctrl+P` |
 | Close the chat | `Esc`, or click outside it unless it is pinned |
-| Allow a permission | `Ctrl+Y` |
+| Allow a permission | `Ctrl+Y` while one is asked |
 | Deny a permission | `Ctrl+N` |
 | Stop a working agent | `Ctrl+.`, or `Esc` in its chat |
 | Export the chat's transcript | `Ctrl+E` |

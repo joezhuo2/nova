@@ -187,6 +187,7 @@ pub enum AgentEvent {
     Remote(Option<String>),
     Chrome(bool),
     Kind(String),
+    Suggest(Option<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -222,6 +223,7 @@ pub struct Agent {
     pub dirs: Vec<PathBuf>,
     last_message: String,
     pub kind: String,
+    pub suggestion: Option<String>,
 }
 
 impl Agent {
@@ -258,6 +260,7 @@ impl Agent {
             dirs: Vec::new(),
             last_message: String::new(),
             kind: String::new(),
+            suggestion: None,
         }
     }
 
@@ -293,6 +296,9 @@ impl Agent {
             s => s,
         };
         if status != self.status {
+            if status == Status::Working {
+                self.suggestion = None;
+            }
             self.status = status;
             self.ended = matches!(status, Status::Done | Status::Error).then(SystemTime::now);
         }
@@ -364,6 +370,7 @@ impl Agent {
             AgentEvent::Remote(url) => self.remote = url,
             AgentEvent::Chrome(on) => self.chrome = Some(on),
             AgentEvent::Kind(k) => self.kind = k,
+            AgentEvent::Suggest(s) => self.suggestion = s,
             AgentEvent::Retry { attempt, max, at, error } => self.retry = Some((attempt, max, at, error)),
             AgentEvent::TurnEnd { duration_ms, windows, error } => {
                 self.messages.iter_mut().for_each(|m| m.live = false);
