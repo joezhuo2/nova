@@ -29,6 +29,8 @@ mod memory_card;
 mod skills;
 #[path = "help_card.rs"]
 mod help;
+#[path = "projects_card.rs"]
+mod projects;
 
 type Choices = [(&'static str, &'static str)];
 const CLAUDE_MODELS: &Choices = &crate::config::CLAUDE_MODELS;
@@ -282,6 +284,8 @@ pub enum Action {
     SignIn(&'static str),
     ChooseFolder,
     AddDir,
+    AddProject,
+    PinFile(PathBuf),
     Slash(Option<String>, String, String),
     TaskOutput(String, String),
     StopTask(String, String),
@@ -418,6 +422,7 @@ enum Undo {
     Remote(usize, crate::remote::Host),
     Connector(String, String, Value, Option<PathBuf>),
     Turn(String),
+    Project(usize, crate::config::Project),
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -545,11 +550,12 @@ struct Panel {
     outside: Option<Outside>,
     doctor: bool,
     notes: bool,
+    projects: bool,
 }
 
 impl Panel {
     fn card(&self) -> bool {
-        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills || self.history || self.doctor || self.notes
+        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills || self.history || self.doctor || self.notes || self.projects
     }
 }
 
@@ -1216,7 +1222,7 @@ impl Shell {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown) = (Menu::default(), Vec::new());
-        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder) || (new.doctor && p.doctor) || (new.notes && p.notes);
+        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder) || (new.doctor && p.doctor) || (new.notes && p.notes) || (new.projects && p.projects);
         match self.panels.iter().position(same) {
             Some(i) => {
                 let top = self.panels.remove(i);
@@ -1689,6 +1695,10 @@ impl Shell {
                 return None;
             }
             Undo::Turn(key) => return self.redo_turn(&key),
+            Undo::Project(i, p) => {
+                c.projects.insert(i.min(c.projects.len()), p);
+                "Put back the project".into()
+            }
         };
         self.config.save();
         (self.notice_ok, self.notice, self.notice_at.0) = (true, Some(said), String::new());
@@ -4414,6 +4424,7 @@ impl Shell {
                 format!("{PLUG} Connectors\tMCP servers and claude.ai connectors: add them, sign in and choose their tools"),
                 format!("{EXPORT} Setup\tInstall, update and sign in to the Claude CLI · {cli}"),
                 format!("{} Memory\tThe CLAUDE.md files and auto memory Claude reads at the start of every chat", memory_card::NOTES),
+                format!("{} Projects\tFolders with their own instructions, pinned files, memory, defaults and past chats", projects::PROJECTS),
                 format!("{} Skills and plugins\tSkills, plugins, marketplaces and hooks: create, install, update and remove them", skills::PUZZLE),
                 format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"),
                 format!("{} Release notes\tWhat changed in each version of Nova and of Claude Code", help::NOTES),
@@ -4434,10 +4445,11 @@ impl Shell {
                         (5, _) => self.toggle_connectors(ui, folder),
                         (6, _) => self.toggle_setup(ui),
                         (7, _) => self.toggle_memory(ui, folder, target.is_some()),
-                        (8, _) => self.toggle_skills(ui, folder),
-                        (9, _) => self.toggle_history(ui),
-                        (10, _) => self.toggle_notes(ui),
-                        (11, _) => action = Some(Action::Tray(TrayEvent::Update)),
+                        (8, _) => self.toggle_projects(ui),
+                        (9, _) => self.toggle_skills(ui, folder),
+                        (10, _) => self.toggle_history(ui),
+                        (11, _) => self.toggle_notes(ui),
+                        (12, _) => action = Some(Action::Tray(TrayEvent::Update)),
                         _ => self.feedback(ui, ""),
                     }
                 }
@@ -4522,7 +4534,7 @@ impl Shell {
         p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / SLOW).clamp(0.0, 1.0);
         p.tab_pos = p.tab_glide.toward(p.tab as f32, motion);
         let tasks = p.tasks && v.store.agents.iter().any(|a| !a.tasks.is_empty());
-        let want = if p.settings || p.notes || p.skills || p.claude || p.connectors {
+        let want = if p.settings || p.notes || p.skills || p.claude || p.connectors || p.projects {
             list
         } else if p.card() && !tasks {
             if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.history || p.doctor { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
@@ -4937,9 +4949,10 @@ impl Shell {
                 ui.hint(at, &line);
                 ui.describe("statusline", Role::Label, line.clone(), at);
             }
-        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.skills || p.history || p.doctor || p.notes {
+        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.skills || p.history || p.doctor || p.notes || p.projects {
             let (icon, name, body, key) = match (p.tasks, p.schedules, p.setup) {
                 _ if p.remotes => (FOLDER_ICON, "Remotes", "remotes", "remotes-title"),
+                _ if p.projects => (projects::PROJECTS, "Projects", "projects", "projects-title"),
                 _ if p.history => (CHART, "Usage history", "usage history", "history-title"),
                 _ if p.doctor => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
                 _ if p.notes => (help::NOTES, "Release notes", "release notes", "notes-title"),
@@ -4952,7 +4965,7 @@ impl Shell {
             };
             let place = match p.folder.as_deref().filter(|_| p.setup).and_then(crate::remote::name) {
                 Some(n) => Some(format!("{name} · {n}")),
-                None => p.folder.as_deref().filter(|_| p.connectors || p.memory || p.skills).and_then(crate::config::folder_name).map(|n| format!("{name} · {n}")),
+                None => p.folder.as_deref().filter(|_| p.connectors || p.memory || p.skills || p.projects).and_then(crate::config::folder_name).map(|n| format!("{name} · {n}")),
             };
             let name = place.as_deref().unwrap_or(name);
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
@@ -4978,6 +4991,8 @@ impl Shell {
                 self.remotes_card(ui, p, area, focused);
             } else if history > 1.0 && p.memory {
                 self.memory_card(ui, p, area, focused);
+            } else if history > 1.0 && p.projects {
+                action = self.projects_card(ui, v, p, area, focused);
             } else if history > 1.0 && p.history {
                 match self.history.draw(ui, &mut p.scroll, area, focused) {
                     Some(super::history::Event::Insights) => self.insights(None),
@@ -8030,6 +8045,76 @@ mod tests {
     }
 
     #[test]
+    fn the_projects_card_opens_a_project_with_its_defaults_and_chats_and_forgets_one_without_touching_its_folder() {
+        let api = std::env::temp_dir().join(format!("nova-projects-card-{}", std::process::id())).join("api");
+        let made = crate::config::projects_dir(false).unwrap().join("Receipts");
+        _ = (std::fs::remove_dir_all(&api), std::fs::remove_dir_all(&made));
+        std::fs::create_dir_all(&api).unwrap();
+        std::fs::write(api.join("notes.md"), "# Notes\n").unwrap();
+        let mut ui = Ui::new();
+        let project = crate::config::Project { name: "api".into(), folder: api.clone(), pinned: vec![api.join("notes.md")], model: "claude-opus-5-5".into(), mode: "plan".into(), ..Default::default() };
+        let mut shell = Shell::new(&mut ui, Config { projects: vec![project], ..Config::default() });
+        let mut store = Store::default();
+        for (id, folder) in [("here", api.clone()), ("elsewhere", PathBuf::from("elsewhere"))] {
+            store.apply(id, AgentEvent::Init { source: Source::External, folder, model: "claude-sonnet-5-5".into(), mode: "auto".into() });
+            store.apply(id, AgentEvent::Title(format!("Chat {id}")));
+        }
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+        let on = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:8:Projects");
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().projects && on(&ui, "project:0") && on(&ui, "project-new") && on(&ui, "project-add-add"));
+        click(&mut ui, &mut shell, "project:0");
+        settle(&mut ui, &mut shell);
+        let c = &shell.config;
+        assert_eq!((c.folder.as_ref(), c.model.as_str(), c.effort.as_str(), c.mode.as_str()), (Some(&api), "claude-opus-5-5", "high", "plan"), "opening a project sets the bar's folder and the defaults it has");
+        assert!(on(&ui, "project-instructions-create"), "a folder with no CLAUDE.md offers to make one");
+        click(&mut ui, &mut shell, "project-instructions-create");
+        settle(&mut ui, &mut shell);
+        assert!(api.join("CLAUDE.md").is_file() && shell.top().file.as_ref().is_some_and(|f| f.path == api.join("CLAUDE.md")), "the instructions tab edits the folder's CLAUDE.md");
+        click(&mut ui, &mut shell, "project-tab:Pinned files");
+        settle(&mut ui, &mut shell);
+        assert!(on(&ui, "project-pin:0") && matches!(click(&mut ui, &mut shell, "project-pin-add-pin"), Some(Action::PinFile(f)) if f == api));
+        click(&mut ui, &mut shell, "project-tab:Defaults");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "project-default:1");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:2:Medium");
+        assert_eq!(shell.config.projects[0].effort, "medium");
+        click(&mut ui, &mut shell, "project-tab:Sessions");
+        settle(&mut ui, &mut shell);
+        assert!(on(&ui, "project-chat:here") && !on(&ui, "project-chat:elsewhere"), "only the chats in the project's folder");
+        let r = ui.access.iter().find(|a| a.key == "project-chat:here").map(|a| a.rect).unwrap();
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + 20.0, r.y + r.h * 0.5)), true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        ui.input.pressed = false;
+        assert_eq!(shell.showing(), Some("here"), "a past chat opens like it does from the session list");
+        shell.toggle_projects(&mut ui);
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "project:0-remove");
+        assert!(shell.config.projects.is_empty() && api.join("notes.md").is_file() && api.join("CLAUDE.md").is_file(), "removing forgets the project and leaves its folder");
+        shell.take_back(&mut ui);
+        assert_eq!(shell.config.projects.len(), 1, "Undo puts it back");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "project-new-new");
+        frame(&mut ui, &mut shell, vec![Key::Text("a/b".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(!shell.notice_ok && shell.config.projects.len() == 1, "a name with a slash is refused");
+        let input = shell.top().input;
+        ui.set_input(input, "Receipts");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(made.is_dir() && shell.config.projects.last().is_some_and(|p| p.folder == made && p.name == "Receipts"), "a new project makes its folder");
+        _ = (std::fs::remove_dir_all(api.parent().unwrap()), std::fs::remove_dir_all(&made));
+    }
+
+    #[test]
     fn the_more_menu_opens_release_notes_and_feedback_and_the_commands_open_doctor_and_sign_out() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
@@ -8040,7 +8125,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:10:Release notes");
+        click(&mut ui, &mut shell, "menu:11:Release notes");
         settle(&mut ui, &mut shell);
         assert!(shell.top().notes);
         assert!(ui.access.iter().any(|a| a.key == "notes-section:0:0" && a.label.starts_with(env!("CARGO_PKG_VERSION")) && a.label.ends_with("· running")), "Nova's newest entry comes first and is marked");
@@ -8053,15 +8138,15 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key == "notes-offline") && ui.access.iter().any(|a| a.key == "notes-retry"));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(!ui.access.iter().any(|a| a.key == "menu:12:Send feedback"), "the menu shows eight rows and scrolls to the thirteenth");
+        assert!(!ui.access.iter().any(|a| a.key == "menu:13:Send feedback"), "the menu shows eight rows and scrolls to the fourteenth");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        assert!(matches!(click(&mut ui, &mut shell, "menu:11:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
+        assert!(matches!(click(&mut ui, &mut shell, "menu:12:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:12:Send feedback");
+        click(&mut ui, &mut shell, "menu:13:Send feedback");
         assert_eq!(shell.notice.as_deref(), Some("The demo opens no browser"));
         shell.feedback(&mut ui, "Paste & crash");
         let url = ui.link.take().unwrap_or_default();
@@ -8677,7 +8762,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:8:Skills and plugins");
+        click(&mut ui, &mut shell, "menu:9:Skills and plugins");
         settle(&mut ui, &mut shell);
         assert!(shell.top().skills && on(&ui, "skill:user:old"), "the menu item opens the card with the user's skills");
         click(&mut ui, &mut shell, "skill-create");
@@ -8861,7 +8946,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:9:Usage history");
+        click(&mut ui, &mut shell, "menu:10:Usage history");
         assert!(shell.top().history && shell.prompt_open());
         settle(&mut ui, &mut shell);
         let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();

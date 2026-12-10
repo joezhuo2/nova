@@ -57,7 +57,7 @@ impl Shell {
         }
     }
 
-    fn memory_show(&mut self, ui: &mut Ui, p: &mut Panel, pick: Option<(PathBuf, bool)>) {
+    pub(super) fn memory_show(&mut self, ui: &mut Ui, p: &mut Panel, pick: Option<(PathBuf, bool)>) {
         if p.file.as_ref().is_some_and(|f| pick.as_ref().is_some_and(|(path, _)| f.path == *path)) {
             return;
         }
@@ -75,7 +75,7 @@ impl Shell {
         p.file = Some(f);
     }
 
-    fn memory_create(&mut self, ui: &mut Ui, p: &mut Panel, path: PathBuf, text: &str) {
+    pub(super) fn memory_create(&mut self, ui: &mut Ui, p: &mut Panel, path: PathBuf, text: &str) {
         let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
         match memory::create(&path, text) {
             Ok(()) => {

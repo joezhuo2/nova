@@ -1,0 +1,344 @@
+use super::*;
+use crate::config::Project;
+use crate::ui::BUBBLE;
+
+pub(super) const PROJECTS: &str = "\u{E838}";
+const TABS: [&str; 5] = ["Instructions", "Pinned files", "Memory", "Defaults", "Sessions"];
+const TIPS: [&str; 5] = [
+    "The folder's CLAUDE.md, which Claude reads at the start of every chat there",
+    "Files sent as @ mentions with the first message of each new chat in the folder",
+    "The CLAUDE.md files and auto memory for the folder",
+    "The model, effort and permission mode the bar takes when you open the project",
+    "Past chats in the folder",
+];
+const DEFAULTS: [&str; 3] = ["Model", "Effort", "Permission mode"];
+const UNSET: &str = "Bar's choice";
+
+#[derive(Clone)]
+enum Do {
+    Open(usize),
+    Remove(usize),
+    New,
+    Name,
+    Add,
+    Back,
+    Create(PathBuf),
+    Pin,
+    Unpin(usize),
+    File(PathBuf),
+    Memory,
+    Pick(usize),
+    Session(String),
+}
+
+#[derive(Default)]
+struct Row {
+    key: String,
+    text: String,
+    side: String,
+    tone: [u8; 4],
+    tip: String,
+    click: Option<Do>,
+    chips: Vec<(&'static str, Do, &'static str)>,
+    choice: Option<String>,
+    field: bool,
+}
+
+fn line(key: impl Into<String>, text: impl Into<String>, tone: [u8; 4]) -> Row {
+    Row { key: key.into(), text: text.into(), tone, ..Row::default() }
+}
+
+impl Shell {
+    pub fn toggle_projects(&mut self, ui: &mut Ui) {
+        if let Some(p) = self.panels.last_mut().filter(|p| p.projects && self.open) {
+            return (p.closing, self.open) = (true, false);
+        }
+        let fresh = !self.panels.iter().any(|p| p.projects);
+        self.focus_on(ui, "", Panel { projects: true, ..Panel::default() });
+        // wide enough for the five tabs beside All projects; a resize by the user is kept on reopen
+        if let Some(p) = self.panels.last_mut().filter(|_| fresh) {
+            p.grow.x = ui.px(160.0);
+        }
+    }
+
+    pub fn add_project(&mut self, folder: PathBuf) {
+        let name = folder.file_name().map_or(folder.display().to_string(), |n| n.to_string_lossy().into_owned());
+        if self.config.projects.iter().any(|p| p.folder == folder) {
+            return (self.notice_ok, self.notice) = (false, Some(format!("{name} is already a project")));
+        }
+        self.config.projects.push(Project { name: name.clone(), folder, ..Project::default() });
+        self.config.save();
+        (self.notice_ok, self.notice) = (true, Some(format!("Added the project {name}")));
+    }
+
+    pub fn pin_file(&mut self, folder: &Path, file: PathBuf) {
+        if let Some(p) = self.config.projects.iter_mut().find(|p| p.folder == folder) {
+            if !p.pinned.contains(&file) {
+                p.pinned.push(file);
+            }
+            self.config.save();
+        }
+    }
+
+    pub(super) fn projects_card(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, area: Rect, focused: bool) -> Option<Action> {
+        let (size, small, row, tab_h) = (ui.px(13.0), ui.px(12.0), ui.px(32.0), ui.px(34.0));
+        let demo = self.repos.demo.is_some();
+        let open = p.folder.as_ref().and_then(|f| self.config.projects.iter().position(|x| x.folder == *f));
+        if open.is_none() && p.folder.take().is_some() {
+            self.memory_show(ui, p, None);
+        }
+        let (mut did, mut view, mut rows) = (None, area, Vec::new());
+        if let Some(i) = open {
+            let pr = self.config.projects[i].clone();
+            let free = focused && p.adding.is_none() && p.menu.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
+            let step = free.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.tab, s, TABS.len()));
+            if let Some(t) = pills(ui, &TABS, p.tab, p.tab_pos, area, "project-tab", &TIPS.map(String::from)).or(step) {
+                (p.tab, p.row, p.scroll, p.menu) = (t, None, Scroll::default(), None);
+            }
+            let back = word_chip(ui, "All projects", area.x + area.w, Rect { y: area.y - ui.px(5.0), h: ui.px(36.0), ..area }, area);
+            ui.hint(back, &format!("Back to the list (Esc). This project is {}", pr.folder.display()));
+            ui.describe("project-back", Role::Button, "All projects", back);
+            if ui.clicked(back) {
+                did = Some(Do::Back);
+            }
+            view = Rect { y: area.y + tab_h, h: (area.h - tab_h).max(0.0), ..area };
+            match p.tab {
+                0 => {
+                    let path = crate::memory::roots(&[], Some(&pr.folder), demo).and_then(|r| r.project).map(|d| d.join("CLAUDE.md"));
+                    if p.file.as_ref().map(|f| &f.path) != path.as_ref() && path.as_ref().is_some_and(|f| f.is_file()) {
+                        self.memory_show(ui, p, path.clone().map(|f| (f, false)));
+                    }
+                    match &mut p.file {
+                        Some(f) => {
+                            let home = std::env::home_dir().unwrap_or_default();
+                            let title = f.path.strip_prefix(&home).map_or(f.path.display().to_string(), |r| format!("~{}{}", std::path::MAIN_SEPARATOR, r.display()));
+                            match f.draw(ui, view, &title, focused, self.config.key("save"), self.config.vim, demo) {
+                                Some(editor::Event::Close) => did = Some(Do::Back),
+                                Some(editor::Event::Notice(ok, said)) => (self.notice_ok, self.notice) = (ok, Some(said)),
+                                None => {}
+                            }
+                        }
+                        None => {
+                            let chips = path.into_iter().map(|f| ("Create", Do::Create(f), "Makes an empty CLAUDE.md in the project's folder")).collect();
+                            rows.push(Row { chips, ..line("project-instructions", "No CLAUDE.md yet: Claude reads it at the start of every chat in this folder", DIM) });
+                        }
+                    }
+                }
+                1 => {
+                    for (k, f) in pr.pinned.iter().enumerate() {
+                        let name = f.file_name().map_or(f.display().to_string(), |n| n.to_string_lossy().into_owned());
+                        let dir = f.parent().map(|d| d.strip_prefix(&pr.folder).unwrap_or(d).display().to_string()).unwrap_or_default();
+                        let chips = vec![("Unpin", Do::Unpin(k), "Stops sending it with new chats; the file stays")];
+                        rows.push(Row { side: dir, tip: format!("Open {}", f.display()), click: Some(Do::File(f.clone())), chips, ..line(format!("project-pin:{k}"), name, TEXT) });
+                    }
+                    if pr.pinned.is_empty() {
+                        rows.push(line("project-pins-none", "No pinned files yet", DIM));
+                    }
+                    rows.push(Row { chips: vec![("Pin", Do::Pin, "Pick a file to send with the first message of each new chat here")], ..line("project-pin-add", "Pin a file…", TEXT) });
+                    rows.push(line("project-pins-note", "New chats in this folder start with each pinned file as an @ mention", DIM));
+                }
+                2 => rows.push(Row { chips: vec![("Open Memory", Do::Memory, "Opens the Memory card for this folder")], ..line("project-memory", "CLAUDE.md files, rules and auto memory for this folder", TEXT) }),
+                3 => {
+                    for (c, (name, list)) in DEFAULTS.iter().zip([models(), EFFORTS, MODES]).enumerate() {
+                        let id = [&pr.model, &pr.effort, &pr.mode][c];
+                        let value = if id.is_empty() { UNSET.to_string() } else { label(list, id) };
+                        rows.push(Row { choice: Some(value), click: Some(Do::Pick(c)), ..line(format!("project-default:{c}"), *name, TEXT) });
+                    }
+                    rows.push(line("project-defaults-note", "Opening the project sets these on the bar; Bar's choice leaves the bar's as it is", DIM));
+                }
+                _ => {
+                    let chats: Vec<&Agent> = crate::ui::sessions::listed(v.store, "", 0, std::time::SystemTime::now()).into_iter().filter(|a| a.folder == pr.folder).collect();
+                    for a in &chats {
+                        let side = [a.status.label().to_string(), model_label(&a.model)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                        rows.push(Row { side, tip: "Opens the chat".into(), click: Some(Do::Session(a.id.clone())), ..line(format!("project-chat:{}", a.id), a.title.lines().next().unwrap_or_default(), TEXT) });
+                    }
+                    if chats.is_empty() {
+                        rows.push(line("project-chats-none", "No chats in this folder yet", DIM));
+                    }
+                }
+            }
+        } else {
+            for (i, pr) in self.config.projects.iter().enumerate() {
+                let chips = vec![("Remove", Do::Remove(i), "Forgets the project in Nova; its folder and files stay")];
+                rows.push(Row { side: pr.folder.display().to_string(), tip: "Opens the project: new chats start in its folder with its defaults".into(), click: Some(Do::Open(i)), chips, ..line(format!("project:{i}"), pr.name.clone(), TEXT) });
+            }
+            if rows.is_empty() {
+                rows.push(line("projects-none", "No projects yet: a project is a folder with its own instructions, pinned files, defaults and chats", DIM));
+            }
+            let make = if p.adding.is_some() { ("Create", Do::Name, "Makes the folder and adds the project") } else { ("New", Do::New, "Type a name; Nova makes a folder with it") };
+            rows.push(Row { field: true, side: format!("in Documents{}Nova", std::path::MAIN_SEPARATOR), chips: vec![make], ..line("project-new", "New project", TEXT) });
+            rows.push(Row { chips: vec![("Add", Do::Add, "Pick a folder you already have")], ..line("project-add", "Add a folder as a project", TEXT) });
+        }
+        let mut anchor_of = None;
+        if !rows.is_empty() {
+            ui.fill(view, ui.px(8.0), BUBBLE);
+            let pad = ui.px(8.0);
+            let list = Rect::new(view.x + pad, view.y + pad, view.w - pad * 2.0, (view.h - pad * 2.0).max(0.0));
+            let keyed = focused && p.adding.is_none() && p.menu.is_none();
+            let usable: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].click.is_some() || !rows[i].chips.is_empty()).collect();
+            let step_by = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+            if step_by != 0 && !usable.is_empty() {
+                let at = p.row.and_then(|r| usable.iter().position(|&u| u == r));
+                let next = at.map_or(if step_by > 0 { 0 } else { usable.len() - 1 }, |k| (k as i32 + step_by).clamp(0, usable.len() as i32 - 1) as usize);
+                p.row = Some(usable[next]);
+            }
+            let activate = keyed && ui.key(NamedKey::Enter);
+            if p.adding.is_some() && focused {
+                if ui.key(NamedKey::Escape) {
+                    p.adding = None;
+                } else if ui.key(NamedKey::Enter) {
+                    did = Some(Do::Name);
+                }
+            }
+            let mut y = ui.scroll_top(&mut p.scroll, list, row * rows.len() as f32);
+            for (i, r) in rows.iter().enumerate() {
+                let at = Rect::new(list.x, y, list.w, row);
+                y += row;
+                let shown = at.intersect(&list);
+                if shown.h < 1.0 {
+                    continue;
+                }
+                let (live, lit) = (r.click.is_some() || !r.chips.is_empty(), focused && p.row == Some(i));
+                if live && (ui.hovered(shown) || lit) {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                let inset = ui.px(8.0);
+                let label = Rect { x: at.x + inset, w: at.w - inset * 2.0, ..at };
+                let mut right = label.x + label.w;
+                for (k, (word, act, tip)) in r.chips.iter().enumerate().rev() {
+                    let c = word_chip(ui, word, right, at, list);
+                    right = c.x - ui.px(6.0);
+                    ui.hint(c, tip);
+                    ui.describe(format!("{}-{}", r.key, word.to_lowercase().replace(' ', "-")), Role::Button, format!("{word}: {}", r.text), c);
+                    if ui.clicked(c) || (activate && lit && k == 0 && r.click.is_none()) {
+                        did = Some(act.clone());
+                    }
+                }
+                let anchor = r.choice.as_ref().map(|value| choice_chip(ui, value, Rect { w: right - label.x, ..label }, at, list));
+                if let Some(a) = anchor {
+                    right = a.x - ui.px(8.0);
+                    if let (Some(m), Some(Do::Pick(c))) = (p.menu.as_mut(), &r.click) {
+                        m.1 = if m.0 == *c { a } else { m.1 };
+                    }
+                }
+                if r.field && p.adding.is_some() {
+                    connector_field(ui, p.input, (Rect { w: (right - label.x).max(0.0), ..label }, at, list), focused, "A name for its folder, like Taxes 2026", ("project-name", "The new project's name, Enter makes its folder, Esc cancels"));
+                    continue;
+                }
+                let hit = Rect { w: (right - shown.x).max(0.0), ..shown };
+                if !r.side.is_empty() {
+                    let side = ui.fit(&r.side, small, Font::Text, (right - label.x) * 0.55);
+                    let sw = ui.measure(&side, small, Font::Text);
+                    ui.text_in(&side, Rect { x: right - sw, w: sw, ..label }, small, DIM, Font::Text, Some(list));
+                    right -= sw + ui.px(10.0);
+                }
+                let text = Rect { w: (right - label.x).max(0.0), ..label };
+                let fitted = ui.fit(&r.text, size, Font::Text, text.w);
+                ui.text_in(&fitted, text, size, r.tone, Font::Text, Some(list));
+                let tip = if r.tip.is_empty() && fitted != r.text { &r.text } else { &r.tip };
+                if !tip.is_empty() {
+                    ui.hint(hit, tip);
+                }
+                let spoken = [r.text.as_str(), r.side.as_str(), r.choice.as_deref().unwrap_or_default()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+                let hit = if anchor.is_some() { shown } else { hit };
+                ui.describe(r.key.clone(), if r.choice.is_some() { Role::ComboBox } else if r.click.is_some() { Role::Button } else { Role::Label }, spoken, hit);
+                if r.click.is_some() && (ui.clicked(hit) || (activate && lit)) {
+                    (did, anchor_of) = (r.click.clone(), anchor);
+                }
+            }
+            ui.scroll_cue(p.scroll.pos, p.scroll.content, list);
+        }
+        if open.is_some() && focused && p.adding.is_none() && p.menu.is_none() && ui.key(NamedKey::Escape) {
+            did = Some(Do::Back);
+        }
+        let mut action = None;
+        let say = |s: &mut Shell, ok: bool, said: String| (s.notice_ok, s.notice) = (ok, Some(said));
+        match did {
+            Some(Do::Open(i)) => {
+                self.config.use_project(i);
+                self.config.save();
+                let pr = self.config.projects[i].clone();
+                say(self, true, format!("New chats start in {}", pr.name));
+                (p.folder, p.tab, p.tab_glide, p.row, p.scroll) = (Some(pr.folder), 0, Glide::new(0.0), None, Scroll::default());
+            }
+            Some(Do::Remove(i)) => {
+                let gone = self.config.projects.remove(i);
+                self.config.save();
+                self.removed(format!("Removed the project {}; its folder stays", gone.name), Undo::Project(i, gone));
+            }
+            Some(Do::New) => {
+                (p.adding, p.row) = (Some(0), rows.iter().position(|r| r.field));
+                ui.set_input(p.input, "");
+            }
+            Some(Do::Name) => match crate::config::projects_dir(demo).ok_or("Could not find your home folder".to_string()).and_then(|base| crate::config::new_project(&base, &ui.inputs[p.input].text())) {
+                Ok(dir) => {
+                    p.adding = None;
+                    ui.set_input(p.input, "");
+                    self.add_project(dir);
+                }
+                Err(e) => say(self, false, e),
+            },
+            Some(Do::Add) => action = Some(Action::AddProject),
+            Some(Do::Back) => {
+                self.memory_show(ui, p, None);
+                (p.folder, p.row, p.scroll, p.menu) = (None, None, Scroll::default(), None);
+            }
+            Some(Do::Create(path)) => self.memory_create(ui, p, path, ""),
+            Some(Do::Pin) => action = p.folder.clone().map(Action::PinFile),
+            Some(Do::Unpin(k)) => {
+                if let Some(i) = open {
+                    self.config.projects[i].pinned.remove(k);
+                    self.config.save();
+                }
+            }
+            Some(Do::File(_)) if demo => say(self, true, "The demo opens nothing".into()),
+            Some(Do::File(path)) => {
+                if let editor::Event::Notice(ok, said) = editor::open_at(&path.display().to_string()) {
+                    say(self, ok, said);
+                }
+            }
+            Some(Do::Memory) => {
+                self.open_memory(ui, p.folder.clone(), false, false);
+                p.closing = !p.pinned;
+            }
+            Some(Do::Pick(c)) => match (&mut p.menu, anchor_of) {
+                (Some(m), _) if m.0 == c => m.2.closing = !m.2.closing,
+                (_, Some(a)) => {
+                    let list = [models(), EFFORTS, MODES][c];
+                    let id = open.and_then(|i| self.config.projects.get(i)).map_or("", |pr| [&pr.model, &pr.effort, &pr.mode][c].as_str());
+                    let sel = list.iter().position(|m| m.1 == id).map_or(0, |k| k + 1);
+                    p.menu = Some((c, a, Menu { sel, right: true, ..Menu::default() }));
+                }
+                _ => {}
+            },
+            Some(Do::Session(id)) => {
+                self.open_aimed(ui, id);
+                p.closing = !p.pinned;
+            }
+            None => {}
+        }
+        if let (Some((c, anchor, mut menu)), Some(i)) = (p.menu.take(), open) {
+            let list = [models(), EFFORTS, MODES][c];
+            let items: Vec<String> = std::iter::once(UNSET.to_string()).chain(list.iter().map(|m| m.0.to_string())).collect();
+            let widest = items.iter().map(|t| ui.measure(t, size, Font::Text)).fold(0.0, f32::max);
+            match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
+                Some(k) => {
+                    menu.closing = true;
+                    let pr = &mut self.config.projects[i];
+                    *match c {
+                        0 => &mut pr.model,
+                        1 => &mut pr.effort,
+                        _ => &mut pr.mode,
+                    } = if k == 0 { String::new() } else { list[k - 1].1.to_string() };
+                    self.config.save();
+                }
+                None if !menu.closing && (!focused || ui.key(NamedKey::Escape) || strayed(ui, &menu, Rect::new(view.x, anchor.y - ui.px(5.0), view.w, row))) => menu.closing = true,
+                None => {}
+            }
+            if !menu.done() {
+                p.menu = Some((c, anchor, menu));
+            }
+        }
+        action
+    }
+}
