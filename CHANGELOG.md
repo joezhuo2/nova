@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.14] - 2026-12-10
+
+- Fixed: picking a model for a running chat that its plan cannot use, such as Fable without usage credits, showed the new model on the card, then went back to the old one when the chat next replied. Claude Code had refused the change and Nova did not read its answer. The card now keeps the model the chat really uses, and a notice gives Claude Code's reason.
+- Fixed: on a Claude Pro plan the model lists offered Fable, which Pro cannot use. Nova reads the plan from `claude auth status` at start and after you switch accounts, hides Fable from the bar, `Alt+M` and project defaults, and moves a Fable default to the first model left.
+
 ## [0.3.13] - 2026-12-09
 
 - Projects: the More menu's Projects card keeps folders as projects. Add a folder you already have, or type a name and Nova makes `Documents\Nova\<name>`. Opening a project sets the bar's folder and the project's own model, effort and permission mode, and shows five tabs: Instructions edits the folder's `CLAUDE.md`, Pinned files lists the files sent as `@` mentions with the first message of every new chat in that folder, Memory opens the Memory card for it, Defaults sets its model, effort and mode, and Sessions lists its past chats. Remove only forgets the project, with Undo, and leaves its folder alone.
