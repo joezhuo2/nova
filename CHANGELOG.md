@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.13] - 2026-12-09
+
+- Projects: the More menu's Projects card keeps folders as projects. Add a folder you already have, or type a name and Nova makes `Documents\Nova\<name>`. Opening a project sets the bar's folder and the project's own model, effort and permission mode, and shows five tabs: Instructions edits the folder's `CLAUDE.md`, Pinned files lists the files sent as `@` mentions with the first message of every new chat in that folder, Memory opens the Memory card for it, Defaults sets its model, effort and mode, and Sessions lists its past chats. Remove only forgets the project, with Undo, and leaves its folder alone.
+- Fixed: after signing in to Copilot or Antigravity in the console Nova opens, the Setup card and Settings > Accounts show it as signed in. Nova read the wrong name in Copilot's file and never looked in the OS key store, where Antigravity keeps its sign-in.
+- Fixed: `nova --demo` no longer saves settings, so its placeholder projects and remotes cannot replace your own.
+
 ## [0.3.12] - 2026-12-09
 
 - macOS and Linux: Nova builds and runs there, and a release carries an archive for each. There is no tray, splash, global hotkey, dictation or Launch at login, so closing the window quits. Settings are kept in `~/Library/Application Support/nova` or `~/.config/nova`, API keys in the Keychain or the Linux keyring, alerts come through `osascript` or `notify-send`, and a found update opens the release page. The Linux build was run under WSL; the macOS build has not been run by hand yet.
