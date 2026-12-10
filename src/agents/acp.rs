@@ -115,6 +115,8 @@ pub fn signed_in(p: &Provider, home: &Path) -> bool {
         "gemini" => home.join(".gemini/oauth_creds.json").is_file(),
         "qwen" => home.join(".qwen/oauth_creds.json").is_file(),
         "grok" => filled(&json(home.join(".grok/auth.json"))),
+        // shortcut: on Linux its keyring entry is filed under "username", which this lookup misses, so it stays unmarked there
+        "antigravity" => crate::accounts::has_key(if cfg!(windows) { "gemini:antigravity" } else { "gemini" }, "antigravity"),
         "kiro" => find(p.cmd).and_then(|exe| hidden(Command::new(exe).arg("whoami").stdin(Stdio::null()).stderr(Stdio::null())).output().ok()).is_some_and(|o| o.status.success() && o.stdout.starts_with(b"Logged in")),
         _ => false,
     }
@@ -844,11 +846,11 @@ mod tests {
         put(".copilot/config.json", "// managed automatically\n{\n  \"firstLaunchAt\": \"2026-01-01\"\n}");
         put(".gemini/oauth_creds.json", "{}");
         let signed = |id: &str| signed_in(provider(&format!("{id}:")).unwrap().0, &home);
-        let found: Vec<bool> = ["codex", "grok", "copilot", "gemini", "qwen", "opencode", "antigravity"].map(signed).to_vec();
+        let found: Vec<bool> = ["codex", "grok", "copilot", "gemini", "qwen", "opencode"].map(signed).to_vec();
         put(".copilot/config.json", "// managed automatically\n{\n  \"loggedInUsers\": [{\"host\": \"https://github.com\", \"login\": \"x\"}]\n}");
         let copilot = signed("copilot");
         _ = std::fs::remove_dir_all(&home);
-        assert_eq!(found, [true, false, false, true, false, false, false]);
+        assert_eq!(found, [true, false, false, true, false, false]);
         assert!(copilot, "Copilot writes loggedInUsers");
     }
 

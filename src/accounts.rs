@@ -118,6 +118,10 @@ fn write_key(name: &str, key: &str) -> bool {
     keys::write(&format!("{KEY_TARGET}{name}"), name, key)
 }
 
+pub fn has_key(target: &str, name: &str) -> bool {
+    keys::read(target, name).is_some()
+}
+
 /// The OS asks for a name and the key, which goes to the OS's own key store; blocks, so call it off the UI thread.
 pub fn prompt_api_key() -> Result<Option<String>, String> {
     let Some((name, key)) = keys::ask()? else { return Ok(None) };
