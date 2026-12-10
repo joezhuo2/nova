@@ -108,7 +108,10 @@ pub fn signed_in(p: &Provider, home: &Path) -> bool {
             filled(&auth["tokens"]) || filled(&auth["OPENAI_API_KEY"])
         }
         "opencode" => filled(&json(home.join(".local/share/opencode/auth.json"))),
-        "copilot" => filled(&json(home.join(".copilot/config.json"))["logged_in_users"]),
+        "copilot" => {
+            let config = json(home.join(".copilot/config.json"));
+            filled(&config["loggedInUsers"]) || filled(&config["logged_in_users"])
+        }
         "gemini" => home.join(".gemini/oauth_creds.json").is_file(),
         "qwen" => home.join(".qwen/oauth_creds.json").is_file(),
         "grok" => filled(&json(home.join(".grok/auth.json"))),
@@ -842,8 +845,11 @@ mod tests {
         put(".gemini/oauth_creds.json", "{}");
         let signed = |id: &str| signed_in(provider(&format!("{id}:")).unwrap().0, &home);
         let found: Vec<bool> = ["codex", "grok", "copilot", "gemini", "qwen", "opencode", "antigravity"].map(signed).to_vec();
+        put(".copilot/config.json", "// managed automatically\n{\n  \"loggedInUsers\": [{\"host\": \"https://github.com\", \"login\": \"x\"}]\n}");
+        let copilot = signed("copilot");
         _ = std::fs::remove_dir_all(&home);
         assert_eq!(found, [true, false, false, true, false, false, false]);
+        assert!(copilot, "Copilot writes loggedInUsers");
     }
 
     #[test]
