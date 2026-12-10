@@ -512,6 +512,16 @@ What is different there:
   have **New file**. Rules and notes can be deleted (click twice; the file
   goes to the Recycle Bin); `CLAUDE.md` files cannot. `/memory` opens the
   card with the chat's `CLAUDE.md` selected.
+- **Projects**, also in the bar's `⋯` menu, lists folders you keep as
+  projects. **Add a folder as a project** picks an existing folder; **New
+  project** takes a name and creates `Documents\Nova\<name>`. Opening a
+  project sets the bar's folder and its defaults, and shows five tabs:
+  **Instructions** edits the folder's `CLAUDE.md`, **Pinned files** lists
+  files sent as `@path` mentions with the first message of every new chat in
+  that folder, **Memory** opens the Memory card for it, **Defaults** sets its
+  model, effort and permission mode, and **Sessions** lists its past chats.
+  Projects live in `config.toml`; **Remove** only forgets one (with Undo) and
+  never touches its folder.
 - **Skills and plugins**, also in the bar's `⋯` menu, has four tabs.
   **Skills** lists your skills (`~/.claude/skills`), the project's
   (`.claude/skills` in the bar's folder) and, read-only, the ones installed
