@@ -2137,6 +2137,7 @@ impl ApplicationHandler<UserEvent> for App {
             shell.repos.demo = Some(agents::demo::repo());
             shell.config.remotes = agents::demo::remotes();
             shell.config.projects = agents::demo::projects();
+            config::DEMO.store(true, std::sync::atomic::Ordering::Relaxed);
             shell.pilot.demo = true;
         } else {
             shell.load_drafts(config::drafts_path());

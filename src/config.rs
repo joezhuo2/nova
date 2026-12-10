@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
+pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub const HOTKEYS: [(&str, &str, &str); 37] = [
     ("allow", "Allow", "Ctrl+Y"),
@@ -405,7 +406,8 @@ impl Config {
     }
 
     pub fn save(&self) {
-        if cfg!(test) {
+        // the demo's projects and remotes are made up and must never replace the real ones on disk
+        if cfg!(test) || DEMO.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         let Some(p) = config_path() else { return };
