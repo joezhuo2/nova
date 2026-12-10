@@ -287,6 +287,16 @@ mod tests {
     }
 }
 
+pub fn projects() -> Vec<crate::config::Project> {
+    use crate::config::Project;
+    let at = |name: &str| std::path::Path::new(ROOT).join(name);
+    vec![
+        Project { name: "orbit-api".into(), folder: at("orbit-api"), pinned: vec![at("orbit-api").join("docs").join("architecture.md"), at("orbit-api").join("src").join("limits.rs")], model: "claude-opus-5-5".into(), effort: "high".into(), ..Project::default() },
+        Project { name: "lumen-web".into(), folder: at("lumen-web"), pinned: vec![at("lumen-web").join("DESIGN.md")], effort: "medium".into(), mode: "acceptEdits".into(), ..Project::default() },
+        Project { name: "field-notes".into(), folder: at("field-notes"), ..Project::default() },
+    ]
+}
+
 pub fn remotes() -> Vec<crate::remote::Host> {
     use crate::remote::{Host, Remote};
     vec![

@@ -102,6 +102,17 @@ pub struct Config {
     pub usage_rings: String,
     pub rings_shown: String,
     pub dispatch: Option<PathBuf>,
+    pub projects: Vec<Project>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Project {
+    pub name: String,
+    pub folder: PathBuf,
+    pub pinned: Vec<PathBuf>,
+    pub model: String,
+    pub effort: String,
+    pub mode: String,
 }
 
 impl Default for Config {
@@ -158,6 +169,7 @@ impl Default for Config {
             usage_rings: "side".into(),
             rings_shown: String::new(),
             dispatch: None,
+            projects: Vec::new(),
         }
     }
 }
@@ -245,6 +257,12 @@ fn parse(text: &str) -> Config {
         Some(Host { name: text("name")?.chars().filter(|c| !c.is_control()).take(40).collect(), remote: kind, folder: text("folder").filter(|f| crate::remote::valid_folder(f)).unwrap_or("~").into(), password: r.get("password").and_then(Value::as_bool).unwrap_or(false) })
     };
     c.remotes = t.get("remotes").and_then(Value::as_array).into_iter().flatten().filter_map(remote).collect();
+    let project = |p: &Value| {
+        let text = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        let pinned = p.get("pinned").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
+        Some(Project { name: text("name"), folder: PathBuf::from(p.get("folder")?.as_str()?), pinned, model: text("model"), effort: text("effort"), mode: text("mode") })
+    };
+    c.projects = t.get("projects").and_then(Value::as_array).into_iter().flatten().filter_map(project).collect();
     (c.auto_fix, c.auto_merge, c.auto_comments) = (flag("auto_fix", false), flag("auto_merge", false), flag("auto_comments", false));
     c.merge_method = text_of("merge_method").filter(|m| crate::pr::METHODS.iter().any(|x| x.1 == m)).unwrap_or(c.merge_method);
     let colors = t.get("strand_colors").and_then(Value::as_table).into_iter().flatten();
@@ -352,6 +370,18 @@ pub fn render(c: &Config) -> String {
     };
     if !c.remotes.is_empty() {
         t.insert("remotes".into(), Value::Array(c.remotes.iter().map(remote).collect()));
+    }
+    let project = |p: &Project| {
+        let mut row = Table::new();
+        for (k, v) in [("name", &p.name), ("model", &p.model), ("effort", &p.effort), ("mode", &p.mode)] {
+            row.insert(k.into(), Value::String(v.clone()));
+        }
+        row.insert("folder".into(), path(&p.folder));
+        row.insert("pinned".into(), Value::Array(p.pinned.iter().map(path).collect()));
+        Value::Table(row)
+    };
+    if !c.projects.is_empty() {
+        t.insert("projects".into(), Value::Array(c.projects.iter().map(project).collect()));
     }
     t.insert("auto_fix".into(), Value::Boolean(c.auto_fix));
     t.insert("auto_merge".into(), Value::Boolean(c.auto_merge));
@@ -529,6 +559,50 @@ impl Config {
         }
         self.folder = folder;
     }
+
+    /// The bar's folder becomes the project's, and each default it has replaces the bar's.
+    pub fn use_project(&mut self, i: usize) {
+        let Some(p) = self.projects.get(i).cloned() else { return };
+        self.set_folder(Some(p.folder));
+        for (bar, own) in [(&mut self.model, p.model), (&mut self.effort, p.effort), (&mut self.mode, p.mode)] {
+            if !own.is_empty() {
+                *bar = own;
+            }
+        }
+    }
+
+    /// `prompt` after an `@` mention of each file pinned in the project whose folder is `folder`; a slash command goes as it is.
+    pub fn with_pins(&self, folder: &Path, prompt: &str) -> String {
+        let Some(p) = self.projects.iter().find(|p| p.folder == folder).filter(|_| !prompt.is_empty() && !prompt.starts_with('/')) else { return prompt.into() };
+        let at = |f: &PathBuf| {
+            let name = f.strip_prefix(folder).unwrap_or(f).to_string_lossy().replace('\\', "/");
+            if name.contains(char::is_whitespace) { format!("@\"{name}\" ") } else { format!("@{name} ") }
+        };
+        format!("{}{prompt}", p.pinned.iter().map(at).collect::<String>())
+    }
+}
+
+pub fn projects_dir(demo: bool) -> Option<PathBuf> {
+    match () {
+        _ if cfg!(test) => Some(std::env::temp_dir().join(format!("nova-projects-{}", std::process::id()))),
+        _ if demo => dir().map(|d| d.join("demo").join("Nova")),
+        // shortcut: the Documents folder under home, not one OneDrive moved elsewhere; ask the shell for FOLDERID_Documents if someone needs it
+        _ => std::env::home_dir().map(|h| h.join("Documents").join("Nova")),
+    }
+}
+
+/// Makes the folder `name` in `base` for a new project, refusing a name that is empty, has a path separator or is taken.
+pub fn new_project(base: &Path, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
+        return Err("Type a folder name with no slashes or colons".into());
+    }
+    let dir = base.join(name);
+    match std::fs::create_dir_all(base).and_then(|()| std::fs::create_dir(&dir)) {
+        Ok(()) => Ok(dir),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!("{} already exists", dir.display())),
+        Err(e) => Err(format!("Could not make {}: {e}", dir.display())),
+    }
 }
 
 pub fn drafts_path() -> Option<PathBuf> {
@@ -685,6 +759,33 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         assert_eq!((c.key("model"), c.key("allow"), c.key("nope")), ("Ctrl+Shift+M", "Ctrl+Y", ""));
         assert!(parse("[hotkeys]\nbogus = \"Ctrl+B\"").hotkeys.is_empty(), "unknown actions are dropped");
         assert_eq!(parse("window = [1, 2, 3]").window, None, "a short window list is ignored");
+    }
+
+    #[test]
+    fn projects_round_trip_open_with_their_defaults_and_pin_files_on_a_new_chat() {
+        let work = Path::new("Joe's Stuff").join("Taxes 2026");
+        let mut c = Config::default();
+        c.projects = vec![
+            Project { name: "Taxes 2026".into(), folder: work.clone(), pinned: vec![work.join("notes.md"), work.join("receipts").join("march list.txt"), PathBuf::from(r"D:\ref\rates.md")], model: "claude-opus-5-5".into(), effort: String::new(), mode: "plan".into() },
+            Project { name: "api".into(), folder: PathBuf::from(r"C:\work\api"), ..Project::default() },
+        ];
+        assert_eq!(parse(&render(&c)), c);
+        assert!(parse("[[projects]]\nname = \"no folder\"").projects.is_empty(), "a project without a folder is dropped");
+        c.use_project(0);
+        assert_eq!((c.folder.as_ref(), c.model.as_str(), c.effort.as_str(), c.mode.as_str()), (Some(&work), "claude-opus-5-5", "high", "plan"), "an unset default leaves the bar's");
+        assert_eq!(c.with_pins(&work, "sum it up"), "@notes.md @\"receipts/march list.txt\" @D:/ref/rates.md sum it up");
+        assert_eq!(c.with_pins(&work, "/review"), "/review", "a slash command keeps its place");
+        assert_eq!(c.with_pins(Path::new(r"C:\work\api"), "hi"), "hi");
+        assert_eq!(c.with_pins(Path::new(r"C:\elsewhere"), "hi"), "hi");
+        let base = projects_dir(false).unwrap().join("config");
+        _ = std::fs::remove_dir_all(&base);
+        assert_eq!(new_project(&base, " Taxes "), Ok(base.join("Taxes")));
+        assert!(base.join("Taxes").is_dir());
+        assert!(new_project(&base, "Taxes").is_err_and(|e| e.ends_with("already exists")));
+        for bad in ["", "  ", "a/b", r"a\b", "c:", ".."] {
+            assert!(new_project(&base, bad).is_err(), "{bad:?} is refused");
+        }
+        _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

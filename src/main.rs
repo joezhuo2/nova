@@ -1170,14 +1170,14 @@ impl State {
                 return None;
             }
         };
-        let args = c.launch_args(Some(&folder));
+        let (args, sent) = (c.launch_args(Some(&folder)), c.with_pins(&folder, prompt));
         let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(c.effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env() };
-        let (id, uuid) = self.start(&launch, prompt)?;
+        let (id, uuid) = self.start(&launch, &sent)?;
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: launch.folder, model: c.model, mode: c.mode });
         self.store.apply(&id, AgentEvent::Effort(c.effort));
         self.store.apply(&id, AgentEvent::Chrome(c.chrome));
         self.store.apply(&id, AgentEvent::Title(prompt.chars().take(60).collect()));
-        self.said(&id, prompt, uuid);
+        self.said(&id, &sent, uuid);
         Some(id)
     }
 
@@ -1439,6 +1439,18 @@ impl State {
                         c.add_dirs.push(dir);
                         c.save();
                     }
+                }
+                (self.ui.input.down, self.dragging) = (false, false);
+            }
+            Some(Action::AddProject) => {
+                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+                    self.shell.add_project(dir);
+                }
+                (self.ui.input.down, self.dragging) = (false, false);
+            }
+            Some(Action::PinFile(folder)) => {
+                if let Some(file) = rfd::FileDialog::new().set_parent(&*self.window).set_directory(&folder).pick_file() {
+                    self.shell.pin_file(&folder, file);
                 }
                 (self.ui.input.down, self.dragging) = (false, false);
             }
@@ -2124,6 +2136,7 @@ impl ApplicationHandler<UserEvent> for App {
         if self.args.demo {
             shell.repos.demo = Some(agents::demo::repo());
             shell.config.remotes = agents::demo::remotes();
+            shell.config.projects = agents::demo::projects();
             shell.pilot.demo = true;
         } else {
             shell.load_drafts(config::drafts_path());
