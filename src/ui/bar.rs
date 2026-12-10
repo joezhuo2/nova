@@ -4340,7 +4340,7 @@ impl Shell {
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
         ui.text_in(MORE, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
         let tip = match tasks {
-            0 => "More: Claude settings, background tasks, scheduled prompts, cloud sessions, connectors, setup, memory, skills and plugins, usage history, release notes, updates and feedback".to_string(),
+            0 => "More: Claude settings, background tasks, scheduled prompts, cloud sessions, connectors, setup, memory, projects, skills and plugins, usage history, release notes, updates and feedback".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
