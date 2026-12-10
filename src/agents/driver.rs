@@ -187,8 +187,9 @@ impl Driver {
         Ok(id)
     }
 
-    pub fn set_model(&mut self, model: &str) -> io::Result<()> {
-        self.control(json!({"subtype": "set_model", "model": model}))
+    /// Returns the request id: the CLI answers an error and keeps its model when the plan cannot use the new one.
+    pub fn set_model(&mut self, model: &str) -> io::Result<String> {
+        self.ask(json!({"subtype": "set_model", "model": model}))
     }
 
     pub fn set_mode(&mut self, mode: &str) -> io::Result<()> {

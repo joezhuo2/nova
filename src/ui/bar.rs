@@ -40,7 +40,26 @@ fn models() -> &'static Choices {
     *MODEL_LIST.read().unwrap()
 }
 
+static PLAN: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// The signed-in Claude plan, which hides the models it cannot use; true when it changed.
+pub fn set_plan(plan: Option<String>) -> bool {
+    let mut kept = PLAN.write().unwrap();
+    *kept != plan && {
+        *kept = plan;
+        true
+    }
+}
+
+/// `list` without the models the plan cannot use, unless that leaves none.
+fn for_plan(list: Vec<(String, String)>) -> Vec<(String, String)> {
+    let plan = PLAN.read().unwrap().clone();
+    let allowed: Vec<(String, String)> = list.iter().filter(|m| crate::config::plan_allows(plan.as_deref(), &m.1)).cloned().collect();
+    if allowed.is_empty() { list } else { allowed }
+}
+
 pub fn set_models(list: Vec<(String, String)>) {
+    let list = for_plan(list);
     if list.iter().map(|m| (m.0.as_str(), m.1.as_str())).eq(models().iter().copied()) {
         return;
     }
@@ -593,9 +612,11 @@ fn shrink(a: f32, b: f32, over: f32) -> f32 {
 }
 
 pub fn model_label(id: &str) -> String {
+    // a model the plan hides still has its name on an old chat
+    let named = |id: &str| if models().iter().any(|c| c.1 == id) { label(models(), id) } else { label(CLAUDE_MODELS, id) };
     match id.strip_suffix("[1m]") {
-        Some(base) => format!("{} 1M", label(models(), base)),
-        None => label(models(), id),
+        Some(base) => format!("{} 1M", named(base)),
+        None => named(id),
     }
 }
 
@@ -5539,6 +5560,8 @@ impl Shell {
         let shown = name.clone().unwrap_or(crate::accounts::DEFAULT.into());
         self.config.account = name;
         self.config.save();
+        // the account's plan decides which models it can pick
+        self.check_cli();
         (self.notice_ok, self.notice, self.accounts.0) = (true, Some(format!("New agents use {shown}")), f32::MIN);
     }
 

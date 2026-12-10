@@ -47,6 +47,8 @@ pub struct Setup {
     pub version: Option<String>,
     pub signed_in: bool,
     pub account: Option<String>,
+    /// `subscriptionType` from `claude auth status`: pro, max, team…; None for API keys and the like.
+    pub plan: Option<String>,
     pub newest: Option<String>,
     pub job: Option<Job>,
     pub lines: Vec<String>,
@@ -128,10 +130,12 @@ fn on_path() {
 pub fn detect(hub: &Hub, env: &[(String, String)]) {
     on_path();
     let have = crate::agents::slash::cli(&["--version".into()], None, env).ok().and_then(|o| version(&o));
-    let (signed_in, account) = have.as_ref().and_then(|_| crate::agents::slash::auth_status(env)).map(|s| account(&s)).unwrap_or_default();
+    let status = have.as_ref().and_then(|_| crate::agents::slash::auth_status(env));
+    let (signed_in, account) = status.as_ref().map(account).unwrap_or_default();
+    let plan = status.as_ref().filter(|s| s["loggedIn"] == true).and_then(|s| s["subscriptionType"].as_str()).filter(|p| p.len() <= 40 && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).map(str::to_lowercase);
     let newest = crate::update::curl(&["--max-time", "15", NEWEST]).and_then(|b| version(&String::from_utf8_lossy(&b)));
     let mut s = lock(hub);
-    (s.version, s.signed_in, s.account, s.newest, s.checked, s.checking) = (have, signed_in, account, newest.or(s.newest.take()), true, false);
+    (s.version, s.signed_in, s.account, s.plan, s.newest, s.checked, s.checking) = (have, signed_in, account, plan, newest.or(s.newest.take()), true, false);
 }
 
 pub fn check(hub: &Hub, env: Vec<(String, String)>) {

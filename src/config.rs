@@ -48,6 +48,12 @@ pub const HOTKEYS: [(&str, &str, &str); 37] = [
 ];
 
 pub const CLAUDE_MODELS: [(&str, &str); 4] = [("Fable 5.2", "claude-fable-5-2"), ("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Haiku 5.5", "claude-haiku-5-5")];
+
+/// Whether a Claude plan (`subscriptionType`) can pick `model`: Fable is not on Pro, and an unknown plan allows everything.
+pub fn plan_allows(plan: Option<&str>, model: &str) -> bool {
+    !(plan == Some("pro") && model.starts_with("claude-fable"))
+}
+
 pub const FRAME_RATES: [(&str, &str); 6] = [("15 fps", "15"), ("30 fps", "30"), ("60 fps", "60"), ("120 fps", "120"), ("240 fps", "240"), ("Adaptive", "adaptive")];
 
 #[derive(Debug, Clone, PartialEq)]

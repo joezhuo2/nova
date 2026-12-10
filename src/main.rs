@@ -486,6 +486,22 @@ impl State {
         self.restart_idle();
     }
 
+    /// Once `claude auth status` names the plan, the model lists drop what it cannot use, and so does a default set to one of those.
+    fn follow_plan(&mut self) {
+        let plan = setup::lock(&self.shell.setup).plan.clone();
+        if !ui::bar::set_plan(plan.clone()) {
+            return;
+        }
+        let c = &mut self.shell.config;
+        ui::bar::set_models(c.model_choices());
+        if !config::plan_allows(plan.as_deref(), &c.model) {
+            if let Some((_, id)) = c.model_choices().into_iter().find(|m| config::plan_allows(plan.as_deref(), &m.1)) {
+                c.model = id;
+                c.save();
+            }
+        }
+    }
+
     fn restart_idle(&mut self) {
         let store = &self.store;
         let ready: Vec<&String> = self.restarts.iter().filter(|id| store.get(id).is_some_and(|a| !a.busy() && a.tasks.is_empty())).collect();
@@ -615,6 +631,7 @@ impl State {
         }
         self.run_schedules(true);
         self.restart_idle();
+        self.follow_plan();
         for a in self.store.agents.iter_mut().filter(|a| a.dirs.is_empty()) {
             if let Some(d) = self.dirs.get(&a.id) {
                 a.dirs.clone_from(d);
@@ -1127,9 +1144,17 @@ impl State {
         if what == Pick::Model && self.store.get(id).is_some_and(|a| of(&a.model) != of(value)) {
             return (self.shell.notice_ok, self.shell.notice) = (false, Some("A chat keeps its provider: start a new chat to use that model".into()));
         }
+        let before = self.store.get(id).map(|a| a.model.clone()).unwrap_or_default();
         let Some(driver) = self.drivers.iter_mut().find(|d| d.id == id) else { return };
         let (sent, event) = match what {
-            Pick::Model => (driver.set_model(value), AgentEvent::Model(value.into())),
+            Pick::Model => {
+                let sent = driver.set_model(value);
+                // ACP chats never answer it; the CLI answers, with an error when the plan cannot use that model
+                if let Some(request) = sent.as_ref().ok().filter(|_| of(value).is_none()) {
+                    self.asked.insert((id.into(), request.clone()), (id.into(), "set_model".into(), before));
+                }
+                (sent.map(drop), AgentEvent::Model(value.into()))
+            }
             Pick::Effort => (driver.set_effort(value), AgentEvent::Effort(value.into())),
             Pick::Mode => (driver.set_mode(value), AgentEvent::Mode(value.into())),
             Pick::Folder => return,
@@ -1285,6 +1310,16 @@ impl State {
                         if reply["subtype"] != "error" {
                             url.clone().map(Ui::copy);
                             self.store.apply(&agent, AgentEvent::Remote(url));
+                        }
+                    }
+                    Some((agent, name, before)) if name == "set_model" => {
+                        if reply["subtype"] == "error" {
+                            let kept = reply["model"].as_str().filter(|m| !m.is_empty()).map_or(before, String::from);
+                            if !kept.is_empty() {
+                                self.store.apply(&agent, AgentEvent::Model(kept));
+                            }
+                            let why = reply["error"].as_str().map_or("no reason given", |e| e.strip_prefix("API error: ").unwrap_or(e).trim_start_matches(|c: char| c.is_ascii_digit()).trim_start());
+                            (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("Could not change the model: {why}")));
                         }
                     }
                     Some((agent, name, before)) if name == "dirs" => {

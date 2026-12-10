@@ -53,7 +53,7 @@ fn input(driver: &mut Driver, store: &mut Store, text: &str) -> io::Result<()> {
         store.apply(&driver.id, AgentEvent::Permission(None));
         Ok(())
     } else if let Some(model) = text.strip_prefix("/model ") {
-        driver.set_model(model)
+        driver.set_model(model).map(drop)
     } else if let Some(mode) = text.strip_prefix("/mode ") {
         driver.set_mode(mode)
     } else if text.is_empty() {
