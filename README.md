@@ -581,8 +581,9 @@ What is different there:
 
 - The bottom bar shows usage as two rings, the 5-hour window inside and the
   week outside. Each turns yellow past 60%, pale orange past 75% and red past
-  90%. Rest the pointer on them for every limit with its time to reset, Fable
-  usage and credits; a click keeps that panel open.
+  90%. Rest the pointer on a provider's rings for its limits with their time to
+  reset, Fable usage and credits; a click keeps that panel open, and a click on
+  another provider's rings switches it to theirs.
   Past 60% the higher of the two percentages shows beside the rings, one number
   for each provider's set; Settings > General > **Usage numbers on the bar**
   turns it off, and **Provider letters on the bar** hides the C and K marks
@@ -596,7 +597,7 @@ What is different there:
   Qwen, Antigravity and Grok give Nova no usage limits, so they get no rings. Settings > Providers >
   **Usage rings on the bar** picks side by side (the default) or one set at a
   time, where a click shows the next provider and `Shift`+click opens the
-  details of every provider.
+  details of the one shown.
 - **Usage history**, in the bar's `☰` menu and opened by `/stats`, charts
   the tokens of every Claude Code session on this computer: per day for the
   last 7 or 30 days, or all time per week or month, stacked by model. Below

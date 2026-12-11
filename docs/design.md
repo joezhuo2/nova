@@ -55,7 +55,7 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 `[sessions] (rings) 62% | [folder] halo | Fable 5.2 | High | Auto | [gear] [more] [bell] 3`
 
 - Sessions: opens the session list, a card with every session, the ones that ask for a permission or failed on top.
-- Usage: one set of rings per provider that is on; Claude's are its 5h and 7d windows. A ring with no data yet is an empty track. Past 60% the higher percentage is written beside the rings; the other providers' rings carry a letter (C, O, K). Hovering shows each percentage and its time to reset. Settings > General can turn the numbers and the letters off.
+- Usage: one set of rings per provider that is on; Claude's are its 5h and 7d windows. A ring with no data yet is an empty track. Past 60% the higher percentage is written beside the rings; the other providers' rings carry a letter (C, O, K). Hovering a provider's rings shows its percentages and their time to reset; a click pins that card. Settings > General can turn the numbers and the letters off.
 - Folder: monochrome icon and folder name, or `none`. Click opens the native folder picker and a recent-folders list. With no folder, new agents run in a per-agent scratch directory under Nova's data folder.
 - Model: click opens a list of the models that are on, with a tick on the current one.
 - Effort: click opens a list of the levels the CLI accepts.

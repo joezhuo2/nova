@@ -373,6 +373,7 @@ pub struct Shell {
     pub dictation: Option<(usize, crate::voice::Dictation)>,
     notice_at: (String, f32),
     usage_open: bool,
+    usage_at: &'static str,
     usage_card: Option<(Rect, String, Vec2, f32)>,
     usage_quiet: bool,
     bar_w: [Glide; 5],
@@ -1165,6 +1166,7 @@ impl Shell {
             dictation: None,
             notice_at: (String::new(), 0.0),
             usage_open: false,
+            usage_at: "claude",
             usage_card: None,
             usage_quiet: false,
             bar_w: Default::default(),
@@ -4285,13 +4287,16 @@ impl Shell {
         }
     }
 
-    fn ring_click(&mut self, next: Option<&str>, shift: bool) {
+    fn ring_click(&mut self, id: &'static str, next: Option<&str>, shift: bool) {
         match next.filter(|_| !shift) {
             Some(id) => {
                 self.config.rings_shown = if id == "claude" { String::new() } else { id.into() };
                 self.config.save();
             }
-            None => self.usage_open ^= true,
+            None => {
+                self.usage_open = !(self.usage_open && self.usage_at == id);
+                self.usage_at = id;
+            }
         }
     }
 
@@ -4312,6 +4317,9 @@ impl Shell {
         let shown = sets.iter().position(|s| s.0 == self.config.rings_shown).unwrap_or(0);
         let drawn = if cycle { &sets[shown..=shown] } else { &sets[..] };
         let next = cycle.then(|| next_ring(&sets, shown));
+        if !drawn.iter().any(|s| s.0 == self.usage_at) {
+            self.usage_at = drawn[0].0;
+        }
         let folder = target.map(|a| Some(a.folder.clone())).unwrap_or(self.config.folder.clone());
         let folder = folder.as_deref().and_then(crate::config::folder_name);
         let current = |what: Pick| {
@@ -4426,12 +4434,16 @@ impl Shell {
         ui.hint(list, &tip);
         ui.describe("sessions", Role::Button, tip, list);
         let rings = Rect { x: list.x + gear_w + gap, w: drawn.len() as f32 * (gear_w + gap) - gap + marks.iter().sum::<f32>() + numbers.iter().flatten().map(|n| n.2).sum::<f32>(), ..list };
-        let mut x = rings.x;
+        let (mut x, mut spots) = (rings.x, Vec::new());
         for (k, (set, mark)) in drawn.iter().zip(&marks).enumerate() {
             let at = Rect { x, w: gear_w + mark + numbers[k].as_ref().map_or(0.0, |n| n.2), ..rings };
-            if ui.button(at) {
-                self.ring_click(next, ui.input.mods.shift_key());
+            if ui.hovered(at) && !self.usage_open {
+                self.usage_at = set.0;
             }
+            if ui.button(at) {
+                self.ring_click(set.0, next, ui.input.mods.shift_key());
+            }
+            spots.push(at.x);
             usage_rings(ui, set, (k == 0, *mark, cycle), numbers[k].as_ref(), at);
             x += at.w + gap;
         }
@@ -4515,12 +4527,13 @@ impl Shell {
         let showing = self.usage_open || rested;
         let open = ui.transition("usage", showing, if showing { BASE } else { FAST });
         if open > 0.0 {
-            let (text, pad) = (sets.iter().map(|s| s.3.as_str()).chain(cycle.then_some(CYCLE_TIP)).collect::<Vec<_>>().join("\n"), ui.px(12.0));
+            let own = drawn.iter().position(|s| s.0 == self.usage_at).unwrap_or(0);
+            let (text, pad) = ([drawn[own].3.as_str()].into_iter().chain(cycle.then_some(CYCLE_TIP)).collect::<Vec<_>>().join("\n"), ui.px(12.0));
             let extent = ui.columns(&text, None, size, None);
             let (w, full) = (extent.x + pad * 2.0, extent.y + pad * 2.0);
             let h = (full * bezier(EASE, open)).round();
             let top = rings.y - ui.px(8.0) - full;
-            let r = Rect::new(rings.x.min(ui.size.x - w - pad), top + full - h, w, h);
+            let r = Rect::new(spots[own].min(ui.size.x - w - pad), top + full - h, w, h);
             if h >= 2.0 {
                 self.usage_card = Some((r, text.clone(), Vec2::new(r.x + pad, top + pad), open));
             }
@@ -4536,7 +4549,10 @@ impl Shell {
         let keyed = self.bar_keys(ui, &[list, rings, segs[0], segs[1], segs[2], segs[3], gear, at, pill], target);
         match keyed {
             Some(0) => self.sessions.toggle(ui),
-            Some(1) => self.ring_click(next, ui.input.mods.shift_key()),
+            Some(1) => {
+                let after = drawn.iter().position(|s| s.0 == self.usage_at).filter(|_| self.usage_open).map_or(0, |k| k + 1);
+                self.ring_click(drawn.get(after).map_or(self.usage_at, |s| s.0), next, ui.input.mods.shift_key());
+            }
             Some(6) => self.toggle_settings(ui),
             _ => {}
         }
@@ -7803,10 +7819,77 @@ mod tests {
         assert_eq!((keys(&ui).len(), shown(&ui).as_str(), shell.config.rings_shown.as_str(), shell.usage_open), (1, "Kiro,", "kiro", false));
         press(&mut ui, &mut shell, "usage:rings", true);
         assert!(shell.usage_open, "Shift+click still opens the details");
-        assert!(ui.access.iter().any(|a| a.key == "usage-details" && a.label.contains("Claude") && a.label.contains("Kiro, Credits 30%")), "the details list every provider");
+        assert!(ui.access.iter().any(|a| a.key == "usage-details" && !a.label.contains("Claude") && a.label.contains("Kiro, Credits 30%")), "the details are the shown provider's");
         shell.usage_open = false;
         press(&mut ui, &mut shell, "usage:rings", false);
         assert_eq!((shown(&ui).as_str(), shell.config.rings_shown.as_str()), ("Claude,", ""), "wraps back to Claude");
+    }
+
+    #[test]
+    fn each_providers_rings_open_its_own_details_over_it() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { providers: vec!["codex".into(), "kiro".into()], ..Config::default() });
+        let mut store = Store::default();
+        store.limits.insert("kiro".into(), vec![("Credits".into(), Window { used: 0.3, resets_at: 0 })]);
+        let mut go = |shell: &mut Shell, key: Option<&str>, pressed: bool, keys: Vec<Key>| {
+            let at = key.and_then(|k| ui.access.iter().find(|a| a.key == k)).map(|a| a.rect);
+            (ui.input.cursor, ui.input.pressed) = (at.map(|r| Vec2::new(r.x + 4.0, r.y + 4.0)), pressed);
+            frame_with(&mut ui, shell, keys, &store, true);
+            ui.input.pressed = false;
+            (0..60).for_each(|_| drop(frame_with(&mut ui, shell, Vec::new(), &store, true)));
+            let card = ui.access.iter().find(|a| a.key == "usage-details").map(|a| (a.label.clone(), a.rect.x));
+            (card, at.map(|r| r.x))
+        };
+        go(&mut shell, None, false, Vec::new());
+        let (card, x) = go(&mut shell, Some("usage:rings:kiro"), false, Vec::new());
+        assert_eq!(card, x.map(|x| ("Kiro, Credits 30%".to_string(), x)), "resting on Kiro's rings");
+        let (card, _) = go(&mut shell, Some("usage:rings"), false, Vec::new());
+        assert!(card.is_some_and(|c| c.0.starts_with("Claude,") && !c.0.contains("Kiro")), "moving to Claude's shows Claude's");
+        assert!(go(&mut shell, None, false, Vec::new()).0.is_none());
+        let mut click = |shell: &mut Shell, key: &str| {
+            go(shell, Some(key), true, Vec::new());
+            go(shell, None, false, Vec::new()).0.map(|c| c.0.split(',').next().unwrap_or_default().to_string())
+        };
+        assert_eq!(click(&mut shell, "usage:rings:kiro").as_deref(), Some("Kiro"), "a click keeps it open");
+        assert_eq!(click(&mut shell, "usage:rings").as_deref(), Some("Claude"), "another provider's rings take it over");
+        assert_eq!(click(&mut shell, "usage:rings"), None, "and the same ones close it");
+        shell.focus = Some(1);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let card = go(&mut shell, None, false, vec![Key::Named(NamedKey::Enter)]).0;
+            seen.push(card.map(|c| c.0.split(',').next().unwrap_or_default().to_string()).unwrap_or_default());
+        }
+        assert_eq!(seen, ["Claude", "Codex", "Kiro", ""], "Enter on the rings walks through the providers");
+    }
+
+    #[test]
+    fn a_short_chat_keeps_the_size_it_was_dragged_to() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Text(Message { user: true, text: "hi".into(), ..Default::default() }));
+        shell.open_aimed(&mut ui, "a".into());
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+1".into())], &store, true)));
+        let mut drag = |at: Vec2, pressed: bool, down: bool, frames: usize| {
+            (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(at), pressed, down);
+            frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+            ui.input.pressed = false;
+            (1..frames).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+            shell.top().rect
+        };
+        let was = drag(Vec2::ZERO, false, false, 60);
+        let side = Vec2::new(was.x + was.w - 2.0, was.y + was.h * 0.5);
+        drag(side, true, true, 1);
+        assert_eq!(drag(side + Vec2::new(60.0, 0.0), false, true, 30).h, was.h, "a wider card is no taller");
+        let wide = drag(Vec2::ZERO, false, false, 60);
+        assert_eq!((wide.w, wide.h), (was.w + 60.0, was.h));
+        let edge = Vec2::new(wide.x + wide.w * 0.5, wide.y + wide.h - 2.0);
+        assert_eq!(drag(edge, true, true, 2).h, wide.h, "taking hold of the edge moves nothing");
+        for dy in [40.0, 90.0] {
+            assert_eq!(drag(edge + Vec2::new(0.0, dy), false, true, 2).h, wide.h + dy, "the edge follows the pointer");
+        }
+        assert_eq!(drag(Vec2::ZERO, false, false, 60).h, wide.h + 90.0, "letting go keeps the height");
     }
 
     #[test]
