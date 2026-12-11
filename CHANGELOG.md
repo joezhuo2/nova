@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.17] - 2026-12-11
+
+- The Diff tab shows a Jupyter notebook cell by cell: changed, added and removed cells, each with a line diff of its source, instead of raw JSON cut off with "…". Outputs are left out. A notebook that cannot be read as cells keeps the JSON diff, with long lines wrapped.
+- Cards over the nucleus and strands look calmer: the blurred glass behind them is dimmer and turns grey where the scene is bright, so rows no longer sit on orange and red blobs.
+
 ## [0.3.16] - 2026-12-11
 
 - Scene labels go first to the agents that need permission, failed or wait for you, then to working ones. When labels are left out for lack of room, the folder label shows how many as `+N`.
