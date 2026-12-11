@@ -431,7 +431,7 @@ fn stat_parts(a: &Agent, [pct, tokens, steps, added, removed]: [f64; 5], full: b
     if calls {
         parts.push((format!("{REPAIR}{steps:.0}"), DIM));
     }
-    parts.extend(ci.map(ci_label));
+    parts.extend(ci.map(|c| ci_label(c, a.pending_permission.is_some())));
     if full {
         parts.extend(Some(model_label(&a.model)).filter(|m| !m.is_empty()).map(|m| (m, DIM)));
         parts.extend(a.effort.iter().map(|e| (effort_label(e), DIM)));
@@ -440,13 +440,14 @@ fn stat_parts(a: &Agent, [pct, tokens, steps, added, removed]: [f64; 5], full: b
     parts
 }
 
-pub fn ci_label(ci: crate::agents::git::Ci) -> Part {
+pub fn ci_label(ci: crate::agents::git::Ci, asking: bool) -> Part {
     use crate::agents::git::Ci;
-    match ci {
-        Ci::Passing => ("passing CI".into(), super::ADDED),
-        Ci::Failing => ("failing CI".into(), RED),
-        Ci::Pending => ("CI running".into(), AMBER),
-    }
+    let (text, tone) = match ci {
+        Ci::Passing => ("passing CI", DIM),
+        Ci::Failing => ("failing CI", TEXT),
+        Ci::Pending => ("CI running", DIM),
+    };
+    (text.into(), if asking { DIM } else { tone })
 }
 
 pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>) -> f32 {
@@ -1587,6 +1588,8 @@ mod tests {
         assert_eq!(parts(true, true, 15, None), "0% ctx 0 15s ago 0 Opus 5.5 +3 −1");
         assert_eq!(parts(false, true, 200, None), "0% ctx 0 3m ago 0 +3 −1");
         assert_eq!(parts(false, false, 7300, Some(crate::agents::git::Ci::Passing)), "0% ctx 0 2h ago passing CI +3 −1");
+        assert_ne!(ci_label(crate::agents::git::Ci::Failing, true).1, ci_label(crate::agents::git::Ci::Failing, false).1);
+        assert_ne!(ci_label(crate::agents::git::Ci::Failing, false).1, RED);
         assert_eq!([0, 999, 1000, 395_400, 999_600, 3_540_000, 55_200_000, 1_240_000_000].map(compact), ["0", "999", "1K", "395K", "1M", "3.5M", "55M", "1.2B"]);
         let mut counting = ui_at(Vec2::ZERO, false);
         counting.dt = 0.5;
