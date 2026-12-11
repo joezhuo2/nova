@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.20] - 2026-12-11
+
+- A chat card is only as tall as its messages need, up to its usual size, and grows as messages arrive. In a short window the stats row moves into the card's header.
+- A failed chat shows a strip with the cause, a Retry last message button and Show log, which shows the session's transcript file.
+- The stats row uses plain clock and wrench icons instead of colour emoji, and the time reads like "6s ago".
+- "failing CI" is no longer red in the stats row, and it dims while a permission is waiting.
+- A chat waiting on a permission says so in its message box instead of offering to resume the session.
+- The hover card leaves out context, tokens and time until something has reported them, instead of showing zeros.
+- The chat card's title no longer starts with a model-coloured dot, which read as a status light.
+- Fixed: a status line command that exits without reading its input always shows its output on macOS and Linux.
+
 ## [0.3.19] - 2026-12-11
 
 - Needs you: a bell with a count at the right end of the bar shows how many agents wait on you, for a permission, a question, a plan or a reply. Hovering lists them, and a click or `Alt+U` opens each in turn, permissions first. It hides at 0.
