@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.15] - 2026-12-11
+
+- `Tab` and `Shift+Tab` move keyboard focus between controls, as they do elsewhere on Windows. Folding a card moved to `Alt+Z`, and stepping through the agents in the scene to `Alt+N` and `Alt+Shift+N`. All three can be changed in Settings > Hotkeys, and a key you already set keeps its action. In the message box `Tab` still takes a suggestion or a completion.
+- Pasting with nothing open starts a new chat with the pasted text or image, like typing does.
+- Sessions that need permission or failed stay at the top of the session list under every sort.
+- Fixed: Enter pressed right after typing could send the message without its last characters.
+- Fixed: the usage details opened behind an open card or the session list.
+- Fixed: Settings read the accounts folder every 2 seconds, and renaming or rewinding a session read its transcript before the window could draw again. Both now happen in the background, and accounts are read again when a card opens and when you come back to Nova.
+
 ## [0.3.14] - 2026-12-10
 
 - Fixed: picking a model for a running chat that its plan cannot use, such as Fable without usage credits, showed the new model on the card, then went back to the old one when the chat next replied. Claude Code had refused the change and Nova did not read its answer. The card now keeps the model the chat really uses, and a notice gives Claude Code's reason.
