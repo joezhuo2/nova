@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.19] - 2026-12-11
+
+- Needs you: a bell with a count at the right end of the bar shows how many agents wait on you, for a permission, a question, a plan or a reply. Hovering lists them, and a click or `Alt+U` opens each in turn, permissions first. It hides at 0.
+- The usage rings show the higher of their percentages beside them once it passes 60%. Settings > General has a switch for these numbers and one for the provider letters next to the extra ring sets.
+- The More menu is grouped with separators, and "Claude settings" is now called "Claude Code settings".
+- The More button shows the number of running background tasks on a badge, instead of only turning blue.
+- The folder, model, effort and mode menus mark the current choice with a checkmark.
+- The session list button shows a sidebar icon and the More button a hamburger.
+
 ## [0.3.18] - 2026-12-11
 
 - Every provider that is switched on gets its usage rings on the bar, empty until it reports, in side-by-side and in click-to-cycle mode.
