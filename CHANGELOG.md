@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.18] - 2026-12-11
+
+- Every provider that is switched on gets its usage rings on the bar, empty until it reports, in side-by-side and in click-to-cycle mode.
+- Fixed: Kiro's usage ring stayed empty. Kiro 3.10 no longer answers the usage question inside a chat, so Nova asks a short-lived second Kiro process.
+- Fixed: a Kiro chat showed 0% context and 0 tokens. Nova reads the context share Kiro reports; Kiro reports no token counts, so the token figure is worked out from that share.
+- Fixed: a Kiro sub-agent's work was merged into its parent chat. It now gets a strand of its own.
+
 ## [0.3.17] - 2026-12-11
 
 - The Diff tab shows a Jupyter notebook cell by cell: changed, added and removed cells, each with a line diff of its source, instead of raw JSON cut off with "…". Outputs are left out. A notebook that cannot be read as cells keeps the JSON diff, with long lines wrapped.
