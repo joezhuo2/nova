@@ -136,6 +136,7 @@ pub fn listed<'a>(store: &'a Store, query: &str, sort: usize, now: SystemTime) -
         "Folder" => list.sort_by_key(|a| (folder(a).to_lowercase(), recent(a))),
         _ => list.sort_by_key(|a| recent(a)),
     }
+    list.sort_by_key(|a| !matches!(a.status, Status::NeedsPermission | Status::Error));
     list
 }
 
@@ -684,8 +685,14 @@ mod tests {
         assert_eq!(ids("", 1)[0], "b", "a permission request comes first");
         assert_eq!(ids("NOVA", 0).len(), 2, "search matches the folder, any case");
         assert_eq!(ids("opus", 0).len(), 3, "and the model");
-        assert_eq!(ids("", 3), ["a", "c", "b"]);
+        assert_eq!(ids("", 3), ["b", "a", "c"], "by folder, with the permission request still first");
         assert_eq!(ids("", 0).last(), Some(&"c"), "live sessions come before ended ones");
+        assert_eq!(ids("", 0)[0], "b", "a permission request comes first under Recent too");
+        store.apply("c", AgentEvent::Status(Status::Error));
+        for sort in 0..SORTS.len() {
+            let top: Vec<_> = listed(&store, "", sort, SystemTime::now()).into_iter().take(2).map(|a| a.id.as_str()).collect();
+            assert!(top.contains(&"b") && top.contains(&"c"), "permission and error rows lead under {}", SORTS[sort]);
+        }
     }
 
     fn family() -> Store {
