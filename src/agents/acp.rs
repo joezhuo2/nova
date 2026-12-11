@@ -29,6 +29,7 @@ pub const PROVIDERS: [Provider; 8] = [
 ];
 
 static SESSIONS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+static WINDOWS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
 pub enum Msg {
     Nova(Value),
@@ -88,7 +89,12 @@ fn listed(out: &str) -> Vec<String> {
 
 pub fn models(p: &Provider) -> Vec<String> {
     let out = find(p.cmd).filter(|_| !p.list.is_empty()).and_then(|exe| hidden(Command::new(exe).args(p.list).stdin(Stdio::null()).stderr(Stdio::null())).output().ok());
-    let mut ids = out.map(|o| listed(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
+    let out = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    if let Ok(v) = serde_json::from_str::<Value>(&out) {
+        let found = v["models"].as_array().into_iter().flatten().filter_map(|m| Some((format!("{}:{}", p.id, m["model_id"].as_str()?), m["context_window_tokens"].as_u64()?)));
+        WINDOWS.lock().unwrap().get_or_insert_default().extend(found);
+    }
+    let mut ids = listed(&out);
     if ids.is_empty() {
         ids.push(String::new());
     }
@@ -120,6 +126,28 @@ pub fn signed_in(p: &Provider, home: &Path) -> bool {
         "kiro" => find(p.cmd).and_then(|exe| hidden(Command::new(exe).arg("whoami").stdin(Stdio::null()).stderr(Stdio::null())).output().ok()).is_some_and(|o| o.status.success() && o.stdout.starts_with(b"Logged in")),
         _ => false,
     }
+}
+
+fn kiro_usage(exe: &Path) -> Option<Value> {
+    let dir = std::env::temp_dir();
+    let mut child = hidden(Command::new(exe).args(["acp", "--agent-engine", "v2"]).current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).spawn().ok()?;
+    let (mut input, out) = (child.stdin.take()?, child.stdout.take()?);
+    let mut heard = BufReader::new(out).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok());
+    let mut ask = |id: u64, method: &str, params: Value| {
+        writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).ok()?;
+        heard.find(|v| v["id"] == id)
+    };
+    let said = ask(1, "initialize", json!({"protocolVersion": 1, "clientCapabilities": {}})).and_then(|_| {
+        let sid = text(&ask(2, "session/new", json!({"cwd": &dir, "mcpServers": []}))?["result"]["sessionId"]);
+        Some((ask(3, "_kiro.dev/commands/execute", json!({"sessionId": sid, "command": {"command": "usage", "args": {}}})), sid))
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    let (said, sid) = said?;
+    if !sid.is_empty() {
+        let _ = hidden(Command::new(exe).args(["chat", "--delete-session", &sid, "--session-source", "v2"]).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).status();
+    }
+    Some(said?["result"].clone())
 }
 
 fn tool_name(kind: &str) -> &'static str {
@@ -174,6 +202,9 @@ struct Session<F, W> {
     prompt_rpc: Value,
     turn_id: String,
     thoughts: bool,
+    subtasks: HashMap<String, String>,
+    under: Option<String>,
+    back: Option<Sender<Msg>>,
 }
 
 fn text(v: &Value) -> String {
@@ -213,6 +244,9 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             prompt_rpc: Value::Null,
             turn_id: String::new(),
             thoughts: true,
+            subtasks: HashMap::new(),
+            under: None,
+            back: None,
         }
     }
 
@@ -316,8 +350,17 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         self.write(json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params}));
     }
 
-    fn line(&self, v: Value) {
+    fn line(&self, mut v: Value) {
+        if let Some(t) = &self.under {
+            v["parent_tool_use_id"] = t.as_str().into();
+        }
         (self.emit)(&self.id, Some(v));
+    }
+
+    fn context(&mut self, pct: Option<f64>) {
+        let Some(pct) = pct.filter(|p| p.is_finite() && *p >= 0.0) else { return };
+        self.size = WINDOWS.lock().unwrap().get_or_insert_default().get(&self.shown()).copied().unwrap_or(1_000_000);
+        self.used = (pct / 100.0 * self.size as f64).round() as u64;
     }
 
     fn say(&self, words: String) {
@@ -444,6 +487,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             }
             ("prompt", _) => {
                 self.flush();
+                self.under = None;
                 if let Some(e) = error {
                     self.say(format!("**{} stopped:** {e}", self.p.name));
                 }
@@ -469,7 +513,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         let id = text(&u["toolCallId"]);
         let t = self.tools.entry(id.clone()).or_insert(Tool { name: "Tool", title: String::new(), input: json!({}), said: false });
         if let Some(kind) = u["kind"].as_str() {
-            t.name = tool_name(kind);
+            t.name = if u["_meta"]["kiro"]["kind"] == "agent-subtask" { "Agent" } else { tool_name(kind) };
         }
         if let Some(title) = u["title"].as_str() {
             t.title = title.into();
@@ -506,16 +550,31 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         let mut out: Vec<&str> = parts.iter().filter_map(|c| c["content"]["text"].as_str()).collect();
         if out.is_empty() {
             // Grok puts a tool's output only in rawOutput
-            out.extend(u["rawOutput"]["Content"]["content"].as_str().or(u["rawOutput"]["output"].as_str()));
+            out.extend(u["rawOutput"]["Content"]["content"].as_str().or(u["rawOutput"]["output"].as_str()).or(u["rawOutput"].as_str()));
         }
         let mut line = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": out.join("\n"), "is_error": status == "failed"}]}});
         if let Some(d) = parts.iter().find(|c| c["type"] == "diff") {
             line["toolUseResult"] = json!({"filePath": d["path"], "oldText": d["oldText"].as_str().unwrap_or_default(), "newText": d["newText"]});
         }
+        if name == "Agent" && status == "completed" {
+            line["toolUseResult"] = json!({"status": "completed", "agentId": id, "canContinueAgent": false});
+        }
         self.line(line);
     }
 
     fn update(&mut self, u: &Value) {
+        let kiro = &u["_meta"]["kiro"];
+        let task = kiro["agentSubtaskId"].as_str().unwrap_or_default();
+        let owner = if kiro["kind"] == "agent-subtask" {
+            self.subtasks.insert(task.into(), text(&u["toolCallId"]));
+            None
+        } else {
+            self.subtasks.get(task).cloned()
+        };
+        if owner != self.under {
+            self.flush();
+            self.under = owner;
+        }
         match u["sessionUpdate"].as_str().unwrap_or_default() {
             "agent_message_chunk" => {
                 if let Some(more) = u["content"]["text"].as_str() {
@@ -535,6 +594,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 self.line(json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "", "name": "TodoWrite", "input": {"todos": todos}}]}}));
             }
             "session_info_update" if u["title"].is_string() => self.line(json!({"type": "ai-title", "aiTitle": u["title"]})),
+            "session_info_update" if self.under.is_none() => self.context(kiro["contextUsage"]["usagePercentage"].as_f64()),
             "usage_update" => (self.used, self.size) = (u["used"].as_u64().unwrap_or(self.used), u["size"].as_u64().unwrap_or(self.size)),
             _ => {}
         }
@@ -580,6 +640,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
     fn heard(&mut self, v: &Value) {
         match (v["method"].as_str(), v.get("id")) {
             (Some("session/update"), _) if self.ready => self.update(&v["params"]["update"]),
+            (Some("_kiro.dev/metadata"), None) => self.context(v["params"]["contextUsagePercentage"].as_f64()),
             (Some("session/request_permission"), Some(rpc)) => self.ask(rpc.clone(), &v["params"]),
             (Some(_), Some(rpc)) => self.write(json!({"jsonrpc": "2.0", "id": rpc, "error": {"code": -32601, "message": "Nova does not offer this"}})),
             (None, Some(rpc)) => {
@@ -619,7 +680,14 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             ("control_request", "set_permission_mode") => self.set_mode(r["mode"].as_str().unwrap_or_default()),
             ("control_request", "get_usage") if self.ready => match self.p.id {
                 "codex" => self.call("limits", "account/rateLimits/read", json!({"excludeResetCreditDetails": true})),
-                "kiro" => self.call("limits", "_kiro.dev/commands/execute", json!({"sessionId": self.sid, "command": {"command": "usage", "args": {}}})),
+                "kiro" => {
+                    self.next += 1;
+                    self.waiting.insert(self.next, "limits");
+                    if let (Some(back), Some(exe)) = (self.back.clone(), find(self.p.cmd)) {
+                        let id = self.next;
+                        std::thread::spawn(move || back.send(Msg::Agent(json!({"id": id, "result": kiro_usage(&exe)}))));
+                    }
+                }
                 _ => {}
             },
             ("control_request", "initialize" | "get_usage" | "apply_flag_settings") => {}
@@ -648,7 +716,7 @@ pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, though
     });
     let resume = resume.and_then(|from| SESSIONS.lock().unwrap().get_or_insert_default().get(from).cloned());
     let mut s = Session::new(p, id, out, emit, folder, model, mode, resume);
-    s.thoughts = thoughts;
+    (s.thoughts, s.back) = (thoughts, Some(tx.clone()));
     std::thread::spawn(move || {
         s.start();
         for msg in rx {
@@ -717,6 +785,38 @@ mod tests {
         let said: Vec<(&str, bool)> = a.messages.iter().map(|m| (m.text.as_str(), m.thinking)).collect();
         assert_eq!(said, [("hm", true), ("done", false)]);
         assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Bash", "echo pong")]);
+    }
+
+    #[test]
+    fn a_kiro_v3_turn_gives_its_context_share_and_its_sub_agent_a_strand_of_its_own() {
+        let lines = Mutex::new(Vec::new());
+        let emit = |_: &str, line: Option<Value>| lines.lock().unwrap().extend(line);
+        let mut s = Session::new(provider("kiro:").unwrap().0, "chat", Vec::new(), emit, Path::new("C:/work"), "claude-haiku-5.5", "manual", None);
+        let heard = |s: &mut Session<_, Vec<u8>>, line: &str| s.agent(&serde_json::from_str(line).unwrap());
+        let sub = r#""_meta":{"kiro":{"agentSubtaskId":"77ee","replay":true}}"#;
+        s.start();
+        s.nova(&json!({"type": "user", "message": {"content": "hi"}}));
+        heard(&mut s, r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess_6d3e","configOptions":[{"type":"select","id":"mode","category":"mode","currentValue":"vibe","options":[{"value":"vibe"},{"value":"plan"}]},{"type":"select","id":"model","category":"model","currentValue":"auto","options":[{"value":"auto"},{"value":"claude-haiku-5.5"}]}]}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess_6d3e","update":{"sessionUpdate":"session_info_update","_meta":{"kiro":{"contextUsage":{"usagePercentage":0.7166},"kind":"context_usage","usagePercentage":0.7166}}}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess_6d3e","update":{"sessionUpdate":"tool_call","toolCallId":"invoke_subagent_toolu_1-sub-agent-start","title":"Sub-agent: context-gatherer","kind":"other","status":"in_progress","rawInput":{"prompt":"Find the model flow"},"_meta":{"kiro":{"kind":"agent-subtask","agentSubtaskId":"77ee","replay":true}}}}}"#);
+        heard(&mut s, &format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"sess_6d3e","update":{{"sessionUpdate":"tool_call","toolCallId":"toolu_2","title":"Grep Search","kind":"search","status":"in_progress","rawInput":{{"query":"set_model"}},{sub}}}}}}}"#));
+        heard(&mut s, &format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"sess_6d3e","update":{{"sessionUpdate":"tool_call_update","toolCallId":"toolu_2","status":"completed","content":[{{"type":"content","content":{{"type":"text","text":"3 hits"}}}}],{sub}}}}}}}"#));
+        heard(&mut s, &format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"sess_6d3e","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Found it"}},{sub}}}}}}}"#));
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess_6d3e","update":{"sessionUpdate":"tool_call_update","toolCallId":"invoke_subagent_toolu_1-sub-agent-start","status":"completed","rawOutput":"Summary: found it","_meta":{"kiro":{"replay":true}}}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess_6d3e","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hi! What can I help you with today?"}}}}"#);
+        heard(&mut s, r#"{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}"#);
+        let mut store = crate::agents::Store::default();
+        for line in lines.lock().unwrap().iter() {
+            store.apply_live("chat", line);
+        }
+        let a = store.get("chat").unwrap();
+        assert_eq!((a.status, a.context_tokens, a.context_window, (a.context_pct() * 1000.0).round()), (crate::agents::Status::Waiting, 7166, 1_000_000, 717.0), "Kiro gives only a share of the window");
+        assert_eq!(a.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Hi! What can I help you with today?"]);
+        let child = store.agents.iter().find(|c| c.parent.as_deref() == Some("chat")).unwrap();
+        assert_eq!((child.title.as_str(), child.status), ("Sub-agent: context-gatherer", crate::agents::Status::Done));
+        assert_eq!(child.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Grep", "Grep Search")]);
+        assert_eq!(child.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Found it"]);
     }
 
     #[test]
@@ -897,7 +997,7 @@ mod tests {
     fn asking_for_usage_reads_codex_rate_limits_and_kiro_usage_and_hands_back_windows() {
         for (id, method, answer) in [
             ("codex:", "account/rateLimits/read", json!({"rateLimits": {"primary": {"usedPercent": 40, "windowDurationMins": 300, "resetsAt": 9}, "secondary": null}})),
-            ("kiro:", "_kiro.dev/commands/execute", json!({"success": true, "data": {"billingCycleReset": "2027-01-01", "usageBreakdowns": [{"displayName": "Credits", "used": 400.0, "limit": 1000.0, "hasLimit": true}]}})),
+            ("kiro:", "session/new", json!({"success": true, "data": {"billingCycleReset": "2027-01-01", "usageBreakdowns": [{"displayName": "Credits", "used": 400.0, "limit": 1000.0, "hasLimit": true}]}})),
         ] {
             let lines = Mutex::new(Vec::new());
             let emit = |_: &str, line: Option<Value>| lines.lock().unwrap().extend(line);
@@ -912,7 +1012,8 @@ mod tests {
             s.nova(&usage);
             let ask = sent(&s).last().cloned().unwrap();
             assert_eq!(ask["method"], method);
-            s.agent(&json!({"id": ask["id"], "result": answer}));
+            let rpc = if id == "kiro:" { json!(s.next) } else { ask["id"].clone() };
+            s.agent(&json!({"id": rpc, "result": answer}));
             let said = lines.lock().unwrap().last().cloned().unwrap();
             assert_eq!((said["type"].as_str(), said["provider"].as_str(), said["windows"][0]["used"].as_f64()), (Some("nova_limits"), Some(&id[..id.len() - 1]), Some(0.4)));
         }
