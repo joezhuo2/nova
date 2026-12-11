@@ -482,13 +482,31 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agen
     spaced_width(ui, &build(goal, full, calls), size, STAT_GAP)
 }
 
+fn state_parts(a: &Agent, tone: [u8; 4], pct: f32, tokens: u64) -> Vec<Part> {
+    let mut known = Vec::new();
+    if a.context_pct() > 0.0 {
+        known.push((format!("{pct:.0}% context"), context_color(pct, tone)));
+    }
+    if a.tokens > 0 {
+        known.push((format!("{} tokens", count(tokens)), tone));
+    }
+    if a.duration_ms >= 1000 {
+        known.push((duration(a.duration_ms), tone));
+    }
+    let mut parts = vec![(a.status.label().to_string(), tone)];
+    for part in known {
+        parts.extend([("·".to_string(), tone), part]);
+    }
+    parts
+}
+
 pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>, keys: [&str; 2], always: &mut bool) -> (Rect, Option<bool>) {
     let (title, size, small, pad) = (ui.px(15.0), ui.px(13.0), ui.px(12.0), ui.px(12.0));
     let folder = crate::config::folder_name(&a.folder).unwrap_or("none".into());
     let effort = a.effort.as_deref().map_or(String::new(), |e| format!(" · {}", effort_label(e)));
     let (tone, pct) = (status_color(a.status), ui.count(&format!("card:{}:ctx", a.id), a.context_pct() as f64) as f32);
     let tokens = ui.count(&format!("card:{}:tokens", a.id), a.tokens as f64).round() as u64;
-    let state = vec![(format!("{} ·", a.status.label()), tone), (format!("{pct:.0}% context"), context_color(pct, tone)), (format!("· {} tokens · {}", count(tokens), duration(a.duration_ms)), tone)];
+    let state = state_parts(a, tone, pct, tokens);
     let mut rows = vec![
         (short(&a.title, 60), TEXT),
         (format!("{}{effort} · {folder}", model_label(&a.model)), DIM),
@@ -1590,6 +1608,7 @@ mod tests {
         assert_eq!(parts(false, false, 7300, Some(crate::agents::git::Ci::Passing)), "0% ctx 0 2h ago passing CI +3 −1");
         assert_ne!(ci_label(crate::agents::git::Ci::Failing, true).1, ci_label(crate::agents::git::Ci::Failing, false).1);
         assert_ne!(ci_label(crate::agents::git::Ci::Failing, false).1, RED);
+        assert_eq!(join(&state_parts(a, DIM, 0.0, 0)), a.status.label(), "values nothing has reported yet are left out");
         assert_eq!([0, 999, 1000, 395_400, 999_600, 3_540_000, 55_200_000, 1_240_000_000].map(compact), ["0", "999", "1K", "395K", "1M", "3.5M", "55M", "1.2B"]);
         let mut counting = ui_at(Vec2::ZERO, false);
         counting.dt = 0.5;
