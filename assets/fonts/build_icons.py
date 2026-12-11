@@ -17,7 +17,7 @@ SCALE = 1.2
 DISC = (0xEA3B, "DOT", 0.465)
 
 ICONS = [
-    (0xE700, "TOGGLE", "navigation"),
+    (0xE700, "MENU", "navigation"),
     (0xE70B, "memory NOTES", "note"),
     (0xE70D, "CHEVRON_DOWN", "chevron_down"),
     (0xE70E, "CHEVRON_UP", "chevron_up"),
@@ -54,6 +54,7 @@ ICONS = [
     (0xE896, "EXPORT", "arrow_download"),
     (0xE898, "TO_TOP", "arrow_upload"),
     (0xE8A5, "LOG", "document"),
+    (0xE8A0, "TOGGLE", "panel_left"),
     (0xE8A7, "OPEN", "open"),
     (0xE8AB, "HANDOFF", "arrow_swap"),
     (0xE8B7, "FOLDER_ICON", "folder"),

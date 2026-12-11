@@ -12,7 +12,7 @@ use std::time::SystemTime;
 use winit::keyboard::NamedKey;
 
 const SORTS: [&str; 4] = ["Recent", "Status", "Name", "Folder"];
-pub const TOGGLE: &str = "\u{E700}";
+pub const TOGGLE: &str = "\u{E8A0}";
 const SEARCH: &str = "\u{E721}";
 const TOP: &str = "\u{E70E}";
 const RENAME: &str = "\u{E70F}";

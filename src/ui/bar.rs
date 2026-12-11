@@ -78,6 +78,7 @@ const CLOCK: &str = "\u{E823}";
 pub const CLOUD: &str = "\u{E753}";
 const LOGIN: &str = "\u{E77B}";
 const MORE: &str = "\u{E712}";
+const MENU: &str = "\u{E700}";
 const PLUG: &str = "\u{E71B}";
 const RING: &str = "\u{EA3A}";
 const CHART: &str = "\u{E9D2}";
@@ -4378,7 +4379,7 @@ impl Shell {
         let mut at = Rect { x: gear.x + gear_w + gap, ..gear };
         let more_clicked = ui.button(at);
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
-        ui.text_in(MORE, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
+        ui.text_in(MENU, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
         let tip = match tasks {
             0 => "More: Claude settings, background tasks, scheduled prompts, cloud sessions, connectors, setup, memory, projects, skills and plugins, usage history, release notes, updates and feedback".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),

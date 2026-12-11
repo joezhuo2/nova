@@ -237,7 +237,7 @@ What is different there:
 - **Remote control** in a chat's ⋯ menu lets you continue the chat from the
   Claude app or claude.ai/code. The link is copied when it turns on. `Alt+R`
   turns it on or off for the open chat.
-- **Dispatch from phone** in the bar's `⋯` menu, or `Alt+D`, starts new agents
+- **Dispatch from phone** in the bar's `☰` menu, or `Alt+D`, starts new agents
   from your phone: it keeps Claude Remote Control running in the bar's folder,
   so an agent you start there from the Claude app or claude.ai/code shows up
   in Nova as a strand. The row shows whether it is on and its tooltip has the
@@ -350,7 +350,7 @@ What is different there:
   works only in Claude chats Nova runs, and only once Claude has given the
   subagent's id (a subagent that failed to start has none); the row's
   tooltip says when it cannot.
-- **Background tasks** (`Ctrl+J`, or the bar's `⋯` menu) lists each agent's
+- **Background tasks** (`Ctrl+J`, or the bar's `☰` menu) lists each agent's
   running tasks, with their live output and a button to stop them.
 - **Scheduled prompts**: `/schedule every 30m PROMPT`, `/schedule 2h PROMPT`
   or `/schedule daily 09:00 PROMPT` starts a new agent with that prompt on a
@@ -462,11 +462,11 @@ What is different there:
     current step line, and a strand colour for each model.
 - **Hotkeys**: click a row and press new keys to rebind it. The `[hotkeys]`
   table in `config.toml` can set them too.
-- The bar's `⋯` menu opens **Claude settings**, which edits
+- The bar's `☰` menu opens **Claude Code settings**, which edits
   `settings.json` at user, project and local level: model, effort, permission
   mode, output style, the command sandbox, allow, ask and deny rules,
   and environment variables. It also creates and edits subagents.
-- **Connectors**, also in the bar's `⋯` menu, lists every MCP server and
+- **Connectors**, also in the bar's `☰` menu, lists every MCP server and
   claude.ai connector the `claude` CLI knows for the open chat's folder, each
   as connected, needs sign-in, failed or off. Switch one on or off for that
   folder, remove one you added (its scope shows: user, project or local), and
@@ -486,7 +486,7 @@ What is different there:
   server in this folder (`%LOCALAPPDATA%\claude-cli-nodejs\Cache\<folder>\mcp-logs-<server>\`),
   refreshed while open, with **Show folder** to open it in Explorer. Switches
   and logs are off for SSH and WSL folders.
-- **Setup**, also in the bar's `⋯` menu (its line there shows the installed
+- **Setup**, also in the bar's `☰` menu (its line there shows the installed
   CLI version), walks through Install, Sign in and Done. **Install** runs
   Anthropic's installer (`irm https://claude.ai/install.ps1 | iex`) in a
   hidden PowerShell and shows its last lines; a failure shows the error and
@@ -499,7 +499,7 @@ What is different there:
   Each other provider that is on in Settings > Providers has a row under
   these steps that says whether its CLI is installed and signed in, with
   **Download** and **Sign in**.
-- **Memory**, also in the bar's `⋯` menu and opened by `/memory`, lists every
+- **Memory**, also in the bar's `☰` menu and opened by `/memory`, lists every
   memory file the CLI loads, grouped by level with a line on when each loads:
   the organization's `CLAUDE.md` (read-only), your `~/.claude/CLAUDE.md` and
   `~/.claude/rules`, `CLAUDE.md` files in the folders above the project, the
@@ -512,7 +512,7 @@ What is different there:
   have **New file**. Rules and notes can be deleted (click twice; the file
   goes to the Recycle Bin); `CLAUDE.md` files cannot. `/memory` opens the
   card with the chat's `CLAUDE.md` selected.
-- **Projects**, also in the bar's `⋯` menu, lists folders you keep as
+- **Projects**, also in the bar's `☰` menu, lists folders you keep as
   projects. **Add a folder as a project** picks an existing folder; **New
   project** takes a name and creates `Documents\Nova\<name>`. Opening a
   project sets the bar's folder and its defaults, and shows five tabs:
@@ -522,7 +522,7 @@ What is different there:
   model, effort and permission mode, and **Sessions** lists its past chats.
   Projects live in `config.toml`; **Remove** only forgets one (with Undo) and
   never touches its folder.
-- **Skills and plugins**, also in the bar's `⋯` menu, has four tabs.
+- **Skills and plugins**, also in the bar's `☰` menu, has four tabs.
   **Skills** lists your skills (`~/.claude/skills`), the project's
   (`.claude/skills` in the bar's folder) and, read-only, the ones installed
   plugins bring, each with the name and description from its `SKILL.md`; a
@@ -551,14 +551,14 @@ What is different there:
   warning or a problem with a one-line fix. Below them is the text the CLI's
   own `claude doctor` prints, run hidden. **Run again** (or `Enter`) checks
   everything again. For a folder on a remote, only this PC is checked.
-- **Release notes**, in the bar's `⋯` menu or `/release-notes`, has two tabs.
+- **Release notes**, in the bar's `☰` menu or `/release-notes`, has two tabs.
   **Nova** shows the changelog built into this version, newest first, with the
   running version marked. **Claude Code** shows the newest entries of the
   CLI's `CHANGELOG.md` from github.com/anthropics/claude-code (up to 25
   versions or 120 KB), with the installed version marked. It is downloaded once a day into
   `%APPDATA%\nova\claude-changelog.md`; offline, the saved copy shows, or a
   line with **Retry**. Links open in the browser only when clicked.
-- **Send feedback** in the bar's `⋯` menu, `/feedback` or `/bug` opens a new
+- **Send feedback** in the bar's `☰` menu, `/feedback` or `/bug` opens a new
   issue on Nova's GitHub page in your browser, filled in with the Nova,
   Windows and Claude CLI versions and an empty "What happened" section; text
   after the command becomes its title. Nothing else goes in the link: no
@@ -581,7 +581,7 @@ What is different there:
   **Usage rings on the bar** picks side by side (the default) or one set at a
   time, where a click shows the next provider and `Shift`+click opens the
   details of every provider.
-- **Usage history**, in the bar's `⋯` menu and opened by `/stats`, charts
+- **Usage history**, in the bar's `☰` menu and opened by `/stats`, charts
   the tokens of every Claude Code session on this computer: per day for the
   last 7 or 30 days, or all time per week or month, stacked by model. Below
   are the session and message totals and a table of projects (folder name,
