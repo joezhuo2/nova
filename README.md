@@ -574,7 +574,9 @@ What is different there:
   usage and credits; a click keeps that panel open.
   Past 60% the higher of the two percentages shows beside the rings, one number
   for each provider's set; Settings > General > **Usage numbers on the bar**
-  turns it off. When the bar is narrow the numbers go first.
+  turns it off, and **Provider letters on the bar** hides the C and K marks
+  that say which set of rings is which (the hover panel still names them).
+  When the bar is narrow the numbers go first.
 - Codex and Kiro report their own usage, so when one is on in Settings >
   Providers it gets its own rings beside Claude's, marked with its initial:
   Codex's rate-limit windows (for example 5h and 7d, or 30 days on the free

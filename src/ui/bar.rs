@@ -120,7 +120,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 14] = [
+const TOGGLES: [(&str, TrayEvent); 15] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -129,6 +129,7 @@ const TOGGLES: [(&str, TrayEvent); 14] = [
     ("Empty scene hint", TrayEvent::EmptyHint),
     ("Cursor trail", TrayEvent::CursorTrail),
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
+    ("Provider letters on the bar", TrayEvent::UsageLetters),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Launch at login", TrayEvent::Login),
     ("Vim keys in the message box", TrayEvent::VimKeys),
@@ -138,7 +139,7 @@ const TOGGLES: [(&str, TrayEvent); 14] = [
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 12] = [
+const TOGGLES: [(&str, TrayEvent); 13] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -147,6 +148,7 @@ const TOGGLES: [(&str, TrayEvent); 12] = [
     ("Empty scene hint", TrayEvent::EmptyHint),
     ("Cursor trail", TrayEvent::CursorTrail),
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
+    ("Provider letters on the bar", TrayEvent::UsageLetters),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
@@ -4270,7 +4272,7 @@ impl Shell {
             crate::update::State::Downloading(version) => Some((version, true)),
             _ => None,
         };
-        let marks: Vec<f32> = drawn.iter().map(|s| if sets.len() > 1 && s.0 != "claude" { ui.px(9.0) } else { 0.0 }).collect();
+        let marks: Vec<f32> = drawn.iter().map(|s| if sets.len() > 1 && s.0 != "claude" && self.config.usage_letters { ui.px(9.0) } else { 0.0 }).collect();
         let extras = (2 + drawn.len() + update.is_some() as usize + signed_out as usize) as f32 * (gear_w + gap) + marks.iter().sum::<f32>();
         let texts: Vec<f32> = segments.iter().map(|s| ui.measure(&s.1, size, Font::Label)).collect();
         let room = ui.size.x - ui.px(36.0) - (texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + gap * (segments.len() + 2) as f32);
@@ -5598,6 +5600,7 @@ impl Shell {
             TrayEvent::EmptyHint => c.empty_hint,
             TrayEvent::CursorTrail => c.cursor_trail,
             TrayEvent::UsageNumbers => c.usage_numbers,
+            TrayEvent::UsageLetters => c.usage_letters,
             TrayEvent::AutoUpdate => c.auto_update,
             TrayEvent::VimKeys => c.vim,
             TrayEvent::KeepAwake => c.keep_awake,
@@ -8408,7 +8411,7 @@ mod tests {
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let rows = |shell: &Shell| shell.color_rows().into_iter().map(|r| r.1).collect::<Vec<_>>();
         assert_eq!(rows(&shell), ["Fable 5.2 strands", "Opus 5.5 strands", "Sonnet 5.5 strands", "Haiku 5.5 strands", "Other model strands"]);
-        shell.panels.last_mut().unwrap().scroll.target = 160.0;
+        shell.panels.last_mut().unwrap().scroll.target = 200.0;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(ui.access.iter().any(|a| a.key == "color:0" && a.label.starts_with("Fable 5.2 strands")), "General lists them");
         shell.config.toggle_model("claude-opus-5-5");

@@ -112,6 +112,7 @@ pub struct Config {
     pub usage_rings: String,
     pub rings_shown: String,
     pub usage_numbers: bool,
+    pub usage_letters: bool,
     pub dispatch: Option<PathBuf>,
     pub projects: Vec<Project>,
 }
@@ -180,6 +181,7 @@ impl Default for Config {
             usage_rings: "side".into(),
             rings_shown: String::new(),
             usage_numbers: true,
+            usage_letters: true,
             dispatch: None,
             projects: Vec::new(),
         }
@@ -282,6 +284,7 @@ fn parse(text: &str) -> Config {
     c.hotkeys = keys.filter(|(k, _)| HOTKEYS.iter().any(|h| h.0 == *k)).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
     c.usage_rings = text_of("usage_rings").filter(|r| r == "cycle").unwrap_or(c.usage_rings);
     c.usage_numbers = flag("usage_numbers", true);
+    c.usage_letters = flag("usage_letters", true);
     c.rings_shown = text_of("rings_shown").filter(|p| crate::agents::acp::PROVIDERS.iter().any(|x| x.id == p)).unwrap_or_default();
     c
 }
@@ -403,6 +406,7 @@ pub fn render(c: &Config) -> String {
     t.insert("usage_rings".into(), Value::String(c.usage_rings.clone()));
     t.insert("rings_shown".into(), Value::String(c.rings_shown.clone()));
     t.insert("usage_numbers".into(), Value::Boolean(c.usage_numbers));
+    t.insert("usage_letters".into(), Value::Boolean(c.usage_letters));
     t.to_string()
 }
 
@@ -849,6 +853,9 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         assert_eq!(parse(&render(&c)), c);
         assert_eq!((parse("").usage_rings.as_str(), parse("").rings_shown.as_str()), ("side", ""), "side by side is the default");
         assert!(parse("").usage_numbers && !parse("usage_numbers = false").usage_numbers);
+        assert!(parse("").usage_letters && !parse("usage_letters = false").usage_letters);
+        let c = Config { usage_numbers: false, usage_letters: false, ..Config::default() };
+        assert_eq!(parse(&render(&c)), c);
         assert_eq!((parse("usage_rings = \"x\"\nrings_shown = \"nope\"").usage_rings.as_str(), parse("rings_shown = \"nope\"").rings_shown.as_str()), ("side", ""));
     }
 
