@@ -1985,6 +1985,10 @@ impl State {
         match key {
             Key::Text(t) if t == "/" => self.shell.open_prompt(&mut self.ui, "/"),
             Key::Named(NamedKey::Tab) => self.cycle(back),
+            Key::Shortcut(c) if c == "Ctrl+V" => {
+                self.shell.open_prompt(&mut self.ui, "");
+                self.ui.input.keys.push(Key::Shortcut(c));
+            }
             Key::Named(NamedKey::Enter) => match self.selected.clone() {
                 Some(id) => self.open_strand(id),
                 None => self.shell.open_prompt(&mut self.ui, ""),
