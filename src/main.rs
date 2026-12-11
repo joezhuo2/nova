@@ -1980,11 +1980,12 @@ impl State {
         if self.shell.wants_keys() || (key == Key::Named(NamedKey::Escape) && self.shell.lists_sessions()) {
             return self.ui.input.keys.push(key);
         }
-        let back = self.ui.input.mods.shift_key();
         let cam = &mut self.scene.camera;
         match key {
             Key::Text(t) if t == "/" => self.shell.open_prompt(&mut self.ui, "/"),
-            Key::Named(NamedKey::Tab) => self.cycle(back),
+            Key::Named(NamedKey::Tab) => self.shell.focus_bar(),
+            Key::Shortcut(c) if c == self.shell.config.key("next_agent") => self.cycle(false),
+            Key::Shortcut(c) if c == self.shell.config.key("prev_agent") => self.cycle(true),
             Key::Shortcut(c) if c == "Ctrl+V" => {
                 self.shell.open_prompt(&mut self.ui, "");
                 self.ui.input.keys.push(Key::Shortcut(c));

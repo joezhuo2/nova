@@ -618,12 +618,12 @@ Every shortcut with a row in Settings > Hotkeys can be changed there.
 |---|---|
 | Orbit | Drag, or arrow keys |
 | Zoom | Scroll, or `+` and `-` |
-| Open prompt bar | Click the nucleus, start typing, or `/` |
-| Open a strand | Click it, or Tab to select and Enter |
-| Cycle strands | `Tab` and `Shift+Tab` |
-| Reach the bottom bar | `F6`, then arrows or `Tab` |
-| Move through a card's controls | `F6` in the card, then `Tab` and `Shift+Tab`; `Enter` or `Space` presses, `Esc` leaves |
-| Expand the bar | Chevron, or `Tab` |
+| Open prompt bar | Click the nucleus, start typing or pasting (`Ctrl+V`), or `/` |
+| Open a strand | Click it, or `Alt+N` to select and Enter |
+| Cycle strands | `Alt+N` and `Alt+Shift+N` |
+| Reach the bottom bar | `Tab` or `F6`, then arrows or `Tab` |
+| Move through a card's controls | `Tab` and `Shift+Tab` (or `F6` first); `Enter` or `Space` presses, `Esc` leaves |
+| Expand the card | Chevron, or `Alt+Z` |
 | Messages, Tool calls, Files, Diff, Terminal | `Ctrl+1` to `Ctrl+5` |
 | Next or previous tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
 | Send | `Enter` |

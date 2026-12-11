@@ -5008,9 +5008,6 @@ impl Shell {
             ui.text_in(name, title, ui.px(14.0), TEXT, Font::Title, Some(title));
             ui.describe(key, Role::Label, name, title);
             p.handle = Rect { w: pin.x - x, ..row };
-            if focused && p.adding.is_none() && !p.file.as_ref().is_some_and(|f| f.focus) && ui.key(NamedKey::Tab) {
-                p.expanded = !p.expanded;
-            }
             let area = Rect::new(x, row.y + head, inner_w, history - ui.px(6.0));
             if history > 1.0 && p.tasks {
                 action = self.tasks_card(ui, v, p, area);
@@ -5054,9 +5051,6 @@ impl Shell {
             let fw = (pin.x - title.x - tw - ui.px(24.0)).min(ui.px(220.0));
             let field = Rect::new(pin.x - ui.px(8.0) - fw, row.y + ui.px(3.0), fw, row.h - ui.px(6.0));
             p.handle = Rect { w: if history > 1.0 { field.x } else { pin.x } - x, ..row };
-            if focused && p.adding.is_none() && self.picker.as_ref().is_none_or(|k| k.closing) && ui.key(NamedKey::Tab) {
-                p.expanded = !p.expanded;
-            }
             if history > 1.0 {
                 action = self.settings(ui, p, Rect::new(x - ui.px(6.0), row.y + head, inner_w + ui.px(12.0), history), field, focused);
             }
@@ -5075,9 +5069,6 @@ impl Shell {
             ui.text_in(&name, title, ui.px(14.0), TEXT, Font::Title, Some(title));
             ui.describe("claude-title", Role::Label, name.clone(), title);
             p.handle = Rect { w: pin.x - x, ..row };
-            if focused && p.adding.is_none() && ui.key(NamedKey::Tab) {
-                p.expanded = !p.expanded;
-            }
             if history > 1.0 {
                 self.claude_card(ui, p, Rect::new(x - ui.px(6.0), row.y + head, inner_w + ui.px(12.0), history), focused, None);
             }
@@ -5193,7 +5184,7 @@ impl Shell {
             if let Some(g) = ghost.as_ref().filter(|_| found.is_empty() && (ui.key(NamedKey::Tab) || ui.key(NamedKey::ArrowRight))) {
                 ui.edit_input(p.input, g);
             }
-            let tab = ui.key(NamedKey::Tab);
+            let tab = !found.is_empty() && ui.key(NamedKey::Tab);
             let recalled = p.recall.filter(|&i| self.prompts.get(i) == Some(&text));
             if found.is_empty() && blocked.is_none() && (text.is_empty() || recalled.is_some()) && ui.key(NamedKey::ArrowUp) {
                 if let Some(a) = agent.filter(|_| recalled.is_none()) {
@@ -5235,9 +5226,6 @@ impl Shell {
                 }
                 self.shown = found;
             } else {
-                if tab && agent.is_some() {
-                    p.expanded = !p.expanded;
-                }
                 if unknown {
                     (self.complete, self.shown) = (Menu::default(), Vec::new());
                     let h = ui.px(42.0);
@@ -5393,13 +5381,14 @@ impl Shell {
         });
         let editing = p.editing.as_ref().map(|_| "Editing an earlier message, Enter resends it, Esc cancels");
         let suggested = ghost.filter(|_| !dropping).map(|g| format!("{g}   Tab takes it"));
+        let shows = format!("Message this agent, {} shows its history", self.config.key("fold"));
         let hint = queued.as_deref().or(blocked).or(commenting.as_deref()).or(editing).or(suggested.as_deref()).unwrap_or(match agent {
             _ if dropping => "Drop the files to add them to this message",
             Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "ExitPlanMode") => "Feedback for Keep planning, Enter sends it",
             Some(_) if waits => "Running elsewhere, Enter queues a message until it is idle",
             Some(a) if stoppable(v, a) => "Enter steers it now, Ctrl+Enter queues until idle, Esc stops",
             Some(_) if resumes => "Message to resume this session in Nova",
-            Some(_) => "Message this agent, Tab shows its history",
+            Some(_) => &shows,
             None => "Ask a new agent, or type / for commands",
         });
         let normal = blocked.is_none() && ui.vim_normal(p.input);
@@ -5536,12 +5525,13 @@ impl Shell {
         ui.morph(&key, (PIN, [0; 4]), (PINNED, super::YOU), p.pinned, pin, small);
         let w = ui.measure(PIN, small, Font::Icon);
         ui.text_in(PIN, Rect { x: (pin.x + (pin.w - w) * 0.5).round(), ..pin }, small, mix(DIM, super::YOU), Font::Icon, None);
-        if ui.button(chevron) {
+        let fold_key = self.config.key("fold");
+        if ui.button(chevron) | (focused && shortcut(ui, fold_key)) {
             p.expanded = !p.expanded;
         }
         let fold = if p.expanded { "Hide" } else { "Show" };
-        ui.describe(body, Role::Button, format!("{fold} {body}, Tab"), chevron);
-        ui.hint(chevron, &format!("{fold} {body} (Tab)"));
+        ui.describe(body, Role::Button, format!("{fold} {body}, {fold_key}"), chevron);
+        ui.hint(chevron, &format!("{fold} {body} ({fold_key})"));
         let key = format!("fold:{}", p.aim.as_deref().unwrap_or(body));
         ui.morph(&key, (CHEVRON_UP, DIM), (CHEVRON_DOWN, DIM), p.expanded, chevron, small);
         pin
@@ -7216,6 +7206,8 @@ mod tests {
         assert!(shell.prompt_open() && ui.inputs[shell.top().input].text().is_empty());
 
         frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Tab)], &store, true);
+        assert!(!shell.top().expanded, "Tab moves focus and does not fold the card");
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Z".into())], &store, true);
         assert!(shell.top().expanded);
 
         let mut say = |store: &Store| {

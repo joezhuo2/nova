@@ -7,7 +7,7 @@ use toml::{Table, Value};
 const RECENT_MAX: usize = 8;
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 37] = [
+pub const HOTKEYS: [(&str, &str, &str); 40] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -27,6 +27,9 @@ pub const HOTKEYS: [(&str, &str, &str); 37] = [
     ("terminal", "Terminal tab", "Ctrl+5"),
     ("next_tab", "Next tab", "Ctrl+Tab"),
     ("prev_tab", "Previous tab", "Ctrl+Shift+Tab"),
+    ("fold", "Show or hide the open card's history", "Alt+Z"),
+    ("next_agent", "Select the next agent in the scene", "Alt+N"),
+    ("prev_agent", "Select the previous agent in the scene", "Alt+Shift+N"),
     ("save", "Save the open file", "Ctrl+S"),
     ("model", "Next model", "Alt+M"),
     ("effort", "Next effort", "Alt+E"),
@@ -428,7 +431,7 @@ impl Config {
     }
 
     pub fn key(&self, action: &str) -> &str {
-        let default = || HOTKEYS.iter().find(|h| h.0 == action).map(|h| h.2);
+        let default = || HOTKEYS.iter().find(|h| h.0 == action).map(|h| h.2).filter(|d| !self.hotkeys.iter().any(|(k, v)| k != action && v == d));
         self.hotkeys.get(action).map(String::as_str).or_else(default).unwrap_or_default()
     }
 
@@ -817,6 +820,14 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         assert!(c.hotkeys.is_empty(), "both are back on their defaults");
         assert_eq!(c.bind("model", "Alt+J"), None);
         assert_eq!(c.hotkeys.get("model").map(String::as_str), Some("Alt+J"));
+    }
+
+    #[test]
+    fn tab_is_not_a_default_hotkey_and_a_saved_binding_beats_a_new_default() {
+        assert!(HOTKEYS.iter().all(|h| !h.2.ends_with("Tab") || h.2.starts_with("Ctrl+")), "bare Tab and Shift+Tab move focus");
+        let c = parse("[hotkeys]\nstop = \"Alt+Z\"");
+        assert_eq!((c.key("stop"), c.key("fold")), ("Alt+Z", ""), "the saved binding wins and the default steps aside");
+        assert_eq!(Config::default().key("fold"), "Alt+Z");
     }
 
     #[test]
