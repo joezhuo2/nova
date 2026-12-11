@@ -126,6 +126,8 @@ const TOGGLES: [(&str, TrayEvent); 15] = [
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
     ("Alert sound", TrayEvent::AlertSound),
+    ("Hold notifications while an app is full screen", TrayEvent::QuietFullscreen),
+    ("Quiet hours", TrayEvent::QuietHours),
     ("Hover tooltips", TrayEvent::HoverTips),
     ("Empty scene hint", TrayEvent::EmptyHint),
     ("Cursor trail", TrayEvent::CursorTrail),
@@ -135,8 +137,6 @@ const TOGGLES: [(&str, TrayEvent); 15] = [
     ("Launch at login", TrayEvent::Login),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Keep the PC awake while agents work", TrayEvent::KeepAwake),
-    ("Hold notifications while an app is full screen", TrayEvent::QuietFullscreen),
-    ("Quiet hours", TrayEvent::QuietHours),
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
@@ -145,6 +145,7 @@ const TOGGLES: [(&str, TrayEvent); 13] = [
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
     ("Alert sound", TrayEvent::AlertSound),
+    ("Quiet hours", TrayEvent::QuietHours),
     ("Hover tooltips", TrayEvent::HoverTips),
     ("Empty scene hint", TrayEvent::EmptyHint),
     ("Cursor trail", TrayEvent::CursorTrail),
@@ -153,7 +154,6 @@ const TOGGLES: [(&str, TrayEvent); 13] = [
     ("Auto update", TrayEvent::AutoUpdate),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
-    ("Quiet hours", TrayEvent::QuietHours),
 ];
 const LAUNCH: [(&str, &str); 12] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
@@ -177,6 +177,31 @@ const NUMBERS: [[&str; 2]; 6] = [
     ["Added to the system prompt", "Text every new agent gets after Claude Code's own instructions"],
     ["Quiet hours", "Notifications wait during these hours, then arrive as one. Type them like 22-7 or 22:30-07:00; nothing turns them off"],
 ];
+fn subheading(i: usize, fade_row: usize, colors: usize, launch: usize) -> Option<&'static str> {
+    if let Some(h) = HOTKEYS.get(i) {
+        return match h.0 {
+            "allow" => Some("Chat"),
+            "messages" => Some("Chat card"),
+            "next_agent" => Some("Scene"),
+            "model" => Some("New agents"),
+            "settings" => Some("Nova"),
+            "auto_fix" => Some("Pull requests"),
+            "editor" => Some("Message box"),
+            _ => None,
+        };
+    }
+    match i.checked_sub(HOTKEYS.len() + 1).and_then(|t| TOGGLES.get(t)).map(|t| t.1) {
+        Some(TrayEvent::ReduceMotion) => Some("Display"),
+        Some(TrayEvent::Notifications) => Some("Alerts"),
+        Some(TrayEvent::HoverTips) => Some("Scene and bar"),
+        Some(TrayEvent::AutoUpdate) => Some("App"),
+        Some(_) => None,
+        None if i == fade_row => Some("Strands"),
+        None if i == colors && colors < launch => Some("Strand colours"),
+        None => None,
+    }
+}
+
 const SETTINGS_GROW: f32 = 200.0;
 const PR_SWITCHES: [(&str, &str); 3] = [("Auto-fix CI", "auto_fix"), ("Auto-merge when green", "auto_merge"), ("Auto-send review comments", "auto_comments")];
 const MERGE_ROW: usize = 9;
@@ -5834,16 +5859,20 @@ impl Shell {
             false => sections[self.settings_tab].clone().collect(),
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
-        let top_of = |k: usize| k as f32 * row;
+        let head_h = ui.px(28.0);
+        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, launch).filter(|_| !searching)).collect();
+        let mut tall = 0.0;
+        let tops: Vec<f32> = heads.iter().map(|h| (tall += h.map_or(0.0, |_| head_h) + row, tall - row).1).collect();
+        let top_of = |k: usize| tops[k];
         let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
         if step != 0 && !rows.is_empty() {
             let k = self.row.and_then(|r| rows.iter().position(|&x| x == r)).map_or(0, |k| (k as i32 + step).clamp(0, rows.len() as i32 - 1) as usize);
             self.row = Some(rows[k]);
-            p.scroll.target = p.scroll.target.clamp(top_of(k) + row - view.h, top_of(k));
+            p.scroll.target = p.scroll.target.clamp(top_of(k) + row - view.h, top_of(k) - heads[k].map_or(0.0, |_| head_h));
         }
         let space = keyed && !p.finding && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
         let activate = keyed && (space || ui.key(NamedKey::Enter));
-        let y0 = ui.scroll_top(&mut p.scroll, view, rows.len().max(1) as f32 * row + inset);
+        let y0 = ui.scroll_top(&mut p.scroll, view, tall.max(row) + inset);
         if rows.is_empty() {
             ui.text_in("No settings match", Rect::new(view.x + inset, y0, view.w - inset * 2.0, row), size, DIM, Font::Text, Some(view));
         }
@@ -5852,6 +5881,11 @@ impl Shell {
         let mut anchored = false;
         for (k, &i) in rows.iter().enumerate() {
             let r = Rect::new(view.x, y0 + top_of(k), view.w, row);
+            let head = Rect::new(r.x + inset, r.y - head_h + ui.px(8.0), r.w - inset * 2.0, head_h - ui.px(8.0));
+            if let Some(name) = heads[k].filter(|_| head.intersect(&view).h >= 1.0) {
+                ui.text_in(name, head, ui.px(11.0), DIM, Font::Tag, Some(view));
+                ui.describe(format!("heading:{name}"), Role::Label, name, head.intersect(&view));
+            }
             let shown = r.intersect(&view);
             if shown.h < 1.0 {
                 continue;
@@ -7144,9 +7178,6 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config::default());
         shell.toggle_settings(&mut ui);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        let card = shell.top().rect;
-        (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5)), -3.0);
-        (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let quiet = format!("toggle:{}", TOGGLES.iter().position(|t| t.1 == TrayEvent::QuietHours).unwrap());
         click(&mut ui, &mut shell, &quiet);
         frame(&mut ui, &mut shell, vec![Key::Text("22-7".into()), Key::Named(NamedKey::Enter)]);
@@ -7157,6 +7188,8 @@ mod tests {
         assert!(shell.config.quiet_hours == "22:00-07:00" && shell.notice.as_deref().is_some_and(|n| n.contains("22-7")), "hours that cannot be read are refused");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         frame(&mut ui, &mut shell, Vec::new());
+        shell.panels.last_mut().unwrap().scroll.target = 420.0;
+        (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "strands");
         frame(&mut ui, &mut shell, Vec::new());
         assert!(ui.access.iter().any(|a| a.key == "number-field"));
@@ -8499,6 +8532,8 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config::default());
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let heads = |ui: &Ui| ui.access.iter().filter_map(|a| a.key.strip_prefix("heading:").map(String::from)).collect::<Vec<_>>();
+        assert_eq!(heads(&ui)[..2], ["Display", "Alerts"], "General is grouped under subheadings");
         let toggle = ui.access.iter().find(|a| a.key == "toggle:2").expect("General shows the toggles");
         assert_eq!(toggle.value.as_deref(), Some("on"), "notifications start on");
         assert!(matches!(click(&mut ui, &mut shell, "toggle:2"), Some(Action::Tray(TrayEvent::Notifications))));
@@ -8546,8 +8581,8 @@ mod tests {
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let rows = |shell: &Shell| shell.color_rows().into_iter().map(|r| r.1).collect::<Vec<_>>();
         assert_eq!(rows(&shell), ["Fable 5.2 strands", "Opus 5.5 strands", "Sonnet 5.5 strands", "Haiku 5.5 strands", "Other model strands"]);
-        shell.panels.last_mut().unwrap().scroll.target = 200.0;
-        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        shell.panels.last_mut().unwrap().scroll.target = 9999.0;
+        (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(ui.access.iter().any(|a| a.key == "color:0" && a.label.starts_with("Fable 5.2 strands")), "General lists them");
         shell.config.toggle_model("claude-opus-5-5");
         assert_eq!(rows(&shell).len(), 4, "a model that is off has no colour row");
@@ -9165,9 +9200,8 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config::default());
         shell.toggle_settings(&mut ui);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        let card = shell.top().rect;
-        (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5)), -3.0);
-        (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        shell.panels.last_mut().unwrap().scroll.target = 420.0;
+        (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "step");
         assert!(shell.top().menu.is_some(), "the row opens a menu of choices");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);

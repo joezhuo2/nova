@@ -159,6 +159,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
 | All tabs and rows | Switches, dropdowns, numbers, hotkey rebinding | `ui/bar.rs` | `fn settings`, `SETTINGS_TABS` |
+| Subheadings in General and Hotkeys | Small group names above the first row of each group; hidden while searching | `ui/bar.rs` | `fn subheading`, `fn settings` |
 | Settings search | Matching rows from all tabs | `ui/bar.rs` | `fn settings`, `fn setting_words` |
 | Accounts tab actions | Switch account | `ui/bar.rs` | `fn refresh_accounts`, `fn use_account` |
 | Providers tab | Provider on/off, download | `ui/bar.rs` | `fn refresh_providers`, `fn settings` |
