@@ -4702,7 +4702,8 @@ impl Shell {
             Some(q) => ask::height(ui, q, &self.asked, w - pad * 2.0, list) + ui.px(8.0),
             None => agent.and_then(|a| a.pending_permission.as_ref()).map_or(ask, |p| inspect::ask_height(ui, p, ask)),
         };
-        let body = if p.card() { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 }) };
+        let failed = |a: &Agent| a.status == crate::agents::Status::Error && a.pending_permission.is_none() && blocked.is_none();
+        let body = if p.card() { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() || failed(a) { ask } else { 0.0 }) };
         let here = p.aim.clone().unwrap_or_default();
         let chips = if p.card() { Vec::new() } else { draft::chips(&ui.inputs[p.input].text(), &p.pastes) };
         let strip = if p.card() || (chips.is_empty() && p.outside.is_none() && !self.stashes.contains_key(&here)) { 0.0 } else { ui.px(30.0) };
@@ -5019,6 +5020,39 @@ impl Shell {
             } else if let Some(ask_for) = &a.pending_permission {
                 let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask), self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")], &mut self.always);
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
+            } else if failed(a) {
+                let (size, h, gap) = (ui.px(13.0), ui.px(28.0), ui.px(8.0));
+                let again = a.messages.iter().rev().find(|m| m.user && !m.thinking).map(|m| m.text.clone());
+                let mut right = x + inner_w;
+                let said = a.error.clone().unwrap_or_else(|| "The last turn ended with an error".into()).split_whitespace().collect::<Vec<_>>().join(" ");
+                for (label, key, tip) in [("Show log", "error-log", "Shows this chat's transcript file in Explorer"), ("Retry last message", "error-retry", "Sends your last message again")] {
+                    if key == "error-retry" && again.is_none() {
+                        continue;
+                    }
+                    let w = ui.measure(label, size, Font::Text) + ui.px(20.0);
+                    let r = Rect::new(right - w, y + ((ask - h) * 0.5).round(), w, h);
+                    ui.fill(r, ui.px(7.0), if ui.hovered(r) { FROST } else { super::KEY });
+                    ui.text_in(label, Rect { x: r.x + ui.px(10.0), ..r }, size, TEXT, Font::Text, Some(r));
+                    ui.hint(r, tip);
+                    ui.describe(key, Role::Button, label, r);
+                    if ui.clicked(r) {
+                        if key == "error-retry" {
+                            action = again.clone().map(|t| Action::Send(a.id.clone(), t));
+                        } else if let Some(path) = self.transcript_paths.get(&a.id, Duration::MAX, || None).flatten() {
+                            _ = crate::platform::reveal(&path);
+                        } else {
+                            (self.notice_ok, self.notice) = (false, Some("There is no log for this chat yet".into()));
+                        }
+                    }
+                    right = r.x - gap;
+                }
+                let line = Rect::new(x, y, (right - x).max(0.0), ask);
+                let shown = ui.fit(&said, size, Font::Text, line.w);
+                ui.text_in(&shown, line, size, TEXT, Font::Text, Some(line));
+                if shown != said {
+                    ui.hint(line, &said);
+                }
+                ui.describe("error", Role::Label, format!("Failed: {said}"), line);
             }
             if let Some(text) = doing.as_deref().filter(|_| now > 0.5) {
                 let (size, orb, full) = (ui.px(12.0), ui.px(16.0), ui.px(24.0));
@@ -8738,6 +8772,29 @@ mod tests {
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+N".into())], &store, true);
         let denied = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
         assert!(matches!(denied, Some(Action::Answer(_, false, None))));
+    }
+
+    #[test]
+    fn a_failed_chat_offers_its_cause_a_retry_and_the_log() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
+        store.apply("a", AgentEvent::Text(Message { user: true, text: "fix it".into(), thinking: false, id: None, ..Default::default() }));
+        store.apply("a", AgentEvent::Failed("API error: overloaded".into()));
+        store.apply("a", AgentEvent::TurnEnd { duration_ms: 0, windows: Vec::new(), error: true });
+        shell.open_aimed(&mut ui, "a".into());
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let node = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| (a.label.clone(), a.rect));
+        assert_eq!(node(&ui, "error").map(|n| n.0).as_deref(), Some("Failed: API error: overloaded"));
+        let at = node(&ui, "error-retry").unwrap().1;
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(at.x + at.w * 0.5, at.y + at.h * 0.5)), true);
+        let sent = frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(matches!(sent, Some(Action::Send(id, text)) if id == "a" && text == "fix it"));
+        (ui.input.cursor, ui.input.pressed) = (None, false);
+        store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(node(&ui, "error").is_none(), "a chat that is working again has no error strip");
     }
 
     #[test]
