@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.23] - 2026-12-11
+
+- Each provider's usage rings have their own hover card, shown over those rings, instead of one card listing every provider. A click pins the card of the rings you clicked, a click on another provider's rings switches to theirs, and Enter on the focused rings steps through the providers.
+- Kiro CLI runs that a Claude Code chat starts from its shell, such as the kiro-delegate skill's `kiro-cli chat --no-interactive`, show as subagent strands of that chat, with their steps, file edits and context share. Kiro's usage ring refreshes when such a run ends, at most once a minute, even with no Kiro chat open in Nova. `nova --agents` lists them too.
+- Fixed: the Needs you bell counted agents that had only finished their turn. It now counts only agents waiting on a permission, a question or a plan.
+- Fixed: resizing a chat card that was shorter than its usual size jumped. A sideways drag no longer stretches it to full height, taking hold of the bottom edge no longer moves it, and the card keeps the height it was dragged to instead of shrinking back to its messages.
+
 ## [0.3.22] - 2026-12-11
 
 - Settings > General and Settings > Hotkeys are grouped under subheadings: Display, Alerts, Scene and bar, App, Strands and Strand colours; Chat, Chat card, Scene, New agents, Nova, Pull requests and Message box. The two quiet settings now sit with the other alerts.
