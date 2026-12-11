@@ -2337,6 +2337,7 @@ impl ApplicationHandler<UserEvent> for App {
                 s.focused = focused;
                 if focused {
                     s.apply_settings();
+                    s.shell.stale_accounts();
                 } else {
                     s.shell.dictation = None;
                 }

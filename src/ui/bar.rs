@@ -5554,6 +5554,10 @@ impl Shell {
         }
     }
 
+    pub fn stale_accounts(&mut self) {
+        self.accounts.0 = true;
+    }
+
     fn refresh_accounts(&mut self) {
         if std::mem::take(&mut self.accounts.0) {
             let (slot, config) = (self.account_slot.clone(), self.config.clone());
