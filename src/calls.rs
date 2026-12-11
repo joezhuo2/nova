@@ -301,7 +301,8 @@ mod tests {
         let own = Path::new("C:\\work\\app");
         let allowed = [PathBuf::from("C:\\work\\lib")];
         assert_eq!(folder(None, own, &allowed).unwrap(), own);
-        assert_eq!(folder(Some("C:/work/lib/"), own, &allowed).unwrap(), allowed[0]);
+        let spelled = if cfg!(windows) { "c:/Work/lib/" } else { "C:\\work\\lib/" };
+        assert_eq!(folder(Some(spelled), own, &allowed).unwrap(), allowed[0]);
         assert!(folder(Some("C:\\work"), own, &allowed).is_err());
         assert!(folder(Some("C:\\work\\lib\\..\\.."), own, &allowed).is_err());
         let choices = [("Opus 5.5".to_string(), "claude-opus-5-5".to_string()), ("Kiro Auto".into(), "kiro:auto".into())];
