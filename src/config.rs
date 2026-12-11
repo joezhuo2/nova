@@ -116,6 +116,7 @@ pub struct Config {
     pub usage_letters: bool,
     pub dispatch: Option<PathBuf>,
     pub projects: Vec<Project>,
+    pub calls: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -185,6 +186,7 @@ impl Default for Config {
             usage_letters: true,
             dispatch: None,
             projects: Vec::new(),
+            calls: false,
         }
     }
 }
@@ -256,7 +258,7 @@ fn parse(text: &str) -> Config {
         }
     }
     c.step_text = text_of("step_text").unwrap_or(c.step_text);
-    (c.catch_up, c.suggestions) = (flag("catch_up", false), flag("suggestions", false));
+    (c.catch_up, c.suggestions, c.calls) = (flag("catch_up", false), flag("suggestions", false), flag("calls", false));
     let schedule = |s: &Value| {
         let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_owned);
         let when = crate::schedule::parse(&text("when")?)?.0;
@@ -351,6 +353,7 @@ pub fn render(c: &Config) -> String {
     }
     t.insert("catch_up".into(), Value::Boolean(c.catch_up));
     t.insert("suggestions".into(), Value::Boolean(c.suggestions));
+    t.insert("calls".into(), Value::Boolean(c.calls));
     let schedule = |s: &Schedule| {
         let mut row = Table::new();
         for (k, v) in [("when", &s.when.label()), ("prompt", &s.prompt), ("model", &s.model), ("effort", &s.effort), ("mode", &s.mode)] {
@@ -753,7 +756,7 @@ bad line
         c.strand_colors.insert("opus".into(), 0x7FE3C4);
         let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000 };
         c.schedules = vec![every.clone(), Schedule { when: crate::schedule::When::Daily(545), folder: None, ..every }];
-        c.catch_up = true;
+        (c.catch_up, c.calls) = (true, true);
         c.remotes = vec![
             Host { name: "Dev box".into(), remote: Remote::Ssh { target: "joe@dev.example.com".into(), port: Some(2222) }, folder: "/home/joe/it's here".into(), password: true },
             Host { name: "Ubuntu".into(), remote: Remote::Wsl { distro: "Ubuntu-24.04".into() }, folder: "~".into(), password: false },

@@ -155,7 +155,7 @@ const TOGGLES: [(&str, TrayEvent); 13] = [
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
     ("Quiet hours", TrayEvent::QuietHours),
 ];
-const LAUNCH: [(&str, &str); 11] = [
+const LAUNCH: [(&str, &str); 12] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("Fast mode", "New agents start with fast mode on"),
@@ -167,6 +167,7 @@ const LAUNCH: [(&str, &str); 11] = [
     ("Auto-send review comments", "New chats get new review comments on their pull request as they arrive"),
     ("Merge method", "How auto-merge merges a pull request"),
     ("Next prompt suggestions", "After each turn Claude Code guesses your next message and it shows dimmed in the empty message box; Tab or Right takes it. Claude Code spends a few tokens on each guess"),
+    ("Chats can call other chats", "New chats get tools to start a chat on any account, provider or model, message it and read its reply; a called chat cannot call further. Chats already running keep what they started with"),
 ];
 const NUMBERS: [[&str; 2]; 6] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
@@ -6273,7 +6274,7 @@ impl Shell {
                     }
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions][k];
+                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -6295,7 +6296,8 @@ impl Shell {
                             6 => c.auto_fix ^= true,
                             7 => c.auto_merge ^= true,
                             8 => c.auto_comments ^= true,
-                            _ => c.suggestions ^= true,
+                            10 => c.suggestions ^= true,
+                            _ => c.calls ^= true,
                         }
                         c.save();
                     }
@@ -8479,7 +8481,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:11", "hotkey:folder"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:12", "hotkey:folder"], "rows from New agents then Hotkeys, by label or tip, any case");
         frame(&mut ui, &mut shell, vec![Key::Text("zzz".into())]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!ui.access.iter().any(|a| a.key.starts_with("launch:") || a.key.starts_with("hotkey:")), "nothing matches");
@@ -8524,7 +8526,8 @@ mod tests {
         shell.panels.last_mut().unwrap().scroll.target = 200.0;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(click(&mut ui, &mut shell, "launch:10").is_none() && shell.config.suggestions, "next prompt suggestions");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:11"), Some(Action::AddDir)));
+        assert!(!shell.config.calls && click(&mut ui, &mut shell, "launch:11").is_none() && shell.config.calls, "chats can call other chats, off until switched on");
+        assert!(matches!(click(&mut ui, &mut shell, "launch:12"), Some(Action::AddDir)));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+4 opens Accounts with the default first");

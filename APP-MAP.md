@@ -164,6 +164,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Providers tab | Provider on/off, download | `ui/bar.rs` | `fn refresh_providers`, `fn settings` |
 | Colour picker popup | Hue, saturation, value square | `ui/bar.rs` | `fn color_picker` |
 | Switch and checkbox widgets | Animated toggles | `ui/anim.rs` | `fn switch`, `fn checkbox` |
+| Chats can call other chats (New agents switch) | Tools a chat uses to start and read other chats; the called chat's `From <caller>:` title | `ui/bar.rs`, `calls.rs`, `main.rs` | `LAUNCH`; `Server`, `fn mcp`; `fn call`, `fn call_start` |
 
 ### 4c. Other cards (More menu)
 

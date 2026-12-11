@@ -211,6 +211,7 @@ struct Session<F, W> {
     subtasks: HashMap<String, String>,
     under: Option<String>,
     back: Option<Sender<Msg>>,
+    mcp: Value,
 }
 
 fn text(v: &Value) -> String {
@@ -253,6 +254,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             subtasks: HashMap::new(),
             under: None,
             back: None,
+            mcp: json!([]),
         }
     }
 
@@ -267,13 +269,16 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
     fn to_codex(&mut self, v: Value) -> Vec<Value> {
         let (id, params) = (v["id"].clone(), &v["params"]);
         let thread = || json!(self.sid);
+        let env = |s: &Value| s["env"].as_array().into_iter().flatten().map(|e| (text(&e["name"]), e["value"].clone())).collect::<serde_json::Map<_, _>>();
+        let servers = params["mcpServers"].as_array().into_iter().flatten().map(|s| (format!("mcp_servers.{}", text(&s["name"])), json!({"command": s["command"], "args": s["args"], "env": env(s), "tool_timeout_sec": 660})));
+        let config = Some(Value::Object(servers.collect())).filter(|c| c.as_object().is_some_and(|o| !o.is_empty()));
         match v["method"].as_str() {
             Some("initialize") => vec![json!({"id": id, "method": "initialize", "params": {"clientInfo": params["clientInfo"]}})],
             Some("session/new") => {
                 let policy = if matches!(self.mode.as_str(), "manual" | "default") { "untrusted" } else { "on-request" };
-                vec![json!({"method": "initialized"}), json!({"id": id, "method": "thread/start", "params": {"cwd": params["cwd"], "approvalPolicy": policy}})]
+                vec![json!({"method": "initialized"}), json!({"id": id, "method": "thread/start", "params": {"cwd": params["cwd"], "approvalPolicy": policy, "config": config}})]
             }
-            Some("session/load") => vec![json!({"method": "initialized"}), json!({"id": id, "method": "thread/resume", "params": {"threadId": params["sessionId"]}})],
+            Some("session/load") => vec![json!({"method": "initialized"}), json!({"id": id, "method": "thread/resume", "params": {"threadId": params["sessionId"], "config": config}})],
             Some("session/prompt") => {
                 self.prompt_rpc = id.clone();
                 let mut start = json!({"threadId": thread(), "input": [{"type": "text", "text": params["prompt"][0]["text"]}]});
@@ -457,9 +462,9 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             ("init", None) => match self.resume.take() {
                 Some(sid) => {
                     self.sid = sid;
-                    self.call("session", "session/load", json!({"sessionId": self.sid, "cwd": self.folder, "mcpServers": []}));
+                    self.call("session", "session/load", json!({"sessionId": self.sid, "cwd": self.folder, "mcpServers": self.mcp}));
                 }
-                None => self.call("session", "session/new", json!({"cwd": self.folder, "mcpServers": []})),
+                None => self.call("session", "session/new", json!({"cwd": self.folder, "mcpServers": self.mcp})),
             },
             ("session", None) => {
                 if let Some(sid) = r["sessionId"].as_str() {
@@ -706,7 +711,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
     }
 }
 
-pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), resume: Option<&str>, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
+pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), resume: Option<&str>, mcp: Value, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
     let exe = find(p.cmd).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} is not installed", p.cmd)))?;
     let mut child = hidden(Command::new(exe).args(p.args).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).spawn()?;
     let (out, stdout) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
@@ -722,7 +727,7 @@ pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, though
     });
     let resume = resume.and_then(|from| SESSIONS.lock().unwrap().get_or_insert_default().get(from).cloned());
     let mut s = Session::new(p, id, out, emit, folder, model, mode, resume);
-    (s.thoughts, s.back) = (thoughts, Some(tx.clone()));
+    (s.thoughts, s.back, s.mcp) = (thoughts, Some(tx.clone()), mcp);
     std::thread::spawn(move || {
         s.start();
         for msg in rx {
@@ -766,6 +771,7 @@ mod tests {
         s.nova(&json!({"type": "user", "message": {"content": "hi"}}));
         s.agent(&json!({"id": 1, "result": {"protocolVersion": 1}}));
         assert_eq!(sent(&s).last().unwrap()["method"], "session/new", "the prompt waits for the session");
+        assert_eq!(sent(&s).last().unwrap()["params"]["mcpServers"], json!([]), "no MCP servers unless Nova offers its tools");
         s.agent(&json!({"id": 2, "result": {"sessionId": "S", "models": {"availableModels": [{"modelId": "auto"}]}}}));
         let out = sent(&s);
         assert_eq!((out[2]["method"].as_str(), out[2]["params"]["modelId"].as_str()), (Some("session/set_model"), Some("claude-opus-5.5")));
@@ -909,6 +915,7 @@ mod tests {
         let emit = |_: &str, line: Option<Value>| lines.lock().unwrap().extend(line);
         let mut s = Session::new(provider("codex:").unwrap().0, "chat", Vec::new(), emit, Path::new("C:/work"), "gpt-6-luna", "manual", None);
         let sent = |s: &Session<_, Vec<u8>>| String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>();
+        s.mcp = crate::calls::acp_servers(&["--mcp-config".into(), r#"{"mcpServers":{"nova":{"command":"nova.exe","args":["--mcp"],"env":{"NOVA_CALLS":"1 t"}}}}"#.into()]);
         s.start();
         s.nova(&json!({"type": "user", "message": {"content": "hi"}}));
         s.agent(&json!({"id": 1, "result": {"userAgent": "nova"}}));
@@ -916,6 +923,8 @@ mod tests {
         let out = sent(&s);
         assert_eq!(out.iter().map(|m| m["method"].as_str().unwrap()).collect::<Vec<_>>(), ["initialize", "initialized", "thread/start", "turn/start"]);
         assert_eq!((out[2]["params"]["approvalPolicy"].as_str(), out[3]["params"]["model"].as_str(), out[3]["params"]["threadId"].as_str()), (Some("untrusted"), Some("gpt-6-luna"), Some("T")));
+        let nova = &out[2]["params"]["config"]["mcp_servers.nova"];
+        assert_eq!((nova["command"].as_str(), nova["env"]["NOVA_CALLS"].as_str()), (Some("nova.exe"), Some("1 t")), "Nova's tools go in as one dotted key, so Codex's own servers stay");
         s.agent(&json!({"id": out[3]["id"], "result": {"turn": {"id": "U"}}}));
         let ask = json!({"itemId": "x", "command": "powershell -Command 'echo pong'", "commandActions": [{"command": "echo pong"}], "availableDecisions": ["accept", "cancel"]});
         s.agent(&json!({"id": 0, "method": "item/commandExecution/requestApproval", "params": ask}));

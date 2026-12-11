@@ -138,6 +138,16 @@ What is different there:
   reorder them and switch each one on or off. Hold `Shift` on a move button to send a model to the top or the bottom.
   A provider whose CLI is missing has a Download button, and Settings >
   Accounts has a sign-in row for each provider CLI that is installed.
+- Settings > New agents > Chats can call other chats (off by default) lets the
+  agent in a new chat call a chat on any other account, provider or model:
+  a Claude chat on your subscription can ask an API-key account, Codex or
+  Kiro, and back. Nova gives the agent four tools: `list_targets`,
+  `start_chat`, `send_message` and `read_reply`. A called chat is a normal
+  chat titled `From <caller>: <prompt>`, with its permission requests in Nova
+  as usual. It runs in the caller's folder or one from the bar's folder list,
+  never with a freer permission mode than its caller or your default, and
+  cannot call further; one chat may start at most 5. Chats already running
+  keep what they started with.
 
 > [!NOTE]
 > Effort, `/context`, rewind and Remote control work with Claude only, usage
@@ -695,6 +705,7 @@ build-essential`); no other development packages.
 | `--strands N` | Show N fake strands (default 30) |
 | `--idle` | Fake strands rest instead of working |
 | `--agents` | Print live agent state with no window |
+| `--mcp` | Serve the chat-calling tools over stdio; Nova starts this itself for its chats |
 
 `--agents` takes these options:
 
@@ -759,6 +770,10 @@ CPU is the share of all cores, and memory is the private working set.
   server refuses it. It is never written to `config.toml`, logs or notices and
   never put on a command line; `ssh` gets it from Nova over a local
   connection that only answers with a per-run token.
+- With Chats can call other chats on, each new chat's tools reach Nova over a
+  connection on this PC only (127.0.0.1) with a token for that chat alone,
+  which ends when the chat does. Nothing listens while the switch is off and
+  no chat started with it is still running.
 - Dictation uses the speech recogniser built into Windows, on this PC. The
   microphone is open only while the mic button shows the listening orb.
 - Dispatch from phone runs `claude remote-control`, so sessions started from
