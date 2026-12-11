@@ -522,6 +522,7 @@ struct Panel {
     expanded: bool,
     expand_t: f32,
     list_h: f32,
+    fit_h: f32,
     tab: usize,
     tab_pos: f32,
     tab_glide: Glide,
@@ -4676,10 +4677,15 @@ impl Shell {
         p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / SLOW).clamp(0.0, 1.0);
         p.tab_pos = p.tab_glide.toward(p.tab as f32, motion);
         let tasks = p.tasks && v.store.agents.iter().any(|a| !a.tasks.is_empty());
+        if agent.is_some() && p.tab == 0 && p.scroll.content > 0.0 {
+            p.fit_h = p.scroll.content + ui.px(24.0);
+        }
         let want = if p.settings || p.notes || p.skills || p.claude || p.connectors || p.projects {
             list
         } else if p.card() && !tasks {
             if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.history || p.doctor { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
+        } else if agent.is_some() && p.resize.is_none() && p.fit_h > 0.0 {
+            p.fit_h.max(ui.px(60.0)).min(list)
         } else {
             list
         };
@@ -4689,7 +4695,8 @@ impl Shell {
             ease(&mut p.list_h, want, 14.0, motion);
         }
         let history = ((tab_row + p.list_h) * bezier(EASE, p.expand_t)).round();
-        let stats = if agent.is_some() { ui.px(24.0) } else { 0.0 };
+        let folded = agent.is_some() && ui.size.y < ui.px(520.0) && p.comment_on.is_none() && p.editing.is_none();
+        let stats = if agent.is_some() && !folded { ui.px(24.0) } else { 0.0 };
         let doing = agent.and_then(|a| if self.handoff.as_deref() == Some(a.id.as_str()) { Some("Writing the handoff summary…".to_string()) } else { current_step(a, &self.config.step_text) });
         let now = if doing.is_some() { (ui.px(24.0) * (1.0 - bezier(EASE, p.expand_t))).round() } else { 0.0 };
         let card = agent.and_then(|a| a.pending_permission.as_ref()).filter(|q| ask::is_card(q));
@@ -4782,8 +4789,13 @@ impl Shell {
             let status_x = right - if working { orb } else { ui.measure(status, small, Font::Icon) };
             let title = Rect { x, w: status_x - ui.px(18.0) - x, ..row };
             let big = ui.px(14.0);
-            let shown = ui.fit(a.title.lines().next().unwrap_or_default(), big, Font::Title, title.w);
+            let shown = ui.fit(a.title.lines().next().unwrap_or_default(), big, Font::Title, if folded { title.w * 0.45 } else { title.w });
             ui.text_in(&shown, title, big, TEXT, Font::Title, Some(title));
+            if folded {
+                let at = title.x + ui.measure(&shown, big, Font::Title) + ui.px(14.0);
+                let room = Rect { x: at, w: (title.x + title.w - at).max(0.0), ..row };
+                inspect::stats(ui, a, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci));
+            }
             p.handle = Rect { w: status_x - x, ..row };
             if working {
                 ui.orb(Rect::new(status_x, row.y + ((row.h - orb) * 0.5).round(), orb, orb), orb);
@@ -5104,7 +5116,7 @@ impl Shell {
                 }
                 row.w -= cw + ui.px(8.0);
             }
-            let used = inspect::stats(ui, a, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci)) + ui.px(18.0);
+            let used = if folded { 0.0 } else { inspect::stats(ui, a, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci)) + ui.px(18.0) };
             let input = || {
                 let transcript = self.transcript_paths.get(&a.id, Duration::MAX, || None).flatten();
                 let folder = a.folder.display().to_string();
@@ -5116,7 +5128,7 @@ impl Shell {
                 })
             };
             let known = self.transcripts.get(&a.id).is_some_and(|t| t.0);
-            if let Some(line) = known.then(|| self.statuslines.line(&a.id, input)).flatten().filter(|_| chip.is_none() && row.w - used > ui.px(60.0)) {
+            if let Some(line) = known.then(|| self.statuslines.line(&a.id, input)).flatten().filter(|_| !folded && chip.is_none() && row.w - used > ui.px(60.0)) {
                 let size = ui.px(12.0);
                 let (room, mut shown) = (row.w - used, line.clone());
                 while ui.measure(&shown, size, Font::Text) > room && shown.pop().is_some() {
@@ -7513,7 +7525,7 @@ mod tests {
             assert_eq!(on(&store, tab), short, "{tab}");
         }
         (1..12).for_each(|i| say(&mut store, i));
-        assert_eq!(on(&store, "Ctrl+1"), short, "more messages scroll inside the same card");
+        assert!(on(&store, "Ctrl+1").h > short.h, "more messages grow the card");
     }
 
     #[test]
@@ -8772,6 +8784,23 @@ mod tests {
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+N".into())], &store, true);
         let denied = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
         assert!(matches!(denied, Some(Action::Answer(_, false, None))));
+    }
+
+    #[test]
+    fn a_short_chat_is_a_shorter_card_that_grows_with_its_messages() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
+        let say = |store: &mut Store, n: usize| (0..n).for_each(|i| store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: format!("line {i}"), thinking: false, id: None, ..Default::default() })));
+        say(&mut store, 2);
+        shell.open_aimed(&mut ui, "a".into());
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Tab)], &store, true);
+        (0..90).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let short = shell.top().rect.h;
+        say(&mut store, 40);
+        (0..90).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert!(short < shell.top().rect.h, "{short} then {}", shell.top().rect.h);
     }
 
     #[test]
