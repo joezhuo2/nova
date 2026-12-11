@@ -1,0 +1,304 @@
+# Nova app map
+
+Which source file draws each visible part of the screen. All paths are under `src/`; `bar.rs` is `src/ui/bar.rs` unless noted.
+
+How to use: find the surface below, then the region row, then open the file and jump to the `fn`. Search `fn name(` inside the file; never scroll the big files.
+
+Orientation: `ui/bar.rs` owns `Shell`, which builds nearly every panel. `Shell::build` is the per-frame entry; it calls `chrome`, `bar`, `Sessions::build`, `panel` (once per open chat or card), the menus, then `inspect::labels`.
+
+---
+
+## 1. Main window overall (back to front)
+
+```
++--------------------------------------------------------------+
+| [A caption strip / drag area]              [B min max close] |
+| [C sessions card]                                            |
+|        [D space scene: stars, strands, nucleus]              |
+|             [E tip labels]    [F hover card]                 |
+|                [G chat / settings / tool cards]              |
+|                  [H empty-scene hint]                        |
+| [I bottom bar: list | rings | folder model effort mode | ..] |
++--------------------------------------------------------------+
+```
+
+| Region | What you see | File | fn/struct |
+|---|---|---|---|
+| A | Top strip that drags the window (height `CAPTION`) | `main.rs` | `DRAG_STRIP`, `fn pointer`, `fn button` |
+| B | Minimise / maximise / close buttons, top-right | `ui/bar.rs` | `fn chrome` |
+| C | Sessions list card | `ui/sessions.rs` | `Sessions::build` (see 5) |
+| D | Space scene | `scene/render.rs`, `scene/scene.wgsl` | see 2 |
+| E | Strand tip labels | `ui/inspect.rs` | `fn labels` |
+| F | Hover card on a strand | `ui/inspect.rs` | `fn card` |
+| G | Chat and cards | `ui/bar.rs` | `fn panel` (see 4) |
+| H | "Click the nucleus to start" hint | `ui/bar.rs` | `Shell::build` (the `v.nucleus` block at its end) |
+| I | Bottom bar | `ui/bar.rs` | `fn bar` (see 3) |
+
+Frame order: `main.rs` `fn frame` runs `scene.update`, `ui.begin`, `shell.build`, `renderer.render`, `ui.end`.
+
+---
+
+## 2. Space scene
+
+```
+        . stars (lensed around cursor)
+   strand --~~~~~~~~o  <- tip (label drawn by inspect::labels)
+        \
+         (nucleus)  <- orange core, bloom, post pass
+   folder cluster label (faint)
+```
+
+| Region | What you see | File | fn/struct |
+|---|---|---|---|
+| Stars, strands, nucleus draw calls | GPU passes (scene, bloom, composite) | `scene/render.rs` | `fn render`, `fn pass`, `fn filaments`, `fn crowd` |
+| Star, strand, nucleus shaders | Additive filaments, nucleus glow | `scene/scene.wgsl` | `vs_nucleus`, `fs_nucleus` |
+| Bloom and tonemap | Post pass | `scene/post.wgsl` | whole file |
+| Strand motion (spring, length, pulse) | Strand curve and drift | `scene/strand.rs` | `fn step`, `fn spring`, `fn length_for`, `fn point_at` |
+| Strand colour, length from agent state | Model colour, folder direction, fade | `scene/live.rs` | `fn sync`, `fn model_color`, `fn folder_dir` |
+| Camera orbit and zoom | Eased orbit, scroll zoom | `scene/camera.rs` | `fn orbit`, `fn zoom`, `fn projector` |
+| Picking a strand | Cursor to strand hit | `scene/mod.rs` | `fn pick`, `fn tip_on_screen` |
+| Scene tick | Per-frame update | `scene/mod.rs` | `fn update` |
+| Fake agents for demos | Demo strands | `scene/fake.rs` | `fn spawn`, `fn tick` |
+| Nucleus position and click | Where the nucleus sits on screen | `main.rs` | `fn nucleus`, `fn over_nucleus` |
+| Strand hover and click | Hover target and hover linger | `main.rs` | `fn strand_at`, `fn update_hover`, `HOVER_LINGER` |
+| Cursor lens on stars | Star shift around the pointer | `main.rs` | `LENS_FOLLOW`, `LENS_FADE`; shader in `scene/scene.wgsl` |
+
+---
+
+## 3. Bottom bar (and its popups)
+
+```
++--------------------------------------------------------------------------+
+| [list] [rings] | [folder] | [model] | [effort] | [mode] | [gear] [more] [..] |
++--------------------------------------------------------------------------+
+   ^ sessions    ^ usage      ^ each opens a picker menu above   ^ settings ^ More menu
+ [Undo / notice pill above the bar]
+```
+
+| Region | What you see | File | fn/struct |
+|---|---|---|---|
+| Whole bar layout and widths | Glass pill along the bottom | `ui/bar.rs` | `fn bar` |
+| Sessions toggle (left icon) | Opens the sessions list | `ui/bar.rs` | `fn bar` (the `list` rect) |
+| Usage rings | 5h / 7d / provider rings | `ui/bar.rs` | `fn usage_rings`, `fn ring_sets`, `fn next_ring`, `fn ring_click` |
+| Usage popover (hover rings) | Percent and reset times | `ui/bar.rs` | `fn bar`, `fn usage_lines`, `fn usage_text` |
+| Folder, Model, Effort, Mode segments | Four labelled segments | `ui/bar.rs` | `fn bar` (the `segments` array), `enum Pick` |
+| Picker menu (folder, model, effort, mode) | Dropdown opening above the segment | `ui/bar.rs` | `Shell::build` (the `self.pick.take()` block), `struct Picker` |
+| Gear button | Opens Settings card | `ui/bar.rs` | `fn bar`, `fn toggle_settings` |
+| More button and menu | Claude settings, tasks, schedules, connectors, setup, memory, projects, skills, history, release notes, doctor, sign out | `ui/bar.rs` | `fn bar` (the `self.more` menu items) |
+| Update and sign-in buttons | Extra icons at the bar's right end | `ui/bar.rs` | `fn bar` |
+| Undo / notice pill | Short message with Undo | `ui/bar.rs` | `fn bar` (`self.notice`, `self.undo`) |
+| Keyboard stops across the bar | Focus ring, arrow keys | `ui/bar.rs` | `fn bar_keys`, `BAR_STOPS` |
+| Colour dots in model rows | Per-model colour picker | `ui/bar.rs` | `fn color_picker`, `fn color_rows`, `fn set_strand_color` |
+
+---
+
+## 4. Chat card and the other cards (`Shell::panel`)
+
+One `Panel` per open card; `fn panel` draws the shell (header, body, input) and calls a body function per kind. Which body is picked by the flags `settings`, `tasks`, `schedules`, `claude`, `connectors`, `setup`, `remotes`, `memory`, `skills`, `history`, `doctor`, `notes`, `projects` on `struct Panel` (`fn card` tells whether one is set).
+
+### 4a. Chat card (aimed at one agent)
+
+```
++----------------------------------------------------------+
+| [status] title / folder        [stop] [pin] [chevron]    |  header
+| Messages | Tool calls | Files | Diff | Terminal | Team   |  tabs
+|----------------------------------------------------------|
+|  message / tool / file / diff / terminal body            |
+|----------------------------------------------------------|
+| [ask or permission card: Allow / Deny / Always]          |
+| [chips: pasted text, images]   [strip: queued, mode]     |
+| > message box ..................................  [send]  |
+| [stats row: context %, tokens, duration, PR, CI]         |
++----------------------------------------------------------+
+```
+
+| Region | What you see | File | fn/struct |
+|---|---|---|---|
+| Card frame, drag, resize, collapse | Position, size, edge resize, open and close animation | `ui/bar.rs` | `fn panel`, `fn edge_at`, `struct Panel` |
+| Header row (title, status icon, stop) | Agent name, status, stop button | `ui/bar.rs` | `fn panel` (agent branch), `inspect::icon_button` in `ui/inspect.rs` |
+| Pin and chevron buttons | Top-right of every card | `ui/bar.rs` | `fn header_buttons` |
+| Tab row | Messages, Tool calls, Files, Diff, Terminal, Team or Workflow | `ui/inspect.rs` | `const TABS`, `fn tabs`; drawn in `fn panel` |
+| Messages and Tool calls lists | Bubbles, tool rows, thinking orb, rewind hover | `ui/inspect.rs` | `fn history` |
+| Message text rendering | Markdown, code, links, file refs | `ui/markdown.rs` | `fn markdown`, `fn lay`, `fn rich`, `fn code` |
+| Code colouring | Syntax tones | `ui/syntax.rs` | `fn spans`, `fn color` |
+| Maths and diagrams in messages | LaTeX, mermaid | `ui/math.rs`, `ui/diagram.rs` | `fn render` in each |
+| Image attachments and thumbnails | Pasted or linked images | `ui/media.rs`, `ui/mod.rs` | `struct Media`, `fn thumbnail`, `Ui::image` |
+| Files tab | File tree and file list | `ui/bar.rs`, `ui/inspect.rs` | `fn file_tab`, `fn file_tree` |
+| File viewer and editor | Open file beside list, edit and save | `ui/editor.rs` | `fn draw`, `struct FileView`; hooked by `fn show_file` in `bar.rs` |
+| Diff tab | Hunks, accept toggles, line comments, file list | `ui/inspect.rs` | `fn diffs`, `struct Diffs`, `enum DiffPick` |
+| Diff header chips and menus | Source, mode, base, head, commit chips | `ui/bar.rs` | `fn diff_chips`, `fn diff_menu`, `enum Chip` |
+| Terminal tab | Embedded terminal output | `ui/bar.rs`, `term.rs` | `fn terminal`; `term.rs` holds the pty |
+| Team / Workflow tab | Subagent runs and mail | `ui/inspect.rs` | `fn team` |
+| Question and plan cards | Ask-user questions, plan approval | `ui/ask.rs` | `fn card`, `fn height`, `fn is_card` |
+| Permission row (Allow, Deny, Always) | Under the body in a chat | `ui/inspect.rs` | `fn permission` |
+| Message box | Text input with caret, selection, vim keys | `ui/input.rs` | `fn input_field`, `fn field`, `struct TextInput` |
+| Folded paste and draft chips | `[pasted N lines]` chips | `ui/draft.rs` | `fn chips`, `fn fold`, `fn unfold` |
+| Strip above the box | Queued note, editing-outside note, chips | `ui/bar.rs` | `fn strip` |
+| Slash and `@` completion menu | Command list, file and subagent picks | `ui/bar.rs` | `fn panel` (the `self.complete` menu), `fn matches`, `fn find_files` |
+| Dictation | Mic button and text | `ui/bar.rs`, `voice.rs` | `fn dictate` |
+| In-chat find (Ctrl+F) | Search box over messages | `ui/bar.rs` | `fn find_chat`, `fn finds` |
+| Stats row | Context bar, tokens, time, PR and CI | `ui/inspect.rs` | `fn stats`, `fn ci_label`, `fn context_color` |
+| Collapsed-chat step line | Todo or last tool call | `ui/bar.rs` | `fn current_step`, `fn step` |
+| Chat's "..." menu | Handoff, cloud, PR, Chrome, rewind entries | `ui/bar.rs` | `fn card_menu`, `fn hand_off`, `fn pr_do` |
+| Git / PR menu | Commit, push, PR, review | `ui/bar.rs` | `fn git_menu` |
+| Rewind menu | Rewind to before a message | `ui/bar.rs` | `fn rewind_menu`, `fn undo_turn`, `fn turn_plan` |
+| Orb on thinking rows | Animated thinking mark | `ui/orb.rs` | `fn orb`, `fn row_orb`, `fn loading` |
+
+### 4b. Settings card (gear)
+
+```
++-----------------------------------------------+
+| Settings                      [search] [pin]  |
+| General | New agents | Hotkeys | Accounts | Providers |
+|  rows: label + description   switch / dropdown / key chip |
++-----------------------------------------------+
+```
+
+| Region | What you see | File | fn/struct |
+|---|---|---|---|
+| All tabs and rows | Switches, dropdowns, numbers, hotkey rebinding | `ui/bar.rs` | `fn settings`, `SETTINGS_TABS` |
+| Settings search | Matching rows from all tabs | `ui/bar.rs` | `fn settings`, `fn setting_words` |
+| Accounts tab actions | Switch account | `ui/bar.rs` | `fn refresh_accounts`, `fn use_account` |
+| Providers tab | Provider on/off, download | `ui/bar.rs` | `fn refresh_providers`, `fn settings` |
+| Colour picker popup | Hue, saturation, value square | `ui/bar.rs` | `fn color_picker` |
+| Switch and checkbox widgets | Animated toggles | `ui/anim.rs` | `fn switch`, `fn checkbox` |
+
+### 4c. Other cards (More menu)
+
+| Card | What you see | File | fn/struct |
+|---|---|---|---|
+| Claude settings | Project settings file editor | `ui/bar.rs` | `fn claude_card`, `fn run_claude` |
+| Background tasks | Shells and agents left running, output | `ui/bar.rs` | `fn tasks_card` |
+| Scheduled prompts | Timers, soonest first | `ui/bar.rs`, `schedule.rs` | `fn schedules_card` |
+| Connectors (MCP) | Server list, logs, browse | `ui/bar.rs` | `fn connectors_card`, `fn mcp_logs`, `fn tool_switch` |
+| Setup | CLI check, sign-in, paste token | `ui/bar.rs`, `setup.rs` | `fn setup_card`; logic in `setup.rs` |
+| Remotes (WSL, SSH) | Hosts, distros, path | `ui/bar.rs`, `remote.rs` | `fn remotes_card`, `fn load_distros` |
+| Memory | Memory files list and editor | `ui/memory_card.rs` | `Shell::memory_card`, `fn toggle_memory` |
+| Skills and plugins | Skills, plugins, hooks, marketplaces | `ui/skills_card.rs` | `Shell::skills_card`, `fn toggle_skills`, `fn plugin_job` |
+| Projects | Project list with defaults and chats | `ui/projects_card.rs` | `Shell::projects_card`, `fn toggle_projects` |
+| Usage history | Chart, projects, range switch | `ui/history.rs` | `Card::draw` (file's `fn draw`), `fn insights` in `bar.rs` |
+| Doctor | Environment checks | `ui/help_card.rs`, `doctor.rs` | `Shell::doctor_card`, `fn open_doctor` |
+| Release notes | Nova and Claude Code changes | `ui/help_card.rs`, `notes.rs` | `Shell::notes_card`, `fn toggle_notes` |
+| Sign out, feedback | Commands | `ui/help_card.rs` | `fn sign_out`, `fn feedback` |
+
+---
+
+## 5. Sessions list card
+
+```
++------------------------------------+
+| Sessions       [search]  [pin]     |  header (drag to move)
+|------------------------------------|
+| folder                             |
+|  [dot] session title     ago  [x]  |  rows (rename in place, delete)
+|     subagent row                   |
+| [back to top]                      |
++------------------------------------+
+```
+
+| Region | What you see | File | fn/struct |
+|---|---|---|---|
+| Whole card (header, search, rows, scroll, resize, back to top) | Layout and click handling | `ui/sessions.rs` | `Sessions::build` |
+| Which rows show, order, subagent nesting | Filter, sort, urgency | `ui/sessions.rs` | `fn rows`, `fn listed`, `enum Row`, `fn urgency` |
+| Saved position and size | Card layout on disk | `ui/sessions.rs` | `fn load_cards`, `fn save_cards`, `fn layout` |
+| Open, close, Esc | Toggle logic | `ui/sessions.rs` | `fn toggle`, `fn dismiss`, `fn escape` |
+| How the list stacks with chats and Esc order | Which card is on top | `ui/bar.rs` | `Shell::build` (`sessions_top`) |
+| Status dot colours | Working, waiting, done, error | `ui/inspect.rs` | `fn status_color`, `fn status_icon` |
+
+---
+
+## 6. Hover card and tip labels
+
+| Region | What you see | File | fn/struct |
+|---|---|---|---|
+| Tip label at each strand's end | Title and status, hidden when overlapped | `ui/inspect.rs` | `fn labels`, `struct Tip` |
+| Hover card | Title, model, stats, last steps, Allow and Deny | `ui/inspect.rs` | `fn card`, `fn stats` |
+| Hover card linger and placement | Stays 0.4 s after cursor leaves | `main.rs` | `fn update_hover`, `HOVER_LINGER` |
+| Folder cluster labels | Faint folder name in the scene | `ui/inspect.rs`, `ui/bar.rs` | `fn labels` (folders arg); `View.folders` in `Shell::build` |
+
+---
+
+## 7. Menus, tooltips, dialogs
+
+| What | File | fn/struct |
+|---|---|---|
+| Generic popup menu (animated, scrolling, keyboard) | `ui/mod.rs` | `Ui::menu`, `struct Menu` |
+| Tooltips / hints | `ui/mod.rs` | `Ui::hint`, `Ui::hint_beside`, `Ui::hints` |
+| Chat "..." menu, git menu, rewind menu, diff chip menu | `ui/bar.rs` | `fn card_menu`, `fn git_menu`, `fn rewind_menu`, `fn diff_menu` |
+| Quit confirmation when agents run | `main.rs` | `fn may_quit` |
+| Tray icon menu | `main.rs`, `platform/windows.rs` | `fn tray_event`; tray in `platform/windows.rs` |
+| Folder chooser (native) | `main.rs` | `fn choose_folder`, `fn browser` |
+| Drag-and-drop highlight and drop handling | `ui/bar.rs`, `main.rs` | `fn drag_over`, `fn drop_text`; `fn dropped` |
+
+---
+
+## 8. Toasts (Windows notifications)
+
+Not drawn by the UI renderer: OS toasts with Allow, Deny, open actions.
+
+| What | File | fn/struct |
+|---|---|---|
+| Build and show a toast for an agent event | `toast.rs` | `fn for_agent`, `fn show`, `fn post` |
+| Toast button and click parsing (`nova-toast:` links) | `toast.rs` | `fn parse`, `fn uri`, `fn verdict` |
+| Remove and clear toasts | `toast.rs` | `fn remove`, `fn clear`, `fn register` |
+| When a toast fires, taskbar flash | `main.rs` | `fn alert`, `fn notify`, `fn toast`, `fn toasted` |
+| In-app short notice (not a toast) | `ui/bar.rs` | `fn bar` (`self.notice`) |
+
+---
+
+## 9. Splash
+
+Win32 popup window with the animated composing orb, shown while the main window loads.
+
+| What | File | fn/struct |
+|---|---|---|
+| Window, loop, painting | `splash.rs` | `Splash::show`, `fn paint`, `fn composing` |
+| Where it is created | `main.rs` | `fn resumed` (the `splash::Splash::show` call) |
+
+---
+
+## 10. Setup and first run
+
+| What | File | fn/struct |
+|---|---|---|
+| Setup card UI (CLI check, sign in, paste) | `ui/bar.rs` | `fn setup_card`, `fn toggle_setup`, `fn open_setup`, `fn check_cli` |
+| CLI detection, install and login jobs | `setup.rs` | `fn detect`, `fn check`, `fn run`, `fn watch`, `fn paste` |
+| Demo of setup for captures | `ui/bar.rs`, `setup.rs` | `fn demo_setup`; `fn demo` in `setup.rs` |
+
+---
+
+## 11. Help
+
+Nova has no separate help window. Help-like surfaces are cards in 4c: Doctor, Release notes, Feedback (`ui/help_card.rs`), plus hotkey list under Settings > Hotkeys (`fn settings`, `HOTKEYS` in `config.rs`). Hints are tooltips (`Ui::hint`).
+
+---
+
+## Shared pieces
+
+| Piece | File | fn/struct |
+|---|---|---|
+| UI draw pipeline (instanced quads, glass sampled from blurred scene) | `ui/render.rs`, `ui/ui.wgsl` | `UiRenderer::prepare`, `UiRenderer::draw`, `UiRenderer::set_backdrop` |
+| Scene render pipeline, offscreen targets, resize | `scene/render.rs` | `fn pipeline`, `fn targets`, `fn resize` |
+| Draw lists and text items | `ui/mod.rs` | `struct Ui`, `struct Quad`, `Ui::fill`, `Ui::text`, `Ui::text_in`, `Ui::text_areas` |
+| Glass and card surfaces | `ui/mod.rs` | `Ui::panel`, `Ui::card` |
+| Theme colours | `ui/mod.rs` | consts `TEXT`, `DIM`, `AMBER`, `RED`, `GLASS`, `CARD`, `BORDER`, `SELECTED`, `HOVER`, `CARET`, `RING` |
+| Model and strand colours | `scene/live.rs` | `fn model_color`, `fn model_rgb`, `fn family_rgb` |
+| Status colours | `ui/inspect.rs` | `fn status_color` |
+| Fonts (Inter, Literata, Cascadia Mono, Nova Icons) | `ui/mod.rs`, `assets/fonts/` | `enum Font`, `fn fonts`, `fn icon_font` |
+| Icon glyph constants | `ui/bar.rs`, `ui/inspect.rs` | consts such as `GEAR`, `MORE`, `FOLDER_ICON`, `STOP_ICON` |
+| Layout primitives | `ui/mod.rs` | `struct Rect`, `Ui::px` (scale), `Ui::measure`, `Ui::fit`, `const LINE`, `const CAPTION` |
+| Scrolling lists | `ui/mod.rs` | `struct Scroll`, `Ui::scroll`, `Ui::scroll_top`, `Ui::scroll_cue` |
+| Animation helpers (ease, glide, count-up, stardust) | `ui/anim.rs`, `ui/mod.rs` | `struct Glide`, `Ui::count`, `fn stardust`, `fn grow`, `fn ease`; consts `FAST`, `BASE`, `SLOW` |
+| Text input engine | `ui/input.rs` | `struct TextInput`, `fn key`, `fn act` |
+| Hit-testing (is cursor over UI?) | `ui/mod.rs`, `main.rs` | `Ui::over_ui` and `Ui.hits`; `State::over_ui` in `main.rs` |
+| Click, hover, button state | `ui/mod.rs` | `Ui::hovered`, `Ui::clicked`, `Ui::button` |
+| Pointer, wheel, key routing to scene vs UI | `main.rs` | `fn pointer`, `fn button`, `fn wheel`, `fn key`, `fn step` |
+| Window edge resize | `main.rs`, `ui/bar.rs` | `fn edge_at` (window, `main.rs`), `fn edge_at` (card, `bar.rs`), `fn resize_cursor` |
+| Hotkey table and lookup | `config.rs`, `ui/bar.rs` | `HOTKEYS`, `Config::key`; `fn shortcut` in `bar.rs` |
+| Hotkeys handled globally | `main.rs` | `fn act`, `fn ring_key` |
+| Action results from the shell to the app | `ui/bar.rs`, `main.rs` | `enum Action`; `fn act` in `main.rs` |
+| Keyboard focus ring and Tab order | `ui/mod.rs`, `main.rs` | `Ui::tab_from`, `Ui::describe`; `fn draw_ring` |
+| Accessibility tree | `main.rs`, `ui/mod.rs` | `fn tree`, `fn access_event`; `struct Access` |
+| Frame pacing and adaptive rate | `main.rs` | `fn frame`, `AMBIENT_FRAME`, `ANIMATED_FRAME` |
+| Tray, single instance, taskbar flash | `platform/windows.rs` | see `platform.rs` for the cross-OS entry points |
+| Config and defaults | `config.rs` | `struct Config` |
