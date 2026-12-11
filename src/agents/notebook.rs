@@ -1,3 +1,4 @@
+use super::diff::Hunk;
 use serde_json::Value;
 
 fn joined(v: &Value) -> String {
@@ -76,6 +77,40 @@ pub fn file(text: &str) -> Option<String> {
     Some(cells(list, lang))
 }
 
+fn sources(text: &str) -> Option<Vec<(String, String)>> {
+    if text.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    let v: Value = serde_json::from_str(text).ok()?;
+    let list = v["cells"].as_array().filter(|_| v["nbformat"] == 4)?;
+    Some(list.iter().map(|c| (c["cell_type"].as_str().unwrap_or("code").to_string(), joined(&c["source"]))).collect())
+}
+
+pub fn diff(old: &str, new: &str) -> Option<Vec<Hunk>> {
+    let (a, b) = (sources(old)?, sources(new)?);
+    let key = |c: &(String, String)| format!("{} {}", c.0, c.1);
+    let (ka, kb): (Vec<String>, Vec<String>) = (a.iter().map(key).collect(), b.iter().map(key).collect());
+    let mut lines = Vec::new();
+    for pair in super::diff::pairs(&ka, &kb) {
+        let (head, body): (String, Vec<String>) = match pair {
+            (Some(i), Some(j)) if a[i] == b[j] => continue,
+            (Some(i), Some(j)) => {
+                let kind = if a[i].0 == b[j].0 { b[j].0.clone() } else { format!("{} → {}", a[i].0, b[j].0) };
+                (format!("cell {} · {kind} · changed", j + 1), super::diff::hunks(&a[i].1, &b[j].1).into_iter().flat_map(|h| h.lines).collect())
+            }
+            (None, Some(j)) => (format!("cell {} · {} · added", j + 1, b[j].0), b[j].1.lines().map(|l| format!("+{l}")).collect()),
+            (Some(i), None) => (format!("cell {} · {} · removed", i + 1, a[i].0), a[i].1.lines().map(|l| format!("-{l}")).collect()),
+            (None, None) => continue,
+        };
+        lines.push(format!(" ── {head}"));
+        lines.extend(body);
+    }
+    if lines.is_empty() {
+        lines.push(" no cell source changed".into());
+    }
+    Some(vec![Hunk { old_start: 1, new_start: 1, lines }])
+}
+
 pub fn edit(input: &Value) -> String {
     let (mode, kind) = (input["edit_mode"].as_str().unwrap_or("replace"), input["cell_type"].as_str().unwrap_or("code"));
     let at = input["cell_id"].as_str().map(|c| format!("cell {c}"));
@@ -110,6 +145,18 @@ mod tests {
         assert_eq!(file(r#"{"nbformat": 3, "worksheets": []}"#), None, "older formats stay raw");
         assert_eq!(file("not json"), None);
         assert_eq!(fenced("a ``` b", "py"), "````py\na ``` b\n````\n\n", "a fence in the source never ends the block");
+    }
+
+    #[test]
+    fn a_notebook_diff_lists_changed_added_and_removed_cells_by_source() {
+        let nb = |cells: Value| json!({"nbformat": 4, "cells": cells}).to_string();
+        let old = nb(json!([{"cell_type": "code", "source": "a = 1\nb = 2", "outputs": []}, {"cell_type": "markdown", "source": "# Gone"}, {"cell_type": "code", "source": "same"}]));
+        let new = nb(json!([{"cell_type": "code", "source": ["a = 1\n", "b = 3"], "outputs": [{"output_type": "stream", "text": "x"}]}, {"cell_type": "code", "source": "same"}, {"cell_type": "code", "source": "new()"}]));
+        let lines = diff(&old, &new).expect("both parse").remove(0).lines;
+        assert_eq!(lines, [" ── cell 1 · code · changed", " a = 1", "-b = 2", "+b = 3", " ── cell 2 · markdown · removed", "-# Gone", " ── cell 3 · code · added", "+new()"]);
+        assert_eq!(diff("", &new).map(|h| h[0].lines.len()), Some(7), "a new notebook is all added cells");
+        assert_eq!(diff("{\"cells\": [", &new), None, "a half notebook falls back to the JSON diff");
+        assert_eq!(diff(&new, &new).map(|h| h[0].lines.clone()), Some(vec![" no cell source changed".to_string()]));
     }
 
     #[test]

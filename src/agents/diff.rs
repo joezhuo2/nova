@@ -91,6 +91,67 @@ pub fn hunks(old: &str, new: &str) -> Vec<Hunk> {
     group(&ops(old, new)).0
 }
 
+fn flush(out: &mut Vec<(Option<usize>, Option<usize>)>, dels: &mut Vec<usize>, adds: &mut Vec<usize>) {
+    out.extend((0..dels.len().max(adds.len())).map(|k| (dels.get(k).copied(), adds.get(k).copied())));
+    dels.clear();
+    adds.clear();
+}
+
+pub fn pairs(old: &[String], new: &[String]) -> Vec<(Option<usize>, Option<usize>)> {
+    let line = |s: &String| format!("{}\n", s.replace('\n', "\u{1}"));
+    let (a, b): (String, String) = (old.iter().map(line).collect(), new.iter().map(line).collect());
+    let (mut out, mut dels, mut adds, mut i, mut j) = (Vec::new(), Vec::new(), Vec::new(), 0, 0);
+    for op in ops(&a, &b) {
+        match op {
+            Op::Same(_) => {
+                flush(&mut out, &mut dels, &mut adds);
+                out.push((Some(i), Some(j)));
+                (i, j) = (i + 1, j + 1);
+            }
+            Op::Del(_) => {
+                dels.push(i);
+                i += 1;
+            }
+            Op::Add(_) => {
+                adds.push(j);
+                j += 1;
+            }
+        }
+    }
+    flush(&mut out, &mut dels, &mut adds);
+    out
+}
+
+pub fn sides(hunks: &[Hunk], whole: Option<&[String]>) -> Option<(String, String)> {
+    let (mut old, mut new) = (Vec::<&str>::new(), Vec::<&str>::new());
+    for h in hunks {
+        let to = (h.new_start as usize).saturating_sub(1);
+        if to < new.len() {
+            return None;
+        }
+        if to > new.len() {
+            let gap = whole?.get(new.len()..to)?.iter().map(String::as_str);
+            old.extend(gap.clone());
+            new.extend(gap);
+        }
+        for l in &h.lines {
+            let (sign, text) = l.split_at(l.chars().next().map_or(0, char::len_utf8));
+            if sign != "+" {
+                old.push(text);
+            }
+            if sign != "-" {
+                new.push(text);
+            }
+        }
+    }
+    if let Some(w) = whole {
+        let rest = w.get(new.len()..)?.iter().map(String::as_str);
+        old.extend(rest.clone());
+        new.extend(rest);
+    }
+    Some((old.join("\n"), new.join("\n")))
+}
+
 pub fn apply(old: &str, new: &str, accepted: &[bool]) -> String {
     let ops = ops(old, new);
     let owner = group(&ops).1;
@@ -121,6 +182,18 @@ mod tests {
         assert_eq!(apply(&old, &new, &[false, false]), old);
         let first = apply(&old, &new, &[true, false]);
         assert!(first.contains("line two\n") && first.contains("line 18\n") && !first.contains("extra"));
+    }
+
+    #[test]
+    fn hunks_and_the_file_give_back_both_sides_and_cells_pair_up() {
+        let old: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        let new = old.replace("line 2\n", "line two\n").replace("line 18\n", "line eighteen\n");
+        let whole: Vec<String> = new.lines().map(String::from).collect();
+        let (a, b) = sides(&hunks(&old, &new), Some(&whole)).expect("whole file known");
+        assert_eq!((a.as_str(), b.as_str()), (old.trim_end(), new.trim_end()));
+        assert_eq!(sides(&hunks(&old, &new), None), None, "a gap without the file is unknown");
+        let list = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(pairs(&list(&["a", "b", "c"]), &list(&["a", "x", "c", "d"])), [(Some(0), Some(0)), (Some(1), Some(1)), (Some(2), Some(2)), (None, Some(3))]);
     }
 
     #[test]

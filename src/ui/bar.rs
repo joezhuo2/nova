@@ -4820,6 +4820,13 @@ impl Shell {
                     // only a session file's newest edit matches the file on disk that fills its folds
                     let foldable: Vec<bool> = files.iter().enumerate().map(|(i, f)| source != DiffSource::Session || files.get(i + 1).is_none_or(|n| n.0 != f.0)).collect();
                     let notes = self.notes.get(&a.id).map_or(&[][..], Vec::as_slice);
+                    if accepted.is_none() {
+                        let unread: Vec<&str> = files.iter().zip(&foldable).filter(|(f, ok)| **ok && f.0.ends_with(".ipynb") && !p.texts.contains_key(f.0)).map(|(f, _)| f.0).collect();
+                        for path in unread {
+                            let lines = git::text(&a.folder, &source, path).map_or_else(Vec::new, |t| t.lines().map(String::from).collect());
+                            p.texts.insert(path.to_string(), lines);
+                        }
+                    }
                     ease(&mut p.file_t, 1.0, 10.0, ui.motion_dt());
                     let d = inspect::Diffs { files: &files, folder: &a.folder, accepted, split: self.config.diff_split, notes, commenting: p.comment_on.as_ref().map(|c| (c.0.as_str(), c.1, c.2)), unfolded: &p.unfolded, texts: &p.texts, foldable: &foldable, empty };
                     let alpha = ui.alpha;

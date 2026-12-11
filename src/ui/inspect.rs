@@ -651,21 +651,60 @@ fn pair<'a>(rows: &mut Vec<Row<'a>>, k: usize, dels: &mut Vec<Side<'a>>, adds: &
     adds.clear();
 }
 
+fn wrapped<'a>(k: usize, left: Side<'a>, right: Side<'a>, fits: usize) -> Vec<Row<'a>> {
+    let cut = |side: Side<'a>| -> Vec<Side<'a>> {
+        let Some((sign, mut rest, no)) = side else { return Vec::new() };
+        let mut parts = Vec::new();
+        loop {
+            let at = rest.char_indices().nth(fits).map_or(rest.len(), |c| c.0);
+            parts.push(Some((sign, &rest[..at], if parts.is_empty() { no } else { 0 })));
+            rest = &rest[at..];
+            if rest.is_empty() {
+                return parts;
+            }
+        }
+    };
+    let (l, r) = (cut(left), cut(right));
+    (0..l.len().max(r.len())).map(|i| Row::Line(k, l.get(i).copied().flatten(), r.get(i).copied().flatten())).collect()
+}
+
+thread_local! {
+    static NOTEBOOK_DIFFS: std::cell::RefCell<HashMap<u64, Option<Vec<Hunk>>>> = Default::default();
+}
+
+fn notebook_hunks(path: &str, hunks: &[Hunk], whole: Option<&[String]>) -> Option<Vec<Hunk>> {
+    if !path.ends_with(".ipynb") {
+        return None;
+    }
+    let mut h = DefaultHasher::new();
+    (path, whole.map(<[String]>::len)).hash(&mut h);
+    hunks.iter().for_each(|k| (k.old_start, k.new_start, &k.lines).hash(&mut h));
+    NOTEBOOK_DIFFS.with_borrow_mut(|cache| {
+        if cache.len() > 16 {
+            cache.clear();
+        }
+        cache.entry(h.finish()).or_insert_with(|| crate::agents::diff::sides(hunks, whole).and_then(|(old, new)| crate::agents::notebook::diff(&old, &new))).clone()
+    })
+}
+
 pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32) -> Option<DiffPick> {
-    let (files, folder, accepted, split, notes) = (d.files, d.folder, d.accepted, d.split, d.notes);
+    let (folder, accepted, split, notes) = (d.folder, d.accepted, d.split, d.notes);
     let size = ui.px(12.0);
     let lh = (size * LINE).round() + ui.px(2.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
     ui.fill(card, ui.px(8.0), BUBBLE);
     let view = Rect::new(card.x + pad.x, card.y + pad.y, card.w - pad.x * 2.0, (card.h - pad.y * 2.0).max(0.0));
     let split = split && view.w >= ui.measure("M", size, Font::Mono) * 100.0;
-    if files.is_empty() {
+    if d.files.is_empty() {
         match d.empty.ends_with('…') {
             true => ui.loading(d.empty, Rect::new(view.x + shift, view.y, view.w - shift, (ui.px(13.0) * LINE).round()), ui.px(13.0), DIM, Some(view)),
             false => _ = ui.text(d.empty, Vec2::new(view.x + shift, view.y), ui.px(13.0), DIM, Font::Text, Some(view)),
         }
         return None;
     }
+    let whole = |f: usize, path: &str| d.texts.get(path).filter(|t| !t.is_empty() && d.foldable.get(f).copied().unwrap_or(false)).map(Vec::as_slice);
+    let cells: Vec<Option<Vec<Hunk>>> = d.files.iter().enumerate().map(|(f, (path, hunks))| accepted.is_none().then(|| notebook_hunks(path, hunks, whole(f, path))).flatten()).collect();
+    let files: Vec<(&str, &[Hunk])> = d.files.iter().zip(&cells).map(|(f, c)| (f.0, c.as_deref().unwrap_or(f.1))).collect();
     let mut rows = Vec::new();
     let mut folds = Vec::new();
     let mut owner = Vec::new();
@@ -677,7 +716,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
             }
             rows.push(Row::File(Path::new(path).strip_prefix(folder).map_or(path.to_string(), |p| p.display().to_string())));
         }
-        let text = d.texts.get(*path).filter(|_| d.foldable.get(f).copied().unwrap_or(false)).map(Vec::as_slice);
+        let text = whole(f, path).filter(|_| cells[f].is_none());
         let open = |ui: &mut Ui, start: u32| {
             let on = text.is_some() && d.unfolded.contains(&(path.to_string(), start));
             (text, on, ui.collapse(&format!("fold:diff:{path}:{start}"), on))
@@ -720,30 +759,38 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
         owner.resize(rows.len(), f);
     }
     folds.resize(rows.len(), 1.0);
+    let (x, number, gap) = (view.x + shift, ui.measure("00000", size, Font::Mono), ui.px(8.0));
+    let cw = ui.measure("M", size, Font::Mono).max(1.0);
+    let half = if split { ((view.w - gap) * 0.5).floor() } else { view.w };
+    let fits = ((half - number - gap * 2.5) / cw).floor().max(1.0) as usize;
     let mut placed = Vec::with_capacity(rows.len());
     let mut whose = Vec::with_capacity(rows.len());
     let mut part = Vec::with_capacity(rows.len());
     for ((row, f), e) in rows.into_iter().zip(owner).zip(folds) {
-        let said: Vec<String> = match &row {
-            Row::Line(_, l, r) => [l, r].into_iter().flatten().flat_map(|&(sign, _, no)| notes.iter().filter(move |n| n.path == files[f].0 && n.line == no && n.sign == sign)).map(|n| n.text.clone()).collect(),
-            _ => Vec::new(),
+        let lines = match row {
+            Row::Line(k, l, r) if files[f].0.ends_with(".ipynb") => wrapped(k, l, r, fits),
+            row => vec![row],
         };
-        placed.push(row);
-        whose.push(f);
-        part.push(e);
-        for text in said {
-            placed.push(Row::Note(text));
+        for row in lines {
+            let path = files[f].0;
+            let said: Vec<String> = match &row {
+                Row::Line(_, l, r) => [l, r].into_iter().flatten().flat_map(|&(sign, _, no)| notes.iter().filter(move |n| n.path == path && n.line == no && n.sign == sign)).map(|n| n.text.clone()).collect(),
+                _ => Vec::new(),
+            };
+            placed.push(row);
             whose.push(f);
             part.push(e);
+            for text in said {
+                placed.push(Row::Note(text));
+                whose.push(f);
+                part.push(e);
+            }
         }
     }
     let rows = placed;
     let (tops, tall) = super::bar::fold_tops(&part, lh);
     let top = ui.scroll_top(scroll, view, tall);
     let solid = ui.alpha;
-    let (x, number, gap) = (view.x + shift, ui.measure("00000", size, Font::Mono), ui.px(8.0));
-    let cw = ui.measure("M", size, Font::Mono).max(1.0);
-    let half = if split { ((view.w - gap) * 0.5).floor() } else { view.w };
     let text_x = |j: usize| x + j as f32 * (half + gap) + number + gap * 2.5;
     let side_text = |row: &Row, j: usize| match row {
         Row::Line(_, l, r) => [*l, *r][j].map(|s| s.1.replace('\t', "    ")),
@@ -844,7 +891,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                     if marked {
                         ui.fill(clip, 0.0, NOTE);
                     }
-                    let hot = accepted.is_none() && ui.hovered(num);
+                    let hot = accepted.is_none() && *no > 0 && ui.hovered(num);
                     if hot || marked {
                         if hot {
                             ui.fill(num, ui.px(4.0), HOVER);
@@ -858,7 +905,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                         if ui.clicked(num) {
                             picked = Some(DiffPick::Line(files[whose[i]].0.to_string(), *no, *sign));
                         }
-                    } else if !marked {
+                    } else if !marked && *no > 0 {
                         let no = no.to_string();
                         let nx = cell.x + number - ui.measure(&no, size, Font::Mono);
                         ui.text_in(&no, Rect { x: nx, ..cell }, size, DIM, Font::Mono, Some(clip));
@@ -869,7 +916,9 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                         _ => DIM,
                     };
                     let tx = cell.x + number + gap;
-                    ui.text_in(&sign.to_string(), Rect { x: tx, ..cell }, size, mark, Font::Mono, Some(clip));
+                    if *no > 0 {
+                        ui.text_in(&sign.to_string(), Rect { x: tx, ..cell }, size, mark, Font::Mono, Some(clip));
+                    }
                     let mut shown = text.replace('\t', "    ");
                     let fits = ((cell.x + cell.w - tx - gap * 1.5) / cw).floor().max(1.0) as usize;
                     if shown.chars().count() > fits {
