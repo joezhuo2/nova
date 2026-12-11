@@ -66,7 +66,7 @@ fn run(command: &str, input: &str) -> Option<String> {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     let mut child = cmd.spawn().ok()?;
-    child.stdin.take()?.write_all(input.as_bytes()).ok()?;
+    let _ = child.stdin.take()?.write_all(input.as_bytes());
     let out = child.wait_with_output().ok()?;
     Some(plain(&String::from_utf8_lossy(&out.stdout)))
 }
