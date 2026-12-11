@@ -2135,17 +2135,25 @@ impl Shell {
         self.sessions_top |= self.sessions.open && !listed;
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
             let name = |p: &PathBuf| crate::config::folder_name(p).unwrap_or_else(|| p.display().to_string());
-            let recent = self.config.recent.iter().map(name);
             let hosts = self.config.remotes.iter().map(|h| format!("On {}…\t{}", h.name, h.remote.label()));
             let items: Vec<String> = match kind {
-                Pick::Folder => ["Choose folder…".to_string(), "No folder".to_string()].into_iter().chain(recent).chain(hosts).collect(),
-                other => other.choices().iter().map(|c| if c.1 == "max" { format!("{} {MAX_WARNING}", c.0) } else { c.0.to_string() }).collect(),
+                Pick::Folder => {
+                    let here = self.config.folder.as_ref();
+                    let mark = |text: String, now: bool| if now { format!("{text} {CHECK}") } else { text };
+                    let recent = self.config.recent.iter().map(|p| mark(name(p), Some(p) == here));
+                    ["Choose folder…".to_string(), mark("No folder".to_string(), here.is_none())].into_iter().chain(recent).chain(hosts).collect()
+                }
+                other => {
+                    let now = self.setting(other, target);
+                    let now = now.trim_end_matches("[1m]");
+                    other.choices().iter().map(|c| format!("{}{}{}", c.0, if c.1 == "max" { format!(" {MAX_WARNING}") } else { String::new() }, if c.1 == now { format!(" {CHECK}") } else { String::new() })).collect()
+                }
             };
             let size = ui.px(13.0);
             let widest = items.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or_default(), size, Font::Text)).fold(0.0, f32::max);
             let width = widest.clamp(ui.px(120.0), ui.px(320.0)) + ui.px(34.0);
             let picked = ui.menu(&mut menu, anchor, true, width, &items);
-            if items.get(menu.sel).is_some_and(|i| i.ends_with(MAX_WARNING)) && ui.hovered(menu.rect) {
+            if items.get(menu.sel).is_some_and(|i| i.contains(MAX_WARNING)) && ui.hovered(menu.rect) {
                 ui.hint(menu.rect, MAX_TIP);
             }
             if let Some(path) = menu.sel.checked_sub(2).and_then(|i| self.config.recent.get(i)).filter(|_| kind == Pick::Folder && ui.hovered(menu.rect)) {
@@ -8186,6 +8194,19 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         assert!(made.is_dir() && shell.config.projects.last().is_some_and(|p| p.folder == made && p.name == "Receipts"), "a new project makes its folder");
         _ = (std::fs::remove_dir_all(api.parent().unwrap()), std::fs::remove_dir_all(&made));
+    }
+
+    #[test]
+    fn a_picker_marks_the_current_choice() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "bar:2");
+        settle(&mut ui, &mut shell);
+        let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone());
+        assert_eq!(label(&ui, "menu:2:High").as_deref(), Some("High, current"));
+        assert_eq!(label(&ui, "menu:0:Low").as_deref(), Some("Low"));
     }
 
     #[test]

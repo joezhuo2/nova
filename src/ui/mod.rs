@@ -1174,12 +1174,14 @@ impl Ui {
             }
             let (name, about) = item.split_once('\t').unwrap_or((item, ""));
             let (lead, name) = lead_icon(name);
-            let (name, icon) = match name.char_indices().last() {
-                Some((at, c)) if ('\u{E000}'..='\u{F8FF}').contains(&c) => (name[..at].trim_end(), Some(&name[at..])),
-                _ => (name, None),
-            };
+            let (mut name, mut icons) = (name, Vec::new());
+            while let Some((at, _)) = name.char_indices().last().filter(|(_, c)| ('\u{E000}'..='\u{F8FF}').contains(c)) {
+                icons.insert(0, &name[at..]);
+                name = name[..at].trim_end();
+            }
             if live {
                 let said = if about.is_empty() { name.to_string() } else { format!("{name}, {about}") };
+                let said = if icons.contains(&"\u{E73E}") { format!("{said}, current") } else { said };
                 self.describe(format!("menu:{i}:{name}"), accesskit::Role::MenuItem, said, visible);
             }
             let mut label = Rect { x: r.x + self.px(10.0), ..r };
@@ -1195,13 +1197,13 @@ impl Ui {
             if live && m.tips {
                 self.hint_beside(visible, item.split_once('\t').map_or("", |i| i.1));
             }
-            let mark = icon.map_or(0.0, |icon| self.measure(icon, size, Font::Icon) + self.px(8.0));
+            let mark: f32 = icons.iter().map(|icon| self.measure(icon, size, Font::Icon) + self.px(8.0)).sum();
             let fitted = self.fit(name, size, code(name), if about.is_empty() { r.w - self.px(20.0) } else { col } - mark);
             if live && fitted != name {
                 self.hint(visible, name);
             }
             let mut end = label.x + self.text_in(&fitted, label, size, alpha(if i == m.sel { TEXT } else { DIM }), code(name), Some(visible));
-            if let Some(icon) = icon {
+            for icon in icons {
                 end += self.px(8.0) + self.text_in(icon, Rect { x: end + self.px(8.0), ..r }, size, alpha(AMBER), Font::Icon, Some(visible));
             }
             if !about.is_empty() {
