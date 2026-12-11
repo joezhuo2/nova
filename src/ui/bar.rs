@@ -5500,6 +5500,7 @@ impl Shell {
             Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "ExitPlanMode") => "Feedback for Keep planning, Enter sends it",
             Some(_) if waits => "Running elsewhere, Enter queues a message until it is idle",
             Some(a) if stoppable(v, a) => "Enter steers it now, Ctrl+Enter queues until idle, Esc stops",
+            Some(a) if a.pending_permission.is_some() => "Waiting on your answer above, Allow or Deny to continue",
             Some(_) if resumes => "Message to resume this session in Nova",
             Some(_) => &shows,
             None => "Ask a new agent, or type / for commands",
