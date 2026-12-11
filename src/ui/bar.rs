@@ -8795,7 +8795,7 @@ mod tests {
         let say = |store: &mut Store, n: usize| (0..n).for_each(|i| store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: format!("line {i}"), thinking: false, id: None, ..Default::default() })));
         say(&mut store, 2);
         shell.open_aimed(&mut ui, "a".into());
-        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Tab)], &store, true);
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Z".into())], &store, true);
         (0..90).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         let short = shell.top().rect.h;
         say(&mut store, 40);
