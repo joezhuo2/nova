@@ -46,6 +46,7 @@ ICONS = [
     (0xE783, "Status::Error", "error_circle"),
     (0xE7A7, "REWIND", "arrow_undo"),
     (0xE7BA, "MAX_WARNING", "warning"),
+    (0xE7ED, "NEEDS", "alert"),
     (0xE823, "CLOCK", "clock"),
     (0xE838, "EXPLORE", "folder_open"),
     (0xE842, "PINNED", "pin"),

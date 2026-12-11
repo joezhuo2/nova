@@ -7,7 +7,7 @@ use toml::{Table, Value};
 const RECENT_MAX: usize = 8;
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 40] = [
+pub const HOTKEYS: [(&str, &str, &str); 41] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -38,6 +38,7 @@ pub const HOTKEYS: [(&str, &str, &str); 40] = [
     ("settings", "Settings", "Ctrl+,"),
     ("sessions", "Session list", "Ctrl+B"),
     ("tasks", "Background tasks", "Ctrl+J"),
+    ("needs", "Open the next agent that needs you", "Alt+U"),
     ("tips", "Hover tooltips on or off", "Alt+H"),
     ("show", "Show or hide Nova from anywhere", "Ctrl+Alt+N"),
     ("auto_fix", "Auto-fix CI on or off", "Alt+Shift+F"),

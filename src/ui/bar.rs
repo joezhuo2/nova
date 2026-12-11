@@ -7,7 +7,7 @@ use super::{CLOSE_HOVER, DIM, Font, HOVER, Key, LINE, Menu, RED, Rect, Scroll, T
 use accesskit::Role;
 use crate::agents::diff::{self, Hunk};
 use crate::agents::git::{self, Cache, Ci, DiffSource, Files, Refs};
-use crate::agents::{Agent, Permission, Source, Store, Usage, Window};
+use crate::agents::{Agent, Permission, Source, Status, Store, Usage, Window};
 use crate::config::{Config, HOTKEYS};
 use crate::platform::TrayEvent;
 use crate::agents::acp::PROVIDERS;
@@ -100,7 +100,8 @@ const FIX_CI: &str = "CI is failing on this branch's pull request. Run `gh pr ch
 const COMMIT: &str = "Commit all current changes with a short, clear commit message. Do not push.";
 const NEW_BRANCH: &str = "Create and switch to a new git branch with a short descriptive name for this work, keeping the current changes.";
 const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
-const BAR_STOPS: [&str; 8] = ["sessions", "usage:rings", "bar:0", "bar:1", "bar:2", "bar:3", "gear", "more"];
+const BAR_STOPS: [&str; 9] = ["sessions", "usage:rings", "bar:0", "bar:1", "bar:2", "bar:3", "gear", "more", "needs"];
+const NEEDS: &str = "\u{E7ED}";
 const FEEDBACK: &str = "\u{ED15}";
 pub(super) const CROSS: &str = "\u{E711}";
 const STOP_ICON: &str = "\u{E71A}";
@@ -706,6 +707,30 @@ fn ring_sets(on: &[String], usage: Option<Usage>, limits: &BTreeMap<String, Limi
         sets.iter_mut().for_each(|s| s.3 = [s.1, s.3.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"));
     }
     sets
+}
+
+fn needing(store: &Store) -> Vec<(String, String)> {
+    let mut list: Vec<(u8, String, String)> = store
+        .agents
+        .iter()
+        .filter(|a| a.parent.is_none())
+        .filter_map(|a| {
+            let (rank, why) = match (a.status, &a.pending_permission) {
+                (Status::NeedsPermission, Some(p)) => (0, match p.tool.as_str() {
+                    "ExitPlanMode" => "a plan to approve".to_string(),
+                    "AskUserQuestion" | "Elicitation" => "a question".to_string(),
+                    tool => format!("permission for {tool}"),
+                }),
+                (Status::NeedsPermission, None) => (0, "permission".to_string()),
+                (Status::Waiting, _) => (1, "waiting for you".to_string()),
+                _ => return None,
+            };
+            let title = if a.title.is_empty() { crate::config::folder_name(&a.folder).unwrap_or_default() } else { a.title.clone() };
+            Some((rank, a.id.clone(), format!("{title}: {why}")))
+        })
+        .collect();
+    list.sort_by_key(|l| l.0);
+    list.into_iter().map(|l| (l.1, l.2)).collect()
 }
 
 fn next_ring(sets: &[RingSet], shown: usize) -> &'static str {
@@ -2139,7 +2164,11 @@ impl Shell {
             }
         }
         let tasks = v.store.agents.iter().map(|a| a.tasks.len()).sum();
-        action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, target, v.store.signed_out, tasks).or(action);
+        let needs = needing(v.store);
+        if shortcut(ui, self.config.key("needs")) {
+            self.next_needing(ui, &needs);
+        }
+        action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, target, v.store.signed_out, tasks, &needs).or(action);
         if let Some(p) = self.pick.as_mut().filter(|_| self.sessions.open && !listed) {
             p.2.closing = true;
         }
@@ -4192,6 +4221,7 @@ impl Shell {
     }
 
     fn bar_keys(&mut self, ui: &mut Ui, stops: &[Rect; BAR_STOPS.len()], target: Option<&Agent>) -> Option<usize> {
+        let last = stops.iter().rposition(|r| r.w > 0.0).unwrap_or(0);
         let f = self.focus.filter(|_| self.pick.as_ref().is_none_or(|p| p.2.closing) && self.more.as_ref().is_none_or(|m| m.closing))?;
         if ui.key(NamedKey::Escape) || ui.key(NamedKey::F6) {
             self.focus = None;
@@ -4199,12 +4229,12 @@ impl Shell {
         }
         let back = ui.input.mods.shift_key();
         let tab = ui.key(NamedKey::Tab);
-        let mut f = f;
+        let mut f = f.min(last);
         if ui.key(NamedKey::ArrowLeft) || (tab && back) {
             f = f.saturating_sub(1);
         }
         if ui.key(NamedKey::ArrowRight) || (tab && !back) {
-            f = (f + 1).min(stops.len() - 1);
+            f = (f + 1).min(last);
         }
         self.focus = Some(f);
         ui.ring(stops[f], ui.px(7.0));
@@ -4223,6 +4253,14 @@ impl Shell {
         None
     }
 
+    fn next_needing(&mut self, ui: &mut Ui, needs: &[(String, String)]) {
+        let open = self.panels.last().filter(|p| self.open && !p.closing).and_then(|p| p.aim.clone());
+        let at = open.and_then(|id| needs.iter().position(|n| n.0 == id)).map_or(0, |i| (i + 1) % needs.len());
+        if let Some(n) = needs.get(at) {
+            self.open_aimed(ui, n.0.clone());
+        }
+    }
+
     fn ring_click(&mut self, next: Option<&str>, shift: bool) {
         match next.filter(|_| !shift) {
             Some(id) => {
@@ -4233,7 +4271,7 @@ impl Shell {
         }
     }
 
-    fn bar(&mut self, ui: &mut Ui, (usage, limits): (Option<Usage>, &BTreeMap<String, Limits>), now: u64, target: Option<&Agent>, signed_out: bool, tasks: usize) -> Option<Action> {
+    fn bar(&mut self, ui: &mut Ui, (usage, limits): (Option<Usage>, &BTreeMap<String, Limits>), now: u64, target: Option<&Agent>, signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(40.0), ui.px(10.0), ui.px(4.0));
         let usage = usage.map(|mut u| {
             (u.five_hour.used, u.seven_day.used) = (ui.count("ring:5h", u.five_hour.used), ui.count("ring:7d", u.seven_day.used));
@@ -4276,6 +4314,10 @@ impl Shell {
         let extras = (2 + drawn.len() + update.is_some() as usize + signed_out as usize) as f32 * (gear_w + gap) + marks.iter().sum::<f32>();
         let texts: Vec<f32> = segments.iter().map(|s| ui.measure(&s.1, size, Font::Label)).collect();
         let room = ui.size.x - ui.px(36.0) - (texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + gap * (segments.len() + 2) as f32);
+        let count = needs.len().to_string();
+        let pill_w = ui.measure(NEEDS, size, Font::Icon) + ui.measure(&count, size, Font::Label) + ui.px(7.0) + pad * 2.0;
+        let pill_w = if !needs.is_empty() && extras + pill_w + gap <= room { pill_w } else { 0.0 };
+        let extras = extras + if pill_w > 0.0 { pill_w + gap } else { 0.0 };
         let small = ui.px(12.0);
         let numbers: Vec<Option<RingNumber>> = drawn
             .iter()
@@ -4411,6 +4453,7 @@ impl Shell {
         ui.hint(gear, &format!("Settings ({key})"));
         ui.describe("gear", Role::Button, format!("Settings, {key}"), gear);
         let mut at = Rect { x: gear.x + gear_w + gap, ..gear };
+        let pill = Rect { x: at.x + gear_w + gap, w: pill_w, ..at };
         let more_clicked = ui.button(at);
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
         ui.text_in(MENU, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
@@ -4429,6 +4472,19 @@ impl Shell {
             ui.hint(at, &tip);
         }
         ui.describe("more", Role::Button, tip, at);
+        let mut jump = false;
+        if pill_w > 0.0 {
+            jump = ui.button(pill);
+            ui.fill(pill, pill.h * 0.5, [1.0, 0.72, 0.3, 0.06]);
+            let icon_w = ui.measure(NEEDS, size, Font::Icon);
+            ui.text_in(NEEDS, Rect { x: pill.x + pad, ..pill }, size, super::AMBER, Font::Icon, None);
+            ui.text_in(&count, Rect { x: pill.x + pad + icon_w + ui.px(7.0), ..pill }, size, TEXT, Font::Label, None);
+            let key = self.config.key("needs");
+            let list = needs.iter().take(8).map(|n| n.1.as_str()).collect::<Vec<_>>().join("\n");
+            let rest = if needs.len() > 8 { format!("\nand {} more", needs.len() - 8) } else { String::new() };
+            ui.hint(pill, &format!("{} need you ({key}, or click, opens the next)\n{list}{rest}", inspect::plural(needs.len(), "agent")));
+            ui.describe("needs", Role::Button, format!("Needs you: {}, {key} opens the next", needs.iter().map(|n| n.1.as_str()).collect::<Vec<_>>().join(", ")), pill);
+        }
         let over = ui.hovered(rings);
         self.usage_quiet = over && (self.usage_quiet || ui.input.pressed);
         let rested = ui.transition("usage:hover", over && !self.usage_quiet, super::HINT_DELAY) >= 1.0;
@@ -4453,12 +4509,15 @@ impl Shell {
                 }
             }
         }
-        let keyed = self.bar_keys(ui, &[list, rings, segs[0], segs[1], segs[2], segs[3], gear, at], target);
+        let keyed = self.bar_keys(ui, &[list, rings, segs[0], segs[1], segs[2], segs[3], gear, at, pill], target);
         match keyed {
             Some(0) => self.sessions.toggle(ui),
             Some(1) => self.ring_click(next, ui.input.mods.shift_key()),
             Some(6) => self.toggle_settings(ui),
             _ => {}
+        }
+        if jump || keyed == Some(8) {
+            self.next_needing(ui, needs);
         }
         if more_clicked || keyed == Some(7) {
             match &mut self.more {
@@ -4541,6 +4600,9 @@ impl Shell {
             }
         }
         at.x += gear_w + gap;
+        if pill_w > 0.0 {
+            at.x += pill_w + gap;
+        }
         let fits = |at: Rect| at.x + gear_w <= bar.x + bar.w;
         if signed_out && fits(at) {
             if ui.button(at) {
@@ -8224,6 +8286,30 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         assert!(made.is_dir() && shell.config.projects.last().is_some_and(|p| p.folder == made && p.name == "Receipts"), "a new project makes its folder");
         _ = (std::fs::remove_dir_all(api.parent().unwrap()), std::fs::remove_dir_all(&made));
+    }
+
+    #[test]
+    fn the_needs_you_pill_counts_agents_and_its_hotkey_opens_each_in_turn() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        for id in ["b", "a"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
+        }
+        let p = crate::agents::Permission { request_id: "r".into(), tool: "Write".into(), description: "x".into(), input: serde_json::json!({}), tool_use: String::new(), suggestions: Default::default() };
+        store.apply("a", AgentEvent::Permission(Some(p)));
+        for _ in 0..30 {
+            frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        }
+        let label = ui.access.iter().find(|a| a.key == "needs").map(|a| a.label.clone()).unwrap_or_default();
+        assert!(label.starts_with("Needs you:") && label.find("permission for Write") < label.find("waiting for you"), "{label}");
+        let open = |ui: &mut Ui, shell: &mut Shell| {
+            frame_with(ui, shell, vec![Key::Shortcut("Alt+U".into())], &store, true);
+            shell.panels.last().and_then(|p| p.aim.clone())
+        };
+        assert_eq!(open(&mut ui, &mut shell).as_deref(), Some("a"));
+        assert_eq!(open(&mut ui, &mut shell).as_deref(), Some("b"));
+        assert_eq!(open(&mut ui, &mut shell).as_deref(), Some("a"));
     }
 
     #[test]
