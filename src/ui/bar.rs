@@ -14,7 +14,7 @@ use crate::agents::acp::PROVIDERS;
 use crate::agents::limits::Limits;
 use crate::agents::undo::Fate;
 use std::collections::BTreeMap;
-use crate::scene::live::{family_rgb, model_color, model_rgb};
+use crate::scene::live::{family_rgb, model_rgb};
 use glam::Vec2;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -4742,8 +4742,6 @@ impl Shell {
         let mut action = None;
         if let Some(a) = agent {
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
-            let dot = ui.px(8.0);
-            ui.fill(Rect::new(x, row.y + ((head - dot) * 0.5).round(), dot, dot), dot, model_color(&a.model).extend(1.0).to_array());
             let pin = self.header_buttons(ui, p, row, focused, "chat", "history");
             let status = inspect::status_icon(a.status);
             let known = self.transcripts.get(&a.id).copied();
@@ -4781,7 +4779,7 @@ impl Shell {
             }
             let (working, orb) = (a.status == crate::agents::Status::Working, ui.px(18.0));
             let status_x = right - if working { orb } else { ui.measure(status, small, Font::Icon) };
-            let title = Rect { x: x + dot + ui.px(8.0), w: status_x - ui.px(18.0) - x - dot, ..row };
+            let title = Rect { x, w: status_x - ui.px(18.0) - x, ..row };
             let big = ui.px(14.0);
             let shown = ui.fit(a.title.lines().next().unwrap_or_default(), big, Font::Title, title.w);
             ui.text_in(&shown, title, big, TEXT, Font::Title, Some(title));
