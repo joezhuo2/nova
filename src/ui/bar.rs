@@ -4667,7 +4667,10 @@ impl Shell {
         let near = ui.input.cursor.filter(|c| free && r.contains(*c)).map_or(Vec2::ZERO, |c| edge_at(ui, r, c));
         match (p.resize, ui.input.cursor) {
             (Some((dir, from, grow, _)), Some(c)) if ui.input.down => {
-                let to = grow + dir * (c - from);
+                let mut to = grow + dir * (c - from);
+                if dir.y != 0.0 && to.y == 0.0 {
+                    to.y = 0.1;
+                }
                 p.expanded |= dir.y != 0.0 && to.y > grow.y + ui.px(4.0);
                 p.grow = if p.expanded { to } else { Vec2::new(to.x, p.grow.y) };
             }
@@ -4707,8 +4710,8 @@ impl Shell {
             list
         } else if p.card() && !tasks {
             if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.history || p.doctor { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
-        } else if agent.is_some() && p.resize.is_none() && p.fit_h > 0.0 {
-            p.fit_h.max(ui.px(60.0)).min(list)
+        } else if agent.is_some() && p.grow.y == 0.0 && p.fit_h > 0.0 {
+            p.fit_h.max(least.y).min(list)
         } else {
             list
         };
