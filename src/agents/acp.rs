@@ -55,6 +55,10 @@ pub fn find(cmd: &str) -> Option<PathBuf> {
     found.or(home.filter(|p| p.is_file()))
 }
 
+pub fn window(model: &str) -> u64 {
+    WINDOWS.lock().unwrap().get_or_insert_default().get(model).copied().unwrap_or(1_000_000)
+}
+
 fn hidden(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(cmd, 0x0800_0000);
@@ -128,9 +132,9 @@ pub fn signed_in(p: &Provider, home: &Path) -> bool {
     }
 }
 
-fn kiro_usage(exe: &Path) -> Option<Value> {
+pub fn kiro_usage(exe: &Path) -> Option<Value> {
     let dir = std::env::temp_dir();
-    let mut child = hidden(Command::new(exe).args(["acp", "--agent-engine", "v2"]).current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).spawn().ok()?;
+    let mut child = hidden(Command::new(exe).args(["acp", "--agent-engine", "v2"]).env_remove("CLAUDE_CODE_SESSION_ID").current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).spawn().ok()?;
     let (mut input, out) = (child.stdin.take()?, child.stdout.take()?);
     let child = std::sync::Arc::new(Mutex::new(child));
     let late = child.clone();
@@ -378,7 +382,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
 
     fn context(&mut self, pct: Option<f64>) {
         let Some(pct) = pct.filter(|p| p.is_finite() && *p >= 0.0) else { return };
-        self.size = WINDOWS.lock().unwrap().get_or_insert_default().get(&self.shown()).copied().unwrap_or(1_000_000);
+        self.size = window(&self.shown());
         self.used = (pct / 100.0 * self.size as f64).round() as u64;
     }
 

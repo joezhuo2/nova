@@ -97,7 +97,10 @@ What is different there:
 - **Tip label**: a short title and a status: `working`, `waiting`,
   `needs permission`, `done` or `error`. The tip glows amber when the agent
   needs you, and red on an error.
-- **Grouping**: a subagent is a thinner strand branching off its parent.
+- **Grouping**: a subagent is a thinner strand branching off its parent. A
+  Kiro CLI run that a Claude Code chat starts from its shell
+  (`kiro-cli chat --no-interactive`) is a subagent of that chat too, with its
+  steps, edits and context, and Kiro's usage ring refreshes when it ends.
   Strands from the same project folder cluster together under a faint label.
 - **Lifetime**: a finished strand dims and fades away after about 10 minutes.
   Settings > General sets the time, or never, and can limit how many strands

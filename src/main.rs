@@ -210,6 +210,7 @@ struct State {
     /// Whether this instance starts scheduled prompts: not a demo, and not a second window beside the real one.
     schedules: bool,
     watchers: Vec<Watcher>,
+    kiro: agents::kiro::Workers,
     rooted: Option<Instant>,
     polled: Option<Instant>,
     usage_asked: HashMap<&'static str, Instant>,
@@ -631,6 +632,13 @@ impl State {
         for watcher in &mut self.watchers {
             watcher.limit = self.shell.config.max_strands as usize;
             watcher.poll(&mut self.store);
+        }
+        if self.watch {
+            let limits = self.store.limits.clone();
+            self.kiro.poll(&mut self.store, self.shell.config.providers.iter().any(|p| p == "kiro"));
+            if self.store.limits != limits {
+                self.save_limits();
+            }
         }
         self.list_remotes();
         if self.demo {
@@ -1365,6 +1373,12 @@ impl State {
         self.probes.insert(id, folder);
     }
 
+    fn save_limits(&self) {
+        if let Some(path) = usage_path() {
+            _ = std::fs::write(path.with_file_name("limits.json"), agents::limits::save_all(&self.store.limits).to_string());
+        }
+    }
+
     fn learn_commands(&mut self, folder: PathBuf, list: Vec<(String, String)>) {
         if !list.is_empty() {
             self.shell.latest_commands = list.clone();
@@ -1552,9 +1566,7 @@ impl State {
             }
         }
         if self.store.limits != limits && !self.demo {
-            if let Some(path) = usage_path() {
-                _ = std::fs::write(path.with_file_name("limits.json"), agents::limits::save_all(&self.store.limits).to_string());
-            }
+            self.save_limits();
         }
         self.scene.sync(&self.store);
         self.alert();
@@ -2380,6 +2392,7 @@ impl ApplicationHandler<UserEvent> for App {
             watch: self.args.strands == 0 && !self.args.demo,
             schedules: !self.args.demo && (Args::plain() || !self.args.script.is_empty()),
             watchers: Vec::new(),
+            kiro: agents::kiro::Workers::new(std::env::home_dir().unwrap_or_default().join(".kiro")),
             rooted: None,
             polled: None,
             usage_asked: HashMap::new(),

@@ -16,7 +16,7 @@ fn summary(a: &Agent) -> String {
     let (added, removed) = a.files.values().fold((0, 0), |(x, y), f| (x + f.added, y + f.removed));
     let mut line = format!(
         "{}{} [{}] {} {} {} \"{}\" in {} | ctx {:.1}% tok {} turns {:.1}s | files {} +{} -{}",
-        if a.parent.is_some() { "  └ " } else { "" },
+        a.parent.as_ref().map_or(String::new(), |p| format!("  └ {} > ", &p[..p.len().min(8)])),
         &a.id[..a.id.len().min(8)],
         a.status.label(),
         if a.source == Source::Spawned { "spawned" } else { "external" },
@@ -105,6 +105,7 @@ pub fn run(mut args: impl Iterator<Item = String>) {
 
     println!("y/n answers a permission, /model <m>, /mode <m>, /quit; any other line is a follow-up prompt");
     let home = std::env::home_dir().expect("home directory").join(".claude");
+    let mut kiro = super::kiro::Workers::new(home.with_file_name(".kiro"));
     let mut watcher = Watcher::new(home);
     let mut shown = HashMap::new();
     let mut polled: Option<Instant> = None;
@@ -125,13 +126,15 @@ pub fn run(mut args: impl Iterator<Item = String>) {
         }
         if polled.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             watcher.poll(&mut store);
+            kiro.poll(&mut store, true);
             polled = Some(Instant::now());
         }
         let usage = store.usage.map(|u| {
             let pct = |w: super::Window| format!("{:.0}% (resets {})", w.used * 100.0, w.resets_at);
             ("usage".to_string(), format!("usage 5h {} 7d {}", pct(u.five_hour), pct(u.seven_day)))
         });
-        for (key, line) in store.agents.iter().map(|a| (a.id.clone(), summary(a))).chain(usage) {
+        let limits = store.limits.iter().map(|(p, l)| (format!("limits:{p}"), format!("{p} {}", l.iter().map(|(n, w)| format!("{n} {:.0}%", w.used * 100.0)).collect::<Vec<_>>().join(" "))));
+        for (key, line) in store.agents.iter().map(|a| (a.id.clone(), summary(a))).chain(usage).chain(limits) {
             if shown.get(&key) != Some(&line) {
                 println!("{line}");
                 shown.insert(key, line);
