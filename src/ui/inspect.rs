@@ -1,4 +1,4 @@
-use super::bar::{effort_label, model_label, remaining};
+use super::bar::{effort_label, model_label, remaining, CLOCK, REPAIR};
 use super::markdown;
 use super::anim::{bezier, EASE};
 use super::{ADDED, AMBER, BUBBLE, DIM, FOLDER, Font, HOVER, KEY, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
@@ -376,8 +376,12 @@ fn context_color(pct: f32, base: [u8; 4]) -> [u8; 4] {
 
 type Part = (String, [u8; 4]);
 
+fn icon(part: &str) -> (&str, &str) {
+    part.chars().next().filter(|c| ('\u{E000}'..='\u{F8FF}').contains(c)).map_or(("", part), |c| part.split_at(c.len_utf8()))
+}
+
 fn join(parts: &[Part]) -> String {
-    parts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(" ")
+    parts.iter().map(|p| icon(&p.0).1).collect::<Vec<_>>().join(" ")
 }
 
 fn segments(ui: &mut Ui, parts: &[Part], pos: Vec2, size: f32, clip: Rect) {
@@ -393,9 +397,13 @@ fn spaced(ui: &mut Ui, parts: &[Part], pos: Vec2, size: f32, clip: Rect, gap: f3
         if room <= 0.0 {
             break;
         }
-        let shown = ui.fit(part, size, Font::Text, room);
+        let (glyph, part) = icon(part);
+        if !glyph.is_empty() {
+            x += ui.text(glyph, Vec2::new(x, pos.y + ui.px(1.0)), size * 0.92, *color, Font::Icon, Some(clip)) + space;
+        }
+        let shown = ui.fit(part, size, Font::Text, (clip.x + clip.w - x).max(0.0));
         x += ui.text(&shown, Vec2::new(x, pos.y), size, *color, Font::Text, Some(clip)) + space;
-        if shown != *part {
+        if shown != part {
             break;
         }
     }
@@ -404,7 +412,8 @@ fn spaced(ui: &mut Ui, parts: &[Part], pos: Vec2, size: f32, clip: Rect, gap: f3
 fn spaced_width(ui: &mut Ui, parts: &[Part], size: f32, gap: f32) -> f32 {
     let space = ui.measure("a a", size, Font::Text) - ui.measure("aa", size, Font::Text);
     let wide = parts.iter().skip(1).filter(|p| !p.0.starts_with('−')).count() as f32;
-    ui.measure(&join(parts), size, Font::Text) + wide * space * (gap - 1.0)
+    let icons = parts.iter().filter(|p| !icon(&p.0).0.is_empty()).count() as f32;
+    ui.measure(&join(parts), size, Font::Text) + wide * space * (gap - 1.0) + icons * (ui.measure(CLOCK, size * 0.92, Font::Icon) + space)
 }
 
 const STAT_GAP: f32 = 3.0;
@@ -417,10 +426,10 @@ fn stat_nums(a: &Agent) -> [f64; 5] {
 fn stat_parts(a: &Agent, [pct, tokens, steps, added, removed]: [f64; 5], full: bool, calls: bool, now: u64, ci: Option<crate::agents::git::Ci>) -> Vec<Part> {
     let mut parts = vec![(format!("{pct:.0}% ctx"), context_color(pct as f32, DIM)), (compact(tokens.round() as u64), DIM)];
     if let Some(m) = a.messages.back() {
-        parts.push((format!("⏳{}", ago(now.saturating_sub(m.at))), DIM));
+        parts.push((format!("{CLOCK}{} ago", ago(now.saturating_sub(m.at))), DIM));
     }
     if calls {
-        parts.push((format!("🛠️ {steps:.0}"), DIM));
+        parts.push((format!("{REPAIR}{steps:.0}"), DIM));
     }
     parts.extend(ci.map(ci_label));
     if full {
@@ -1575,9 +1584,9 @@ mod tests {
         let a = store.get("a").unwrap();
         let last = a.messages.back().unwrap().at;
         let parts = |full, calls, later, ci| join(&stat_parts(a, stat_nums(a), full, calls, last + later, ci));
-        assert_eq!(parts(true, true, 15, None), "0% ctx 0 ⏳15s 🛠️ 0 Opus 5.5 +3 −1");
-        assert_eq!(parts(false, true, 200, None), "0% ctx 0 ⏳3m 🛠️ 0 +3 −1");
-        assert_eq!(parts(false, false, 7300, Some(crate::agents::git::Ci::Passing)), "0% ctx 0 ⏳2h passing CI +3 −1");
+        assert_eq!(parts(true, true, 15, None), "0% ctx 0 15s ago 0 Opus 5.5 +3 −1");
+        assert_eq!(parts(false, true, 200, None), "0% ctx 0 3m ago 0 +3 −1");
+        assert_eq!(parts(false, false, 7300, Some(crate::agents::git::Ci::Passing)), "0% ctx 0 2h ago passing CI +3 −1");
         assert_eq!([0, 999, 1000, 395_400, 999_600, 3_540_000, 55_200_000, 1_240_000_000].map(compact), ["0", "999", "1K", "395K", "1M", "3.5M", "55M", "1.2B"]);
         let mut counting = ui_at(Vec2::ZERO, false);
         counting.dt = 0.5;
