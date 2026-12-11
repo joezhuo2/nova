@@ -132,6 +132,12 @@ fn kiro_usage(exe: &Path) -> Option<Value> {
     let dir = std::env::temp_dir();
     let mut child = hidden(Command::new(exe).args(["acp", "--agent-engine", "v2"]).current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).spawn().ok()?;
     let (mut input, out) = (child.stdin.take()?, child.stdout.take()?);
+    let child = std::sync::Arc::new(Mutex::new(child));
+    let late = child.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        let _ = late.lock().unwrap().kill();
+    });
     let mut heard = BufReader::new(out).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok());
     let mut ask = |id: u64, method: &str, params: Value| {
         writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).ok()?;
@@ -141,8 +147,8 @@ fn kiro_usage(exe: &Path) -> Option<Value> {
         let sid = text(&ask(2, "session/new", json!({"cwd": &dir, "mcpServers": []}))?["result"]["sessionId"]);
         Some((ask(3, "_kiro.dev/commands/execute", json!({"sessionId": sid, "command": {"command": "usage", "args": {}}})), sid))
     });
-    let _ = child.kill();
-    let _ = child.wait();
+    let _ = child.lock().unwrap().kill();
+    let _ = child.lock().unwrap().wait();
     let (said, sid) = said?;
     if !sid.is_empty() {
         let _ = hidden(Command::new(exe).args(["chat", "--delete-session", &sid, "--session-source", "v2"]).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).status();
