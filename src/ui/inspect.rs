@@ -42,6 +42,21 @@ pub struct Tip<'a> {
     pub title: &'a str,
     pub status: Status,
     pub selected: bool,
+    pub sub: bool,
+    pub hover: bool,
+    pub folder: &'a Path,
+}
+
+fn rank(t: &Tip) -> u8 {
+    match (t.selected, t.status) {
+        (true, _) => 0,
+        (_, Status::NeedsPermission) => 1,
+        (_, Status::Error) => 2,
+        (_, Status::Waiting) => 3,
+        _ if t.sub => 6,
+        (_, Status::Working) => 4,
+        _ => 5,
+    }
 }
 
 pub fn status_color(status: Status) -> [u8; 4] {
@@ -67,11 +82,16 @@ const PENDING: &str = "\u{EA3A}";
 pub fn status_icon(status: Status) -> &'static str {
     match status {
         Status::Working => "\u{E895}",
-        Status::Waiting => "\u{E823}",
+        Status::Waiting => "\u{E8BD}",
         Status::NeedsPermission => "\u{E72E}",
         Status::Done => "\u{E73E}",
         Status::Error => "\u{E783}",
     }
+}
+
+pub fn status_word(status: Status) -> String {
+    let word = status.label();
+    format!("{}{}", word[..1].to_uppercase(), &word[1..])
 }
 
 pub fn short(text: &str, max: usize) -> String {
@@ -135,7 +155,8 @@ fn halo(ui: &mut Ui, text: &str, at: Vec2, size: f32, alpha: f32, font: Font, le
 }
 
 pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<(Rect, String)> {
-    tips.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+    tips.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.depth.total_cmp(&b.depth)));
+    let mut dropped: HashMap<String, usize> = HashMap::new();
     let lean = tips.len() > LEAN_LABELS;
     let (size, gap) = (ui.px(12.0), ui.px(6.0));
     let orb = (size * 1.4).round();
@@ -156,6 +177,7 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
         key.extend(["label:", t.id]);
         if placed.iter().chain(&ui.hits).any(|r| r.overlaps(&rect)) {
             ui.transition(&key, false, 0.0);
+            *dropped.entry(crate::config::folder_name(t.folder).unwrap_or("no folder".into())).or_default() += 1;
             continue;
         }
         let k = (0.3 + 0.7 * t.fade.clamp(0.0, 1.0)) * ui.transition(&key, true, super::anim::BASE);
@@ -172,15 +194,28 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
             }
             ui.text_in(status, Rect { x: rect.x + tw + gap, ..rect }, size, faded(status_color(t.status)), Font::Icon, None);
         }
+        if t.selected || t.hover || ui.hovered(rect) {
+            let (word, at) = (t.status.label(), Vec2::new(rect.x + rect.w + gap, rect.y));
+            halo(ui, word, at, size, k, Font::Text, lean);
+            ui.text(word, at, size, faded(status_color(t.status)), Font::Text, None);
+        }
         placed.push(rect);
         strands.push((rect, t.id.to_string()));
     }
+    let small = ui.px(10.5);
     for (pos, name) in folders {
-        let w = ui.measure(&name, size, Font::Title);
-        let rect = Rect::new((pos.x - w * 0.5).round(), pos.y - size * 0.6, w, (size * LINE).round());
+        let more = dropped.get(&name).map(|n| format!("+{n}"));
+        let w = ui.measure(&name, small, Font::Tag);
+        let chip = more.as_ref().map_or(0.0, |m| gap + ui.measure(m, small, Font::Tag));
+        let rect = Rect::new((pos.x - w * 0.5).round(), pos.y - small * 0.6, w + chip, (small * LINE).round());
         if !placed.iter().chain(&ui.hits).any(|r| r.overlaps(&rect)) {
-            halo(ui, &name, Vec2::new(rect.x, rect.y), size, 0.5, Font::Title, lean);
-            ui.text(&name, Vec2::new(rect.x, rect.y), size, FOLDER, Font::Title, None);
+            halo(ui, &name, Vec2::new(rect.x, rect.y), small, 0.5, Font::Tag, lean);
+            ui.text(&name, Vec2::new(rect.x, rect.y), small, FOLDER, Font::Tag, None);
+            if let Some(m) = more {
+                let at = Vec2::new(rect.x + w + gap, rect.y);
+                halo(ui, &m, at, small, 0.5, Font::Tag, lean);
+                ui.text(&m, at, small, LABEL, Font::Tag, None);
+            }
         }
     }
     strands
@@ -209,31 +244,66 @@ pub fn icon_button(ui: &mut Ui, right: f32, row: Rect, icon: &str, press: Option
     (rect, clicked)
 }
 
+fn word_button(ui: &mut Ui, right: f32, row: Rect, word: &str, color: [f32; 4], tone: [u8; 4], press: Option<f32>) -> (Rect, bool) {
+    let (size, h) = (ui.px(12.0), ui.px(28.0));
+    let w = ui.measure(word, size, Font::Label) + ui.px(20.0);
+    let rect = Rect::new((right - w).round(), row.y + ((row.h - h) * 0.5).round(), w, h);
+    let clicked = pressable(ui, rect, color, press);
+    ui.text_in(word, Rect { x: rect.x + ui.px(10.0), ..rect }, size, tone, Font::Label, None);
+    (rect, clicked)
+}
+
+pub fn ask_height(ui: &Ui, p: &Permission, base: f32) -> f32 {
+    if standing(p).is_some() { ui.px(100.0) } else { base }
+}
+
 /// `pressed` is the answer being animated and its progress; no new click is taken until it ends.
 /// `keys` are the Allow and Deny hotkeys.
 pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool, f32)>, keys: [&str; 2], always: &mut bool) -> Option<bool> {
-    let (h, gap) = (ui.px(28.0), ui.px(8.0));
+    let (h, gap, small) = (ui.px(28.0), ui.px(8.0), ui.px(12.0));
     let stacked = area.h > h * 1.8;
     let buttons = if stacked { Rect { y: area.y + area.h - h, h, ..area } } else { area };
     let press = |allow: bool, kept: bool| pressed.filter(|p| p.0 == allow && (!allow || *always == kept)).map(|p| p.1);
-    let (deny, denied) = icon_button(ui, buttons.x + buttons.w, buttons, DENY_ICON, press(false, false));
-    let (allow, allowed) = icon_button(ui, deny.x - gap, buttons, ALLOW_ICON, press(true, false));
+    let rule = standing(p);
+    let rule_h = if stacked && rule.is_some() { (small * LINE).round() } else { 0.0 };
+    let wide = ["Allow once", "Always allow", "Deny"].map(|w| ui.measure(w, small, Font::Label) + ui.px(20.0));
+    let need = wide[0] + wide[2] + gap + rule.as_ref().map_or(0.0, |_| wide[1] + gap);
+    let words = need + if stacked { 0.0 } else { ui.px(220.0) } <= area.w;
+    let (deny, denied) = if words {
+        word_button(ui, buttons.x + buttons.w, buttons, "Deny", KEY, RED, press(false, false))
+    } else {
+        icon_button(ui, buttons.x + buttons.w, buttons, DENY_ICON, press(false, false))
+    };
+    let (mut right, mut kept) = (deny.x - gap, false);
+    if let Some(what) = &rule {
+        let (rect, clicked) = if words {
+            word_button(ui, right, buttons, "Always allow", [1.0, 0.72, 0.3, 0.06], AMBER, press(true, true))
+        } else {
+            icon_button(ui, right, buttons, ALWAYS_ICON, press(true, true))
+        };
+        ui.hint(rect, what);
+        ui.describe("always", accesskit::Role::Button, what.clone(), rect);
+        (right, kept) = (rect.x - gap, clicked);
+        if rule_h > 0.0 {
+            let at = Vec2::new(area.x, buttons.y - gap - rule_h);
+            let shown = ui.fit(what, small, Font::Text, area.w);
+            ui.text(&shown, at, small, [AMBER[0], AMBER[1], AMBER[2], 200], Font::Text, Some(Rect { y: at.y, h: rule_h, ..area }));
+        }
+    }
+    let (allow, allowed) = if words {
+        word_button(ui, right, buttons, "Allow once", [0.35, 0.55, 1.0, 0.06], YOU, press(true, false))
+    } else {
+        icon_button(ui, right, buttons, ALLOW_ICON, press(true, false))
+    };
     ui.specular(allow, ui.px(7.0), press(true, false).map_or(0.0, |t| 1.0 - t));
     ui.hint(allow, &format!("Allow once ({})", keys[0]));
     ui.hint(deny, &format!("Deny ({})", keys[1]));
-    let mut left = allow.x;
-    let mut kept = false;
-    if let Some(what) = standing(p) {
-        let (rect, clicked) = icon_button(ui, allow.x - gap, buttons, ALWAYS_ICON, press(true, true));
-        ui.hint(rect, &what);
-        ui.describe("always", accesskit::Role::Button, what, rect);
-        (left, kept) = (rect.x, clicked);
-    }
+    let left = allow.x;
     if pressed.is_none() && (kept || allowed || denied) {
         *always = kept;
     }
     let allowed = allowed || kept;
-    let line = if stacked { Rect { h: area.h - h - gap, ..area } } else { Rect { w: left - gap - area.x, ..area } };
+    let line = if stacked { Rect { h: area.h - h - gap - rule_h, ..area } } else { Rect { w: left - gap - area.x, ..area } };
     let (size, mono) = (ui.px(13.0), ui.px(12.0));
     let run = target(&p.input);
     let tall = (size * LINE).round() + run.as_ref().map_or(0.0, |_| (mono * LINE).round());
@@ -445,7 +515,7 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
     let font = |i: usize| if i == 0 { Font::Title } else { Font::Text };
     let height = |i: usize| (size_at(i) * LINE).round() + lead + if i == body { gap } else { 0.0 };
     let widest = rows.iter().enumerate().map(|(i, (t, _))| ui.measure(t, size_at(i), font(i)) + if i >= first_todo { tick } else { 0.0 }).fold(0.0, f32::max);
-    let ask = if a.pending_permission.is_some() { ui.px(84.0) } else { 0.0 };
+    let ask = a.pending_permission.as_ref().map_or(0.0, |p| ask_height(ui, p, ui.px(84.0)));
     let w = widest.clamp(ui.px(if ask > 0.0 { 320.0 } else { 220.0 }), ui.px(400.0)) + pad * 2.0;
     let h = (0..rows.len()).map(height).sum::<f32>() + pad * 2.0 + ask;
     let rect = Rect::new(anchor.x.min(ui.size.x - w - pad).max(pad), anchor.y.min(ui.size.y - ui.px(58.0) - h - pad).max(ui.px(32.0) + pad), w, h);
@@ -1118,7 +1188,7 @@ fn phase_state(states: &[&str], run: &str) -> &'static str {
     }
 }
 
-fn mark(ui: &mut Ui, s: Status, row: Rect, clip: Rect) -> f32 {
+pub fn mark(ui: &mut Ui, s: Status, row: Rect, clip: Rect) -> f32 {
     if s == Status::Working {
         return ui.row_orb(row, Some(clip));
     }
@@ -1434,10 +1504,19 @@ mod tests {
     #[test]
     fn labels_hide_behind_nearer_ones_and_history_draws_every_tab() {
         let mut ui = ui_at(Vec2::ZERO, false);
-        let tip = |depth| Tip { id: "a".into(), pos: Vec2::new(300.0, 300.0), depth, fade: 1.0, title: "Fix the bar".into(), status: Status::Waiting, selected: false };
+        let tip = |depth| Tip { id: "a".into(), pos: Vec2::new(300.0, 300.0), depth, fade: 1.0, title: "Fix the bar".into(), status: Status::Waiting, selected: false, sub: false, hover: false, folder: Path::new("C:/work/halo") };
         let folders = vec![(Vec2::new(320.0, 300.0), "nova".to_string()), (Vec2::new(900.0, 500.0), "halo".to_string())];
         assert_eq!(labels(&mut ui, vec![tip(9.0), tip(4.0)], folders).len(), 1, "only the label that shows can be clicked");
-        assert_eq!(ui.texts.len(), 3 * 25, "one title, one status and the folder label that is clear of them, each over a 24-copy halo");
+        assert_eq!(ui.texts.len(), 4 * 25, "one title, one status and the folder label that is clear of them with the count of the label it lost, each over a 24-copy halo");
+
+        let mut ui = ui_at(Vec2::ZERO, false);
+        let mut urgent = tip(9.0);
+        (urgent.id, urgent.status) = ("urgent", Status::NeedsPermission);
+        let mut busy = tip(1.0);
+        (busy.id, busy.status) = ("busy", Status::Working);
+        let mut child = tip(0.0);
+        (child.id, child.status, child.sub) = ("child", Status::Done, true);
+        assert_eq!(labels(&mut ui, vec![child, busy, urgent], Vec::new()).iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["urgent"], "the agent that needs you keeps its label over a nearer one");
 
         let said = |user, text: &str| AgentEvent::Text(Message { user, text: text.into(), thinking: false, id: None, ..Default::default() });
         let thought = AgentEvent::Text(Message { user: false, text: "hmm".into(), thinking: true, id: None, ..Default::default() });

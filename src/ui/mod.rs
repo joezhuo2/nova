@@ -68,6 +68,7 @@ const FONTS: [&[u8]; 4] = [
 pub enum Font {
     Text,
     Label,
+    Tag,
     Title,
     Icon,
     Mono,
@@ -75,12 +76,16 @@ pub enum Font {
 
 pub fn attrs(font: Font) -> Attrs<'static> {
     let a = Attrs::new().family(Family::Name(match font {
-        Font::Text | Font::Label => "Inter",
+        Font::Text | Font::Label | Font::Tag => "Inter",
         Font::Title => "Literata",
         Font::Icon => ICON_FONT.get().copied().unwrap_or(ICON_FONTS[0]),
         Font::Mono => MONO_FONT.get().copied().unwrap_or(MONO_FONTS[0]),
     }));
-    if font == Font::Label { a.weight(Weight::MEDIUM) } else { a }
+    match font {
+        Font::Label => a.weight(Weight::MEDIUM),
+        Font::Tag => a.weight(Weight::MEDIUM).letter_spacing(0.08),
+        _ => a,
+    }
 }
 
 fn runs(text: &str, font: Font) -> Vec<(&str, Attrs<'static>)> {

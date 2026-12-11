@@ -2065,7 +2065,7 @@ impl State {
             if pos.x < -400.0 * scale || pos.x > size.x + r || pos.y < -r || pos.y > size.y + r {
                 continue;
             }
-            tips.push(Tip { id: &a.id, pos, depth, fade: s.fade, title: &a.title, status: a.status, selected: self.selected.as_ref() == Some(&a.id) });
+            tips.push(Tip { id: &a.id, pos, depth, fade: s.fade, title: &a.title, status: a.status, selected: self.selected.as_ref() == Some(&a.id), sub: s.branch.is_some(), hover: self.hover.as_ref().is_some_and(|h| h.0 == a.id), folder: &a.folder });
         }
         let hidden = self.store.agents.len().saturating_sub(drawn) + self.watchers.iter().map(|w| w.waiting).sum::<usize>();
         if hidden > 0 {

@@ -1,5 +1,5 @@
 use super::bar::{CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, PIN, PINNED, edge_at, model_label, shortcut};
-use super::inspect::{duration, plural, status_color, status_icon};
+use super::inspect::{duration, mark, plural, status_word};
 use super::{DIM, Font, HOVER, KEY, LINE, RED, Rect, Scroll, TEXT, Ui};
 use crate::agents::search::{self, Found, Hit};
 use crate::agents::{Agent, Status, Store, relay};
@@ -454,10 +454,11 @@ impl Sessions {
                 Row::Session(a) => a,
                 Row::Sub(s) => {
                     let line = Rect { x: line.x + ui.px(20.0), w: line.w - ui.px(20.0), ..line };
-                    ui.text_in(status_icon(s.status), line, small, status_color(s.status), Font::Icon, Some(view));
+                    mark(ui, s.status, line, view);
                     let titled = relay::clean(&s.title, relay::NAME);
                     let name = if titled.is_empty() { "Subagent" } else { titled.as_str() };
-                    let state = match s.status { Status::Done | Status::Waiting => "Done", Status::Error => "Failed", Status::NeedsPermission => "Needs permission", Status::Working => "Running" };
+                    let state = status_word(s.status);
+                    let state = state.as_str();
                     let took = if s.busy() { now.duration_since(s.started).map_or(0, |d| d.as_millis() as u64) } else { s.duration_ms };
                     let took = if took > 0 { duration(took) } else { String::new() };
                     let (writable, writing, to) = (relay::able(store, s), self.messaging.as_deref() == Some(s.id.as_str()), relay::name(s));
@@ -547,8 +548,11 @@ impl Sessions {
                     continue;
                 }
             };
-            let (icon, tone) = if a.cloud.is_some() { (CLOUD, TEXT) } else { (status_icon(a.status), status_color(a.status)) };
-            ui.text_in(icon, line, small, tone, Font::Icon, Some(view));
+            if a.cloud.is_some() {
+                ui.text_in(CLOUD, line, small, TEXT, Font::Icon, Some(view));
+            } else {
+                mark(ui, a.status, line, view);
+            }
             let place = folder(a);
             let name = if a.title.is_empty() { "Untitled session" } else { a.title.as_str() };
             let editing = self.renaming.as_deref() == Some(a.id.as_str());
@@ -581,8 +585,8 @@ impl Sessions {
                 ui.text_in(&fitted, title, size, TEXT, Font::Text, Some(title.intersect(&view)));
             }
             if !on_back {
-                let (state, model, folder) = (a.status.label(), model_label(&a.model), if place.is_empty() { "No folder".into() } else { a.folder.display().to_string() });
-                let state = if a.cloud.is_some() { "Cloud session on claude.ai/code".into() } else { format!("{}{}", state[..1].to_uppercase(), &state[1..]) };
+                let (model, folder) = (model_label(&a.model), if place.is_empty() { "No folder".into() } else { a.folder.display().to_string() });
+                let state = if a.cloud.is_some() { "Cloud session on claude.ai/code".into() } else { status_word(a.status) };
                 let about = [state, model, folder].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
                 ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{about}"));
             }
@@ -607,7 +611,7 @@ impl Sessions {
                 ui.text_in(&place, at, small, DIM, Font::Text, Some(at.intersect(&view)));
             }
             let on_tool = tools && (ui.hovered(edit) || ui.hovered(erase));
-            let state = if a.cloud.is_some() { "Cloud session".into() } else { format!("{:?}", a.status) };
+            let state = if a.cloud.is_some() { "Cloud session".into() } else { status_word(a.status) };
             ui.describe(format!("session:{}", a.id), Role::Button, format!("{name}, {state}, {place}. F2 renames, Delete deletes"), if tools { Rect { w: (edit.x - shown.x).max(0.0), ..shown } } else { shown });
             if picked && !on_tool {
                 opened = Some(a.id.clone());

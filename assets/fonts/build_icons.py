@@ -58,6 +58,7 @@ ICONS = [
     (0xE8AB, "HANDOFF", "arrow_swap"),
     (0xE8B7, "FOLDER_ICON", "folder"),
     (0xE8BB, "CLOSE", "dismiss", 1.67),
+    (0xE8BD, "Status::Waiting", "chat"),
     (0xE8C8, "COPY", "copy", 1.05),
     (0xE8EA, "PHONE", "phone"),
     (0xE8F2, "CHATS", "chat_multiple"),

@@ -4591,7 +4591,7 @@ impl Shell {
         }
         let ask = match card {
             Some(q) => ask::height(ui, q, &self.asked, w - pad * 2.0, list) + ui.px(8.0),
-            None => ask,
+            None => agent.and_then(|a| a.pending_permission.as_ref()).map_or(ask, |p| inspect::ask_height(ui, p, ask)),
         };
         let body = if p.card() { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() { ask } else { 0.0 }) };
         let here = p.aim.clone().unwrap_or_default();
@@ -4682,8 +4682,7 @@ impl Shell {
             } else {
                 ui.text_in(status, Rect { x: status_x, ..row }, small, inspect::status_color(a.status), Font::Icon, None);
             }
-            let state = a.status.label();
-            ui.hint(Rect::new(status_x - ui.px(6.0), pin.y, right - status_x + ui.px(12.0), pin.h), &format!("{}{}", state[..1].to_uppercase(), &state[1..]));
+            ui.hint(Rect::new(status_x - ui.px(6.0), pin.y, right - status_x + ui.px(12.0), pin.h), &inspect::status_word(a.status));
             if focused && shortcut(ui, self.config.key("export")) {
                 action = Some(Action::Export(a.id.clone(), a.title.clone()));
             }
@@ -7031,7 +7030,7 @@ mod tests {
         shell.open_aimed(&mut ui, "a".into());
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         let allow = ui.access.iter().find(|a| a.key == "allow").map(|a| a.rect).unwrap();
-        assert!(allow.w < 40.0 && !ui.quads.iter().any(|q| q.extra[0] == 1.0), "an icon button, and no beam while it waits");
+        assert!(allow.w > 60.0 && !ui.quads.iter().any(|q| q.extra[0] == 1.0), "a button with its words, and no beam while it waits");
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(allow.x + allow.w * 0.5, allow.y + allow.h * 0.5)), true);
         assert!(frame_with(&mut ui, &mut shell, Vec::new(), &store, true).is_none(), "the press plays first");
         let answer = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
