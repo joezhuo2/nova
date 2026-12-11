@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.22] - 2026-12-11
+
+- Settings > General and Settings > Hotkeys are grouped under subheadings: Display, Alerts, Scene and bar, App, Strands and Strand colours; Chat, Chat card, Scene, New agents, Nova, Pull requests and Message box. The two quiet settings now sit with the other alerts.
+- `docs/design.md` describes the interface as it ships.
+
 ## [0.3.21] - 2026-12-11
 
 - Chats can call other chats: a switch in Settings > New agents, off by default. While it is on, a new chat gets tools to start a chat on any other account, provider or model, send it a message and read its reply. An API-key chat can hand work to a subscription chat, a Claude chat to Codex or Kiro, and the reverse. The called chat is a normal chat titled "From <caller>: …", so you see it and answer its permission requests. It never gets a more permissive mode than its caller, cannot call further, runs only in the caller's folder or a folder Nova already knows, and one chat can start at most 5. Chats that are already running keep what they started with.
