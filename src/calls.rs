@@ -230,6 +230,7 @@ pub fn prompt(text: &str) -> Result<String, String> {
     let text: String = text.chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).collect();
     match text.trim() {
         "" => Err("The prompt is empty".into()),
+        t if t.starts_with('/') => Err("Start the prompt with words: a called chat runs no slash commands".into()),
         t if t.chars().count() > PROMPT_CHARS => Err(format!("The prompt is longer than {PROMPT_CHARS} characters")),
         t => Ok(t.into()),
     }
@@ -296,6 +297,7 @@ mod tests {
     fn prompts_lose_control_characters_and_folders_must_be_ones_the_user_picked() {
         assert_eq!(prompt(" hi\u{1b}[31m\nthere\0 ").unwrap(), "hi[31m\nthere");
         assert!(prompt(" \u{7} ").is_err() && prompt(&"x".repeat(PROMPT_CHARS + 1)).is_err());
+        assert!(prompt(" /logout").is_err(), "no slash commands");
         let own = Path::new("C:\\work\\app");
         let allowed = [PathBuf::from("C:\\work\\lib")];
         assert_eq!(folder(None, own, &allowed).unwrap(), own);
