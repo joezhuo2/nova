@@ -341,6 +341,7 @@ pub struct Shell {
     pub dictation: Option<(usize, crate::voice::Dictation)>,
     notice_at: (String, f32),
     usage_open: bool,
+    usage_card: Option<(Rect, String, Vec2, f32)>,
     usage_quiet: bool,
     bar_w: [Glide; 5],
     undo: Option<(String, Undo)>,
@@ -1094,6 +1095,7 @@ impl Shell {
             dictation: None,
             notice_at: (String::new(), 0.0),
             usage_open: false,
+            usage_card: None,
             usage_quiet: false,
             bar_w: Default::default(),
             undo: None,
@@ -2289,6 +2291,13 @@ impl Shell {
             ui.describe("empty-hint", Role::Label, text, at);
         }
         self.labels = inspect::labels(ui, v.tips, v.folders);
+        if let Some((r, text, at, open)) = self.usage_card.take() {
+            ui.panel(r, ui.px(9.0), open);
+            ui.occlude(r);
+            let alpha = std::mem::replace(&mut ui.alpha, open);
+            ui.columns(&text, Some(at), ui.px(13.0), Some(r));
+            ui.alpha = alpha;
+        }
         ui.hints();
         if self.config.cursor_trail {
             ui.stardust();
@@ -4381,11 +4390,7 @@ impl Shell {
             let top = rings.y - ui.px(8.0) - full;
             let r = Rect::new(rings.x.min(ui.size.x - w - pad), top + full - h, w, h);
             if h >= 2.0 {
-                ui.panel(r, ui.px(9.0), open);
-                ui.occlude(r);
-                let alpha = std::mem::replace(&mut ui.alpha, open);
-                ui.columns(&text, Some(Vec2::new(r.x + pad, top + pad)), size, Some(r));
-                ui.alpha = alpha;
+                self.usage_card = Some((r, text.clone(), Vec2::new(r.x + pad, top + pad), open));
             }
             if showing {
                 ui.describe("usage-details", Role::Dialog, spoken(&text), r);
