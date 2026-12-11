@@ -1,31 +1,34 @@
 # Nova: design
 
-Nova is a native desktop app that shows every working Claude agent as a strand of light leaving an orange nucleus. Visual reference: https://jobhunt.asmcleod.com/. Repo: https://github.com/joezhuo2/nova.
+Nova is a native desktop app that shows every working coding agent as a strand of light leaving an orange nucleus. Visual reference: https://jobhunt.asmcleod.com/. Repo: https://github.com/joezhuo2/nova.
 
 ## Decisions
 
 | Topic | Decision |
 |---|---|
 | Stack | Native Rust, wgpu, fully custom UI (no egui, no webview) |
-| Platform | Windows 11 first; OS-specific code kept behind one module |
+| Platform | Windows 11 first; macOS (Apple silicon) and Linux (x64) builds ship beside it; OS-specific code kept behind one module |
 | Agents shown | Agents Nova spawns, plus Claude Code sessions started elsewhere |
+| Providers | Claude Code, plus Codex, opencode, Kiro, Copilot, Gemini and Qwen through their own CLIs; each is switched on in Settings > Providers |
 | External sessions | Read-only; once idle they can be resumed inside Nova |
 | Background | Near-black space, very small white stars as on the reference |
 | Camera | Full orbit: drag to orbit, scroll to zoom, both eased |
 | Cursor | Pushes nearby strands aside on a soft spring; star field lenses around it |
-| Strand colour | Model, warm to cool by tier |
+| Strand colour | Model, warm to cool by tier; each model's colour can be changed in Settings |
 | Strand length | Context window used |
 | Strand pulse | Light travels along it on each tool call |
-| Strand tip | Label with title and status; glows when the agent needs you or failed |
+| Strand tip | Label with a status icon and the title; glows when the agent needs you or failed |
 | Subagents | Thinner strand branching off the parent where it was spawned |
 | Layout | Strands clustered by project folder |
-| Finished agents | Dim steadily and dissipate after about 10 minutes |
+| Finished agents | Dim steadily and dissipate after about 10 minutes; Settings changes the time and can cap the number of strands |
+| History | The session list keeps every session, after its strand has gone too |
 | Nucleus | Click opens the prompt bar; pulses with total activity; cools toward red as the 5h limit fills; flares on launch |
 | `/` key | Opens the same prompt bar prefilled with `/` and command autocomplete |
-| Strand click | Centred bar aimed at that agent, expandable to history, tool calls and files |
-| Permissions | Asked on the strand; mode picker in the bottom bar |
+| Strand click | Opens that agent's chat card: messages, tool calls, files, diff and terminal |
+| Permissions | Asked in the agent's chat card and in its hover card; mode picker in the bottom bar |
+| Chats calling chats | A switch in Settings > New agents, off by default, gives a chat tools to start, message and read other chats |
 | Window | Frameless, tray icon, close hides to tray |
-| Alerts | Windows toast and taskbar flash |
+| Alerts | Toast, taskbar flash and a sound; quiet hours hold them back |
 | Rendering cost | Adaptive frame rate |
 | Restart | Agents keep running while hidden; after a quit, recent sessions are rebuilt from transcripts |
 
@@ -34,45 +37,57 @@ Nova is a native desktop app that shows every working Claude agent as a strand o
 - **Stars**: a few thousand points, about one pixel, varied brightness. They shift radially away from the cursor (gravitational lens), strongest within about 120 px.
 - **Nucleus**: white-hot centre fading to orange `#FF7A1A`, with bloom. Breathing rate follows the number of working agents. Hue moves toward red as the 5h usage rises. A short flare plays when a strand is released.
 - **Strand**: a bundle of about seven fine filaments following one curve, additive blending, so it reads like the reference. It drifts slowly on its own.
-- **Colours**: Fable gold `#FFD36B`, Opus orange `#FF8A3C`, Sonnet pale blue `#9CC4FF`, Haiku ice white `#EAF4FF`, unknown model grey `#8A8F98`. The model name is also in the tip label and hover card, so colour is never the only cue.
+- **Colours**: Fable gold `#FFD36B`, Opus orange `#FF8A3C`, Sonnet pale blue `#9CC4FF`, Haiku ice white `#EAF4FF`, unknown model grey `#8A8F98`. These are the defaults: Settings > General has a colour row for each model that is on. The model name is also in the hover card, so colour is never the only cue.
 - **Length**: from a minimum to a maximum as context goes 0 to 100%.
 - **Pulse**: one bright packet runs nucleus to tip per tool call. A waiting agent is still.
-- **Tip label**: short title and status (`working`, `waiting`, `needs permission`, `done`, `error`). Labels behind nearer ones fade out.
+- **Tip label**: a status icon and a short title. The status word (`Working`, `Waiting`, `Needs permission`, `Done`, `Error`) joins it while the strand is hovered or selected. Where labels overlap, the agent that needs you most keeps its label, and the folder label counts the ones it hides (`+2`).
 - **Alert glow**: the tip blinks amber for a permission or input request, red for an error.
 - **Subagent**: forks from the parent at the parent's length at spawn time, thinner, in its own model colour.
-- **Folder clusters**: each folder owns a stable direction on the sphere; its strands leave within a cone around it, with a faint folder label.
-- **Fade**: when an agent ends its strand loses brightness over 10 minutes, then is removed. Interacting with it resets the fade.
-- **Motion**: every spring is critically damped (no overshoot). Scroll input sets a target; the shown value eases toward it. The same easing drives camera zoom and list scrolling. Interface tweens use three durations on one ease-out curve: 120 ms for hovers, presses and fades, 200 ms for menus, tabs and small moves, 320 ms for folds and panels.
+- **Folder clusters**: each folder owns a stable direction on the sphere; its strands leave within a cone around it, with a faint letter-spaced folder label.
+- **Fade**: when an agent ends its strand loses brightness over 10 minutes, then is removed. Interacting with it resets the fade. Settings > General sets the minutes (0 means never) and the most strands the scene shows.
+- **Motion**: every spring is critically damped (no overshoot). Scroll input sets a target; the shown value eases toward it. The same easing drives camera zoom and list scrolling. Interface tweens use three durations on one ease-out curve: 120 ms for hovers, presses and fades, 200 ms for menus, tabs and small moves, 320 ms for folds and panels. Reduce motion in Settings turns the tweens off.
 - **Type**: Inter for text, in medium for labels; Literata for titles, the closest open fonts to the Claude app's sans and serif; Cascadia Mono for code and file paths. Both bundled fonts ship with the app, and so do the icons: Nova Icons, a subset of Microsoft's Fluent UI System Icons (MIT) mapped onto the Segoe codepoints, which draws wherever the Segoe icon fonts are missing. Markdown prose reads at 1.5 leading, interface rows at 1.3.
 
 ## Interface
 
 **Bottom glass bar** (blurred scene behind, thin highlight border):
 
-`5h 35% ⟳ 2h15m | 7d 18% ⟳ 3d9h | [folder] halo | Fable 5.2 | High | Auto`
+`[sessions] (rings) 62% | [folder] halo | Fable 5.2 | High | Auto | [gear] [more] [bell] 3`
 
-- Usage: percentage and time to reset for the 5h and 7d windows.
+- Sessions: opens the session list, a card with every session, the ones that ask for a permission or failed on top.
+- Usage: one set of rings per provider that is on; Claude's are its 5h and 7d windows. A ring with no data yet is an empty track. Past 60% the higher percentage is written beside the rings; the other providers' rings carry a letter (C, O, K). Hovering shows each percentage and its time to reset. Settings > General can turn the numbers and the letters off.
 - Folder: monochrome icon and folder name, or `none`. Click opens the native folder picker and a recent-folders list. With no folder, new agents run in a per-agent scratch directory under Nova's data folder.
-- Model: click opens a list (Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5).
+- Model: click opens a list of the models that are on, with a tick on the current one.
 - Effort: click opens a list of the levels the CLI accepts.
-- Mode: Auto, Manual, Accept Edits, Plan.
-- The bar sets defaults for new agents. While a strand's bar is open it shows and changes that agent's values.
+- Mode: Auto, Manual, Accept edits, Plan.
+- Gear opens Settings: General, New agents, Hotkeys, Accounts, Providers, with a search over all of them.
+- More: a menu in three groups (Claude Code's own settings, work in progress, Nova itself), with a count badge while tasks run.
+- Needs you: a bell and a count of the agents that wait on you. Hovering lists them; a click goes to the next one. It is hidden at zero.
+- The bar sets defaults for new agents. While a chat card is open it shows and changes that agent's values.
 
 **Prompt bar** (centred):
 
 - Opens on nucleus click (empty) or on `/` (prefilled, with autocomplete of slash commands and skills). Enter releases a new strand. Escape closes.
-- Opens on strand click, aimed at that agent, with a chip showing its title and colour. Enter sends a message to it.
-- Expand (chevron or Tab) shows tabs: Messages, Tool calls, Files. Lists scroll with easing.
+- Pasting text or an image with nothing open starts a prompt with it.
+
+**Chat card** (glass, movable and resizable, several can be open):
+
+- Opens on strand click, aimed at that agent. The header has the title, the folder, stop, pin and a chevron that folds the card.
+- Tabs: Messages, Tool calls, Files, Diff, Terminal, and Team or Workflow once the agent has subagents. Lists scroll with easing.
+- The card is only as tall as its messages need, up to its usual size.
+- A permission request sits above the message box with the rule it would add and three word buttons: Allow once, Always allow, Deny. Questions and plans are cards in the same place.
+- A failed chat shows a strip with the cause, Retry last message and Show log.
+- The stats row under the message box has context %, tokens, time, and the pull request with its CI state. In a short window it moves into the header.
 - For an external session that is still running, the input is disabled with the reason shown. Once idle, sending resumes it inside Nova.
 
-**Hover card** (glass, beside the cursor): title, model, effort, folder, status, context %, tokens, duration, files changed with lines added and removed, the last five steps, number of subagents. A pending permission request appears here with Allow and Deny.
+**Hover card** (glass, beside the cursor): title, model, effort, folder and status, then only what has been reported: context %, tokens, time, files changed with lines added and removed, the tasks in progress or the latest steps, number of subagents. A pending permission request appears here too, with the same three buttons.
 
-**Keyboard**: `/` opens the bar, Escape closes, Tab and Shift+Tab cycle strands, Enter opens the selected strand, arrow keys orbit, `+` and `-` zoom.
+**Keyboard**: `/` opens the prompt bar, Escape closes. Tab and Shift+Tab move focus through the bar and the open card. `Alt+N` and `Alt+Shift+N` select the next and previous agent, Enter opens the selected one, `Alt+Z` shows or hides the open card's history, `Alt+U` goes to the next agent that needs you. Arrow keys orbit, `+` and `-` zoom. Settings > Hotkeys lists every key in groups and can change each.
 
 **Window**: frameless and resizable, small custom minimise, maximise and close controls, top strip drags the window. Close hides to the tray. Quit asks first if agents are running.
 
-**Alerts**: toast and taskbar flash for `needs permission` and `finished`; clicking the toast focuses that strand. Each kind can be turned off.
+**Alerts**: toast, taskbar flash and a sound for `needs permission` and `finished`; clicking the toast focuses that strand. Each kind can be turned off, and quiet hours or a full-screen app hold them back.
 
 ## Left out
 
-Sound, a per-model colour editor, AI-written summaries of each agent (the card shows the agent's own latest text), a history browser beyond the 10-minute fade, macOS and Linux builds, a concurrency cap.
+AI-written summaries of each agent (the card shows the agent's own latest text).
