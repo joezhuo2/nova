@@ -8459,8 +8459,9 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+3".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let card = shell.top().rect;
-        (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5)), -40.0);
-        (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        ui.input.cursor = Some(Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5));
+        shell.panels.last_mut().unwrap().scroll.target = 9999.0;
+        (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "restore");
         assert!(shell.config.hotkeys.is_empty(), "Ctrl+3 opens Hotkeys, where restore sits at the end");
         click(&mut ui, &mut shell, "settings-tab:New agents");
