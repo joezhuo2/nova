@@ -35,8 +35,9 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     return o;
 }
 
-const GLASS_LUMA: f32 = 0.035;
+const GLASS_LUMA: f32 = 0.022;
 const GLASS_CHROMA: f32 = 0.4;
+const GLASS_HOT_CHROMA: f32 = 0.08;
 
 fn aces(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -143,7 +144,7 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
         let blur = textureSampleLevel(backdrop, samp, i.pos.xy / g.viewport.xy, 0.0).rgb;
         let lit = aces(blur * 0.9);
         let lum = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let calm = mix(vec3<f32>(lum), lit, GLASS_CHROMA);
+        let calm = mix(vec3<f32>(lum), lit, mix(GLASS_CHROMA, GLASS_HOT_CHROMA, smoothstep(0.02, 0.25, lum)));
         rgb = mix(calm * min(1.0, GLASS_LUMA / max(lum, 0.0001)), q.color.rgb, q.color.a);
         a = 1.0;
         if (q.border.a < 0.99) {
