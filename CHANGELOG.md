@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.16] - 2026-12-11
+
+- Scene labels go first to the agents that need permission, failed or wait for you, then to working ones. When labels are left out for lack of room, the folder label shows how many as `+N`.
+- A waiting agent shows a speech bubble instead of a clock, and the label you hover or select spells out its status.
+- A working agent shows the same orb in the session list as on its strand, and the session list uses the same status words as the labels and the hover card.
+- Folder labels are smaller, letter-spaced sans text, so they no longer read as agent titles.
+- The permission buttons say Allow once, Always allow and Deny, Always allow is no longer first, and the rule it would save is shown above the buttons.
+
 ## [0.3.15] - 2026-12-11
 
 - `Tab` and `Shift+Tab` move keyboard focus between controls, as they do elsewhere on Windows. Folding a card moved to `Alt+Z`, and stepping through the agents in the scene to `Alt+N` and `Alt+Shift+N`. All three can be changed in Settings > Hotkeys, and a key you already set keeps its action. In the message box `Tab` still takes a suggestion or a completion.
