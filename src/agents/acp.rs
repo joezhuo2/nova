@@ -295,7 +295,10 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             Some(_) => Vec::new(),
             None if v["result"]["outcome"].is_object() => {
                 let decision = v["result"]["outcome"]["optionId"].as_str().unwrap_or("cancel");
-                vec![json!({"id": id, "result": {"decision": decision}})]
+                match decision.strip_prefix("mcp:") {
+                    Some(action) => vec![json!({"id": id, "result": {"action": action, "content": {}}})],
+                    None => vec![json!({"id": id, "result": {"decision": decision}})],
+                }
             }
             None => vec![v],
         }
@@ -348,6 +351,11 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 let offered = |d: &str| p["availableDecisions"].as_array().is_none_or(|a| a.iter().any(|x| x == d));
                 let kinds = [("accept", "allow_once"), ("acceptForSession", "allow_always"), ("decline", "reject_once"), ("cancel", "reject_always")];
                 let options: Vec<Value> = kinds.iter().filter(|k| offered(k.0)).map(|k| json!({"optionId": k.0, "kind": k.1})).collect();
+                vec![json!({"id": v["id"], "method": "session/request_permission", "params": {"toolCall": call, "options": options}})]
+            }
+            ("mcpServer/elicitation/request", _) if v.get("id").is_some() && p["_meta"]["codex_approval_kind"] == "mcp_tool_call" => {
+                let call = json!({"toolCallId": format!("mcp-{}", v["id"]), "kind": "other", "title": p["message"], "rawInput": p["_meta"]["tool_params"]});
+                let options = json!([{"optionId": "mcp:accept", "kind": "allow_once"}, {"optionId": "mcp:decline", "kind": "reject_once"}]);
                 vec![json!({"id": v["id"], "method": "session/request_permission", "params": {"toolCall": call, "options": options}})]
             }
             _ if v.get("id").is_some() => vec![v.clone()],
@@ -932,6 +940,12 @@ mod tests {
         assert_eq!((card["request"]["tool_name"].as_str(), card["request"]["input"]["command"].as_str()), (Some("Bash"), Some("echo pong")));
         s.nova(&json!({"type": "control_response", "response": {"request_id": card["request_id"], "response": {"behavior": "deny"}}}));
         assert_eq!(sent(&s).last().unwrap()["result"]["decision"], "cancel", "with no decline offered, deny cancels");
+        let meta = json!({"codex_approval_kind": "mcp_tool_call", "tool_name": "start_chat", "tool_params": {"prompt": "hi"}});
+        s.agent(&json!({"id": 5, "method": "mcpServer/elicitation/request", "params": {"serverName": "nova", "mode": "form", "_meta": meta, "message": "Allow the nova MCP server to run tool \"start_chat\"?", "requestedSchema": {"type": "object", "properties": {}}}}));
+        let card = lines.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((card["request"]["description"].as_str(), card["request"]["input"]["prompt"].as_str()), (Some("Allow the nova MCP server to run tool \"start_chat\"?"), Some("hi")));
+        s.nova(&json!({"type": "control_response", "response": {"request_id": card["request_id"], "response": {"behavior": "allow"}}}));
+        assert_eq!(sent(&s).last().unwrap(), &json!({"id": 5, "result": {"action": "accept", "content": {}}}), "an MCP tool call is approved the way Codex asks for it");
         s.agent(&json!({"method": "item/completed", "params": {"item": {"type": "commandExecution", "id": "x", "command": "echo pong", "status": "completed", "aggregatedOutput": "pong"}}}));
         s.agent(&json!({"method": "item/agentMessage/delta", "params": {"delta": "done"}}));
         s.agent(&json!({"method": "thread/tokenUsage/updated", "params": {"tokenUsage": {"last": {"inputTokens": 500}, "modelContextWindow": 2000}}}));
