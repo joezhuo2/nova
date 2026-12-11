@@ -406,7 +406,8 @@ pub struct Shell {
     claude_for: Option<PathBuf>,
     rewind_menu: Option<(String, String, Rect, Menu, Option<String>, Option<crate::agents::undo::Plan>)>,
     turned: Vec<(String, String, PathBuf, Vec<String>, crate::agents::undo::Saved, Vec<PathBuf>)>,
-    accounts: (f32, Vec<crate::accounts::Account>),
+    accounts: (bool, Vec<crate::accounts::Account>),
+    account_slot: Arc<Mutex<Option<(Vec<crate::accounts::Account>, Option<PathBuf>)>>>,
     clis: (f32, [bool; PROVIDERS.len()]),
     signed: (f32, Arc<Mutex<[bool; PROVIDERS.len()]>>),
     removing: Option<(String, f32)>,
@@ -820,6 +821,10 @@ pub(super) fn edge_at(ui: &Ui, r: Rect, c: Vec2) -> Vec2 {
     if wide.x != 0.0 && wide.y != 0.0 && (edge != Vec2::ZERO || c.distance(tip) < round) { wide } else { edge }
 }
 
+fn claude_dir(config: &Config) -> Option<PathBuf> {
+    config.agent_env().into_iter().rev().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| PathBuf::from(v))
+}
+
 fn cycle(at: usize, step: isize, len: usize) -> usize {
     (at as isize + step).rem_euclid(len as isize) as usize
 }
@@ -1084,6 +1089,7 @@ fn stoppable(v: &View, a: &Agent) -> bool {
 
 impl Shell {
     pub fn new(ui: &mut Ui, config: Config) -> Self {
+        let (accounts, config_dir) = (crate::accounts::list(), claude_dir(&config));
         Shell {
             want: Some(config.folder.clone().unwrap_or_default()),
             config,
@@ -1152,7 +1158,8 @@ impl Shell {
             claude_for: None,
             rewind_menu: None,
             turned: Vec::new(),
-            accounts: (f32::MIN, Vec::new()),
+            accounts: (false, accounts),
+            account_slot: Arc::default(),
             clis: (f32::MIN, [false; PROVIDERS.len()]),
             signed: (f32::MIN, Arc::default()),
             removing: None,
@@ -1162,7 +1169,7 @@ impl Shell {
             catalog: Arc::default(),
             catalog_asked: false,
             plugins_found: Vec::new(),
-            config_dir: None,
+            config_dir,
             prompted: Arc::default(),
             connectors: Arc::default(),
             setup: Arc::default(),
@@ -1244,7 +1251,7 @@ impl Shell {
     fn focus_on(&mut self, ui: &mut Ui, text: &str, new: Panel) {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
-        (self.complete, self.shown) = (Menu::default(), Vec::new());
+        (self.complete, self.shown, self.accounts.0) = (Menu::default(), Vec::new(), true);
         let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder) || (new.doctor && p.doctor) || (new.notes && p.notes) || (new.projects && p.projects);
         match self.panels.iter().position(same) {
             Some(i) => {
@@ -5557,10 +5564,18 @@ impl Shell {
         }
     }
 
-    fn refresh_accounts(&mut self, ui: &Ui) {
-        if ui.time - self.accounts.0 > 2.0 {
-            self.accounts = (ui.time, crate::accounts::list());
-            self.config_dir = self.config.agent_env().into_iter().rev().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| PathBuf::from(v));
+    fn refresh_accounts(&mut self) {
+        if std::mem::take(&mut self.accounts.0) {
+            let (slot, config) = (self.account_slot.clone(), self.config.clone());
+            let load = move || *slot.lock().unwrap() = Some((crate::accounts::list(), claude_dir(&config)));
+            if cfg!(test) {
+                load();
+            } else {
+                std::thread::spawn(load);
+            }
+        }
+        if let Some((list, dir)) = self.account_slot.lock().unwrap().take() {
+            (self.accounts.1, self.config_dir) = (list, dir);
         }
     }
 
@@ -5571,7 +5586,7 @@ impl Shell {
         self.config.save();
         // the account's plan decides which models it can pick
         self.check_cli();
-        (self.notice_ok, self.notice, self.accounts.0) = (true, Some(format!("New agents use {shown}")), f32::MIN);
+        (self.notice_ok, self.notice, self.accounts.0) = (true, Some(format!("New agents use {shown}")), true);
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, field: Rect, focused: bool) -> Option<Action> {
@@ -5588,7 +5603,7 @@ impl Shell {
         let dirs = self.config.add_dirs.len();
         let limits = launch + LAUNCH.len() + dirs + 2;
         let items = limits + 4;
-        self.refresh_accounts(ui);
+        self.refresh_accounts();
         let known = self.accounts.1.len();
         self.refresh_providers(ui);
         let logins: Vec<usize> = (0..PROVIDERS.len()).filter(|&k| self.clis.1[k]).collect();
@@ -6015,7 +6030,7 @@ impl Shell {
                         if active {
                             self.use_account(None);
                         }
-                        self.accounts.0 = f32::MIN;
+                        self.accounts.0 = true;
                     } else if hit && on_cross {
                         self.removing = Some((a.name.clone(), ui.time));
                     } else if picked && !active {
@@ -6514,7 +6529,7 @@ impl Shell {
         const EDITING: usize = 100;
         let (size, small, row, inset, tab_h) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0), ui.px(32.0));
         let levels = if p.folder.is_some() { LEVELS.len() } else { 1 };
-        self.refresh_accounts(ui);
+        self.refresh_accounts();
         let user = if only.is_some() { self.skills_root() } else { self.config_dir.clone() };
         let Some(paths) = (0..levels).map(|l| cs::path(l, p.folder.as_deref(), user.as_deref())).collect::<Option<Vec<_>>>() else { return };
         p.tab = p.tab.min(paths.len() - 1);

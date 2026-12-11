@@ -217,6 +217,7 @@ struct State {
     restarts: Vec<String>,
     rewound: Option<Receiver<Result<(), String>>>,
     looked: Option<Receiver<(String, String, bool, Option<String>, Result<Option<String>, String>)>>,
+    renamed: (Sender<(String, String, Result<(), String>)>, Receiver<(String, String, Result<(), String>)>),
     listed: ((Sender<Vec<agents::Agent>>, Receiver<Vec<agents::Agent>>), Option<Instant>),
     resend: Option<(String, String)>,
     dirs: agents::dirs::Saved,
@@ -518,21 +519,19 @@ impl State {
         let env = self.shell.config.agent_env();
         let parent = match found {
             Some(parent) => parent,
-            None if remote::split(&a.folder).is_some() => {
+            None => {
                 let (tx, rx) = channel();
-                let (folder, from, at) = (a.folder.clone(), from.to_string(), at.to_string());
+                let (folder, from, at, roots) = (a.folder.clone(), from.to_string(), at.to_string(), self.shell.roots.clone());
                 std::thread::spawn(move || {
-                    let found = remote::parent(&folder, &from, &at).map_err(|e| e.to_string());
+                    let found = if remote::split(&folder).is_some() {
+                        remote::parent(&folder, &from, &at).map_err(|e| e.to_string())
+                    } else {
+                        roots.iter().find_map(|r| agents::export::find_in(r, &from)).map(|t| agents::export::parent_of(&t, &at)).ok_or_else(|| "This session has no transcript to rewind".to_string())
+                    };
                     _ = tx.send((from, at, restore, resend, found));
                 });
                 self.looked = Some(rx);
-                return (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Reading this session on {}…", remote::name(&a.folder).unwrap_or_default())));
-            }
-            None => {
-                let Some(transcript) = self.shell.roots.iter().find_map(|r| agents::export::find_in(r, from)) else {
-                    return (self.shell.notice_ok, self.shell.notice) = (false, Some("This session has no transcript to rewind".into()));
-                };
-                agents::export::parent_of(&transcript, at)
+                return if let Some(name) = remote::name(&a.folder) { (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Reading this session on {name}…"))) };
             }
         };
         if restore {
@@ -1370,6 +1369,9 @@ impl State {
                 None => {}
             }
         }
+        while let Ok((id, name, done)) = self.renamed.1.try_recv() {
+            self.renamed(&id, name, done);
+        }
         if let Some((from, at, restore, resend, found)) = self.looked.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.looked = None;
             match found {
@@ -1772,12 +1774,22 @@ impl State {
     fn rename(&mut self, id: &str, name: &str) {
         let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
         let live = self.drivers.iter_mut().find(|d| d.id == id && !name.is_empty()).map(|d| d.ask(serde_json::json!({"subtype": "rename_session", "title": name})).map(|_| ()));
-        let stored = || self.shell.roots.iter().find_map(|r| agents::export::find_in(r, id)).ok_or("That session has no transcript to rename".to_string());
         let done = match live {
             _ if name.is_empty() => Err("Type the new name after /rename".to_string()),
             Some(asked) => asked.map_err(|e| format!("Could not rename: {e}")),
-            None => stored().and_then(|path| agents::export::retitle(&path, id, &name).map_err(|e| format!("Could not rename: {e}"))),
+            None => {
+                let (tx, roots, id, name) = (self.renamed.0.clone(), self.shell.roots.clone(), id.to_string(), name);
+                std::thread::spawn(move || {
+                    let done = roots.iter().find_map(|r| agents::export::find_in(r, &id)).ok_or("That session has no transcript to rename".to_string()).and_then(|path| agents::export::retitle(&path, &id, &name).map_err(|e| format!("Could not rename: {e}")));
+                    _ = tx.send((id, name, done));
+                });
+                return;
+            }
         };
+        self.renamed(id, name, done);
+    }
+
+    fn renamed(&mut self, id: &str, name: String, done: Result<(), String>) {
         if done.is_ok() {
             self.store.apply(id, AgentEvent::Title(name.clone()));
         }
@@ -2203,6 +2215,7 @@ impl ApplicationHandler<UserEvent> for App {
             restarts: Vec::new(),
             rewound: None,
             looked: None,
+            renamed: channel(),
             listed: (channel(), None),
             resend: None,
             dirs: if self.args.demo { Default::default() } else { agents::dirs::load() },

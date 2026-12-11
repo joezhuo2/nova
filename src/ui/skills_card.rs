@@ -149,7 +149,7 @@ impl Shell {
         const EMPTY: [&str; 2] = ["No skills of your own yet", "No skills in this project yet"];
         let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
         let demo = self.repos.demo.is_some();
-        self.refresh_accounts(ui);
+        self.refresh_accounts();
         let user = self.skills_root();
         let dirs: Vec<PathBuf> = (0..2).map_while(|s| sk::dir(s, p.folder.as_deref(), user.as_deref())).collect();
         if dirs.is_empty() {
@@ -405,7 +405,7 @@ impl Shell {
             Add,
         }
         let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
-        self.refresh_accounts(ui);
+        self.refresh_accounts();
         let user = self.skills_root();
         let key = PathBuf::from("markets");
         if p.extras.as_ref().is_none_or(|e| e.0 != key || ui.time - e.1 > 2.0 || e.1 < self.ran_at) {
