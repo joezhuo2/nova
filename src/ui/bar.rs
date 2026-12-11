@@ -692,10 +692,13 @@ type RingSet = (&'static str, &'static str, Vec<Window>, String);
 fn ring_sets(on: &[String], usage: Option<Usage>, limits: &BTreeMap<String, Limits>, now: u64) -> Vec<RingSet> {
     let zero = Window { used: 0.0, resets_at: 0 };
     let claude = ("claude", "Claude", vec![usage.map_or(zero, |u| u.seven_day), usage.map_or(zero, |u| u.five_hour)], usage_lines(usage, now));
-    let others = PROVIDERS.iter().filter(|p| on.iter().any(|x| x == p.id)).filter_map(|p| limits.get(p.id).filter(|l| !l.is_empty()).map(|l| (p.id, p.name, l.iter().map(|w| w.1).collect(), l.iter().map(|w| usage_text(&w.0, Some(w.1), now)).collect::<Vec<_>>().join("\n"))));
+    let others = PROVIDERS.iter().filter(|p| on.iter().any(|x| x == p.id)).map(|p| match limits.get(p.id).filter(|l| !l.is_empty()) {
+        Some(l) => (p.id, p.name, l.iter().map(|w| w.1).collect(), l.iter().map(|w| usage_text(&w.0, Some(w.1), now)).collect::<Vec<_>>().join("\n")),
+        None => (p.id, p.name, vec![zero], String::new()),
+    });
     let mut sets: Vec<RingSet> = std::iter::once(claude).chain(others).collect();
     if sets.len() > 1 {
-        sets.iter_mut().for_each(|s| s.3 = format!("{}\n{}", s.1, s.3));
+        sets.iter_mut().for_each(|s| s.3 = [s.1, s.3.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"));
     }
     sets
 }
@@ -7567,7 +7570,7 @@ mod tests {
     }
 
     #[test]
-    fn rings_show_for_enabled_providers_that_report_usage_in_settings_order_after_claude() {
+    fn rings_show_for_every_enabled_provider_in_settings_order_after_claude_empty_until_it_reports() {
         let w = |used| Window { used, resets_at: 0 };
         let limits = BTreeMap::from([("kiro".to_string(), vec![("Credits".to_string(), w(0.25))]), ("codex".to_string(), vec![("7d".to_string(), w(0.1)), ("5h".to_string(), w(0.5))]), ("gemini".to_string(), Vec::new())]);
         let on = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -7575,10 +7578,11 @@ mod tests {
         assert_eq!(ids(&ring_sets(&on(&[]), None, &limits, 0)), ["claude"]);
         assert_eq!(ring_sets(&on(&[]), None, &limits, 0)[0].3, "Usage: not known yet", "only Claude: the tooltip is as before");
         let sets = ring_sets(&on(&["kiro", "copilot", "codex", "gemini", "qwen"]), None, &limits, 0);
-        assert_eq!(ids(&sets), ["claude", "codex", "kiro"], "Codex comes before Kiro as in Settings; Copilot, Gemini and Qwen have no numbers");
+        assert_eq!(ids(&sets), ["claude", "codex", "kiro", "copilot", "gemini", "qwen"], "Settings order, numbers or not");
         assert_eq!((sets[1].2.len(), sets[2].3.as_str()), (2, "Kiro\nCredits\t25%"));
+        assert_eq!((sets[3].2.as_slice(), sets[4].3.as_str()), ([w(0.0)].as_slice(), "Gemini"), "an empty ring and only the name until it reports");
         assert_eq!(ids(&ring_sets(&on(&["kiro"]), None, &limits, 0)), ["claude", "kiro"], "Codex is off");
-        assert_eq!([0, 1, 2].map(|k| next_ring(&sets, k)), ["codex", "kiro", "claude"], "the cycle wraps back to Claude");
+        assert_eq!([0, 1, 5].map(|k| next_ring(&sets, k)), ["codex", "kiro", "claude"], "the cycle wraps back to Claude");
     }
 
     #[test]
@@ -7590,7 +7594,8 @@ mod tests {
         let keys = |ui: &Ui| ui.access.iter().filter(|a| a.key.starts_with("usage:rings")).map(|a| a.key.clone()).collect::<Vec<_>>();
         let shown = |ui: &Ui| ui.access.iter().find(|a| a.key == "usage:rings").map(|a| a.label.split(' ').next().unwrap_or_default().to_string()).unwrap_or_default();
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
-        assert_eq!(keys(&ui), ["usage:rings", "usage:rings:kiro"], "side by side by default; Codex has no numbers yet");
+        assert_eq!(keys(&ui), ["usage:rings", "usage:rings:codex", "usage:rings:kiro"], "side by side by default, Codex too before it has numbers");
+        assert!(ui.access.iter().any(|a| a.key == "usage:rings:codex" && a.label == "Codex"), "no placeholder for Codex");
         shell.config.usage_rings = "cycle".into();
         let press = |ui: &mut Ui, shell: &mut Shell, key: &str, shift: bool| {
             let r = ui.access.iter().find(|a| a.key == key).map(|a| a.rect).unwrap();
@@ -7604,6 +7609,8 @@ mod tests {
         assert_eq!(keys(&ui), ["usage:rings"]);
         assert!(ui.access.iter().any(|a| a.key == "usage:rings" && a.label.contains("Click for the next provider")));
         assert_eq!(shown(&ui), "Claude,");
+        press(&mut ui, &mut shell, "usage:rings", false);
+        assert_eq!((keys(&ui).len(), shown(&ui).as_str(), shell.config.rings_shown.as_str(), shell.usage_open), (1, "Codex,", "codex", false));
         press(&mut ui, &mut shell, "usage:rings", false);
         assert_eq!((keys(&ui).len(), shown(&ui).as_str(), shell.config.rings_shown.as_str(), shell.usage_open), (1, "Kiro,", "kiro", false));
         press(&mut ui, &mut shell, "usage:rings", true);
