@@ -56,6 +56,7 @@ pub const LINE: f32 = 1.3;
 pub const CAPTION: f32 = 32.0;
 const MENU_ROWS: usize = 8;
 const MENU_FLOOR: usize = 5;
+pub const RULE: &str = "\u{1}";
 
 const FONTS: [&[u8]; 4] = [
     include_bytes!("../../assets/fonts/Inter.ttf"),
@@ -1100,8 +1101,13 @@ impl Ui {
     /// A closing menu shrinks back to its anchor and takes no input; drop it once `Menu::done`.
     pub fn menu(&mut self, m: &mut Menu, anchor: Rect, above: bool, width: f32, items: &[String]) -> Option<usize> {
         let (row, pad, size) = (self.px(30.0), self.px(6.0), self.px(13.0));
+        let heights: Vec<f32> = items.iter().map(|i| if *i == RULE { self.px(11.0) } else { row }).collect();
+        let tops: Vec<f32> = heights.iter().scan(0.0, |y, h| Some(std::mem::replace(y, *y + h))).collect();
+        let content: f32 = heights.iter().sum();
+        let rules = items.iter().filter(|i| **i == RULE).count();
+        let real = (items.len() - rules).max(1);
         let (mut col, mut need): (f32, f32) = (0.0, 0.0);
-        for item in items {
+        for item in items.iter().filter(|i| **i != RULE) {
             let (name, about) = item.split_once('\t').unwrap_or((item, ""));
             let (lead, name) = lead_icon(name);
             col = col.max(self.measure(name, size, code(name)) + lead.map_or(0.0, |_| self.px(24.0)));
@@ -1111,12 +1117,13 @@ impl Ui {
         }
         let width = width.max((col.min(self.px(320.0)) + need + self.px(20.0) + pad * 2.0).min(self.px(560.0))).min(self.size.x - pad * 2.0);
         let col = col.min(width * 0.6);
-        let (gap, want) = (self.px(8.0), items.len().min(MENU_ROWS));
+        let (gap, want) = (self.px(8.0), real.min(MENU_ROWS));
         let (up, down) = self.menu_rows(anchor);
         let (near, far) = if above { (up, down) } else { (down, up) };
         let above = if near < want.min(MENU_FLOOR) && far > near { !above } else { above };
         let shown = want.min(if above { up } else { down }.max(MENU_FLOOR));
-        let full = shown as f32 * row + pad * 2.0;
+        let view = (shown as f32 * row + (rules * shown) as f32 / real as f32 * self.px(11.0)).min(content);
+        let full = view + pad * 2.0;
         let live = !m.closing;
         m.t = (m.t + self.motion_dt() / if live { anim::BASE } else { -anim::FAST }).clamp(0.0, 1.0);
         let h = (full * anim::bezier(anim::EASE, m.t)).round();
@@ -1136,29 +1143,38 @@ impl Ui {
         let last = items.len().saturating_sub(1);
         let before = m.sel.min(last);
         m.sel = before;
+        let len = items.len();
+        let step = |from: usize, down: bool| (1..=len).map(|k| if down { (from + k) % len } else { (from + len - k) % len }).find(|&i| items[i] != RULE).unwrap_or(from);
         if live && self.key(NamedKey::ArrowDown) {
-            m.sel = if m.sel == last { 0 } else { m.sel + 1 };
+            m.sel = step(m.sel, true);
         }
         if live && self.key(NamedKey::ArrowUp) {
-            m.sel = if m.sel == 0 { last } else { m.sel - 1 };
+            m.sel = step(m.sel, false);
         }
-        if m.sel != before || (live && m.t < 0.5) {
-            m.target = m.target.clamp((m.sel + 1 - shown.min(m.sel + 1)) as f32 * row, m.sel as f32 * row);
+        if !items.is_empty() && (m.sel != before || (live && m.t < 0.5)) {
+            m.target = m.target.clamp((tops[m.sel] + heights[m.sel] - view).max(0.0), tops[m.sel]);
         }
         let wheel = if live && self.hovered(panel) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
-        m.target = (m.target - wheel * row * 2.0).clamp(0.0, (items.len() - shown) as f32 * row);
+        m.target = (m.target - wheel * row * 2.0).clamp(0.0, (content - view).max(0.0));
         ease(&mut m.scroll, m.target, 18.0, self.dt);
         if live {
-            self.scroll_cue(m.scroll, items.len() as f32 * row, Rect::new(x + pad, top + pad, width - pad * 2.0, full - pad * 2.0));
+            self.scroll_cue(m.scroll, content, Rect::new(x + pad, top + pad, width - pad * 2.0, full - pad * 2.0));
         }
 
         let mut picked = (live && !items.is_empty() && self.key(NamedKey::Enter)).then_some(m.sel);
         let alpha = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * m.t.min(1.0)) as u8];
         let first = self.access.len();
         for (i, item) in items.iter().enumerate() {
-            let r = Rect::new(x + pad, top + pad + i as f32 * row - m.scroll, width - pad * 2.0, row);
+            let r = Rect::new(x + pad, top + pad + tops[i] - m.scroll, width - pad * 2.0, heights[i]);
             let visible = r.intersect(&list);
             if visible.h <= 0.0 {
+                continue;
+            }
+            if *item == RULE {
+                let line = Rect::new(r.x + self.px(10.0), (r.y + r.h * 0.5).round(), r.w - self.px(20.0), self.px(1.0).max(1.0));
+                if line.intersect(&list).h > 0.0 {
+                    self.fill(line, 0.0, [1.0, 1.0, 1.0, 0.1 * m.t.min(1.0)]);
+                }
                 continue;
             }
             if live && self.hovered(visible) {

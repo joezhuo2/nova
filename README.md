@@ -316,7 +316,7 @@ What is different there:
   `Ctrl+R` in normal mode. While an agent asks for permission, `Ctrl+Y`
   allows it instead, and `Ctrl+Shift+Z` still redoes.
 - Removing a schedule, a connector, an extra folder or a remote, or saving a
-  change in Claude settings (a rule, a hook, an extra folder there), shows a
+  change in Claude Code settings (a rule, a hook, an extra folder there), shows a
   notice with **Undo** for a few seconds; `Ctrl+Z` does the same while no text
   field has anything to undo.
 - With **Next prompt suggestions** on (Settings > New agents), Claude Code

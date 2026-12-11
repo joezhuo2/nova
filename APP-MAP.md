@@ -78,13 +78,13 @@ Frame order: `main.rs` `fn frame` runs `scene.update`, `ui.begin`, `shell.build`
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
 | Whole bar layout and widths | Glass pill along the bottom | `ui/bar.rs` | `fn bar` |
-| Sessions toggle (left icon) | Opens the sessions list | `ui/bar.rs` | `fn bar` (the `list` rect) |
+| Sessions toggle (left sidebar icon) | Opens the sessions list | `ui/bar.rs` | `fn bar` (the `list` rect) |
 | Usage rings | 5h / 7d / provider rings | `ui/bar.rs` | `fn usage_rings`, `fn ring_sets`, `fn next_ring`, `fn ring_click` |
 | Usage popover (hover rings) | Percent and reset times | `ui/bar.rs` | `fn bar`, `fn usage_lines`, `fn usage_text` |
 | Folder, Model, Effort, Mode segments | Four labelled segments | `ui/bar.rs` | `fn bar` (the `segments` array), `enum Pick` |
 | Picker menu (folder, model, effort, mode) | Dropdown opening above the segment | `ui/bar.rs` | `Shell::build` (the `self.pick.take()` block), `struct Picker` |
 | Gear button | Opens Settings card | `ui/bar.rs` | `fn bar`, `fn toggle_settings` |
-| More button and menu | Claude settings, tasks, schedules, connectors, setup, memory, projects, skills, history, release notes, doctor, sign out | `ui/bar.rs` | `fn bar` (the `self.more` menu items) |
+| More button (hamburger, count badge while tasks run) and menu | Three groups split by rules (`RULE` in `ui/mod.rs`): Claude Code settings, connectors, skills, memory, setup / tasks, schedules, cloud, dispatch, projects, history / release notes, updates, feedback | `ui/bar.rs` | `fn bar` (the `self.more` menu items) |
 | Update and sign-in buttons | Extra icons at the bar's right end | `ui/bar.rs` | `fn bar` |
 | Undo / notice pill | Short message with Undo | `ui/bar.rs` | `fn bar` (`self.notice`, `self.undo`) |
 | Keyboard stops across the bar | Focus ring, arrow keys | `ui/bar.rs` | `fn bar_keys`, `BAR_STOPS` |
@@ -167,7 +167,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 
 | Card | What you see | File | fn/struct |
 |---|---|---|---|
-| Claude settings | Project settings file editor | `ui/bar.rs` | `fn claude_card`, `fn run_claude` |
+| Claude Code settings | Project settings file editor | `ui/bar.rs` | `fn claude_card`, `fn run_claude` |
 | Background tasks | Shells and agents left running, output | `ui/bar.rs` | `fn tasks_card` |
 | Scheduled prompts | Timers, soonest first | `ui/bar.rs`, `schedule.rs` | `fn schedules_card` |
 | Connectors (MCP) | Server list, logs, browse | `ui/bar.rs` | `fn connectors_card`, `fn mcp_logs`, `fn tool_switch` |
