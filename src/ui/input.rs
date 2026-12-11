@@ -594,6 +594,19 @@ impl Ui {
         self.typed_at = self.time;
     }
 
+    pub fn type_ahead(&mut self, input: usize) {
+        let Some(enter) = self.input.keys.iter().position(|k| *k == Key::Named(NamedKey::Enter)) else { return };
+        let (typed, kept): (Vec<Key>, Vec<Key>) = self.input.keys.drain(..enter).partition(|k| matches!(k, Key::Text(_)));
+        self.input.keys.splice(0..0, kept);
+        let (shift, ctrl) = (self.input.mods.shift_key(), self.input.mods.control_key());
+        for key in &typed {
+            self.inputs[input].key(&mut self.fonts, key, shift, ctrl);
+        }
+        if !typed.is_empty() {
+            self.typed_at = self.time;
+        }
+    }
+
     pub fn can_undo(&self, input: usize) -> bool {
         !self.inputs[input].undo.is_empty()
     }

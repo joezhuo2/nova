@@ -5138,8 +5138,12 @@ impl Shell {
         if strip > 0.0 {
             self.strip(ui, p, Rect::new(x, input_y - strip + ui.px(3.0), inner_w, ui.px(24.0)), &chips, &here);
         }
-        let text = ui.inputs[p.input].text();
         let asking = agent.is_some_and(|a| self.rewind_menu.as_ref().is_some_and(|m| m.0 == a.id && m.4.is_some() && !m.3.closing));
+        let typing = focused && blocked.is_none() && !asking && !p.finding && !p.file.as_ref().is_some_and(|f| f.focus) && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion")));
+        if typing {
+            ui.type_ahead(p.input);
+        }
+        let text = ui.inputs[p.input].text();
         let ghost = agent.and_then(|a| a.suggestion.clone()).filter(|_| text.is_empty() && blocked.is_none() && !waits && p.editing.is_none());
         if focused {
             let listening = self.dictation.as_ref().is_some_and(|d| d.0 == p.input);
@@ -5403,7 +5407,7 @@ impl Shell {
         ui.access[access].value = Some(text);
         match (blocked, focused) {
             (Some(_), true) => ui.input.keys.clear(),
-            (None, true) if !asking && !p.finding && !p.file.as_ref().is_some_and(|f| f.focus) && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion"))) => {
+            (None, true) if typing => {
                 let paste = ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+V".into()));
                 if let Some((k, (kept, found))) = paste.and_then(|k| Some((k, take_images(&super::input::pasted()?)))) {
                     let folded = draft::fold(&mut p.pastes, &kept);
@@ -7231,6 +7235,16 @@ mod tests {
         shell.open_prompt(&mut ui, "/mcp disable context7");
         let action = frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         assert!(matches!(action, Some(Action::Slash(None, name, args)) if name == "mcp" && args == "disable context7"), "Nova answers its own commands");
+    }
+
+    #[test]
+    fn text_typed_in_the_same_frame_as_enter_is_sent() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.open_prompt(&mut ui, "");
+        let keys = vec![Key::Text("hel".into()), Key::Text("l".into()), Key::Text("o".into()), Key::Named(NamedKey::Enter)];
+        let action = frame(&mut ui, &mut shell, keys);
+        assert!(matches!(action, Some(Action::Launch(p)) if p == "hello"));
     }
 
     #[test]
