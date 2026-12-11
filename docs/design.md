@@ -62,7 +62,7 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 - Mode: Auto, Manual, Accept edits, Plan.
 - Gear opens Settings: General, New agents, Hotkeys, Accounts, Providers, with a search over all of them.
 - More: a menu in three groups (Claude Code's own settings, work in progress, Nova itself), with a count badge while tasks run.
-- Needs you: a bell and a count of the agents that wait on you. Hovering lists them; a click goes to the next one. It is hidden at zero.
+- Needs you: a bell and a count of the agents that wait on a permission, a question or a plan. Hovering lists them; a click goes to the next one. It is hidden at zero.
 - The bar sets defaults for new agents. While a chat card is open it shows and changes that agent's values.
 
 **Prompt bar** (centred):

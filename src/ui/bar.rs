@@ -737,27 +737,24 @@ fn ring_sets(on: &[String], usage: Option<Usage>, limits: &BTreeMap<String, Limi
 }
 
 fn needing(store: &Store) -> Vec<(String, String)> {
-    let mut list: Vec<(u8, String, String)> = store
+    store
         .agents
         .iter()
         .filter(|a| a.parent.is_none())
         .filter_map(|a| {
-            let (rank, why) = match (a.status, &a.pending_permission) {
-                (Status::NeedsPermission, Some(p)) => (0, match p.tool.as_str() {
+            let why = match (a.status, &a.pending_permission) {
+                (Status::NeedsPermission, Some(p)) => match p.tool.as_str() {
                     "ExitPlanMode" => "a plan to approve".to_string(),
                     "AskUserQuestion" | "Elicitation" => "a question".to_string(),
                     tool => format!("permission for {tool}"),
-                }),
-                (Status::NeedsPermission, None) => (0, "permission".to_string()),
-                (Status::Waiting, _) => (1, "waiting for you".to_string()),
+                },
+                (Status::NeedsPermission, None) => "permission".to_string(),
                 _ => return None,
             };
             let title = if a.title.is_empty() { crate::config::folder_name(&a.folder).unwrap_or_default() } else { a.title.clone() };
-            Some((rank, a.id.clone(), format!("{title}: {why}")))
+            Some((a.id.clone(), format!("{title}: {why}")))
         })
-        .collect();
-    list.sort_by_key(|l| l.0);
-    list.into_iter().map(|l| (l.1, l.2)).collect()
+        .collect()
 }
 
 fn next_ring(sets: &[RingSet], shown: usize) -> &'static str {
@@ -8373,16 +8370,19 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
-        for id in ["b", "a"] {
+        for id in ["idle", "a", "b"] {
             store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
         }
-        let p = crate::agents::Permission { request_id: "r".into(), tool: "Write".into(), description: "x".into(), input: serde_json::json!({}), tool_use: String::new(), suggestions: Default::default() };
-        store.apply("a", AgentEvent::Permission(Some(p)));
+        for (id, tool) in [("a", "Write"), ("b", "AskUserQuestion")] {
+            let p = crate::agents::Permission { request_id: "r".into(), tool: tool.into(), description: "x".into(), input: serde_json::json!({}), tool_use: String::new(), suggestions: Default::default() };
+            store.apply(id, AgentEvent::Permission(Some(p)));
+        }
         for _ in 0..30 {
             frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         }
         let label = ui.access.iter().find(|a| a.key == "needs").map(|a| a.label.clone()).unwrap_or_default();
-        assert!(label.starts_with("Needs you:") && label.find("permission for Write") < label.find("waiting for you"), "{label}");
+        assert!(label.starts_with("Needs you:") && label.contains("permission for Write") && label.contains("a question"), "{label}");
+        assert_eq!(needing(&store).len(), 2, "a chat that only finished its turn asks for nothing");
         let open = |ui: &mut Ui, shell: &mut Shell| {
             frame_with(ui, shell, vec![Key::Shortcut("Alt+U".into())], &store, true);
             shell.panels.last().and_then(|p| p.aim.clone())

@@ -360,7 +360,7 @@ What is different there:
   works only in Claude chats Nova runs, and only once Claude has given the
   subagent's id (a subagent that failed to start has none); the row's
   tooltip says when it cannot.
-- **Needs you**: when an agent waits for a permission, an answer or a message, a bell with their count appears at the right end of the bar (it gives way first when the bar is narrow). Rest the pointer on it to see which agents and why; click it or press `Alt+U` to open them one after another, permissions first.
+- **Needs you**: when an agent waits for a permission, an answer to a question or a plan approval, a bell with their count appears at the right end of the bar (it gives way first when the bar is narrow). Rest the pointer on it to see which agents and why; click it or press `Alt+U` to open them one after another.
 - **Background tasks** (`Ctrl+J`, or the bar's `☰` menu) lists each agent's
   running tasks, with their live output and a button to stop them.
 - **Scheduled prompts**: `/schedule every 30m PROMPT`, `/schedule 2h PROMPT`
