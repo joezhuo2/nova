@@ -26,6 +26,7 @@ pub enum TrayEvent {
     HoverTips,
     EmptyHint,
     CursorTrail,
+    UsageNumbers,
     VimKeys,
     KeepAwake,
     #[cfg_attr(unix, allow(dead_code))]

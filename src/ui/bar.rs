@@ -120,7 +120,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 13] = [
+const TOGGLES: [(&str, TrayEvent); 14] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -128,6 +128,7 @@ const TOGGLES: [(&str, TrayEvent); 13] = [
     ("Hover tooltips", TrayEvent::HoverTips),
     ("Empty scene hint", TrayEvent::EmptyHint),
     ("Cursor trail", TrayEvent::CursorTrail),
+    ("Usage numbers on the bar", TrayEvent::UsageNumbers),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Launch at login", TrayEvent::Login),
     ("Vim keys in the message box", TrayEvent::VimKeys),
@@ -137,7 +138,7 @@ const TOGGLES: [(&str, TrayEvent); 13] = [
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 11] = [
+const TOGGLES: [(&str, TrayEvent); 12] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -145,6 +146,7 @@ const TOGGLES: [(&str, TrayEvent); 11] = [
     ("Hover tooltips", TrayEvent::HoverTips),
     ("Empty scene hint", TrayEvent::EmptyHint),
     ("Cursor trail", TrayEvent::CursorTrail),
+    ("Usage numbers on the bar", TrayEvent::UsageNumbers),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
@@ -708,11 +710,18 @@ fn next_ring(sets: &[RingSet], shown: usize) -> &'static str {
     sets[(shown + 1) % sets.len()].0
 }
 
-fn usage_rings(ui: &mut Ui, (id, name, windows, tip): &RingSet, (first, mark, cycle): (bool, f32, bool), at: Rect) {
-    let centre = Vec2::new(at.x + mark + (at.w - mark) * 0.5, at.y + at.h * 0.5);
+type RingNumber = (String, [u8; 4], f32);
+
+fn usage_rings(ui: &mut Ui, (id, name, windows, tip): &RingSet, (first, mark, cycle): (bool, f32, bool), number: Option<&RingNumber>, at: Rect) {
+    let shown = number.map_or(0.0, |n| n.2);
+    let centre = Vec2::new(at.x + mark + (at.w - mark - shown) * 0.5, at.y + at.h * 0.5);
     let (outer, thick) = (ui.px(11.0), ui.px(2.5).max(2.0));
     for (k, w) in windows.iter().enumerate() {
         ui.arc(centre, outer - k as f32 * (thick + ui.px(2.0)), thick, w.used as f32, usage_color(w.used), [1.0, 1.0, 1.0, 0.1]);
+    }
+    if let Some((text, color, w)) = number {
+        let size = ui.px(12.0);
+        ui.text_in(text, Rect { x: at.x + at.w - w, ..at }, size, *color, Font::Label, None);
     }
     if mark > 0.0 {
         let (letter, size) = (name[..1].to_uppercase(), ui.px(11.0));
@@ -4264,7 +4273,22 @@ impl Shell {
         let marks: Vec<f32> = drawn.iter().map(|s| if sets.len() > 1 && s.0 != "claude" { ui.px(9.0) } else { 0.0 }).collect();
         let extras = (2 + drawn.len() + update.is_some() as usize + signed_out as usize) as f32 * (gear_w + gap) + marks.iter().sum::<f32>();
         let texts: Vec<f32> = segments.iter().map(|s| ui.measure(&s.1, size, Font::Label)).collect();
-        let over = texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + extras + gap * (segments.len() + 2) as f32 - (ui.size.x - ui.px(36.0));
+        let room = ui.size.x - ui.px(36.0) - (texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + gap * (segments.len() + 2) as f32);
+        let small = ui.px(12.0);
+        let numbers: Vec<Option<RingNumber>> = drawn
+            .iter()
+            .map(|s| {
+                let pct = (s.2.iter().map(|w| w.used).fold(0.0, f64::max) * 100.0).round();
+                (self.config.usage_numbers && pct > 60.0).then(|| {
+                    let text = format!("{pct:.0}%");
+                    let w = ui.measure(&text, small, Font::Label) + ui.px(4.0);
+                    (text, usage_color(pct / 100.0), w)
+                })
+            })
+            .collect();
+        let numbers: Vec<Option<RingNumber>> = if extras + numbers.iter().flatten().map(|n| n.2).sum::<f32>() <= room { numbers } else { vec![None; drawn.len()] };
+        let extras = extras + numbers.iter().flatten().map(|n| n.2).sum::<f32>();
+        let over = extras - room;
         let cap = shrink(texts[0], texts[1], over);
         let shown: Vec<String> = segments.iter().enumerate().map(|(i, s)| if i < 2 && over > 0.0 { ui.fit(&s.1, size, Font::Label, cap) } else { s.1.clone() }).collect();
         let widths: Vec<f32> = segments
@@ -4333,14 +4357,14 @@ impl Shell {
         let tip = format!("Session list ({})", self.config.key("sessions"));
         ui.hint(list, &tip);
         ui.describe("sessions", Role::Button, tip, list);
-        let rings = Rect { x: list.x + gear_w + gap, w: drawn.len() as f32 * (gear_w + gap) - gap + marks.iter().sum::<f32>(), ..list };
+        let rings = Rect { x: list.x + gear_w + gap, w: drawn.len() as f32 * (gear_w + gap) - gap + marks.iter().sum::<f32>() + numbers.iter().flatten().map(|n| n.2).sum::<f32>(), ..list };
         let mut x = rings.x;
         for (k, (set, mark)) in drawn.iter().zip(&marks).enumerate() {
-            let at = Rect { x, w: gear_w + mark, ..rings };
+            let at = Rect { x, w: gear_w + mark + numbers[k].as_ref().map_or(0.0, |n| n.2), ..rings };
             if ui.button(at) {
                 self.ring_click(next, ui.input.mods.shift_key());
             }
-            usage_rings(ui, set, (k == 0, *mark, cycle), at);
+            usage_rings(ui, set, (k == 0, *mark, cycle), numbers[k].as_ref(), at);
             x += at.w + gap;
         }
         let mut segs = [Rect::default(); 4];
@@ -5573,6 +5597,7 @@ impl Shell {
             TrayEvent::HoverTips => c.hover_tips,
             TrayEvent::EmptyHint => c.empty_hint,
             TrayEvent::CursorTrail => c.cursor_trail,
+            TrayEvent::UsageNumbers => c.usage_numbers,
             TrayEvent::AutoUpdate => c.auto_update,
             TrayEvent::VimKeys => c.vim,
             TrayEvent::KeepAwake => c.keep_awake,
@@ -8383,7 +8408,7 @@ mod tests {
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let rows = |shell: &Shell| shell.color_rows().into_iter().map(|r| r.1).collect::<Vec<_>>();
         assert_eq!(rows(&shell), ["Fable 5.2 strands", "Opus 5.5 strands", "Sonnet 5.5 strands", "Haiku 5.5 strands", "Other model strands"]);
-        shell.panels.last_mut().unwrap().scroll.target = 120.0;
+        shell.panels.last_mut().unwrap().scroll.target = 160.0;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(ui.access.iter().any(|a| a.key == "color:0" && a.label.starts_with("Fable 5.2 strands")), "General lists them");
         shell.config.toggle_model("claude-opus-5-5");

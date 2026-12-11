@@ -111,6 +111,7 @@ pub struct Config {
     pub suggestions: bool,
     pub usage_rings: String,
     pub rings_shown: String,
+    pub usage_numbers: bool,
     pub dispatch: Option<PathBuf>,
     pub projects: Vec<Project>,
 }
@@ -178,6 +179,7 @@ impl Default for Config {
             suggestions: false,
             usage_rings: "side".into(),
             rings_shown: String::new(),
+            usage_numbers: true,
             dispatch: None,
             projects: Vec::new(),
         }
@@ -279,6 +281,7 @@ fn parse(text: &str) -> Config {
     c.strand_colors = colors.filter_map(|(k, v)| Some((k.clone(), u32::from_str_radix(v.as_str()?.strip_prefix('#')?, 16).ok().filter(|&n| n > 0 && n <= 0xFF_FFFF)?))).collect();
     c.hotkeys = keys.filter(|(k, _)| HOTKEYS.iter().any(|h| h.0 == *k)).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
     c.usage_rings = text_of("usage_rings").filter(|r| r == "cycle").unwrap_or(c.usage_rings);
+    c.usage_numbers = flag("usage_numbers", true);
     c.rings_shown = text_of("rings_shown").filter(|p| crate::agents::acp::PROVIDERS.iter().any(|x| x.id == p)).unwrap_or_default();
     c
 }
@@ -399,6 +402,7 @@ pub fn render(c: &Config) -> String {
     t.insert("merge_method".into(), Value::String(c.merge_method.clone()));
     t.insert("usage_rings".into(), Value::String(c.usage_rings.clone()));
     t.insert("rings_shown".into(), Value::String(c.rings_shown.clone()));
+    t.insert("usage_numbers".into(), Value::Boolean(c.usage_numbers));
     t.to_string()
 }
 
@@ -844,6 +848,7 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         let c = Config { usage_rings: "cycle".into(), rings_shown: "kiro".into(), ..Config::default() };
         assert_eq!(parse(&render(&c)), c);
         assert_eq!((parse("").usage_rings.as_str(), parse("").rings_shown.as_str()), ("side", ""), "side by side is the default");
+        assert!(parse("").usage_numbers && !parse("usage_numbers = false").usage_numbers);
         assert_eq!((parse("usage_rings = \"x\"\nrings_shown = \"nope\"").usage_rings.as_str(), parse("rings_shown = \"nope\"").rings_shown.as_str()), ("side", ""));
     }
 

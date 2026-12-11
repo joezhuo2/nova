@@ -937,7 +937,7 @@ impl State {
             },
             TrayEvent::Downloaded(true) | TrayEvent::FrameRate | TrayEvent::QuietHours => {}
             TrayEvent::Downloaded(false) => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::UsageNumbers | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
@@ -948,6 +948,7 @@ impl State {
                     TrayEvent::QuietFullscreen => c.quiet_fullscreen ^= true,
                     TrayEvent::EmptyHint => c.empty_hint ^= true,
                     TrayEvent::CursorTrail => c.cursor_trail ^= true,
+                    TrayEvent::UsageNumbers => c.usage_numbers ^= true,
                     TrayEvent::Notifications => (c.alert_permission, c.alert_finished) = [!(c.alert_permission || c.alert_finished); 2].into(),
                     _ => c.alert_sound ^= true,
                 }

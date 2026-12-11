@@ -572,6 +572,9 @@ What is different there:
   week outside. Each turns yellow past 60%, pale orange past 75% and red past
   90%. Rest the pointer on them for every limit with its time to reset, Fable
   usage and credits; a click keeps that panel open.
+  Past 60% the higher of the two percentages shows beside the rings, one number
+  for each provider's set; Settings > General > **Usage numbers on the bar**
+  turns it off. When the bar is narrow the numbers go first.
 - Codex and Kiro report their own usage, so when one is on in Settings >
   Providers it gets its own rings beside Claude's, marked with its initial:
   Codex's rate-limit windows (for example 5h and 7d, or 30 days on the free
