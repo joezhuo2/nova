@@ -4380,6 +4380,13 @@ impl Shell {
         let more_clicked = ui.button(at);
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
         ui.text_in(MENU, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
+        if tasks > 0 {
+            let (count, small, high) = (if tasks > 9 { "9+".to_string() } else { tasks.to_string() }, ui.px(9.5), ui.px(13.0));
+            let digits = ui.measure(&count, small, Font::Label);
+            let badge = Rect::new(at.x + pad + ui.measure(MENU, size, Font::Icon) - ui.px(5.0), at.y + ui.px(3.0), (digits + ui.px(7.0)).max(high), high);
+            ui.fill(badge, high * 0.5, [0.67, 0.82, 1.0, 1.0]);
+            ui.text_in(&count, Rect { x: (badge.x + (badge.w - digits) * 0.5).round(), ..badge }, small, [13, 11, 12, 255], Font::Label, None);
+        }
         let tip = match tasks {
             0 => "More: Claude settings, background tasks, scheduled prompts, cloud sessions, connectors, setup, memory, projects, skills and plugins, usage history, release notes, updates and feedback".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
