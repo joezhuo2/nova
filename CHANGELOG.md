@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.25] - 2026-12-12
+
+- Models your plan does not include stay in the model menu, dimmed, with a note such as "Not on your ChatGPT Free plan", and cannot be picked or reached with the model hotkey. Fable is locked on Claude Pro (it is billed only to usage credits there), and Codex models other than GPT-6 Luna on ChatGPT Free and Go. Before, Fable was hidden on Pro and Codex models were never checked.
+- Settings > Accounts shows your plan: the Claude login in use says Claude Max, Claude Pro and so on in its chip, and the Codex sign-in row shows your ChatGPT plan instead of Signed in. Rows whose plan is not known look as before.
+- Settings > Providers is grouped under Providers, Usage on the bar and Models, and the Usage numbers on the bar and Provider letters on the bar switches moved there from General.
+- The bar's session list, usage rings, bolt, settings and More buttons squeeze a little while pressed.
+- In the one-set usage ring layout, clicking to the next provider keeps the usage card open and switches it to that provider, instead of hiding it until the pointer leaves.
+- Fixed: sending a long prompt to a new chat froze Nova for a few seconds while the agent started. The prompt now waits in the background until the agent reads it.
+- Fixed: a collapsed thinking row's chevron, and some switches and buttons, could flicker at certain scroll positions.
+
 ## [0.3.24] - 2026-12-12
 
 - A bolt button on the bar, left of the gear, opens a menu with Fast mode and Persistent mode for new agents. Persistent mode lets a Codex chat keep working on one task for up to 24 hours; it applies only to models whose Codex catalog offers it (GPT-6.3 Astra on Codex 0.177.3 or newer), and the menu says when none of yours does.

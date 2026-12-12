@@ -121,6 +121,8 @@ What is different there:
 - The bottom bar sets folder, model, effort and permission mode (Auto, Manual,
   Accept Edits or Plan). `Alt+F`, `Alt+M`, `Alt+E` and `Alt+P` cycle them.
   While the chat of a running agent is open, the last three change that agent.
+  A model your Claude or ChatGPT plan does not include stays in the list,
+  dimmed with the plan it is not on, and cannot be picked.
 - Pick a folder with the native folder dialog or the recent list. With no
   folder, the agent runs in its own scratch directory.
 - In the message box, `@` picks a file, `!` runs a shell command and sends its
@@ -594,7 +596,7 @@ What is different there:
   reset, Fable usage and credits; a click keeps that panel open, and a click on
   another provider's rings switches it to theirs.
   Past 60% the higher of the two percentages shows beside the rings, one number
-  for each provider's set; Settings > General > **Usage numbers on the bar**
+  for each provider's set; Settings > Providers > **Usage numbers on the bar**
   turns it off, and **Provider letters on the bar** hides the C and K marks
   that say which set of rings is which (the hover panel still names them).
   When the bar is narrow the numbers go first.
