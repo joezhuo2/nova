@@ -144,13 +144,23 @@ impl Ui {
         }
     }
 
+    pub fn squeeze(&mut self, key: &str, rect: Rect) -> f32 {
+        let pressed = self.input.down && self.hovered(rect);
+        1.0 - 0.15 * self.transition(&format!("{key}:press"), pressed, FAST)
+    }
+
+    pub fn press_icon(&mut self, key: &str, rect: Rect, icon: &str, size: f32, color: [u8; 4]) {
+        let size = size * self.squeeze(key, rect);
+        let w = self.measure(icon, size, Font::Icon);
+        self.text_in(icon, Rect { x: rect.x + (rect.w - w) * 0.5, ..rect }, size, color, Font::Icon, None);
+    }
+
     /// A box whose frost fill grows out from the middle and whose tick wipes in after it.
     pub fn checkbox(&mut self, key: &str, rect: Rect, on: bool, round: bool) {
         let t = self.transition(key, on, SLOW) * SLOW;
         let fill = bezier(EASE, (t / BASE).min(1.0));
         let tick = bezier(EASE, ((t - FAST) / BASE).clamp(0.0, 1.0));
-        let pressed = self.input.down && self.hovered(rect);
-        let squeeze = 1.0 - 0.15 * self.transition(&format!("{key}:press"), pressed, FAST);
+        let squeeze = self.squeeze(key, rect);
         let r = grow(rect, squeeze);
         let radius = if round { r.w } else { self.px(6.0) * squeeze };
         let edge = if on || self.hovered(rect) { ACCENT } else { LINE };

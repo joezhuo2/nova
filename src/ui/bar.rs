@@ -774,12 +774,12 @@ fn next_ring(sets: &[RingSet], shown: usize) -> &'static str {
 
 type RingNumber = (String, [u8; 4], f32);
 
-fn usage_rings(ui: &mut Ui, (id, name, windows, tip): &RingSet, (first, mark, cycle): (bool, f32, bool), number: Option<&RingNumber>, at: Rect) {
+fn usage_rings(ui: &mut Ui, (id, name, windows, tip): &RingSet, (first, mark, cycle, squeeze): (bool, f32, bool, f32), number: Option<&RingNumber>, at: Rect) {
     let shown = number.map_or(0.0, |n| n.2);
     let centre = Vec2::new(at.x + mark + (at.w - mark - shown) * 0.5, at.y + at.h * 0.5);
-    let (outer, thick) = (ui.px(11.0), ui.px(2.5).max(2.0));
+    let (outer, thick) = (ui.px(11.0) * squeeze, ui.px(2.5).max(2.0) * squeeze);
     for (k, w) in windows.iter().enumerate() {
-        ui.arc(centre, outer - k as f32 * (thick + ui.px(2.0)), thick, w.used as f32, usage_color(w.used), [1.0, 1.0, 1.0, 0.1]);
+        ui.arc(centre, outer - k as f32 * (thick + ui.px(2.0) * squeeze), thick, w.used as f32, usage_color(w.used), [1.0, 1.0, 1.0, 0.1]);
     }
     if let Some((text, color, w)) = number {
         let size = ui.px(12.0);
@@ -4489,7 +4489,7 @@ impl Shell {
         if ui.button(list) {
             self.sessions.toggle(ui);
         }
-        ui.text_in(super::sessions::TOGGLE, Rect { x: list.x + pad, ..list }, size, if self.sessions.open { TEXT } else { DIM }, Font::Icon, None);
+        ui.press_icon("bar:sessions", list, super::sessions::TOGGLE, size, if self.sessions.open { TEXT } else { DIM });
         let tip = format!("Session list ({})", self.config.key("sessions"));
         ui.hint(list, &tip);
         ui.describe("sessions", Role::Button, tip, list);
@@ -4504,7 +4504,8 @@ impl Shell {
                 self.ring_click(set.0, next, ui.input.mods.shift_key());
             }
             spots.push(at.x);
-            usage_rings(ui, set, (k == 0, *mark, cycle), numbers[k].as_ref(), at);
+            let squeeze = ui.squeeze(&format!("bar:ring:{}", set.0), at);
+            usage_rings(ui, set, (k == 0, *mark, cycle, squeeze), numbers[k].as_ref(), at);
             x += at.w + gap;
         }
         let mut segs = [Rect::default(); 4];
@@ -4542,7 +4543,7 @@ impl Shell {
         let speed = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
         let speed_clicked = ui.button(speed);
         let lit = self.config.fast_mode || self.config.persistent;
-        ui.text_in(BOLT, Rect { x: speed.x + pad, ..speed }, size, if lit { super::YOU } else if self.speed.is_some() { TEXT } else { DIM }, Font::Icon, None);
+        ui.press_icon("bar:speed", speed, BOLT, size, if lit { super::YOU } else if self.speed.is_some() { TEXT } else { DIM });
         let on = [(self.config.fast_mode, "fast mode"), (self.config.persistent, "persistent mode")].into_iter().filter(|o| o.0).map(|o| o.1).collect::<Vec<_>>();
         let tip = if on.is_empty() { "Fast mode and persistent mode for new agents: both off".to_string() } else { format!("New agents start with {} on", on.join(" and ")) };
         if self.speed.is_none() {
@@ -4555,14 +4556,14 @@ impl Shell {
             self.toggle_settings(ui);
         }
         let shown = self.panels.iter().any(|p| p.settings && !p.closing);
-        ui.text_in(GEAR, Rect { x: gear.x + pad, ..gear }, size, if shown { TEXT } else { DIM }, Font::Icon, None);
+        ui.press_icon("bar:gear", gear, GEAR, size, if shown { TEXT } else { DIM });
         ui.hint(gear, &format!("Settings ({key})"));
         ui.describe("gear", Role::Button, format!("Settings, {key}"), gear);
         let mut at = Rect { x: gear.x + gear_w + gap, ..gear };
         let pill = Rect { x: at.x + gear_w + gap, w: pill_w, ..at };
         let more_clicked = ui.button(at);
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
-        ui.text_in(MENU, Rect { x: at.x + pad, ..at }, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM }, Font::Icon, None);
+        ui.press_icon("bar:more", at, MENU, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM });
         if tasks > 0 {
             let spot = Vec2::new(at.x + pad + ui.measure(MENU, size, Font::Icon) - ui.px(5.0), at.y + ui.px(3.0));
             ui.count_badge(tasks, spot);
