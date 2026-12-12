@@ -178,7 +178,7 @@ const NUMBERS: [[&str; 2]; 6] = [
     ["Added to the system prompt", "Text every new agent gets after Claude Code's own instructions"],
     ["Quiet hours", "Notifications wait during these hours, then arrive as one. Type them like 22-7 or 22:30-07:00; nothing turns them off"],
 ];
-fn subheading(i: usize, fade_row: usize, colors: usize, launch: usize) -> Option<&'static str> {
+fn subheading(i: usize, fade_row: usize, colors: usize, launch: usize, providers: [usize; 3]) -> Option<&'static str> {
     if let Some(h) = HOTKEYS.get(i) {
         return match h.0 {
             "allow" => Some("Chat"),
@@ -199,6 +199,9 @@ fn subheading(i: usize, fade_row: usize, colors: usize, launch: usize) -> Option
         Some(_) => None,
         None if i == fade_row => Some("Strands"),
         None if i == colors && colors < launch => Some("Strand colours"),
+        None if i == providers[0] => Some("Providers"),
+        None if i == providers[1] => Some("Usage on the bar"),
+        None if i == providers[2] => Some("Models"),
         None => None,
     }
 }
@@ -5975,14 +5978,17 @@ impl Shell {
         }
         ui.alpha = alpha;
         let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
-        let sections = [HOTKEYS.len() + 1..launch, launch..items, 0..HOTKEYS.len() + 1, items..accounts_end, accounts_end..models_at + model_rows.len()];
+        let bar_rows = [TrayEvent::UsageNumbers, TrayEvent::UsageLetters].map(|e| HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == e).unwrap_or(0));
+        let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i)).collect();
+        let providers = (accounts_end..models_at).chain(bar_rows).chain(models_at..models_at + model_rows.len()).collect();
+        let sections: [Vec<usize>; 5] = [general, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers];
         let rows: Vec<usize> = match searching {
-            true => sections.iter().cloned().flatten().filter(|&i| self.setting_words(i, [colors, launch, items], &color_rows, &logins, &model_rows).to_lowercase().contains(&q)).collect(),
-            false => sections[self.settings_tab].clone().collect(),
+            true => sections.iter().flatten().copied().filter(|&i| self.setting_words(i, [colors, launch, items], &color_rows, &logins, &model_rows).to_lowercase().contains(&q)).collect(),
+            false => sections[self.settings_tab].clone(),
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
         let head_h = ui.px(28.0);
-        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, launch).filter(|_| !searching)).collect();
+        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, launch, [accounts_end, rings_row, models_at]).filter(|_| !searching)).collect();
         let mut tall = 0.0;
         let tops: Vec<f32> = heads.iter().map(|h| (tall += h.map_or(0.0, |_| head_h) + row, tall - row).1).collect();
         let top_of = |k: usize| tops[k];
@@ -8848,9 +8854,12 @@ mod tests {
         shell.config.toggle_model("claude-opus-5-5");
         assert_eq!(rows(&shell).len(), 4, "a model that is off has no colour row");
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
-        (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        shell.panels.last_mut().unwrap().scroll.target = 9999.0;
+        (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let node = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| (a.label.clone(), a.value.clone())).unwrap_or_else(|| panic!("{key} is not on screen"));
         assert_eq!(node(&ui, "model:claude-opus-5-5").1.as_deref(), Some("off"), "it keeps its row on Providers");
+        assert!(["heading:Models", "heading:Usage on the bar"].iter().all(|k| ui.access.iter().any(|a| a.key == *k)), "Providers has subheadings");
+        assert!(ui.access.iter().any(|a| a.label.starts_with("Provider letters on the bar")), "the bar's provider switches moved here from General");
         assert_eq!(node(&ui, "model:claude-fable-5-2").1.as_deref(), Some("on"));
         assert!(node(&ui, "model-switch:claude-opus-5-5").0.contains("Opus 5.5"));
         assert!(node(&ui, "model-up:claude-haiku-5-5").0.ends_with("Move up (hold Shift to move it to the top)"));
