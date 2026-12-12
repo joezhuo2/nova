@@ -58,6 +58,9 @@ use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 
 const USAGE_EVERY: Duration = Duration::from_secs(60);
 const AMBIENT_FRAME: Duration = Duration::from_millis(66);
+// while another window has focus, working strands animate at 30 fps and the idle scene at 10 fps, so a Nova left open costs half the GPU
+const BACKGROUND_ANIMATED: Duration = Duration::from_millis(33);
+const BACKGROUND_AMBIENT: Duration = Duration::from_millis(100);
 const ANIMATED_FRAME: Duration = Duration::from_millis(16);
 const INPUT_ACTIVE: Duration = Duration::from_millis(1500);
 // closer than half the home distance the strands' drift is several pixels a second, so adaptive draws at the display's rate
@@ -2606,8 +2609,8 @@ impl ApplicationHandler<UserEvent> for App {
         let next = match (s.shell.config.frame_cap(), active, s.scene.animating() || s.ui.counting()) {
             (Some(_), ..) => s.due,
             (None, true, _) => s.last_frame + s.display_frame,
-            (None, false, true) => s.last_frame + ANIMATED_FRAME.max(s.display_frame),
-            (None, false, false) => s.last_frame + AMBIENT_FRAME,
+            (None, false, true) => s.last_frame + if s.focused { ANIMATED_FRAME.max(s.display_frame) } else { BACKGROUND_ANIMATED },
+            (None, false, false) => s.last_frame + if s.focused { AMBIENT_FRAME } else { BACKGROUND_AMBIENT },
         };
         if next <= now {
             s.window.request_redraw();
