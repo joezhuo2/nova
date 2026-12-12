@@ -392,6 +392,7 @@ impl State {
         platform::TIPS.store(c.hover_tips, Relaxed);
         agents::acp::PERSISTENT.store(c.persistent, Relaxed);
         agents::set_fade_minutes(c.fade_minutes);
+        ui::editor::set_editor(&c.file_editor);
         scene::live::set_max_strands(c.max_strands);
         scene::live::set_model_colors(&c.strand_colors);
         ui::bar::set_models(c.model_choices());

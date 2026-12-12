@@ -124,6 +124,7 @@ pub struct Config {
     pub account: Option<String>,
     pub step_text: String,
     pub terminal_shell: String,
+    pub file_editor: String,
     pub catch_up: bool,
     pub schedules: Vec<Schedule>,
     pub remotes: Vec<Host>,
@@ -201,6 +202,7 @@ impl Default for Config {
             account: None,
             step_text: "auto".into(),
             terminal_shell: String::new(),
+            file_editor: "system".into(),
             catch_up: false,
             schedules: Vec::new(),
             remotes: Vec::new(),
@@ -296,6 +298,7 @@ fn parse(text: &str) -> Config {
     }
     c.step_text = text_of("step_text").unwrap_or(c.step_text);
     c.terminal_shell = text_of("terminal_shell").unwrap_or_default();
+    c.file_editor = text_of("file_editor").unwrap_or(c.file_editor);
     (c.catch_up, c.suggestions, c.calls) = (flag("catch_up", false), flag("suggestions", false), flag("calls", false));
     let schedule = |s: &Value| {
         let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_owned);
@@ -390,6 +393,7 @@ pub fn render(c: &Config) -> String {
     }
     t.insert("step_text".into(), Value::String(c.step_text.clone()));
     t.insert("terminal_shell".into(), Value::String(c.terminal_shell.clone()));
+    t.insert("file_editor".into(), Value::String(c.file_editor.clone()));
     if !c.hotkeys.is_empty() {
         t.insert("hotkeys".into(), Value::Table(c.hotkeys.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()));
     }
@@ -831,7 +835,7 @@ bad line
         let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000 };
         c.schedules = vec![every.clone(), Schedule { when: crate::schedule::When::Daily(545), folder: None, ..every }];
         (c.catch_up, c.calls) = (true, true);
-        c.terminal_shell = "cmd".into();
+        (c.terminal_shell, c.file_editor) = ("cmd".into(), "zed".into());
         c.remotes = vec![
             Host { name: "Dev box".into(), remote: Remote::Ssh { target: "joe@dev.example.com".into(), port: Some(2222) }, folder: "/home/joe/it's here".into(), password: true },
             Host { name: "Ubuntu".into(), remote: Remote::Wsl { distro: "Ubuntu-24.04".into() }, folder: "~".into(), password: false },

@@ -349,38 +349,122 @@ fn runs(path: &Path) -> bool {
 }
 
 const GOTO: [&str; 5] = ["code", "code-insiders", "codium", "cursor", "windsurf"];
+const JETBRAINS: [&str; 9] = ["idea", "idea64", "pycharm", "webstorm", "clion", "goland", "rider", "rustrover", "phpstorm"];
+const AT_COLON: [&str; 3] = ["zed", "subl", "sublime_text"];
+pub const EDITORS: [(&str, &str); 14] = [
+    ("System default", "system"),
+    ("VISUAL or EDITOR", "env"),
+    ("VS Code", "code"),
+    ("Cursor", "cursor"),
+    ("Zed", "zed"),
+    ("Sublime Text", "subl"),
+    ("Notepad++", "notepad++"),
+    ("IntelliJ IDEA", "idea"),
+    ("PyCharm", "pycharm"),
+    ("WebStorm", "webstorm"),
+    ("CLion", "clion"),
+    ("GoLand", "goland"),
+    ("Rider", "rider"),
+    ("RustRover", "rustrover"),
+];
+static CHOICE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn set_editor(id: &str) {
+    *CHOICE.lock().unwrap() = id.into();
+}
+
+fn env_editor() -> Option<String> {
+    let set = std::env::var("VISUAL").ok().filter(|v| !v.trim().is_empty()).or_else(|| std::env::var("EDITOR").ok())?;
+    Some(set.split(" -").next()?.trim().trim_matches('"').to_string()).filter(|c| !c.is_empty())
+}
+
+fn kind(cmd: &str) -> String {
+    Path::new(cmd).file_stem().map_or(String::new(), |n| n.to_string_lossy().to_lowercase())
+}
 
 // the editor Claude Code uses too, when it is one that opens a file at a line with `-g file:line:column`
 fn goto_editor() -> Option<String> {
-    let set = std::env::var("VISUAL").ok().filter(|v| !v.trim().is_empty()).or_else(|| std::env::var("EDITOR").ok())?;
-    let cmd = set.split(" -").next()?.trim().trim_matches('"').to_string();
-    let name = Path::new(&cmd).file_stem()?.to_string_lossy().to_lowercase();
-    GOTO.contains(&name.as_str()).then_some(cmd)
+    env_editor().filter(|cmd| GOTO.contains(&kind(cmd).as_str()))
+}
+
+fn resolve(cmd: &str) -> Option<PathBuf> {
+    if cmd.contains(['\\', '/']) { Some(PathBuf::from(cmd)) } else { crate::agents::acp::find(cmd) }
+}
+
+fn program(id: &str) -> Option<PathBuf> {
+    match id {
+        "env" => env_editor().filter(|c| args(&kind(c), "", 1, 1).is_some()).and_then(|c| resolve(&c)),
+        "notepad++" => crate::agents::acp::find(id).or_else(|| std::env::var_os("ProgramFiles").map(|d| PathBuf::from(d).join("Notepad++").join("notepad++.exe")).filter(|p| p.is_file())),
+        _ => crate::agents::acp::find(id),
+    }
+}
+
+fn found(has: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+    EDITORS.iter().copied().filter(|e| e.1 == "system" || has(e.1)).collect()
+}
+
+pub fn editors() -> &'static [(&'static str, &'static str)] {
+    static FOUND: std::sync::OnceLock<Vec<(&str, &str)>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| found(|id| program(id).is_some()))
+}
+
+pub fn chosen(saved: &str) -> &'static str {
+    match saved {
+        "" | "system" => "system",
+        _ => editors().iter().find(|e| e.1 == saved).map_or("system", |e| e.1),
+    }
+}
+
+fn args(k: &str, path: &str, line: u32, column: u32) -> Option<Vec<String>> {
+    if !(GOTO.contains(&k) || JETBRAINS.contains(&k) || AT_COLON.contains(&k) || k == "notepad++") {
+        return None;
+    }
+    if line == 0 {
+        return Some(vec![path.into()]);
+    }
+    let at = format!("{path}:{line}:{}", column.max(1));
+    Some(match k {
+        _ if AT_COLON.contains(&k) => vec![at],
+        "notepad++" => vec![format!("-n{line}"), format!("-c{}", column.max(1)), path.into()],
+        _ if JETBRAINS.contains(&k) => vec!["--line".into(), line.to_string(), path.into()],
+        _ => vec!["-g".into(), at],
+    })
+}
+
+fn target(line: u32) -> Option<(&'static str, &'static str)> {
+    match chosen(&CHOICE.lock().unwrap()) {
+        "system" => goto_editor().filter(|_| line > 0).map(|_| ("system", "your editor")),
+        "env" => Some(("env", "your editor")),
+        id => EDITORS.iter().find(|e| e.1 == id).map(|e| (id, e.0)),
+    }
 }
 
 pub fn open_hint(path: &str, line: u32) -> String {
-    match goto_editor().filter(|_| line > 0) {
-        Some(_) => format!("Open {path} at line {line} in your editor"),
+    match target(line) {
+        Some((_, name)) if line > 0 => format!("Open {path} at line {line} in {name}"),
+        Some((_, name)) => format!("Open {path} in {name}"),
         None => format!("Open {path} in its default app"),
     }
 }
 
 pub fn open_at(target: &str) -> Event {
     let Some((path, line, column)) = super::markdown::file_ref(target) else { return Event::Notice(false, "Could not read that file link".into()) };
-    let program = goto_editor().filter(|_| line > 0).and_then(|cmd| if cmd.contains(['\\', '/']) { Some(PathBuf::from(cmd)) } else { crate::agents::acp::find(&cmd) });
-    let Some(program) = program else { return launch(Path::new(path), false) };
+    let Some((id, name)) = self::target(line) else { return launch(Path::new(path), false) };
+    let cmd = if id == "system" { goto_editor() } else if id == "env" { env_editor() } else { Some(id.to_string()) };
+    let program = if id == "system" || id == "env" { cmd.as_deref().and_then(resolve) } else { program(id) };
+    let (Some(program), Some(args)) = (program, cmd.and_then(|c| args(&kind(&c), path, line, column))) else { return launch(Path::new(path), false) };
     let mut cmd = std::process::Command::new(program);
-    cmd.arg("-g").arg(format!("{path}:{line}:{}", column.max(1)));
+    cmd.args(args);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     match cmd.spawn() {
-        Ok(_) => Event::Notice(true, format!("Opened {path} at line {line}")),
-        Err(e) => Event::Notice(false, format!("Could not open your editor: {e}")),
+        Ok(_) if line > 0 => Event::Notice(true, format!("Opened {path} at line {line}")),
+        Ok(_) => Event::Notice(true, format!("Opened {path} in {name}")),
+        Err(e) => Event::Notice(false, format!("Could not open {name}: {e}")),
     }
 }
-
 fn launch(path: &Path, select: bool) -> Event {
     if !select && runs(path) {
         return Event::Notice(false, "Nova does not start programs: use Show in File Explorer".into());
@@ -402,6 +486,28 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn each_editor_opens_a_file_at_the_line_its_own_way() {
+        let at = |k: &str| args(k, "src/a.rs", 12, 4);
+        let v = |a: &[&str]| Some(a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(at("code"), v(&["-g", "src/a.rs:12:4"]));
+        assert_eq!(at("cursor"), v(&["-g", "src/a.rs:12:4"]));
+        assert_eq!(at("zed"), v(&["src/a.rs:12:4"]));
+        assert_eq!(at("subl"), v(&["src/a.rs:12:4"]));
+        assert_eq!(at("notepad++"), v(&["-n12", "-c4", "src/a.rs"]));
+        assert_eq!(at("idea64"), v(&["--line", "12", "src/a.rs"]));
+        assert_eq!(args("zed", "a.rs", 3, 0), v(&["a.rs:3:1"]), "no column opens at the line's start");
+        assert_eq!(args("rider", "a.rs", 0, 0), v(&["a.rs"]), "a link without a line opens the file");
+        assert_eq!(at("vim"), None, "an editor Nova does not know opens in the default app");
+        assert_eq!(kind(r"C:\Tools\Notepad++\notepad++.exe"), "notepad++");
+    }
+
+    #[test]
+    fn only_found_editors_are_offered_and_a_missing_one_falls_back_to_the_system_default() {
+        let list = found(|id| id == "zed" || id == "idea");
+        assert_eq!(list, vec![EDITORS[0], ("Zed", "zed"), ("IntelliJ IDEA", "idea")]);
+        assert_eq!((chosen(""), chosen("system"), chosen("no-such-editor")), ("system", "system", "system"));
+    }
     #[test]
     fn a_file_reads_and_saves_back_with_its_own_line_endings_and_byte_order_mark() {
         let dir = temp("round");
