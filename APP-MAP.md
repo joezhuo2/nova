@@ -119,6 +119,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
 | Card frame, drag, resize, collapse | Position, size, edge resize, open and close animation | `ui/bar.rs` | `fn panel`, `fn edge_at`, `struct Panel` |
+| Focus mode (Alt+O, Esc or Alt+O again leaves) | The chat fills the window above the bar; the scene fades to black and stops rendering, the session list, tip labels and other cards hide; the card's size and place come back after | `ui/bar.rs`, `main.rs`, `scene/render.rs` | `struct Zoom`, `fn toggle_zoom`, `fn zoom_step`, `fn unzoom`, `fn panel` (`zoom`); `Shell::zoomed` in `fn frame`; `show` in `fn render` |
 | Header row (title, status icon, stop) | Agent name, status, stop button | `ui/bar.rs` | `fn panel` (agent branch), `inspect::icon_button` in `ui/inspect.rs` |
 | Pin and chevron buttons | Top-right of every card | `ui/bar.rs` | `fn header_buttons` |
 | Tab row | Messages, Tool calls, Files, Diff, Terminal, Team or Workflow | `ui/inspect.rs` | `const TABS`, `fn tabs`; drawn in `fn panel` |

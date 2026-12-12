@@ -7,7 +7,7 @@ use toml::{Table, Value};
 const RECENT_MAX: usize = 8;
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 41] = [
+pub const HOTKEYS: [(&str, &str, &str); 42] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -29,6 +29,7 @@ pub const HOTKEYS: [(&str, &str, &str); 41] = [
     ("prev_tab", "Previous tab", "Ctrl+Shift+Tab"),
     ("save", "Save the open file", "Ctrl+S"),
     ("fold", "Show or hide the open card's history", "Alt+Z"),
+    ("focus", "Focus mode: the open chat fills the window", "Alt+O"),
     ("next_agent", "Select the next agent in the scene", "Alt+N"),
     ("prev_agent", "Select the previous agent in the scene", "Alt+Shift+N"),
     ("model", "Next model", "Alt+M"),

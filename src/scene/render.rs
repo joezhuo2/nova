@@ -375,7 +375,7 @@ impl Renderer {
     }
 
     /// Returns the time spent waiting for the swap chain, so callers can report CPU work alone.
-    pub fn render(&mut self, scene: &Scene, ui: &mut Ui, scale: f32, lens: (Vec2, f32)) -> Duration {
+    pub fn render(&mut self, scene: &Scene, ui: &mut Ui, scale: f32, lens: (Vec2, f32), show: bool) -> Duration {
         let size = self.size();
         let vp = scene.camera.view_proj(size.x / size.y);
         let view = scene.camera.view();
@@ -434,13 +434,15 @@ impl Renderer {
         {
             let space = wgpu::Color { r: 0.0012, g: 0.0014, b: 0.0022, a: 1.0 };
             let mut p = pass(&mut enc, &t.hdr, wgpu::LoadOp::Clear(space));
-            p.set_pipeline(&self.star_pipe);
-            p.set_bind_group(0, &self.star_bg, &[]);
-            p.draw(0..6, 0..self.star_count);
-            p.set_pipeline(&self.nucleus_pipe);
-            p.set_bind_group(0, &self.nucleus_bg, &[]);
-            p.draw(0..6, 0..1);
-            if !strands.is_empty() {
+            if show {
+                p.set_pipeline(&self.star_pipe);
+                p.set_bind_group(0, &self.star_bg, &[]);
+                p.draw(0..6, 0..self.star_count);
+                p.set_pipeline(&self.nucleus_pipe);
+                p.set_bind_group(0, &self.nucleus_bg, &[]);
+                p.draw(0..6, 0..1);
+            }
+            if show && !strands.is_empty() {
                 p.set_pipeline(&self.strand_pipe);
                 p.set_bind_group(0, &self.strand_bg, &[]);
                 p.draw(0..(POINTS as u32 - 1) * 6 * pieces, 0..strands.len() as u32 * filaments(strands.len()));
@@ -448,11 +450,13 @@ impl Renderer {
         }
         for (m, bg) in t.down.iter().enumerate() {
             let mut p = pass(&mut enc, &t.mips[m], wgpu::LoadOp::Clear(wgpu::Color::BLACK));
-            p.set_pipeline(if m == 0 { &self.down_first } else { &self.down });
-            p.set_bind_group(0, bg, &[]);
-            p.draw(0..3, 0..1);
+            if show {
+                p.set_pipeline(if m == 0 { &self.down_first } else { &self.down });
+                p.set_bind_group(0, bg, &[]);
+                p.draw(0..3, 0..1);
+            }
         }
-        for m in (1..t.mips.len()).rev() {
+        for m in (1..t.mips.len()).rev().filter(|_| show) {
             let mut p = pass(&mut enc, &t.mips[m - 1], wgpu::LoadOp::Load);
             p.set_pipeline(&self.up);
             p.set_bind_group(0, &t.up[m - 1], &[]);

@@ -435,6 +435,8 @@ pub struct Shell {
     open: bool,
     pick: Option<(Pick, Rect, Menu)>,
     focus: Option<usize>,
+    zoom: Option<Zoom>,
+    zoom_t: f32,
     complete: Menu,
     shown: Vec<String>,
     queued: HashMap<String, String>,
@@ -630,6 +632,14 @@ struct Panel {
     doctor: bool,
     notes: bool,
     projects: bool,
+}
+
+struct Zoom {
+    id: String,
+    expanded: bool,
+    offset: Vec2,
+    sessions: bool,
+    leaving: bool,
 }
 
 impl Panel {
@@ -1226,6 +1236,8 @@ impl Shell {
             open: false,
             pick: None,
             focus: None,
+            zoom: None,
+            zoom_t: 0.0,
             complete: Menu::default(),
             shown: Vec::new(),
             queued: HashMap::new(),
@@ -1310,6 +1322,64 @@ impl Shell {
 
     pub fn hidden_sessions(&self) -> Vec<String> {
         self.sessions.hidden(&self.config)
+    }
+
+    pub fn zoomed(&self) -> bool {
+        self.zoom.as_ref().is_some_and(|z| !z.leaving) && self.zoom_t >= 1.0
+    }
+
+    fn toggle_zoom(&mut self) {
+        if let Some(z) = self.zoom.as_mut().filter(|z| !z.leaving) {
+            z.leaving = true;
+            let back = (z.expanded, z.offset);
+            if let Some(p) = self.panels.iter_mut().find(|p| p.aim.as_deref() == Some(z.id.as_str())) {
+                (p.expanded, p.offset) = back;
+            }
+            return;
+        }
+        let chat = self.panels.last().filter(|p| self.open && !p.closing && !p.card()).and_then(|p| p.aim.clone());
+        let Some(id) = chat else {
+            (self.notice_ok, self.notice) = (false, Some("Open a chat first".into()));
+            return;
+        };
+        if self.zoom.as_ref().is_some_and(|z| z.id != id) {
+            self.unzoom();
+        }
+        let p = self.panels.last_mut().expect("the chat to focus");
+        match &mut self.zoom {
+            Some(z) => {
+                z.leaving = false;
+                (z.expanded, z.offset) = (p.expanded, p.offset);
+            }
+            None => self.zoom = Some(Zoom { id, expanded: p.expanded, offset: p.offset, sessions: self.sessions.open, leaving: false }),
+        }
+        p.expanded = true;
+        (self.sessions.open, self.sessions.searching) = (false, false);
+    }
+
+    fn unzoom(&mut self) {
+        let Some(z) = self.zoom.take() else { return };
+        if let Some(p) = self.panels.iter_mut().find(|p| p.aim.as_deref() == Some(z.id.as_str())) {
+            (p.expanded, p.offset) = (z.expanded, z.offset);
+        }
+        self.sessions.open |= z.sessions;
+        self.zoom_t = 0.0;
+    }
+
+    fn zoom_step(&mut self, ui: &mut Ui) {
+        if shortcut(ui, self.config.key("focus")) {
+            self.toggle_zoom();
+        }
+        let top = self.panels.last().filter(|p| self.open && !p.closing).and_then(|p| p.aim.as_deref());
+        if self.zoom.as_ref().is_some_and(|z| !z.leaving && top != Some(z.id.as_str())) {
+            self.toggle_zoom();
+        }
+        let Some(z) = &self.zoom else { return };
+        let step = ui.motion_dt() / BASE;
+        self.zoom_t = (self.zoom_t + if z.leaving { -step } else { step }).clamp(0.0, 1.0);
+        if z.leaving && self.zoom_t <= 0.0 {
+            self.unzoom();
+        }
     }
 
     pub fn focus_bar(&mut self) {
@@ -2224,6 +2294,10 @@ impl Shell {
                 c.save();
             }
         }
+        self.zoom_step(ui);
+        if self.zoom_t > 0.0 {
+            ui.fill(Rect::new(0.0, 0.0, ui.size.x, ui.size.y), 0.0, [0.0, 0.0, 0.0, bezier(EASE, self.zoom_t)]);
+        }
         action = self.chrome(ui, v.maximized).or(action);
         let listed = self.sessions.open;
         let roots = if self.pilot.demo { Vec::new() } else { self.roots.clone() };
@@ -2236,7 +2310,7 @@ impl Shell {
             self.sessions.escape(ui);
         }
         self.sessions.searching &= self.sessions_top || !self.open;
-        if !self.sessions_top {
+        if !self.sessions_top && self.zoom.is_none() {
             let rects: Vec<Rect> = self.panels.iter().map(|p| p.rect).collect();
             if let Some(id) = self.sessions.build(ui, v.store, &rects, &mut self.config, &roots) {
                 self.open_aimed(ui, id);
@@ -2353,7 +2427,11 @@ impl Shell {
             }
         }
         let over = self.sessions.rect.filter(|_| self.sessions_top);
+        let alone = self.zoomed().then(|| self.panels.len().saturating_sub(1));
         for i in 0..self.panels.len() {
+            if alone.is_some_and(|k| k != i) {
+                continue;
+            }
             let mut p = std::mem::take(&mut self.panels[i]);
             let focused = self.open && i + 1 == self.panels.len() && !(over.is_some() && self.sessions.searching());
             ui.cover = self.panels[i + 1..].iter().map(|q| q.rect).chain(over).collect();
@@ -2379,7 +2457,7 @@ impl Shell {
         if self.dictation.as_ref().is_some_and(|d| Some(d.0) != chat) {
             self.dictation = None;
         }
-        if self.sessions_top {
+        if self.sessions_top && self.zoom.is_none() {
             if let Some(id) = self.sessions.build(ui, v.store, &[], &mut self.config, &roots) {
                 self.open_aimed(ui, id);
             }
@@ -2457,7 +2535,7 @@ impl Shell {
             ui.text(text, Vec2::new(at.x, at.y), size, DIM, Font::Text, None);
             ui.describe("empty-hint", Role::Label, text, at);
         }
-        self.labels = inspect::labels(ui, v.tips, v.folders);
+        self.labels = if self.zoom.is_some() { Vec::new() } else { inspect::labels(ui, v.tips, v.folders) };
         if let Some((r, text, at, open)) = self.usage_card.take() {
             ui.panel(r, ui.px(9.0), open);
             ui.occlude(r);
@@ -4847,7 +4925,8 @@ impl Shell {
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(48.0));
         let tab_row = if p.card() { 0.0 } else { tabs };
         let r = p.rect;
-        let free = (agent.is_some() || p.card()) && !p.closing && p.grab.is_none();
+        let zoom = self.zoom.as_ref().filter(|z| p.aim.as_deref() == Some(z.id.as_str())).map_or(0.0, |_| bezier(EASE, self.zoom_t));
+        let free = (agent.is_some() || p.card()) && !p.closing && p.grab.is_none() && zoom == 0.0;
         let near = ui.input.cursor.filter(|c| free && r.contains(*c)).map_or(Vec2::ZERO, |c| edge_at(ui, r, c));
         match (p.resize, ui.input.cursor) {
             (Some((dir, from, grow, _)), Some(c)) if ui.input.down => {
@@ -4935,7 +5014,7 @@ impl Shell {
             }
             match (p.grab, ui.input.cursor) {
                 (Some(grab), Some(c)) if ui.input.down => p.offset = c - grab,
-                (None, Some(c)) if ui.input.pressed && p.resize.is_none() && p.handle.contains(c) => p.grab = Some(c - p.offset),
+                (None, Some(c)) if ui.input.pressed && p.resize.is_none() && p.handle.contains(c) && zoom == 0.0 => p.grab = Some(c - p.offset),
                 (Some(_), _) if !ui.input.down => p.grab = None,
                 _ => {}
             }
@@ -4943,6 +5022,11 @@ impl Shell {
             at = (home + p.offset).min(Vec2::new(ui.size.x - w - edge, floor - height)).max(Vec2::new(edge, top)).round();
             p.offset = at - home;
         }
+        let full = Rect::new(ui.px(12.0), top, ui.size.x - ui.px(24.0), floor - top);
+        let extra = ((full.h - height).max(0.0) * zoom).round();
+        let (history, above, height) = (history + extra, above + extra, height + extra);
+        let w = (w + (full.w - w) * zoom).round();
+        let at = (at + (Vec2::new(full.x, full.y) - at) * zoom).round();
         let settle = 1.0 - p.open_t;
         let rect = Rect::new(at.x, (at.y + ui.px(8.0) * settle).round(), w, height);
         p.rect = rect;
@@ -5643,6 +5727,8 @@ impl Shell {
                 inspect::save_notes(&self.notes);
                 ui.set_input(p.input, "");
                 p.comment_on = None;
+            } else if zoom > 0.0 && self.zoom.as_ref().is_some_and(|z| !z.leaving) && ui.key(NamedKey::Escape) {
+                self.toggle_zoom();
             } else if let Some(a) = running.filter(|_| ui.key(NamedKey::Escape)) {
                 action = Some(Action::Stop(a.id.clone()));
             } else if ui.key(NamedKey::Escape) {
@@ -7497,6 +7583,35 @@ mod tests {
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Y".into())], &store, true);
         let once = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
         assert!(matches!(once, Some(Action::Answer(_, true, None))), "the Allow hotkey still allows once");
+    }
+
+    #[test]
+    fn focus_mode_fills_the_window_with_the_chat_and_puts_it_back_exactly() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        shell.panels.last_mut().unwrap().offset = Vec2::new(-120.0, 40.0);
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..40).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+        settle(&mut ui, &mut shell);
+        let (before, expanded) = (shell.top().rect, shell.top().expanded);
+        shell.sessions.open = true;
+        let key = shell.config.key("focus").to_string();
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut(key)], &store, true);
+        settle(&mut ui, &mut shell);
+        assert!(shell.zoomed());
+        assert_eq!(shell.top().rect, Rect::new(12.0, super::super::CAPTION + 12.0, 1280.0 - 24.0, 800.0 - 88.0 - super::super::CAPTION - 12.0), "the chat fills the window above the bar");
+        assert!(!shell.sessions.open, "the session list is hidden");
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
+        settle(&mut ui, &mut shell);
+        assert!(!shell.zoomed() && shell.prompt_open(), "Esc leaves focus mode and keeps the chat open");
+        assert_eq!((shell.top().rect, shell.top().expanded, shell.sessions.open), (before, expanded, true));
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+O".into())], &store, true);
+        settle(&mut ui, &mut shell);
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+O".into())], &store, true);
+        settle(&mut ui, &mut shell);
+        assert_eq!(shell.top().rect, before, "the hotkey leaves it too");
     }
 
     #[test]

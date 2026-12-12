@@ -2461,7 +2461,9 @@ impl State {
         }
         self.bend(dt);
         let ray = self.cursor_ray();
-        self.scene.update(dt, ray);
+        if !self.shell.zoomed() {
+            self.scene.update(dt, ray);
+        }
         self.update_hover(dt);
         let simulated = Instant::now();
         let (scale, size) = (self.window.scale_factor() as f32, self.renderer.size());
@@ -2549,7 +2551,7 @@ impl State {
         }
         self.ime_at = caret;
         let built = Instant::now();
-        let waited = self.renderer.render(&self.scene, &mut self.ui, scale, (self.lens, self.lens_on));
+        let waited = self.renderer.render(&self.scene, &mut self.ui, scale, (self.lens, self.lens_on), !self.shell.zoomed());
         self.ui.end();
         if !report {
             return;
@@ -2857,7 +2859,7 @@ impl ApplicationHandler<UserEvent> for App {
         let now = Instant::now();
         let close = s.scene.camera.home_ratio() < CLOSE_UP && !s.scene.reduced;
         let active = now - s.last_input < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping || close;
-        let next = match (s.shell.config.frame_cap(), active, s.scene.animating() || s.ui.counting()) {
+        let next = match (s.shell.config.frame_cap(), active, (s.scene.animating() && !s.shell.zoomed()) || s.ui.counting()) {
             (Some(_), ..) => s.due,
             (None, true, _) => s.last_frame + s.display_frame,
             (None, false, true) => s.last_frame + if s.focused { ANIMATED_FRAME.max(s.display_frame) } else { BACKGROUND_ANIMATED },
