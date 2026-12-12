@@ -254,7 +254,8 @@ struct Session<F, W> {
     failed: bool,
     next: u64,
     waiting: HashMap<u64, &'static str>,
-    queued: Vec<String>,
+    queued: Vec<Value>,
+    images: bool,
     busy: bool,
     model_option: Option<String>,
     mode_option: Option<String>,
@@ -299,6 +300,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             next: 0,
             waiting: HashMap::new(),
             queued: Vec::new(),
+            images: false,
             busy: false,
             model_option: None,
             mode_option: None,
@@ -346,7 +348,11 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             Some("session/load") => vec![json!({"method": "initialized"}), json!({"id": id, "method": "thread/resume", "params": {"threadId": params["sessionId"], "config": config}})],
             Some("session/prompt") => {
                 self.prompt_rpc = id.clone();
-                let mut start = json!({"threadId": thread(), "input": [{"type": "text", "text": params["prompt"][0]["text"]}]});
+                let input = |b: &Value| match b["type"].as_str() {
+                    Some("image") => json!({"type": "image", "url": format!("data:{};base64,{}", text(&b["mimeType"]), text(&b["data"]))}),
+                    _ => json!({"type": "text", "text": b["text"]}),
+                };
+                let mut start = json!({"threadId": thread(), "input": params["prompt"].as_array().into_iter().flatten().map(input).collect::<Vec<_>>()});
                 if !self.model.is_empty() {
                     start["model"] = self.model.clone().into();
                 }
@@ -472,10 +478,13 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         if !self.ready || self.busy || self.queued.is_empty() {
             return;
         }
-        let prompt = self.queued.remove(0);
+        let content = self.queued.remove(0);
+        let mut prompt = vec![json!({"type": "text", "text": content.as_str().or(content[0]["text"].as_str()).unwrap_or_default()})];
+        let images = content.as_array().into_iter().flatten().filter(|b| self.images && b["type"] == "image");
+        prompt.extend(images.map(|b| json!({"type": "image", "mimeType": b["source"]["media_type"], "data": b["source"]["data"]})));
         (self.busy, self.turn, self.turns) = (true, Instant::now(), self.turns + 1);
         self.init();
-        self.call("prompt", "session/prompt", json!({"sessionId": self.sid, "prompt": [{"type": "text", "text": prompt}]}));
+        self.call("prompt", "session/prompt", json!({"sessionId": self.sid, "prompt": prompt}));
     }
 
     fn flush(&mut self) {
@@ -537,6 +546,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         match (kind, error) {
             ("init", None) => {
                 LOADS.lock().unwrap().get_or_insert_default().insert(self.p.id, r["agentCapabilities"]["loadSession"] == true);
+                self.images = self.p.id == "codex" || r["agentCapabilities"]["promptCapabilities"]["image"] == true;
                 match self.resume.take() {
                     Some(sid) => {
                         self.sid = sid;
@@ -746,7 +756,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         let r = if v["type"] == "control_request" { &v["request"] } else { &v["response"] };
         match (v["type"].as_str().unwrap_or_default(), r["subtype"].as_str().unwrap_or_default()) {
             ("user", _) => {
-                self.queued.push(text(&v["message"]["content"]));
+                self.queued.push(v["message"]["content"].clone());
                 self.pump();
             }
             ("control_response", _) => {
@@ -1000,6 +1010,23 @@ mod tests {
             let start = s.to_codex(json!({"id": 3, "method": "session/prompt", "params": {"prompt": [{"text": "go"}]}}));
             assert_eq!(start[0]["params"]["effort"].as_str(), want, "{model} with persistent {persistent}");
         }
+    }
+
+    #[test]
+    fn images_go_as_blocks_only_to_agents_that_take_them() {
+        let user = json!({"type": "user", "message": {"content": [{"type": "text", "text": "see C:\\a.png C:\\b.pdf"}, {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBO"}}, {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBE"}}]}});
+        let prompt = |id: &str, init: Value| {
+            let mut s = Session::new(provider(id).unwrap().0, "chat", Vec::new(), |_: &str, _| {}, Path::new("C:/work"), "", "manual", None);
+            s.start();
+            s.nova(&user);
+            s.agent(&json!({"id": 1, "result": init}));
+            s.agent(&json!({"id": 2, "result": {"sessionId": "S", "thread": {"id": "S"}}}));
+            String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).last().unwrap()
+        };
+        let text = json!({"type": "text", "text": "see C:\\a.png C:\\b.pdf"});
+        assert_eq!(prompt("kiro:", json!({"agentCapabilities": {"promptCapabilities": {"image": true}}}))["params"]["prompt"], json!([text, {"type": "image", "mimeType": "image/png", "data": "iVBO"}]));
+        assert_eq!(prompt("kiro:", json!({"agentCapabilities": {"promptCapabilities": {}}}))["params"]["prompt"], json!([text]), "without the capability only the paths go");
+        assert_eq!(prompt("codex:", json!({"userAgent": "codex"}))["params"]["input"], json!([text, {"type": "image", "url": "data:image/png;base64,iVBO"}]));
     }
 
     #[test]

@@ -85,7 +85,7 @@ pub fn plan_in(text: &str, history: &Path, turn: &str, folder: &Path) -> Option<
         }
     }
     let mut turns = vec![turn.to_string()];
-    turns.extend(during.iter().filter(|v| v["type"] == "user" && v["message"]["content"].is_string()).filter_map(|v| v["uuid"].as_str().map(String::from)));
+    turns.extend(during.iter().filter(|v| v["type"] == "user" && super::parse::typed(&v["message"]["content"]).is_some()).filter_map(|v| v["uuid"].as_str().map(String::from)));
     let time = |v: &Value| v["timestamp"].as_str().or(v["snapshot"]["timestamp"].as_str()).and_then(super::parse::instant);
     let (ended, next) = (during.iter().filter_map(time).max().unwrap_or(0) + 2, lines.get(end).and_then(time).unwrap_or(u64::MAX));
     let read = |name: &str| fs::read(history.join(name)).ok();

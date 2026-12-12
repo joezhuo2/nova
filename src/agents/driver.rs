@@ -183,7 +183,7 @@ impl Driver {
     /// Sends a message under a uuid of our own, which the transcript keeps, so it can be rewound to; returns that uuid.
     pub fn prompt(&mut self, text: &str) -> io::Result<String> {
         let id = uuid();
-        self.send(json!({"type": "user", "message": {"role": "user", "content": text}, "uuid": id, "parent_tool_use_id": null, "session_id": ""}))?;
+        self.send(json!({"type": "user", "message": {"role": "user", "content": super::attach::content(text)}, "uuid": id, "parent_tool_use_id": null, "session_id": ""}))?;
         Ok(id)
     }
 

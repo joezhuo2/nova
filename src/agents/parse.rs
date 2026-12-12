@@ -63,6 +63,14 @@ fn blocked(content: &str) -> Option<String> {
     Some(format!("**{event} hook blocked** `{tool}`: {reason}"))
 }
 
+pub(super) fn typed(content: &Value) -> Option<&str> {
+    match content {
+        Value::String(s) => Some(s),
+        Value::Array(b) if b.iter().any(|b| b["type"] == "image" || b["type"] == "document") => b.iter().find(|b| b["type"] == "text")?["text"].as_str(),
+        _ => None,
+    }
+}
+
 pub(super) fn tidy(text: &str) -> String {
     if let Some(shown) = super::relay::shown(text) {
         return shown;
@@ -502,7 +510,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             }
             let summary = line["isCompactSummary"] == true || (line["isSynthetic"] == true && content.as_str().is_some_and(|c| c.starts_with("This session is being continued")));
             let mail = content.as_str().map_or(Vec::new(), teammates);
-            if let Some(said) = content.as_str().filter(|_| line["isReplay"] != true && !summary && mail.is_empty()).map(tidy).filter(|s| !s.is_empty()) {
+            if let Some(said) = typed(content).filter(|_| line["isReplay"] != true && !summary && mail.is_empty()).map(tidy).filter(|s| !s.is_empty()) {
                 emit(own, AgentEvent::Text(Message { user: true, text: said, thinking: false, id: line["uuid"].as_str().map(Into::into), ..Default::default() }));
             }
             for m in mail {
@@ -824,5 +832,12 @@ mod tests {
         assert_eq!(main_arg(&json!({"file_path": "C:\\work\\src\\main.rs"})), "main.rs");
         assert_eq!(main_arg(&json!({"command": "cargo test\necho done"})), "cargo test");
         assert_eq!(main_arg(&json!({"other": 1})), "");
+    }
+
+    #[test]
+    fn a_prompt_sent_with_an_image_reads_back_as_its_text() {
+        let said = |content: Value| parse(&json!({"type": "user", "message": {"content": content}}), "s").into_iter().find_map(|(_, e)| if let AgentEvent::Text(m) = e { Some(m.text) } else { None });
+        assert_eq!(said(json!([{"type": "text", "text": "see C:\\a.png"}, {"type": "image", "source": {}}])).as_deref(), Some("see C:\\a.png"));
+        assert_eq!(said(json!([{"type": "text", "text": "[Request interrupted by user]"}])), None, "text blocks alone stay hidden as before");
     }
 }

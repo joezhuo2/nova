@@ -1,4 +1,4 @@
-use super::parse::{main_arg, tidy};
+use super::parse::{main_arg, tidy, typed};
 use serde_json::Value;
 use std::fs;
 use std::io;
@@ -18,7 +18,7 @@ pub fn markdown(title: &str, transcript: &str) -> String {
         let content = &line["message"]["content"];
         match line["type"].as_str() {
             Some("user") if line["isMeta"] != true => {
-                if let Some(said) = content.as_str().map(tidy).filter(|s| !s.is_empty()) {
+                if let Some(said) = typed(content).map(tidy).filter(|s| !s.is_empty()) {
                     say(&mut out, "You", &said);
                 }
             }

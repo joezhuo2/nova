@@ -1,5 +1,6 @@
 pub mod acp;
 pub mod chats;
+pub mod attach;
 pub mod cloud;
 pub mod debug;
 pub mod demo;
