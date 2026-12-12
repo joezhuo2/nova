@@ -1,9 +1,10 @@
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 use std::time::Instant;
 
@@ -55,6 +56,21 @@ pub fn find(cmd: &str) -> Option<PathBuf> {
     found.or(home.filter(|p| p.is_file()))
 }
 
+/// Whether new Codex chats work in persistent mode, on the models whose catalog offers it.
+pub static PERSISTENT: AtomicBool = AtomicBool::new(false);
+static PERSISTENT_MODELS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Whether the model (`codex:<slug>`) lists a `persistent` reasoning level in `codex debug models`.
+pub fn offers_persistent(model: &str) -> bool {
+    PERSISTENT_MODELS.lock().unwrap().as_ref().is_some_and(|m| m.contains(model))
+}
+
+fn learn_persistent(p: &Provider, catalog: &Value) {
+    let levels = |m: &&Value| m["supported_reasoning_levels"].as_array().into_iter().flatten().any(|l| l["effort"] == "persistent");
+    let found = catalog["models"].as_array().into_iter().flatten().filter(levels).filter_map(|m| m["slug"].as_str().or(m["model_id"].as_str()));
+    PERSISTENT_MODELS.lock().unwrap().get_or_insert_default().extend(found.map(|m| format!("{}:{m}", p.id)));
+}
+
 pub fn window(model: &str) -> u64 {
     WINDOWS.lock().unwrap().get_or_insert_default().get(model).copied().unwrap_or(1_000_000)
 }
@@ -97,6 +113,7 @@ pub fn models(p: &Provider) -> Vec<String> {
     if let Ok(v) = serde_json::from_str::<Value>(&out) {
         let found = v["models"].as_array().into_iter().flatten().filter_map(|m| Some((format!("{}:{}", p.id, m["model_id"].as_str()?), m["context_window_tokens"].as_u64()?)));
         WINDOWS.lock().unwrap().get_or_insert_default().extend(found);
+        learn_persistent(p, &v);
     }
     let mut ids = listed(&out);
     if ids.is_empty() {
@@ -212,6 +229,7 @@ struct Session<F, W> {
     prompt_rpc: Value,
     turn_id: String,
     thoughts: bool,
+    persistent: bool,
     subtasks: HashMap<String, String>,
     under: Option<String>,
     back: Option<Sender<Msg>>,
@@ -255,6 +273,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             prompt_rpc: Value::Null,
             turn_id: String::new(),
             thoughts: true,
+            persistent: false,
             subtasks: HashMap::new(),
             under: None,
             back: None,
@@ -288,6 +307,9 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 let mut start = json!({"threadId": thread(), "input": [{"type": "text", "text": params["prompt"][0]["text"]}]});
                 if !self.model.is_empty() {
                     start["model"] = self.model.clone().into();
+                }
+                if self.persistent && offers_persistent(&format!("{}:{}", self.p.id, self.model)) {
+                    start["effort"] = "persistent".into();
                 }
                 vec![json!({"id": id, "method": "turn/start", "params": start})]
             }
@@ -739,7 +761,7 @@ pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, though
     });
     let resume = resume.and_then(|from| SESSIONS.lock().unwrap().get_or_insert_default().get(from).cloned());
     let mut s = Session::new(p, id, out, emit, folder, model, mode, resume);
-    (s.thoughts, s.back, s.mcp) = (thoughts, Some(tx.clone()), mcp);
+    (s.thoughts, s.back, s.mcp, s.persistent) = (thoughts, Some(tx.clone()), mcp, PERSISTENT.load(Relaxed));
     std::thread::spawn(move || {
         s.start();
         for msg in rx {
@@ -919,6 +941,20 @@ mod tests {
         assert_eq!((a.model.as_str(), a.status), ("grok:grok-4.7", crate::agents::Status::Waiting));
         assert_eq!(a.messages.iter().map(|m| (m.text.as_str(), m.thinking)).collect::<Vec<_>>(), [("The user wants the files", true), ("a.txt and b.txt", false)]);
         assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Tool", "List `C:\\work`")]);
+    }
+
+    #[test]
+    fn persistent_mode_goes_only_to_codex_models_that_offer_it() {
+        learn_persistent(provider("codex:").unwrap().0, &json!({"models": [
+            {"slug": "gpt-6.3-astra", "supported_reasoning_levels": [{"effort": "max"}, {"effort": "persistent"}]},
+            {"slug": "gpt-6-luna", "supported_reasoning_levels": [{"effort": "max"}]}
+        ]}));
+        for (model, persistent, want) in [("gpt-6.3-astra", true, Some("persistent")), ("gpt-6-luna", true, None), ("gpt-6.3-astra", false, None)] {
+            let mut s = Session::new(provider("codex:").unwrap().0, "chat", Vec::new(), |_: &str, _| {}, Path::new("C:/work"), model, "manual", None);
+            s.persistent = persistent;
+            let start = s.to_codex(json!({"id": 3, "method": "session/prompt", "params": {"prompt": [{"text": "go"}]}}));
+            assert_eq!(start[0]["params"]["effort"].as_str(), want, "{model} with persistent {persistent}");
+        }
     }
 
     #[test]

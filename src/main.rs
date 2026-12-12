@@ -365,6 +365,7 @@ impl State {
         platform::REDUCED.store(reduced, Relaxed);
         platform::AUTO_UPDATE.store(c.auto_update, Relaxed);
         platform::TIPS.store(c.hover_tips, Relaxed);
+        agents::acp::PERSISTENT.store(c.persistent, Relaxed);
         agents::set_fade_minutes(c.fade_minutes);
         scene::live::set_max_strands(c.max_strands);
         scene::live::set_model_colors(&c.strand_colors);

@@ -94,6 +94,7 @@ pub struct Config {
     pub worktree: bool,
     pub thinking: bool,
     pub fast_mode: bool,
+    pub persistent: bool,
     pub chrome: bool,
     pub wide_context: bool,
     pub max_turns: u32,
@@ -164,6 +165,7 @@ impl Default for Config {
             worktree: false,
             thinking: false,
             fast_mode: false,
+            persistent: false,
             chrome: false,
             wide_context: true,
             max_turns: 0,
@@ -236,7 +238,7 @@ fn parse(text: &str) -> Config {
     c.quiet_hours = text_of("quiet_hours").filter(|h| crate::toast::hours(h).is_some()).unwrap_or_default();
     c.window = numbers.and_then(|n| n.try_into().ok());
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
-    (c.worktree, c.fast_mode, c.wide_context) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true));
+    (c.worktree, c.fast_mode, c.wide_context, c.persistent) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true), flag("persistent", false));
     (c.thinking, c.chrome) = (flag("thinking", false), flag("chrome", false));
     let count = |k: &str| t.get(k).and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
     (c.max_turns, c.max_budget) = (count("max_turns"), count("max_budget"));
@@ -335,6 +337,7 @@ pub fn render(c: &Config) -> String {
     t.insert("worktree".into(), Value::Boolean(c.worktree));
     t.insert("thinking".into(), Value::Boolean(c.thinking));
     t.insert("fast_mode".into(), Value::Boolean(c.fast_mode));
+    t.insert("persistent".into(), Value::Boolean(c.persistent));
     t.insert("chrome".into(), Value::Boolean(c.chrome));
     t.insert("wide_context".into(), Value::Boolean(c.wide_context));
     t.insert("max_turns".into(), Value::Integer(c.max_turns.into()));
@@ -725,7 +728,7 @@ hidden_models = [\"claude-fable-5-2\"]");
         assert_eq!(c.model_for("claude-sonnet-5-5"), "claude-sonnet-5-5[1m]");
         assert_eq!(c.model_for("claude-fable-5-2"), "claude-fable-5-2");
         assert_eq!(c.model_for("kiro:claude-sonnet-5.5"), "kiro:claude-sonnet-5.5");
-        (c.fast_mode, c.worktree, c.add_dirs, c.chrome) = (true, true, vec![PathBuf::from(r"C:\work")], true);
+        (c.fast_mode, c.worktree, c.add_dirs, c.chrome, c.persistent) = (true, true, vec![PathBuf::from(r"C:\work")], true, true);
         let c = parse(&render(&c));
         assert_eq!(c.launch_args(None), ["--chrome", "--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#]);
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");

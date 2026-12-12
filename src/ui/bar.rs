@@ -100,7 +100,8 @@ const FIX_CI: &str = "CI is failing on this branch's pull request. Run `gh pr ch
 const COMMIT: &str = "Commit all current changes with a short, clear commit message. Do not push.";
 const NEW_BRANCH: &str = "Create and switch to a new git branch with a short descriptive name for this work, keeping the current changes.";
 const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
-const BAR_STOPS: [&str; 9] = ["sessions", "usage:rings", "bar:0", "bar:1", "bar:2", "bar:3", "gear", "more", "needs"];
+const BAR_STOPS: [&str; 10] = ["sessions", "usage:rings", "bar:0", "bar:1", "bar:2", "bar:3", "speed", "gear", "more", "needs"];
+const PERSIST: &str = "\u{E895}";
 const NEEDS: &str = "\u{EA8F}";
 const FEEDBACK: &str = "\u{ED15}";
 pub(super) const CROSS: &str = "\u{E711}";
@@ -385,6 +386,8 @@ pub struct Shell {
     card_menu: Option<(String, Rect, Menu)>,
     /// The bar's ⋯ menu: Claude Code settings, Background tasks and Connectors.
     more: Option<Menu>,
+    /// The bar's bolt menu: fast mode and persistent mode for new agents.
+    speed: Option<Menu>,
     /// Every Claude config folder, where transcripts are looked up.
     pub roots: Vec<PathBuf>,
     settings_tab: usize,
@@ -1180,6 +1183,7 @@ impl Shell {
             git_menu: None,
             card_menu: None,
             more: None,
+            speed: None,
             roots: Vec::new(),
             settings_tab: 0,
             notes: inspect::load_notes(),
@@ -4252,7 +4256,7 @@ impl Shell {
 
     fn bar_keys(&mut self, ui: &mut Ui, stops: &[Rect; BAR_STOPS.len()], target: Option<&Agent>) -> Option<usize> {
         let last = stops.iter().rposition(|r| r.w > 0.0).unwrap_or(0);
-        let f = self.focus.filter(|_| self.pick.as_ref().is_none_or(|p| p.2.closing) && self.more.as_ref().is_none_or(|m| m.closing))?;
+        let f = self.focus.filter(|_| self.pick.as_ref().is_none_or(|p| p.2.closing) && self.more.as_ref().is_none_or(|m| m.closing) && self.speed.as_ref().is_none_or(|m| m.closing))?;
         if ui.key(NamedKey::Escape) || ui.key(NamedKey::F6) {
             self.focus = None;
             return None;
@@ -4347,7 +4351,7 @@ impl Shell {
             _ => None,
         };
         let marks: Vec<f32> = drawn.iter().map(|s| if sets.len() > 1 && s.0 != "claude" && self.config.usage_letters { ui.px(9.0) } else { 0.0 }).collect();
-        let extras = (2 + drawn.len() + update.is_some() as usize + signed_out as usize) as f32 * (gear_w + gap) + marks.iter().sum::<f32>();
+        let extras = (3 + drawn.len() + update.is_some() as usize + signed_out as usize) as f32 * (gear_w + gap) + marks.iter().sum::<f32>();
         let texts: Vec<f32> = segments.iter().map(|s| ui.measure(&s.1, size, Font::Label)).collect();
         let room = ui.size.x - ui.px(36.0) - (texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + gap * (segments.len() + 2) as f32);
         let count = needs.len().to_string();
@@ -4483,7 +4487,17 @@ impl Shell {
             ui.text_in(&fitted, Rect { x: tx, ..seg }, size, if kind == Pick::Folder { locked } else { TEXT }, Font::Label, Some(Rect { w: seg.w - pad, ..seg }));
             x += w + gap;
         }
-        let gear = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
+        let speed = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
+        let speed_clicked = ui.button(speed);
+        let lit = self.config.fast_mode || self.config.persistent;
+        ui.text_in(BOLT, Rect { x: speed.x + pad, ..speed }, size, if lit { super::YOU } else if self.speed.is_some() { TEXT } else { DIM }, Font::Icon, None);
+        let on = [(self.config.fast_mode, "fast mode"), (self.config.persistent, "persistent mode")].into_iter().filter(|o| o.0).map(|o| o.1).collect::<Vec<_>>();
+        let tip = if on.is_empty() { "Fast mode and persistent mode for new agents: both off".to_string() } else { format!("New agents start with {} on", on.join(" and ")) };
+        if self.speed.is_none() {
+            ui.hint(speed, &tip);
+        }
+        ui.describe("speed", Role::Button, tip, speed);
+        let gear = Rect { x: speed.x + gear_w + gap, ..speed };
         let key = self.config.key("settings").to_string();
         if ui.button(gear) {
             self.toggle_settings(ui);
@@ -4547,20 +4561,55 @@ impl Shell {
                 }
             }
         }
-        let keyed = self.bar_keys(ui, &[list, rings, segs[0], segs[1], segs[2], segs[3], gear, at, pill], target);
+        let keyed = self.bar_keys(ui, &[list, rings, segs[0], segs[1], segs[2], segs[3], speed, gear, at, pill], target);
         match keyed {
             Some(0) => self.sessions.toggle(ui),
             Some(1) => {
                 let after = drawn.iter().position(|s| s.0 == self.usage_at).filter(|_| self.usage_open).map_or(0, |k| k + 1);
                 self.ring_click(drawn.get(after).map_or(self.usage_at, |s| s.0), next, ui.input.mods.shift_key());
             }
-            Some(6) => self.toggle_settings(ui),
+            Some(7) => self.toggle_settings(ui),
             _ => {}
         }
-        if jump || keyed == Some(8) {
+        if speed_clicked || keyed == Some(6) {
+            match &mut self.speed {
+                Some(m) => m.closing = !m.closing,
+                None => self.speed = Some(Menu { tips: true, ..Menu::default() }),
+            }
+        }
+        if let Some(mut menu) = self.speed.take() {
+            let mark = |on: bool| if on { format!(" {CHECK}") } else { String::new() };
+            let codex = if self.config.model_choices().iter().any(|m| crate::agents::acp::offers_persistent(&m.1)) {
+                "A Codex model you have offers it"
+            } else {
+                "None of your models offers it yet: it needs GPT-6.3 Astra on Codex 0.177.3 or newer"
+            };
+            let items = [
+                format!("{BOLT} Fast mode{}\tNew Claude chats start with fast mode on: quicker answers on models that support it, at a higher price", mark(self.config.fast_mode)),
+                format!("{PERSIST} Persistent mode{}\tNew Codex chats keep working on one task for up to 24 hours instead of stopping when they think they are done. {codex}", mark(self.config.persistent)),
+            ];
+            match ui.menu(&mut menu, speed, true, ui.px(160.0), &items) {
+                Some(picked) => {
+                    match picked {
+                        0 => self.config.fast_mode ^= true,
+                        _ => {
+                            self.config.persistent ^= true;
+                            crate::agents::acp::PERSISTENT.store(self.config.persistent, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    self.config.save();
+                }
+                None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, speed)) => menu.closing = true,
+                None => {}
+            }
+            if !menu.done() {
+                self.speed = Some(menu);
+            }
+        }
+        if jump || keyed == Some(9) {
             self.next_needing(ui, needs);
         }
-        if more_clicked || keyed == Some(7) {
+        if more_clicked || keyed == Some(8) {
             match &mut self.more {
                 Some(m) => m.closing = !m.closing,
                 None => self.more = Some(Menu { right: true, tips: true, ..Menu::default() }),
@@ -8088,6 +8137,22 @@ mod tests {
         let action = frame(ui, shell, Vec::new());
         ui.input.pressed = false;
         action
+    }
+
+    #[test]
+    fn the_bolt_menu_flips_fast_and_persistent_mode_for_new_agents() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "speed");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:1:Persistent mode");
+        assert!(shell.config.persistent && !shell.config.fast_mode);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:0:Fast mode");
+        assert!(shell.config.fast_mode, "the menu stays open, so both can be set in one go");
+        crate::agents::acp::PERSISTENT.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[test]
