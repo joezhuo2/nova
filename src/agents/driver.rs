@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Sender;
 
 pub struct Launch {
@@ -21,7 +21,7 @@ pub struct Launch {
 pub struct Driver {
     pub id: String,
     child: Child,
-    stdin: Option<ChildStdin>,
+    stdin: Option<Sender<String>>,
     acp: Option<Sender<Msg>>,
     requests: u32,
 }
@@ -129,7 +129,9 @@ impl Driver {
         let mut cmd = crate::remote::command(&launch.folder, &argv, &env);
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(if far { Stdio::piped() } else { Stdio::inherit() }).spawn()?;
         let stdout = child.stdout.take().expect("piped stdout");
-        let stdin = child.stdin.take().expect("piped stdin");
+        let mut pipe = child.stdin.take().expect("piped stdin");
+        let (stdin, lines) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || lines.iter().try_for_each(|line| pipe.write_all(line.as_bytes()).and_then(|()| pipe.flush())));
         let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         if let Some(err) = child.stderr.take() {
             let (said, folder) = (said.clone(), launch.folder.clone());
@@ -162,10 +164,7 @@ impl Driver {
     fn send(&mut self, line: Value) -> io::Result<()> {
         match (&self.acp, &mut self.stdin) {
             (Some(acp), _) => acp.send(Msg::Nova(line)).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the agent has exited")),
-            (None, Some(stdin)) => {
-                writeln!(stdin, "{line}")?;
-                stdin.flush()
-            }
+            (None, Some(stdin)) => stdin.send(format!("{line}\n")).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the agent has exited")),
             (None, None) => Ok(()),
         }
     }
