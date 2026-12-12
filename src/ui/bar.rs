@@ -6335,10 +6335,12 @@ impl Shell {
                             ui.text_in(CHECK, Rect { x: label.x + w + ui.px(8.0), ..label }, small, super::YOU, Font::Icon, Some(view));
                         }
                         let right = label.x + label.w - if removable { ui.px(30.0) } else { 0.0 };
-                        let cw = ui.measure(&a.kind, small, Font::Text) + ui.px(16.0);
+                        let login = active && (a.kind == "Subscription" || a.kind == crate::accounts::KINDS[0]);
+                        let chip = crate::setup::lock(&self.setup).plan.clone().filter(|_| login).map_or(a.kind.clone(), |p| format!("Claude {}", crate::config::plan_name(&p)));
+                        let cw = ui.measure(&chip, small, Font::Text) + ui.px(16.0);
                         let key = Rect::new(right - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
                         ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
-                        ui.text_in(&a.kind, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+                        ui.text_in(&chip, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
                     }
                     let on_cross = removable && ui.hovered(cross);
                     if removable {
@@ -6398,12 +6400,14 @@ impl Shell {
                     let line = std::iter::once(provider.cmd).chain(provider.login.iter().copied()).collect::<Vec<_>>().join(" ");
                     let w = ui.text_in(&text, label, size, TEXT, Font::Text, Some(view));
                     let signed = self.signed.1.lock().unwrap()[j];
+                    let plan = crate::setup::lock(&self.setup).codex_plan.clone().filter(|_| provider.id == "codex").map(|p| crate::config::plan_name(&p));
+                    let state = plan.clone().unwrap_or_else(|| "Signed in".into());
                     if signed {
-                        ui.text_in("Signed in", Rect { x: label.x + w + ui.px(10.0), w: (label.w - w - ui.px(10.0)).max(0.0), ..label }, small, DIM, Font::Text, Some(view));
+                        ui.text_in(&state, Rect { x: label.x + w + ui.px(10.0), w: (label.w - w - ui.px(10.0)).max(0.0), ..label }, small, DIM, Font::Text, Some(view));
                     }
                     ui.hint(shown, &if provider.login.is_empty() { format!("Opens {line} in a console window, where it asks you to sign in") } else { format!("Opens {line} in a console window") });
                     ui.describe(format!("signin:{}", provider.id), Role::Button, text.trim_end_matches('…'), shown);
-                    ui.access[node].value = signed.then(|| "signed in".into());
+                    ui.access[node].value = signed.then(|| plan.map_or("signed in".into(), |p| format!("signed in, {p} plan")));
                     if picked {
                         action = Some(Action::SignIn(provider.id));
                     }
