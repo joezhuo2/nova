@@ -305,6 +305,7 @@ pub struct Menu {
     pub tips: bool,
     /// A count pill at the right end of one row, as (row, count), so a count on the menu's button says where it comes from.
     pub badge: Option<(usize, usize)>,
+    pub locked: Vec<usize>,
     pub rect: Rect,
     t: f32,
     scroll: f32,
@@ -1182,7 +1183,7 @@ impl Ui {
             self.scroll_cue(m.scroll, content, Rect::new(x + pad, top + pad, width - pad * 2.0, full - pad * 2.0));
         }
 
-        let mut picked = (live && !items.is_empty() && self.key(NamedKey::Enter)).then_some(m.sel);
+        let mut picked = (live && !items.is_empty() && !m.locked.contains(&m.sel) && self.key(NamedKey::Enter)).then_some(m.sel);
         let alpha = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * m.t.min(1.0)) as u8];
         let first = self.access.len();
         for (i, item) in items.iter().enumerate() {
@@ -1202,12 +1203,16 @@ impl Ui {
                 if self.input.moved || wheel != 0.0 {
                     m.sel = i;
                 }
-                if self.input.pressed {
+                if self.input.pressed && !m.locked.contains(&i) {
                     picked = Some(i);
                 }
             }
             if i == m.sel {
                 self.fill(visible, self.px(7.0), HOVER);
+            }
+            let solid = self.alpha;
+            if m.locked.contains(&i) {
+                self.alpha *= 0.45;
             }
             let (name, about) = item.split_once('\t').unwrap_or((item, ""));
             let (lead, name) = lead_icon(name);
@@ -1258,6 +1263,7 @@ impl Ui {
                     self.hint(visible, about);
                 }
             }
+            self.alpha = solid;
         }
         if live {
             self.scope(first, true);
@@ -1419,6 +1425,25 @@ mod tests {
         assert!(!m.done());
         (0..60).for_each(|_| _ = frame(&mut ui, &mut m, Vec::new()));
         assert!(m.done());
+    }
+
+    #[test]
+    fn a_locked_menu_row_takes_neither_enter_nor_a_click() {
+        let mut ui = Ui::new();
+        let mut m = Menu { locked: vec![1], sel: 1, ..Menu::default() };
+        let items = ["one".to_string(), "two".to_string()];
+        let anchor = Rect::new(100.0, 300.0, 80.0, 30.0);
+        let mut frame = |m: &mut Menu, keys: Vec<Key>, click: Option<usize>| {
+            let row = ui.access.iter().find(|a| click.is_some_and(|i| a.key.starts_with(&format!("menu:{i}:")))).map(|a| a.rect);
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.input.keys = keys;
+            (ui.input.cursor, ui.input.pressed) = (row.map(|r| Vec2::new(r.x + 4.0, r.y + 4.0)), row.is_some());
+            ui.menu(m, anchor, true, 120.0, &items)
+        };
+        (0..60).for_each(|_| _ = frame(&mut m, Vec::new(), None));
+        assert_eq!(frame(&mut m, vec![Key::Named(NamedKey::Enter)], None), None);
+        assert_eq!(frame(&mut m, Vec::new(), Some(1)), None);
+        assert_eq!(frame(&mut m, Vec::new(), Some(0)), Some(0));
     }
 
     #[test]

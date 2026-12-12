@@ -500,16 +500,15 @@ impl State {
         self.restart_idle();
     }
 
-    /// Once `claude auth status` names the plan, the model lists drop what it cannot use, and so does a default set to one of those.
+    /// Once `claude auth status` or Codex's token names the plan, the model lists lock what it cannot use, and a default set to one of those moves off it.
     fn follow_plan(&mut self) {
-        let plan = setup::lock(&self.shell.setup).plan.clone();
-        if !ui::bar::set_plan(plan.clone()) {
+        let (plan, codex) = { let s = setup::lock(&self.shell.setup); (s.plan.clone(), s.codex_plan.clone()) };
+        if !ui::bar::set_plan(plan, codex) {
             return;
         }
         let c = &mut self.shell.config;
-        ui::bar::set_models(c.model_choices());
-        if !config::plan_allows(plan.as_deref(), &c.model) {
-            if let Some((_, id)) = c.model_choices().into_iter().find(|m| config::plan_allows(plan.as_deref(), &m.1)) {
+        if ui::bar::locked(&c.model).is_some() {
+            if let Some((_, id)) = c.model_choices().into_iter().find(|m| ui::bar::locked(&m.1).is_none()) {
                 c.model = id;
                 c.save();
             }

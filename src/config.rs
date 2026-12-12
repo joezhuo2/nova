@@ -53,9 +53,27 @@ pub const HOTKEYS: [(&str, &str, &str); 41] = [
 
 pub const CLAUDE_MODELS: [(&str, &str); 4] = [("Fable 5.2", "claude-fable-5-2"), ("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Haiku 5.5", "claude-haiku-5-5")];
 
-/// Whether a Claude plan (`subscriptionType`) can pick `model`: Fable is not on Pro, and an unknown plan allows everything.
+/// Whether the plan of the model's own provider can pick `model`: Claude `subscriptionType` or Codex `chatgpt_plan_type`; an unknown plan allows everything.
 pub fn plan_allows(plan: Option<&str>, model: &str) -> bool {
-    !(plan == Some("pro") && model.starts_with("claude-fable"))
+    match (plan, model.strip_prefix("codex:")) {
+        (Some("free" | "go"), Some(slug)) => slug.starts_with("gpt-6-luna"),
+        (Some("pro"), None) => !model.starts_with("claude-fable"),
+        _ => true,
+    }
+}
+
+pub fn plan_name(plan: &str) -> String {
+    match plan {
+        "prolite" => "Pro".into(),
+        "promax" => "Pro Max".into(),
+        "edu" | "education" => "Edu".into(),
+        "ent26" | "hc" => "Enterprise".into(),
+        _ => {
+            let words = plan.replace('_', " ");
+            let mut c = words.chars();
+            c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+        }
+    }
 }
 
 pub const FRAME_RATES: [(&str, &str); 6] = [("15 fps", "15"), ("30 fps", "30"), ("60 fps", "60"), ("120 fps", "120"), ("240 fps", "240"), ("Adaptive", "adaptive")];
@@ -686,6 +704,15 @@ pub fn scratch_dir() -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plans_lock_the_models_they_lack_and_unknown_plans_lock_nothing() {
+        let cases = [(Some("pro"), "claude-fable-5-2", false), (Some("max"), "claude-fable-5-2", true), (Some("pro"), "claude-opus-5-5", true), (Some("free"), "codex:gpt-6.3-astra", false), (Some("go"), "codex:gpt-6-luna", true), (Some("pro"), "codex:gpt-6.3-astra", true), (None, "claude-fable-5-2", true)];
+        for (plan, model, want) in cases {
+            assert_eq!(plan_allows(plan, model), want, "{plan:?} {model}");
+        }
+        assert_eq!([plan_name("max"), plan_name("prolite"), plan_name("edu_plus")], ["Max", "Pro", "Edu plus"]);
+    }
 
     #[test]
     fn provider_models_join_the_list() {

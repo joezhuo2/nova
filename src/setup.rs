@@ -49,6 +49,7 @@ pub struct Setup {
     pub account: Option<String>,
     /// `subscriptionType` from `claude auth status`: pro, max, team…; None for API keys and the like.
     pub plan: Option<String>,
+    pub codex_plan: Option<String>,
     pub newest: Option<String>,
     pub job: Option<Job>,
     pub lines: Vec<String>,
@@ -134,7 +135,9 @@ pub fn detect(hub: &Hub, env: &[(String, String)]) {
     let (signed_in, account) = status.as_ref().map(account).unwrap_or_default();
     let plan = status.as_ref().filter(|s| s["loggedIn"] == true).and_then(|s| s["subscriptionType"].as_str()).filter(|p| p.len() <= 40 && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).map(str::to_lowercase);
     let newest = crate::update::curl(&["--max-time", "15", NEWEST]).and_then(|b| version(&String::from_utf8_lossy(&b)));
+    let codex_plan = std::env::home_dir().and_then(|h| crate::agents::acp::codex_plan(&h));
     let mut s = lock(hub);
+    s.codex_plan = codex_plan;
     (s.version, s.signed_in, s.account, s.plan, s.newest, s.checked, s.checking) = (have, signed_in, account, plan, newest.or(s.newest.take()), true, false);
 }
 

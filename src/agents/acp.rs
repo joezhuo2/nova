@@ -154,6 +154,34 @@ pub fn signed_in(p: &Provider, home: &Path) -> bool {
     }
 }
 
+fn unbase64(text: &str) -> Vec<u8> {
+    let digit = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'-' | b'+' => Some(62),
+        b'_' | b'/' => Some(63),
+        _ => None,
+    };
+    let (mut out, mut acc, mut bits) = (Vec::new(), 0u32, 0);
+    for d in text.bytes().map_while(digit) {
+        (acc, bits) = (acc << 6 | d as u32, bits + 6);
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    out
+}
+
+pub fn codex_plan(home: &Path) -> Option<String> {
+    let auth = std::fs::read_to_string(std::env::var_os("CODEX_HOME").map_or(home.join(".codex"), PathBuf::from).join("auth.json")).ok()?;
+    let token = serde_json::from_str::<Value>(&auth).ok()?["tokens"]["id_token"].as_str()?.to_string();
+    let claims: Value = serde_json::from_slice(&unbase64(token.split('.').nth(1)?)).ok()?;
+    let plan = claims["https://api.openai.com/auth"]["chatgpt_plan_type"].as_str()?;
+    (plan.len() <= 40 && plan.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| plan.to_lowercase())
+}
+
 pub fn kiro_usage(exe: &Path) -> Option<Value> {
     let dir = std::env::temp_dir();
     let mut child = hidden(Command::new(exe).args(["acp", "--agent-engine", "v2"]).env_remove("CLAUDE_CODE_SESSION_ID").current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).spawn().ok()?;
@@ -1005,6 +1033,19 @@ mod tests {
         assert_eq!((a.model.as_str(), a.status, a.context_tokens, a.context_window), ("codex:gpt-6-luna", crate::agents::Status::Waiting, 500, 2000));
         assert_eq!(a.messages.back().map(|m| m.text.as_str()), Some("done"));
         assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Bash", "echo pong")]);
+    }
+
+    #[test]
+    fn codex_plan_comes_from_the_id_token_claims() {
+        let home = std::env::temp_dir().join(format!("nova-codex-plan-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        let put = |token: &str| std::fs::write(home.join(".codex/auth.json"), format!(r#"{{"tokens": {{"id_token": "{token}"}}}}"#)).unwrap();
+        put("e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOiB7ImNoYXRncHRfcGxhbl90eXBlIjogInBsdXMifX0.sig");
+        let plus = codex_plan(&home);
+        put("e30.e30.sig");
+        let none = codex_plan(&home);
+        _ = std::fs::remove_dir_all(&home);
+        assert_eq!((plus.as_deref(), none), (Some("plus"), None));
     }
 
     #[test]

@@ -40,26 +40,30 @@ fn models() -> &'static Choices {
     *MODEL_LIST.read().unwrap()
 }
 
-static PLAN: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+static PLAN: std::sync::RwLock<(Option<String>, Option<String>)> = std::sync::RwLock::new((None, None));
 
-/// The signed-in Claude plan, which hides the models it cannot use; true when it changed.
-pub fn set_plan(plan: Option<String>) -> bool {
+/// The signed-in Claude and Codex plans, which lock the models they lack; true when either changed.
+pub fn set_plan(claude: Option<String>, codex: Option<String>) -> bool {
     let mut kept = PLAN.write().unwrap();
+    let plan = (claude, codex);
     *kept != plan && {
         *kept = plan;
         true
     }
 }
 
-/// `list` without the models the plan cannot use, unless that leaves none.
-fn for_plan(list: Vec<(String, String)>) -> Vec<(String, String)> {
-    let plan = PLAN.read().unwrap().clone();
-    let allowed: Vec<(String, String)> = list.iter().filter(|m| crate::config::plan_allows(plan.as_deref(), &m.1)).cloned().collect();
-    if allowed.is_empty() { list } else { allowed }
+/// Why the plan cannot use `model`, or None when it can or the plan is not known.
+pub fn locked(model: &str) -> Option<String> {
+    let kept = PLAN.read().unwrap();
+    let (plan, whose) = match crate::agents::acp::provider(model) {
+        None => (kept.0.as_deref()?, "Claude"),
+        Some((p, _)) if p.id == "codex" => (kept.1.as_deref()?, "ChatGPT"),
+        Some(_) => return None,
+    };
+    (!crate::config::plan_allows(Some(plan), model)).then(|| format!("Not on your {whose} {} plan", crate::config::plan_name(plan)))
 }
 
 pub fn set_models(list: Vec<(String, String)>) {
-    let list = for_plan(list);
     if list.iter().map(|m| (m.0.as_str(), m.1.as_str())).eq(models().iter().copied()) {
         return;
     }
@@ -2190,7 +2194,8 @@ impl Shell {
         for (what, hotkey) in [(Pick::Model, "model"), (Pick::Effort, "effort"), (Pick::Mode, "mode")] {
             if shortcut(ui, self.config.key(hotkey)) {
                 let (list, now) = (what.choices(), self.setting(what, target));
-                let next = list.iter().position(|c| c.1 == now).map_or(0, |i| (i + 1) % list.len());
+                let at = list.iter().position(|c| c.1 == now).map_or(list.len() - 1, |i| i);
+                let next = (1..=list.len()).map(|k| (at + k) % list.len()).find(|&i| what != Pick::Model || locked(list[i].1).is_none()).unwrap_or(at);
                 action = self.choose(what, list[next].1, target).or(action);
             }
         }
@@ -2271,7 +2276,8 @@ impl Shell {
                 other => {
                     let now = self.setting(other, target);
                     let now = now.trim_end_matches("[1m]");
-                    other.choices().iter().map(|c| format!("{}{}{}", c.0, if c.1 == "max" { format!(" {MAX_WARNING}") } else { String::new() }, if c.1 == now { format!(" {CHECK}") } else { String::new() })).collect()
+                    menu.locked = other.choices().iter().enumerate().filter(|(_, c)| other == Pick::Model && locked(c.1).is_some()).map(|(i, _)| i).collect();
+                    other.choices().iter().map(|c| format!("{}{}{}{}", c.0, if c.1 == "max" { format!(" {MAX_WARNING}") } else { String::new() }, if c.1 == now { format!(" {CHECK}") } else { String::new() }, locked(c.1).filter(|_| other == Pick::Model).map_or(String::new(), |why| format!("\t{why}")))).collect()
                 }
             };
             let size = ui.px(13.0);
@@ -8142,6 +8148,14 @@ mod tests {
         assert_eq!(shell.top().tab, inspect::TABS.len() - 1, "previous tab wraps round");
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Tab".into())], &store, true);
         assert_eq!(shell.top().tab, 0, "next tab wraps round");
+    }
+
+    #[test]
+    fn a_codex_plan_locks_only_the_codex_models_it_lacks() {
+        set_plan(None, Some("free".into()));
+        let found = ["codex:gpt-6.3-astra", "codex:gpt-6-luna", "claude-fable-5-2", "kiro:auto"].map(locked);
+        set_plan(None, None);
+        assert_eq!(found, [Some("Not on your ChatGPT Free plan".to_string()), None, None, None]);
     }
 
     #[test]
