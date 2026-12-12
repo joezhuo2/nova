@@ -359,6 +359,7 @@ pub enum Action {
     Close,
     Dirs(String, Vec<PathBuf>),
     Open(String),
+    Interrupted(bool),
 }
 
 pub struct View<'a> {
@@ -380,6 +381,7 @@ pub struct Shell {
     pub want: Option<PathBuf>,
     pub notice: Option<String>,
     pub notice_ok: bool,
+    pub resume_offer: Option<String>,
     pub handoff: Option<String>,
     pub dictation: Option<(usize, crate::voice::Dictation)>,
     notice_at: (String, f32),
@@ -1180,6 +1182,7 @@ impl Shell {
             latest_commands: Vec::new(),
             notice: None,
             notice_ok: false,
+            resume_offer: None,
             handoff: None,
             dictation: None,
             notice_at: (String::new(), 0.0),
@@ -4499,6 +4502,29 @@ impl Shell {
                 }
             }
         }
+        if let Some(offer) = self.resume_offer.clone() {
+            let row = (size * LINE).round();
+            let buttons = [("Resume", "resume-chats", "Enter"), ("Dismiss", "dismiss-resume", "Esc")];
+            let widths = buttons.map(|b| ui.measure(b.0, size, Font::Label) + ui.px(16.0));
+            let w = ui.measure(&offer, size, Font::Text);
+            let at = Rect::new(((ui.size.x - w - widths.iter().sum::<f32>() - ui.px(4.0)) * 0.5).round(), bar.y - ui.px(28.0) - if self.notice.is_some() { row + ui.px(10.0) } else { 0.0 }, w, row);
+            ui.text(&offer, Vec2::new(at.x, at.y), size, TEXT, Font::Text, None);
+            ui.describe("resume-offer", Role::Alert, offer.clone(), at);
+            let mut x = at.x + w + ui.px(4.0);
+            for ((label, key, keys), bw) in buttons.into_iter().zip(widths) {
+                let r = Rect::new(x, at.y - ui.px(2.0), bw, at.h + ui.px(4.0));
+                ui.hits.push(r);
+                let clicked = ui.button(r);
+                ui.text_in(label, Rect { x: r.x + ui.px(8.0), ..r }, size, if key == "resume-chats" { super::YOU } else { DIM }, Font::Label, None);
+                let tip = if key == "resume-chats" { format!("Start the interrupted chats again where they were ({keys})") } else { format!("Leave them stopped ({keys})") };
+                ui.describe(key, Role::Button, format!("{label}: {tip}"), r);
+                ui.hint(r, &tip);
+                if clicked {
+                    action = Some(Action::Interrupted(key == "resume-chats"));
+                }
+                x += bw;
+            }
+        }
         let list = Rect::new(bar.x + gap, bar.y + gap, gear_w, h - gap * 2.0);
         if ui.button(list) {
             self.sessions.toggle(ui);
@@ -5199,7 +5225,7 @@ impl Shell {
                 let again = a.messages.iter().rev().find(|m| m.user && !m.thinking).map(|m| m.text.clone());
                 let mut right = x + inner_w;
                 let said = a.error.clone().unwrap_or_else(|| "The last turn ended with an error".into()).split_whitespace().collect::<Vec<_>>().join(" ");
-                for (label, key, tip) in [("Show log", "error-log", "Shows this chat's transcript file in Explorer"), ("Retry last message", "error-retry", "Sends your last message again")] {
+                for (label, key, tip) in [("Show log", "error-log", "Opens Nova's error log at this chat's error, or shows its transcript when the log has none"), ("Retry last message", "error-retry", "Sends your last message again")] {
                     if key == "error-retry" && again.is_none() {
                         continue;
                     }
@@ -5212,6 +5238,10 @@ impl Shell {
                     if ui.clicked(r) {
                         if key == "error-retry" {
                             action = again.clone().map(|t| Action::Send(a.id.clone(), t));
+                        } else if let Some((path, line)) = crate::crash::find(&a.id).filter(|_| self.repos.demo.is_none()) {
+                            if let editor::Event::Notice(ok, said) = editor::open_at(&format!("{}:{line}", path.display())) {
+                                (self.notice_ok, self.notice) = (ok, Some(said));
+                            }
                         } else if let Some(path) = self.transcript_paths.get(&a.id, Duration::MAX, || None).flatten() {
                             _ = crate::platform::reveal(&path);
                         } else {
@@ -9132,6 +9162,23 @@ mod tests {
         say(&mut store, 40);
         (0..90).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         assert!(short < shell.top().rect.h, "{short} then {}", shell.top().rect.h);
+    }
+
+    #[test]
+    fn the_resume_offer_answers_resume_or_dismiss() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.resume_offer = Some("Nova closed unexpectedly while 2 chats were running".into());
+        frame(&mut ui, &mut shell, Vec::new());
+        assert!(ui.access.iter().any(|a| a.key == "resume-offer" && a.role == Role::Alert));
+        for (key, resume) in [("dismiss-resume", false), ("resume-chats", true)] {
+            let r = ui.access.iter().find(|a| a.key == key).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            let did = frame(&mut ui, &mut shell, Vec::new());
+            assert!(matches!(did, Some(Action::Interrupted(r)) if r == resume), "{key}");
+            (ui.input.cursor, ui.input.pressed) = (None, false);
+            frame(&mut ui, &mut shell, Vec::new());
+        }
     }
 
     #[test]

@@ -90,6 +90,7 @@ Frame order: `main.rs` `fn frame` runs `scene.update`, `ui.begin`, `shell.build`
 | Needs you pill (bell and count, right of More; hidden at 0 or when no room) | Agents waiting on a permission, question or plan; hover lists them, click or Alt+U cycles | `ui/bar.rs` | `fn needing`, `fn next_needing`, `fn bar` |
 | Update and sign-in buttons | Extra icons at the bar's right end | `ui/bar.rs` | `fn bar` |
 | Undo / notice pill | Short message with Undo | `ui/bar.rs` | `fn bar` (`self.notice`, `self.undo`) |
+| Resume interrupted chats prompt (above the notice pill, after a crash) | Resume (Enter) and Dismiss (Esc); chats running at the crash start again in place | `ui/bar.rs`, `main.rs`, `crash.rs` | `fn bar` (`self.resume_offer`), `Action::Interrupted`; `fn resume_interrupted`, `fn note_running`; `crash::begin` |
 | Keyboard stops across the bar | Focus ring, arrow keys | `ui/bar.rs` | `fn bar_keys`, `BAR_STOPS` |
 | Colour dots in model rows | Per-model colour picker | `ui/bar.rs` | `fn color_picker`, `fn color_rows`, `fn set_strand_color` |
 
@@ -141,7 +142,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Dictation | Mic button and text | `ui/bar.rs`, `voice.rs` | `fn dictate` |
 | In-chat find (Ctrl+F) | Search box over messages | `ui/bar.rs` | `fn find_chat`, `fn finds` |
 | Stats row | Context bar, tokens, time, PR and CI; in the header instead when the window is under 520 logical px tall | `ui/inspect.rs` | `fn stats`, `fn ci_label`, `fn context_color` |
-| Error strip (failed chat) | Cause, Retry last message, Show log, in the permission row's slot | `ui/bar.rs` | `fn panel` (the `failed` closure) |
+| Error strip (failed chat) | Cause, Retry last message, Show log (opens the error log at the chat's entry, else reveals the transcript), in the permission row's slot | `ui/bar.rs`, `crash.rs` | `fn panel` (the `failed` closure), `crash::find` |
 | Collapsed-chat step line | Todo or last tool call | `ui/bar.rs` | `fn current_step`, `fn step` |
 | Chat's "..." menu | Handoff, cloud, PR, Chrome, rewind entries | `ui/bar.rs` | `fn card_menu`, `fn hand_off`, `fn pr_do` |
 | Git / PR menu | Commit, push, PR, review | `ui/bar.rs` | `fn git_menu` |
@@ -315,3 +316,4 @@ Nova has no separate help window. Help-like surfaces are cards in 4c: Doctor, Re
 | Frame pacing and adaptive rate | `main.rs` | `fn frame`, `AMBIENT_FRAME`, `ANIMATED_FRAME` |
 | Tray, single instance, taskbar flash | `platform/windows.rs` | see `platform.rs` for the cross-OS entry points |
 | Config and defaults | `config.rs` | `struct Config` |
+| Error log (`logs` under the config dir, one file a day, last 7 kept), panic hook, running-chats file and unclean-exit marker | `crash.rs` | `fn hook`, `fn log`, `fn chat_failed`, `fn begin`, `fn record`, `fn end` |

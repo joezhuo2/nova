@@ -257,7 +257,7 @@ pub struct Summary {
     pub tokens: Tokens,
 }
 
-fn civil(day: i64) -> (i64, usize, i64) {
+pub fn civil(day: i64) -> (i64, usize, i64) {
     let z = day + 719_468;
     let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;

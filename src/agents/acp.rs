@@ -802,7 +802,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
 
 pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), resume: Option<&str>, mcp: Value, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
     let exe = find(p.cmd).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} is not installed", p.cmd)))?;
-    let mut child = hidden(Command::new(exe).args(p.args).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).spawn()?;
+    let mut child = hidden(Command::new(exe).args(p.args).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).spawn()?;
     let (out, stdout) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
     let (tx, rx) = channel();
     let from_agent = tx.clone();

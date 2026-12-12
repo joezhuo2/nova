@@ -4,6 +4,7 @@ mod accounts;
 mod agents;
 mod calls;
 mod config;
+mod crash;
 mod dispatch;
 mod platform;
 mod remote;
@@ -285,6 +286,10 @@ struct State {
     calls: Option<calls::Server>,
     called: HashMap<String, String>,
     waits: Vec<(String, calls::Reply)>,
+    tracked: bool,
+    running: Vec<crash::Chat>,
+    interrupted: Vec<crash::Chat>,
+    resuming: Option<(Vec<crash::Chat>, Instant)>,
 }
 
 struct App {
@@ -638,11 +643,13 @@ impl State {
                 Some((id, uuid))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && launch.model.as_deref().and_then(agents::acp::provider).is_none() => {
+                crash::log(&format!("Could not start claude in {}: {e}", launch.folder.display()));
                 self.shell.open_setup(&mut self.ui);
                 (self.shell.notice_ok, self.shell.notice) = (false, Some("Claude Code is not installed: install it in the Setup card".into()));
                 None
             }
             Err(e) => {
+                crash::log(&format!("Could not start {} in {}: {e}", launch.model.as_deref().unwrap_or("claude"), launch.folder.display()));
                 self.shell.notice = Some(format!("Could not start the agent: {e}"));
                 None
             }
@@ -690,6 +697,7 @@ impl State {
             }
         }
         self.pilot();
+        self.resume_interrupted();
         self.store.expire(SystemTime::now());
         let store = &self.store;
         self.drivers.retain(|d| store.get(&d.id).is_some());
@@ -699,6 +707,7 @@ impl State {
         if !self.shell.config.calls && self.calls.as_ref().is_some_and(calls::Server::idle) {
             self.calls = None;
         }
+        self.note_running();
         self.scene.sync(&self.store);
         if let Some((chat, since, note)) = self.toast_open.take() {
             self.open_chat(chat, since, note);
@@ -990,9 +999,15 @@ impl State {
                 Ok(()) => {
                     self.tray = None;
                     self.shell.save_drafts(&self.ui);
+                    if self.tracked {
+                        crash::end(true);
+                    }
                     std::process::exit(0)
                 }
-                Err(e) => self.shell.notice = Some(format!("Could not start the update: {e}")),
+                Err(e) => {
+                    crash::log(&format!("Could not start the update installer: {e}"));
+                    self.shell.notice = Some(format!("Could not start the update: {e}"));
+                }
             },
             TrayEvent::Downloaded(true) | TrayEvent::FrameRate | TrayEvent::QuietHours => {}
             TrayEvent::Downloaded(false) => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
@@ -1500,7 +1515,9 @@ impl State {
                     self.shell.handoff = None;
                     (self.shell.notice_ok, self.shell.notice) = (false, Some("The chat ended before its handoff summary, so no new chat was started".into()));
                 }
+                let was = self.store.get(&id).map(|a| a.status);
                 self.store.apply(&id, AgentEvent::Exited);
+                self.log_failure(&id, was);
                 self.drivers.retain(|d| d.id != id);
                 if let Some(k) = self.restarts.iter().position(|r| *r == id) {
                     self.restarts.swap_remove(k);
@@ -1560,7 +1577,9 @@ impl State {
                 }
             }
             let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
+            let was = self.store.get(&id).map(|a| a.status);
             self.store.apply_live(&id, &line);
+            self.log_failure(&id, was);
             if let Some(why) = agents::parse::refusal(&line) {
                 (self.shell.notice_ok, self.shell.notice) = (false, Some(why));
             }
@@ -1638,9 +1657,76 @@ impl State {
         if self.store.limits != limits && !self.demo {
             self.save_limits();
         }
+        self.note_running();
         self.scene.sync(&self.store);
         self.alert();
         self.window.request_redraw();
+    }
+
+    fn log_failure(&self, id: &str, was: Option<Status>) {
+        let Some(a) = self.store.get(id).filter(|a| !self.demo && a.status == Status::Error && was.is_some_and(|w| w != Status::Error)) else { return };
+        let stderr = self.drivers.iter().find(|d| d.id == id).map(Driver::stderr).unwrap_or_default();
+        crash::chat_failed(id, &a.title, &a.folder, a.error.as_deref(), &stderr);
+    }
+
+    fn note_running(&mut self) {
+        if !self.tracked {
+            return;
+        }
+        let store = &self.store;
+        let running: Vec<crash::Chat> = self.drivers.iter().filter_map(|d| store.get(&d.id)).filter(|a| a.parent.is_none() && a.busy()).map(|a| crash::Chat {
+            id: a.id.clone(),
+            session: agents::acp::session(&a.id).unwrap_or_else(|| a.id.clone()),
+            model: a.model.clone(),
+            effort: a.effort.clone(),
+            mode: a.mode.clone(),
+            folder: a.folder.clone(),
+            title: a.title.clone(),
+        }).collect();
+        if running != self.running {
+            crash::record(&running);
+            self.running = running;
+        }
+    }
+
+    fn resume_interrupted(&mut self) {
+        let Some((chats, since)) = self.resuming.take() else { return };
+        let (mut left, mut resumed) = (Vec::new(), 0);
+        for c in chats {
+            let claude = agents::acp::provider(&c.model).is_none();
+            if claude && self.store.get(&c.id).is_none() && since.elapsed() < OPEN_WAIT {
+                self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, &c.id));
+                left.push(c);
+                continue;
+            }
+            if self.drivers.iter().any(|d| d.id == c.id) {
+                continue;
+            }
+            if self.store.get(&c.id).is_none() {
+                self.store.apply(&c.id, AgentEvent::Init { source: Source::External, folder: c.folder.clone(), model: c.model.clone(), mode: c.mode.clone() });
+                if let Some(e) = c.effort.clone() {
+                    self.store.apply(&c.id, AgentEvent::Effort(e));
+                }
+                self.store.apply(&c.id, AgentEvent::Title(c.title.clone()));
+            }
+            if !claude {
+                agents::acp::remember(&c.id, &c.session);
+            }
+            if let Some(a) = self.store.agents.iter_mut().find(|a| a.id == c.id && a.ended.is_none()) {
+                (a.status, a.ended) = (Status::Done, Some(SystemTime::now()));
+            }
+            let text = "**Nova closed while this chat was working.** The session is running again: send a message to carry on.".to_string();
+            self.store.apply(&c.id, AgentEvent::Text(Message { user: false, text, thinking: false, id: None, ..Default::default() }));
+            let before = self.drivers.len();
+            self.resume(&c.id, "");
+            resumed += usize::from(self.drivers.len() > before);
+        }
+        if !left.is_empty() {
+            self.resuming = Some((left, since));
+        }
+        if resumed > 0 {
+            (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Resumed {resumed} chat{}", if resumed == 1 { "" } else { "s" })));
+        }
     }
 
     fn act(&mut self, action: Option<Action>) {
@@ -1719,6 +1805,14 @@ impl State {
             Some(Action::Close) => self.hide(),
             Some(Action::Dirs(id, dirs)) => self.set_dirs(&id, dirs),
             Some(Action::Open(id)) => self.open_chat(id, Instant::now(), None),
+            Some(Action::Interrupted(resume)) => {
+                self.shell.resume_offer = None;
+                let chats = std::mem::take(&mut self.interrupted);
+                if resume {
+                    self.resuming = Some((chats, Instant::now()));
+                    self.resume_interrupted();
+                }
+            }
             None => {}
         }
     }
@@ -2255,6 +2349,8 @@ impl State {
                 self.shell.open_prompt(&mut self.ui, "");
                 self.ui.input.keys.push(Key::Shortcut(c));
             }
+            Key::Named(NamedKey::Enter) if self.selected.is_none() && self.shell.resume_offer.is_some() => self.act(Some(Action::Interrupted(true))),
+            Key::Named(NamedKey::Escape) if self.shell.resume_offer.is_some() => self.act(Some(Action::Interrupted(false))),
             Key::Named(NamedKey::Enter) => match self.selected.clone() {
                 Some(id) => self.open_strand(id),
                 None => self.shell.open_prompt(&mut self.ui, ""),
@@ -2534,12 +2630,27 @@ impl ApplicationHandler<UserEvent> for App {
             calls: None,
             called: HashMap::new(),
             waits: Vec::new(),
+            tracked: !self.args.demo && Args::plain(),
+            running: Vec::new(),
+            interrupted: Vec::new(),
+            resuming: None,
         });
         if let Some(s) = &mut self.state {
             if Args::plain() {
                 platform::login_starts_hidden();
                 if s.shell.config.auto_update {
                     update::check(false);
+                }
+            }
+            if s.tracked {
+                match crash::begin() {
+                    (crash::Last::Crash, chats) if !chats.is_empty() => {
+                        let n = chats.len();
+                        s.shell.resume_offer = Some(format!("Nova closed unexpectedly while {n} chat{} running", if n == 1 { " was" } else { "s were" }));
+                        s.interrupted = chats;
+                    }
+                    (crash::Last::Update, chats) if !chats.is_empty() => s.resuming = Some((chats, Instant::now())),
+                    _ => {}
                 }
             }
             s.refresh_cli();
@@ -2688,6 +2799,7 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 fn main() {
+    crash::hook();
     if let Some(code) = remote::askpass_client() {
         std::process::exit(code);
     }
@@ -2714,6 +2826,9 @@ fn main() {
     el.run_app(&mut app).expect("event loop failed");
     if let Some(s) = &mut app.state {
         s.shell.save_drafts(&s.ui);
+        if s.tracked {
+            crash::end(false);
+        }
     }
 }
 

@@ -1,11 +1,17 @@
 use super::Permission;
 use super::acp::{self, Msg};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::Sender;
+use std::process::{Child, ChildStderr, Command, Stdio};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+
+const TAIL: usize = 20;
+
+type Tail = Arc<Mutex<VecDeque<String>>>;
 
 pub struct Launch {
     pub folder: PathBuf,
@@ -24,6 +30,7 @@ pub struct Driver {
     stdin: Option<Sender<String>>,
     acp: Option<Sender<Msg>>,
     requests: u32,
+    stderr: Tail,
 }
 
 pub fn uuid() -> String {
@@ -37,6 +44,27 @@ pub fn uuid() -> String {
         0x8000 | ((b >> 48) & 0x3fff),
         b & 0xffff_ffff_ffff
     )
+}
+
+fn keep_tail(err: Option<ChildStderr>, far: Option<PathBuf>) -> (Tail, Receiver<()>) {
+    let (tail, (ended, quiet)) = (Tail::default(), std::sync::mpsc::channel());
+    if let Some(err) = err {
+        let kept = tail.clone();
+        std::thread::spawn(move || {
+            let _ended = ended;
+            for line in BufReader::new(err).lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()) {
+                if let Some(folder) = &far {
+                    crate::remote::refused(folder, &line);
+                }
+                let mut t = kept.lock().unwrap_or_else(|e| e.into_inner());
+                if t.len() == TAIL {
+                    t.pop_front();
+                }
+                t.push_back(line.chars().take(300).collect());
+            }
+        });
+    }
+    (tail, quiet)
 }
 
 fn hidden(cmd: &mut Command) -> &mut Command {
@@ -103,8 +131,9 @@ impl Driver {
             let mode = launch.mode.as_deref().unwrap_or_default();
             let thoughts = launch.args.iter().any(|a| a == "--thinking-display");
             let mcp = crate::calls::acp_servers(&launch.args);
-            let (child, acp) = acp::spawn(p, &id, &launch.folder, (model, mode, thoughts), launch.resume.as_deref(), mcp, on_line)?;
-            return Ok(Driver { id, child, stdin: None, acp: Some(acp), requests: 0 });
+            let (mut child, acp) = acp::spawn(p, &id, &launch.folder, (model, mode, thoughts), launch.resume.as_deref(), mcp, on_line)?;
+            let (stderr, _) = keep_tail(child.stderr.take(), None);
+            return Ok(Driver { id, child, stdin: None, acp: Some(acp), requests: 0, stderr });
         }
         let mut argv: Vec<&str> = vec!["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--include-partial-messages"];
         argv.extend(["--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
@@ -127,38 +156,33 @@ impl Driver {
         let env: Vec<(String, String)> = std::iter::once(("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING".to_string(), "1".to_string())).chain(launch.env.iter().cloned()).collect();
         let far = crate::remote::split(&launch.folder).is_some();
         let mut cmd = crate::remote::command(&launch.folder, &argv, &env);
-        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(if far { Stdio::piped() } else { Stdio::inherit() }).spawn()?;
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let stdout = child.stdout.take().expect("piped stdout");
         let mut pipe = child.stdin.take().expect("piped stdin");
         let (stdin, lines) = std::sync::mpsc::channel::<String>();
         std::thread::spawn(move || lines.iter().try_for_each(|line| pipe.write_all(line.as_bytes()).and_then(|()| pipe.flush())));
-        let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-        if let Some(err) = child.stderr.take() {
-            let (said, folder) = (said.clone(), launch.folder.clone());
-            std::thread::spawn(move || {
-                for line in BufReader::new(err).lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()) {
-                    crate::remote::refused(&folder, &line);
-                    *said.lock().unwrap_or_else(|e| e.into_inner()) = line.chars().take(300).collect();
-                }
-            });
-        }
-        let reader_id = id.clone();
+        let (stderr, quiet) = keep_tail(child.stderr.take(), far.then(|| launch.folder.clone()));
+        let (said, reader_id) = (stderr.clone(), id.clone());
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Ok(value) = serde_json::from_str(&line) {
                     on_line(&reader_id, Some(value));
                 }
             }
+            _ = quiet.recv_timeout(std::time::Duration::from_millis(200));
             if far {
-                std::thread::sleep(std::time::Duration::from_millis(200));
-                let last = said.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let last = said.lock().unwrap_or_else(|e| e.into_inner()).back().cloned().unwrap_or_default();
                 on_line(&reader_id, Some(json!({"type": "nova_remote_lost", "said": last})));
             }
             on_line(&reader_id, None);
         });
-        let mut driver = Driver { id, child, stdin: Some(stdin), acp: None, requests: 0 };
+        let mut driver = Driver { id, child, stdin: Some(stdin), acp: None, requests: 0, stderr };
         driver.control(json!({"subtype": "initialize"}))?;
         Ok(driver)
+    }
+
+    pub fn stderr(&self) -> Vec<String> {
+        self.stderr.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
     }
 
     fn send(&mut self, line: Value) -> io::Result<()> {

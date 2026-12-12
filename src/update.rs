@@ -89,6 +89,9 @@ pub fn check(manual: bool) {
     std::thread::spawn(move || {
         let release = curl(&["-H", "Accept: application/vnd.github+json", "-H", "User-Agent: nova", LATEST]);
         let found = release.as_ref().and_then(|r| newer(&String::from_utf8_lossy(r), env!("CARGO_PKG_VERSION")));
+        if release.is_none() {
+            crate::crash::log(&format!("Update check failed: could not read {LATEST}"));
+        }
         set(found.unwrap_or(State::Current));
         platform::send(TrayEvent::Checked { manual, ok: release.is_some() });
     });
@@ -103,6 +106,9 @@ pub fn download() {
     set(State::Downloading(version.clone()));
     std::thread::spawn(move || {
         let ok = curl(&["-o", &installer().to_string_lossy(), &url]).is_some();
+        if !ok {
+            crate::crash::log(&format!("Update download failed: could not save {url} to {}", installer().display()));
+        }
         set(State::Found { version, url });
         platform::send(TrayEvent::Downloaded(ok));
     });
