@@ -1,4 +1,5 @@
-use crate::agents::{Agent, Store};
+use crate::agents::{Agent, Store, Window};
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 
 #[cfg_attr(any(test, unix), allow(dead_code))]
@@ -164,6 +165,65 @@ pub fn for_agent(store: &Store, a: &Agent, kind: Alert, chat: &str, running: boo
 
 pub fn note(title: &str, text: &str) -> Toast {
     Toast { tag: "note", group: "nova".into(), lines: vec![title.into(), text.into()], launch: uri(&Act::Show), answer: None, install: false }
+}
+
+pub const USAGE_STEPS: [u8; 3] = [60, 75, 90];
+const NEW_WINDOW: u64 = 3600;
+
+#[derive(Default)]
+pub struct UsageWatch(HashMap<String, (u64, u8)>);
+
+impl UsageWatch {
+    pub fn new(store: &Store) -> Self {
+        let mut w = Self::default();
+        w.alerts(store, 0);
+        w
+    }
+
+    pub fn alerts(&mut self, store: &Store, now: u64) -> Vec<Toast> {
+        usage_windows(store).into_iter().filter_map(|(provider, label, w)| self.crossed(&format!("{provider}:{label}"), w).map(|pct| usage(provider, &label, pct, w.resets_at, now))).collect()
+    }
+
+    pub fn crossed(&mut self, key: &str, w: Window) -> Option<u8> {
+        let pct = (w.used * 100.0).round();
+        let reached = USAGE_STEPS.into_iter().filter(|&s| pct >= f64::from(s)).last().unwrap_or(0);
+        let Some((resets, level)) = self.0.get_mut(key) else {
+            self.0.insert(key.into(), (w.resets_at, reached));
+            return None;
+        };
+        if *resets != 0 && w.resets_at > *resets + NEW_WINDOW {
+            *level = 0;
+        }
+        if w.resets_at != 0 {
+            *resets = w.resets_at;
+        }
+        *level = (*level).min(reached);
+        (reached > *level).then(|| {
+            *level = reached;
+            reached
+        })
+    }
+}
+
+pub fn usage_windows(store: &Store) -> Vec<(&'static str, String, Window)> {
+    let claude = store.usage.into_iter().flat_map(|u| [("5h", Some(u.five_hour)), ("7d", Some(u.seven_day)), ("Fable", u.fable)]).filter_map(|(l, w)| Some(("Claude", l.to_string(), w?)));
+    let name = |id: &str| crate::agents::acp::PROVIDERS.iter().find(|p| p.id == id).map(|p| p.name);
+    let others = store.limits.iter().filter_map(|(id, l)| Some((name(id)?, l))).flat_map(|(n, l)| l.iter().map(move |(label, w)| (n, label.clone(), *w)));
+    claude.chain(others).collect()
+}
+
+pub fn usage(provider: &str, label: &str, pct: u8, resets_at: u64, now: u64) -> Toast {
+    let window = match label {
+        "5h" => "5-hour limit".to_string(),
+        "7d" => "Weekly limit".into(),
+        "Limit" => "Usage limit".into(),
+        l => format!("{l} limit"),
+    };
+    let text = match resets_at.checked_sub(now).filter(|_| resets_at != 0) {
+        Some(left) => format!("{window}, resets in {}", crate::ui::bar::remaining(left)),
+        None => window,
+    };
+    Toast { tag: "usage", group: format!("usage-{provider}-{label}").replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "_"), lines: vec![format!("{provider} usage at {pct}%"), text], launch: uri(&Act::Show), answer: None, install: false }
 }
 
 // "22-7" or "22:30-07:00" as minutes of the day
@@ -455,6 +515,43 @@ mod tests {
         let t = for_agent(&store, store.get("a").unwrap(), Alert::Failed, "a", true, 0);
         assert_eq!(t.lines[1], "Stopped with an error");
         assert!(t.lines[2].starts_with("API error: xxx") && t.lines[2].chars().count() == 180 && t.lines[2].ends_with('…'));
+    }
+
+    #[test]
+    fn usage_alerts_fire_once_per_step_and_rearm_when_the_window_resets() {
+        let mut w = UsageWatch::default();
+        let at = |used: f64, resets_at: u64| Window { used, resets_at };
+        assert_eq!(w.crossed("c:5h", at(0.7, 18_000)), None, "the first reading is where Nova starts from");
+        assert_eq!(w.crossed("c:5h", at(0.74, 18_000)), None);
+        assert_eq!(w.crossed("c:5h", at(0.749, 18_010)), Some(75), "75% as shown, and a small move of the reset time keeps the window");
+        assert_eq!(w.crossed("c:5h", at(0.8, 18_000)), None, "once per step");
+        assert_eq!(w.crossed("c:5h", at(0.97, 18_000)), Some(90));
+        assert_eq!(w.crossed("c:5h", at(1.0, 18_000)), None);
+        assert_eq!(w.crossed("c:5h", at(0.95, 36_000)), Some(90), "a new window arms every step again");
+        assert_eq!(w.crossed("c:5h", at(0.02, 36_000)), None);
+        assert_eq!(w.crossed("c:5h", at(0.61, 36_000)), Some(60), "usage that fell back under a step arms it again");
+        assert_eq!(w.crossed("c:7d", at(0.95, 0)), None, "each window keeps its own steps");
+        assert_eq!(w.crossed("c:7d", at(0.2, 0)), None);
+        assert_eq!(w.crossed("c:7d", at(0.92, 0)), Some(90), "jumping past several steps says the highest once");
+        assert_eq!(w.crossed("c:7d", at(0.99, 0)), None);
+    }
+
+    #[test]
+    fn usage_alerts_cover_every_window_and_say_where_and_when_it_resets() {
+        let mut store = Store { usage: Some(crate::agents::Usage { five_hour: Window { used: 0.1, resets_at: 9_000 }, seven_day: Window { used: 0.1, resets_at: 0 }, fable: None, credits: None }), ..Store::default() };
+        store.limits.insert("codex".into(), vec![("7d".into(), Window { used: 0.5, resets_at: 0 })]);
+        let mut w = UsageWatch::new(&store);
+        assert!(w.alerts(&store, 0).is_empty());
+        let u = store.usage.as_mut().unwrap();
+        (u.five_hour.used, u.fable) = (0.62, Some(Window { used: 0.1, resets_at: 0 }));
+        store.limits.insert("codex".into(), vec![("7d".into(), Window { used: 0.76, resets_at: 0 }), ("Limit".into(), Window { used: 0.9, resets_at: 0 })]);
+        store.limits.insert("kiro".into(), vec![("Credits".into(), Window { used: 0.91, resets_at: 0 })]);
+        let said: Vec<Vec<String>> = w.alerts(&store, 1_800).into_iter().map(|t| t.lines).collect();
+        assert_eq!(said, [vec!["Claude usage at 60%", "5-hour limit, resets in 2h00m"], vec!["Codex usage at 75%", "Weekly limit"]]);
+        store.usage.as_mut().unwrap().fable = Some(Window { used: 0.6, resets_at: 0 });
+        let t = w.alerts(&store, 0).remove(0);
+        assert_eq!((t.tag, t.group.as_str(), t.lines[1].as_str()), ("usage", "usage-Claude-Fable", "Fable limit"));
+        assert_eq!(usage("Kiro", "Credits", 90, 100, 200).lines, ["Kiro usage at 90%", "Credits limit"]);
     }
 
     #[test]

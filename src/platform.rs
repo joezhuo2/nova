@@ -30,6 +30,7 @@ pub enum TrayEvent {
     CursorTrail,
     UsageNumbers,
     UsageLetters,
+    UsageAlerts,
     VimKeys,
     KeepAwake,
     #[cfg_attr(unix, allow(dead_code))]

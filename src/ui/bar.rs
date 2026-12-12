@@ -126,13 +126,14 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 16] = [
+const TOGGLES: [(&str, TrayEvent); 17] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
     ("Alert sound", TrayEvent::AlertSound),
     ("Hold notifications while an app is full screen", TrayEvent::QuietFullscreen),
     ("Quiet hours", TrayEvent::QuietHours),
+    ("Usage alerts at 60%, 75% and 90%", TrayEvent::UsageAlerts),
     ("Hover tooltips", TrayEvent::HoverTips),
     ("Empty scene hint", TrayEvent::EmptyHint),
     ("Cursor trail", TrayEvent::CursorTrail),
@@ -146,12 +147,13 @@ const TOGGLES: [(&str, TrayEvent); 16] = [
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 13] = [
+const TOGGLES: [(&str, TrayEvent); 14] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
     ("Alert sound", TrayEvent::AlertSound),
     ("Quiet hours", TrayEvent::QuietHours),
+    ("Usage alerts at 60%, 75% and 90%", TrayEvent::UsageAlerts),
     ("Hover tooltips", TrayEvent::HoverTips),
     ("Empty scene hint", TrayEvent::EmptyHint),
     ("Cursor trail", TrayEvent::CursorTrail),
@@ -5920,6 +5922,7 @@ impl Shell {
             TrayEvent::CursorTrail => c.cursor_trail,
             TrayEvent::UsageNumbers => c.usage_numbers,
             TrayEvent::UsageLetters => c.usage_letters,
+            TrayEvent::UsageAlerts => c.usage_alerts,
             TrayEvent::AutoUpdate => c.auto_update,
             TrayEvent::InstallUpdates => c.install_updates,
             TrayEvent::VimKeys => c.vim,

@@ -254,6 +254,7 @@ struct State {
     toasted: HashSet<String>,
     awake: bool,
     held: Vec<toast::Toast>,
+    usage_seen: toast::UsageWatch,
     quiet_at: Instant,
     toast_open: Option<(String, Instant, Option<&'static str>)>,
     normal: Option<[i32; 4]>,
@@ -684,6 +685,7 @@ impl State {
             self.kiro.poll(&mut self.store, self.shell.config.providers.iter().any(|p| p == "kiro"));
             if self.store.limits != limits {
                 self.save_limits();
+                self.usage_alerts();
             }
         }
         self.list_remotes();
@@ -814,6 +816,22 @@ impl State {
     }
 
     // shows the notification now, or holds it for the digest while quiet; true when it was shown
+    fn usage_alerts(&mut self) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let alerts = self.usage_seen.alerts(&self.store, now);
+        if alerts.is_empty() || !self.shell.config.usage_alerts || self.demo {
+            return;
+        }
+        if self.focused && !self.hidden {
+            let said: Vec<String> = alerts.iter().map(|t| t.lines.join(": ")).collect();
+            (self.shell.notice_ok, self.shell.notice) = (false, Some(said.join("; ")));
+            return;
+        }
+        for t in alerts {
+            self.notify(t);
+        }
+    }
+
     fn notify(&mut self, t: toast::Toast) -> bool {
         if self.quiet() {
             self.held.retain(|h| h.tag != t.tag || h.group != t.group);
@@ -1019,7 +1037,7 @@ impl State {
             }
             TrayEvent::FrameRate | TrayEvent::QuietHours => {}
             TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
@@ -1033,6 +1051,7 @@ impl State {
                     TrayEvent::CursorTrail => c.cursor_trail ^= true,
                     TrayEvent::UsageNumbers => c.usage_numbers ^= true,
                     TrayEvent::UsageLetters => c.usage_letters ^= true,
+                    TrayEvent::UsageAlerts => c.usage_alerts ^= true,
                     TrayEvent::Notifications => (c.alert_permission, c.alert_finished) = [!(c.alert_permission || c.alert_finished); 2].into(),
                     _ => c.alert_sound ^= true,
                 }
@@ -1712,6 +1731,7 @@ impl State {
             self.save_limits();
         }
         self.note_running();
+        self.usage_alerts();
         self.scene.sync(&self.store);
         self.alert();
         self.window.request_redraw();
@@ -2609,13 +2629,15 @@ impl ApplicationHandler<UserEvent> for App {
             let _ = proxy.lock().map(|p| p.send_event(UserEvent::Tray(e)));
         });
         let now = Instant::now();
+        let store = if self.args.demo { agents::demo::store() } else { Store { usage: cached_usage(), limits: cached_limits().unwrap_or_default(), ..Store::default() } };
         self.state = Some(State {
             window,
             renderer,
             scene,
             ui,
             shell,
-            store: if self.args.demo { agents::demo::store() } else { Store { usage: cached_usage(), limits: cached_limits().unwrap_or_default(), ..Store::default() } },
+            usage_seen: toast::UsageWatch::new(&store),
+            store,
             drivers: Vec::new(),
             probes: HashMap::new(),
             cli_at: None,
