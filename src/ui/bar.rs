@@ -205,6 +205,7 @@ fn subheading(i: usize, fade_row: usize, colors: usize, launch: usize, providers
         Some(TrayEvent::AutoUpdate) => Some("App"),
         Some(_) => None,
         None if i == fade_row => Some("Strands"),
+        None if i == fade_row + 3 => Some("Terminal"),
         None if i == colors && colors < launch => Some("Strand colours"),
         None if i == providers[0] => Some("Providers"),
         None if i == providers[1] => Some("Usage on the bar"),
@@ -218,6 +219,7 @@ const PR_SWITCHES: [(&str, &str); 3] = [("Auto-fix CI", "auto_fix"), ("Auto-merg
 const MERGE_ROW: usize = 9;
 const STEP_ROW: [&str; 2] = ["Current step line shows", "The line above a collapsed chat's stats"];
 const STEP_TEXTS: &Choices = &[("Task in progress, else latest tool", "auto"), ("Latest tool", "tool"), ("Latest file read or edited", "file"), ("Latest words", "text"), ("Latest error", "error"), ("Nothing", "off")];
+const SHELL_ROW: [&str; 2] = ["Terminal shell", "The shell the Terminal tab starts. A terminal already open keeps its shell: type exit, then press Enter for the new one"];
 const RATE_ROW: [&str; 2] = ["Frame rate", "How often Nova draws. Adaptive draws less while nothing moves and at the display's rate while you work or zoom in close"];
 const RINGS_ROW: [&str; 2] = ["Usage rings on the bar", "Claude's rings are always there. A provider switched on above gets its own rings when it reports usage (Codex and Kiro do)"];
 const RINGS: &Choices = &[("Side by side", "side"), ("One set, click for the next", "cycle")];
@@ -935,8 +937,9 @@ fn item_key(i: usize, colors: usize) -> String {
         None if i == HOTKEYS.len() + 1 + TOGGLES.len() => "fade".into(),
         None if i == HOTKEYS.len() + 2 + TOGGLES.len() => "strands".into(),
         None if i == HOTKEYS.len() + 3 + TOGGLES.len() => "step".into(),
-        None if i > HOTKEYS.len() + 3 + TOGGLES.len() + colors => format!("launch:{}", i - HOTKEYS.len() - 4 - TOGGLES.len() - colors),
-        None if i > HOTKEYS.len() + 3 + TOGGLES.len() => format!("color:{}", i - HOTKEYS.len() - 4 - TOGGLES.len()),
+        None if i == HOTKEYS.len() + 4 + TOGGLES.len() => "shell".into(),
+        None if i > HOTKEYS.len() + 4 + TOGGLES.len() + colors => format!("launch:{}", i - HOTKEYS.len() - 5 - TOGGLES.len() - colors),
+        None if i > HOTKEYS.len() + 4 + TOGGLES.len() => format!("color:{}", i - HOTKEYS.len() - 5 - TOGGLES.len()),
         None => format!("toggle:{}", i - HOTKEYS.len() - 1),
     }
 }
@@ -2618,7 +2621,7 @@ impl Shell {
         if restart {
             self.terms.remove(&a.id);
         }
-        let entry = self.terms.entry(a.id.clone()).or_insert_with(|| if cfg!(test) { Err("no terminal in tests".into()) } else { crate::term::Term::spawn(&a.folder, cols, rows).map_err(|e| e.to_string()) });
+        let entry = self.terms.entry(a.id.clone()).or_insert_with(|| if cfg!(test) { Err("no terminal in tests".into()) } else { crate::term::Term::spawn(&a.folder, cols, rows, &self.config.terminal_shell).map_err(|e| e.to_string()) });
         let t = match entry {
             Ok(t) => t,
             Err(e) => {
@@ -6051,9 +6054,10 @@ impl Shell {
         let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
         let fade_row = HOTKEYS.len() + 1 + TOGGLES.len();
         let step_row = fade_row + 2;
+        let shell_row = step_row + 1;
         let rate_row = HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == TrayEvent::FrameRate).unwrap_or(0);
         let quiet_row = HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == TrayEvent::QuietHours).unwrap_or(0);
-        let colors = step_row + 1;
+        let colors = shell_row + 1;
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
         let color_rows = self.color_rows();
@@ -6306,8 +6310,8 @@ impl Shell {
                 ui.hint(shown, "SSH machines and WSL distros agents can run on");
                 ui.describe("settings-remotes", Role::Button, format!("Remotes {value}, click to add or change them"), shown);
                 self.want_remotes |= picked;
-            } else if i == step_row || i == rate_row {
-                let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
+            } else if i == step_row || i == rate_row || i == shell_row {
+                let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
                 let at = list.iter().position(|c| c.1 == now).unwrap_or(0);
                 if ui.hovered(shown) || busy {
                     ui.fill(shown, ui.px(7.0), HOVER);
@@ -6756,13 +6760,13 @@ impl Shell {
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         if let Some((c, anchor, mut menu)) = p.menu.take() {
-            let list: &Choices = if c == step_row { STEP_TEXTS } else if c == rate_row { &crate::config::FRAME_RATES } else if c == rings_row { RINGS } else { &crate::pr::METHODS };
+            let list: &Choices = if c == step_row { STEP_TEXTS } else if c == shell_row { crate::term::shells() } else if c == rate_row { &crate::config::FRAME_RATES } else if c == rings_row { RINGS } else { &crate::pr::METHODS };
             let items: Vec<String> = list.iter().map(|c| c.0.to_string()).collect();
             let widest = items.iter().map(|i| ui.measure(i, ui.px(13.0), Font::Text)).fold(0.0, f32::max);
             match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
                 Some(k) => {
                     menu.closing = true;
-                    *if c == step_row { &mut self.config.step_text } else if c == rate_row { &mut self.config.frame_rate } else if c == rings_row { &mut self.config.usage_rings } else { &mut self.config.merge_method } = list[k].1.into();
+                    *if c == step_row { &mut self.config.step_text } else if c == shell_row { &mut self.config.terminal_shell } else if c == rate_row { &mut self.config.frame_rate } else if c == rings_row { &mut self.config.usage_rings } else { &mut self.config.merge_method } = list[k].1.into();
                     self.config.save();
                 }
                 None if !menu.closing && (!focused || !anchored || ui.key(NamedKey::Escape) || strayed(ui, &menu, Rect::new(view.x, anchor.y - ui.px(5.0), view.w, row))) => menu.closing = true,
@@ -6908,11 +6912,12 @@ impl Shell {
         match HOTKEYS.get(i) {
             Some(h) => format!("{} {}", h.1, self.config.key(h.0)),
             None if i == HOTKEYS.len() => "Restore default hotkeys".into(),
-            None if i < colors - 3 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::FrameRate => format!("{} {}", RATE_ROW.join(" "), crate::config::FRAME_RATES.map(|c| c.0).join(" ")),
-            None if i < colors - 3 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::QuietHours => NUMBERS[5].join(" "),
-            None if i < colors - 3 => TOGGLES[i - HOTKEYS.len() - 1].0.into(),
-            None if i < colors - 1 => NUMBERS[i + 3 - colors].join(" "),
-            None if i < colors => format!("{} {}", STEP_ROW.join(" "), STEP_TEXTS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+            None if i < colors - 4 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::FrameRate => format!("{} {}", RATE_ROW.join(" "), crate::config::FRAME_RATES.map(|c| c.0).join(" ")),
+            None if i < colors - 4 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::QuietHours => NUMBERS[5].join(" "),
+            None if i < colors - 4 => TOGGLES[i - HOTKEYS.len() - 1].0.into(),
+            None if i < colors - 2 => NUMBERS[i + 4 - colors].join(" "),
+            None if i < colors - 1 => format!("{} {}", STEP_ROW.join(" "), STEP_TEXTS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+            None if i < colors => format!("{} {}", SHELL_ROW.join(" "), crate::term::shells().iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
             None if i < launch => format!("{} colour", color_rows[i - colors].1),
             None if i < items => match LAUNCH.get(k) {
                 Some(l) => format!("{} {}", l.0, l.1),
@@ -9722,6 +9727,22 @@ mod tests {
         assert_eq!(shell.config.frame_rate, "240");
     }
 
+    #[test]
+    fn the_terminal_shell_row_lists_found_shells_and_remembers_the_pick() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.toggle_settings(&mut ui);
+        shell.panels.last_mut().unwrap().scroll.target = 420.0;
+        (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let row = ui.access.iter().find(|a| a.key == "shell").expect("the shell row");
+        assert_eq!(row.value.as_deref(), crate::term::shells().iter().find(|s| s.1 == crate::term::chosen("")).map(|s| s.0));
+        click(&mut ui, &mut shell, "shell");
+        assert!(shell.top().menu.is_some(), "the row opens a menu of shells");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        let (list, at) = (crate::term::shells(), crate::term::shells().iter().position(|s| s.1 == crate::term::chosen("")).unwrap());
+        assert_eq!(shell.config.terminal_shell, list[(at + 1) % list.len()].1);
+    }
     #[test]
     fn an_unsent_draft_comes_back_when_its_chat_reopens() {
         let mut ui = Ui::new();

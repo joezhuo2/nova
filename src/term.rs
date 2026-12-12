@@ -249,21 +249,86 @@ pub struct Term {
 }
 
 #[cfg(windows)]
-fn shell() -> String {
-    let found = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("pwsh.exe").is_file()));
-    format!("{} -NoLogo -NoExit -Command \"{THEME}\"", if found { "pwsh.exe" } else { "powershell.exe" })
+pub const SHELLS: [(&str, &str); 5] = [("Windows PowerShell", "powershell"), ("PowerShell 7", "pwsh"), ("Command Prompt", "cmd"), ("Git Bash", "bash"), ("WSL", "wsl")];
+
+#[cfg(unix)]
+pub const SHELLS: [(&str, &str); 4] = [("Login shell ($SHELL)", "login"), ("bash", "bash"), ("zsh", "zsh"), ("fish", "fish")];
+
+fn found(has: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+    SHELLS.iter().copied().filter(|s| has(s.1)).collect()
+}
+
+pub fn shells() -> &'static [(&'static str, &'static str)] {
+    static FOUND: std::sync::OnceLock<Vec<(&str, &str)>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| found(installed))
+}
+
+fn pick(saved: &str, list: &[(&'static str, &'static str)]) -> &'static str {
+    list.iter().find(|s| s.1 == saved).or_else(|| list.iter().find(|s| s.1 == "pwsh")).or(list.first()).map_or(SHELLS[0].1, |s| s.1)
+}
+
+pub fn chosen(saved: &str) -> &'static str {
+    pick(saved, shells())
+}
+
+#[cfg(windows)]
+fn git_bash() -> Option<std::path::PathBuf> {
+    let beside_git = crate::agents::acp::find("git").and_then(|g| Some(g.parent()?.parent()?.join("bin").join("bash.exe")));
+    let installed = std::env::var_os("ProgramFiles").map(|d| std::path::PathBuf::from(d).join("Git").join("bin").join("bash.exe"));
+    beside_git.into_iter().chain(installed).find(|p| p.is_file())
+}
+
+#[cfg(windows)]
+fn installed(id: &str) -> bool {
+    match id {
+        "pwsh" => crate::agents::acp::find("pwsh").is_some(),
+        "bash" => git_bash().is_some(),
+        "wsl" => crate::platform::wsl_installed(),
+        _ => true,
+    }
 }
 
 #[cfg(unix)]
-fn shell() -> String {
-    "exec \"${SHELL:-/bin/sh}\" -l".into()
+fn installed(id: &str) -> bool {
+    let login = std::env::var("SHELL").ok().and_then(|s| Some(Path::new(&s).file_name()?.to_string_lossy().into_owned()));
+    id == "login" || (login.as_deref() != Some(id) && crate::agents::acp::find(id).is_some())
 }
 
+#[cfg(windows)]
+fn command(id: &str, bash: Option<&Path>) -> (String, Vec<(String, String)>) {
+    match (id, bash) {
+        ("pwsh", _) => (format!("pwsh.exe -NoLogo -NoExit -Command \"{THEME}\""), Vec::new()),
+        ("cmd", _) => ("cmd.exe".into(), Vec::new()),
+        ("bash", Some(bash)) => (format!("\"{}\" --login -i", bash.display()), vec![("CHERE_INVOKING".into(), "1".into())]),
+        ("wsl", _) => ("wsl.exe".into(), Vec::new()),
+        _ => (format!("powershell.exe -NoLogo -NoExit -Command \"{THEME}\""), Vec::new()),
+    }
+}
+
+#[cfg(unix)]
+fn command(id: &str, _: Option<&Path>) -> (String, Vec<(String, String)>) {
+    match SHELLS.iter().find(|s| s.1 == id && id != "login") {
+        Some(s) => (format!("exec {} -l", s.1), Vec::new()),
+        None => ("exec \"${SHELL:-/bin/sh}\" -l".into(), Vec::new()),
+    }
+}
+
+fn shell(saved: &str) -> (String, Vec<(String, String)>) {
+    let id = chosen(saved);
+    #[cfg(windows)]
+    let bash = if id == "bash" { git_bash() } else { None };
+    #[cfg(unix)]
+    let bash: Option<std::path::PathBuf> = None;
+    command(id, bash.as_deref())
+}
 impl Term {
-    pub fn spawn(folder: &Path, cols: usize, rows: usize) -> io::Result<Term> {
+    pub fn spawn(folder: &Path, cols: usize, rows: usize, saved: &str) -> io::Result<Term> {
         match crate::remote::shell_line(folder, None) {
             Some((line, env)) => Term::run(Path::new(""), cols, rows, &line, &env),
-            None => Term::run(folder, cols, rows, &shell(), &[]),
+            None => {
+                let (line, env) = shell(saved);
+                Term::run(folder, cols, rows, &line, &env)
+            }
         }
     }
 
@@ -465,5 +530,35 @@ mod tests {
         assert_eq!(text(&s), ["$", "", ""]);
         assert_eq!(s.cursor, (0, 2));
         assert_eq!(s.lines.len(), 4, "the scrolled line stays in the scrollback");
+    }
+
+    #[test]
+    fn only_found_shells_are_offered_and_a_missing_choice_falls_back() {
+        let list = found(|id| id != SHELLS[1].1);
+        assert_eq!(list.len(), SHELLS.len() - 1);
+        assert!(!list.contains(&SHELLS[1]) && list[0] == SHELLS[0]);
+        assert_eq!(pick(SHELLS[2].1, &list), SHELLS[2].1);
+        assert_eq!(pick("gone", &list), SHELLS[0].1);
+        assert_eq!(pick("", &found(|_| true)), if cfg!(windows) { "pwsh" } else { "login" }, "PowerShell 7 stays the default when it is there");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn each_windows_shell_has_its_command_line() {
+        assert!(command("powershell", None).0.starts_with("powershell.exe -NoLogo -NoExit"));
+        assert!(command("pwsh", None).0.starts_with("pwsh.exe -NoLogo -NoExit"));
+        assert_eq!(command("cmd", None).0, "cmd.exe");
+        assert_eq!(command("wsl", None).0, "wsl.exe");
+        let bash = Path::new(r"C:\Program Files\Git\bin\bash.exe");
+        assert_eq!(command("bash", Some(bash)), (r#""C:\Program Files\Git\bin\bash.exe" --login -i"#.to_string(), vec![("CHERE_INVOKING".to_string(), "1".to_string())]));
+        assert!(command("bash", None).0.starts_with("powershell.exe"), "Git Bash that went away falls back to PowerShell");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_unix_shell_runs_as_a_login_shell() {
+        assert_eq!(command("login", None).0, "exec \"${SHELL:-/bin/sh}\" -l");
+        assert_eq!(command("zsh", None).0, "exec zsh -l");
+        assert_eq!(command("; rm", None).0, command("login", None).0);
     }
 }

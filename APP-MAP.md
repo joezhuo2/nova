@@ -132,7 +132,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | File viewer and editor | Open file beside list, edit and save | `ui/editor.rs` | `fn draw`, `struct FileView`; hooked by `fn show_file` in `bar.rs` |
 | Diff tab | Hunks, accept toggles, line comments, file list | `ui/inspect.rs` | `fn diffs`, `struct Diffs`, `enum DiffPick` |
 | Diff header chips and menus | Source, mode, base, head, commit chips | `ui/bar.rs` | `fn diff_chips`, `fn diff_menu`, `enum Chip` |
-| Terminal tab | Embedded terminal output | `ui/bar.rs`, `term.rs` | `fn terminal`; `term.rs` holds the pty |
+| Terminal tab | Embedded terminal output; the shell comes from Settings > General > Terminal shell | `ui/bar.rs`, `term.rs` | `fn terminal`; `term.rs` holds the pty and `fn shells`, `fn chosen` |
 | Team / Workflow tab | Subagent runs and mail | `ui/inspect.rs` | `fn team` |
 | Question and plan cards | Ask-user questions, plan approval | `ui/ask.rs` | `fn card`, `fn height`, `fn is_card` |
 | Permission row (Allow, Deny, Always) | Under the body in a chat | `ui/inspect.rs` | `fn permission` |

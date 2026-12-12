@@ -153,6 +153,11 @@ pub fn utc_offset() -> i64 {
     -i64::from(zone.Bias + extra) * 60
 }
 
+pub fn wsl_installed() -> bool {
+    let (key, value) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Lxss"), wide("DefaultDistribution"));
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) == 0 }
+}
+
 pub fn launches_at_login() -> bool {
     let (key, value) = (wide(RUN_KEY), wide("Nova"));
     unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) == 0 }
