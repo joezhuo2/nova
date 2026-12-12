@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.24] - 2026-12-12
+
+- A bolt button on the bar, left of the gear, opens a menu with Fast mode and Persistent mode for new agents. Persistent mode lets a Codex chat keep working on one task for up to 24 hours; it applies only to models whose Codex catalog offers it (GPT-6.3 Astra on Codex 0.177.3 or newer), and the menu says when none of yours does.
+- Import previous sessions in the More menu lists older sessions of every provider you have on (Claude, Codex and Kiro), newest first, with their provider, folder and age. Picking one brings it back into Nova to read or continue.
+- The Claude Code settings card is split into pages, General, Permissions, Environment and Subagents, with a navbar like the Settings card; the User, Project and Local scope pills sit beside it when the card is wide enough, otherwise below it.
+- Release notes have a back to top button in the bottom right corner once you scroll.
+- Each row in Background tasks shows its full name, whether it is a shell or an agent, the chat that started it and how long it has run on hover, and a long name ends in an ellipsis.
+- The More menu shows the background task count on its Background tasks row, so the count on the menu button says where it comes from.
+- Nova draws fewer frames while another window has focus: working strands animate at 30 fps and the idle scene at 10 fps.
+- Fixed: upgrading your Claude plan did not show the models it unlocks. Nova now asks the CLI for the account's models at start and when its window regains focus (at most every 10 minutes), adds any new Claude model and rechecks the plan.
+- Fixed: Escape did not close the bar's More menu after it was opened with a click; it now closes it, the bolt menu and the import list.
+
 ## [0.3.23] - 2026-12-11
 
 - Each provider's usage rings have their own hover card, shown over those rings, instead of one card listing every provider. A click pins the card of the rings you clicked, a click on another provider's rings switches to theirs, and Enter on the focused rings steps through the providers.

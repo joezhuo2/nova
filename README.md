@@ -131,6 +131,11 @@ What is different there:
   pull request automation defaults and the merge method, next prompt suggestions, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.
+- The bolt button on the bar, left of the gear, turns fast mode and persistent
+  mode on for new agents. Persistent mode lets a Codex chat keep working on one
+  task for up to 24 hours, on models whose Codex catalog offers it.
+- **Import previous sessions**, in the bar's `☰` menu, lists older Claude, Codex
+  and Kiro sessions, newest first; pick one to read or continue it in Nova.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows
   Credential Manager) and Bedrock and Vertex profiles. New agents use the
   account you pick. A sign-in button shows on the bar when you are signed out.
@@ -477,9 +482,10 @@ What is different there:
 - **Hotkeys**: click a row and press new keys to rebind it. The `[hotkeys]`
   table in `config.toml` can set them too.
 - The bar's `☰` menu opens **Claude Code settings**, which edits
-  `settings.json` at user, project and local level: model, effort, permission
-  mode, output style, the command sandbox, allow, ask and deny rules,
-  and environment variables. It also creates and edits subagents.
+  `settings.json` at user, project and local level. Its pages: **General**
+  (model, effort, permission mode, output style, the command sandbox),
+  **Permissions** (allow, ask and deny rules), **Environment** (variables) and
+  **Subagents** (create and edit them).
 - **Connectors**, also in the bar's `☰` menu, lists every MCP server and
   claude.ai connector the `claude` CLI knows for the open chat's folder, each
   as connected, needs sign-in, failed or off. Switch one on or off for that
