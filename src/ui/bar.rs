@@ -4590,7 +4590,7 @@ impl Shell {
             ui.describe("needs", Role::Button, format!("Needs you: {}, {key} opens the next", needs.iter().map(|n| n.1.as_str()).collect::<Vec<_>>().join(", ")), pill);
         }
         let over = ui.hovered(rings);
-        self.usage_quiet = over && (self.usage_quiet || ui.input.pressed);
+        self.usage_quiet = over && !cycle && (self.usage_quiet || ui.input.pressed);
         let rested = ui.transition("usage:hover", over && !self.usage_quiet, super::HINT_DELAY) >= 1.0;
         let showing = self.usage_open || rested;
         let open = ui.transition("usage", showing, if showing { BASE } else { FAST });
@@ -7948,6 +7948,7 @@ mod tests {
         assert_eq!(shown(&ui), "Claude,");
         press(&mut ui, &mut shell, "usage:rings", false);
         assert_eq!((keys(&ui).len(), shown(&ui).as_str(), shell.config.rings_shown.as_str(), shell.usage_open), (1, "Codex,", "codex", false));
+        assert!(ui.access.iter().any(|a| a.key == "usage-details" && a.label.starts_with("Codex")), "the hover card stays up and moves to the next provider");
         press(&mut ui, &mut shell, "usage:rings", false);
         assert_eq!((keys(&ui).len(), shown(&ui).as_str(), shell.config.rings_shown.as_str(), shell.usage_open), (1, "Kiro,", "kiro", false));
         press(&mut ui, &mut shell, "usage:rings", true);
