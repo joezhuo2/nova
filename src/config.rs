@@ -95,6 +95,7 @@ pub struct Config {
     pub alert_sound: bool,
     pub tray_notice: bool,
     pub auto_update: bool,
+    pub install_updates: bool,
     pub hover_tips: bool,
     pub diff_split: bool,
     pub vim: bool,
@@ -169,6 +170,7 @@ impl Default for Config {
             alert_sound: true,
             tray_notice: false,
             auto_update: true,
+            install_updates: true,
             hover_tips: true,
             diff_split: false,
             vim: false,
@@ -253,6 +255,7 @@ fn parse(text: &str) -> Config {
     let old = t.get("adaptive_frame_rate").and_then(Value::as_bool).map(|on| if on { "adaptive" } else { "240" }.to_string());
     c.frame_rate = text_of("frame_rate").filter(|r| FRAME_RATES.iter().any(|x| x.1 == r)).or(old).unwrap_or(c.frame_rate);
     (c.auto_update, c.hover_tips, c.diff_split, c.vim) = (flag("auto_update", true), flag("hover_tips", true), flag("diff_split", false), flag("vim_keys", false));
+    c.install_updates = flag("install_updates", true);
     let numbers: Option<Vec<i32>> = t.get("window").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_integer()?.try_into().ok()).collect());
     c.fade_minutes = t.get("fade_minutes").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(c.fade_minutes);
     c.max_strands = t.get("max_strands").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
@@ -350,6 +353,7 @@ pub fn render(c: &Config) -> String {
     t.insert("alert_sound".into(), Value::Boolean(c.alert_sound));
     t.insert("tray_notice".into(), Value::Boolean(c.tray_notice));
     t.insert("auto_update".into(), Value::Boolean(c.auto_update));
+    t.insert("install_updates".into(), Value::Boolean(c.install_updates));
     t.insert("hover_tips".into(), Value::Boolean(c.hover_tips));
     t.insert("diff_split".into(), Value::Boolean(c.diff_split));
     t.insert("vim_keys".into(), Value::Boolean(c.vim));
@@ -786,6 +790,13 @@ bad line
     fn a_scratch_folder_has_no_name_to_show() {
         assert_eq!(folder_name(&Path::new(r"C:\work").join("nova")).as_deref(), Some("nova"));
         assert_eq!(folder_name(&Path::new(r"C:\Users\me\AppData\Local").join("nova").join("scratch").join("222124-1796693993000000000")), None);
+    }
+
+    #[test]
+    fn updates_install_by_themselves_unless_turned_off() {
+        assert!(parse("").install_updates);
+        let off = Config { install_updates: false, ..Config::default() };
+        assert!(!parse(&render(&off)).install_updates);
     }
 
     #[test]

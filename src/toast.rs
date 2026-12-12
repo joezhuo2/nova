@@ -20,6 +20,7 @@ pub enum Alert {
 pub enum Act {
     Show,
     Open(String),
+    Install,
     Answer { chat: String, request: String, allow: bool },
 }
 
@@ -37,6 +38,7 @@ pub struct Toast {
     pub lines: Vec<String>,
     pub launch: String,
     pub answer: Option<(String, String)>,
+    pub install: bool,
 }
 
 fn id_ok(s: &str) -> bool {
@@ -47,6 +49,7 @@ pub fn uri(act: &Act) -> String {
     match act {
         Act::Show => format!("{SCHEME}:show"),
         Act::Open(chat) => format!("{SCHEME}:open/{chat}"),
+        Act::Install => format!("{SCHEME}:install"),
         Act::Answer { chat, request, allow } => format!("{SCHEME}:{}/{chat}/{request}", if *allow { "allow" } else { "deny" }),
     }
 }
@@ -59,6 +62,7 @@ pub fn parse(uri: &str) -> Option<Act> {
     let parts: Vec<&str> = rest.strip_suffix('/').unwrap_or(rest).split('/').collect();
     match parts[..] {
         ["show"] => Some(Act::Show),
+        ["install"] => Some(Act::Install),
         ["open", chat] if id_ok(chat) => Some(Act::Open(chat.into())),
         [verb @ ("allow" | "deny"), chat, request] if id_ok(chat) && id_ok(request) => Some(Act::Answer { chat: chat.into(), request: request.into(), allow: verb == "allow" }),
         _ => None,
@@ -155,11 +159,11 @@ pub fn for_agent(store: &Store, a: &Agent, kind: Alert, chat: &str, running: boo
     let detail = detail.filter(|d| !d.is_empty() && *d != what);
     let answer = p.filter(|p| running && answerable(p) && id_ok(chat)).map(|p| (chat.to_string(), p.request_id.clone()));
     let launch = if id_ok(chat) { uri(&Act::Open(chat.into())) } else { uri(&Act::Show) };
-    Toast { tag, group: chat.into(), lines: [Some(title), Some(what), detail].into_iter().flatten().collect(), launch, answer }
+    Toast { tag, group: chat.into(), lines: [Some(title), Some(what), detail].into_iter().flatten().collect(), launch, answer, install: false }
 }
 
 pub fn note(title: &str, text: &str) -> Toast {
-    Toast { tag: "note", group: "nova".into(), lines: vec![title.into(), text.into()], launch: uri(&Act::Show), answer: None }
+    Toast { tag: "note", group: "nova".into(), lines: vec![title.into(), text.into()], launch: uri(&Act::Show), answer: None, install: false }
 }
 
 // "22-7" or "22:30-07:00" as minutes of the day
@@ -192,7 +196,11 @@ pub fn xml(t: &Toast, silent: bool) -> String {
         let act = Act::Answer { chat: chat.clone(), request: request.clone(), allow };
         format!(r#"<action content="{label}" activationType="protocol" arguments="{}"/>"#, escape(&uri(&act)))
     };
-    let actions = t.answer.as_ref().map_or(String::new(), |a| format!("<actions>{}{}</actions>", button("Allow", true, a), button("Deny", false, a)));
+    let actions = match &t.answer {
+        Some(a) => format!("<actions>{}{}</actions>", button("Allow", true, a), button("Deny", false, a)),
+        None if t.install => format!(r#"<actions><action content="Install now" activationType="protocol" arguments="{}"/></actions>"#, escape(&uri(&Act::Install))),
+        None => String::new(),
+    };
     let audio = if silent { r#"<audio silent="true"/>"# } else { "" };
     format!(r#"<toast launch="{}" activationType="protocol"><visual><binding template="ToastGeneric">{texts}</binding></visual>{actions}{audio}</toast>"#, escape(&t.launch))
 }
@@ -368,12 +376,12 @@ mod tests {
 
     #[test]
     fn held_notifications_arrive_as_one_and_a_single_one_as_itself() {
-        let one = Toast { tag: "permission", group: "c1".into(), lines: vec!["Fix CI".into(), "Needs permission for Bash".into(), "cargo test".into()], launch: uri(&Act::Open("c1".into())), answer: Some(("c1".into(), "r1".into())) };
+        let one = Toast { tag: "permission", group: "c1".into(), lines: vec!["Fix CI".into(), "Needs permission for Bash".into(), "cargo test".into()], launch: uri(&Act::Open("c1".into())), answer: Some(("c1".into(), "r1".into())), install: false };
         let two = note("Update found", "Nova v9 is ready.");
-        let d = digest(vec![Toast { lines: one.lines.clone(), group: "c1".into(), launch: one.launch.clone(), answer: one.answer.clone(), tag: "permission" }, two]);
+        let d = digest(vec![Toast { lines: one.lines.clone(), group: "c1".into(), launch: one.launch.clone(), answer: one.answer.clone(), tag: "permission", install: false }, two]);
         assert_eq!((d.tag, d.group.as_str(), d.launch.as_str(), &d.answer), ("note", "nova", "nova-toast:show", &None));
         assert_eq!(d.lines, ["2 notifications while quiet", "Fix CI: Needs permission for Bash \u{B7} Update found: Nova v9 is ready."]);
-        assert_eq!(digest(vec![Toast { lines: one.lines.clone(), group: "c1".into(), launch: one.launch.clone(), answer: one.answer.clone(), tag: "permission" }]), one);
+        assert_eq!(digest(vec![Toast { lines: one.lines.clone(), group: "c1".into(), launch: one.launch.clone(), answer: one.answer.clone(), tag: "permission", install: false }]), one);
     }
 
     fn chat(store: &mut Store, id: &str, title: &str) {
@@ -393,6 +401,10 @@ mod tests {
         assert_eq!(parse("nova-toast:deny/c/r"), Some(Act::Answer { chat: "c".into(), request: "r".into(), allow: false }));
         let act = Act::Answer { chat: "6f3c2a8e-4b1d".into(), request: "a9dbc826-2c85".into(), allow: true };
         assert_eq!(parse(&uri(&act)), Some(act), "what a toast carries parses back");
+        assert_eq!(parse(&uri(&Act::Install)), Some(Act::Install));
+        let update = Toast { install: true, ..note("Update ready", "Nova v9 installs when you are away or when you quit.") };
+        assert!(xml(&update, true).contains(r#"<action content="Install now" activationType="protocol" arguments="nova-toast:install"/>"#));
+        assert!(!xml(&note("Update found", "Nova v9 is ready."), true).contains("<actions>"));
         let long = format!("nova-toast:open/{}", "a".repeat(101));
         for hostile in ["", "nova-toast:", "nova-toast:run/x", "other:open/x", "nova-toast:open/../x", "nova-toast:open/a b", "nova-toast:allow/c", "nova-toast:allow/c/r/x", "nova-toast:allow//r", "nova-toast:open/x%20y", "nova-toast:open/x\"&calc", "nova-toast:open/é", &long] {
             assert_eq!(parse(hostile), None, "{hostile}");

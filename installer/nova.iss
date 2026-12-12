@@ -39,9 +39,33 @@ Type: files; Name: "{userappdata}\nova\nova.png"
 
 [Run]
 Filename: "{app}\nova.exe"; Description: "Launch Nova"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\nova.exe"; Flags: nowait skipifnotsilent
+Filename: "{app}\nova.exe"; Parameters: "{code:LaunchArgs}"; Flags: nowait skipifnotsilent; Check: Relaunch
 
 [Code]
+function HasSwitch(Name: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), Name) = 0 then
+      Result := True;
+end;
+
+function Relaunch(): Boolean;
+begin
+  Result := not HasSwitch('/NOLAUNCH');
+end;
+
+function LaunchArgs(Param: String): String;
+begin
+  Result := '';
+  if HasSwitch('/HIDDEN') then
+    Result := '--hidden'
+  else if ExpandConstant('{param:OPEN|}') <> '' then
+    Result := '--toast nova-toast:open/' + ExpandConstant('{param:OPEN|}');
+end;
+
 function InitializeSetup(): Boolean;
 var
   Tries: Integer;

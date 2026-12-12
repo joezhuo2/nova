@@ -4,7 +4,9 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
+use std::time::Duration;
 
+pub const IDLE: Duration = Duration::from_secs(300);
 const LATEST: &str = "https://api.github.com/repos/joezhuo2/nova/releases/latest";
 #[cfg(windows)]
 const DOWNLOADS: &str = "https://github.com/joezhuo2/nova/releases/download/";
@@ -21,6 +23,7 @@ pub enum State {
     Checking,
     Found { version: String, url: String },
     Downloading(String),
+    Ready(String),
 }
 
 static STATE: Mutex<State> = Mutex::new(State::Current);
@@ -40,11 +43,20 @@ pub fn label() -> String {
         State::Checking => "Checking for updates…".into(),
         State::Found { version, .. } => format!("Update found (v{version})"),
         State::Downloading(version) => format!("Downloading v{version}…"),
+        State::Ready(version) => format!("Install v{version} now"),
     }
 }
 
 pub fn busy() -> bool {
     matches!(state(), State::Checking | State::Downloading(_))
+}
+
+pub fn ready() -> bool {
+    matches!(state(), State::Ready(_))
+}
+
+pub fn install_when_idle(auto: bool, ready: bool, working: bool, idle: Duration) -> bool {
+    auto && ready && !working && idle >= IDLE
 }
 
 pub fn numbers(version: &str) -> Vec<u32> {
@@ -97,7 +109,7 @@ pub fn check(manual: bool) {
     });
 }
 
-pub fn download() {
+pub fn download(manual: bool) {
     let State::Found { version, url } = state() else { return };
     // no installer to run here: the release page has the archive to unpack
     if cfg!(unix) {
@@ -109,24 +121,56 @@ pub fn download() {
         if !ok {
             crate::crash::log(&format!("Update download failed: could not save {url} to {}", installer().display()));
         }
-        set(State::Found { version, url });
-        platform::send(TrayEvent::Downloaded(ok));
+        set(if ok { State::Ready(version) } else { State::Found { version, url } });
+        platform::send(TrayEvent::Downloaded { ok, manual });
     });
 }
 
+pub fn installer_args(relaunch: bool, hidden: bool, chat: Option<&str>) -> Vec<String> {
+    let mut args = vec!["/VERYSILENT".to_string(), "/SUPPRESSMSGBOXES".into()];
+    match (relaunch, hidden, chat.filter(|c| crate::toast::parse(&crate::toast::uri(&crate::toast::Act::Open((*c).into()))).is_some())) {
+        (false, ..) => args.push("/NOLAUNCH".into()),
+        (true, true, _) => args.push("/HIDDEN".into()),
+        (true, false, Some(chat)) => args.push(format!("/OPEN={chat}")),
+        (true, false, None) => {}
+    }
+    args
+}
+
 #[cfg(windows)]
-pub fn run_installer() -> std::io::Result<()> {
-    Command::new(installer()).args(["/VERYSILENT", "/SUPPRESSMSGBOXES"]).creation_flags(BREAKAWAY_FROM_JOB).spawn().map(drop)
+pub fn run_installer(args: &[String]) -> std::io::Result<()> {
+    Command::new(installer()).args(args).creation_flags(BREAKAWAY_FROM_JOB).spawn().map(drop)
 }
 
 #[cfg(unix)]
-pub fn run_installer() -> std::io::Result<()> {
+pub fn run_installer(_: &[String]) -> std::io::Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "updates install from the release page here"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_installs_only_once_downloaded_and_nothing_would_be_interrupted() {
+        let idle = IDLE + Duration::from_secs(1);
+        assert!(install_when_idle(true, true, false, idle));
+        assert!(install_when_idle(true, true, false, IDLE), "exactly the idle time is enough");
+        assert!(!install_when_idle(false, true, false, idle), "off only notifies");
+        assert!(!install_when_idle(true, false, false, idle), "nothing downloaded yet");
+        assert!(!install_when_idle(true, true, true, idle), "a chat is working");
+        assert!(!install_when_idle(true, true, false, IDLE - Duration::from_secs(1)), "the user is still at the keyboard");
+    }
+
+    #[test]
+    fn the_installer_is_told_how_to_reopen_nova() {
+        let args = |relaunch, hidden, chat| installer_args(relaunch, hidden, chat)[2..].to_vec();
+        assert_eq!(installer_args(true, false, None), ["/VERYSILENT", "/SUPPRESSMSGBOXES"]);
+        assert_eq!(args(false, false, Some("c1")), ["/NOLAUNCH"], "quitting Nova keeps it closed");
+        assert_eq!(args(true, true, Some("c1")), ["/HIDDEN"], "a Nova in the tray comes back to the tray");
+        assert_eq!(args(true, false, Some("6f3c-a_9")), ["/OPEN=6f3c-a_9"]);
+        assert!(args(true, false, Some("x\" /DIR=C:\\")).is_empty(), "only a real chat id reaches the command line");
+    }
 
     #[test]
     #[cfg(unix)]

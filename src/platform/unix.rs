@@ -114,6 +114,10 @@ pub fn fullscreen() -> bool {
     false
 }
 
+pub fn input_tick() -> u32 {
+    0
+}
+
 pub fn attach_console() {}
 
 pub fn reduced_motion() -> bool {

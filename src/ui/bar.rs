@@ -126,7 +126,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 15] = [
+const TOGGLES: [(&str, TrayEvent); 16] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -139,6 +139,7 @@ const TOGGLES: [(&str, TrayEvent); 15] = [
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
     ("Provider letters on the bar", TrayEvent::UsageLetters),
     ("Auto update", TrayEvent::AutoUpdate),
+    ("Install updates automatically", TrayEvent::InstallUpdates),
     ("Launch at login", TrayEvent::Login),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Keep the PC awake while agents work", TrayEvent::KeepAwake),
@@ -1436,6 +1437,10 @@ impl Shell {
 
     pub fn showing(&self) -> Option<&str> {
         self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref())
+    }
+
+    pub fn unsaved(&self) -> bool {
+        self.panels.iter().any(|p| p.file.iter().chain(&p.kept).any(|f| f.edited))
     }
 
     /// The settings.json card for a project folder, on its User tab or, for a folder, its Project tab.
@@ -4429,7 +4434,7 @@ impl Shell {
         let icon = ui.measure(FOLDER_ICON, size, Font::Icon) + ui.px(7.0);
         let gear_w = ui.measure(GEAR, size, Font::Icon) + pad * 2.0;
         let update = match crate::update::state() {
-            crate::update::State::Found { version, .. } => Some((version, false)),
+            crate::update::State::Found { version, .. } | crate::update::State::Ready(version) => Some((version, false)),
             crate::update::State::Downloading(version) => Some((version, true)),
             _ => None,
         };
@@ -4745,6 +4750,7 @@ impl Shell {
                 _ => format!("Connecting to claude.ai for {}", place(d.folder.as_deref())),
             };
             let check = match &update {
+                Some((v, false)) if crate::update::ready() => format!("{EXPORT} Install Nova v{v}\tCloses Nova to install the update, then opens it again"),
                 Some((v, false)) => format!("{EXPORT} Install Nova v{v}\tDownloads the update, then closes Nova to install it"),
                 Some((v, true)) => format!("{EXPORT} Downloading Nova v{v}…\tNova closes to install the update when the download ends"),
                 None if crate::update::busy() => format!("{REFRESH} Checking for updates…\tLooking on GitHub for a newer Nova"),
@@ -5915,6 +5921,7 @@ impl Shell {
             TrayEvent::UsageNumbers => c.usage_numbers,
             TrayEvent::UsageLetters => c.usage_letters,
             TrayEvent::AutoUpdate => c.auto_update,
+            TrayEvent::InstallUpdates => c.install_updates,
             TrayEvent::VimKeys => c.vim,
             TrayEvent::KeepAwake => c.keep_awake,
             TrayEvent::QuietFullscreen => c.quiet_fullscreen,

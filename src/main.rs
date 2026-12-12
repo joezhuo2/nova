@@ -277,6 +277,7 @@ struct State {
     last_frame: Instant,
     due: Instant,
     last_input: Instant,
+    input_seen: (u32, Instant),
     display_frame: Duration,
     hidden: bool,
     dropping: bool,
@@ -847,6 +848,7 @@ impl State {
         use toast::{Act, Verdict};
         match toast::parse(uri) {
             Some(Act::Show) if primary => self.show(),
+            Some(Act::Install) if update::ready() || matches!(update::state(), update::State::Found { .. }) => _ = self.tray_event(TrayEvent::Update),
             Some(Act::Open(chat)) if primary => {
                 self.show();
                 self.open_chat(chat, Instant::now(), None);
@@ -980,10 +982,17 @@ impl State {
             TrayEvent::Toggle if self.hidden || !self.focused => self.show(),
             TrayEvent::Toggle => self.hide(),
             TrayEvent::Quit => return self.may_quit(),
-            TrayEvent::Update if matches!(update::state(), update::State::Found { .. }) => update::download(),
+            TrayEvent::Update if update::ready() => self.install_update(true),
+            TrayEvent::Update if matches!(update::state(), update::State::Found { .. }) => update::download(true),
             TrayEvent::Update => update::check(true),
             TrayEvent::Checked { manual, ok } => {
+                let auto = self.installs_updates();
+                if auto && matches!(update::state(), update::State::Found { .. }) {
+                    update::download(false);
+                }
                 let note = match update::state() {
+                    update::State::Downloading(_) if !manual => None,
+                    update::State::Downloading(version) => Some((true, "Update found", format!("Nova v{version} is downloading. It installs once you have been away for a few minutes, or when you quit."))),
                     update::State::Found { version, .. } => Some((true, "Update found", format!("Nova v{version} is ready. Install it from the More menu."))),
                     _ if !manual => None,
                     _ if ok => Some((true, "Nova is up to date", format!("v{} is the latest version.", env!("CARGO_PKG_VERSION")))),
@@ -996,27 +1005,26 @@ impl State {
                     None => {}
                 }
             }
-            TrayEvent::Downloaded(true) if self.may_quit() => match update::run_installer() {
-                Ok(()) => {
-                    self.tray = None;
-                    self.shell.save_drafts(&self.ui);
-                    if self.tracked {
-                        crash::end(true);
-                    }
-                    std::process::exit(0)
+            TrayEvent::Downloaded { ok: true, manual: true } => self.install_update(true),
+            TrayEvent::Downloaded { ok: true, manual: false } => {
+                if let update::State::Ready(version) = update::state() {
+                    let text = format!("Nova v{version} installs once you have been away for a few minutes and no chat is working, then Nova opens again as it was. Quitting Nova also installs it.");
+                    _ = self.notify(toast::Toast { install: true, ..toast::note("Update ready", &text) });
                 }
-                Err(e) => {
-                    crash::log(&format!("Could not start the update installer: {e}"));
-                    self.shell.notice = Some(format!("Could not start the update: {e}"));
+            }
+            TrayEvent::Downloaded { ok: false, manual: false } => {
+                if let update::State::Found { version, .. } = update::state() {
+                    _ = self.notify(toast::note("Update found", &format!("Nova v{version} is ready. Install it from the More menu.")));
                 }
-            },
-            TrayEvent::Downloaded(true) | TrayEvent::FrameRate | TrayEvent::QuietHours => {}
-            TrayEvent::Downloaded(false) => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::Notifications => {
+            }
+            TrayEvent::FrameRate | TrayEvent::QuietHours => {}
+            TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
                     TrayEvent::AutoUpdate => c.auto_update ^= true,
+                    TrayEvent::InstallUpdates => c.install_updates ^= true,
                     TrayEvent::HoverTips => c.hover_tips ^= true,
                     TrayEvent::VimKeys => c.vim ^= true,
                     TrayEvent::KeepAwake => c.keep_awake ^= true,
@@ -1030,6 +1038,9 @@ impl State {
                 }
                 c.save();
                 self.apply_settings();
+                if e == TrayEvent::InstallUpdates && self.installs_updates() && matches!(update::state(), update::State::Found { .. }) {
+                    update::download(false);
+                }
                 self.window.request_redraw();
             }
             TrayEvent::Login => platform::toggle_launch_at_login(),
@@ -1040,6 +1051,45 @@ impl State {
             }
         }
         false
+    }
+
+    fn installs_updates(&self) -> bool {
+        cfg!(windows) && self.shell.config.install_updates && !self.demo && !self.scripted
+    }
+
+    fn install_update(&mut self, relaunch: bool) {
+        if !self.may_quit() {
+            return;
+        }
+        let chat = self.shell.showing().map(|id| root_of(&self.store, id).to_string());
+        match update::run_installer(&update::installer_args(relaunch, self.hidden, chat.as_deref())) {
+            Ok(()) => {
+                self.tray = None;
+                self.shell.save_drafts(&self.ui);
+                if self.tracked {
+                    crash::end(relaunch);
+                }
+                std::process::exit(0)
+            }
+            Err(e) => {
+                crash::log(&format!("Could not start the update installer: {e}"));
+                self.shell.notice = Some(format!("Could not start the update: {e}"));
+            }
+        }
+    }
+
+    fn idle_update(&mut self) {
+        if !self.installs_updates() || !update::ready() {
+            return;
+        }
+        let tick = platform::input_tick();
+        if tick != self.input_seen.0 {
+            self.input_seen = (tick, Instant::now());
+        }
+        let working = self.shell.unsaved() || self.drivers.iter().any(|d| self.store.get(&d.id).is_some_and(|a| a.busy() || !a.tasks.is_empty()));
+        if update::install_when_idle(true, true, working, self.input_seen.1.elapsed().min(self.last_input.elapsed())) {
+            self.install_update(true);
+        }
     }
 
     fn tree(&self) -> TreeUpdate {
@@ -2620,6 +2670,7 @@ impl ApplicationHandler<UserEvent> for App {
             last_frame: now,
             due: now,
             last_input: now,
+            input_seen: (0, now),
             display_frame: Duration::ZERO,
             hidden: false,
             dropping: false,
@@ -2773,11 +2824,12 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(s) = &mut self.state else { return };
+        s.idle_update();
         if s.hidden {
             // no frames are drawn while hidden, so wake for the next schedule
             s.run_schedules(true);
             s.release();
-            el.set_control_flow(if s.shell.config.schedules.is_empty() && s.held.is_empty() { ControlFlow::Wait } else { ControlFlow::WaitUntil(Instant::now() + HIDDEN_CHECK) });
+            el.set_control_flow(if s.shell.config.schedules.is_empty() && s.held.is_empty() && !(s.installs_updates() && update::ready()) { ControlFlow::Wait } else { ControlFlow::WaitUntil(Instant::now() + HIDDEN_CHECK) });
             return;
         }
         let now = Instant::now();
@@ -2828,6 +2880,9 @@ fn main() {
         s.shell.save_drafts(&s.ui);
         if s.tracked {
             crash::end(false);
+        }
+        if s.installs_updates() && update::ready() {
+            _ = update::run_installer(&update::installer_args(false, false, None));
         }
     }
 }

@@ -256,6 +256,7 @@ Not drawn by the UI renderer: OS toasts with Allow, Deny, open actions.
 | Toast button and click parsing (`nova-toast:` links) | `toast.rs` | `fn parse`, `fn uri`, `fn verdict` |
 | Remove and clear toasts | `toast.rs` | `fn remove`, `fn clear`, `fn register` |
 | When a toast fires, taskbar flash | `main.rs` | `fn alert`, `fn notify`, `fn toast`, `fn toasted` |
+| Update ready toast (Install now) and the install when idle or on quit | `main.rs`, `update.rs` | `fn tray_event` (`Downloaded`), `fn idle_update`, `fn install_update`; `install_when_idle`, `installer_args` |
 | In-app short notice (not a toast) | `ui/bar.rs` | `fn bar` (`self.notice`) |
 
 ---

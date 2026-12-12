@@ -23,6 +23,8 @@ pub enum TrayEvent {
     Handed,
     Update,
     AutoUpdate,
+    #[cfg_attr(unix, allow(dead_code))]
+    InstallUpdates,
     HoverTips,
     EmptyHint,
     CursorTrail,
@@ -36,7 +38,7 @@ pub enum TrayEvent {
     #[cfg_attr(unix, allow(dead_code))]
     Login,
     Checked { manual: bool, ok: bool },
-    Downloaded(bool),
+    Downloaded { ok: bool, manual: bool },
 }
 
 pub static REDUCED: AtomicBool = AtomicBool::new(false);
