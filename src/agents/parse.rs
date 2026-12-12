@@ -239,6 +239,21 @@ pub fn commands(line: &Value) -> Option<Vec<(String, String)>> {
     Some(named.collect())
 }
 
+/// The Claude models the signed-in account can pick, as (id, name), from the answer to an `initialize` control request;
+/// older versions the CLI lists as overflow are left out.
+pub fn claude_models(line: &Value) -> Vec<(String, String)> {
+    let list = line["response"]["response"]["models"].as_array().into_iter().flatten().filter(|m| m["overflow"] != true);
+    let mut found: Vec<(String, String)> = Vec::new();
+    for m in list {
+        let ok = |s: &&str| s.len() <= 80 && !s.contains(char::is_control);
+        let (Some(id), Some(name)) = (m["resolvedModel"].as_str().filter(ok), m["displayName"].as_str().filter(ok)) else { continue };
+        if id.starts_with("claude-") && m["value"] != "default" && !found.iter().any(|f| f.0 == id) {
+            found.push((id.into(), name.into()));
+        }
+    }
+    found
+}
+
 fn elicitation(r: &Value) -> Value {
     let (server, message) = (text(&r["mcp_server_name"]), text(&r["message"]));
     if let Some(url) = r["url"].as_str() {
@@ -674,6 +689,19 @@ mod tests {
         let list = commands(&line).unwrap();
         assert_eq!(list, [("clear".to_string(), "Clear the chat".to_string()), ("superpowers:brainstorming".to_string(), String::new())]);
         assert!(commands(&json!({"type": "system", "subtype": "init"})).is_none());
+    }
+
+    #[test]
+    fn claude_models_are_the_accounts_current_ones() {
+        let line = json!({"type": "control_response", "response": {"response": {"models": [
+            {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)"},
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"},
+            {"value": "neon", "resolvedModel": "claude-neon-1", "displayName": "Neon 1"},
+            {"value": "claude-opus-5", "resolvedModel": "claude-opus-5", "displayName": "Opus 5", "overflow": true},
+            {"value": "x", "resolvedModel": "gpt-5", "displayName": "GPT"}
+        ]}}});
+        assert_eq!(claude_models(&line), [("claude-opus-5-5".to_string(), "Opus 5.5".to_string()), ("claude-neon-1".to_string(), "Neon 1".to_string())]);
+        assert!(claude_models(&json!({"type": "system"})).is_empty());
     }
 
     #[test]

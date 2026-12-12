@@ -205,6 +205,8 @@ struct State {
     store: Store,
     drivers: Vec<Driver>,
     probes: HashMap<String, PathBuf>,
+    /// When the CLI was last asked for the plan and its models, which change when the plan does.
+    cli_at: Option<Instant>,
     show_key: String,
     watch: bool,
     /// Whether this instance starts scheduled prompts: not a demo, and not a second window beside the real one.
@@ -1373,6 +1375,14 @@ impl State {
         self.probes.insert(id, folder);
     }
 
+    fn refresh_cli(&mut self) {
+        self.cli_at = Some(Instant::now());
+        self.shell.check_cli();
+        if !self.demo {
+            self.probe(self.shell.config.folder.clone().unwrap_or_default());
+        }
+    }
+
     fn save_limits(&self) {
         if let Some(path) = usage_path() {
             _ = std::fs::write(path.with_file_name("limits.json"), agents::limits::save_all(&self.store.limits).to_string());
@@ -1390,6 +1400,10 @@ impl State {
         let (before, limits) = (self.store.usage, self.store.limits.clone());
         while let Ok((id, line)) = self.lines.1.try_recv() {
             if let Some(folder) = self.probes.remove(&id) {
+                if self.shell.config.add_claude_models(&line.as_ref().map(agents::parse::claude_models).unwrap_or_default()) {
+                    self.shell.config.save();
+                    ui::bar::set_models(self.shell.config.model_choices());
+                }
                 self.learn_commands(folder, line.as_ref().and_then(agents::parse::commands).unwrap_or_default());
                 continue;
             }
@@ -2388,6 +2402,7 @@ impl ApplicationHandler<UserEvent> for App {
             store: if self.args.demo { agents::demo::store() } else { Store { usage: cached_usage(), limits: cached_limits().unwrap_or_default(), ..Store::default() } },
             drivers: Vec::new(),
             probes: HashMap::new(),
+            cli_at: None,
             show_key: String::new(),
             watch: self.args.strands == 0 && !self.args.demo,
             schedules: !self.args.demo && (Args::plain() || !self.args.script.is_empty()),
@@ -2456,7 +2471,7 @@ impl ApplicationHandler<UserEvent> for App {
                     update::check(false);
                 }
             }
-            s.shell.check_cli();
+            s.refresh_cli();
             s.run_schedules(s.shell.config.catch_up);
             if let Some(folder) = s.shell.config.dispatch.clone().filter(|_| s.schedules || s.demo) {
                 dispatch::start(&s.shell.dispatch, folder, &s.shell.config.mode, s.shell.config.agent_env(), s.demo, false);
@@ -2520,6 +2535,9 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Focused(focused) => {
                 s.focused = focused;
                 if focused {
+                    if s.cli_at.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) {
+                        s.refresh_cli();
+                    }
                     s.apply_settings();
                     s.shell.stale_accounts();
                 } else {

@@ -512,6 +512,18 @@ impl Config {
         self.model_rows().into_iter().filter(|m| m.2).map(|m| (m.0, m.1)).collect()
     }
 
+    /// Adds the Claude models the CLI offers that the list lacks, after the other Claude models.
+    pub fn add_claude_models(&mut self, found: &[(String, String)]) -> bool {
+        let before = self.models.len();
+        for (id, name) in found {
+            if !self.models.iter().any(|m| m.0 == *id) {
+                let at = self.models.iter().rposition(|m| m.0.starts_with("claude-")).map_or(0, |k| k + 1);
+                self.models.insert(at, (id.clone(), name.clone()));
+            }
+        }
+        self.models.len() != before
+    }
+
     pub fn add_models(&mut self, ids: &[String]) -> bool {
         let before = self.models.len();
         for id in ids {
