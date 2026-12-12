@@ -1285,6 +1285,7 @@ impl Shell {
 
     pub fn wants_keys(&self) -> bool {
         self.open || self.usage_open || self.sessions.searching() || self.focus.is_some() || self.pick.as_ref().is_some_and(|p| !p.2.closing)
+            || [self.more.as_ref(), self.speed.as_ref(), self.import.as_ref().map(|i| &i.0)].into_iter().flatten().any(|m| !m.closing)
     }
 
     pub fn lists_sessions(&self) -> bool {
@@ -8253,6 +8254,10 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "menu:0:Fast mode");
         assert!(shell.config.fast_mode, "the menu stays open, so both can be set in one go");
+        assert!(shell.wants_keys(), "an open menu gets Escape");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        settle(&mut ui, &mut shell);
+        assert!(shell.speed.is_none(), "Escape closes it");
         crate::agents::acp::PERSISTENT.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
