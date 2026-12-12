@@ -2626,9 +2626,13 @@ impl Shell {
             }
             let sw = ui.measure(&side, small, Font::Text).min(at.w * 0.45);
             let name = Rect { x: at.x + ui.px(22.0), w: at.w - ui.px(30.0) - sw, ..at };
-            ui.text_in(&t.description, name, size, TEXT, Font::Text, Some(name.intersect(&shown)));
+            let fitted = ui.fit(&t.description, size, Font::Text, name.w.max(0.0));
+            ui.text_in(&fitted, name, size, TEXT, Font::Text, Some(name.intersect(&shown)));
             let tail = Rect { x: at.x + at.w - sw, w: sw, ..at };
             ui.text_in(&side, tail, small, DIM, Font::Text, Some(tail.intersect(&shown)));
+            let what = if icon == TERMINAL { "Shell" } else { "Agent" };
+            let whole: String = t.description.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(600).collect();
+            ui.hint(Rect { w: kill.x - shown.x, ..shown }, &format!("{whole}\n{what} started by {}, running {elapsed}", inspect::short(&a.title, 80)));
             ui.describe(format!("task:{}", t.id), Role::Button, format!("{}, from {owner}, running {elapsed}", t.description), shown);
             ui.button(kill);
             if ui.clicked(ui.reach(kill)) {
