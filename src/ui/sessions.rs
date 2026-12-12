@@ -1,11 +1,12 @@
-use super::bar::{CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, PIN, PINNED, edge_at, model_label, shortcut};
+use super::bar::{Action, CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, PIN, PINNED, edge_at, model_label, shortcut};
 use super::inspect::{duration, mark, plural, status_word};
-use super::{DIM, Font, HOVER, KEY, LINE, RED, Rect, Scroll, TEXT, Ui};
+use super::{DIM, Font, HOVER, KEY, LINE, RED, Rect, SELECTED, Scroll, TEXT, Ui, YOU};
 use crate::agents::search::{self, Found, Hit};
 use crate::agents::{Agent, Status, Store, relay};
+use crate::config::Config;
 use accesskit::Role;
 use glam::Vec2;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use std::time::SystemTime;
@@ -18,6 +19,13 @@ const TOP: &str = "\u{E70E}";
 const RENAME: &str = "\u{E70F}";
 const DELETE: &str = "\u{E74D}";
 const MESSAGE: &str = "\u{E724}";
+const ARCHIVE: &str = "\u{E896}";
+const UNARCHIVE: &str = "\u{E898}";
+const FOLDER: &str = "\u{E8B7}";
+const VIEW: &str = "\u{E890}";
+const CHEVRON_RIGHT: &str = "\u{E76C}";
+const STAR: &str = "\u{2605}";
+const UNSTAR: &str = "\u{2606}";
 // past this many subagents under one session the older ones fold into a "+N more" row
 const SUBS: usize = 4;
 const CHAT_SIZES: usize = 100;
@@ -41,8 +49,12 @@ pub struct Sessions {
     name: usize,
     renaming: Option<String>,
     removing: Option<(String, f32, bool)>,
-    /// A session and its new name, or no name when it is to be deleted.
-    pub did: Option<(String, Option<String>)>,
+    pub did: Option<Did>,
+    show_archived: bool,
+    picked: Vec<String>,
+    anchor: Option<String>,
+    bulk: Option<(f32, bool)>,
+    collapsed: Vec<PathBuf>,
     unfolded: Vec<String>,
     messaging: Option<String>,
     pub relay: Option<(String, String)>,
@@ -53,6 +65,23 @@ pub struct Sessions {
     cards: Value,
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Did {
+    Rename(String, String),
+    Delete(Vec<String>),
+    Hidden,
+}
+
+impl Did {
+    pub fn action(self) -> Action {
+        match self {
+            Did::Rename(id, name) => Action::Rename(id, name),
+            Did::Delete(ids) => Action::Delete(ids),
+            Did::Hidden => Action::Hidden,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Row<'a> {
     Session(&'a Agent),
@@ -60,6 +89,7 @@ pub enum Row<'a> {
     More(&'a str, usize),
     Label(&'a str, bool),
     Found(&'a Hit),
+    Group(&'a Path, usize, bool),
 }
 
 fn matches(a: &Agent, q: &str) -> bool {
@@ -84,6 +114,79 @@ pub fn rows<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: &[S
         }
     }
     out
+}
+
+pub fn shelved<'a>(mut list: Vec<&'a Agent>, starred: &[String], hidden: &[String]) -> Vec<&'a Agent> {
+    list.retain(|a| !hidden.contains(&a.id));
+    list.sort_by_key(|a| !starred.contains(&a.id));
+    list.sort_by_key(|a| !matches!(a.status, Status::NeedsPermission | Status::Error));
+    list
+}
+
+pub fn grouped<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: &[String], collapsed: &[PathBuf]) -> Vec<Row<'a>> {
+    let mut folders: Vec<&Path> = Vec::new();
+    for a in list {
+        if !folders.contains(&a.folder.as_path()) {
+            folders.push(&a.folder);
+        }
+    }
+    let mut out = Vec::new();
+    for f in folders {
+        let group: Vec<&Agent> = list.iter().copied().filter(|a| a.folder == f).collect();
+        let shut = collapsed.iter().any(|c| c == f);
+        out.push(Row::Group(f, group.len(), shut));
+        if !shut {
+            out.extend(rows(store, &group, query, unfolded));
+        }
+    }
+    out
+}
+
+fn group_name(config: &Config, folder: &Path) -> String {
+    config.projects.iter().find(|p| p.folder == folder && !p.name.is_empty()).map(|p| p.name.clone()).or_else(|| crate::config::folder_name(folder)).unwrap_or_else(|| "No folder".into())
+}
+
+fn pick(picked: &mut Vec<String>, anchor: &mut Option<String>, order: &[&str], id: &str, ctrl: bool, shift: bool) {
+    let at = |k: &str| order.iter().position(|o| *o == k);
+    match anchor.as_deref().and_then(at).zip(at(id)).filter(|_| shift) {
+        Some((a, b)) => {
+            let span = order[a.min(b)..=a.max(b)].iter().map(|s| s.to_string());
+            if !ctrl {
+                picked.clear();
+            }
+            for s in span {
+                if !picked.contains(&s) {
+                    picked.push(s);
+                }
+            }
+        }
+        None => {
+            if let Some(i) = picked.iter().position(|p| p == id) {
+                picked.remove(i);
+            } else {
+                picked.push(id.into());
+            }
+            *anchor = Some(id.into());
+        }
+    }
+}
+
+fn flip(list: &mut Vec<String>, id: &str) {
+    if let Some(i) = list.iter().position(|s| s == id) {
+        list.remove(i);
+    } else {
+        list.push(id.into());
+    }
+}
+
+pub fn deleted(total: usize, errors: &[&str], cloud: bool) -> (bool, String) {
+    match (total, errors.first()) {
+        (1, Some(e)) => (false, e.to_string()),
+        (1, None) if cloud => (true, "Removed from the list: the cloud session stays on claude.ai/code".into()),
+        (1, None) => (true, "Moved the session to the Recycle Bin".into()),
+        (_, None) => (true, format!("Moved {} to the Recycle Bin", plural(total, "session"))),
+        (_, Some(e)) => (false, format!("Deleted {} of {total}: {e}", total - errors.len())),
+    }
 }
 
 fn cards_file() -> Option<std::path::PathBuf> {
@@ -162,6 +265,11 @@ impl Sessions {
             renaming: None,
             removing: None,
             did: None,
+            show_archived: false,
+            picked: Vec::new(),
+            anchor: None,
+            bulk: None,
+            collapsed: Vec::new(),
             unfolded: Vec::new(),
             messaging: None,
             relay: None,
@@ -217,8 +325,14 @@ impl Sessions {
         (self.searching, self.renaming, self.messaging) = (false, None, None);
     }
 
+    pub fn hidden(&self, config: &Config) -> Vec<String> {
+        if self.show_archived { Vec::new() } else { config.archived.clone() }
+    }
+
     pub fn escape(&mut self, ui: &mut Ui) {
         if self.renaming.take().is_some() || self.messaging.take().is_some() {
+        } else if !self.picked.is_empty() {
+            (self.picked, self.bulk) = (Vec::new(), None);
         } else if ui.inputs[self.input].text().is_empty() {
             (self.open, self.searching) = (false, false);
         } else {
@@ -227,7 +341,9 @@ impl Sessions {
     }
 
     /// The side list of sessions; returns the session the user opened.
-    pub fn build(&mut self, ui: &mut Ui, store: &Store, panels: &[Rect], pin_key: &str, roots: &[PathBuf]) -> Option<String> {
+    pub fn build(&mut self, ui: &mut Ui, store: &Store, panels: &[Rect], config: &mut Config, roots: &[PathBuf]) -> Option<String> {
+        let pin_key = config.key("pin").to_string();
+        let pin_key = pin_key.as_str();
         let (size, small, pad, row) = (ui.px(14.0), ui.px(12.0), ui.px(12.0), ui.px(30.0));
         let asked = ui.inputs[self.input].text().trim().to_lowercase();
         if asked != self.asked {
@@ -249,16 +365,21 @@ impl Sessions {
         }
         let query = ui.inputs[self.input].text();
         let now = SystemTime::now();
-        let list = listed(store, &query, self.sort, now);
+        let hidden = self.hidden(config);
+        let list = shelved(listed(store, &query, self.sort, now), &config.starred, &hidden);
+        self.picked.retain(|p| list.iter().any(|a| a.id == *p));
+        if self.picked.is_empty() {
+            self.bulk = None;
+        }
         let (mut hits, done) = self.found.as_ref().map_or((Vec::new(), true), |f| {
             let f = f.lock().unwrap_or_else(|e| e.into_inner());
             (self.kept.iter().chain(&f.hits).cloned().collect::<Vec<_>>(), f.done)
         });
         if !hits.is_empty() {
-            let mut seen: std::collections::HashSet<String> = list.iter().map(|a| a.id.clone()).collect();
+            let mut seen: std::collections::HashSet<String> = list.iter().map(|a| a.id.clone()).chain(hidden.iter().cloned()).collect();
             hits.retain(|h| seen.insert(h.id.clone()));
         }
-        let mut items = rows(store, &list, &query, &self.unfolded);
+        let mut items = if config.group_sessions { grouped(store, &list, &query, &self.unfolded, &self.collapsed) } else { rows(store, &list, &query, &self.unfolded) };
         if self.found.is_some() {
             let label = match (done, hits.is_empty()) {
                 (false, _) => "Searching transcripts…",
@@ -270,7 +391,7 @@ impl Sessions {
             items.extend(hits.iter().map(Row::Found));
         }
         let width = ui.px(300.0).min(ui.size.x * 0.4);
-        let fits = pad * 2.0 + row * 2.0 + ui.px(12.0) + items.len().max(1) as f32 * row;
+        let fits = pad * 2.0 + row * 2.0 + ui.px(12.0) + (items.len().max(1) + usize::from(!self.picked.is_empty())) as f32 * row;
         let cursor = ui.input.cursor;
         if cursor.is_some_and(|c| panels.iter().any(|r| r.contains(c))) || !self.open {
             ui.input.cursor = None;
@@ -351,13 +472,37 @@ impl Sessions {
         ui.describe("sessions-sort", Role::Button, format!("Sorted by {label}"), ui.reach(chip));
         self.handle = Rect::new(rect.x, rect.y, chip.x - rect.x, head_h);
 
-        let field = Rect::new(inner.x, head.y + row + ui.px(4.0), inner.w, row);
+        let field = Rect::new(inner.x, head.y + row + ui.px(4.0), inner.w - (row + ui.px(4.0)) * 2.0, row);
         if self.folded || field.y + row + pad > rect.y + rect.h {
             self.searching &= !self.folded;
             (ui.alpha, ui.input.cursor) = (alpha, cursor);
             return None;
         }
         ui.alpha *= fold;
+        let group = Rect::new(field.x + field.w + ui.px(4.0), field.y, row, row);
+        let shelf = Rect { x: group.x + row + ui.px(4.0), ..group };
+        let archived = store.agents.iter().filter(|a| config.archived.contains(&a.id)).count();
+        let toggles = [
+            (group, FOLDER, config.group_sessions, "sessions-group", "Group by project".to_string(), "Group the sessions under their project folders".to_string()),
+            (shelf, VIEW, self.show_archived, "sessions-archived", format!("Show archived sessions ({archived})"), format!("Show the {} in the list and the scene", plural(archived, "archived session"))),
+        ];
+        for (i, (at, icon, on, key, tip, said)) in toggles.into_iter().enumerate() {
+            if ui.button(at) {
+                if i == 0 {
+                    config.group_sessions ^= true;
+                    config.save();
+                } else {
+                    self.show_archived ^= true;
+                    self.did = Some(Did::Hidden);
+                }
+            }
+            let w = ui.measure(icon, small, Font::Icon);
+            ui.text_in(icon, Rect { x: (at.x + (at.w - w) * 0.5).round(), ..at }, small, if on { YOU } else { DIM }, Font::Icon, Some(inner));
+            ui.hint(at, &tip);
+            let node = ui.access.len();
+            ui.describe(key, Role::Button, said, at);
+            ui.access[node].value = Some(if on { "on" } else { "off" }.into());
+        }
         ui.fill(field, ui.px(7.0), if self.searching { HOVER } else { KEY });
         let icon_w = ui.measure(SEARCH, small, Font::Icon) + ui.px(8.0);
         ui.text_in(SEARCH, Rect { x: field.x + ui.px(8.0), ..field }, small, DIM, Font::Icon, Some(field));
@@ -380,13 +525,19 @@ impl Sessions {
             if let Some(i) = ui.ring.as_deref().and_then(|k| k.strip_prefix("session:")).and_then(|id| items.iter().position(|r| matches!(r, Row::Session(a) if a.id == id))) {
                 self.sel = i;
             }
+            if query.is_empty() && shortcut(ui, "Ctrl+A") {
+                (self.picked, self.bulk) = (list.iter().map(|a| a.id.clone()).collect(), None);
+            }
+            if !self.picked.is_empty() && ui.inputs[self.input].at_end() && ui.key(NamedKey::Delete) {
+                self.confirm_bulk(ui.time, true);
+            }
             if let Some(Row::Session(a)) = items.get(self.sel) {
                 if ui.key(NamedKey::F2) {
                     (self.renaming, self.searching, self.removing, ui.ring) = (Some(a.id.clone()), false, None, None);
                     ui.set_input(self.name, &a.title);
                 } else if ui.inputs[self.input].at_end() && ui.key(NamedKey::Delete) {
                     let again = self.removing.as_ref().is_some_and(|(id, t, _)| *id == a.id && ui.time - t < CONFIRM_SECS);
-                    (self.did, self.removing) = if again { (Some((a.id.clone(), None)), None) } else { (None, Some((a.id.clone(), ui.time, true))) };
+                    (self.did, self.removing) = if again { (Some(Did::Delete(vec![a.id.clone()])), None) } else { (None, Some((a.id.clone(), ui.time, true))) };
                 }
             }
             let step = ui.key(NamedKey::ArrowDown) as isize - ui.key(NamedKey::ArrowUp) as isize;
@@ -406,6 +557,7 @@ impl Sessions {
                     Some(Row::Session(a) | Row::Sub(a)) => opened = Some(a.id.clone()),
                     Some(Row::More(p, _)) => self.unfolded.push(p.to_string()),
                     Some(Row::Found(h)) => self.find = Some((h.id.clone(), self.asked.clone())),
+                    Some(Row::Group(f, ..)) => flip_path(&mut self.collapsed, f),
                     Some(Row::Label(..)) | None => {}
                 }
             }
@@ -427,7 +579,11 @@ impl Sessions {
             self.sel += 1;
         }
 
-        let view = Rect::new(inner.x - ui.px(4.0), field.y + row + ui.px(8.0), inner.w + ui.px(8.0), inner.y + inner.h - field.y - row - ui.px(8.0));
+        let bar = if self.picked.is_empty() { 0.0 } else { row + ui.px(4.0) };
+        let view = Rect::new(inner.x - ui.px(4.0), field.y + row + ui.px(8.0), inner.w + ui.px(8.0), inner.y + inner.h - field.y - row - ui.px(8.0) - bar);
+        let order: Vec<&str> = items.iter().filter_map(|r| if let Row::Session(a) = r { Some(a.id.as_str()) } else { None }).collect();
+        let (ctrl, shift) = (ui.input.mods.control_key(), ui.input.mods.shift_key());
+        let row_alpha = ui.alpha;
         let side = ui.px(28.0);
         let rows = items.len() as f32 * row;
         let mut y = ui.scroll_top(&mut self.scroll, view, if rows > view.h { rows + side + ui.px(6.0) } else { rows });
@@ -437,6 +593,7 @@ impl Sessions {
             ui.text_in(if query.is_empty() { "No sessions yet" } else { "No sessions match" }, Rect { x: view.x + ui.px(8.0), h: row, ..view }, size, DIM, Font::Text, Some(view));
         }
         for (i, entry) in items.iter().enumerate() {
+            ui.alpha = row_alpha;
             let r = Rect::new(view.x, y, view.w, row);
             y += row;
             let shown = r.intersect(&view);
@@ -444,6 +601,10 @@ impl Sessions {
                 continue;
             }
             let hot = ui.hovered(shown) && !on_back;
+            let chosen = matches!(entry, Row::Session(a) if self.picked.contains(&a.id));
+            if chosen {
+                ui.fill(shown, ui.px(7.0), SELECTED);
+            }
             if (hot || (self.searching && i == self.sel)) && !matches!(entry, Row::Label(..)) {
                 ui.fill(shown, ui.px(7.0), HOVER);
             }
@@ -526,6 +687,24 @@ impl Sessions {
                     ui.describe("sessions-transcripts", Role::Label, said, shown);
                     continue;
                 }
+                Row::Group(f, n, shut) => {
+                    let name = group_name(config, f);
+                    let w = ui.measure(CHEVRON_RIGHT, small, Font::Icon);
+                    ui.text_in(if shut { CHEVRON_RIGHT } else { CHEVRON_DOWN }, Rect { w, ..line }, small, DIM, Font::Icon, Some(view));
+                    let count = n.to_string();
+                    let cw = ui.measure(&count, small, Font::Text);
+                    let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(30.0) - cw, ..line };
+                    let fitted = ui.fit(&name, small, Font::Label, title.w);
+                    ui.text_in(&fitted, title, small, TEXT, Font::Label, Some(title.intersect(&view)));
+                    ui.text_in(&count, Rect { x: line.x + line.w - cw, w: cw, ..line }, small, DIM, Font::Text, Some(view));
+                    let node = ui.access.len();
+                    ui.describe(format!("group:{}", f.display()), Role::Button, format!("{name}, {}. Click to {} it", plural(n, "session"), if shut { "show" } else { "fold" }), shown);
+                    ui.access[node].value = Some(if shut { "collapsed" } else { "expanded" }.into());
+                    if picked {
+                        flip_path(&mut self.collapsed, f);
+                    }
+                    continue;
+                }
                 Row::Found(h) => {
                     let name = store.get(&h.id).map_or(h.title.as_str(), |a| a.title.as_str());
                     let name = if name.is_empty() { "Untitled session" } else { name };
@@ -552,22 +731,28 @@ impl Sessions {
             } else {
                 mark(ui, a.status, line, view);
             }
-            let place = folder(a);
+            let (starred, shelved) = (config.starred.contains(&a.id), config.archived.contains(&a.id));
+            if shelved {
+                ui.alpha *= 0.55;
+            }
+            let place = if starred { format!("{STAR} {}", folder(a)).trim_end().to_string() } else { folder(a) };
             let name = if a.title.is_empty() { "Untitled session" } else { a.title.as_str() };
             let editing = self.renaming.as_deref() == Some(a.id.as_str());
             let confirm = self.removing.as_ref().is_some_and(|(id, t, _)| *id == a.id && ui.time - t < CONFIRM_SECS);
             let keyed = self.removing.as_ref().is_some_and(|r| r.2);
-            let tools = (hot || confirm) && !editing;
+            let tools = (hot || confirm || (self.searching && i == self.sel)) && !editing;
             let tool = ui.px(26.0);
             let erase = Rect::new(line.x + line.w - tool + ui.px(4.0), r.y, tool, row).intersect(&view);
             let edit = Rect { x: erase.x - tool, ..erase };
-            let pw = if tools { tool * 2.0 - ui.px(12.0) } else if editing { 0.0 } else { ui.measure(&place, small, Font::Text).min(line.w * 0.4) };
+            let shelve = Rect { x: edit.x - tool, ..erase };
+            let star = Rect { x: shelve.x - tool, ..erase };
+            let pw = if tools { tool * 4.0 - ui.px(12.0) } else if editing { 0.0 } else { ui.measure(&place, small, Font::Text).min(line.w * 0.4) };
             let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(34.0) - pw, ..line };
             if editing {
                 if self.searching || (ui.input.pressed && !ui.hovered(shown)) {
                     self.renaming = None;
                 } else if ui.key(NamedKey::Enter) {
-                    self.did = Some((a.id.clone(), Some(ui.inputs[self.name].text())));
+                    self.did = Some(Did::Rename(a.id.clone(), ui.inputs[self.name].text()));
                     self.renaming = None;
                 }
                 let h = (size * LINE).round();
@@ -590,18 +775,31 @@ impl Sessions {
                 ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{about}"));
             }
             if tools {
-                for (at, icon, tip, key) in [(edit, RENAME, "Rename (F2)", "rename"), (erase, DELETE, "Delete: the transcript goes to the Recycle Bin (Delete)", "delete")] {
-                    let tone = if confirm && key == "delete" { RED } else if ui.hovered(at) { TEXT } else { DIM };
-                    let w = ui.measure(icon, small, Font::Icon);
-                    ui.text_in(icon, Rect { x: (at.x + (at.w - w) * 0.5).round(), ..at }, small, tone, Font::Icon, Some(view));
+                let tools = [
+                    (star, if starred { STAR } else { UNSTAR }, Font::Text, if starred { "Unstar" } else { "Star: keep it at the top" }, "star", if starred { "Unstar" } else { "Star" }),
+                    (shelve, if shelved { UNARCHIVE } else { ARCHIVE }, Font::Icon, if shelved { "Unarchive" } else { "Archive: hide it from the list and the scene" }, "archive", if shelved { "Unarchive" } else { "Archive" }),
+                    (edit, RENAME, Font::Icon, "Rename (F2)", "rename", "Rename"),
+                    (erase, DELETE, Font::Icon, "Delete: the transcript goes to the Recycle Bin (Delete)", "delete", "Delete"),
+                ];
+                for (at, icon, font, tip, key, verb) in tools {
+                    let tone = if confirm && key == "delete" { RED } else if ui.hovered(at) || (key == "star" && starred) { TEXT } else { DIM };
+                    let w = ui.measure(icon, small, font);
+                    ui.text_in(icon, Rect { x: (at.x + (at.w - w) * 0.5).round(), ..at }, small, tone, font, Some(view));
                     ui.hint(at, tip);
-                    ui.describe(format!("{key}:{}", a.id), Role::Button, format!("{} {name}", if key == "delete" { "Delete" } else { "Rename" }), at);
+                    ui.describe(format!("{key}:{}", a.id), Role::Button, format!("{verb} {name}"), at);
                 }
-                if ui.clicked(edit) {
+                if ui.clicked(star) {
+                    flip(&mut config.starred, &a.id);
+                    config.save();
+                } else if ui.clicked(shelve) {
+                    flip(&mut config.archived, &a.id);
+                    config.save();
+                    self.did = Some(Did::Hidden);
+                } else if ui.clicked(edit) {
                     (self.renaming, self.searching, self.removing) = (Some(a.id.clone()), false, None);
                     ui.set_input(self.name, &a.title);
                 } else if ui.clicked(erase) && confirm {
-                    (self.did, self.removing) = (Some((a.id.clone(), None)), None);
+                    (self.did, self.removing) = (Some(Did::Delete(vec![a.id.clone()])), None);
                 } else if ui.clicked(erase) {
                     self.removing = Some((a.id.clone(), ui.time, false));
                 }
@@ -609,12 +807,21 @@ impl Sessions {
                 let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
                 ui.text_in(&place, at, small, DIM, Font::Text, Some(at.intersect(&view)));
             }
-            let on_tool = tools && (ui.hovered(edit) || ui.hovered(erase));
+            let on_tool = tools && [star, shelve, edit, erase].iter().any(|t| ui.hovered(*t));
             let state = if a.cloud.is_some() { "Cloud session".into() } else { status_word(a.status) };
-            ui.describe(format!("session:{}", a.id), Role::Button, format!("{name}, {state}, {place}. F2 renames, Delete deletes"), if tools { Rect { w: (edit.x - shown.x).max(0.0), ..shown } } else { shown });
-            if picked && !on_tool {
+            let marks = [(starred, ", starred"), (shelved, ", archived"), (chosen, ", selected")].iter().filter(|m| m.0).map(|m| m.1).collect::<String>();
+            ui.describe(format!("session:{}", a.id), Role::Button, format!("{name}, {state}, {}{marks}. F2 renames, Delete deletes, Ctrl or Shift click selects", folder(a)), if tools { Rect { w: (star.x - shown.x).max(0.0), ..shown } } else { shown });
+            if picked && !on_tool && (ctrl || shift) {
+                pick(&mut self.picked, &mut self.anchor, &order, &a.id, ctrl, shift);
+                self.bulk = None;
+            } else if picked && !on_tool {
+                (self.picked, self.bulk, self.anchor) = (Vec::new(), None, Some(a.id.clone()));
                 opened = Some(a.id.clone());
             }
+        }
+        ui.alpha = row_alpha;
+        if !self.picked.is_empty() {
+            self.bulk_bar(ui, Rect::new(inner.x, view.y + view.h + ui.px(4.0), inner.w, row));
         }
         ui.scroll_cue(self.scroll.pos, self.scroll.content, Rect { w: view.w - ui.px(2.0), ..view });
         back.draw(ui, &mut self.scroll);
@@ -627,6 +834,53 @@ impl Sessions {
             ui.scope(first, false);
         }
         opened
+    }
+
+    fn confirm_bulk(&mut self, time: f32, keyed: bool) {
+        if self.bulk.is_some_and(|(t, _)| time - t < CONFIRM_SECS) {
+            (self.did, self.bulk) = (Some(Did::Delete(std::mem::take(&mut self.picked))), None);
+        } else {
+            self.bulk = Some((time, keyed));
+        }
+    }
+
+    fn bulk_bar(&mut self, ui: &mut Ui, at: Rect) {
+        let (size, small, n) = (ui.px(14.0), ui.px(12.0), self.picked.len());
+        let confirm = self.bulk.filter(|(t, _)| ui.time - t < CONFIRM_SECS);
+        let label = format!("Delete {n}");
+        let dw = ui.measure(&label, small, Font::Text) + ui.px(16.0);
+        let clear = Rect::new(at.x + at.w - at.h, at.y, at.h, at.h);
+        let delete = Rect::new(clear.x - ui.px(4.0) - dw, at.y + ui.px(3.0), dw, at.h - ui.px(6.0));
+        let said = match confirm {
+            Some((_, true)) => "Press Delete again".to_string(),
+            Some(_) => "Click again to delete".to_string(),
+            None => format!("{n} selected"),
+        };
+        let left = Rect { w: delete.x - at.x - ui.px(4.0), ..at };
+        let fitted = ui.fit(&said, size, Font::Text, left.w);
+        ui.text_in(&fitted, Rect { x: at.x + ui.px(4.0), ..left }, size, if confirm.is_some() { RED } else { DIM }, Font::Text, Some(left));
+        ui.fill(delete, ui.px(6.0), KEY);
+        if ui.button(delete) {
+            self.confirm_bulk(ui.time, false);
+        }
+        ui.text_in(&label, Rect { x: delete.x + ui.px(8.0), ..delete }, small, if confirm.is_some() { RED } else { TEXT }, Font::Text, Some(delete));
+        ui.hint(delete, "Delete the selected sessions: their transcripts go to the Recycle Bin (Delete)");
+        ui.describe("sessions-delete-picked", Role::Button, format!("Delete {}, the transcripts go to the Recycle Bin", plural(n, "selected session")), delete);
+        if ui.button(clear) {
+            (self.picked, self.bulk) = (Vec::new(), None);
+        }
+        let w = ui.measure(CROSS, small, Font::Icon);
+        ui.text_in(CROSS, Rect { x: (clear.x + (clear.w - w) * 0.5).round(), ..clear }, small, DIM, Font::Icon, Some(at));
+        ui.hint(clear, "Clear the selection (Esc)");
+        ui.describe("sessions-unpick", Role::Button, "Clear the selection", clear);
+    }
+}
+
+fn flip_path(list: &mut Vec<PathBuf>, path: &Path) {
+    if let Some(i) = list.iter().position(|p| p == path) {
+        list.remove(i);
+    } else {
+        list.push(path.into());
     }
 }
 
@@ -687,7 +941,7 @@ mod tests {
         let mut back = Sessions::new(&mut ui).restored(saved);
         assert!(back.open && back.pinned && back.size.x == 9000.0);
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
-        back.build(&mut ui, &Store::default(), &[], "Ctrl+P", &[]);
+        back.build(&mut ui, &Store::default(), &[], &mut Config::default(), &[]);
         let r = back.rect.unwrap();
         assert!(r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= 1280.0 && r.y + r.h <= 800.0, "{r:?}");
         let bad = Sessions::new(&mut ui).restored(json!({"sessions": {"offset": "x", "size": [1], "pinned": 3}}));
@@ -741,7 +995,7 @@ mod tests {
     }
 
     fn shape(rows: &[Row]) -> Vec<String> {
-        rows.iter().map(|r| match r { Row::Session(a) => a.id.clone(), Row::Sub(s) => format!("  {}:{}", s.id, s.status.label()), Row::More(p, n) => format!("  {p}+{n}"), Row::Label(said, _) => said.to_string(), Row::Found(h) => format!("~{}", h.id) }).collect()
+        rows.iter().map(|r| match r { Row::Session(a) => a.id.clone(), Row::Sub(s) => format!("  {}:{}", s.id, s.status.label()), Row::More(p, n) => format!("  {p}+{n}"), Row::Label(said, _) => said.to_string(), Row::Found(h) => format!("~{}", h.id), Row::Group(f, n, shut) => format!("[{}] {n}{}", f.display(), if *shut { " shut" } else { "" }) }).collect()
     }
 
     #[test]
@@ -774,7 +1028,7 @@ mod tests {
             let centre = at.and_then(|key| ui.access.iter().find(|a| a.key == key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
             (ui.input.cursor, ui.input.pressed, ui.input.keys) = (centre.or(Some(Vec2::ZERO)), centre.is_some(), keys);
-            let opened = s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
+            let opened = s.build(&mut ui, &store, &[], &mut Config::default(), &[]);
             (opened, ui.access.iter().map(|a| a.key.clone()).collect::<Vec<_>>())
         };
         let (_, keys) = frame(&mut s, None, Vec::new());
@@ -806,7 +1060,7 @@ mod tests {
             let centre = at.and_then(|key| ui.access.iter().find(|a| a.key == key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
             (ui.input.cursor, ui.input.pressed, ui.input.keys) = (centre.or(ui.input.cursor), pressed, keys);
-            let opened = s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
+            let opened = s.build(&mut ui, &store, &[], &mut Config::default(), &[]);
             (opened, ui.access.iter().map(|a| a.key.clone()).collect::<Vec<_>>())
         };
         frame(&mut s, None, false, Vec::new());
@@ -840,7 +1094,7 @@ mod tests {
         let mut frame = |s: &mut Sessions, keys: Vec<Key>| {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
             (ui.input.cursor, ui.input.keys) = (Some(Vec2::ZERO), keys);
-            s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
+            s.build(&mut ui, &store, &[], &mut Config::default(), &[]);
             ui.access.iter().filter(|a| a.key.starts_with("transcript:")).map(|a| a.label.clone()).collect::<Vec<_>>()
         };
         frame(&mut s, vec![Key::Text("REFILLS".into())]);
@@ -862,7 +1116,7 @@ mod tests {
         let mut frame = |s: &mut Sessions, cursor: Vec2, pressed: bool| {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
             (ui.input.cursor, ui.input.pressed) = (Some(cursor), pressed);
-            s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
+            s.build(&mut ui, &store, &[], &mut Config::default(), &[]);
             let centre = |key: &str| ui.access.iter().find(|a| a.key == key).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5)).unwrap();
             let found = [centre("session:s0"), centre("session:s1"), centre("sessions-pin")];
             let before = ui.quads.len();
@@ -893,7 +1147,7 @@ mod tests {
             let centre = at.and_then(|key| ui.access.iter().find(|a| a.key == key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
             (ui.input.cursor, ui.input.pressed, ui.input.keys) = (centre.or(ui.input.cursor), pressed, keys);
-            let opened = s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
+            let opened = s.build(&mut ui, &store, &[], &mut Config::default(), &[]);
             (opened, ui.access.iter().map(|a| a.key.clone()).collect::<Vec<_>>())
         };
         frame(&mut s, None, false, Vec::new());
@@ -903,12 +1157,12 @@ mod tests {
         let (_, keys) = frame(&mut s, None, false, vec![Key::Shortcut("Ctrl+A".into()), Key::Text("New name".into())]);
         assert!(keys.contains(&"session-name".to_string()) && s.searching(), "the title turns into a field that takes the keys");
         frame(&mut s, None, false, vec![Key::Named(NamedKey::Enter)]);
-        assert_eq!(s.did.take(), Some(("s0".into(), Some("New name".into()))));
+        assert_eq!(s.did.take(), Some(Did::Rename("s0".into(), "New name".into())));
         frame(&mut s, Some("session:s0"), false, Vec::new());
         assert_eq!(frame(&mut s, Some("delete:s0"), true, Vec::new()).0, None);
         assert_eq!(s.did, None, "the first click on the bin only asks");
         frame(&mut s, Some("delete:s0"), true, Vec::new());
-        assert_eq!(s.did.take(), Some(("s0".into(), None)));
+        assert_eq!(s.did.take(), Some(Did::Delete(vec!["s0".into()])));
     }
 
     #[test]
@@ -922,19 +1176,19 @@ mod tests {
         let mut frame = |s: &mut Sessions, keys: Vec<Key>| {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
             (ui.input.cursor, ui.input.keys) = (None, keys);
-            s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
+            s.build(&mut ui, &store, &[], &mut Config::default(), &[]);
             ui.access.iter().map(|a| a.key.clone()).collect::<Vec<_>>()
         };
         frame(&mut s, Vec::new());
         assert!(frame(&mut s, vec![Key::Named(NamedKey::F2)]).contains(&"session-name".to_string()), "F2 turns the title into a field");
         frame(&mut s, vec![Key::Shortcut("Ctrl+A".into()), Key::Text("New name".into())]);
         frame(&mut s, vec![Key::Named(NamedKey::Enter)]);
-        assert_eq!(s.did.take(), Some(("s0".into(), Some("New name".into()))));
+        assert_eq!(s.did.take(), Some(Did::Rename("s0".into(), "New name".into())));
         s.searching = true;
         frame(&mut s, vec![Key::Named(NamedKey::Delete)]);
         assert_eq!(s.did, None, "the first Delete only asks");
         frame(&mut s, vec![Key::Named(NamedKey::Delete)]);
-        assert_eq!(s.did.take(), Some(("s0".into(), None)));
+        assert_eq!(s.did.take(), Some(Did::Delete(vec!["s0".into()])));
         frame(&mut s, vec![Key::Text("ol".into()), Key::Named(NamedKey::ArrowLeft)]);
         frame(&mut s, vec![Key::Named(NamedKey::Delete)]);
         assert_eq!((s.did.take(), ui.inputs[s.input].text()), (None, "o".to_string()), "inside typed text Delete edits the search");
@@ -952,7 +1206,7 @@ mod tests {
         let mut frame = |s: &mut Sessions, cursor: Vec2, pressed: bool, down: bool| {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
             (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(cursor), pressed, down);
-            let opened = s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
+            let opened = s.build(&mut ui, &store, &[], &mut Config::default(), &[]);
             let fold = ui.access.iter().find(|a| a.key == "sessions-fold").map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5)).unwrap();
             (s.rect.unwrap(), fold, opened, ui.access.iter().any(|a| a.key == "sessions-search"))
         };
@@ -989,7 +1243,7 @@ mod tests {
         let mut frame = |s: &mut Sessions, cursor: Vec2, pressed: bool, wheel: f32| {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
             (ui.input.cursor, ui.input.pressed, ui.input.scroll) = (Some(cursor), pressed, wheel);
-            let opened = s.build(&mut ui, &store, &[], "Ctrl+P", &[]);
+            let opened = s.build(&mut ui, &store, &[], &mut Config::default(), &[]);
             let back = ui.access.iter().find(|a| a.key == "sessions-top").map(|a| a.rect);
             (opened, back)
         };
@@ -1002,5 +1256,132 @@ mod tests {
         let back = back.expect("scrolled down, the button shows");
         let (opened, _) = frame(&mut s, Vec2::new(back.x + 4.0, back.y + 4.0), true, 0.0);
         assert_eq!((opened, s.scroll.target), (None, 0.0), "the click goes to the button, not the row under it");
+    }
+
+    fn folders(list: &[(&str, &str)]) -> Store {
+        let mut store = Store::default();
+        for (id, folder) in list {
+            store.apply(id, AgentEvent::Init { source: Source::External, folder: folder.into(), model: String::new(), mode: "auto".into() });
+            store.apply(id, AgentEvent::Title(id.to_uppercase()));
+        }
+        store
+    }
+
+    #[test]
+    fn starred_sessions_lead_their_group_archived_ones_hide_and_groups_follow_the_list() {
+        let (nova, tickr) = ("C:\\work\\nova", "C:\\work\\tickr");
+        let mut store = folders(&[("a", nova), ("b", tickr), ("c", nova), ("d", tickr)]);
+        let now = SystemTime::now();
+        let ids = |store: &Store, starred: &[&str], hidden: &[&str]| {
+            let (starred, hidden): (Vec<String>, Vec<String>) = (starred.iter().map(|s| s.to_string()).collect(), hidden.iter().map(|s| s.to_string()).collect());
+            shelved(listed(store, "", 2, now), &starred, &hidden).iter().map(|a| a.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&store, &[], &[]), ["a", "b", "c", "d"]);
+        assert_eq!(ids(&store, &["c"], &[]), ["c", "a", "b", "d"], "a starred session comes first");
+        assert_eq!(ids(&store, &[], &["a"]), ["b", "c", "d"], "an archived one is left out");
+        let list = shelved(listed(&store, "", 2, now), &["d".into()], &[]);
+        assert_eq!(shape(&grouped(&store, &list, "", &[], &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2"), "a".into(), "c".into()], "groups in the order of their first session, the star first within its group");
+        assert_eq!(shape(&grouped(&store, &list, "", &[], &[PathBuf::from(nova)])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2 shut")], "a folded group keeps only its header");
+        store.apply("b", AgentEvent::Status(Status::NeedsPermission));
+        assert_eq!(ids(&store, &["c"], &[]), ["b", "c", "a", "d"], "a permission request still leads the star");
+    }
+
+    #[test]
+    fn ctrl_toggles_shift_picks_a_range_from_the_last_pick_and_both_add_a_range() {
+        let order = ["a", "b", "c", "d", "e"];
+        let (mut picked, mut anchor) = (Vec::new(), None);
+        let mut go = |id: &str, ctrl: bool, shift: bool| {
+            pick(&mut picked, &mut anchor, &order, id, ctrl, shift);
+            picked.clone()
+        };
+        assert_eq!(go("b", true, false), ["b"]);
+        assert_eq!(go("d", false, true), ["b", "c", "d"]);
+        assert_eq!(go("a", true, true), ["b", "c", "d", "a"], "Ctrl+Shift adds the range");
+        assert_eq!(go("c", true, false), ["b", "d", "a"], "Ctrl on a picked row drops it");
+        assert_eq!(go("e", false, true), ["c", "d", "e"], "Shift replaces the picks with the range from the last Ctrl pick");
+        let (mut picked, mut anchor) = (Vec::new(), Some("gone".to_string()));
+        pick(&mut picked, &mut anchor, &order, "b", false, true);
+        assert_eq!((picked, anchor.as_deref()), (vec!["b".to_string()], Some("b")), "with no anchor left Shift picks the row alone");
+    }
+
+    #[test]
+    fn the_delete_notice_names_one_session_or_counts_many() {
+        assert_eq!(deleted(1, &[], false), (true, "Moved the session to the Recycle Bin".into()));
+        assert!(deleted(1, &[], true).1.contains("claude.ai/code"));
+        assert_eq!(deleted(1, &["Stop the session before deleting it"], false), (false, "Stop the session before deleting it".into()));
+        assert_eq!(deleted(3, &[], false), (true, "Moved 3 sessions to the Recycle Bin".into()));
+        assert_eq!(deleted(3, &["Stop the session before deleting it"], false), (false, "Deleted 2 of 3: Stop the session before deleting it".into()));
+    }
+
+    #[test]
+    fn picked_rows_delete_together_after_one_more_click_or_press() {
+        let store = folders(&[("s0", "C:\\work\\nova"), ("s1", "C:\\work\\nova"), ("s2", "C:\\work\\nova"), ("s3", "C:\\work\\nova")]);
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.open = true;
+        let mut config = Config::default();
+        let mut frame = |s: &mut Sessions, at: Option<&str>, mods: winit::keyboard::ModifiersState, keys: Vec<Key>| {
+            let centre = at.and_then(|key| ui.access.iter().find(|a| a.key == key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
+            (ui.input.cursor, ui.input.pressed, ui.input.keys, ui.input.mods) = (centre.or(Some(Vec2::ZERO)), centre.is_some(), keys, mods);
+            s.build(&mut ui, &store, &[], &mut config, &[]);
+            ui.access.iter().map(|a| a.key.clone()).collect::<Vec<_>>()
+        };
+        let none = winit::keyboard::ModifiersState::empty();
+        let order: Vec<String> = frame(&mut s, None, none, Vec::new()).into_iter().filter_map(|k| k.strip_prefix("session:").map(String::from)).collect();
+        assert_eq!(order.len(), 4);
+        frame(&mut s, Some(&format!("session:{}", order[0])), winit::keyboard::ModifiersState::CONTROL, Vec::new());
+        let keys = frame(&mut s, Some(&format!("session:{}", order[2])), winit::keyboard::ModifiersState::SHIFT, Vec::new());
+        assert_eq!(s.picked, order[..3], "Ctrl picks a row and Shift the rows down to the next");
+        assert!(keys.contains(&"sessions-delete-picked".to_string()) && s.did.is_none(), "no session opens and the Delete N bar shows");
+        frame(&mut s, Some("sessions-delete-picked"), none, Vec::new());
+        assert_eq!(s.did, None, "the first click only asks");
+        frame(&mut s, Some("sessions-delete-picked"), none, Vec::new());
+        assert_eq!(s.did.take(), Some(Did::Delete(order[..3].to_vec())));
+        s.searching = true;
+        frame(&mut s, None, none, vec![Key::Shortcut("Ctrl+A".into())]);
+        assert_eq!(s.picked.len(), 4, "Ctrl+A picks every listed session");
+        frame(&mut s, None, none, vec![Key::Named(NamedKey::Delete)]);
+        assert_eq!(s.did, None);
+        frame(&mut s, None, none, vec![Key::Named(NamedKey::Delete)]);
+        assert_eq!(s.did.take().map(|d| matches!(d, Did::Delete(ids) if ids.len() == 4)), Some(true));
+        frame(&mut s, None, none, vec![Key::Shortcut("Ctrl+A".into())]);
+        drop(frame);
+        s.escape(&mut ui);
+        assert!(s.picked.is_empty() && s.open, "Esc drops the picks first");
+    }
+
+    #[test]
+    fn a_row_stars_and_archives_its_session_and_the_header_groups_and_shows_the_archive() {
+        let store = folders(&[("s0", "C:\\work\\nova"), ("s1", "C:\\work\\tickr")]);
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.open = true;
+        let mut config = Config::default();
+        let mut frame = |s: &mut Sessions, config: &mut Config, at: Option<&str>, pressed: bool| {
+            let centre = at.and_then(|key| ui.access.iter().find(|a| a.key == key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
+            (ui.input.cursor, ui.input.pressed) = (centre.or(ui.input.cursor), pressed);
+            s.build(&mut ui, &store, &[], config, &[]);
+            ui.access.iter().map(|a| a.key.clone()).collect::<Vec<_>>()
+        };
+        frame(&mut s, &mut config, None, false);
+        assert!(frame(&mut s, &mut config, Some("session:s0"), false).contains(&"star:s0".to_string()));
+        frame(&mut s, &mut config, Some("star:s0"), true);
+        assert_eq!(config.starred, ["s0"]);
+        frame(&mut s, &mut config, None, false);
+        frame(&mut s, &mut config, Some("session:s0"), false);
+        frame(&mut s, &mut config, Some("archive:s0"), true);
+        assert_eq!((config.archived.as_slice(), s.did.take()), (["s0".to_string()].as_slice(), Some(Did::Hidden)));
+        assert!(!frame(&mut s, &mut config, None, false).contains(&"session:s0".to_string()), "an archived session leaves the list");
+        assert_eq!(s.hidden(&config), ["s0"], "and the scene");
+        frame(&mut s, &mut config, Some("sessions-archived"), true);
+        assert!(frame(&mut s, &mut config, None, false).contains(&"session:s0".to_string()) && s.hidden(&config).is_empty(), "the eye shows the archive again");
+        frame(&mut s, &mut config, Some("sessions-group"), true);
+        let keys = frame(&mut s, &mut config, None, false);
+        assert!(config.group_sessions && keys.contains(&"group:C:\\work\\nova".to_string()), "{keys:?}");
+        frame(&mut s, &mut config, Some("group:C:\\work\\nova"), true);
+        let keys = frame(&mut s, &mut config, None, false);
+        assert!(!keys.contains(&"session:s0".to_string()) && keys.contains(&"session:s1".to_string()), "a header click folds its group");
     }
 }

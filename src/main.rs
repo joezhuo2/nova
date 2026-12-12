@@ -124,6 +124,20 @@ fn alert_for(was: Status, now: Status, root: bool) -> Option<Alert> {
     }
 }
 
+fn recycle_session(roots: &[PathBuf], id: &str) -> Result<(), &'static str> {
+    match roots.iter().find_map(|r| agents::export::find_in(r, id)) {
+        None => Err("That session has no transcript to delete"),
+        Some(path) if !platform::recycle(&path) => Err("Could not move the transcript to the Recycle Bin"),
+        Some(path) => {
+            let extras = path.with_extension("");
+            if extras.is_dir() {
+                platform::recycle(&extras);
+            }
+            Ok(())
+        }
+    }
+}
+
 fn root_of<'a>(store: &'a Store, mut id: &'a str) -> &'a str {
     while let Some(parent) = store.get(id).and_then(|a| a.parent.as_deref()) {
         id = parent;
@@ -377,6 +391,7 @@ impl State {
         remote::set_hosts(&c.remotes);
         (self.ui.reduced, self.scene.reduced) = (reduced, reduced);
         (self.text_scale, self.ui.contrast) = (platform::text_scale(), platform::high_contrast());
+        self.hide_archived();
     }
 
     fn stop(&mut self, id: &str) {
@@ -1441,6 +1456,22 @@ impl State {
                 }
                 continue;
             }
+            if let Some(done) = line.as_ref().filter(|l| l["type"] == "nova_deleted").and_then(|l| l["done"].as_array()) {
+                let gone: Vec<&str> = done.iter().filter(|d| d["error"].is_null()).filter_map(|d| d["id"].as_str()).collect();
+                self.store.agents.retain(|a| !gone.iter().any(|id| a.id == *id || a.parent.as_deref() == Some(id)));
+                let c = &mut self.shell.config;
+                let (stars, shelved) = (c.starred.len(), c.archived.len());
+                c.starred.retain(|s| !gone.contains(&s.as_str()));
+                c.archived.retain(|s| !gone.contains(&s.as_str()));
+                if (stars, shelved) != (c.starred.len(), c.archived.len()) {
+                    c.save();
+                }
+                self.scene.sync(&self.store);
+                let errors: Vec<&str> = done.iter().filter_map(|d| d["error"].as_str()).collect();
+                let (ok, said) = ui::deleted_notice(done.len(), &errors, done.iter().all(|d| d["cloud"] == true));
+                (self.shell.notice_ok, self.shell.notice) = (ok, Some(said));
+                continue;
+            }
             if let Some(l) = line.as_ref().filter(|l| l["type"] == "nova_cloud") {
                 let text = |k: &str| l[k].as_str().unwrap_or_default().to_string();
                 (self.shell.notice_ok, self.shell.notice) = match l["error"].as_str() {
@@ -1658,29 +1689,8 @@ impl State {
                 agents::import::load(&mut self.store, &old);
                 self.open_chat(old.id, Instant::now(), None);
             }
-            Some(Action::Delete(id)) => {
-                let transcript = self.shell.roots.iter().find_map(|r| agents::export::find_in(r, &id));
-                let busy = self.drivers.iter().any(|d| d.id == id) || self.store.get(&id).is_some_and(|a| a.status == agents::Status::Working);
-                let cloud = self.store.get(&id).is_some_and(|a| a.cloud.is_some());
-                let removed = match transcript {
-                    _ if cloud => Ok(()),
-                    _ if busy => Err("Stop the session before deleting it"),
-                    None => Err("That session has no transcript to delete"),
-                    Some(path) if !platform::recycle(&path) => Err("Could not move the transcript to the Recycle Bin"),
-                    Some(path) => {
-                        let extras = path.with_extension("");
-                        if extras.is_dir() {
-                            platform::recycle(&extras);
-                        }
-                        Ok(())
-                    }
-                };
-                if removed.is_ok() {
-                    self.store.agents.retain(|a| a.id != id && a.parent.as_deref() != Some(id.as_str()));
-                }
-                let done = if cloud { "Removed from the list: the cloud session stays on claude.ai/code" } else { "Moved the session to the Recycle Bin" };
-                (self.shell.notice_ok, self.shell.notice) = (removed.is_ok(), Some(removed.map_or_else(String::from, |()| done.into())));
-            }
+            Some(Action::Delete(ids)) => self.delete(ids),
+            Some(Action::Hidden) => self.hide_archived(),
             Some(Action::ChooseFolder) => self.choose_folder(),
             Some(Action::AddDir) => {
                 if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
@@ -1711,6 +1721,38 @@ impl State {
             Some(Action::Open(id)) => self.open_chat(id, Instant::now(), None),
             None => {}
         }
+    }
+
+    fn delete(&mut self, ids: Vec<String>) {
+        let jobs: Vec<(String, Result<bool, &'static str>)> = ids
+            .into_iter()
+            .map(|id| {
+                let busy = self.drivers.iter().any(|d| d.id == id) || self.store.get(&id).is_some_and(|a| a.status == agents::Status::Working);
+                let how = if self.store.get(&id).is_some_and(|a| a.cloud.is_some()) { Ok(true) } else if busy { Err("Stop the session before deleting it") } else { Ok(false) };
+                (id, how)
+            })
+            .collect();
+        let (tx, proxy, roots) = (self.lines.0.clone(), self.proxy.clone(), self.shell.roots.clone());
+        std::thread::spawn(move || {
+            let done: Vec<serde_json::Value> = jobs
+                .into_iter()
+                .map(|(id, how)| {
+                    let removed = match how {
+                        Ok(true) => Ok(()),
+                        Ok(false) => recycle_session(&roots, &id),
+                        Err(e) => Err(e),
+                    };
+                    serde_json::json!({"id": id, "cloud": how == Ok(true), "error": removed.err()})
+                })
+                .collect();
+            let _ = tx.send((String::new(), Some(serde_json::json!({"type": "nova_deleted", "done": done}))));
+            let _ = proxy.send_event(UserEvent::Lines);
+        });
+    }
+
+    fn hide_archived(&mut self) {
+        scene::live::set_hidden(self.shell.hidden_sessions());
+        self.scene.sync(&self.store);
     }
 
     fn discover(&self, p: &'static agents::acp::Provider) {

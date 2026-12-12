@@ -351,7 +351,8 @@ pub enum Action {
     StopTask(String, String),
     RemoveWorktree(String, PathBuf, PathBuf),
     Rename(String, String),
-    Delete(String),
+    Delete(Vec<String>),
+    Hidden,
     Import(crate::agents::import::Old),
     Minimize,
     Maximize,
@@ -1299,6 +1300,10 @@ impl Shell {
         self.sessions.open
     }
 
+    pub fn hidden_sessions(&self) -> Vec<String> {
+        self.sessions.hidden(&self.config)
+    }
+
     pub fn focus_bar(&mut self) {
         self.focus = Some(2);
     }
@@ -2221,10 +2226,10 @@ impl Shell {
         self.sessions.searching &= self.sessions_top || !self.open;
         if !self.sessions_top {
             let rects: Vec<Rect> = self.panels.iter().map(|p| p.rect).collect();
-            if let Some(id) = self.sessions.build(ui, v.store, &rects, self.config.key("pin"), &roots) {
+            if let Some(id) = self.sessions.build(ui, v.store, &rects, &mut self.config, &roots) {
                 self.open_aimed(ui, id);
             }
-            action = self.sessions.did.take().map(|(id, name)| name.map_or(Action::Delete(id.clone()), |name| Action::Rename(id.clone(), name))).or(action);
+            action = self.sessions.did.take().map(super::sessions::Did::action).or(action);
             if self.sessions.pull != Vec2::ZERO {
                 self.resize = self.sessions.pull;
             }
@@ -2363,10 +2368,10 @@ impl Shell {
             self.dictation = None;
         }
         if self.sessions_top {
-            if let Some(id) = self.sessions.build(ui, v.store, &[], self.config.key("pin"), &roots) {
+            if let Some(id) = self.sessions.build(ui, v.store, &[], &mut self.config, &roots) {
                 self.open_aimed(ui, id);
             }
-            action = self.sessions.did.take().map(|(id, name)| name.map_or(Action::Delete(id.clone()), |name| Action::Rename(id.clone(), name))).or(action);
+            action = self.sessions.did.take().map(super::sessions::Did::action).or(action);
             if self.sessions.pull != Vec2::ZERO {
                 self.resize = self.sessions.pull;
             }

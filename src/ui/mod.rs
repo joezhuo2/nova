@@ -11,6 +11,7 @@ mod math;
 pub mod media;
 pub mod render;
 mod sessions;
+pub use sessions::deleted as deleted_notice;
 mod syntax;
 pub mod history;
 mod draft;

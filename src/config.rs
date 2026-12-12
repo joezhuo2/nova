@@ -136,6 +136,9 @@ pub struct Config {
     pub dispatch: Option<PathBuf>,
     pub projects: Vec<Project>,
     pub calls: bool,
+    pub starred: Vec<String>,
+    pub archived: Vec<String>,
+    pub group_sessions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -207,6 +210,9 @@ impl Default for Config {
             dispatch: None,
             projects: Vec::new(),
             calls: false,
+            starred: Vec::new(),
+            archived: Vec::new(),
+            group_sessions: false,
         }
     }
 }
@@ -267,6 +273,9 @@ fn parse(text: &str) -> Config {
     c.account = text_of("account");
     c.providers = t.get("providers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.hidden_models = t.get("hidden_models").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    c.starred = t.get("starred").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    c.archived = t.get("archived").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    c.group_sessions = flag("group_sessions", false);
     let pair = |m: &Value| Some((m.get(0)?.as_str()?.to_string(), m.get(1)?.as_str()?.to_string()));
     let models: Vec<(String, String)> = t.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(pair).collect();
     if !models.is_empty() {
@@ -318,6 +327,9 @@ pub fn render(c: &Config) -> String {
     t.insert("model".into(), Value::String(c.model.clone()));
     t.insert("providers".into(), Value::Array(c.providers.iter().cloned().map(Value::String).collect()));
     t.insert("hidden_models".into(), Value::Array(c.hidden_models.iter().cloned().map(Value::String).collect()));
+    t.insert("starred".into(), Value::Array(c.starred.iter().cloned().map(Value::String).collect()));
+    t.insert("archived".into(), Value::Array(c.archived.iter().cloned().map(Value::String).collect()));
+    t.insert("group_sessions".into(), Value::Boolean(c.group_sessions));
     let pair = |(id, name): &(String, String)| Value::Array(vec![Value::String(id.clone()), Value::String(name.clone())]);
     t.insert("models".into(), Value::Array(c.models.iter().map(pair).collect()));
     t.insert("effort".into(), Value::String(c.effort.clone()));
@@ -882,6 +894,14 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         let c = parse("[hotkeys]\nstop = \"Alt+Z\"");
         assert_eq!((c.key("stop"), c.key("fold")), ("Alt+Z", ""), "the saved binding wins and the default steps aside");
         assert_eq!(Config::default().key("fold"), "Alt+Z");
+    }
+
+    #[test]
+    fn starred_and_archived_sessions_and_grouping_round_trip() {
+        let c = Config { starred: vec!["a".into()], archived: vec!["b".into(), "c".into()], group_sessions: true, ..Config::default() };
+        assert_eq!(parse(&render(&c)), c);
+        let d = parse("");
+        assert!(d.starred.is_empty() && d.archived.is_empty() && !d.group_sessions);
     }
 
     #[test]

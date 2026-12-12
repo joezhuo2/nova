@@ -193,12 +193,14 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 
 ```
 +------------------------------------+
-| Sessions       [search]  [pin]     |  header (drag to move)
+| Sessions  N    [sort] [pin] [v]    |  header (drag to move)
+| [search ............] [group][eye] |  group by project, show archived
 |------------------------------------|
-| folder                             |
-|  [dot] session title     ago  [x]  |  rows (rename in place, delete)
+| > folder or project          N     |  group header (when grouped, folds)
+|  [dot] session title  [*][a][r][x] |  rows (star, archive, rename, delete)
 |     subagent row                   |
 | [back to top]                      |
+| N selected        [Delete N] [x]   |  bulk bar (Ctrl/Shift click, Ctrl+A)
 +------------------------------------+
 ```
 
@@ -207,6 +209,10 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Whole card (header, search, rows, scroll, resize, back to top) | Layout and click handling | `ui/sessions.rs` | `Sessions::build` |
 | Which rows show, order, subagent nesting | Filter, sort, urgency | `ui/sessions.rs` | `fn rows`, `fn listed`, `enum Row`, `fn urgency` |
 | Other providers' chats after a restart | Listed again from `chats.json` in the app data dir; read-only ones hand off to a new chat | `agents/chats.rs`, `main.rs` | `chats::restore`, `chats::keep`, `fn carry_on` |
+| Star, archive, group by project | Starred first, archived hidden (also from the scene), folder headers; saved in `config.toml` | `ui/sessions.rs`, `scene/live.rs` | `fn shelved`, `fn grouped`, `fn group_name`, `Sessions::hidden`; `set_hidden` |
+| Group and show-archived toggles | Two icon buttons right of the search field | `ui/sessions.rs` | `Sessions::build` (the `toggles` array) |
+| Multi-select and Delete N bar | Ctrl/Shift click, Ctrl+A, bottom bar that asks once more | `ui/sessions.rs` | `fn pick`, `Sessions::bulk_bar`, `fn confirm_bulk` |
+| Deleting sessions off the UI thread | Recycle Bin, then the notice | `main.rs` | `fn delete`, `fn recycle_session`, `nova_deleted` in `fn pump`; text in `sessions::deleted` |
 | Saved position and size | Card layout on disk | `ui/sessions.rs` | `fn load_cards`, `fn save_cards`, `fn layout` |
 | Open, close, Esc | Toggle logic | `ui/sessions.rs` | `fn toggle`, `fn dismiss`, `fn escape` |
 | How the list stacks with chats and Esc order | Which card is on top | `ui/bar.rs` | `Shell::build` (`sessions_top`) |

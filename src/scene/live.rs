@@ -19,15 +19,22 @@ pub fn set_max_strands(n: u32) {
     MAX_STRANDS.store(n, Ordering::Relaxed);
 }
 
+static HIDDEN: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+pub fn set_hidden(ids: Vec<String>) {
+    *HIDDEN.write().unwrap() = ids;
+}
+
 /// The agents that get a strand, at most `max` counting subagents: agents that need permission or failed always,
 /// then the root agents that fade least, newest first on a tie, each followed by its subagents.
-fn shown(store: &Store, max: usize, now: SystemTime) -> HashSet<&str> {
+fn shown<'a>(store: &'a Store, max: usize, now: SystemTime, hidden: &[String]) -> HashSet<&'a str> {
     let urgent = |a: &Agent| matches!(a.status, Status::NeedsPermission | Status::Error);
     let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut roots = Vec::new();
     for (i, a) in store.agents.iter().enumerate() {
         match a.parent.as_deref() {
             Some(p) => children.entry(p).or_default().push(&a.id),
+            None if hidden.contains(&a.id) => {}
             None => roots.push((urgent(a), a.fade(now), i, a.id.as_str())),
         }
     }
@@ -94,7 +101,7 @@ impl Scene {
 
     fn sync_within(&mut self, store: &Store, max: usize) {
         let now = SystemTime::now();
-        let kept = shown(store, max, now);
+        let kept = shown(store, max, now, &HIDDEN.read().unwrap());
         let agents: HashMap<&str, (usize, &Agent)> = store.agents.iter().enumerate().filter(|(_, a)| kept.contains(a.id.as_str())).map(|(i, a)| (a.id.as_str(), (i, a))).collect();
         self.strands.retain(|s| s.id.is_empty() || agents.contains_key(s.id.as_str()));
         let have: HashSet<&str> = self.strands.iter().map(|s| s.id.as_str()).collect();
@@ -173,9 +180,10 @@ mod tests {
         }
         store.apply("c", AgentEvent::Subagent { id: "child".into(), title: "t".into(), model: None });
         let now = SystemTime::now();
-        assert_eq!(shown(&store, 0, now).len(), 4, "0 means no limit");
+        assert_eq!(shown(&store, 0, now, &[]).len(), 4, "0 means no limit");
+        assert_eq!(shown(&store, 0, now, &["c".into()]).len(), 2, "an archived session and its subagents get no strand");
         let sorted = |store: &Store, max| {
-            let mut v: Vec<String> = shown(store, max, now).into_iter().map(String::from).collect();
+            let mut v: Vec<String> = shown(store, max, now, &[]).into_iter().map(String::from).collect();
             v.sort();
             v
         };
