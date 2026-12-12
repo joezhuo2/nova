@@ -298,6 +298,8 @@ pub struct Menu {
     pub right: bool,
     /// Rows show their name only and the description as a tooltip beside the row.
     pub tips: bool,
+    /// A count pill at the right end of one row, as (row, count), so a count on the menu's button says where it comes from.
+    pub badge: Option<(usize, usize)>,
     pub rect: Rect,
     t: f32,
     scroll: f32,
@@ -1099,6 +1101,20 @@ impl Ui {
     }
 
     /// A closing menu shrinks back to its anchor and takes no input; drop it once `Menu::done`.
+    fn count_badge_width(&mut self, n: usize) -> f32 {
+        let count = if n > 9 { "9+".to_string() } else { n.to_string() };
+        (self.measure(&count, self.px(9.5), Font::Label) + self.px(7.0)).max(self.px(13.0))
+    }
+
+    /// The small blue pill with a count in it, its top left at `at`; shows 9+ past nine.
+    pub fn count_badge(&mut self, n: usize, at: Vec2) {
+        let (count, small, high) = (if n > 9 { "9+".to_string() } else { n.to_string() }, self.px(9.5), self.px(13.0));
+        let digits = self.measure(&count, small, Font::Label);
+        let badge = Rect::new(at.x, at.y, self.count_badge_width(n), high);
+        self.fill(badge, high * 0.5, [0.67, 0.82, 1.0, 1.0]);
+        self.text_in(&count, Rect { x: (badge.x + (badge.w - digits) * 0.5).round(), ..badge }, small, [13, 11, 12, 255], Font::Label, None);
+    }
+
     pub fn menu(&mut self, m: &mut Menu, anchor: Rect, above: bool, width: f32, items: &[String]) -> Option<usize> {
         let (row, pad, size) = (self.px(30.0), self.px(6.0), self.px(13.0));
         let heights: Vec<f32> = items.iter().map(|i| if *i == RULE { self.px(11.0) } else { row }).collect();
@@ -1221,6 +1237,13 @@ impl Ui {
             let mut end = label.x + self.text_in(&fitted, label, size, alpha(if i == m.sel { TEXT } else { DIM }), code(name), Some(visible));
             for icon in icons {
                 end += self.px(8.0) + self.text_in(icon, Rect { x: end + self.px(8.0), ..r }, size, alpha(AMBER), Font::Icon, Some(visible));
+            }
+            if let Some((_, n)) = m.badge.filter(|b| b.0 == i) {
+                let w = self.count_badge_width(n);
+                let faded = self.alpha;
+                self.alpha *= m.t.min(1.0);
+                self.count_badge(n, Vec2::new(r.x + r.w - self.px(10.0) - w, (r.y + (r.h - self.px(13.0)) * 0.5).round()));
+                self.alpha = faded;
             }
             if !about.is_empty() {
                 let x = end.max(label.x + col) + self.px(12.0);

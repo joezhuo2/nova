@@ -84,7 +84,7 @@ Frame order: `main.rs` `fn frame` runs `scene.update`, `ui.begin`, `shell.build`
 | Folder, Model, Effort, Mode segments | Four labelled segments | `ui/bar.rs` | `fn bar` (the `segments` array), `enum Pick` |
 | Picker menu (folder, model, effort, mode) | Dropdown opening above the segment | `ui/bar.rs` | `Shell::build` (the `self.pick.take()` block), `struct Picker` |
 | Gear button | Opens Settings card | `ui/bar.rs` | `fn bar`, `fn toggle_settings` |
-| More button (hamburger, count badge while tasks run) and menu | Three groups split by rules (`RULE` in `ui/mod.rs`): Claude Code settings, connectors, skills, memory, setup / tasks, schedules, cloud, dispatch, projects, history / release notes, updates, feedback | `ui/bar.rs` | `fn bar` (the `self.more` menu items) |
+| More button (hamburger, count badge while tasks run; the menu repeats the count on its Background tasks row) and menu | Three groups split by rules (`RULE` in `ui/mod.rs`): Claude Code settings, connectors, skills, memory, setup / tasks, schedules, cloud, dispatch, projects, history / release notes, updates, feedback | `ui/bar.rs` | `fn bar` (the `self.more` menu items) |
 | Needs you pill (bell and count, right of More; hidden at 0 or when no room) | Agents waiting on a permission, question or plan; hover lists them, click or Alt+U cycles | `ui/bar.rs` | `fn needing`, `fn next_needing`, `fn bar` |
 | Update and sign-in buttons | Extra icons at the bar's right end | `ui/bar.rs` | `fn bar` |
 | Undo / notice pill | Short message with Undo | `ui/bar.rs` | `fn bar` (`self.notice`, `self.undo`) |
