@@ -1,0 +1,195 @@
+use super::{AgentEvent, Message, Source, Status, Store};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+const MOST: usize = 300;
+const HEAD_LINES: usize = 200;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Old {
+    pub id: String,
+    pub provider: &'static str,
+    pub title: String,
+    pub folder: PathBuf,
+    pub model: String,
+    pub when: SystemTime,
+    pub path: PathBuf,
+}
+
+pub type Found = Arc<Mutex<Option<Vec<Old>>>>;
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
+}
+
+fn head(path: &Path) -> impl Iterator<Item = Value> {
+    let lines = fs::File::open(path).into_iter().flat_map(|f| BufReader::new(f).lines().map_while(Result::ok).take(HEAD_LINES));
+    lines.filter_map(|l| serde_json::from_str(&l).ok())
+}
+
+fn said(content: &Value) -> Option<String> {
+    let text = match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(" "),
+        _ => return None,
+    };
+    let text = text.trim();
+    let first = text.lines().next()?.trim();
+    (!first.is_empty() && !first.starts_with('<') && !first.starts_with("# AGENTS.md")).then(|| first.chars().take(80).collect())
+}
+
+fn claude(root: &Path) -> Vec<Old> {
+    let projects = fs::read_dir(root.join("projects")).into_iter().flatten().flatten();
+    let files = projects.flat_map(|d| fs::read_dir(d.path()).into_iter().flatten().flatten()).map(|f| f.path());
+    let one = |path: PathBuf| {
+        let id = path.file_name()?.to_str()?.strip_suffix(".jsonl").filter(|n| !n.starts_with("agent-"))?.to_string();
+        let (mut folder, mut title) = (None, None);
+        for v in head(&path) {
+            folder = folder.or(v["cwd"].as_str().map(PathBuf::from));
+            if title.is_none() && v["type"] == "user" && v["isMeta"] != true {
+                title = said(&v["message"]["content"]);
+            }
+            if folder.is_some() && title.is_some() {
+                break;
+            }
+        }
+        Some(Old { id, provider: "claude", title: title.unwrap_or_default(), folder: folder?, model: String::new(), when: modified(&path)?, path })
+    };
+    files.filter_map(one).collect()
+}
+
+fn rollouts(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rollouts(&path, out);
+        } else if path.extension().is_some_and(|e| e == "jsonl") {
+            out.push(path);
+        }
+    }
+}
+
+fn codex(home: &Path) -> Vec<Old> {
+    let mut files = Vec::new();
+    rollouts(&home.join("sessions"), &mut files);
+    let one = |path: PathBuf| {
+        let (mut id, mut folder, mut title, mut model) = (None, None, None, String::new());
+        for v in head(&path) {
+            let p = &v["payload"];
+            match v["type"].as_str() {
+                Some("session_meta") => (id, folder) = (p["id"].as_str().map(String::from), p["cwd"].as_str().map(PathBuf::from)),
+                Some("turn_context") if model.is_empty() => model = p["model"].as_str().unwrap_or_default().to_string(),
+                Some("response_item") if title.is_none() && p["type"] == "message" && p["role"] == "user" => title = said(&p["content"]),
+                _ => {}
+            }
+            if title.is_some() && !model.is_empty() {
+                break;
+            }
+        }
+        Some(Old { id: id?, provider: "codex", title: title.unwrap_or_default(), folder: folder?, model: format!("codex:{model}"), when: modified(&path)?, path })
+    };
+    files.into_iter().filter_map(one).collect()
+}
+
+fn kiro(home: &Path) -> Vec<Old> {
+    let one = |(id, title, folder, model, dir): (String, String, PathBuf, String, PathBuf)| {
+        Some(Old { id, provider: "kiro", title, folder, model, when: modified(&dir.join("messages.jsonl")).or(modified(&dir))?, path: dir })
+    };
+    super::kiro::saved(home).into_iter().filter_map(one).collect()
+}
+
+/// Every saved session of the enabled providers that is not in `known`, newest first, read on a thread of its own.
+pub fn find(claude_roots: Vec<PathBuf>, providers: Vec<String>, known: HashSet<String>) -> Found {
+    let found: Found = Arc::new(Mutex::new(None));
+    let out = found.clone();
+    std::thread::spawn(move || {
+        let home = std::env::home_dir().unwrap_or_default();
+        let mut all: Vec<Old> = claude_roots.iter().flat_map(|r| claude(r)).collect();
+        if providers.iter().any(|p| p == "codex") {
+            all.extend(codex(&home.join(".codex")));
+        }
+        if providers.iter().any(|p| p == "kiro") {
+            all.extend(kiro(&home.join(".kiro")));
+        }
+        all.retain(|o| !known.contains(&o.id));
+        all.sort_by(|a, b| b.when.cmp(&a.when));
+        all.dedup_by(|a, b| a.id == b.id);
+        all.truncate(MOST);
+        *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
+    });
+    found
+}
+
+fn codex_replay(path: &Path) -> Vec<AgentEvent> {
+    let lines = fs::File::open(path).into_iter().flat_map(|f| BufReader::new(f).lines().map_while(Result::ok));
+    let said = |v: Value| {
+        let p = &v["payload"];
+        let user = p["role"] == "user";
+        let keep = v["type"] == "response_item" && p["type"] == "message" && (user || p["role"] == "assistant");
+        let text: String = p["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
+        let text = text.trim();
+        (keep && !text.is_empty() && !(user && (text.starts_with('<') || text.starts_with("# AGENTS.md")))).then(|| AgentEvent::Text(Message { user, text: text.into(), ..Default::default() }))
+    };
+    lines.filter_map(|l| serde_json::from_str(&l).ok()).filter_map(said).collect()
+}
+
+/// Puts a saved Codex or Kiro session in the store as a finished chat; Claude sessions go through the watcher instead.
+pub fn load(store: &mut Store, old: &Old) {
+    let events = match old.provider {
+        "codex" => codex_replay(&old.path),
+        "kiro" => super::kiro::replay(&old.path, &old.model),
+        _ => return,
+    };
+    store.apply(&old.id, AgentEvent::Init { source: Source::External, folder: old.folder.clone(), model: old.model.clone(), mode: String::new() });
+    for e in events {
+        store.apply(&old.id, e);
+    }
+    if !old.title.is_empty() {
+        store.apply(&old.id, AgentEvent::Title(old.title.clone()));
+    }
+    if let Some(a) = store.agents.iter_mut().find(|a| a.id == old.id) {
+        a.set_status(Status::Done);
+        a.ended.get_or_insert_with(SystemTime::now);
+    }
+    super::acp::remember(&old.id, &old.id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_claude_and_codex_sessions_newest_first_and_replays_codex() {
+        let home = std::env::temp_dir().join(format!("nova-import-{}", std::process::id()));
+        _ = fs::remove_dir_all(&home);
+        let project = home.join("projects").join("C--work");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("a1.jsonl"), "{\"type\":\"user\",\"cwd\":\"C:\\\\work\",\"message\":{\"content\":\"<command-name>/clear</command-name>\"}}\n{\"type\":\"user\",\"cwd\":\"C:\\\\work\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Fix the bar\"}]}}\n").unwrap();
+        fs::write(project.join("agent-x.jsonl"), "{}\n").unwrap();
+        let rollout = home.join("sessions").join("2026").join("rollout-1.jsonl");
+        fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+        let lines = [
+            r#"{"type":"session_meta","payload":{"id":"T1","cwd":"C:\\code"}}"#,
+            r#"{"type":"turn_context","payload":{"model":"gpt-6-luna"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"text":"You are Codex"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"<environment_context>x"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"Add a test"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"Done."}]}}"#,
+        ];
+        fs::write(&rollout, lines.join("\n")).unwrap();
+        let mut found = claude(&home);
+        found.extend(codex(&home));
+        assert_eq!(found.iter().map(|o| (o.id.as_str(), o.title.as_str(), o.model.as_str())).collect::<Vec<_>>(), [("a1", "Fix the bar", ""), ("T1", "Add a test", "codex:gpt-6-luna")]);
+        let mut store = Store::default();
+        load(&mut store, &found[1]);
+        let a = store.get("T1").unwrap();
+        _ = fs::remove_dir_all(&home);
+        assert_eq!(a.messages.iter().map(|m| (m.user, m.text.as_str())).collect::<Vec<_>>(), [(true, "Add a test"), (false, "Done.")]);
+        assert_eq!((a.title.as_str(), a.status, a.model.as_str()), ("Add a test", Status::Done, "codex:gpt-6-luna"));
+    }
+}

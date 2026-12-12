@@ -71,6 +71,11 @@ fn learn_persistent(p: &Provider, catalog: &Value) {
     PERSISTENT_MODELS.lock().unwrap().get_or_insert_default().extend(found.map(|m| format!("{}:{m}", p.id)));
 }
 
+/// Lets a chat Nova did not start, such as an imported one, resume the provider's session `sid`.
+pub fn remember(id: &str, sid: &str) {
+    SESSIONS.lock().unwrap().get_or_insert_default().insert(id.into(), sid.into());
+}
+
 pub fn window(model: &str) -> u64 {
     WINDOWS.lock().unwrap().get_or_insert_default().get(model).copied().unwrap_or(1_000_000)
 }

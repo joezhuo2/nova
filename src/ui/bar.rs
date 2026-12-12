@@ -345,6 +345,7 @@ pub enum Action {
     RemoveWorktree(String, PathBuf, PathBuf),
     Rename(String, String),
     Delete(String),
+    Import(crate::agents::import::Old),
     Minimize,
     Maximize,
     Close,
@@ -389,6 +390,8 @@ pub struct Shell {
     more: Option<Menu>,
     /// The bar's bolt menu: fast mode and persistent mode for new agents.
     speed: Option<Menu>,
+    /// The list of older sessions to import, under the More button, with what the search found so far.
+    import: Option<(Menu, Rect, Option<crate::agents::import::Found>)>,
     /// Every Claude config folder, where transcripts are looked up.
     pub roots: Vec<PathBuf>,
     settings_tab: usize,
@@ -1188,6 +1191,7 @@ impl Shell {
             card_menu: None,
             more: None,
             speed: None,
+            import: None,
             roots: Vec::new(),
             settings_tab: 0,
             notes: inspect::load_notes(),
@@ -1356,6 +1360,46 @@ impl Shell {
             Some(_) => {}
             None => self.open_prompt(ui, "/cloud "),
         }
+    }
+
+    fn import_picker(&mut self, ui: &mut Ui, store: &Store) -> Option<Action> {
+        use crate::agents::import;
+        let (mut menu, anchor, found) = self.import.take()?;
+        let opening = found.is_none();
+        let found = found.unwrap_or_else(|| match self.repos.demo {
+            Some(_) => std::sync::Arc::new(std::sync::Mutex::new(Some(Vec::new()))),
+            None => import::find(self.roots.clone(), self.config.providers.clone(), store.agents.iter().map(|a| a.id.clone()).collect()),
+        });
+        let list: Option<Vec<import::Old>> = found.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.iter().filter(|o| store.get(&o.id).is_none()).cloned().collect());
+        let now = std::time::SystemTime::now();
+        let items: Vec<String> = match &list {
+            None => vec![format!("{}Looking for older sessions…\tReading the saved sessions of every provider you have on", super::orb::ORB)],
+            Some(l) if l.is_empty() => vec!["No older sessions to import\tEvery saved session Nova can find is already here".into()],
+            Some(l) => l
+                .iter()
+                .map(|o| {
+                    let who = match o.provider {
+                        "codex" => "Codex",
+                        "kiro" => "Kiro",
+                        _ => "Claude",
+                    };
+                    let title = if o.title.is_empty() { "Untitled session".to_string() } else { o.title.clone() };
+                    let place = crate::config::folder_name(&o.folder).unwrap_or_default();
+                    format!("{title}\t{who} · {place} · {} ago", inspect::ago(now.duration_since(o.when).unwrap_or_default().as_secs()))
+                })
+                .collect(),
+        };
+        let mut action = None;
+        match ui.menu(&mut menu, anchor, true, ui.px(320.0), &items) {
+            Some(i) => action = list.as_ref().and_then(|l| l.get(i)).map(|o| Action::Import(o.clone())),
+            // the click on the More menu that opened it lands outside it
+            None if !menu.closing && (ui.key(NamedKey::Escape) || (!opening && strayed(ui, &menu, anchor))) => menu.closing = true,
+            None => {}
+        }
+        if !menu.done() {
+            self.import = Some((menu, anchor, Some(found)));
+        }
+        action
     }
 
     pub fn open_aimed(&mut self, ui: &mut Ui, id: String) {
@@ -2205,6 +2249,7 @@ impl Shell {
             self.next_needing(ui, &needs);
         }
         action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, target, v.store.signed_out, tasks, &needs).or(action);
+        action = self.import_picker(ui, v.store).or(action);
         if let Some(p) = self.pick.as_mut().filter(|_| self.sessions.open && !listed) {
             p.2.closing = true;
         }
@@ -4661,6 +4706,7 @@ impl Shell {
                 format!("{CLOUD} Cloud session\tSend a prompt to a new session on claude.ai/code that runs in Anthropic's cloud; teleport it here later · {}", self.config.key("cloud")),
                 format!("{PHONE} Dispatch from phone: {}\t{dispatch} · {}", d.state(), self.config.key("dispatch")),
                 format!("{} Projects\tFolders with their own instructions, pinned files, memory, defaults and past chats", projects::PROJECTS),
+                format!("{EXPORT} Import previous sessions\tPick older sessions of every provider you have on to bring back into Nova, to read or continue them"),
                 format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"),
                 super::RULE.to_string(),
                 format!("{} Release notes\tWhat changed in each version of Nova and of Claude Code", help::NOTES),
@@ -4683,9 +4729,10 @@ impl Shell {
                         (8, _) => self.cloud_prompt(ui),
                         (9, _) => self.toggle_dispatch(),
                         (10, _) => self.toggle_projects(ui),
-                        (11, _) => self.toggle_history(ui),
-                        (13, _) => self.toggle_notes(ui),
-                        (14, _) => action = Some(Action::Tray(TrayEvent::Update)),
+                        (11, _) => self.import = Some((Menu { right: true, ..Menu::default() }, at, None)),
+                        (12, _) => self.toggle_history(ui),
+                        (14, _) => self.toggle_notes(ui),
+                        (15, _) => action = Some(Action::Tray(TrayEvent::Update)),
                         _ => self.feedback(ui, ""),
                     }
                 }
@@ -8173,6 +8220,27 @@ mod tests {
     }
 
     #[test]
+    fn import_previous_sessions_opens_a_list_from_the_more_menu() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { providers: Vec::new(), ..Config::default() });
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:11:Import previous sessions");
+        for _ in 0..200 {
+            if ui.access.iter().any(|a| a.key.starts_with("menu:0:No older")) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            drop(frame(&mut ui, &mut shell, Vec::new()));
+        }
+        assert!(shell.import.is_some() && ui.access.iter().any(|a| a.key == "menu:0:No older sessions to import"), "with no transcripts the list says so");
+    }
+
+    #[test]
     fn the_bolt_menu_flips_fast_and_persistent_mode_for_new_agents() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
@@ -8618,7 +8686,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:13:Release notes");
+        click(&mut ui, &mut shell, "menu:14:Release notes");
         settle(&mut ui, &mut shell);
         assert!(shell.top().notes);
         assert!(ui.access.iter().any(|a| a.key == "notes-section:0:0" && a.label.starts_with(env!("CARGO_PKG_VERSION")) && a.label.ends_with("· running")), "Nova's newest entry comes first and is marked");
@@ -8631,15 +8699,15 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key == "notes-offline") && ui.access.iter().any(|a| a.key == "notes-retry"));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(!ui.access.iter().any(|a| a.key == "menu:15:Send feedback"), "the menu shows eight rows and scrolls to the last");
+        assert!(!ui.access.iter().any(|a| a.key == "menu:16:Send feedback"), "the menu shows eight rows and scrolls to the last");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        assert!(matches!(click(&mut ui, &mut shell, "menu:14:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
+        assert!(matches!(click(&mut ui, &mut shell, "menu:15:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:15:Send feedback");
+        click(&mut ui, &mut shell, "menu:16:Send feedback");
         assert_eq!(shell.notice.as_deref(), Some("The demo opens no browser"));
         shell.feedback(&mut ui, "Paste & crash");
         let url = ui.link.take().unwrap_or_default();
@@ -9490,7 +9558,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:11:Usage history");
+        click(&mut ui, &mut shell, "menu:12:Usage history");
         assert!(shell.top().history && shell.prompt_open());
         settle(&mut ui, &mut shell);
         let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();

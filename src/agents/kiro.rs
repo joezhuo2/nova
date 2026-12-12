@@ -285,6 +285,24 @@ impl Workers {
     }
 }
 
+/// Kiro sessions saved on disk, as (id, title, folder, model, folder of the session), for importing.
+pub fn saved(home: &Path) -> Vec<(String, String, PathBuf, String, PathBuf)> {
+    let dirs = fs::read_dir(home.join("sessions")).into_iter().flatten().flatten().flat_map(|d| fs::read_dir(d.path()).into_iter().flatten().flatten());
+    let read = |dir: PathBuf| {
+        let info: Value = serde_json::from_str(&fs::read_to_string(dir.join("session.json")).ok()?).ok()?;
+        let title = info["title"].as_str().unwrap_or_default().trim_start_matches('\u{feff}').lines().next().unwrap_or_default().chars().take(80).collect();
+        let folder = info["workspacePaths"][0].as_str().or(info["cwd"].as_str())?.into();
+        Some((info["id"].as_str()?.to_string(), title, folder, format!("kiro:{}", info["modelId"].as_str().unwrap_or_default()), dir))
+    };
+    dirs.filter_map(|d| read(d.path())).collect()
+}
+
+/// What a saved Kiro session said, read from its `messages.jsonl`.
+pub fn replay(dir: &Path, model: &str) -> Vec<AgentEvent> {
+    let mut w = Worker { pid: 0, parent: String::new(), legacy: false, dir: None, offset: 0, tools: HashSet::new(), model: model.into(), started: true, ended: false };
+    tail(&dir.join("messages.jsonl"), &mut w)
+}
+
 fn tail(path: &Path, w: &mut Worker) -> Vec<AgentEvent> {
     let mut out = Vec::new();
     let Ok(mut file) = fs::File::open(path) else { return out };

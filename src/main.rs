@@ -1630,6 +1630,10 @@ impl State {
                 });
             }
             Some(Action::Rename(id, name)) => self.rename(&id, &name),
+            Some(Action::Import(old)) => {
+                agents::import::load(&mut self.store, &old);
+                self.open_chat(old.id, Instant::now(), None);
+            }
             Some(Action::Delete(id)) => {
                 let transcript = self.shell.roots.iter().find_map(|r| agents::export::find_in(r, &id));
                 let busy = self.drivers.iter().any(|d| d.id == id) || self.store.get(&id).is_some_and(|a| a.status == agents::Status::Working);
