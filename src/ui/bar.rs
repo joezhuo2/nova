@@ -236,6 +236,7 @@ const TAB_KEYS: [&str; 5] = ["messages", "tools", "files", "diff", "terminal"];
 const TERMINAL: &str = "\u{E756}";
 const TERMINAL_TAB: usize = 4;
 const SETTINGS_TABS: [&str; 5] = ["General", "New agents", "Hotkeys", "Accounts", "Providers"];
+const CLAUDE_PAGES: [&str; 4] = ["General", "Permissions", "Environment", "Subagents"];
 const ACCOUNT_ADDS: [(&str, &str); 4] = [
     ("Add a Claude login…", "A separate Claude sign-in with its own folder; the sign-in opens next"),
     ("Add an API key…", if cfg!(windows) { "Windows asks for the key and keeps it in Credential Manager" } else if cfg!(target_os = "macos") { "macOS asks for the key and keeps it in the Keychain" } else { "zenity asks for the key and secret-tool keeps it in the system keyring" }),
@@ -395,6 +396,9 @@ pub struct Shell {
     pub task_output: HashMap<String, String>,
     task_asked: f32,
     settings_pill: Glide,
+    /// The Claude Code settings card's page: General, Permissions, Environment or Subagents.
+    claude_page: usize,
+    claude_pill: Glide,
     terms: HashMap<String, Result<crate::term::Term, String>>,
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
@@ -1190,6 +1194,8 @@ impl Shell {
             task_output: HashMap::new(),
             task_asked: f32::MIN,
             settings_pill: Glide::default(),
+            claude_page: 0,
+            claude_pill: Glide::default(),
             terms: HashMap::new(),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
@@ -6757,6 +6763,7 @@ impl Shell {
         #[derive(Clone, Copy, PartialEq)]
         enum Line {
             Error,
+            Note,
             Choice(usize),
             Head(usize),
             Item(usize, usize),
@@ -6794,12 +6801,23 @@ impl Shell {
         p.tab = p.tab.min(paths.len() - 1);
         let tips: Vec<String> = paths.iter().zip(LEVELS).map(|(path, name)| format!("{name}: {}", path.display())).collect();
         let arrows = |ui: &mut Ui| Some(ui.key(NamedKey::ArrowRight) as isize - ui.key(NamedKey::ArrowLeft) as isize).filter(|s| *s != 0);
-        let step = match only {
-            Some(_) => (focused && p.adding.is_none()).then(|| arrows(ui)).flatten(),
-            None => focused.then(|| self.tab_step(ui)).flatten(),
-        };
-        let step = step.map(|s| cycle(p.tab, s, paths.len()));
-        if let Some(i) = pills(ui, &LEVELS[..paths.len()], p.tab, p.tab_pos, view, "claude-level", &tips).or(step) {
+        let mut levels_at = view;
+        if only.is_none() {
+            let page_tips = CLAUDE_PAGES.map(|name| format!("{name} settings"));
+            let pill = self.claude_pill.toward(self.claude_page as f32, ui.motion_dt());
+            let step = focused.then(|| self.tab_step(ui)).flatten().map(|s| cycle(self.claude_page, s, CLAUDE_PAGES.len()));
+            if let Some(i) = pills(ui, &CLAUDE_PAGES, self.claude_page, pill, view, "claude-page", &page_tips).or(step) {
+                (self.claude_page, p.row, p.adding, p.scroll, p.sub) = (i, None, None, Scroll::default(), None);
+            }
+            let span = |ui: &mut Ui, names: &[&str]| names.iter().map(|n| ui.measure(n, ui.px(13.0), Font::Text) + ui.px(22.0)).sum::<f32>() - ui.px(2.0);
+            let (pages_w, levels_w) = (span(ui, &CLAUDE_PAGES), span(ui, &LEVELS[..paths.len()]));
+            levels_at = match pages_w + ui.px(12.0) + levels_w <= view.w {
+                true => Rect { x: view.x + view.w - levels_w, w: levels_w, ..view },
+                false => Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view },
+            };
+        }
+        let step = (only.is_some() && focused && p.adding.is_none()).then(|| arrows(ui)).flatten().map(|s| cycle(p.tab, s, paths.len()));
+        if let Some(i) = pills(ui, &LEVELS[..paths.len()], p.tab, p.tab_pos, levels_at, "claude-level", &tips).or(step) {
             (p.tab, p.row, p.adding, p.scroll, p.sub) = (i, None, None, Scroll::default(), None);
         }
         let (path, scope) = (paths[p.tab].clone(), SCOPES[p.tab]);
@@ -6831,7 +6849,8 @@ impl Shell {
             ("Commands may leave the sandbox", &["sandbox", "allowUnsandboxedCommands"], ON_OFF),
         ];
         let switches = 4..choices.len();
-        let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
+        let view = Rect { y: levels_at.y + tab_h, h: (view.y + view.h - levels_at.y - tab_h).max(0.0), ..view };
+        let page = self.claude_page;
         let mut lists: Vec<Vec<String>> = doc.as_ref().map_or(Vec::new(), |v| (0..cs::LISTS.len()).map(|k| cs::entries(v, k)).collect());
         if doc.is_some() {
             lists.push(ex.plugins.clone());
@@ -6853,8 +6872,17 @@ impl Shell {
             lines.push(Line::Error);
         }
         if doc.is_some() {
-            lines.extend((0..choices.len()).filter(|_| only.is_none()).map(Line::Choice));
-            for (k, items) in lists.iter().enumerate().filter(|(k, _)| (*k != 6 || agents_dir.is_some()) && only.map_or(*k != 4 && *k != 5, |o| o == *k)) {
+            lines.extend((0..choices.len()).filter(|_| only.is_none() && page == 0).map(Line::Choice));
+            let on_page = |k: usize| match page {
+                1 => k < 3,
+                2 => k == 3,
+                3 => k == 6,
+                _ => false,
+            };
+            if only.is_none() && page == 3 && agents_dir.is_none() {
+                lines.push(Line::Note);
+            }
+            for (k, items) in lists.iter().enumerate().filter(|(k, _)| (*k != 6 || agents_dir.is_some()) && only.map_or(on_page(*k), |o| o == *k)) {
                 if only.is_none() {
                     lines.push(Line::Head(k));
                 }
@@ -6879,7 +6907,7 @@ impl Shell {
             }
         }
         lines.push(Line::Open);
-        let usable = |l: &Line| !matches!(l, Line::Error | Line::Head(_) | Line::Found(LOADING));
+        let usable = |l: &Line| !matches!(l, Line::Error | Line::Note | Line::Head(_) | Line::Found(LOADING));
         let busy = p.menu.as_ref().filter(|m| !m.2.closing).map(|m| m.0);
         let keyed = focused && p.adding.is_none() && busy.is_none();
         let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
@@ -6985,6 +7013,11 @@ impl Shell {
                 continue;
             }
             match line {
+                Line::Note => {
+                    let said = "Subagents live in the User and Project scopes";
+                    ui.text_in(said, label, size, DIM, Font::Text, Some(view));
+                    ui.describe(key, Role::Label, said, shown);
+                }
                 Line::Error => {
                     let e = error.as_deref().unwrap_or_default();
                     ui.text_in(e, label, size, RED, Font::Text, Some(view));
@@ -9213,10 +9246,17 @@ mod tests {
             frame(ui, shell, Vec::new());
             (ui.input.cursor, ui.input.pressed) = (None, false);
         };
+        let page = |ui: &mut Ui, shell: &mut Shell, name: &str| {
+            click(ui, shell, &format!("claude-page:{name}"));
+            (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        };
+        assert!(ui.access.iter().any(|n| n.label == "Permission mode") && !ui.access.iter().any(|n| n.label == "Remove Allow Bash(ls)"), "it opens on General");
+        page(&mut ui, &mut shell, "Permissions");
         assert!(ui.access.iter().any(|n| n.label == "Remove Allow Bash(ls)"), "the project file's rules are listed");
         press(&mut ui, &mut shell, "Add a deny rule");
         frame(&mut ui, &mut shell, vec![Key::Text("Read(./.env)".into())]);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        page(&mut ui, &mut shell, "General");
         press(&mut ui, &mut shell, "Permission mode");
         let read = || serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert!(read()["permissions"]["defaultMode"].is_null() && shell.top().menu.is_some(), "a choice opens a menu instead of stepping on");
@@ -9224,11 +9264,13 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(shell.top().menu.is_none(), "the menu closes once a choice is made");
+        page(&mut ui, &mut shell, "Environment");
         press(&mut ui, &mut shell, "Remove variable FOO=1");
         assert_eq!(read()["env"]["FOO"], "1", "the first click on a variable only asks");
         press(&mut ui, &mut shell, "Remove variable FOO=1");
         let saved = read();
         assert_eq!(saved, serde_json::json!({"hooks": {}, "permissions": {"allow": ["Bash(ls)"], "deny": ["Read(./.env)"], "defaultMode": "auto"}}));
+        page(&mut ui, &mut shell, "General");
         press(&mut ui, &mut shell, "Sandbox for commands");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
@@ -9237,6 +9279,7 @@ mod tests {
         (0..150).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(!ui.access.iter().any(|n| n.label.contains("MCP")), "MCP servers moved to the Connectors card");
         assert!(!ui.access.iter().any(|n| n.label == "Add a hook" || n.label == "Install a plugin" || n.label == "Hooks" || n.label == "Plugins"), "hooks and plugins moved to the Skills and plugins card");
+        page(&mut ui, &mut shell, "Subagents");
         press(&mut ui, &mut shell, "Add a subagent");
         frame(&mut ui, &mut shell, vec![Key::Text("reviewer: reviews a diff".into())]);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);

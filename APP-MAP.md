@@ -172,7 +172,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 
 | Card | What you see | File | fn/struct |
 |---|---|---|---|
-| Claude Code settings | Project settings file editor | `ui/bar.rs` | `fn claude_card`, `fn run_claude` |
+| Claude Code settings | Settings file editor: pages General, Permissions, Environment, Subagents (`CLAUDE_PAGES`) on the left of the navbar, scope pills on the right | `ui/bar.rs` | `fn claude_card`, `fn run_claude` |
 | Background tasks | Shells and agents left running, output | `ui/bar.rs` | `fn tasks_card` |
 | Scheduled prompts | Timers, soonest first | `ui/bar.rs`, `schedule.rs` | `fn schedules_card` |
 | Connectors (MCP) | Server list, logs, browse | `ui/bar.rs` | `fn connectors_card`, `fn mcp_logs`, `fn tool_switch` |
