@@ -86,7 +86,7 @@ Frame order: `main.rs` `fn frame` runs `scene.update`, `ui.begin`, `shell.build`
 | Bolt button (left of the gear) and menu | Fast mode and persistent mode (Codex) toggles for new agents | `ui/bar.rs` | `fn bar` (`self.speed`), `PERSISTENT` in `agents/acp.rs` |
 | Gear button | Opens Settings card | `ui/bar.rs` | `fn bar`, `fn toggle_settings` |
 | More button (hamburger, count badge while tasks run; the menu repeats the count on its Background tasks row) and menu | Three groups split by rules (`RULE` in `ui/mod.rs`): Claude Code settings, connectors, skills, memory, setup / tasks, schedules, cloud, dispatch, projects, import previous sessions, history / release notes, updates, feedback | `ui/bar.rs` | `fn bar` (the `self.more` menu items) |
-| Import previous sessions list (opens from the More menu, above the More button) | Older Claude, Codex and Kiro sessions, newest first; a pick loads one | `ui/bar.rs`, `agents/import.rs` | `fn import_picker`, `import::find`, `import::load` |
+| Import previous sessions list (opens from the More menu, above the More button) | Older Claude, Codex and Kiro sessions and the other providers' chats Nova kept, newest first; a pick loads one | `ui/bar.rs`, `agents/import.rs`, `agents/chats.rs` | `fn import_picker`, `import::find`, `import::load` |
 | Needs you pill (bell and count, right of More; hidden at 0 or when no room) | Agents waiting on a permission, question or plan; hover lists them, click or Alt+U cycles | `ui/bar.rs` | `fn needing`, `fn next_needing`, `fn bar` |
 | Update and sign-in buttons | Extra icons at the bar's right end | `ui/bar.rs` | `fn bar` |
 | Undo / notice pill | Short message with Undo | `ui/bar.rs` | `fn bar` (`self.notice`, `self.undo`) |
@@ -206,6 +206,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 |---|---|---|---|
 | Whole card (header, search, rows, scroll, resize, back to top) | Layout and click handling | `ui/sessions.rs` | `Sessions::build` |
 | Which rows show, order, subagent nesting | Filter, sort, urgency | `ui/sessions.rs` | `fn rows`, `fn listed`, `enum Row`, `fn urgency` |
+| Other providers' chats after a restart | Listed again from `chats.json` in the app data dir; read-only ones hand off to a new chat | `agents/chats.rs`, `main.rs` | `chats::restore`, `chats::keep`, `fn carry_on` |
 | Saved position and size | Card layout on disk | `ui/sessions.rs` | `fn load_cards`, `fn save_cards`, `fn layout` |
 | Open, close, Esc | Toggle logic | `ui/sessions.rs` | `fn toggle`, `fn dismiss`, `fn escape` |
 | How the list stacks with chats and Esc order | Which card is on top | `ui/bar.rs` | `Shell::build` (`sessions_top`) |

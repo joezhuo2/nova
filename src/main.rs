@@ -413,6 +413,9 @@ impl State {
     }
 
     fn resume(&mut self, from: &str, text: &str) {
+        if let Some(c) = agents::chats::get(from).filter(|c| !c.resumable) {
+            return self.carry_on(&c, text);
+        }
         let Some(a) = self.store.get(from).filter(|a| a.parent.is_none() && !(a.source == Source::External && a.busy())) else { return };
         if a.cloud.is_some() {
             let said = format!("This is a cloud session: teleport it ({}) to send it messages here", self.shell.config.key("teleport"));
@@ -437,6 +440,20 @@ impl State {
             self.shell.aim_at(id.clone());
             self.send(&id, text);
         }
+    }
+
+    fn carry_on(&mut self, c: &agents::chats::Chat, text: &str) {
+        let Some(a) = self.store.get(&c.id).filter(|_| !text.is_empty()) else { return };
+        let why = agents::chats::why(c);
+        let said: Vec<(bool, &str)> = a.messages.iter().filter(|m| !m.thinking && m.text != why).map(|m| (m.user, m.text.as_str())).collect();
+        let name = agents::acp::provider(&c.model).map_or("The provider", |p| p.0.name);
+        let prompt = agents::handoff::carried(&c.title, name, &said, text);
+        let mode = if c.mode.is_empty() { self.shell.config.mode.clone() } else { c.mode.clone() };
+        let config = Config { folder: Some(c.folder.clone()), model: c.model.clone(), mode, ..self.shell.config.clone() };
+        let Some(new) = self.launch_as(config, &prompt, true) else { return };
+        self.store.apply(&new, AgentEvent::Title(format!("Handoff: {}", c.title).chars().take(60).collect()));
+        self.scene.sync(&self.store);
+        self.shell.open_aimed(&mut self.ui, new);
     }
 
     fn carry_dirs(&mut self, id: &str) {
@@ -1527,6 +1544,11 @@ impl State {
                 }
             }
             let source = self.store.get(&id).and_then(|a| agents::acp::provider(&a.model)).map_or("claude", |p| p.0.id);
+            if turned && source != "claude" && !self.demo {
+                if let Some(c) = self.store.get(&id).filter(|a| a.parent.is_none()).and_then(agents::chats::live) {
+                    agents::chats::keep(c);
+                }
+            }
             if turned && self.usage_asked.get(source).is_none_or(|t| t.elapsed() >= USAGE_EVERY) {
                 if self.drivers.iter_mut().find(|d| d.id == id).is_some_and(|d| d.usage().is_ok()) {
                     self.usage_asked.insert(source, Instant::now());
@@ -2484,6 +2506,9 @@ impl ApplicationHandler<UserEvent> for App {
                 dispatch::start(&s.shell.dispatch, folder, &s.shell.config.mode, s.shell.config.agent_env(), s.demo, false);
             }
             s.apply_settings();
+            if !s.demo {
+                agents::chats::restore(&mut s.store);
+            }
             for p in agents::acp::PROVIDERS.iter().filter(|p| !s.demo && s.shell.config.providers.iter().any(|x| x == p.id)) {
                 s.discover(p);
             }

@@ -63,7 +63,7 @@ fn claude(root: &Path) -> Vec<Old> {
     files.filter_map(one).collect()
 }
 
-fn rollouts(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(super) fn rollouts(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -116,6 +116,14 @@ pub fn find(claude_roots: Vec<PathBuf>, providers: Vec<String>, known: HashSet<S
         if providers.iter().any(|p| p == "kiro") {
             all.extend(kiro(&home.join(".kiro")));
         }
+        let kept = super::chats::saved();
+        all.retain(|o| !kept.iter().any(|c| c.sid == o.id));
+        let ours = |c: super::chats::Chat| {
+            let p = super::acp::provider(&c.model).filter(|p| providers.iter().any(|x| x == p.0.id))?.0;
+            let when = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(c.when);
+            Some(Old { id: c.id, provider: p.id, title: c.title, folder: c.folder, model: c.model, when, path: c.history.unwrap_or_default() })
+        };
+        all.extend(kept.into_iter().filter_map(ours));
         all.retain(|o| !known.contains(&o.id));
         all.sort_by(|a, b| b.when.cmp(&a.when));
         all.dedup_by(|a, b| a.id == b.id);
@@ -125,7 +133,7 @@ pub fn find(claude_roots: Vec<PathBuf>, providers: Vec<String>, known: HashSet<S
     found
 }
 
-fn codex_replay(path: &Path) -> Vec<AgentEvent> {
+pub(super) fn codex_replay(path: &Path) -> Vec<AgentEvent> {
     let lines = fs::File::open(path).into_iter().flat_map(|f| BufReader::new(f).lines().map_while(Result::ok));
     let said = |v: Value| {
         let p = &v["payload"];
@@ -138,8 +146,11 @@ fn codex_replay(path: &Path) -> Vec<AgentEvent> {
     lines.filter_map(|l| serde_json::from_str(&l).ok()).filter_map(said).collect()
 }
 
-/// Puts a saved Codex or Kiro session in the store as a finished chat; Claude sessions go through the watcher instead.
+/// Puts a chat Nova kept, or a saved Codex or Kiro session, in the store as a finished chat; Claude sessions go through the watcher instead.
 pub fn load(store: &mut Store, old: &Old) {
+    if let Some(c) = super::chats::get(&old.id) {
+        return super::chats::put(store, &c);
+    }
     let events = match old.provider {
         "codex" => codex_replay(&old.path),
         "kiro" => super::kiro::replay(&old.path, &old.model),

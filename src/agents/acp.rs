@@ -31,6 +31,7 @@ pub const PROVIDERS: [Provider; 8] = [
 
 static SESSIONS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 static WINDOWS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+static LOADS: Mutex<Option<HashMap<&'static str, bool>>> = Mutex::new(None);
 
 pub enum Msg {
     Nova(Value),
@@ -74,6 +75,14 @@ fn learn_persistent(p: &Provider, catalog: &Value) {
 /// Lets a chat Nova did not start, such as an imported one, resume the provider's session `sid`.
 pub fn remember(id: &str, sid: &str) {
     SESSIONS.lock().unwrap().get_or_insert_default().insert(id.into(), sid.into());
+}
+
+pub fn session(id: &str) -> Option<String> {
+    SESSIONS.lock().unwrap().get_or_insert_default().get(id).cloned().filter(|s| !s.is_empty())
+}
+
+pub fn loads(provider: &str) -> bool {
+    provider == "codex" || LOADS.lock().unwrap().get_or_insert_default().get(provider).copied().unwrap_or(false)
 }
 
 pub fn window(model: &str) -> u64 {
@@ -526,13 +535,16 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         let error = v["error"]["message"].as_str();
         let r = &v["result"];
         match (kind, error) {
-            ("init", None) => match self.resume.take() {
-                Some(sid) => {
-                    self.sid = sid;
-                    self.call("session", "session/load", json!({"sessionId": self.sid, "cwd": self.folder, "mcpServers": self.mcp}));
+            ("init", None) => {
+                LOADS.lock().unwrap().get_or_insert_default().insert(self.p.id, r["agentCapabilities"]["loadSession"] == true);
+                match self.resume.take() {
+                    Some(sid) => {
+                        self.sid = sid;
+                        self.call("session", "session/load", json!({"sessionId": self.sid, "cwd": self.folder, "mcpServers": self.mcp}));
+                    }
+                    None => self.call("session", "session/new", json!({"cwd": self.folder, "mcpServers": self.mcp})),
                 }
-                None => self.call("session", "session/new", json!({"cwd": self.folder, "mcpServers": self.mcp})),
-            },
+            }
             ("session", None) => {
                 if let Some(sid) = r["sessionId"].as_str() {
                     self.sid = sid.into();
