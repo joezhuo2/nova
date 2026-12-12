@@ -86,6 +86,7 @@ pub struct FileView {
     pub newer: bool,
     asking: bool,
     pub focus: bool,
+    fresh: bool,
     loading: Option<(Receiver<Read>, bool)>,
     far: bool,
     saving: Option<(Receiver<Result<Option<SystemTime>, Option<String>>>, String)>,
@@ -97,7 +98,7 @@ pub struct FileView {
 impl FileView {
     pub fn open(ui: &mut Ui, input: usize, key: String, path: PathBuf) -> Self {
         let far = crate::remote::local(&path).is_none();
-        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, loading: None, far, saving: None, locked: false, cells: None, scroll: super::Scroll::default() };
+        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, fresh: true, loading: None, far, saving: None, locked: false, cells: None, scroll: super::Scroll::default() };
         f.load(true);
         f
     }
@@ -174,6 +175,7 @@ impl FileView {
     }
 
     pub fn draw(&mut self, ui: &mut Ui, area: Rect, title: &str, keys: bool, save_key: &str, vim: bool, demo: bool) -> Option<Event> {
+        let fresh = std::mem::take(&mut self.fresh);
         self.arrive(ui, false);
         if ui.time - self.seen > if self.far { CHECK_SECS * 5.0 } else { CHECK_SECS } {
             self.sync(ui);
@@ -286,7 +288,7 @@ impl FileView {
         let lines = ui.inputs[self.input].buffer().lines.len();
         let gutter = ui.measure(&"0".repeat(lines.to_string().len().max(3)), size, Font::Mono) + ui.px(14.0);
         let field = Rect { x: body.x + gutter, w: (body.w - gutter - ui.px(6.0)).max(0.0), ..body };
-        if let Some(c) = ui.input.cursor.filter(|_| ui.input.pressed) {
+        if let Some(c) = ui.input.cursor.filter(|_| ui.input.pressed && !fresh) {
             self.focus = field.contains(c) || (self.focus && area.contains(c));
         }
         let typing = keys && self.focus && !self.locked;

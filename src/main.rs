@@ -240,6 +240,7 @@ struct State {
     rewound: Option<Receiver<Result<(), String>>>,
     looked: Option<Receiver<(String, String, bool, Option<String>, Result<Option<String>, String>)>>,
     renamed: (Sender<(String, String, Result<(), String>)>, Receiver<(String, String, Result<(), String>)>),
+    exported: (Sender<std::io::Result<PathBuf>>, Receiver<std::io::Result<PathBuf>>),
     listed: ((Sender<Vec<agents::Agent>>, Receiver<Vec<agents::Agent>>), Option<Instant>),
     resend: Option<(String, String)>,
     dirs: agents::dirs::Saved,
@@ -1633,6 +1634,9 @@ impl State {
         while let Ok((id, name, done)) = self.renamed.1.try_recv() {
             self.renamed(&id, name, done);
         }
+        while let Ok(saved) = self.exported.1.try_recv() {
+            (self.shell.notice_ok, self.shell.notice) = (saved.is_ok(), Some(saved.map_or_else(|e| format!("Could not export: {e}"), |path| format!("Saved the transcript to {}", path.display()))));
+        }
         if let Some((from, at, restore, resend, found)) = self.looked.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.looked = None;
             match found {
@@ -1741,13 +1745,8 @@ impl State {
             Some(Action::Rewind(id, at, restore, resend)) => self.rewind(&id, &at, restore, resend, None),
             Some(Action::Undone(id, turns, paths, back)) => self.store.undo_turn(&id, &turns, &paths, back),
             Some(Action::Export(id, title)) => {
-                let home = std::env::home_dir().unwrap_or_default();
-                let saved = agents::export::save(&home, &self.shell.roots, &id, &title);
-                self.shell.notice_ok = saved.is_ok();
-                self.shell.notice = Some(match saved {
-                    Ok(path) => format!("Saved the transcript to {}", path.display()),
-                    Err(e) => format!("Could not export: {e}"),
-                });
+                let (tx, home, roots) = (self.exported.0.clone(), std::env::home_dir().unwrap_or_default(), self.shell.roots.clone());
+                std::thread::spawn(move || _ = tx.send(agents::export::save(&home, &roots, &id, &title)));
             }
             Some(Action::Remote(id)) => self.remote(&id),
             Some(Action::Chrome(id)) => self.browser(&id),
@@ -2584,6 +2583,7 @@ impl ApplicationHandler<UserEvent> for App {
             rewound: None,
             looked: None,
             renamed: channel(),
+            exported: channel(),
             listed: (channel(), None),
             resend: None,
             dirs: if self.args.demo { Default::default() } else { agents::dirs::load() },

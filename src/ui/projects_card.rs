@@ -208,7 +208,7 @@ impl Shell {
                 for (k, (word, act, tip)) in r.chips.iter().enumerate().rev() {
                     let c = word_chip(ui, word, right, at, list);
                     right = c.x - ui.px(6.0);
-                    ui.hint(c, tip);
+                    ui.hint_row(c, shown, tip);
                     ui.describe(format!("{}-{}", r.key, word.to_lowercase().replace(' ', "-")), Role::Button, format!("{word}: {}", r.text), c);
                     if ui.clicked(c) || (activate && lit && k == 0 && r.click.is_none()) {
                         did = Some(act.clone());
@@ -237,7 +237,7 @@ impl Shell {
                 ui.text_in(&fitted, text, size, r.tone, Font::Text, Some(list));
                 let tip = if r.tip.is_empty() && fitted != r.text { &r.text } else { &r.tip };
                 if !tip.is_empty() {
-                    ui.hint(hit, tip);
+                    ui.hint_row(hit, shown, tip);
                 }
                 let spoken = [r.text.as_str(), r.side.as_str(), r.choice.as_deref().unwrap_or_default()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
                 let hit = if anchor.is_some() { shown } else { hit };

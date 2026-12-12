@@ -81,6 +81,9 @@ impl Shell {
             Ok(()) => {
                 (self.notice_ok, self.notice) = (true, Some(format!("Created {name}")));
                 self.memory_show(ui, p, Some((path, false)));
+                if let Some(f) = &mut p.file {
+                    f.focus = true;
+                }
             }
             Err(e) => (self.notice_ok, self.notice) = (false, Some(format!("Could not create {name}: {e}"))),
         }
@@ -218,7 +221,7 @@ impl Shell {
                             ui.button(k);
                             let w = ui.measure(DELETE, small, Font::Icon);
                             ui.text_in(DELETE, Rect { x: k.x + (k.w - w) * 0.5, ..k }, small, if confirm { RED } else { DIM }, Font::Icon, Some(view));
-                            ui.hint(k, "Delete: the file goes to the Recycle Bin");
+                            ui.hint_row(k, shown, "Delete: the file goes to the Recycle Bin");
                             ui.describe(format!("memory-delete:{g}:{f}"), Role::Button, format!("Delete {}", e.name), k);
                             if ui.clicked(k) || (erase && p.row == Some(i)) {
                                 did = Some(Do::Delete(e.path.clone()));
@@ -230,7 +233,7 @@ impl Shell {
                             c
                         });
                         if let Some(c) = chip {
-                            ui.hint(c, "Creates the file, and its folders");
+                            ui.hint_row(c, shown, "Creates the file, and its folders");
                             ui.describe(format!("memory-create:{g}:{f}"), Role::Button, format!("Create {} in {}", e.name, gs[g].title), c);
                             if ui.clicked(c) || picked {
                                 did = Some(Do::Create(e.path.clone()));
@@ -254,7 +257,7 @@ impl Shell {
                         ui.text_in(&shown_name, text, size, if confirm { RED } else if e.exists { TEXT } else { DIM }, Font::Text, Some(view));
                         let where_ = e.path.display().to_string();
                         let row = Rect { w: (right - shown.x).max(0.0), ..shown };
-                        ui.hint(row, &where_);
+                        ui.hint_row(row, shown, &where_);
                         let spoken = if side.is_empty() { format!("{}: {}", gs[g].title, e.name) } else { format!("{}: {}, {side}", gs[g].title, e.name) };
                         ui.describe(format!("memory-file:{g}:{f}"), if e.exists { Role::Button } else { Role::Label }, spoken, row);
                         if e.exists && (ui.clicked(row) || (picked && chip.is_none())) {
@@ -270,7 +273,7 @@ impl Shell {
                             continue;
                         }
                         let c = word_chip(ui, "New file", right, r, view);
-                        ui.hint(c, "Adds a Markdown file here");
+                        ui.hint_row(c, shown, "Adds a Markdown file here");
                         ui.describe(format!("memory-new:{g}"), Role::Button, format!("New file in {}", gs[g].title), c);
                         ui.text_in("New file…", label, size, DIM, Font::Text, Some(view));
                         if ui.clicked(shown) || picked {

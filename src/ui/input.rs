@@ -596,7 +596,7 @@ impl Ui {
 
     pub fn type_ahead(&mut self, input: usize) {
         let Some(enter) = self.input.keys.iter().position(|k| *k == Key::Named(NamedKey::Enter)) else { return };
-        let (typed, kept): (Vec<Key>, Vec<Key>) = self.input.keys.drain(..enter).partition(|k| matches!(k, Key::Text(_)));
+        let (typed, kept): (Vec<Key>, Vec<Key>) = self.input.keys.drain(..enter).partition(|k| matches!(k, Key::Text(_)) || *k == Key::Shortcut("Ctrl+V".into()));
         self.input.keys.splice(0..0, kept);
         let (shift, ctrl) = (self.input.mods.shift_key(), self.input.mods.control_key());
         for key in &typed {
@@ -897,6 +897,17 @@ mod tests {
         esc.extend(typed("u"));
         assert_eq!(press(&mut ui, esc), "fresh", "u undoes in Vim normal mode");
         assert_eq!(press(&mut ui, chord("Ctrl+R")), "fresh text", "and Ctrl+R redoes");
+    }
+
+    #[test]
+    fn a_paste_before_enter_in_the_same_frame_lands_in_the_field_before_enter_is_read() {
+        let mut ui = Ui::new();
+        let input = ui.new_input();
+        ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+        ui.input.keys = vec![Key::Text("a".into()), Key::Shortcut("Ctrl+V".into()), Key::Named(NamedKey::Enter), Key::Text("b".into())];
+        ui.type_ahead(input);
+        assert_eq!(ui.input.keys, vec![Key::Named(NamedKey::Enter), Key::Text("b".into())], "the paste is applied, Enter and what follows wait for the field");
+        assert!(ui.inputs[input].text().starts_with('a'));
     }
 
     #[test]

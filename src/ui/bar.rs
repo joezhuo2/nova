@@ -480,6 +480,7 @@ pub struct Shell {
     memory: crate::memory::Shared,
     memory_at: f32,
     transcript_paths: Cache<String, Option<PathBuf>>,
+    planning: Option<(String, String, std::sync::mpsc::Receiver<Option<crate::agents::undo::Plan>>)>,
     pub pilot: crate::pr::Pilot,
     skills: Arc<Mutex<skills::Hub>>,
     pub history: super::history::Card,
@@ -1276,6 +1277,7 @@ impl Shell {
             memory: Arc::default(),
             memory_at: 0.0,
             transcript_paths: Cache::default(),
+            planning: None,
             pilot: crate::pr::Pilot::default(),
             skills: Arc::default(),
             history: Default::default(),
@@ -4079,7 +4081,14 @@ impl Shell {
     }
 
     fn rewind_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
-        let (id, at, anchor, mut menu, resend, plan) = self.rewind_menu.take()?;
+        let (id, at, anchor, mut menu, resend, mut plan) = self.rewind_menu.take()?;
+        if let Some((_, _, rx)) = self.planning.as_ref().filter(|p| p.0 == id && p.1 == at) {
+            match rx.try_recv() {
+                Ok(got) => (plan, self.planning) = (got, None),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.planning = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
         let mut items = match resend {
             None => vec!["Fork from here\tA new chat with the history before this message; files stay as they are".to_string(), "Fork and restore files\tAlso put files back as they were before this message".to_string()],
             Some(_) => vec!["Resend\tYour edit, from before that message; files stay as they are".to_string(), "Resend and restore files\tAlso put files back as they were before that message".to_string()],
@@ -4161,14 +4170,19 @@ impl Shell {
         Action::Undone(id.into(), p.turns.clone(), done, false)
     }
 
-    fn turn_plan(&self, a: &Agent, at: &str) -> Option<crate::agents::undo::Plan> {
+    fn turn_plan(&mut self, a: &Agent, at: &str) -> Option<crate::agents::undo::Plan> {
         let last = a.messages.iter().rev().find(|m| m.user && m.id.is_some()).and_then(|m| m.id.as_deref());
         if crate::remote::split(&a.folder).is_some() || crate::agents::acp::provider(&a.model).is_some() || (a.busy() && last == Some(at)) {
             return None;
         }
         match self.repos.demo {
             Some(_) => crate::agents::demo::undo_plan(a, at),
-            None => crate::agents::undo::plan(&self.roots, &a.id, at, &a.folder),
+            None => {
+                let ((tx, rx), roots, id, turn, folder) = (std::sync::mpsc::channel(), self.roots.clone(), a.id.clone(), at.to_string(), a.folder.clone());
+                std::thread::spawn(move || _ = tx.send(crate::agents::undo::plan(&roots, &id, &turn, &folder)));
+                self.planning = Some((a.id.clone(), at.into(), rx));
+                None
+            }
         }
     }
 
@@ -5490,6 +5504,14 @@ impl Shell {
         let asking = agent.is_some_and(|a| self.rewind_menu.as_ref().is_some_and(|m| m.0 == a.id && m.4.is_some() && !m.3.closing));
         let typing = focused && blocked.is_none() && !asking && !p.finding && !p.file.as_ref().is_some_and(|f| f.focus) && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion")));
         if typing {
+            let paste = ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+V".into()));
+            if let Some((k, (kept, found))) = paste.and_then(|k| Some((k, take_images(&super::input::pasted()?)))) {
+                let folded = draft::fold(&mut p.pastes, &kept);
+                if !found.is_empty() || folded != kept {
+                    ui.input.keys[k] = Key::Text(folded);
+                }
+                p.images.extend(found.into_iter().filter(|f| !p.images.contains(f)).collect::<Vec<_>>());
+            }
             ui.type_ahead(p.input);
         }
         let text = ui.inputs[p.input].text();
@@ -5756,14 +5778,6 @@ impl Shell {
         match (blocked, focused) {
             (Some(_), true) => ui.input.keys.clear(),
             (None, true) if typing => {
-                let paste = ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+V".into()));
-                if let Some((k, (kept, found))) = paste.and_then(|k| Some((k, take_images(&super::input::pasted()?)))) {
-                    let folded = draft::fold(&mut p.pastes, &kept);
-                    if !found.is_empty() || folded != kept {
-                        ui.input.keys[k] = Key::Text(folded);
-                    }
-                    p.images.extend(found.into_iter().filter(|f| !p.images.contains(f)).collect::<Vec<_>>());
-                }
                 let heard: Vec<_> = self.dictation.as_ref().filter(|d| d.0 == p.input).map_or(Vec::new(), |d| d.1.heard.try_iter().collect());
                 let mut said = String::new();
                 for h in heard {
@@ -8647,7 +8661,7 @@ mod tests {
         assert!(on(&ui, "project-instructions-create"), "a folder with no CLAUDE.md offers to make one");
         click(&mut ui, &mut shell, "project-instructions-create");
         settle(&mut ui, &mut shell);
-        assert!(api.join("CLAUDE.md").is_file() && shell.top().file.as_ref().is_some_and(|f| f.path == api.join("CLAUDE.md")), "the instructions tab edits the folder's CLAUDE.md");
+        assert!(api.join("CLAUDE.md").is_file() && shell.top().file.as_ref().is_some_and(|f| f.path == api.join("CLAUDE.md") && f.focus), "the instructions tab edits the folder's CLAUDE.md, ready for typing");
         click(&mut ui, &mut shell, "project-tab:Pinned files");
         settle(&mut ui, &mut shell);
         assert!(on(&ui, "project-pin:0") && matches!(click(&mut ui, &mut shell, "project-pin-add-pin"), Some(Action::PinFile(f)) if f == api));
@@ -9312,6 +9326,13 @@ mod tests {
             ui.input.cursor = Some(Vec2::new(r.x + 4.0, r.y + r.h * 0.5));
             run(ui, shell, store, Vec::new());
             press(ui, shell, store, &format!("rewind:{row}"));
+            for _ in 0..200 {
+                if shell.planning.is_none() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                run(ui, shell, store, Vec::new());
+            }
             ui.access.iter().any(|n| n.key == "menu:2:Undo this turn's file changes")
         };
         let offered = |ui: &mut Ui, shell: &mut Shell, store: &Store, row: usize| {

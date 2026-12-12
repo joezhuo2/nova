@@ -463,6 +463,17 @@ fn reading_order(rects: &[Rect]) -> Vec<usize> {
     order
 }
 
+fn hint_rect(screen: Vec2, anchor: Rect, size: Vec2, side: bool, gap: f32, margin: f32) -> Rect {
+    let (w, h) = (size.x, size.y);
+    let (right, left) = (anchor.x + anchor.w + gap, anchor.x - gap - w);
+    if side && (right + w <= screen.x || left >= 0.0) {
+        return Rect::new(if right + w <= screen.x { right } else { left }, (anchor.y + (anchor.h - h) * 0.5).min(screen.y - h - margin).max(margin).round(), w, h);
+    }
+    let x = (anchor.x + (anchor.w - w) * 0.5).min(screen.x - w - margin).max(margin).round();
+    let above = anchor.y - h - gap;
+    Rect::new(x, if above < 0.0 { anchor.y + anchor.h + gap } else { above }, w, h)
+}
+
 pub fn ease(value: &mut f32, target: f32, rate: f32, dt: f32) {
     *value += (target - *value) * (1.0 - (-rate * dt).exp());
 }
@@ -906,6 +917,12 @@ impl Ui {
         self.hint_side |= self.hovered(rect);
     }
 
+    pub fn hint_row(&mut self, rect: Rect, row: Rect, text: &str) {
+        if self.hovered(rect) {
+            (self.hint, self.hint_side) = (Some((row, text.into())), true);
+        }
+    }
+
     /// Draws the pending tooltip above everything drawn so far; call it last in a frame.
     pub fn hints(&mut self) {
         let pending = self.hint.take();
@@ -936,15 +953,7 @@ impl Ui {
         let wrap = if !table && self.measure(&text, size, Font::Text) > most { most } else { 0.0 };
         let extent = if table { self.columns(&text, None, size, None) } else { self.cached(&text, size, Font::Text, wrap).1 };
         let (w, h) = (extent.x + pad.x * 2.0, extent.y + pad.y * 2.0);
-        let x = (anchor.x + (anchor.w - w) * 0.5).min(self.size.x - w - pad.y).max(pad.y).round();
-        let above = anchor.y - h - self.px(8.0);
-        let right = anchor.x + anchor.w + self.px(8.0);
-        let left = anchor.x - self.px(8.0) - w;
-        let rect = if self.hint_side && (right + w <= self.size.x || left >= 0.0) {
-            Rect::new(if right + w <= self.size.x { right } else { left }, (anchor.y + (anchor.h - h) * 0.5).min(self.size.y - h - pad.y).max(pad.y).round(), w, h)
-        } else {
-            Rect::new(x, if above < 0.0 { anchor.y + anchor.h + self.px(8.0) } else { above }, w, h)
-        };
+        let rect = hint_rect(self.size, anchor, Vec2::new(w, h), self.hint_side, self.px(8.0), pad.y);
         self.occlude(rect);
         let border = if self.contrast { [1.0; 4] } else { BORDER };
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border, params: [self.px(7.0), self.px(1.0), 1.0, shown], extra: [0.0; 4] });
@@ -1303,6 +1312,21 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_tip_sits_beside_its_row_and_clear_of_the_rows_around_it() {
+        let screen = Vec2::new(1280.0, 800.0);
+        let row = Rect::new(400.0, 300.0, 320.0, 32.0);
+        let tip = hint_rect(screen, row, Vec2::new(200.0, 60.0), true, 8.0, 5.0);
+        assert!(tip.x >= row.x + row.w, "to the right of the card's rows");
+        let at_edge = Rect { x: 1280.0 - 320.0, ..row };
+        let tip = hint_rect(screen, at_edge, Vec2::new(200.0, 60.0), true, 8.0, 5.0);
+        assert!(tip.x + tip.w <= at_edge.x, "to the left when the right has no room");
+        let tip = hint_rect(screen, row, Vec2::new(200.0, 60.0), false, 8.0, 5.0);
+        assert_eq!((tip.y + tip.h, tip.x), (row.y - 8.0, 460.0), "a plain tip stays above, centred");
+        let top = hint_rect(screen, Rect { y: 10.0, ..row }, Vec2::new(200.0, 60.0), false, 8.0, 5.0);
+        assert_eq!(top.y, 10.0 + 32.0 + 8.0, "and drops below at the top of the screen");
+    }
 
     #[test]
     fn icon_font_falls_back_to_mdl2_without_fluent() {
