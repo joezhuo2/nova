@@ -212,11 +212,13 @@ impl Shell {
         let gap = ui.px(18.0);
         let heights: Vec<f32> = secs.iter().map(|s| ui.markdown_height(s, size, view.w)).collect();
         let total = note.map_or(0.0, |_| tall) + heights.iter().sum::<f32>() + gap * heights.len().saturating_sub(1) as f32;
+        let total = if total > view.h { total + ui.px(34.0) } else { total };
         if focused {
             scroll_keys(ui, &mut p.scroll, view);
         }
         let mut retry = focused && note.is_some_and(|n| n.2) && ui.key(NamedKey::Enter);
         let mut y = ui.scroll_top(&mut p.scroll, view, total);
+        let back = crate::ui::sessions::BackToTop::new(ui, &p.scroll, view, "notes-top");
         if let Some((nkey, said, can_retry)) = note {
             let at = Rect::new(view.x, y, view.w, tall);
             y += tall;
@@ -246,6 +248,7 @@ impl Shell {
             y += h + gap;
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
+        back.draw(ui, &mut p.scroll);
         if retry && demo {
             (self.notice_ok, self.notice) = (true, Some("The demo downloads nothing".into()));
         } else if retry {

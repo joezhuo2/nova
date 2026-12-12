@@ -431,9 +431,8 @@ impl Sessions {
         let side = ui.px(28.0);
         let rows = items.len() as f32 * row;
         let mut y = ui.scroll_top(&mut self.scroll, view, if rows > view.h { rows + side + ui.px(6.0) } else { rows });
-        let lifted = ui.transition("sessions-top", self.scroll.pos > 1.0 && view.h > side + ui.px(12.0), super::anim::FAST);
-        let back = Rect::new(view.x + view.w - side - ui.px(6.0), view.y + view.h - side - ui.px(6.0), side, side);
-        let on_back = lifted > 0.0 && ui.hovered(back);
+        let back = BackToTop::new(ui, &self.scroll, view, "sessions-top");
+        let on_back = back.hovered(ui);
         if items.is_empty() {
             ui.text_in(if query.is_empty() { "No sessions yet" } else { "No sessions match" }, Rect { x: view.x + ui.px(8.0), h: row, ..view }, size, DIM, Font::Text, Some(view));
         }
@@ -618,23 +617,7 @@ impl Sessions {
             }
         }
         ui.scroll_cue(self.scroll.pos, self.scroll.content, Rect { w: view.w - ui.px(2.0), ..view });
-        if lifted > 0.0 {
-            let faded = ui.alpha;
-            ui.alpha *= lifted;
-            ui.occlude(back);
-            ui.card(back, side * 0.5, 1.0);
-            if on_back {
-                ui.fill(back, side * 0.5, HOVER);
-            }
-            let iw = ui.measure(TOP, small, Font::Icon);
-            ui.text_in(TOP, Rect { x: back.x + ((side - iw) * 0.5).round(), ..back }, small, if on_back { TEXT } else { DIM }, Font::Icon, Some(back));
-            ui.hint(back, "Back to top");
-            ui.describe("sessions-top", Role::Button, "Back to top", back);
-            if on_back && ui.input.pressed {
-                self.scroll.target = 0.0;
-            }
-            ui.alpha = faded;
-        }
+        back.draw(ui, &mut self.scroll);
         ui.alpha = alpha;
         ui.input.cursor = cursor;
         if opened.is_some() || self.find.is_some() {
@@ -644,6 +627,47 @@ impl Sessions {
             ui.scope(first, false);
         }
         opened
+    }
+}
+
+/// The round button in the bottom right of a scrolled list that takes it back to the top; the list leaves `ui.px(34.0)` free below its end for it.
+pub(super) struct BackToTop {
+    key: &'static str,
+    rect: Rect,
+    lifted: f32,
+}
+
+impl BackToTop {
+    pub(super) fn new(ui: &mut Ui, scroll: &Scroll, view: Rect, key: &'static str) -> Self {
+        let side = ui.px(28.0);
+        let lifted = ui.transition(key, scroll.pos > 1.0 && view.h > side + ui.px(12.0), super::anim::FAST);
+        BackToTop { key, rect: Rect::new(view.x + view.w - side - ui.px(6.0), view.y + view.h - side - ui.px(6.0), side, side), lifted }
+    }
+
+    pub(super) fn hovered(&self, ui: &Ui) -> bool {
+        self.lifted > 0.0 && ui.hovered(self.rect)
+    }
+
+    pub(super) fn draw(self, ui: &mut Ui, scroll: &mut Scroll) {
+        if self.lifted <= 0.0 {
+            return;
+        }
+        let (back, on, small) = (self.rect, self.hovered(ui), ui.px(12.0));
+        let faded = ui.alpha;
+        ui.alpha *= self.lifted;
+        ui.occlude(back);
+        ui.card(back, back.w * 0.5, 1.0);
+        if on {
+            ui.fill(back, back.w * 0.5, HOVER);
+        }
+        let iw = ui.measure(TOP, small, Font::Icon);
+        ui.text_in(TOP, Rect { x: back.x + ((back.w - iw) * 0.5).round(), ..back }, small, if on { TEXT } else { DIM }, Font::Icon, Some(back));
+        ui.hint(back, "Back to top");
+        ui.describe(self.key, Role::Button, "Back to top", back);
+        if on && ui.input.pressed {
+            scroll.target = 0.0;
+        }
+        ui.alpha = faded;
     }
 }
 
