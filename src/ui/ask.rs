@@ -176,7 +176,7 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, input: usize
         if k == other && ui.input.pressed {
             a.typing = ui.hovered(r) && a.picks[a.page].contains(&k);
         }
-        if mark.intersect(&view) == mark {
+        if mark.within(&view) {
             ui.checkbox(&format!("option:{}:{k}", a.page), mark, picked, false);
         }
         let (label, about) = match options.get(k) {

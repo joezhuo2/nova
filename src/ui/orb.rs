@@ -89,7 +89,7 @@ impl Ui {
     pub fn row_orb(&mut self, row: Rect, clip: Option<Rect>) -> f32 {
         let orb = self.px(16.0);
         let at = Rect::new(row.x.round(), (row.y + (row.h - orb) * 0.5).round(), orb.round(), orb.round());
-        if clip.is_none_or(|c| c.intersect(&at) == at) {
+        if clip.is_none_or(|c| at.within(&c)) {
             self.orb(at, orb);
         }
         orb + self.px(6.0)

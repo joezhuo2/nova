@@ -156,6 +156,11 @@ impl Rect {
         Rect::new(x, y, (r - x).max(0.0), (b - y).max(0.0))
     }
 
+    pub fn within(&self, o: &Rect) -> bool {
+        let e = 0.01;
+        self.x >= o.x - e && self.y >= o.y - e && self.x + self.w <= o.x + o.w + e && self.y + self.h <= o.y + o.h + e
+    }
+
     pub fn overlaps(&self, o: &Rect) -> bool {
         let i = self.intersect(o);
         i.w > 0.0 && i.h > 0.0

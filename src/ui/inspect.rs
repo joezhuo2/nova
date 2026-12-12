@@ -1134,7 +1134,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
                 let button = ui.reach(Rect::new(x + indent, y, chevron.x + chevron.w - x - indent, line)).intersect(&card);
                 let tone = if ui.hovered(button) { TEXT } else { DIM };
                 ui.text(head, Vec2::new(x + indent, y), size, tone, Font::Text, Some(view));
-                if chevron.intersect(&view) == chevron {
+                if chevron.within(&view) {
                     ui.morph(&format!("thinking:{k}"), (CHEVRON_DOWN, tone), (CHEVRON_UP, tone), shown, chevron, ui.px(10.0));
                 }
                 let body = Rect::new(view.x, y + line, view.w, h - gap - line).intersect(&view);

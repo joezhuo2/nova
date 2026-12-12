@@ -216,7 +216,7 @@ impl Card {
         let used: Vec<usize> = (0..5).filter(|&f| by[f] > 0).collect();
         for &f in &used {
             let d = Rect::new(x, legend.y + ((line - dot) * 0.5).round(), dot, dot);
-            if d.intersect(&view) == d {
+            if d.within(&view) {
                 ui.fill(d, dot, tint(f, 1.0));
             }
             x += dot + ui.px(5.0);
@@ -279,7 +279,7 @@ impl Card {
             ui.text_in(&fitted, name, size, TEXT, Font::Text, Some(view));
             if bar_r > bar_x {
                 let track = Rect::new(bar_x, r.y + ((prow - ui.px(6.0)) * 0.5).round(), bar_r - bar_x, ui.px(6.0));
-                if track.intersect(&view) == track {
+                if track.within(&view) {
                     ui.fill(track, ui.px(3.0), [1.0, 1.0, 1.0, 0.06]);
                     ui.fill(Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, ui.px(3.0), [0.67, 0.82, 1.0, 0.75]);
                 }

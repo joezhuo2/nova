@@ -747,7 +747,7 @@ impl Ui {
                     self.text_in(lang, Rect::new(card.x + pad, card.y, card.w, head), self.px(11.0), DIM, Font::Text, Some(clip));
                     let top = (card.y + self.px(3.0)).max(clip.y + self.px(3.0)).min(card.y + card.h - head + self.px(3.0));
                     let copy = Rect::new(card.x + card.w - self.px(30.0), top, self.px(26.0), head - self.px(6.0));
-                    if copy.intersect(&clip) == copy {
+                    if copy.within(&clip) {
                         let done = self.copied.is_some_and(|c| c.0 == key && self.time - c.1 < COPIED_SECONDS);
                         if self.button(copy) {
                             if let Some(mut board) = input::clipboard() {

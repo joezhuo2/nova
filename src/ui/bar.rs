@@ -3549,7 +3549,7 @@ impl Shell {
                         }
                     }
                     if let Some(t) = track {
-                        if t.intersect(&view) == t {
+                        if t.within(&view) {
                             ui.switch(&format!("switch:mcp:{}", s.name), t, on, super::KEY);
                         }
                         let zone = Rect::new(t.x - ui.px(4.0), r.y, t.w + ui.px(8.0), row).intersect(&view);
@@ -3752,7 +3752,7 @@ impl Shell {
                         ui.text_in(&rest, Rect { x: nested.x + nw, w: (nested.w - nw).max(0.0), ..nested }, small, super::AMBER, Font::Text, Some(view));
                         let w = ui.measure(LOCK, small, Font::Icon);
                         ui.text_in(LOCK, Rect { x: track.x + (track.w - w) * 0.5, w, ..label }, small, DIM, Font::Icon, Some(view));
-                    } else if track.intersect(&view) == track {
+                    } else if track.within(&view) {
                         ui.switch(&format!("switch:mcp-tool:{rule}"), track, st == Switch::On, super::KEY);
                     }
                     let zone = Rect::new(track.x - ui.px(4.0), r.y, track.w + ui.px(8.0), row).intersect(&view);
@@ -6226,7 +6226,7 @@ impl Shell {
                         ui.access[node].value = Some(if on { "on" } else { "off" }.into());
                         let (tw, th, side) = (ui.px(30.0), ui.px(16.0), ui.px(24.0));
                         let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
-                        if track.intersect(&view) == track {
+                        if track.within(&view) {
                             ui.switch(&format!("switch:model:{id}"), track, on, super::KEY);
                         }
                         let zone = Rect::new(track.x - ui.px(4.0), r.y, tw + ui.px(4.0) + inset, row).intersect(&view);
@@ -6239,7 +6239,7 @@ impl Shell {
                         for (k, up) in [(2.0, true), (1.0, false)] {
                             let zone = Rect::new(track.x - ui.px(8.0) - side * k, r.y + ((row - side) * 0.5).round(), side, side);
                             let lit = ui.hovered(zone.intersect(&view));
-                            if zone.intersect(&view) == zone {
+                            if zone.within(&view) {
                                 ui.button(zone);
                             }
                             let icon = match (up, far && lit) {
@@ -6292,7 +6292,7 @@ impl Shell {
                 } else {
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
-                    if track.intersect(&view) == track {
+                    if track.within(&view) {
                         ui.switch(&format!("switch:{}", provider.id), track, on, super::KEY);
                     }
                     ui.hint(shown, &format!("{} its models {} the model list", if on { "Take" } else { "Add" }, if on { "off" } else { "to" }));
@@ -6433,7 +6433,7 @@ impl Shell {
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
-                    if track.intersect(&view) == track {
+                    if track.within(&view) {
                         ui.switch(&format!("switch:{name}"), track, on, super::KEY);
                     }
                     ui.hint(shown, tip);
@@ -6509,7 +6509,7 @@ impl Shell {
                 let fitted = ui.fit(&name, size, Font::Text, label.w - step * (PALETTE.len() + 1) as f32 - dot - ui.px(20.0));
                 let w = ui.text_in(&fitted, label, size, TEXT, Font::Text, Some(view));
                 let at = Rect::new(label.x + w + ui.px(8.0), r.y + ((row - dot) * 0.5).round(), dot, dot);
-                if at.intersect(&view) == at {
+                if at.within(&view) {
                     ui.fill(at, dot, tint(now));
                 }
                 let x0 = label.x + label.w - step * (PALETTE.len() + 1) as f32 + step - d;
@@ -6535,7 +6535,7 @@ impl Shell {
                 let any = PALETTE.len();
                 let cell = Rect::new(x0 + any as f32 * step - (step - d) * 0.5, r.y, step, row);
                 let sw = Rect::new(x0 + any as f32 * step, r.y + ((row - d) * 0.5).round(), d, d);
-                if sw.intersect(&view) == sw {
+                if sw.within(&view) {
                     ui.spectrum(sw, d, None);
                     if !PALETTE.iter().any(|p| p.1 == now) {
                         let g = ui.px(3.0);
@@ -6575,7 +6575,7 @@ impl Shell {
                 ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                 let (tw, th) = (ui.px(30.0), ui.px(16.0));
                 let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
-                if track.intersect(&view) == track {
+                if track.within(&view) {
                     ui.switch(&format!("switch:{name}"), track, on, super::KEY);
                 }
                 ui.describe(item_key(i, color_rows.len()), Role::CheckBox, name, shown);
