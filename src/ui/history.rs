@@ -1,12 +1,11 @@
 use super::inspect::{count, duration, plural};
 use super::{Font, Rect, Scroll, Ui, DIM, RED, TEXT};
-use crate::usage::{self, Range, Summary, Tokens, FAMILIES, RANGES};
+use crate::usage::{self, Range, Summary, Tokens, RANGES};
 use accesskit::Role;
 use glam::Vec2;
 use std::path::PathBuf;
 use winit::keyboard::NamedKey;
 
-const NAMES: [&str; 5] = ["Fable", "Opus", "Sonnet", "Haiku", "Other"];
 const EXPLAIN: &str = "Tokens are input, output and cache writes. Cache reads, the context sent again on every turn, are counted apart so they do not drown the rest.";
 
 #[derive(Default)]
@@ -18,6 +17,7 @@ pub struct Card {
     pill: super::anim::Glide,
     by_sessions: bool,
     ascending: bool,
+    switches: u64,
 }
 
 pub enum Event {
@@ -30,8 +30,18 @@ pub fn exact(n: u64) -> String {
     digits.chars().enumerate().flat_map(|(i, c)| [(i > 0 && (digits.len() - i) % 3 == 0).then_some(','), Some(c)]).flatten().collect()
 }
 
-fn tint(family: usize, alpha: f32) -> [f32; 4] {
-    crate::scene::srgb(crate::scene::live::model_rgb(FAMILIES[family])).extend(alpha).to_array()
+fn tint(model: &str, alpha: f32) -> [f32; 4] {
+    crate::scene::srgb(crate::scene::live::model_rgb(model)).extend(alpha).to_array()
+}
+
+fn name(model: &str) -> String {
+    match super::bar::model_label(model) {
+        n if n != model => n,
+        _ => match model.split_once(':') {
+            Some((provider, bare)) => format!("{} ({})", if bare.is_empty() { "Unknown model" } else { bare }, crate::agents::acp::provider(model).map_or(provider, |p| p.0.name)),
+            None => model.trim_start_matches("claude-").to_string(),
+        },
+    }
 }
 
 fn split(t: &Tokens) -> String {
@@ -54,7 +64,9 @@ impl Card {
         if focused {
             let step = i32::from(ui.key(NamedKey::ArrowRight)) - i32::from(ui.key(NamedKey::ArrowLeft));
             let at = RANGES.iter().position(|r| r.0 == self.range).unwrap_or(1) as i32;
-            self.range = RANGES[(at + step).clamp(0, 2) as usize].0;
+            let next = RANGES[(at + step).clamp(0, 2) as usize].0;
+            self.switches += u64::from(next != self.range);
+            self.range = next;
             self.row = (self.row || ui.key(NamedKey::ArrowDown)) && !ui.key(NamedKey::ArrowUp);
         }
         let range = self.range;
@@ -69,7 +81,20 @@ impl Card {
         let (mut event, mut pick) = (None, None);
         let waiting = files.is_empty();
         let explain_h = ui.wrapped_height(EXPLAIN, small, view.w) + ui.px(6.0);
-        let body = if waiting { line } else { line + ch + ui.px(18.0) + line + explain_h + ui.px(10.0) + line + s.projects.len() as f32 * prow };
+        let dot = ui.px(8.0);
+        let mut legend = Vec::new();
+        let (mut lx, mut ly) = (0.0, 0.0);
+        for m in &s.models {
+            let label = name(m);
+            let w = dot + ui.px(5.0) + ui.measure(&label, small, Font::Text);
+            if lx > 0.0 && lx + w > view.w {
+                (lx, ly) = (0.0, ly + line);
+            }
+            legend.push((m.as_str(), label, lx, ly));
+            lx += w + ui.px(14.0);
+        }
+        let legend_h = ly + line;
+        let body = if waiting { line } else { line + ch + ui.px(18.0) + legend_h + explain_h + ui.px(10.0) + line + s.projects.len() as f32 * prow };
         let content = if report.is_some() { row } else { 0.0 } + body;
         // the range tabs and the report button stay put above the list
         let top = Rect::new(view.x, view.y, view.w, row);
@@ -150,6 +175,7 @@ impl Card {
         if waiting {
             ui.scroll_cue(scroll.pos, scroll.content, view);
             scroll.content += row;
+            self.switches += u64::from(pick.is_some_and(|p| p != range));
             (self.range, self.shown) = (pick.unwrap_or(range), Some((range, version, day, s)));
             return event;
         }
@@ -159,9 +185,9 @@ impl Card {
         let max = s.buckets.iter().map(|b| b.total().counted()).max().unwrap_or(0).max(1) as f32;
         let n = s.buckets.len().max(1) as f32;
         let gap = if n > 40.0 { ui.px(1.0) } else { ui.px(2.0) };
+        let grown = (1.0 - (self.switches as f64 - ui.count("usage:grow", self.switches as f64))).clamp(0.0, 1.0) as f32;
         let bw = ((chart.w - gap * (n - 1.0)) / n).max(1.0);
         ui.fill(Rect::new(chart.x, chart.y + chart.h - ui.px(1.0), chart.w, ui.px(1.0)).intersect(&view), 0.0, [1.0, 1.0, 1.0, 0.08]);
-        let mut by = [0u64; 5];
         for (i, b) in s.buckets.iter().enumerate() {
             let col = Rect::new(chart.x + i as f32 * (bw + gap), chart.y, bw, chart.h);
             let shown = col.intersect(&view);
@@ -171,18 +197,19 @@ impl Card {
             if ui.hovered(shown) {
                 ui.fill(shown, ui.px(3.0), [1.0, 1.0, 1.0, 0.05]);
             }
+            let rise = ((grown - 0.3 * i as f32 / n) / 0.7).clamp(0.0, 1.0);
             let mut base = chart.y + chart.h;
-            for (f, t) in b.by.iter().enumerate().filter(|(_, t)| t.counted() > 0) {
-                by[f] += t.counted();
-                let h = (t.counted() as f32 / max * chart.h).max(ui.px(1.0));
+            let parts: Vec<(&String, u64)> = s.models.iter().filter_map(|m| Some((m, b.by.get(m)?.counted()))).filter(|p| p.1 > 0).collect();
+            for &(m, t) in &parts {
+                let h = (t as f32 / max * chart.h).max(ui.px(1.0)) * rise;
                 let seg = Rect::new(col.x, base - h, bw, h).intersect(&view);
                 base -= h;
                 if seg.h > 0.0 {
-                    ui.fill(seg, ui.px(1.5).min(bw * 0.5), tint(f, 0.9));
+                    ui.fill(seg, ui.px(1.5).min(bw * 0.5), tint(m, 0.9));
                 }
             }
             let total = b.total();
-            let parts: String = b.by.iter().enumerate().filter(|(_, t)| t.counted() > 0).map(|(f, t)| format!("\n{}\t{}", NAMES[f], exact(t.counted()))).collect();
+            let parts: String = parts.iter().map(|(m, t)| format!("\n{}\t{}", name(m), exact(*t))).collect();
             ui.hint(shown, &format!("{}\t{} tokens{parts}\nCache reads\t{}", b.label, exact(total.counted()), exact(total.read)));
         }
         let what = match (self.range, s.step) {
@@ -210,19 +237,17 @@ impl Card {
             ui.text_in(&b.label, Rect { x, w, ..axis }, small, DIM, Font::Text, Some(view));
         }
 
-        let legend = Rect::new(view.x, y, view.w, line);
-        y += line;
-        let (dot, mut x) = (ui.px(8.0), legend.x);
-        let used: Vec<usize> = (0..5).filter(|&f| by[f] > 0).collect();
-        for &f in &used {
-            let d = Rect::new(x, legend.y + ((line - dot) * 0.5).round(), dot, dot);
+        let area = Rect::new(view.x, y, view.w, legend_h);
+        y += legend_h;
+        for (m, label, lx, ly) in &legend {
+            let at = Rect::new(view.x + lx, area.y + ly, view.w - lx, line);
+            let d = Rect::new(at.x, at.y + ((line - dot) * 0.5).round(), dot, dot);
             if d.within(&view) {
-                ui.fill(d, dot, tint(f, 1.0));
+                ui.fill(d, dot, tint(m, 1.0));
             }
-            x += dot + ui.px(5.0);
-            x += ui.text_in(NAMES[f], Rect { x, ..legend }, small, DIM, Font::Text, Some(view)) + ui.px(14.0);
+            ui.text_in(label, Rect { x: at.x + dot + ui.px(5.0), ..at }, small, DIM, Font::Text, Some(view));
         }
-        ui.describe("usage-legend", Role::Label, format!("Colours by model: {}", used.iter().map(|&f| NAMES[f]).collect::<Vec<_>>().join(", ")), legend.intersect(&view));
+        ui.describe("usage-legend", Role::Label, format!("Colours by model: {}", legend.iter().map(|l| l.1.as_str()).collect::<Vec<_>>().join(", ")), area.intersect(&view));
         ui.wrapped(EXPLAIN, Vec2::new(view.x, y), small, DIM, Font::Text, view.w, Some(view));
         ui.describe("usage-explain", Role::Label, EXPLAIN, Rect::new(view.x, y, view.w, explain_h).intersect(&view));
         y += explain_h + ui.px(10.0);
@@ -294,6 +319,7 @@ impl Card {
         }
         ui.scroll_cue(scroll.pos, scroll.content, view);
         scroll.content += row;
+        self.switches += u64::from(pick.is_some_and(|p| p != range));
         (self.range, self.shown) = (pick.unwrap_or(range), Some((range, version, day, s)));
         event
     }

@@ -185,7 +185,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Memory | Memory files list and editor | `ui/memory_card.rs` | `Shell::memory_card`, `fn toggle_memory` |
 | Skills and plugins | Skills, plugins, hooks, marketplaces | `ui/skills_card.rs` | `Shell::skills_card`, `fn toggle_skills`, `fn plugin_job` |
 | Projects | Project list with defaults and chats | `ui/projects_card.rs` | `Shell::projects_card`, `fn toggle_projects` |
-| Usage history | Chart, projects, range switch | `ui/history.rs` | `Card::draw` (file's `fn draw`), `fn insights` in `bar.rs` |
+| Usage history | Claude and Codex tokens per model in strand colours, bars grow in on a range switch; projects (temp folders left out), range switch | `ui/history.rs` | `Card::draw` (file's `fn draw`), `fn insights` in `bar.rs` |
 | Doctor | Environment checks | `ui/help_card.rs`, `doctor.rs` | `Shell::doctor_card`, `fn open_doctor` |
 | Release notes | Nova and Claude Code changes, back to top button bottom right once scrolled | `ui/help_card.rs`, `notes.rs` | `Shell::notes_card`, `fn toggle_notes`, `BackToTop` in `ui/sessions.rs` |
 | Sign out, feedback | Commands | `ui/help_card.rs` | `fn sign_out`, `fn feedback` |

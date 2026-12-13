@@ -1795,7 +1795,8 @@ impl Shell {
     pub fn open_history(&mut self, ui: &mut Ui) {
         self.focus_on(ui, "", Panel { history: true, ..Panel::default() });
         if self.repos.demo.is_none() {
-            return crate::usage::refresh(&self.history.hub, self.roots.clone(), crate::usage::cache_path());
+            let roots = self.roots.iter().cloned().chain(crate::usage::codex_home()).collect();
+            return crate::usage::refresh(&self.history.hub, roots, crate::usage::cache_path());
         }
         let mut h = crate::usage::lock(&self.history.hub);
         if !h.loaded {
@@ -10039,6 +10040,8 @@ mod tests {
         settle(&mut ui, &mut shell);
         let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();
         assert!(label(&ui, "usage-chart").starts_with("Tokens per day, last 30 days: "));
+        shell.panels.last_mut().unwrap().scroll.target = f32::MAX;
+        settle(&mut ui, &mut shell);
         assert!(label(&ui, "usage-project:0").starts_with("nova: "), "the busiest project comes first");
         click(&mut ui, &mut shell, "usage-sort:tokens");
         settle(&mut ui, &mut shell);

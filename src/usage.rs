@@ -7,8 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-pub const FAMILIES: [&str; 5] = ["fable", "opus", "sonnet", "haiku", "other"];
-const HEADER: &str = "nova usage history 1";
+const HEADER: &str = "nova usage history 2";
 const DAY: i64 = 86_400;
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -34,7 +33,7 @@ impl Tokens {
 pub struct Reply {
     pub id: u64,
     pub at: u64,
-    pub family: u8,
+    pub model: String,
     pub tokens: Tokens,
 }
 
@@ -53,9 +52,39 @@ fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-pub fn family(model: &str) -> u8 {
-    let m = model.to_lowercase();
-    FAMILIES[..4].iter().position(|f| m.contains(f)).unwrap_or(4) as u8
+pub fn parse_codex(mut read: impl BufRead, key: &str) -> Transcript {
+    let mut t = Transcript { session: true, ..Transcript::default() };
+    let (mut model, mut last, mut buf) = (String::new(), Tokens::default(), Vec::new());
+    while read.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
+        let line = std::str::from_utf8(&buf).unwrap_or_default();
+        let wanted = ["session_meta", "turn_context", "token_count", "user_message"].iter().any(|k| line.contains(k));
+        if let Some(v) = wanted.then(|| serde_json::from_str::<Value>(line).ok()).flatten() {
+            let (p, at) = (&v["payload"], v["timestamp"].as_str().and_then(crate::agents::parse::instant).unwrap_or(0));
+            if t.project.is_empty() {
+                t.project = p["cwd"].as_str().unwrap_or_default().replace(['\t', '\n', '\r'], " ");
+            }
+            match (v["type"].as_str(), p["type"].as_str()) {
+                (Some("turn_context"), _) => model = p["model"].as_str().map_or(model, |m| format!("codex:{m}")),
+                (_, Some("user_message")) => t.prompts.push(at),
+                (_, Some("token_count")) => {
+                    let u = &p["info"]["total_token_usage"];
+                    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+                    let cached = n("cached_input_tokens");
+                    let now = Tokens { input: n("input_tokens").saturating_sub(cached), output: n("output_tokens"), write: n("cache_write_input_tokens"), read: cached };
+                    let base = if now.counted() + now.read < last.counted() + last.read { Tokens::default() } else { last };
+                    let grew = Tokens { input: now.input.saturating_sub(base.input), output: now.output.saturating_sub(base.output), write: now.write.saturating_sub(base.write), read: now.read.saturating_sub(base.read) };
+                    last = now;
+                    if grew.counted() + grew.read > 0 {
+                        let id = fnv(&format!("{key}#{}", t.replies.len()));
+                        t.replies.push(Reply { id, at, model: if model.is_empty() { "codex:".into() } else { model.clone() }, tokens: grew });
+                    }
+                }
+                _ => {}
+            }
+        }
+        buf.clear();
+    }
+    t
 }
 
 pub fn parse(mut read: impl BufRead, session: bool) -> Transcript {
@@ -99,7 +128,7 @@ fn reply(m: &Value, at: u64) -> Option<Reply> {
     let model = m["model"].as_str().filter(|m| !m.starts_with('<'))?;
     let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
     let tokens = Tokens { input: n("input_tokens"), output: n("output_tokens"), write: n("cache_creation_input_tokens"), read: n("cache_read_input_tokens") };
-    Some(Reply { id: fnv(m["id"].as_str()?), at, family: family(model), tokens })
+    Some(Reply { id: fnv(m["id"].as_str()?), at, model: model.trim_end_matches("[1m]").to_string(), tokens })
 }
 
 fn prompt(v: &Value) -> bool {
@@ -120,6 +149,14 @@ fn jsonl(p: &Path) -> bool {
     p.extension().is_some_and(|e| e == "jsonl")
 }
 
+fn rollout(p: &Path) -> bool {
+    jsonl(p) && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rollout-"))
+}
+
+pub fn codex_home() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".codex")))
+}
+
 pub fn transcripts(roots: &[PathBuf]) -> Vec<(PathBuf, bool)> {
     let mut found = Vec::new();
     for (project, _) in roots.iter().flat_map(|r| list(&r.join("projects"))).filter(|e| e.1) {
@@ -131,6 +168,9 @@ pub fn transcripts(roots: &[PathBuf]) -> Vec<(PathBuf, bool)> {
             }
         }
     }
+    let mut rollouts = Vec::new();
+    roots.iter().for_each(|r| crate::agents::import::rollouts(&r.join("sessions"), &mut rollouts));
+    found.extend(rollouts.into_iter().filter(|p| rollout(p)).map(|p| (p, true)));
     found
 }
 
@@ -158,7 +198,9 @@ pub fn scan(roots: &[PathBuf], old: Vec<Transcript>, progress: &(dyn Fn(usize, u
             s.spawn(|| {
                 while let Some((path, session, size, modified)) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
                     if let Ok(f) = std::fs::File::open(path) {
-                        let t = Transcript { path: path.clone(), size: *size, modified: *modified, ..parse(std::io::BufReader::new(f), *session) };
+                        let read = std::io::BufReader::new(f);
+                        let t = if rollout(path) { parse_codex(read, &path.display().to_string()) } else { parse(read, *session) };
+                        let t = Transcript { path: path.clone(), size: *size, modified: *modified, ..t };
                         parsed.lock().unwrap_or_else(|e| e.into_inner()).push(t);
                     }
                     progress(done.fetch_add(1, Ordering::Relaxed) + 1, todo.len());
@@ -184,7 +226,7 @@ pub fn render(files: &[Transcript]) -> String {
         }
         for r in &t.replies {
             let k = &r.tokens;
-            _ = writeln!(s, "R\t{:x}\t{}\t{}\t{}\t{}\t{}\t{}", r.id, r.at, r.family, k.input, k.output, k.write, k.read);
+            _ = writeln!(s, "R\t{:x}\t{}\t{}\t{}\t{}\t{}\t{}", r.id, r.at, r.model, k.input, k.output, k.write, k.read);
         }
     }
     s
@@ -206,8 +248,8 @@ pub fn load(text: &str) -> Vec<Transcript> {
             }
             ("P", Some(t)) if f.len() == 2 => t.prompts = f[1].split(',').filter_map(|v| v.parse().ok()).collect(),
             ("R", Some(t)) if f.len() == 8 => {
-                let (Ok(id), Some(at), Some(family), Some(input), Some(output), Some(write), Some(read)) = (u64::from_str_radix(f[1], 16), n(2), n(3), n(4), n(5), n(6), n(7)) else { continue };
-                t.replies.push(Reply { id, at, family: family.min(4) as u8, tokens: Tokens { input, output, write, read } });
+                let (Ok(id), Some(at), Some(input), Some(output), Some(write), Some(read)) = (u64::from_str_radix(f[1], 16), n(2), n(4), n(5), n(6), n(7)) else { continue };
+                t.replies.push(Reply { id, at, model: f[3].to_string(), tokens: Tokens { input, output, write, read } });
             }
             _ => {}
         }
@@ -228,13 +270,13 @@ pub const RANGES: [(Range, &str); 3] = [(Range::Week, "7 days"), (Range::Month, 
 #[derive(Default, Debug)]
 pub struct Bucket {
     pub label: String,
-    pub by: [Tokens; 5],
+    pub by: HashMap<String, Tokens>,
 }
 
 impl Bucket {
     pub fn total(&self) -> Tokens {
         let mut t = Tokens::default();
-        self.by.iter().for_each(|b| t.add(b));
+        self.by.values().for_each(|b| t.add(b));
         t
     }
 }
@@ -250,6 +292,7 @@ pub struct Project {
 #[derive(Default, Debug)]
 pub struct Summary {
     pub step: &'static str,
+    pub models: Vec<String>,
     pub buckets: Vec<Bucket>,
     pub projects: Vec<Project>,
     pub sessions: usize,
@@ -310,7 +353,7 @@ pub fn summary(files: &[Transcript], range: Range, now: u64, offset: i64) -> Sum
         let mut tokens = Tokens::default();
         for r in f.replies.iter().filter(|r| seen.insert(r.id)) {
             if let Some(i) = slot(r.at) {
-                s.buckets[i].by[usize::from(r.family.min(4))].add(&r.tokens);
+                s.buckets[i].by.entry(r.model.clone()).or_default().add(&r.tokens);
                 tokens.add(&r.tokens);
                 s.messages += 1;
             }
@@ -332,6 +375,11 @@ pub fn summary(files: &[Transcript], range: Range, now: u64, offset: i64) -> Sum
         row.tokens.add(&tokens);
         row.sessions += usize::from(begun);
     }
+    let mut models: HashMap<&String, u64> = HashMap::new();
+    s.buckets.iter().flat_map(|b| &b.by).for_each(|(m, t)| *models.entry(m).or_default() += t.counted());
+    let mut models: Vec<(&String, u64)> = models.into_iter().filter(|m| m.1 > 0).collect();
+    models.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    s.models = models.into_iter().map(|m| m.0.clone()).collect();
     s.projects = projects.into_values().filter(|p| p.sessions > 0 || p.tokens.counted() > 0).collect();
     s.projects.sort_by(|a, b| b.tokens.counted().cmp(&a.tokens.counted()).then(b.sessions.cmp(&a.sessions)).then(a.name.cmp(&b.name)));
     s
@@ -435,8 +483,8 @@ pub fn demo(now: u64) -> Vec<Transcript> {
                 continue;
             }
             let start = now - day * 86_400 - next(30_000);
-            let family = [1, 2, 1, 3, 0][(next(5) as usize + p) % 5];
-            let replies = (0..2 + next(14)).map(|i| Reply { id: fnv(&format!("{folder}{day}{i}")), at: start + i * 90, family, tokens: Tokens { input: 40 + next(400), output: 300 + next(2_400), write: 2_000 + next(9_000), read: 30_000 + next(160_000) } }).collect();
+            let model = ["claude-opus-5-5", "claude-sonnet-5-5", "codex:gpt-6.2-astra", "claude-haiku-5-5", "claude-fable-5-2"][(next(5) as usize + p) % 5];
+            let replies = (0..2 + next(14)).map(|i| Reply { id: fnv(&format!("{folder}{day}{i}")), at: start + i * 90, model: model.into(), tokens: Tokens { input: 40 + next(400), output: 300 + next(2_400), write: 2_000 + next(9_000), read: 30_000 + next(160_000) } }).collect();
             files.push(Transcript { path: PathBuf::from(format!("demo/{p}/{day}.jsonl")), session: true, project: folder.to_string(), prompts: vec![start; 1 + next(4) as usize], replies, ..Transcript::default() });
         }
     }
@@ -463,7 +511,7 @@ mod tests {
         assert_eq!(t.prompts.len(), 1);
         assert_eq!(t.replies.len(), 2, "the synthetic reply is skipped");
         assert_eq!(t.replies[0].tokens, Tokens { input: 10, output: 40, write: 100, read: 1000 });
-        assert_eq!((t.replies[0].family, t.replies[1].family), (1, 3));
+        assert_eq!((t.replies[0].model.as_str(), t.replies[1].model.as_str()), ("claude-opus-5", "claude-haiku-5-5"));
     }
 
     #[test]
@@ -475,8 +523,9 @@ mod tests {
         let toronto = summary(std::slice::from_ref(&t), Range::Week, now, -5 * 3600);
         let (dec7, dec8) = (&toronto.buckets[5], &toronto.buckets[6]);
         assert_eq!((dec7.label.as_str(), dec7.total().counted(), dec8.label.as_str(), dec8.total().counted()), ("Dec 7", 150, "Dec 8", 3));
-        let again = Transcript { path: "b.jsonl".into(), replies: vec![Reply { id: 9, at: now - 60, family: 2, tokens: Tokens { input: 1000, ..Tokens::default() } }], ..t.clone() };
+        let again = Transcript { path: "b.jsonl".into(), replies: vec![Reply { id: 9, at: now - 60, model: "claude-sonnet-5-5".into(), tokens: Tokens { input: 1000, ..Tokens::default() } }], ..t.clone() };
         let s = summary(&[t.clone(), again, t], Range::Month, now, 0);
+        assert_eq!(s.models, ["claude-sonnet-5-5", "claude-opus-5", "claude-haiku-5-5"], "models go most tokens first");
         assert_eq!((s.projects.len(), s.projects[0].name.as_str(), s.projects[0].sessions, s.projects[0].tokens.counted()), (1, if cfg!(windows) { "nova" } else { r"C:\work\nova" }, 3, 1153), "a Windows folder is one name on Unix");
         assert_eq!((s.sessions, s.tokens.read), (3, 1000), "a message copied into a resumed transcript counts once");
     }
@@ -491,7 +540,7 @@ mod tests {
         }
         let t = parse(LINES.as_bytes(), true);
         let now = crate::agents::parse::instant("2026-12-08T12:00:00Z").unwrap();
-        let temp = Transcript { path: "t.jsonl".into(), project: r"C:\Users\a\AppData\Local\Temp\probe".into(), replies: vec![Reply { id: 7, at: now - 60, family: 2, tokens: Tokens { input: 1000, ..Tokens::default() } }], ..t.clone() };
+        let temp = Transcript { path: "t.jsonl".into(), project: r"C:\Users\a\AppData\Local\Temp\probe".into(), replies: vec![Reply { id: 7, at: now - 60, model: "claude-sonnet-5-5".into(), tokens: Tokens { input: 1000, ..Tokens::default() } }], ..t.clone() };
         let s = summary(&[t, temp], Range::Week, now, 0);
         assert_eq!((s.sessions, s.tokens.counted(), s.projects.len()), (2, 1153, 1));
     }
@@ -517,6 +566,31 @@ mod tests {
         let (fresh, changed) = scan(&roots, same, &|_, total| _ = reads.fetch_max(total, Ordering::Relaxed));
         assert!(changed && reads.load(Ordering::Relaxed) == 1);
         assert_eq!([&files, &fresh].map(|all| all.iter().find(|f| f.session).map(|f| f.replies.len())), [Some(1), Some(2)]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_codex_rollout_counts_what_each_token_count_added_and_is_found_beside_claude() {
+        let rollout = concat!(
+            r#"{"timestamp":"2026-12-08T03:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"C:\\work\\tickr"}}"#, "\n",
+            r#"{"timestamp":"2026-12-08T03:00:01Z","type":"turn_context","payload":{"cwd":"C:\\work\\tickr","model":"gpt-6-luna"}}"#, "\n",
+            r#"{"timestamp":"2026-12-08T03:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"hi"}}"#, "\n",
+            r#"{"timestamp":"2026-12-08T03:00:05Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":600,"output_tokens":50}}}}"#, "\n",
+            r#"{"timestamp":"2026-12-08T03:00:06Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":600,"output_tokens":50}}}}"#, "\n",
+            r#"{"timestamp":"2026-12-08T03:00:09Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2500,"cached_input_tokens":1800,"output_tokens":90}}}}"#, "\n",
+        );
+        let t = parse_codex(rollout.as_bytes(), "r");
+        assert_eq!((t.project.as_str(), t.prompts.len(), t.replies.len()), (r"C:\work\tickr", 1, 2), "a repeated total adds nothing");
+        assert_eq!(t.replies[1].tokens, Tokens { input: 300, output: 40, write: 0, read: 1200 });
+        assert!(t.replies.iter().all(|r| r.model == "codex:gpt-6-luna"));
+        let root = std::env::temp_dir().join(format!("nova-usage-codex-{}", std::process::id()));
+        let day = root.join("sessions").join("2026").join("12").join("08");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join("rollout-2026-12-08T03-00-00-s1.jsonl"), rollout).unwrap();
+        std::fs::write(day.join("notes.jsonl"), "").unwrap();
+        let (files, _) = scan(std::slice::from_ref(&root), Vec::new(), &|_, _| {});
+        assert_eq!(files.iter().map(|f| (f.replies.len(), f.project.as_str())).collect::<Vec<_>>(), [(2, r"C:\work\tickr")]);
+        assert_eq!(load(&render(&files)), files, "the cache keeps the model");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

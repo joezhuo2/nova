@@ -63,7 +63,7 @@ fn claude(root: &Path) -> Vec<Old> {
     files.filter_map(one).collect()
 }
 
-pub(super) fn rollouts(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn rollouts(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.is_dir() {
