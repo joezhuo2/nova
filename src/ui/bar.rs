@@ -29,6 +29,8 @@ mod memory_card;
 mod skills;
 #[path = "help_card.rs"]
 mod help;
+#[path = "import_card.rs"]
+mod import_card;
 #[path = "projects_card.rs"]
 mod projects;
 
@@ -361,6 +363,7 @@ pub enum Action {
     Delete(Vec<String>),
     Hidden,
     Import(crate::agents::import::Old),
+    ImportSome(Vec<crate::agents::import::Old>),
     Minimize,
     Maximize,
     Close,
@@ -410,7 +413,8 @@ pub struct Shell {
     /// The bar's bolt menu: fast mode and persistent mode for new agents.
     speed: Option<Menu>,
     /// The list of older sessions to import, under the More button, with what the search found so far.
-    import: Option<(Menu, Rect, Option<crate::agents::import::Found>)>,
+    import: Option<crate::agents::import::Found>,
+    importing: (Vec<crate::agents::import::Old>, usize, bool),
     /// Every Claude config folder, where transcripts are looked up.
     pub roots: Vec<PathBuf>,
     settings_tab: usize,
@@ -642,6 +646,7 @@ struct Panel {
     asked: Asked,
     other: Option<usize>,
     reveal: bool,
+    imports: bool,
 }
 
 struct Zoom {
@@ -654,11 +659,11 @@ struct Zoom {
 
 impl Panel {
     fn card(&self) -> bool {
-        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills || self.history || self.doctor || self.notes || self.projects
+        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills || self.history || self.doctor || self.notes || self.projects || self.imports
     }
 
     fn sized(&self) -> bool {
-        self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.skills || self.history || self.notes
+        self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.skills || self.history || self.notes || self.imports
     }
 }
 
@@ -1301,6 +1306,7 @@ impl Shell {
             more: None,
             speed: None,
             import: None,
+            importing: (Vec::new(), 0, false),
             roots: Vec::new(),
             settings_tab: 0,
             notes: inspect::load_notes(),
@@ -1397,7 +1403,7 @@ impl Shell {
 
     pub fn wants_keys(&self) -> bool {
         self.open || self.usage_open || self.sessions.searching() || self.focus.is_some() || self.pick.as_ref().is_some_and(|p| !p.2.closing)
-            || [self.more.as_ref(), self.speed.as_ref(), self.import.as_ref().map(|i| &i.0)].into_iter().flatten().any(|m| !m.closing)
+            || [self.more.as_ref(), self.speed.as_ref()].into_iter().flatten().any(|m| !m.closing)
     }
 
     pub fn lists_sessions(&self) -> bool {
@@ -1510,7 +1516,7 @@ impl Shell {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown, self.accounts.0) = (Menu::default(), Vec::new(), true);
-        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder) || (new.doctor && p.doctor) || (new.notes && p.notes) || (new.projects && p.projects);
+        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder) || (new.doctor && p.doctor) || (new.notes && p.notes) || (new.projects && p.projects) || (new.imports && p.imports);
         match self.panels.iter().position(same) {
             Some(i) => {
                 let top = self.panels.remove(i);
@@ -1538,46 +1544,6 @@ impl Shell {
             Some(_) => {}
             None => self.open_prompt(ui, "/cloud "),
         }
-    }
-
-    fn import_picker(&mut self, ui: &mut Ui, store: &Store) -> Option<Action> {
-        use crate::agents::import;
-        let (mut menu, anchor, found) = self.import.take()?;
-        let opening = found.is_none();
-        let found = found.unwrap_or_else(|| match self.repos.demo {
-            Some(_) => std::sync::Arc::new(std::sync::Mutex::new(Some(Vec::new()))),
-            None => import::find(self.roots.clone(), self.config.providers.clone(), store.agents.iter().map(|a| a.id.clone()).collect()),
-        });
-        let list: Option<Vec<import::Old>> = found.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.iter().filter(|o| store.get(&o.id).is_none()).cloned().collect());
-        let now = std::time::SystemTime::now();
-        let items: Vec<String> = match &list {
-            None => vec![format!("{}Looking for older sessions…\tReading the saved sessions of every provider you have on", super::orb::ORB)],
-            Some(l) if l.is_empty() => vec!["No older sessions to import\tEvery saved session Nova can find is already here".into()],
-            Some(l) => l
-                .iter()
-                .map(|o| {
-                    let who = match o.provider {
-                        "codex" => "Codex",
-                        "kiro" => "Kiro",
-                        _ => "Claude",
-                    };
-                    let title = if o.title.is_empty() { "Untitled session".to_string() } else { o.title.clone() };
-                    let place = crate::config::folder_name(&o.folder).unwrap_or_default();
-                    format!("{title}\t{who} · {place} · {} ago", inspect::ago(now.duration_since(o.when).unwrap_or_default().as_secs()))
-                })
-                .collect(),
-        };
-        let mut action = None;
-        match ui.menu(&mut menu, anchor, true, ui.px(320.0), &items) {
-            Some(i) => action = list.as_ref().and_then(|l| l.get(i)).map(|o| Action::Import(o.clone())),
-            // the click on the More menu that opened it lands outside it
-            None if !menu.closing && (ui.key(NamedKey::Escape) || (!opening && strayed(ui, &menu, anchor))) => menu.closing = true,
-            None => {}
-        }
-        if !menu.done() {
-            self.import = Some((menu, anchor, Some(found)));
-        }
-        action
     }
 
     pub fn open_aimed(&mut self, ui: &mut Ui, id: String) {
@@ -2441,7 +2407,9 @@ impl Shell {
             self.next_needing(ui, &needs);
         }
         action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, target, v.store.signed_out, tasks, &needs).or(action);
-        action = self.import_picker(ui, v.store).or(action);
+        if std::mem::take(&mut self.importing.2) {
+            self.toggle_imports(ui, v.store);
+        }
         if let Some(p) = self.pick.as_mut().filter(|_| self.sessions.open && !listed) {
             p.2.closing = true;
         }
@@ -2653,7 +2621,7 @@ impl Shell {
         } else {
             ui.motes.clear();
         }
-        action
+        action.or_else(|| self.import_chunk())
     }
 
     fn show_file(&mut self, ui: &mut Ui, p: &mut Panel, folder: &Path, key: Option<String>) {
@@ -5001,7 +4969,7 @@ impl Shell {
                         (8, _) => self.cloud_prompt(ui),
                         (9, _) => self.toggle_dispatch(),
                         (10, _) => self.toggle_projects(ui),
-                        (11, _) => self.import = Some((Menu { right: true, ..Menu::default() }, at, None)),
+                        (11, _) => self.importing.2 = true,
                         (12, _) => self.toggle_history(ui),
                         (14, _) => self.toggle_notes(ui),
                         (15, _) => action = Some(Action::Tray(TrayEvent::Update)),
@@ -5576,13 +5544,14 @@ impl Shell {
                 ui.hint(at, &line);
                 ui.describe("statusline", Role::Label, line.clone(), at);
             }
-        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.skills || p.history || p.doctor || p.notes || p.projects {
+        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.skills || p.history || p.doctor || p.notes || p.projects || p.imports {
             let (icon, name, body, key) = match (p.tasks, p.schedules, p.setup) {
                 _ if p.remotes => (FOLDER_ICON, "Remotes", "remotes", "remotes-title"),
                 _ if p.projects => (projects::PROJECTS, "Projects", "projects", "projects-title"),
                 _ if p.history => (CHART, "Usage history", "usage history", "history-title"),
                 _ if p.doctor => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
                 _ if p.notes => (help::NOTES, "Release notes", "release notes", "notes-title"),
+                _ if p.imports => (EXPORT, "Import previous sessions", "import previous sessions", "imports-title"),
                 (true, ..) => (ACTIVITY, "Background tasks", "tasks", "tasks-title"),
                 (_, true, _) => (CLOCK, "Scheduled prompts", "scheduled prompts", "schedules-title"),
                 (.., true) => (EXPORT, "Setup", "setup", "setup-title"),
@@ -5627,6 +5596,8 @@ impl Shell {
                 self.doctor_card(ui, p, area, focused);
             } else if history > 1.0 && p.notes {
                 self.notes_card(ui, p, area, focused);
+            } else if history > 1.0 && p.imports {
+                action = self.imports_card(ui, v.store, p, area, focused).or(action);
             } else if history > 1.0 {
                 self.schedules_card(ui, p, area);
             }
@@ -8636,14 +8607,30 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "menu:11:Import previous sessions");
+        let said = |ui: &Ui| ui.access.iter().find(|a| a.key == "import-count").map(|a| a.label.clone()).unwrap_or_default();
         for _ in 0..200 {
-            if ui.access.iter().any(|a| a.key.starts_with("menu:0:No older")) {
+            if said(&ui) == "No older sessions to import" {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
             drop(frame(&mut ui, &mut shell, Vec::new()));
         }
-        assert!(shell.import.is_some() && ui.access.iter().any(|a| a.key == "menu:0:No older sessions to import"), "with no transcripts the list says so");
+        assert!(shell.top().imports && said(&ui) == "No older sessions to import", "with no transcripts the card says so");
+        assert!(!ui.access.iter().any(|a| a.key == "import-all"), "nothing to import, no Import all");
+
+        let old = |i: usize| crate::agents::import::Old { id: format!("old-{i}"), provider: "codex", title: format!("Session {i}"), folder: "C:\\work".into(), model: String::new(), when: std::time::SystemTime::now(), path: PathBuf::new() };
+        shell.import = Some(Arc::new(Mutex::new(Some((0..10).map(old).collect()))));
+        settle(&mut ui, &mut shell);
+        assert_eq!(said(&ui), "10 older sessions");
+        let mut next = click(&mut ui, &mut shell, "import-all");
+        let mut got = Vec::new();
+        for _ in 0..10 {
+            if let Some(Action::ImportSome(some)) = next.take().or_else(|| frame(&mut ui, &mut shell, Vec::new())) {
+                assert!(some.len() <= 4, "a few at a time");
+                got.extend(some.into_iter().map(|o| o.id));
+            }
+        }
+        assert_eq!(got, (0..10).map(|i| format!("old-{i}")).collect::<Vec<_>>(), "every session is imported once, in order");
     }
 
     #[test]

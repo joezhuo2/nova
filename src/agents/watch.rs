@@ -30,7 +30,7 @@ pub struct Watcher {
     pub waiting: usize,
     loader: Option<(Sender<PathBuf>, Receiver<(PathBuf, Option<Loaded>)>)>,
     loading: HashSet<PathBuf>,
-    wanted: Option<String>,
+    wanted: HashSet<String>,
 }
 
 #[cfg(windows)]
@@ -96,7 +96,7 @@ fn load(path: &Path) -> Option<Loaded> {
 
 impl Watcher {
     pub fn new(home: PathBuf) -> Self {
-        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: None }
+        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new() }
     }
 
     /// Walks the project folders and reads old transcripts on threads of its own: a walk of hundreds of folders costs
@@ -158,12 +158,23 @@ impl Watcher {
 
     // a session asked for by id (a notification click) is read even when it is older than the fade time or past the strand limit
     pub fn want(&mut self, store: &mut Store, id: &str) {
-        if self.wanted.as_deref() == Some(id) || store.get(id).is_some() {
+        if self.wanted.contains(id) || store.get(id).is_some() {
             return;
         }
-        self.wanted = Some(id.into());
+        self.wanted.insert(id.into());
         // shortcut: finds the transcript with one walk of the project folders on the UI thread, once per click; move it to the loader thread if that walk gets slow
         let Some(path) = self.transcript(id) else { return };
+        self.fetch(store, path);
+    }
+
+    /// Like `want`, for a transcript already found under this watcher's home.
+    pub fn want_at(&mut self, store: &mut Store, id: &str, path: &Path) {
+        if path.starts_with(&self.home) && store.get(id).is_none() && self.wanted.insert(id.into()) {
+            self.fetch(store, path.to_path_buf());
+        }
+    }
+
+    fn fetch(&mut self, store: &mut Store, path: PathBuf) {
         match &self.loader {
             Some((want, _)) => {
                 if want.send(path.clone()).is_ok() {
@@ -180,7 +191,7 @@ impl Watcher {
 
     fn merge(&mut self, store: &mut Store, (agents, tails): Loaded) {
         let Some(id) = agents.first().map(|a| a.id.clone()) else { return };
-        let wanted = self.wanted.as_deref() == Some(id.as_str());
+        let wanted = self.wanted.remove(&id);
         let room = wanted || self.limit == 0 || store.agents.len() < self.limit;
         if room && store.get(&id).is_none() {
             store.agents.extend(agents);

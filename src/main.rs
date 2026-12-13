@@ -1851,6 +1851,14 @@ impl State {
                 agents::import::load(&mut self.store, &old);
                 self.open_chat(old.id, Instant::now(), None);
             }
+            Some(Action::ImportSome(olds)) => {
+                for old in olds {
+                    match old.provider {
+                        "claude" => self.watchers.iter_mut().for_each(|w| w.want_at(&mut self.store, &old.id, &old.path)),
+                        _ => agents::import::load(&mut self.store, &old),
+                    }
+                }
+            }
             Some(Action::Delete(ids)) => self.delete(ids),
             Some(Action::Hidden) => self.hide_archived(),
             Some(Action::ChooseFolder) => self.choose_folder(),
