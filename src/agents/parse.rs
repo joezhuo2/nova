@@ -396,7 +396,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             emit(own, AgentEvent::Limited(info["resetsAt"].as_u64().filter(|_| info["status"] == "rejected")));
             let w = &line["rate_limit_info"]["unifiedWindows"];
             if let (Some(five_hour), Some(seven_day)) = (window(&w["five_hour"]), window(&w["seven_day"])) {
-                emit(own, AgentEvent::Usage(Usage { five_hour, seven_day, fable: None, credits: None }));
+                emit(own, AgentEvent::Windows(five_hour, seven_day));
             }
         }
         ("control_response", _) => {
@@ -621,6 +621,16 @@ mod tests {
         assert_eq!(u.fable, Some(Window { used: 0.48, resets_at: 0 }));
         assert_eq!(u.credits, Some(Credits { used: 12.4, limit: Some(50.0), usd: true }));
         assert_eq!(load_usage(&save_usage(u)).as_ref(), Some(u));
+
+        let mut store = super::super::Store::default();
+        store.apply_line("s", &line);
+        store.apply_line("s", &json!({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.5, "resetsAt": 1}, "seven_day": {"utilization": 0.7, "resetsAt": 2}}}}));
+        let now = store.usage.unwrap();
+        assert_eq!((now.five_hour.used, now.credits.map(|c| c.used)), (0.5, Some(12.4)), "a rate limit event carries no credits, so the last answer's stay");
+        let mut off = line.clone();
+        off["response"]["response"]["rate_limits"]["extra_usage"] = json!({"is_enabled": false});
+        store.apply_line("s", &off);
+        assert_eq!(store.usage.unwrap().credits, None, "a full answer without credits clears them");
     }
 
     #[test]

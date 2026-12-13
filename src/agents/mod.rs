@@ -229,6 +229,7 @@ pub enum AgentEvent {
     TurnEnd { duration_ms: u64, windows: Vec<(String, u64)>, error: bool },
     Exited,
     Usage(Usage),
+    Windows(Window, Window),
     Remote(Option<String>),
     Cloud(Option<String>),
     Chrome(bool),
@@ -511,7 +512,7 @@ impl Agent {
                 self.pending_permission = None;
                 self.set_status(if busy { Status::Error } else { Status::Done });
             }
-            AgentEvent::Init { .. } | AgentEvent::Subagent { .. } | AgentEvent::Usage(_) | AgentEvent::Mail(_) => {}
+            AgentEvent::Init { .. } | AgentEvent::Subagent { .. } | AgentEvent::Usage(_) | AgentEvent::Windows(..) | AgentEvent::Mail(_) => {}
         }
     }
 }
@@ -591,11 +592,10 @@ impl Store {
 
     pub fn apply(&mut self, id: &str, event: AgentEvent) {
         match event {
-            AgentEvent::Usage(mut u) => {
-                if let Some(old) = self.usage {
-                    (u.fable, u.credits) = (u.fable.or(old.fable), u.credits.or(old.credits));
-                }
-                self.usage = Some(u);
+            AgentEvent::Usage(u) => self.usage = Some(u),
+            AgentEvent::Windows(five_hour, seven_day) => {
+                let old = self.usage;
+                self.usage = Some(Usage { five_hour, seven_day, fable: old.and_then(|u| u.fable), credits: old.and_then(|u| u.credits) });
             }
             AgentEvent::Init { source, folder, model, mode } => {
                 if self.get(id).is_none() {

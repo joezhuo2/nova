@@ -238,6 +238,7 @@ struct State {
     rooted: Option<Instant>,
     polled: Option<Instant>,
     usage_asked: HashMap<&'static str, Instant>,
+    usage_due: HashSet<&'static str>,
     asked: HashMap<(String, String), (String, String, String)>,
     early: Vec<(String, String, Value)>,
     restarts: Vec<String>,
@@ -706,6 +707,7 @@ impl State {
             }
         }
         self.pilot();
+        self.refresh_usage();
         self.resume_interrupted();
         self.store.expire(SystemTime::now());
         let store = &self.store;
@@ -748,6 +750,18 @@ impl State {
     }
 
     // only chats Nova runs itself: never another session, never a resume
+    fn refresh_usage(&mut self) {
+        for d in &mut self.drivers {
+            let Some(a) = self.store.get(&d.id).filter(|a| a.parent.is_none()) else { continue };
+            let source = agents::acp::provider(&a.model).map_or("claude", |p| p.0.id);
+            let stale = self.usage_asked.get(source).is_none_or(|t| t.elapsed() >= USAGE_EVERY);
+            if stale && (a.busy() || self.usage_due.contains(source)) && d.usage().is_ok() {
+                self.usage_asked.insert(source, Instant::now());
+                self.usage_due.remove(source);
+            }
+        }
+    }
+
     fn pilot(&mut self) {
         let store = &self.store;
         let live: Vec<(String, PathBuf, bool)> = self.drivers.iter().filter_map(|d| store.get(&d.id)).filter(|a| a.parent.is_none() && agents::acp::provider(&a.model).is_none()).map(|a| (a.id.clone(), a.folder.clone(), !a.busy() && a.pending_permission.is_none())).collect();
@@ -1674,8 +1688,9 @@ impl State {
                     agents::chats::keep(c);
                 }
             }
-            if turned && self.usage_asked.get(source).is_none_or(|t| t.elapsed() >= USAGE_EVERY) {
-                if self.drivers.iter_mut().find(|d| d.id == id).is_some_and(|d| d.usage().is_ok()) {
+            if turned {
+                self.usage_due.insert(source);
+                if self.usage_asked.get(source).is_none_or(|t| t.elapsed() >= USAGE_EVERY) && self.drivers.iter_mut().find(|d| d.id == id).is_some_and(|d| d.usage().is_ok()) {
                     self.usage_asked.insert(source, Instant::now());
                 }
             }
@@ -2668,6 +2683,7 @@ impl ApplicationHandler<UserEvent> for App {
             rooted: None,
             polled: None,
             usage_asked: HashMap::new(),
+            usage_due: HashSet::new(),
             asked: HashMap::new(),
             early: Vec::new(),
             restarts: Vec::new(),
