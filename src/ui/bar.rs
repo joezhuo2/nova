@@ -697,6 +697,11 @@ fn label(choices: &[(&str, &str)], id: &str) -> String {
     choices.iter().find(|c| c.1 == id).map_or(id, |c| c.0).to_string()
 }
 
+pub fn new_agent(c: &Config) -> (String, String) {
+    let place = c.folder.as_ref().and_then(|f| f.file_name()).map_or("a scratch folder".into(), |n| n.to_string_lossy().into_owned());
+    (format!("New agent in {place}"), format!("{} · {} · {}", label(models(), &c.model), label(EFFORTS, &c.effort), label(MODES, &c.mode)))
+}
+
 fn shrink(a: f32, b: f32, over: f32) -> f32 {
     let (hi, lo) = (a.max(b), a.min(b));
     if hi - over >= lo { hi - over } else { (hi + lo - over) * 0.5 }
@@ -5681,11 +5686,8 @@ impl Shell {
             ui.alpha = 1.0;
             return action;
         } else {
-            let c = &self.config;
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
-            let place = c.folder.as_ref().and_then(|f| f.file_name()).map_or("a scratch folder".into(), |n| n.to_string_lossy().into_owned());
-            let target = format!("New agent in {place}");
-            let settings = format!("{} · {} · {}", label(models(), &c.model), label(EFFORTS, &c.effort), label(MODES, &c.mode));
+            let (target, settings) = new_agent(&self.config);
             let sw = ui.measure(&settings, small, Font::Text);
             let title = Rect { w: inner_w - sw - ui.px(12.0), ..row };
             ui.text_in(&target, title, ui.px(14.0), TEXT, Font::Title, Some(title));

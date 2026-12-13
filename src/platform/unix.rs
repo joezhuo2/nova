@@ -198,6 +198,16 @@ fn received(text: String) {
 
 pub fn round_corners(_: &Window) {}
 
+pub fn foreground() -> usize {
+    0
+}
+
+pub fn focus(_: usize) {}
+
+pub fn cursor() -> Option<(i32, i32)> {
+    None
+}
+
 pub fn flash(window: &Window) {
     window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
 }
@@ -221,7 +231,7 @@ impl Tray {
         None
     }
 
-    pub fn set_hotkey(&self, _: &str) -> bool {
+    pub fn set_hotkey(&self, _: i32, _: &str) -> bool {
         match *self {}
     }
 }

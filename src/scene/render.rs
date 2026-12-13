@@ -54,7 +54,14 @@ struct Targets {
     composite: wgpu::BindGroup,
 }
 
+pub struct Popup {
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    ui: UiRenderer,
+}
+
 pub struct Renderer {
+    instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -261,6 +268,7 @@ impl Renderer {
         let mut ui = UiRenderer::new(&device, &queue, config.format);
         ui.set_backdrop(&device, targets.backdrop());
         Renderer {
+            instance,
             surface,
             device,
             queue,
@@ -372,6 +380,44 @@ impl Renderer {
 
     pub fn size(&self) -> Vec2 {
         Vec2::new(self.config.width as f32, self.config.height as f32)
+    }
+
+    pub fn popup(&self, window: Arc<Window>) -> Option<Popup> {
+        let size = window.inner_size();
+        let surface = self.instance.create_surface(window).ok()?;
+        let config = wgpu::SurfaceConfiguration { width: size.width.max(1), height: size.height.max(1), ..self.config.clone() };
+        surface.configure(&self.device, &config);
+        let mut ui = UiRenderer::new(&self.device, &self.queue, config.format);
+        let black = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("popup backdrop"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        ui.set_backdrop(&self.device, &black.create_view(&Default::default()));
+        Some(Popup { surface, config, ui })
+    }
+
+    pub fn render_popup(&mut self, p: &mut Popup, ui: &mut Ui, (width, height): (u32, u32)) {
+        if (width, height) != (p.config.width, p.config.height) && width > 0 && height > 0 {
+            (p.config.width, p.config.height) = (width, height);
+            p.surface.configure(&self.device, &p.config);
+        }
+        let frame = match p.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => return p.surface.configure(&self.device, &p.config),
+            _ => return,
+        };
+        p.ui.prepare(&self.device, &self.queue, ui, Vec2::new(p.config.width as f32, p.config.height as f32));
+        let out = frame.texture.create_view(&Default::default());
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        p.ui.draw(&mut pass(&mut enc, &out, wgpu::LoadOp::Clear(wgpu::Color::BLACK)));
+        self.queue.submit([enc.finish()]);
+        self.queue.present(frame);
     }
 
     /// Returns the time spent waiting for the swap chain, so callers can report CPU work alone.

@@ -9,6 +9,7 @@ mod dispatch;
 mod platform;
 mod remote;
 mod pr;
+mod quick;
 mod schedule;
 mod scene;
 mod setup;
@@ -230,6 +231,7 @@ struct State {
     /// When the CLI was last asked for the plan and its models, which change when the plan does.
     cli_at: Option<Instant>,
     show_key: String,
+    quick: quick::Quick,
     watch: bool,
     /// Whether this instance starts scheduled prompts: not a demo, and not a second window beside the real one.
     schedules: bool,
@@ -1054,7 +1056,7 @@ impl State {
                     _ = self.notify(toast::note("Update found", &format!("Nova v{version} is ready. Install it from the More menu.")));
                 }
             }
-            TrayEvent::FrameRate | TrayEvent::QuietHours => {}
+            TrayEvent::FrameRate | TrayEvent::QuietHours | TrayEvent::Quick => {}
             TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
             TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
@@ -2409,7 +2411,8 @@ impl State {
                 self.call(calls::Call { caller, tool: tool.into(), args: serde_json::from_str(args).unwrap_or_default(), reply });
                 eprintln!("call\t{tool}\t{}", said.try_recv().map_or_else(|_| "waiting".into(), |r| r.unwrap_or_else(|e| e)).replace('\n', " | "));
             }
-            "dump" => self.ui.access.iter().for_each(|a| eprintln!("{}\t{}\t{},{},{},{}", a.key, a.label, a.rect.x, a.rect.y, a.rect.w, a.rect.h)),
+            "quick" => platform::send(TrayEvent::Quick),
+            "dump" => self.ui.access.iter().chain(self.quick.access()).for_each(|a| eprintln!("{}\t{}\t{},{},{},{}", a.key, a.label, a.rect.x, a.rect.y, a.rect.w, a.rect.h)),
             "setup" => self.shell.demo_setup(&mut self.ui, arg),
             "askpass" if self.demo => remote::demo_ask(arg),
             "paste" if self.demo => self.shell.demo_paste(&mut self.ui, arg.parse().unwrap_or(40)),
@@ -2442,6 +2445,7 @@ impl State {
     }
 
     fn key(&mut self, key: Key) {
+        let Some(key) = self.quick.typed(key, self.ui.input.mods) else { return };
         if self.ring_key(&key) {
             return;
         }
@@ -2566,10 +2570,17 @@ impl State {
         }
         let show = self.shell.config.key("show");
         if show != self.show_key {
-            if self.tray.as_ref().is_some_and(|t| !t.set_hotkey(show)) {
+            if self.tray.as_ref().is_some_and(|t| !t.set_hotkey(platform::SHOW_HOTKEY, show)) {
                 self.shell.notice = Some(format!("{show} is taken by another app, so it cannot show Nova"));
             }
             self.show_key = show.to_string();
+        }
+        let quick = self.shell.config.key("quick");
+        if quick != self.quick.key {
+            if self.tray.as_ref().is_some_and(|t| !t.set_hotkey(platform::QUICK_HOTKEY, quick)) && !quick.is_empty() {
+                self.shell.notice = Some(format!("{quick} is taken by another app, so it cannot start a chat from anywhere"));
+            }
+            self.quick.key = quick.to_string();
         }
         self.show_cursor();
         let access = &mut self.access;
@@ -2684,6 +2695,7 @@ impl ApplicationHandler<UserEvent> for App {
             probes: HashMap::new(),
             cli_at: None,
             show_key: String::new(),
+            quick: Default::default(),
             watch: self.args.strands == 0 && !self.args.demo,
             schedules: !self.args.demo && (Args::plain() || !self.args.script.is_empty()),
             watchers: Vec::new(),
@@ -2805,14 +2817,18 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(s) = &mut self.state else { return };
         match e {
             UserEvent::Lines => s.pump(),
+            UserEvent::Tray(TrayEvent::Quick) => s.open_quick(el),
             UserEvent::Tray(e) if s.tray_event(e) => el.exit(),
             UserEvent::Tray(_) => {}
             UserEvent::Access(e) => s.access_event(e.window_event),
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(s) = &mut self.state else { return };
+        if s.quick_event(id, &event) {
+            return;
+        }
         s.access.process_event(&s.window, &event);
         if !matches!(event, WindowEvent::RedrawRequested | WindowEvent::Resized(_) | WindowEvent::Occluded(_)) {
             s.last_input = Instant::now();
@@ -2895,6 +2911,7 @@ impl ApplicationHandler<UserEvent> for App {
             s.run_schedules(true);
             s.release();
             el.set_control_flow(if s.shell.config.schedules.is_empty() && s.held.is_empty() && !(s.installs_updates() && update::ready()) { ControlFlow::Wait } else { ControlFlow::WaitUntil(Instant::now() + HIDDEN_CHECK) });
+            s.quick.pace(el);
             return;
         }
         let now = Instant::now();
@@ -2912,6 +2929,7 @@ impl ApplicationHandler<UserEvent> for App {
         } else {
             el.set_control_flow(ControlFlow::WaitUntil(next));
         }
+        s.quick.pace(el);
     }
 }
 

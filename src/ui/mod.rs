@@ -485,6 +485,18 @@ pub fn ease(value: &mut f32, target: f32, rate: f32, dt: f32) {
 
 impl Ui {
     pub fn new() -> Self {
+        Self::with(fonts())
+    }
+
+    pub fn bare() -> Self {
+        Self::with(FontSystem::new_with_locale_and_db("en-US".into(), glyphon::fontdb::Database::new()))
+    }
+
+    pub fn swap_fonts(&mut self, other: &mut Ui) {
+        std::mem::swap(&mut self.fonts, &mut other.fonts);
+    }
+
+    fn with(fonts: FontSystem) -> Self {
         Ui {
             input: Input::default(),
             size: Vec2::ONE,
@@ -529,7 +541,7 @@ impl Ui {
             selection: None,
             origin: Vec2::ZERO,
             grid: None,
-            fonts: fonts(),
+            fonts,
             swash: SwashCache::new(),
             cache: HashMap::new(),
             quads: Vec::new(),

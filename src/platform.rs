@@ -15,6 +15,7 @@ pub enum TrayEvent {
     Show,
     #[cfg_attr(unix, allow(dead_code))]
     Toggle,
+    Quick,
     Notifications,
     Quit,
     ReduceMotion,
@@ -41,6 +42,9 @@ pub enum TrayEvent {
     Checked { manual: bool, ok: bool },
     Downloaded { ok: bool, manual: bool },
 }
+
+pub const SHOW_HOTKEY: i32 = 1;
+pub const QUICK_HOTKEY: i32 = 2;
 
 pub static REDUCED: AtomicBool = AtomicBool::new(false);
 pub static AUTO_UPDATE: AtomicBool = AtomicBool::new(true);

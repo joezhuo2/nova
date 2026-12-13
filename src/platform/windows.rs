@@ -1,4 +1,4 @@
-use super::{HANDED, SINK, TrayEvent, send};
+use super::{HANDED, QUICK_HOTKEY, SHOW_HOTKEY, SINK, TrayEvent, send};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -25,7 +25,7 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, FindWindowExW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIcon, CreatePopupMenu, FindWindowW, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
+    AppendMenuW, CreateIcon, CreatePopupMenu, FindWindowW, GetForegroundWindow, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
     FlashWindowEx, GetCursorPos, GetSystemMetrics, HICON, MF_GRAYED, MF_SEPARATOR, MF_STRING,
     PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WNDCLASSW, WS_OVERLAPPED,
@@ -250,6 +250,21 @@ pub fn round_corners(hwnd: HWND) {
     unsafe { DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &round as *const _ as _, size_of_val(&round) as u32) };
 }
 
+pub fn foreground() -> usize {
+    unsafe { GetForegroundWindow() as usize }
+}
+
+pub fn focus(window: usize) {
+    if window != 0 {
+        unsafe { SetForegroundWindow(window as HWND) };
+    }
+}
+
+pub fn cursor() -> Option<(i32, i32)> {
+    let mut p = POINT { x: 0, y: 0 };
+    (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
+}
+
 // the request belongs to the calling thread, so the same thread has to take it back
 pub fn keep_awake(on: bool) {
     unsafe { SetThreadExecutionState(if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
@@ -376,6 +391,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             send(TrayEvent::Handed);
             return 1;
         }
+        WM_HOTKEY if w == QUICK_HOTKEY as usize => send(TrayEvent::Quick),
         WM_HOTKEY => send(TrayEvent::Toggle),
         m if TASKBAR_CREATED.get() == Some(&m) => add(hwnd),
         _ => return unsafe { DefWindowProcW(hwnd, msg, w, l) },
@@ -409,17 +425,18 @@ impl Tray {
         }
     }
 
-    pub fn set_hotkey(&self, chord: &str) -> bool {
+    pub fn set_hotkey(&self, id: i32, chord: &str) -> bool {
         let (mods, key) = chord.rsplit_once('+').unwrap_or(("", chord));
         let held = [("Ctrl", MOD_CONTROL), ("Alt", MOD_ALT), ("Shift", MOD_SHIFT)];
         let mods = held.iter().filter(|h| mods.split('+').any(|m| m == h.0)).fold(MOD_NOREPEAT, |all, h| all | h.1);
+        let key = if key == "Space" { " " } else { key };
         let vk = key.encode_utf16().next().map_or(-1, |c| unsafe { VkKeyScanW(c) });
-        if let Ok(mut shown) = SHOW_KEY.lock() {
+        if let (SHOW_HOTKEY, Ok(mut shown)) = (id, SHOW_KEY.lock()) {
             *shown = chord.to_string();
         }
         unsafe {
-            UnregisterHotKey(self.hwnd, 1);
-            vk != -1 && RegisterHotKey(self.hwnd, 1, mods, (vk & 0xff) as u32) != 0
+            UnregisterHotKey(self.hwnd, id);
+            vk != -1 && RegisterHotKey(self.hwnd, id, mods, (vk & 0xff) as u32) != 0
         }
     }
 
