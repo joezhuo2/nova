@@ -71,7 +71,7 @@ pub fn status_color(status: Status) -> [u8; 4] {
 const TODOS: usize = 8;
 const COPY: &str = "\u{E8C8}";
 const REWIND: &str = "\u{E7A7}";
-const EDIT: &str = "\u{E70F}";
+pub(super) const EDIT: &str = "\u{E70F}";
 const RULE: [f32; 4] = [1.0, 1.0, 1.0, 0.08];
 const CHEVRON_UP: &str = "\u{E70E}";
 const CHEVRON_DOWN: &str = "\u{E70D}";

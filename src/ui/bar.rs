@@ -1224,6 +1224,16 @@ fn choice_chip(ui: &mut Ui, value: &str, label: Rect, r: Rect, view: Rect) -> Re
     key
 }
 
+fn icon_chip(ui: &mut Ui, key: &str, icon: &str, right: f32, r: Rect, view: Rect) -> Rect {
+    let w = ui.px(30.0);
+    let chip = Rect::new(right - w, r.y + ui.px(5.0), w, r.h - ui.px(10.0));
+    ui.fill(chip.intersect(&view), ui.px(6.0), if ui.hovered(chip) { FROST } else { super::KEY });
+    let size = ui.px(13.0) * ui.squeeze(key, chip);
+    let iw = ui.measure(icon, size, Font::Icon);
+    ui.text_in(icon, Rect { x: chip.x + (w - iw) * 0.5, ..chip }, size, TEXT, Font::Icon, Some(view));
+    chip
+}
+
 pub(super) fn word_chip(ui: &mut Ui, word: &str, right: f32, r: Rect, view: Rect) -> Rect {
     let small = ui.px(12.0);
     let w = ui.measure(word, small, Font::Text) + ui.px(18.0);
@@ -3130,9 +3140,18 @@ impl Shell {
             let mut label = Rect { x: at.x + inset, w: at.w - inset * 2.0, ..at };
             let mut right = label.x + label.w;
             if let Some((word, act, tip)) = r.chip {
-                let c = word_chip(ui, word, right, at, view);
+                let icon = match word {
+                    "Sign in" => LOGIN,
+                    "Check again" | "Retry" => REFRESH,
+                    "Open the page" => GLOBE,
+                    "Paste" => inspect::EDIT,
+                    "Send" => CHECK,
+                    "Sign out" => CROSS,
+                    _ => TO_BOTTOM,
+                };
+                let c = icon_chip(ui, &format!("{}-button", r.key), icon, right, at, view);
                 right = c.x - ui.px(8.0);
-                ui.hint(c, tip);
+                ui.hint(c, &format!("{word}\n{tip}"));
                 ui.describe(format!("{}-button", r.key), Role::Button, format!("{word}: {}", r.text), c);
                 if ui.clicked(c) || (activate && p.row == Some(i)) {
                     did = Some(act);
