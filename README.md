@@ -104,7 +104,8 @@ What is different there:
   Strands from the same project folder cluster together under a faint label.
 - **Lifetime**: a finished strand dims and fades away after about 10 minutes.
   Settings > General sets the time, or never, and can limit how many strands
-  the scene shows.
+  the scene shows. The time counts from the session's last message, so an old
+  session does not come back when Claude Code rewrites its transcript file.
 - **Nucleus**: pulses with total activity, shifts toward red as the 5h limit
   fills, and flares when you launch an agent.
 - **Cursor**: stars lens around it, and strands bend away from it.
@@ -520,7 +521,12 @@ What is different there:
   missing opens the card.
   Each other provider that is on in Settings > Providers has a row under
   these steps that says whether its CLI is installed and signed in, with
-  **Download** and **Sign in**.
+  **Download** and **Sign in**, and shows the CLI's version. When its npm
+  package or its own update check names a newer version, the row says so and
+  **Update** runs the CLI's own update command hidden (`codex update`,
+  `kiro-cli update`, `opencode upgrade` and so on; Gemini is reinstalled from
+  npm). Antigravity has no way to ask, so its **Update** is always there.
+  **Check again** looks all of them up again.
 - **Memory**, also in the bar's `☰` menu and opened by `/memory`, lists every
   memory file the CLI loads, grouped by level with a line on when each loads:
   the organization's `CLAUDE.md` (read-only), your `~/.claude/CLAUDE.md` and
@@ -536,7 +542,8 @@ What is different there:
   card with the chat's `CLAUDE.md` selected.
 - **Projects**, also in the bar's `☰` menu, lists folders you keep as
   projects. **Add a folder as a project** picks an existing folder; **New
-  project** takes a name and creates `Documents\Nova\<name>`. Opening a
+  project** takes a name and creates `Documents\Nova\<name>`; its **Folder**
+  button picks another parent folder, which Nova remembers. Opening a
   project sets the bar's folder and its defaults, and shows five tabs:
   **Instructions** edits the folder's `CLAUDE.md`, **Pinned files** lists
   files sent as `@path` mentions with the first message of every new chat in
@@ -603,8 +610,9 @@ What is different there:
 - Codex and Kiro report their own usage, so when one is on in Settings >
   Providers it gets its own rings beside Claude's, marked with its initial:
   Codex's rate-limit windows (for example 5h and 7d, or 30 days on the free
-  plan) and Kiro's plan credits until the billing reset. They refresh after
-  that provider's turns, at most once a minute. opencode, Copilot, Gemini,
+  plan) and Kiro's plan credits until the billing reset. They refresh once a
+  minute while one of that provider's chats works, and once more a minute
+  after its last turn; Claude's rings and credits do the same. opencode, Copilot, Gemini,
   Qwen, Antigravity and Grok give Nova no usage limits, so they get no rings. Settings > Providers >
   **Usage rings on the bar** picks side by side (the default) or one set at a
   time, where a click shows the next provider and `Shift`+click opens the
