@@ -7,7 +7,7 @@ const TABS: [&str; 5] = ["Instructions", "Pinned files", "Memory", "Defaults", "
 const TIPS: [&str; 5] = [
     "The folder's CLAUDE.md, which Claude reads at the start of every chat there",
     "Files sent as @ mentions with the first message of each new chat in the folder",
-    "The CLAUDE.md files and auto memory for the folder",
+    "Every memory file Claude loads in this folder: read, edit, create and delete them here",
     "The model, effort and permission mode the bar takes when you open the project",
     "Past chats in the folder",
 ];
@@ -27,7 +27,6 @@ enum Do {
     Pin,
     Unpin(usize),
     File(PathBuf),
-    Memory,
     Pick(usize),
     Session(String),
 }
@@ -89,12 +88,13 @@ impl Shell {
             self.memory_show(ui, p, None);
         }
         let (mut did, mut view, mut rows) = (None, area, Vec::new());
+        let reading = p.tab == 2 && (p.file.as_ref().is_some_and(|f| f.focus && !f.locked) || p.adding.is_some());
         if let Some(i) = open {
             let pr = self.config.projects[i].clone();
             let free = focused && p.adding.is_none() && p.menu.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
             let step = free.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.tab, s, TABS.len()));
             if let Some(t) = pills(ui, &TABS, p.tab, p.tab_pos, area, "project-tab", &TIPS.map(String::from)).or(step) {
-                (p.tab, p.row, p.scroll, p.menu) = (t, None, Scroll::default(), None);
+                (p.tab, p.row, p.scroll, p.menu, p.adding) = (t, None, Scroll::default(), None, None);
             }
             let back = word_chip(ui, "All projects", area.x + area.w, Rect { y: area.y - ui.px(5.0), h: ui.px(36.0), ..area }, area);
             ui.hint(back, &format!("Back to the list (Esc). This project is {}", pr.folder.display()));
@@ -138,7 +138,13 @@ impl Shell {
                     rows.push(Row { chips: vec![("Pin", Do::Pin, "Pick a file to send with the first message of each new chat here")], ..line("project-pin-add", "Pin a file…", TEXT) });
                     rows.push(line("project-pins-note", "New chats in this folder start with each pinned file as an @ mention", DIM));
                 }
-                2 => rows.push(Row { chips: vec![("Open Memory", Do::Memory, "Opens the Memory card for this folder")], ..line("project-memory", "CLAUDE.md files, rules and auto memory for this folder", TEXT) }),
+                2 => {
+                    let roots = crate::memory::roots(&self.config.agent_env(), Some(&pr.folder), demo);
+                    if let Some(r) = roots.filter(|r| crate::memory::lock(&self.memory).want.as_ref() != Some(r)) {
+                        crate::memory::refresh(&self.memory, r);
+                    }
+                    self.memory_card(ui, p, view, focused);
+                }
                 3 => {
                     for (c, (name, list)) in DEFAULTS.iter().zip([models(), EFFORTS, MODES]).enumerate() {
                         let id = [&pr.model, &pr.effort, &pr.mode][c];
@@ -251,7 +257,7 @@ impl Shell {
             }
             ui.scroll_cue(p.scroll.pos, p.scroll.content, list);
         }
-        if open.is_some() && focused && p.adding.is_none() && p.menu.is_none() && ui.key(NamedKey::Escape) {
+        if open.is_some() && focused && !reading && p.adding.is_none() && p.menu.is_none() && ui.key(NamedKey::Escape) {
             did = Some(Do::Back);
         }
         let mut action = None;
@@ -300,10 +306,6 @@ impl Shell {
                 if let editor::Event::Notice(ok, said) = editor::open_at(&path.display().to_string()) {
                     say(self, ok, said);
                 }
-            }
-            Some(Do::Memory) => {
-                self.open_memory(ui, p.folder.clone(), false, false);
-                p.closing = !p.pinned;
             }
             Some(Do::Pick(c)) => match (&mut p.menu, anchor_of) {
                 (Some(m), _) if m.0 == c => m.2.closing = !m.2.closing,

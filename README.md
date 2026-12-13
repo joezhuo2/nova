@@ -547,7 +547,7 @@ What is different there:
   project sets the bar's folder and its defaults, and shows five tabs:
   **Instructions** edits the folder's `CLAUDE.md`, **Pinned files** lists
   files sent as `@path` mentions with the first message of every new chat in
-  that folder, **Memory** opens the Memory card for it, **Defaults** sets its
+  that folder, **Memory** lists every memory file for it and edits, creates and deletes them in the tab, as the Memory card does, **Defaults** sets its
   model, effort and permission mode, and **Sessions** lists its past chats.
   Projects live in `config.toml`; **Remove** only forgets one (with Undo) and
   never touches its folder.

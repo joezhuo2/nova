@@ -9029,6 +9029,15 @@ mod tests {
         click(&mut ui, &mut shell, "project-tab:Pinned files");
         settle(&mut ui, &mut shell);
         assert!(on(&ui, "project-pin:0") && matches!(click(&mut ui, &mut shell, "project-pin-add-pin"), Some(Action::PinFile(f)) if f == api));
+        click(&mut ui, &mut shell, "project-tab:Memory");
+        settle(&mut ui, &mut shell);
+        let files = |ui: &Ui| ui.access.iter().filter(|a| a.key.starts_with("memory-file:")).count();
+        assert!(ui.access.iter().any(|a| a.key == "memory-place" && a.label.starts_with("Project: api")) && files(&ui) > 2 && ui.access.iter().any(|a| a.key.starts_with("memory-new:")), "the tab lists the project's memory files itself, with New file");
+        assert!(shell.top().projects && shell.top().file.as_ref().is_some_and(|f| f.path == api.join("CLAUDE.md")), "and edits them beside the list, in the Projects card");
+        shell.panels.last_mut().and_then(|p| p.file.as_mut()).unwrap().focus = true;
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().file.is_none() && shell.top().folder.is_some(), "Esc closes the file being edited before it leaves the project");
         click(&mut ui, &mut shell, "project-tab:Defaults");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "project-default:1");
