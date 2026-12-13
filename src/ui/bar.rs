@@ -366,6 +366,7 @@ pub enum Action {
     Dirs(String, Vec<PathBuf>),
     Open(String),
     Interrupted(bool),
+    Older(String, Vec<crate::agents::Message>),
 }
 
 pub struct View<'a> {
@@ -612,6 +613,7 @@ struct Panel {
     finding: bool,
     find_sel: usize,
     find_jump: bool,
+    older: Option<Older>,
     claude: bool,
     folder: Option<PathBuf>,
     doc: Option<(PathBuf, Result<Value, String>, f32)>,
@@ -1036,13 +1038,13 @@ fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&
     Some(Some(picked.to_string()))
 }
 
-/// The find bar of a chat; returns the message and the match in it to mark, and whether to scroll to it.
-fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> Option<(usize, usize, bool)> {
+/// The find bar of a chat; returns the message and the match in it to mark, whether to scroll to it, and older transcript messages to load first.
+fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect, roots: &[PathBuf]) -> (Option<(usize, usize, bool)>, Option<Vec<crate::agents::Message>>) {
     let (size, pad, row) = (ui.px(12.5), ui.px(8.0), bar.h);
     let close = Rect::new(bar.x + bar.w - row, bar.y, row, row);
     if ui.key(NamedKey::Escape) || ui.button(close) {
-        p.finding = false;
-        return None;
+        (p.finding, p.older) = (false, None);
+        return (None, None);
     }
     let older = if ui.input.mods.shift_key() { -1 } else { 1 };
     let step = if ui.key(NamedKey::Enter) { older } else { ui.key(NamedKey::ArrowUp) as i32 - ui.key(NamedKey::ArrowDown) as i32 };
@@ -1061,16 +1063,24 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
     let mut found = Vec::new();
     for (i, m) in a.messages.iter().enumerate().rev().filter(|m| !query.is_empty() && !m.1.marker) {
         let n = ui.occurrences(&m.text, !m.user && !m.thinking);
-        found.extend((0..n).rev().map(|k| (i, k)));
+        found.extend((0..n).rev().map(|k| (false, i, k)));
     }
+    let (shown, asked) = (found.len(), p.older.as_ref().map(|o| o.query.clone()));
+    let loading = earlier(ui, p, a, &query, roots);
+    p.find_jump |= shown == 0 && p.older.as_ref().is_some_and(|o| !o.hits.is_empty() && Some(&o.query) != asked.as_ref());
+    found.extend(p.older.iter().flat_map(|o| o.hits.iter().map(|&(j, k)| (true, j, k))));
     p.find_sel = if typed == before { (p.find_sel as i32 + step).rem_euclid(found.len().max(1) as i32) as usize } else { 0 };
     let count = match (query.is_empty(), found.len()) {
         (true, _) => String::new(),
+        (false, 0) if loading => "Searching…".into(),
         (false, 0) => "No matches".into(),
         (false, n) => format!("{} of {n}", p.find_sel + 1),
     };
     let cw = ui.measure(&count, size, Font::Text);
     ui.text_in(&count, Rect { x: close.x - cw - pad * 0.5, ..bar }, size, DIM, Font::Text, Some(bar));
+    if loading {
+        ui.row_orb(Rect { x: close.x - cw - pad * 0.5 - ui.px(22.0), ..bar }, Some(bar));
+    }
     let w = ui.measure(CROSS, size, Font::Icon);
     ui.text_in(CROSS, Rect { x: (close.x + (row - w) * 0.5).round(), ..close }, size, DIM, Font::Icon, Some(bar));
     ui.hint(close, "Close the search (Esc)");
@@ -1078,8 +1088,53 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
     let node = ui.access.len();
     ui.describe("find-field", Role::SearchInput, "Search this chat, Enter for the match before, Shift+Enter for the one after", Rect { w: bar.w - row, ..bar });
     ui.access[node].value = Some(if count.is_empty() { typed.clone() } else { format!("{typed}, {count}") });
-    let jump = std::mem::take(&mut p.find_jump);
-    found.get(p.find_sel).map(|&(i, k)| (i, k, typed != before || step != 0 || jump))
+    let moved = typed != before || step != 0 || std::mem::take(&mut p.find_jump);
+    match found.get(p.find_sel) {
+        Some(&(false, i, k)) => (Some((i, k, moved)), None),
+        Some(&(true, j, _)) if moved => {
+            p.find_jump = true;
+            let o = p.older.as_ref().map(|o| (o.all.lock().unwrap_or_else(|e| e.into_inner()), o.start));
+            (None, o.and_then(|(all, start)| all.as_ref().map(|all| all[j.saturating_sub(OLDER_AROUND)..start].to_vec())))
+        }
+        _ => (None, None),
+    }
+}
+
+#[derive(Default)]
+struct Older {
+    id: String,
+    all: Arc<Mutex<Option<Vec<crate::agents::Message>>>>,
+    front: Option<String>,
+    start: usize,
+    query: String,
+    hits: Vec<(usize, usize)>,
+}
+
+const OLDER_AROUND: usize = 6;
+
+fn earlier(ui: &mut Ui, p: &mut Panel, a: &Agent, query: &str, roots: &[PathBuf]) -> bool {
+    if query.is_empty() || a.messages.len() < crate::agents::MESSAGES {
+        return false;
+    }
+    if p.older.as_ref().is_none_or(|o| o.id != a.id) {
+        let (all, id, roots) = (Arc::new(Mutex::new(None)), a.id.clone(), roots.to_vec());
+        let out = Arc::clone(&all);
+        std::thread::spawn(move || *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::agents::search::history(&roots, &id)));
+        p.older = Some(Older { id: a.id.clone(), all, ..Older::default() });
+    }
+    let Some(o) = p.older.as_mut() else { return false };
+    let all = o.all.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(all) = all.as_ref() else { return true };
+    let front = a.messages.front().map(|m| m.text.clone());
+    if o.front != front {
+        (o.front, o.start, o.query) = (front, crate::agents::search::window_start(all, &a.messages), String::new());
+    }
+    if o.query != query {
+        let said = all[..o.start].iter().enumerate().rev().filter(|(_, m)| !m.marker && m.text.to_lowercase().contains(query));
+        o.hits = said.flat_map(|(j, m)| (0..ui.occurrences(&m.text, !m.user && !m.thinking)).rev().map(move |k| (j, k))).collect();
+        o.query = query.into();
+    }
+    false
 }
 
 /// Pill tabs along the top of `view`; returns a clicked tab other than `at`.
@@ -5294,7 +5349,11 @@ impl Shell {
                     };
                     if p.tab == 0 && p.finding {
                         let bar = Rect { x: view.x + slide * ui.px(28.0), h: ui.px(28.0), ..view };
-                        mark = find_chat(ui, p, find_input, a, bar);
+                        let older;
+                        (mark, older) = find_chat(ui, p, find_input, a, bar, &self.roots);
+                        if let Some(older) = older {
+                            action = Some(Action::Older(a.id.clone(), older));
+                        }
                         view = Rect { y: view.y + bar.h + ui.px(6.0), h: (view.h - bar.h - ui.px(6.0)).max(0.0), ..view };
                     }
                     let picked = inspect::history(ui, a, p.tab, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
@@ -7959,6 +8018,40 @@ mod tests {
         assert_eq!(found(&ui).as_deref(), Some("line 1, 1 of 5"), "each match counts, not each message");
     }
 
+    #[test]
+    fn find_reaches_a_match_older_than_the_loaded_messages_and_loads_it() {
+        let home = std::env::temp_dir().join(format!("nova-find-older-{}", std::process::id()));
+        let project = home.join("projects").join("C--work");
+        std::fs::create_dir_all(&project).unwrap();
+        let said = |i: usize| if i % 2 == 0 { serde_json::json!({"type": "user", "cwd": "C:\\work", "message": {"role": "user", "content": format!("ask {i}")}}) } else { serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": if i == 5 { "the walrus answer".to_string() } else { format!("answer {i}") }}]}}) };
+        std::fs::write(project.join("s.jsonl"), (0..100).map(|i| said(i).to_string() + "\n").collect::<String>()).unwrap();
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.roots = vec![home.clone()];
+        let mut store = Store::default();
+        store.apply("s", AgentEvent::Init { source: Source::External, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        (0..100).for_each(|i| store.apply_line("s", &said(i)));
+        assert_eq!(store.get("s").unwrap().messages.len(), crate::agents::MESSAGES);
+        shell.open_aimed(&mut ui, "s".into());
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+1".into())], &store, true)));
+        let found = |ui: &Ui| ui.access.iter().find(|n| n.key == "find-field").and_then(|n| n.value.clone());
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("walrus".into())], &store, true);
+        let mut older = None;
+        for _ in 0..300 {
+            if let Some(Action::Older(id, msgs)) = frame_with(&mut ui, &mut shell, Vec::new(), &store, true) {
+                older = Some((id, msgs));
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (id, msgs) = older.expect("the older match asks for its messages");
+        assert_eq!((id.as_str(), msgs.first().map(|m| m.text.as_str()), msgs.len()), ("s", Some("ask 0"), 36));
+        store.prepend(&id, msgs);
+        (0..60).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert_eq!(found(&ui).as_deref(), Some("walrus, 1 of 1"));
+        assert!(ui.access.iter().any(|n| n.label == "the walrus answer"), "the chat scrolls to the loaded match");
+        std::fs::remove_dir_all(&home).ok();
+    }
     #[test]
     fn dragging_a_chat_edge_resizes_it_and_keeps_the_far_edge() {
         let mut ui = Ui::new();

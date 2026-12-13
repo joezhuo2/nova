@@ -141,7 +141,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Strip above the box | Queued note, editing-outside note, chips | `ui/bar.rs` | `fn strip` |
 | Slash and `@` completion menu | Command list, file and subagent picks | `ui/bar.rs` | `fn panel` (the `self.complete` menu), `fn matches`, `fn find_files` |
 | Dictation | Mic button and text | `ui/bar.rs`, `voice.rs` | `fn dictate` |
-| In-chat find (Ctrl+F) | Search box over messages | `ui/bar.rs` | `fn find_chat`, `fn finds` |
+| In-chat find (Ctrl+F) | Search box over messages, older ones read from the transcript | `ui/bar.rs`, `agents/search.rs` | `fn find_chat`, `fn earlier`, `fn finds`, `search::history` |
 | Stats row | Context bar, tokens, time, PR and CI; in the header instead when the window is under 520 logical px tall | `ui/inspect.rs` | `fn stats`, `fn ci_label`, `fn context_color` |
 | Error strip (failed chat) | Cause, Retry last message, Show log (opens the error log at the chat's entry, else reveals the transcript), in the permission row's slot | `ui/bar.rs`, `crash.rs` | `fn panel` (the `failed` closure), `crash::find` |
 | Collapsed-chat step line | Todo or last tool call | `ui/bar.rs` | `fn current_step`, `fn step` |

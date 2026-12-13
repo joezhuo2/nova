@@ -1883,6 +1883,7 @@ impl State {
                     self.resume_interrupted();
                 }
             }
+            Some(Action::Older(id, older)) => self.store.prepend(&id, older),
             None => {}
         }
     }

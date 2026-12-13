@@ -43,7 +43,7 @@ pub fn fade_time() -> Duration {
 }
 
 const STEPS: usize = 200;
-const MESSAGES: usize = 64;
+pub const MESSAGES: usize = 64;
 const DIFFS: usize = 30;
 const DIFF_LINES: usize = 400;
 
@@ -376,7 +376,7 @@ impl Agent {
         if m.at == 0 {
             m.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         }
-        if self.messages.len() == MESSAGES {
+        if self.messages.len() >= MESSAGES {
             self.messages.pop_front();
         }
         self.messages.push_back(m);
@@ -558,6 +558,12 @@ impl Store {
         a.messages.truncate(keep);
         (a.steps, a.diffs, a.files, a.todos, a.tasks, a.steps_total) = Default::default();
         self.agents.push(a);
+    }
+
+    pub fn prepend(&mut self, id: &str, older: Vec<Message>) {
+        if let Some(a) = self.agents.iter_mut().find(|a| a.id == id) {
+            older.into_iter().rev().for_each(|m| a.messages.push_front(m));
+        }
     }
 
     pub fn undo_turn(&mut self, id: &str, turns: &[String], paths: &[PathBuf], back: bool) {
