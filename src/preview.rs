@@ -1,0 +1,702 @@
+use crate::calls::Reply;
+use crate::ui::Ui;
+use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+
+const CONSOLE: usize = 200;
+pub const RUNTIME: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
+pub const NEEDS_WINDOWS: &str = "The live preview needs Windows: it is an embedded Edge WebView2";
+
+#[derive(Default)]
+pub struct State {
+    pub url: String,
+    pub title: String,
+    pub back: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub broken: Option<String>,
+    console: VecDeque<String>,
+    waiting: Vec<Reply>,
+}
+
+impl State {
+    fn log(&mut self, line: String) {
+        if self.console.len() == CONSOLE {
+            self.console.pop_front();
+        }
+        self.console.push_back(line);
+    }
+
+    #[cfg(windows)]
+    fn landed(&mut self) {
+        let said = match &self.error {
+            Some(e) => Err(format!("Could not load {}: {e}", self.url)),
+            None => Ok(format!("Loaded {}{}", self.url, if self.title.is_empty() { String::new() } else { format!(" ({})", self.title) })),
+        };
+        for r in self.waiting.drain(..) {
+            _ = r.send(said.clone());
+        }
+    }
+
+    #[cfg(windows)]
+    fn fail(&mut self, e: &str) {
+        for r in self.waiting.drain(..) {
+            _ = r.send(Err(e.into()));
+        }
+    }
+}
+
+pub enum Go {
+    Url(String),
+    Back,
+    Reload,
+}
+
+#[derive(Default)]
+pub struct Page {
+    pub input: Option<usize>,
+    pub editing: bool,
+    pub started: bool,
+    pub asked: f32,
+    pub state: Rc<RefCell<State>>,
+    #[cfg(windows)]
+    view: win::View,
+}
+
+#[derive(Default)]
+pub struct Previews {
+    pub pages: HashMap<String, Page>,
+    #[cfg(windows)]
+    host: win::Host,
+}
+
+impl Previews {
+    #[cfg_attr(unix, allow(unused_variables))]
+    pub fn attach(&mut self, window: &winit::window::Window, wake: impl Fn() + 'static) {
+        #[cfg(windows)]
+        self.host.attach(crate::platform::hwnd(window), Box::new(wake));
+    }
+
+    pub fn page(&mut self, id: &str) -> &mut Page {
+        self.pages.entry(id.into()).or_default()
+    }
+
+    pub fn go(&mut self, id: &str, to: Go) {
+        let page = self.page(id);
+        page.started = true;
+        let mut s = page.state.borrow_mut();
+        match &to {
+            Go::Url(u) => (s.url, s.title, s.error) = (u.clone(), String::new(), None),
+            _ => {}
+        }
+        s.loading = cfg!(windows) && !matches!(to, Go::Back);
+        drop(s);
+        #[cfg(windows)]
+        {
+            page.view.todo.push(win::Do::Go(to));
+            self.tick();
+        }
+    }
+
+    pub fn tick(&mut self) {
+        #[cfg(windows)]
+        for page in self.pages.values_mut() {
+            self.host.tick(&mut page.view, &page.state);
+        }
+    }
+
+    pub fn place(&mut self, ui: &Ui) {
+        #[cfg(windows)]
+        {
+            for (id, page) in &mut self.pages {
+                let at = ui.natives.iter().find(|n| n.0 == *id).filter(|n| n.3 >= 0.99 && !ui.covered(n.1, n.2)).map(|n| n.1);
+                page.view.place(at);
+            }
+            if ui.input.pressed {
+                self.host.refocus();
+            }
+        }
+        self.tick();
+        let _ = ui;
+    }
+
+    pub fn keep(&mut self, live: impl Fn(&str) -> bool) {
+        self.pages.retain(|id, _| live(id));
+    }
+
+    pub fn call(&mut self, caller: &str, tool: &str, args: &Value, reply: Reply) {
+        if cfg!(not(windows)) {
+            return answer(reply, Err(NEEDS_WINDOWS.into()));
+        }
+        let state = self.page(caller).state.clone();
+        let open = !state.borrow().url.is_empty();
+        match tool {
+            "preview_navigate" => {
+                let asked = args["url"].as_str().map(str::trim).unwrap_or_default();
+                let to = match (asked, address(asked)) {
+                    ("", _) if !open => return answer(reply, Err("Nothing is open in the preview yet: pass a url".into())),
+                    ("", _) => Go::Reload,
+                    (_, Some(u)) => Go::Url(u),
+                    (a, None) => return answer(reply, Err(format!("{a} is not a web address: use http, https or file"))),
+                };
+                state.borrow_mut().waiting.push(reply);
+                self.go(caller, to);
+            }
+            "preview_screenshot" if !open => _ = reply.send(Err("Nothing is open in the preview yet: call preview_navigate first".into())),
+            #[cfg(windows)]
+            "preview_screenshot" => {
+                let path = std::env::temp_dir().join(format!("nova-preview-{}.png", caller.chars().filter(char::is_ascii_alphanumeric).take(36).collect::<String>()));
+                self.page(caller).view.todo.push(win::Do::Shot(reply, path));
+                self.tick();
+            }
+            "preview_console" => {
+                let mut s = state.borrow_mut();
+                let lines: Vec<String> = s.console.drain(..).collect();
+                _ = reply.send(Ok(if lines.is_empty() { format!("No console messages since the last read ({})", if open { s.url.as_str() } else { "nothing is open" }) } else { lines.join("\n") }));
+            }
+            t => _ = reply.send(Err(format!("{t} is not a Nova tool"))),
+        }
+    }
+}
+
+fn answer(reply: Reply, said: Result<String, String>) {
+    _ = reply.send(said);
+}
+
+pub fn tools() -> Value {
+    serde_json::json!([
+        {
+            "name": "preview_navigate",
+            "description": "Open a page in your chat's live preview in Nova (an embedded Edge browser the user can see in the chat's Preview tab), or reload the open page when url is left out. Waits until the page has loaded.",
+            "inputSchema": {"type": "object", "properties": {"url": {"type": "string", "description": "Address to open, such as http://localhost:5173; leave out to reload"}}}
+        },
+        {
+            "name": "preview_screenshot",
+            "description": "Take a screenshot of the page open in your chat's live preview in Nova.",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "preview_console",
+            "description": "Read the console messages, errors and uncaught exceptions of the page in your chat's live preview since the last read (up to the last 200).",
+            "inputSchema": {"type": "object", "properties": {}}
+        }
+    ])
+}
+
+pub fn address(typed: &str) -> Option<String> {
+    let t = typed.trim();
+    if t.is_empty() || t.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if let Some((scheme, _)) = t.split_once("://") {
+        return ["http", "https", "file"].contains(&scheme.to_ascii_lowercase().as_str()).then(|| t.into());
+    }
+    if t.contains(':') && !t.split(':').nth(1).is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit())) {
+        return None;
+    }
+    let local = ["localhost", "127.", "0.0.0.0", "[::1]"].iter().any(|h| t.starts_with(h)) || t.starts_with(|c: char| c.is_ascii_digit());
+    Some(format!("{}://{t}", if local { "http" } else { "https" }))
+}
+
+pub fn dev_url(text: &str) -> Option<String> {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {}
+            }
+            continue;
+        }
+        plain.push(c);
+    }
+    let mut found = None;
+    for (at, _) in plain.match_indices("http") {
+        let rest = &plain[at..];
+        let Some(after) = rest.strip_prefix("http://").or_else(|| rest.strip_prefix("https://")) else { continue };
+        if after.is_empty() {
+            continue;
+        }
+        let end = rest.find(|c: char| c.is_whitespace() || "\"'`<>(){},;|".contains(c)).unwrap_or(rest.len());
+        let url = rest[..end].trim_end_matches(['.', ':', '!', '?', ']']);
+        let host_port = url.split("://").nth(1).unwrap_or_default().split('/').next().unwrap_or_default();
+        let Some((host, port)) = host_port.rsplit_once(':') else { continue };
+        if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let local = match host {
+            "localhost" | "127.0.0.1" | "[::1]" => host,
+            "0.0.0.0" | "[::]" => "localhost",
+            _ => continue,
+        };
+        found = Some(url.replacen(host_port, &format!("{local}:{port}"), 1));
+    }
+    found
+}
+
+pub fn console_line(event: &str, p: &Value) -> String {
+    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
+    let at = |url: &Value, line: &Value| match (url.as_str().filter(|u| !u.is_empty()), line.as_u64()) {
+        (Some(u), Some(l)) => format!(" ({u}:{})", l + 1),
+        (Some(u), None) => format!(" ({u})"),
+        _ => String::new(),
+    };
+    match event {
+        "Runtime.consoleAPICalled" => {
+            let args: Vec<String> = p["args"].as_array().into_iter().flatten().map(|a| a.get("value").or(a.get("unserializableValue")).or(a.get("description")).map_or_else(|| text(&a["type"]), text)).collect();
+            format!("[{}] {}", p["type"].as_str().unwrap_or("log"), args.join(" "))
+        }
+        "Runtime.exceptionThrown" => {
+            let d = &p["exceptionDetails"];
+            let said = d["exception"]["description"].as_str().or(d["text"].as_str()).unwrap_or("Uncaught exception");
+            format!("[exception] {said}{}", at(&d["url"], &d["lineNumber"]))
+        }
+        _ => {
+            let e = &p["entry"];
+            format!("[{}] {}{}", e["level"].as_str().unwrap_or("log"), text(&e["text"]), at(&e["url"], &e["lineNumber"]))
+        }
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use super::{Go, State, console_line};
+    use crate::calls::Reply;
+    use crate::ui::Rect;
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use std::result::Result;
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use webview2_com::*;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, IStream, STREAM_SEEK_SET};
+    use windows::core::{BOOL, Interface, PCWSTR, PWSTR};
+
+    const EVENTS: [&str; 3] = ["Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Log.entryAdded"];
+
+    pub enum Do {
+        Go(Go),
+        Shot(Reply, PathBuf),
+    }
+
+    #[derive(Default)]
+    enum Env {
+        #[default]
+        Idle,
+        Making,
+        Ready(ICoreWebView2Environment),
+        Failed(String),
+    }
+
+    #[derive(Default)]
+    pub struct Host {
+        hwnd: Option<HWND>,
+        wake: Option<Rc<dyn Fn()>>,
+        env: Rc<RefCell<Env>>,
+    }
+
+    type Made = Rc<RefCell<Option<Result<ICoreWebView2Controller, String>>>>;
+
+    #[derive(Default)]
+    pub struct View {
+        pub todo: Vec<Do>,
+        made: Made,
+        asked: bool,
+        live: Option<(ICoreWebView2Controller, ICoreWebView2)>,
+        shown: Option<(Rect, bool)>,
+    }
+
+    impl Drop for View {
+        fn drop(&mut self) {
+            if let Some((c, _)) = self.live.take() {
+                _ = unsafe { c.Close() };
+            }
+        }
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    fn take(read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> String {
+        let mut p = PWSTR::null();
+        if read(&mut p).is_err() || p.is_null() {
+            return String::new();
+        }
+        take_pwstr(p)
+    }
+
+    fn sync(w: &ICoreWebView2, s: &Rc<RefCell<State>>) {
+        let url = take(|p| unsafe { w.Source(p) });
+        let title = take(|p| unsafe { w.DocumentTitle(p) });
+        let mut back = BOOL(0);
+        _ = unsafe { w.CanGoBack(&mut back) };
+        let mut s = s.borrow_mut();
+        if !url.is_empty() && !url.starts_with("data:") && url != "about:blank" {
+            s.url = url;
+        }
+        (s.title, s.back) = (title, back.as_bool());
+    }
+
+    fn missing(e: &windows::core::Error) -> String {
+        match e.code().0 as u32 {
+            0x8007_0002 => "The Microsoft Edge WebView2 runtime is not installed".into(),
+            0x8007_007E => "WebView2Loader.dll is missing next to nova.exe".into(),
+            _ => format!("The preview could not start: {}", e.message()),
+        }
+    }
+
+    fn status(code: COREWEBVIEW2_WEB_ERROR_STATUS) -> String {
+        match code {
+            COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT | COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED => "nothing answers at that address".into(),
+            COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => "the host name was not found".into(),
+            COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => "it timed out".into(),
+            COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED => "it was stopped".into(),
+            COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => "this computer is offline".into(),
+            c => format!("WebView2 error {}", c.0),
+        }
+    }
+
+    #[cfg(target_env = "msvc")]
+    unsafe fn create(folder: PCWSTR, done: &ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler) -> windows::core::Result<()> {
+        unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), folder, None::<&ICoreWebView2EnvironmentOptions>, done) }
+    }
+
+    #[cfg(not(target_env = "msvc"))]
+    unsafe fn create(folder: PCWSTR, done: &ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler) -> windows::core::Result<()> {
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        type Create = unsafe extern "system" fn(PCWSTR, PCWSTR, *mut std::ffi::c_void, *mut std::ffi::c_void) -> windows::core::HRESULT;
+        let dll = unsafe { LoadLibraryW(wide("WebView2Loader.dll").as_ptr()) };
+        if dll.is_null() {
+            return Err(windows::core::Error::from_thread());
+        }
+        let Some(f) = (unsafe { GetProcAddress(dll, c"CreateCoreWebView2EnvironmentWithOptions".as_ptr().cast()) }) else { return Err(windows::core::Error::from_thread()) };
+        let f: Create = unsafe { std::mem::transmute(f) };
+        unsafe { f(PCWSTR::null(), folder, std::ptr::null_mut(), done.as_raw()).ok() }
+    }
+
+    impl Host {
+        pub fn attach(&mut self, hwnd: windows_sys::Win32::Foundation::HWND, wake: Box<dyn Fn()>) {
+            (self.hwnd, self.wake) = (Some(HWND(hwnd)), Some(Rc::from(wake)));
+        }
+
+        fn wake(&self) -> impl Fn() + Clone + 'static {
+            let wake = self.wake.clone();
+            move || {
+                if let Some(w) = &wake {
+                    w();
+                }
+            }
+        }
+
+        pub fn refocus(&self) {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+            use windows_sys::Win32::UI::WindowsAndMessaging::IsChild;
+            let Some(hwnd) = self.hwnd else { return };
+            unsafe {
+                let f = GetFocus();
+                if f != hwnd.0 && IsChild(hwnd.0, f) != 0 {
+                    SetFocus(hwnd.0);
+                }
+            }
+        }
+
+        fn start(&self) {
+            *self.env.borrow_mut() = Env::Making;
+            let (env, wake) = (self.env.clone(), self.wake());
+            let done = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |hr, made| {
+                *env.borrow_mut() = match (hr, made) {
+                    (Ok(()), Some(e)) => Env::Ready(e),
+                    (Err(e), _) => Env::Failed(missing(&e)),
+                    _ => Env::Failed("The preview could not start".into()),
+                };
+                wake();
+                Ok(())
+            }));
+            let folder = crate::config::dir().unwrap_or_else(std::env::temp_dir).join("webview");
+            let folder = wide(&folder.to_string_lossy());
+            unsafe { _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            if let Err(e) = unsafe { create(PCWSTR(folder.as_ptr()), &done) } {
+                *self.env.borrow_mut() = Env::Failed(missing(&e));
+            }
+        }
+
+        pub fn tick(&self, v: &mut View, s: &Rc<RefCell<State>>) {
+            let Some(hwnd) = self.hwnd else { return };
+            if v.live.is_none() && v.todo.is_empty() {
+                return;
+            }
+            if matches!(*self.env.borrow(), Env::Idle) {
+                self.start();
+            }
+            let env = match &*self.env.borrow() {
+                Env::Ready(e) => e.clone(),
+                Env::Failed(e) => {
+                    let mut st = s.borrow_mut();
+                    (st.broken, st.loading) = (Some(e.clone()), false);
+                    st.fail(e);
+                    drop(st);
+                    fail(&mut v.todo, e);
+                    return;
+                }
+                _ => return,
+            };
+            if !v.asked {
+                v.asked = true;
+                let (made, wake) = (v.made.clone(), self.wake());
+                let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |hr, c| {
+                    *made.borrow_mut() = Some(match (hr, c) {
+                        (Ok(()), Some(c)) => Ok(c),
+                        (Err(e), _) => Err(missing(&e)),
+                        _ => Err("The preview could not start".into()),
+                    });
+                    wake();
+                    Ok(())
+                }));
+                if let Err(e) = unsafe { env.CreateCoreWebView2Controller(hwnd, &done) } {
+                    *v.made.borrow_mut() = Some(Err(missing(&e)));
+                }
+            }
+            if v.live.is_none() {
+                let made = v.made.borrow_mut().take();
+                match made.map(|m| m.and_then(|c| setup(&c, s, self.wake()).map(|w| (c, w)).map_err(|e| missing(&e)))) {
+                    Some(Ok(live)) => v.live = Some(live),
+                    Some(Err(e)) => {
+                        let mut st = s.borrow_mut();
+                        (st.broken, st.loading) = (Some(e.clone()), false);
+                        st.fail(&e);
+                        drop(st);
+                        return fail(&mut v.todo, &e);
+                    }
+                    None => return,
+                }
+            }
+            let Some((_, w)) = v.live.clone() else { return };
+            for todo in std::mem::take(&mut v.todo) {
+                let done = match todo {
+                    Do::Go(Go::Url(u)) => unsafe { w.Navigate(PCWSTR(wide(&u).as_ptr())) },
+                    Do::Go(Go::Back) => unsafe { w.GoBack() },
+                    Do::Go(Go::Reload) => unsafe { w.Reload() },
+                    Do::Shot(reply, path) => {
+                        shot(&w, s, reply, path);
+                        Ok(())
+                    }
+                };
+                if let Err(e) = done {
+                    let mut st = s.borrow_mut();
+                    (st.error, st.loading) = (Some(e.message()), false);
+                    st.landed();
+                }
+            }
+        }
+    }
+
+    fn fail(todo: &mut Vec<Do>, e: &str) {
+        for t in todo.drain(..) {
+            if let Do::Shot(reply, _) = t {
+                _ = reply.send(Err(e.into()));
+            }
+        }
+    }
+
+    fn setup(c: &ICoreWebView2Controller, s: &Rc<RefCell<State>>, wake: impl Fn() + Clone + 'static) -> windows::core::Result<ICoreWebView2> {
+        unsafe {
+            c.SetIsVisible(false)?;
+            c.SetBounds(RECT { left: 0, top: 0, right: 1280, bottom: 800 })?;
+            let w = c.CoreWebView2()?;
+            let mut token = 0i64;
+            let st = s.clone();
+            w.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |_, _| {
+                st.borrow_mut().loading = true;
+                Ok(())
+            })), &mut token)?;
+            let (st, up) = (s.clone(), wake.clone());
+            w.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+                if let Some(w) = &sender {
+                    sync(w, &st);
+                }
+                let (mut ok, mut code) = (BOOL(1), COREWEBVIEW2_WEB_ERROR_STATUS(0));
+                if let Some(a) = &args {
+                    _ = a.IsSuccess(&mut ok);
+                    _ = a.WebErrorStatus(&mut code);
+                }
+                let mut s = st.borrow_mut();
+                s.loading = false;
+                s.error = (!ok.as_bool() && code != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED).then(|| status(code));
+                let mark = format!("-- {} {} --", if s.error.is_some() { "failed to load" } else { "loaded" }, s.url);
+                s.log(mark);
+                s.landed();
+                up();
+                Ok(())
+            })), &mut token)?;
+            let (st, up) = (s.clone(), wake.clone());
+            w.add_SourceChanged(&SourceChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(w) = &sender {
+                    sync(w, &st);
+                }
+                up();
+                Ok(())
+            })), &mut token)?;
+            let (st, up) = (s.clone(), wake.clone());
+            w.add_DocumentTitleChanged(&DocumentTitleChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(w) = &sender {
+                    sync(w, &st);
+                }
+                up();
+                Ok(())
+            })), &mut token)?;
+            let (st, up) = (s.clone(), wake.clone());
+            w.add_HistoryChanged(&HistoryChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(w) = &sender {
+                    sync(w, &st);
+                }
+                up();
+                Ok(())
+            })), &mut token)?;
+            w.add_NewWindowRequested(&NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
+                if let (Some(w), Some(a)) = (&sender, &args) {
+                    let uri = take(|p| a.Uri(p));
+                    a.SetHandled(true)?;
+                    w.Navigate(PCWSTR(wide(&uri).as_ptr()))?;
+                }
+                Ok(())
+            })), &mut token)?;
+            for event in EVENTS {
+                let (st, name) = (s.clone(), event.to_string());
+                let receiver = w.GetDevToolsProtocolEventReceiver(PCWSTR(wide(event).as_ptr()))?;
+                receiver.add_DevToolsProtocolEventReceived(&DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+                    if let Some(a) = &args {
+                        let json = take(|p| a.ParameterObjectAsJson(p));
+                        let params = serde_json::from_str(&json).unwrap_or_default();
+                        st.borrow_mut().log(console_line(&name, &params));
+                    }
+                    Ok(())
+                })), &mut token)?;
+            }
+            for method in ["Runtime.enable", "Log.enable"] {
+                w.CallDevToolsProtocolMethod(PCWSTR(wide(method).as_ptr()), PCWSTR(wide("{}").as_ptr()), &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
+            }
+            Ok(w)
+        }
+    }
+
+    fn read_all(stream: &IStream) -> Result<Vec<u8>, String> {
+        unsafe { stream.Seek(0, STREAM_SEEK_SET, None) }.map_err(|e| e.message())?;
+        let (mut out, mut buf) = (Vec::new(), vec![0u8; 1 << 16]);
+        loop {
+            let mut got = 0u32;
+            unsafe { stream.Read(buf.as_mut_ptr().cast(), buf.len() as u32, Some(&mut got)) }.ok().map_err(|e| e.message())?;
+            if got == 0 {
+                return Ok(out);
+            }
+            out.extend_from_slice(&buf[..got as usize]);
+        }
+    }
+
+    fn shot(w: &ICoreWebView2, s: &Rc<RefCell<State>>, reply: Reply, path: PathBuf) {
+        let raw = unsafe { windows_sys::Win32::UI::Shell::SHCreateMemStream(std::ptr::null(), 0) };
+        if raw.is_null() {
+            return super::answer(reply, Err("Nova could not make room for the screenshot".into()));
+        }
+        let stream = unsafe { IStream::from_raw(raw) };
+        let (keep, st, answer) = (stream.clone(), s.clone(), reply.clone());
+        let done = CapturePreviewCompletedHandler::create(Box::new(move |hr| {
+            let said = hr.map_err(|e| e.message()).and_then(|()| read_all(&keep)).and_then(|png| std::fs::write(&path, png).map_err(|e| e.to_string()));
+            let s = st.borrow();
+            let what = if s.title.is_empty() { s.url.clone() } else { format!("{} ({})", s.url, s.title) };
+            _ = answer.send(said.map(|()| format!("{}\n{what}", path.display())));
+            Ok(())
+        }));
+        if let Err(e) = unsafe { w.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &done) } {
+            _ = reply.send(Err(e.message()));
+        }
+    }
+
+    impl View {
+        pub fn place(&mut self, at: Option<Rect>) {
+            let Some((c, _)) = &self.live else { return };
+            let want = match (at, self.shown) {
+                (Some(r), _) => (r, true),
+                (None, Some((r, _))) => (r, false),
+                (None, None) => return,
+            };
+            if self.shown == Some(want) {
+                return;
+            }
+            let r = want.0;
+            let rect = RECT { left: r.x.round() as i32, top: r.y.round() as i32, right: (r.x + r.w).round() as i32, bottom: (r.y + r.h).round() as i32 };
+            unsafe {
+                if want.1 {
+                    _ = c.SetBounds(rect);
+                }
+                _ = c.SetIsVisible(want.1);
+            }
+            self.shown = Some(want);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_newest_local_dev_server_address_is_found_through_colour_codes() {
+        let vite = "  VITE v5.0.0  ready\n  \u{1b}[32m➜\u{1b}[39m  Local:   \u{1b}[36mhttp://localhost:\u{1b}[1m5173\u{1b}[22m/\u{1b}[39m\n  ➜  Network: use --host";
+        assert_eq!(dev_url(vite).as_deref(), Some("http://localhost:5173/"));
+        assert_eq!(dev_url("Listening on http://0.0.0.0:8000 (Press CTRL+C)").as_deref(), Some("http://localhost:8000"));
+        assert_eq!(dev_url("old http://127.0.0.1:3000/app, then http://localhost:3001.").as_deref(), Some("http://localhost:3001"));
+        assert_eq!(dev_url("see https://example.com:443/x and http://localhost/ and (http://[::1]:9000/)").as_deref(), Some("http://[::1]:9000/"));
+        assert_eq!(dev_url("no server here"), None);
+    }
+
+    #[test]
+    fn typed_addresses_get_a_scheme_and_scripts_are_refused() {
+        assert_eq!(address("localhost:5173").as_deref(), Some("http://localhost:5173"));
+        assert_eq!(address("127.0.0.1:8000/a").as_deref(), Some("http://127.0.0.1:8000/a"));
+        assert_eq!(address("example.com").as_deref(), Some("https://example.com"));
+        assert_eq!(address(" https://a.dev/x ").as_deref(), Some("https://a.dev/x"));
+        assert_eq!(address("file:///C:/x/index.html").as_deref(), Some("file:///C:/x/index.html"));
+        assert_eq!(address("javascript:alert(1)"), None);
+        assert_eq!(address("data:text/html,hi"), None);
+        assert_eq!(address("two words"), None);
+        assert_eq!(address(""), None);
+    }
+
+    #[test]
+    fn console_events_read_as_one_line_each() {
+        let log = json!({"type": "error", "args": [{"type": "string", "value": "boom"}, {"type": "number", "value": 3}, {"type": "object", "description": "Object"}]});
+        assert_eq!(console_line("Runtime.consoleAPICalled", &log), "[error] boom 3 Object");
+        let thrown = json!({"exceptionDetails": {"text": "Uncaught", "url": "http://localhost:5173/main.js", "lineNumber": 9, "exception": {"description": "TypeError: x is undefined"}}});
+        assert_eq!(console_line("Runtime.exceptionThrown", &thrown), "[exception] TypeError: x is undefined (http://localhost:5173/main.js:10)");
+        let entry = json!({"entry": {"level": "warning", "text": "Failed to load resource", "url": "http://localhost:5173/x.png"}});
+        assert_eq!(console_line("Log.entryAdded", &entry), "[warning] Failed to load resource (http://localhost:5173/x.png)");
+    }
+
+    #[test]
+    fn the_console_keeps_its_newest_lines_and_a_read_empties_it() {
+        let mut p = Previews::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        p.page("c").state.borrow_mut().url = "http://localhost:1".into();
+        for i in 0..CONSOLE + 5 {
+            p.page("c").state.borrow_mut().log(format!("line {i}"));
+        }
+        p.call("c", "preview_console", &json!({}), tx.clone());
+        let said = rx.recv().unwrap();
+        if cfg!(windows) {
+            let said = said.unwrap();
+            assert!(said.starts_with("line 5\n") && said.ends_with(&format!("line {}", CONSOLE + 4)));
+            p.call("c", "preview_console", &json!({}), tx.clone());
+            assert!(rx.recv().unwrap().unwrap().starts_with("No console messages"));
+            p.call("d", "preview_screenshot", &json!({}), tx);
+            assert!(rx.recv().unwrap().is_err(), "nothing open, no screenshot");
+        } else {
+            assert_eq!(said.unwrap_err(), NEEDS_WINDOWS);
+        }
+    }
+}

@@ -8,6 +8,7 @@ pub mod input;
 pub mod inspect;
 pub mod markdown;
 mod math;
+mod preview_tab;
 pub mod media;
 pub mod render;
 mod sessions;
@@ -359,6 +360,7 @@ pub struct Ui {
     found: (String, HashMap<TextKey, usize>),
     /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
     pub caret: Option<Rect>,
+    pub natives: Vec<(String, Rect, usize, f32)>,
     copied: Option<(TextKey, f32)>,
     typed_at: f32,
     selection: Option<Selection>,
@@ -543,6 +545,7 @@ impl Ui {
             find_seek: f32::NEG_INFINITY,
             found: (String::new(), HashMap::new()),
             caret: None,
+            natives: Vec::new(),
             copied: None,
             typed_at: 0.0,
             selection: None,
@@ -577,6 +580,7 @@ impl Ui {
         self.access.clear();
         (self.scope, self.spare_tab) = (None, false);
         self.menus.clear();
+        self.natives.clear();
         (self.origin, self.caret) = (Vec2::ZERO, None);
     }
 
@@ -667,6 +671,15 @@ impl Ui {
         let uv = [(slot as f32 + u0) * cell, v0, (slot as f32 + u0 + uw) * cell, v0 + uh];
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [1.0; 4], border: uv, params: [radius, 0.0, 0.0, self.alpha], extra: [3.0, 0.0, 0.0, 0.0] });
         true
+    }
+
+    pub fn native(&mut self, key: &str, rect: Rect) {
+        self.natives.push((key.into(), rect, self.quads.len(), self.alpha));
+    }
+
+    #[cfg(windows)]
+    pub fn covered(&self, rect: Rect, since: usize) -> bool {
+        self.quads.iter().skip(since).any(|q| Rect::new(q.rect[0], q.rect[1], q.rect[2], q.rect[3]).overlaps(&rect))
     }
 
     pub fn ring(&mut self, rect: Rect, radius: f32) {

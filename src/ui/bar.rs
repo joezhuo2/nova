@@ -251,9 +251,10 @@ pub(super) const PINNED: &str = "\u{E842}";
 const FOLDER: usize = 10;
 const SECRET: usize = 11;
 const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
-const TAB_KEYS: [&str; 5] = ["messages", "tools", "files", "diff", "terminal"];
+const TAB_KEYS: [&str; 6] = ["messages", "tools", "files", "diff", "terminal", "preview"];
 const TERMINAL: &str = "\u{E756}";
 const TERMINAL_TAB: usize = 4;
+const PREVIEW_TAB: usize = 5;
 const SETTINGS_TABS: [&str; 5] = ["General", "New agents", "Hotkeys", "Accounts", "Providers"];
 const CLAUDE_PAGES: [&str; 4] = ["General", "Permissions", "Environment", "Subagents"];
 const ACCOUNT_ADDS: [(&str, &str); 4] = [
@@ -498,6 +499,7 @@ pub struct Shell {
     claude_page: usize,
     claude_pill: Glide,
     terms: HashMap<String, Result<crate::term::Term, String>>,
+    pub previews: crate::preview::Previews,
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
     env_seen: (f32, usize),
@@ -1413,6 +1415,7 @@ impl Shell {
             claude_page: 0,
             claude_pill: Glide::default(),
             terms: HashMap::new(),
+            previews: Default::default(),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
             tip_card: None,
@@ -5388,7 +5391,7 @@ impl Shell {
             list
         } else if p.card() && !tasks {
             if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.history || p.doctor { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
-        } else if agent.is_some() && p.grow.y == 0.0 && p.fit_h > 0.0 {
+        } else if agent.is_some() && p.grow.y == 0.0 && p.fit_h > 0.0 && p.tab != PREVIEW_TAB {
             p.fit_h.max(least.y).min(list)
         } else {
             list
@@ -5683,6 +5686,17 @@ impl Shell {
                     }
                 } else if p.tab == TERMINAL_TAB {
                     self.terminal(ui, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, &mut p.scroll);
+                } else if p.tab == PREVIEW_TAB {
+                    let fresh = !self.previews.page(&a.id).started;
+                    let term = self.terms.get(&a.id).and_then(|t| t.as_ref().ok()).filter(|_| fresh).and_then(|t| t.screen.lock().ok().map(|s| s.lines.iter().map(|l| l.iter().map(|c| c.ch).collect::<String>()).collect::<Vec<_>>().join("\n")));
+                    let shells: Vec<&crate::agents::Task> = a.tasks.iter().filter(|t| t.kind.contains("bash") || t.kind.contains("shell")).collect();
+                    let found = term.as_deref().and_then(crate::preview::dev_url).or_else(|| shells.iter().rev().find_map(|t| self.task_output.get(&t.id).and_then(|o| crate::preview::dev_url(o)))).or_else(|| a.served.clone()).filter(|_| fresh);
+                    let page = self.previews.page(&a.id);
+                    if found.is_none() && fresh && action.is_none() && !shells.is_empty() && ui.time - page.asked > 2.0 {
+                        page.asked = ui.time;
+                        action = Some(Action::TaskOutput(a.id.clone(), shells[(ui.time as usize / 2) % shells.len()].id.clone()));
+                    }
+                    super::preview_tab::tab(ui, &mut self.previews, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, found);
                 } else if p.tab == inspect::TEAM_TAB {
                     if let Some(id) = inspect::team(ui, a, &v.store.agents, v.now, &mut p.scroll, &mut p.thoughts, view, slide * ui.px(28.0)) {
                         action = Some(Action::Open(id));

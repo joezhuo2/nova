@@ -7,7 +7,7 @@ use toml::{Table, Value};
 const RECENT_MAX: usize = 8;
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 44] = [
+pub const HOTKEYS: [(&str, &str, &str); 45] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -25,6 +25,7 @@ pub const HOTKEYS: [(&str, &str, &str); 44] = [
     ("files", "Files tab", "Ctrl+3"),
     ("diff", "Diff tab", "Ctrl+4"),
     ("terminal", "Terminal tab", "Ctrl+5"),
+    ("preview", "Preview tab", "Ctrl+6"),
     ("next_tab", "Next tab", "Ctrl+Tab"),
     ("prev_tab", "Previous tab", "Ctrl+Shift+Tab"),
     ("save", "Save the open file", "Ctrl+S"),

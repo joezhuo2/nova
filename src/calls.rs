@@ -28,7 +28,7 @@ pub struct Call {
 
 pub struct Server {
     port: u16,
-    tokens: Arc<Mutex<HashMap<String, String>>>,
+    tokens: Arc<Mutex<HashMap<String, (String, bool)>>>,
     pub calls: mpsc::Receiver<Call>,
     stop: Arc<AtomicBool>,
 }
@@ -59,21 +59,21 @@ impl Server {
         random()
     }
 
-    pub fn bind(&self, token: String, caller: &str) {
-        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).insert(token, caller.into());
+    pub fn bind(&self, token: String, caller: &str, calls: bool) {
+        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).insert(token, (caller.into(), calls));
     }
 
     pub fn keep(&self, live: impl Fn(&str) -> bool) {
-        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, c| live(c));
+        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, c| live(&c.0));
     }
 
     pub fn idle(&self) -> bool {
         self.tokens.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
-    pub fn args(&self, token: &str) -> Vec<String> {
+    pub fn args(&self, token: &str, calls: bool) -> Vec<String> {
         let exe = std::env::current_exe().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-        let server = json!({"type": "stdio", "command": exe, "args": ["--mcp"], "env": {ENV: format!("{} {token}", self.port)}});
+        let server = json!({"type": "stdio", "command": exe, "args": ["--mcp"], "env": {ENV: format!("{} {token}{}", self.port, if calls { "" } else { " preview" })}});
         vec!["--mcp-config".into(), json!({"mcpServers": {NAME: server}}).to_string()]
     }
 }
@@ -85,7 +85,7 @@ impl Drop for Server {
     }
 }
 
-fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, String>>, tx: &mpsc::Sender<Call>, wake: &dyn Fn()) {
+fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, (String, bool)>>, tx: &mpsc::Sender<Call>, wake: &dyn Fn()) {
     _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut line = String::new();
     if BufReader::new(&stream).take(256 * 1024).read_line(&mut line).is_err() {
@@ -93,11 +93,11 @@ fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, String>>, tx: &mpsc::
     }
     let Ok(v) = serde_json::from_str::<Value>(&line) else { return };
     let caller = v["token"].as_str().and_then(|t| tokens.lock().unwrap_or_else(|e| e.into_inner()).get(t).cloned());
-    let Some(caller) = caller else {
+    let (tool, args) = (v["tool"].as_str().unwrap_or_default().to_string(), v["args"].clone());
+    let Some(caller) = caller.filter(|c| c.1 || tool.starts_with("preview_")).map(|c| c.0) else {
         _ = writeln!(&stream, "{}", json!({"error": "This chat can no longer call other chats"}));
         return;
     };
-    let (tool, args) = (v["tool"].as_str().unwrap_or_default().to_string(), v["args"].clone());
     let ask = |args: Value, within: u64| {
         let (reply, answer) = mpsc::channel();
         tx.send(Call { caller: caller.clone(), tool: tool.clone(), args, reply }).map_err(|_| "Nova is closing".to_string())?;
@@ -121,9 +121,13 @@ pub fn wait_of(args: &Value) -> u64 {
     args["wait_seconds"].as_u64().unwrap_or(WAIT).min(MOST_WAIT)
 }
 
-pub fn tools() -> Value {
+pub fn tools(calls: bool) -> Value {
     let text = |what: &str| json!({"type": "string", "description": what});
-    json!([
+    let preview = crate::preview::tools();
+    if !calls {
+        return preview;
+    }
+    let mut all = json!([
         {
             "name": "list_targets",
             "description": "List what you can call through Nova: Claude accounts, models (with their provider), folders, and the chats you started with their status.",
@@ -153,20 +157,27 @@ pub fn tools() -> Value {
                 "wait_seconds": {"type": "integer", "minimum": 0, "maximum": MOST_WAIT, "description": "How long to wait for the turn to end, 0 to 600; default 30"}
             }, "required": ["chat"]}
         }
-    ])
+    ]);
+    all.as_array_mut().into_iter().for_each(|a| a.extend(preview.as_array().into_iter().flatten().cloned()));
+    all
 }
 
-pub fn answer(msg: &Value, forward: impl FnOnce(&str, &Value) -> Result<String, String>) -> Option<Value> {
+pub fn answer(msg: &Value, calls: bool, forward: impl FnOnce(&str, &Value) -> Result<String, String>) -> Option<Value> {
     let id = msg.get("id").filter(|_| msg["method"].is_string())?.clone();
     let result = match msg["method"].as_str().unwrap_or_default() {
         "initialize" => {
             let version = msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18");
             json!({"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}})
         }
-        "tools/list" => json!({"tools": tools()}),
+        "tools/list" => json!({"tools": tools(calls)}),
         "tools/call" => {
-            let said = forward(msg["params"]["name"].as_str().unwrap_or_default(), &msg["params"]["arguments"]);
-            json!({"content": [{"type": "text", "text": said.as_ref().unwrap_or_else(|e| e)}], "isError": said.is_err()})
+            let tool = msg["params"]["name"].as_str().unwrap_or_default();
+            let said = forward(tool, &msg["params"]["arguments"]);
+            let shot = said.as_ref().ok().filter(|_| tool == "preview_screenshot").and_then(|s| s.split_once('\n')).and_then(|(path, what)| Some((std::fs::read(path).ok()?, path, what)));
+            match shot {
+                Some((png, path, what)) => json!({"content": [{"type": "image", "data": crate::agents::attach::base64(&png), "mimeType": "image/png"}, {"type": "text", "text": format!("{what}\nSaved as {path}")}], "isError": false}),
+                None => json!({"content": [{"type": "text", "text": said.as_ref().unwrap_or_else(|e| e)}], "isError": said.is_err()}),
+            }
         }
         "ping" => json!({}),
         m => return Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("{m} is not offered")}})),
@@ -188,13 +199,15 @@ fn forward(port: u16, token: &str, tool: &str, args: &Value) -> Result<String, S
 
 pub fn mcp() -> i32 {
     let spec = std::env::var(ENV).unwrap_or_default();
-    let Some((port, token)) = spec.split_once(' ').and_then(|(p, t)| Some((p.parse::<u16>().ok()?, t.to_string()))) else { return 1 };
+    let mut words = spec.split(' ');
+    let (Some(Ok(port)), Some(token)) = (words.next().map(str::parse::<u16>), words.next().map(String::from)) else { return 1 };
+    let calls = words.next() != Some("preview");
     let (out, mut running) = (Arc::new(Mutex::new(io::stdout())), Vec::new());
     for line in io::stdin().lines().map_while(Result::ok) {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
         let (out, token) = (out.clone(), token.clone());
         let reply = move || {
-            if let Some(v) = answer(&msg, |tool, args| forward(port, &token, tool, args)) {
+            if let Some(v) = answer(&msg, calls, |tool, args| forward(port, &token, tool, args)) {
                 let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
                 _ = writeln!(o, "{v}");
                 _ = o.flush();
@@ -313,18 +326,29 @@ mod tests {
 
     #[test]
     fn the_mcp_server_answers_the_handshake_and_forwards_tool_calls() {
-        let init = answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), |_, _| unreachable!()).unwrap();
+        let init = answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), true, |_, _| unreachable!()).unwrap();
         assert_eq!((init["result"]["protocolVersion"].as_str(), init["result"]["serverInfo"]["name"].as_str()), (Some("2025-06-18"), Some(NAME)));
-        assert!(answer(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), |_, _| unreachable!()).is_none(), "notifications get no reply");
-        let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), |_, _| unreachable!()).unwrap();
-        let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        assert_eq!(names, ["list_targets", "start_chat", "send_message", "read_reply"]);
+        assert!(answer(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), true, |_, _| unreachable!()).is_none(), "notifications get no reply");
+        let names = |calls: bool| {
+            let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), calls, |_, _| unreachable!()).unwrap();
+            list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(String::from)).collect::<Vec<_>>()
+        };
+        assert_eq!(names(true), ["list_targets", "start_chat", "send_message", "read_reply", "preview_navigate", "preview_screenshot", "preview_console"]);
+        assert_eq!(names(false), ["preview_navigate", "preview_screenshot", "preview_console"], "a chat without calls gets only its preview");
         let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_reply", "arguments": {"chat": "c"}}});
-        let ok = answer(&call, |tool, args| Ok(format!("{tool} {}", args["chat"]))).unwrap();
+        let ok = answer(&call, true, |tool, args| Ok(format!("{tool} {}", args["chat"]))).unwrap();
         assert_eq!((ok["id"].as_i64(), ok["result"]["content"][0]["text"].as_str(), ok["result"]["isError"].as_bool()), (Some(3), Some("read_reply \"c\""), Some(false)));
-        let refused = answer(&call, |_, _| Err("no".into())).unwrap();
+        let refused = answer(&call, true, |_, _| Err("no".into())).unwrap();
         assert_eq!(refused["result"]["isError"], true);
-        assert_eq!(answer(&json!({"id": 4, "method": "resources/list"}), |_, _| unreachable!()).unwrap()["error"]["code"], -32601);
+        assert_eq!(answer(&json!({"id": 4, "method": "resources/list"}), true, |_, _| unreachable!()).unwrap()["error"]["code"], -32601);
+        let png = std::env::temp_dir().join(format!("nova-shot-test-{}.png", std::process::id()));
+        std::fs::write(&png, b"\x89PNG").unwrap();
+        let shot = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "preview_screenshot", "arguments": {}}});
+        let seen = answer(&shot, false, |_, _| Ok(format!("{}\nhttp://localhost:5173/ (App)", png.display()))).unwrap();
+        _ = std::fs::remove_file(&png);
+        let content = &seen["result"]["content"];
+        assert_eq!((content[0]["type"].as_str(), content[0]["data"].as_str(), content[0]["mimeType"].as_str()), (Some("image"), Some("iVBORw=="), Some("image/png")));
+        assert!(content[1]["text"].as_str().unwrap().starts_with("http://localhost:5173/ (App)\nSaved as "));
         assert_eq!(wait_of(&json!({"wait_seconds": 9999})), MOST_WAIT);
     }
 
@@ -332,12 +356,13 @@ mod tests {
     fn a_token_reaches_nova_only_for_a_chat_it_was_bound_to() {
         let s = Server::start(|| {}).unwrap();
         let token = s.token();
-        let args = s.args(&token);
+        let args = s.args(&token, true);
+        assert!(!s.args(&token, false)[1].contains(&format!("{token}\"")), "a chat without calls is marked for its preview only");
         assert_eq!(args[0], "--mcp-config");
         let acp = acp_servers(&args);
         assert_eq!((acp[0]["name"].as_str(), acp[0]["args"][0].as_str(), acp[0]["env"][0]["name"].as_str()), (Some(NAME), Some("--mcp"), Some(ENV)));
         assert_eq!(forward(s.port, &token, "list_targets", &json!({})).unwrap_err(), "This chat can no longer call other chats");
-        s.bind(token.clone(), "caller");
+        s.bind(token.clone(), "caller", true);
         let asked = std::thread::spawn({
             let (port, token) = (s.port, token.clone());
             move || forward(port, &token, "read_reply", &json!({"chat": "c", "wait_seconds": 0}))
@@ -349,5 +374,8 @@ mod tests {
         s.keep(|c| c != "caller");
         assert!(s.idle() && forward(s.port, &token, "list_targets", &json!({})).is_err());
         assert!(forward(s.port, "guess", "list_targets", &json!({})).is_err());
+        let viewer = s.token();
+        s.bind(viewer.clone(), "viewer", false);
+        assert_eq!(forward(s.port, &viewer, "start_chat", &json!({})).unwrap_err(), "This chat can no longer call other chats", "preview-only chats call no chats");
     }
 }

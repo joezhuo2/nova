@@ -532,6 +532,14 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             }
             for b in content.as_array().into_iter().flatten() {
                 let to = b["tool_use_id"].as_str().unwrap_or_default();
+                let said = match result.get("stdout") {
+                    Some(out) => format!("{}\n{}", out.as_str().unwrap_or_default(), result["stderr"].as_str().unwrap_or_default()),
+                    None if result["file"].is_null() => b["content"].as_str().map(String::from).unwrap_or_else(|| b["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n")),
+                    None => String::new(),
+                };
+                if let Some(url) = crate::preview::dev_url(&said).filter(|_| b["type"] == "tool_result") {
+                    emit(own, AgentEvent::Served(url));
+                }
                 if let Some(note) = b["content"].as_str().filter(|_| b["is_error"] == true).and_then(blocked) {
                     emit(own, AgentEvent::Text(Message { user: false, text: note, thinking: false, id: None, ..Default::default() }));
                 }

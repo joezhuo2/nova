@@ -7,6 +7,7 @@ mod config;
 mod crash;
 mod dispatch;
 mod platform;
+mod preview;
 mod remote;
 mod pr;
 mod quick;
@@ -714,6 +715,7 @@ impl State {
         self.store.expire(SystemTime::now());
         let store = &self.store;
         self.drivers.retain(|d| store.get(&d.id).is_some());
+        self.shell.previews.keep(|id| store.get(id).is_some());
         if let Some(s) = &self.calls {
             s.keep(|caller| self.drivers.iter().any(|d| d.id == caller));
         }
@@ -1378,29 +1380,30 @@ impl State {
         Some(id)
     }
 
-    fn call_args(&mut self, folder: &std::path::Path, from: Option<&str>, args: &mut Vec<String>) -> Option<String> {
-        if !self.shell.config.calls || self.demo || from.is_some_and(|f| self.called.contains_key(f)) || remote::split(folder).is_some() {
+    fn call_args(&mut self, folder: &std::path::Path, from: Option<&str>, args: &mut Vec<String>) -> Option<(String, bool)> {
+        if remote::split(folder).is_some() {
             return None;
         }
+        let calls = self.shell.config.calls && !self.demo && !from.is_some_and(|f| self.called.contains_key(f));
         if self.calls.is_none() {
             let proxy = Mutex::new(self.proxy.clone());
             match calls::Server::start(move || _ = proxy.lock().map(|p| p.send_event(UserEvent::Lines))) {
                 Ok(s) => self.calls = Some(s),
                 Err(e) => {
-                    self.shell.notice = Some(format!("This chat cannot call other chats: {e}"));
+                    self.shell.notice = Some(format!("This chat gets no Nova tools: {e}"));
                     return None;
                 }
             }
         }
         let s = self.calls.as_ref()?;
         let token = s.token();
-        args.extend(s.args(&token));
-        Some(token)
+        args.extend(s.args(&token, calls));
+        Some((token, calls))
     }
 
-    fn took_calls(&mut self, id: &str, from: Option<&str>, token: Option<String>) {
-        if let (Some(s), Some(token)) = (&self.calls, token) {
-            s.bind(token, id);
+    fn took_calls(&mut self, id: &str, from: Option<&str>, token: Option<(String, bool)>) {
+        if let (Some(s), Some((token, calls))) = (&self.calls, token) {
+            s.bind(token, id, calls);
         }
         let Some(from) = from else { return };
         if let Some(caller) = self.called.get(from).cloned() {
@@ -1415,6 +1418,7 @@ impl State {
         let chat = c.args["chat"].as_str().unwrap_or_default().to_string();
         let mine = self.called.get(&chat).is_some_and(|by| *by == c.caller);
         let said = match c.tool.as_str() {
+            t if t.starts_with("preview_") => return self.shell.previews.call(&c.caller, t, &c.args, c.reply),
             "list_targets" => Ok(self.targets(&c.caller)),
             "start_chat" => self.call_start(&c.caller, &c.args),
             "send_message" | "read_reply" if !mine => Err(format!("{chat} is not a chat you started: use an id start_chat gave you")),
@@ -1705,6 +1709,7 @@ impl State {
         for c in asked {
             self.call(c);
         }
+        self.shell.previews.tick();
         let store = &self.store;
         self.waits.retain(|(id, reply)| match store.get(id) {
             Some(a) if a.status == Status::Working => true,
@@ -2407,13 +2412,19 @@ impl State {
                 m.set(ModifiersState::ALT, held("alt"));
                 self.ui.input.mods = m;
             }
-            "call" if !self.shell.config.calls => eprintln!("call\tthe switch is off"),
+            "call" if !self.shell.config.calls && !arg.starts_with("preview_") => eprintln!("call\tthe switch is off"),
             "call" => {
                 let caller = self.selected.clone().or_else(|| self.store.agents.iter().find(|a| a.parent.is_none()).map(|a| a.id.clone())).unwrap_or_default();
                 let (tool, args) = arg.split_once(' ').unwrap_or((arg, "{}"));
                 let (reply, said) = channel();
                 self.call(calls::Call { caller, tool: tool.into(), args: serde_json::from_str(args).unwrap_or_default(), reply });
-                eprintln!("call\t{tool}\t{}", said.try_recv().map_or_else(|_| "waiting".into(), |r| r.unwrap_or_else(|e| e)).replace('\n', " | "));
+                let (tool, later) = (tool.to_string(), tool.starts_with("preview_"));
+                let print = move || eprintln!("call\t{tool}\t{}", if later { said.recv_timeout(Duration::from_secs(30)).ok() } else { said.try_recv().ok() }.map_or_else(|| "waiting".into(), |r| r.unwrap_or_else(|e| e)).replace('\n', " | "));
+                if later {
+                    std::thread::spawn(print);
+                } else {
+                    print();
+                }
             }
             "quick" => platform::send(TrayEvent::Quick),
             "dump" => self.ui.access.iter().chain(self.quick.access()).for_each(|a| eprintln!("{}\t{}\t{},{},{},{}", a.key, a.label, a.rect.x, a.rect.y, a.rect.w, a.rect.h)),
@@ -2568,6 +2579,7 @@ impl State {
         };
         let action = self.shell.build(&mut self.ui, view);
         self.draw_ring();
+        self.shell.previews.place(&self.ui);
         self.act(action);
         if let Some(folder) = self.shell.want.take() {
             match self.shell.repos.demo.is_some() {
@@ -2675,6 +2687,8 @@ impl ApplicationHandler<UserEvent> for App {
         let mut ui = Ui::new();
         let normal = saved;
         let mut shell = Shell::new(&mut ui, config);
+        let proxy = self.proxy.clone();
+        shell.previews.attach(&window, move || _ = proxy.send_event(UserEvent::Lines));
         if self.args.demo {
             shell.repos.demo = Some(agents::demo::repo());
             shell.config.remotes = agents::demo::remotes();

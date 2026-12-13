@@ -239,6 +239,7 @@ pub enum AgentEvent {
     Name(String),
     Run(Run),
     Mail(Mail),
+    Served(String),
 }
 
 #[derive(Clone, Debug)]
@@ -280,6 +281,7 @@ pub struct Agent {
     pub name: String,
     pub runs: Vec<Run>,
     pub mail: VecDeque<Mail>,
+    pub served: Option<String>,
 }
 
 fn fill(old: &mut String, new: String) {
@@ -328,6 +330,7 @@ impl Agent {
             name: String::new(),
             runs: Vec::new(),
             mail: VecDeque::new(),
+            served: None,
         }
     }
 
@@ -448,6 +451,7 @@ impl Agent {
                 None => self.say(Message { text: text.trim_start().into(), live: true, ..Default::default() }),
             },
             AgentEvent::Failed(e) => self.error = Some(e),
+            AgentEvent::Served(url) => self.served = Some(url),
             AgentEvent::File { path, added, removed, mut hunks } => {
                 let f = self.files.entry(path.clone()).or_default();
                 f.added += added;

@@ -1,0 +1,126 @@
+use super::{AMBER, BUBBLE, DIM, Font, HOVER, LINE, Rect, TEXT, Ui};
+use crate::agents::Agent;
+use crate::preview::{Go, NEEDS_WINDOWS, Previews, RUNTIME, address};
+use accesskit::Role;
+use glam::Vec2;
+use winit::keyboard::NamedKey;
+
+const BACK: &str = "\u{E76B}";
+const RELOAD: &str = "\u{E72C}";
+const OPEN: &str = "\u{E8A7}";
+const LINK: [u8; 4] = [170, 210, 255, 255];
+
+fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: bool) -> bool {
+    let size = ui.px(13.0);
+    let hit = on && ui.button(r);
+    let w = ui.measure(glyph, size, Font::Icon);
+    ui.text_in(glyph, Rect { x: (r.x + (r.w - w) * 0.5).round(), ..r }, size, if on { TEXT } else { DIM }, Font::Icon, None);
+    ui.hint(r, tip);
+    ui.describe(key, Role::Button, tip, r);
+    hit
+}
+
+pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, view: Rect, focused: bool, found: Option<String>) {
+    let (size, row, gap) = (ui.px(12.5), ui.px(28.0), ui.px(6.0));
+    if let Some(url) = found.filter(|_| !previews.page(&a.id).started) {
+        previews.go(&a.id, Go::Url(url));
+    }
+    let page = previews.page(&a.id);
+    let input = *page.input.get_or_insert_with(|| ui.new_input());
+    let state = page.state.clone();
+    let (url, back) = {
+        let s = state.borrow();
+        (s.url.clone(), s.back)
+    };
+    let head = Rect { h: row, ..view };
+    let body = Rect { y: view.y + row + gap, h: (view.h - row - gap).max(0.0), ..view };
+    let mut x = head.x;
+    let mut go = None;
+    if cfg!(windows) {
+        if icon(ui, Rect::new(x, head.y, row, row), BACK, "Back", "preview-back", back) {
+            go = Some(Go::Back);
+        }
+        x += row + ui.px(2.0);
+        if icon(ui, Rect::new(x, head.y, row, row), RELOAD, "Reload", "preview-reload", !url.is_empty()) {
+            go = Some(Go::Reload);
+        }
+        x += row + gap;
+    }
+    let open = Rect::new(head.x + head.w - row, head.y, row, row);
+    if icon(ui, open, OPEN, "Open in browser", "preview-open", !url.is_empty()) {
+        if url.starts_with("http") {
+            crate::platform::browse(&url);
+        } else {
+            _ = crate::platform::open(&url);
+        }
+    }
+    let field = Rect::new(x, head.y, (open.x - gap - x).max(0.0), row);
+    let line = (size * LINE).round();
+    let text = Rect::new(field.x + ui.px(10.0), field.y + ((row - line) * 0.5).round(), (field.w - ui.px(20.0)).max(0.0), line);
+    ui.fill(field, ui.px(7.0), HOVER);
+    let page = previews.page(&a.id);
+    page.editing &= focused;
+    if page.editing {
+        if ui.key(NamedKey::Enter) {
+            page.editing = false;
+            let typed = ui.inputs[input].text();
+            match address(&typed) {
+                Some(u) => go = Some(Go::Url(u)),
+                None if typed.trim().is_empty() => {}
+                None => state.borrow_mut().error = Some(format!("{} is not a web address", typed.trim())),
+            }
+        } else if ui.key(NamedKey::Escape) || (ui.input.pressed && !ui.hovered(field)) {
+            page.editing = false;
+        } else {
+            ui.input_field(input, text, size);
+        }
+    }
+    if !page.editing {
+        match url.is_empty() {
+            true => ui.text_in("Type an address, such as localhost:5173", text, size, DIM, Font::Text, Some(field)),
+            false => {
+                let shown = ui.fit(&url, size, Font::Text, text.w);
+                ui.text_in(&shown, text, size, TEXT, Font::Text, Some(field))
+            }
+        };
+        if focused && ui.clicked(field) {
+            page.editing = true;
+            ui.set_input(input, &url);
+        }
+    }
+    let node = ui.access.len();
+    ui.describe("preview-address", Role::UrlInput, "Address", field);
+    ui.access[node].value = Some(url.clone());
+    if let Some(to) = go {
+        previews.go(&a.id, to);
+    }
+
+    ui.fill(body, ui.px(8.0), BUBBLE);
+    let inner = Rect::new(body.x + ui.px(12.0), body.y + ui.px(10.0), (body.w - ui.px(24.0)).max(0.0), (body.h - ui.px(20.0)).max(0.0));
+    let s = state.borrow();
+    if !cfg!(windows) {
+        ui.wrapped(&format!("{NEEDS_WINDOWS}. Open the page in your browser with the button above."), Vec2::new(inner.x, inner.y), size, DIM, Font::Text, inner.w, Some(inner));
+    } else if let Some(e) = &s.broken {
+        ui.wrapped(e, Vec2::new(inner.x, inner.y), size, AMBER, Font::Text, inner.w, Some(inner));
+        let link = Rect::new(inner.x, inner.y + line * 1.5, ui.measure("Get the WebView2 runtime", size, Font::Text), line);
+        ui.text_in("Get the WebView2 runtime", link, size, LINK, Font::Text, Some(inner));
+        ui.describe("preview-runtime", Role::Link, "Get the WebView2 runtime", link);
+        if ui.clicked(link) {
+            crate::platform::browse(RUNTIME);
+        }
+    } else if s.url.is_empty() {
+        let note = s.error.clone().unwrap_or_else(|| "No dev server found in this chat yet. Type an address above and press Enter.".into());
+        ui.wrapped(&note, Vec2::new(inner.x, inner.y), size, DIM, Font::Text, inner.w, Some(inner));
+    } else {
+        let what = if s.title.is_empty() { s.url.clone() } else { s.title.clone() };
+        match (s.loading, &s.error) {
+            (true, _) => ui.loading(&format!("Loading {}", s.url), Rect { h: line, ..inner }, size, DIM, Some(inner)),
+            (_, Some(e)) => _ = ui.wrapped(&format!("Could not load {}: {e}", s.url), Vec2::new(inner.x, inner.y), size, DIM, Font::Text, inner.w, Some(inner)),
+            _ => {
+                let shown = ui.fit(&what, size, Font::Text, inner.w);
+                ui.text_in(&shown, Rect { h: line, ..inner }, size, DIM, Font::Text, Some(inner));
+            }
+        }
+        ui.native(&a.id, body);
+    }
+}

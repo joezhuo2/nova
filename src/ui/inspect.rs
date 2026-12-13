@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
-pub const TABS: [&str; 5] = ["Messages", "Tool calls", "Files", "Diff", "Terminal"];
+pub const TABS: [&str; 6] = ["Messages", "Tool calls", "Files", "Diff", "Terminal", "Preview"];
 pub const TEAM_TAB: usize = TABS.len();
 
 pub fn tabs(a: &Agent) -> Vec<&'static str> {
