@@ -485,7 +485,7 @@ impl Sessions {
         let archived = store.agents.iter().filter(|a| config.archived.contains(&a.id)).count();
         let toggles = [
             (group, FOLDER, config.group_sessions, "sessions-group", "Group by project".to_string(), "Group the sessions under their project folders".to_string()),
-            (shelf, VIEW, self.show_archived, "sessions-archived", format!("Show archived sessions ({archived})"), format!("Show the {} in the list and the scene", plural(archived, "archived session"))),
+            (shelf, VIEW, self.show_archived, "sessions-archived", if self.show_archived { format!("Hide archived sessions ({archived})") } else { format!("Show archived sessions ({archived})") }, format!("{} the {} in the list and the scene", if self.show_archived { "Hide" } else { "Show" }, plural(archived, "archived session"))),
         ];
         for (i, (at, icon, on, key, tip, said)) in toggles.into_iter().enumerate() {
             if ui.button(at) {
@@ -853,8 +853,8 @@ impl Sessions {
         let clear = Rect::new(at.x + at.w - at.h, at.y, at.h, at.h);
         let delete = Rect::new(clear.x - ui.px(4.0) - dw, at.y + ui.px(3.0), dw, at.h - ui.px(6.0));
         let said = match confirm {
-            Some((_, true)) => "Press Delete again".to_string(),
-            Some(_) => "Click again to delete".to_string(),
+            Some((_, true)) => "Press again".to_string(),
+            Some(_) => "Click again".to_string(),
             None => format!("{n} selected"),
         };
         let left = Rect { w: delete.x - at.x - ui.px(4.0), ..at };

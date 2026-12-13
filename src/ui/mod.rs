@@ -466,8 +466,10 @@ fn reading_order(rects: &[Rect]) -> Vec<usize> {
 fn hint_rect(screen: Vec2, anchor: Rect, size: Vec2, side: bool, gap: f32, margin: f32) -> Rect {
     let (w, h) = (size.x, size.y);
     let (right, left) = (anchor.x + anchor.w + gap, anchor.x - gap - w);
-    if side && (right + w <= screen.x || left >= 0.0) {
-        return Rect::new(if right + w <= screen.x { right } else { left }, (anchor.y + (anchor.h - h) * 0.5).min(screen.y - h - margin).max(margin).round(), w, h);
+    if side {
+        let y = (anchor.y + (anchor.h - h) * 0.5).min(screen.y - h - margin).max(margin).round();
+        let x = if right + w <= screen.x { right } else if left >= 0.0 { left } else { (anchor.x + anchor.w - w - gap).min(screen.x - w - margin).max(margin).round() };
+        return Rect::new(x, y, w, h);
     }
     let x = (anchor.x + (anchor.w - w) * 0.5).min(screen.x - w - margin).max(margin).round();
     let above = anchor.y - h - gap;
@@ -1322,6 +1324,9 @@ mod tests {
         let at_edge = Rect { x: 1280.0 - 320.0, ..row };
         let tip = hint_rect(screen, at_edge, Vec2::new(200.0, 60.0), true, 8.0, 5.0);
         assert!(tip.x + tip.w <= at_edge.x, "to the left when the right has no room");
+        let wide = Rect { x: 20.0, w: 1240.0, ..row };
+        let tip = hint_rect(screen, wide, Vec2::new(200.0, 30.0), true, 8.0, 5.0);
+        assert!(tip.y >= wide.y && tip.y + tip.h <= wide.y + wide.h && tip.x + tip.w <= wide.x + wide.w, "over its own row when neither side has room");
         let tip = hint_rect(screen, row, Vec2::new(200.0, 60.0), false, 8.0, 5.0);
         assert_eq!((tip.y + tip.h, tip.x), (row.y - 8.0, 460.0), "a plain tip stays above, centred");
         let top = hint_rect(screen, Rect { y: 10.0, ..row }, Vec2::new(200.0, 60.0), false, 8.0, 5.0);
