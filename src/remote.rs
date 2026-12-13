@@ -561,7 +561,11 @@ pub fn parse_sessions(remote: &Remote, text: &str, now: SystemTime) -> Vec<Agent
         if a.title.is_empty() {
             a.title = a.messages.iter().find(|m| m.user).map_or(String::new(), |m| m.text.chars().take(60).collect());
         }
-        (a.status, a.ended) = (Status::Done, written);
+        let ended = written.map(|w| a.last_said().map_or(w, |said| said.min(w)));
+        if ended.is_some_and(|e| now.duration_since(e).unwrap_or_default() >= crate::agents::fade_time()) {
+            continue;
+        }
+        (a.status, a.ended) = (Status::Done, ended);
         out.push(a);
     }
     out

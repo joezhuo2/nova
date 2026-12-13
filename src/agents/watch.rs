@@ -31,6 +31,7 @@ pub struct Watcher {
     loader: Option<(Sender<PathBuf>, Receiver<(PathBuf, Option<Loaded>)>)>,
     loading: HashSet<PathBuf>,
     wanted: HashSet<String>,
+    quiet: HashMap<PathBuf, u64>,
 }
 
 #[cfg(windows)]
@@ -96,7 +97,7 @@ fn load(path: &Path) -> Option<Loaded> {
 
 impl Watcher {
     pub fn new(home: PathBuf) -> Self {
-        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new() }
+        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new() }
     }
 
     /// Walks the project folders and reads old transcripts on threads of its own: a walk of hundreds of folders costs
@@ -191,7 +192,14 @@ impl Watcher {
     fn merge(&mut self, store: &mut Store, (agents, tails): Loaded) {
         let Some(id) = agents.first().map(|a| a.id.clone()) else { return };
         let wanted = self.wanted.remove(&id);
-        let room = wanted || self.limit == 0 || store.agents.len() < self.limit;
+        let quiet = agents[0].last_said().is_some_and(|t| t.elapsed().unwrap_or_default() >= fade_time());
+        if quiet && !wanted {
+            for path in tails.keys().filter(|p| p.file_stem().is_some_and(|s| s == id.as_str())) {
+                self.quiet.insert(path.clone(), fs::metadata(path).map_or(0, |m| m.len()));
+            }
+            return;
+        }
+        let room =wanted || self.limit == 0 || store.agents.len() < self.limit;
         if room && store.get(&id).is_none() {
             store.agents.extend(agents);
             self.tails.extend(tails);
@@ -234,6 +242,7 @@ impl Watcher {
                 Some(a) if a.source == Source::Spawned => {}
                 Some(a) if a.ended.is_some() && self.tails.get(path).is_some_and(|t| *len <= t.1) => {}
                 Some(_) => grown.push(i),
+                None if self.quiet.get(path).is_some_and(|seen| len <= seen) => {}
                 None if self.loading.contains(path) || unseen.len() + self.loading.len() >= IN_FLIGHT => {}
                 None if self.limit > 0 && have >= self.limit => self.waiting += 1,
                 None => {
@@ -272,7 +281,7 @@ impl Watcher {
             }
             if a.ended.is_none() && !(a.status == Status::Working && age < STALL) {
                 a.set_status(Status::Done);
-                a.ended = Some(written);
+                a.ended = Some(a.last_said().map_or(written, |said| said.min(written)));
                 for child in store.agents.iter_mut().filter(|c| c.parent.as_deref() == Some(id) && c.busy()) {
                     child.set_status(Status::Done);
                 }
@@ -469,6 +478,24 @@ mod tests {
         watcher.poll(&mut store);
         store.expire(SystemTime::now());
         assert!(store.get(SESSION).is_some(), "the next poll keeps it");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn an_old_session_whose_file_was_touched_stays_hidden() {
+        let home = std::env::temp_dir().join(format!("nova-touched-{}", std::process::id()));
+        let project = home.join("projects").join("C--work");
+        fs::create_dir_all(&project).unwrap();
+        let old = include_str!("fixtures/transcript.jsonl").replace("{\"type\":", "{\"timestamp\":\"2026-11-24T18:51:25.930Z\",\"type\":");
+        let file = project.join(format!("{SESSION}.jsonl"));
+        fs::write(&file, format!("{old}{{\"type\":\"cost-state\",\"sessionId\":\"{SESSION}\"}}\n")).unwrap();
+        let mut store = Store::default();
+        let mut watcher = Watcher::new(home.clone());
+        watcher.poll(&mut store);
+        assert!(store.agents.is_empty(), "its last message is weeks old, whatever the file time says");
+        assert_eq!(watcher.quiet.len(), 1, "and it is not read again until the file grows");
+        watcher.want(&mut store, SESSION);
+        assert!(store.get(SESSION).is_some_and(|a| a.fade(SystemTime::now()) > 0.9), "asking for it by id still opens it");
         fs::remove_dir_all(&home).unwrap();
     }
 

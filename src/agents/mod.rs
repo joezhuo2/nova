@@ -372,6 +372,11 @@ impl Agent {
         (1.0 - age.as_secs_f32() / fade_time().as_secs_f32()).max(0.0)
     }
 
+    pub fn last_said(&self) -> Option<SystemTime> {
+        let at = self.messages.iter().map(|m| m.at).chain(self.steps.iter().map(|s| s.at)).max().filter(|at| *at > 0)?;
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(at))
+    }
+
     fn say(&mut self, mut m: Message) {
         if m.at == 0 {
             m.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
