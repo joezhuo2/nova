@@ -18,7 +18,6 @@ impl Shell {
         self.focus_on(ui, "", Panel { imports: true, ..Panel::default() });
     }
 
-    /// The next few sessions of an Import all, so a long list loads over many frames.
     pub(super) fn import_chunk(&mut self) -> Option<Action> {
         let left = self.importing.0.len();
         (left > 0).then(|| Action::ImportSome(self.importing.0.drain(..left.min(CHUNK)).collect()))

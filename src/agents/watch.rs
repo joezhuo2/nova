@@ -167,7 +167,6 @@ impl Watcher {
         self.fetch(store, path);
     }
 
-    /// Like `want`, for a transcript already found under this watcher's home.
     pub fn want_at(&mut self, store: &mut Store, id: &str, path: &Path) {
         if path.starts_with(&self.home) && store.get(id).is_none() && self.wanted.insert(id.into()) {
             self.fetch(store, path.to_path_buf());
