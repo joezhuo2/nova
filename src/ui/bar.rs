@@ -1414,7 +1414,7 @@ impl Shell {
             None => self.zoom = Some(Zoom { id, expanded: p.expanded, offset: p.offset, sessions: self.sessions.open, leaving: false }),
         }
         p.expanded = true;
-        (self.sessions.open, self.sessions.searching) = (false, false);
+        (self.sessions.open, self.sessions.searching, self.sessions.rect, self.sessions_top) = (false, false, None, false);
     }
 
     fn unzoom(&mut self) {
@@ -1427,6 +1427,9 @@ impl Shell {
     }
 
     fn zoom_step(&mut self, ui: &mut Ui) {
+        if self.sessions.open && self.zoom.as_ref().is_some_and(|z| !z.leaving) {
+            self.toggle_zoom();
+        }
         if shortcut(ui, self.config.key("focus")) {
             self.toggle_zoom();
         }
@@ -7683,6 +7686,27 @@ mod tests {
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+O".into())], &store, true);
         settle(&mut ui, &mut shell);
         assert_eq!(shell.top().rect, before, "the hotkey leaves it too");
+    }
+
+    #[test]
+    fn focus_mode_drops_the_session_list_area_and_opening_the_list_leaves_focus_mode() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..40).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+        settle(&mut ui, &mut shell);
+        let (list, focus) = (shell.config.key("sessions").to_string(), shell.config.key("focus").to_string());
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut(list.clone())], &store, true);
+        settle(&mut ui, &mut shell);
+        assert!(shell.sessions.rect.is_some() && shell.sessions_top);
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut(focus)], &store, true);
+        settle(&mut ui, &mut shell);
+        assert!(shell.zoomed() && shell.sessions.rect.is_none() && !shell.sessions_top, "the hidden list leaves no area that swallows the pointer");
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut(list)], &store, true);
+        settle(&mut ui, &mut shell);
+        assert!(!shell.zoomed() && shell.zoom.is_none() && shell.sessions.open && shell.sessions.rect.is_some(), "opening the list leaves focus mode and shows it");
     }
 
     #[test]

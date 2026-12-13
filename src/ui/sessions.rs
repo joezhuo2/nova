@@ -117,9 +117,10 @@ pub fn rows<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: &[S
 }
 
 pub fn shelved<'a>(mut list: Vec<&'a Agent>, starred: &[String], hidden: &[String]) -> Vec<&'a Agent> {
-    list.retain(|a| !hidden.contains(&a.id));
+    let urgent = |a: &Agent| matches!(a.status, Status::NeedsPermission | Status::Error);
+    list.retain(|a| !hidden.contains(&a.id) || urgent(a));
     list.sort_by_key(|a| !starred.contains(&a.id));
-    list.sort_by_key(|a| !matches!(a.status, Status::NeedsPermission | Status::Error));
+    list.sort_by_key(|a| !urgent(a));
     list
 }
 
@@ -520,13 +521,14 @@ impl Sessions {
         if ui.input.pressed {
             self.searching = ui.hovered(field) || (self.searching && ui.hovered(rect));
         }
+        let order: Vec<&str> = items.iter().filter_map(|r| if let Row::Session(a) = r { Some(a.id.as_str()) } else { None }).collect();
         let mut opened = None;
         if self.searching {
             if let Some(i) = ui.ring.as_deref().and_then(|k| k.strip_prefix("session:")).and_then(|id| items.iter().position(|r| matches!(r, Row::Session(a) if a.id == id))) {
                 self.sel = i;
             }
             if query.is_empty() && shortcut(ui, "Ctrl+A") {
-                (self.picked, self.bulk) = (list.iter().map(|a| a.id.clone()).collect(), None);
+                (self.picked, self.bulk) = (order.iter().map(|id| id.to_string()).collect(), None);
             }
             if !self.picked.is_empty() && ui.inputs[self.input].at_end() && ui.key(NamedKey::Delete) {
                 self.confirm_bulk(ui.time, true);
@@ -581,7 +583,6 @@ impl Sessions {
 
         let bar = if self.picked.is_empty() { 0.0 } else { row + ui.px(4.0) };
         let view = Rect::new(inner.x - ui.px(4.0), field.y + row + ui.px(8.0), inner.w + ui.px(8.0), inner.y + inner.h - field.y - row - ui.px(8.0) - bar);
-        let order: Vec<&str> = items.iter().filter_map(|r| if let Row::Session(a) = r { Some(a.id.as_str()) } else { None }).collect();
         let (ctrl, shift) = (ui.input.mods.control_key(), ui.input.mods.shift_key());
         let row_alpha = ui.alpha;
         let side = ui.px(28.0);
@@ -1284,6 +1285,8 @@ mod tests {
         assert_eq!(shape(&grouped(&store, &list, "", &[], &[PathBuf::from(nova)])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2 shut")], "a folded group keeps only its header");
         store.apply("b", AgentEvent::Status(Status::NeedsPermission));
         assert_eq!(ids(&store, &["c"], &[]), ["b", "c", "a", "d"], "a permission request still leads the star");
+        store.apply("a", AgentEvent::Status(Status::Error));
+        assert_eq!(ids(&store, &[], &["a", "b"]), ["a", "b", "c", "d"], "archived sessions that need permission or failed stay in the list");
     }
 
     #[test]
@@ -1315,7 +1318,7 @@ mod tests {
 
     #[test]
     fn picked_rows_delete_together_after_one_more_click_or_press() {
-        let store = folders(&[("s0", "C:\\work\\nova"), ("s1", "C:\\work\\nova"), ("s2", "C:\\work\\nova"), ("s3", "C:\\work\\nova")]);
+        let store = folders(&[("s0", "C:\\work\\nova"), ("s1", "C:\\work\\nova"), ("s2", "C:\\work\\nova"), ("s3", "C:\\work\\tickr")]);
         let mut ui = Ui::new();
         let mut s = Sessions::new(&mut ui);
         s.open = true;
@@ -1349,6 +1352,12 @@ mod tests {
         drop(frame);
         s.escape(&mut ui);
         assert!(s.picked.is_empty() && s.open, "Esc drops the picks first");
+        config.group_sessions = true;
+        s.collapsed = vec![PathBuf::from("C:\\work\\nova")];
+        ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
+        (ui.input.cursor, ui.input.pressed, ui.input.keys, ui.input.mods) = (Some(Vec2::ZERO), false, vec![Key::Shortcut("Ctrl+A".into())], none);
+        s.build(&mut ui, &store, &[], &mut config, &[]);
+        assert_eq!(s.picked, ["s3"], "Ctrl+A skips the sessions inside a folded group");
     }
 
     #[test]

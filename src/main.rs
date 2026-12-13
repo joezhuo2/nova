@@ -125,6 +125,10 @@ fn alert_for(was: Status, now: Status, root: bool) -> Option<Alert> {
     }
 }
 
+fn usage_in_app(seen: bool, c: &Config) -> bool {
+    seen || !(c.alert_permission || c.alert_finished)
+}
+
 fn recycle_session(roots: &[PathBuf], id: &str) -> Result<(), &'static str> {
     match roots.iter().find_map(|r| agents::export::find_in(r, id)) {
         None => Err("That session has no transcript to delete"),
@@ -823,7 +827,7 @@ impl State {
         if alerts.is_empty() || !self.shell.config.usage_alerts || self.demo {
             return;
         }
-        if self.focused && !self.hidden {
+        if usage_in_app(self.focused && !self.hidden, &self.shell.config) {
             let said: Vec<String> = alerts.iter().map(|t| t.lines.join(": ")).collect();
             (self.shell.notice_ok, self.shell.notice) = (false, Some(said.join("; ")));
             return;
@@ -2927,6 +2931,15 @@ mod tests {
         assert_eq!(alert_for(Working, Done, false), None, "subagents finishing stay quiet");
         assert_eq!(alert_for(Waiting, Done, true), None, "a session already idle is not news");
         assert_eq!(alert_for(NeedsPermission, Working, true), None);
+    }
+
+    #[test]
+    fn usage_alerts_stay_in_the_app_when_notifications_are_off() {
+        let on = Config::default();
+        let off = Config { alert_permission: false, alert_finished: false, ..Config::default() };
+        assert!(on.alert_permission || on.alert_finished);
+        assert!(!usage_in_app(false, &on), "an unseen window gets a Windows toast");
+        assert!(usage_in_app(false, &off) && usage_in_app(true, &on), "with Notifications off, or the window in front, it is an in-app notice");
     }
 
     #[test]

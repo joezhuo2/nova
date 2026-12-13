@@ -34,7 +34,7 @@ fn shown<'a>(store: &'a Store, max: usize, now: SystemTime, hidden: &[String]) -
     for (i, a) in store.agents.iter().enumerate() {
         match a.parent.as_deref() {
             Some(p) => children.entry(p).or_default().push(&a.id),
-            None if hidden.contains(&a.id) => {}
+            None if hidden.contains(&a.id) && !urgent(a) => {}
             None => roots.push((urgent(a), a.fade(now), i, a.id.as_str())),
         }
     }
@@ -193,6 +193,7 @@ mod tests {
         assert_eq!(sorted(&store, 1), ["a"], "an agent in error is never hidden");
         store.apply("b", AgentEvent::Permission(Some(crate::agents::Permission { request_id: "r".into(), tool: "Bash".into(), description: String::new(), input: serde_json::Value::Null, tool_use: String::new(), suggestions: Default::default() })));
         assert_eq!(sorted(&store, 1), ["a", "b"], "nor one that needs permission, even past the limit");
+        assert_eq!(shown(&store, 0, now, &["a".into(), "b".into()]).len(), 4, "archiving does not hide them either");
     }
 
     #[test]
