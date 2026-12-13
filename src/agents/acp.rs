@@ -16,17 +16,20 @@ pub struct Provider {
     list: &'static [&'static str],
     pub install: &'static str,
     pub login: &'static [&'static str],
+    pkg: &'static str,
+    check: &'static [&'static str],
+    update: &'static [&'static str],
 }
 
 pub const PROVIDERS: [Provider; 8] = [
-    Provider { id: "codex", name: "Codex", cmd: "codex", args: &["app-server"], list: &["debug", "models"], install: "npm install -g @openai/codex", login: &["login"] },
-    Provider { id: "opencode", name: "opencode", cmd: "opencode", args: &["acp"], list: &["models"], install: "npm install -g opencode-ai", login: &["auth", "login"] },
-    Provider { id: "kiro", name: "Kiro", cmd: "kiro-cli", args: &["acp"], list: &["chat", "--list-models", "--format", "json"], install: "https://kiro.dev/cli/", login: &["login"] },
-    Provider { id: "copilot", name: "Copilot", cmd: "copilot", args: &["--acp"], list: &[], install: "npm install -g @github/copilot", login: &["login"] },
-    Provider { id: "gemini", name: "Gemini", cmd: "gemini", args: &["--acp"], list: &["--list-models"], install: "npm install -g @google/gemini-cli", login: &[] },
-    Provider { id: "qwen", name: "Qwen", cmd: "qwen", args: &["--acp"], list: &[], install: "npm install -g @qwen-code/qwen-code", login: &[] },
-    Provider { id: "antigravity", name: "Antigravity", cmd: "agy", args: &["acp"], list: &["models"], install: "irm https://antigravity.google/cli/install.ps1 | iex", login: &["acp", "--login"] },
-    Provider { id: "grok", name: "Grok", cmd: "grok", args: &["agent", "stdio"], list: &["models"], install: "irm https://x.ai/cli/install.ps1 | iex", login: &["login"] },
+    Provider { id: "codex", name: "Codex", cmd: "codex", args: &["app-server"], list: &["debug", "models"], install: "npm install -g @openai/codex", login: &["login"], pkg: "@openai/codex", check: &[], update: &["update"] },
+    Provider { id: "opencode", name: "opencode", cmd: "opencode", args: &["acp"], list: &["models"], install: "npm install -g opencode-ai", login: &["auth", "login"], pkg: "opencode-ai", check: &[], update: &["upgrade"] },
+    Provider { id: "kiro", name: "Kiro", cmd: "kiro-cli", args: &["acp"], list: &["chat", "--list-models", "--format", "json"], install: "https://kiro.dev/cli/", login: &["login"], pkg: "", check: &["update", "--check"], update: &["update"] },
+    Provider { id: "copilot", name: "Copilot", cmd: "copilot", args: &["--acp"], list: &[], install: "npm install -g @github/copilot", login: &["login"], pkg: "@github/copilot", check: &[], update: &["update"] },
+    Provider { id: "gemini", name: "Gemini", cmd: "gemini", args: &["--acp"], list: &["--list-models"], install: "npm install -g @google/gemini-cli", login: &[], pkg: "@google/gemini-cli", check: &[], update: &[] },
+    Provider { id: "qwen", name: "Qwen", cmd: "qwen", args: &["--acp"], list: &[], install: "npm install -g @qwen-code/qwen-code", login: &[], pkg: "@qwen-code/qwen-code", check: &[], update: &["update"] },
+    Provider { id: "antigravity", name: "Antigravity", cmd: "agy", args: &["acp"], list: &["models"], install: "irm https://antigravity.google/cli/install.ps1 | iex", login: &["acp", "--login"], pkg: "", check: &[], update: &["update"] },
+    Provider { id: "grok", name: "Grok", cmd: "grok", args: &["agent", "stdio"], list: &["models"], install: "irm https://x.ai/cli/install.ps1 | iex", login: &["login"], pkg: "", check: &["update", "--check", "--json"], update: &["update"] },
 ];
 
 static SESSIONS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
@@ -119,6 +122,44 @@ fn listed(out: &str) -> Vec<String> {
         Some((id, rest)) => rest.starts_with('(').then(|| id.to_string()),
     };
     out.lines().filter(|l| !l.is_empty() && !l.starts_with(char::is_whitespace)).filter_map(id).collect()
+}
+
+fn version_words(out: &str) -> impl Iterator<Item = &str> {
+    out.split(|c: char| !c.is_ascii_digit() && c != '.').map(|w| w.trim_matches('.')).filter(|w| w.contains('.') && w.len() <= 40)
+}
+
+fn said(p: &Provider, args: &[&str]) -> Option<String> {
+    let out = hidden(Command::new(find(p.cmd)?).args(args).stdin(Stdio::null()).stderr(Stdio::null())).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn newest_in(p: &Provider, out: &str) -> Option<String> {
+    if !p.pkg.is_empty() {
+        return serde_json::from_str::<Value>(out).ok()?["version"].as_str().and_then(|v| version_words(v).next()).map(Into::into);
+    }
+    version_words(out).max_by_key(|v| crate::update::numbers(v)).map(Into::into)
+}
+
+pub fn versions(p: &Provider) -> (Option<String>, Option<String>) {
+    let have = said(p, &["--version"]).and_then(|o| version_words(&o).next().map(String::from));
+    let newest = match (have.is_some(), p.pkg, p.check) {
+        (false, ..) | (_, "", []) => None,
+        (_, "", check) => said(p, check),
+        (_, pkg, _) => crate::update::curl(&["--max-time", "15", &format!("https://registry.npmjs.org/{pkg}/latest")]).map(|b| String::from_utf8_lossy(&b).into_owned()),
+    };
+    (have, newest.and_then(|o| newest_in(p, &o)))
+}
+
+pub fn checks_itself(p: &Provider) -> bool {
+    p.pkg.is_empty() && p.check.is_empty()
+}
+
+pub fn update_line(p: &Provider) -> String {
+    let run = match (find(p.cmd), p.update) {
+        (_, []) | (None, _) => format!("{}@latest", p.install),
+        (Some(exe), args) => format!("\"{}\" {}", exe.display(), args.join(" ")),
+    };
+    if cfg!(windows) { format!("cmd.exe /c \"{run}\"") } else { run }
 }
 
 pub fn models(p: &Provider) -> Vec<String> {
@@ -837,6 +878,22 @@ pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, though
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_are_read_from_what_each_cli_and_registry_prints() {
+        let first = |out: &str| version_words(out).next().map(String::from);
+        assert_eq!(first("codex-cli 0.172.0\n").as_deref(), Some("0.172.0"));
+        assert_eq!(first("GitHub Copilot CLI 1.0.122.\nRun 'copilot update' to check for updates.").as_deref(), Some("1.0.122"));
+        assert_eq!(first("grok 1.0.106 (f5c6f2a85b5a) [stable]").as_deref(), Some("1.0.106"));
+        assert_eq!(first("no version here"), None);
+        let p = |id: &str| PROVIDERS.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(newest_in(p("grok"), r#"{"currentVersion":"1.0.106","latestVersion":"1.0.112","updateAvailable":true}"#).as_deref(), Some("1.0.112"));
+        assert_eq!(newest_in(p("kiro"), "Checking for updates...\nYou are on the current version (3.10.2)").as_deref(), Some("3.10.2"));
+        assert_eq!(newest_in(p("codex"), r#"{"name":"@openai/codex","version":"0.177.4","dependencies":{"x":"9.9.9"}}"#).as_deref(), Some("0.177.4"));
+        assert_eq!(newest_in(p("codex"), "<html>down</html>"), None);
+        assert!(checks_itself(p("antigravity")) && !checks_itself(p("gemini")));
+        assert!(update_line(p("gemini")).contains("npm install -g @google/gemini-cli@latest"), "a CLI with no update command is reinstalled from npm");
+    }
 
     #[test]
     fn names_and_lists() {

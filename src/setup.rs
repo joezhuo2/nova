@@ -18,6 +18,7 @@ pub enum Job {
     SignIn,
     Update,
     SignOut,
+    Cli,
 }
 
 impl Job {
@@ -27,6 +28,7 @@ impl Job {
             Job::SignIn => "claude auth login",
             Job::Update => "claude update",
             Job::SignOut => "claude auth logout",
+            Job::Cli => "",
         }
     }
 
@@ -36,6 +38,7 @@ impl Job {
             Job::SignIn => "Waiting for you to sign in in your browser…",
             Job::Update => "Updating Claude Code…",
             Job::SignOut => "Signing out of Claude…",
+            Job::Cli => "Updating the provider's CLI…",
         }
     }
 }

@@ -478,6 +478,7 @@ pub struct Shell {
     account_slot: Arc<Mutex<Option<(Vec<crate::accounts::Account>, Option<PathBuf>)>>>,
     clis: (f32, [bool; PROVIDERS.len()]),
     signed: (f32, Arc<Mutex<[bool; PROVIDERS.len()]>>),
+    versions: (bool, Arc<Mutex<[(Option<String>, Option<String>); PROVIDERS.len()]>>),
     removing: Option<(String, f32)>,
     config_dir: Option<PathBuf>,
     prompted: Arc<Mutex<Option<Result<Option<String>, String>>>>,
@@ -1275,6 +1276,13 @@ fn stoppable(v: &View, a: &Agent) -> bool {
     a.busy() && (v.live)(&root.id)
 }
 
+fn look_up_versions(out: &Mutex<[(Option<String>, Option<String>); PROVIDERS.len()]>, which: [bool; PROVIDERS.len()]) {
+    for (k, p) in PROVIDERS.iter().enumerate().filter(|(k, _)| which[*k]) {
+        let found = crate::agents::acp::versions(p);
+        out.lock().unwrap()[k] = found;
+    }
+}
+
 impl Shell {
     pub fn new(ui: &mut Ui, config: Config) -> Self {
         let (accounts, config_dir) = (crate::accounts::list(), claude_dir(&config));
@@ -1359,6 +1367,7 @@ impl Shell {
             account_slot: Arc::default(),
             clis: (f32::MIN, [false; PROVIDERS.len()]),
             signed: (f32::MIN, Arc::default()),
+            versions: (false, Arc::default()),
             removing: None,
             always: false,
             ran: Arc::default(),
@@ -1729,6 +1738,7 @@ impl Shell {
     }
 
     pub fn check_cli(&mut self) {
+        self.versions.0 = false;
         if self.repos.demo.is_none() {
             crate::setup::check(&self.setup, self.config.agent_env());
         }
@@ -2976,6 +2986,21 @@ impl Shell {
             self.signed.0 = ui.time;
             std::thread::spawn(move || *out.lock().unwrap() = std::array::from_fn(|k| installed[k] && home.as_deref().is_some_and(|h| crate::agents::acp::signed_in(&PROVIDERS[k], h))));
         }
+        if !self.versions.0 && self.repos.demo.is_none() && !cfg!(test) {
+            self.versions.0 = true;
+            let (out, on) = (self.versions.1.clone(), PROVIDERS.each_ref().map(|p| self.config.providers.iter().any(|x| x == p.id)));
+            std::thread::spawn(move || look_up_versions(&out, on));
+        }
+    }
+
+    fn update_cli(&mut self, id: &str) {
+        let Some(k) = PROVIDERS.iter().position(|p| p.id == id) else { return };
+        let (env, out) = (self.config.agent_env(), self.versions.1.clone());
+        let kept = env.clone();
+        crate::setup::run(&self.setup, crate::setup::Job::Cli, crate::agents::acp::update_line(&PROVIDERS[k]), env, move |hub| {
+            look_up_versions(&out, std::array::from_fn(|i| i == k));
+            crate::setup::detect(hub, &kept);
+        });
     }
 
     fn setup_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) -> Option<Action> {
@@ -2983,6 +3008,7 @@ impl Shell {
         #[derive(Clone, Copy, PartialEq)]
         enum Do {
             Run(Job),
+            Update(&'static str),
             Get(&'static str),
             SignIn(&'static str),
             Check,
@@ -3041,7 +3067,7 @@ impl Shell {
             }
         } else {
             if let Some((j, e)) = &s.failed {
-                rows.push(line("setup-failed", e, RED, Some(("Retry", Do::Run(*j), "Run it again"))));
+                rows.push(line("setup-failed", e, RED, (*j != Job::Cli).then_some(("Retry", Do::Run(*j), "Run it again"))));
                 rows.extend(out(3).into_iter().filter(|r| r.text != *e));
             }
             if p.sub.as_deref() == Some(help::SIGN_OUT) && s.signed_in && far.is_none() {
@@ -3056,7 +3082,7 @@ impl Shell {
                 _ => {
                     let checking = s.checking.then_some("Checking…").unwrap_or_default();
                     let now = s.version.as_deref().map_or(String::new(), |v| format!("Claude Code {v} is installed"));
-                    rows.push(Row { side: checking.into(), icon: s.checking.then_some(("", DIM)), ..line("setup-version", &now, TEXT, (!s.checking).then_some(("Check again", Do::Check, "Looks up the installed and the newest version again"))) });
+                    rows.push(Row { side: checking.into(), icon: s.checking.then_some(("", DIM)), ..line("setup-version", &now, TEXT, (!s.checking).then_some(("Check again", Do::Check, "Looks up the installed and the newest versions again, for Claude Code and for the providers below"))) });
                     rows.push(match (s.update(), &s.newest) {
                         (Some(n), _) => line("setup-newest", &format!("Version {n} is out"), TEXT, Some(("Update", Do::Run(Job::Update), "Runs claude update with no window"))),
                         (None, Some(_)) => line("setup-newest", "Up to date", DIM, None),
@@ -3067,14 +3093,22 @@ impl Shell {
         }
         if far.is_none() {
             self.refresh_providers(ui);
-            let signed = *self.signed.1.lock().unwrap();
+            let (signed, versions) = (*self.signed.1.lock().unwrap(), self.versions.1.lock().unwrap().clone());
             for (k, pr) in PROVIDERS.iter().enumerate().filter(|(_, pr)| self.config.providers.iter().any(|x| x == pr.id)) {
-                let (side, icon, tone, chip) = match (self.clis.1[k], signed[k]) {
+                let (have, newest) = &versions[k];
+                let newer = newest.as_ref().filter(|n| have.as_ref().is_some_and(|h| crate::update::numbers(n) > crate::update::numbers(h)));
+                let update = match (newer, crate::agents::acp::checks_itself(pr)) {
+                    (Some(_), _) => Some(("Update", Do::Update(pr.id), "Runs its own update command with no window")),
+                    (None, true) if have.is_some() => Some(("Update", Do::Update(pr.id), "Runs its own update command with no window; it looks for a newer version itself")),
+                    _ => None,
+                };
+                let (state, icon, tone, chip) = match (self.clis.1[k], signed[k]) {
                     (false, _) => ("not installed", RING, DIM, Some(("Download", Do::Get(pr.id), "Gets its CLI in a console window, or opens its download page"))),
                     (true, false) => ("installed", DOT, super::YOU, Some(("Sign in", Do::SignIn(pr.id), "Opens its own sign-in in a console window"))),
-                    (true, true) => ("signed in", inspect::status_icon(crate::agents::Status::Done), super::ADDED, None),
+                    (true, true) => ("signed in", inspect::status_icon(crate::agents::Status::Done), super::ADDED, update),
                 };
-                rows.push(Row { key: format!("setup-provider:{}", pr.id), icon: Some((icon, tone)), text: pr.name.into(), side: side.into(), tone: TEXT, chip, ..Row::default() });
+                let side = [Some(state.to_string()), have.clone().filter(|_| self.clis.1[k]), newer.map(|n| format!("{n} is out"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                rows.push(Row { key: format!("setup-provider:{}", pr.id), icon: Some((icon, tone)), text: pr.name.into(), side, tone: TEXT, chip, ..Row::default() });
             }
         }
         let keyed = focused && p.adding.is_none();
@@ -3167,6 +3201,7 @@ impl Shell {
             }
             Some(Do::Check) if !demo => self.check_cli(),
             Some(Do::Get(id)) if !demo => return Some(Action::Provider(id)),
+            Some(Do::Update(id)) if !demo => self.update_cli(id),
             Some(Do::SignIn(id)) if !demo => return Some(Action::SignIn(id)),
             Some(Do::Open) if !demo => _ = s.url.as_deref().map(crate::platform::browse),
             Some(Do::Paste) if p.adding.is_none() => {
@@ -8864,7 +8899,13 @@ mod tests {
         *shell.signed.1.lock().unwrap() = std::array::from_fn(|k| PROVIDERS[k].id == "codex");
         settle(&mut ui, &mut shell);
         assert!(node(&ui, "setup-provider:codex").is_some_and(|l| l == "Codex, signed in") && node(&ui, "setup-provider:codex-button").is_none());
+        shell.versions.1.lock().unwrap()[0] = (Some("0.172.0".into()), Some("0.177.4".into()));
+        settle(&mut ui, &mut shell);
+        assert_eq!(node(&ui, "setup-provider:codex").as_deref(), Some("Codex, signed in · 0.172.0 · 0.177.4 is out"));
+        assert_eq!(node(&ui, "setup-provider:codex-button").as_deref(), Some("Update: Codex"));
         shell.repos.demo = demo;
+        click(&mut ui, &mut shell, "setup-provider:codex-button");
+        assert_eq!(shell.notice.take().as_deref(), Some("The demo changes nothing"), "the demo never runs a provider's updater");
         assert!(node(&ui, "setup-step:1:done").is_some_and(|l| l.contains("you@example.com")));
         *crate::setup::lock(&shell.setup) = crate::setup::demo("signing-in").unwrap();
         settle(&mut ui, &mut shell);

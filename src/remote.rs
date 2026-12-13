@@ -617,6 +617,7 @@ pub fn start(hub: &Hub, job: Job, folder: PathBuf) {
         Job::SignIn => &["claude", "auth", "login"],
         Job::Update => &["claude", "update"],
         Job::SignOut => &["claude", "auth", "logout"],
+        Job::Cli => return,
     };
     let (line, env) = console_line("ssh", &h, None, Some(argv));
     setup::run(hub, job, line, env, move |hub| detect(hub, &folder));
