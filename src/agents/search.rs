@@ -298,8 +298,9 @@ pub fn history(roots: &[PathBuf], id: &str) -> Vec<Message> {
 }
 
 pub fn window_start(all: &[Message], shown: &VecDeque<Message>) -> usize {
-    let same = |a: &Message, b: &Message| a.user == b.user && a.text == b.text;
-    let fits = |j: &usize| all[*j..].iter().zip(shown).all(|(a, m)| same(a, m));
+    let real = |m: &&Message| !m.marker && !m.thinking;
+    let head: Vec<&Message> = shown.iter().filter(real).take_while(|m| !m.live).take(8).collect();
+    let fits = |j: &usize| real(&&all[*j]) && all[*j..].iter().filter(real).zip(&head).all(|(a, m)| a.user == m.user && a.text == m.text);
     (0..all.len()).find(fits).unwrap_or(0)
 }
 
@@ -404,6 +405,11 @@ mod tests {
         assert_eq!(all[99].text, "line 49");
         let shown: VecDeque<Message> = all[36..].iter().cloned().collect();
         assert_eq!(window_start(&all, &shown), 36);
+        let mut noted = shown.clone();
+        noted.insert(2, Message { text: "Compacted".into(), marker: true, ..Message::default() });
+        noted.insert(4, Message { text: "hmm".into(), thinking: true, ..Message::default() });
+        noted.back_mut().unwrap().live = true;
+        assert_eq!(window_start(&all, &noted), 36, "markers and thinking in the chat do not hide where it starts");
         assert_eq!(window_start(&all, &VecDeque::from([Message { text: "nowhere".into(), ..Message::default() }])), 0);
         fs::remove_dir_all(&home).ok();
     }

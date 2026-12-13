@@ -1890,6 +1890,7 @@ impl State {
                 }
             }
             Some(Action::Older(id, older)) => self.store.prepend(&id, older),
+            Some(Action::Trim(id)) => self.store.trim(&id),
             None => {}
         }
     }
@@ -2905,6 +2906,7 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--agents") {
         return agents::debug::run(std::env::args().skip(2));
     }
+    std::thread::spawn(|| _ = (term::shells(), ui::editor::editors()));
     let el = EventLoop::with_user_event().build().expect("event loop");
     let mut app = App { args: Args::parse(), proxy: el.create_proxy(), state: None };
     el.run_app(&mut app).expect("event loop failed");

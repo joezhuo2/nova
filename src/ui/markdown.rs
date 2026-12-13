@@ -677,29 +677,24 @@ impl Ui {
             y += if i > 0 { gap } else { 0.0 };
             match piece {
                 Piece::Text(runs) => {
-                    let mut maths = Vec::new();
-                    let parts: Vec<(Cow<[(String, Style)]>, _)> = if runs.iter().any(|r| r.1.math) {
-                        let runs: Vec<_> = runs.iter().map(|(t, s)| match s.math.then(|| self.math(t, false, s.size(size))) {
-                            None => (t.clone(), *s),
-                            Some(media::Look::Ready(tex)) => {
-                                maths.push(tex);
-                                (SLOT.into(), *s)
-                            }
-                            Some(media::Look::Pending) => (latex(t), Style { italic: true, math: false, ..*s }),
-                            Some(media::Look::Failed) => (format!("${t}$"), Style { math: false, ..*s }),
-                        }).collect();
+                    for runs in paragraphs(runs) {
+                        let mut maths = Vec::new();
+                        let runs: Cow<[(String, Style)]> = if runs.iter().any(|r| r.1.math) {
+                            runs.iter().map(|(t, s)| match s.math.then(|| self.math(t, false, s.size(size))) {
+                                None => (t.clone(), *s),
+                                Some(media::Look::Ready(tex)) => {
+                                    maths.push(tex);
+                                    (SLOT.into(), *s)
+                                }
+                                Some(media::Look::Pending) => (latex(t), Style { italic: true, math: false, ..*s }),
+                                Some(media::Look::Failed) => (format!("${t}$"), Style { math: false, ..*s }),
+                            }).collect::<Vec<_>>().into()
+                        } else {
+                            runs
+                        };
                         let mut hasher = DefaultHasher::new();
                         runs.hash(&mut hasher);
-                        vec![(runs.into(), (doc_key, hasher.finish() as usize))]
-                    } else {
-                        paragraphs(runs).into_iter().map(|runs| {
-                            let mut hasher = DefaultHasher::new();
-                            runs.hash(&mut hasher);
-                            (runs, (hasher.finish(), 0))
-                        }).collect()
-                    };
-                    for (runs, seed) in parts {
-                        let (key, extent) = self.rich(seed, &runs, &maths, size, wrap);
+                        let (key, extent) = self.rich((hasher.finish(), 0), &runs, &maths, size, wrap);
                         keys.push(key);
                         if let Some(clip) = draw {
                             let over = self.link_at(key, Vec2::new(pos.x, y), &runs).map(|(n, at)| (&doc.1[n as usize - 1], at.intersect(&clip))).filter(|l| l.1.h > 0.0);
@@ -1202,5 +1197,20 @@ mod tests {
         assert!(parts.len() > 10 && parts[1..].iter().all(|p| p[0].1.level == GAP), "each later part opens with the paragraph gap");
         let text = |runs: &[(String, Style)]| runs.iter().map(|r| r.0.as_str()).collect::<String>();
         assert_eq!(parts.iter().map(|p| text(p)).collect::<Vec<_>>().join("\n"), text(runs), "nothing is lost between the parts");
+    }
+
+    #[test]
+    fn a_long_message_with_maths_is_shaped_in_parts_too() {
+        let para = "Energy is $E = mc^2$ and the prose goes on for a while. ".repeat(10);
+        let long = (0..200).map(|i| format!("Part {i}: {}", para.trim_end())).collect::<Vec<_>>().join("\n\n");
+        let doc = parse(&long);
+        let Piece::Text(runs) = &doc[0] else { panic!("text first") };
+        let parts = paragraphs(runs);
+        let maths: Vec<&str> = parts.iter().flat_map(|p| p.iter()).filter(|r| r.1.math).map(|r| r.0.as_str()).collect();
+        assert!(parts.len() > 10 && maths.len() == 2000 && maths.iter().all(|m| *m == "E = mc^2"), "no maths span is cut between parts");
+        let mut ui = Ui::new();
+        ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+        ui.markdown_height(&long, 13.0, 400.0);
+        assert!(ui.cache.len() > 10, "each part is shaped on its own: {}", ui.cache.len());
     }
 }

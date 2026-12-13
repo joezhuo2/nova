@@ -566,6 +566,12 @@ impl Store {
         }
     }
 
+    pub fn trim(&mut self, id: &str) {
+        if let Some(a) = self.agents.iter_mut().find(|a| a.id == id) {
+            a.messages.drain(..a.messages.len().saturating_sub(MESSAGES));
+        }
+    }
+
     pub fn undo_turn(&mut self, id: &str, turns: &[String], paths: &[PathBuf], back: bool) {
         let Some(a) = self.agents.iter_mut().find(|a| a.id == id) else { return };
         for d in a.diffs.iter_mut().filter(|d| d.undone == back && turns.contains(&d.turn) && paths.iter().any(|p| std::path::Path::new(&d.path) == p)) {
