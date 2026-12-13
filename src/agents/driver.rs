@@ -27,7 +27,7 @@ pub struct Launch {
 pub struct Driver {
     pub id: String,
     child: Child,
-    stdin: Option<Sender<String>>,
+    stdin: Option<Sender<Value>>,
     acp: Option<Sender<Msg>>,
     requests: u32,
     stderr: Tail,
@@ -159,8 +159,8 @@ impl Driver {
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let stdout = child.stdout.take().expect("piped stdout");
         let mut pipe = child.stdin.take().expect("piped stdin");
-        let (stdin, lines) = std::sync::mpsc::channel::<String>();
-        std::thread::spawn(move || lines.iter().try_for_each(|line| pipe.write_all(line.as_bytes()).and_then(|()| pipe.flush())));
+        let (stdin, lines) = std::sync::mpsc::channel::<Value>();
+        std::thread::spawn(move || lines.iter().try_for_each(|line| pipe.write_all(format!("{}\n", super::attach::expand(line)).as_bytes()).and_then(|()| pipe.flush())));
         let (stderr, quiet) = keep_tail(child.stderr.take(), far.then(|| launch.folder.clone()));
         let (said, reader_id) = (stderr.clone(), id.clone());
         std::thread::spawn(move || {
@@ -188,7 +188,7 @@ impl Driver {
     fn send(&mut self, line: Value) -> io::Result<()> {
         match (&self.acp, &mut self.stdin) {
             (Some(acp), _) => acp.send(Msg::Nova(line)).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the agent has exited")),
-            (None, Some(stdin)) => stdin.send(format!("{line}\n")).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the agent has exited")),
+            (None, Some(stdin)) => stdin.send(line).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the agent has exited")),
             (None, None) => Ok(()),
         }
     }
@@ -207,7 +207,7 @@ impl Driver {
     /// Sends a message under a uuid of our own, which the transcript keeps, so it can be rewound to; returns that uuid.
     pub fn prompt(&mut self, text: &str) -> io::Result<String> {
         let id = uuid();
-        self.send(json!({"type": "user", "message": {"role": "user", "content": super::attach::content(text)}, "uuid": id, "parent_tool_use_id": null, "session_id": ""}))?;
+        self.send(json!({"type": "user", "message": {"role": "user", "content": text}, "uuid": id, "parent_tool_use_id": null, "session_id": ""}))?;
         Ok(id)
     }
 

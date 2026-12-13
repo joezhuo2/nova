@@ -1578,6 +1578,10 @@ impl Shell {
         self.panels.iter().any(|p| p.file.iter().chain(&p.kept).any(|f| f.edited))
     }
 
+    pub fn terminal_busy(&self) -> bool {
+        self.terms.values().any(|t| t.as_ref().is_ok_and(crate::term::Term::busy))
+    }
+
     /// The settings.json card for a project folder, on its User tab or, for a folder, its Project tab.
     pub fn open_claude(&mut self, ui: &mut Ui, folder: Option<PathBuf>, project: bool) {
         let tab = (project && folder.is_some()) as usize;

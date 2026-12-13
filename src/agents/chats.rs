@@ -8,7 +8,8 @@ const MOST: usize = 300;
 const KEPT: usize = 20;
 const KEPT_CHARS: usize = 1000;
 
-static FILE: Mutex<()> = Mutex::new(());
+static CHATS: Mutex<Option<Vec<Chat>>> = Mutex::new(None);
+static WRITE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Chat {
@@ -47,7 +48,13 @@ fn read(path: &Path) -> Vec<Chat> {
 
 fn write(path: &Path, chats: &[Chat]) {
     _ = path.parent().map(std::fs::create_dir_all);
-    _ = std::fs::write(path, Value::Array(chats.iter().map(to_json).collect()).to_string());
+    let tmp = path.with_extension("json.tmp");
+    _ = std::fs::write(&tmp, Value::Array(chats.iter().map(to_json).collect()).to_string()).and_then(|()| std::fs::rename(&tmp, path));
+}
+
+fn with<T>(f: impl FnOnce(&mut Vec<Chat>) -> T) -> T {
+    let mut held = CHATS.lock().unwrap_or_else(|e| e.into_inner());
+    f(held.get_or_insert_with(|| file().map(|p| read(&p)).unwrap_or_default()))
 }
 
 fn secs(t: SystemTime) -> u64 {
@@ -93,21 +100,23 @@ fn own(c: &Chat, home: &Path) -> Option<PathBuf> {
 pub fn keep(c: Chat) {
     let Some(path) = file() else { return };
     std::thread::spawn(move || {
-        let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
-        let mut chats = read(&path);
-        let home = std::env::home_dir().unwrap_or_default();
-        upsert(&mut chats, c, |c| own(c, &home));
+        let known = with(|chats| chats.iter().any(|o| o.id == c.id && o.sid == c.sid && o.history.is_some()));
+        let found = if known { None } else { own(&c, &std::env::home_dir().unwrap_or_default()) };
+        let _writing = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        let chats = with(|chats| {
+            upsert(chats, c, |_| found);
+            chats.clone()
+        });
         write(&path, &chats);
     });
 }
 
 pub fn saved() -> Vec<Chat> {
-    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    file().map(|f| read(&f)).unwrap_or_default()
+    with(|chats| chats.clone())
 }
 
 pub fn get(id: &str) -> Option<Chat> {
-    saved().into_iter().find(|c| c.id == id)
+    with(|chats| chats.iter().find(|c| c.id == id).cloned())
 }
 
 fn events(c: &Chat) -> Vec<AgentEvent> {
@@ -183,6 +192,7 @@ mod tests {
         upsert(&mut chats, c.clone(), |_| None);
         upsert(&mut chats, of(&agent(&mut store, "n2", "codex:gpt-6"), "T9".into(), true), |_| Some(PathBuf::from("rollout-T9.jsonl")));
         write(&path, &chats);
+        assert!(!path.with_extension("json.tmp").exists(), "the index is written whole and renamed into place");
         let back = read(&path);
         _ = std::fs::remove_dir_all(&dir);
         assert_eq!(back.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["n2", "n1"]);

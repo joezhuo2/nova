@@ -821,7 +821,7 @@ pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, though
         s.start();
         for msg in rx {
             match msg {
-                Msg::Nova(v) => s.nova(&v),
+                Msg::Nova(v) => s.nova(&super::attach::expand(v)),
                 Msg::Agent(v) => s.agent(&v),
                 Msg::Eof => break,
             }

@@ -116,7 +116,9 @@ fn from_json(v: &Value) -> Option<Chat> {
 
 fn save(dir: &Path, chats: &[Chat]) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
-    fs::write(dir.join(STATE), Value::Array(chats.iter().map(to_json).collect()).to_string())
+    let tmp = dir.join(STATE).with_extension("json.tmp");
+    fs::write(&tmp, Value::Array(chats.iter().map(to_json).collect()).to_string())?;
+    fs::rename(tmp, dir.join(STATE))
 }
 
 fn load(dir: &Path) -> Vec<Chat> {
@@ -177,6 +179,7 @@ mod tests {
         let chats = vec![chat("a"), Chat { effort: None, ..chat("b") }];
         save(&dir, &chats).unwrap();
         assert_eq!(load(&dir), chats);
+        assert!(!dir.join(STATE).with_extension("json.tmp").exists());
         assert_eq!(begin_in(&dir), (Last::Crash, chats.clone()), "the marker was left behind");
         assert_eq!(load(&dir), Vec::new(), "this run starts with nothing running");
         save(&dir, &chats).unwrap();

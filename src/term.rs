@@ -406,6 +406,13 @@ impl Term {
     pub fn exit_code(&self) -> Option<u32> {
         self.child.lock().unwrap().try_wait().ok().flatten().map(|s| s.code().map_or(1, |c| c as u32))
     }
+
+    pub fn busy(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        let shell = self.child.lock().unwrap().id() as libc::pid_t;
+        let front = unsafe { libc::tcgetpgrp(self.input.as_raw_fd()) };
+        self.alive() && front > 0 && front != shell
+    }
 }
 
 #[cfg(unix)]
@@ -494,6 +501,29 @@ impl Term {
         let mut code = 0;
         (!self.alive() && unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(self.process, &mut code) } != 0).then_some(code)
     }
+
+    pub fn busy(&self) -> bool {
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+        if !self.alive() {
+            return false;
+        }
+        unsafe {
+            let shell = windows_sys::Win32::System::Threading::GetProcessId(self.process);
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+                return false;
+            }
+            let mut p = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut more = Process32FirstW(snap, &mut p) != 0;
+            let mut child = false;
+            while more && !child {
+                child = p.th32ParentProcessID == shell;
+                more = Process32NextW(snap, &mut p) != 0;
+            }
+            windows_sys::Win32::Foundation::CloseHandle(snap);
+            child
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -552,6 +582,20 @@ mod tests {
         let bash = Path::new(r"C:\Program Files\Git\bin\bash.exe");
         assert_eq!(command("bash", Some(bash)), (r#""C:\Program Files\Git\bin\bash.exe" --login -i"#.to_string(), vec![("CHERE_INVOKING".to_string(), "1".to_string())]));
         assert!(command("bash", None).0.starts_with("powershell.exe"), "Git Bash that went away falls back to PowerShell");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_terminal_is_busy_while_its_shell_runs_a_command() {
+        let mut t = Term::run(&std::env::temp_dir(), 80, 24, "cmd.exe /d /k", &[]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(t.alive() && !t.busy(), "a shell at its prompt is idle");
+        t.write(b"ping -n 30 127.0.0.1\r");
+        let busy = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            t.busy()
+        });
+        assert!(busy, "a running command keeps the terminal busy");
     }
 
     #[cfg(unix)]

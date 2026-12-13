@@ -2,10 +2,18 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const IMAGE_BYTES: u64 = 5 * 1024 * 1024 / 4 * 3;
-const IMAGE_SIDE: u32 = 8000;
+const IMAGE_SIDE: u32 = 2000;
 const IMAGES: usize = 20;
+const PDF_BYTES: u64 = 5 * 1024 * 1024 / 4 * 3;
 const PDF_PAGES: usize = 100;
-const TOTAL_BYTES: u64 = 30 * 1024 * 1024 / 4 * 3;
+const TOTAL_BYTES: u64 = 8 * 1024 * 1024 / 4 * 3;
+
+pub fn expand(mut line: Value) -> Value {
+    if let Some(text) = line["message"]["content"].as_str().filter(|_| line["type"] == "user").map(str::to_owned) {
+        line["message"]["content"] = content(&text);
+    }
+    line
+}
 
 pub fn content(text: &str) -> Value {
     let mut blocks = vec![json!({"type": "text", "text": text})];
@@ -14,7 +22,7 @@ pub fn content(text: &str) -> Value {
         let Some(size) = std::fs::metadata(&path).ok().filter(|m| m.is_file()).map(|m| m.len()) else { continue };
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
         let pdf = ext == "pdf";
-        if size > if pdf { TOTAL_BYTES } else { IMAGE_BYTES } || total + size > TOTAL_BYTES || (!pdf && images >= IMAGES) {
+        if size > if pdf { PDF_BYTES } else { IMAGE_BYTES } || total + size > TOTAL_BYTES || (!pdf && images >= IMAGES) {
             continue;
         }
         let Ok(bytes) = std::fs::read(&path) else { continue };
@@ -58,18 +66,23 @@ fn image(bytes: &[u8]) -> Option<Value> {
 }
 
 fn document(bytes: &[u8]) -> Option<Value> {
-    (bytes.starts_with(b"%PDF") && pages(bytes) <= PDF_PAGES).then(|| json!({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": base64(bytes)}}))
+    (bytes.starts_with(b"%PDF") && pages(bytes).is_some_and(|n| n <= PDF_PAGES)).then(|| json!({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": base64(bytes)}}))
 }
 
-fn pages(bytes: &[u8]) -> usize {
-    (0..bytes.len())
-        .filter(|&i| bytes[i..].starts_with(b"/Type"))
-        .filter(|&i| {
-            let rest = &bytes[i + 5..];
-            let rest = &rest[rest.iter().take_while(|b| b.is_ascii_whitespace()).count()..];
-            rest.starts_with(b"/Page") && rest.get(5).is_none_or(|b| !b.is_ascii_alphanumeric())
+fn pages(bytes: &[u8]) -> Option<usize> {
+    let after = |key: &'static [u8]| {
+        (0..bytes.len()).filter(move |&i| bytes[i..].starts_with(key)).map(move |i| {
+            let rest = &bytes[i + key.len()..];
+            &rest[rest.iter().take_while(|b| b.is_ascii_whitespace()).count()..]
         })
-        .count()
+    };
+    let objects = after(b"/Type").filter(|r| r.starts_with(b"/Page") && r.get(5).is_none_or(|b| !b.is_ascii_alphanumeric())).count();
+    let count = after(b"/Count").filter_map(|r| std::str::from_utf8(&r[..r.iter().take_while(|b| b.is_ascii_digit()).count()]).ok()?.parse::<usize>().ok()).max();
+    let packed = bytes.windows(7).any(|w| w == b"/ObjStm");
+    match count {
+        Some(n) => Some(n.max(objects)),
+        None => (objects > 0 && !packed).then_some(objects),
+    }
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -118,6 +131,10 @@ mod tests {
         assert_eq!(v[1]["source"]["data"], base64(&std::fs::read(&shot).unwrap()));
         assert_eq!((v[2]["type"].as_str(), v[2]["source"]["media_type"].as_str()), (Some("document"), Some("application/pdf")));
         assert_eq!(content("no files here"), json!("no files here"));
+        let line = |content: Value| json!({"type": "user", "message": {"role": "user", "content": content}});
+        assert_eq!(expand(line(json!(text))), line(v), "a prompt reads its files where it is written to the agent");
+        let answer = json!({"type": "control_response", "response": {"message": {"content": text}}});
+        assert_eq!(expand(answer.clone()), answer);
 
         let big = png(&dir, "wide.png", (IMAGE_SIDE + 1, 1));
         let heavy = dir.join("heavy.png");
@@ -128,8 +145,22 @@ mod tests {
         std::fs::write(&fake, b"not an image").unwrap();
         let long = dir.join("long.pdf");
         std::fs::write(&long, format!("%PDF-1.4\n{}", "<< /Type /Page >>\n".repeat(PDF_PAGES + 1))).unwrap();
-        let text = format!("{} {} {} {} {}", quoted(&big), quoted(&heavy), quoted(&fake), quoted(&long), quoted(&dir.join("gone.png")));
+        let thick = dir.join("thick.pdf");
+        let mut bytes = b"%PDF-1.4\n<< /Type /Page >>\n".to_vec();
+        bytes.resize(PDF_BYTES as usize + 1, b' ');
+        std::fs::write(&thick, bytes).unwrap();
+        let text = format!("{} {} {} {} {} {}", quoted(&big), quoted(&heavy), quoted(&fake), quoted(&long), quoted(&thick), quoted(&dir.join("gone.png")));
         assert_eq!(content(&text), json!(text), "oversized, broken and missing files go as paths only");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_page_count_hidden_in_object_streams_is_unknown() {
+        assert_eq!(pages(b"%PDF-1.4 << /Type /Pages /Kids [2 0 R] /Count 1 >> << /Type /Page >>"), Some(1));
+        assert_eq!(pages(b"%PDF-1.4 << /Type /Page >> << /Type /Page>> << /Type /PageLabel >>"), Some(2));
+        assert_eq!(pages(b"%PDF-1.5 << /Type /ObjStm /N 400 /First 9 /Filter /FlateDecode >> stream x endstream"), None);
+        assert_eq!(pages(b"%PDF-1.5 << /Type /ObjStm >> << /Type /Page >>"), None, "a page outside the streams says nothing about the rest");
+        assert_eq!(pages(b"%PDF-1.5 << /Type /ObjStm >> << /Type /Pages /Count 400 >>"), Some(400));
+        assert_eq!(pages(b"%PDF-1.4 no pages at all"), None);
     }
 }

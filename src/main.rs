@@ -441,7 +441,7 @@ impl State {
     }
 
     fn resume(&mut self, from: &str, text: &str) {
-        if let Some(c) = agents::chats::get(from).filter(|c| !c.resumable) {
+        if let Some(c) = self.store.get(from).filter(|a| agents::acp::provider(&a.model).is_some()).and_then(|_| agents::chats::get(from)).filter(|c| !c.resumable) {
             return self.carry_on(&c, text);
         }
         let Some(a) = self.store.get(from).filter(|a| a.parent.is_none() && !(a.source == Source::External && a.busy())) else { return };
@@ -1111,7 +1111,7 @@ impl State {
             self.input_seen = (tick, Instant::now());
         }
         let working = self.shell.unsaved() || self.drivers.iter().any(|d| self.store.get(&d.id).is_some_and(|a| a.busy() || !a.tasks.is_empty()));
-        if update::install_when_idle(true, true, working, self.input_seen.1.elapsed().min(self.last_input.elapsed())) {
+        if update::install_when_idle(true, true, working, self.input_seen.1.elapsed().min(self.last_input.elapsed())) && !self.shell.terminal_busy() {
             self.install_update(true);
         }
     }
@@ -1753,15 +1753,15 @@ impl State {
             return;
         }
         let store = &self.store;
-        let running: Vec<crash::Chat> = self.drivers.iter().filter_map(|d| store.get(&d.id)).filter(|a| a.parent.is_none() && a.busy()).map(|a| crash::Chat {
+        let running: Vec<crash::Chat> = self.drivers.iter().filter_map(|d| store.get(&d.id)).filter(|a| a.parent.is_none() && a.busy()).filter_map(|a| Some(crash::Chat {
             id: a.id.clone(),
-            session: agents::acp::session(&a.id).unwrap_or_else(|| a.id.clone()),
+            session: if agents::acp::provider(&a.model).is_some() { agents::acp::session(&a.id)? } else { a.id.clone() },
             model: a.model.clone(),
             effort: a.effort.clone(),
             mode: a.mode.clone(),
             folder: a.folder.clone(),
             title: a.title.clone(),
-        }).collect();
+        })).collect();
         if running != self.running {
             crash::record(&running);
             self.running = running;
@@ -1794,11 +1794,13 @@ impl State {
             if let Some(a) = self.store.agents.iter_mut().find(|a| a.id == c.id && a.ended.is_none()) {
                 (a.status, a.ended) = (Status::Done, Some(SystemTime::now()));
             }
-            let text = "**Nova closed while this chat was working.** The session is running again: send a message to carry on.".to_string();
-            self.store.apply(&c.id, AgentEvent::Text(Message { user: false, text, thinking: false, id: None, ..Default::default() }));
             let before = self.drivers.len();
             self.resume(&c.id, "");
-            resumed += usize::from(self.drivers.len() > before);
+            if self.drivers.len() > before {
+                let text = "**Nova closed while this chat was working.** The session is running again: send a message to carry on.".to_string();
+                self.store.apply(&c.id, AgentEvent::Text(Message { user: false, text, thinking: false, id: None, ..Default::default() }));
+                resumed += 1;
+            }
         }
         if !left.is_empty() {
             self.resuming = Some((left, since));
