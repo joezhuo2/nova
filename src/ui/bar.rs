@@ -215,6 +215,7 @@ fn subheading(i: usize, fade_row: usize, colors: usize, launch: usize, providers
 }
 
 const SETTINGS_GROW: f32 = 200.0;
+const CARD_SIZE: [f32; 2] = [576.0, 300.0];
 const PR_SWITCHES: [(&str, &str); 3] = [("Auto-fix CI", "auto_fix"), ("Auto-merge when green", "auto_merge"), ("Auto-send review comments", "auto_comments")];
 const MERGE_ROW: usize = 9;
 const STEP_ROW: [&str; 2] = ["Current step line shows", "The line above a collapsed chat's stats"];
@@ -651,6 +652,10 @@ struct Zoom {
 impl Panel {
     fn card(&self) -> bool {
         self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills || self.history || self.doctor || self.notes || self.projects
+    }
+
+    fn sized(&self) -> bool {
+        self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.skills || self.history || self.notes
     }
 }
 
@@ -1503,7 +1508,7 @@ impl Shell {
                 let draft = new.aim.as_ref().and_then(|id| self.drafts.remove(id)).filter(|_| text.is_empty()).unwrap_or_default();
                 ui.set_input(input, if text.is_empty() { &draft.text } else { text });
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
-                let grow = if new.card() { Vec2::new(-ui.px(160.0), if new.settings { ui.px(SETTINGS_GROW) } else { f32::INFINITY }) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
+                let grow = if new.sized() { Vec2::new(ui.px(CARD_SIZE[0] - 640.0), ui.px(CARD_SIZE[1] - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), if new.settings { ui.px(SETTINGS_GROW) } else { f32::INFINITY }) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
                 self.panels.push(Panel { input, expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), pastes: draft.pastes, images: draft.images, ..new });
             }
         }
@@ -5042,7 +5047,7 @@ impl Shell {
         if agent.is_some() && p.tab == 0 && p.scroll.content > 0.0 {
             p.fit_h = p.scroll.content + ui.px(24.0);
         }
-        let want = if p.settings || p.notes || p.skills || p.claude || p.connectors || p.projects {
+        let want = if p.settings || p.sized() || p.projects {
             list
         } else if p.card() && !tasks {
             if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.history || p.doctor { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
