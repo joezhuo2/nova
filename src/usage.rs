@@ -277,6 +277,12 @@ pub fn label(day: i64, step: &str) -> String {
     if step == "month" { format!("{} {y}", MONTHS[m - 1]) } else { format!("{} {d}", MONTHS[m - 1]) }
 }
 
+pub fn temporary(folder: &str) -> bool {
+    let f = folder.replace('\\', "/").to_lowercase();
+    let marked = f.split('/').any(|p| p.starts_with("scratch-") || p.starts_with("agent-") || p == "scratchpad");
+    marked || f.starts_with("/tmp/") || ["/appdata/local/temp/", "/nova/scratch/", "/.claude/worktrees"].iter().any(|t| format!("{f}/").contains(t))
+}
+
 pub fn summary(files: &[Transcript], range: Range, now: u64, offset: i64) -> Summary {
     let day = |t: u64| (t as i64 + offset).div_euclid(DAY);
     let today = day(now);
@@ -313,6 +319,9 @@ pub fn summary(files: &[Transcript], range: Range, now: u64, offset: i64) -> Sum
         let begun = f.session && f.replies.iter().map(|r| r.at).chain(f.prompts.iter().copied()).filter(|&t| t > 0).min().and_then(slot).is_some();
         s.tokens.add(&tokens);
         s.sessions += usize::from(begun);
+        if temporary(&f.project) {
+            continue;
+        }
         let (key, name) = match crate::config::folder_name(Path::new(&f.project)) {
             Some(n) => (f.project.as_str(), n),
             None if f.project.is_empty() => ("", "Unknown folder".into()),
@@ -470,6 +479,21 @@ mod tests {
         let s = summary(&[t.clone(), again, t], Range::Month, now, 0);
         assert_eq!((s.projects.len(), s.projects[0].name.as_str(), s.projects[0].sessions, s.projects[0].tokens.counted()), (1, if cfg!(windows) { "nova" } else { r"C:\work\nova" }, 3, 1153), "a Windows folder is one name on Unix");
         assert_eq!((s.sessions, s.tokens.read), (3, 1000), "a message copied into a resumed transcript counts once");
+    }
+
+    #[test]
+    fn temporary_folders_count_in_the_totals_but_are_not_listed_as_projects() {
+        for f in [r"C:\Users\a\AppData\Local\nova\scratch\1-2", r"C:\Users\a\AppData\Local\Temp\nova148\work", r"C:\work\nova\.claude\worktrees\agent-ac50", r"C:\x\scratch-workspaces\e\scratch-2026-11-12-df0ed7", "/tmp/probe"] {
+            assert!(temporary(f), "{f}");
+        }
+        for f in [r"C:\Users\a\Documents\nova", "/home/a/code/agents", r"C:\work\scratchy"] {
+            assert!(!temporary(f), "{f}");
+        }
+        let t = parse(LINES.as_bytes(), true);
+        let now = crate::agents::parse::instant("2026-12-08T12:00:00Z").unwrap();
+        let temp = Transcript { path: "t.jsonl".into(), project: r"C:\Users\a\AppData\Local\Temp\probe".into(), replies: vec![Reply { id: 7, at: now - 60, family: 2, tokens: Tokens { input: 1000, ..Tokens::default() } }], ..t.clone() };
+        let s = summary(&[t, temp], Range::Week, now, 0);
+        assert_eq!((s.sessions, s.tokens.counted(), s.projects.len()), (2, 1153, 1));
     }
 
     #[test]
