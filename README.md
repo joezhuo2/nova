@@ -119,6 +119,10 @@ What is different there:
   built-in commands, each with its description. Prompts from MCP servers show
   as `/server:prompt (MCP)` with the server's name once a chat in that folder
   has connected its servers; type arguments after the name and send.
+- `Ctrl+Alt+Space` opens a small prompt box over whatever app you are in,
+  even with Nova in the tray. Type a prompt and press Enter to start a new
+  chat with the bar's folder, model, effort and mode, which the box shows
+  under the prompt. `Shift+Enter` adds a line and `Esc` closes it.
 - The bottom bar sets folder, model, effort and permission mode (Auto, Manual,
   Accept Edits or Plan). `Alt+F`, `Alt+M`, `Alt+E` and `Alt+P` cycle them.
   While the chat of a running agent is open, the last three change that agent.
@@ -650,6 +654,12 @@ What is different there:
 
 Every shortcut with a row in Settings > Hotkeys can be changed there.
 
+`Ctrl+K` opens the command palette: one search box over every More menu row,
+the open chat's own menu, every setting, hotkey and session. Type a few
+letters, pick with the arrow keys and press Enter; it runs the same thing the
+menu row, hotkey or setting would. With nothing typed it lists what you ran
+last, then the rows by group. Each row shows its hotkey at the right.
+
 | Action | Input |
 |---|---|
 | Orbit | Drag, or arrow keys |
@@ -697,6 +707,8 @@ Every shortcut with a row in Settings > Hotkeys can be changed there.
 | Background tasks | `Ctrl+J` |
 | Open the next agent that needs you | `Alt+U` |
 | Settings | `Ctrl+,` |
+| Command palette | `Ctrl+K` |
+| Start a chat from any app | `Ctrl+Alt+Space` |
 | Move the window | Drag the top strip, away from strands |
 | Show or hide Nova | `Ctrl+Alt+N`, from any app |
 | Message the subagent selected in the session list | `Shift+Enter` |
