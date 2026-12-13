@@ -7,7 +7,7 @@ use toml::{Table, Value};
 const RECENT_MAX: usize = 8;
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 43] = [
+pub const HOTKEYS: [(&str, &str, &str); 44] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
