@@ -4621,7 +4621,7 @@ impl Shell {
         let extras = (3 + drawn.len() + update.is_some() as usize + signed_out as usize) as f32 * (gear_w + gap) + marks.iter().sum::<f32>();
         let texts: Vec<f32> = segments.iter().map(|s| ui.measure(&s.1, size, Font::Label)).collect();
         let room = ui.size.x - ui.px(36.0) - (texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + gap * (segments.len() + 2) as f32);
-        let count = needs.len().to_string();
+        let count = (ui.count("bar:needs", needs.len() as f64).round() as usize).to_string();
         let pill_w = ui.measure(NEEDS, size, Font::Icon) + ui.measure(&count, size, Font::Label) + ui.px(7.0) + pad * 2.0;
         let pill_w = if !needs.is_empty() && extras + pill_w + gap <= room { pill_w } else { 0.0 };
         let extras = extras + if pill_w > 0.0 { pill_w + gap } else { 0.0 };
@@ -4800,11 +4800,12 @@ impl Shell {
         let mut at = Rect { x: gear.x + gear_w + gap, ..gear };
         let pill = Rect { x: at.x + gear_w + gap, w: pill_w, ..at };
         let more_clicked = ui.button(at);
+        let rolled = ui.count("bar:tasks", tasks as f64).round() as usize;
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
         ui.press_icon("bar:more", at, MENU, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM });
         if tasks > 0 {
             let spot = Vec2::new(at.x + pad + ui.measure(MENU, size, Font::Icon) - ui.px(5.0), at.y + ui.px(3.0));
-            ui.count_badge(tasks, spot);
+            ui.count_badge(rolled, spot);
         }
         let tip = match tasks {
             0 => "More: Claude Code settings, background tasks, scheduled prompts, cloud sessions, connectors, setup, memory, projects, skills and plugins, usage history, release notes, updates and feedback".to_string(),
@@ -4907,7 +4908,7 @@ impl Shell {
             }
         }
         if let Some(mut menu) = self.more.take() {
-            menu.badge = (tasks > 0).then_some((6, tasks));
+            menu.badge = (tasks > 0).then_some((6, rolled));
             let running = match tasks {
                 0 => "None running".to_string(),
                 n => format!("{n} running"),

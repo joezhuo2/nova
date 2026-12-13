@@ -441,7 +441,8 @@ impl Sessions {
         let head = Rect { h: row, ..inner };
         ui.text_in("Sessions", head, size, TEXT, Font::Title, Some(inner));
         let title_w = ui.measure("Sessions", size, Font::Title);
-        ui.text_in(&list.len().to_string(), Rect { x: head.x + title_w + ui.px(8.0), ..head }, small, DIM, Font::Text, Some(inner));
+        let total = ui.count("sessions:count", list.len() as f64).round() as usize;
+        ui.text_in(&total.to_string(), Rect { x: head.x + title_w + ui.px(8.0), ..head }, small, DIM, Font::Text, Some(inner));
         let label = SORTS[self.sort];
         let cw = ui.measure(label, small, Font::Text) + ui.px(16.0);
         let chevron = Rect::new(head.x + head.w - ui.px(26.0), head.y + ui.px(2.0), ui.px(28.0), row - ui.px(4.0));
@@ -692,7 +693,7 @@ impl Sessions {
                     let name = group_name(config, f);
                     let w = ui.measure(CHEVRON_RIGHT, small, Font::Icon);
                     ui.text_in(if shut { CHEVRON_RIGHT } else { CHEVRON_DOWN }, Rect { w, ..line }, small, DIM, Font::Icon, Some(view));
-                    let count = n.to_string();
+                    let count = (ui.count(&format!("sessions:group:{}", f.display()), n as f64).round() as usize).to_string();
                     let cw = ui.measure(&count, small, Font::Text);
                     let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(30.0) - cw, ..line };
                     let fitted = ui.fit(&name, small, Font::Label, title.w);
@@ -855,7 +856,7 @@ impl Sessions {
         let said = match confirm {
             Some((_, true)) => "Press again".to_string(),
             Some(_) => "Click again".to_string(),
-            None => format!("{n} selected"),
+            None => format!("{} selected", ui.count("sessions:selected", n as f64).round() as usize),
         };
         let left = Rect { w: delete.x - at.x - ui.px(4.0), ..at };
         let fitted = ui.fit(&said, size, Font::Text, left.w);
