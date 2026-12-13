@@ -60,7 +60,7 @@ fn cell(c: &Value, lang: &str) -> String {
 pub fn cells(cells: &[Value], lang: &str) -> String {
     let mut out = String::new();
     for c in cells {
-        if out.len() > super::MESSAGE_CHARS {
+        if out.len() > 4000 {
             out.push_str("*More cells follow*");
             break;
         }

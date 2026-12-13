@@ -44,7 +44,6 @@ pub fn fade_time() -> Duration {
 
 const STEPS: usize = 200;
 const MESSAGES: usize = 64;
-const MESSAGE_CHARS: usize = 4000;
 const DIFFS: usize = 30;
 const DIFF_LINES: usize = 400;
 
@@ -427,23 +426,18 @@ impl Agent {
                     s.detail = detail;
                 }
             }
-            AgentEvent::Text(mut m) => {
+            AgentEvent::Text(m) => {
                 if let Some(s) = self.messages.back_mut().filter(|s| m.marker && s.marker && s.text == parse::COMPACTING) {
                     return *s = Message { at: s.at, ..m };
                 }
                 let streamed = self.messages.iter_mut().rev().find(|s| s.live).filter(|s| !m.user && !m.thinking && m.text.starts_with(s.text.trim()));
-                if let Some((at, _)) = m.text.char_indices().nth(MESSAGE_CHARS) {
-                    m.text.truncate(at);
-                    m.text.push('…');
-                }
                 match streamed {
                     Some(s) => *s = Message { at: s.at, ..m },
                     None => self.say(m),
                 }
             }
             AgentEvent::Delta(text) => match self.messages.iter_mut().rev().find(|m| m.live) {
-                Some(m) if m.text.len() < MESSAGE_CHARS => m.text.push_str(&text),
-                Some(_) => {}
+                Some(m) => m.text.push_str(&text),
                 None if text.trim().is_empty() => {}
                 None => self.say(Message { text: text.trim_start().into(), live: true, ..Default::default() }),
             },
@@ -630,10 +624,6 @@ impl Store {
                 if m.at == 0 {
                     m.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 }
-                if let Some((at, _)) = m.text.char_indices().nth(MESSAGE_CHARS) {
-                    m.text.truncate(at);
-                    m.text.push('…');
-                }
                 let Some(r) = self.agents.iter_mut().find(|a| a.id == root) else { return };
                 // the sender's SendMessage and the receiver's copy of it are one message
                 if !r.mail.iter().any(|o| o.text == m.text && o.at.abs_diff(m.at) <= 5) {
@@ -770,8 +760,20 @@ mod tests {
         assert_eq!(store.get("a").unwrap().messages.back().map(|m| (m.text.as_str(), m.live)), Some(("more", true)));
     }
 
-    fn lines(text: &str) -> impl Iterator<Item = Value> + '_ {
-        text.lines().map(|l| serde_json::from_str(l).unwrap())
+    #[test]
+    fn a_long_message_is_kept_whole_while_it_streams_and_once_it_is_done() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: ".".into(), model: "m".into(), mode: "auto".into() });
+        let long = "word ".repeat(20_000);
+        store.apply("a", AgentEvent::Text(Message { user: true, text: long.clone(), ..Default::default() }));
+        long.as_bytes().chunks(1000).for_each(|c| store.apply("a", AgentEvent::Delta(String::from_utf8(c.to_vec()).unwrap())));
+        let a = store.get("a").unwrap();
+        assert_eq!((a.messages[0].text.as_str(), a.messages[1].text.as_str()), (long.as_str(), long.as_str()), "the stream grows to the end");
+        store.apply("a", AgentEvent::Text(Message { text: format!("{long}end"), ..Default::default() }));
+        assert_eq!(store.get("a").unwrap().messages[1].text, format!("{long}end"));
+    }
+
+    fn lines(text: &str) -> impl Iterator<Item = Value> + '_ {        text.lines().map(|l| serde_json::from_str(l).unwrap())
     }
 
     #[test]

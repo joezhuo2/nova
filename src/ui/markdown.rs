@@ -15,6 +15,7 @@ const COPIED_SECONDS: f32 = 1.5;
 const RULE: &str = "────────────────";
 const GAP: u8 = 4;
 const PROSE: f32 = 1.5;
+const PARAGRAPHS: usize = 2000;
 const SCALES: [f32; 5] = [1.0, 1.08, 1.2, 1.38, 0.45];
 const IMAGE_HEIGHT: f32 = 360.0;
 const SLOT: &str = "\u{FFFC}";
@@ -149,8 +150,33 @@ fn ink(c: [u8; 4]) -> [f32; 4] {
     crate::scene::srgb(u32::from_be_bytes([0, c[0], c[1], c[2]])).extend(c[3] as f32 / 255.0).to_array()
 }
 
-fn pairs(text: &str, open: &str, close: &str, mark: &str) -> String {
-    let mut out = String::new();
+fn paragraphs(runs: &[(String, Style)]) -> Vec<Cow<'_, [(String, Style)]>> {
+    let mut cuts = Vec::new();
+    let mut len = 0;
+    for (i, r) in runs.iter().enumerate() {
+        if r.1.level == GAP && len >= PARAGRAPHS {
+            cuts.push(i);
+            len = 0;
+        }
+        len += r.0.len();
+    }
+    if cuts.is_empty() {
+        return vec![runs.into()];
+    }
+    let starts = std::iter::once(0).chain(cuts.iter().copied());
+    starts.zip(cuts.iter().copied().chain([runs.len()])).map(|(a, b)| {
+        let mut part = runs[a..b].to_vec();
+        if b < runs.len() {
+            if let Some(r) = part.last_mut().filter(|r| r.0.ends_with('\n')) {
+                r.0.pop();
+            }
+            part.retain(|r| !r.0.is_empty());
+        }
+        part.into()
+    }).collect()
+}
+
+fn pairs(text: &str, open: &str, close: &str, mark: &str) -> String {    let mut out = String::new();
     let mut rest = text;
     while let Some((before, after)) = rest.split_once(open) {
         let Some((inner, tail)) = after.split_once(close) else { break };
@@ -652,7 +678,7 @@ impl Ui {
             match piece {
                 Piece::Text(runs) => {
                     let mut maths = Vec::new();
-                    let (runs, seed): (Cow<[(String, Style)]>, _) = if runs.iter().any(|r| r.1.math) {
+                    let parts: Vec<(Cow<[(String, Style)]>, _)> = if runs.iter().any(|r| r.1.math) {
                         let runs: Vec<_> = runs.iter().map(|(t, s)| match s.math.then(|| self.math(t, false, s.size(size))) {
                             None => (t.clone(), *s),
                             Some(media::Look::Ready(tex)) => {
@@ -664,40 +690,46 @@ impl Ui {
                         }).collect();
                         let mut hasher = DefaultHasher::new();
                         runs.hash(&mut hasher);
-                        (runs.into(), (doc_key, hasher.finish() as usize))
+                        vec![(runs.into(), (doc_key, hasher.finish() as usize))]
                     } else {
-                        (runs.into(), (doc_key, i))
+                        paragraphs(runs).into_iter().map(|runs| {
+                            let mut hasher = DefaultHasher::new();
+                            runs.hash(&mut hasher);
+                            (runs, (hasher.finish(), 0))
+                        }).collect()
                     };
-                    let (key, extent) = self.rich(seed, &runs, &maths, size, wrap);
-                    keys.push(key);
-                    if let Some(clip) = draw {
-                        let over = self.link_at(key, Vec2::new(pos.x, y), &runs).map(|(n, at)| (&doc.1[n as usize - 1], at.intersect(&clip))).filter(|l| l.1.h > 0.0);
-                        if let Some((url, at)) = over {
-                            let file = url.strip_prefix(LOCAL).and_then(file_ref);
-                            let opens = file.is_some() || (url.starts_with("https://") || url.starts_with("http://")) && !url.contains(|c: char| c.is_whitespace() || c.is_control());
-                            let said = match file {
-                                Some((path, line, _)) => {
-                                    let near = self.folder.as_deref().and_then(|f| Path::new(path).strip_prefix(f).ok());
-                                    super::editor::open_hint(&near.map_or(path.into(), |p| p.display().to_string()), line)
+                    for (runs, seed) in parts {
+                        let (key, extent) = self.rich(seed, &runs, &maths, size, wrap);
+                        keys.push(key);
+                        if let Some(clip) = draw {
+                            let over = self.link_at(key, Vec2::new(pos.x, y), &runs).map(|(n, at)| (&doc.1[n as usize - 1], at.intersect(&clip))).filter(|l| l.1.h > 0.0);
+                            if let Some((url, at)) = over {
+                                let file = url.strip_prefix(LOCAL).and_then(file_ref);
+                                let opens = file.is_some() || (url.starts_with("https://") || url.starts_with("http://")) && !url.contains(|c: char| c.is_whitespace() || c.is_control());
+                                let said = match file {
+                                    Some((path, line, _)) => {
+                                        let near = self.folder.as_deref().and_then(|f| Path::new(path).strip_prefix(f).ok());
+                                        super::editor::open_hint(&near.map_or(path.into(), |p| p.display().to_string()), line)
+                                    }
+                                    None if opens => format!("Open {url}"),
+                                    None => url.clone(),
+                                };
+                                self.hint(at, &said);
+                                self.describe(format!("link:{key}"), accesskit::Role::Link, if file.is_some() { said } else { url.clone() }, at);
+                                if opens && self.clicked(at) {
+                                    self.link = Some(url.clone());
                                 }
-                                None if opens => format!("Open {url}"),
-                                None => url.clone(),
-                            };
-                            self.hint(at, &said);
-                            self.describe(format!("link:{key}"), accesskit::Role::Link, if file.is_some() { said } else { url.clone() }, at);
-                            if opens && self.clicked(at) {
-                                self.link = Some(url.clone());
+                            }
+                            self.select(key, extent, Vec2::new(pos.x, y), color, clip);
+                            let slots: Vec<(usize, f32, f32)> = self.cache[&key].buffer.layout_runs().flat_map(|r| r.glyphs.iter().filter(|g| g.metadata > 0).map(move |g| (g.metadata - 1, g.x, r.line_y))).collect();
+                            for (n, x, base) in slots {
+                                let tex = maths[n];
+                                let at = Rect::new((pos.x + x - tex.meta[1]).round(), (y + base - tex.meta[0]).round(), tex.w as f32, tex.h as f32);
+                                self.texture(&tex, at, clip, ink(color), 0.0);
                             }
                         }
-                        self.select(key, extent, Vec2::new(pos.x, y), color, clip);
-                        let slots: Vec<(usize, f32, f32)> = self.cache[&key].buffer.layout_runs().flat_map(|r| r.glyphs.iter().filter(|g| g.metadata > 0).map(move |g| (g.metadata - 1, g.x, r.line_y))).collect();
-                        for (n, x, base) in slots {
-                            let tex = maths[n];
-                            let at = Rect::new((pos.x + x - tex.meta[1]).round(), (y + base - tex.meta[0]).round(), tex.w as f32, tex.h as f32);
-                            self.texture(&tex, at, clip, ink(color), 0.0);
-                        }
+                        y += extent.y;
                     }
-                    y += extent.y;
                 }
                 Piece::Math(tex) => match self.math(tex, true, size) {
                     media::Look::Ready(t) => {
@@ -1155,5 +1187,20 @@ mod tests {
         ui.end();
         ui.end();
         assert!(ui.heights.is_empty() && ui.cache.is_empty(), "an unused height and its shaped text are dropped");
+    }
+
+    #[test]
+    fn a_long_message_is_shaped_in_parts_at_paragraph_breaks() {
+        let para = "A paragraph of prose that goes on for a while. ".repeat(10);
+        let short = parse(&format!("{para}\n\n{para}"));
+        let Piece::Text(runs) = &short[0] else { panic!("text first") };
+        assert_eq!(paragraphs(runs).len(), 1, "a short message stays one piece");
+        let long = vec![para.trim_end(); 200].join("\n\n");
+        let doc = parse(&long);
+        let Piece::Text(runs) = &doc[0] else { panic!("text first") };
+        let parts = paragraphs(runs);
+        assert!(parts.len() > 10 && parts[1..].iter().all(|p| p[0].1.level == GAP), "each later part opens with the paragraph gap");
+        let text = |runs: &[(String, Style)]| runs.iter().map(|r| r.0.as_str()).collect::<String>();
+        assert_eq!(parts.iter().map(|p| text(p)).collect::<Vec<_>>().join("\n"), text(runs), "nothing is lost between the parts");
     }
 }
