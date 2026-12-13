@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.27] - 2026-12-12
+
+- The Linux and macOS downloads are back: v0.3.26 shipped only the Windows installer because a test used a Windows-only path. No change in the app itself; see 0.3.26 for that release's changes.
+
 ## [0.3.26] - 2026-12-12
 
 - Chats with other providers (Codex, Kiro, Gemini and the rest) are listed again after Nova restarts and resume in place where the provider can load saved sessions. One that cannot shows its last messages, and sending starts a new chat in the same folder that carries a short handoff of them.
