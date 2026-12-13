@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.28] - 2026-12-13
+
+- Usage history counts Codex sessions too, and charts tokens per model in each model's strand colour instead of by family. The bars grow in when you switch between 7 days, 30 days and All time. The first open after the update reads every transcript again.
+- Usage history leaves scratch, temp and agent worktree folders out of the project list; their tokens still count in the totals and the chart.
+- Import previous sessions is a card instead of a menu, with an Import all button that brings every listed session in a few at a time so the window stays smooth.
+- The Connectors card has Active and Browse tabs: the servers you have, and the places to add more.
+- The Setup card's buttons are icons with a tooltip, and they squeeze when pressed.
+- Cards opened from the More menu (Background tasks, Scheduled prompts, Claude Code settings, Usage history, Connectors, Skills and plugins, Setup, Import previous sessions and Release notes) all open at one size.
+- Counts on the bar, the More button's badge and the session list count up or down to new values, like the numbers in usage history.
+- Fixed: with two or more chats open that each asked a question, none of the answers could be picked or sent.
+
 ## [0.3.27] - 2026-12-12
 
 - The Linux and macOS downloads are back: v0.3.26 shipped only the Windows installer because a test used a Windows-only path. No change in the app itself; see 0.3.26 for that release's changes.
