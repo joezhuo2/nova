@@ -139,6 +139,7 @@ pub struct Config {
     pub usage_letters: bool,
     pub usage_alerts: bool,
     pub dispatch: Option<PathBuf>,
+    pub projects_parent: Option<PathBuf>,
     pub projects: Vec<Project>,
     pub calls: bool,
     pub starred: Vec<String>,
@@ -217,6 +218,7 @@ impl Default for Config {
             usage_letters: true,
             usage_alerts: true,
             dispatch: None,
+            projects_parent: None,
             projects: Vec::new(),
             calls: false,
             starred: Vec::new(),
@@ -251,6 +253,7 @@ fn parse(text: &str) -> Config {
     c.mode = text_of("mode").unwrap_or(c.mode);
     c.folder = text_of("folder").map(PathBuf::from);
     c.dispatch = text_of("dispatch").map(PathBuf::from);
+    c.projects_parent = text_of("projects_parent").map(PathBuf::from);
     if let Some(list) = t.get("recent").and_then(Value::as_array) {
         c.recent = list.iter().filter_map(Value::as_str).map(PathBuf::from).take(RECENT_MAX).collect();
     }
@@ -349,6 +352,9 @@ pub fn render(c: &Config) -> String {
     t.insert("mode".into(), Value::String(c.mode.clone()));
     if let Some(f) = &c.folder {
         t.insert("folder".into(), path(f));
+    }
+    if let Some(f) = &c.projects_parent {
+        t.insert("projects_parent".into(), path(f));
     }
     if let Some(f) = &c.dispatch {
         t.insert("dispatch".into(), path(f));
@@ -841,6 +847,7 @@ bad line
             Host { name: "Ubuntu".into(), remote: Remote::Wsl { distro: "Ubuntu-24.04".into() }, folder: "~".into(), password: false },
         ];
         c.dispatch = c.folder.clone();
+        c.projects_parent = c.folder.clone();
         c.set_folder(Some(c.remotes[0].remote.path("/home/joe/api")));
         assert_eq!(parse(&render(&c)), c);
         assert!(!render(&c).contains("hunter2") && !render(&c).contains("secret"), "a remote stores a switch, never a password");

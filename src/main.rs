@@ -1893,6 +1893,14 @@ impl State {
                 }
                 (self.ui.input.down, self.dragging) = (false, false);
             }
+            Some(Action::ProjectParent) => {
+                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+                    (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("New projects are made in {}", dir.display())));
+                    self.shell.config.projects_parent = Some(dir);
+                    self.shell.config.save();
+                }
+                (self.ui.input.down, self.dragging) = (false, false);
+            }
             Some(Action::PinFile(folder)) => {
                 if let Some(file) = rfd::FileDialog::new().set_parent(&*self.window).set_directory(&folder).pick_file() {
                     self.shell.pin_file(&folder, file);

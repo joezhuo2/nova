@@ -354,6 +354,7 @@ pub enum Action {
     ChooseFolder,
     AddDir,
     AddProject,
+    ProjectParent,
     PinFile(PathBuf),
     Slash(Option<String>, String, String),
     TaskOutput(String, String),
@@ -9059,6 +9060,15 @@ mod tests {
         ui.set_input(input, "Receipts");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         assert!(made.is_dir() && shell.config.projects.last().is_some_and(|p| p.folder == made && p.name == "Receipts"), "a new project makes its folder");
+        let elsewhere = api.parent().unwrap().join("elsewhere");
+        shell.config.projects_parent = Some(elsewhere.clone());
+        settle(&mut ui, &mut shell);
+        assert!(ui.access.iter().any(|a| a.key == "project-new" && a.label == format!("New project, in {}", elsewhere.display())));
+        assert!(matches!(click(&mut ui, &mut shell, "project-new-folder"), Some(Action::ProjectParent)));
+        click(&mut ui, &mut shell, "project-new-new");
+        ui.set_input(input, "Trips");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(shell.config.projects.last().is_some_and(|p| p.folder == elsewhere.join("Trips") && p.folder.is_dir()), "a new project lands in the parent folder that was picked");
         _ = (std::fs::remove_dir_all(api.parent().unwrap()), std::fs::remove_dir_all(&made));
     }
 

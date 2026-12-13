@@ -20,6 +20,7 @@ enum Do {
     Remove(usize),
     New,
     Name,
+    Parent,
     Add,
     Back,
     Create(PathBuf),
@@ -166,7 +167,9 @@ impl Shell {
                 rows.push(line("projects-none", "No projects yet: a project is a folder with its own instructions, pinned files, defaults and chats", DIM));
             }
             let make = if p.adding.is_some() { ("Create", Do::Name, "Makes the folder and adds the project") } else { ("New", Do::New, "Type a name; Nova makes a folder with it") };
-            rows.push(Row { field: true, side: format!("in Documents{}Nova", std::path::MAIN_SEPARATOR), chips: vec![make], ..line("project-new", "New project", TEXT) });
+            let side = self.config.projects_parent.as_ref().map_or(format!("in Documents{}Nova", std::path::MAIN_SEPARATOR), |d| format!("in {}", d.display()));
+            let folder = ("Folder", Do::Parent, "Pick the folder new projects are made in");
+            rows.push(Row { field: true, side, chips: vec![make, folder], ..line("project-new", "New project", TEXT) });
             rows.push(Row { chips: vec![("Add", Do::Add, "Pick a folder you already have")], ..line("project-add", "Add a folder as a project", TEXT) });
         }
         let mut anchor_of = None;
@@ -270,7 +273,8 @@ impl Shell {
                 (p.adding, p.row) = (Some(0), rows.iter().position(|r| r.field));
                 ui.set_input(p.input, "");
             }
-            Some(Do::Name) => match crate::config::projects_dir(demo).ok_or("Could not find your home folder".to_string()).and_then(|base| crate::config::new_project(&base, &ui.inputs[p.input].text())) {
+            Some(Do::Parent) => action = Some(Action::ProjectParent),
+            Some(Do::Name) => match self.config.projects_parent.clone().or_else(|| crate::config::projects_dir(demo)).ok_or("Could not find your home folder".to_string()).and_then(|base| crate::config::new_project(&base, &ui.inputs[p.input].text())) {
                 Ok(dir) => {
                     p.adding = None;
                     ui.set_input(p.input, "");
