@@ -499,7 +499,9 @@ mod tests {
         assert_eq!(args("zed", "a.rs", 3, 0), v(&["a.rs:3:1"]), "no column opens at the line's start");
         assert_eq!(args("rider", "a.rs", 0, 0), v(&["a.rs"]), "a link without a line opens the file");
         assert_eq!(at("vim"), None, "an editor Nova does not know opens in the default app");
+        #[cfg(windows)]
         assert_eq!(kind(r"C:\Tools\Notepad++\notepad++.exe"), "notepad++");
+        assert_eq!(kind("/opt/zed/bin/zed"), "zed");
     }
 
     #[test]
