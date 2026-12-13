@@ -6705,8 +6705,10 @@ impl Shell {
                 let cell = Rect::new(x0 + any as f32 * step - (step - d) * 0.5, r.y, step, row);
                 let sw = Rect::new(x0 + any as f32 * step, r.y + ((row - d) * 0.5).round(), d, d);
                 if sw.within(&view) {
-                    ui.spectrum(sw, d, None);
-                    if !PALETTE.iter().any(|p| p.1 == now) {
+                    if PALETTE.iter().any(|p| p.1 == now) {
+                        ui.spectrum(sw, d, None);
+                    } else {
+                        ui.fill(sw, d, tint(now));
                         let g = ui.px(3.0);
                         ui.ring(Rect::new(sw.x - g, sw.y - g, d + g * 2.0, d + g * 2.0), d);
                     }
