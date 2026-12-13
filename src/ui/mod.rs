@@ -467,9 +467,12 @@ fn hint_rect(screen: Vec2, anchor: Rect, size: Vec2, side: bool, gap: f32, margi
     let (w, h) = (size.x, size.y);
     let (right, left) = (anchor.x + anchor.w + gap, anchor.x - gap - w);
     if side {
-        let y = (anchor.y + (anchor.h - h) * 0.5).min(screen.y - h - margin).max(margin).round();
-        let x = if right + w <= screen.x { right } else if left >= 0.0 { left } else { (anchor.x + anchor.w - w - gap).min(screen.x - w - margin).max(margin).round() };
-        return Rect::new(x, y, w, h);
+        if right + w <= screen.x || left >= 0.0 {
+            let y = (anchor.y + (anchor.h - h) * 0.5).min(screen.y - h - margin).max(margin).round();
+            return Rect::new(if right + w <= screen.x { right } else { left }, y, w, h);
+        }
+        let y = if anchor.y + h <= screen.y - margin { anchor.y } else { (anchor.y + anchor.h - h).max(margin) };
+        return Rect::new((anchor.x + anchor.w - w - gap).min(screen.x - w - margin).max(margin).round(), y.round(), w, h);
     }
     let x = (anchor.x + (anchor.w - w) * 0.5).min(screen.x - w - margin).max(margin).round();
     let above = anchor.y - h - gap;
@@ -951,7 +954,11 @@ impl Ui {
         let table = text.contains('\t');
         // a tooltip beside its row wraps to the wider side's room, so it does not fall back to covering the rows above
         let beside = (self.size.x - anchor.x - anchor.w).max(anchor.x) - self.px(12.0) - pad.x * 2.0;
-        let most = if self.hint_side { self.px(380.0).min(beside).max(self.px(120.0)) } else { self.px(380.0) };
+        let most = match self.hint_side {
+            true if beside >= self.px(120.0) => self.px(380.0).min(beside),
+            true => (anchor.w - self.px(16.0) - pad.x * 2.0).max(self.px(120.0)),
+            false => self.px(380.0),
+        };
         let wrap = if !table && self.measure(&text, size, Font::Text) > most { most } else { 0.0 };
         let extent = if table { self.columns(&text, None, size, None) } else { self.cached(&text, size, Font::Text, wrap).1 };
         let (w, h) = (extent.x + pad.x * 2.0, extent.y + pad.y * 2.0);
@@ -1327,6 +1334,8 @@ mod tests {
         let wide = Rect { x: 20.0, w: 1240.0, ..row };
         let tip = hint_rect(screen, wide, Vec2::new(200.0, 30.0), true, 8.0, 5.0);
         assert!(tip.y >= wide.y && tip.y + tip.h <= wide.y + wide.h && tip.x + tip.w <= wide.x + wide.w, "over its own row when neither side has room");
+        let tall = hint_rect(screen, wide, Vec2::new(600.0, 50.0), true, 8.0, 5.0);
+        assert_eq!(tall.y, wide.y, "a tip taller than its row grows down from the row, never over the row above");
         let tip = hint_rect(screen, row, Vec2::new(200.0, 60.0), false, 8.0, 5.0);
         assert_eq!((tip.y + tip.h, tip.x), (row.y - 8.0, 460.0), "a plain tip stays above, centred");
         let top = hint_rect(screen, Rect { y: 10.0, ..row }, Vec2::new(200.0, 60.0), false, 8.0, 5.0);
