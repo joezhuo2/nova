@@ -179,7 +179,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Claude Code settings | Settings file editor: pages General, Permissions, Environment, Subagents (`CLAUDE_PAGES`) on the left of the navbar, scope pills on the right | `ui/bar.rs` | `fn claude_card`, `fn run_claude` |
 | Background tasks | Shells and agents left running, output | `ui/bar.rs` | `fn tasks_card` |
 | Scheduled prompts | Timers, soonest first | `ui/bar.rs`, `schedule.rs` | `fn schedules_card` |
-| Connectors (MCP) | Server list, logs, browse | `ui/bar.rs` | `fn connectors_card`, `fn mcp_logs`, `fn tool_switch` |
+| Connectors (MCP) | Active and Browse pills: servers with their tools and logs; add by hand, known servers, registry search | `ui/bar.rs` | `fn connectors_card`, `fn mcp_logs`, `fn tool_switch` |
 | Setup | CLI check, sign-in, paste token | `ui/bar.rs`, `setup.rs` | `fn setup_card`; logic in `setup.rs` |
 | Remotes (WSL, SSH) | Hosts, distros, path | `ui/bar.rs`, `remote.rs` | `fn remotes_card`, `fn load_distros` |
 | Memory | Memory files list and editor | `ui/memory_card.rs` | `Shell::memory_card`, `fn toggle_memory` |

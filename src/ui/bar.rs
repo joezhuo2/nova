@@ -641,6 +641,7 @@ struct Panel {
     projects: bool,
     asked: Asked,
     other: Option<usize>,
+    reveal: bool,
 }
 
 struct Zoom {
@@ -3555,7 +3556,8 @@ impl Shell {
             Tool(usize, usize),
             Logs(usize),
         }
-        const HEADS: [&str; 2] = ["Add by hand", "Browse"];
+        const HEADS: [&str; 2] = ["Add by hand", "Find a server"];
+        const SECTIONS: [&str; 2] = ["Active", "Browse"];
         let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
         ui.fill(area, ui.px(8.0), super::BUBBLE);
         let pad = ui.px(8.0);
@@ -3574,6 +3576,15 @@ impl Shell {
             let state = list.iter().find(|s| s.name == name).map_or(String::new(), |s| s.state.clone());
             return self.mcp_logs(ui, p, view, focused, &name, &state);
         }
+        let free = focused && p.adding.is_none();
+        let step = free.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.section, s, SECTIONS.len()));
+        let pos = p.section_glide.toward(p.section as f32, ui.motion_dt());
+        let tips = ["Servers your chats can use, with their tools and logs", "Add a server by hand, from a short list or from the MCP registry"].map(String::from);
+        let bar = Rect { h: row, ..view };
+        if let Some(i) = pills(ui, &SECTIONS, p.section, pos, Rect { y: bar.y + ui.px(3.0), h: row - ui.px(3.0), ..bar }, "mcp-section", &tips).or(step) {
+            (p.section, p.row, p.adding, p.scroll) = (i, None, None, Scroll::default());
+        }
+        let view = Rect { y: view.y + row, h: (view.h - row).max(0.0), ..view };
         let opened = open.and_then(|o| list.iter().position(|s| s.name == o));
         let folding: Vec<f32> = list.iter().enumerate().map(|(n, s)| ui.collapse(&format!("fold:mcp:{}", s.name), opened == Some(n))).collect();
         let names: Vec<Vec<String>> = list.iter().zip(&folding).map(|(s, e)| if *e > 0.0 { mcp::tools(tools.as_ref().and_then(|t| t.as_ref().ok()), &rules, &s.name) } else { Vec::new() }).collect();
@@ -3595,9 +3606,9 @@ impl Shell {
         let levels = if p.folder.is_some() { LEVELS.len() } else { 1 };
         p.tab = p.tab.min(levels - 1);
         let scope = SCOPES[p.tab];
-        let mut lines: Vec<Line> = note.iter().map(|_| Line::Note).collect();
+        let mut lines: Vec<Line> = note.iter().filter(|_| p.section == 0).map(|_| Line::Note).collect();
         let mut folds = Vec::new();
-        for n in 0..list.len() {
+        for n in (0..list.len()).filter(|_| p.section == 0) {
             lines.push(Line::Server(n));
             folds.resize(lines.len(), 1.0);
             if folding[n] > 0.0 {
@@ -3607,11 +3618,13 @@ impl Shell {
                 folds.resize(lines.len(), folding[n]);
             }
         }
-        lines.extend([Line::Head(0), Line::Hand, Line::Head(1)]);
-        lines.extend((0..KNOWN.len()).filter(|&k| !has(k)).map(Line::Known));
-        lines.push(Line::Search);
-        lines.extend(searched.iter().map(|_| Line::Searched));
-        lines.extend((0..results.len()).flat_map(|i| [Line::Found(i), Line::Url(i)]));
+        if p.section == 1 {
+            lines.extend([Line::Head(0), Line::Hand, Line::Head(1)]);
+            lines.extend((0..KNOWN.len()).filter(|&k| !has(k)).map(Line::Known));
+            lines.push(Line::Search);
+            lines.extend(searched.iter().map(|_| Line::Searched));
+            lines.extend((0..results.len()).flat_map(|i| [Line::Found(i), Line::Url(i)]));
+        }
         let usable = |l: &Line| matches!(l, Line::Server(_) | Line::Hand | Line::Known(_) | Line::Search | Line::Found(_) | Line::Tools(_) | Line::Tool(..) | Line::Logs(_));
         let keyed = focused && p.adding.is_none();
         if let Some(Line::Server(n)) = p.row.and_then(|r| lines.get(r)).copied().filter(|_| keyed) {
@@ -3647,6 +3660,7 @@ impl Shell {
                     1 => {
                         self.registry_search(&text);
                         (p.search, p.adding) = (text, None);
+                        p.reveal = true;
                     }
                     _ => match cs::mcp_add(&text, scope) {
                         Ok(args) => {
@@ -3661,6 +3675,10 @@ impl Shell {
             }
         }
         folds.resize(lines.len(), 1.0);
+        if p.reveal {
+            p.scroll.target = lines.iter().position(|l| *l == Line::Search).map_or(0.0, |k| k as f32 * row);
+            p.reveal = searching || (searched.is_none() && results.is_empty());
+        }
         let (tops, tall) = fold_tops(&folds, row);
         let y0 = ui.scroll_top(&mut p.scroll, view, tall);
         let solid = ui.alpha;
@@ -8793,7 +8811,7 @@ mod tests {
         assert!(node(&ui, "mcp:linear").is_some_and(|n| n.0.contains("needs sign-in")) && node(&ui, "mcp-login:linear").is_some());
         assert_eq!(node(&ui, "mcp-switch:context7").and_then(|n| n.1).as_deref(), Some("off"));
         assert!(node(&ui, "mcp-remove:docs").is_some() && node(&ui, "mcp-remove:claude.ai Gmail").is_none(), "only servers the user added can be removed");
-        assert!(node(&ui, "mcp-get:notion").is_some() && node(&ui, "mcp-get:gmail").is_none(), "browse skips what is already there");
+        assert!(node(&ui, "mcp-get:notion").is_none() && node(&ui, "mcp-search").is_none(), "Active lists only the servers");
         click(&mut ui, &mut shell, "mcp-switch:context7");
         assert_eq!(shell.notice.as_deref(), Some("The demo changes nothing"), "the switch asks the CLI, which the demo never runs");
         shell.notice = None;
@@ -8801,6 +8819,9 @@ mod tests {
         assert!(shell.removing.as_ref().is_some_and(|r| r.0 == "mcp:docs"), "the first click asks again");
         click(&mut ui, &mut shell, "mcp-remove:docs");
         assert_eq!(shell.notice.as_deref(), Some("The demo changes nothing"));
+        click(&mut ui, &mut shell, "mcp-section:Browse");
+        settle(&mut ui, &mut shell);
+        assert!(node(&ui, "mcp-get:notion").is_some() && node(&ui, "mcp-get:gmail").is_none() && node(&ui, "mcp:linear").is_none(), "browse skips what is already there");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)])));
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         assert_eq!(shell.top().adding, Some(1), "the arrows end on the search row and Enter opens it");
