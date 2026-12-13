@@ -639,6 +639,8 @@ struct Panel {
     doctor: bool,
     notes: bool,
     projects: bool,
+    asked: Asked,
+    other: Option<usize>,
 }
 
 struct Zoom {
@@ -1601,11 +1603,12 @@ impl Shell {
 
     fn answer(&self, v: &View, id: String, allow: bool, always: bool) -> Option<Action> {
         let p = v.store.get(&id).and_then(|a| a.pending_permission.as_ref());
+        let asked = self.panels.iter().find(|p| p.other.is_some() && p.aim.as_deref() == Some(id.as_str())).map_or(&self.asked, |p| &p.asked);
         match (p, allow) {
             (Some(p), true) if p.tool == "ExitPlanMode" => return Some(Action::Respond(id, ask::approve(p, "default"))),
             (Some(p), false) if p.tool == "ExitPlanMode" => return Some(Action::Respond(id, ask::deny("Keep planning."))),
-            (Some(p), true) if p.tool == "AskUserQuestion" => return ask::answers(p, &self.asked).map(|r| Action::Respond(id, r)),
-            (Some(p), true) if p.tool == "Elicitation" => return elicit(p, &self.asked).ok().map(|r| Action::Respond(id, r)),
+            (Some(p), true) if p.tool == "AskUserQuestion" => return ask::answers(p, asked).map(|r| Action::Respond(id, r)),
+            (Some(p), true) if p.tool == "Elicitation" => return elicit(p, asked).ok().map(|r| Action::Respond(id, r)),
             (Some(p), false) if p.tool == "Elicitation" => return Some(Action::Respond(id, ask::declined())),
             _ => {}
         }
@@ -2518,7 +2521,19 @@ impl Shell {
                 ui.input.cursor = None;
             }
             let first = ui.access.len();
+            if p.other.is_none() && p.aim.as_deref().and_then(|id| v.store.get(id)).and_then(|a| a.pending_permission.as_ref()).is_some_and(ask::is_card) {
+                p.other = Some(ui.new_input());
+            }
+            let own = p.other.is_some();
+            if let Some(other) = p.other.as_mut() {
+                std::mem::swap(&mut self.asked, &mut p.asked);
+                std::mem::swap(&mut self.other_input, other);
+            }
             action = self.panel(ui, &v, &mut p, focused).or(action);
+            if let Some(other) = p.other.as_mut().filter(|_| own) {
+                std::mem::swap(&mut self.asked, &mut p.asked);
+                std::mem::swap(&mut self.other_input, other);
+            }
             ui.input.cursor = cursor;
             if p.closing {
                 ui.access.truncate(first);
@@ -9681,6 +9696,37 @@ mod tests {
         let typed = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
         assert!(matches!(&typed, Some(Action::Respond(_, r)) if r["updatedInput"]["answers"]["Which?"] == "C"), "Enter in the Other field answers with its text");
         assert!(ui.inputs[shell.top().input].text().is_empty(), "the message box is left alone");
+    }
+
+    #[test]
+    fn two_open_chats_with_question_cards_each_keep_their_own_answer() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        let questions = serde_json::json!({"questions": [{"question": "Which?", "header": "Pick", "options": [{"label": "A"}, {"label": "B"}]}]});
+        for id in ["a", "b"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "default".into() });
+            store.apply(id, AgentEvent::Permission(Some(Permission { request_id: format!("q{id}"), tool: "AskUserQuestion".into(), description: String::new(), input: questions.clone(), tool_use: String::new(), suggestions: Default::default() })));
+            shell.open_aimed(&mut ui, id.into());
+            shell.panels.last_mut().unwrap().pinned = true;
+        }
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let press = |ui: &mut Ui, shell: &mut Shell, store: &Store, key: &str| {
+            let r = ui.access.iter().find(|n| n.key == key).map(|n| n.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            let action = frame_with(ui, shell, Vec::new(), store, true);
+            (ui.input.cursor, ui.input.pressed) = (None, false);
+            (0..3).for_each(|_| drop(frame_with(ui, shell, Vec::new(), store, true)));
+            action
+        };
+        press(&mut ui, &mut shell, &store, "option:1");
+        let sent = press(&mut ui, &mut shell, &store, "question:submit");
+        assert!(matches!(&sent, Some(Action::Respond(id, r)) if id == "b" && r["updatedInput"]["answers"]["Which?"] == "B"), "the top chat answers");
+        shell.open_aimed(&mut ui, "a".into());
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        press(&mut ui, &mut shell, &store, "option:0");
+        let sent = press(&mut ui, &mut shell, &store, "question:submit");
+        assert!(matches!(&sent, Some(Action::Respond(id, r)) if id == "a" && r["updatedInput"]["answers"]["Which?"] == "A"), "the other chat answers too");
     }
 
     #[test]
