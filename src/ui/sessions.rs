@@ -330,6 +330,10 @@ impl Sessions {
         if self.show_archived { Vec::new() } else { config.archived.clone() }
     }
 
+    pub fn list<'a>(&self, store: &'a Store, config: &Config) -> Vec<&'a Agent> {
+        shelved(listed(store, "", self.sort, SystemTime::now()), &config.starred, &self.hidden(config))
+    }
+
     pub fn escape(&mut self, ui: &mut Ui) {
         if self.renaming.take().is_some() || self.messaging.take().is_some() {
         } else if !self.picked.is_empty() {

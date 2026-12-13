@@ -216,6 +216,9 @@ fn subheading(i: usize, fade_row: usize, colors: usize, launch: usize, providers
     }
 }
 
+const PALETTE_SESSIONS: usize = 8;
+const PALETTE_HITS: usize = 50;
+const PALETTE_RECENT: usize = 5;
 const SETTINGS_GROW: f32 = 200.0;
 const CARD_SIZE: [f32; 2] = [576.0, 300.0];
 const PR_SWITCHES: [(&str, &str); 3] = [("Auto-fix CI", "auto_fix"), ("Auto-merge when green", "auto_merge"), ("Auto-send review comments", "auto_comments")];
@@ -286,6 +289,70 @@ struct Picker {
     seen: bool,
     closing: bool,
     t: f32,
+}
+
+struct SettingRows {
+    fade_row: usize,
+    step_row: usize,
+    shell_row: usize,
+    editor_row: usize,
+    rate_row: usize,
+    quiet_row: usize,
+    colors: usize,
+    color_rows: Vec<(String, String)>,
+    launch: usize,
+    dirs: usize,
+    limits: usize,
+    items: usize,
+    known: usize,
+    logins: Vec<usize>,
+    accounts_end: usize,
+    rings_row: usize,
+    models_at: usize,
+    model_rows: Vec<(String, String, bool)>,
+    sections: [Vec<usize>; 5],
+}
+
+#[derive(Clone)]
+enum Run {
+    More(usize),
+    Card(usize),
+    Key(&'static str),
+    Setting(usize, String),
+    Chat(String),
+}
+
+#[derive(Clone)]
+struct Command {
+    text: String,
+    key: String,
+    id: String,
+    run: Option<Run>,
+    off: bool,
+}
+
+fn rank(name: &str, about: &str, q: &str) -> Option<u8> {
+    let (name, q) = (name.to_lowercase(), q.trim().to_lowercase());
+    let starts: Vec<usize> = name.char_indices().filter(|&(i, _)| !name[..i].ends_with(char::is_alphanumeric)).map(|(i, _)| i).collect();
+    if name.starts_with(&q) {
+        return Some(0);
+    }
+    if starts.iter().any(|&i| name[i..].starts_with(&q)) {
+        return Some(1);
+    }
+    let mut rest = q.chars().filter(|c| !c.is_whitespace()).peekable();
+    let mut leads = true;
+    for (i, c) in name.char_indices() {
+        if rest.next_if_eq(&c).is_some() {
+            leads &= starts.contains(&i);
+        }
+    }
+    match (rest.peek().is_none(), leads) {
+        (true, true) => Some(2),
+        _ if name.contains(&q) => Some(3),
+        (true, false) => Some(4),
+        _ => about.to_lowercase().contains(&q).then_some(5),
+    }
 }
 
 fn to_hsv(rgb: u32) -> [f32; 3] {
@@ -413,6 +480,10 @@ pub struct Shell {
     more: Option<Menu>,
     /// The bar's bolt menu: fast mode and persistent mode for new agents.
     speed: Option<Menu>,
+    palette: Option<Menu>,
+    palette_input: usize,
+    palette_recent: Vec<String>,
+    pub replay: Option<String>,
     /// The list of older sessions to import, under the More button, with what the search found so far.
     import: Option<crate::agents::import::Found>,
     importing: (Vec<crate::agents::import::Old>, usize, bool),
@@ -894,6 +965,14 @@ fn attach(text: &str, images: &[PathBuf], folder: &Path) -> String {
     format!("{text} {paths}").trim().to_string()
 }
 
+fn update_offer() -> Option<(String, bool)> {
+    match crate::update::state() {
+        crate::update::State::Found { version, .. } | crate::update::State::Ready(version) => Some((version, false)),
+        crate::update::State::Downloading(version) => Some((version, true)),
+        _ => None,
+    }
+}
+
 fn strayed(ui: &Ui, menu: &Menu, anchor: Rect) -> bool {
     ui.input.pressed && !ui.input.cursor.is_some_and(|p| menu.rect.contains(p) || anchor.contains(p))
 }
@@ -1319,6 +1398,10 @@ impl Shell {
             card_menu: None,
             more: None,
             speed: None,
+            palette: None,
+            palette_input: ui.new_input(),
+            palette_recent: Vec::new(),
+            replay: None,
             import: None,
             importing: (Vec::new(), 0, false),
             roots: Vec::new(),
@@ -1418,7 +1501,7 @@ impl Shell {
 
     pub fn wants_keys(&self) -> bool {
         self.open || self.usage_open || self.sessions.searching() || self.focus.is_some() || self.pick.as_ref().is_some_and(|p| !p.2.closing)
-            || [self.more.as_ref(), self.speed.as_ref()].into_iter().flatten().any(|m| !m.closing)
+            || [self.more.as_ref(), self.speed.as_ref(), self.palette.as_ref()].into_iter().flatten().any(|m| !m.closing)
     }
 
     pub fn lists_sessions(&self) -> bool {
@@ -2180,7 +2263,7 @@ impl Shell {
         None
     }
 
-    pub fn build(&mut self, ui: &mut Ui, v: View) -> Option<Action> {
+    pub fn build(&mut self, ui: &mut Ui, mut v: View) -> Option<Action> {
         let mut action = None;
         if let Some((id, allow, t)) = self.pressed.take() {
             let t = t + ui.dt / PRESS_SECONDS;
@@ -2271,6 +2354,11 @@ impl Shell {
                 _ => {}
             }
         }
+        let terminal = self.panels.last().is_some_and(|p| self.open && !p.closing && p.aim.is_some() && p.expanded && p.tab == TERMINAL_TAB);
+        if !terminal && self.palette.as_ref().is_none_or(|m| m.closing) && shortcut(ui, self.config.key("palette")) {
+            self.open_palette(ui);
+        }
+        let held = self.palette.as_ref().is_some_and(|m| !m.closing).then(|| (std::mem::take(&mut ui.input.keys), ui.input.cursor.take(), std::mem::take(&mut ui.input.pressed), std::mem::take(&mut ui.input.scroll)));
         let focus = if self.open { self.panels.last().and_then(|p| p.aim.as_deref()) } else { v.hover.map(|h| h.0) }.and_then(|id| v.store.get(id));
         let target = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
         let target = target.filter(|a| a.parent.is_none() && (v.live)(&a.id));
@@ -2624,7 +2712,7 @@ impl Shell {
             ui.text(text, Vec2::new(at.x, at.y), size, DIM, Font::Text, None);
             ui.describe("empty-hint", Role::Label, text, at);
         }
-        self.labels = if self.zoom.is_some() { Vec::new() } else { inspect::labels(ui, v.tips, v.folders) };
+        self.labels = if self.zoom.is_some() { Vec::new() } else { inspect::labels(ui, std::mem::take(&mut v.tips), std::mem::take(&mut v.folders)) };
         if let Some((r, text, at, open)) = self.usage_card.take() {
             ui.panel(r, ui.px(9.0), open);
             ui.occlude(r);
@@ -2632,6 +2720,10 @@ impl Shell {
             ui.columns(&text, Some(at), ui.px(13.0), Some(r));
             ui.alpha = alpha;
         }
+        if let Some((keys, cursor, pressed, scroll)) = held {
+            (ui.input.keys, ui.input.cursor, ui.input.pressed, ui.input.scroll) = (keys, cursor, pressed, scroll);
+        }
+        action = self.palette(ui, &v, target, tasks).or(action);
         ui.hints();
         if self.config.cursor_trail {
             ui.stardust();
@@ -4108,6 +4200,25 @@ impl Shell {
     fn card_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
         let (id, anchor, mut menu) = self.card_menu.take()?;
         let a = v.store.get(&id)?;
+        let items = self.card_items(v, a);
+        let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
+        let mut action = None;
+        match ui.menu(&mut menu, anchor, false, ui.px(160.0), &labels) {
+            Some(i) => {
+                menu.closing = true;
+                action = self.card_run(ui, a, anchor, &items, i);
+            }
+            None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, anchor)) => menu.closing = true,
+            None => {}
+        }
+        if !menu.done() {
+            self.card_menu = Some((id, anchor, menu));
+        }
+        action
+    }
+
+    fn card_items(&mut self, v: &View, a: &Agent) -> Vec<(String, &'static str)> {
+        let id = a.id.clone();
         let place = crate::config::folder_name(&a.folder).unwrap_or("this folder".into());
         let mut items: Vec<(String, &str)> = Vec::new();
         if let Some(url) = &a.cloud {
@@ -4170,46 +4281,40 @@ impl Shell {
             items.push((format!("{VIEW} Review\tSend /review so the agent reviews the changes · {}", self.config.key("review")), "review"));
             items.push((format!("{SHIELD} Security review\tSend /security-review to check the pending changes for security issues · {}", self.config.key("security")), "security"));
         }
-        let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
+        items
+    }
+
+    fn card_run(&mut self, ui: &mut Ui, a: &Agent, anchor: Rect, items: &[(String, &'static str)], i: usize) -> Option<Action> {
+        let id = a.id.clone();
         let mut action = None;
-        match ui.menu(&mut menu, anchor, false, ui.px(160.0), &labels) {
-            Some(i) => {
-                menu.closing = true;
-                match items[i].1 {
-                    "git" => {
-                        self.git_menu = Some((id.clone(), anchor, Menu { right: true, ..Menu::default() }));
-                        ui.input.pressed = false;
-                    }
-                    "ci" => action = Some(Action::Send(id.clone(), FIX_CI.into())),
-                    "teleport" => action = Some(Action::Teleport(id.clone())),
-                    "handoff" => action = self.hand_off(a),
-                    "open" => ui.link = a.cloud.clone(),
-                    "terminal" => {
-                        if let Some(p) = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(id.as_str())) {
-                            (p.expanded, p.tab, p.scroll) = (true, TERMINAL_TAB, Scroll::default());
-                        }
-                    }
-                    "claude" => self.claude_for = Some(a.folder.clone()),
-                    "remote" => action = Some(Action::Remote(id.clone())),
-                    "chrome" => action = Some(Action::Chrome(id.clone())),
-                    "add-dir" => action = Some(Action::Slash(Some(id.clone()), "add-dir".into(), String::new())),
-                    "dir" => {
-                        let gone = i - items.iter().position(|x| x.1 == "dir").unwrap_or(i);
-                        action = Some(Action::Dirs(id.clone(), a.dirs.iter().enumerate().filter(|d| d.0 != gone).map(|d| d.1.clone()).collect()));
-                    }
-                    "link" => {
-                        Ui::copy(a.remote.clone().unwrap_or_default());
-                        (self.notice_ok, self.notice) = (true, Some("Copied the remote control link".into()));
-                    }
-                    w @ ("auto_fix" | "auto_merge" | "auto_comments" | "comments" | "review" | "security") => action = self.pr_do(a, w),
-                    _ => action = Some(Action::Export(id.clone(), a.title.clone())),
+        match items[i].1 {
+            "git" => {
+                self.git_menu = Some((id.clone(), anchor, Menu { right: true, ..Menu::default() }));
+                ui.input.pressed = false;
+            }
+            "ci" => action = Some(Action::Send(id.clone(), FIX_CI.into())),
+            "teleport" => action = Some(Action::Teleport(id.clone())),
+            "handoff" => action = self.hand_off(a),
+            "open" => ui.link = a.cloud.clone(),
+            "terminal" => {
+                if let Some(p) = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(id.as_str())) {
+                    (p.expanded, p.tab, p.scroll) = (true, TERMINAL_TAB, Scroll::default());
                 }
             }
-            None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, anchor)) => menu.closing = true,
-            None => {}
-        }
-        if !menu.done() {
-            self.card_menu = Some((id, anchor, menu));
+            "claude" => self.claude_for = Some(a.folder.clone()),
+            "remote" => action = Some(Action::Remote(id.clone())),
+            "chrome" => action = Some(Action::Chrome(id.clone())),
+            "add-dir" => action = Some(Action::Slash(Some(id.clone()), "add-dir".into(), String::new())),
+            "dir" => {
+                let gone = i - items.iter().position(|x| x.1 == "dir").unwrap_or(i);
+                action = Some(Action::Dirs(id.clone(), a.dirs.iter().enumerate().filter(|d| d.0 != gone).map(|d| d.1.clone()).collect()));
+            }
+            "link" => {
+                Ui::copy(a.remote.clone().unwrap_or_default());
+                (self.notice_ok, self.notice) = (true, Some("Copied the remote control link".into()));
+            }
+            w @ ("auto_fix" | "auto_merge" | "auto_comments" | "comments" | "review" | "security") => action = self.pr_do(a, w),
+            _ => action = Some(Action::Export(id.clone(), a.title.clone())),
         }
         action
     }
@@ -4562,6 +4667,242 @@ impl Shell {
         action
     }
 
+    fn more_items(&self, tasks: usize) -> Vec<(String, &'static str)> {
+        let running = match tasks {
+            0 => "None running".to_string(),
+            n => format!("{n} running"),
+        };
+        let cli = crate::setup::lock(&self.setup).hint();
+        let timed = match self.config.schedules.len() {
+            0 => "None scheduled".to_string(),
+            n => format!("{n} scheduled"),
+        };
+        let d = crate::dispatch::lock(&self.dispatch).clone();
+        let place = |f: Option<&Path>| f.and_then(crate::config::folder_name).unwrap_or("the bar's folder".into());
+        let dispatch = match d.state() {
+            "off" => format!("Start new agents in {} from the Claude app or claude.ai/code while Nova runs; they show up here", place(self.config.folder.as_deref())),
+            "on" => {
+                let running = if d.running > 0 { format!(", {} running", d.running) } else { String::new() };
+                format!("Agents you start from the Claude app or {} run in {} and show up here{running}. Turn it off", d.url.as_deref().unwrap_or("claude.ai/code"), place(d.folder.as_deref()))
+            }
+            "failed" => format!("{}. Nova tries again by itself; turn it off to stop", d.failed.as_deref().unwrap_or_default().trim_end_matches('.')),
+            _ => format!("Connecting to claude.ai for {}", place(d.folder.as_deref())),
+        };
+        let check = match &update_offer() {
+            Some((v, false)) if crate::update::ready() => format!("{EXPORT} Install Nova v{v}\tCloses Nova to install the update, then opens it again"),
+            Some((v, false)) => format!("{EXPORT} Install Nova v{v}\tDownloads the update, then closes Nova to install it"),
+            Some((v, true)) => format!("{EXPORT} Downloading Nova v{v}…\tNova closes to install the update when the download ends"),
+            None if crate::update::busy() => format!("{REFRESH} Checking for updates…\tLooking on GitHub for a newer Nova"),
+            None => format!("{REFRESH} Check for updates\tLooks on GitHub for a newer Nova; you have v{}", env!("CARGO_PKG_VERSION")),
+        };
+        vec![
+            (format!("{CODE} Claude Code settings\tPermissions, environment variables, hooks, plugins and subagents in Claude Code's settings.json"), "claude"),
+            (format!("{PLUG} Connectors\tMCP servers and claude.ai connectors: add them, sign in and choose their tools"), "connectors"),
+            (format!("{} Skills and plugins\tSkills, plugins, marketplaces and hooks: create, install, update and remove them", skills::PUZZLE), "skills"),
+            (format!("{} Memory\tThe CLAUDE.md files and auto memory Claude reads at the start of every chat", memory_card::NOTES), "memory"),
+            (format!("{EXPORT} Setup\tInstall, update and sign in to the Claude CLI · {cli}"), "setup"),
+            (super::RULE.to_string(), ""),
+            (format!("{ACTIVITY} Background tasks\tThe shells and agents your chats left running, with their output · {running} · {}", self.config.key("tasks")), "tasks"),
+            (format!("{CLOCK} Scheduled prompts\tPrompts that start a new agent on a timer; add one with /schedule · {timed}"), "schedules"),
+            (format!("{CLOUD} Cloud session\tSend a prompt to a new session on claude.ai/code that runs in Anthropic's cloud; teleport it here later · {}", self.config.key("cloud")), "cloud"),
+            (format!("{PHONE} Dispatch from phone: {}\t{dispatch} · {}", d.state(), self.config.key("dispatch")), "dispatch"),
+            (format!("{} Projects\tFolders with their own instructions, pinned files, memory, defaults and past chats", projects::PROJECTS), "projects"),
+            (format!("{EXPORT} Import previous sessions\tPick older sessions of every provider you have on to bring back into Nova, to read or continue them"), "import"),
+            (format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"), "history"),
+            (super::RULE.to_string(), ""),
+            (format!("{} Release notes\tWhat changed in each version of Nova and of Claude Code", help::NOTES), "notes"),
+            (check, "update"),
+            (format!("{FEEDBACK} Send feedback\tOpens a new Nova issue on GitHub in your browser, with your Nova, OS and CLI versions filled in"), "feedback"),
+        ]
+    }
+
+    fn more_run(&mut self, ui: &mut Ui, picked: usize, target: Option<&Agent>) -> Option<Action> {
+        let folder = target.map(|a| a.folder.clone()).or(self.config.folder.clone());
+        match (picked, self.panels.last_mut().filter(|p| p.claude && self.open)) {
+            (0, Some(p)) => (p.closing, self.open) = (true, false),
+            (0, None) => self.open_claude(ui, folder, false),
+            (1, _) => self.toggle_connectors(ui, folder),
+            (2, _) => self.toggle_skills(ui, folder),
+            (3, _) => self.toggle_memory(ui, folder, target.is_some()),
+            (4, _) => self.toggle_setup(ui),
+            (6, _) => self.toggle_tasks(ui),
+            (7, _) => self.toggle_schedules(ui),
+            (8, _) => self.cloud_prompt(ui),
+            (9, _) => self.toggle_dispatch(),
+            (10, _) => self.toggle_projects(ui),
+            (11, _) => self.importing.2 = true,
+            (12, _) => self.toggle_history(ui),
+            (14, _) => self.toggle_notes(ui),
+            (15, _) => return Some(Action::Tray(TrayEvent::Update)),
+            _ => self.feedback(ui, ""),
+        }
+        None
+    }
+
+    fn open_palette(&mut self, ui: &mut Ui) {
+        ui.set_input(self.palette_input, "");
+        self.more.iter_mut().chain(&mut self.speed).for_each(|m| m.closing = true);
+        if let Some(p) = &mut self.pick {
+            p.2.closing = true;
+        }
+        self.card_menus().into_iter().for_each(|m| m.1.closing = true);
+        (self.focus, self.usage_open) = (None, false);
+        self.palette = Some(Menu { rows: 12, ..Menu::default() });
+    }
+
+    fn open_setting(&mut self, ui: &mut Ui, row: usize, name: &str) {
+        self.focus_on(ui, "", Panel { settings: true, ..Panel::default() });
+        ui.set_input(self.search_input, name);
+        self.row = Some(row);
+    }
+
+    fn commands(&mut self, ui: &Ui, v: &View, tasks: usize, card: &[(String, &'static str)], chat: bool, query: &str) -> Vec<Command> {
+        let more = self.more_items(tasks);
+        let taken: Vec<&str> = more.iter().chain(card).map(|m| m.1).collect();
+        let hotkey = |id: &str| HOTKEYS.iter().find(|h| h.0 == id).map_or(String::new(), |h| self.config.key(h.0).to_string());
+        let trim = |text: &str, key: &str| text.strip_suffix(&format!(" · {key}")).filter(|_| !key.is_empty()).unwrap_or(text).to_string();
+        let mut all: Vec<(&str, Command)> = Vec::new();
+        for (k, (text, id)) in card.iter().enumerate() {
+            let key = hotkey(id);
+            all.push(("This chat", Command { text: trim(text, &key), id: format!("card:{id}"), key, run: Some(Run::Card(k)), off: false }));
+        }
+        for (k, (text, id)) in more.iter().enumerate().filter(|m| !m.1.1.is_empty()) {
+            let key = hotkey(id);
+            all.push(("More", Command { text: trim(text, &key), id: format!("more:{id}"), key, run: Some(Run::More(k)), off: false }));
+        }
+        for a in self.sessions.list(v.store, &self.config) {
+            let title = if a.title.is_empty() { "Untitled agent" } else { a.title.as_str() };
+            let text = format!("{} {title}\t{} · {}", inspect::status_icon(a.status), crate::config::folder_name(&a.folder).unwrap_or_default(), a.status.label());
+            all.push(("Sessions", Command { text, key: String::new(), id: format!("chat:{}", a.id), run: Some(Run::Chat(a.id.clone())), off: false }));
+        }
+        let asking = v.store.agents.iter().any(|a| a.pending_permission.is_some());
+        let mut group = "";
+        for (i, &(id, name, _)) in HOTKEYS.iter().enumerate() {
+            group = subheading(i, 0, 0, 0, [usize::MAX; 3]).unwrap_or(group);
+            if matches!(id, "show" | "palette") || taken.contains(&id) {
+                continue;
+            }
+            let key = self.config.key(id).to_string();
+            let answer = matches!(id, "allow" | "deny");
+            let needs_chat = matches!(group, "Chat" | "Chat card" | "Message box") && !answer && id != "chrome";
+            let off = key.is_empty() || (needs_chat && !chat) || (answer && !asking) || (id == "folder" && chat);
+            all.push((group, Command { text: format!("{CHEVRON_RIGHT} {name}"), key, id: format!("key:{id}"), run: Some(Run::Key(id)), off }));
+        }
+        let s = self.setting_rows(ui);
+        for (t, rows) in s.sections.iter().enumerate() {
+            for &i in rows.iter().filter(|&&i| i >= HOTKEYS.len()) {
+                let words = self.setting_words(i, [s.colors, s.launch, s.items], &s.color_rows, &s.logins, &s.model_rows);
+                let name = words.split('\t').next().unwrap_or_default().to_string();
+                if !name.is_empty() {
+                    all.push(("Settings", Command { text: format!("{GEAR} {name}\t{}", SETTINGS_TABS[t]), key: String::new(), id: format!("set:{i}"), run: Some(Run::Setting(i, name)), off: false }));
+                }
+            }
+        }
+        let heading = |name: &str| Command { text: format!("{}{name}", super::HEAD), key: String::new(), id: String::new(), run: None, off: false };
+        let mut out = Vec::new();
+        if query.trim().is_empty() {
+            let recent: Vec<Command> = self.palette_recent.iter().filter_map(|r| all.iter().find(|c| c.1.id == *r)).map(|c| c.1.clone()).collect();
+            if !recent.is_empty() {
+                out.push(heading("Recent"));
+                out.extend(recent);
+            }
+            let (mut last, mut sessions) = ("", 0);
+            for (group, c) in all {
+                sessions += usize::from(group == "Sessions");
+                if sessions > PALETTE_SESSIONS && group == "Sessions" {
+                    continue;
+                }
+                if group != last {
+                    out.push(heading(group));
+                    last = group;
+                }
+                out.push(c);
+            }
+            return out;
+        }
+        let mut hits: Vec<(u8, bool, Command)> = all
+            .into_iter()
+            .filter_map(|(_, c)| {
+                let (name, about) = c.text.split_once('\t').unwrap_or((c.text.as_str(), ""));
+                let hit = rank(name.trim_start_matches(|ch: char| ('\u{E000}'..='\u{F8FF}').contains(&ch)).trim_start(), about, query)?;
+                Some((hit, c.off, c))
+            })
+            .collect();
+        hits.sort_by_key(|h| (h.0, h.1));
+        out.extend(hits.into_iter().take(PALETTE_HITS).map(|h| h.2));
+        if out.is_empty() {
+            out.push(Command { text: "No matches".into(), key: String::new(), id: String::new(), run: None, off: true });
+        }
+        out
+    }
+
+    fn palette(&mut self, ui: &mut Ui, v: &View, target: Option<&Agent>, tasks: usize) -> Option<Action> {
+        let mut menu = self.palette.take()?;
+        let live = !menu.closing;
+        let e = bezier(EASE, ui.transition("palette", live, if live { BASE } else { FAST }));
+        let (size, w) = (ui.px(14.0), (ui.size.x - ui.px(12.0)).min(ui.px(560.0)));
+        let field = Rect::new(((ui.size.x - w) * 0.5).round(), (ui.px(super::CAPTION + 40.0) - (1.0 - e) * ui.px(8.0)).round(), w, ui.px(40.0));
+        let chat = self.panels.last().filter(|p| self.open && !p.closing && !p.card()).and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
+        let card = match chat {
+            Some(a) => self.card_items(v, a),
+            None => Vec::new(),
+        };
+        let query = ui.inputs[self.palette_input].text();
+        let list = self.commands(ui, v, tasks, &card, chat.is_some(), &query);
+        menu.locked = list.iter().enumerate().filter(|c| c.1.off).map(|c| c.0).collect();
+        menu.keys = list.iter().map(|c| c.key.clone()).collect();
+        if live && (ui.key(NamedKey::Escape) || shortcut(ui, self.config.key("palette"))) {
+            menu.closing = true;
+        }
+        let items: Vec<String> = list.iter().map(|c| c.text.clone()).collect();
+        let picked = ui.menu(&mut menu, field, false, w, &items);
+        let alpha = ui.alpha;
+        ui.alpha *= e;
+        ui.panel(field, ui.px(11.0), e);
+        ui.occlude(field);
+        let pad = ui.px(14.0);
+        let icon_w = ui.measure(FIND, size, Font::Icon) + ui.px(10.0);
+        ui.text_in(FIND, Rect { x: field.x + pad, ..field }, size, DIM, Font::Icon, Some(field));
+        let line = (size * LINE).round();
+        let text = Rect::new(field.x + pad + icon_w, field.y + ((field.h - line) * 0.5).round(), field.w - pad * 2.0 - icon_w, line);
+        if live && !menu.closing {
+            ui.input.keys.retain(|k| !matches!(k, Key::Named(NamedKey::Enter | NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown)));
+            ui.input_field(self.palette_input, text, size);
+        } else {
+            ui.input_text(self.palette_input, text);
+        }
+        if ui.inputs[self.palette_input].text().is_empty() {
+            ui.text_in("Search actions, settings, sessions and hotkeys", Rect { x: text.x + ui.caret_room(), ..text }, size, DIM, Font::Text, Some(field));
+        }
+        let node = ui.access.len();
+        ui.describe("palette-search", Role::SearchInput, "Command palette: search actions, settings, sessions and hotkeys", field);
+        ui.access[node].value = Some(query.clone());
+        ui.alpha = alpha;
+        if ui.inputs[self.palette_input].text() != query {
+            menu.to_top();
+        }
+        if live && strayed(ui, &menu, field) {
+            menu.closing = true;
+        }
+        let run = picked.and_then(|i| list.into_iter().nth(i)).and_then(|c| Some((c.run?, c.id)));
+        menu.closing |= run.is_some();
+        if !menu.done() {
+            self.palette = Some(menu);
+        }
+        let (run, id) = run?;
+        self.palette_recent.retain(|r| *r != id);
+        self.palette_recent.insert(0, id);
+        self.palette_recent.truncate(PALETTE_RECENT);
+        match run {
+            Run::More(k) => return self.more_run(ui, k, target),
+            Run::Card(k) => return chat.and_then(|a| self.card_run(ui, a, field, &card, k)),
+            Run::Key(id) => self.replay = Some(self.config.key(id).to_string()),
+            Run::Setting(i, name) => self.open_setting(ui, i, &name),
+            Run::Chat(id) => self.open_aimed(ui, id),
+        }
+        None
+    }
+
     fn bar_keys(&mut self, ui: &mut Ui, stops: &[Rect; BAR_STOPS.len()], target: Option<&Agent>) -> Option<usize> {
         let last = stops.iter().rposition(|r| r.w > 0.0).unwrap_or(0);
         let f = self.focus.filter(|_| self.pick.as_ref().is_none_or(|p| p.2.closing) && self.more.as_ref().is_none_or(|m| m.closing) && self.speed.as_ref().is_none_or(|m| m.closing))?;
@@ -4653,11 +4994,7 @@ impl Shell {
         let segments = [(Pick::Folder, folder.unwrap_or("none".into()), 0), current(Pick::Model), current(Pick::Effort), current(Pick::Mode)];
         let icon = ui.measure(FOLDER_ICON, size, Font::Icon) + ui.px(7.0);
         let gear_w = ui.measure(GEAR, size, Font::Icon) + pad * 2.0;
-        let update = match crate::update::state() {
-            crate::update::State::Found { version, .. } | crate::update::State::Ready(version) => Some((version, false)),
-            crate::update::State::Downloading(version) => Some((version, true)),
-            _ => None,
-        };
+        let update = update_offer();
         let marks: Vec<f32> = drawn.iter().map(|s| if sets.len() > 1 && s.0 != "claude" && self.config.usage_letters { ui.px(9.0) } else { 0.0 }).collect();
         let extras = (3 + drawn.len() + update.is_some() as usize + signed_out as usize) as f32 * (gear_w + gap) + marks.iter().sum::<f32>();
         let texts: Vec<f32> = segments.iter().map(|s| ui.measure(&s.1, size, Font::Label)).collect();
@@ -4950,74 +5287,11 @@ impl Shell {
         }
         if let Some(mut menu) = self.more.take() {
             menu.badge = (tasks > 0).then_some((6, rolled));
-            let running = match tasks {
-                0 => "None running".to_string(),
-                n => format!("{n} running"),
-            };
-            let cli = crate::setup::lock(&self.setup).hint();
-            let timed = match self.config.schedules.len() {
-                0 => "None scheduled".to_string(),
-                n => format!("{n} scheduled"),
-            };
-            let d = crate::dispatch::lock(&self.dispatch).clone();
-            let place = |f: Option<&Path>| f.and_then(crate::config::folder_name).unwrap_or("the bar's folder".into());
-            let dispatch = match d.state() {
-                "off" => format!("Start new agents in {} from the Claude app or claude.ai/code while Nova runs; they show up here", place(self.config.folder.as_deref())),
-                "on" => {
-                    let running = if d.running > 0 { format!(", {} running", d.running) } else { String::new() };
-                    format!("Agents you start from the Claude app or {} run in {} and show up here{running}. Turn it off", d.url.as_deref().unwrap_or("claude.ai/code"), place(d.folder.as_deref()))
-                }
-                "failed" => format!("{}. Nova tries again by itself; turn it off to stop", d.failed.as_deref().unwrap_or_default().trim_end_matches('.')),
-                _ => format!("Connecting to claude.ai for {}", place(d.folder.as_deref())),
-            };
-            let check = match &update {
-                Some((v, false)) if crate::update::ready() => format!("{EXPORT} Install Nova v{v}\tCloses Nova to install the update, then opens it again"),
-                Some((v, false)) => format!("{EXPORT} Install Nova v{v}\tDownloads the update, then closes Nova to install it"),
-                Some((v, true)) => format!("{EXPORT} Downloading Nova v{v}…\tNova closes to install the update when the download ends"),
-                None if crate::update::busy() => format!("{REFRESH} Checking for updates…\tLooking on GitHub for a newer Nova"),
-                None => format!("{REFRESH} Check for updates\tLooks on GitHub for a newer Nova; you have v{}", env!("CARGO_PKG_VERSION")),
-            };
-            let items = [
-                format!("{CODE} Claude Code settings\tPermissions, environment variables, hooks, plugins and subagents in Claude Code's settings.json"),
-                format!("{PLUG} Connectors\tMCP servers and claude.ai connectors: add them, sign in and choose their tools"),
-                format!("{} Skills and plugins\tSkills, plugins, marketplaces and hooks: create, install, update and remove them", skills::PUZZLE),
-                format!("{} Memory\tThe CLAUDE.md files and auto memory Claude reads at the start of every chat", memory_card::NOTES),
-                format!("{EXPORT} Setup\tInstall, update and sign in to the Claude CLI · {cli}"),
-                super::RULE.to_string(),
-                format!("{ACTIVITY} Background tasks\tThe shells and agents your chats left running, with their output · {running} · {}", self.config.key("tasks")),
-                format!("{CLOCK} Scheduled prompts\tPrompts that start a new agent on a timer; add one with /schedule · {timed}"),
-                format!("{CLOUD} Cloud session\tSend a prompt to a new session on claude.ai/code that runs in Anthropic's cloud; teleport it here later · {}", self.config.key("cloud")),
-                format!("{PHONE} Dispatch from phone: {}\t{dispatch} · {}", d.state(), self.config.key("dispatch")),
-                format!("{} Projects\tFolders with their own instructions, pinned files, memory, defaults and past chats", projects::PROJECTS),
-                format!("{EXPORT} Import previous sessions\tPick older sessions of every provider you have on to bring back into Nova, to read or continue them"),
-                format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"),
-                super::RULE.to_string(),
-                format!("{} Release notes\tWhat changed in each version of Nova and of Claude Code", help::NOTES),
-                check,
-                format!("{FEEDBACK} Send feedback\tOpens a new Nova issue on GitHub in your browser, with your Nova, OS and CLI versions filled in"),
-            ];
+            let items: Vec<String> = self.more_items(tasks).into_iter().map(|i| i.0).collect();
             match ui.menu(&mut menu, at, true, ui.px(160.0), &items) {
                 Some(picked) => {
                     menu.closing = true;
-                    let folder = target.map(|a| a.folder.clone()).or(self.config.folder.clone());
-                    match (picked, self.panels.last_mut().filter(|p| p.claude && self.open)) {
-                        (0, Some(p)) => (p.closing, self.open) = (true, false),
-                        (0, None) => self.open_claude(ui, folder, false),
-                        (1, _) => self.toggle_connectors(ui, folder),
-                        (2, _) => self.toggle_skills(ui, folder),
-                        (3, _) => self.toggle_memory(ui, folder, target.is_some()),
-                        (4, _) => self.toggle_setup(ui),
-                        (6, _) => self.toggle_tasks(ui),
-                        (7, _) => self.toggle_schedules(ui),
-                        (8, _) => self.cloud_prompt(ui),
-                        (9, _) => self.toggle_dispatch(),
-                        (10, _) => self.toggle_projects(ui),
-                        (11, _) => self.importing.2 = true,
-                        (12, _) => self.toggle_history(ui),
-                        (14, _) => self.toggle_notes(ui),
-                        (15, _) => action = Some(Action::Tray(TrayEvent::Update)),
-                        _ => self.feedback(ui, ""),
-                    }
+                    action = self.more_run(ui, picked, target).or(action);
                 }
                 None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, at)) => menu.closing = true,
                 None => {}
@@ -6195,8 +6469,7 @@ impl Shell {
         (self.notice_ok, self.notice, self.accounts.0) = (true, Some(format!("New agents use {shown}")), true);
     }
 
-    fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, field: Rect, focused: bool) -> Option<Action> {
-        let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
+    fn setting_rows(&mut self, ui: &Ui) -> SettingRows {
         let fade_row = HOTKEYS.len() + 1 + TOGGLES.len();
         let step_row = fade_row + 2;
         let shell_row = step_row + 1;
@@ -6204,8 +6477,6 @@ impl Shell {
         let rate_row = HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == TrayEvent::FrameRate).unwrap_or(0);
         let quiet_row = HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == TrayEvent::QuietHours).unwrap_or(0);
         let colors = editor_row + 1;
-        let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
-        let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
         let color_rows = self.color_rows();
         let launch = colors + color_rows.len();
         let dirs = self.config.add_dirs.len();
@@ -6218,6 +6489,18 @@ impl Shell {
         let accounts_end = items + known + ACCOUNT_ADDS.len() + logins.len() + 1;
         let rings_row = accounts_end + PROVIDERS.len();
         let (models_at, model_rows) = (rings_row + 1, self.config.model_rows());
+        let bar_rows = [TrayEvent::UsageNumbers, TrayEvent::UsageLetters].map(|e| HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == e).unwrap_or(0));
+        let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i)).collect();
+        let providers = (accounts_end..models_at).chain(bar_rows).chain(models_at..models_at + model_rows.len()).collect();
+        let sections = [general, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers];
+        SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, quiet_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, models_at, model_rows, sections }
+    }
+
+    fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, field: Rect, focused: bool) -> Option<Action> {
+        let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
+        let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
+        let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
+        let SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, quiet_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, models_at, model_rows, sections } = self.setting_rows(ui);
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -6279,12 +6562,8 @@ impl Shell {
         }
         ui.alpha = alpha;
         let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
-        let bar_rows = [TrayEvent::UsageNumbers, TrayEvent::UsageLetters].map(|e| HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == e).unwrap_or(0));
-        let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i)).collect();
-        let providers = (accounts_end..models_at).chain(bar_rows).chain(models_at..models_at + model_rows.len()).collect();
-        let sections: [Vec<usize>; 5] = [general, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers];
         let rows: Vec<usize> = match searching {
-            true => sections.iter().flatten().copied().filter(|&i| self.setting_words(i, [colors, launch, items], &color_rows, &logins, &model_rows).to_lowercase().contains(&q)).collect(),
+            true => sections.iter().flatten().copied().filter(|&i| self.setting_words(i, [colors, launch, items], &color_rows, &logins, &model_rows).replace('\t', " ").to_lowercase().contains(&q)).collect(),
             false => sections[self.settings_tab].clone(),
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
@@ -7059,33 +7338,33 @@ impl Shell {
         let known = self.accounts.1.len();
         let adds = known + ACCOUNT_ADDS.len();
         match HOTKEYS.get(i) {
-            Some(h) => format!("{} {}", h.1, self.config.key(h.0)),
+            Some(h) => format!("{}\t{}", h.1, self.config.key(h.0)),
             None if i == HOTKEYS.len() => "Restore default hotkeys".into(),
-            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::FrameRate => format!("{} {}", RATE_ROW.join(" "), crate::config::FRAME_RATES.map(|c| c.0).join(" ")),
-            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::QuietHours => NUMBERS[5].join(" "),
+            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::FrameRate => format!("{} {}", RATE_ROW.join("\t"), crate::config::FRAME_RATES.map(|c| c.0).join(" ")),
+            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::QuietHours => NUMBERS[5].join("\t"),
             None if i < colors - 5 => TOGGLES[i - HOTKEYS.len() - 1].0.into(),
-            None if i < colors - 3 => NUMBERS[i + 5 - colors].join(" "),
-            None if i < colors - 2 => format!("{} {}", STEP_ROW.join(" "), STEP_TEXTS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
-            None if i < colors - 1 => format!("{} {}", SHELL_ROW.join(" "), crate::term::shells().iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
-            None if i < colors => format!("{} {}", EDITOR_ROW.join(" "), editor::editors().iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+            None if i < colors - 3 => NUMBERS[i + 5 - colors].join("\t"),
+            None if i < colors - 2 => format!("{} {}", STEP_ROW.join("\t"), STEP_TEXTS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+            None if i < colors - 1 => format!("{} {}", SHELL_ROW.join("\t"), crate::term::shells().iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+            None if i < colors => format!("{} {}", EDITOR_ROW.join("\t"), editor::editors().iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
             None if i < launch => format!("{} colour", color_rows[i - colors].1),
             None if i < items => match LAUNCH.get(k) {
-                Some(l) => format!("{} {}", l.0, l.1),
-                None if k < LAUNCH.len() + dirs => format!("{} extra folder", self.config.add_dirs[k - LAUNCH.len()].display()),
-                None if k == LAUNCH.len() + dirs => "Add a folder agents can use --add-dir".into(),
-                None if k == LAUNCH.len() + dirs + 1 => "Environment variables env.txt".into(),
-                None if k == LAUNCH.len() + dirs + 5 => "Remotes SSH WSL machines distros".into(),
-                None => NUMBERS[k - LAUNCH.len() - dirs].join(" "),
+                Some(l) => format!("{}\t{}", l.0, l.1),
+                None if k < LAUNCH.len() + dirs => format!("{}\textra folder", self.config.add_dirs[k - LAUNCH.len()].display()),
+                None if k == LAUNCH.len() + dirs => "Add a folder\tagents can use --add-dir".into(),
+                None if k == LAUNCH.len() + dirs + 1 => "Environment variables\tenv.txt".into(),
+                None if k == LAUNCH.len() + dirs + 5 => "Remotes\tSSH WSL machines distros".into(),
+                None => NUMBERS[k - LAUNCH.len() - dirs].join("\t"),
             },
             None => match i - items {
-                a if a < known => format!("{} {}", self.accounts.1[a].name, self.accounts.1[a].kind),
-                a if a < adds => format!("{} {}", ACCOUNT_ADDS[a - known].0, ACCOUNT_ADDS[a - known].1),
-                a if a < adds + logins.len() => format!("Sign in to {} login account", PROVIDERS[logins[a - adds]].name),
+                a if a < known => format!("{}\t{}", self.accounts.1[a].name, self.accounts.1[a].kind),
+                a if a < adds => format!("{}\t{}", ACCOUNT_ADDS[a - known].0, ACCOUNT_ADDS[a - known].1),
+                a if a < adds + logins.len() => format!("Sign in to {}\tlogin account", PROVIDERS[logins[a - adds]].name),
                 a if a == adds + logins.len() => "Open the accounts folder".into(),
                 a => match (PROVIDERS.get(a - adds - logins.len() - 1), models.get((a - adds - logins.len() - 1).saturating_sub(PROVIDERS.len() + 1))) {
-                    (Some(p), _) => format!("{} provider models", p.name),
-                    _ if a - adds - logins.len() - 1 == PROVIDERS.len() => format!("{} {} usage {}", RINGS_ROW[0], RINGS_ROW[1], RINGS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
-                    (None, Some(m)) => format!("{} model", m.0),
+                    (Some(p), _) => format!("{}\tprovider models", p.name),
+                    _ if a - adds - logins.len() - 1 == PROVIDERS.len() => format!("{}\t{} usage {}", RINGS_ROW[0], RINGS_ROW[1], RINGS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+                    (None, Some(m)) => format!("{}\tmodel", m.0),
                     _ => String::new(),
                 },
             },
@@ -10137,5 +10416,67 @@ mod tests {
         frame_with(&mut ui, &mut shell, vec![Key::Text("hi".into())], &store, true);
         let action = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
         assert!(matches!(action, Some(Action::Send(id, text)) if id == "a" && crate::agents::relay::shown(&text).as_deref() == Some("to Echo helper: hi")));
+    }
+
+    #[test]
+    fn the_palette_ranks_prefix_then_word_start_then_initials_then_inside_then_scattered() {
+        assert_eq!(rank("Settings", "", "set"), Some(0));
+        assert_eq!(rank("Usage history", "", "USAGE"), Some(0), "any case");
+        assert_eq!(rank("Next model", "", "mod"), Some(1));
+        assert_eq!(rank("Command palette", "", "cp"), Some(2));
+        assert_eq!(rank("Background tasks", "", "ask"), Some(3));
+        assert_eq!(rank("Session list", "", "ssnl"), Some(4));
+        assert_eq!(rank("Connectors", "MCP servers", "mcp"), Some(5), "the description counts last");
+        assert_eq!(rank("Connectors", "MCP servers", "xyz"), None);
+    }
+
+    #[test]
+    fn ctrl_k_opens_the_command_palette_which_finds_and_runs_actions_settings_hotkeys_and_sessions() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Title("Fix the parser".into()));
+        let step = |ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>| {
+            let action = frame_with(ui, shell, keys, &store, true);
+            (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+            action
+        };
+        let open = |ui: &mut Ui, shell: &mut Shell, typed: &str| {
+            step(ui, shell, vec![Key::Shortcut("Ctrl+K".into())]);
+            step(ui, shell, vec![Key::Text(typed.into())]);
+        };
+        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        open(&mut ui, &mut shell, "");
+        assert!(has(&ui, "palette-search") && has(&ui, "heading:More") && !has(&ui, "menu:0:More"), "an empty query lists the rows under headings, which take no selection");
+        step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        assert!(!has(&ui, "palette-search"), "Escape closes it");
+
+        open(&mut ui, &mut shell, "tasks");
+        let first = ui.access.iter().find(|a| a.key.starts_with("menu:0:")).map(|a| (a.key.clone(), a.label.clone())).unwrap();
+        assert!(first.0 == "menu:0:Background tasks" && first.1.ends_with(", Ctrl+J"), "{first:?}");
+        assert!(!has(&ui, "heading:More"), "a query ranks the rows without headings");
+        step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(shell.top().tasks && !has(&ui, "palette-search"), "Enter runs the More menu's own row and closes the palette");
+
+        open(&mut ui, &mut shell, "next model");
+        step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert_eq!(shell.replay.as_deref(), Some("Alt+M"), "a hotkey row presses its hotkey");
+
+        open(&mut ui, &mut shell, "reduce motion");
+        step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(shell.top().settings && ui.inputs[shell.search_input].text() == "Reduce motion" && shell.row == Some(HOTKEYS.len() + 1), "a setting opens Settings at its row");
+
+        open(&mut ui, &mut shell, "parser");
+        assert!(has(&ui, "menu:0:Fix the parser"));
+        let r = ui.access.iter().find(|a| a.key == "menu:0:Fix the parser").map(|a| a.rect).unwrap();
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+        step(&mut ui, &mut shell, Vec::new());
+        ui.input.pressed = false;
+        assert_eq!(shell.showing(), Some("a"), "a click on a session opens that chat");
+
+        open(&mut ui, &mut shell, "");
+        assert!(has(&ui, "heading:Recent") && has(&ui, "menu:1:Fix the parser"), "what ran last comes first");
+        assert!(has(&ui, "heading:This chat"), "the open chat's own menu is offered");
     }
 }

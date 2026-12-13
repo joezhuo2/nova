@@ -2495,6 +2495,9 @@ impl State {
         }
         let polled = Instant::now();
         self.step();
+        if let Some(chord) = self.shell.replay.take() {
+            self.key(Key::Shortcut(chord));
+        }
         if self.dropping {
             // winit reports no cursor while files are dragged over the window
             let at = if self.scripted { self.cursor } else { platform::cursor_in(platform::hwnd(&self.window)).or(self.cursor) };

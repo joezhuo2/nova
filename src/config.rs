@@ -37,6 +37,7 @@ pub const HOTKEYS: [(&str, &str, &str); 43] = [
     ("mode", "Next permission mode", "Alt+P"),
     ("folder", "Next recent folder", "Alt+F"),
     ("settings", "Settings", "Ctrl+,"),
+    ("palette", "Command palette", "Ctrl+K"),
     ("sessions", "Session list", "Ctrl+B"),
     ("tasks", "Background tasks", "Ctrl+J"),
     ("needs", "Open the next agent that needs you", "Alt+U"),
