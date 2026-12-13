@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.26] - 2026-12-12
+
+- Chats with other providers (Codex, Kiro, Gemini and the rest) are listed again after Nova restarts and resume in place where the provider can load saved sessions. One that cannot shows its last messages, and sending starts a new chat in the same folder that carries a short handoff of them.
+- Attached, pasted or dropped images and PDFs reach Claude as image and document blocks instead of file paths, so it no longer spends a Read call on each. Codex and ACP agents that accept images get them too. Very large files still go as paths.
+- Nova keeps an error log in its app data `logs` folder: crashes with a backtrace, agents that fail to start, chats that end with an error and their last error output, and update failures. Show log on a failed chat opens the log at that chat's error.
+- After Nova closes unexpectedly while chats are working, the next launch offers to resume them. After an update, they resume by themselves.
+- Updates install by themselves: Nova downloads a new version in the background and installs it once you have been away for a few minutes and no chat is working, or when you quit, then reopens as it was. The update notification has an Install now button, and Settings > General > App has an Install updates automatically switch, on by default. Linux and macOS still only notify.
+- The session list can star sessions (starred ones sort to the top), archive them (hidden from the list and the scene until the eye button shows them), group rows under project headers, and select several with Ctrl+click, Shift+click or Ctrl+A to delete them together.
+- Alt+O focus mode fills the window with the open chat and hides the scene and the session list; Alt+O again or Esc puts the chat back where it was.
+- A notification when a usage window reaches 60%, 75% and 90%, once per step per window, with a switch in Settings > General > Alerts, on by default.
+- Settings > General picks the Terminal tab's shell from the ones installed: PowerShell 7, Windows PowerShell, Command Prompt, Git Bash and WSL on Windows, or your login shell, bash, zsh and fish elsewhere.
+- Settings > General picks the editor for file links (VS Code, Cursor, Zed, Sublime Text, Notepad++, JetBrains IDEs and others found on your PC), and links open at the line in it.
+- Transcript search answers from an index kept on disk and updated in the background, in under a tenth of a second instead of up to a minute and a half. Find in a chat also searches messages older than the 64 it holds, and stepping to one loads it.
+- Fixed: messages over 4,000 characters were cut off with "…", and copying or editing one used the cut text. Messages are now kept and shown in full, and long streamed replies stay smooth.
+- Fixed: a picked strand colour that is not one of the presets still showed the rainbow swatch.
+- Fixed: deleting a session, exporting a transcript and planning an undo no longer pause the window while they read the disk.
+- Fixed: the CLAUDE.md and Memory editors are focused after Create, so typing is not lost.
+- Fixed: hover tips in the Projects and Memory cards sit beside their row instead of covering the row above.
+- Fixed: Ctrl+V followed at once by Enter sends the pasted text instead of dropping the Enter.
+
 ## [0.3.25] - 2026-12-12
 
 - Models your plan does not include stay in the model menu, dimmed, with a note such as "Not on your ChatGPT Free plan", and cannot be picked or reached with the model hotkey. Fable is locked on Claude Pro (it is billed only to usage credits there), and Codex models other than GPT-6 Luna on ChatGPT Free and Go. Before, Fable was hidden on Pro and Codex models were never checked.
