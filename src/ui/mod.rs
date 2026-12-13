@@ -58,6 +58,7 @@ pub const CAPTION: f32 = 32.0;
 const MENU_ROWS: usize = 8;
 const MENU_FLOOR: usize = 5;
 pub const RULE: &str = "\u{1}";
+pub const HEAD: char = '\u{2}';
 
 const FONTS: [&[u8]; 4] = [
     include_bytes!("../../assets/fonts/Inter.ttf"),
@@ -307,6 +308,8 @@ pub struct Menu {
     /// A count pill at the right end of one row, as (row, count), so a count on the menu's button says where it comes from.
     pub badge: Option<(usize, usize)>,
     pub locked: Vec<usize>,
+    pub keys: Vec<String>,
+    pub rows: usize,
     pub rect: Rect,
     t: f32,
     scroll: f32,
@@ -376,6 +379,10 @@ pub struct Ui {
 impl Menu {
     pub fn done(&self) -> bool {
         self.closing && self.t < 0.02
+    }
+
+    pub fn to_top(&mut self) {
+        (self.sel, self.scroll, self.target) = (0, 0.0, 0.0);
     }
 }
 
@@ -1170,7 +1177,7 @@ impl Ui {
         }
         let width = width.max((col.min(self.px(320.0)) + need + self.px(20.0) + pad * 2.0).min(self.px(560.0))).min(self.size.x - pad * 2.0);
         let col = col.min(width * 0.6);
-        let (gap, want) = (self.px(8.0), real.min(MENU_ROWS));
+        let (gap, want) = (self.px(8.0), real.min(if m.rows > 0 { m.rows } else { MENU_ROWS }));
         let (up, down) = self.menu_rows(anchor);
         let (near, far) = if above { (up, down) } else { (down, up) };
         let above = if near < want.min(MENU_FLOOR) && far > near { !above } else { above };
@@ -1194,10 +1201,10 @@ impl Ui {
         self.menus.push(panel);
 
         let last = items.len().saturating_sub(1);
-        let before = m.sel.min(last);
-        m.sel = before;
         let len = items.len();
-        let step = |from: usize, down: bool| (1..=len).map(|k| if down { (from + k) % len } else { (from + len - k) % len }).find(|&i| items[i] != RULE).unwrap_or(from);
+        let step = |from: usize, down: bool| (1..=len).map(|k| if down { (from + k) % len } else { (from + len - k) % len }).find(|&i| items[i] != RULE && !items[i].starts_with(HEAD)).unwrap_or(from);
+        let before = m.sel.min(last);
+        m.sel = if items.get(before).is_some_and(|i| i.starts_with(HEAD)) { step(before, true) } else { before };
         if live && self.key(NamedKey::ArrowDown) {
             m.sel = step(m.sel, true);
         }
@@ -1205,7 +1212,8 @@ impl Ui {
             m.sel = step(m.sel, false);
         }
         if !items.is_empty() && (m.sel != before || (live && m.t < 0.5)) {
-            m.target = m.target.clamp((tops[m.sel] + heights[m.sel] - view).max(0.0), tops[m.sel]);
+            let head = if m.sel > 0 && items[m.sel - 1].starts_with(HEAD) { tops[m.sel - 1] } else { tops[m.sel] };
+            m.target = m.target.clamp((tops[m.sel] + heights[m.sel] - view).max(0.0).min(head), head);
         }
         let wheel = if live && self.hovered(panel) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
         m.target = (m.target - wheel * row * 2.0).clamp(0.0, (content - view).max(0.0));
@@ -1227,6 +1235,13 @@ impl Ui {
                 let line = Rect::new(r.x + self.px(10.0), (r.y + r.h * 0.5).round(), r.w - self.px(20.0), self.px(1.0).max(1.0));
                 if line.intersect(&list).h > 0.0 {
                     self.fill(line, 0.0, [1.0, 1.0, 1.0, 0.1 * m.t.min(1.0)]);
+                }
+                continue;
+            }
+            if let Some(name) = item.strip_prefix(HEAD) {
+                self.text_in(name, Rect { x: r.x + self.px(10.0), y: r.y + self.px(6.0), h: r.h - self.px(6.0), ..r }, self.px(11.0), alpha(DIM), Font::Tag, Some(visible));
+                if live {
+                    self.describe(format!("heading:{name}"), accesskit::Role::Label, name, visible);
                 }
                 continue;
             }
@@ -1252,10 +1267,16 @@ impl Ui {
                 icons.insert(0, &name[at..]);
                 name = name[..at].trim_end();
             }
+            let key = m.keys.get(i).map_or("", String::as_str);
+            let kw = if key.is_empty() { 0.0 } else { self.measure(key, size, Font::Text) + self.px(12.0) };
             if live {
                 let said = if about.is_empty() { name.to_string() } else { format!("{name}, {about}") };
                 let said = if icons.contains(&"\u{E73E}") { format!("{said}, current") } else { said };
+                let said = if key.is_empty() { said } else { format!("{said}, {key}") };
                 self.describe(format!("menu:{i}:{name}"), accesskit::Role::MenuItem, said, visible);
+            }
+            if !key.is_empty() {
+                self.text_in(key, Rect { x: r.x + r.w - self.px(10.0) - kw + self.px(12.0), ..r }, size, alpha(if i == m.sel { DIM } else { FAINT }), Font::Text, Some(visible));
             }
             let mut label = Rect { x: r.x + self.px(10.0), ..r };
             if let Some(lead) = lead {
@@ -1271,7 +1292,7 @@ impl Ui {
                 self.hint_beside(visible, item.split_once('\t').map_or("", |i| i.1));
             }
             let mark: f32 = icons.iter().map(|icon| self.measure(icon, size, Font::Icon) + self.px(8.0)).sum();
-            let fitted = self.fit(name, size, code(name), if about.is_empty() { r.w - self.px(20.0) } else { col } - mark);
+            let fitted = self.fit(name, size, code(name), if about.is_empty() { r.w - self.px(20.0) - kw } else { col } - mark);
             if live && fitted != name {
                 self.hint(visible, name);
             }
@@ -1288,7 +1309,7 @@ impl Ui {
             }
             if !about.is_empty() {
                 let x = end.max(label.x + col) + self.px(12.0);
-                let shown = self.fit(about, size, Font::Text, r.x + r.w - self.px(10.0) - x);
+                let shown = self.fit(about, size, Font::Text, r.x + r.w - self.px(10.0) - kw - x);
                 self.text_in(&shown, Rect { x, ..r }, size, alpha(if i == m.sel { DIM } else { FAINT }), Font::Text, Some(visible));
                 if live && shown != about {
                     self.hint(visible, about);
