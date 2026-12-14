@@ -168,7 +168,7 @@ pub fn run(hub: &Hub, job: Job, line: String, env: Vec<(String, String)>, after:
     let hub = hub.clone();
     std::thread::spawn(move || {
         watch(&hub, job, &line, &env);
-        lock(&hub).checking = true;
+        lock(&hub).checking |= job != Job::Cli;
         after(&hub);
     });
 }

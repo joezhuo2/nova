@@ -584,6 +584,7 @@ pub struct Shell {
     clis: (f32, [bool; PROVIDERS.len()]),
     signed: (f32, Arc<Mutex<[bool; PROVIDERS.len()]>>),
     versions: (bool, Arc<Mutex<[(Option<String>, Option<String>); PROVIDERS.len()]>>),
+    updating: Option<&'static str>,
     removing: Option<(String, f32)>,
     config_dir: Option<PathBuf>,
     prompted: Arc<Mutex<Option<Result<Option<String>, String>>>>,
@@ -1529,6 +1530,7 @@ impl Shell {
             clis: (f32::MIN, [false; PROVIDERS.len()]),
             signed: (f32::MIN, Arc::default()),
             versions: (false, Arc::default()),
+            updating: None,
             removing: None,
             always: false,
             ran: Arc::default(),
@@ -3215,12 +3217,12 @@ impl Shell {
 
     fn update_cli(&mut self, id: &str) {
         let Some(k) = PROVIDERS.iter().position(|p| p.id == id) else { return };
-        let (env, out) = (self.config.agent_env(), self.versions.1.clone());
-        let kept = env.clone();
-        crate::setup::run(&self.setup, crate::setup::Job::Cli, crate::agents::acp::update_line(&PROVIDERS[k]), env, move |hub| {
-            look_up_versions(&out, std::array::from_fn(|i| i == k));
-            crate::setup::detect(hub, &kept);
-        });
+        if crate::setup::lock(&self.setup).job.is_some() {
+            return;
+        }
+        self.updating = Some(PROVIDERS[k].id);
+        let out = self.versions.1.clone();
+        crate::setup::run(&self.setup, crate::setup::Job::Cli, crate::agents::acp::update_line(&PROVIDERS[k]), self.config.agent_env(), move |_| look_up_versions(&out, std::array::from_fn(|i| i == k)));
     }
 
     fn setup_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) -> Option<Action> {
@@ -3277,7 +3279,7 @@ impl Shell {
         let out = |n: usize| s.lines.iter().rev().take(n).rev().enumerate().map(|(k, l)| Row { key: format!("setup-out:{k}"), text: l.clone(), tone: DIM, mono: true, ..Row::default() }).collect::<Vec<_>>();
         if !s.checked {
             rows.push(Row { icon: Some(("", DIM)), ..line("setup-note", "Checking the Claude CLI…", DIM, None) });
-        } else if let Some(j) = s.job {
+        } else if let Some(j) = s.job.filter(|j| *j != Job::Cli) {
             let open = (j == Job::SignIn && s.url.is_some()).then_some(("Open the page", Do::Open, "Opens the sign-in page, if your browser did not open by itself"));
             rows.push(Row { icon: Some(("", DIM)), ..line("setup-doing", j.doing(), DIM, open) });
             if j == Job::SignIn {
@@ -3286,8 +3288,8 @@ impl Shell {
                 rows.extend(out(6));
             }
         } else {
-            if let Some((j, e)) = &s.failed {
-                rows.push(line("setup-failed", e, RED, (*j != Job::Cli).then_some(("Retry", Do::Run(*j), "Run it again"))));
+            if let Some((j, e)) = s.failed.as_ref().filter(|f| f.0 != Job::Cli) {
+                rows.push(line("setup-failed", e, RED, Some(("Retry", Do::Run(*j), "Run it again"))));
                 rows.extend(out(3).into_iter().filter(|r| r.text != *e));
             }
             if p.sub.as_deref() == Some(help::SIGN_OUT) && s.signed_in && far.is_none() {
@@ -3328,7 +3330,17 @@ impl Shell {
                     (true, true) => ("signed in", inspect::status_icon(crate::agents::Status::Done), super::ADDED, update),
                 };
                 let side = [Some(state.to_string()), have.clone().filter(|_| self.clis.1[k]), newer.map(|n| format!("{n} is out"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                let mine = self.updating == Some(pr.id);
+                if mine && s.job == Some(Job::Cli) {
+                    rows.push(Row { key: format!("setup-provider:{}", pr.id), icon: Some(("", DIM)), text: pr.name.into(), side: "Updating…".into(), tone: TEXT, ..Row::default() });
+                    rows.extend(out(6));
+                    continue;
+                }
                 rows.push(Row { key: format!("setup-provider:{}", pr.id), icon: Some((icon, tone)), text: pr.name.into(), side, tone: TEXT, chip, ..Row::default() });
+                if let Some((_, e)) = s.failed.as_ref().filter(|f| mine && f.0 == Job::Cli) {
+                    rows.push(line("setup-failed", &format!("The {} update failed: {e}", pr.name), RED, None));
+                    rows.extend(out(3).into_iter().filter(|r| r.text != *e));
+                }
             }
         }
         let keyed = focused && p.adding.is_none();
@@ -9559,6 +9571,12 @@ mod tests {
         settle(&mut ui, &mut shell);
         assert_eq!(node(&ui, "setup-provider:codex").as_deref(), Some("Codex, signed in · 0.172.0 · 0.177.4 is out"));
         assert_eq!(node(&ui, "setup-provider:codex-button").as_deref(), Some("Update: Codex"));
+        shell.updating = Some("codex");
+        crate::setup::lock(&shell.setup).job = Some(crate::setup::Job::Cli);
+        settle(&mut ui, &mut shell);
+        assert!(node(&ui, "setup-provider:codex").is_some_and(|l| l == "Codex, Updating…") && node(&ui, "setup-version").is_some() && node(&ui, "setup-doing").is_none(), "a provider's update shows on its own row, not as Claude Code's");
+        crate::setup::lock(&shell.setup).job = None;
+        settle(&mut ui, &mut shell);
         shell.repos.demo = demo;
         click(&mut ui, &mut shell, "setup-provider:codex-button");
         assert_eq!(shell.notice.take().as_deref(), Some("The demo changes nothing"), "the demo never runs a provider's updater");
