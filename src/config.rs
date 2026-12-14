@@ -150,6 +150,7 @@ pub struct Config {
     pub calls: bool,
     pub shared_memory: bool,
     pub unified_instructions: bool,
+    pub share: bool,
     pub starred: Vec<String>,
     pub archived: Vec<String>,
     pub group_sessions: bool,
@@ -232,6 +233,7 @@ impl Default for Config {
             calls: false,
             shared_memory: false,
             unified_instructions: false,
+            share: false,
             starred: Vec::new(),
             archived: Vec::new(),
             group_sessions: false,
@@ -317,6 +319,7 @@ fn parse(text: &str) -> Config {
     (c.catch_up, c.suggestions, c.calls) = (flag("catch_up", false), flag("suggestions", false), flag("calls", false));
     c.shared_memory = flag("shared_memory", false);
     c.unified_instructions = flag("unified_instructions", false);
+    c.share = flag("share_with_clis", false);
     let schedule = |s: &Value| {
         let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_owned);
         let when = crate::schedule::parse(&text("when")?)?.0;
@@ -426,6 +429,7 @@ pub fn render(c: &Config) -> String {
     t.insert("calls".into(), Value::Boolean(c.calls));
     t.insert("shared_memory".into(), Value::Boolean(c.shared_memory));
     t.insert("unified_instructions".into(), Value::Boolean(c.unified_instructions));
+    t.insert("share_with_clis".into(), Value::Boolean(c.share));
     let schedule = |s: &Schedule| {
         let mut row = Table::new();
         for (k, v) in [("when", &s.when.label()), ("prompt", &s.prompt), ("model", &s.model), ("effort", &s.effort), ("mode", &s.mode)] {
@@ -860,7 +864,7 @@ bad line
         c.strand_colors.insert("opus".into(), 0x7FE3C4);
         let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000 };
         c.schedules = vec![every.clone(), Schedule { when: crate::schedule::When::Daily(545), folder: None, ..every }];
-        (c.catch_up, c.calls, c.shared_memory, c.unified_instructions) = (true, true, true, true);
+        (c.catch_up, c.calls, c.shared_memory, c.unified_instructions, c.share) = (true, true, true, true, true);
         assert!(!Config::default().unified_instructions && !parse("").unified_instructions, "one instructions file is off until switched on");
         (c.terminal_shell, c.file_editor) = ("cmd".into(), "zed".into());
         c.remotes = vec![

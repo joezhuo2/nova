@@ -37,6 +37,8 @@ mod projects;
 mod context_tab;
 #[path = "workflows_card.rs"]
 mod workflows_card;
+#[path = "share_row.rs"]
+mod share_row;
 
 type Choices = [(&'static str, &'static str)];
 const CLAUDE_MODELS: &Choices = &crate::config::CLAUDE_MODELS;
@@ -169,7 +171,7 @@ const TOGGLES: [(&str, TrayEvent); 14] = [
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
 ];
-const LAUNCH: [(&str, &str); 14] = [
+const LAUNCH: [(&str, &str); 15] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("Fast mode", "New agents start with fast mode on"),
@@ -184,6 +186,7 @@ const LAUNCH: [(&str, &str); 14] = [
     ("Chats can call other chats", "New chats get tools to start a chat on any account, provider or model, message it and read its reply; a called chat cannot call further. Chats already running keep what they started with"),
     ("Shared memory for a chat and its subagents", "New chats write their goal, decisions, facts, failed attempts, tests and blockers to .nova/context in their folder, with tools to search them, and share them with their subagents and with chats that carry them on. A chat that starts a subagent gets a Context tab. Applies to new chats"),
     ("One instructions file for every CLI (NOVA.md)", "Memory shows NOVA.md: one file Nova copies into CLAUDE.md, AGENTS.md, GEMINI.md and every other CLI's own file when you save it. Off leaves those files as they are"),
+    ("Share MCP servers and skills with every CLI", "The Connectors and Skills cards get a Share chip that copies a user server or skill into each provider CLI that is on, and takes it back. Off reads and writes nothing; what was shared stays"),
 ];
 const NUMBERS: [[&str; 2]; 6] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
@@ -583,6 +586,7 @@ pub struct Shell {
     planning: Option<(String, String, std::sync::mpsc::Receiver<Option<crate::agents::undo::Plan>>)>,
     pub pilot: crate::pr::Pilot,
     skills: Arc<Mutex<skills::Hub>>,
+    share: Arc<Mutex<share_row::Hub>>,
     pub history: super::history::Card,
     stashes: HashMap<String, Draft>,
     doctor: crate::doctor::Hub,
@@ -1528,6 +1532,7 @@ impl Shell {
             planning: None,
             pilot: crate::pr::Pilot::default(),
             skills: Arc::default(),
+            share: Arc::default(),
             history: Default::default(),
             stashes: HashMap::new(),
             doctor: Arc::default(),
@@ -3755,6 +3760,7 @@ impl Shell {
             (c.open.clone(), c.tools.clone(), c.looking, c.rules.clone(), c.logs.clone())
         };
         let list: Vec<cs::Server> = servers.as_ref().and_then(|s| s.as_ref().ok()).cloned().unwrap_or_default();
+        let shares = self.share_survey(ui.time);
         if let Some(name) = logs {
             let state = list.iter().find(|s| s.name == name).map_or(String::new(), |s| s.state.clone());
             return self.mcp_logs(ui, p, view, focused, &name, &state);
@@ -3915,6 +3921,13 @@ impl Shell {
                         right -= tw + ui.px(10.0);
                         Rect::new(right, r.y + ((row - th) * 0.5).round(), tw, th)
                     });
+                    let shared = shares.as_ref().filter(|_| s.scope == "user").and_then(|(v, _)| v.mcp.get(&s.name)).filter(|v| !v.is_empty());
+                    let sharing = shares.as_ref().is_some_and(|(_, d)| d.contains(&format!("mcp:{}", s.name)));
+                    let share = shared.filter(|_| doing.is_none() && !sharing).and_then(share_row::act).map(|a| {
+                        let c = word_chip(ui, if matches!(a, share_row::Act::TakeBack) { "Take back" } else { "Share" }, right - ui.px(10.0), r, view);
+                        right = c.x;
+                        (c, a)
+                    });
                     let chip = (doing.is_none() && s.state == "needs sign-in").then(|| {
                         let c = word_chip(ui, if google { "Open claude.ai" } else { "Sign in" }, right - ui.px(10.0), r, view);
                         right = c.x;
@@ -3923,7 +3936,10 @@ impl Shell {
                     let fold = ui.px(18.0);
                     ui.text_in(if opened == Some(n) { CHEVRON_DOWN } else { CHEVRON_RIGHT }, Rect { w: fold, ..label }, ui.px(10.0), DIM, Font::Icon, Some(view));
                     let text = Rect { x: label.x + fold, w: (right - label.x - fold - ui.px(8.0)).max(0.0), ..label };
-                    let place = if s.scope.is_empty() { String::new() } else { format!(" · {}", s.scope) };
+                    let mut place = if s.scope.is_empty() { String::new() } else { format!(" · {}", s.scope) };
+                    if let Some(st) = shared {
+                        place = format!("{place} · {}", if sharing { "sharing…".to_string() } else { share_row::count(st) });
+                    }
                     let (said, tone) = match (doing, failed.get(&s.name)) {
                         (Some(d), _) => (d.to_string(), DIM),
                         (_, Some(e)) => (e.clone(), RED),
@@ -3952,6 +3968,15 @@ impl Shell {
                     ui.describe(format!("mcp-open:{}", s.name), Role::Button, unfold, fold_zone);
                     if ui.clicked(fold_zone) {
                         self.mcp_open((opened != Some(n)).then(|| s.name.clone()), p.folder.clone());
+                    }
+                    if let (Some((c, a)), Some(st)) = (&share, shared) {
+                        let push = !matches!(a, share_row::Act::TakeBack);
+                        let what = if push { format!("Copies {} into the config of each CLI that misses it", s.name) } else { "Removes the copies Nova added; copies changed by hand stay".to_string() };
+                        ui.hint(*c, &format!("{what}. {}", share_row::detail(st)));
+                        ui.describe(format!("mcp-share:{}", s.name), Role::Button, format!("{} {} {} every CLI, {}", if push { "Share" } else { "Take back" }, s.name, if push { "with" } else { "from" }, share_row::detail(st)), *c);
+                        if ui.clicked(*c) {
+                            self.share_mcp(&s.name, push);
+                        }
                     }
                     if let Some(c) = chip {
                         let (tip, label) = if google { ("Gmail, Google Drive and Google Calendar are turned on at claude.ai", format!("Open claude.ai to connect {}", s.name)) } else { ("Opens your browser to sign in; no console window", format!("Sign in to {}", s.name)) };
@@ -7173,7 +7198,7 @@ impl Shell {
                     }
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions][k];
+                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -7198,7 +7223,8 @@ impl Shell {
                             10 => c.suggestions ^= true,
                             11 => c.calls ^= true,
                             12 => c.shared_memory ^= true,
-                            _ => c.unified_instructions ^= true,
+                            13 => c.unified_instructions ^= true,
+                            _ => c.share ^= true,
                         }
                         c.save();
                     }
@@ -9369,6 +9395,45 @@ mod tests {
     }
 
     #[test]
+    fn connectors_share_a_server_with_every_cli_only_once_the_setting_is_on() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { providers: vec!["codex".into(), "antigravity".into()], ..Config::default() });
+        assert!(!Config::default().share, "off by default");
+        shell.repos.demo = Some(crate::agents::demo::repo());
+        let roots = shell.share_roots().unwrap();
+        _ = std::fs::remove_dir_all(roots.home.parent().unwrap());
+        std::fs::create_dir_all(&roots.home).unwrap();
+        std::fs::write(&roots.claude, r#"{"mcpServers": {"linear": {"type": "http", "url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer ${LINEAR_TOKEN}"}}}}"#).unwrap();
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:1:Connectors");
+        settle(&mut ui, &mut shell);
+        let node = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone());
+        let files = || std::fs::read_dir(&roots.home).unwrap().count();
+        assert!(node(&ui, "mcp:linear").is_some_and(|l| !l.contains("CLIs")) && node(&ui, "mcp-share:linear").is_none() && files() == 1 && !roots.state.exists(), "off: the card is as before and nothing is written");
+        shell.config.share = true;
+        settle(&mut ui, &mut shell);
+        let chip = node(&ui, "mcp-share:linear").expect("on: a user server gets the chip");
+        assert!(chip.starts_with("Share linear") && chip.contains("Codex: missing") && chip.contains("Antigravity: skipped"), "{chip}");
+        assert!(node(&ui, "mcp:linear").is_some_and(|l| l.contains("in 0 of 2 CLIs")) && node(&ui, "mcp-share:context7").is_none(), "only servers in the user config");
+        click(&mut ui, &mut shell, "mcp-share:linear");
+        settle(&mut ui, &mut shell);
+        let codex = roots.home.join(".codex").join("config.toml");
+        assert!(std::fs::read_to_string(&codex).unwrap().contains("bearer_token_env_var = \"LINEAR_TOKEN\""));
+        assert!(shell.notice.as_deref().is_some_and(|n| n.starts_with("Shared linear with Codex") && n.contains("Antigravity skipped")), "{:?}", shell.notice);
+        assert!(node(&ui, "mcp-share:linear").is_some_and(|l| l.starts_with("Take back")) && node(&ui, "mcp:linear").is_some_and(|l| l.contains("in 1 of 2 CLIs")));
+        click(&mut ui, &mut shell, "mcp-share:linear");
+        settle(&mut ui, &mut shell);
+        assert!(!std::fs::read_to_string(&codex).unwrap().contains("linear"), "taken back");
+        shell.config.share = false;
+        settle(&mut ui, &mut shell);
+        assert!(node(&ui, "mcp-share:linear").is_none());
+        _ = std::fs::remove_dir_all(roots.home.parent().unwrap());
+    }
+
+    #[test]
     fn setup_opens_from_the_more_menu_or_by_itself_and_the_demo_runs_nothing() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
@@ -9773,7 +9838,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:12", "launch:14"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:12", "launch:15"], "rows from New agents then Hotkeys, by label or tip, any case");
         frame(&mut ui, &mut shell, vec![Key::Text("zzz".into())]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!ui.access.iter().any(|a| a.key.starts_with("launch:") || a.key.starts_with("hotkey:")), "nothing matches");
@@ -9823,7 +9888,8 @@ mod tests {
         assert!(!shell.config.calls && click(&mut ui, &mut shell, "launch:11").is_none() && shell.config.calls, "chats can call other chats, off until switched on");
         assert!(!shell.config.shared_memory && click(&mut ui, &mut shell, "launch:12").is_none() && shell.config.shared_memory, "shared memory, off until switched on");
         assert!(!shell.config.unified_instructions && click(&mut ui, &mut shell, "launch:13").is_none() && shell.config.unified_instructions, "one instructions file, off until switched on");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:14"), Some(Action::AddDir)));
+        assert!(!shell.config.share && click(&mut ui, &mut shell, "launch:14").is_none() && shell.config.share, "sharing with every CLI, off until switched on");
+        assert!(matches!(click(&mut ui, &mut shell, "launch:15"), Some(Action::AddDir)));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+4 opens Accounts with the default first");

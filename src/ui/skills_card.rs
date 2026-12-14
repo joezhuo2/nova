@@ -151,6 +151,7 @@ impl Shell {
         let demo = self.repos.demo.is_some();
         self.refresh_accounts();
         let user = self.skills_root();
+        let shares = self.share_survey(ui.time);
         let dirs: Vec<PathBuf> = (0..2).map_while(|s| sk::dir(s, p.folder.as_deref(), user.as_deref())).collect();
         if dirs.is_empty() {
             return;
@@ -301,12 +302,34 @@ impl Shell {
                         None => (CHEVRON_DOWN, Font::Icon),
                     };
                     let mark = ui.fit(mark, small, font, label.w * 0.3);
-                    let mw = ui.measure(&mark, small, font);
+                    let mut mw = ui.measure(&mark, small, font);
                     ui.text_in(&mark, Rect { x: label.x + label.w - mw, ..label }, small, DIM, font, Some(view));
+                    let folder = s.dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                    let shared = shares.as_ref().filter(|_| s.scope == "user").and_then(|(v, _)| v.skills.get(&folder)).filter(|v| !v.is_empty());
+                    let sharing = shares.as_ref().is_some_and(|(_, d)| d.contains(&format!("skill:{folder}")));
+                    let asked = format!("share:{}", s.dir.display());
+                    let sure = self.removing.as_ref().is_some_and(|(k, t)| *k == asked && ui.time - t < CONFIRM_SECS);
+                    let share = shared.filter(|_| !sharing).and_then(share_row::act).map(|a| {
+                        let word = match a {
+                            share_row::Act::Push => "Share",
+                            share_row::Act::Replace if sure => "Click again to replace",
+                            share_row::Act::Replace => "Replace theirs",
+                            share_row::Act::TakeBack => "Take back",
+                        };
+                        let c = word_chip(ui, word, label.x + label.w - mw - ui.px(10.0), r, view);
+                        mw = label.x + label.w - c.x;
+                        (c, a)
+                    });
+                    let on_chip = share.as_ref().is_some_and(|(c, _)| ui.hovered(*c));
                     let text = Rect { w: (label.w - mw - ui.px(12.0)).max(0.0), ..label };
                     let name = ui.fit(&s.name, size, Font::Text, text.w * 0.45);
                     let nw = ui.text_in(&name, text, size, TEXT, Font::Text, Some(view)) + ui.px(10.0);
                     let (rest, tone) = s.error.as_ref().map_or((s.description.clone(), DIM), |e| (e.clone(), RED));
+                    let rest = match shared {
+                        Some(_) if sharing => format!("sharing… · {rest}"),
+                        Some(st) => format!("{} · {rest}", share_row::count(st)),
+                        None => rest,
+                    };
                     let fitted = ui.fit(&rest, small, Font::Text, (text.w - nw).max(0.0));
                     ui.text_in(&fitted, Rect { x: text.x + nw, w: (text.w - nw).max(0.0), ..text }, small, tone, Font::Text, Some(view));
                     let tip = match plugin {
@@ -317,7 +340,25 @@ impl Shell {
                     ui.describe(format!("skill:{}:{}", s.scope, s.name), if plugin.is_some() { Role::Label } else { Role::Button }, format!("Skill {}, {rest}", s.name), shown);
                     let node = ui.access.len() - 1;
                     ui.access[node].value = plugin.is_none().then(|| if opened(s) { "open" } else { "closed" }.into());
-                    if picked {
+                    if let (Some((c, a)), Some(st)) = (share, shared) {
+                        let what = match a {
+                            share_row::Act::Push => format!("Copies the {folder} folder to each CLI that misses it"),
+                            share_row::Act::Replace => "A CLI has a different folder of this name: replacing moves it to the Recycle Bin".to_string(),
+                            share_row::Act::TakeBack => "Moves the copies Nova added to the Recycle Bin; copies changed by hand stay".to_string(),
+                        };
+                        ui.hint(c, &format!("{what}. {}", share_row::detail(st)));
+                        ui.describe(format!("skill-share:{folder}"), Role::Button, format!("{}, {}", what.split(':').next().unwrap_or_default(), share_row::detail(st)), c);
+                        if ui.clicked(c) {
+                            match a {
+                                share_row::Act::Replace if !sure => self.removing = Some((asked, ui.time)),
+                                a => {
+                                    self.removing = None;
+                                    self.share_skill(&folder, a);
+                                }
+                            }
+                        }
+                    }
+                    if picked && !on_chip {
                         p.sub = if opened(s) { None } else { Some(s.dir.to_string_lossy().into_owned()) };
                     }
                 }

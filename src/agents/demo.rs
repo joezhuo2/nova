@@ -413,6 +413,15 @@ pub fn claude_home() -> Option<std::path::PathBuf> {
     ])
 }
 
+pub fn share_home() -> Option<std::path::PathBuf> {
+    seed(demo_dir()?.join("home"), &[
+        (".claude.json", r#"{"mcpServers": {"linear": {"type": "http", "url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer ${LINEAR_TOKEN}"}}, "context7": {"type": "stdio", "command": "npx", "args": ["-y", "@upstash/context7-mcp"], "env": {"CONTEXT7_API_KEY": "${CONTEXT7_API_KEY}"}}}}"#),
+        (".codex/config.toml", "# Codex settings\nmodel = \"gpt-6\"\n"),
+        (".gemini/settings.json", "{\n  \"ui\": {\"theme\": \"Default\"}\n}\n"),
+        (".gemini/config/skills/release-notes/SKILL.md", "---\nname: release-notes\ndescription: An older copy made by hand\n---\n"),
+    ])
+}
+
 pub fn project_home(folder: &std::path::Path) -> Option<std::path::PathBuf> {
     seed(demo_dir()?.join(folder.file_name()?), &[
         (".claude/skills/api-conventions/SKILL.md", "---\nname: api-conventions\ndescription: How this repo names routes, errors and status codes\n---\n\nRoutes are kebab-case.\n"),
