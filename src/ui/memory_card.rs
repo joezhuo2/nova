@@ -230,7 +230,7 @@ impl Shell {
             ui.fill(list, ui.px(8.0), BUBBLE);
             let pad = ui.px(6.0);
             let view = Rect::new(list.x + pad, list.y + pad, list.w - pad * 2.0, (list.h - pad * 2.0).max(0.0));
-            let heights: Vec<f32> = lines.iter().map(|l| ui.px(match l { Line::Head(_) => 26.0, Line::About(_) => 18.0, _ => 28.0 })).collect();
+            let heights: Vec<f32> = lines.iter().map(|l| ui.px(match l { Line::Head(_) => 34.0, Line::About(_) => 24.0, _ => 28.0 })).collect();
             let keyed = focused && p.adding.is_none() && !p.file.as_ref().is_some_and(|f| f.focus && !f.locked);
             let usable: Vec<usize> = (0..lines.len()).filter(|&i| matches!(lines[i], Line::New(_) | Line::Fix(..)) || entry(lines[i]).is_some()).collect();
             let step_by = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
@@ -273,8 +273,8 @@ impl Shell {
                         ui.loading("Looking for memory files…", label, small, DIM, Some(view));
                         ui.describe("memory-loading", Role::Label, "Looking for memory files…", shown);
                     }
-                    Line::Head(g) => said(ui, format!("memory-head:{g}"), gs[g].title, Rect { y: r.y + ui.px(4.0), ..label }, TEXT, Font::Title, Role::Heading),
-                    Line::About(g) => said(ui, format!("memory-about:{g}"), gs[g].about, Rect { y: r.y - ui.px(3.0), ..label }, FAINT, Font::Text, Role::Label),
+                    Line::Head(g) => said(ui, format!("memory-head:{g}"), gs[g].title, Rect { y: r.y + ui.px(5.0), ..label }, TEXT, Font::Title, Role::Heading),
+                    Line::About(g) => said(ui, format!("memory-about:{g}"), gs[g].about, Rect { y: r.y - ui.px(2.0), ..label }, FAINT, Font::Text, Role::Label),
                     Line::File(g, f) => {
                         let e = &gs[g].files[f];
                         if p.file.as_ref().is_some_and(|v| v.path == e.path) {
