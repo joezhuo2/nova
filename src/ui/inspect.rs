@@ -454,7 +454,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agen
     let size = ui.px(12.0);
     let trouble = match (&a.retry, a.limited_until) {
         (_, Some(until)) if until > now => Some((format!("Rate limited, resets in {}", remaining(until - now)), RED)),
-        (Some((attempt, max, at, error)), _) if a.busy() => {
+        (Some((attempt, max, at, error)), _) if a.busy() && *at > now => {
             let why = if error == "overloaded" { "Overloaded" } else { "API error" };
             Some((format!("{why}, retry {attempt} of {max} in {}s", at.saturating_sub(now)), AMBER))
         }
@@ -1550,6 +1550,18 @@ mod tests {
         assert_eq!(target(&json!({"command": "cd x\n  cargo test", "description": "Run"})).as_deref(), Some("cd x ↵ cargo test"));
         assert_eq!(target(&json!({"file_path": "C:\\w\\a.rs"})).as_deref(), Some("C:\\w\\a.rs"));
         assert_eq!(target(&json!({})), None);
+    }
+
+    #[test]
+    fn a_retry_shows_only_while_it_counts_down() {
+        let store = agent(vec![AgentEvent::Status(Status::Working), AgentEvent::Retry { attempt: 1, max: 10, at: 105, error: "server_error".into() }]);
+        let said = |now| {
+            let mut ui = ui_at(Vec2::ZERO, false);
+            stats(&mut ui, store.get("a").unwrap(), Rect::new(0.0, 0.0, 900.0, 20.0), now, None);
+            ui.access.iter().find(|n| n.key == "stats").unwrap().label.clone()
+        };
+        assert!(said(100).starts_with("API error, retry 1 of 10 in 5s"));
+        assert!(!said(105).contains("retry") && !said(160).contains("retry"), "once the retry is sent the agent is just working");
     }
 
     #[test]
