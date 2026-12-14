@@ -82,7 +82,7 @@ pub fn open(path: &Path) -> Option<Db> {
         1 => 65_536,
         n => n as usize,
     };
-    let usable = size.checked_sub(be(&main, 20, 1)? as usize)?;
+    let usable = size.checked_sub(be(&main, 20, 1)? as usize).filter(|u| size >= 512 && *u >= 480)?;
     let mut wal_path = path.as_os_str().to_owned();
     wal_path.push("-wal");
     let wal = std::fs::read(wal_path).map_or_else(|_| HashMap::new(), |b| wal(&b, size));
