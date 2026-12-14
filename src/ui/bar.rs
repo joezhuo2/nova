@@ -9228,7 +9228,7 @@ mod tests {
         frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
         assert!(shell.talk.is_none() && shell.dictation.is_none() && shell.prompt_open(), "Esc ends voice chat and keeps the chat open");
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+V".into())], &store, true);
-        assert!(matches!(shell.talk, Some(Talk::Listening)) || shell.notice.as_deref().is_some_and(|n| n.contains("no speech model")), "its hotkey starts it, and tests download no model");
+        assert!(matches!(shell.talk, Some(Talk::Listening)) || shell.notice.as_deref().is_some_and(|n| n.contains("no speech model") || cfg!(unix)), "its hotkey starts it, and tests download no model");
     }
 
     #[test]

@@ -236,7 +236,7 @@ mod tests {
     fn enter_sends_the_trimmed_prompt_shift_enter_adds_a_line_and_escape_closes() {
         let mut ui = Ui::new();
         let input = ui.new_input();
-        let config = Config { folder: Some("C:\\work\\api".into()), ..Config::default() };
+        let config = Config { folder: Some("/work/api".into()), ..Config::default() };
         let mut press = |keys: Vec<Key>, shift: bool| {
             ui.begin(Vec2::new(560.0, 106.0), 1.0, 0.016);
             ui.input.mods = if shift { ModifiersState::SHIFT } else { ModifiersState::empty() };
