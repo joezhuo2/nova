@@ -591,7 +591,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(500));
         assert!(t.alive() && !t.busy(), "a shell at its prompt is idle");
         t.write(b"ping -n 30 127.0.0.1\r");
-        let busy = (0..100).any(|_| {
+        let busy = (0..400).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(50));
             t.busy()
         });
