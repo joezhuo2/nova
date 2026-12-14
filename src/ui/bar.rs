@@ -39,6 +39,8 @@ mod context_tab;
 mod workflows_card;
 #[path = "share_row.rs"]
 mod share_row;
+#[path = "handoff_ui.rs"]
+mod handoff_ui;
 
 type Choices = [(&'static str, &'static str)];
 const CLAUDE_MODELS: &Choices = &crate::config::CLAUDE_MODELS;
@@ -426,7 +428,7 @@ pub enum Action {
     Remote(String),
     Chrome(String),
     Teleport(String),
-    Handoff(String),
+    Handoff(String, Option<crate::agents::handoff::Dest>),
     Provider(&'static str),
     SignIn(&'static str),
     ChooseFolder,
@@ -489,6 +491,7 @@ pub struct Shell {
     statuslines: crate::agents::statusline::Statuslines,
     pub repos: crate::agents::git::Repos,
     git_menu: Option<(String, Rect, Menu)>,
+    handoff_menu: Option<(String, Rect, Menu, String)>,
     card_menu: Option<(String, Rect, Menu)>,
     /// The bar's ⋯ menu: Claude Code settings, Background tasks and Connectors.
     more: Option<Menu>,
@@ -1443,6 +1446,7 @@ impl Shell {
             sessions: super::sessions::Sessions::new(ui),
             repos: Default::default(),
             git_menu: None,
+            handoff_menu: None,
             card_menu: None,
             more: None,
             speed: None,
@@ -1656,6 +1660,7 @@ impl Shell {
         let mut all = Vec::new();
         all.extend(self.card_menu.as_mut().map(|m| (m.0.as_str(), &mut m.2)));
         all.extend(self.git_menu.as_mut().map(|m| (m.0.as_str(), &mut m.2)));
+        all.extend(self.handoff_menu.as_mut().map(|m| (m.0.as_str(), &mut m.2)));
         all.extend(self.rewind_menu.as_mut().map(|m| (m.0.as_str(), &mut m.3)));
         all.extend(self.diff_menu.as_mut().map(|m| (m.aim.as_str(), &mut m.menu)));
         all
@@ -2459,7 +2464,7 @@ impl Shell {
         if shortcut(ui, self.config.key("handoff")) {
             let chat = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
             match chat.filter(|a| a.parent.is_none() && a.cloud.is_none()) {
-                Some(a) if (v.live)(&a.id) || self.repos.demo.is_some() => action = self.hand_off(a).or(action),
+                Some(a) if (v.live)(&a.id) || self.repos.demo.is_some() => self.open_handoff(a, Rect::default()),
                 Some(_) => (self.notice_ok, self.notice) = (false, Some("Send this chat a message first: a handoff needs the chat running in Nova".into())),
                 None => {}
             }
@@ -2664,6 +2669,7 @@ impl Shell {
                 self.tip_card = Some((id, anchor, t));
             }
         }
+        let menu_keys = self.handoff_keys(ui);
         let over = self.sessions.rect.filter(|_| self.sessions_top);
         let alone = self.zoomed().then(|| self.panels.len().saturating_sub(1));
         for i in 0..self.panels.len() {
@@ -2745,6 +2751,8 @@ impl Shell {
         }
         action = self.card_menu(ui, &v).or(action);
         action = self.git_menu(ui, &v).or(action);
+        ui.input.keys.extend(menu_keys);
+        action = self.handoff_menu(ui, &v).or(action);
         action = self.rewind_menu(ui, &v).or(action);
         self.diff_menu(ui, &v);
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
@@ -4342,7 +4350,7 @@ impl Shell {
             }
         }
         if a.parent.is_none() && a.cloud.is_none() && ((v.live)(&id) || self.repos.demo.is_some()) {
-            items.push((format!("{HANDOFF} Handoff\tSummarise this chat and carry on in a fresh chat in {place} with that summary · {}", self.config.key("handoff")), "handoff"));
+            items.push((format!("{HANDOFF} Handoff\tSummarise this chat and carry on in a fresh chat in {place} with that summary, on this model or another provider's · {}", self.config.key("handoff")), "handoff"));
         }
         items.push((format!("{TERMINAL} Terminal\tA shell in {place}, in the chat's Terminal tab · {}", self.config.key("terminal")), "terminal"));
         items.push((format!("{CODE} Claude Code settings\tPermissions, hooks, plugins and environment variables in settings.json for {place}"), "claude"));
@@ -4400,7 +4408,10 @@ impl Shell {
             }
             "ci" => action = Some(Action::Work(id.clone(), FIX_CI.into(), crate::workflows::Act::FixCi)),
             "teleport" => action = Some(Action::Teleport(id.clone())),
-            "handoff" => action = self.hand_off(a),
+            "handoff" => {
+                self.open_handoff(a, anchor);
+                ui.input.pressed = false;
+            }
             "open" => ui.link = a.cloud.clone(),
             "terminal" => {
                 if let Some(p) = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(id.as_str())) {
@@ -4423,19 +4434,6 @@ impl Shell {
             _ => action = Some(Action::Export(id.clone(), a.title.clone())),
         }
         action
-    }
-
-    fn hand_off(&mut self, a: &Agent) -> Option<Action> {
-        let said = match (&self.handoff, a.busy()) {
-            (Some(_), _) => return None,
-            (_, true) => "Wait for this turn to end before a handoff",
-            _ => {
-                self.handoff = Some(a.id.clone());
-                return Some(Action::Handoff(a.id.clone()));
-            }
-        };
-        (self.notice_ok, self.notice) = (false, Some(said.into()));
-        None
     }
 
     fn pr_do(&mut self, a: &Agent, what: &str) -> Option<Action> {
@@ -5579,6 +5577,9 @@ impl Shell {
                 self.transcripts.insert(a.id.clone(), (found, ui.time));
             }
             let more = Rect { x: pin.x - ui.px(32.0), ..pin };
+            if let Some(m) = self.handoff_menu.as_mut().filter(|m| m.0 == a.id) {
+                m.1 = more;
+            }
             let open = self.card_menu.as_ref().is_some_and(|m| m.0 == a.id && !m.2.closing);
             if ui.button(more) {
                 match &mut self.card_menu {
@@ -10008,13 +10009,24 @@ mod tests {
             ui.input.pressed = false;
             (0..30).map(|_| frame_with(ui, shell, Vec::new(), store, true)).fold(action, Option::or)
         };
+        let enter = |ui: &mut Ui, shell: &mut Shell, store: &Store, keys: Vec<Key>| {
+            (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), store, true)));
+            let action = frame_with(ui, shell, keys, store, true);
+            (0..30).map(|_| frame_with(ui, shell, Vec::new(), store, true)).fold(action, Option::or)
+        };
         press(&mut ui, &mut shell, &store, "card-more");
-        assert!(matches!(press(&mut ui, &mut shell, &store, "Handoff"), Some(Action::Handoff(id)) if id == "a"));
+        assert!(press(&mut ui, &mut shell, &store, "Handoff").is_none(), "the row opens the picker of where the new chat runs");
+        assert!(ui.access.iter().any(|a| a.key == "heading:Claude"), "models sit under their provider's heading");
+        let own = ui.access.iter().find(|a| a.key.starts_with("menu:") && a.label.ends_with(", current")).map(|a| a.label.clone());
+        assert!(own.is_some_and(|l| l.starts_with(&model_label(&shell.config.model))), "the chat's own model is ticked");
+        assert!(matches!(enter(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::Enter)]), Some(Action::Handoff(id, None)) if id == "a"), "Enter keeps the chat's own model, as before");
         assert_eq!(shell.handoff.as_deref(), Some("a"));
         assert!(ui.access.iter().any(|a| a.label.contains("Writing the handoff summary")), "the chat shows the handoff is in progress");
-        assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+G".into())], &store, true).is_none(), "a second request while one runs is ignored");
+        assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+G".into())], &store, true).is_none() && shell.handoff_menu.is_none(), "a second request while one runs is ignored");
         shell.handoff = None;
-        assert!(matches!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+G".into())], &store, true), Some(Action::Handoff(id)) if id == "a"));
+        assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+G".into())], &store, true).is_none());
+        let other = enter(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::ArrowUp), Key::Named(NamedKey::Enter)]);
+        assert!(matches!(other, Some(Action::Handoff(id, Some(to))) if id == "a" && to.model != shell.config.model && to.account.is_none()), "another model is the fresh chat's destination");
         shell.handoff = None;
         store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+G".into())], &store, true).is_none());

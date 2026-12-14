@@ -249,6 +249,7 @@ struct State {
     asked: HashMap<(String, String), (String, String, String)>,
     early: Vec<(String, String, Value)>,
     restarts: Vec<String>,
+    handoffs: agents::handoff::Handoffs,
     rewound: Option<Receiver<Result<(), String>>>,
     looked: Option<Receiver<(String, String, bool, Option<String>, Result<Option<String>, String>)>>,
     renamed: (Sender<(String, String, Result<(), String>)>, Receiver<(String, String, Result<(), String>)>),
@@ -480,20 +481,23 @@ impl State {
     }
 
     fn carry_on(&mut self, c: &agents::chats::Chat, text: &str) {
-        let Some(a) = self.store.get(&c.id).filter(|_| !text.is_empty()) else { return };
-        let why = agents::chats::why(c);
-        let said: Vec<(bool, &str)> = a.messages.iter().filter(|m| !m.thinking && m.text != why).map(|m| (m.user, m.text.as_str())).collect();
-        let name = agents::acp::provider(&c.model).map_or("The provider", |p| p.0.name);
-        let prompt = agents::handoff::carried(&c.title, name, &said, text);
-        let mode = if c.mode.is_empty() { self.shell.config.mode.clone() } else { c.mode.clone() };
-        let config = Config { folder: Some(c.folder.clone()), model: c.model.clone(), mode, ..self.shell.config.clone() };
-        self.rejoin(&c.id, false);
+        self.carry(&c.id, text, None, &agents::chats::why(c));
+    }
+
+    fn carry(&mut self, id: &str, text: &str, to: Option<agents::handoff::Dest>, skip: &str) -> Option<String> {
+        let a = self.store.get(id).filter(|_| !text.is_empty())?;
+        let said: Vec<(bool, &str)> = a.messages.iter().filter(|m| !m.thinking && m.text != skip).map(|m| (m.user, m.text.as_str())).collect();
+        let name = agents::acp::provider(&a.model).map_or("Claude", |p| p.0.name);
+        let (prompt, title) = (agents::handoff::carried(&a.title, name, &said, text), a.title.clone());
+        let config = self.handoff_config(a, to);
+        self.rejoin(id, false);
         let new = self.launch_as(config, &prompt, true);
         self.joining = None;
-        let Some(new) = new else { return };
-        self.store.apply(&new, AgentEvent::Title(format!("Handoff: {}", c.title).chars().take(60).collect()));
+        let new = new?;
+        self.store.apply(&new, AgentEvent::Title(format!("Handoff: {title}").chars().take(60).collect()));
         self.scene.sync(&self.store);
-        self.shell.open_aimed(&mut self.ui, new);
+        self.shell.open_aimed(&mut self.ui, new.clone());
+        Some(new)
     }
 
     fn carry_dirs(&mut self, id: &str) {
@@ -1915,7 +1919,7 @@ impl State {
             Some(Action::Remote(id)) => self.remote(&id),
             Some(Action::Chrome(id)) => self.browser(&id),
             Some(Action::Teleport(id)) => self.teleport(&id),
-            Some(Action::Handoff(id)) => self.handoff(&id),
+            Some(Action::Handoff(id, to)) => self.handoff(&id, to),
             Some(Action::Provider(id)) => self.provider(id),
             Some(Action::SignIn(id)) => self.sign_in(id),
             Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
@@ -2144,11 +2148,18 @@ impl State {
         self.shell.open_aimed(&mut self.ui, id);
     }
 
-    fn handoff(&mut self, id: &str) {
+    fn handoff(&mut self, id: &str, to: Option<agents::handoff::Dest>) {
         if self.demo {
             self.shell.handoff = None;
             return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo hands off nothing".into()));
         }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if !self.store.get(id).is_some_and(|a| self.shell.can_answer(&self.store, a, now)) {
+            self.shell.handoff = None;
+            self.carry(id, agents::handoff::CARRY_ON, to, "");
+            return;
+        }
+        self.handoffs.to = to;
         if self.drivers.iter().any(|d| d.id == id) {
             self.send(id, agents::handoff::PROMPT);
         }
@@ -2157,14 +2168,25 @@ impl State {
         }
     }
 
+    fn handoff_config(&self, a: &agents::Agent, to: Option<agents::handoff::Dest>) -> Config {
+        let c = &self.shell.config;
+        let given = |s: &str, or: &str| if s.is_empty() { or.to_string() } else { s.to_string() };
+        let (model, account) = match to {
+            Some(d) => (d.model, d.account.or_else(|| c.account.clone())),
+            None => (given(&a.model, &c.model), c.account.clone()),
+        };
+        Config { folder: Some(a.folder.clone()), model, account, effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: given(&a.mode, &c.mode), chrome: a.chrome.unwrap_or(c.chrome), ..c.clone() }
+    }
+
     fn finish_handoff(&mut self, id: &str, line: &Value) {
         self.shell.handoff = None;
+        let to = self.handoffs.to.take();
         let Some(a) = self.store.get(id) else { return };
         let (title, c) = (a.title.clone(), a.clone());
         let said = c.messages.iter().rev().take_while(|m| !m.user).find(|m| !m.thinking).map(|m| m.text.as_str());
         match agents::handoff::continuation(&title, line, said) {
             Ok(text) => {
-                let config = Config { folder: Some(c.folder), model: if c.model.is_empty() { self.shell.config.model.clone() } else { c.model }, effort: c.effort.unwrap_or_else(|| self.shell.config.effort.clone()), mode: if c.mode.is_empty() { self.shell.config.mode.clone() } else { c.mode }, chrome: c.chrome.unwrap_or(self.shell.config.chrome), ..self.shell.config.clone() };
+                let config = self.handoff_config(&c, to);
                 let called = self.called.contains_key(id);
                 let tools = self.rejoin(id, called) || !called;
                 let new = self.launch_as(config, &text, tools);
@@ -2793,6 +2815,7 @@ impl ApplicationHandler<UserEvent> for App {
             asked: HashMap::new(),
             early: Vec::new(),
             restarts: Vec::new(),
+            handoffs: Default::default(),
             rewound: None,
             looked: None,
             renamed: channel(),

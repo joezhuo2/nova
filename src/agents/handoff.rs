@@ -1,6 +1,18 @@
 use serde_json::Value;
 
 pub const PROMPT: &str = "Write a handoff summary of this chat so a fresh chat can carry on from it. Plain text only, no tool calls. Cover: the goal, the decisions made and why, the current state, the files touched, what is left, and the next step.";
+pub const CARRY_ON: &str = "Carry on from where it stopped.";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dest {
+    pub model: String,
+    pub account: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Handoffs {
+    pub to: Option<Dest>,
+}
 
 pub fn continuation(title: &str, result: &Value, said: Option<&str>) -> Result<String, String> {
     let summary = result["result"].as_str().or(said).map(str::trim).filter(|s| !s.is_empty());
