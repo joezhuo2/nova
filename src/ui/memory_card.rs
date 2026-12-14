@@ -1,6 +1,7 @@
 use super::*;
+use crate::instructions::{self, Level, Made};
 use crate::memory::{self, Entry, Kind};
-use crate::ui::{BUBBLE, FAINT};
+use crate::ui::{AMBER, BUBBLE, FAINT};
 
 pub(super) const NOTES: &str = "\u{E70B}";
 const DELETE: &str = "\u{E74D}";
@@ -12,6 +13,7 @@ enum Line {
     Head(usize),
     About(usize),
     File(usize, usize),
+    Fix(usize, usize),
     New(usize),
 }
 
@@ -21,6 +23,9 @@ enum Do {
     Delete(PathBuf),
     New(usize),
     Name(usize),
+    Adopt(PathBuf),
+    Take(PathBuf),
+    Write(PathBuf),
 }
 
 impl Shell {
@@ -33,7 +38,7 @@ impl Shell {
     }
 
     pub fn open_memory(&mut self, ui: &mut Ui, folder: Option<PathBuf>, chat: bool, select: bool) {
-        let roots = memory::roots(&self.config.agent_env(), folder.as_deref(), self.repos.demo.is_some());
+        let roots = self.memory_roots(folder.as_deref());
         let fresh = !self.panels.iter().any(|p| p.memory);
         self.focus_on(ui, "", Panel { memory: true, ..Panel::default() });
         let Some(p) = self.panels.last_mut() else { return };
@@ -42,7 +47,8 @@ impl Shell {
             p.grow.x = ui.px(240.0);
         }
         (p.folder, p.tab) = (folder, chat as usize);
-        p.sub = roots.as_ref().and_then(|r| r.project.as_ref()).filter(|_| select).map(|d| d.join("CLAUDE.md").display().to_string());
+        let nova = |d: &Path| Some(d.join(instructions::FILE)).filter(|f| roots.as_ref().is_some_and(|r| r.nova.is_some()) && f.is_file());
+        p.sub = roots.as_ref().and_then(|r| r.project.as_ref()).filter(|_| select).map(|d| nova(d).unwrap_or_else(|| d.join("CLAUDE.md")).display().to_string());
         self.memory_at = ui.time;
         match roots {
             Some(r) => memory::refresh(&self.memory, r),
@@ -53,8 +59,62 @@ impl Shell {
     fn memory_rescan(&mut self) {
         let want = memory::lock(&self.memory).want.clone();
         if let Some(r) = want {
-            memory::refresh(&self.memory, r);
+            memory::refresh(&self.memory, r.with_nova(self.config.unified_instructions.then_some(&self.config.providers[..])));
         }
+    }
+
+    pub(super) fn memory_roots(&self, folder: Option<&Path>) -> Option<memory::Roots> {
+        let r = memory::roots(&self.config.agent_env(), folder, self.repos.demo.is_some())?;
+        Some(r.with_nova(self.config.unified_instructions.then_some(&self.config.providers[..])))
+    }
+
+    fn nova_level(&self, path: &Path) -> Option<Level> {
+        let want = memory::lock(&self.memory).want.clone();
+        let own = self.memory_roots(path.parent()).filter(|_| path.ends_with(instructions::FILE));
+        let roots = want.into_iter().chain(own).filter(|_| self.config.unified_instructions);
+        roots.flat_map(|r| instructions::levels(&r)).find(|l| l.nova == path || l.targets.iter().any(|t| t.path == path))
+    }
+
+    pub(super) fn nova_line(&mut self, folder: &Path, line: &str) -> bool {
+        let level = self.config.unified_instructions.then(|| self.memory_roots(Some(folder))).flatten().and_then(|r| instructions::levels(&r).into_iter().nth(1));
+        let Some(l) = level.filter(|l| l.nova.is_file()) else { return false };
+        let (ok, said) = instructions::said(instructions::add_line(&l, line), &format!("Added to {}", l.nova.display()));
+        (self.notice_ok, self.notice) = (ok, Some(said));
+        true
+    }
+
+    pub(super) fn nova_saved(&mut self, path: &Path, ok: bool, said: String) {
+        let level = self.nova_level(path).filter(|l| ok && l.nova == path && said.starts_with("Saved"));
+        let (ok, said) = match level {
+            Some(l) => instructions::said(instructions::regenerate(&l), &said),
+            None => (ok, said),
+        };
+        (self.notice_ok, self.notice) = (ok, Some(said));
+    }
+
+    fn nova_do(&mut self, ui: &mut Ui, p: &mut Panel, did: Do) {
+        let path = match &did {
+            Do::Adopt(f) | Do::Take(f) | Do::Write(f) => f.clone(),
+            _ => return,
+        };
+        let Some(l) = self.nova_level(&path) else { return };
+        let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        let (ok, said) = match did {
+            Do::Adopt(_) => match instructions::adopt(&l) {
+                Ok(n) => {
+                    self.memory_show(ui, p, Some((l.nova.clone(), false)));
+                    (true, if n == 1 { "Made NOVA.md from the file here; it stays exactly as it was".into() } else { format!("Made NOVA.md from the {n} files here; each stays exactly as it was") })
+                }
+                Err(e) => (false, e),
+            },
+            Do::Take(_) => instructions::said(instructions::take(&l, &path).and_then(|()| instructions::regenerate(&l)), &format!("Took {name} into {}", instructions::FILE)),
+            _ => match instructions::write(&l, &path) {
+                Ok(()) => (true, format!("Wrote {name} from {}", instructions::FILE)),
+                Err(e) => (false, e),
+            },
+        };
+        (self.notice_ok, self.notice) = (ok, Some(said));
+        self.memory_rescan();
     }
 
     pub(super) fn memory_show(&mut self, ui: &mut Ui, p: &mut Panel, pick: Option<(PathBuf, bool)>) {
@@ -96,6 +156,7 @@ impl Shell {
             return self.removing = Some((asked, ui.time));
         }
         self.removing = None;
+        let level = self.nova_level(&path).filter(|l| l.nova == path);
         let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
         // the demo and the tests remove their own fixtures instead of filling the Recycle Bin
         let gone = if self.repos.demo.is_some() || cfg!(test) { std::fs::remove_file(&path).is_ok() } else { crate::platform::recycle(&path) };
@@ -105,7 +166,8 @@ impl Shell {
             self.spare.extend(shut.iter().map(|f| f.input));
             p.kept = kept;
         }
-        (self.notice_ok, self.notice) = (gone, Some(if gone { format!("Moved {name} to the Recycle Bin") } else { format!("Could not move {name} to the Recycle Bin") }));
+        let kept = level.filter(|_| gone).map_or("", |l| if instructions::forget(&l).is_ok() { "; the files it wrote stay as ordinary files" } else { "" });
+        (self.notice_ok, self.notice) = (gone, Some(if gone { format!("Moved {name} to the Recycle Bin{kept}") } else { format!("Could not move {name} to the Recycle Bin") }));
         self.memory_rescan();
     }
 
@@ -127,13 +189,18 @@ impl Shell {
 
     pub(super) fn file_list(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool, place: &str, groups: Option<Vec<memory::Group>>) {
         let demo = self.repos.demo.is_some();
+        let levels = memory::lock(&self.memory).want.as_ref().map(instructions::levels).unwrap_or_default();
+        let readers = |path: &Path| levels.iter().flat_map(|l| &l.targets).find(|t| t.path == path).map(|t| t.clis.iter().map(|c| instructions::name(c)).collect::<Vec<_>>().join(", "));
         let mut lines = vec![Line::Place];
         match &groups {
             None => lines.push(Line::Loading),
             Some(gs) => {
                 for (g, group) in gs.iter().enumerate() {
                     lines.extend([Line::Head(g), Line::About(g)]);
-                    lines.extend((0..group.files.len()).map(|f| Line::File(g, f)));
+                    for (f, e) in group.files.iter().enumerate() {
+                        lines.push(Line::File(g, f));
+                        lines.extend((e.kind == Kind::Made(Made::Outside)).then_some(Line::Fix(g, f)));
+                    }
                     lines.extend(group.new_in.as_ref().map(|_| Line::New(g)));
                 }
             }
@@ -165,7 +232,7 @@ impl Shell {
             let view = Rect::new(list.x + pad, list.y + pad, list.w - pad * 2.0, (list.h - pad * 2.0).max(0.0));
             let heights: Vec<f32> = lines.iter().map(|l| ui.px(match l { Line::Head(_) => 26.0, Line::About(_) => 18.0, _ => 28.0 })).collect();
             let keyed = focused && p.adding.is_none() && !p.file.as_ref().is_some_and(|f| f.focus && !f.locked);
-            let usable: Vec<usize> = (0..lines.len()).filter(|&i| matches!(lines[i], Line::New(_)) || entry(lines[i]).is_some()).collect();
+            let usable: Vec<usize> = (0..lines.len()).filter(|&i| matches!(lines[i], Line::New(_) | Line::Fix(..)) || entry(lines[i]).is_some()).collect();
             let step_by = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
             if step_by != 0 && !usable.is_empty() {
                 let at = p.row.and_then(|r| usable.iter().position(|&u| u == r));
@@ -217,53 +284,89 @@ impl Shell {
                         }
                         let asked = format!("memory:{}", e.path.display());
                         let confirm = self.removing.as_ref().is_some_and(|(n, t)| *n == asked && ui.time - t < CONFIRM_SECS);
-                        if e.exists && e.kind == Kind::Note {
+                        let nova = matches!(e.kind, Kind::Nova(_));
+                        if e.exists && (e.kind == Kind::Note || nova) {
                             let k = Rect::new(right - ui.px(26.0), r.y + ui.px(3.0), ui.px(26.0), h - ui.px(6.0));
                             right = k.x - ui.px(4.0);
                             ui.button(k);
                             let w = ui.measure(DELETE, small, Font::Icon);
                             ui.text_in(DELETE, Rect { x: k.x + (k.w - w) * 0.5, ..k }, small, if confirm { RED } else { DIM }, Font::Icon, Some(view));
-                            ui.hint_row(k, shown, "Delete: the file goes to the Recycle Bin");
+                            ui.hint_row(k, shown, if nova { "Delete: NOVA.md goes to the Recycle Bin; the files it wrote stay as ordinary files" } else { "Delete: the file goes to the Recycle Bin" });
                             ui.describe(format!("memory-delete:{g}:{f}"), Role::Button, format!("Delete {}", e.name), k);
                             if ui.clicked(k) || (erase && p.row == Some(i)) {
                                 did = Some(Do::Delete(e.path.clone()));
                             }
                         }
-                        let chip = creatable(e).then(|| {
-                            let c = word_chip(ui, "Create", right, r, view);
+                        let path = e.path.clone();
+                        let chips = match e.kind {
+                            _ if e.exists => Vec::new(),
+                            Kind::Nova(true) => vec![("Adopt", Do::Adopt(path), "Makes NOVA.md from the instruction files listed here; each file stays exactly as it is")],
+                            Kind::Made(_) => vec![("Create", Do::Write(path), "Writes it from NOVA.md")],
+                            _ if creatable(e) || nova => vec![("Create", Do::Create(path), "Creates the file, and its folders")],
+                            _ => Vec::new(),
+                        };
+                        let live = !chips.is_empty();
+                        for (k, (word, act, tip)) in chips.into_iter().enumerate() {
+                            let c = word_chip(ui, word, right, r, view);
                             right = c.x - ui.px(6.0);
-                            c
-                        });
-                        if let Some(c) = chip {
-                            ui.hint_row(c, shown, "Creates the file, and its folders");
-                            ui.describe(format!("memory-create:{g}:{f}"), Role::Button, format!("Create {} in {}", e.name, gs[g].title), c);
-                            if ui.clicked(c) || picked {
-                                did = Some(Do::Create(e.path.clone()));
+                            ui.hint_row(c, shown, tip);
+                            ui.describe(format!("memory-{}:{g}:{f}", word.to_lowercase()), Role::Button, format!("{word} {} in {}", e.name, gs[g].title), c);
+                            if ui.clicked(c) || (picked && k == 0) {
+                                did = Some(act);
                             }
                         }
                         let side = match (e.kind, e.exists) {
                             (Kind::Managed, false) => "not set",
                             (Kind::Managed, true) => "read-only",
+                            (Kind::Made(Made::Generated), _) => "from NOVA.md",
+                            (Kind::Made(Made::Outside), _) => "changed outside Nova",
                             (_, false) => "not created",
                             _ => "",
                         };
                         if !side.is_empty() {
                             let sw = ui.measure(side, small, Font::Text);
-                            ui.text_in(side, Rect { x: right - sw, w: sw, ..label }, small, DIM, Font::Text, Some(view));
+                            ui.text_in(side, Rect { x: right - sw, w: sw, ..label }, small, if e.kind == Kind::Made(Made::Outside) { AMBER } else { DIM }, Font::Text, Some(view));
                             right -= sw + ui.px(8.0);
                         }
-                        let indent = if e.kind == Kind::Import { ui.px(14.0) } else { 0.0 };
+                        let under_made = e.kind == Kind::Import && gs[g].files[..f].iter().rev().find(|x| x.kind != Kind::Import).is_some_and(|x| matches!(x.kind, Kind::Made(_)));
+                        let indent = ui.px(if under_made { 28.0 } else if matches!(e.kind, Kind::Import | Kind::Made(_)) { 14.0 } else { 0.0 });
                         let text = Rect { x: label.x + indent, w: (right - label.x - indent).max(0.0), ..label };
                         let ask = format!("Click again to delete {}", e.name);
                         let shown_name = ui.fit(if confirm { &ask } else { &e.name }, size, Font::Text, text.w);
                         ui.text_in(&shown_name, text, size, if confirm { RED } else if e.exists { TEXT } else { DIM }, Font::Text, Some(view));
-                        let where_ = e.path.display().to_string();
+                        let source = gs[g].files.iter().find(|f| matches!(f.kind, Kind::Nova(_))).map(|f| f.path.clone());
+                        let where_ = match (e.kind, readers(&e.path)) {
+                            (Kind::Made(Made::Generated), Some(who)) => format!("{}. Read by {who}. Nova writes it from NOVA.md, so a click opens NOVA.md", e.path.display()),
+                            (_, Some(who)) => format!("{}. Read by {who}", e.path.display()),
+                            _ if nova => format!("{}. One file for every CLI: saving it writes the files listed under it", e.path.display()),
+                            _ => e.path.display().to_string(),
+                        };
                         let row = Rect { w: (right - shown.x).max(0.0), ..shown };
                         ui.hint_row(row, shown, &where_);
                         let spoken = if side.is_empty() { format!("{}: {}", gs[g].title, e.name) } else { format!("{}: {}, {side}", gs[g].title, e.name) };
                         ui.describe(format!("memory-file:{g}:{f}"), if e.exists { Role::Button } else { Role::Label }, spoken, row);
-                        if e.exists && (ui.clicked(row) || (picked && chip.is_none())) {
-                            did = Some(Do::Open(e.path.clone(), gs[g].files.first().is_some_and(|f| f.kind == Kind::Managed)));
+                        if e.exists && (ui.clicked(row) || (picked && !live)) {
+                            did = Some(match (e.kind, source) {
+                                (Kind::Made(Made::Generated), Some(s)) => Do::Open(s, false),
+                                (Kind::Made(_), _) => Do::Open(e.path.clone(), true),
+                                _ => Do::Open(e.path.clone(), gs[g].files.first().is_some_and(|f| f.kind == Kind::Managed)),
+                            });
+                        }
+                    }
+                    Line::Fix(g, f) => {
+                        let e = &gs[g].files[f];
+                        if ui.hovered(shown) || lit {
+                            ui.fill(shown, ui.px(7.0), HOVER);
+                        }
+                        let chips = [("Take", Do::Take(e.path.clone()), "Puts its text into NOVA.md, as a part only its CLIs get where it differs"), ("Overwrite", Do::Write(e.path.clone()), "Writes it again from NOVA.md; the edits made outside Nova are lost")];
+                        for (k, (word, act, tip)) in chips.into_iter().enumerate() {
+                            let c = word_chip(ui, word, right, r, view);
+                            right = c.x - ui.px(6.0);
+                            ui.hint_row(c, shown, tip);
+                            ui.describe(format!("memory-{}:{g}:{f}", word.to_lowercase()), Role::Button, format!("{word} {} in {}", e.name, gs[g].title), c);
+                            if ui.clicked(c) || (picked && k == 0) {
+                                did = Some(act);
+                            }
                         }
                     }
                     Line::New(g) => {
@@ -306,6 +409,7 @@ impl Shell {
                 }
                 _ => (self.notice_ok, self.notice) = (false, Some("Type a plain file name, with no slashes, colons or ..".into())),
             },
+            Some(d) => self.nova_do(ui, p, d),
             None => {}
         }
         let gap = if list_w > 0.0 { ui.px(6.0) } else { 0.0 };
@@ -332,7 +436,8 @@ impl Shell {
         match event {
             Some(editor::Event::Close) => self.memory_show(ui, p, None),
             Some(editor::Event::Notice(ok, said)) => {
-                (self.notice_ok, self.notice) = (ok, Some(said));
+                let path = p.file.as_ref().map(|f| f.path.clone()).unwrap_or_default();
+                self.nova_saved(&path, ok, said);
                 self.memory_rescan();
             }
             None => {}

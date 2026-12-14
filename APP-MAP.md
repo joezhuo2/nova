@@ -175,6 +175,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Colour picker popup | Hue, saturation, value square | `ui/bar.rs` | `fn color_picker` |
 | Switch and checkbox widgets | Animated toggles | `ui/anim.rs` | `fn switch`, `fn checkbox` |
 | Chats can call other chats (New agents switch) | Tools a chat uses to start and read other chats; the called chat's `From <caller>:` title | `ui/bar.rs`, `calls.rs`, `main.rs` | `LAUNCH`; `Server`, `fn mcp`; `fn call`, `fn call_start` |
+| One instructions file for every CLI (New agents switch, off by default) | Turns on the NOVA.md rows in the Memory card and the project Memory tab | `ui/bar.rs`, `instructions.rs` | `LAUNCH`; `config.unified_instructions` |
 
 ### 4c. Other cards (More menu)
 
@@ -186,7 +187,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Connectors (MCP) | Active and Browse pills: servers with their tools and logs; add by hand, known servers, registry search | `ui/bar.rs` | `fn connectors_card`, `fn mcp_logs`, `fn tool_switch` |
 | Setup | CLI check, sign-in, paste token | `ui/bar.rs`, `setup.rs` | `fn setup_card`; logic in `setup.rs` |
 | Remotes (WSL, SSH) | Hosts, distros, path | `ui/bar.rs`, `remote.rs` | `fn remotes_card`, `fn load_distros` |
-| Memory | Memory files list and editor | `ui/memory_card.rs` | `Shell::memory_card`, `fn toggle_memory` |
+| Memory | Memory files list and editor; with the NOVA.md switch on, each of User and Project starts with a NOVA.md row (Adopt or Create chip, delete), the CLI files it writes indented under it ("from NOVA.md", "changed outside Nova" with a Take and Overwrite line, "not created" with Create) | `ui/memory_card.rs`, `memory.rs`, `instructions.rs` | `Shell::memory_card` (`Line::Fix`, `fn nova_do`), `fn toggle_memory`; `fn scan`; `FILES`, `fn render`, `fn merge`, `fn regenerate`, `fn adopt`, `fn take` |
 | Skills and plugins | Skills, plugins, hooks, marketplaces | `ui/skills_card.rs` | `Shell::skills_card`, `fn toggle_skills`, `fn plugin_job` |
 | Projects | Project list with defaults and chats | `ui/projects_card.rs` | `Shell::projects_card`, `fn toggle_projects` |
 | Workflows | Rules that pick the provider and model per Nova action, prefix or keywords: list with Up, Down, Remove (Undo), New rule, Start from examples; a rule's edit view; skipped rules in amber | `ui/workflows_card.rs`, `workflows.rs`, `main.rs` | `Shell::workflows_card`, `fn toggle_workflows`; `routed`, `skipped`; `fn work`, `fn launch_ruled` |

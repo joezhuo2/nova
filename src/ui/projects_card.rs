@@ -105,7 +105,8 @@ impl Shell {
             view = Rect { y: area.y + tab_h, h: (area.h - tab_h).max(0.0), ..area };
             match p.tab {
                 0 => {
-                    let path = crate::memory::roots(&[], Some(&pr.folder), demo).and_then(|r| r.project).map(|d| d.join("CLAUDE.md"));
+                    let nova = |d: &Path| Some(d.join(crate::instructions::FILE)).filter(|f| self.config.unified_instructions && f.is_file());
+                    let path = crate::memory::roots(&[], Some(&pr.folder), demo).and_then(|r| r.project).map(|d| nova(&d).unwrap_or_else(|| d.join("CLAUDE.md")));
                     if p.file.as_ref().map(|f| &f.path) != path.as_ref() && path.as_ref().is_some_and(|f| f.is_file()) {
                         self.memory_show(ui, p, path.clone().map(|f| (f, false)));
                     }
@@ -115,7 +116,10 @@ impl Shell {
                             let title = f.path.strip_prefix(&home).map_or(f.path.display().to_string(), |r| format!("~{}{}", std::path::MAIN_SEPARATOR, r.display()));
                             match f.draw(ui, view, &title, focused, self.config.key("save"), self.config.vim, demo) {
                                 Some(editor::Event::Close) => did = Some(Do::Back),
-                                Some(editor::Event::Notice(ok, said)) => (self.notice_ok, self.notice) = (ok, Some(said)),
+                                Some(editor::Event::Notice(ok, said)) => {
+                                    let path = f.path.clone();
+                                    self.nova_saved(&path, ok, said);
+                                }
                                 None => {}
                             }
                         }
@@ -139,7 +143,7 @@ impl Shell {
                     rows.push(line("project-pins-note", "New chats in this folder start with each pinned file as an @ mention", DIM));
                 }
                 2 => {
-                    let roots = crate::memory::roots(&self.config.agent_env(), Some(&pr.folder), demo);
+                    let roots = self.memory_roots(Some(&pr.folder));
                     if let Some(r) = roots.filter(|r| crate::memory::lock(&self.memory).want.as_ref() != Some(r)) {
                         crate::memory::refresh(&self.memory, r);
                     }

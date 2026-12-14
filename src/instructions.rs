@@ -1,0 +1,368 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const FILE: &str = "NOVA.md";
+const STATE: &str = "instructions.json";
+const ONLY: &str = "<!-- nova:only";
+const END: &str = "<!-- nova:end -->";
+
+// (cli, its folder under the home folder, the file there, the file at the project root)
+pub const FILES: [(&str, &str, &str, &str); 9] = [
+    ("claude", ".claude", "CLAUDE.md", "CLAUDE.md"),
+    ("codex", ".codex", "AGENTS.md", "AGENTS.md"),
+    ("opencode", ".config/opencode", "AGENTS.md", "AGENTS.md"),
+    ("kiro", ".kiro/steering", "nova.md", ".kiro/steering/nova.md"),
+    ("copilot", ".copilot", "copilot-instructions.md", ".github/copilot-instructions.md"),
+    ("gemini", ".gemini", "GEMINI.md", "GEMINI.md"),
+    ("qwen", ".qwen", "QWEN.md", "QWEN.md"),
+    ("antigravity", ".gemini", "GEMINI.md", "GEMINI.md"),
+    ("grok", ".grok", "AGENTS.md", "AGENTS.md"),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Nova {
+    pub dir: PathBuf,
+    pub user: PathBuf,
+    pub on: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub path: PathBuf,
+    pub clis: Vec<&'static str>,
+    pub on: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Level {
+    pub nova: PathBuf,
+    pub state: PathBuf,
+    pub base: PathBuf,
+    pub targets: Vec<Target>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Made {
+    Generated,
+    Outside,
+    Missing,
+}
+
+fn under(base: &Path, rel: &str) -> PathBuf {
+    rel.split('/').fold(base.to_path_buf(), |p, s| p.join(s))
+}
+
+fn level(nova: PathBuf, n: &Nova, base: &Path, place: impl Fn(&(&str, &str, &str, &str)) -> PathBuf) -> Level {
+    let mut targets: Vec<Target> = Vec::new();
+    for f in &FILES {
+        let (path, on) = (place(f), f.0 == "claude" || n.on.iter().any(|p| p == f.0));
+        match targets.iter_mut().find(|t| t.path == path) {
+            Some(t) => {
+                t.clis.push(f.0);
+                t.on |= on;
+            }
+            None => targets.push(Target { path, clis: vec![f.0], on }),
+        }
+    }
+    Level { nova, state: n.dir.join(STATE), base: base.to_path_buf(), targets }
+}
+
+pub fn levels(r: &crate::memory::Roots) -> Vec<Level> {
+    let Some(n) = &r.nova else { return Vec::new() };
+    let mut out = vec![level(n.dir.join(FILE), n, &n.user, |f| if f.0 == "claude" { r.home.join(f.2) } else { under(&n.user, f.1).join(f.2) })];
+    out.extend(r.project.as_ref().map(|p| level(p.join(FILE), n, p, |f| under(p, f.3))));
+    out
+}
+
+pub fn name(cli: &str) -> &str {
+    crate::agents::acp::PROVIDERS.iter().find(|p| p.id == cli).map_or("Claude Code", |p| p.name)
+}
+
+pub fn render(text: &str, clis: &[&str]) -> String {
+    let (mut out, mut keep) = (String::new(), true);
+    for line in text.split_inclusive('\n') {
+        let bare = line.trim_end_matches(['\r', '\n']);
+        let tag = bare.trim().strip_prefix("<!--").and_then(|r| r.strip_suffix("-->")).map(str::trim);
+        if let Some(names) = tag.and_then(|t| t.strip_prefix("nova:only")) {
+            keep = names.split(',').any(|n| clis.contains(&n.trim()));
+        } else if tag == Some("nova:end") {
+            keep = true;
+        } else if let Some(head) = bare.strip_suffix(END) {
+            if keep {
+                out += head;
+            }
+            keep = true;
+        } else if keep {
+            out += line;
+        }
+    }
+    out
+}
+
+pub fn merge(parts: &[(Vec<&str>, String)]) -> String {
+    let mut groups: Vec<(Vec<&str>, &str)> = Vec::new();
+    for (clis, text) in parts {
+        match groups.iter_mut().find(|g| g.1 == text) {
+            Some(g) => g.0.extend(clis),
+            None => groups.push((clis.clone(), text)),
+        }
+    }
+    if groups.len() < 2 {
+        return groups.first().map_or(String::new(), |g| g.1.to_string());
+    }
+    let lines: Vec<Vec<&str>> = groups.iter().map(|g| g.1.split_inclusive('\n').collect()).collect();
+    let short = lines.iter().map(Vec::len).min().unwrap_or(0);
+    let head = (0..short).take_while(|&i| lines.iter().all(|l| l[i] == lines[0][i])).count();
+    let back = |l: &Vec<&str>, i: usize| l[l.len() - 1 - i].to_string();
+    let tail = (0..short - head).take_while(|&i| lines.iter().all(|l| back(l, i) == back(&lines[0], i))).count();
+    let eol = if parts.iter().any(|p| p.1.contains("\r\n")) { "\r\n" } else { "\n" };
+    let mut out = lines[0][..head].concat();
+    for (g, l) in groups.iter().zip(&lines) {
+        let middle = l[head..l.len() - tail].concat();
+        if !middle.is_empty() {
+            // a middle with no final line break ends the file, so its end marker goes on its last line
+            out += &format!("{ONLY} {} -->{eol}{middle}{END}{eol}", g.0.join(","));
+        }
+    }
+    out + &lines[0][lines[0].len() - tail..].concat()
+}
+
+fn hash(bytes: &[u8]) -> String {
+    format!("{:016x}", bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)))
+}
+
+fn key(path: &Path) -> String {
+    path.display().to_string()
+}
+
+fn load(state: &Path) -> BTreeMap<String, String> {
+    std::fs::read_to_string(state).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn store(state: &Path, marks: &BTreeMap<String, String>) -> Result<(), String> {
+    state.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(state, serde_json::to_string_pretty(marks).unwrap_or_default())).map_err(|e| e.to_string())
+}
+
+fn put(path: &Path, text: &str) -> Result<(), String> {
+    path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, text)).map_err(|e| format!("Could not write {}: {e}", path.display()))
+}
+
+fn text(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8 text", path.display()))
+}
+
+pub fn status(l: &Level) -> Vec<(&Target, Made)> {
+    let (nova, marks) = (std::fs::read_to_string(&l.nova).unwrap_or_default(), load(&l.state));
+    let state = |t: &Target| match std::fs::read(&t.path) {
+        Err(_) => Made::Missing,
+        Ok(disk) if disk == render(&nova, &t.clis).as_bytes() || marks.get(&key(&t.path)) == Some(&hash(&disk)) => Made::Generated,
+        Ok(_) => Made::Outside,
+    };
+    l.targets.iter().filter(|t| t.on).map(|t| (t, state(t))).collect()
+}
+
+pub fn regenerate(l: &Level) -> Result<(usize, usize), String> {
+    let nova = text(&l.nova)?;
+    let mut marks = load(&l.state);
+    let (mut wrote, mut kept) = (0, 0);
+    for t in l.targets.iter().filter(|t| t.on) {
+        let (want, k) = (render(&nova, &t.clis), key(&t.path));
+        match std::fs::read(&t.path) {
+            Ok(disk) if disk == want.as_bytes() => _ = marks.insert(k, hash(&disk)),
+            Ok(disk) if marks.get(&k) != Some(&hash(&disk)) => kept += 1,
+            Err(_) if want.is_empty() || marks.get(&k).is_some_and(|m| m.is_empty()) => {}
+            _ => {
+                put(&t.path, &want)?;
+                marks.insert(k, hash(want.as_bytes()));
+                wrote += 1;
+            }
+        }
+    }
+    store(&l.state, &marks)?;
+    Ok((wrote, kept))
+}
+
+pub fn adopt(l: &Level) -> Result<usize, String> {
+    if l.nova.exists() {
+        return Err(format!("{FILE} is already there"));
+    }
+    let (mut marks, mut parts) = (load(&l.state), Vec::new());
+    for t in l.targets.iter().filter(|t| t.on) {
+        if t.path.is_file() {
+            let found = text(&t.path)?;
+            marks.insert(key(&t.path), hash(found.as_bytes()));
+            parts.push((t.clis.clone(), found));
+        } else {
+            marks.insert(key(&t.path), String::new());
+        }
+    }
+    if parts.is_empty() {
+        return Err("There are no instruction files here to adopt".into());
+    }
+    crate::memory::create(&l.nova, &merge(&parts))?;
+    store(&l.state, &marks)?;
+    Ok(parts.len())
+}
+
+pub fn take(l: &Level, path: &Path) -> Result<(), String> {
+    let (nova, found) = (text(&l.nova)?, text(path)?);
+    let parts: Vec<(Vec<&str>, String)> = l.targets.iter().map(|t| (t.clis.clone(), if t.path == path { found.clone() } else { render(&nova, &t.clis) })).collect();
+    put(&l.nova, &merge(&parts))?;
+    write(l, path)
+}
+
+pub fn write(l: &Level, path: &Path) -> Result<(), String> {
+    let t = l.targets.iter().find(|t| t.path == path).ok_or("Nova does not write that file")?;
+    let want = render(&text(&l.nova)?, &t.clis);
+    put(path, &want)?;
+    let mut marks = load(&l.state);
+    marks.insert(key(path), hash(want.as_bytes()));
+    store(&l.state, &marks)
+}
+
+pub fn forget(l: &Level) -> Result<(), String> {
+    let mut marks = load(&l.state);
+    l.targets.iter().for_each(|t| _ = marks.remove(&key(&t.path)));
+    store(&l.state, &marks)
+}
+
+pub fn add_line(l: &Level, line: &str) -> Result<(usize, usize), String> {
+    let added = std::fs::OpenOptions::new().append(true).open(&l.nova).and_then(|mut f| std::io::Write::write_all(&mut f, format!("\n- {line}\n").as_bytes()));
+    added.map_err(|e| format!("Could not add to {FILE}: {e}"))?;
+    regenerate(l)
+}
+
+pub fn said(done: Result<(usize, usize), String>, what: &str) -> (bool, String) {
+    let files = |n: usize| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
+    match done {
+        Ok((wrote, 0)) => (true, format!("{what}; wrote {} from {FILE}", files(wrote))),
+        Ok((wrote, kept)) => (true, format!("{what}; wrote {}, left {} changed outside Nova as it is", files(wrote), files(kept))),
+        Err(e) => (false, e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nova-instructions-{}-{name}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn roots(dir: &Path, on: &[&str]) -> crate::memory::Roots {
+        let nova = Nova { dir: dir.join("appdata"), user: dir.join("home"), on: on.iter().map(|s| s.to_string()).collect() };
+        crate::memory::Roots { home: dir.join("home").join(".claude"), project: Some(dir.join("code")), managed: dir.join("managed.md"), name: None, demo: false, nova: Some(nova) }
+    }
+
+    fn put(path: PathBuf, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn the_table_places_each_cli_file_and_shares_one_file_between_clis() {
+        let dir = temp("table");
+        let ls = levels(&roots(&dir, &["codex", "kiro", "gemini"]));
+        let (user, project) = (&ls[0], &ls[1]);
+        assert_eq!(user.nova, dir.join("appdata").join("NOVA.md"));
+        assert_eq!(project.nova, dir.join("code").join("NOVA.md"));
+        let find = |l: &Level, p: PathBuf| l.targets.iter().find(|t| t.path == p).cloned().unwrap();
+        assert_eq!(find(user, dir.join("home").join(".claude").join("CLAUDE.md")).clis, ["claude"]);
+        assert_eq!(find(user, dir.join("home").join(".codex").join("AGENTS.md")).clis, ["codex"]);
+        assert_eq!(find(user, dir.join("home").join(".gemini").join("GEMINI.md")).clis, ["gemini", "antigravity"]);
+        let agents = find(project, dir.join("code").join("AGENTS.md"));
+        assert!(agents.clis == ["codex", "opencode", "grok"] && agents.on, "one AGENTS.md for every CLI that reads it");
+        assert!(find(project, dir.join("code").join(".kiro").join("steering").join("nova.md")).on);
+        assert!(!find(project, dir.join("code").join("QWEN.md")).on, "a provider that is off gets no file");
+        assert_eq!(project.targets.len(), 6);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_blocks_go_to_the_clis_they_name_and_their_markers_never_reach_a_file() {
+        let nova = "Shared\n<!-- nova:only claude,codex -->\nFor two\n<!-- nova:end -->\nAll again\n<!--nova:only gemini-->\r\nGemini\r\n<!-- nova:end -->\r\n";
+        assert_eq!(render(nova, &["claude"]), "Shared\nFor two\nAll again\n");
+        assert_eq!(render(nova, &["gemini", "antigravity"]), "Shared\nAll again\nGemini\r\n");
+        assert_eq!(render(nova, &["kiro"]), "Shared\nAll again\n");
+        assert_eq!(render("a\n<!-- nova:only codex -->\nb<!-- nova:end -->\n", &["claude"]), "a\n");
+        assert_eq!(render("a\n<!-- nova:only codex -->\nb<!-- nova:end -->\n", &["codex"]), "a\nb", "an end marker on the last line leaves no line break");
+    }
+
+    #[test]
+    fn adopting_then_regenerating_gives_every_file_back_byte_for_byte_and_creates_none() {
+        let dir = temp("adopt");
+        let code = dir.join("code");
+        let claude = "# Api\r\n\r\nBuild with cargo.\r\n\r\n@docs/architecture.md\r\nKeep it small";
+        let agents = "# Api\n\nBuild with cargo.\n\nCodex: run the linter too.\n";
+        put(code.join("CLAUDE.md"), claude);
+        put(code.join("AGENTS.md"), agents);
+        put(code.join("GEMINI.md"), claude);
+        put(code.join(".kiro").join("steering").join("team.md"), "theirs");
+        let r = roots(&dir, &["codex", "gemini", "qwen", "kiro", "copilot"]);
+        let project = &levels(&r)[1];
+        assert_eq!(adopt(project), Ok(3));
+        let nova = std::fs::read_to_string(&project.nova).unwrap();
+        assert!(nova.contains("@docs/architecture.md\r\n"), "imports stay as written, so the copy beside the original keeps them working");
+        assert_eq!(regenerate(project), Ok((0, 0)));
+        assert_eq!(std::fs::read_to_string(code.join("CLAUDE.md")).unwrap(), claude, "CRLF and no final line break kept");
+        assert_eq!(std::fs::read_to_string(code.join("GEMINI.md")).unwrap(), claude);
+        assert_eq!(std::fs::read_to_string(code.join("AGENTS.md")).unwrap(), agents);
+        for none in [code.join("QWEN.md"), code.join(".github").join("copilot-instructions.md"), code.join(".kiro").join("steering").join("nova.md")] {
+            assert!(!none.exists(), "{} had no file before, so it gets none", none.display());
+        }
+        assert_eq!(std::fs::read_to_string(code.join(".kiro").join("steering").join("team.md")).unwrap(), "theirs");
+        assert!(status(project).iter().all(|(t, m)| *m == if t.path.exists() { Made::Generated } else { Made::Missing }));
+        assert_eq!(adopt(project), Err("NOVA.md is already there".into()));
+        let user = &levels(&r)[0];
+        assert!(adopt(user).is_err() && !user.nova.exists(), "no files, nothing to adopt");
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hand_edit_is_never_overwritten_until_it_is_taken_or_overwritten() {
+        let dir = temp("edits");
+        let code = dir.join("code");
+        let project = levels(&roots(&dir, &["codex"])).remove(1);
+        put(project.nova.clone(), "One\n<!-- nova:only codex -->\nCodex only\n<!-- nova:end -->\n");
+        assert_eq!(regenerate(&project), Ok((2, 0)), "a new NOVA.md writes the files of Claude and the providers that are on");
+        assert_eq!(std::fs::read_to_string(code.join("CLAUDE.md")).unwrap(), "One\n");
+        assert_eq!(std::fs::read_to_string(code.join("AGENTS.md")).unwrap(), "One\nCodex only\n");
+        put(code.join("AGENTS.md"), "Mine\n");
+        put(project.nova.clone(), "Two\n<!-- nova:only codex -->\nCodex only\n<!-- nova:end -->\n");
+        assert_eq!(regenerate(&project), Ok((1, 1)));
+        assert_eq!(std::fs::read_to_string(code.join("AGENTS.md")).unwrap(), "Mine\n", "changed outside Nova, so left alone");
+        assert_eq!(std::fs::read_to_string(code.join("CLAUDE.md")).unwrap(), "Two\n");
+        assert_eq!(status(&project).iter().map(|(_, m)| *m).collect::<Vec<_>>(), [Made::Generated, Made::Outside]);
+        take(&project, &code.join("AGENTS.md")).unwrap();
+        let nova = std::fs::read_to_string(&project.nova).unwrap();
+        for t in &project.targets {
+            let disk = if t.path.exists() { std::fs::read_to_string(&t.path).unwrap() } else { "Two\n".into() };
+            assert_eq!(render(&nova, &t.clis), disk, "{}", t.path.display());
+        }
+        assert_eq!(render(&nova, &["codex"]), "Mine\n");
+        assert!(status(&project).iter().all(|(_, m)| *m == Made::Generated));
+        put(code.join("CLAUDE.md"), "Edited\n");
+        write(&project, &code.join("CLAUDE.md")).unwrap();
+        assert_eq!(std::fs::read_to_string(code.join("CLAUDE.md")).unwrap(), "Two\n", "Overwrite writes it from NOVA.md");
+        assert_eq!(add_line(&project, "Use tabs"), Ok((2, 0)));
+        assert_eq!(std::fs::read_to_string(code.join("CLAUDE.md")).unwrap(), "Two\n\n- Use tabs\n");
+        forget(&project).unwrap();
+        std::fs::remove_file(&project.nova).unwrap();
+        assert!(load(&project.state).is_empty() && code.join("CLAUDE.md").is_file(), "removing NOVA.md forgets the files and leaves them");
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_nova_md_creates_no_files() {
+        let dir = temp("empty");
+        let project = levels(&roots(&dir, &["codex"])).remove(1);
+        put(project.nova.clone(), "");
+        assert_eq!(regenerate(&project), Ok((0, 0)));
+        assert!(!dir.join("code").join("CLAUDE.md").exists());
+        _ = std::fs::remove_dir_all(&dir);
+    }
+}

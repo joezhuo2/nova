@@ -17,6 +17,7 @@ mod schedule;
 mod scene;
 mod setup;
 mod memory;
+mod instructions;
 #[cfg(windows)]
 mod splash;
 mod term;

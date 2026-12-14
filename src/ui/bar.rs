@@ -169,7 +169,7 @@ const TOGGLES: [(&str, TrayEvent); 14] = [
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
 ];
-const LAUNCH: [(&str, &str); 13] = [
+const LAUNCH: [(&str, &str); 14] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("Fast mode", "New agents start with fast mode on"),
@@ -183,6 +183,7 @@ const LAUNCH: [(&str, &str); 13] = [
     ("Next prompt suggestions", "After each turn Claude Code guesses your next message and it shows dimmed in the empty message box; Tab or Right takes it. Claude Code spends a few tokens on each guess"),
     ("Chats can call other chats", "New chats get tools to start a chat on any account, provider or model, message it and read its reply; a called chat cannot call further. Chats already running keep what they started with"),
     ("Shared memory for a chat and its subagents", "New chats write their goal, decisions, facts, failed attempts, tests and blockers to .nova/context in their folder, with tools to search them, and share them with their subagents and with chats that carry them on. A chat that starts a subagent gets a Context tab. Applies to new chats"),
+    ("One instructions file for every CLI (NOVA.md)", "Memory shows NOVA.md: one file Nova copies into CLAUDE.md, AGENTS.md, GEMINI.md and every other CLI's own file when you save it. Off leaves those files as they are"),
 ];
 const NUMBERS: [[&str; 2]; 6] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
@@ -6284,7 +6285,9 @@ impl Shell {
                 p.recall = None;
                 let memory = prompt.strip_prefix('#').filter(|m| !m.contains('\n') && !m.starts_with('#')).map(str::trim).filter(|m| !m.is_empty());
                 let run = prompt.strip_prefix('!').map(str::trim).filter(|c| !c.is_empty());
-                if let Some(line) = memory {
+                if memory.is_some_and(|line| self.nova_line(&folder, line)) {
+                    ui.set_input(p.input, "");
+                } else if let Some(line) = memory {
                     ui.set_input(p.input, "");
                     let file = crate::remote::local(&folder).unwrap_or_default().join("CLAUDE.md");
                     let far = crate::remote::local(&folder).is_none().then(|| std::io::Error::other("it is on an SSH machine, so ask the agent to add the line there"));
@@ -7170,7 +7173,7 @@ impl Shell {
                     }
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory][k];
+                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -7194,7 +7197,8 @@ impl Shell {
                             8 => c.auto_comments ^= true,
                             10 => c.suggestions ^= true,
                             11 => c.calls ^= true,
-                            _ => c.shared_memory ^= true,
+                            12 => c.shared_memory ^= true,
+                            _ => c.unified_instructions ^= true,
                         }
                         c.save();
                     }
@@ -9498,6 +9502,37 @@ mod tests {
         settle(&mut ui, &mut shell);
         assert!(shell.top().memory && shell.top().file.as_ref().is_some_and(|f| f.path == project.join("CLAUDE.md")), "/memory opens the card with the folder's CLAUDE.md");
         assert!(ui.access.iter().any(|a| a.label == "Project: api, the open chat's folder"));
+        assert!(!shell.config.unified_instructions && !ui.access.iter().any(|a| a.label.contains("NOVA.md")), "the switch is off by default: no NOVA.md and no Adopt");
+        assert!(!shell.nova_line(&project, "Use tabs") && !home.join("nova").exists() && !project.join("NOVA.md").exists(), "off writes nothing, and # still goes to CLAUDE.md");
+        shell.config.unified_instructions = true;
+        shell.open_memory(&mut ui, Some(project.clone()), false, false);
+        settle(&mut ui, &mut shell);
+        assert!(ui.access.iter().any(|a| a.label == "User: NOVA.md, not created"), "each level shows NOVA.md first");
+        let adopt = by(&ui, "Adopt NOVA.md in Project");
+        click(&mut ui, &mut shell, &adopt);
+        settle(&mut ui, &mut shell);
+        assert_eq!(std::fs::read_to_string(project.join("NOVA.md")).unwrap(), "x");
+        assert_eq!(std::fs::read_to_string(project.join("CLAUDE.md")).unwrap(), "x", "adopting leaves the file as it was");
+        assert!(shell.top().file.as_ref().is_some_and(|f| f.path == project.join("NOVA.md")), "and opens NOVA.md");
+        let made = by(&ui, "Project: CLAUDE.md, from NOVA.md");
+        click(&mut ui, &mut shell, &made);
+        assert!(shell.top().file.as_ref().is_some_and(|f| f.path == project.join("NOVA.md")), "a generated file opens NOVA.md");
+        std::fs::write(project.join("CLAUDE.md"), "mine").unwrap();
+        shell.open_memory(&mut ui, Some(project.clone()), false, false);
+        settle(&mut ui, &mut shell);
+        assert!(ui.access.iter().any(|a| a.label == "Project: CLAUDE.md, changed outside Nova"));
+        let over = by(&ui, "Overwrite CLAUDE.md in Project");
+        click(&mut ui, &mut shell, &over);
+        assert_eq!(std::fs::read_to_string(project.join("CLAUDE.md")).unwrap(), "x");
+        assert!(shell.nova_line(&project, "Use tabs"), "# adds to NOVA.md when the folder has one");
+        assert_eq!(std::fs::read_to_string(project.join("CLAUDE.md")).unwrap(), "x\n- Use tabs\n");
+        shell.open_memory(&mut ui, Some(project.clone()), true, true);
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().file.as_ref().is_some_and(|f| f.path == project.join("NOVA.md")), "/memory opens NOVA.md, not a file Nova writes");
+        let delete = by(&ui, "Delete NOVA.md");
+        click(&mut ui, &mut shell, &delete);
+        click(&mut ui, &mut shell, &delete);
+        assert!(!project.join("NOVA.md").exists() && project.join("CLAUDE.md").is_file(), "deleting NOVA.md leaves the files it wrote");
         _ = (std::fs::remove_dir_all(&home), std::fs::remove_dir_all(&base));
     }
 
@@ -9738,7 +9773,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:12", "launch:13"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:12", "launch:14"], "rows from New agents then Hotkeys, by label or tip, any case");
         frame(&mut ui, &mut shell, vec![Key::Text("zzz".into())]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!ui.access.iter().any(|a| a.key.starts_with("launch:") || a.key.starts_with("hotkey:")), "nothing matches");
@@ -9787,7 +9822,8 @@ mod tests {
         assert!(click(&mut ui, &mut shell, "launch:10").is_none() && shell.config.suggestions, "next prompt suggestions");
         assert!(!shell.config.calls && click(&mut ui, &mut shell, "launch:11").is_none() && shell.config.calls, "chats can call other chats, off until switched on");
         assert!(!shell.config.shared_memory && click(&mut ui, &mut shell, "launch:12").is_none() && shell.config.shared_memory, "shared memory, off until switched on");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:13"), Some(Action::AddDir)));
+        assert!(!shell.config.unified_instructions && click(&mut ui, &mut shell, "launch:13").is_none() && shell.config.unified_instructions, "one instructions file, off until switched on");
+        assert!(matches!(click(&mut ui, &mut shell, "launch:14"), Some(Action::AddDir)));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+4 opens Accounts with the default first");

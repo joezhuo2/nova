@@ -14,6 +14,8 @@ pub enum Kind {
     Level,
     Note,
     Import,
+    Nova(bool),
+    Made(crate::instructions::Made),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +41,19 @@ pub struct Roots {
     pub managed: PathBuf,
     pub name: Option<String>,
     pub demo: bool,
+    pub nova: Option<crate::instructions::Nova>,
+}
+
+impl Roots {
+    pub fn with_nova(self, on: Option<&[String]>) -> Roots {
+        let places = match () {
+            _ if cfg!(test) => Some((self.home.join("nova"), self.home.clone())),
+            _ if self.demo => self.home.parent().and_then(|u| Some((u.parent()?.to_path_buf(), u.to_path_buf()))),
+            _ => crate::config::dir().zip(std::env::home_dir()),
+        };
+        let nova = on.zip(places).map(|(on, (dir, user))| crate::instructions::Nova { dir, user, on: on.to_vec() });
+        Roots { nova, ..self }
+    }
 }
 
 #[derive(Default)]
@@ -61,7 +76,7 @@ pub fn roots(env: &[(String, String)], folder: Option<&Path>, demo: bool) -> Opt
     if demo {
         let base = crate::config::dir().filter(|_| !cfg!(test))?.join("demo");
         let project = project.and_then(|p| Some(base.join(p.file_name()?)));
-        return Some(Roots { home: base.join("memory-home").join(".claude"), project, managed: base.join("memory-managed").join("CLAUDE.md"), name: None, demo: true });
+        return Some(Roots { home: base.join("memory-home").join(".claude"), project, managed: base.join("memory-managed").join("CLAUDE.md"), name: None, demo: true, nova: None });
     }
     let config = var("CLAUDE_CONFIG_DIR");
     let home = match &config {
@@ -70,7 +85,7 @@ pub fn roots(env: &[(String, String)], folder: Option<&Path>, demo: bool) -> Opt
         None => std::env::home_dir()?.join(".claude"),
     };
     let name = var("CLAUDE_CODE_PROJECT_DIR_NAME").filter(|n| config.is_some() && !n.contains(['/', '\\', ':']) && n != "." && n != "..");
-    Some(Roots { home, project, managed: MANAGED.into(), name, demo: false })
+    Some(Roots { home, project, managed: MANAGED.into(), name, demo: false, nova: None })
 }
 
 // The CLI turns every UTF-16 unit that is not an ASCII letter or digit into a dash.
@@ -204,9 +219,24 @@ pub fn scan(r: &Roots) -> Vec<Group> {
         auto.extend(notes(&dir, 0).into_iter().filter(|n| !n.name.eq_ignore_ascii_case("MEMORY.md")));
         groups.push(Group { title: "Auto memory", about: "Claude's own notes: the first 200 lines of MEMORY.md load at launch, the other notes when Claude needs them", files: auto, new_in: Some(dir) });
     }
+    for (l, title) in crate::instructions::levels(r).iter().zip(["User", "Project"]) {
+        let Some(g) = groups.iter_mut().find(|g| g.title == title) else { continue };
+        let name = |p: &Path| p.strip_prefix(&l.base).unwrap_or(p).display().to_string();
+        let made = l.nova.is_file();
+        let fed: Vec<Entry> = if made {
+            crate::instructions::status(l).into_iter().map(|(t, m)| Entry { exists: m != crate::instructions::Made::Missing, path: t.path.clone(), name: name(&t.path), kind: Kind::Made(m) }).collect()
+        } else {
+            l.targets.iter().filter(|t| t.on && t.path.is_file() && !g.files.iter().any(|f| f.path == t.path)).map(|t| entry(t.path.clone(), name(&t.path), Kind::Level)).collect()
+        };
+        let adoptable = !made && l.targets.iter().any(|t| t.on && t.path.is_file());
+        let mut rest = std::mem::take(&mut g.files);
+        rest.retain(|f| !(made && l.targets.iter().any(|t| t.on && t.path == f.path)));
+        let (first, last) = if made { (fed, rest) } else { (rest, fed) };
+        g.files = std::iter::once(entry(l.nova.clone(), crate::instructions::FILE.into(), Kind::Nova(adoptable))).chain(first).chain(last).collect();
+    }
     for g in &mut groups {
         for f in std::mem::take(&mut g.files) {
-            let small = std::fs::metadata(&f.path).is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES);
+            let small = !matches!(f.kind, Kind::Nova(_)) && std::fs::metadata(&f.path).is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES);
             let found = if small { std::fs::read_to_string(&f.path).map(|t| imports(&t, &f.path)).unwrap_or_default() } else { Vec::new() };
             let base = f.path.parent().map(Path::to_path_buf).unwrap_or_default();
             g.files.push(f);
@@ -319,7 +349,7 @@ mod tests {
         let auto = home.join("projects").join(slug(&project)).join("memory");
         put(auto.join("MEMORY.md"), "- [Topic](topic.md)");
         put(auto.join("topic.md"), "x");
-        let r = Roots { home: home.clone(), project: Some(project.clone()), managed: dir.join("managed").join("CLAUDE.md"), name: None, demo: false };
+        let r = Roots { home: home.clone(), project: Some(project.clone()), managed: dir.join("managed").join("CLAUDE.md"), name: None, demo: false, nova: None };
         let groups = scan(&r);
         let titles: Vec<&str> = groups.iter().map(|g| g.title).collect();
         assert_eq!(titles, ["Organization", "User", "User rules", "Parent folders", "Project", "Project rules", "Local", "Auto memory"]);
