@@ -5687,8 +5687,13 @@ impl Shell {
                 let area = Rect::new(x, y, inner_w, history);
                 let mut spans = vec![Rect::default(); names.len()];
                 let mut tx = x;
-                for (span, &name) in spans.iter_mut().zip(&names) {
-                    *span = Rect::new(tx, y, ui.measure(name, small, Font::Text) + ui.px(20.0), tabs - ui.px(6.0));
+                let widths: Vec<f32> = names.iter().map(|name| ui.measure(name, small, Font::Text)).collect();
+                let (count, words) = (names.len() as f32, widths.iter().sum::<f32>());
+                let room = inner_w - ui.px(2.0) * (count - 1.0);
+                let pad = ((room - words) / count).clamp(ui.px(8.0), ui.px(20.0));
+                let fit = (room / (words + pad * count)).min(1.0);
+                for (span, w) in spans.iter_mut().zip(&widths) {
+                    *span = Rect::new(tx, y, ((w + pad) * fit).floor(), tabs - ui.px(6.0));
                     tx += span.w + ui.px(2.0);
                 }
                 let track = Rect::new(x, y, tx - x - ui.px(2.0), tabs - ui.px(6.0));
@@ -5712,7 +5717,11 @@ impl Shell {
                     let said = TAB_KEYS.get(i).filter(|_| i < keyed).map_or(name.to_string(), |k| format!("{name}, {}", self.config.key(k)));
                     ui.describe(format!("tab:{i}"), Role::Tab, said, hit);
                     ui.access[node].value = (i == p.tab).then(|| "selected".into());
-                    ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, small, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(area));
+                    let shown = if fit < 1.0 { ui.fit(name, small, Font::Text, span.w - pad * fit) } else { name.to_string() };
+                    ui.text_in(&shown, Rect { x: span.x + (pad * fit * 0.5).round(), ..r }, small, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(area));
+                    if shown != name {
+                        ui.hint(hit, name);
+                    }
                 }
                 if p.tab == 3 {
                     if let Some(notes) = self.notes.get(&a.id).filter(|n| !n.is_empty()) {
@@ -9070,6 +9079,26 @@ mod tests {
         assert_eq!(shell.top().tab, inspect::TABS.len() - 1, "previous tab wraps round");
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Tab".into())], &store, true);
         assert_eq!(shell.top().tab, 0, "next tab wraps round");
+    }
+
+    #[test]
+    fn a_narrow_chat_card_keeps_every_tab_inside_it() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        shell.panels.last_mut().unwrap().expanded = true;
+        for _ in 0..30 {
+            ui.begin(Vec2::new(420.0, 800.0), 1.0, 0.016);
+            let view = View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None };
+            shell.build(&mut ui, view);
+            ui.end();
+        }
+        let tabs: Vec<Rect> = ui.access.iter().filter(|a| a.key.starts_with("tab:")).map(|a| a.rect).collect();
+        assert_eq!(tabs.len(), inspect::TABS.len());
+        assert!(tabs.iter().all(|t| t.w > 0.0 && t.x >= 0.0 && t.x + t.w <= 420.0), "{tabs:?}");
+        assert!(tabs.windows(2).all(|w| w[0].x + w[0].w <= w[1].x + 8.0), "{tabs:?}");
     }
 
     #[test]
