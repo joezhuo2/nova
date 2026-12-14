@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0] - 2026-12-14
+
+- Shared memory (Settings > New agents, off by default): a chat and the agents it starts keep the task's goal, decisions, facts, failed attempts, tests and blockers in `.nova/context` in the project, with tools to search and add to them. A chat that started a subagent gets a Context tab (Ctrl+7) to read and edit the files. The folder is kept out of git.
+- One instructions file for every CLI (Settings > New agents, off by default): the Memory card keeps one NOVA.md per level and writes CLAUDE.md, AGENTS.md, GEMINI.md and the other CLIs' files from it. Adopt takes over the files you already have without changing a byte, a `nova:only` block goes to the CLIs it names, and a file changed outside Nova is never overwritten.
+- Share MCP servers and skills with every CLI (Settings > New agents, off by default): Connectors and Skills rows get a Share chip that writes a server or skill into each provider CLI's own config, and Take back removes only what Nova added.
+- Permission rules, in the More menu: Nova's own deny, ask and allow rules are checked against every provider's permission requests before one reaches you. Always allow also saves a Nova rule for the folder.
+- Handoff (Alt+G or the chat's menu) asks where the fresh chat runs: any signed-in provider and model, with the chat's own model picked so Enter works as before.
+- A chat that stops on a usage limit or the spend cap offers to continue on another provider or account. Settings > Providers > Continue on another provider when one runs out (off by default) does it by itself, in the order you rank.
+- Continue a chat when its usage limit resets (Settings > New agents, off by default) tells a chat that stopped on a usage limit to carry on about a minute after the reset.
+- Workflows, in the More menu: rules that pick the provider, model and effort for a Nova action, a prompt prefix or keywords. The prompt bar shows the rule it will use, and Alt+W uses the bar's model instead.
+- Usage history counts Gemini, Copilot, Grok, opencode, Kiro and Antigravity sessions too, and a By provider section shows each provider's share of sessions with its auto-fix CI pass rate and accepted diff hunks.
+
 ## [0.3.29] - 2026-12-14
 
 - Ctrl+K opens a command palette: type to find any More menu row, the open chat's menu, a hotkey, a setting or a session, and Enter runs it.
