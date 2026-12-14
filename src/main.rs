@@ -5,6 +5,7 @@ mod agents;
 mod artifacts;
 mod calls;
 mod config;
+mod context;
 mod crash;
 mod dispatch;
 mod platform;
@@ -297,6 +298,7 @@ struct State {
     ring_press: bool,
     calls: Option<calls::Server>,
     called: HashMap<String, String>,
+    joining: Option<(PathBuf, bool)>,
     waits: Vec<(String, calls::Reply)>,
     tracked: bool,
     running: Vec<crash::Chat>,
@@ -483,7 +485,10 @@ impl State {
         let prompt = agents::handoff::carried(&c.title, name, &said, text);
         let mode = if c.mode.is_empty() { self.shell.config.mode.clone() } else { c.mode.clone() };
         let config = Config { folder: Some(c.folder.clone()), model: c.model.clone(), mode, ..self.shell.config.clone() };
-        let Some(new) = self.launch_as(config, &prompt, true) else { return };
+        self.rejoin(&c.id, false);
+        let new = self.launch_as(config, &prompt, true);
+        self.joining = None;
+        let Some(new) = new else { return };
         self.store.apply(&new, AgentEvent::Title(format!("Handoff: {}", c.title).chars().take(60).collect()));
         self.scene.sync(&self.store);
         self.shell.open_aimed(&mut self.ui, new);
@@ -1381,11 +1386,13 @@ impl State {
         Some(id)
     }
 
-    fn call_args(&mut self, folder: &std::path::Path, from: Option<&str>, args: &mut Vec<String>) -> Option<(String, bool)> {
+    fn call_args(&mut self, folder: &std::path::Path, from: Option<&str>, args: &mut Vec<String>) -> Option<(String, bool, Option<(PathBuf, bool)>)> {
+        let joining = self.joining.take();
         if remote::split(folder).is_some() {
             return None;
         }
-        let calls = self.shell.config.calls && !self.demo && !from.is_some_and(|f| self.called.contains_key(f));
+        let called = joining.as_ref().is_some_and(|j| j.1);
+        let calls = self.shell.config.calls && !self.demo && !from.is_some_and(|f| self.called.contains_key(f)) && !called;
         if self.calls.is_none() {
             let proxy = Mutex::new(self.proxy.clone());
             match calls::Server::start(move || _ = proxy.lock().map(|p| p.send_event(UserEvent::Lines))) {
@@ -1396,15 +1403,28 @@ impl State {
                 }
             }
         }
+        let known = joining.map(|j| j.0).or_else(|| from.and_then(|f| self.store.task(f).cloned()));
+        let task = context::pick(self.shell.config.shared_memory, known, folder, from);
         let s = self.calls.as_ref()?;
         let token = s.token();
-        args.extend(s.args(&token, calls));
-        Some((token, calls))
+        args.extend(s.args(&token, calls, task.as_deref()));
+        Some((token, calls, task.map(|t| (t, called))))
     }
 
-    fn took_calls(&mut self, id: &str, from: Option<&str>, token: Option<(String, bool)>) {
-        if let (Some(s), Some((token, calls))) = (&self.calls, token) {
+    fn rejoin(&mut self, id: &str, called: bool) -> bool {
+        self.joining = self.store.task(id).cloned().filter(|_| self.shell.config.shared_memory).map(|t| (t, called));
+        self.joining.is_some()
+    }
+
+    fn took_calls(&mut self, id: &str, from: Option<&str>, token: Option<(String, bool, Option<(PathBuf, bool)>)>) {
+        if let (Some(s), Some((token, calls, task))) = (&self.calls, token) {
             s.bind(token, id, calls);
+            if let Some((dir, called)) = task {
+                if let Err(e) = context::join(&dir, id) {
+                    self.shell.notice = Some(format!("Could not make the shared memory folder {}: {e}", dir.display()));
+                }
+                self.store.tasks.insert(id.into(), (dir, called));
+            }
         }
         let Some(from) = from else { return };
         if let Some(caller) = self.called.get(from).cloned() {
@@ -1464,7 +1484,12 @@ impl State {
         let config = Config { folder: Some(folder.clone()), model: model.clone(), mode: mode.clone(), account, ..c };
         let id = match self.demo {
             true => self.pretend(config, &text),
-            false => self.launch_as(config, &text, false).ok_or_else(|| self.shell.notice.clone().unwrap_or_else(|| "Nova could not start the chat".into()))?,
+            false => {
+                let tools = self.rejoin(caller, true);
+                let id = self.launch_as(config, &text, tools);
+                self.joining = None;
+                id.ok_or_else(|| self.shell.notice.clone().unwrap_or_else(|| "Nova could not start the chat".into()))?
+            }
         };
         let title = format!("From {}: {text}", ui::inspect::short(&a.title, 24));
         self.store.apply(&id, AgentEvent::Title(title.chars().take(60).collect()));
@@ -2105,7 +2130,11 @@ impl State {
         match agents::handoff::continuation(&title, line, said) {
             Ok(text) => {
                 let config = Config { folder: Some(c.folder), model: if c.model.is_empty() { self.shell.config.model.clone() } else { c.model }, effort: c.effort.unwrap_or_else(|| self.shell.config.effort.clone()), mode: if c.mode.is_empty() { self.shell.config.mode.clone() } else { c.mode }, chrome: c.chrome.unwrap_or(self.shell.config.chrome), ..self.shell.config.clone() };
-                let Some(new) = self.launch_as(config, &text, !self.called.contains_key(id)) else { return };
+                let called = self.called.contains_key(id);
+                let tools = self.rejoin(id, called) || !called;
+                let new = self.launch_as(config, &text, tools);
+                self.joining = None;
+                let Some(new) = new else { return };
                 self.store.apply(&new, AgentEvent::Title(format!("Handoff: {title}").chars().take(60).collect()));
                 self.scene.sync(&self.store);
                 self.shell.open_aimed(&mut self.ui, new);
@@ -2778,6 +2807,7 @@ impl ApplicationHandler<UserEvent> for App {
             ring_back: None,
             ring_press: false,
             calls: None,
+            joining: None,
             called: HashMap::new(),
             waits: Vec::new(),
             tracked: !self.args.demo && Args::plain(),

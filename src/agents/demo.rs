@@ -244,6 +244,9 @@ pub fn store() -> Store {
         let sender = TEAM.iter().position(|t| t.0 == from).map_or("demo-3".to_string(), |n| format!("demo-mate-{n}"));
         store.apply(&sender, E::Mail(Mail { from: String::new(), to: to.into(), text: text.into(), at: now() - ago }));
     }
+    if let Some(dir) = demo_dir().and_then(|d| crate::context::demo(&d.join("orbit-api"))) {
+        store.tasks.insert("demo-0".into(), (dir, false));
+    }
     let agents = RUN.iter().enumerate().map(|(n, &(label, phase, state, model))| RunAgent { id: format!("ademo-run-{n}"), label: label.into(), phase: phase.into(), state: state.into(), model: model.into() });
     let phases = ["Measure", "Try lazy loads", "Report"].map(String::from).to_vec();
     store.apply("demo-6", E::Run(Run { call: "demo-run".into(), name: "cold-start-profile".into(), state: "running".into(), phases, agents: agents.collect(), ..Default::default() }));

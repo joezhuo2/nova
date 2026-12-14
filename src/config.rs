@@ -146,6 +146,7 @@ pub struct Config {
     pub projects_parent: Option<PathBuf>,
     pub projects: Vec<Project>,
     pub calls: bool,
+    pub shared_memory: bool,
     pub starred: Vec<String>,
     pub archived: Vec<String>,
     pub group_sessions: bool,
@@ -225,6 +226,7 @@ impl Default for Config {
             projects_parent: None,
             projects: Vec::new(),
             calls: false,
+            shared_memory: false,
             starred: Vec::new(),
             archived: Vec::new(),
             group_sessions: false,
@@ -307,6 +309,7 @@ fn parse(text: &str) -> Config {
     c.terminal_shell = text_of("terminal_shell").unwrap_or_default();
     c.file_editor = text_of("file_editor").unwrap_or(c.file_editor);
     (c.catch_up, c.suggestions, c.calls) = (flag("catch_up", false), flag("suggestions", false), flag("calls", false));
+    c.shared_memory = flag("shared_memory", false);
     let schedule = |s: &Value| {
         let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_owned);
         let when = crate::schedule::parse(&text("when")?)?.0;
@@ -413,6 +416,7 @@ pub fn render(c: &Config) -> String {
     t.insert("catch_up".into(), Value::Boolean(c.catch_up));
     t.insert("suggestions".into(), Value::Boolean(c.suggestions));
     t.insert("calls".into(), Value::Boolean(c.calls));
+    t.insert("shared_memory".into(), Value::Boolean(c.shared_memory));
     let schedule = |s: &Schedule| {
         let mut row = Table::new();
         for (k, v) in [("when", &s.when.label()), ("prompt", &s.prompt), ("model", &s.model), ("effort", &s.effort), ("mode", &s.mode)] {
@@ -844,7 +848,7 @@ bad line
         c.strand_colors.insert("opus".into(), 0x7FE3C4);
         let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000 };
         c.schedules = vec![every.clone(), Schedule { when: crate::schedule::When::Daily(545), folder: None, ..every }];
-        (c.catch_up, c.calls) = (true, true);
+        (c.catch_up, c.calls, c.shared_memory) = (true, true, true);
         (c.terminal_shell, c.file_editor) = ("cmd".into(), "zed".into());
         c.remotes = vec![
             Host { name: "Dev box".into(), remote: Remote::Ssh { target: "joe@dev.example.com".into(), port: Some(2222) }, folder: "/home/joe/it's here".into(), password: true },

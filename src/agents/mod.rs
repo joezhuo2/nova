@@ -540,11 +540,22 @@ pub struct Store {
     pub usage: Option<Usage>,
     pub signed_out: bool,
     pub limits: BTreeMap<String, limits::Limits>,
+    pub tasks: std::collections::HashMap<String, (PathBuf, bool)>,
 }
 
 impl Store {
     pub fn get(&self, id: &str) -> Option<&Agent> {
         self.agents.iter().find(|a| a.id == id)
+    }
+
+    pub fn task(&self, id: &str) -> Option<&PathBuf> {
+        self.tasks.get(id).or_else(|| self.tasks.get(self.get(id)?.parent.as_deref()?)).map(|t| &t.0)
+    }
+
+    pub fn orchestrated(&self, id: &str) -> Option<&PathBuf> {
+        let task = self.task(id)?;
+        let led = self.tasks.values().any(|t| t.1 && t.0 == *task) || self.agents.iter().any(|c| c.parent.as_deref().and_then(|p| self.tasks.get(p)).is_some_and(|t| t.0 == *task));
+        led.then_some(task)
     }
 
     pub fn touch(&mut self, id: &str) {

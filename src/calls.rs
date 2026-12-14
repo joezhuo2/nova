@@ -71,9 +71,13 @@ impl Server {
         self.tokens.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
-    pub fn args(&self, token: &str, calls: bool) -> Vec<String> {
+    pub fn args(&self, token: &str, calls: bool, context: Option<&Path>) -> Vec<String> {
         let exe = std::env::current_exe().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-        let server = json!({"type": "stdio", "command": exe, "args": ["--mcp"], "env": {ENV: format!("{} {token}{}", self.port, if calls { "" } else { " preview" })}});
+        let mut env = json!({ENV: format!("{} {token}{}", self.port, if calls { "" } else { " preview" })});
+        if let Some(dir) = context {
+            env[crate::context::ENV] = dir.display().to_string().into();
+        }
+        let server = json!({"type": "stdio", "command": exe, "args": ["--mcp"], "env": env});
         vec!["--mcp-config".into(), json!({"mcpServers": {NAME: server}}).to_string()]
     }
 }
@@ -162,17 +166,30 @@ pub fn tools(calls: bool) -> Value {
     all
 }
 
-pub fn answer(msg: &Value, calls: bool, forward: impl FnOnce(&str, &Value) -> Result<String, String>) -> Option<Value> {
+pub fn answer(msg: &Value, calls: bool, context: Option<&Path>, forward: impl FnOnce(&str, &Value) -> Result<String, String>) -> Option<Value> {
     let id = msg.get("id").filter(|_| msg["method"].is_string())?.clone();
     let result = match msg["method"].as_str().unwrap_or_default() {
         "initialize" => {
             let version = msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18");
-            json!({"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}})
+            let mut v = json!({"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}});
+            if let Some(dir) = context {
+                v["instructions"] = crate::context::guide(dir).into();
+            }
+            v
         }
-        "tools/list" => json!({"tools": tools(calls)}),
+        "tools/list" => {
+            let mut all = tools(calls);
+            if let (Some(list), true) = (all.as_array_mut(), context.is_some()) {
+                list.extend(crate::context::tools().as_array().into_iter().flatten().cloned());
+            }
+            json!({"tools": all})
+        }
         "tools/call" => {
             let tool = msg["params"]["name"].as_str().unwrap_or_default();
-            let said = forward(tool, &msg["params"]["arguments"]);
+            let said = match context.filter(|_| tool.starts_with("context_")) {
+                Some(dir) => crate::context::call(dir, tool, &msg["params"]["arguments"], crate::context::now()),
+                None => forward(tool, &msg["params"]["arguments"]),
+            };
             let shot = said.as_ref().ok().filter(|_| tool == "preview_screenshot").and_then(|s| s.split_once('\n')).and_then(|(path, what)| Some((std::fs::read(path).ok()?, path, what)));
             match shot {
                 Some((png, path, what)) => json!({"content": [{"type": "image", "data": crate::agents::attach::base64(&png), "mimeType": "image/png"}, {"type": "text", "text": format!("{what}\nSaved as {path}")}], "isError": false}),
@@ -202,12 +219,13 @@ pub fn mcp() -> i32 {
     let mut words = spec.split(' ');
     let (Some(Ok(port)), Some(token)) = (words.next().map(str::parse::<u16>), words.next().map(String::from)) else { return 1 };
     let calls = words.next() != Some("preview");
+    let context = std::env::var_os(crate::context::ENV).map(PathBuf::from);
     let (out, mut running) = (Arc::new(Mutex::new(io::stdout())), Vec::new());
     for line in io::stdin().lines().map_while(Result::ok) {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-        let (out, token) = (out.clone(), token.clone());
+        let (out, token, context) = (out.clone(), token.clone(), context.clone());
         let reply = move || {
-            if let Some(v) = answer(&msg, calls, |tool, args| forward(port, &token, tool, args)) {
+            if let Some(v) = answer(&msg, calls, context.as_deref(), |tool, args| forward(port, &token, tool, args)) {
                 let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
                 _ = writeln!(o, "{v}");
                 _ = o.flush();
@@ -326,38 +344,57 @@ mod tests {
 
     #[test]
     fn the_mcp_server_answers_the_handshake_and_forwards_tool_calls() {
-        let init = answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), true, |_, _| unreachable!()).unwrap();
+        let init = answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), true, None, |_, _| unreachable!()).unwrap();
         assert_eq!((init["result"]["protocolVersion"].as_str(), init["result"]["serverInfo"]["name"].as_str()), (Some("2025-06-18"), Some(NAME)));
-        assert!(answer(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), true, |_, _| unreachable!()).is_none(), "notifications get no reply");
+        assert!(answer(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), true, None, |_, _| unreachable!()).is_none(), "notifications get no reply");
         let names = |calls: bool| {
-            let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), calls, |_, _| unreachable!()).unwrap();
+            let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), calls, None, |_, _| unreachable!()).unwrap();
             list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(String::from)).collect::<Vec<_>>()
         };
         assert_eq!(names(true), ["list_targets", "start_chat", "send_message", "read_reply", "preview_navigate", "preview_screenshot", "preview_console"]);
         assert_eq!(names(false), ["preview_navigate", "preview_screenshot", "preview_console"], "a chat without calls gets only its preview");
         let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_reply", "arguments": {"chat": "c"}}});
-        let ok = answer(&call, true, |tool, args| Ok(format!("{tool} {}", args["chat"]))).unwrap();
+        let ok = answer(&call, true, None, |tool, args| Ok(format!("{tool} {}", args["chat"]))).unwrap();
         assert_eq!((ok["id"].as_i64(), ok["result"]["content"][0]["text"].as_str(), ok["result"]["isError"].as_bool()), (Some(3), Some("read_reply \"c\""), Some(false)));
-        let refused = answer(&call, true, |_, _| Err("no".into())).unwrap();
+        let refused = answer(&call, true, None, |_, _| Err("no".into())).unwrap();
         assert_eq!(refused["result"]["isError"], true);
-        assert_eq!(answer(&json!({"id": 4, "method": "resources/list"}), true, |_, _| unreachable!()).unwrap()["error"]["code"], -32601);
+        assert_eq!(answer(&json!({"id": 4, "method": "resources/list"}), true, None, |_, _| unreachable!()).unwrap()["error"]["code"], -32601);
         let png = std::env::temp_dir().join(format!("nova-shot-test-{}.png", std::process::id()));
         std::fs::write(&png, b"\x89PNG").unwrap();
         let shot = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "preview_screenshot", "arguments": {}}});
-        let seen = answer(&shot, false, |_, _| Ok(format!("{}\nhttp://localhost:5173/ (App)", png.display()))).unwrap();
+        let seen = answer(&shot, false, None, |_, _| Ok(format!("{}\nhttp://localhost:5173/ (App)", png.display()))).unwrap();
         _ = std::fs::remove_file(&png);
         let content = &seen["result"]["content"];
         assert_eq!((content[0]["type"].as_str(), content[0]["data"].as_str(), content[0]["mimeType"].as_str()), (Some("image"), Some("iVBORw=="), Some("image/png")));
         assert!(content[1]["text"].as_str().unwrap().starts_with("http://localhost:5173/ (App)\nSaved as "));
         assert_eq!(wait_of(&json!({"wait_seconds": 9999})), MOST_WAIT);
+        assert!(init["result"].get("instructions").is_none(), "no shared memory, no prompt text");
+    }
+
+    #[test]
+    fn shared_memory_adds_its_tools_and_guide_and_answers_them_without_nova() {
+        let dir = std::env::temp_dir().join(format!("nova-calls-context-{}", std::process::id()));
+        let init = answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}), false, Some(&dir), |_, _| unreachable!()).unwrap();
+        let guide = init["result"]["instructions"].as_str().unwrap();
+        assert!(guide.contains(&dir.display().to_string()) && guide.split_whitespace().count() <= 130, "{guide}");
+        let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), false, Some(&dir), |_, _| unreachable!()).unwrap();
+        let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert_eq!(names[3..], ["context_search", "context_read", "context_add", "context_retire"]);
+        let add = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "context_add", "arguments": {"kind": "facts", "text": "Port 8080 is taken", "confidence": "high", "model": "claude-haiku-5-5"}}});
+        let said = answer(&add, false, Some(&dir), |_, _| unreachable!()).unwrap();
+        assert_eq!(said["result"]["content"][0]["text"], "Added facts#1");
+        assert!(std::fs::read_to_string(dir.join("facts.md")).unwrap().contains("claude-haiku-5-5 high: Port 8080 is taken"));
+        let s = Server::start(|| {}).unwrap();
+        assert!(s.args("t", true, Some(&dir))[1].contains(crate::context::ENV) && !s.args("t", true, None)[1].contains(crate::context::ENV));
+        _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_token_reaches_nova_only_for_a_chat_it_was_bound_to() {
         let s = Server::start(|| {}).unwrap();
         let token = s.token();
-        let args = s.args(&token, true);
-        assert!(!s.args(&token, false)[1].contains(&format!("{token}\"")), "a chat without calls is marked for its preview only");
+        let args = s.args(&token, true, None);
+        assert!(!s.args(&token, false, None)[1].contains(&format!("{token}\"")), "a chat without calls is marked for its preview only");
         assert_eq!(args[0], "--mcp-config");
         let acp = acp_servers(&args);
         assert_eq!((acp[0]["name"].as_str(), acp[0]["args"][0].as_str(), acp[0]["env"][0]["name"].as_str()), (Some(NAME), Some("--mcp"), Some(ENV)));
