@@ -2803,7 +2803,13 @@ impl Shell {
         }
         let Some(f) = p.file.as_mut() else { return };
         let gap = if tree_w > 0.0 { ui.px(6.0) } else { 0.0 };
-        let area = Rect { x: view.x + tree_w + gap, w: view.w - tree_w - gap, ..view };
+        let mut area = Rect { x: view.x + tree_w + gap, w: view.w - tree_w - gap, ..view };
+        if cfg!(windows) && matches!(crate::artifacts::kind(&f.key), Some("html" | "htm")) {
+            if super::artifacts::choice(ui, Rect { h: ui.px(28.0), ..area }, false, "file-view") == Some(true) {
+                ui.preview = Some(PathBuf::from(&f.key));
+            }
+            area = Rect { y: area.y + ui.px(34.0), h: (area.h - ui.px(34.0)).max(0.0), ..area };
+        }
         let title = Path::new(&f.key).strip_prefix(&a.folder).map_or(f.key.clone(), |r| r.display().to_string());
         match f.draw(ui, area, &title, focused, self.config.key("save"), self.config.vim, self.repos.demo.is_some()) {
             Some(editor::Event::Close) => self.show_file(ui, p, &a.folder, None),
@@ -5726,7 +5732,10 @@ impl Shell {
                         page.asked = ui.time;
                         action = Some(Action::TaskOutput(a.id.clone(), shells[(ui.time as usize / 2) % shells.len()].id.clone()));
                     }
-                    super::preview_tab::tab(ui, &mut self.previews, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, found);
+                    if let Some(path) = super::preview_tab::tab(ui, &mut self.previews, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, found) {
+                        p.tab = 2;
+                        self.show_file(ui, p, &a.folder, Some(path));
+                    }
                 } else if p.tab == inspect::TEAM_TAB {
                     if let Some(id) = inspect::team(ui, a, &v.store.agents, v.now, &mut p.scroll, &mut p.thoughts, view, slide * ui.px(28.0)) {
                         action = Some(Action::Open(id));
@@ -5775,6 +5784,10 @@ impl Shell {
                         }
                         None => {}
                     }
+                }
+                if let Some(path) = ui.preview.take() {
+                    p.tab = PREVIEW_TAB;
+                    self.previews.open_file(&a.id, &path);
                 }
                 ui.alpha = p.open_t;
                 y += history;

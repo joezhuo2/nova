@@ -2,6 +2,7 @@
 
 mod accounts;
 mod agents;
+mod artifacts;
 mod calls;
 mod config;
 mod crash;

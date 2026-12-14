@@ -14,6 +14,7 @@ glam = { version = "0.34.3", features = ["bytemuck"] }
 glyphon = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+miniz_oxide = "0.8"
 pulldown-cmark = { version = "0.13", default-features = false }
 resvg = { version = "0.47", default-features = false, features = ["text"] }
 pollster = "1.0.3"
@@ -23,6 +24,7 @@ ratex-layout = { version = "0.1.16", default-features = false }
 ratex-parser = { version = "0.1.16", default-features = false }
 ratex-types = "0.1.16"
 rfd = "0.18.0"
+roxmltree = "0.21"
 serde_json = { version = "1", features = ["preserve_order"] }
 vte = "0.15"
 toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse", "display"] }

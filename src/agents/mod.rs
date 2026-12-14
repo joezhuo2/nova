@@ -240,6 +240,7 @@ pub enum AgentEvent {
     Run(Run),
     Mail(Mail),
     Served(String),
+    Made(crate::artifacts::Made),
 }
 
 #[derive(Clone, Debug)]
@@ -282,6 +283,7 @@ pub struct Agent {
     pub runs: Vec<Run>,
     pub mail: VecDeque<Mail>,
     pub served: Option<String>,
+    pub made: Vec<crate::artifacts::Made>,
 }
 
 fn fill(old: &mut String, new: String) {
@@ -331,6 +333,7 @@ impl Agent {
             runs: Vec::new(),
             mail: VecDeque::new(),
             served: None,
+            made: Vec::new(),
         }
     }
 
@@ -452,6 +455,16 @@ impl Agent {
             },
             AgentEvent::Failed(e) => self.error = Some(e),
             AgentEvent::Served(url) => self.served = Some(url),
+            AgentEvent::Made(mut m) => {
+                if m.at == 0 {
+                    m.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                }
+                self.made.retain(|o| o.path != m.path);
+                if self.made.len() == STEPS {
+                    self.made.remove(0);
+                }
+                self.made.push(m);
+            }
             AgentEvent::File { path, added, removed, mut hunks } => {
                 let f = self.files.entry(path.clone()).or_default();
                 f.added += added;

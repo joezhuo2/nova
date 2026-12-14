@@ -3,7 +3,9 @@ use crate::ui::Ui;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::Receiver;
 
 const CONSOLE: usize = 200;
 pub const RUNTIME: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
@@ -52,6 +54,8 @@ pub enum Go {
     Url(String),
     Back,
     Reload,
+    #[cfg(windows)]
+    Html(String),
 }
 
 #[derive(Default)]
@@ -60,6 +64,8 @@ pub struct Page {
     pub editing: bool,
     pub started: bool,
     pub asked: f32,
+    pub file: Option<PathBuf>,
+    making: Option<Receiver<Result<String, String>>>,
     pub state: Rc<RefCell<State>>,
     #[cfg(windows)]
     view: win::View,
@@ -83,8 +89,33 @@ impl Previews {
         self.pages.entry(id.into()).or_default()
     }
 
+    pub fn open_file(&mut self, id: &str, path: &Path) {
+        let url = crate::artifacts::file_url(path);
+        if !crate::artifacts::office(path) {
+            self.go(id, Go::Url(url));
+            self.page(id).file = Some(path.into());
+            return;
+        }
+        let page = self.page(id);
+        (page.started, page.file) = (true, Some(path.into()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        page.making = Some(rx);
+        let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        let mut s = page.state.borrow_mut();
+        (s.url, s.title, s.loading, s.error) = (url, name, true, None);
+        drop(s);
+        let path = path.to_path_buf();
+        std::thread::spawn(move || _ = tx.send(crate::artifacts::convert(&path)));
+    }
+
     pub fn go(&mut self, id: &str, to: Go) {
         let page = self.page(id);
+        if let (Go::Reload, Some(f)) = (&to, page.file.clone().filter(|f| crate::artifacts::office(f))) {
+            return self.open_file(id, &f);
+        }
+        if matches!(to, Go::Url(_) | Go::Back) {
+            (page.file, page.making) = (None, None);
+        }
         page.started = true;
         let mut s = page.state.borrow_mut();
         match &to {
@@ -101,6 +132,24 @@ impl Previews {
     }
 
     pub fn tick(&mut self) {
+        for page in self.pages.values_mut() {
+            match page.making.as_ref().map(Receiver::try_recv) {
+                Some(Ok(Ok(html))) => {
+                    page.making = None;
+                    #[cfg(windows)]
+                    page.view.todo.push(win::Do::Go(Go::Html(html)));
+                    #[cfg(not(windows))]
+                    let _ = html;
+                }
+                Some(Ok(Err(e))) => {
+                    page.making = None;
+                    let mut s = page.state.borrow_mut();
+                    (s.error, s.loading) = (Some(e), false);
+                }
+                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => page.making = None,
+                _ => {}
+            }
+        }
         #[cfg(windows)]
         for page in self.pages.values_mut() {
             self.host.tick(&mut page.view, &page.state);
@@ -481,6 +530,7 @@ mod win {
                     Do::Go(Go::Url(u)) => unsafe { w.Navigate(PCWSTR(wide(&u).as_ptr())) },
                     Do::Go(Go::Back) => unsafe { w.GoBack() },
                     Do::Go(Go::Reload) => unsafe { w.Reload() },
+                    Do::Go(Go::Html(h)) => unsafe { w.NavigateToString(PCWSTR(wide(&h).as_ptr())) },
                     Do::Shot(reply, path) => {
                         shot(&w, s, reply, path);
                         Ok(())

@@ -1044,7 +1044,12 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
         1 => a.steps.iter().map(|s| (s.arg.as_str().into(), DIM)).collect(),
         _ => a.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
-    if rows.is_empty() {
+    let cards = if tab == 0 || tab == 2 { ui.cards(a) } else { Vec::new() };
+    let card_h = super::artifacts::height(ui);
+    let attach: Vec<usize> = cards.iter().map(|c| a.messages.iter().rposition(|m| m.at <= c.at).unwrap_or(0)).collect();
+    let extra = |i: usize| if tab == 0 { attach.iter().filter(|&&j| j == i).count() as f32 * (card_h + gap) } else { 0.0 };
+    let lead = if tab == 2 { cards.len() as f32 * (card_h + gap) } else { 0.0 };
+    if rows.is_empty() && lead == 0.0 {
         scroll.content = (size * LINE).round();
         ui.text(EMPTY[tab.min(2)],Vec2::new(view.x + shift, view.y), size, DIM, Font::Text, Some(view));
         return None;
@@ -1075,10 +1080,11 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
                 None if rich(*color) => ui.markdown_height(text, size, wrap_at(i)),
                 None => ui.wrapped_height(text, size, wrap_at(i)) + detail(i).map_or(0.0, |d| gap + ui.markdown_height(d, size, wrap_at(i))),
             }) + gap
+                + extra(i)
         })
         .collect();
     let mut rewind = None;
-    let total = heights.iter().sum::<f32>() - gap;
+    let total = (heights.iter().sum::<f32>() - gap + lead).max(0.0);
     if mark.is_some_and(|m| m.2) {
         ui.find_seek = ui.time;
     }
@@ -1088,8 +1094,15 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
     ui.find_at = None;
     let mut y = ui.scroll(scroll, view, total);
     let x = view.x + shift;
-    for (i, ((text, color), h)) in rows.iter().zip(heights).enumerate() {
-        let wrap = wrap_at(i);
+    let card_w = (view.w - shift.max(0.0)).min(ui.px(520.0)).max(0.0);
+    if lead > 0.0 {
+        for (k, c) in cards.iter().enumerate() {
+            super::artifacts::card(ui, c, Rect::new(x, y, card_w, card_h), view, &format!("made:{k}"));
+            y += card_h + gap;
+        }
+    }
+    for (i, ((text, color), h_all)) in rows.iter().zip(heights).enumerate() {
+        let (wrap, h) = (wrap_at(i), h_all - extra(i));
         if y + h > view.y && y < view.y + view.h {
             let said = match counts.get(i) {
                 Some((added, removed)) => format!("{added} {removed} {text}"),
@@ -1232,7 +1245,14 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
                 ui.text(&s.tool, Vec2::new(x, y), size, YOU, Font::Text, Some(Rect::new(x, y, tools, h).intersect(&view)));
             }
         }
-        y += h;
+        if tab == 0 && y + h_all > view.y && y < view.y + view.h {
+            let mut top = y + h;
+            for (k, c) in cards.iter().enumerate().filter(|(k, _)| attach[*k] == i) {
+                super::artifacts::card(ui, c, Rect::new(x, top, card_w, card_h), view, &format!("made:{k}"));
+                top += card_h + gap;
+            }
+        }
+        y += h_all;
     }
     ui.find_now = None;
     match (seek, row_y.zip(ui.find_at)) {

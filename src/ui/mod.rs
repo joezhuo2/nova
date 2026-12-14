@@ -8,6 +8,7 @@ pub mod input;
 pub mod inspect;
 pub mod markdown;
 mod math;
+mod artifacts;
 mod preview_tab;
 pub mod media;
 pub mod render;
@@ -361,6 +362,8 @@ pub struct Ui {
     /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
     pub caret: Option<Rect>,
     pub natives: Vec<(String, Rect, usize, f32)>,
+    pub preview: Option<std::path::PathBuf>,
+    stats: HashMap<std::path::PathBuf, (Option<(u64, u64)>, f32)>,
     copied: Option<(TextKey, f32)>,
     typed_at: f32,
     selection: Option<Selection>,
@@ -546,6 +549,8 @@ impl Ui {
             found: (String::new(), HashMap::new()),
             caret: None,
             natives: Vec::new(),
+            preview: None,
+            stats: HashMap::new(),
             copied: None,
             typed_at: 0.0,
             selection: None,

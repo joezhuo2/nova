@@ -472,6 +472,14 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 let (name, input) = (b["name"].as_str().unwrap_or_default(), &b["input"]);
                 let detail = if name == "NotebookEdit" { super::notebook::edit(input) } else { String::new() };
                 emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input), detail, ..Default::default() }));
+                let made = match (name, input["file_path"].as_str(), input["command"].as_str()) {
+                    ("Write" | "Edit" | "MultiEdit", Some(path), _) => crate::artifacts::kind(path).map_or_else(Vec::new, |_| vec![(path.to_string(), false)]),
+                    ("Bash" | "PowerShell", _, Some(command)) => crate::artifacts::mentioned(command).into_iter().map(|p| (p, true)).collect(),
+                    _ => Vec::new(),
+                };
+                for (path, shell) in made {
+                    emit(own, AgentEvent::Made(crate::artifacts::Made { path, at: 0, shell }));
+                }
                 let todo = |t: &Value| Todo { id: text(&t["taskId"]), text: text(t.get("content").unwrap_or(&t["subject"])), active: text(&t["activeForm"]), status: t["status"].as_str().unwrap_or("pending").into() };
                 match name {
                     "TodoWrite" => emit(own, AgentEvent::Todos(input["todos"].as_array().into_iter().flatten().map(todo).collect())),
@@ -568,6 +576,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             AgentEvent::Text(m) => m.at = at,
             AgentEvent::Step(s) => s.at = at,
             AgentEvent::Mail(m) => m.at = at,
+            AgentEvent::Made(m) => m.at = at,
             _ => {}
         }
     }
@@ -775,6 +784,27 @@ mod tests {
         let mut store = crate::agents::Store::default();
         store.apply("s", AgentEvent::Init { source: Source::Spawned, folder: "w".into(), model: "m".into(), mode: "auto".into() });
         store
+    }
+
+    #[test]
+    fn files_the_agent_makes_become_cards_and_old_files_a_shell_only_reads_do_not() {
+        let mut store = session();
+        let at = |s: u32| format!("2026-12-09T10:00:{s:02}Z");
+        let call = |s: u32, name: &str, input: Value| json!({"type": "assistant", "timestamp": at(s), "message": {"content": [{"type": "tool_use", "name": name, "input": input}]}});
+        store.apply_line("s", &json!({"type": "assistant", "timestamp": at(0), "message": {"content": [{"type": "text", "text": "On it"}]}}));
+        store.apply_line("s", &call(5, "Write", json!({"file_path": "report.html", "content": "<p>"})));
+        store.apply_line("s", &call(6, "Write", json!({"file_path": "notes.md", "content": "x"})));
+        store.apply_line("s", &call(10, "Bash", json!({"command": "python make.py --out deck.pptx; cat old.pdf"})));
+        store.apply_line("s", &call(12, "Edit", json!({"file_path": "report.html", "old_string": "a", "new_string": "b"})));
+        let a = store.get("s").unwrap();
+        let base = instant(&at(0)).unwrap();
+        let cards = crate::artifacts::cards(a, |p| match p.file_name().and_then(|n| n.to_str()) {
+            Some("deck.pptx") => Some((900, base + 11)),
+            Some("old.pdf") => Some((10, base - 1000)),
+            _ => None,
+        });
+        let seen: Vec<_> = cards.iter().map(|c| (c.name.as_str(), c.kind, c.size, c.at - base)).collect();
+        assert_eq!(seen, [("deck.pptx", "pptx", Some(900), 10), ("report.html", "html", None, 12)]);
     }
 
     const SCRIPT: &str = "export const meta = {\n  description: 'rename the files, then check',\n  name: 'tidy-up',\n  phases: [{ title: 'Rename' }, { title: \"Check\", detail: 'x' }, { title: `Ship` }],\n}\nconst phases = [{ title: 'not a phase' }]";

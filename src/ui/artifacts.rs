@@ -1,0 +1,108 @@
+use super::{AMBER, DIM, Font, HOVER, LINE, Rect, TEXT, Ui};
+use crate::agents::Agent;
+use crate::artifacts::Card;
+use accesskit::Role;
+
+const LOG: &str = "\u{E8A5}";
+const CHART: &str = "\u{E9D2}";
+const PICTURE: &str = "\u{E91B}";
+const CODE: &str = "\u{E943}";
+const VIEW: &str = "\u{E890}";
+const OPEN: &str = "\u{E8A7}";
+const EXPLORE: &str = "\u{E838}";
+
+impl Ui {
+    pub(super) fn cards(&mut self, a: &Agent) -> Vec<Card> {
+        let now = self.time;
+        let stats = &mut self.stats;
+        crate::artifacts::cards(a, |p| {
+            if let Some(s) = stats.get(p).filter(|s| now - s.1 < 2.0) {
+                return s.0;
+            }
+            let s = crate::artifacts::stat(p);
+            stats.insert(p.to_path_buf(), (s, now));
+            s
+        })
+    }
+}
+
+pub(super) fn height(ui: &Ui) -> f32 {
+    ui.px(48.0)
+}
+
+fn glyph(kind: &str) -> &'static str {
+    match kind {
+        "xlsx" => CHART,
+        "pptx" => PICTURE,
+        "html" | "htm" => CODE,
+        _ => LOG,
+    }
+}
+
+pub(super) fn card(ui: &mut Ui, c: &Card, r: Rect, clip: Rect, key: &str) {
+    let (size, small, pad) = (ui.px(13.0), ui.px(11.5), ui.px(10.0));
+    let shown = r.intersect(&clip);
+    if shown.h < 1.0 {
+        return;
+    }
+    ui.fill(shown, ui.px(8.0), HOVER);
+    let icon = Rect::new(r.x + pad, r.y, ui.px(22.0), r.h);
+    let w = ui.measure(glyph(c.kind), ui.px(18.0), Font::Icon);
+    let line = (size * LINE).round();
+    ui.text_in(glyph(c.kind), Rect { x: (icon.x + (icon.w - w) * 0.5).round(), y: r.y + ((r.h - line) * 0.5).round(), h: line, ..icon }, ui.px(18.0), if c.size.is_some() { TEXT } else { DIM }, Font::Icon, Some(shown));
+    let all = [(VIEW, format!("Preview {} in the chat", c.name), 0), (OPEN, format!("Open {} in its app", c.name), 1), (EXPLORE, format!("Show {} in its folder", c.name), 2)];
+    let buttons = match (c.size.is_some(), cfg!(windows)) {
+        (false, _) => &all[..0],
+        (true, true) => &all[..],
+        (true, false) => &all[1..],
+    };
+    let b = ui.px(28.0);
+    let right = r.x + r.w - pad - buttons.len() as f32 * (b + ui.px(2.0));
+    let text_x = icon.x + icon.w + ui.px(10.0);
+    let text_w = (right - text_x - ui.px(8.0)).max(0.0);
+    let top = r.y + ((r.h - line - (small * LINE).round()) * 0.5).round();
+    let name = ui.fit(&c.name, size, Font::Text, text_w);
+    ui.text_in(&name, Rect::new(text_x, top, text_w, line), size, TEXT, Font::Text, Some(shown));
+    let (about, tone) = match c.size {
+        Some(s) => (format!("{} · {}", c.kind.to_uppercase(), crate::artifacts::size(s)), DIM),
+        None => ("Missing: the file is no longer there".into(), AMBER),
+    };
+    ui.text_in(&about, Rect::new(text_x, top + line, text_w, (small * LINE).round()), small, tone, Font::Text, Some(shown));
+    ui.describe(format!("{key}:card"), Role::Group, format!("{}, {about}", c.name), shown);
+    if !r.within(&clip) {
+        return;
+    }
+    for (i, (glyph, tip, what)) in buttons.iter().enumerate() {
+        let at = Rect::new(right + i as f32 * (b + ui.px(2.0)), r.y + ((r.h - b) * 0.5).round(), b, b);
+        if super::preview_tab::icon(ui, at, glyph, tip, &format!("{key}:{what}"), true) {
+            match what {
+                0 => ui.preview = Some(c.path.clone()),
+                1 => _ = crate::platform::open(&c.path),
+                _ => _ = crate::platform::reveal(&c.path),
+            }
+        }
+    }
+}
+
+pub(super) fn choice(ui: &mut Ui, r: Rect, rendered: bool, key: &str) -> Option<bool> {
+    let size = ui.px(12.5);
+    let mut x = r.x;
+    let mut picked = None;
+    for (label, is) in [("Source", false), ("Rendered", true)] {
+        let w = ui.measure(label, size, Font::Text) + ui.px(20.0);
+        let at = Rect::new(x, r.y, w, r.h);
+        x += w + ui.px(4.0);
+        if is == rendered {
+            ui.fill(at, ui.px(7.0), HOVER);
+        }
+        let line = (size * LINE).round();
+        ui.text_in(label, Rect::new(at.x + ui.px(10.0), at.y + ((at.h - line) * 0.5).round(), w, line), size, if is == rendered { TEXT } else { DIM }, Font::Text, None);
+        let node = ui.access.len();
+        ui.describe(format!("{key}:{label}"), Role::Tab, label, at);
+        ui.access[node].value = (is == rendered).then(|| "selected".into());
+        if is != rendered && ui.button(at) {
+            picked = Some(is);
+        }
+    }
+    picked
+}

@@ -10,7 +10,7 @@ const RELOAD: &str = "\u{E72C}";
 const OPEN: &str = "\u{E8A7}";
 const LINK: [u8; 4] = [170, 210, 255, 255];
 
-fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: bool) -> bool {
+pub(super) fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: bool) -> bool {
     let size = ui.px(13.0);
     let hit = on && ui.button(r);
     let w = ui.measure(glyph, size, Font::Icon);
@@ -20,7 +20,7 @@ fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: bool) -> bo
     hit
 }
 
-pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, view: Rect, focused: bool, found: Option<String>) {
+pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, view: Rect, focused: bool, found: Option<String>) -> Option<String> {
     let (size, row, gap) = (ui.px(12.5), ui.px(28.0), ui.px(6.0));
     if let Some(url) = found.filter(|_| !previews.page(&a.id).started) {
         previews.go(&a.id, Go::Url(url));
@@ -47,6 +47,16 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, view: Rect, f
         x += row + gap;
     }
     let open = Rect::new(head.x + head.w - row, head.y, row, row);
+    let source = previews.page(&a.id).file.as_ref().and_then(|f| f.to_str()).filter(|f| matches!(crate::artifacts::kind(f), Some("html" | "htm")) && a.files.contains_key(*f)).map(String::from);
+    let mut end = open.x;
+    let mut back_to = None;
+    if let Some(path) = source {
+        let w = ui.measure("Source", size, Font::Text) + ui.measure("Rendered", size, Font::Text) + ui.px(44.0);
+        end -= w + gap;
+        if super::artifacts::choice(ui, Rect::new(end, head.y, w, row), true, "preview-view") == Some(false) {
+            back_to = Some(path);
+        }
+    }
     if icon(ui, open, OPEN, "Open in browser", "preview-open", !url.is_empty()) {
         if url.starts_with("http") {
             crate::platform::browse(&url);
@@ -54,7 +64,7 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, view: Rect, f
             _ = crate::platform::open(&url);
         }
     }
-    let field = Rect::new(x, head.y, (open.x - gap - x).max(0.0), row);
+    let field = Rect::new(x, head.y, (end - gap - x).max(0.0), row);
     let line = (size * LINE).round();
     let text = Rect::new(field.x + ui.px(10.0), field.y + ((row - line) * 0.5).round(), (field.w - ui.px(20.0)).max(0.0), line);
     ui.fill(field, ui.px(7.0), HOVER);
@@ -123,4 +133,5 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, view: Rect, f
         }
         ui.native(&a.id, body);
     }
+    back_to
 }
