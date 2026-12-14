@@ -10066,6 +10066,12 @@ mod tests {
         let other = enter(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::ArrowUp), Key::Named(NamedKey::Enter)]);
         assert!(matches!(other, Some(Action::Handoff(id, Some(to))) if id == "a" && to.model != shell.config.model && to.account.is_none()), "another model is the fresh chat's destination");
         shell.handoff = None;
+        shell.config.workflows = vec![crate::workflows::Rule { name: "Handoff".into(), trigger: crate::workflows::Trigger::Action(crate::workflows::Act::Handoff), model: "claude-haiku-5-5".into(), effort: String::new() }];
+        assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+G".into())], &store, true).is_none());
+        let ruled = enter(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::Enter)]);
+        assert!(matches!(ruled, Some(Action::Handoff(id, Some(to))) if id == "a" && to.model == "claude-haiku-5-5"), "a Handoff workflow rule picks the model the picker starts on");
+        shell.config.workflows.clear();
+        shell.handoff = None;
         store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+G".into())], &store, true).is_none());
         assert!(shell.handoff.is_none() && shell.notice.as_deref().is_some_and(|n| n.contains("Wait for this turn")), "a busy chat is refused with a notice");

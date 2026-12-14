@@ -203,7 +203,8 @@ impl Shell {
         self.refresh_providers(ui);
         let (items, ids, dim, own) = self.handoff_rows(v.store, a);
         if sel.is_empty() {
-            sel.clone_from(&own);
+            let ruled = crate::workflows::routed(&self.config, crate::workflows::Act::Handoff, "").map(|r| r.model.clone());
+            sel = ruled.filter(|m| ids.contains(m)).unwrap_or_else(|| own.clone());
         }
         menu.locked = dim;
         menu.sel = ids.iter().position(|m| *m == sel).unwrap_or(menu.sel);
