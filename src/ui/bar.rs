@@ -600,6 +600,7 @@ pub struct Shell {
     release: crate::notes::Hub,
     find: Option<(String, String)>,
     reopen: Option<(Vec<String>, f32)>,
+    pub rules: Vec<crate::rules::Rule>,
 }
 
 enum Undo {
@@ -1548,6 +1549,7 @@ impl Shell {
             release: Arc::default(),
             find: None,
             reopen: None,
+            rules: Vec::new(),
         }
     }
 

@@ -474,7 +474,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 }
                 let (name, input) = (b["name"].as_str().unwrap_or_default(), &b["input"]);
                 let detail = if name == "NotebookEdit" { super::notebook::edit(input) } else { String::new() };
-                emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input), detail, ..Default::default() }));
+                emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input), detail, id: text(&b["id"]), ..Default::default() }));
                 let made = match (name, input["file_path"].as_str(), input["command"].as_str()) {
                     ("Write" | "Edit" | "MultiEdit", Some(path), _) => crate::artifacts::kind(path).map_or_else(Vec::new, |_| vec![(path.to_string(), false)]),
                     ("Bash" | "PowerShell", _, Some(command)) => crate::artifacts::mentioned(command).into_iter().map(|p| (p, true)).collect(),

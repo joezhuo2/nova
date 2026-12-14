@@ -96,6 +96,8 @@ pub struct Step {
     pub arg: String,
     pub at: u64,
     pub detail: String,
+    pub id: String,
+    pub rule: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -242,6 +244,7 @@ pub enum AgentEvent {
     Mail(Mail),
     Served(String),
     Made(crate::artifacts::Made),
+    Ruled { tool_use: String, rule: String },
 }
 
 #[derive(Clone, Debug)]
@@ -285,6 +288,7 @@ pub struct Agent {
     pub mail: VecDeque<Mail>,
     pub served: Option<String>,
     pub made: Vec<crate::artifacts::Made>,
+    ruled: Vec<(String, String)>,
 }
 
 fn fill(old: &mut String, new: String) {
@@ -335,6 +339,7 @@ impl Agent {
             mail: VecDeque::new(),
             served: None,
             made: Vec::new(),
+            ruled: Vec::new(),
         }
     }
 
@@ -431,6 +436,9 @@ impl Agent {
                 if self.steps.len() == STEPS {
                     self.steps.pop_front();
                 }
+                if let Some(k) = self.ruled.iter().position(|r| !s.id.is_empty() && r.0 == s.id) {
+                    s.rule = self.ruled.swap_remove(k).1;
+                }
                 self.steps.push_back(s);
                 self.steps_total += 1;
             }
@@ -466,6 +474,16 @@ impl Agent {
                 }
                 self.made.push(m);
             }
+            AgentEvent::Ruled { tool_use, rule } if !tool_use.is_empty() => match self.steps.iter_mut().rev().find(|s| s.id == tool_use) {
+                Some(s) => s.rule = rule,
+                None => {
+                    if self.ruled.len() == 16 {
+                        self.ruled.remove(0);
+                    }
+                    self.ruled.push((tool_use, rule));
+                }
+            },
+            AgentEvent::Ruled { .. } => {}
             AgentEvent::File { path, added, removed, mut hunks } => {
                 let f = self.files.entry(path.clone()).or_default();
                 f.added += added;
@@ -722,6 +740,20 @@ mod tests {
 
     pub const SESSION: &str = "11111111-1111-4111-8111-111111111111";
     pub const CHILD: &str = "toolu_01CGkCSyV9ofxZnU4CGXKa91";
+
+    #[test]
+    fn a_rule_marks_its_tool_row_whether_the_row_comes_first_or_after() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "default".into() });
+        let call = |id: &str| serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "cargo test"}}]}});
+        store.apply_live("a", &call("t1"));
+        store.apply("a", AgentEvent::Ruled { tool_use: "t1".into(), rule: "Bash(cargo test:*)".into() });
+        store.apply("a", AgentEvent::Ruled { tool_use: "t2".into(), rule: "Bash".into() });
+        store.apply_live("a", &call("t3"));
+        store.apply_live("a", &call("t2"));
+        let rules: Vec<&str> = store.get("a").unwrap().steps.iter().map(|s| s.rule.as_str()).collect();
+        assert_eq!(rules, ["Bash(cargo test:*)", "", "Bash"]);
+    }
 
     #[test]
     fn a_question_shows_from_its_tool_call_before_the_permission_request_arrives() {

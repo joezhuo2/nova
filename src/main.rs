@@ -11,6 +11,7 @@ mod dispatch;
 mod platform;
 mod preview;
 mod remote;
+mod rules;
 mod pr;
 mod quick;
 mod schedule;
@@ -1304,6 +1305,10 @@ impl State {
             return;
         }
         let root = root_of(&self.store, id);
+        let folder = self.store.get(id).map(|a| a.folder.clone()).unwrap_or_default();
+        if rules::keep(&mut self.shell.rules, &response, &folder) {
+            rules::save(&self.shell.rules);
+        }
         let mode = response["updatedPermissions"][0]["mode"].as_str().map(str::to_string);
         match self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.respond(&permission.request_id, response)) {
             Some(Ok(())) => {
@@ -1319,6 +1324,23 @@ impl State {
                 self.scene.sync(&self.store);
             }
             None => {}
+        }
+    }
+
+    fn ruled(&mut self, id: &str, line: &Value, screen: rules::Screen) {
+        let (r, own) = (&line["request"], line["parent_tool_use_id"].as_str().unwrap_or(id));
+        let response = match &screen {
+            rules::Screen::Deny(rule, _) => serde_json::json!({"behavior": "deny", "message": format!("Denied by the Nova rule {rule}.")}),
+            _ => serde_json::json!({"behavior": "allow", "updatedInput": r["input"]}),
+        };
+        if let Some(Err(e)) = self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.respond(r["request_id"].as_str().unwrap_or_default(), response)) {
+            self.shell.notice = Some(format!("Could not answer: {e}"));
+        }
+        let tool_use = r["tool_use_id"].as_str().unwrap_or_default().to_string();
+        match screen {
+            rules::Screen::Deny(rule, what) => self.store.apply(own, AgentEvent::Text(Message { text: format!("Denied by the Nova rule {rule}: {what}"), marker: true, ..Default::default() })),
+            rules::Screen::Allow(rule) => self.store.apply(own, AgentEvent::Ruled { tool_use, rule }),
+            _ => {}
         }
     }
 
@@ -1672,7 +1694,7 @@ impl State {
                 }
                 continue;
             }
-            let Some(line) = line else {
+            let Some(mut line) = line else {
                 if self.shell.handoff.as_deref() == Some(id.as_str()) {
                     self.shell.handoff = None;
                     (self.shell.notice_ok, self.shell.notice) = (false, Some("The chat ended before its handoff summary, so no new chat was started".into()));
@@ -1736,6 +1758,20 @@ impl State {
                         self.store.apply(&agent, AgentEvent::Text(Message { user: false, text, thinking: false, id: None, ..Default::default() }));
                     }
                     None => {}
+                }
+            }
+            if line["type"] == "control_request" && line["request"]["subtype"] == "can_use_tool" {
+                let folder = self.store.get(&id).map(|a| a.folder.clone()).unwrap_or_default();
+                match rules::screen(&self.shell.rules, &line["request"], &folder) {
+                    rules::Screen::Show(offer) => {
+                        if let Some(offer) = offer {
+                            line["request"]["permission_suggestions"] = offer;
+                        }
+                    }
+                    screen => {
+                        self.ruled(&id, &line, screen);
+                        continue;
+                    }
                 }
             }
             let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
@@ -2549,6 +2585,16 @@ impl State {
                 }
             }
             "quick" => platform::send(TrayEvent::Quick),
+            "line" if self.demo => {
+                let chat = self.selected.clone().or_else(|| self.store.agents.iter().find(|a| a.parent.is_none()).map(|a| a.id.clone())).unwrap_or_default();
+                match serde_json::from_str::<Value>(&arg.replace('\'', "\"")) {
+                    Ok(v) => {
+                        _ = self.lines.0.send((chat, Some(v)));
+                        self.pump();
+                    }
+                    Err(e) => eprintln!("line\t{e}"),
+                }
+            }
             "dump" => self.ui.access.iter().chain(self.quick.access()).for_each(|a| eprintln!("{}\t{}\t{},{},{},{}", a.key, a.label, a.rect.x, a.rect.y, a.rect.w, a.rect.h)),
             "setup" => self.shell.demo_setup(&mut self.ui, arg),
             "askpass" if self.demo => remote::demo_ask(arg),
@@ -2817,6 +2863,7 @@ impl ApplicationHandler<UserEvent> for App {
         let mut ui = Ui::new();
         let normal = saved;
         let mut shell = Shell::new(&mut ui, config);
+        shell.rules = rules::load();
         let proxy = self.proxy.clone();
         shell.previews.attach(&window, move || _ = proxy.send_event(UserEvent::Lines));
         if self.args.demo {

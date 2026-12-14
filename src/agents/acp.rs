@@ -459,8 +459,10 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             },
             ("item/commandExecution/requestApproval" | "item/fileChange/requestApproval", _) if v.get("id").is_some() => {
                 let command = p["commandActions"][0]["command"].as_str().or(p["command"].as_str());
+                let actions: Vec<&str> = p["commandActions"].as_array().into_iter().flatten().filter_map(|a| a["command"].as_str()).collect();
+                let whole = p["command"].as_str().map_or_else(|| actions.join("\n"), crate::rules::unwrap_shell);
                 let call = match command {
-                    Some(c) => json!({"toolCallId": p["itemId"], "kind": "execute", "title": c, "rawInput": {"command": c}}),
+                    Some(c) => json!({"toolCallId": p["itemId"], "kind": "execute", "title": c, "rawInput": {"command": c, "nova_command": whole}}),
                     None => json!({"toolCallId": p["itemId"], "kind": "edit", "title": p["reason"].as_str().unwrap_or("Change files")}),
                 };
                 let offered = |d: &str| p["availableDecisions"].as_array().is_none_or(|a| a.iter().any(|x| x == d));
@@ -743,22 +745,23 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
 
     fn ask(&mut self, rpc: Value, params: &Value) {
         let options = params["options"].as_array().cloned().unwrap_or_default();
-        if self.mode == "auto" && !self.own_auto() && options.iter().any(|o| o["kind"] == "allow_once") {
-            return self.answer(rpc, &options, &["allow_once"]);
-        }
+        let auto = self.mode == "auto" && !self.own_auto() && options.iter().any(|o| o["kind"] == "allow_once");
         let call = &params["toolCall"];
         let id = text(&call["toolCallId"]);
         let known = self.tools.get(&id);
         let title = call["title"].as_str().map_or_else(|| known.map(|t| t.title.clone()).unwrap_or_default(), Into::into);
         let name = call["kind"].as_str().map(tool_name).or(known.map(|t| t.name)).unwrap_or("Tool");
         let mut input = if call["rawInput"].is_object() { call["rawInput"].clone() } else { known.map_or(json!({}), |t| t.input.clone()) };
+        let raw = input.clone();
         if name == "Bash" && input["command"].is_null() {
             input["command"] = title.clone().into();
         }
+        let paths: Vec<&Value> = call["locations"].as_array().into_iter().flatten().map(|l| &l["path"]).filter(|p| p.is_string()).collect();
+        let nova = json!({"raw": raw, "paths": paths});
         self.next += 1;
         let request = format!("acp-{}", self.next);
         self.asks.insert(request.clone(), (rpc, options));
-        self.line(json!({"type": "control_request", "request_id": request, "request": {"subtype": "can_use_tool", "tool_name": name, "description": title, "input": input, "tool_use_id": id}}));
+        self.line(json!({"type": "control_request", "request_id": request, "request": {"subtype": "can_use_tool", "tool_name": name, "description": title, "input": input, "tool_use_id": id, "nova_acp": nova, "nova_auto": auto}}));
     }
 
     fn answer(&mut self, rpc: Value, options: &[Value], kinds: &[&str]) {
@@ -802,12 +805,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             }
             ("control_response", _) => {
                 if let Some((rpc, options)) = self.asks.remove(r["request_id"].as_str().unwrap_or_default()) {
-                    let always = r["response"]["updatedPermissions"].as_array().is_some_and(|a| !a.is_empty());
-                    let kinds: &[&str] = match (r["response"]["behavior"] == "allow", always) {
-                        (true, true) => &["allow_always", "allow_once"],
-                        (true, false) => &["allow_once", "allow_always"],
-                        _ => &["reject_once", "reject_always"],
-                    };
+                    let kinds: &[&str] = if r["response"]["behavior"] == "allow" { &["allow_once", "allow_always"] } else { &["reject_once", "reject_always"] };
                     self.answer(rpc, &options, kinds);
                 }
             }
@@ -1187,9 +1185,10 @@ mod tests {
             let options: Vec<(String, String)> = sent(&s).iter().filter(|m| m["method"] == "session/set_config_option").map(|m| (text(&m["params"]["configId"]), text(&m["params"]["value"]))).collect();
             assert_eq!(options, set.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>(), "{id} {mode}");
             s.agent(&ask);
-            let asked = lines.lock().unwrap().iter().any(|l| l["type"] == "control_request");
-            assert_eq!(asked, carded, "{id} {mode} shows the card");
+            let card = lines.lock().unwrap().iter().find(|l| l["type"] == "control_request").cloned().unwrap();
+            assert_eq!(card["request"]["nova_auto"] != true, carded, "{id} {mode} shows the card, or lets Nova's rules answer at once");
             if !carded {
+                s.nova(&json!({"type": "control_response", "response": {"request_id": card["request_id"], "response": {"behavior": "allow", "updatedInput": {}}}}));
                 assert_eq!(sent(&s).last().unwrap()["result"]["outcome"]["optionId"], "yes", "allowed once, not always");
             }
         }
@@ -1200,6 +1199,9 @@ mod tests {
         s.agent(&json!({"id": 1, "result": {}}));
         s.agent(&json!({"id": 2, "result": {"thread": {"id": "T"}}}));
         s.agent(&json!({"id": 0, "method": "item/commandExecution/requestApproval", "params": {"itemId": "x", "command": "echo pong", "availableDecisions": ["accept", "acceptForSession", "cancel"]}}));
+        let card = lines.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((card["request"]["nova_auto"].as_bool(), card["request"]["nova_acp"]["raw"]["nova_command"].as_str()), (Some(true), Some("echo pong")));
+        s.nova(&json!({"type": "control_response", "response": {"request_id": card["request_id"], "response": {"behavior": "allow"}}}));
         let out = String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).last().unwrap();
         assert_eq!(out, json!({"id": 0, "result": {"decision": "accept"}}), "Codex in Auto accepts the command once");
     }

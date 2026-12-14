@@ -138,7 +138,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Context tab (Ctrl+7) | The task's shared memory files in `.nova/context/<task>` (goal, decisions, facts, failed, tests, blockers) in the Memory card's list and editor; a save stamps changed lines as the user's | `ui/context_tab.rs`, `ui/memory_card.rs`, `context.rs` | `Shell::context_tab`, `Shell::file_list`, `context::by_human`; `Store::orchestrated` in `agents/mod.rs` |
 | Team / Workflow tab | Subagent runs and mail | `ui/inspect.rs` | `fn team` |
 | Question and plan cards | Ask-user questions, plan approval | `ui/ask.rs` | `fn card`, `fn height`, `fn is_card` |
-| Permission row (Allow, Deny, Always) | Under the body in a chat | `ui/inspect.rs` | `fn permission` |
+| Permission row (Allow, Deny, Always) | Under the body in a chat; a request a Nova permission rule decides never shows it: an allow marks its tool row "allowed by the Nova rule ...", a deny leaves a "Denied by the Nova rule ..." line in Messages; Always allow also saves a Nova rule for the folder | `ui/inspect.rs`, `main.rs`, `rules.rs` | `fn permission`, `fn history`; `fn pump`, `fn ruled`, `fn respond`; `rules::screen`, `rules::keep` |
 | Message box | Text input with caret, selection, vim keys | `ui/input.rs` | `fn input_field`, `fn field`, `struct TextInput` |
 | Folded paste and draft chips | `[pasted N lines]` chips | `ui/draft.rs` | `fn chips`, `fn fold`, `fn unfold` |
 | Workflow rule chip (new-agent prompt header, left of effort and mode) | The rule that would pick the model, "Design: Opus 5.5"; click or Alt+W uses the bar's model for this prompt | `ui/workflows_card.rs`, `ui/bar.rs` | `Shell::rule_chip`, called from `fn panel` (the new-agent header) |

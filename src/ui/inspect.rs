@@ -1043,7 +1043,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
     };
     let rows: Vec<(Cow<str>, [u8; 4])> = match tab {
         0 => a.messages.iter().map(|m| if m.thinking { (thought(m), DIM) } else { (Cow::from(m.text.as_str()), if m.user { YOU } else if m.marker { DIM } else { TEXT }) }).collect(),
-        1 => a.steps.iter().map(|s| (s.arg.as_str().into(), DIM)).collect(),
+        1 => a.steps.iter().map(|s| (if s.rule.is_empty() { s.arg.as_str().into() } else { format!("{} · allowed by the Nova rule {}", s.arg, s.rule).into() }, DIM)).collect(),
         _ => a.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
     let cards = if tab == 0 || tab == 2 { ui.cards(a) } else { Vec::new() };
