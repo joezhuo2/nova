@@ -79,8 +79,8 @@ What is different there:
 - Deleting a session, skill or memory file moves it to the Trash through Finder
   (macOS) or `gio trash` (Linux); without them the delete fails and the file
   stays.
-- The terminal tab runs your `$SHELL` in a pseudo-terminal. Dictation is
-  Windows only.
+- The terminal tab runs your `$SHELL` in a pseudo-terminal. Dictation, voice
+  chat and the Preview tab are Windows only.
 - Updates are found as on Windows; installing one opens its release page.
 - Shortcuts use Ctrl on macOS too.
 - Children of Nova end when it quits, not when it crashes or is killed.
@@ -184,9 +184,16 @@ What is different there:
 - A reply appears as Claude writes it. Rest the cursor on a message to see how
   long ago it was sent, and to copy it. A row in the Tool calls tab shows how
   long ago that call ran.
-- The mic button in the message box, or `Alt+V`, dictates: Windows' own
-  offline speech recognition turns what you say into text at the caret. The
+- The mic button in the message box, or `Alt+V`, dictates: a Whisper speech
+  model on this PC turns what you say into text at the caret each time you
+  pause. It is given the file names and identifiers from the chat's last
+  messages, so it spells them the way the chat does. The first use downloads
+  the model (148 MB, English) to `%APPDATA%\nova` and shows the progress. The
   button, `Alt+V` or `Esc` stops it.
+- `Alt+Shift+V` starts voice chat with the open chat: Nova sends what you say
+  when you pause, reads the reply aloud without its code blocks, then listens
+  again. The microphone is off while the agent works and while Nova speaks.
+  `Esc`, `Alt+Shift+V` or `Alt+V` ends it.
 - `/cloud PROMPT`, the More menu's **Cloud session** row or `Alt+K` sends a
   prompt to a new cloud session on claude.ai/code. It shows in the session
   list with a cloud icon and its link. **Teleport** in its ⋯ menu, or `Alt+T`,
@@ -693,6 +700,7 @@ last, then the rows by group. Each row shows its hotkey at the right.
 | Dispatch from phone on or off | `Alt+D` |
 | Claude in Chrome on or off (the open chat, else new agents) | `Alt+B` |
 | Dictate into the message box | `Alt+V` |
+| Voice chat with the open chat on or off | `Alt+Shift+V` |
 | Send a prompt to a new cloud session | `Alt+K` |
 | Teleport the open cloud session into a local chat | `Alt+T` |
 | Hand the open chat off to a fresh chat with its summary | `Alt+G` |
@@ -806,8 +814,11 @@ CPU is the share of all cores, and memory is the private working set.
   connection on this PC only (127.0.0.1) with a token for that chat alone,
   which ends when the chat does. Nothing listens while the switch is off and
   no chat started with it is still running.
-- Dictation uses the speech recogniser built into Windows, on this PC. The
-  microphone is open only while the mic button shows the listening orb.
+- Dictation and voice chat turn speech into text with a Whisper model that
+  runs on this PC; no audio leaves it. The model is downloaded once from
+  huggingface.co. The microphone is open only while the mic button shows the
+  listening orb. Voice chat reads replies with the Windows voice, also on
+  this PC.
 - Dispatch from phone runs `claude remote-control`, so sessions started from
   your phone run on this PC in the bar's folder with the bar's permission
   mode.
