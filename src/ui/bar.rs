@@ -201,7 +201,7 @@ const NUMBERS: [[&str; 2]; 6] = [
     ["Added to the system prompt", "Text every new agent gets after Claude Code's own instructions"],
     ["Quiet hours", "Notifications wait during these hours, then arrive as one. Type them like 22-7 or 22:30-07:00; nothing turns them off"],
 ];
-fn subheading(i: usize, fade_row: usize, colors: usize, launch: usize, providers: [usize; 4]) -> Option<&'static str> {
+fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize; 2], providers: [usize; 4]) -> Option<&'static str> {
     if let Some(h) = HOTKEYS.get(i) {
         return match h.0 {
             "allow" => Some("Chat"),
@@ -223,6 +223,14 @@ fn subheading(i: usize, fade_row: usize, colors: usize, launch: usize, providers
         None if i == fade_row => Some("Strands"),
         None if i == fade_row + 3 => Some("Terminal and editor"),
         None if i == colors && colors < launch => Some("Strand colours"),
+        None if launch == 0 => None,
+        None if i == launch => Some("Agents"),
+        None if i == launch + MERGE_ROW - 3 => Some("Pull requests"),
+        None if i == launch + MERGE_ROW + 1 => Some("Chats"),
+        None if i == launch + MERGE_ROW + 3 => Some("Unified agents"),
+        None if i == launch + LAUNCH.len() => Some("Folders and environment"),
+        None if i == limits => Some("Limits and prompt"),
+        None if i == limits + 3 => Some("Machines"),
         None if i == providers[0] => Some("Providers"),
         None if i == providers[1] => Some("Usage on the bar"),
         None if i == providers[2] => Some("When one runs out"),
@@ -4908,7 +4916,7 @@ impl Shell {
         let asking = v.store.agents.iter().any(|a| a.pending_permission.is_some());
         let mut group = "";
         for (i, &(id, name, _)) in HOTKEYS.iter().enumerate() {
-            group = subheading(i, 0, 0, 0, [usize::MAX; 4]).unwrap_or(group);
+            group = subheading(i, 0, 0, [0; 2], [usize::MAX; 4]).unwrap_or(group);
             if matches!(id, "show" | "palette") || taken.contains(&id) {
                 continue;
             }
@@ -6778,7 +6786,7 @@ impl Shell {
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
         let head_h = ui.px(28.0);
-        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, launch, [accounts_end, rings_row, switch_row, models_at]).filter(|_| !searching)).collect();
+        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits], [accounts_end, rings_row, switch_row, models_at]).filter(|_| !searching)).collect();
         let mut tall = 0.0;
         let tops: Vec<f32> = heads.iter().map(|h| (tall += h.map_or(0.0, |_| head_h) + row, tall - row).1).collect();
         let top_of = |k: usize| tops[k];
@@ -9919,6 +9927,7 @@ mod tests {
         assert!(shell.config.hotkeys.is_empty(), "Ctrl+3 opens Hotkeys, where restore sits at the end");
         click(&mut ui, &mut shell, "settings-tab:New agents");
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert_eq!(heads(&ui)[..2], ["Agents", "Pull requests"], "New agents is grouped under subheadings");
         assert!(click(&mut ui, &mut shell, "launch:2").is_none());
         assert!(shell.config.fast_mode, "launch options flip in the config");
         assert!(click(&mut ui, &mut shell, "launch:5").is_none() && shell.config.chrome, "Claude in Chrome for new agents");
@@ -9929,7 +9938,7 @@ mod tests {
         click(&mut ui, &mut shell, &rebase);
         assert_eq!(shell.config.merge_method, "rebase", "the dropdown picks the merge method");
         (0..20).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        shell.panels.last_mut().unwrap().scroll.target = 200.0;
+        shell.panels.last_mut().unwrap().scroll.target = 340.0;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(click(&mut ui, &mut shell, "launch:10").is_none() && shell.config.suggestions, "next prompt suggestions");
         assert!(!shell.config.calls && click(&mut ui, &mut shell, "launch:11").is_none() && shell.config.calls, "chats can call other chats, off until switched on");
