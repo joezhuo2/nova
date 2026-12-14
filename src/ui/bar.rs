@@ -579,6 +579,7 @@ pub struct Shell {
     doctor: crate::doctor::Hub,
     release: crate::notes::Hub,
     find: Option<(String, String)>,
+    reopen: Option<(Vec<String>, f32)>,
 }
 
 enum Undo {
@@ -1518,6 +1519,7 @@ impl Shell {
             doctor: Arc::default(),
             release: Arc::default(),
             find: None,
+            reopen: None,
         }
     }
 
@@ -2304,6 +2306,24 @@ impl Shell {
                 self.pressed = Some((id, allow, t));
             }
         }
+        let (mut wait, left) = self.reopen.take().unwrap_or_else(|| (self.sessions.pinned_chats(), 30.0));
+        for id in std::mem::take(&mut wait) {
+            if let Some(p) = self.panels.iter_mut().find(|p| p.aim.as_deref() == Some(&id)) {
+                p.pinned = true;
+            } else if v.store.get(&id).is_some() {
+                let busy = self.open;
+                self.open_aimed(ui, id);
+                let mut p = self.panels.pop().unwrap();
+                p.pinned = true;
+                self.panels.insert(if busy { 0 } else { self.panels.len() }, p);
+                self.open = busy;
+            } else if left > 0.0 {
+                wait.push(id);
+            }
+        }
+        let pinned: Vec<&str> = self.panels.iter().filter(|p| p.pinned && !p.closing).filter_map(|p| p.aim.as_deref()).chain(wait.iter().map(String::as_str)).collect();
+        self.sessions.keep_pinned(&pinned);
+        self.reopen = Some((wait, left - ui.dt));
         (self.card, self.resize) = (None, Vec2::ZERO);
         // the card under an open card menu would take the wheel before the menu is drawn
         let wheel = self.card_menus().iter().any(|m| ui.input.cursor.is_some_and(|c| m.1.rect.contains(c))).then(|| std::mem::take(&mut ui.input.scroll));
@@ -8392,6 +8412,25 @@ mod tests {
         shell.dismiss();
         frame_with(&mut ui, &mut shell, vec![], &store, true);
         assert!(!open(&shell), "closing the card closes its dropdown");
+    }
+
+    #[test]
+    fn pinned_chats_come_back_when_nova_opens_again() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        shell.reopen = Some((vec!["a".into(), "gone".into()], 0.02));
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(shell.panels.is_empty() && shell.sessions.pinned_chats() == ["a", "gone"], "a chat not listed yet is waited for");
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(shell.top().pinned && shell.top().aim.as_deref() == Some("a") && !shell.prompt_open(), "it opens pinned and takes no keys");
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert_eq!(shell.sessions.pinned_chats(), ["a"], "a deleted chat is given up on");
+        shell.open_aimed(&mut ui, "a".into());
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(shell.sessions.pinned_chats().is_empty(), "a closed chat stays closed");
     }
 
     #[test]

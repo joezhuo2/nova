@@ -302,6 +302,17 @@ impl Sessions {
         self.cards["chats"].as_array().and_then(|l| l.iter().find(|c| c[0] == id)).and_then(|c| pair(&c[1])).unwrap_or_default()
     }
 
+    pub fn pinned_chats(&self) -> Vec<String> {
+        self.cards["pinned"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
+    }
+
+    pub fn keep_pinned(&mut self, ids: &[&str]) {
+        if self.pinned_chats() != ids {
+            self.cards["pinned"] = ids.into();
+            save_cards(&self.cards);
+        }
+    }
+
     pub fn keep_chat_size(&mut self, id: &str, grow: Vec2) {
         let mut list = self.cards["chats"].as_array().cloned().unwrap_or_default();
         list.retain(|c| c[0] != id);

@@ -332,7 +332,8 @@ What is different there:
 - Pin a chat with its pin button or `Ctrl+P` to keep it open while you open
   others. Drag a chat by its title, and drag its edges to resize it; dragging
   the top or bottom edge of a collapsed chat opens its history. Click a chat
-  to type in it, and press `Esc` to close it. An unsent draft comes back when
+  to type in it, and press `Esc` to close it. Pinned chats open again the next
+  time Nova starts. An unsent draft comes back when
   the chat reopens, also after Nova restarts.
 - Rest the cursor on the status icon, the pin or the chevron of a chat for a
   tooltip.
