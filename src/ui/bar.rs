@@ -9571,6 +9571,12 @@ mod tests {
         click(&mut ui, &mut shell, &user);
         loaded(&mut ui, &mut shell);
         assert_eq!(shell.top().file.as_ref().map(|f| f.path.clone()), Some(home.join("CLAUDE.md")), "a click opens the file beside the list");
+        settle(&mut ui, &mut shell);
+        let view = |ui: &Ui| ui.access.iter().find(|a| a.key == "file-text").map(|a| a.label.clone()).unwrap_or_default();
+        assert!(view(&ui).ends_with("preview"), "a Markdown file opens rendered: {}", view(&ui));
+        click(&mut ui, &mut shell, "file-view:source");
+        settle(&mut ui, &mut shell);
+        assert!(view(&ui).contains("line"), "the Source tab shows the text to edit: {}", view(&ui));
         let create = by(&ui, "Create CLAUDE.md in Project");
         click(&mut ui, &mut shell, &create);
         assert!(project.join("CLAUDE.md").is_file() && shell.top().file.as_ref().is_some_and(|f| f.path == project.join("CLAUDE.md")));

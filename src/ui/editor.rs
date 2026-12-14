@@ -14,6 +14,8 @@ const SAVE: &str = "\u{E74E}";
 const OPEN: &str = "\u{E8A7}";
 const EXPLORE: &str = "\u{E838}";
 const CLOSE: &str = "\u{E711}";
+const VIEW: &str = "\u{E890}";
+const CODE: &str = "\u{E943}";
 const EDIT_KEYS: [&str; 7] = ["Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z"];
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -94,12 +96,24 @@ pub struct FileView {
     cells: Option<String>,
     scroll: super::Scroll,
     pub rewrite: Option<fn(&str, &str) -> String>,
+    md: bool,
+    pub source: bool,
+    preview: Option<String>,
+    pill: super::anim::Glide,
+}
+
+fn rendered(text: &str) -> String {
+    match text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")) {
+        Some((front, body)) => format!("```yaml\n{front}\n```\n{body}"),
+        None => text.to_string(),
+    }
 }
 
 impl FileView {
     pub fn open(ui: &mut Ui, input: usize, key: String, path: PathBuf) -> Self {
         let far = crate::remote::local(&path).is_none();
-        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, fresh: true, loading: None, far, saving: None, locked: false, cells: None, scroll: super::Scroll::default(), rewrite: None };
+        let md = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
+        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, fresh: true, loading: None, far, saving: None, locked: false, cells: None, scroll: super::Scroll::default(), rewrite: None, md, source: !md, preview: None, pill: super::anim::Glide::new(0.0) };
         f.load(true);
         f
     }
@@ -129,7 +143,9 @@ impl FileView {
             let syntax = self.path.extension().map_or(String::new(), |e| e.to_string_lossy().into_owned());
             ui.inputs[self.input].set_file(text, &syntax, self.body != Body::Loading);
             self.cells = (syntax == "ipynb").then(|| crate::agents::notebook::file(text)).flatten();
+            self.source |= text.trim().is_empty();
         }
+        self.preview = None;
         (self.body, self.stamp, self.edited, self.newer, self.asking) = (body, stamp, false, false, false);
     }
 
@@ -155,6 +171,7 @@ impl FileView {
             return None;
         }
         let mut text = ui.inputs[self.input].text();
+        self.preview = None;
         if let (Some(rewrite), Body::Text { text: old, .. }) = (self.rewrite, &self.body) {
             text = rewrite(old, &text);
             ui.inputs[self.input].set_file(&text, "md", true);
@@ -229,6 +246,27 @@ impl FileView {
             event = outside(ui, OPEN, "file-open", "Open in its default app").or(event);
         }
         let save = text && !self.locked && (button(ui, SAVE, "file-save", &format!("Save ({save_key})"), Some(self.edited)) || (keys && shortcut(ui, save_key) && self.edited));
+        if self.md && text {
+            self.source |= self.focus;
+            let (w, h) = (ui.px(28.0), ui.px(22.0));
+            let track = Rect::new(right - w * 2.0 - ui.px(4.0), head.y + ((row - h) * 0.5).round(), w * 2.0, h);
+            right = track.x - ui.px(2.0);
+            ui.fill(track, ui.px(7.0), super::HOVER);
+            let pos = self.pill.toward(self.source as u8 as f32, ui.motion_dt());
+            ui.fill(Rect { x: track.x + w * pos, w, ..track }, ui.px(6.0), FROST);
+            for (i, (icon, key, tip)) in [(VIEW, "file-view:preview", "Preview"), (CODE, "file-view:source", "Source: the Markdown text, to edit it")].into_iter().enumerate() {
+                let r = Rect { x: track.x + w * i as f32, w, ..track };
+                let on = self.source == (i == 1);
+                ui.press_icon(key, r, icon, size, if on { TEXT } else { DIM });
+                ui.hint(r, tip);
+                let node = ui.access.len();
+                ui.describe(key, Role::Tab, tip, r);
+                ui.access[node].value = on.then(|| "selected".into());
+                if ui.clicked(r) && !on {
+                    (self.source, self.focus, self.preview) = (i == 1, false, None);
+                }
+            }
+        }
         let label = Rect { w: (right - head.x - pad).max(0.0), ..head };
         if self.asking {
             let over = word_chip(ui, "Overwrite", label.x + label.w, head, head);
@@ -282,12 +320,16 @@ impl FileView {
             ui.describe("file-said", Role::Label, said, Rect { h, ..body }.intersect(&body));
             return event;
         }
-        if let Some(cells) = &self.cells {
-            let wrap = body.w - ui.px(8.0);
-            let total = ui.markdown_height(cells, size, wrap);
+        if self.md && !self.source && self.preview.is_none() {
+            self.preview = Some(rendered(&ui.inputs[self.input].text()));
+        }
+        if let Some((cells, what)) = self.cells.as_ref().map(|c| (c, "notebook cells")).or(self.preview.as_ref().map(|p| (p, "preview"))) {
+            let (inset, wrap) = (ui.px(8.0), body.w - ui.px(16.0));
+            let total = ui.markdown_height(cells, size, wrap) + inset;
             let top = ui.scroll_top(&mut self.scroll, body, total);
-            ui.markdown(cells, Vec2::new(body.x + ui.px(4.0), top), size, TEXT, wrap, body);
-            ui.describe("file-text", Role::Document, format!("{title}, notebook cells"), body);
+            ui.markdown(cells, Vec2::new(body.x + inset, top + ui.px(2.0)), size, TEXT, wrap, body);
+            ui.scroll_cue(self.scroll.pos, self.scroll.content, body);
+            ui.describe("file-text", Role::Document, format!("{title}, {what}"), body);
             return event;
         }
         let lines = ui.inputs[self.input].buffer().lines.len();
@@ -552,6 +594,9 @@ mod tests {
         };
         f.arrive(&mut ui, true);
         assert_eq!(ui.inputs[input].text(), "first\n");
+        assert!(f.md && !f.source, "a Markdown file opens as its preview");
+        assert_eq!(rendered("---\nname: a\n---\n# T\n"), "```yaml\nname: a\n```\n# T\n", "front matter shows as a block, not as a heading");
+        assert_eq!(rendered("# T\n---\n"), "# T\n---\n");
         let follow = |f: &mut FileView, ui: &mut Ui| {
             f.sync(ui);
             f.arrive(ui, true);

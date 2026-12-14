@@ -129,7 +129,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Maths and diagrams in messages | LaTeX, mermaid | `ui/math.rs`, `ui/diagram.rs` | `fn render` in each |
 | Image attachments and thumbnails | Pasted or linked images | `ui/media.rs`, `ui/mod.rs` | `struct Media`, `fn thumbnail`, `Ui::image` |
 | Files tab | File tree and file list | `ui/bar.rs`, `ui/inspect.rs` | `fn file_tab`, `fn file_tree` |
-| File viewer and editor | Open file beside list, edit and save | `ui/editor.rs` | `fn draw`, `struct FileView`; hooked by `fn show_file` in `bar.rs` |
+| File viewer and editor | Open file beside list, edit and save; a Markdown file opens as its rendered preview, with an icon-only Preview and Source navbar in the header | `ui/editor.rs` | `fn draw`, `struct FileView`; hooked by `fn show_file` in `bar.rs` |
 | Diff tab | Hunks, accept toggles, line comments, file list | `ui/inspect.rs` | `fn diffs`, `struct Diffs`, `enum DiffPick` |
 | Diff header chips and menus | Source, mode, base, head, commit chips | `ui/bar.rs` | `fn diff_chips`, `fn diff_menu`, `enum Chip` |
 | Terminal tab | Embedded terminal output; the shell comes from Settings > General > Terminal shell | `ui/bar.rs`, `term.rs` | `fn terminal`; `term.rs` holds the pty and `fn shells`, `fn chosen` |
