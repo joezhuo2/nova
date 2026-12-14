@@ -594,7 +594,7 @@ mod tests {
             t.text().contains('>')
         });
         assert!(prompt && t.alive() && !t.busy(), "a shell at its prompt is idle");
-        t.write(b"ping -n 30 127.0.0.1\r");
+        t.write(b"%SystemRoot%\\System32\\ping.exe -n 30 127.0.0.1\r");
         let busy = (0..400).any(|_| {
             wait();
             t.busy()
