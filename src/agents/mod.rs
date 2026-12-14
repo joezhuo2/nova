@@ -258,6 +258,7 @@ pub struct Agent {
     pub mode: String,
     pub status: Status,
     pub title: String,
+    pub asked: String,
     pub context_tokens: u64,
     pub context_window: u64,
     pub tokens: u64,
@@ -309,6 +310,7 @@ impl Agent {
             mode: String::new(),
             status: Status::Waiting,
             title: String::new(),
+            asked: String::new(),
             context_tokens: 0,
             context_window: 0,
             tokens: 0,
@@ -396,6 +398,9 @@ impl Agent {
         }
         if self.messages.len() >= MESSAGES {
             self.messages.pop_front();
+        }
+        if m.user && self.asked.is_empty() {
+            self.asked = m.text.chars().take(60).collect();
         }
         self.messages.push_back(m);
     }

@@ -56,7 +56,7 @@ fn alive(_pid: u32) -> bool {
 }
 
 fn first_ask(a: &Agent) -> String {
-    a.messages.iter().find(|m| m.user).map_or(String::new(), |m| m.text.chars().take(60).collect())
+    a.asked.clone()
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -478,6 +478,25 @@ mod tests {
         watcher.poll(&mut store);
         store.expire(SystemTime::now());
         assert!(store.get(SESSION).is_some(), "the next poll keeps it");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_long_chat_keeps_its_first_prompt_as_its_name() {
+        let home = std::env::temp_dir().join(format!("nova-long-{}", std::process::id()));
+        let project = home.join("projects").join("C--work");
+        fs::create_dir_all(&project).unwrap();
+        let said = |kind: &str, content: Value| json!({"type": kind, "cwd": "/work", "sessionId": SESSION, "message": {"role": kind, "content": content}}).to_string();
+        let mut lines = vec![said("user", json!("Plan the release"))];
+        lines.extend((0..crate::agents::MESSAGES).map(|n| said("assistant", json!([{"type": "text", "text": format!("Step {n}")}]))));
+        let file = project.join(format!("{SESSION}.jsonl"));
+        fs::write(&file, lines.join("\n") + "\n").unwrap();
+        fs::File::options().write(true).open(&file).unwrap().set_modified(SystemTime::now() - fade_time() * 3).unwrap();
+        let (mut store, mut watcher) = (Store::default(), Watcher::new(home.clone()));
+        watcher.want(&mut store, SESSION);
+        let a = store.get(SESSION).unwrap();
+        assert!(a.messages.len() == crate::agents::MESSAGES && a.messages.iter().all(|m| !m.user), "the first prompt is past the messages a chat keeps");
+        assert_eq!(a.title, "Plan the release");
         fs::remove_dir_all(&home).unwrap();
     }
 
