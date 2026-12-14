@@ -198,7 +198,7 @@ const NUMBERS: [[&str; 2]; 6] = [
     ["Added to the system prompt", "Text every new agent gets after Claude Code's own instructions"],
     ["Quiet hours", "Notifications wait during these hours, then arrive as one. Type them like 22-7 or 22:30-07:00; nothing turns them off"],
 ];
-fn subheading(i: usize, fade_row: usize, colors: usize, launch: usize, providers: [usize; 3]) -> Option<&'static str> {
+fn subheading(i: usize, fade_row: usize, colors: usize, launch: usize, providers: [usize; 4]) -> Option<&'static str> {
     if let Some(h) = HOTKEYS.get(i) {
         return match h.0 {
             "allow" => Some("Chat"),
@@ -222,7 +222,8 @@ fn subheading(i: usize, fade_row: usize, colors: usize, launch: usize, providers
         None if i == colors && colors < launch => Some("Strand colours"),
         None if i == providers[0] => Some("Providers"),
         None if i == providers[1] => Some("Usage on the bar"),
-        None if i == providers[2] => Some("Models"),
+        None if i == providers[2] => Some("When one runs out"),
+        None if i == providers[3] => Some("Models"),
         None => None,
     }
 }
@@ -320,6 +321,8 @@ struct SettingRows {
     logins: Vec<usize>,
     accounts_end: usize,
     rings_row: usize,
+    switch_row: usize,
+    ranks: Vec<String>,
     models_at: usize,
     model_rows: Vec<(String, String, bool)>,
     sections: [Vec<usize>; 5],
@@ -478,6 +481,7 @@ pub struct Shell {
     pub handoff: Option<String>,
     pub unrouted: bool,
     skip_rule: Option<String>,
+    pub handoffs: crate::agents::handoff::Handoffs,
     pub dictation: Option<(usize, crate::voice::Dictation)>,
     talk: Option<Talk>,
     notice_at: (String, f32),
@@ -1430,6 +1434,7 @@ impl Shell {
             handoff: None,
             unrouted: false,
             skip_rule: None,
+            handoffs: Default::default(),
             dictation: None,
             talk: None,
             notice_at: (String::new(), 0.0),
@@ -2670,6 +2675,9 @@ impl Shell {
             }
         }
         let menu_keys = self.handoff_keys(ui);
+        if self.config.switch_on_limit {
+            self.refresh_providers(ui);
+        }
         let over = self.sessions.rect.filter(|_| self.sessions_top);
         let alone = self.zoomed().then(|| self.panels.len().saturating_sub(1));
         for i in 0..self.panels.len() {
@@ -4884,7 +4892,7 @@ impl Shell {
         let asking = v.store.agents.iter().any(|a| a.pending_permission.is_some());
         let mut group = "";
         for (i, &(id, name, _)) in HOTKEYS.iter().enumerate() {
-            group = subheading(i, 0, 0, 0, [usize::MAX; 3]).unwrap_or(group);
+            group = subheading(i, 0, 0, 0, [usize::MAX; 4]).unwrap_or(group);
             if matches!(id, "show" | "palette") || taken.contains(&id) {
                 continue;
             }
@@ -5910,6 +5918,8 @@ impl Shell {
                     }
                     right = r.x - gap;
                 }
+                let (left, chip) = self.limit_chips(ui, v.store, a, v.now, right, y, ask);
+                (right, action) = (left, chip.or(action));
                 let line = Rect::new(x, y, (right - x).max(0.0), ask);
                 let shown = ui.fit(&said, size, Font::Text, line.w);
                 ui.text_in(&shown, line, size, TEXT, Font::Text, Some(line));
@@ -6667,19 +6677,20 @@ impl Shell {
         let logins: Vec<usize> = (0..PROVIDERS.len()).filter(|&k| self.clis.1[k]).collect();
         let accounts_end = items + known + ACCOUNT_ADDS.len() + logins.len() + 1;
         let rings_row = accounts_end + PROVIDERS.len();
-        let (models_at, model_rows) = (rings_row + 1, self.config.model_rows());
+        let (switch_row, ranks) = (rings_row + 1, self.ranking());
+        let (models_at, model_rows) = (switch_row + 1 + ranks.len(), self.config.model_rows());
         let bar_rows = [TrayEvent::UsageNumbers, TrayEvent::UsageLetters].map(|e| HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == e).unwrap_or(0));
         let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i)).collect();
-        let providers = (accounts_end..models_at).chain(bar_rows).chain(models_at..models_at + model_rows.len()).collect();
+        let providers = (accounts_end..=rings_row).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers];
-        SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, quiet_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, models_at, model_rows, sections }
+        SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, quiet_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections }
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, field: Rect, focused: bool) -> Option<Action> {
         let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
-        let SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, quiet_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, models_at, model_rows, sections } = self.setting_rows(ui);
+        let SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, quiet_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections } = self.setting_rows(ui);
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -6747,7 +6758,7 @@ impl Shell {
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
         let head_h = ui.px(28.0);
-        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, launch, [accounts_end, rings_row, models_at]).filter(|_| !searching)).collect();
+        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, launch, [accounts_end, rings_row, switch_row, models_at]).filter(|_| !searching)).collect();
         let mut tall = 0.0;
         let tops: Vec<f32> = heads.iter().map(|h| (tall += h.map_or(0.0, |_| head_h) + row, tall - row).1).collect();
         let top_of = |k: usize| tops[k];
@@ -6957,6 +6968,8 @@ impl Shell {
                         _ => (p.menu, anchored) = (Some((i, anchor, Menu { sel: at, right: true, ..Menu::default() })), true),
                     }
                 }
+            } else if (switch_row..models_at).contains(&i) {
+                self.limit_row(ui, i - switch_row, &ranks, label, r, view, hit, picked);
             } else if i >= models_at {
                 let renaming = p.typing == Some(i);
                 if ui.hovered(shown) || renaming {
@@ -7543,12 +7556,18 @@ impl Shell {
                 a if a < adds => format!("{}\t{}", ACCOUNT_ADDS[a - known].0, ACCOUNT_ADDS[a - known].1),
                 a if a < adds + logins.len() => format!("Sign in to {}\tlogin account", PROVIDERS[logins[a - adds]].name),
                 a if a == adds + logins.len() => "Open the accounts folder".into(),
-                a => match (PROVIDERS.get(a - adds - logins.len() - 1), models.get((a - adds - logins.len() - 1).saturating_sub(PROVIDERS.len() + 1))) {
-                    (Some(p), _) => format!("{}\tprovider models", p.name),
-                    _ if a - adds - logins.len() - 1 == PROVIDERS.len() => format!("{}\t{} usage {}", RINGS_ROW[0], RINGS_ROW[1], RINGS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
-                    (None, Some(m)) => format!("{}\tmodel", m.0),
-                    _ => String::new(),
-                },
+                a => {
+                    let (j, ranks) = (a - adds - logins.len() - 1, self.ranking());
+                    match (PROVIDERS.get(j), j.checked_sub(PROVIDERS.len() + 2)) {
+                        (Some(p), _) => format!("{}\tprovider models", p.name),
+                        _ if j == PROVIDERS.len() => format!("{}\t{} usage {}", RINGS_ROW[0], RINGS_ROW[1], RINGS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+                        (None, None) => self.limit_words(),
+                        (None, Some(k)) => match ranks.get(k) {
+                            Some(key) => format!("Continue on {}\tprovider order when one runs out", crate::agents::handoff::label(key)),
+                            None => models.get(k - ranks.len()).map_or(String::new(), |m| format!("{}\tmodel", m.0)),
+                        },
+                    }
+                }
             },
         }
     }
@@ -10031,6 +10050,52 @@ mod tests {
         store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+G".into())], &store, true).is_none());
         assert!(shell.handoff.is_none() && shell.notice.as_deref().is_some_and(|n| n.contains("Wait for this turn")), "a busy chat is refused with a notice");
+    }
+
+    #[test]
+    fn a_chat_stopped_on_a_limit_offers_the_next_usable_providers_of_the_ranking() {
+        let mut ui = Ui::new();
+        let config = Config { providers: vec!["codex".into(), "kiro".into()], provider_order: vec!["kiro".into(), "codex".into()], ..Config::default() };
+        let mut shell = Shell::new(&mut ui, config);
+        *shell.signed.1.lock().unwrap() = std::array::from_fn(|k| PROVIDERS[k].id == "codex");
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-fable-5-2".into(), mode: String::new() });
+        shell.open_aimed(&mut ui, "a".into());
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert!(!ui.access.iter().any(|a| a.key.starts_with("limit-continue:")), "no chips before a limit");
+        for e in [AgentEvent::Limited(Some(99)), AgentEvent::Failed("API error: rate limit".into()), AgentEvent::TurnEnd { duration_ms: 0, windows: Vec::new(), error: true }] {
+            store.apply("a", e);
+        }
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let mut chips: Vec<(f32, &str)> = ui.access.iter().filter_map(|a| Some((a.rect.x, a.key.strip_prefix("limit-continue:")?))).collect();
+        chips.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(chips.first().map(|c| c.1), Some("codex"), "Kiro ranks first but is signed out, and the chat's own Claude account ran out");
+        assert!(chips.len() <= 2 && !chips.iter().any(|c| c.1 == "kiro" || c.1 == "claude"));
+        assert!(ui.access.iter().any(|a| a.label.starts_with("Continue on Codex")));
+        let r = ui.access.iter().find(|a| a.key == "limit-continue:codex").unwrap().rect;
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+        let action = frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(matches!(action, Some(Action::Handoff(id, Some(to))) if id == "a" && to.model.starts_with("codex:")), "the chip hands the chat to Codex");
+    }
+
+    #[test]
+    fn providers_settings_has_the_limit_switch_off_and_a_ranking_that_moves() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { providers: vec!["codex".into()], ..Config::default() });
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("runs out".into())]);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let node = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| (a.label.clone(), a.value.clone())).unwrap_or_else(|| panic!("{key} is not on screen"));
+        assert_eq!(node(&ui, "limit-switch").1.as_deref(), Some("off"), "off by default");
+        assert_eq!(node(&ui, "rank:claude").0, "1. Claude (subscription)");
+        assert!(click(&mut ui, &mut shell, "limit-switch").is_none() && shell.config.switch_on_limit);
+        ui.input.mods = winit::keyboard::ModifiersState::SHIFT;
+        click(&mut ui, &mut shell, "rank-up:codex");
+        ui.input.mods = winit::keyboard::ModifiersState::empty();
+        assert_eq!(shell.config.provider_order.first().map(String::as_str), Some("codex"), "Shift and up moved Codex to the top");
+        frame(&mut ui, &mut shell, Vec::new());
+        assert_eq!(node(&ui, "rank:codex").0, "1. Codex");
     }
 
     #[test]

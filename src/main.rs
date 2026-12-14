@@ -249,7 +249,6 @@ struct State {
     asked: HashMap<(String, String), (String, String, String)>,
     early: Vec<(String, String, Value)>,
     restarts: Vec<String>,
-    handoffs: agents::handoff::Handoffs,
     rewound: Option<Receiver<Result<(), String>>>,
     looked: Option<Receiver<(String, String, bool, Option<String>, Result<Option<String>, String>)>>,
     renamed: (Sender<(String, String, Result<(), String>)>, Receiver<(String, String, Result<(), String>)>),
@@ -1755,6 +1754,7 @@ impl State {
                 if self.shell.handoff.as_deref() == Some(id.as_str()) {
                     self.finish_handoff(&id, &line);
                 }
+                self.on_limit(&id);
             }
             let source = self.store.get(&id).and_then(|a| agents::acp::provider(&a.model)).map_or("claude", |p| p.0.id);
             if turned && source != "claude" && !self.demo {
@@ -2156,16 +2156,50 @@ impl State {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         if !self.store.get(id).is_some_and(|a| self.shell.can_answer(&self.store, a, now)) {
             self.shell.handoff = None;
-            self.carry(id, agents::handoff::CARRY_ON, to, "");
+            if let Some(new) = self.carry(id, agents::handoff::CARRY_ON, to.clone(), "") {
+                self.took_over(id, &new, to.as_ref());
+            }
             return;
         }
-        self.handoffs.to = to;
+        self.shell.handoffs.to = to;
         if self.drivers.iter().any(|d| d.id == id) {
             self.send(id, agents::handoff::PROMPT);
         }
         if !self.store.get(id).is_some_and(|a| a.busy()) {
             self.shell.handoff = None;
         }
+    }
+
+    fn took_over(&mut self, from: &str, new: &str, to: Option<&agents::handoff::Dest>) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let Some(a) = self.store.get(from) else { return };
+        let own = self.shell.own_key(a);
+        let ran_out = a.limited_until.is_some_and(|u| u > now);
+        let key = to.map_or(own.clone(), |d| agents::handoff::key(&d.model, d.account.as_deref().or(self.shell.config.account.as_deref())));
+        let tried = self.shell.handoffs.tried(from, Some(own.as_str()).filter(|_| ran_out));
+        self.shell.handoffs.started(new, key, tried);
+    }
+
+    fn on_limit(&mut self, id: &str) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let Some(a) = self.store.get(id).filter(|a| a.parent.is_none() && !a.busy() && a.pending_permission.is_none()).cloned() else { return };
+        let Some(until) = a.limited_until.filter(|u| *u > now) else { return };
+        if !self.shell.config.switch_on_limit || !self.shell.handoffs.first(id, until) {
+            return;
+        }
+        let from = agents::handoff::label(&self.shell.own_key(&a));
+        let why = if until == u64::MAX { "reached the spend cap" } else { "reached its usage limit" };
+        let said = match self.shell.continue_on(&self.store, &a, now).into_iter().next() {
+            None => format!("{from} {why} and no other provider has usage left, so this chat waits for the limit to reset"),
+            Some((key, _)) if self.demo => format!("{from} {why}: outside the demo this chat would continue on {}", agents::handoff::label(&key)),
+            Some((key, to)) => {
+                let Some(new) = self.carry(id, agents::handoff::CARRY_ON, Some(to.clone()), "") else { return };
+                self.took_over(id, &new, Some(&to));
+                format!("{from} {why}, so this chat carries on in a new chat on {}", agents::handoff::label(&key))
+            }
+        };
+        (self.shell.notice_ok, self.shell.notice) = (false, Some(said.clone()));
+        _ = self.notify(toast::note("Usage limit reached", &said));
     }
 
     fn handoff_config(&self, a: &agents::Agent, to: Option<agents::handoff::Dest>) -> Config {
@@ -2180,18 +2214,19 @@ impl State {
 
     fn finish_handoff(&mut self, id: &str, line: &Value) {
         self.shell.handoff = None;
-        let to = self.handoffs.to.take();
+        let to = self.shell.handoffs.to.take();
         let Some(a) = self.store.get(id) else { return };
         let (title, c) = (a.title.clone(), a.clone());
         let said = c.messages.iter().rev().take_while(|m| !m.user).find(|m| !m.thinking).map(|m| m.text.as_str());
         match agents::handoff::continuation(&title, line, said) {
             Ok(text) => {
-                let config = self.handoff_config(&c, to);
+                let config = self.handoff_config(&c, to.clone());
                 let called = self.called.contains_key(id);
                 let tools = self.rejoin(id, called) || !called;
                 let new = self.launch_as(config, &text, tools);
                 self.joining = None;
                 let Some(new) = new else { return };
+                self.took_over(id, &new, to.as_ref());
                 self.store.apply(&new, AgentEvent::Title(format!("Handoff: {title}").chars().take(60).collect()));
                 self.scene.sync(&self.store);
                 self.shell.open_aimed(&mut self.ui, new);
@@ -2519,6 +2554,14 @@ impl State {
             "askpass" if self.demo => remote::demo_ask(arg),
             "paste" if self.demo => self.shell.demo_paste(&mut self.ui, arg.parse().unwrap_or(40)),
             "notes" => self.shell.demo_notes(&mut self.ui, arg),
+            "limit" => {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let Some(id) = self.store.agents.iter().find(|a| a.parent.is_none() && a.title.contains(arg)).map(|a| a.id.clone()) else { return };
+                for e in [AgentEvent::Limited(Some(now + 3600)), AgentEvent::Failed("API error: rate limit".into()), AgentEvent::TurnEnd { duration_ms: 0, windows: Vec::new(), error: true }] {
+                    self.store.apply(&id, e);
+                }
+                self.on_limit(&id);
+            }
             "blur" => self.focused = false,
             "toast" => self.toasted(arg, true),
             "hoverfile" => self.dropping = true,
@@ -2815,7 +2858,6 @@ impl ApplicationHandler<UserEvent> for App {
             asked: HashMap::new(),
             early: Vec::new(),
             restarts: Vec::new(),
-            handoffs: Default::default(),
             rewound: None,
             looked: None,
             renamed: channel(),

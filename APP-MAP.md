@@ -147,9 +147,10 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Dictation and voice chat | Mic button with the listening orb; the message box shows what voice chat is doing (listening, waiting, reading aloud) | `ui/bar.rs`, `voice.rs` | `fn dictate`, `fn talk`, `enum Talk`; `voice::Dictation`, `voice::Speech` |
 | In-chat find (Ctrl+F) | Search box over messages, older ones read from the transcript | `ui/bar.rs`, `agents/search.rs` | `fn find_chat`, `fn earlier`, `fn finds`, `search::history` |
 | Stats row | Context bar, tokens, time, PR and CI; in the header instead when the window is under 520 logical px tall | `ui/inspect.rs` | `fn stats`, `fn ci_label`, `fn context_color` |
-| Error strip (failed chat) | Cause, Retry last message, Show log (opens the error log at the chat's entry, else reveals the transcript), in the permission row's slot | `ui/bar.rs`, `crash.rs` | `fn panel` (the `failed` closure), `crash::find` |
+| Error strip (failed chat) | Cause, Retry last message, Show log (opens the error log at the chat's entry, else reveals the transcript), in the permission row's slot; after a usage limit or the spend cap, up to two "Continue on <provider>" chips from the ranking in Settings > Providers | `ui/bar.rs`, `crash.rs`, `ui/handoff_ui.rs` | `fn panel` (the `failed` closure), `crash::find`; `Shell::limit_chips`, `Shell::continue_on` |
 | Collapsed-chat step line | Todo or last tool call | `ui/bar.rs` | `fn current_step`, `fn step` |
-| Chat's "..." menu | Handoff, cloud, PR, Chrome, rewind entries | `ui/bar.rs` | `fn card_menu`, `fn hand_off`, `fn pr_do` |
+| Chat's "..." menu | Handoff, cloud, PR, Chrome, rewind entries | `ui/bar.rs` | `fn card_menu`, `fn pr_do` |
+| Handoff picker (the menu's Handoff row or Alt+G) | Where the fresh chat runs: models under provider headings, the chat's own model ticked, plan-locked models dimmed | `ui/handoff_ui.rs`, `main.rs`, `agents/handoff.rs` | `Shell::handoff_menu`, `fn open_handoff`, `fn handoff_rows`; `fn handoff`, `fn carry`, `fn finish_handoff` |
 | Git / PR menu | Commit, push, PR, review | `ui/bar.rs` | `fn git_menu` |
 | Rewind menu | Rewind to before a message | `ui/bar.rs` | `fn rewind_menu`, `fn undo_turn`, `fn turn_plan` |
 | Orb on thinking rows | Animated thinking mark | `ui/orb.rs` | `fn orb`, `fn row_orb`, `fn loading` |
@@ -172,6 +173,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Terminal shell and Editor for file links (General tab dropdowns) | Shells and editors found on this machine; a file link opens at its line in the picked editor | `ui/bar.rs`, `term.rs`, `ui/editor.rs` | `fn settings`; `fn shells`, `fn chosen` in `term.rs`; `fn editors`, `fn args`, `fn open_at` in `ui/editor.rs` |
 | Accounts tab actions | Switch account | `ui/bar.rs` | `fn refresh_accounts`, `fn use_account` |
 | Providers tab | Provider on/off, download | `ui/bar.rs` | `fn refresh_providers`, `fn settings` |
+| When one runs out (Providers tab) | "Continue on another provider when one runs out" switch and the ranked provider and account list with move buttons; the switch-over itself runs in `main.rs` | `ui/handoff_ui.rs`, `main.rs`, `agents/handoff.rs` | `Shell::limit_row`, `fn setting_rows`; `fn on_limit`, `fn took_over`; `ranked`, `next`, `dest` |
 | Colour picker popup | Hue, saturation, value square | `ui/bar.rs` | `fn color_picker` |
 | Switch and checkbox widgets | Animated toggles | `ui/anim.rs` | `fn switch`, `fn checkbox` |
 | Chats can call other chats (New agents switch) | Tools a chat uses to start and read other chats; the called chat's `From <caller>:` title | `ui/bar.rs`, `calls.rs`, `main.rs` | `LAUNCH`; `Server`, `fn mcp`; `fn call`, `fn call_start` |

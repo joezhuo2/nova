@@ -432,6 +432,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             if let Some(why) = refusal(line) {
                 emit(own, AgentEvent::Text(Message { user: false, text: format!("**Claude Code stopped:** {why}"), thinking: false, id: None, ..Default::default() }));
             }
+            if subtype == "error_max_budget_usd" {
+                emit(own, AgentEvent::Limited(Some(u64::MAX)));
+            }
             let models = line["modelUsage"].as_object().into_iter().flatten();
             let end = AgentEvent::TurnEnd {
                 duration_ms: line["duration_ms"].as_u64().unwrap_or(0),
@@ -615,6 +618,8 @@ mod tests {
         assert!(matches!(&tasks[..], [AgentEvent::Tasks(t)] if t[0].id == "b1" && t[0].description == "Run the tests" && t[0].started_ms == 5));
         let limit = said(json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 99}}));
         assert_eq!(limit.first(), Some(&AgentEvent::Limited(Some(99))));
+        let capped = said(json!({"type": "result", "subtype": "error_max_budget_usd", "is_error": true, "num_turns": 3}));
+        assert_eq!(capped.first(), Some(&AgentEvent::Limited(Some(u64::MAX))), "the spend cap from Settings is a limit with no reset");
         let next = said(json!({"type": "prompt_suggestion", "suggestion": " one more\u{7}\n", "uuid": "u", "session_id": "s"}));
         assert_eq!(next, [AgentEvent::Suggest(Some("one more".into()))], "the CLI's own guess at the next prompt, cleaned");
         assert_eq!(said(json!({"type": "prompt_suggestion", "suggestion": 3})), [AgentEvent::Suggest(None)]);

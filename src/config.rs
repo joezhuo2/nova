@@ -128,6 +128,8 @@ pub struct Config {
     pub append_prompt: String,
     pub add_dirs: Vec<PathBuf>,
     pub account: Option<String>,
+    pub switch_on_limit: bool,
+    pub provider_order: Vec<String>,
     pub step_text: String,
     pub terminal_shell: String,
     pub file_editor: String,
@@ -211,6 +213,8 @@ impl Default for Config {
             append_prompt: String::new(),
             add_dirs: Vec::new(),
             account: None,
+            switch_on_limit: false,
+            provider_order: Vec::new(),
             step_text: "auto".into(),
             terminal_shell: String::new(),
             file_editor: "system".into(),
@@ -298,6 +302,8 @@ fn parse(text: &str) -> Config {
         c.add_dirs = list.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
     }
     c.account = text_of("account");
+    c.switch_on_limit = flag("switch_on_limit", false);
+    c.provider_order = t.get("provider_order").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.providers = t.get("providers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.hidden_models = t.get("hidden_models").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.starred = t.get("starred").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
@@ -415,6 +421,8 @@ pub fn render(c: &Config) -> String {
     if let Some(a) = &c.account {
         t.insert("account".into(), Value::String(a.clone()));
     }
+    t.insert("switch_on_limit".into(), Value::Boolean(c.switch_on_limit));
+    t.insert("provider_order".into(), Value::Array(c.provider_order.iter().cloned().map(Value::String).collect()));
     t.insert("step_text".into(), Value::String(c.step_text.clone()));
     t.insert("terminal_shell".into(), Value::String(c.terminal_shell.clone()));
     t.insert("file_editor".into(), Value::String(c.file_editor.clone()));
@@ -866,6 +874,7 @@ bad line
         c.schedules = vec![every.clone(), Schedule { when: crate::schedule::When::Daily(545), folder: None, ..every }];
         (c.catch_up, c.calls, c.shared_memory, c.unified_instructions, c.share) = (true, true, true, true, true);
         assert!(!Config::default().unified_instructions && !parse("").unified_instructions, "one instructions file is off until switched on");
+        (c.switch_on_limit, c.provider_order) = (true, vec!["codex".into(), "claude/Work key".into(), "claude".into()]);
         (c.terminal_shell, c.file_editor) = ("cmd".into(), "zed".into());
         c.remotes = vec![
             Host { name: "Dev box".into(), remote: Remote::Ssh { target: "joe@dev.example.com".into(), port: Some(2222) }, folder: "/home/joe/it's here".into(), password: true },

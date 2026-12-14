@@ -454,6 +454,7 @@ pub fn ci_label(ci: crate::agents::git::Ci, asking: bool) -> Part {
 pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>) -> f32 {
     let size = ui.px(12.0);
     let trouble = match (&a.retry, a.limited_until) {
+        (_, Some(u64::MAX)) => Some(("Reached the spend cap".to_string(), RED)),
         (_, Some(until)) if until > now => Some((format!("Rate limited, resets in {}", remaining(until - now)), RED)),
         (Some((attempt, max, at, error)), _) if a.busy() && *at > now => {
             let why = if error == "overloaded" { "Overloaded" } else { "API error" };

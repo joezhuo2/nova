@@ -1,8 +1,132 @@
 use super::*;
 use crate::agents::acp::provider;
-use crate::agents::handoff::Dest;
+use crate::agents::handoff::{self, Dest};
+
+const LIMIT_ROW: [&str; 2] = ["Continue on another provider when one runs out", "When a chat stops on a usage limit or the spend cap, Nova starts a new chat on the first provider below that is on, signed in and has usage left, with the chat's last messages"];
 
 impl Shell {
+    pub(super) fn ranking(&self) -> Vec<String> {
+        let accounts: Vec<String> = self.accounts.1.iter().map(|a| a.name.clone()).collect();
+        handoff::ranked(&self.config.provider_order, &self.config.providers, &accounts)
+    }
+
+    pub(super) fn limit_words(&self) -> String {
+        LIMIT_ROW.join("\t")
+    }
+
+    fn usable(&self, store: &Store, key: &str, now: u64) -> bool {
+        let out = |w: &Window| w.used >= 1.0 && w.resets_at > now;
+        match handoff::account(key) {
+            Some(a) => a != self.config.account.as_deref().unwrap_or(crate::accounts::DEFAULT) || !(store.signed_out || store.usage.is_some_and(|u| out(&u.five_hour) || out(&u.seven_day))),
+            None => self.config.providers.iter().any(|p| p == key) && self.signed_in(key) && !store.limits.get(key).is_some_and(|l| l.iter().any(|w| out(&w.1))),
+        }
+    }
+
+    pub fn own_key(&self, a: &Agent) -> String {
+        self.handoffs.key_of(&a.id).cloned().unwrap_or_else(|| handoff::key(&a.model, self.config.account.as_deref()))
+    }
+
+    pub fn continue_on(&mut self, store: &Store, a: &Agent, now: u64) -> Vec<(String, Dest)> {
+        self.refresh_accounts();
+        let (ranked, tried) = (self.ranking(), self.handoffs.tried(&a.id, Some(&self.own_key(a))));
+        let ids: Vec<&str> = models().iter().filter(|m| locked(m.1).is_none()).map(|m| m.1).collect();
+        handoff::next(&ranked, &tried, |k| self.usable(store, k, now)).map(|k| (k.clone(), handoff::dest(k, &a.model, &ids, &self.config.model))).collect()
+    }
+
+    pub(super) fn limit_chips(&mut self, ui: &mut Ui, store: &Store, a: &Agent, now: u64, mut right: f32, y: f32, ask: f32) -> (f32, Option<Action>) {
+        if !a.limited_until.is_some_and(|u| u > now) {
+            return (right, None);
+        }
+        self.refresh_providers(ui);
+        let (size, h, gap) = (ui.px(13.0), ui.px(28.0), ui.px(8.0));
+        let mut action = None;
+        for (key, to) in self.continue_on(store, a, now).into_iter().take(2).rev() {
+            let (name, label) = (handoff::label(&key), format!("Continue on {}", handoff::label(&key)));
+            let w = ui.measure(&label, size, Font::Text) + ui.px(20.0);
+            let r = Rect::new(right - w, y + ((ask - h) * 0.5).round(), w, h);
+            ui.fill(r, ui.px(7.0), if ui.hovered(r) { FROST } else { super::super::KEY });
+            ui.text_in(&label, Rect { x: r.x + ui.px(10.0), ..r }, size, TEXT, Font::Text, Some(r));
+            let tip = format!("Starts a new chat on {name} in this folder with this chat's last messages");
+            ui.hint(r, &tip);
+            ui.describe(format!("limit-continue:{key}"), Role::Button, format!("{label}. {tip}"), r);
+            if ui.clicked(r) {
+                action = self.hand_to(&a.id, Some(to));
+            }
+            right = r.x - gap;
+        }
+        (right, action)
+    }
+
+    pub(super) fn limit_row(&mut self, ui: &mut Ui, k: usize, ranks: &[String], label: Rect, r: Rect, view: Rect, hit: bool, picked: bool) {
+        let (size, small, row) = (ui.px(14.0), ui.px(12.0), r.h);
+        let shown = r.intersect(&view);
+        if ui.hovered(shown) {
+            ui.fill(shown, ui.px(7.0), HOVER);
+        }
+        let Some(key) = k.checked_sub(1).and_then(|k| ranks.get(k)) else {
+            let on = self.config.switch_on_limit;
+            ui.text_in(LIMIT_ROW[0], label, size, TEXT, Font::Text, Some(view));
+            let (tw, th) = (ui.px(30.0), ui.px(16.0));
+            let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+            if track.within(&view) {
+                ui.switch("switch:limit", track, on, super::super::KEY);
+            }
+            ui.hint(shown, LIMIT_ROW[1]);
+            let node = ui.access.len();
+            ui.describe("limit-switch", Role::CheckBox, LIMIT_ROW[0], shown);
+            ui.access[node].value = Some(if on { "on" } else { "off" }.into());
+            if picked {
+                self.config.switch_on_limit = !on;
+                self.config.save();
+            }
+            return;
+        };
+        let name = handoff::label(key);
+        ui.text_in(&format!("{k}. {name}"), Rect { x: label.x + ui.px(12.0), w: label.w - ui.px(12.0), ..label }, size, TEXT, Font::Text, Some(view));
+        let (side, far, mut over) = (ui.px(24.0), ui.input.mods.shift_key(), None);
+        for (n, up) in [(2.0, true), (1.0, false)] {
+            let zone = Rect::new(label.x + label.w - side * n, r.y + ((row - side) * 0.5).round(), side, side);
+            let lit = ui.hovered(zone.intersect(&view));
+            if zone.within(&view) {
+                ui.button(zone);
+            }
+            let icon = match (up, far && lit) {
+                (true, false) => CHEVRON_UP,
+                (false, false) => CHEVRON_DOWN,
+                (true, true) => TO_TOP,
+                (false, true) => TO_BOTTOM,
+            };
+            let w = ui.measure(icon, small, Font::Icon);
+            ui.text_in(icon, Rect { x: zone.x + ((side - w) * 0.5).round(), y: r.y, h: row, ..zone }, small, if lit { TEXT } else { DIM }, Font::Icon, Some(view));
+            let what = match (up, far) {
+                (true, false) => "Move up (hold Shift to move it to the top)",
+                (false, false) => "Move down (hold Shift to move it to the bottom)",
+                (true, true) => "Move to the top",
+                (false, true) => "Move to the bottom",
+            };
+            ui.describe(format!("rank-{}:{key}", if up { "up" } else { "down" }), Role::Button, format!("{name}: {what}"), zone.intersect(&view));
+            if lit {
+                over = Some((up, what));
+            }
+        }
+        ui.hint(shown, over.map_or("Nova tries these in order when a chat runs out of usage, and offers them on a chat that stopped on a limit", |o| o.1));
+        ui.describe(format!("rank:{key}"), Role::Label, format!("{k}. {name}"), shown);
+        if let Some((up, _)) = over.filter(|_| hit) {
+            let mut order = ranks.to_vec();
+            let item = order.remove(k - 1);
+            let to = match (up, far) {
+                (true, true) => 0,
+                (true, false) => (k - 1).saturating_sub(1),
+                (false, true) => order.len(),
+                (false, false) => k.min(order.len()),
+            };
+            order.insert(to, item);
+            order.extend(self.config.provider_order.iter().filter(|o| !ranks.contains(o)).cloned());
+            self.config.provider_order = order;
+            self.config.save();
+        }
+    }
+
     pub(super) fn open_handoff(&mut self, a: &Agent, anchor: Rect) {
         match (&self.handoff, a.busy()) {
             (Some(_), _) => {}
