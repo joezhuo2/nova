@@ -1301,6 +1301,10 @@ impl State {
                 self.scene.sync(&self.store);
             }
             Some(Err(e)) => self.shell.notice = Some(format!("Could not answer: {e}")),
+            None if self.demo => {
+                self.store.apply(id, AgentEvent::Permission(None));
+                self.scene.sync(&self.store);
+            }
             None => {}
         }
     }
