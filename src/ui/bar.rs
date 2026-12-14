@@ -465,6 +465,7 @@ pub struct Shell {
     pub resume_offer: Option<String>,
     pub handoff: Option<String>,
     pub dictation: Option<(usize, crate::voice::Dictation)>,
+    talk: Option<Talk>,
     notice_at: (String, f32),
     usage_open: bool,
     usage_at: &'static str,
@@ -974,6 +975,27 @@ fn update_offer() -> Option<(String, bool)> {
     }
 }
 
+enum Talk {
+    Listening,
+    Thinking(bool),
+    Speaking(crate::voice::Speech),
+}
+
+impl Talk {
+    fn state(&self) -> &'static str {
+        match self {
+            Talk::Listening => "listening",
+            Talk::Thinking(_) => "thinking",
+            Talk::Speaking(_) => "speaking",
+        }
+    }
+}
+
+fn reply(a: &Agent) -> String {
+    let last = a.messages.iter().rposition(|m| m.user).map_or(0, |i| i + 1);
+    a.messages.iter().skip(last).filter(|m| !m.thinking && !m.marker).map(|m| crate::voice::prose(&m.text)).collect::<Vec<_>>().join("\n")
+}
+
 fn hint(agent: Option<&Agent>, typed: &str) -> String {
     let said: Vec<&str> = agent.map_or(Vec::new(), |a| a.messages.iter().filter(|m| !m.thinking).map(|m| m.text.as_str()).collect());
     crate::voice::context(typed, &said[said.len().saturating_sub(6)..])
@@ -1387,6 +1409,7 @@ impl Shell {
             resume_offer: None,
             handoff: None,
             dictation: None,
+            talk: None,
             notice_at: (String::new(), 0.0),
             usage_open: false,
             usage_at: "claude",
@@ -2640,6 +2663,9 @@ impl Shell {
         let chat = self.panels.last().filter(|p| self.open && !p.closing && !p.card()).map(|p| p.input);
         if self.dictation.as_ref().is_some_and(|d| Some(d.0) != chat) {
             self.dictation = None;
+        }
+        if self.dictation.is_none() {
+            self.talk = None;
         }
         if self.sessions_top && self.zoom.is_none() {
             if let Some(id) = self.sessions.build(ui, v.store, &[], &mut self.config, &roots) {
@@ -6053,6 +6079,9 @@ impl Shell {
             if blocked.is_none() && (shortcut(ui, self.config.key("dictate")) || (listening && ui.key(NamedKey::Escape))) {
                 self.dictate(p.input, hint(agent, &text));
             }
+            if blocked.is_none() && shortcut(ui, self.config.key("talk")) {
+                self.talk(p.input, agent, &text);
+            }
             if blocked.is_none() && shortcut(ui, self.config.key("stash")) {
                 let now = Draft { text: text.clone(), pastes: std::mem::take(&mut p.pastes), images: std::mem::take(&mut p.images) };
                 let back = self.stashes.remove(&here).unwrap_or_default();
@@ -6269,11 +6298,16 @@ impl Shell {
                 let w = ui.measure(MIC, small, Font::Icon);
                 ui.text_in(MIC, Rect { x: (b.x + (b.w - w) * 0.5).round(), ..b }, small, DIM, Font::Icon, None);
             }
-            let tip = if on { format!("Stop dictation ({dictate_key} or Esc)") } else { format!("Dictate with your microphone ({dictate_key})") };
+            let talk_key = self.config.key("talk");
+            let tip = match (on, &self.talk) {
+                (true, Some(_)) => format!("End voice chat ({talk_key} or Esc)"),
+                (true, None) => format!("Stop dictation ({dictate_key} or Esc)"),
+                _ => format!("Dictate with your microphone ({dictate_key}), or talk with this chat by voice ({talk_key})"),
+            };
             ui.hint(b, &tip);
             let node = ui.access.len();
             ui.describe("dictate", Role::Button, tip, b);
-            ui.access[node].value = on.then(|| "listening".into());
+            ui.access[node].value = on.then(|| self.talk.as_ref().map_or("listening", Talk::state).into());
         }
         let listening = self.dictation.as_ref().is_some_and(|d| d.0 == p.input);
         let queued = agent.and_then(|a| self.queued.get(&a.id)).map(|q| format!("Queued until idle: {}. Backspace edits it", inspect::short(&crate::agents::relay::queued(q, crate::agents::relay::shown, " ").replace('\n', " "), 48)));
@@ -6300,7 +6334,12 @@ impl Shell {
             None => "Ask a new agent, or type / for commands",
         });
         let normal = blocked.is_none() && ui.vim_normal(p.input);
-        let heard = format!("Listening: speak, then {dictate_key} or Esc stops");
+        let heard = match &self.talk {
+            Some(Talk::Listening) => "Voice chat: listening, pause to send. Esc ends it".into(),
+            Some(Talk::Thinking(_)) => "Voice chat: waiting for the reply. Esc ends it".into(),
+            Some(Talk::Speaking(_)) => "Voice chat: reading the reply aloud. Esc ends it".into(),
+            None => format!("Listening: speak, then {dictate_key} or Esc stops"),
+        };
         let hint = if listening && blocked.is_none() { &heard } else if normal && !dropping { "Vim normal mode: i to type" } else { hint };
         if blocked.is_some() || text.is_empty() {
             let indent = if dropping && agent.is_none() { (pad * 0.5).round() } else if normal { (size * 0.55).round() + ui.px(4.0) } else { ui.caret_room() };
@@ -6321,6 +6360,23 @@ impl Shell {
                         crate::voice::Heard::Failed(e) => (self.dictation, self.notice_ok, self.notice) = (None, false, Some(e)),
                     }
                 }
+                if let (Some(talk), Some(a), Some((_, d))) = (self.talk.as_mut(), agent, self.dictation.as_ref()) {
+                    match talk {
+                        Talk::Listening if !said.trim().is_empty() => {
+                            action = Some(Action::Send(a.id.clone(), said.trim().to_string()));
+                            *talk = Talk::Thinking(false);
+                        }
+                        Talk::Thinking(started) if a.busy() => *started = true,
+                        Talk::Thinking(true) => {
+                            d.hint(self::hint(agent, ""));
+                            *talk = Talk::Speaking(crate::voice::Speech::say(reply(a)));
+                        }
+                        Talk::Speaking(s) if s.done() => *talk = Talk::Listening,
+                        _ => {}
+                    }
+                    d.pause(!matches!(talk, Talk::Listening));
+                    said.clear();
+                }
                 if said.is_empty() {
                 } else if ui.vim_normal(p.input) {
                     let now = ui.inputs[p.input].text();
@@ -6338,7 +6394,21 @@ impl Shell {
     }
 
     fn dictate(&mut self, input: usize, hint: String) {
+        self.talk = None;
         self.dictation = if self.dictation.take().is_some_and(|d| d.0 == input) { None } else { Some((input, crate::voice::Dictation::start(hint))) };
+    }
+
+    fn talk(&mut self, input: usize, agent: Option<&Agent>, typed: &str) {
+        if self.talk.is_some() && self.dictation.as_ref().is_some_and(|d| d.0 == input) {
+            (self.talk, self.dictation) = (None, None);
+        } else if cfg!(unix) {
+            (self.notice_ok, self.notice) = (false, Some("Voice chat uses Windows speech, so it is not available on this system".into()));
+        } else if let Some(a) = agent {
+            self.dictation = Some((input, crate::voice::Dictation::start(hint(agent, typed))));
+            self.talk = Some(if a.busy() { Talk::Thinking(true) } else { Talk::Listening });
+        } else {
+            (self.notice_ok, self.notice) = (false, Some("Voice chat talks with an open chat: send it a first message, then start voice chat".into()));
+        }
     }
 
     fn strip(&mut self, ui: &mut Ui, p: &mut Panel, row: Rect, chips: &[(usize, usize, usize)], here: &str) {
@@ -9113,6 +9183,39 @@ mod tests {
         tx.send(Heard::Failed("No microphone".into())).unwrap();
         step(&mut ui, &mut shell, Vec::new());
         assert_eq!((shell.dictation.is_none(), shell.notice.as_deref()), (true, Some("No microphone")));
+    }
+
+    #[test]
+    fn voice_chat_sends_what_was_said_reads_the_reply_and_listens_again() {
+        use crate::voice::{Dictation, Heard};
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        let (tx, d) = Dictation::fake();
+        (shell.dictation, shell.talk) = (Some((shell.top().input, d)), Some(Talk::Listening));
+        tx.send(Heard::Text("run the tests".into())).unwrap();
+        let sent = frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(matches!(sent, Some(Action::Send(ref id, ref text)) if id == "a" && text == "run the tests"), "a pause sends what was said");
+        assert!(matches!(shell.talk, Some(Talk::Thinking(false))) && shell.dictation.as_ref().is_some_and(|d| d.1.paused()), "the mic rests while Claude works");
+        store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        store.apply("a", AgentEvent::Text(Message { user: true, text: "run the tests".into(), ..Default::default() }));
+        store.apply("a", AgentEvent::Text(Message { text: "All **42** pass:\n\n```\ncargo test\n```".into(), ..Default::default() }));
+        store.apply("a", AgentEvent::Status(crate::agents::Status::Waiting));
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(matches!(shell.talk, Some(Talk::Speaking(_))));
+        assert_eq!(reply(store.get("a").unwrap()), "All 42 pass:");
+        while matches!(shell.talk, Some(Talk::Speaking(_))) {
+            frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        }
+        assert!(matches!(shell.talk, Some(Talk::Listening)) && !shell.dictation.as_ref().unwrap().1.paused(), "listens again after the reply");
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
+        assert!(shell.talk.is_none() && shell.dictation.is_none() && shell.prompt_open(), "Esc ends voice chat and keeps the chat open");
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+V".into())], &store, true);
+        assert!(matches!(shell.talk, Some(Talk::Listening)) || shell.notice.as_deref().is_some_and(|n| n.contains("no speech model")), "its hotkey starts it, and tests download no model");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 #[cfg(windows)]
@@ -6,9 +6,11 @@ use std::path::PathBuf;
 #[cfg(windows)]
 use std::time::Duration;
 #[cfg(windows)]
-use windows::Win32::Media::Audio::*;
+use windows::Win32::Media::{Audio::*, Speech::*};
 #[cfg(windows)]
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+#[cfg(windows)]
+use windows::core::PCWSTR;
 
 #[cfg(windows)]
 const NO_MIC: &str = "Nova could not use a microphone: plug one in, and turn on Settings > Privacy & security > Microphone > Let desktop apps access your microphone";
@@ -33,19 +35,29 @@ pub enum Heard {
 
 pub struct Dictation {
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    hint: Arc<Mutex<String>>,
     pub heard: Receiver<Heard>,
 }
 
 impl Dictation {
     pub fn start(hint: String) -> Self {
-        let (stop, (tx, heard)) = (Arc::new(AtomicBool::new(false)), channel());
-        let quit = stop.clone();
+        let (stop, paused, hint, (tx, heard)) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(hint)), channel());
+        let (quit, held, said) = (stop.clone(), paused.clone(), hint.clone());
         std::thread::spawn(move || {
-            if let Err(e) = run(&quit, &hint, &tx) {
+            if let Err(e) = run(&quit, &held, &said, &tx) {
                 _ = tx.send(Heard::Failed(e));
             }
         });
-        Self { stop, heard }
+        Self { stop, paused, hint, heard }
+    }
+
+    pub fn pause(&self, on: bool) {
+        self.paused.store(on, Ordering::Relaxed);
+    }
+
+    pub fn hint(&self, hint: String) {
+        *self.hint.lock().unwrap_or_else(|e| e.into_inner()) = hint;
     }
 }
 
@@ -53,7 +65,11 @@ impl Dictation {
 impl Dictation {
     pub fn fake() -> (Sender<Heard>, Self) {
         let (tx, heard) = channel();
-        (tx, Self { stop: Arc::default(), heard })
+        (tx, Self { stop: Arc::default(), paused: Arc::default(), hint: Arc::default(), heard })
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
     }
 }
 
@@ -64,12 +80,12 @@ impl Drop for Dictation {
 }
 
 #[cfg(unix)]
-fn run(_: &AtomicBool, _: &str, _: &Sender<Heard>) -> Result<(), String> {
+fn run(_: &AtomicBool, _: &AtomicBool, _: &Mutex<String>, _: &Sender<Heard>) -> Result<(), String> {
     Err("Dictation runs on Windows only, so it is not available on this system".into())
 }
 
 #[cfg(windows)]
-fn run(stop: &AtomicBool, hint: &str, tx: &Sender<Heard>) -> Result<(), String> {
+fn run(stop: &AtomicBool, paused: &AtomicBool, hint: &Mutex<String>, tx: &Sender<Heard>) -> Result<(), String> {
     let model = model(tx)?;
     whisper_rs::install_logging_hooks();
     let broken = |_| format!("Nova could not load the speech model {}: delete it to download it again", model.display());
@@ -84,8 +100,13 @@ fn run(stop: &AtomicBool, hint: &str, tx: &Sender<Heard>) -> Result<(), String> 
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(_) => return Err(NO_MIC.into()),
         };
+        if paused.load(Ordering::Relaxed) {
+            cut = Cut::default();
+            continue;
+        }
         for said in cut.push(&samples) {
-            let text = transcribe(&mut state, &said, hint);
+            let hint = hint.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let text = transcribe(&mut state, &said, &hint);
             if !text.is_empty() && tx.send(Heard::Text(text)).is_err() {
                 return Ok(());
             }
@@ -96,7 +117,7 @@ fn run(stop: &AtomicBool, hint: &str, tx: &Sender<Heard>) -> Result<(), String> 
 
 #[cfg(windows)]
 fn model(tx: &Sender<Heard>) -> Result<PathBuf, String> {
-    static FETCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static FETCH: Mutex<()> = Mutex::new(());
     let path = crate::config::dir().ok_or(crate::config::DIR_UNSET)?.join(MODEL.0);
     let whole = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.len() == MODEL.1);
     if whole(&path) && !cfg!(test) {
@@ -185,6 +206,71 @@ fn transcribe(state: &mut whisper_rs::WhisperState, audio: &[f32], hint: &str) -
         return String::new();
     }
     clean(&state.as_iter().filter_map(|s| s.to_str_lossy().ok().map(|t| t.into_owned())).collect::<String>())
+}
+
+pub struct Speech {
+    stop: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+}
+
+impl Speech {
+    pub fn say(text: String) -> Self {
+        let (stop, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (quit, over) = (stop.clone(), done.clone());
+        std::thread::spawn(move || {
+            #[cfg(windows)]
+            if !cfg!(test) {
+                speak(&text, &quit);
+            }
+            _ = (&text, &quit);
+            over.store(true, Ordering::Relaxed);
+        });
+        Self { stop, done }
+    }
+
+    pub fn done(&self) -> bool {
+        self.done.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Speech {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(windows)]
+fn speak(text: &str, stop: &AtomicBool) {
+    unsafe {
+        _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        if let Ok(voice) = CoCreateInstance::<_, ISpVoice>(&SpVoice, None, CLSCTX_ALL) {
+            let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+            if voice.Speak(PCWSTR(wide.as_ptr()), (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32, None).is_ok() {
+                let mut status = SPVOICESTATUS::default();
+                while !stop.load(Ordering::Relaxed) && voice.GetStatus(&mut status, std::ptr::null_mut()).is_ok() && status.dwRunningState != SPRS_DONE.0 as u32 {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ = voice.Speak(PCWSTR::null(), SPF_PURGEBEFORESPEAK.0 as u32, None);
+            }
+        }
+        CoUninitialize();
+    }
+}
+
+pub fn prose(markdown: &str) -> String {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    let (mut out, mut code) = (String::new(), false);
+    for event in Parser::new_ext(markdown, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH) {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => code = true,
+            Event::End(TagEnd::CodeBlock) => code = false,
+            Event::Text(t) | Event::Code(t) if !code => out.push_str(&t),
+            Event::SoftBreak | Event::HardBreak => out.push(' '),
+            Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::Heading(_) | TagEnd::TableCell) => out.push('\n'),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
 }
 
 #[derive(Default)]
@@ -305,6 +391,12 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_is_read_without_its_code() {
+        let reply = "## Done\n\nI fixed `parse` in **main.rs**:\n\n```rust\nfn parse() {}\n```\n\n- run tests\n- push";
+        assert_eq!(prose(reply), "Done\nI fixed parse in main.rs:\nrun tests\npush");
+    }
+
+    #[test]
     fn non_speech_marks_are_dropped() {
         assert_eq!(clean(" [BLANK_AUDIO]"), "");
         assert_eq!(clean(" (silence) "), "");
@@ -343,6 +435,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "speaks aloud"]
+    fn speech_is_heard_and_stops_at_once() {
+        let stop = AtomicBool::new(false);
+        let at = std::time::Instant::now();
+        speak("Nova reads the reply aloud.", &stop);
+        assert!(at.elapsed() > Duration::from_millis(800), "it waits for the voice to finish");
+        let stop = Arc::new(AtomicBool::new(false));
+        let quit = stop.clone();
+        let talking = std::thread::spawn(move || speak("This long sentence is cut off after half a second, so you hear only its first words and nothing more.", &quit));
+        std::thread::sleep(Duration::from_millis(500));
+        let at = std::time::Instant::now();
+        stop.store(true, Ordering::Relaxed);
+        talking.join().unwrap();
+        assert!(at.elapsed() < Duration::from_millis(300), "stopped at once");
     }
 
     #[cfg(windows)]

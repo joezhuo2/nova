@@ -7,7 +7,7 @@ use toml::{Table, Value};
 const RECENT_MAX: usize = 8;
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 45] = [
+pub const HOTKEYS: [(&str, &str, &str); 46] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -17,6 +17,7 @@ pub const HOTKEYS: [(&str, &str, &str); 45] = [
     ("handoff", "Hand this chat off to a fresh one", "Alt+G"),
     ("chrome", "Claude in Chrome on or off", "Alt+B"),
     ("dictate", "Dictate with the microphone", "Alt+V"),
+    ("talk", "Voice chat on or off", "Alt+Shift+V"),
     ("cloud", "Send a prompt to a new cloud session", "Alt+K"),
     ("teleport", "Teleport a cloud session into a local chat", "Alt+T"),
     ("dispatch", "Dispatch from phone on or off", "Alt+D"),
