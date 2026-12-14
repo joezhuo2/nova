@@ -4,6 +4,10 @@ use crate::ui::BUBBLE;
 
 const NEW: usize = usize::MAX;
 const GROUPS: [&str; 3] = ["Deny", "Ask", "Allow"];
+const ADD: &str = "\u{E710}";
+const ASK: &str = "\u{E897}";
+const SAVE: &str = "\u{E74E}";
+const DELETE: &str = "\u{E74D}";
 
 #[derive(Clone)]
 enum Do {
@@ -87,7 +91,7 @@ impl Shell {
         let activate = keyed && ui.key(NamedKey::Enter);
         if p.adding.is_some() && focused {
             if ui.key(NamedKey::Escape) {
-                p.adding = None;
+                (p.adding, p.row) = (None, None);
             } else if ui.key(NamedKey::Enter) {
                 did = Some(Do::Save);
             }
@@ -108,11 +112,26 @@ impl Shell {
             let label = Rect { x: at.x + inset, w: at.w - inset * 2.0, ..at };
             let mut right = label.x + label.w;
             for (k, (word, act, tip)) in r.chips.iter().enumerate().rev() {
-                let c = word_chip(ui, word, right, at, list);
-                right = c.x - ui.px(6.0);
-                ui.hint_row(c, shown, tip);
                 let name = if r.field { ["verdict", "scope", "save"][k.min(2)].to_string() } else { word.to_lowercase() };
-                ui.describe(format!("{}-{name}", r.key), Role::Button, format!("{word}: {}", r.text.trim()), c);
+                let key = format!("{}-{name}", r.key);
+                let icon = match act {
+                    Do::New => Some(ADD),
+                    Do::Verdict => Some([CROSS, ASK, CHECK][p.tab.min(2)]),
+                    Do::Save => Some(SAVE),
+                    Do::Edit(_) => Some(inspect::EDIT),
+                    Do::Delete(_) => Some(DELETE),
+                    Do::Scope => None,
+                };
+                let c = match icon {
+                    Some(icon) => icon_chip(ui, &key, icon, right, at, list),
+                    None => word_chip(ui, word, right, at, list),
+                };
+                right = c.x - ui.px(6.0);
+                match icon {
+                    Some(_) => ui.hint(c.intersect(&list), &format!("{word}\n{tip}")),
+                    None => ui.hint_row(c, shown, tip),
+                }
+                ui.describe(key, Role::Button, format!("{word}: {}", r.text.trim()), c);
                 if ui.clicked(c) || (activate && lit && k == 0) {
                     did = Some(act.clone());
                 }
@@ -173,7 +192,7 @@ impl Shell {
                             _ => self.rules.push(rule),
                         }
                         crate::rules::save(&self.rules);
-                        p.adding = None;
+                        (p.adding, p.row) = (None, None);
                         ui.set_input(p.input, "");
                         say(self, true, said);
                     }
