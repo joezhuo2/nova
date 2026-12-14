@@ -26,6 +26,7 @@ pub struct Chat {
     pub tries: u32,
     pub stopped: bool,
     tried: Option<String>,
+    fixing: Option<String>,
     merged: Option<u64>,
     asked: Option<Instant>,
     outbox: Vec<(String, Vec<String>, Act)>,
@@ -139,7 +140,7 @@ impl Pilot {
         }
     }
 
-    pub fn tick(&mut self, live: &[(String, PathBuf, bool)], repos: &mut Repos, c: &Config) -> Vec<Do> {
+    pub fn tick(&mut self, live: &[(String, PathBuf, bool, String)], repos: &mut Repos, c: &Config) -> Vec<Do> {
         let mut out = Vec::new();
         if self.demo {
             return out;
@@ -181,11 +182,14 @@ impl Pilot {
                 Done::Comments(..) => {}
             }
         }
-        for (id, folder, idle) in live {
+        for (id, folder, idle, model) in live {
             let Some(repo) = repos.get(folder) else { continue };
             let Some(pr) = repo.pr.clone().filter(|p| p.open && p.head == repo.branch) else { continue };
             let (done, n) = (self.done.clone(), pr.number);
             let chat = self.chat(id, c);
+            if let Some(result) = fix_result(chat, &pr) {
+                crate::usage::outcomes::record(model, "ci", &[result]);
+            }
             match fix_step(chat, &pr, *idle) {
                 Fix::Send => {
                     let (id, pr) = (id.clone(), pr.clone());
@@ -208,12 +212,25 @@ impl Pilot {
             }
             let chat = self.chat(id, c);
             if let Some((text, ids, act)) = chat.outbox.pop_if(|_| *idle) {
+                if ids.is_empty() {
+                    chat.fixing = chat.tried.clone();
+                    crate::usage::outcomes::record(model, "ci", &["sent"]);
+                }
                 self.mark(id, ids);
                 out.push(Do::Send(id.clone(), text, act));
             }
         }
         out
     }
+}
+
+pub fn fix_result(c: &mut Chat, pr: &Pr) -> Option<&'static str> {
+    let result = match pr.ci {
+        Some(Ci::Passing) => "pass",
+        Some(Ci::Failing) => "fail",
+        _ => return None,
+    };
+    c.fixing.take_if(|sha| *sha != pr.sha && !pr.sha.is_empty()).map(|_| result)
 }
 
 pub fn fix_step(c: &mut Chat, pr: &Pr, idle: bool) -> Fix {
@@ -364,6 +381,17 @@ mod tests {
         assert_eq!(fix_step(&mut c, &failing("g"), true), Fix::Wait, "off sends nothing");
         let mut stopped = Chat { fix: false, tries: 3, stopped: true, ..Chat::default() };
         assert!(stopped.flip(0) && (stopped.tries, stopped.stopped) == (0, false), "turning it on again starts a new count");
+    }
+
+    #[test]
+    fn a_sent_fix_is_judged_by_the_next_finished_run_on_a_new_commit() {
+        let mut c = Chat { fixing: Some("a".into()), ..Chat::default() };
+        assert_eq!(fix_result(&mut c, &failing("a")), None, "the commit it was asked to fix");
+        assert_eq!(fix_result(&mut c, &Pr { ci: Some(Ci::Pending), ..failing("b") }), None, "a run still going");
+        assert_eq!(fix_result(&mut c, &Pr { ci: Some(Ci::Passing), ..failing("b") }), Some("pass"));
+        assert_eq!(fix_result(&mut c, &Pr { ci: Some(Ci::Passing), ..failing("c") }), None, "counted once");
+        c.fixing = Some("c".into());
+        assert_eq!(fix_result(&mut c, &failing("d")), Some("fail"));
     }
 
     #[test]

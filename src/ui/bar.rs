@@ -1732,6 +1732,10 @@ impl Shell {
             (Some(p), false) if p.tool == "Elicitation" => return Some(Action::Respond(id, ask::declined())),
             _ => {}
         }
+        if let (Some(r), Some(a)) = (self.review.as_ref().filter(|r| p.is_some_and(|p| p.request_id == r.request)), v.store.get(&id)) {
+            let said: Vec<&str> = r.accepted.iter().map(|&on| if on && allow { "accept" } else { "reject" }).collect();
+            crate::usage::outcomes::record(&a.model, "hunk", &said);
+        }
         Some(match (self.edited(p, id, allow), p.and_then(|p| Some((p, p.standing()?))).filter(|_| always)) {
             (Action::Answer(id, true, input), Some((p, rules))) => {
                 Action::Respond(id, serde_json::json!({"behavior": "allow", "updatedInput": input.unwrap_or_else(|| p.input.clone()), "updatedPermissions": rules}))
@@ -1940,13 +1944,9 @@ impl Shell {
         self.focus_on(ui, "", Panel { history: true, ..Panel::default() });
         if self.repos.demo.is_none() {
             let roots = self.roots.iter().cloned().chain(crate::usage::codex_home()).collect();
-            return crate::usage::refresh(&self.history.hub, roots, crate::usage::cache_path());
+            return crate::usage::refresh(&self.history.hub, roots, std::env::home_dir(), crate::usage::cache_path());
         }
-        let mut h = crate::usage::lock(&self.history.hub);
-        if !h.loaded {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            (h.files, h.loaded, h.version) = (Arc::new(crate::usage::demo(now)), true, h.version + 1);
-        }
+        crate::usage::show_demo(&self.history.hub);
     }
 
     pub fn insights(&mut self, folder: Option<PathBuf>) {

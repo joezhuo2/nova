@@ -775,7 +775,7 @@ impl State {
 
     fn pilot(&mut self) {
         let store = &self.store;
-        let live: Vec<(String, PathBuf, bool)> = self.drivers.iter().filter_map(|d| store.get(&d.id)).filter(|a| a.parent.is_none() && agents::acp::provider(&a.model).is_none()).map(|a| (a.id.clone(), a.folder.clone(), !a.busy() && a.pending_permission.is_none())).collect();
+        let live: Vec<(String, PathBuf, bool, String)> = self.drivers.iter().filter_map(|d| store.get(&d.id)).filter(|a| a.parent.is_none() && agents::acp::provider(&a.model).is_none()).map(|a| (a.id.clone(), a.folder.clone(), !a.busy() && a.pending_permission.is_none(), a.model.clone())).collect();
         let s = &mut self.shell;
         for d in s.pilot.tick(&live, &mut s.repos, &s.config) {
             match d {

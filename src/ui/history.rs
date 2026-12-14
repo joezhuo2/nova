@@ -54,9 +54,9 @@ impl Card {
         ui.fill(area, ui.px(8.0), super::BUBBLE);
         let pad = ui.px(8.0);
         let view = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
-        let (files, version, scanning, running, report) = {
+        let (files, said, version, scanning, running, report) = {
             let h = usage::lock(&self.hub);
-            (h.files.clone(), h.version, h.scanning, h.insights.map(|t| t.elapsed().as_millis() as u64), h.report.clone())
+            (h.files.clone(), h.outcomes.clone(), h.version, h.scanning, h.insights.map(|t| t.elapsed().as_millis() as u64), h.report.clone())
         };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let offset = crate::platform::utc_offset();
@@ -76,7 +76,7 @@ impl Card {
         }
         let s = match self.shown.take() {
             Some(s) if (s.0, s.1, s.2) == (range, version, day) => s.3,
-            _ => usage::summary(&files, range, now, offset),
+            _ => usage::summary(&files, &said, range, now, offset),
         };
         let (mut event, mut pick) = (None, None);
         let waiting = files.is_empty();
@@ -94,7 +94,9 @@ impl Card {
             lx += w + ui.px(14.0);
         }
         let legend_h = ly + line;
-        let body = if waiting { line } else { line + ch + ui.px(18.0) + legend_h + explain_h + ui.px(10.0) + line + s.projects.len() as f32 * prow };
+        let (sub, block) = (ui.px(18.0), prow + ui.px(12.0));
+        let by_provider = line + s.providers.len() as f32 * block + ui.px(10.0);
+        let body = if waiting { line } else { line + ch + ui.px(18.0) + legend_h + explain_h + ui.px(10.0) + by_provider + line + s.projects.len() as f32 * prow };
         let content = if report.is_some() { row } else { 0.0 } + body;
         // the range tabs and the report button stay put above the list
         let top = Rect::new(view.x, view.y, view.w, row);
@@ -157,7 +159,7 @@ impl Card {
         let said = |[sessions, messages, tokens, read, done]: [u64; 5]| match scanning {
             Some((_, total)) if waiting && total > 0 => format!("Reading transcripts: {} of {} files…", exact(done), exact(total as u64)),
             Some(_) if waiting => "Looking for transcripts…".to_string(),
-            _ if waiting => "No token use found in Claude Code's transcripts yet".to_string(),
+            _ if waiting => "No token use found in any provider's transcripts yet".to_string(),
             _ => format!("{} · {} · {} tokens · {} cache reads{}", plural(sessions as usize, "session"), plural(messages as usize, "message"), count(tokens), count(read), if scanning.is_some() { " · updating…" } else { "" }),
         };
         let goal = [s.sessions as u64, s.messages as u64, s.tokens.counted(), s.tokens.read, scanning.map_or(0, |d| d.0 as u64)];
@@ -252,16 +254,71 @@ impl Card {
         ui.describe("usage-explain", Role::Label, EXPLAIN, Rect::new(view.x, y, view.w, explain_h).intersect(&view));
         y += explain_h + ui.px(10.0);
 
-        let head = Rect::new(view.x, y, view.w, line);
-        y += line;
         let inset = ui.px(8.0);
-        let (tokens_r, sessions_r) = (view.x + view.w - inset, view.x + view.w - inset - ui.px(76.0));
-        let name_w = (view.w * 0.34).max(ui.px(90.0));
-        let (bar_x, bar_r) = (view.x + inset + name_w + ui.px(10.0), sessions_r - ui.px(64.0));
         let right = |ui: &mut Ui, text: &str, r: f32, at: Rect, tone: [u8; 4]| {
             let w = ui.measure(text, small, Font::Text);
             ui.text_in(text, Rect { x: r - w, w, ..at }, small, tone, Font::Text, Some(view));
         };
+        let head = Rect::new(view.x, y, view.w, line);
+        y += line;
+        let tok_r = view.x + view.w - inset;
+        let (msg_r, ses_r, share_r) = (tok_r - ui.px(84.0), tok_r - ui.px(148.0), tok_r - ui.px(208.0));
+        let pname_w = (view.w * 0.2).max(ui.px(80.0));
+        let (pbar_x, pbar_r) = (view.x + inset + pname_w + ui.px(10.0), share_r - ui.px(44.0));
+        ui.text_in("Provider", Rect { x: view.x + inset, ..head }, small, DIM, Font::Text, Some(view));
+        for (word, r) in [("Share", share_r), ("Sessions", ses_r), ("Messages", msg_r), ("Tokens", tok_r)] {
+            right(ui, word, r, head, DIM);
+        }
+        let all = s.sessions.max(1) as f32;
+        for (i, p) in s.providers.iter().enumerate() {
+            let r = Rect::new(view.x, y, view.w, prow);
+            let below = Rect::new(view.x + inset, y + prow - ui.px(6.0), view.w - inset * 2.0, sub);
+            y += block;
+            let shown = Rect { h: block, ..r }.intersect(&view);
+            if shown.h < 1.0 {
+                continue;
+            }
+            if ui.hovered(shown) {
+                ui.fill(shown, ui.px(7.0), super::HOVER);
+            }
+            let share = p.sessions as f32 / all;
+            let fitted = ui.fit(p.name(), size, Font::Text, pname_w);
+            ui.text_in(&fitted, Rect { x: view.x + inset, w: pname_w, ..r }, size, TEXT, Font::Text, Some(view));
+            if pbar_r > pbar_x {
+                let track = Rect::new(pbar_x, r.y + ((prow - ui.px(6.0)) * 0.5).round(), pbar_r - pbar_x, ui.px(6.0));
+                if track.within(&view) {
+                    ui.fill(track, ui.px(3.0), [1.0, 1.0, 1.0, 0.06]);
+                    ui.fill(Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, ui.px(3.0), [0.67, 0.82, 1.0, 0.75]);
+                }
+            }
+            let key = format!("provider:{}", p.id);
+            let (sessions, messages, tokens) = (roll(ui, &format!("{key}:sessions"), p.sessions as u64), roll(ui, &format!("{key}:messages"), p.messages as u64), roll(ui, &format!("{key}:tokens"), p.tokens.counted()));
+            right(ui, &format!("{:.0}%", share * 100.0), share_r, r, DIM);
+            right(ui, &sessions.to_string(), ses_r, r, DIM);
+            right(ui, &count(messages), msg_r, r, DIM);
+            if p.reported { right(ui, &count(tokens), tok_r, r, TEXT) } else { right(ui, "not reported", tok_r, r, DIM) }
+            let [sent, pass, fail] = p.fixes;
+            let [took, left] = p.hunks;
+            let rate = |what: &str, good: usize, all: usize, verb: &str| match all {
+                0 => format!("{what}: no data yet"),
+                _ => format!("{what}: {good} of {all} {verb} ({:.0}%)", good as f32 * 100.0 / all as f32),
+            };
+            let outcome = format!("{} · {}", rate("Auto-fix CI", pass, pass + fail, "passed"), rate("Diff hunks", took, took + left, "accepted"));
+            let fitted = ui.fit(&outcome, small, Font::Text, below.w);
+            ui.text_in(&fitted, below, small, DIM, Font::Text, Some(view));
+            let tokens_said = if p.reported { exact(p.tokens.counted()) } else { "not reported".into() };
+            let quiet = if p.reported { String::new() } else { format!("\n{} does not write token counts to disk", p.name()) };
+            ui.hint(shown, &format!("{}\nSessions\t{} ({:.0}%)\nMessages\t{}\nTokens\t{tokens_said}\nAuto-fix CI\t{sent} sent, {pass} passed, {fail} failed\nDiff hunks\t{took} accepted, {left} rejected{quiet}", p.name(), exact(p.sessions as u64), share * 100.0, exact(p.messages as u64)));
+            let tokens_spoken = if p.reported { format!("{} tokens", count(p.tokens.counted())) } else { "tokens not reported".into() };
+            ui.describe(format!("usage-provider:{i}"), Role::Label, format!("{}: {:.0}% of sessions, {}, {}, {tokens_spoken}. {outcome}", p.name(), share * 100.0, plural(p.sessions, "session"), plural(p.messages, "message")), shown);
+        }
+        y += ui.px(10.0);
+
+        let head = Rect::new(view.x, y, view.w, line);
+        y += line;
+        let (tokens_r, sessions_r) = (view.x + view.w - inset, view.x + view.w - inset - ui.px(76.0));
+        let name_w = (view.w * 0.34).max(ui.px(90.0));
+        let (bar_x, bar_r) = (view.x + inset + name_w + ui.px(10.0), sessions_r - ui.px(64.0));
         ui.text_in("Project", Rect { x: view.x + inset, ..head }, small, DIM, Font::Text, Some(view));
         for (word, r, sessions) in [("Sessions", sessions_r, true), ("Tokens", tokens_r, false)] {
             let on = self.by_sessions == sessions;
