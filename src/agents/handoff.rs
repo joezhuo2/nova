@@ -4,6 +4,11 @@ use std::collections::{HashMap, HashSet};
 
 pub const PROMPT: &str = "Write a handoff summary of this chat so a fresh chat can carry on from it. Plain text only, no tool calls. Cover: the goal, the decisions made and why, the current state, the files touched, what is left, and the next step.";
 pub const CARRY_ON: &str = "Carry on from where it stopped.";
+pub const RESET: &str = "The usage limit has reset. Carry on from where you stopped.";
+
+pub fn reset(until: u64, now: u64) -> bool {
+    until != u64::MAX && now >= until.saturating_add(60)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dest {
@@ -167,6 +172,12 @@ mod tests {
         assert_eq!(key("claude-opus-5-5", Some("Key")), "claude/Key");
         assert_eq!(key("claude-opus-5-5", Some(crate::accounts::DEFAULT)), "claude");
         assert_eq!(key("codex:gpt-6", Some("Key")), "codex");
+    }
+
+    #[test]
+    fn a_chat_carries_on_a_minute_after_its_limit_resets() {
+        assert!(!reset(1000, 1000) && !reset(1000, 1059) && reset(1000, 1060));
+        assert!(!reset(u64::MAX, u64::MAX), "the spend cap never resets");
     }
 
     #[test]

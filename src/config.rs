@@ -153,6 +153,7 @@ pub struct Config {
     pub shared_memory: bool,
     pub unified_instructions: bool,
     pub share: bool,
+    pub continue_on_reset: bool,
     pub starred: Vec<String>,
     pub archived: Vec<String>,
     pub group_sessions: bool,
@@ -238,6 +239,7 @@ impl Default for Config {
             shared_memory: false,
             unified_instructions: false,
             share: false,
+            continue_on_reset: false,
             starred: Vec::new(),
             archived: Vec::new(),
             group_sessions: false,
@@ -326,6 +328,7 @@ fn parse(text: &str) -> Config {
     c.shared_memory = flag("shared_memory", false);
     c.unified_instructions = flag("unified_instructions", false);
     c.share = flag("share_with_clis", false);
+    c.continue_on_reset = flag("continue_on_reset", false);
     let schedule = |s: &Value| {
         let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_owned);
         let when = crate::schedule::parse(&text("when")?)?.0;
@@ -438,6 +441,7 @@ pub fn render(c: &Config) -> String {
     t.insert("shared_memory".into(), Value::Boolean(c.shared_memory));
     t.insert("unified_instructions".into(), Value::Boolean(c.unified_instructions));
     t.insert("share_with_clis".into(), Value::Boolean(c.share));
+    t.insert("continue_on_reset".into(), Value::Boolean(c.continue_on_reset));
     let schedule = |s: &Schedule| {
         let mut row = Table::new();
         for (k, v) in [("when", &s.when.label()), ("prompt", &s.prompt), ("model", &s.model), ("effort", &s.effort), ("mode", &s.mode)] {
@@ -872,7 +876,7 @@ bad line
         c.strand_colors.insert("opus".into(), 0x7FE3C4);
         let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000 };
         c.schedules = vec![every.clone(), Schedule { when: crate::schedule::When::Daily(545), folder: None, ..every }];
-        (c.catch_up, c.calls, c.shared_memory, c.unified_instructions, c.share) = (true, true, true, true, true);
+        (c.catch_up, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset) = (true, true, true, true, true, true);
         assert!(!Config::default().unified_instructions && !parse("").unified_instructions, "one instructions file is off until switched on");
         (c.switch_on_limit, c.provider_order) = (true, vec!["codex".into(), "claude/Work key".into(), "claude".into()]);
         (c.terminal_shell, c.file_editor) = ("cmd".into(), "zed".into());

@@ -175,7 +175,7 @@ const TOGGLES: [(&str, TrayEvent); 14] = [
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
 ];
-const LAUNCH: [(&str, &str); 15] = [
+const LAUNCH: [(&str, &str); 16] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("Fast mode", "New agents start with fast mode on"),
@@ -191,6 +191,7 @@ const LAUNCH: [(&str, &str); 15] = [
     ("Shared memory for a chat and its subagents", "New chats write their goal, decisions, facts, failed attempts, tests and blockers to .nova/context in their folder, with tools to search them, and share them with their subagents and with chats that carry them on. A chat that starts a subagent gets a Context tab. Applies to new chats"),
     ("One instructions file for every CLI (NOVA.md)", "Memory shows NOVA.md: one file Nova copies into CLAUDE.md, AGENTS.md, GEMINI.md and every other CLI's own file when you save it. Off leaves those files as they are"),
     ("Share MCP servers and skills with every CLI", "The Connectors and Skills cards get a Share chip that copies a user server or skill into each provider CLI that is on, and takes it back. Off reads and writes nothing; what was shared stays"),
+    ("Continue a chat when its usage limit resets", "A chat that stopped on a usage limit is told to carry on about a minute after the limit resets, if it is still open in this run of Nova and has not moved to another provider. Off leaves it waiting for you"),
 ];
 const NUMBERS: [[&str; 2]; 6] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
@@ -7231,7 +7232,7 @@ impl Shell {
                     }
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share][k];
+                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -7257,7 +7258,8 @@ impl Shell {
                             11 => c.calls ^= true,
                             12 => c.shared_memory ^= true,
                             13 => c.unified_instructions ^= true,
-                            _ => c.share ^= true,
+                            14 => c.share ^= true,
+                            _ => c.continue_on_reset ^= true,
                         }
                         c.save();
                     }
@@ -9877,7 +9879,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:12", "launch:15"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:12", "launch:16"], "rows from New agents then Hotkeys, by label or tip, any case");
         frame(&mut ui, &mut shell, vec![Key::Text("zzz".into())]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!ui.access.iter().any(|a| a.key.starts_with("launch:") || a.key.starts_with("hotkey:")), "nothing matches");
@@ -9928,7 +9930,8 @@ mod tests {
         assert!(!shell.config.shared_memory && click(&mut ui, &mut shell, "launch:12").is_none() && shell.config.shared_memory, "shared memory, off until switched on");
         assert!(!shell.config.unified_instructions && click(&mut ui, &mut shell, "launch:13").is_none() && shell.config.unified_instructions, "one instructions file, off until switched on");
         assert!(!shell.config.share && click(&mut ui, &mut shell, "launch:14").is_none() && shell.config.share, "sharing with every CLI, off until switched on");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:15"), Some(Action::AddDir)));
+        assert!(!shell.config.continue_on_reset && click(&mut ui, &mut shell, "launch:15").is_none() && shell.config.continue_on_reset, "carrying on after a limit resets, off until switched on");
+        assert!(matches!(click(&mut ui, &mut shell, "launch:16"), Some(Action::AddDir)));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+4 opens Accounts with the default first");

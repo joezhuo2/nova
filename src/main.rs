@@ -302,6 +302,7 @@ struct State {
     calls: Option<calls::Server>,
     called: HashMap<String, String>,
     joining: Option<(PathBuf, bool)>,
+    resets: Vec<(String, u64)>,
     waits: Vec<(String, calls::Reply)>,
     tracked: bool,
     running: Vec<crash::Chat>,
@@ -714,6 +715,7 @@ impl State {
             agents::demo::tick(&mut self.store);
         }
         self.run_schedules(true);
+        self.continue_reset();
         self.restart_idle();
         self.follow_plan();
         for a in self.store.agents.iter_mut().filter(|a| a.dirs.is_empty()) {
@@ -1790,6 +1792,7 @@ impl State {
                 if self.shell.handoff.as_deref() == Some(id.as_str()) {
                     self.finish_handoff(&id, &line);
                 }
+                self.await_reset(&id);
                 self.on_limit(&id);
             }
             let source = self.store.get(&id).and_then(|a| agents::acp::provider(&a.model)).map_or("claude", |p| p.0.id);
@@ -2206,7 +2209,26 @@ impl State {
         }
     }
 
+    fn await_reset(&mut self, id: &str) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        self.resets.retain(|r| r.0 != id);
+        let until = self.store.get(id).filter(|a| a.parent.is_none()).and_then(|a| a.limited_until).filter(|u| *u > now && *u != u64::MAX);
+        self.resets.extend(until.map(|u| (id.to_string(), u)));
+    }
+
+    fn continue_reset(&mut self) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let Some(k) = self.resets.iter().position(|r| agents::handoff::reset(r.1, now)) else { return };
+        let (id, until) = self.resets.remove(k);
+        let waits = self.store.get(&id).is_some_and(|a| a.limited_until == Some(until) && !a.busy() && a.pending_permission.is_none());
+        if self.shell.config.continue_on_reset && waits && (self.demo || self.drivers.iter().any(|d| d.id == id)) {
+            self.send(&id, agents::handoff::RESET);
+            _ = self.notify(toast::note("Usage limit reset", "A chat that stopped on its usage limit is carrying on"));
+        }
+    }
+
     fn took_over(&mut self, from: &str, new: &str, to: Option<&agents::handoff::Dest>) {
+        self.resets.retain(|r| r.0 != from);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let Some(a) = self.store.get(from) else { return };
         let own = self.shell.own_key(a);
@@ -2606,7 +2628,14 @@ impl State {
                 for e in [AgentEvent::Limited(Some(now + 3600)), AgentEvent::Failed("API error: rate limit".into()), AgentEvent::TurnEnd { duration_ms: 0, windows: Vec::new(), error: true }] {
                     self.store.apply(&id, e);
                 }
+                self.await_reset(&id);
                 self.on_limit(&id);
+            }
+            "reset" if self.demo => {
+                for r in &mut self.resets {
+                    self.store.apply(&r.0, AgentEvent::Limited(Some(1)));
+                    r.1 = 1;
+                }
             }
             "blur" => self.focused = false,
             "toast" => self.toasted(arg, true),
@@ -2955,6 +2984,7 @@ impl ApplicationHandler<UserEvent> for App {
             ring_press: false,
             calls: None,
             joining: None,
+            resets: Vec::new(),
             called: HashMap::new(),
             waits: Vec::new(),
             tracked: !self.args.demo && Args::plain(),
