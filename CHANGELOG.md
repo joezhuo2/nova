@@ -11,6 +11,7 @@
 - Setup shows each provider CLI's version, says when a newer one is out and updates it from a button. Check again looks them all up.
 - New project has a Folder button that picks the folder new projects are made in, and remembers it.
 - A project's Memory tab lists, edits, creates and deletes its memory files in place instead of sending you to the Memory card.
+- Pinned chats open again, still pinned, the next time Nova starts.
 - Menus can show group headings and a dimmed hotkey at the right end of a row.
 - Fixed: sessions older than the hide time came back when Claude Code rewrote their transcript. The fade now counts from the last message, not the file time.
 - Fixed: usage credits went stale. They are asked for again every minute while a chat works and once after its last turn.
