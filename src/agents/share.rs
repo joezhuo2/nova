@@ -497,6 +497,21 @@ fn claude_servers(r: &Roots) -> Map<String, Value> {
     doc["mcpServers"].as_object().cloned().unwrap_or_default()
 }
 
+fn mark(v: &Value) -> String {
+    fn flat(v: &Value) -> String {
+        match v {
+            Value::Object(m) => {
+                let mut rows: Vec<String> = m.iter().map(|(k, v)| format!("{k:?}:{}", flat(v))).collect();
+                rows.sort();
+                format!("{{{}}}", rows.join(","))
+            }
+            Value::Array(a) => format!("[{}]", a.iter().map(flat).collect::<Vec<_>>().join(",")),
+            v => v.to_string(),
+        }
+    }
+    format!("{:016x}", flat(v).bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)))
+}
+
 fn mcp_state(r: &Roots, state: &Value, cli: &str, name: &str, def: &Value) -> Option<St> {
     if MCP_BUILT_IN.contains(&cli) {
         return Some(St::Builtin);
@@ -506,7 +521,7 @@ fn mcp_state(r: &Roots, state: &Value, cli: &str, name: &str, def: &Value) -> Op
     Some(match read_entry(&r.home, m, name) {
         Err(e) => St::Broken(e),
         Ok(Some(_)) if wrote.is_null() => St::Theirs,
-        Ok(Some(cur)) if cur == *wrote => St::Ours,
+        Ok(Some(cur)) if *wrote == mark(&cur) => St::Ours,
         Ok(Some(_)) => St::Edited,
         Ok(None) => convert(cli, def).map_or_else(St::Skip, |_| St::Missing),
     })
@@ -547,7 +562,7 @@ pub fn push_mcp(r: &Roots, clis: &[String], name: &str) -> Result<String, String
                 let v = convert(cli, &def).map_err(|e| e.to_string())?;
                 match edit(&r.home, m, name, Some(&v), false) {
                     Ok(made) => {
-                        state["mcp"][cli][name] = json!({"wrote": v, "made": made});
+                        state["mcp"][cli][name] = json!({"wrote": mark(&v), "made": made});
                         done.push(self::name(cli));
                     }
                     Err(e) => left.push(format!("{}: {e}", self::name(cli))),
@@ -575,7 +590,7 @@ pub fn take_back_mcp(r: &Roots, name: &str) -> Result<String, String> {
         let Some(rec) = state["mcp"][m.cli].get(name).cloned() else { continue };
         match read_entry(&r.home, m, name) {
             Err(e) => left.push(format!("{}: {e}", self::name(m.cli))),
-            Ok(Some(cur)) if cur != rec["wrote"] => left.push(format!("{} kept its own edit", self::name(m.cli))),
+            Ok(Some(cur)) if rec["wrote"] != mark(&cur) => left.push(format!("{} kept its own edit", self::name(m.cli))),
             Ok(found) => {
                 if found.is_some() {
                     if let Err(e) = edit(&r.home, m, name, None, rec["made"] == true) {
@@ -807,6 +822,7 @@ mod tests {
         push_mcp(&r, &on, "files").unwrap();
         assert_ne!(fs::read_to_string(&path).unwrap(), before, "{cli}: written");
         assert_eq!(mcp_states(&r, &on, "files")[0].1, St::Ours, "{cli}: re-read as Nova's");
+        assert!(!fs::read_to_string(&r.state).unwrap().contains("fs-server"), "the record holds a fingerprint, not the server");
         let m = MCP.iter().find(|m| m.cli == cli).unwrap();
         assert_eq!(read_entry(&r.home, m, "files").unwrap(), Some(convert(cli, &serde_json::from_str::<Value>(CLAUDE).unwrap()["mcpServers"]["files"]).unwrap()));
         take_back_mcp(&r, "files").unwrap();
