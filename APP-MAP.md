@@ -178,6 +178,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Switch and checkbox widgets | Animated toggles | `ui/anim.rs` | `fn switch`, `fn checkbox` |
 | Chats can call other chats (New agents switch) | Tools a chat uses to start and read other chats; the called chat's `From <caller>:` title | `ui/bar.rs`, `calls.rs`, `main.rs` | `LAUNCH`; `Server`, `fn mcp`; `fn call`, `fn call_start` |
 | One instructions file for every CLI (New agents switch, off by default) | Turns on the NOVA.md rows in the Memory card and the project Memory tab | `ui/bar.rs`, `instructions.rs` | `LAUNCH`; `config.unified_instructions` |
+| Continue a chat when its usage limit resets (New agents switch, off by default) | A chat that stopped on a usage limit is sent a carry-on message about a minute after the reset; no region of its own beyond a toast | `ui/bar.rs`, `main.rs`, `agents/handoff.rs` | `LAUNCH`; `fn await_reset`, `fn continue_reset`; `reset`, `RESET` |
 
 ### 4c. Other cards (More menu)
 

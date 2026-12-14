@@ -163,6 +163,34 @@ What is different there:
   never with a freer permission mode than its caller or your default, and
   cannot call further; one chat may start at most 5. Chats already running
   keep what they started with.
+- **Workflows**, in the bar's `☰` menu, holds rules that pick the provider,
+  model and effort a chat starts on. A rule fires on a Nova action (New chat,
+  Review, Security review, Fix CI, Address review comments, Handoff, Scheduled
+  prompt), on a prompt prefix such as `/design`, or on keywords in the prompt.
+  The first match wins: the action's rule, then prefixes, then keywords.
+  **Start from** adds an example rule for coding, review, design or security.
+  The prompt bar shows the rule it will use as a chip, and `Alt+W` uses the
+  bar's model for that chat. A Handoff rule only picks the model the handoff
+  picker starts on. Rules live in `config.toml` as `[[workflows]]`.
+- Settings > New agents > **Shared memory for a chat and its subagents** (off
+  by default) gives a new chat and the agents it starts one memory for the
+  task: its goal, decisions, facts, failed attempts, tests and blockers, kept
+  as markdown files in `.nova/context/<task>` in the chat's folder. The agents
+  get four tools to search, read, add to and retire entries. Once the chat has
+  started a subagent it shows a **Context** tab (`Ctrl+7`), where you read and
+  edit the files; lines you change are marked as yours. Nova adds `.nova/` to
+  the repository's `.git/info/exclude`, so the files stay out of git.
+- When a chat stops on a usage limit or the spend cap, its error row offers
+  **Continue on** chips for up to two other providers or accounts that still
+  have usage. A click starts a fresh chat there with the conversation so far
+  and tells it to carry on. Settings > Providers > **Continue on another
+  provider when one runs out** (off by default) does that by itself, in the
+  order of the list under the switch. Only Claude tells Nova that a limit was
+  reached.
+- Settings > New agents > **Continue a chat when its usage limit resets** (off
+  by default) tells a chat that stopped on a usage limit to carry on about a
+  minute after the limit resets, if it is still open in this run of Nova and
+  has not continued somewhere else.
 
 > [!NOTE]
 > Effort, `/context`, rewind and Remote control work with Claude only, usage
@@ -212,11 +240,13 @@ What is different there:
   leaves the chat as it is: it lists the files, a second click confirms, a
   file the turn created goes to the Recycle Bin, and **Redo this turn's file
   changes** brings them back while Nova stays open.
-- **Handoff**: the row in a chat's ⋯ menu, or `Alt+G`, asks the chat for a
-  summary and starts a fresh chat from it in the same folder with the same
-  model, effort and mode. Use it when a chat is near its context limit. The
-  chat has to be running in Nova, so send a reopened chat a message first;
-  `Esc` or Stop cancels it.
+- **Handoff**: the row in a chat's ⋯ menu, or `Alt+G`, opens a list of every
+  signed-in provider and model with the chat's own model picked, so `Enter`
+  keeps it. Nova then asks the chat for a summary and starts a fresh chat from
+  it on that model, in the same folder with the same effort and mode. Use it
+  when a chat is near its context limit or to move the work to another
+  provider. The chat has to be running in Nova, so send a reopened chat a
+  message first; `Esc` or Stop cancels it.
 - **Edit and resend**: the pencil beside a message you sent puts its text in
   the message box with an "Editing an earlier message" row. `Enter` asks the
   Rewind question (Resend, or Resend and restore files) and sends the edit from
@@ -520,6 +550,19 @@ What is different there:
   (model, effort, permission mode, output style, the command sandbox),
   **Permissions** (allow, ask and deny rules), **Environment** (variables) and
   **Subagents** (create and edit them).
+- **Permission rules**, in the bar's `☰` menu, holds Nova's own deny, ask and
+  allow rules, checked against every provider's permission requests before one
+  reaches you. Deny wins over ask, and ask over allow. A deny answers the
+  provider and leaves a line in the chat that names the rule; an allow answers
+  at once and marks the tool row. A pattern is written like Claude Code's:
+  `Bash(cargo test:*)`, `Edit(src/**)`, `Read(~/.ssh/**)`,
+  `WebFetch(domain:example.com)` or `mcp__github__*`, and a rule counts
+  everywhere or in one folder. A command made of several parts is allowed
+  only when every part matches an allow rule. **Always allow** on a request
+  also saves a Nova rule for that folder. Nova only sees what a provider asks
+  about, so a provider's own auto mode or allow rules skip these rules: they
+  are a convenience, not a sandbox. They are apart from the Claude Code rules
+  in `settings.json` and live in `%APPDATA%\nova\rules.toml`.
 - **Connectors**, also in the bar's `☰` menu, lists every MCP server and
   claude.ai connector the `claude` CLI knows for the open chat's folder, each
   as connected, needs sign-in, failed or off. Switch one on or off for that
@@ -540,6 +583,12 @@ What is different there:
   server in this folder (`%LOCALAPPDATA%\claude-cli-nodejs\Cache\<folder>\mcp-logs-<server>\`),
   refreshed while open, with **Show folder** to open it in Explorer. Switches
   and logs are off for SSH and WSL folders.
+  With Settings > New agents > **Share MCP servers and skills with every CLI**
+  on (off by default), a user server's row gets a **Share** chip that writes
+  it into the config file of each other provider CLI that is on (Codex,
+  opencode, Kiro, Copilot, Gemini, Qwen, Antigravity), leaving the rest of the
+  file as it was, and shows how many CLIs have it. **Take back** removes only
+  what Nova added, and never an entry you changed since.
 - **Setup**, also in the bar's `☰` menu (its line there shows the installed
   CLI version), walks through Install, Sign in and Done. **Install** runs
   Anthropic's installer (`irm https://claude.ai/install.ps1 | iex`) in a
@@ -571,6 +620,16 @@ What is different there:
   have **New file**. Rules and notes can be deleted (click twice; the file
   goes to the Recycle Bin); `CLAUDE.md` files cannot. `/memory` opens the
   card with the chat's `CLAUDE.md` selected.
+  With Settings > New agents > **One instructions file for every CLI
+  (NOVA.md)** on (off by default), the User and Project levels start with a
+  `NOVA.md` row. **Adopt** makes it from the instruction files already there
+  without changing a byte of them. From then on a save of `NOVA.md` writes
+  `CLAUDE.md`, `AGENTS.md` (Codex, opencode, Grok), `GEMINI.md` (Gemini,
+  Antigravity), `QWEN.md`, Copilot's `copilot-instructions.md` and Kiro's
+  `steering/nova.md` for the providers that are on. Text between
+  `<!-- nova:only codex,gemini -->` and `<!-- nova:end -->` goes only to the
+  CLIs named. A file changed outside Nova is never overwritten: its row offers
+  **Take** (bring the change into `NOVA.md`) and **Overwrite**.
 - **Projects**, also in the bar's `☰` menu, lists folders you keep as
   projects. **Add a folder as a project** picks an existing folder; **New
   project** takes a name and creates `Documents\Nova\<name>`; its **Folder**
@@ -602,6 +661,9 @@ What is different there:
   https URL, or a folder path. **Hooks** edits the hooks in user, project and
   local `settings.json` (`Event Matcher = command`). New chats pick up the
   changes. A remote folder shows only this computer's skills and plugins.
+  With **Share MCP servers and skills with every CLI** on, each of your
+  skills has a **Share** chip that copies its folder into the skills folder
+  the other provider CLIs read, and **Take back** removes the copy.
 - `/logout` asks once more in the Setup card, then runs `claude auth logout`
   with no console window.
 - `/doctor` opens the **Doctor** card. It checks, off the UI thread, the CLI and
@@ -659,6 +721,12 @@ What is different there:
   counted once) in the background and keeps what it read in
   `%APPDATA%\nova\usage-history.txt`, so the next open only reads files that
   changed. Sessions on SSH and WSL machines are not counted.
+  Sessions of Gemini, Copilot, Grok, opencode, Kiro and Antigravity are
+  counted too, read from each CLI's own files (Kiro and Antigravity record no
+  token numbers). A **By provider** section shows each provider's share of
+  sessions with, where Nova saw them, its auto-fix CI pass rate and the diff
+  hunks you accepted. Those outcomes are kept as one line each in
+  `%APPDATA%\nova\outcomes.log`.
 - **Create insights report** in that card, or `/insights`, runs Claude Code's
   own `/insights` in the background (`claude -p /insights`) and opens the
   report it writes under `~/.claude/usage-data` in your browser. It uses
@@ -697,7 +765,7 @@ last, then the rows by group. Each row shows its hotkey at the right.
 | Reach the bottom bar | `Tab` or `F6`, then arrows or `Tab` |
 | Move through a card's controls | `Tab` and `Shift+Tab` (or `F6` first); `Enter` or `Space` presses, `Esc` leaves |
 | Expand the card | Chevron, or `Alt+Z` |
-| Messages, Tool calls, Files, Diff, Terminal, Preview | `Ctrl+1` to `Ctrl+6` |
+| Messages, Tool calls, Files, Diff, Terminal, Preview, Context | `Ctrl+1` to `Ctrl+7` |
 | Next or previous tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
 | Send | `Enter` |
 | Queue a message until the agent is idle | `Ctrl+Enter` |
@@ -724,6 +792,7 @@ last, then the rows by group. Each row shows its hotkey at the right.
 | Send a prompt to a new cloud session | `Alt+K` |
 | Teleport the open cloud session into a local chat | `Alt+T` |
 | Hand the open chat off to a fresh chat with its summary | `Alt+G` |
+| Use the bar's model, not the workflow rule, for the next chat | `Alt+W` |
 | Auto-fix CI, Auto-merge when green, Auto-send review comments on or off (the open chat, else new chats) | `Alt+Shift+F`, `Alt+Shift+M`, `Alt+Shift+C` |
 | Address review comments | `Alt+C` |
 | Review, Security review | `Alt+Shift+R`, `Alt+Shift+S` |
@@ -850,6 +919,15 @@ CPU is the share of all cores, and memory is the private working set.
 - A cloud session runs on Anthropic's servers: Claude Code uploads the
   folder's repository to start it, as `claude --cloud` does in a terminal.
 - Diff tab comments and card sizes are saved in `%APPDATA%/nova`.
+- Shared memory files stay in the project's `.nova/context` folder. Nova's
+  permission rules (`rules.toml`), the outcome log (`outcomes.log`), and the
+  records of what Nova shared or wrote for other CLIs (`shared.json`,
+  `instructions.json`) are in `%APPDATA%/nova`; the two records hold
+  fingerprints, not the contents of a server's settings.
+- Continuing a chat on another provider sends that chat's messages to the
+  provider you pick, or to the next one in your list when the switch is on.
+- Usage history reads the session files of the other provider CLIs on this
+  PC and sends nothing.
 - Release notes download Claude Code's public changelog and send nothing about
   you. Feedback only opens a link in your browser; nothing is sent until you
   submit the issue on GitHub.
