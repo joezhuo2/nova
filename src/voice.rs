@@ -2,20 +2,32 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 #[cfg(windows)]
-use windows::Win32::Media::Speech::*;
+use std::path::PathBuf;
 #[cfg(windows)]
-use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+use std::time::Duration;
 #[cfg(windows)]
-use windows::core::{IUnknown, Interface, PWSTR};
+use windows::Win32::Media::Audio::*;
+#[cfg(windows)]
+use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
 
 #[cfg(windows)]
-const NO_ENGINE: &str = "Windows has no speech recognizer for dictation: add a language with speech recognition in Settings > Time & language > Language & region";
-#[cfg(windows)]
 const NO_MIC: &str = "Nova could not use a microphone: plug one in, and turn on Settings > Privacy & security > Microphone > Let desktop apps access your microphone";
+#[cfg(windows)]
+const MODELS: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
+#[cfg(windows)]
+const MODEL: (&str, u64) = ("ggml-base.en.bin", 147_964_211);
+const RATE: usize = 16_000;
+const FRAME: usize = RATE / 50;
+const LEAD: usize = 15;
+const PAUSE: usize = 40;
+const SPOKEN: usize = 8;
+const LONGEST: usize = RATE * 25;
 
 pub enum Heard {
     #[cfg_attr(unix, allow(dead_code))]
     Text(String),
+    #[cfg_attr(unix, allow(dead_code))]
+    Note(String),
     Failed(String),
 }
 
@@ -25,12 +37,12 @@ pub struct Dictation {
 }
 
 impl Dictation {
-    pub fn start() -> Self {
+    pub fn start(hint: String) -> Self {
         let (stop, (tx, heard)) = (Arc::new(AtomicBool::new(false)), channel());
         let quit = stop.clone();
         std::thread::spawn(move || {
-            if let Err(e) = run(&quit, &tx) {
-                _ = tx.send(Heard::Failed(e.into()));
+            if let Err(e) = run(&quit, &hint, &tx) {
+                _ = tx.send(Heard::Failed(e));
             }
         });
         Self { stop, heard }
@@ -52,60 +64,202 @@ impl Drop for Dictation {
 }
 
 #[cfg(unix)]
-fn run(_: &AtomicBool, _: &Sender<Heard>) -> Result<(), &'static str> {
-    Err("Dictation uses Windows speech recognition, so it is not available on this system")
+fn run(_: &AtomicBool, _: &str, _: &Sender<Heard>) -> Result<(), String> {
+    Err("Dictation runs on Windows only, so it is not available on this system".into())
 }
 
 #[cfg(windows)]
-fn run(stop: &AtomicBool, tx: &Sender<Heard>) -> Result<(), &'static str> {
-    unsafe { _ = CoInitializeEx(None, COINIT_MULTITHREADED) };
-    let ended = listen(stop, tx);
-    unsafe { CoUninitialize() };
-    ended
-}
-
-#[cfg(windows)]
-fn listen(stop: &AtomicBool, tx: &Sender<Heard>) -> Result<(), &'static str> {
-    unsafe {
-        let recognizer: ISpRecognizer = CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_ALL).map_err(|_| NO_ENGINE)?;
-        let audio: IUnknown = CoCreateInstance(&SpMMAudioIn, None, CLSCTX_ALL).map_err(|_| NO_MIC)?;
-        recognizer.SetInput(&audio, true).map_err(|_| NO_MIC)?;
-        let context = recognizer.CreateRecoContext().map_err(|_| NO_ENGINE)?;
-        let flag = |e: SPEVENTENUM| 1u64 << e.0;
-        let want = flag(SPEI_RECOGNITION) | flag(SPEI_END_SR_STREAM) | flag(SPEI_RESERVED1) | flag(SPEI_RESERVED2);
-        context.SetInterest(want, want).map_err(|_| NO_ENGINE)?;
-        context.SetNotifyWin32Event().map_err(|_| NO_ENGINE)?;
-        let grammar = context.CreateGrammar(0).map_err(|_| NO_ENGINE)?;
-        grammar.LoadDictation(None, SPLO_STATIC).map_err(|_| NO_ENGINE)?;
-        grammar.SetDictationState(SPRS_ACTIVE).map_err(|_| NO_MIC)?;
-        while !stop.load(Ordering::Relaxed) {
-            _ = context.WaitForNotifyEvent(100);
-            loop {
-                let (mut event, mut got) = (SPEVENT::default(), 0);
-                if context.GetEvents(1, &mut event, &mut got).is_err() || got == 0 {
-                    break;
-                }
-                let held = (event._bitfield >> 16 == SPET_LPARAM_IS_OBJECT.0 && event.lParam.0 != 0).then(|| IUnknown::from_raw(event.lParam.0 as _));
-                match SPEVENTENUM(event._bitfield & 0xffff) {
-                    SPEI_RECOGNITION => {
-                        let mut text = PWSTR::null();
-                        if let Some(result) = held.and_then(|h| h.cast::<ISpRecoResult>().ok()).filter(|r| r.GetText(u32::MAX, u32::MAX, true, &mut text, None).is_ok()) {
-                            let said = text.to_string().unwrap_or_default();
-                            CoTaskMemFree(Some(text.0 as _));
-                            drop(result);
-                            if !said.trim().is_empty() && tx.send(Heard::Text(said)).is_err() {
-                                return Ok(());
-                            }
-                        }
-                    }
-                    SPEI_END_SR_STREAM if !stop.load(Ordering::Relaxed) => return Err(NO_MIC),
-                    _ => {}
-                }
+fn run(stop: &AtomicBool, hint: &str, tx: &Sender<Heard>) -> Result<(), String> {
+    let model = model(tx)?;
+    whisper_rs::install_logging_hooks();
+    let broken = |_| format!("Nova could not load the speech model {}: delete it to download it again", model.display());
+    let whisper = whisper_rs::WhisperContext::new_with_params(&model, Default::default()).map_err(broken)?;
+    let mut state = whisper.create_state().map_err(broken)?;
+    let (sound, heard) = channel();
+    std::thread::spawn(move || mic(&sound));
+    let mut cut = Cut::default();
+    while !stop.load(Ordering::Relaxed) {
+        let samples = match heard.recv_timeout(Duration::from_millis(100)) {
+            Ok(got) => got?,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => return Err(NO_MIC.into()),
+        };
+        for said in cut.push(&samples) {
+            let text = transcribe(&mut state, &said, hint);
+            if !text.is_empty() && tx.send(Heard::Text(text)).is_err() {
+                return Ok(());
             }
         }
-        _ = grammar.SetDictationState(SPRS_INACTIVE);
-        Ok(())
     }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn model(tx: &Sender<Heard>) -> Result<PathBuf, String> {
+    static FETCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let path = crate::config::dir().ok_or(crate::config::DIR_UNSET)?.join(MODEL.0);
+    let whole = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.len() == MODEL.1);
+    if whole(&path) && !cfg!(test) {
+        return Ok(path);
+    }
+    if crate::config::DEMO.load(Ordering::Relaxed) || cfg!(test) {
+        return Err("The demo downloads no speech model, so dictation is off here".into());
+    }
+    _ = tx.send(Heard::Note("Downloading the speech model…".into()));
+    let _one = FETCH.lock().unwrap_or_else(|e| e.into_inner());
+    if whole(&path) {
+        return Ok(path);
+    }
+    let part = path.with_extension("part");
+    _ = path.parent().map(std::fs::create_dir_all);
+    let (to, url) = (part.to_string_lossy().into_owned(), format!("{MODELS}{}", MODEL.0));
+    let fetch = std::thread::spawn(move || crate::update::curl(&["--max-time", "3600", "-o", &to, &url]).is_some());
+    while !fetch.is_finished() {
+        std::thread::sleep(Duration::from_millis(500));
+        let got = std::fs::metadata(&part).map_or(0, |m| m.len());
+        _ = tx.send(Heard::Note(format!("Downloading the speech model, {}% of {} MB…", got * 100 / MODEL.1, MODEL.1 / 1_000_000)));
+    }
+    if fetch.join().unwrap_or(false) && whole(&part) && std::fs::rename(&part, &path).is_ok() {
+        _ = tx.send(Heard::Note("Speech model downloaded, listening".into()));
+        return Ok(path);
+    }
+    _ = std::fs::remove_file(&part);
+    Err(format!("Nova could not download the speech model from {MODELS}{}: check your connection and try again", MODEL.0))
+}
+
+#[cfg(windows)]
+fn mic(sound: &Sender<Result<Vec<f32>, String>>) {
+    unsafe { _ = CoInitializeEx(None, COINIT_MULTITHREADED) };
+    if let Err(e) = capture(sound) {
+        _ = sound.send(Err(e.into()));
+    }
+    unsafe { CoUninitialize() };
+}
+
+#[cfg(windows)]
+fn capture(sound: &Sender<Result<Vec<f32>, String>>) -> Result<(), &'static str> {
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|_| NO_MIC)?;
+        let client: IAudioClient = devices.GetDefaultAudioEndpoint(eCapture, eConsole).and_then(|d| d.Activate(CLSCTX_ALL, None)).map_err(|_| NO_MIC)?;
+        let format = WAVEFORMATEX { wFormatTag: 3, nChannels: 1, nSamplesPerSec: RATE as u32, nAvgBytesPerSec: RATE as u32 * 4, nBlockAlign: 4, wBitsPerSample: 32, cbSize: 0 };
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 10_000_000, 0, &format, None).map_err(|_| NO_MIC)?;
+        let capture: IAudioCaptureClient = client.GetService().map_err(|_| NO_MIC)?;
+        client.Start().map_err(|_| NO_MIC)?;
+        loop {
+            std::thread::sleep(Duration::from_millis(20));
+            let mut got = Vec::new();
+            while capture.GetNextPacketSize().map_err(|_| NO_MIC)? > 0 {
+                let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
+                capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None).map_err(|_| NO_MIC)?;
+                match flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 {
+                    0 => got.extend_from_slice(std::slice::from_raw_parts(data as *const f32, frames as usize)),
+                    _ => got.resize(got.len() + frames as usize, 0.0),
+                }
+                capture.ReleaseBuffer(frames).map_err(|_| NO_MIC)?;
+            }
+            if sound.send(Ok(got)).is_err() {
+                _ = client.Stop();
+                return Ok(());
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn transcribe(state: &mut whisper_rs::WhisperState, audio: &[f32], hint: &str) -> String {
+    let mut p = whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy { best_of: 1 });
+    p.set_language(Some("en"));
+    p.set_n_threads(std::thread::available_parallelism().map_or(4, |n| n.get().min(8)) as i32);
+    p.set_no_context(true);
+    p.set_single_segment(true);
+    p.set_print_progress(false);
+    p.set_print_timestamps(false);
+    p.set_suppress_nst(true);
+    let hint = hint.replace('\0', "");
+    if !hint.is_empty() {
+        p.set_initial_prompt(&hint);
+    }
+    let mut padded = audio.to_vec();
+    padded.resize(audio.len().max(RATE * 11 / 10), 0.0);
+    if state.full(p, &padded).is_err() {
+        return String::new();
+    }
+    clean(&state.as_iter().filter_map(|s| s.to_str_lossy().ok().map(|t| t.into_owned())).collect::<String>())
+}
+
+#[derive(Default)]
+struct Cut {
+    rest: Vec<f32>,
+    speech: Vec<f32>,
+    voiced: usize,
+    quiet: usize,
+    floor: f32,
+}
+
+impl Cut {
+    #[cfg_attr(unix, allow(dead_code))]
+    fn push(&mut self, samples: &[f32]) -> Vec<Vec<f32>> {
+        self.rest.extend_from_slice(samples);
+        let mut done = Vec::new();
+        while self.rest.len() >= FRAME {
+            let frame: Vec<f32> = self.rest.drain(..FRAME).collect();
+            let level = (frame.iter().map(|s| s * s).sum::<f32>() / FRAME as f32).sqrt();
+            self.floor = if level < self.floor || self.floor == 0.0 { level } else { self.floor + (level - self.floor) * 0.0005 };
+            let loud = level > (self.floor * 3.0).max(0.005);
+            self.speech.extend_from_slice(&frame);
+            if loud {
+                (self.voiced, self.quiet) = (self.voiced + 1, 0);
+            } else if self.voiced > 0 {
+                self.quiet += 1;
+            }
+            if self.voiced == 0 {
+                let over = self.speech.len().saturating_sub(LEAD * FRAME);
+                self.speech.drain(..over);
+            } else if self.quiet >= PAUSE || self.speech.len() >= LONGEST {
+                let said = std::mem::take(&mut self.speech);
+                if self.voiced >= SPOKEN {
+                    done.push(said);
+                }
+                (self.voiced, self.quiet) = (0, 0);
+            }
+        }
+        done
+    }
+}
+
+#[cfg_attr(unix, allow(dead_code))]
+fn clean(text: &str) -> String {
+    let mut kept = String::new();
+    let mut depth = 0;
+    for c in text.chars() {
+        match c {
+            '[' => depth += 1,
+            ']' if depth > 0 => depth -= 1,
+            _ if depth == 0 => kept.push(c),
+            _ => {}
+        }
+    }
+    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    let aside = (kept.starts_with('(') && kept.ends_with(')')) || (kept.len() > 1 && kept.starts_with('*') && kept.ends_with('*'));
+    if aside { String::new() } else { kept }
+}
+
+pub fn context(typed: &str, recent: &[&str]) -> String {
+    let mut words: Vec<&str> = Vec::new();
+    let split = |t: &'static str| move |c: char| c.is_whitespace() || t.contains(c);
+    for w in recent.iter().rev().flat_map(|t| t.split(split("`\"'()[]{},;<>*|"))) {
+        let w = w.trim_end_matches(['.', ':', '!', '?']);
+        let technical = (3..40).contains(&w.len()) && w.chars().any(|c| c.is_ascii_alphabetic()) && (w.contains(['.', '_', '/', '\\', ':']) || w.chars().skip(1).any(|c| c.is_ascii_uppercase()));
+        if technical && !words.contains(&w) {
+            words.push(w);
+        }
+        if words.len() == 24 {
+            break;
+        }
+    }
+    let typed: Vec<char> = typed.chars().collect();
+    let typed: String = typed[typed.len().saturating_sub(200)..].iter().collect();
+    format!("{} {}", words.join(", "), typed.trim()).trim().to_string()
 }
 
 pub fn spaced((before, after): (Option<char>, Option<char>), said: &str) -> String {
@@ -132,13 +286,74 @@ mod tests {
     }
 
     #[test]
+    fn speech_is_cut_into_utterances_at_pauses_and_clicks_are_dropped() {
+        let tone = |secs: f32, amp: f32| (0..(secs * RATE as f32) as usize).map(|i| amp * (i as f32 * 0.07).sin()).collect::<Vec<f32>>();
+        let hiss = |secs: f32| (0..(secs * RATE as f32) as usize).map(|i| 0.001 * ((i * 7919 % 13) as f32 / 6.0 - 1.0)).collect::<Vec<f32>>();
+        let mut audio = hiss(1.0);
+        audio.extend(tone(1.0, 0.2));
+        audio.extend(hiss(1.0));
+        audio.extend(tone(0.02, 0.5));
+        audio.extend(hiss(1.0));
+        audio.extend(tone(0.6, 0.2));
+        audio.extend(hiss(0.4));
+        let mut cut = Cut::default();
+        let said: Vec<Vec<f32>> = audio.chunks(480).flat_map(|c| cut.push(c)).collect();
+        assert_eq!(said.len(), 1, "one sentence, the click is too short and the last one has not paused yet");
+        let secs = said[0].len() as f32 / RATE as f32;
+        assert!((1.9..2.2).contains(&secs), "lead-in, the speech and the pause: {secs}");
+        assert_eq!(hiss(0.5).chunks(480).flat_map(|c| cut.push(c)).count(), 1, "the pause after the last one ends it");
+    }
+
+    #[test]
+    fn non_speech_marks_are_dropped() {
+        assert_eq!(clean(" [BLANK_AUDIO]"), "");
+        assert_eq!(clean(" (silence) "), "");
+        assert_eq!(clean(" *sigh*"), "");
+        assert_eq!(clean(" Run cargo test [MUSIC] now."), "Run cargo test now.");
+        assert_eq!(clean(" Fix main.rs (the parser) please"), "Fix main.rs (the parser) please");
+    }
+
+    #[test]
+    fn the_hint_keeps_technical_words_from_the_chat_and_the_typed_text() {
+        let recent = ["I changed `src/agents/watch.rs` and parse_config.", "Run cargo test then check WatchEvent: done."];
+        assert_eq!(context("fix the ", &recent), "WatchEvent, src/agents/watch.rs, parse_config fix the");
+        assert_eq!(context("", &[]), "");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs NOVA_WHISPER_MODELS (a folder of ggml models) and NOVA_WHISPER_WAVS (16 kHz mono 16-bit WAV files)"]
+    fn whisper_transcribes_spoken_developer_phrases() {
+        let wavs = std::fs::read_dir(std::env::var("NOVA_WHISPER_WAVS").unwrap()).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect::<Vec<_>>();
+        for model in std::fs::read_dir(std::env::var("NOVA_WHISPER_MODELS").unwrap()).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "bin")) {
+            whisper_rs::install_logging_hooks();
+            let whisper = whisper_rs::WhisperContext::new_with_params(&model, Default::default()).unwrap();
+            let mut state = whisper.create_state().unwrap();
+            for wav in &wavs {
+                let bytes = std::fs::read(wav).unwrap();
+                let data = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+                let audio: Vec<f32> = bytes[data..].chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0).collect();
+                let mut cut = Cut::default();
+                let mut said: Vec<Vec<f32>> = audio.chunks(480).flat_map(|c| cut.push(c)).collect();
+                said.extend(cut.push(&vec![0.0; RATE]));
+                for (hint, label) in [("", "no hint"), ("src/agents/watch.rs, WatchEvent, cargo", "hint")] {
+                    let at = std::time::Instant::now();
+                    let text: Vec<String> = said.iter().map(|s| transcribe(&mut state, s, hint)).collect();
+                    eprintln!("{} | {} | {label} | {} ms | {} cuts | {}", model.file_name().unwrap().display(), wav.file_name().unwrap().display(), at.elapsed().as_millis(), said.len(), text.join(" / "));
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     #[ignore = "opens the microphone"]
-    fn recognizer_starts_and_stops() {
-        let stop = Arc::new(AtomicBool::new(false));
-        let quit = stop.clone();
-        let listening = std::thread::spawn(move || run(&quit, &channel().0));
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        stop.store(true, Ordering::Relaxed);
-        assert_eq!(listening.join().unwrap(), Ok(()));
+    fn microphone_opens_and_stops() {
+        let (sound, heard) = channel();
+        let mic = std::thread::spawn(move || mic(&sound));
+        let got: usize = (0..20).map(|_| heard.recv().unwrap().unwrap().len()).sum();
+        drop(heard);
+        mic.join().unwrap();
+        assert!(got > RATE / 4, "about 400 ms of 16 kHz audio: {got}");
     }
 }

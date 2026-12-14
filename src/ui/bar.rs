@@ -974,6 +974,11 @@ fn update_offer() -> Option<(String, bool)> {
     }
 }
 
+fn hint(agent: Option<&Agent>, typed: &str) -> String {
+    let said: Vec<&str> = agent.map_or(Vec::new(), |a| a.messages.iter().filter(|m| !m.thinking).map(|m| m.text.as_str()).collect());
+    crate::voice::context(typed, &said[said.len().saturating_sub(6)..])
+}
+
 fn strayed(ui: &Ui, menu: &Menu, anchor: Rect) -> bool {
     ui.input.pressed && !ui.input.cursor.is_some_and(|p| menu.rect.contains(p) || anchor.contains(p))
 }
@@ -6046,7 +6051,7 @@ impl Shell {
         if focused {
             let listening = self.dictation.as_ref().is_some_and(|d| d.0 == p.input);
             if blocked.is_none() && (shortcut(ui, self.config.key("dictate")) || (listening && ui.key(NamedKey::Escape))) {
-                self.dictate(p.input);
+                self.dictate(p.input, hint(agent, &text));
             }
             if blocked.is_none() && shortcut(ui, self.config.key("stash")) {
                 let now = Draft { text: text.clone(), pastes: std::mem::take(&mut p.pastes), images: std::mem::take(&mut p.images) };
@@ -6254,7 +6259,7 @@ impl Shell {
         if blocked.is_none() {
             let b = Rect::new(x + inner_w - mic + ui.px(6.0), inner.y + ((line - ui.px(24.0)) * 0.5).round(), mic - ui.px(6.0), ui.px(24.0));
             if ui.button(b) {
-                self.dictate(p.input);
+                self.dictate(p.input, hint(agent, &text));
             }
             let on = self.dictation.as_ref().is_some_and(|d| d.0 == p.input);
             if on {
@@ -6312,6 +6317,7 @@ impl Shell {
                 for h in heard {
                     match h {
                         crate::voice::Heard::Text(t) => said = format!("{said} {t}"),
+                        crate::voice::Heard::Note(n) => (self.notice_ok, self.notice) = (true, Some(n)),
                         crate::voice::Heard::Failed(e) => (self.dictation, self.notice_ok, self.notice) = (None, false, Some(e)),
                     }
                 }
@@ -6331,8 +6337,8 @@ impl Shell {
         action
     }
 
-    fn dictate(&mut self, input: usize) {
-        self.dictation = if self.dictation.take().is_some_and(|d| d.0 == input) { None } else { Some((input, crate::voice::Dictation::start())) };
+    fn dictate(&mut self, input: usize, hint: String) {
+        self.dictation = if self.dictation.take().is_some_and(|d| d.0 == input) { None } else { Some((input, crate::voice::Dictation::start(hint))) };
     }
 
     fn strip(&mut self, ui: &mut Ui, p: &mut Panel, row: Rect, chips: &[(usize, usize, usize)], here: &str) {

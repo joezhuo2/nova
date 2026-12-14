@@ -12,6 +12,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      GGML_NATIVE: "OFF"
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
     defaults:
       run:
         shell: bash
