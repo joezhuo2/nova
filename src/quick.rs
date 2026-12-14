@@ -74,7 +74,10 @@ fn build(ui: &mut Ui, input: usize, config: &Config) -> Option<Option<String>> {
     ui.describe("quick-prompt", Role::MultilineTextInput, hint, field);
     ui.access[node].value = Some(text);
     ui.input_field(input, field, size);
-    let (target, settings) = new_agent(config);
+    let (target, mut settings) = new_agent(config);
+    if let Some(r) = crate::workflows::routed(config, crate::workflows::Act::NewChat, &ui.inputs[input].text()) {
+        settings = format!("{} rule · {}", r.name, new_agent(&crate::workflows::apply(config.clone(), Some(r))).1);
+    }
     let row = Rect::new(pad, field.y + field.h + ui.px(8.0), field.w, (small * LINE).round());
     let shown = ui.fit(&format!("{target} · {settings}"), small, Font::Text, row.w);
     ui.text_in(&shown, row, small, DIM, Font::Text, Some(row));

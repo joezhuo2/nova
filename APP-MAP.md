@@ -85,7 +85,7 @@ Frame order: `main.rs` `fn frame` runs `scene.update`, `ui.begin`, `shell.build`
 | Picker menu (folder, model, effort, mode) | Dropdown opening above the segment | `ui/bar.rs` | `Shell::build` (the `self.pick.take()` block), `struct Picker` |
 | Bolt button (left of the gear) and menu | Fast mode and persistent mode (Codex) toggles for new agents | `ui/bar.rs` | `fn bar` (`self.speed`), `PERSISTENT` in `agents/acp.rs` |
 | Gear button | Opens Settings card | `ui/bar.rs` | `fn bar`, `fn toggle_settings` |
-| More button (hamburger, count badge while tasks run; the menu repeats the count on its Background tasks row) and menu | Three groups split by rules (`RULE` in `ui/mod.rs`): Claude Code settings, connectors, skills, memory, setup / tasks, schedules, cloud, dispatch, projects, import previous sessions, history / release notes, updates, feedback | `ui/bar.rs` | `fn bar` (the `self.more` menu items) |
+| More button (hamburger, count badge while tasks run; the menu repeats the count on its Background tasks row) and menu | Three groups split by rules (`RULE` in `ui/mod.rs`): Claude Code settings, connectors, skills, memory, setup / tasks, schedules, cloud, dispatch, projects, workflows, import previous sessions, history / release notes, updates, feedback | `ui/bar.rs` | `fn bar` (the `self.more` menu items) |
 | Import previous sessions card (opens from the More menu) | Older Claude, Codex and Kiro sessions and the other providers' chats Nova kept, newest first; a click opens one, the icon button at the top right imports all a few per frame | `ui/import_card.rs`, `agents/import.rs`, `agents/watch.rs`, `main.rs` | `Shell::imports_card`, `fn toggle_imports`, `fn import_chunk`; `import::find`, `import::load`; `Watcher::want_at`; `Action::ImportSome` |
 | Needs you pill (bell and count, right of More; hidden at 0 or when no room) | Agents waiting on a permission, question or plan; hover lists them, click or Alt+U cycles | `ui/bar.rs` | `fn needing`, `fn next_needing`, `fn bar` |
 | Update and sign-in buttons | Extra icons at the bar's right end | `ui/bar.rs` | `fn bar` |
@@ -98,7 +98,7 @@ Frame order: `main.rs` `fn frame` runs `scene.update`, `ui.begin`, `shell.build`
 
 ## 4. Chat card and the other cards (`Shell::panel`)
 
-One `Panel` per open card; `fn panel` draws the shell (header, body, input) and calls a body function per kind. Which body is picked by the flags `settings`, `tasks`, `schedules`, `claude`, `connectors`, `setup`, `remotes`, `memory`, `skills`, `history`, `doctor`, `notes`, `projects` on `struct Panel` (`fn card` tells whether one is set).
+One `Panel` per open card; `fn panel` draws the shell (header, body, input) and calls a body function per kind. Which body is picked by the flags `settings`, `tasks`, `schedules`, `claude`, `connectors`, `setup`, `remotes`, `memory`, `skills`, `history`, `doctor`, `notes`, `projects`, `workflows` on `struct Panel` (`fn card` tells whether one is set).
 
 ### 4a. Chat card (aimed at one agent)
 
@@ -141,6 +141,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Permission row (Allow, Deny, Always) | Under the body in a chat | `ui/inspect.rs` | `fn permission` |
 | Message box | Text input with caret, selection, vim keys | `ui/input.rs` | `fn input_field`, `fn field`, `struct TextInput` |
 | Folded paste and draft chips | `[pasted N lines]` chips | `ui/draft.rs` | `fn chips`, `fn fold`, `fn unfold` |
+| Workflow rule chip (new-agent prompt header, left of effort and mode) | The rule that would pick the model, "Design: Opus 5.5"; click or Alt+W uses the bar's model for this prompt | `ui/workflows_card.rs`, `ui/bar.rs` | `Shell::rule_chip`, called from `fn panel` (the new-agent header) |
 | Strip above the box | Queued note, editing-outside note, chips | `ui/bar.rs` | `fn strip` |
 | Slash and `@` completion menu | Command list, file and subagent picks | `ui/bar.rs` | `fn panel` (the `self.complete` menu), `fn matches`, `fn find_files` |
 | Dictation and voice chat | Mic button with the listening orb; the message box shows what voice chat is doing (listening, waiting, reading aloud) | `ui/bar.rs`, `voice.rs` | `fn dictate`, `fn talk`, `enum Talk`; `voice::Dictation`, `voice::Speech` |
@@ -188,6 +189,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Memory | Memory files list and editor | `ui/memory_card.rs` | `Shell::memory_card`, `fn toggle_memory` |
 | Skills and plugins | Skills, plugins, hooks, marketplaces | `ui/skills_card.rs` | `Shell::skills_card`, `fn toggle_skills`, `fn plugin_job` |
 | Projects | Project list with defaults and chats | `ui/projects_card.rs` | `Shell::projects_card`, `fn toggle_projects` |
+| Workflows | Rules that pick the provider and model per Nova action, prefix or keywords: list with Up, Down, Remove (Undo), New rule, Start from examples; a rule's edit view; skipped rules in amber | `ui/workflows_card.rs`, `workflows.rs`, `main.rs` | `Shell::workflows_card`, `fn toggle_workflows`; `routed`, `skipped`; `fn work`, `fn launch_ruled` |
 | Usage history | Claude and Codex tokens per model in strand colours, bars grow in on a range switch; projects (temp folders left out), range switch | `ui/history.rs` | `Card::draw` (file's `fn draw`), `fn insights` in `bar.rs` |
 | Doctor | Environment checks | `ui/help_card.rs`, `doctor.rs` | `Shell::doctor_card`, `fn open_doctor` |
 | Release notes | Nova and Claude Code changes, back to top button bottom right once scrolled | `ui/help_card.rs`, `notes.rs` | `Shell::notes_card`, `fn toggle_notes`, `BackToTop` in `ui/sessions.rs` |

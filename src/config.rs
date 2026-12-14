@@ -7,7 +7,7 @@ use toml::{Table, Value};
 const RECENT_MAX: usize = 8;
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 47] = [
+pub const HOTKEYS: [(&str, &str, &str); 48] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -39,6 +39,7 @@ pub const HOTKEYS: [(&str, &str, &str); 47] = [
     ("effort", "Next effort", "Alt+E"),
     ("mode", "Next permission mode", "Alt+P"),
     ("folder", "Next recent folder", "Alt+F"),
+    ("workflow", "Use the bar's model, not the workflow rule", "Alt+W"),
     ("settings", "Settings", "Ctrl+,"),
     ("palette", "Command palette", "Ctrl+K"),
     ("sessions", "Session list", "Ctrl+B"),
@@ -151,6 +152,7 @@ pub struct Config {
     pub starred: Vec<String>,
     pub archived: Vec<String>,
     pub group_sessions: bool,
+    pub workflows: Vec<crate::workflows::Rule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -231,6 +233,7 @@ impl Default for Config {
             starred: Vec::new(),
             archived: Vec::new(),
             group_sessions: false,
+            workflows: Vec::new(),
         }
     }
 }
@@ -342,6 +345,7 @@ fn parse(text: &str) -> Config {
     c.usage_letters = flag("usage_letters", true);
     c.usage_alerts = flag("usage_alerts", true);
     c.rings_shown = text_of("rings_shown").filter(|p| crate::agents::acp::PROVIDERS.iter().any(|x| x.id == p)).unwrap_or_default();
+    c.workflows = crate::workflows::parse(t.get("workflows"));
     c
 }
 
@@ -476,6 +480,9 @@ pub fn render(c: &Config) -> String {
     t.insert("usage_numbers".into(), Value::Boolean(c.usage_numbers));
     t.insert("usage_letters".into(), Value::Boolean(c.usage_letters));
     t.insert("usage_alerts".into(), Value::Boolean(c.usage_alerts));
+    if !c.workflows.is_empty() {
+        t.insert("workflows".into(), crate::workflows::render(&c.workflows));
+    }
     t.to_string()
 }
 

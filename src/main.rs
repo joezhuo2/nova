@@ -27,6 +27,7 @@ mod usage;
 mod doctor;
 mod notes;
 mod voice;
+mod workflows;
 
 use agents::driver::{Driver, Launch};
 use agents::watch::Watcher;
@@ -778,7 +779,7 @@ impl State {
         let s = &mut self.shell;
         for d in s.pilot.tick(&live, &mut s.repos, &s.config) {
             match d {
-                pr::Do::Send(id, text) if self.drivers.iter().any(|d| d.id == id) => self.send(&id, &text),
+                pr::Do::Send(id, text, act) if self.drivers.iter().any(|d| d.id == id) => self.work(&id, &text, act),
                 pr::Do::Send(..) => {}
                 pr::Do::Say(id, text) => self.store.apply(&id, AgentEvent::Text(Message { user: false, text, thinking: false, id: None, ..Default::default() })),
                 pr::Do::Notice(ok, text) => (self.shell.notice_ok, self.shell.notice) = (ok, Some(text)),
@@ -1347,7 +1348,36 @@ impl State {
     }
 
     fn launch(&mut self, prompt: &str) {
-        self.launch_as(self.shell.config.clone(), prompt, true);
+        let skip = std::mem::take(&mut self.shell.unrouted);
+        let rule = workflows::routed(&self.shell.config, workflows::Act::NewChat, prompt).filter(|_| !skip).cloned();
+        self.launch_ruled(self.shell.config.clone(), prompt, rule);
+    }
+
+    fn launch_ruled(&mut self, c: Config, prompt: &str, rule: Option<workflows::Rule>) -> Option<String> {
+        let id = self.launch_as(workflows::apply(c, rule.as_ref()), prompt, true)?;
+        if let Some(r) = &rule {
+            self.store.apply(&id, AgentEvent::Text(Message { user: false, text: workflows::note(r), ..Default::default() }));
+        }
+        Some(id)
+    }
+
+    /// Runs one of Nova's actions in the chat, or in a new chat in its folder when a workflow rule picks another model.
+    fn work(&mut self, id: &str, text: &str, act: workflows::Act) {
+        let Some(a) = self.store.get(id).cloned() else { return };
+        let Some(r) = workflows::routed(&self.shell.config, act, text).filter(|r| r.model != a.model.trim_end_matches("[1m]")).cloned() else { return self.send(id, text) };
+        let c = &self.shell.config;
+        let config = Config { folder: Some(a.folder.clone()), effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: if a.mode.is_empty() { c.mode.clone() } else { a.mode.clone() }, ..c.clone() };
+        let prompt = workflows::prompt_for(&r.model, text);
+        let new = match self.demo {
+            true => Some(self.pretend(workflows::apply(config, Some(&r)), &prompt)),
+            false => self.launch_ruled(config, &prompt, Some(r.clone())),
+        };
+        let Some(new) = new else { return };
+        let title = format!("{}: {}", workflows::act_name(act), a.title);
+        self.store.apply(&new, AgentEvent::Title(title.chars().take(60).collect()));
+        let said = format!("**{}** runs in a new chat on {} (workflow rule **{}**): {title}", workflows::act_name(act), ui::bar::model_label(&r.model), r.name);
+        self.store.apply(id, AgentEvent::Text(Message { user: false, text: said, ..Default::default() }));
+        self.scene.sync(&self.store);
     }
 
     /// Starts every schedule that is due as a new agent with the settings it was made with; `fire` false only moves them on.
@@ -1361,7 +1391,8 @@ impl State {
         let fire = fire && self.schedules;
         for s in due.into_iter().filter(|_| fire) {
             let c = Config { folder: s.folder, model: s.model, effort: s.effort, mode: s.mode, ..self.shell.config.clone() };
-            self.launch_as(c, &s.prompt, true);
+            let rule = workflows::routed(&c, workflows::Act::Scheduled, &s.prompt).cloned();
+            self.launch_ruled(c, &s.prompt, rule);
         }
     }
 
@@ -1467,7 +1498,8 @@ impl State {
         }
         let text = calls::prompt(args["prompt"].as_str().unwrap_or_default())?;
         let given = |k: &str| args[k].as_str().map(str::trim).filter(|s| !s.is_empty());
-        let c = self.shell.config.clone();
+        let rule = workflows::routed(&self.shell.config, workflows::Act::NewChat, &text).filter(|_| given("model").is_none()).cloned();
+        let c = workflows::apply(self.shell.config.clone(), rule.as_ref());
         let model = match given("model") {
             Some(m) => calls::pick(m, &c.model_choices()).ok_or_else(|| format!("{m} is not a model you can use: pick one from list_targets"))?.1.clone(),
             None => c.model.clone(),
@@ -1495,14 +1527,15 @@ impl State {
         self.store.apply(&id, AgentEvent::Title(title.chars().take(60).collect()));
         self.called.insert(id.clone(), caller.into());
         self.scene.sync(&self.store);
-        Ok(format!("Started chat {id} on {model} in {} with permission mode {mode}. Use read_reply to get its answer.", folder.display()))
+        let ruled = rule.map_or(String::new(), |r| format!(" (picked by the workflow rule {})", r.name));
+        Ok(format!("Started chat {id} on {model}{ruled} in {} with permission mode {mode}. Use read_reply to get its answer.", folder.display()))
     }
 
     fn pretend(&mut self, c: Config, prompt: &str) -> String {
-        let id = format!("demo-call-{}", self.called.len() + 1);
+        let id = (self.called.len() + 1..).map(|n| format!("demo-call-{n}")).find(|id| self.store.get(id).is_none()).unwrap_or_default();
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: c.folder.unwrap_or_default(), model: c.model, mode: c.mode });
         self.said(&id, prompt, None);
-        let text = "The demo starts nothing, so this called chat is pretend.".to_string();
+        let text = "The demo starts nothing, so this chat is pretend.".to_string();
         self.store.apply(&id, AgentEvent::Text(Message { user: false, text, ..Default::default() }));
         self.store.apply(&id, AgentEvent::Status(Status::Waiting));
         id
@@ -1866,6 +1899,7 @@ impl State {
         match action {
             Some(Action::Launch(prompt)) => self.launch(&prompt),
             Some(Action::Send(id, text)) => self.send(&id, &text),
+            Some(Action::Work(id, text, act)) => self.work(&id, &text, act),
             Some(Action::Answer(id, allow, input)) => self.answer(&id, allow, input),
             Some(Action::Change(id, what, value)) => self.change(&id, what, &value),
             Some(Action::Tray(e)) => _ = self.tray_event(e),

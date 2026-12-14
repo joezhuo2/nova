@@ -35,6 +35,8 @@ mod import_card;
 mod projects;
 #[path = "context_tab.rs"]
 mod context_tab;
+#[path = "workflows_card.rs"]
+mod workflows_card;
 
 type Choices = [(&'static str, &'static str)];
 const CLAUDE_MODELS: &Choices = &crate::config::CLAUDE_MODELS;
@@ -408,6 +410,7 @@ fn mode_id(mode: &str) -> &str {
 pub enum Action {
     Launch(String),
     Send(String, String),
+    Work(String, String, crate::workflows::Act),
     Answer(String, bool, Option<Value>),
     Change(String, Pick, String),
     Tray(TrayEvent),
@@ -467,6 +470,8 @@ pub struct Shell {
     pub notice_ok: bool,
     pub resume_offer: Option<String>,
     pub handoff: Option<String>,
+    pub unrouted: bool,
+    skip_rule: Option<String>,
     pub dictation: Option<(usize, crate::voice::Dictation)>,
     talk: Option<Talk>,
     notice_at: (String, f32),
@@ -593,6 +598,7 @@ enum Undo {
     Connector(String, String, Value, Option<PathBuf>),
     Turn(String),
     Project(usize, crate::config::Project),
+    Workflow(usize, crate::workflows::Rule),
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -726,6 +732,8 @@ struct Panel {
     other: Option<usize>,
     reveal: bool,
     imports: bool,
+    workflows: bool,
+    rule: Option<usize>,
 }
 
 struct Zoom {
@@ -738,11 +746,11 @@ struct Zoom {
 
 impl Panel {
     fn card(&self) -> bool {
-        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills || self.history || self.doctor || self.notes || self.projects || self.imports
+        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills || self.history || self.doctor || self.notes || self.projects || self.imports || self.workflows
     }
 
     fn sized(&self) -> bool {
-        self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.skills || self.history || self.notes || self.imports
+        self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.skills || self.history || self.notes || self.imports || self.workflows
     }
 }
 
@@ -1412,6 +1420,8 @@ impl Shell {
             notice_ok: false,
             resume_offer: None,
             handoff: None,
+            unrouted: false,
+            skip_rule: None,
             dictation: None,
             talk: None,
             notice_at: (String::new(), 0.0),
@@ -1649,7 +1659,7 @@ impl Shell {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown, self.accounts.0) = (Menu::default(), Vec::new(), true);
-        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder) || (new.doctor && p.doctor) || (new.notes && p.notes) || (new.projects && p.projects) || (new.imports && p.imports);
+        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder) || (new.doctor && p.doctor) || (new.notes && p.notes) || (new.projects && p.projects) || (new.imports && p.imports) || (new.workflows && p.workflows);
         match self.panels.iter().position(same) {
             Some(i) => {
                 let top = self.panels.remove(i);
@@ -2136,6 +2146,10 @@ impl Shell {
             Undo::Project(i, p) => {
                 c.projects.insert(i.min(c.projects.len()), p);
                 "Put back the project".into()
+            }
+            Undo::Workflow(i, r) => {
+                c.workflows.insert(i.min(c.workflows.len()), r);
+                "Put back the rule".into()
             }
         };
         self.config.save();
@@ -3144,7 +3158,11 @@ impl Shell {
         if ui.time - self.signed.0 > RECHECK_SECS * 4.0 && self.repos.demo.is_none() && !cfg!(test) {
             let (out, installed, home) = (self.signed.1.clone(), self.clis.1, std::env::home_dir());
             self.signed.0 = ui.time;
-            std::thread::spawn(move || *out.lock().unwrap() = std::array::from_fn(|k| installed[k] && home.as_deref().is_some_and(|h| crate::agents::acp::signed_in(&PROVIDERS[k], h))));
+            std::thread::spawn(move || {
+                let signed: [bool; PROVIDERS.len()] = std::array::from_fn(|k| installed[k] && home.as_deref().is_some_and(|h| crate::agents::acp::signed_in(&PROVIDERS[k], h)));
+                crate::workflows::signed(PROVIDERS.iter().zip(signed).filter(|p| !p.1).map(|p| p.0.id).collect());
+                *out.lock().unwrap() = signed;
+            });
         }
         if !self.versions.0 && self.repos.demo.is_none() && !cfg!(test) {
             self.versions.0 = true;
@@ -4354,7 +4372,7 @@ impl Shell {
                 self.git_menu = Some((id.clone(), anchor, Menu { right: true, ..Menu::default() }));
                 ui.input.pressed = false;
             }
-            "ci" => action = Some(Action::Send(id.clone(), FIX_CI.into())),
+            "ci" => action = Some(Action::Work(id.clone(), FIX_CI.into(), crate::workflows::Act::FixCi)),
             "teleport" => action = Some(Action::Teleport(id.clone())),
             "handoff" => action = self.hand_off(a),
             "open" => ui.link = a.cloud.clone(),
@@ -4413,8 +4431,8 @@ impl Shell {
                 }
                 None => notice(self, false, "This chat's branch has no open pull request".into()),
             },
-            "review" => return Some(Action::Send(a.id.clone(), "/review".into())),
-            _ => return Some(Action::Send(a.id.clone(), "/security-review".into())),
+            "review" => return Some(Action::Work(a.id.clone(), "/review".into(), crate::workflows::Act::Review)),
+            _ => return Some(Action::Work(a.id.clone(), "/security-review".into(), crate::workflows::Act::Security)),
         }
         None
     }
@@ -4435,7 +4453,7 @@ impl Shell {
             None => {}
             Some(pr) => {
                 if pr.ci == Some(Ci::Failing) {
-                    items.push(("Fix failing CI\tHave the agent read the failing checks and push a fix".into(), send(FIX_CI.into())));
+                    items.push(("Fix failing CI\tHave the agent read the failing checks and push a fix".into(), Some(Action::Work(id.clone(), FIX_CI.into(), crate::workflows::Act::FixCi))));
                 }
                 items.push((format!("Open PR #{}\t{}", pr.number, pr.url), None));
                 let merge = format!("Merge pull request #{0} with `gh pr merge {0} --squash --delete-branch`, then switch to {1} and pull.", pr.number, r.main_branch);
@@ -4769,6 +4787,7 @@ impl Shell {
             (format!("{CLOUD} Cloud session\tSend a prompt to a new session on claude.ai/code that runs in Anthropic's cloud; teleport it here later · {}", self.config.key("cloud")), "cloud"),
             (format!("{PHONE} Dispatch from phone: {}\t{dispatch} · {}", d.state(), self.config.key("dispatch")), "dispatch"),
             (format!("{} Projects\tFolders with their own instructions, pinned files, memory, defaults and past chats", projects::PROJECTS), "projects"),
+            (format!("{BRANCH} Workflows\tRules that pick the provider and model for review, design, security and other work · {}", workflows_card::count(&self.config)), "workflows"),
             (format!("{EXPORT} Import previous sessions\tPick older sessions of every provider you have on to bring back into Nova, to read or continue them"), "import"),
             (format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"), "history"),
             (super::RULE.to_string(), ""),
@@ -4792,10 +4811,11 @@ impl Shell {
             (8, _) => self.cloud_prompt(ui),
             (9, _) => self.toggle_dispatch(),
             (10, _) => self.toggle_projects(ui),
-            (11, _) => self.importing.2 = true,
-            (12, _) => self.toggle_history(ui),
-            (14, _) => self.toggle_notes(ui),
-            (15, _) => return Some(Action::Tray(TrayEvent::Update)),
+            (11, _) => self.toggle_workflows(ui),
+            (12, _) => self.importing.2 = true,
+            (13, _) => self.toggle_history(ui),
+            (15, _) => self.toggle_notes(ui),
+            (16, _) => return Some(Action::Tray(TrayEvent::Update)),
             _ => self.feedback(ui, ""),
         }
         None
@@ -5946,7 +5966,7 @@ impl Shell {
                 ui.hint(at, &line);
                 ui.describe("statusline", Role::Label, line.clone(), at);
             }
-        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.skills || p.history || p.doctor || p.notes || p.projects || p.imports {
+        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.skills || p.history || p.doctor || p.notes || p.projects || p.imports || p.workflows {
             let (icon, name, body, key) = match (p.tasks, p.schedules, p.setup) {
                 _ if p.remotes => (FOLDER_ICON, "Remotes", "remotes", "remotes-title"),
                 _ if p.projects => (projects::PROJECTS, "Projects", "projects", "projects-title"),
@@ -5954,6 +5974,7 @@ impl Shell {
                 _ if p.doctor => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
                 _ if p.notes => (help::NOTES, "Release notes", "release notes", "notes-title"),
                 _ if p.imports => (EXPORT, "Import previous sessions", "import previous sessions", "imports-title"),
+                _ if p.workflows => (BRANCH, "Workflows", "workflows", "workflows-title"),
                 (true, ..) => (ACTIVITY, "Background tasks", "tasks", "tasks-title"),
                 (_, true, _) => (CLOCK, "Scheduled prompts", "scheduled prompts", "schedules-title"),
                 (.., true) => (EXPORT, "Setup", "setup", "setup-title"),
@@ -6000,6 +6021,8 @@ impl Shell {
                 self.notes_card(ui, p, area, focused);
             } else if history > 1.0 && p.imports {
                 action = self.imports_card(ui, v.store, p, area, focused).or(action);
+            } else if history > 1.0 && p.workflows {
+                self.workflows_card(ui, p, area, focused);
             } else if history > 1.0 {
                 self.schedules_card(ui, p, area);
             }
@@ -6046,9 +6069,10 @@ impl Shell {
             return action;
         } else {
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
-            let (target, settings) = new_agent(&self.config);
+            let (target, mut settings) = new_agent(&self.config);
+            let left = self.rule_chip(ui, p, row, focused, &mut settings);
             let sw = ui.measure(&settings, small, Font::Text);
-            let title = Rect { w: inner_w - sw - ui.px(12.0), ..row };
+            let title = Rect { w: inner_w - sw - ui.px(12.0) - left, ..row };
             ui.text_in(&target, title, ui.px(14.0), TEXT, Font::Title, Some(title));
             ui.text_in(&settings, Rect { x: x + inner_w - sw, ..row }, small, DIM, Font::Text, None);
             ui.describe("target", Role::Label, format!("{target}, {settings}"), row);
@@ -6310,6 +6334,7 @@ impl Shell {
                         }
                         None => {
                             (p.closing, self.open) = (true, false);
+                            self.unrouted = self.skip_rule.take().is_some_and(|s| crate::workflows::routed(&self.config, crate::workflows::Act::NewChat, &prompt).is_some_and(|r| r.name == s));
                             action = Some(Action::Launch(prompt));
                         }
                     }
@@ -9094,7 +9119,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:11:Import previous sessions");
+        click(&mut ui, &mut shell, "menu:12:Import previous sessions");
         let said = |ui: &Ui| ui.access.iter().find(|a| a.key == "import-count").map(|a| a.label.clone()).unwrap_or_default();
         for _ in 0..200 {
             if said(&ui) == "No older sessions to import" {
@@ -9631,7 +9656,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:14:Release notes");
+        click(&mut ui, &mut shell, "menu:15:Release notes");
         settle(&mut ui, &mut shell);
         assert!(shell.top().notes);
         assert!(ui.access.iter().any(|a| a.key == "notes-section:0:0" && a.label.starts_with(env!("CARGO_PKG_VERSION")) && a.label.ends_with("· running")), "Nova's newest entry comes first and is marked");
@@ -9644,15 +9669,15 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key == "notes-offline") && ui.access.iter().any(|a| a.key == "notes-retry"));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(!ui.access.iter().any(|a| a.key == "menu:16:Send feedback"), "the menu shows eight rows and scrolls to the last");
+        assert!(!ui.access.iter().any(|a| a.key == "menu:17:Send feedback"), "the menu shows eight rows and scrolls to the last");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        assert!(matches!(click(&mut ui, &mut shell, "menu:15:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
+        assert!(matches!(click(&mut ui, &mut shell, "menu:16:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:16:Send feedback");
+        click(&mut ui, &mut shell, "menu:17:Send feedback");
         assert_eq!(shell.notice.as_deref(), Some("The demo opens no browser"));
         shell.feedback(&mut ui, "Paste & crash");
         let url = ui.link.take().unwrap_or_default();
@@ -9910,6 +9935,8 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
+        (0..9).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)])));
+        settle(&mut ui, &mut shell);
         let label = ui.access.iter().find(|a| a.key == "menu:9:Dispatch from phone: off").map(|a| a.label.clone()).unwrap_or_default();
         assert!(label.contains("Start new agents in api") && label.ends_with("Alt+D"), "{label}");
         click(&mut ui, &mut shell, "menu:9:Dispatch from phone: off");
@@ -9917,6 +9944,8 @@ mod tests {
         assert_eq!(shell.config.dispatch.as_deref(), Some(api.as_path()));
         assert!(shell.notice.as_deref().is_some_and(|n| n.contains("pretend")), "{:?}", shell.notice);
         click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        (0..9).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)])));
         settle(&mut ui, &mut shell);
         let label = ui.access.iter().find(|a| a.key == "menu:9:Dispatch from phone: on").map(|a| a.label.clone()).unwrap_or_default();
         assert!(label.contains("env_01DEMO run in api"), "{label}");
@@ -9990,8 +10019,8 @@ mod tests {
         press(&mut ui, &mut shell, "card-more");
         scroll(&mut ui, &mut shell);
         assert!(ui.access.iter().any(|a| a.key.contains("Auto-fix CI: stopped after 3 tries")), "the card marks a stopped auto-fix");
-        assert!(matches!(press(&mut ui, &mut shell, "Security review"), Some(Action::Send(id, text)) if id == "a" && text == "/security-review"));
-        assert!(matches!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+R".into())], &store, true), Some(Action::Send(_, text)) if text == "/review"));
+        assert!(matches!(press(&mut ui, &mut shell, "Security review"), Some(Action::Work(id, text, _)) if id == "a" && text == "/security-review"));
+        assert!(matches!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+R".into())], &store, true), Some(Action::Work(_, text, _)) if text == "/review"));
         shell.pilot.demo = true;
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+C".into())], &store, true);
         assert_eq!(shell.notice.as_deref(), Some("The demo sends nothing"), "the demo reads no comments");
@@ -10580,7 +10609,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:12:Usage history");
+        click(&mut ui, &mut shell, "menu:13:Usage history");
         assert!(shell.top().history && shell.prompt_open());
         settle(&mut ui, &mut shell);
         let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();

@@ -1,5 +1,6 @@
 use crate::agents::git::{self, Ci, Pr, Repos};
 use crate::config::Config;
+use crate::workflows::Act;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,7 +28,7 @@ pub struct Chat {
     tried: Option<String>,
     merged: Option<u64>,
     asked: Option<Instant>,
-    outbox: Vec<(String, Vec<String>)>,
+    outbox: Vec<(String, Vec<String>, Act)>,
 }
 
 impl Chat {
@@ -67,7 +68,7 @@ pub enum Fix {
 }
 
 pub enum Do {
-    Send(String, String),
+    Send(String, String, Act),
     Say(String, String),
     Notice(bool, String),
 }
@@ -149,7 +150,7 @@ impl Pilot {
             match d {
                 Done::Fix(id, sha, text) => {
                     if let Some(chat) = self.chats.get_mut(&id).filter(|ch| ch.tried.as_deref() == Some(sha.as_str())) {
-                        chat.outbox.push((text, Vec::new()));
+                        chat.outbox.push((text, Vec::new(), Act::FixCi));
                     }
                 }
                 Done::Merged(id, folder, n, result) => {
@@ -171,9 +172,9 @@ impl Pilot {
                         (true, false) => {}
                         (false, true) => {
                             self.mark(&id, ids);
-                            out.push(Do::Send(id, review_prompt(n, &new)));
+                            out.push(Do::Send(id, review_prompt(n, &new), Act::Comments));
                         }
-                        (false, false) => self.chat(&id, c).outbox.push((review_prompt(n, &new), ids)),
+                        (false, false) => self.chat(&id, c).outbox.push((review_prompt(n, &new), ids, Act::Comments)),
                     }
                 }
                 Done::Comments(_, n, Err(e), true) => out.push(Do::Notice(false, format!("Could not read the review comments on #{n}: {e}"))),
@@ -206,9 +207,9 @@ impl Pilot {
                 self.fetch(id, folder, n, false);
             }
             let chat = self.chat(id, c);
-            if let Some((text, ids)) = chat.outbox.pop_if(|_| *idle) {
+            if let Some((text, ids, act)) = chat.outbox.pop_if(|_| *idle) {
                 self.mark(id, ids);
-                out.push(Do::Send(id.clone(), text));
+                out.push(Do::Send(id.clone(), text, act));
             }
         }
         out
