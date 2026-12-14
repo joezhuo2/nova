@@ -115,7 +115,6 @@ fn pattern(text: &str) -> Result<Pattern<'_>, String> {
     }
 }
 
-/// Whether `text` is a rule Nova can use with this verdict, and why not.
 pub fn check(text: &str, verdict: Verdict) -> Result<(), String> {
     if let (Pattern::Mcp(name), Verdict::Allow) = (pattern(text)?, verdict) {
         if name[5..].split("__").next().is_none_or(|server| server.is_empty() || server.contains('*')) {
@@ -133,7 +132,6 @@ enum Item {
     Mcp(String),
 }
 
-/// A permission request in Nova's own words; `clean` is false when part of it cannot be read, so no allow rule may answer it.
 #[derive(Debug)]
 pub struct Request {
     items: Vec<Item>,
@@ -256,7 +254,6 @@ fn shell(command: &str) -> Option<Request> {
     (!parts.is_empty()).then(|| Request { items: parts.into_iter().map(Item::Shell).collect(), clean })
 }
 
-/// Splits a shell command into the commands it runs, the way bash would when `escapes`, or as PowerShell does without them.
 fn scan(command: &str, escapes: bool) -> (Vec<String>, bool) {
     let chars: Vec<char> = command.chars().collect();
     let (mut parts, mut clean, mut at) = (Vec::new(), true, 0);
@@ -438,7 +435,6 @@ fn redirect(c: &[char], i: &mut usize, op: char, cur: &mut String, clean: &mut b
     cur.push_str(&target);
 }
 
-/// Codex asks with the whole command line, `bash -lc '…'` or `powershell -Command '…'`; rules match the script inside.
 pub fn unwrap_shell(command: &str) -> String {
     let inner = || {
         let rest = command.trim();
@@ -521,7 +517,6 @@ fn shell_match(spec: &str, command: &str, loose: bool) -> bool {
     spec.strip_suffix(" *").is_some_and(|head| !head.contains('*') && command == head) || glob(&spec, &command, false)
 }
 
-/// The command as written, and again after each leading variable or wrapper such as `timeout 30` or `sudo`, for deny and ask rules.
 fn bares(command: &str) -> Vec<String> {
     let words: Vec<&str> = command.split_whitespace().collect();
     let mut out = vec![command.to_string()];
@@ -574,7 +569,6 @@ fn anchor(spec: &str, folder: &Path, loose: bool) -> Option<Vec<Seg>> {
     Some(segs)
 }
 
-/// A pattern that matches a folder also matches everything under it.
 fn segs_match(p: &[Seg], s: &[&str]) -> bool {
     match p.first() {
         None => true,
@@ -626,7 +620,6 @@ fn in_scope(rule: &Rule, folder: &Path) -> bool {
     })
 }
 
-/// Deny wins over ask and ask over allow; an allow answers only a request it fully reads, every part of it allowed.
 pub fn decide<'a>(rules: &'a [Rule], req: &Request, folder: &Path) -> Option<(Verdict, &'a Rule)> {
     let live = |v: Verdict| rules.iter().filter(move |r| r.verdict == v && in_scope(r, folder) && check(&r.pattern, v).is_ok()).filter_map(|r| Some((r, pattern(&r.pattern).ok()?)));
     for v in [Verdict::Deny, Verdict::Ask] {
@@ -646,7 +639,6 @@ pub fn decide<'a>(rules: &'a [Rule], req: &Request, folder: &Path) -> Option<(Ve
     first.map(|r| (Verdict::Allow, r))
 }
 
-/// The rule an Always allow button offers for a provider without suggestions of its own.
 fn suggest(req: &Request, folder: &Path) -> Option<String> {
     let [item] = req.items.as_slice() else { return None };
     if !req.clean {
@@ -690,7 +682,6 @@ pub enum Screen {
     Show(Option<Value>),
 }
 
-/// What Nova does with a `can_use_tool` request before it is shown.
 pub fn screen(rules: &[Rule], asked: &Value, folder: &Path) -> Screen {
     let tool = asked["tool_name"].as_str().unwrap_or_default();
     let acp = asked.get("nova_acp");
@@ -709,7 +700,6 @@ pub fn screen(rules: &[Rule], asked: &Value, folder: &Path) -> Screen {
     }
 }
 
-/// Adds the Nova rules an Always allow answer carries; a session-only rule is not kept.
 pub fn keep(rules: &mut Vec<Rule>, response: &Value, folder: &Path) -> bool {
     let mut added = false;
     for u in response["updatedPermissions"].as_array().into_iter().flatten().filter(|u| u["type"] == "addRules" && u["behavior"] == "allow") {

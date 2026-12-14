@@ -6,7 +6,6 @@ const STATE: &str = "instructions.json";
 const ONLY: &str = "<!-- nova:only";
 const END: &str = "<!-- nova:end -->";
 
-// (cli, its folder under the home folder, the file there, the file at the project root)
 pub const FILES: [(&str, &str, &str, &str); 9] = [
     ("claude", ".claude", "CLAUDE.md", "CLAUDE.md"),
     ("codex", ".codex", "AGENTS.md", "AGENTS.md"),
@@ -120,7 +119,6 @@ pub fn merge(parts: &[(Vec<&str>, String)]) -> String {
     for (g, l) in groups.iter().zip(&lines) {
         let middle = l[head..l.len() - tail].concat();
         if !middle.is_empty() {
-            // a middle with no final line break ends the file, so its end marker goes on its last line
             out += &format!("{ONLY} {} -->{eol}{middle}{END}{eol}", g.0.join(","));
         }
     }

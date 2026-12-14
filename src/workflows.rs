@@ -100,7 +100,6 @@ pub fn render(rules: &[Rule]) -> Value {
     Value::Array(rules.iter().map(row).collect())
 }
 
-/// The providers whose sign-in check found no sign-in, from the last check Nova ran.
 pub fn signed(out: Vec<&'static str>) {
     *SIGNED_OUT.lock().unwrap() = out;
 }
@@ -116,7 +115,6 @@ fn mentions(prompt: &str, words: &str) -> bool {
     words.split(|c: char| c == ',' || c.is_whitespace()).map(str::to_lowercase).filter(|w| !w.is_empty()).any(|w| whole(&w))
 }
 
-/// Why the rule cannot be used now, or None when it can.
 pub fn skipped(c: &Config, r: &Rule) -> Option<String> {
     if r.model.is_empty() {
         return Some("Pick a model".into());
@@ -139,8 +137,6 @@ pub fn skipped(c: &Config, r: &Rule) -> Option<String> {
     p.filter(|p| SIGNED_OUT.lock().unwrap().contains(&p.id)).map(|p| format!("Not signed in to {}", p.name))
 }
 
-/// The rule that picks the model for work started by `act` with `prompt`: the action's own rule, then the first
-/// prefix rule, then the first keyword rule (both only for prompts someone typed), then the New chat rule for new chats.
 pub fn routed<'a>(c: &'a Config, act: Act, prompt: &str) -> Option<&'a Rule> {
     let first = |hit: &dyn Fn(&Trigger) -> bool| c.workflows.iter().filter(|r| hit(&r.trigger)).find(|r| skipped(c, r).is_none());
     let typed = matches!(act, Act::NewChat | Act::Scheduled);
@@ -168,7 +164,6 @@ pub fn note(r: &Rule) -> String {
     format!("The workflow rule **{}** picked {} for this chat. Change it in More > Workflows.", r.name, crate::ui::bar::model_label(&r.model))
 }
 
-/// Claude Code's review commands as plain prompts, for another provider's CLI that lacks them.
 pub fn prompt_for(model: &str, text: &str) -> String {
     match (crate::agents::acp::provider(model), text) {
         (Some(_), "/review") => REVIEW.into(),

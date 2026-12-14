@@ -66,7 +66,6 @@ impl Shell {
         self.focus_on(ui, "", Panel { workflows: true, ..Panel::default() });
     }
 
-    /// The chip in the prompt's header naming the workflow rule that would pick the model; returns the width it took.
     pub(super) fn rule_chip(&mut self, ui: &mut Ui, p: &Panel, row: Rect, focused: bool, settings: &mut String) -> f32 {
         let typed = ui.inputs[p.input].text();
         if typed.trim().is_empty() {

@@ -1389,7 +1389,6 @@ impl State {
         Some(id)
     }
 
-    /// Runs one of Nova's actions in the chat, or in a new chat in its folder when a workflow rule picks another model.
     fn work(&mut self, id: &str, text: &str, act: workflows::Act) {
         let Some(a) = self.store.get(id).cloned() else { return };
         let Some(r) = workflows::routed(&self.shell.config, act, text).filter(|r| r.model != a.model.trim_end_matches("[1m]")).cloned() else { return self.send(id, text) };
