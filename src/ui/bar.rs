@@ -33,6 +33,8 @@ mod help;
 mod import_card;
 #[path = "projects_card.rs"]
 mod projects;
+#[path = "context_tab.rs"]
+mod context_tab;
 
 type Choices = [(&'static str, &'static str)];
 const CLAUDE_MODELS: &Choices = &crate::config::CLAUDE_MODELS;
@@ -165,7 +167,7 @@ const TOGGLES: [(&str, TrayEvent); 14] = [
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
 ];
-const LAUNCH: [(&str, &str); 12] = [
+const LAUNCH: [(&str, &str); 13] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("Fast mode", "New agents start with fast mode on"),
@@ -178,6 +180,7 @@ const LAUNCH: [(&str, &str); 12] = [
     ("Merge method", "How auto-merge merges a pull request"),
     ("Next prompt suggestions", "After each turn Claude Code guesses your next message and it shows dimmed in the empty message box; Tab or Right takes it. Claude Code spends a few tokens on each guess"),
     ("Chats can call other chats", "New chats get tools to start a chat on any account, provider or model, message it and read its reply; a called chat cannot call further. Chats already running keep what they started with"),
+    ("Shared memory for a chat and its subagents", "New chats write their goal, decisions, facts, failed attempts, tests and blockers to .nova/context in their folder, with tools to search them, and share them with their subagents and with chats that carry them on. A chat that starts a subagent gets a Context tab. Applies to new chats"),
 ];
 const NUMBERS: [[&str; 2]; 6] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
@@ -251,7 +254,7 @@ pub(super) const PINNED: &str = "\u{E842}";
 const FOLDER: usize = 10;
 const SECRET: usize = 11;
 const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
-const TAB_KEYS: [&str; 6] = ["messages", "tools", "files", "diff", "terminal", "preview"];
+const TAB_KEYS: [&str; 7] = ["messages", "tools", "files", "diff", "terminal", "preview", "context"];
 const TERMINAL: &str = "\u{E756}";
 const TERMINAL_TAB: usize = 4;
 const PREVIEW_TAB: usize = 5;
@@ -5440,6 +5443,8 @@ impl Shell {
         p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / SLOW).clamp(0.0, 1.0);
         p.tab_pos = p.tab_glide.toward(p.tab as f32, motion);
         let tasks = p.tasks && v.store.agents.iter().any(|a| !a.tasks.is_empty());
+        let task = agent.and_then(|a| v.store.orchestrated(&a.id)).filter(|_| self.config.shared_memory).cloned();
+        let on_task = task.is_some() && p.tab == inspect::CONTEXT_TAB;
         if agent.is_some() && p.tab == 0 && p.scroll.content > 0.0 {
             p.fit_h = p.scroll.content + ui.px(24.0);
         }
@@ -5447,7 +5452,7 @@ impl Shell {
             list
         } else if p.card() && !tasks {
             if p.scroll.content > 0.0 { (p.scroll.content + ui.px(if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.history || p.doctor { 22.0 } else { 32.0 })).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
-        } else if agent.is_some() && p.grow.y == 0.0 && p.fit_h > 0.0 && p.tab != PREVIEW_TAB {
+        } else if agent.is_some() && p.grow.y == 0.0 && p.fit_h > 0.0 && p.tab != PREVIEW_TAB && !on_task {
             p.fit_h.max(least.y).min(list)
         } else {
             list
@@ -5574,9 +5579,10 @@ impl Shell {
             if focused && shortcut(ui, self.config.key("export")) {
                 action = Some(Action::Export(a.id.clone(), a.title.clone()));
             }
-            let names = inspect::tabs(a);
+            let names = inspect::tabs(a, task.is_some());
             p.tab = p.tab.min(names.len() - 1);
-            for (i, hotkey) in TAB_KEYS.iter().take(inspect::TABS.len()).enumerate() {
+            let keyed = inspect::TABS.len() + task.is_some() as usize;
+            for (i, hotkey) in TAB_KEYS.iter().take(keyed).enumerate() {
                 if focused && shortcut(ui, self.config.key(hotkey)) {
                     (p.expanded, p.tab, p.scroll) = (true, i, Scroll::default());
                 }
@@ -5584,7 +5590,7 @@ impl Shell {
             if let Some(step) = focused.then(|| self.tab_step(ui)).flatten() {
                 (p.expanded, p.tab, p.scroll) = (true, cycle(p.tab, step, names.len()), Scroll::default());
             }
-            if let Some(f) = p.file.as_mut().filter(|_| p.tab != 2 || !p.expanded) {
+            if let Some(f) = p.file.as_mut().filter(|_| (p.tab != 2 && !on_task) || !p.expanded) {
                 f.focus = false;
             }
 
@@ -5623,7 +5629,7 @@ impl Shell {
                         (p.tab, p.scroll) = (i, Scroll::default());
                     }
                     let node = ui.access.len();
-                    let said = TAB_KEYS.get(i).map_or(name.to_string(), |k| format!("{name}, {}", self.config.key(k)));
+                    let said = TAB_KEYS.get(i).filter(|_| i < keyed).map_or(name.to_string(), |k| format!("{name}, {}", self.config.key(k)));
                     ui.describe(format!("tab:{i}"), Role::Tab, said, hit);
                     ui.access[node].value = (i == p.tab).then(|| "selected".into());
                     ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, small, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(area));
@@ -5756,7 +5762,9 @@ impl Shell {
                         p.tab = 2;
                         self.show_file(ui, p, &a.folder, Some(path));
                     }
-                } else if p.tab == inspect::TEAM_TAB {
+                } else if let Some(dir) = task.as_deref().filter(|_| on_task) {
+                    self.context_tab(ui, p, dir, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused);
+                } else if p.tab == inspect::TEAM_TAB + task.is_some() as usize {
                     if let Some(id) = inspect::team(ui, a, &v.store.agents, v.now, &mut p.scroll, &mut p.thoughts, view, slide * ui.px(28.0)) {
                         action = Some(Action::Open(id));
                     }
@@ -7137,7 +7145,7 @@ impl Shell {
                     }
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls][k];
+                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -7160,7 +7168,8 @@ impl Shell {
                             7 => c.auto_merge ^= true,
                             8 => c.auto_comments ^= true,
                             10 => c.suggestions ^= true,
-                            _ => c.calls ^= true,
+                            11 => c.calls ^= true,
+                            _ => c.shared_memory ^= true,
                         }
                         c.save();
                     }
@@ -8960,6 +8969,30 @@ mod tests {
     }
 
     #[test]
+    fn the_context_tab_shows_only_for_a_chat_that_started_a_subagent_with_shared_memory_on() {
+        let dir = std::env::temp_dir().join(format!("nova-context-tab-{}", std::process::id()));
+        crate::context::add(&dir, "decisions", "Use SQLite", "high", "claude-opus-5-5", crate::context::now()).unwrap();
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { shared_memory: true, ..Config::default() });
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
+        store.tasks.insert("a".into(), (dir.clone(), false));
+        shell.open_aimed(&mut ui, "a".into());
+        let tabs = |ui: &Ui| ui.access.iter().filter(|a| a.key.starts_with("tab:")).map(|a| a.label.clone()).collect::<Vec<_>>();
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert!(!tabs(&ui).iter().any(|t| t.starts_with("Context")), "no subagent yet: {:?}", tabs(&ui));
+        store.apply("a", AgentEvent::Subagent { id: "s".into(), title: "Look".into(), model: None });
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+7".into())], &store, true);
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert!(tabs(&ui).contains(&"Context, Ctrl+7".to_string()) && shell.top().tab == inspect::CONTEXT_TAB);
+        assert!(ui.access.iter().any(|a| a.label == "Task memory: Decisions"), "the task's files are listed");
+        shell.config.shared_memory = false;
+        (0..5).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert!(!tabs(&ui).iter().any(|t| t.starts_with("Context")), "off hides it");
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_codex_plan_locks_only_the_codex_models_it_lacks() {
         set_plan(None, Some("free".into()));
         let found = ["codex:gpt-6.3-astra", "codex:gpt-6-luna", "claude-fable-5-2", "kiro:auto"].map(locked);
@@ -9680,7 +9713,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:12", "hotkey:folder"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:12", "launch:13"], "rows from New agents then Hotkeys, by label or tip, any case");
         frame(&mut ui, &mut shell, vec![Key::Text("zzz".into())]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!ui.access.iter().any(|a| a.key.starts_with("launch:") || a.key.starts_with("hotkey:")), "nothing matches");
@@ -9728,7 +9761,8 @@ mod tests {
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(click(&mut ui, &mut shell, "launch:10").is_none() && shell.config.suggestions, "next prompt suggestions");
         assert!(!shell.config.calls && click(&mut ui, &mut shell, "launch:11").is_none() && shell.config.calls, "chats can call other chats, off until switched on");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:12"), Some(Action::AddDir)));
+        assert!(!shell.config.shared_memory && click(&mut ui, &mut shell, "launch:12").is_none() && shell.config.shared_memory, "shared memory, off until switched on");
+        assert!(matches!(click(&mut ui, &mut shell, "launch:13"), Some(Action::AddDir)));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+4 opens Accounts with the default first");

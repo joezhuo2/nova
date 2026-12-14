@@ -93,12 +93,13 @@ pub struct FileView {
     pub locked: bool,
     cells: Option<String>,
     scroll: super::Scroll,
+    pub rewrite: Option<fn(&str, &str) -> String>,
 }
 
 impl FileView {
     pub fn open(ui: &mut Ui, input: usize, key: String, path: PathBuf) -> Self {
         let far = crate::remote::local(&path).is_none();
-        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, fresh: true, loading: None, far, saving: None, locked: false, cells: None, scroll: super::Scroll::default() };
+        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, fresh: true, loading: None, far, saving: None, locked: false, cells: None, scroll: super::Scroll::default(), rewrite: None };
         f.load(true);
         f
     }
@@ -153,7 +154,11 @@ impl FileView {
             (self.asking, self.newer) = (true, true);
             return None;
         }
-        let text = ui.inputs[self.input].text();
+        let mut text = ui.inputs[self.input].text();
+        if let (Some(rewrite), Body::Text { text: old, .. }) = (self.rewrite, &self.body) {
+            text = rewrite(old, &text);
+            ui.inputs[self.input].set_file(&text, "md", true);
+        }
         if self.far {
             let (tx, rx) = std::sync::mpsc::channel();
             let (path, known, bytes) = (self.path.clone(), self.stamp, encode(&text, crlf, bom));

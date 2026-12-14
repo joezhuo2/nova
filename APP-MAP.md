@@ -122,7 +122,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Focus mode (Alt+O, Esc or Alt+O again leaves) | The chat fills the window above the bar; the scene fades to black and stops rendering, the session list, tip labels and other cards hide; the card's size and place come back after | `ui/bar.rs`, `main.rs`, `scene/render.rs` | `struct Zoom`, `fn toggle_zoom`, `fn zoom_step`, `fn unzoom`, `fn panel` (`zoom`); `Shell::zoomed` in `fn frame`; `show` in `fn render` |
 | Header row (title, status icon, stop) | Agent name, status, stop button | `ui/bar.rs` | `fn panel` (agent branch), `inspect::icon_button` in `ui/inspect.rs` |
 | Pin and chevron buttons | Top-right of every card | `ui/bar.rs` | `fn header_buttons` |
-| Tab row | Messages, Tool calls, Files, Diff, Terminal, Preview, Team or Workflow | `ui/inspect.rs` | `const TABS`, `fn tabs`; drawn in `fn panel` |
+| Tab row | Messages, Tool calls, Files, Diff, Terminal, Preview, Context (only for a chat whose task has a subagent, with shared memory on), Team or Workflow | `ui/inspect.rs` | `const TABS`, `fn tabs`, `CONTEXT_TAB`; drawn in `fn panel` |
 | Messages and Tool calls lists | Bubbles, tool rows, thinking orb, rewind hover | `ui/inspect.rs` | `fn history` |
 | Message text rendering | Markdown, code, links, file refs | `ui/markdown.rs` | `fn markdown`, `fn lay`, `fn rich`, `fn code` |
 | Code colouring | Syntax tones | `ui/syntax.rs` | `fn spans`, `fn color` |
@@ -135,6 +135,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Terminal tab | Embedded terminal output; the shell comes from Settings > General > Terminal shell | `ui/bar.rs`, `term.rs` | `fn terminal`; `term.rs` holds the pty and `fn shells`, `fn chosen` |
 | Preview tab (Ctrl+6) | Back, reload, address field, open in browser, then a live Edge WebView2 page drawn above Nova's own drawing; it hides while a menu, tooltip or card overlaps it. For an HTML file a Source / Rendered choice sits in the row | `ui/preview_tab.rs`, `preview.rs`, `ui/mod.rs` | `fn tab`; `struct Previews`, `fn place`, `mod win`; `Ui::native`, `Ui::covered` |
 | File cards for documents the agent made | A card per docx, xlsx, pptx, pdf or html file, under the message that made it and in a strip at the top of the Files tab, with Preview, Open and Show in folder | `ui/artifacts.rs`, `artifacts.rs`, `ui/inspect.rs` | `fn card`, `fn choice`; `artifacts::cards`, `artifacts::convert`; drawn from `fn history` and the Files list |
+| Context tab (Ctrl+7) | The task's shared memory files in `.nova/context/<task>` (goal, decisions, facts, failed, tests, blockers) in the Memory card's list and editor; a save stamps changed lines as the user's | `ui/context_tab.rs`, `ui/memory_card.rs`, `context.rs` | `Shell::context_tab`, `Shell::file_list`, `context::by_human`; `Store::orchestrated` in `agents/mod.rs` |
 | Team / Workflow tab | Subagent runs and mail | `ui/inspect.rs` | `fn team` |
 | Question and plan cards | Ask-user questions, plan approval | `ui/ask.rs` | `fn card`, `fn height`, `fn is_card` |
 | Permission row (Allow, Deny, Always) | Under the body in a chat | `ui/inspect.rs` | `fn permission` |

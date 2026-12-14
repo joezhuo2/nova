@@ -12,14 +12,15 @@ use std::path::Path;
 
 pub const TABS: [&str; 6] = ["Messages", "Tool calls", "Files", "Diff", "Terminal", "Preview"];
 pub const TEAM_TAB: usize = TABS.len();
+pub const CONTEXT_TAB: usize = TABS.len();
 
-pub fn tabs(a: &Agent) -> Vec<&'static str> {
+pub fn tabs(a: &Agent, context: bool) -> Vec<&'static str> {
     let team = match (a.runs.is_empty(), a.mail.is_empty()) {
         (true, true) => None,
         (false, true) => Some("Workflow"),
         _ => Some("Team"),
     };
-    TABS.iter().copied().chain(team).collect()
+    TABS.iter().copied().chain(context.then_some("Context")).chain(team).collect()
 }
 const FOLDER_GLYPH: &str = "\u{E8B7}";
 const COMMENT: &str = "\u{E90A}";

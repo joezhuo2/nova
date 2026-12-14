@@ -110,7 +110,6 @@ impl Shell {
     }
 
     pub(super) fn memory_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
-        let demo = self.repos.demo.is_some();
         if ui.time - self.memory_at > RECHECK_SECS {
             self.memory_at = ui.time;
             self.memory_rescan();
@@ -119,6 +118,15 @@ impl Shell {
             let h = memory::lock(&self.memory);
             (h.want.as_ref().and_then(|r| r.project.clone()), h.found.clone())
         };
+        let place = match (&project, p.folder.as_deref().and_then(crate::config::folder_name)) {
+            (Some(_), Some(name)) => format!("Project: {name}, the {} folder", if p.tab == 1 { "open chat's" } else { "bar's" }),
+            _ => "No project: the scratch folder keeps none. Open a chat or pick a folder in the bar".into(),
+        };
+        self.file_list(ui, p, area, focused, &place, groups);
+    }
+
+    pub(super) fn file_list(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool, place: &str, groups: Option<Vec<memory::Group>>) {
+        let demo = self.repos.demo.is_some();
         let mut lines = vec![Line::Place];
         match &groups {
             None => lines.push(Line::Loading),
@@ -193,13 +201,7 @@ impl Shell {
                     ui.describe(key, role, text, shown);
                 };
                 match line {
-                    Line::Place => {
-                        let text = match (&project, p.folder.as_deref().and_then(crate::config::folder_name)) {
-                            (Some(_), Some(name)) => format!("Project: {name}, the {} folder", if p.tab == 1 { "open chat's" } else { "bar's" }),
-                            _ => "No project: the scratch folder keeps none. Open a chat or pick a folder in the bar".into(),
-                        };
-                        said(ui, "memory-place".into(), &text, label, DIM, Font::Text, Role::Label);
-                    }
+                    Line::Place => said(ui, "memory-place".into(), place, label, DIM, Font::Text, Role::Label),
                     Line::Loading => {
                         ui.loading("Looking for memory files…", label, small, DIM, Some(view));
                         ui.describe("memory-loading", Role::Label, "Looking for memory files…", shown);
