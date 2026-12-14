@@ -41,6 +41,8 @@ mod workflows_card;
 mod share_row;
 #[path = "handoff_ui.rs"]
 mod handoff_ui;
+#[path = "rules_card.rs"]
+mod rules_card;
 
 type Choices = [(&'static str, &'static str)];
 const CLAUDE_MODELS: &Choices = &crate::config::CLAUDE_MODELS;
@@ -612,6 +614,7 @@ enum Undo {
     Turn(String),
     Project(usize, crate::config::Project),
     Workflow(usize, crate::workflows::Rule),
+    Rule(usize, crate::rules::Rule),
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -747,6 +750,7 @@ struct Panel {
     imports: bool,
     workflows: bool,
     rule: Option<usize>,
+    rules: bool,
 }
 
 struct Zoom {
@@ -759,11 +763,11 @@ struct Zoom {
 
 impl Panel {
     fn card(&self) -> bool {
-        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills || self.history || self.doctor || self.notes || self.projects || self.imports || self.workflows
+        self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills || self.history || self.doctor || self.notes || self.projects || self.imports || self.workflows || self.rules
     }
 
     fn sized(&self) -> bool {
-        self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.skills || self.history || self.notes || self.imports || self.workflows
+        self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.skills || self.history || self.notes || self.imports || self.workflows || self.rules
     }
 }
 
@@ -1677,7 +1681,7 @@ impl Shell {
         self.dismiss();
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown, self.accounts.0) = (Menu::default(), Vec::new(), true);
-        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder) || (new.doctor && p.doctor) || (new.notes && p.notes) || (new.projects && p.projects) || (new.imports && p.imports) || (new.workflows && p.workflows);
+        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder) || (new.doctor && p.doctor) || (new.notes && p.notes) || (new.projects && p.projects) || (new.imports && p.imports) || (new.workflows && p.workflows) || (new.rules && p.rules);
         match self.panels.iter().position(same) {
             Some(i) => {
                 let top = self.panels.remove(i);
@@ -2167,6 +2171,11 @@ impl Shell {
             }
             Undo::Workflow(i, r) => {
                 c.workflows.insert(i.min(c.workflows.len()), r);
+                "Put back the rule".into()
+            }
+            Undo::Rule(i, r) => {
+                self.rules.insert(i.min(self.rules.len()), r);
+                crate::rules::save(&self.rules);
                 "Put back the rule".into()
             }
         };
@@ -4811,6 +4820,7 @@ impl Shell {
         };
         vec![
             (format!("{CODE} Claude Code settings\tPermissions, environment variables, hooks, plugins and subagents in Claude Code's settings.json"), "claude"),
+            (format!("{SHIELD} Permission rules\tAllow, ask and deny rules that every provider's requests are checked against before they reach you"), "rules"),
             (format!("{PLUG} Connectors\tMCP servers and claude.ai connectors: add them, sign in and choose their tools"), "connectors"),
             (format!("{} Skills and plugins\tSkills, plugins, marketplaces and hooks: create, install, update and remove them", skills::PUZZLE), "skills"),
             (format!("{} Memory\tThe CLAUDE.md files and auto memory Claude reads at the start of every chat", memory_card::NOTES), "memory"),
@@ -4833,24 +4843,27 @@ impl Shell {
 
     fn more_run(&mut self, ui: &mut Ui, picked: usize, target: Option<&Agent>) -> Option<Action> {
         let folder = target.map(|a| a.folder.clone()).or(self.config.folder.clone());
-        match (picked, self.panels.last_mut().filter(|p| p.claude && self.open)) {
-            (0, Some(p)) => (p.closing, self.open) = (true, false),
-            (0, None) => self.open_claude(ui, folder, false),
-            (1, _) => self.toggle_connectors(ui, folder),
-            (2, _) => self.toggle_skills(ui, folder),
-            (3, _) => self.toggle_memory(ui, folder, target.is_some()),
-            (4, _) => self.toggle_setup(ui),
-            (6, _) => self.toggle_tasks(ui),
-            (7, _) => self.toggle_schedules(ui),
-            (8, _) => self.cloud_prompt(ui),
-            (9, _) => self.toggle_dispatch(),
-            (10, _) => self.toggle_projects(ui),
-            (11, _) => self.toggle_workflows(ui),
-            (12, _) => self.importing.2 = true,
-            (13, _) => self.toggle_history(ui),
-            (15, _) => self.toggle_notes(ui),
-            (16, _) => return Some(Action::Tray(TrayEvent::Update)),
-            _ => self.feedback(ui, ""),
+        let id = self.more_items(0).get(picked).map_or("", |m| m.1);
+        match (id, self.panels.last_mut().filter(|p| p.claude && self.open)) {
+            ("claude", Some(p)) => (p.closing, self.open) = (true, false),
+            ("claude", None) => self.open_claude(ui, folder, false),
+            ("rules", _) => self.toggle_rules(ui, folder),
+            ("connectors", _) => self.toggle_connectors(ui, folder),
+            ("skills", _) => self.toggle_skills(ui, folder),
+            ("memory", _) => self.toggle_memory(ui, folder, target.is_some()),
+            ("setup", _) => self.toggle_setup(ui),
+            ("tasks", _) => self.toggle_tasks(ui),
+            ("schedules", _) => self.toggle_schedules(ui),
+            ("cloud", _) => self.cloud_prompt(ui),
+            ("dispatch", _) => self.toggle_dispatch(),
+            ("projects", _) => self.toggle_projects(ui),
+            ("workflows", _) => self.toggle_workflows(ui),
+            ("import", _) => self.importing.2 = true,
+            ("history", _) => self.toggle_history(ui),
+            ("notes", _) => self.toggle_notes(ui),
+            ("update", _) => return Some(Action::Tray(TrayEvent::Update)),
+            ("feedback", _) => self.feedback(ui, ""),
+            _ => {}
         }
         None
     }
@@ -5402,8 +5415,9 @@ impl Shell {
             }
         }
         if let Some(mut menu) = self.more.take() {
-            menu.badge = (tasks > 0).then_some((6, rolled));
-            let items: Vec<String> = self.more_items(tasks).into_iter().map(|i| i.0).collect();
+            let more = self.more_items(tasks);
+            menu.badge = more.iter().position(|m| m.1 == "tasks").filter(|_| tasks > 0).map(|k| (k, rolled));
+            let items: Vec<String> = more.into_iter().map(|i| i.0).collect();
             match ui.menu(&mut menu, at, true, ui.px(160.0), &items) {
                 Some(picked) => {
                     menu.closing = true;
@@ -6005,8 +6019,9 @@ impl Shell {
                 ui.hint(at, &line);
                 ui.describe("statusline", Role::Label, line.clone(), at);
             }
-        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.skills || p.history || p.doctor || p.notes || p.projects || p.imports || p.workflows {
+        } else if p.tasks || p.schedules || p.connectors || p.setup || p.remotes || p.memory || p.skills || p.history || p.doctor || p.notes || p.projects || p.imports || p.workflows || p.rules {
             let (icon, name, body, key) = match (p.tasks, p.schedules, p.setup) {
+                _ if p.rules => (SHIELD, "Permission rules", "permission rules", "rules-title"),
                 _ if p.remotes => (FOLDER_ICON, "Remotes", "remotes", "remotes-title"),
                 _ if p.projects => (projects::PROJECTS, "Projects", "projects", "projects-title"),
                 _ if p.history => (CHART, "Usage history", "usage history", "history-title"),
@@ -6062,6 +6077,8 @@ impl Shell {
                 action = self.imports_card(ui, v.store, p, area, focused).or(action);
             } else if history > 1.0 && p.workflows {
                 self.workflows_card(ui, p, area, focused);
+            } else if history > 1.0 && p.rules {
+                self.rules_card(ui, p, area, focused);
             } else if history > 1.0 {
                 self.schedules_card(ui, p, area);
             }
@@ -9171,7 +9188,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:12:Import previous sessions");
+        click(&mut ui, &mut shell, "menu:13:Import previous sessions");
         let said = |ui: &Ui| ui.access.iter().find(|a| a.key == "import-count").map(|a| a.label.clone()).unwrap_or_default();
         for _ in 0..200 {
             if said(&ui) == "No older sessions to import" {
@@ -9228,14 +9245,14 @@ mod tests {
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
         assert!(ui.access.iter().any(|a| a.key == "menu:0:Claude Code settings"));
-        click(&mut ui, &mut shell, "menu:6:Background tasks");
+        click(&mut ui, &mut shell, "menu:7:Background tasks");
         assert!(shell.top().tasks && shell.prompt_open());
         settle(&mut ui, &mut shell);
         assert!(shell.more.is_none(), "the menu closes after a pick");
         assert!(!ui.access.iter().any(|a| a.key == "schedules"), "the clock moved off the bar too");
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:7:Scheduled prompts");
+        click(&mut ui, &mut shell, "menu:8:Scheduled prompts");
         settle(&mut ui, &mut shell);
         assert!(shell.top().schedules && ui.access.iter().any(|a| a.key == "schedules-none"));
         let at = |prompt: &str, next| crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: prompt.into(), folder: None, model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next };
@@ -9389,7 +9406,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:1:Connectors");
+        click(&mut ui, &mut shell, "menu:2:Connectors");
         assert!(shell.top().connectors && shell.prompt_open());
         settle(&mut ui, &mut shell);
         let node = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| (a.label.clone(), a.value.clone()));
@@ -9430,7 +9447,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:1:Connectors");
+        click(&mut ui, &mut shell, "menu:2:Connectors");
         settle(&mut ui, &mut shell);
         let node = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone());
         let files = || std::fs::read_dir(&roots.home).unwrap().count();
@@ -9480,8 +9497,8 @@ mod tests {
         *crate::setup::lock(&shell.setup) = crate::setup::demo("done").unwrap();
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(node(&ui, "menu:4:Setup").is_some_and(|l| l.contains("Claude CLI 2.1.330 · update available")), "{:?}", node(&ui, "menu:4:Setup"));
-        click(&mut ui, &mut shell, "menu:4:Setup");
+        assert!(node(&ui, "menu:5:Setup").is_some_and(|l| l.contains("Claude CLI 2.1.330 · update available")), "{:?}", node(&ui, "menu:5:Setup"));
+        click(&mut ui, &mut shell, "menu:5:Setup");
         settle(&mut ui, &mut shell);
         assert!(shell.top().setup && node(&ui, "setup-step:2:done").is_some());
         assert!(node(&ui, "setup-newest-button").is_some_and(|l| l == "Update: Version 2.1.340 is out"));
@@ -9543,7 +9560,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:3:Memory");
+        click(&mut ui, &mut shell, "menu:4:Memory");
         settle(&mut ui, &mut shell);
         assert!(shell.top().memory && ui.access.iter().any(|a| a.key == "memory-place" && a.label == "Project: api, the bar's folder"));
         assert!(ui.access.iter().any(|a| a.label == "Local: CLAUDE.local.md, not created"));
@@ -9645,7 +9662,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:10:Projects");
+        click(&mut ui, &mut shell, "menu:11:Projects");
         settle(&mut ui, &mut shell);
         assert!(shell.top().projects && on(&ui, "project:0") && on(&ui, "project-new") && on(&ui, "project-add-add"));
         click(&mut ui, &mut shell, "project:0");
@@ -9759,12 +9776,12 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        for _ in 0..5 {
+        for _ in 0..6 {
             frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
         }
-        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(6));
+        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(7));
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
-        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(4));
+        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(5));
     }
 
     #[test]
@@ -9778,7 +9795,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:15:Release notes");
+        click(&mut ui, &mut shell, "menu:16:Release notes");
         settle(&mut ui, &mut shell);
         assert!(shell.top().notes);
         assert!(ui.access.iter().any(|a| a.key == "notes-section:0:0" && a.label.starts_with(env!("CARGO_PKG_VERSION")) && a.label.ends_with("· running")), "Nova's newest entry comes first and is marked");
@@ -9791,15 +9808,15 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key == "notes-offline") && ui.access.iter().any(|a| a.key == "notes-retry"));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(!ui.access.iter().any(|a| a.key == "menu:17:Send feedback"), "the menu shows eight rows and scrolls to the last");
+        assert!(!ui.access.iter().any(|a| a.key == "menu:18:Send feedback"), "the menu shows eight rows and scrolls to the last");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        assert!(matches!(click(&mut ui, &mut shell, "menu:16:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
+        assert!(matches!(click(&mut ui, &mut shell, "menu:17:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:17:Send feedback");
+        click(&mut ui, &mut shell, "menu:18:Send feedback");
         assert_eq!(shell.notice.as_deref(), Some("The demo opens no browser"));
         shell.feedback(&mut ui, "Paste & crash");
         let url = ui.link.take().unwrap_or_default();
@@ -10116,19 +10133,19 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        (0..9).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)])));
+        (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)])));
         settle(&mut ui, &mut shell);
-        let label = ui.access.iter().find(|a| a.key == "menu:9:Dispatch from phone: off").map(|a| a.label.clone()).unwrap_or_default();
+        let label = ui.access.iter().find(|a| a.key == "menu:10:Dispatch from phone: off").map(|a| a.label.clone()).unwrap_or_default();
         assert!(label.contains("Start new agents in api") && label.ends_with("Alt+D"), "{label}");
-        click(&mut ui, &mut shell, "menu:9:Dispatch from phone: off");
+        click(&mut ui, &mut shell, "menu:10:Dispatch from phone: off");
         settle(&mut ui, &mut shell);
         assert_eq!(shell.config.dispatch.as_deref(), Some(api.as_path()));
         assert!(shell.notice.as_deref().is_some_and(|n| n.contains("pretend")), "{:?}", shell.notice);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        (0..9).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)])));
+        (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)])));
         settle(&mut ui, &mut shell);
-        let label = ui.access.iter().find(|a| a.key == "menu:9:Dispatch from phone: on").map(|a| a.label.clone()).unwrap_or_default();
+        let label = ui.access.iter().find(|a| a.key == "menu:10:Dispatch from phone: on").map(|a| a.label.clone()).unwrap_or_default();
         assert!(label.contains("env_01DEMO run in api"), "{label}");
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Alt+D".into())]);
         assert!(shell.config.dispatch.is_none() && crate::dispatch::lock(&shell.dispatch).state() == "off");
@@ -10589,7 +10606,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:2:Skills and plugins");
+        click(&mut ui, &mut shell, "menu:3:Skills and plugins");
         settle(&mut ui, &mut shell);
         assert!(shell.top().skills && on(&ui, "skill:user:old"), "the menu item opens the card with the user's skills");
         click(&mut ui, &mut shell, "skill-create");
@@ -10790,7 +10807,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:13:Usage history");
+        click(&mut ui, &mut shell, "menu:14:Usage history");
         assert!(shell.top().history && shell.prompt_open());
         settle(&mut ui, &mut shell);
         let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();
@@ -10891,5 +10908,46 @@ mod tests {
         open(&mut ui, &mut shell, "");
         assert!(has(&ui, "heading:Recent") && has(&ui, "menu:1:Fix the parser"), "what ran last comes first");
         assert!(has(&ui, "heading:This chat"), "the open chat's own menu is offered");
+    }
+
+    #[test]
+    fn the_permission_rules_card_adds_refuses_edits_and_deletes_rules_with_undo() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { folder: Some(PathBuf::from(r"C:\work\api")), ..Config::default() });
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        let on = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:1:Permission rules");
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().rules && on(&ui, "rules-note") && on(&ui, "rules-group:deny") && on(&ui, "rules-group:allow") && on(&ui, "rules-add-add"));
+        let typed = |ui: &mut Ui, shell: &mut Shell, text: &str| {
+            ui.set_input(shell.top().input, text);
+            frame(ui, shell, vec![Key::Named(NamedKey::Enter)]);
+        };
+        click(&mut ui, &mut shell, "rules-add-add");
+        settle(&mut ui, &mut shell);
+        assert!(on(&ui, "rules-pattern") && ui.access.iter().any(|a| a.key == "rules-new-scope" && a.label.starts_with("In api")), "a new rule starts in the card's folder");
+        typed(&mut ui, &mut shell, "Write(src/**)");
+        assert!(!shell.notice_ok && shell.notice.as_deref() == Some("Use Edit(…): Edit rules cover every file change") && shell.rules.is_empty(), "an invalid pattern is refused with the reason");
+        click(&mut ui, &mut shell, "rules-new-verdict");
+        click(&mut ui, &mut shell, "rules-new-verdict");
+        click(&mut ui, &mut shell, "rules-new-scope");
+        typed(&mut ui, &mut shell, "Bash(cargo test:*)");
+        settle(&mut ui, &mut shell);
+        assert_eq!(shell.rules, [crate::rules::Rule { verdict: crate::rules::Verdict::Allow, pattern: "Bash(cargo test:*)".into(), folder: None }]);
+        assert!(on(&ui, "rule:0") && on(&ui, "rules-add-add"));
+        click(&mut ui, &mut shell, "rule:0-edit");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "rules-new-verdict");
+        click(&mut ui, &mut shell, "rules-new-scope");
+        typed(&mut ui, &mut shell, "Bash(rm:*)");
+        assert_eq!(shell.rules, [crate::rules::Rule { verdict: crate::rules::Verdict::Deny, pattern: "Bash(rm:*)".into(), folder: Some(PathBuf::from(r"C:\work\api")) }], "editing replaces the rule");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "rule:0-delete");
+        assert!(shell.rules.is_empty() && shell.notice.as_deref() == Some("Deleted the rule Bash(rm:*)"));
+        shell.take_back(&mut ui);
+        assert_eq!(shell.rules.len(), 1, "Undo puts it back");
     }
 }

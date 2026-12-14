@@ -85,7 +85,7 @@ Frame order: `main.rs` `fn frame` runs `scene.update`, `ui.begin`, `shell.build`
 | Picker menu (folder, model, effort, mode) | Dropdown opening above the segment | `ui/bar.rs` | `Shell::build` (the `self.pick.take()` block), `struct Picker` |
 | Bolt button (left of the gear) and menu | Fast mode and persistent mode (Codex) toggles for new agents | `ui/bar.rs` | `fn bar` (`self.speed`), `PERSISTENT` in `agents/acp.rs` |
 | Gear button | Opens Settings card | `ui/bar.rs` | `fn bar`, `fn toggle_settings` |
-| More button (hamburger, count badge while tasks run; the menu repeats the count on its Background tasks row) and menu | Three groups split by rules (`RULE` in `ui/mod.rs`): Claude Code settings, connectors, skills, memory, setup / tasks, schedules, cloud, dispatch, projects, workflows, import previous sessions, history / release notes, updates, feedback | `ui/bar.rs` | `fn bar` (the `self.more` menu items) |
+| More button (hamburger, count badge while tasks run; the menu repeats the count on its Background tasks row) and menu | Three groups split by rules (`RULE` in `ui/mod.rs`): Claude Code settings, permission rules, connectors, skills, memory, setup / tasks, schedules, cloud, dispatch, projects, workflows, import previous sessions, history / release notes, updates, feedback | `ui/bar.rs` | `fn bar` (the `self.more` menu items) |
 | Import previous sessions card (opens from the More menu) | Older Claude, Codex and Kiro sessions and the other providers' chats Nova kept, newest first; a click opens one, the icon button at the top right imports all a few per frame | `ui/import_card.rs`, `agents/import.rs`, `agents/watch.rs`, `main.rs` | `Shell::imports_card`, `fn toggle_imports`, `fn import_chunk`; `import::find`, `import::load`; `Watcher::want_at`; `Action::ImportSome` |
 | Needs you pill (bell and count, right of More; hidden at 0 or when no room) | Agents waiting on a permission, question or plan; hover lists them, click or Alt+U cycles | `ui/bar.rs` | `fn needing`, `fn next_needing`, `fn bar` |
 | Update and sign-in buttons | Extra icons at the bar's right end | `ui/bar.rs` | `fn bar` |
@@ -98,7 +98,7 @@ Frame order: `main.rs` `fn frame` runs `scene.update`, `ui.begin`, `shell.build`
 
 ## 4. Chat card and the other cards (`Shell::panel`)
 
-One `Panel` per open card; `fn panel` draws the shell (header, body, input) and calls a body function per kind. Which body is picked by the flags `settings`, `tasks`, `schedules`, `claude`, `connectors`, `setup`, `remotes`, `memory`, `skills`, `history`, `doctor`, `notes`, `projects`, `workflows` on `struct Panel` (`fn card` tells whether one is set).
+One `Panel` per open card; `fn panel` draws the shell (header, body, input) and calls a body function per kind. Which body is picked by the flags `settings`, `tasks`, `schedules`, `claude`, `connectors`, `setup`, `remotes`, `memory`, `skills`, `history`, `doctor`, `notes`, `projects`, `workflows`, `rules` on `struct Panel` (`fn card` tells whether one is set).
 
 ### 4a. Chat card (aimed at one agent)
 
@@ -184,6 +184,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Card | What you see | File | fn/struct |
 |---|---|---|---|
 | Claude Code settings | Settings file editor: pages General, Permissions, Environment, Subagents (`CLAUDE_PAGES`) on the left of the navbar, scope pills on the right | `ui/bar.rs` | `fn claude_card`, `fn run_claude` |
+| Permission rules | Deny, Ask and Allow groups of Nova rules every provider's requests are checked against, each with its scope, Edit and Delete (Undo puts it back); Add row with pattern field and verdict, scope and Save chips; a bad pattern is refused with the reason | `ui/rules_card.rs`, `rules.rs` | `Shell::rules_card`, `fn toggle_rules`; `rules::check`, `rules::load`, `rules::save` |
 | Background tasks | Shells and agents left running, output | `ui/bar.rs` | `fn tasks_card` |
 | Scheduled prompts | Timers, soonest first | `ui/bar.rs`, `schedule.rs` | `fn schedules_card` |
 | Connectors (MCP) | Active and Browse pills: servers with their tools and logs; add by hand, known servers, registry search; with "Share MCP servers and skills with every CLI" on, a user server row gets a Share or Take back chip and "in N of M CLIs" | `ui/bar.rs`, `ui/share_row.rs`, `agents/share.rs` | `fn connectors_card`, `fn mcp_logs`, `fn tool_switch`, `Shell::share_mcp` |
