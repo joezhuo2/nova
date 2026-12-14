@@ -192,7 +192,8 @@ What is different there:
   button, `Alt+V` or `Esc` stops it.
 - `Alt+Shift+V` starts voice chat with the open chat: Nova sends what you say
   when you pause, reads the reply aloud without its code blocks, then listens
-  again. The microphone is off while the agent works and while Nova speaks.
+  again. What the microphone hears while the agent works or Nova speaks is
+  thrown away.
   `Esc`, `Alt+Shift+V` or `Alt+V` ends it.
 - `/cloud PROMPT`, the More menu's **Cloud session** row or `Alt+K` sends a
   prompt to a new cloud session on claude.ai/code. It shows in the session
@@ -242,6 +243,24 @@ What is different there:
   file you close stay until the chat closes. Files over 1 MB and binary files
   only get the open buttons.
 - **Terminal tab**: a PowerShell in the agent's folder.
+- **Preview tab** (`Ctrl+6`, Windows): a live browser inside the chat, the
+  Edge WebView2 that ships with Windows. It opens the chat's dev server by
+  itself the first time, taking the newest `localhost` address the Terminal
+  tab, a background task or a tool call printed, and you can type any
+  address. Back, reload and open-in-browser sit beside the address. The agent
+  gets three tools for it: `preview_navigate` opens or reloads a page and
+  waits for it to load, `preview_screenshot` returns a picture of the page,
+  and `preview_console` returns the page's console messages, failed requests
+  and uncaught exceptions since the last read, so it can check its own work.
+  The page hides while a menu, tooltip or another card is over it.
+- **File cards**: a Word document, spreadsheet, slide deck, PDF or web page
+  the agent makes shows as a card under the message that made it and at the
+  top of the Files tab, with its type and size. **Preview** opens it in the
+  Preview tab: PDFs and web pages as they are, and Office files as a plain
+  page of their text, tables and slides (no scripts run, the first 2,000 rows
+  of a sheet). **Open** starts the app Windows uses for that file and **Show
+  in folder** selects it in Explorer. A web page in the Files list has a
+  Source / Rendered choice.
 - A chat's ⋯ menu has git (branch, pull request and CI status; commit, new
   branch, open a PR; send failing CI to the agent), the terminal, Claude
   settings and transcript export to Markdown in Downloads.
@@ -677,7 +696,7 @@ last, then the rows by group. Each row shows its hotkey at the right.
 | Reach the bottom bar | `Tab` or `F6`, then arrows or `Tab` |
 | Move through a card's controls | `Tab` and `Shift+Tab` (or `F6` first); `Enter` or `Space` presses, `Esc` leaves |
 | Expand the card | Chevron, or `Alt+Z` |
-| Messages, Tool calls, Files, Diff, Terminal | `Ctrl+1` to `Ctrl+5` |
+| Messages, Tool calls, Files, Diff, Terminal, Preview | `Ctrl+1` to `Ctrl+6` |
 | Next or previous tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
 | Send | `Enter` |
 | Queue a message until the agent is idle | `Ctrl+Enter` |
@@ -810,10 +829,14 @@ CPU is the share of all cores, and memory is the private working set.
   server refuses it. It is never written to `config.toml`, logs or notices and
   never put on a command line; `ssh` gets it from Nova over a local
   connection that only answers with a per-run token.
-- With Chats can call other chats on, each new chat's tools reach Nova over a
-  connection on this PC only (127.0.0.1) with a token for that chat alone,
-  which ends when the chat does. Nothing listens while the switch is off and
-  no chat started with it is still running.
+- Each chat Nova starts on this PC gets Nova's own tools: the Preview tab's
+  three, and the chat-to-chat ones while Chats can call other chats is on.
+  They reach Nova over a connection on this PC only (127.0.0.1) with a token
+  for that chat alone, which ends when the chat does. A chat started with the
+  switch off can only use the preview tools.
+- The Preview tab is an Edge WebView2 with its own profile in
+  `%APPDATA%\nova\webview`, separate from your browser. A screenshot the agent
+  takes is saved in your temp folder and sent to the model like any image.
 - Dictation and voice chat turn speech into text with a Whisper model that
   runs on this PC; no audio leaves it. The model is downloaded once from
   huggingface.co. The microphone is open only while the mic button shows the
