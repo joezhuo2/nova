@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.29] - 2026-12-14
+
+- Ctrl+K opens a command palette: type to find any More menu row, the open chat's menu, a hotkey, a setting or a session, and Enter runs it.
+- Ctrl+Alt+Space opens a small prompt box over any app, even with Nova in the tray. Enter starts a new chat with the bar's folder, model, effort and mode.
+- Chats have a Preview tab (Ctrl+6): a live embedded browser on the chat's dev server. The agent can navigate it, take a screenshot of it and read its console. Windows only; it uses the WebView2 runtime that ships with Windows 11.
+- Documents, spreadsheets, decks, PDFs and web pages the agent makes show as cards in the chat and in the Files tab, with Preview, Open and Show in folder.
+- Dictation uses a local Whisper model, so file names, identifiers and ordinary words come out right. The model (148 MB) downloads on first use of the microphone, and audio never leaves your PC.
+- Voice chat (Alt+Shift+V) talks with the open chat hands-free: it sends what you say when you pause, reads the reply aloud without its code, then listens again. Esc ends it.
+- Setup shows each provider CLI's version, says when a newer one is out and updates it from a button. Check again looks them all up.
+- New project has a Folder button that picks the folder new projects are made in, and remembers it.
+- A project's Memory tab lists, edits, creates and deletes its memory files in place instead of sending you to the Memory card.
+- Menus can show group headings and a dimmed hotkey at the right end of a row.
+- Fixed: sessions older than the hide time came back when Claude Code rewrote their transcript. The fade now counts from the last message, not the file time.
+- Fixed: usage credits went stale. They are asked for again every minute while a chat works and once after its last turn.
+- Fixed: the stats line kept showing "API error, retry 1 of 10" for the rest of a turn after the retry worked. It shows only while the retry counts down.
+- Fixed: the session list's pin lost its needle when pinned.
+
 ## [0.3.28] - 2026-12-13
 
 - Usage history counts Codex sessions too, and charts tokens per model in each model's strand colour instead of by family. The bars grow in when you switch between 7 days, 30 days and All time. The first open after the update reads every transcript again.
