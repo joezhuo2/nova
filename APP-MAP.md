@@ -105,7 +105,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 ```
 +----------------------------------------------------------+
 | [status] title / folder        [stop] [pin] [chevron]    |  header
-| Messages | Tool calls | Files | Diff | Terminal | Team   |  tabs
+| Messages | Tool calls | Files | Diff | Terminal | Preview |  tabs
 |----------------------------------------------------------|
 |  message / tool / file / diff / terminal body            |
 |----------------------------------------------------------|
@@ -122,7 +122,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Focus mode (Alt+O, Esc or Alt+O again leaves) | The chat fills the window above the bar; the scene fades to black and stops rendering, the session list, tip labels and other cards hide; the card's size and place come back after | `ui/bar.rs`, `main.rs`, `scene/render.rs` | `struct Zoom`, `fn toggle_zoom`, `fn zoom_step`, `fn unzoom`, `fn panel` (`zoom`); `Shell::zoomed` in `fn frame`; `show` in `fn render` |
 | Header row (title, status icon, stop) | Agent name, status, stop button | `ui/bar.rs` | `fn panel` (agent branch), `inspect::icon_button` in `ui/inspect.rs` |
 | Pin and chevron buttons | Top-right of every card | `ui/bar.rs` | `fn header_buttons` |
-| Tab row | Messages, Tool calls, Files, Diff, Terminal, Team or Workflow | `ui/inspect.rs` | `const TABS`, `fn tabs`; drawn in `fn panel` |
+| Tab row | Messages, Tool calls, Files, Diff, Terminal, Preview, Team or Workflow | `ui/inspect.rs` | `const TABS`, `fn tabs`; drawn in `fn panel` |
 | Messages and Tool calls lists | Bubbles, tool rows, thinking orb, rewind hover | `ui/inspect.rs` | `fn history` |
 | Message text rendering | Markdown, code, links, file refs | `ui/markdown.rs` | `fn markdown`, `fn lay`, `fn rich`, `fn code` |
 | Code colouring | Syntax tones | `ui/syntax.rs` | `fn spans`, `fn color` |
@@ -133,6 +133,8 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Diff tab | Hunks, accept toggles, line comments, file list | `ui/inspect.rs` | `fn diffs`, `struct Diffs`, `enum DiffPick` |
 | Diff header chips and menus | Source, mode, base, head, commit chips | `ui/bar.rs` | `fn diff_chips`, `fn diff_menu`, `enum Chip` |
 | Terminal tab | Embedded terminal output; the shell comes from Settings > General > Terminal shell | `ui/bar.rs`, `term.rs` | `fn terminal`; `term.rs` holds the pty and `fn shells`, `fn chosen` |
+| Preview tab (Ctrl+6) | Back, reload, address field, open in browser, then a live Edge WebView2 page drawn above Nova's own drawing; it hides while a menu, tooltip or card overlaps it. For an HTML file a Source / Rendered choice sits in the row | `ui/preview_tab.rs`, `preview.rs`, `ui/mod.rs` | `fn tab`; `struct Previews`, `fn place`, `mod win`; `Ui::native`, `Ui::covered` |
+| File cards for documents the agent made | A card per docx, xlsx, pptx, pdf or html file, under the message that made it and in a strip at the top of the Files tab, with Preview, Open and Show in folder | `ui/artifacts.rs`, `artifacts.rs`, `ui/inspect.rs` | `fn card`, `fn choice`; `artifacts::cards`, `artifacts::convert`; drawn from `fn history` and the Files list |
 | Team / Workflow tab | Subagent runs and mail | `ui/inspect.rs` | `fn team` |
 | Question and plan cards | Ask-user questions, plan approval | `ui/ask.rs` | `fn card`, `fn height`, `fn is_card` |
 | Permission row (Allow, Deny, Always) | Under the body in a chat | `ui/inspect.rs` | `fn permission` |
@@ -140,7 +142,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Folded paste and draft chips | `[pasted N lines]` chips | `ui/draft.rs` | `fn chips`, `fn fold`, `fn unfold` |
 | Strip above the box | Queued note, editing-outside note, chips | `ui/bar.rs` | `fn strip` |
 | Slash and `@` completion menu | Command list, file and subagent picks | `ui/bar.rs` | `fn panel` (the `self.complete` menu), `fn matches`, `fn find_files` |
-| Dictation | Mic button and text | `ui/bar.rs`, `voice.rs` | `fn dictate` |
+| Dictation and voice chat | Mic button with the listening orb; the message box shows what voice chat is doing (listening, waiting, reading aloud) | `ui/bar.rs`, `voice.rs` | `fn dictate`, `fn talk`, `enum Talk`; `voice::Dictation`, `voice::Speech` |
 | In-chat find (Ctrl+F) | Search box over messages, older ones read from the transcript | `ui/bar.rs`, `agents/search.rs` | `fn find_chat`, `fn earlier`, `fn finds`, `search::history` |
 | Stats row | Context bar, tokens, time, PR and CI; in the header instead when the window is under 520 logical px tall | `ui/inspect.rs` | `fn stats`, `fn ci_label`, `fn context_color` |
 | Error strip (failed chat) | Cause, Retry last message, Show log (opens the error log at the chat's entry, else reveals the transcript), in the permission row's slot | `ui/bar.rs`, `crash.rs` | `fn panel` (the `failed` closure), `crash::find` |
