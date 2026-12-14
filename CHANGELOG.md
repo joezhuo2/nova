@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.1] - 2026-12-14
+
+- A Markdown file opened in a card shows as its rendered preview. Two icon tabs in the file's header switch between the preview and the text, and the text is where you edit.
+- Settings > New agents is grouped under headings: Agents, Pull requests, Chats, Unified agents, Folders and environment, Limits and prompt, Machines.
+- Usage history has a second tab bar under the chart that switches between By provider and By project.
+- Permission rules: Add, the verdict, Save, Edit and Delete are icon buttons with a press animation and a tooltip.
+- Fixed: Esc after Add in Permission rules left the Add row highlighted.
+- Fixed: a provider's Update button in Setup showed its progress as Claude Code's and then checked Claude Code again. It now shows on that provider's own row.
+- Fixed: a long chat with no title of its own could lose its name or take a different one after a restart. It keeps its first prompt.
+- Fixed: the chat card's tab row could cut off Preview. The tabs narrow to fit the card.
+- Fixed: the Memory card's group titles and the line under them sat too close together.
+
 ## [0.4.0] - 2026-12-14
 
 - Shared memory (Settings > New agents, off by default): a chat and the agents it starts keep the task's goal, decisions, facts, failed attempts, tests and blockers in `.nova/context` in the project, with tools to search and add to them. A chat that started a subagent gets a Context tab (Ctrl+7) to read and edit the files. The folder is kept out of git.
