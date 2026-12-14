@@ -700,7 +700,7 @@ mod tests {
 
     #[test]
     fn a_cache_from_the_last_version_still_loads_with_its_providers() {
-        let old = "nova usage history 2\nF\t10\t20\t1\tC:\\h\\.claude\\projects\\a\\s.jsonl\tC:\\work\nR\t1f\t5\tclaude-opus-5\t1\t2\t3\t4\nF\t30\t40\t1\tC:\\h\\.codex\\sessions\\rollout-x.jsonl\tC:\\tickr\nP\t7,8\n";
+        let old = "nova usage history 2\nF\t10\t20\t1\tC:/h/.claude/projects/a/s.jsonl\tC:\\work\nR\t1f\t5\tclaude-opus-5\t1\t2\t3\t4\nF\t30\t40\t1\tC:/h/.codex/sessions/rollout-x.jsonl\tC:\\tickr\nP\t7,8\n";
         let files = load(old);
         assert_eq!(files.iter().map(|f| (f.provider.as_str(), f.size, f.project.as_str(), f.replies.len(), f.prompts.len())).collect::<Vec<_>>(), [("claude", 10, r"C:\work", 1, 0), ("codex", 30, r"C:\tickr", 0, 2)]);
         assert_eq!(load(&render(&files)), files, "and is written back in the new format");

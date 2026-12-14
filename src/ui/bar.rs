@@ -10922,7 +10922,7 @@ mod tests {
     #[test]
     fn the_permission_rules_card_adds_refuses_edits_and_deletes_rules_with_undo() {
         let mut ui = Ui::new();
-        let mut shell = Shell::new(&mut ui, Config { folder: Some(PathBuf::from(r"C:\work\api")), ..Config::default() });
+        let mut shell = Shell::new(&mut ui, Config { folder: Some(PathBuf::from("/work/api")), ..Config::default() });
         let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
         let on = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
         settle(&mut ui, &mut shell);
@@ -10952,7 +10952,7 @@ mod tests {
         click(&mut ui, &mut shell, "rules-new-verdict");
         click(&mut ui, &mut shell, "rules-new-scope");
         typed(&mut ui, &mut shell, "Bash(rm:*)");
-        assert_eq!(shell.rules, [crate::rules::Rule { verdict: crate::rules::Verdict::Deny, pattern: "Bash(rm:*)".into(), folder: Some(PathBuf::from(r"C:\work\api")) }], "editing replaces the rule");
+        assert_eq!(shell.rules, [crate::rules::Rule { verdict: crate::rules::Verdict::Deny, pattern: "Bash(rm:*)".into(), folder: Some(PathBuf::from("/work/api")) }], "editing replaces the rule");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "rule:0-delete");
         assert!(shell.rules.is_empty() && shell.notice.as_deref() == Some("Deleted the rule Bash(rm:*)"));
