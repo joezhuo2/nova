@@ -18,6 +18,8 @@ pub struct Card {
     by_sessions: bool,
     ascending: bool,
     switches: u64,
+    by_project: bool,
+    view_pill: super::anim::Glide,
 }
 
 pub enum Event {
@@ -96,7 +98,8 @@ impl Card {
         let legend_h = ly + line;
         let (sub, block) = (ui.px(18.0), prow + ui.px(12.0));
         let by_provider = line + s.providers.len() as f32 * block + ui.px(10.0);
-        let body = if waiting { line } else { line + ch + ui.px(18.0) + legend_h + explain_h + ui.px(10.0) + by_provider + line + s.projects.len() as f32 * prow };
+        let table = if self.by_project { line + s.projects.len() as f32 * prow } else { by_provider };
+        let body = if waiting { line } else { line + ch + ui.px(18.0) + legend_h + explain_h + ui.px(4.0) + row + table };
         let content = if report.is_some() { row } else { 0.0 } + body;
         // the range tabs and the report button stay put above the list
         let top = Rect::new(view.x, view.y, view.w, row);
@@ -252,127 +255,138 @@ impl Card {
         ui.describe("usage-legend", Role::Label, format!("Colours by model: {}", legend.iter().map(|l| l.1.as_str()).collect::<Vec<_>>().join(", ")), area.intersect(&view));
         ui.wrapped(EXPLAIN, Vec2::new(view.x, y), small, DIM, Font::Text, view.w, Some(view));
         ui.describe("usage-explain", Role::Label, EXPLAIN, Rect::new(view.x, y, view.w, explain_h).intersect(&view));
-        y += explain_h + ui.px(10.0);
+        y += explain_h + ui.px(4.0);
+
+        let nav = Rect::new(view.x, y + ui.px(3.0), view.w, row - ui.px(3.0));
+        y += row;
+        let views = ["By provider", "By project"];
+        let tips = ["Each provider's share of sessions, messages and tokens", "Tokens and sessions for each project folder"].map(String::from);
+        let pos = self.view_pill.toward(self.by_project as u8 as f32, ui.motion_dt());
+        if let Some(i) = super::bar::pills_in(ui, &views, self.by_project as usize, pos, nav, nav.intersect(&view), "usage-view", &tips) {
+            self.by_project = i == 1;
+        }
+        let by_project = self.by_project;
 
         let inset = ui.px(8.0);
         let right = |ui: &mut Ui, text: &str, r: f32, at: Rect, tone: [u8; 4]| {
             let w = ui.measure(text, small, Font::Text);
             ui.text_in(text, Rect { x: r - w, w, ..at }, small, tone, Font::Text, Some(view));
         };
-        let head = Rect::new(view.x, y, view.w, line);
-        y += line;
-        let tok_r = view.x + view.w - inset;
-        let (msg_r, ses_r, share_r) = (tok_r - ui.px(84.0), tok_r - ui.px(148.0), tok_r - ui.px(208.0));
-        let pname_w = (view.w * 0.2).max(ui.px(80.0));
-        let (pbar_x, pbar_r) = (view.x + inset + pname_w + ui.px(10.0), share_r - ui.px(44.0));
-        ui.text_in("Provider", Rect { x: view.x + inset, ..head }, small, DIM, Font::Text, Some(view));
-        for (word, r) in [("Share", share_r), ("Sessions", ses_r), ("Messages", msg_r), ("Tokens", tok_r)] {
-            right(ui, word, r, head, DIM);
-        }
-        let all = s.sessions.max(1) as f32;
-        for (i, p) in s.providers.iter().enumerate() {
-            let r = Rect::new(view.x, y, view.w, prow);
-            let below = Rect::new(view.x + inset, y + prow - ui.px(6.0), view.w - inset * 2.0, sub);
-            y += block;
-            let shown = Rect { h: block, ..r }.intersect(&view);
-            if shown.h < 1.0 {
-                continue;
+        if !by_project {
+            let head = Rect::new(view.x, y, view.w, line);
+            y += line;
+            let tok_r = view.x + view.w - inset;
+            let (msg_r, ses_r, share_r) = (tok_r - ui.px(84.0), tok_r - ui.px(148.0), tok_r - ui.px(208.0));
+            let pname_w = (view.w * 0.2).max(ui.px(80.0));
+            let (pbar_x, pbar_r) = (view.x + inset + pname_w + ui.px(10.0), share_r - ui.px(44.0));
+            ui.text_in("Provider", Rect { x: view.x + inset, ..head }, small, DIM, Font::Text, Some(view));
+            for (word, r) in [("Share", share_r), ("Sessions", ses_r), ("Messages", msg_r), ("Tokens", tok_r)] {
+                right(ui, word, r, head, DIM);
             }
-            if ui.hovered(shown) {
-                ui.fill(shown, ui.px(7.0), super::HOVER);
+            let all = s.sessions.max(1) as f32;
+            for (i, p) in s.providers.iter().enumerate() {
+                let r = Rect::new(view.x, y, view.w, prow);
+                let below = Rect::new(view.x + inset, y + prow - ui.px(6.0), view.w - inset * 2.0, sub);
+                y += block;
+                let shown = Rect { h: block, ..r }.intersect(&view);
+                if shown.h < 1.0 {
+                    continue;
+                }
+                if ui.hovered(shown) {
+                    ui.fill(shown, ui.px(7.0), super::HOVER);
+                }
+                let share = p.sessions as f32 / all;
+                let fitted = ui.fit(p.name(), size, Font::Text, pname_w);
+                ui.text_in(&fitted, Rect { x: view.x + inset, w: pname_w, ..r }, size, TEXT, Font::Text, Some(view));
+                if pbar_r > pbar_x {
+                    let track = Rect::new(pbar_x, r.y + ((prow - ui.px(6.0)) * 0.5).round(), pbar_r - pbar_x, ui.px(6.0));
+                    if track.within(&view) {
+                        ui.fill(track, ui.px(3.0), [1.0, 1.0, 1.0, 0.06]);
+                        ui.fill(Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, ui.px(3.0), [0.67, 0.82, 1.0, 0.75]);
+                    }
+                }
+                let key = format!("provider:{}", p.id);
+                let (sessions, messages, tokens) = (roll(ui, &format!("{key}:sessions"), p.sessions as u64), roll(ui, &format!("{key}:messages"), p.messages as u64), roll(ui, &format!("{key}:tokens"), p.tokens.counted()));
+                right(ui, &format!("{:.0}%", share * 100.0), share_r, r, DIM);
+                right(ui, &sessions.to_string(), ses_r, r, DIM);
+                right(ui, &count(messages), msg_r, r, DIM);
+                if p.reported { right(ui, &count(tokens), tok_r, r, TEXT) } else { right(ui, "not reported", tok_r, r, DIM) }
+                let [sent, pass, fail] = p.fixes;
+                let [took, left] = p.hunks;
+                let rate = |what: &str, good: usize, all: usize, verb: &str| match all {
+                    0 => format!("{what}: no data yet"),
+                    _ => format!("{what}: {good} of {all} {verb} ({:.0}%)", good as f32 * 100.0 / all as f32),
+                };
+                let outcome = format!("{} · {}", rate("Auto-fix CI", pass, pass + fail, "passed"), rate("Diff hunks", took, took + left, "accepted"));
+                let fitted = ui.fit(&outcome, small, Font::Text, below.w);
+                ui.text_in(&fitted, below, small, DIM, Font::Text, Some(view));
+                let tokens_said = if p.reported { exact(p.tokens.counted()) } else { "not reported".into() };
+                let quiet = if p.reported { String::new() } else { format!("\n{} does not write token counts to disk", p.name()) };
+                ui.hint(shown, &format!("{}\nSessions\t{} ({:.0}%)\nMessages\t{}\nTokens\t{tokens_said}\nAuto-fix CI\t{sent} sent, {pass} passed, {fail} failed\nDiff hunks\t{took} accepted, {left} rejected{quiet}", p.name(), exact(p.sessions as u64), share * 100.0, exact(p.messages as u64)));
+                let tokens_spoken = if p.reported { format!("{} tokens", count(p.tokens.counted())) } else { "tokens not reported".into() };
+                ui.describe(format!("usage-provider:{i}"), Role::Label, format!("{}: {:.0}% of sessions, {}, {}, {tokens_spoken}. {outcome}", p.name(), share * 100.0, plural(p.sessions, "session"), plural(p.messages, "message")), shown);
             }
-            let share = p.sessions as f32 / all;
-            let fitted = ui.fit(p.name(), size, Font::Text, pname_w);
-            ui.text_in(&fitted, Rect { x: view.x + inset, w: pname_w, ..r }, size, TEXT, Font::Text, Some(view));
-            if pbar_r > pbar_x {
-                let track = Rect::new(pbar_x, r.y + ((prow - ui.px(6.0)) * 0.5).round(), pbar_r - pbar_x, ui.px(6.0));
-                if track.within(&view) {
-                    ui.fill(track, ui.px(3.0), [1.0, 1.0, 1.0, 0.06]);
-                    ui.fill(Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, ui.px(3.0), [0.67, 0.82, 1.0, 0.75]);
+        } else {
+            let head = Rect::new(view.x, y, view.w, line);
+            y += line;
+            let (tokens_r, sessions_r) = (view.x + view.w - inset, view.x + view.w - inset - ui.px(76.0));
+            let name_w = (view.w * 0.34).max(ui.px(90.0));
+            let (bar_x, bar_r) = (view.x + inset + name_w + ui.px(10.0), sessions_r - ui.px(64.0));
+            ui.text_in("Project", Rect { x: view.x + inset, ..head }, small, DIM, Font::Text, Some(view));
+            for (word, r, sessions) in [("Sessions", sessions_r, true), ("Tokens", tokens_r, false)] {
+                let on = self.by_sessions == sessions;
+                let (w, caret) = (ui.measure(word, small, Font::Text), ui.px(14.0));
+                let hit = Rect { x: r - w - caret, w: w + caret, ..head }.intersect(&view);
+                let lit = on || ui.hovered(hit);
+                right(ui, word, r, head, if lit { TEXT } else { DIM });
+                if on {
+                    let mark = if self.ascending { super::bar::CHEVRON_UP } else { super::bar::CHEVRON_DOWN };
+                    ui.text_in(mark, Rect { x: r - w - caret, ..head }, ui.px(9.0), TEXT, Font::Icon, Some(view));
+                }
+                let order = if self.ascending { "fewest first" } else { "most first" };
+                ui.hint(hit, &if on { format!("Sorted by {}, {order}. Click to turn it around", word.to_lowercase()) } else { format!("Sort by {}", word.to_lowercase()) });
+                ui.describe(format!("usage-sort:{}", word.to_lowercase()), Role::Button, if on { format!("Sorted by {}, {order}", word.to_lowercase()) } else { format!("Sort by {}", word.to_lowercase()) }, hit);
+                if ui.clicked(hit) {
+                    (self.by_sessions, self.ascending) = (sessions, on && !self.ascending);
                 }
             }
-            let key = format!("provider:{}", p.id);
-            let (sessions, messages, tokens) = (roll(ui, &format!("{key}:sessions"), p.sessions as u64), roll(ui, &format!("{key}:messages"), p.messages as u64), roll(ui, &format!("{key}:tokens"), p.tokens.counted()));
-            right(ui, &format!("{:.0}%", share * 100.0), share_r, r, DIM);
-            right(ui, &sessions.to_string(), ses_r, r, DIM);
-            right(ui, &count(messages), msg_r, r, DIM);
-            if p.reported { right(ui, &count(tokens), tok_r, r, TEXT) } else { right(ui, "not reported", tok_r, r, DIM) }
-            let [sent, pass, fail] = p.fixes;
-            let [took, left] = p.hunks;
-            let rate = |what: &str, good: usize, all: usize, verb: &str| match all {
-                0 => format!("{what}: no data yet"),
-                _ => format!("{what}: {good} of {all} {verb} ({:.0}%)", good as f32 * 100.0 / all as f32),
-            };
-            let outcome = format!("{} · {}", rate("Auto-fix CI", pass, pass + fail, "passed"), rate("Diff hunks", took, took + left, "accepted"));
-            let fitted = ui.fit(&outcome, small, Font::Text, below.w);
-            ui.text_in(&fitted, below, small, DIM, Font::Text, Some(view));
-            let tokens_said = if p.reported { exact(p.tokens.counted()) } else { "not reported".into() };
-            let quiet = if p.reported { String::new() } else { format!("\n{} does not write token counts to disk", p.name()) };
-            ui.hint(shown, &format!("{}\nSessions\t{} ({:.0}%)\nMessages\t{}\nTokens\t{tokens_said}\nAuto-fix CI\t{sent} sent, {pass} passed, {fail} failed\nDiff hunks\t{took} accepted, {left} rejected{quiet}", p.name(), exact(p.sessions as u64), share * 100.0, exact(p.messages as u64)));
-            let tokens_spoken = if p.reported { format!("{} tokens", count(p.tokens.counted())) } else { "tokens not reported".into() };
-            ui.describe(format!("usage-provider:{i}"), Role::Label, format!("{}: {:.0}% of sessions, {}, {}, {tokens_spoken}. {outcome}", p.name(), share * 100.0, plural(p.sessions, "session"), plural(p.messages, "message")), shown);
-        }
-        y += ui.px(10.0);
-
-        let head = Rect::new(view.x, y, view.w, line);
-        y += line;
-        let (tokens_r, sessions_r) = (view.x + view.w - inset, view.x + view.w - inset - ui.px(76.0));
-        let name_w = (view.w * 0.34).max(ui.px(90.0));
-        let (bar_x, bar_r) = (view.x + inset + name_w + ui.px(10.0), sessions_r - ui.px(64.0));
-        ui.text_in("Project", Rect { x: view.x + inset, ..head }, small, DIM, Font::Text, Some(view));
-        for (word, r, sessions) in [("Sessions", sessions_r, true), ("Tokens", tokens_r, false)] {
-            let on = self.by_sessions == sessions;
-            let (w, caret) = (ui.measure(word, small, Font::Text), ui.px(14.0));
-            let hit = Rect { x: r - w - caret, w: w + caret, ..head }.intersect(&view);
-            let lit = on || ui.hovered(hit);
-            right(ui, word, r, head, if lit { TEXT } else { DIM });
-            if on {
-                let mark = if self.ascending { super::bar::CHEVRON_UP } else { super::bar::CHEVRON_DOWN };
-                ui.text_in(mark, Rect { x: r - w - caret, ..head }, ui.px(9.0), TEXT, Font::Icon, Some(view));
+            let total = s.tokens.counted().max(1) as f32;
+            let mut order: Vec<&usage::Project> = s.projects.iter().collect();
+            if self.by_sessions {
+                order.sort_by(|a, b| b.sessions.cmp(&a.sessions));
             }
-            let order = if self.ascending { "fewest first" } else { "most first" };
-            ui.hint(hit, &if on { format!("Sorted by {}, {order}. Click to turn it around", word.to_lowercase()) } else { format!("Sort by {}", word.to_lowercase()) });
-            ui.describe(format!("usage-sort:{}", word.to_lowercase()), Role::Button, if on { format!("Sorted by {}, {order}", word.to_lowercase()) } else { format!("Sort by {}", word.to_lowercase()) }, hit);
-            if ui.clicked(hit) {
-                (self.by_sessions, self.ascending) = (sessions, on && !self.ascending);
+            if self.ascending {
+                order.reverse();
             }
-        }
-        let total = s.tokens.counted().max(1) as f32;
-        let mut order: Vec<&usage::Project> = s.projects.iter().collect();
-        if self.by_sessions {
-            order.sort_by(|a, b| b.sessions.cmp(&a.sessions));
-        }
-        if self.ascending {
-            order.reverse();
-        }
-        for (i, p) in order.into_iter().enumerate() {
-            let r = Rect::new(view.x, y, view.w, prow);
-            y += prow;
-            let shown = r.intersect(&view);
-            if shown.h < 1.0 {
-                continue;
-            }
-            if ui.hovered(shown) {
-                ui.fill(shown, ui.px(7.0), super::HOVER);
-            }
-            let share = p.tokens.counted() as f32 / total;
-            let name = Rect { x: view.x + inset, w: name_w, ..r };
-            let fitted = ui.fit(&p.name, size, Font::Text, name_w);
-            ui.text_in(&fitted, name, size, TEXT, Font::Text, Some(view));
-            if bar_r > bar_x {
-                let track = Rect::new(bar_x, r.y + ((prow - ui.px(6.0)) * 0.5).round(), bar_r - bar_x, ui.px(6.0));
-                if track.within(&view) {
-                    ui.fill(track, ui.px(3.0), [1.0, 1.0, 1.0, 0.06]);
-                    ui.fill(Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, ui.px(3.0), [0.67, 0.82, 1.0, 0.75]);
+            for (i, p) in order.into_iter().enumerate() {
+                let r = Rect::new(view.x, y, view.w, prow);
+                y += prow;
+                let shown = r.intersect(&view);
+                if shown.h < 1.0 {
+                    continue;
                 }
+                if ui.hovered(shown) {
+                    ui.fill(shown, ui.px(7.0), super::HOVER);
+                }
+                let share = p.tokens.counted() as f32 / total;
+                let name = Rect { x: view.x + inset, w: name_w, ..r };
+                let fitted = ui.fit(&p.name, size, Font::Text, name_w);
+                ui.text_in(&fitted, name, size, TEXT, Font::Text, Some(view));
+                if bar_r > bar_x {
+                    let track = Rect::new(bar_x, r.y + ((prow - ui.px(6.0)) * 0.5).round(), bar_r - bar_x, ui.px(6.0));
+                    if track.within(&view) {
+                        ui.fill(track, ui.px(3.0), [1.0, 1.0, 1.0, 0.06]);
+                        ui.fill(Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, ui.px(3.0), [0.67, 0.82, 1.0, 0.75]);
+                    }
+                }
+                let place = if p.path.is_empty() { &p.name } else { &p.path };
+                let (sessions, tokens) = (roll(ui, &format!("{place}:sessions"), p.sessions as u64), roll(ui, &format!("{place}:tokens"), p.tokens.counted()));
+                right(ui, &sessions.to_string(), sessions_r, r, DIM);
+                right(ui, &count(tokens), tokens_r, r, TEXT);
+                let place = if p.path.is_empty() { p.name.clone() } else { p.path.clone() };
+                ui.hint(shown, &format!("{place}\nSessions\t{}\nTokens\t{} ({:.0}%)\n{}", exact(p.sessions as u64), exact(p.tokens.counted()), share * 100.0, split(&p.tokens)));
+                ui.describe(format!("usage-project:{i}"), Role::Label, format!("{}: {}, {} tokens, {:.0}% of the total", p.name, plural(p.sessions, "session"), count(p.tokens.counted()), share * 100.0), shown);
             }
-            let place = if p.path.is_empty() { &p.name } else { &p.path };
-            let (sessions, tokens) = (roll(ui, &format!("{place}:sessions"), p.sessions as u64), roll(ui, &format!("{place}:tokens"), p.tokens.counted()));
-            right(ui, &sessions.to_string(), sessions_r, r, DIM);
-            right(ui, &count(tokens), tokens_r, r, TEXT);
-            let place = if p.path.is_empty() { p.name.clone() } else { p.path.clone() };
-            ui.hint(shown, &format!("{place}\nSessions\t{}\nTokens\t{} ({:.0}%)\n{}", exact(p.sessions as u64), exact(p.tokens.counted()), share * 100.0, split(&p.tokens)));
-            ui.describe(format!("usage-project:{i}"), Role::Label, format!("{}: {}, {} tokens, {:.0}% of the total", p.name, plural(p.sessions, "session"), count(p.tokens.counted()), share * 100.0), shown);
         }
         ui.scroll_cue(scroll.pos, scroll.content, view);
         scroll.content += row;

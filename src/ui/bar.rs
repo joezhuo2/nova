@@ -1311,6 +1311,10 @@ fn earlier(p: &mut Panel, a: &Agent, query: &str, roots: &[PathBuf]) -> bool {
 
 /// Pill tabs along the top of `view`; returns a clicked tab other than `at`.
 pub(super) fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect, key: &str, tips: &[String]) -> Option<usize> {
+    pills_in(ui, names, at, pos, view, view, key, tips)
+}
+
+pub(super) fn pills_in(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect, clip: Rect, key: &str, tips: &[String]) -> Option<usize> {
     let (h, size) = (ui.px(26.0), ui.px(13.0));
     let mut spans = Vec::with_capacity(names.len());
     let mut tx = view.x;
@@ -1320,18 +1324,17 @@ pub(super) fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect
         tx += w + ui.px(2.0);
     }
     let track = Rect::new(view.x, view.y, tx - view.x - ui.px(2.0), h);
-    ui.fill(track.intersect(&view), ui.px(8.0), HOVER);
+    ui.fill(track.intersect(&clip), ui.px(8.0), HOVER);
     let from = (pos as usize).min(spans.len().saturating_sub(2));
     let f = pos - from as f32;
     let (a0, a1) = (spans[from], spans[(from + 1).min(spans.len() - 1)]);
     let pill = Rect { x: a0.x + (a1.x - a0.x) * f, w: a0.w + (a1.w - a0.w) * f, ..a0 };
     if at < names.len() {
-        ui.fill(pill.intersect(&view), ui.px(7.0), FROST);
+        ui.fill(pill.intersect(&clip), ui.px(7.0), FROST);
     }
     let mut picked = None;
     for (i, (span, name)) in spans.into_iter().zip(names).enumerate() {
-        let r = span.intersect(&view);
-        let hit = ui.reach(span);
+        let hit = ui.reach(span).intersect(&clip);
         if ui.clicked(hit) && i != at {
             picked = Some(i);
         }
@@ -1339,7 +1342,7 @@ pub(super) fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect
         let node = ui.access.len();
         ui.describe(format!("{key}:{name}"), Role::Tab, tips[i].clone(), hit);
         ui.access[node].value = (i == at).then(|| "selected".into());
-        ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..r }, size, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(view));
+        ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..span }, size, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(clip));
     }
     picked
 }
@@ -10885,7 +10888,11 @@ mod tests {
         assert!(label(&ui, "usage-chart").starts_with("Tokens per day, last 30 days: "));
         shell.panels.last_mut().unwrap().scroll.target = f32::MAX;
         settle(&mut ui, &mut shell);
-        assert!(label(&ui, "usage-project:0").starts_with("nova: "), "the busiest project comes first");
+        assert!(label(&ui, "usage-provider:0").starts_with("Claude: ") && label(&ui, "usage-project:0").is_empty(), "the providers show first, without the projects");
+        click(&mut ui, &mut shell, "usage-view:By project");
+        shell.panels.last_mut().unwrap().scroll.target = f32::MAX;
+        settle(&mut ui, &mut shell);
+        assert!(label(&ui, "usage-project:0").starts_with("nova: ") && label(&ui, "usage-provider:0").is_empty(), "the busiest project comes first");
         click(&mut ui, &mut shell, "usage-sort:tokens");
         settle(&mut ui, &mut shell);
         assert!(!label(&ui, "usage-project:0").starts_with("nova: ") && label(&ui, "usage-sort:tokens").ends_with("fewest first"), "a click on the sorted header turns the order around");
