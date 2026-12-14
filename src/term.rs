@@ -588,14 +588,18 @@ mod tests {
     #[test]
     fn a_terminal_is_busy_while_its_shell_runs_a_command() {
         let mut t = Term::run(&std::env::temp_dir(), 80, 24, "cmd.exe /d /k", &[]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(t.alive() && !t.busy(), "a shell at its prompt is idle");
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
+        let prompt = (0..400).any(|_| {
+            wait();
+            t.text().contains('>')
+        });
+        assert!(prompt && t.alive() && !t.busy(), "a shell at its prompt is idle");
         t.write(b"ping -n 30 127.0.0.1\r");
         let busy = (0..400).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            wait();
             t.busy()
         });
-        assert!(busy, "a running command keeps the terminal busy");
+        assert!(busy, "a running command keeps the terminal busy: {}", t.text());
     }
 
     #[cfg(unix)]
