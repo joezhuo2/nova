@@ -1,3 +1,4 @@
+use super::bar::{PIN, PINNED};
 use super::{Font, Rect, Ui, GLOW};
 use glam::Vec2;
 
@@ -142,6 +143,14 @@ impl Ui {
             let w1 = self.measure(new.0, size, Font::Icon);
             self.text_in(new.0, Rect { x: x + (w - w1) * 0.5, ..at }, size, new.1, Font::Icon, Some(Rect { w: split - at.x, ..at }));
         }
+    }
+
+    pub fn pin(&mut self, key: &str, pinned: bool, at: Rect, size: f32) {
+        let t = self.transition(&format!("{key}:tone"), pinned, FAST);
+        let tone = std::array::from_fn(|i| (super::DIM[i] as f32 + (super::YOU[i] as f32 - super::DIM[i] as f32) * t).round() as u8);
+        self.morph(key, (PIN, [0; 4]), (PINNED, super::YOU), pinned, at, size);
+        let w = self.measure(PIN, size, Font::Icon);
+        self.text_in(PIN, Rect { x: (at.x + (at.w - w) * 0.5).round(), ..at }, size, tone, Font::Icon, None);
     }
 
     pub fn squeeze(&mut self, key: &str, rect: Rect) -> f32 {

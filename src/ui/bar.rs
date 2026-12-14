@@ -672,7 +672,6 @@ struct Panel {
     handle: Rect,
     rect: Rect,
     beam: f32,
-    pin_t: f32,
     recall: Option<usize>,
     search: String,
     thoughts: std::collections::HashSet<u64>,
@@ -6415,12 +6414,7 @@ impl Shell {
         let node = ui.access.len();
         ui.describe("pin", Role::Button, format!("{long}, {pin_key}"), pin);
         ui.access[node].value = p.pinned.then(|| "pinned".into());
-        ease(&mut p.pin_t, p.pinned as u8 as f32, 18.0, ui.motion_dt());
-        let mix = |a: [u8; 4], b: [u8; 4]| std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * p.pin_t).round() as u8);
-        let key = format!("pin:{}", p.aim.as_deref().unwrap_or(body));
-        ui.morph(&key, (PIN, [0; 4]), (PINNED, super::YOU), p.pinned, pin, small);
-        let w = ui.measure(PIN, small, Font::Icon);
-        ui.text_in(PIN, Rect { x: (pin.x + (pin.w - w) * 0.5).round(), ..pin }, small, mix(DIM, super::YOU), Font::Icon, None);
+        ui.pin(&format!("pin:{}", p.aim.as_deref().unwrap_or(body)), p.pinned, pin, small);
         let fold_key = self.config.key("fold");
         if ui.button(chevron) | (focused && shortcut(ui, fold_key)) {
             p.expanded = !p.expanded;

@@ -1,4 +1,4 @@
-use super::bar::{Action, CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, PIN, PINNED, edge_at, model_label, shortcut};
+use super::bar::{Action, CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, edge_at, model_label, shortcut};
 use super::inspect::{duration, mark, plural, status_word};
 use super::{DIM, Font, HOVER, KEY, LINE, RED, Rect, SELECTED, Scroll, TEXT, Ui, YOU};
 use crate::agents::search::{self, Found, Hit};
@@ -461,7 +461,7 @@ impl Sessions {
         if ui.button(pin) | (self.searching && shortcut(ui, pin_key)) {
             self.pinned = !self.pinned;
         }
-        ui.morph("pin:sessions", (PIN, DIM), (PINNED, super::YOU), self.pinned, pin, small);
+        ui.pin("pin:sessions", self.pinned, pin, small);
         let verb = if self.pinned { "Unpin" } else { "Pin" };
         ui.hint(pin, &format!("{verb} session list ({pin_key})"));
         let node = ui.access.len();
