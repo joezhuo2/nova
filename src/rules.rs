@@ -599,7 +599,11 @@ fn hits(p: &Pattern, item: &Item, folder: &Path, loose: bool) -> bool {
         (Pattern::Shell(spec), Item::Shell(command)) => shell_match(spec, command, false),
         (Pattern::File(writes, spec), Item::File { edit, forms, .. }) if writes == edit || (loose && !writes) => {
             let Some(segs) = anchor(spec, folder, loose) else { return false };
-            let on = |f: &String| segs_match(&segs, &f.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>());
+            let linked = real(folder).and_then(|r| anchor(spec, &r, loose)).unwrap_or_default();
+            let on = |f: &String| {
+                let parts: Vec<&str> = f.split('/').filter(|s| !s.is_empty()).collect();
+                segs_match(&segs, &parts) || (!linked.is_empty() && segs_match(&linked, &parts))
+            };
             if loose { forms.iter().any(on) } else { forms.iter().all(on) }
         }
         (Pattern::Fetch(rule), Item::Fetch(host)) => domain(rule, host),
@@ -814,8 +818,9 @@ mod tests {
         let read = |p: &Path| decide(&ssh, &request("Read", &json!({"file_path": p.to_string_lossy()}), None, &folder).unwrap(), &folder).map(|d| d.0);
         assert_eq!(read(&home.join(".ssh").join("id_rsa")), Some(Verdict::Deny));
         assert_eq!(read(&folder.join("..").join("..").join("..").join("..").join("..").join("..").join("..").join("..").join(home.strip_prefix(home.ancestors().last().unwrap()).unwrap()).join(".ssh/id_rsa")), Some(Verdict::Deny), ".. cannot walk around a deny");
-        let abs = [rule(Verdict::Allow, &format!("Read(/{})", norm(&folder.join("src")).unwrap()))];
-        assert!(decide(&abs, &request("Read", &json!({"file_path": folder.join("src/a.rs").to_string_lossy()}), None, &folder).unwrap(), &folder).is_some(), "// is the filesystem root");
+        let src = real(&folder.join("src")).unwrap();
+        let abs = [rule(Verdict::Allow, &format!("Read(/{})", norm(&src).unwrap()))];
+        assert!(decide(&abs, &request("Read", &json!({"file_path": src.join("a.rs").to_string_lossy()}), None, &folder).unwrap(), &folder).is_some(), "// is the filesystem root");
     }
 
     #[cfg(unix)]
