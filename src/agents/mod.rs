@@ -18,6 +18,7 @@ pub mod notebook;
 pub mod parse;
 pub mod search;
 pub mod settings;
+pub mod share;
 pub mod skills;
 pub mod slash;
 pub mod statusline;

@@ -1695,6 +1695,7 @@ dependencies = [
  "roxmltree",
  "serde_json",
  "toml",
+ "toml_edit",
  "ttf-parser",
  "vte",
  "webview2-com",
@@ -3190,6 +3191,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
