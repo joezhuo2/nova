@@ -28,7 +28,7 @@
 > resume sessions, all from one window.
 
 <p align="center">
-  <img src="assets/demo.webp" alt="Nova demo: orbiting the strands, answering a permission request, and reading a chat with its tool calls and files" width="720">
+  <img src="assets/demo.webp" alt="Nova demo at 60 frames a second: orbiting the strands, allowing a permission request, a chat's tool calls, files and diff, then the command palette opening Usage history" width="720">
 </p>
 
 <p align="center">
