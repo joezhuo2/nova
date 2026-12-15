@@ -154,17 +154,18 @@ fn text(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8 text", path.display()))
 }
 
-fn written(nova: &str, t: &Target) -> String {
+fn written(nova: &str, t: &Target, l: &Level) -> String {
     let text = render(nova, &t.clis);
     if t.clis.iter().all(|c| READS_IMPORTS.contains(c)) {
         return text;
     }
+    let from = l.targets.iter().find(|x| x.clis.contains(&"claude")).map_or(&l.nova, |x| &x.path);
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let (mut out, mut fenced) = (String::new(), false);
     for line in text.split_inclusive('\n') {
         let bare = line.trim();
         fenced ^= bare.starts_with("```");
-        let file = Some(bare).filter(|b| !fenced && b.starts_with('@') && !b.contains(char::is_whitespace)).and_then(|b| crate::memory::imports(b, &t.path).pop());
+        let file = Some(bare).filter(|b| !fenced && b.starts_with('@') && !b.contains(char::is_whitespace)).and_then(|b| crate::memory::imports(b, from).pop());
         let body = file.filter(|f| std::fs::metadata(f).is_ok_and(|m| m.len() <= IMPORT_BYTES)).and_then(|f| std::fs::read_to_string(f).ok());
         match body {
             Some(body) => out += &format!("{IMPORT} {bare} -->{eol}{}{eol}{IMPORTED}{}", body.trim_end(), &line[line.trim_end_matches(['\r', '\n']).len()..]),
@@ -194,7 +195,7 @@ pub fn status(l: &Level) -> Vec<(&Target, Made)> {
     let (nova, marks) = (std::fs::read_to_string(&l.nova).unwrap_or_default(), load(&l.state));
     let state = |t: &Target| match std::fs::read(&t.path) {
         Err(_) => Made::Missing,
-        Ok(disk) if disk == written(&nova, t).as_bytes() || marks.get(&key(&t.path)) == Some(&hash(&disk)) => Made::Generated,
+        Ok(disk) if disk == written(&nova, t, l).as_bytes() || marks.get(&key(&t.path)) == Some(&hash(&disk)) => Made::Generated,
         Ok(_) => Made::Outside,
     };
     l.targets.iter().filter(|t| t.on).map(|t| (t, state(t))).collect()
@@ -205,7 +206,7 @@ pub fn regenerate(l: &Level) -> Result<(usize, usize), String> {
     let mut marks = load(&l.state);
     let (mut wrote, mut kept) = (0, 0);
     for t in l.targets.iter().filter(|t| t.on) {
-        let (want, k) = (written(&nova, t), key(&t.path));
+        let (want, k) = (written(&nova, t, l), key(&t.path));
         match std::fs::read(&t.path) {
             Ok(disk) if disk == want.as_bytes() => _ = marks.insert(k, hash(&disk)),
             Ok(disk) if marks.get(&k) != Some(&hash(&disk)) => kept += 1,
@@ -252,7 +253,7 @@ pub fn take(l: &Level, path: &Path) -> Result<(), String> {
 
 pub fn write(l: &Level, path: &Path) -> Result<(), String> {
     let t = l.targets.iter().find(|t| t.path == path).ok_or("Nova does not write that file")?;
-    let want = written(&text(&l.nova)?, t);
+    let want = written(&text(&l.nova)?, t, l);
     put(path, &want)?;
     let mut marks = load(&l.state);
     marks.insert(key(path), hash(want.as_bytes()));
@@ -366,17 +367,18 @@ mod tests {
         let code = dir.join("code");
         let read = |name: &str| std::fs::read_to_string(code.join(name)).unwrap();
         put(code.join("notes.md"), "Index line\n");
-        let project = levels(&roots(&dir, &["codex", "qwen"])).remove(1);
+        let project = levels(&roots(&dir, &["codex", "qwen", "kiro"])).remove(1);
         let nova = "Top\n@notes.md\n```\n@notes.md\n```\n@missing.md\nSee @notes.md here\nEnd\n";
         put(project.nova.clone(), nova);
-        assert_eq!(regenerate(&project), Ok((3, 0)));
+        assert_eq!(regenerate(&project), Ok((4, 0)));
         assert_eq!((read("CLAUDE.md").as_str(), read("QWEN.md").as_str()), (nova, nova), "a CLI that reads imports keeps the line");
         let full = |body: &str| format!("Top\n<!-- nova:import @notes.md -->\n{body}\n<!-- nova:imported -->\n```\n@notes.md\n```\n@missing.md\nSee @notes.md here\nEnd\n");
         assert_eq!(read("AGENTS.md"), full("Index line"), "only a whole-line import of a file that is there, outside code");
+        assert_eq!(read(".kiro/steering/nova.md"), full("Index line"), "a file in another folder reads the import from where Claude reads it");
         assert_eq!(regenerate(&project), Ok((0, 0)));
         put(code.join("notes.md"), "Index line\nSecond\n");
         assert!(status(&project).iter().all(|(_, m)| *m == Made::Generated), "a changed import is not a hand edit");
-        assert_eq!(regenerate(&project), Ok((1, 0)), "the changed import is written again");
+        assert_eq!(regenerate(&project), Ok((2, 0)), "the changed import is written again");
         assert_eq!(read("AGENTS.md"), full("Index line\nSecond"));
         put(code.join("AGENTS.md"), &(full("Index line\nSecond") + "Mine\n"));
         take(&project, &code.join("AGENTS.md")).unwrap();
