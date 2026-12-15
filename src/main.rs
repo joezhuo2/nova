@@ -662,6 +662,9 @@ impl State {
         }
         let (tx, proxy) = (self.lines.0.clone(), self.proxy.clone());
         let on_line = move |id: &str, line| {
+        if !self.demo && remote::split(&launch.folder).is_none() {
+            self.shell.nova_refresh(&launch.folder);
+        }
             let _ = tx.send((id.to_string(), line));
             let _ = proxy.send_event(UserEvent::Lines);
         };

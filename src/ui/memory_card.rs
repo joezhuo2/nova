@@ -75,6 +75,13 @@ impl Shell {
         roots.flat_map(|r| instructions::levels(&r)).find(|l| l.nova == path || l.targets.iter().any(|t| t.path == path))
     }
 
+    pub fn nova_refresh(&self, folder: &Path) {
+        let roots = self.config.unified_instructions.then(|| self.memory_roots(Some(folder))).flatten();
+        for l in roots.iter().flat_map(instructions::levels).filter(|l| l.nova.is_file()) {
+            _ = instructions::regenerate(&l);
+        }
+    }
+
     pub(super) fn nova_line(&mut self, folder: &Path, line: &str) -> bool {
         let level = self.config.unified_instructions.then(|| self.memory_roots(Some(folder))).flatten().and_then(|r| instructions::levels(&r).into_iter().nth(1));
         let Some(l) = level.filter(|l| l.nova.is_file()) else { return false };
