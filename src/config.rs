@@ -631,6 +631,18 @@ impl Config {
         self.models.len() != before
     }
 
+    pub fn drop_models(&mut self, live: &[String]) -> bool {
+        let named = |id: &str| crate::agents::acp::provider(id).filter(|p| !p.1.is_empty()).map(|p| p.0.id);
+        let listed: Vec<&str> = live.iter().filter_map(|id| named(id)).collect();
+        let gone = |id: &str| named(id).is_some_and(|p| listed.contains(&p) && !live.iter().any(|l| l == id));
+        let (before, lost) = (self.models.len(), gone(&self.model));
+        self.models.retain(|m| !gone(&m.0));
+        if let Some(first) = self.model_choices().into_iter().next().filter(|_| lost) {
+            self.model = first.1;
+        }
+        self.models.len() != before
+    }
+
     pub fn move_model(&mut self, id: &str, up: bool, far: bool) {
         let shown: Vec<String> = self.model_rows().into_iter().map(|m| m.1).collect();
         let Some(k) = shown.iter().position(|m| m == id) else { return };
@@ -783,6 +795,23 @@ mod tests {
             assert_eq!(plan_allows(plan, model), want, "{plan:?} {model}");
         }
         assert_eq!([plan_name("max"), plan_name("prolite"), plan_name("edu_plus")], ["Max", "Pro", "Edu plus"]);
+    }
+
+    #[test]
+    fn a_model_its_provider_stops_listing_leaves_the_list() {
+        let mut c = Config { providers: vec!["kiro".into(), "opencode".into()], ..Config::default() };
+        let id = |s: &[&str]| s.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+        c.add_models(&id(&["kiro:old", "kiro:kept", "kiro:", "opencode:x/free"]));
+        c.toggle_model("kiro:kept");
+        c.model = "kiro:old".into();
+        let had = c.models.len();
+        assert!(!c.drop_models(&id(&["kiro:"])) && c.models.len() == had, "a listing that failed names no model, so nothing leaves");
+        assert!(c.drop_models(&id(&["kiro:kept", "kiro:new"])) && !c.drop_models(&id(&["kiro:kept", "kiro:new"])));
+        let left: Vec<&str> = c.models.iter().map(|m| m.0.as_str()).filter(|m| m.contains(':')).collect();
+        assert_eq!(left, ["kiro:kept", "kiro:", "opencode:x/free"], "only that provider's named models leave; Claude's and the others stay");
+        assert_eq!(c.model, "claude-fable-5-2", "a default that left hands over to the first model shown");
+        assert!(c.hidden_models.contains(&"kiro:kept".to_string()), "a model that is off stays off");
+        assert!(c.add_models(&id(&["kiro:old"])), "a model that comes back joins again");
     }
 
     #[test]

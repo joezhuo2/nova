@@ -79,6 +79,7 @@ const PICK_RADIUS: f32 = 9.0;
 const POLL: Duration = Duration::from_secs(1);
 const HIDDEN_CHECK: Duration = Duration::from_secs(20);
 const ROOTS_EVERY: Duration = Duration::from_secs(10);
+const MODELS_EVERY: Duration = Duration::from_secs(6 * 3600);
 const OPEN_WAIT: Duration = Duration::from_secs(30);
 const FOLDER_LABEL_GAP: f32 = 1.2;
 const DRAG_STRIP: f32 = 32.0;
@@ -157,7 +158,6 @@ fn root_of<'a>(store: &'a Store, mut id: &'a str) -> &'a str {
     id
 }
 
-fn node_id(key: &str) -> NodeId {
 fn ruling(line: &Value, screen: &rules::Screen) -> (String, Value) {
     let response = match screen {
         rules::Screen::Deny(rule, _) => serde_json::json!({"behavior": "deny", "message": format!("Denied by the Nova rule {rule}.")}),
@@ -166,6 +166,7 @@ fn ruling(line: &Value, screen: &rules::Screen) -> (String, Value) {
     (line["request_id"].as_str().unwrap_or_default().into(), response)
 }
 
+fn node_id(key: &str) -> NodeId {
     let mut h = std::hash::DefaultHasher::new();
     key.hash(&mut h);
     NodeId(h.finish() | 1)
@@ -253,6 +254,7 @@ struct State {
     kiro: agents::kiro::Workers,
     rooted: Option<Instant>,
     polled: Option<Instant>,
+    models_at: Instant,
     usage_asked: HashMap<&'static str, Instant>,
     usage_due: HashSet<&'static str>,
     asked: HashMap<(String, String), (String, String, String)>,
@@ -660,11 +662,11 @@ impl State {
             (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("The demo starts nothing on {name}")));
             return None;
         }
-        let (tx, proxy) = (self.lines.0.clone(), self.proxy.clone());
-        let on_line = move |id: &str, line| {
         if !self.demo && remote::split(&launch.folder).is_none() {
             self.shell.nova_refresh(&launch.folder);
         }
+        let (tx, proxy) = (self.lines.0.clone(), self.proxy.clone());
+        let on_line = move |id: &str, line| {
             let _ = tx.send((id.to_string(), line));
             let _ = proxy.send_event(UserEvent::Lines);
         };
@@ -694,6 +696,12 @@ impl State {
 
     fn poll(&mut self) {
         self.polled = Some(Instant::now());
+        if !self.demo && self.models_at.elapsed() >= MODELS_EVERY {
+            self.models_at = Instant::now();
+            for p in agents::acp::PROVIDERS.iter().filter(|p| self.shell.config.providers.iter().any(|x| x == p.id)) {
+                self.discover(p);
+            }
+        }
         if self.rooted.is_none_or(|t| t.elapsed() >= ROOTS_EVERY) {
             self.rooted = Some(Instant::now());
             let roots = accounts::config_roots();
@@ -1652,7 +1660,8 @@ impl State {
             }
             if let Some(models) = line.as_ref().filter(|l| l["type"] == "nova_models").and_then(|l| l["models"].as_array()) {
                 let ids: Vec<String> = models.iter().filter_map(|m| m.as_str().map(Into::into)).collect();
-                if self.shell.config.add_models(&ids) {
+                let whole = line.as_ref().is_some_and(|l| l["whole"] == true);
+                if self.shell.config.add_models(&ids) | (whole && self.shell.config.drop_models(&ids)) {
                     self.shell.config.save();
                     ui::bar::set_models(self.shell.config.model_choices());
                 }
@@ -2083,7 +2092,7 @@ impl State {
     fn discover(&self, p: &'static agents::acp::Provider) {
         let (tx, proxy) = (self.lines.0.clone(), self.proxy.clone());
         std::thread::spawn(move || {
-            let _ = tx.send((String::new(), Some(serde_json::json!({"type": "nova_models", "models": agents::acp::models(p)}))));
+            let _ = tx.send((String::new(), Some(serde_json::json!({"type": "nova_models", "models": agents::acp::models(p), "whole": true}))));
             let _ = proxy.send_event(UserEvent::Lines);
         });
     }
@@ -2936,6 +2945,7 @@ impl ApplicationHandler<UserEvent> for App {
             kiro: agents::kiro::Workers::new(std::env::home_dir().unwrap_or_default().join(".kiro")),
             rooted: None,
             polled: None,
+            models_at: Instant::now(),
             usage_asked: HashMap::new(),
             usage_due: HashSet::new(),
             asked: HashMap::new(),
