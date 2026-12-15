@@ -150,7 +150,8 @@ What is different there:
   Qwen, Antigravity (Google's `agy` CLI, with its effort levels as separate
   models) and Grok (xAI's `grok` CLI). Each runs through its own CLI and
   sign-in, and its models join the model list, where you can rename and
-  reorder them and switch each one on or off. Hold `Shift` on a move button to send a model to the top or the bottom.
+  reorder them and switch each one on or off. A model its provider stops
+  listing leaves the list. Hold `Shift` on a move button to send a model to the top or the bottom.
   A provider whose CLI is missing has a Download button, and Settings >
   Accounts has a sign-in row for each provider CLI that is installed.
 - Settings > New agents > Chats can call other chats (off by default) lets the
@@ -628,7 +629,9 @@ What is different there:
   Antigravity), `QWEN.md`, Copilot's `copilot-instructions.md` and Kiro's
   `steering/nova.md` for the providers that are on. Text between
   `<!-- nova:only codex,gemini -->` and `<!-- nova:end -->` goes only to the
-  CLIs named. A file changed outside Nova is never overwritten: its row offers
+  CLIs named. A line that holds only an import (`@notes.md`) is written out
+  as that file's text in every file but `CLAUDE.md` and `QWEN.md`, because
+  only Claude Code, Gemini and Qwen read imports themselves. A file changed outside Nova is never overwritten: its row offers
   **Take** (bring the change into `NOVA.md`) and **Overwrite**.
 - **Projects**, also in the bar's `☰` menu, lists folders you keep as
   projects. **Add a folder as a project** picks an existing folder; **New

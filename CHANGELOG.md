@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.2] - 2026-12-14
+
+- Fixed: a chat whose permission request was answered by Auto mode on another provider, or by a Nova permission rule, waited forever at that request. The answer now reaches the chat.
+- NOVA.md: a line that holds only an import (`@notes.md`) is written out as that file's text in every file but `CLAUDE.md` and `QWEN.md`, because Codex, Kiro and the other CLIs do not read imports. Starting a chat writes the files again when an imported file changed.
+- A model its provider no longer lists leaves the model list. The provider lists are read again every six hours, not only when Nova starts.
+
 ## [0.4.1] - 2026-12-14
 
 - A Markdown file opened in a card shows as its rendered preview. Two icon tabs in the file's header switch between the preview and the text, and the text is where you edit.
