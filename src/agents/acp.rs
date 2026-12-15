@@ -1201,9 +1201,10 @@ mod tests {
         s.agent(&json!({"id": 0, "method": "item/commandExecution/requestApproval", "params": {"itemId": "x", "command": "echo pong", "availableDecisions": ["accept", "acceptForSession", "cancel"]}}));
         let card = lines.lock().unwrap().last().cloned().unwrap();
         assert_eq!((card["request"]["nova_auto"].as_bool(), card["request"]["nova_acp"]["raw"]["nova_command"].as_str()), (Some(true), Some("echo pong")));
-        s.nova(&json!({"type": "control_response", "response": {"request_id": card["request_id"], "response": {"behavior": "allow"}}}));
+        let (request, response) = crate::ruling(&card, &crate::rules::Screen::Pass);
+        s.nova(&json!({"type": "control_response", "response": {"subtype": "success", "request_id": request, "response": response}}));
         let out = String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).last().unwrap();
-        assert_eq!(out, json!({"id": 0, "result": {"decision": "accept"}}), "Codex in Auto accepts the command once");
+        assert_eq!(out, json!({"id": 0, "result": {"decision": "accept"}}), "Codex in Auto accepts the command once, answered the way Nova's rules answer it");
     }
 
     #[test]

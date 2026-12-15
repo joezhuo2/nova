@@ -158,6 +158,14 @@ fn root_of<'a>(store: &'a Store, mut id: &'a str) -> &'a str {
 }
 
 fn node_id(key: &str) -> NodeId {
+fn ruling(line: &Value, screen: &rules::Screen) -> (String, Value) {
+    let response = match screen {
+        rules::Screen::Deny(rule, _) => serde_json::json!({"behavior": "deny", "message": format!("Denied by the Nova rule {rule}.")}),
+        _ => serde_json::json!({"behavior": "allow", "updatedInput": line["request"]["input"]}),
+    };
+    (line["request_id"].as_str().unwrap_or_default().into(), response)
+}
+
     let mut h = std::hash::DefaultHasher::new();
     key.hash(&mut h);
     NodeId(h.finish() | 1)
@@ -1331,11 +1339,8 @@ impl State {
 
     fn ruled(&mut self, id: &str, line: &Value, screen: rules::Screen) {
         let (r, own) = (&line["request"], line["parent_tool_use_id"].as_str().unwrap_or(id));
-        let response = match &screen {
-            rules::Screen::Deny(rule, _) => serde_json::json!({"behavior": "deny", "message": format!("Denied by the Nova rule {rule}.")}),
-            _ => serde_json::json!({"behavior": "allow", "updatedInput": r["input"]}),
-        };
-        if let Some(Err(e)) = self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.respond(r["request_id"].as_str().unwrap_or_default(), response)) {
+        let (request, response) = ruling(line, &screen);
+        if let Some(Err(e)) = self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.respond(&request, response)) {
             self.shell.notice = Some(format!("Could not answer: {e}"));
         }
         let tool_use = r["tool_use_id"].as_str().unwrap_or_default().to_string();
