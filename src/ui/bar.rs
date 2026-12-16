@@ -10799,13 +10799,18 @@ mod tests {
             let shown = ui.access.iter().find(|a| a.key == *name).unwrap().rect.w;
             assert!(shown >= ui.measure(text, ui.px(13.0), Font::Text), "{text} is cut off");
         }
-        shell.settings_tab = 0;
+        shell.settings_tab = 1;
         frame(&mut ui, &mut shell, Vec::new());
+        let card = shell.top().rect;
+        ui.input.cursor = Some(Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5));
+        ui.input.scroll = -100.0;
+        (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         frame(&mut ui, &mut shell, Vec::new());
         let card = shell.top().rect;
         let inside = |q: &&crate::ui::Quad| card.contains(Vec2::new(q.rect[0] + q.rect[2] * 0.5, q.rect[1] + q.rect[3] * 0.5));
-        assert!(shell.top().closing && ui.quads.iter().filter(inside).count() > 20);
+        let drawn = ui.quads.iter().filter(inside).count();
+        assert!(shell.top().closing && drawn > 20, "{drawn} drawn, closing {}", shell.top().closing);
         assert!(ui.quads.iter().filter(inside).all(|q| q.params[3] < 0.9), "the rings round the chosen colours fade with the card");
     }
 
