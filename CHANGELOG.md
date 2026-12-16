@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.7] - 2026-12-16
+
+- Eco mode in the bolt menu: new agents read less, take fewer steps and reply shorter. In tests on nine tasks it cost about a third less and finished sooner for the same quality, on Opus, Sonnet and Haiku. Other providers get the same instructions, not measured yet. Your effort setting stays. [How it was measured](https://github.com/joezhuo2/nova/blob/main/docs/modes/eco.md).
+- The bolt menu is a row of icons. Rest on one for its name and what it does. One mode is on at a time.
+- Images you send show as pictures in the chat's messages instead of file paths. Click one to open it.
+- Quitting or updating while agents run asks in a card in Nova's own style, with the names of the agents.
+- Fixed: the taskbar, Start menu and notifications still showed the old icon after an update.
+- Fixed: file cards showed twice in a chat's messages and could push the newest message out of view.
+
 ## [0.4.6] - 2026-12-16
 
 - The app icon is the tray icon's star, in the taskbar, Start menu and installer too (#247).
