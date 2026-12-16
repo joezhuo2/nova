@@ -187,7 +187,7 @@ const LAUNCH: [(&str, &str); 16] = [
     ("Auto-send review comments", "New chats get new review comments on their pull request as they arrive"),
     ("Merge method", "How auto-merge merges a pull request"),
     ("Next prompt suggestions", "After each turn Claude Code guesses your next message and it shows dimmed in the empty message box; Tab or Right takes it. Claude Code spends a few tokens on each guess"),
-    ("Chats can call other chats", "New chats get tools to start a chat on any account, provider or model, message it and read its reply; a called chat cannot call further. Chats already running keep what they started with"),
+    ("Chats can call other chats", "New chats get tools to start up to 20 chats on any account, provider or model, message them and read their replies, and are told when one finishes, fails or needs you; a called chat cannot call further. A project's coordinator always has them. Chats already running keep what they started with"),
     ("Shared memory for a chat and its subagents", "New chats write their goal, decisions, facts, failed attempts, tests and blockers to .nova/context in their folder, with tools to search them, and share them with their subagents and with chats that carry them on. A chat that starts a subagent gets a Context tab. Applies to new chats"),
     ("One instructions file for every CLI (NOVA.md)", "Memory shows NOVA.md: one file Nova copies into CLAUDE.md, AGENTS.md, GEMINI.md and every other CLI's own file when you save it. Off leaves those files as they are"),
     ("Share MCP servers and skills with every CLI", "The Connectors and Skills cards get a Share chip that copies a user server or skill into each provider CLI that is on, and takes it back. Off reads and writes nothing; what was shared stays"),
@@ -449,6 +449,10 @@ pub enum Action {
     AddDir,
     AddProject,
     ProjectParent,
+    ProjectFolder(PathBuf),
+    Coordinate(PathBuf),
+    Pause(PathBuf),
+    Resolve(String, bool),
     PinFile(PathBuf),
     Slash(Option<String>, String, String),
     TaskOutput(String, String),
@@ -4825,7 +4829,7 @@ impl Shell {
             (format!("{CLOCK} Scheduled prompts\tPrompts that start a new agent on a timer; add one with /schedule · {timed}"), "schedules"),
             (format!("{CLOUD} Cloud session\tSend a prompt to a new session on claude.ai/code that runs in Anthropic's cloud; teleport it here later · {}", self.config.key("cloud")), "cloud"),
             (format!("{PHONE} Dispatch from phone: {}\t{dispatch} · {}", d.state(), self.config.key("dispatch")), "dispatch"),
-            (format!("{} Projects\tFolders with their own instructions, pinned files, memory, defaults and past chats", projects::PROJECTS), "projects"),
+            (format!("{} Projects\tFolders with their own instructions, pinned files, memory, coordinator and threads", projects::PROJECTS), "projects"),
             (format!("{BRANCH} Workflows\tRules that pick the provider and model for review, design, security and other work · {}", workflows_card::count(&self.config)), "workflows"),
             (format!("{EXPORT} Import previous sessions\tPick older sessions of every provider you have on to bring back into Nova, to read or continue them"), "import"),
             (format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"), "history"),
@@ -9754,14 +9758,36 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         settle(&mut ui, &mut shell);
         assert!(shell.top().file.is_none() && shell.top().folder.is_some(), "Esc closes the file being edited before it leaves the project");
-        click(&mut ui, &mut shell, "project-tab:Defaults");
+        click(&mut ui, &mut shell, "project-tab:Settings");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "project-default:1");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "menu:2:Medium");
         assert_eq!(shell.config.projects[0].effort, "medium");
-        click(&mut ui, &mut shell, "project-tab:Sessions");
         settle(&mut ui, &mut shell);
+        assert!(matches!(click(&mut ui, &mut shell, "project-folder-add-add"), Some(Action::ProjectFolder(f)) if f == api));
+        shell.add_project_folder(&api, "web".into());
+        shell.add_project_folder(&api, "web".into());
+        assert_eq!(shell.config.projects[0].folders, [PathBuf::from("web")], "a folder is in the project once");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "project-folder:0-remove");
+        assert!(shell.config.projects[0].folders.is_empty());
+        click(&mut ui, &mut shell, "project-tab:Threads");
+        settle(&mut ui, &mut shell);
+        assert!(matches!(click(&mut ui, &mut shell, "project-coordinator-start"), Some(Action::Coordinate(f)) if f == api));
+        shell.panels.last_mut().unwrap().closing = false;
+        shell.config.projects[0].coordinator = "lead".into();
+        shell.config.projects[0].add_thread("gone", "Write the docs");
+        shell.config.projects[0].add_thread("done", "Old job");
+        shell.config.thread("done").unwrap().resolved = true;
+        settle(&mut ui, &mut shell);
+        assert!(on(&ui, "project-thread:gone") && on(&ui, "project-group:Idle") && on(&ui, "project-group:Resolved") && !on(&ui, "project-group:Working"), "a thread Nova has not loaded is idle, under its saved title");
+        assert!(matches!(click(&mut ui, &mut shell, "project-thread:gone-resolve"), Some(Action::Resolve(id, true)) if id == "gone"));
+        assert!(matches!(click(&mut ui, &mut shell, "project-thread:done-reopen"), Some(Action::Resolve(id, false)) if id == "done"));
+        assert!(matches!(click(&mut ui, &mut shell, "project-coordinator-pause"), Some(Action::Pause(f)) if f == api));
+        shell.config.projects[0].paused = true;
+        settle(&mut ui, &mut shell);
+        assert!(on(&ui, "project-coordinator-resume") && ui.access.iter().any(|a| a.key == "project-coordinator" && a.label == "Coordinator, Paused"));
         assert!(on(&ui, "project-chat:here") && !on(&ui, "project-chat:elsewhere"), "only the chats in the project's folder");
         let r = ui.access.iter().find(|a| a.key == "project-chat:here").map(|a| a.rect).unwrap();
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + 20.0, r.y + r.h * 0.5)), true);

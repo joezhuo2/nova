@@ -162,14 +162,40 @@ pub struct Config {
     pub workflows: Vec<crate::workflows::Rule>,
 }
 
+const MOST_THREADS: usize = 100;
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Project {
     pub name: String,
     pub folder: PathBuf,
+    pub folders: Vec<PathBuf>,
     pub pinned: Vec<PathBuf>,
     pub model: String,
     pub effort: String,
     pub mode: String,
+    pub paused: bool,
+    pub coordinator: String,
+    pub threads: Vec<Thread>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Thread {
+    pub id: String,
+    pub title: String,
+    pub resolved: bool,
+}
+
+impl Project {
+    pub fn has(&self, id: &str) -> bool {
+        !id.is_empty() && (self.coordinator == id || self.threads.iter().any(|t| t.id == id))
+    }
+
+    pub fn add_thread(&mut self, id: &str, title: &str) {
+        self.threads.push(Thread { id: id.into(), title: title.into(), resolved: false });
+        if self.threads.len() > MOST_THREADS {
+            self.threads.remove(self.threads.iter().position(|t| t.resolved).unwrap_or(0));
+        }
+    }
 }
 
 impl Default for Config {
@@ -349,8 +375,11 @@ fn parse(text: &str) -> Config {
     c.remotes = t.get("remotes").and_then(Value::as_array).into_iter().flatten().filter_map(remote).collect();
     let project = |p: &Value| {
         let text = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-        let pinned = p.get("pinned").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
-        Some(Project { name: text("name"), folder: PathBuf::from(p.get("folder")?.as_str()?), pinned, model: text("model"), effort: text("effort"), mode: text("mode") })
+        let paths = |k: &str| p.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
+        let thread = |t: &Value| Some(Thread { id: t.get("id")?.as_str()?.into(), title: t.get("title").and_then(Value::as_str).unwrap_or_default().into(), resolved: t.get("resolved").and_then(Value::as_bool).unwrap_or(false) });
+        let threads = p.get("threads").and_then(Value::as_array).into_iter().flatten().filter_map(thread).collect();
+        let paused = p.get("paused").and_then(Value::as_bool).unwrap_or(false);
+        Some(Project { name: text("name"), folder: PathBuf::from(p.get("folder")?.as_str()?), folders: paths("folders"), pinned: paths("pinned"), model: text("model"), effort: text("effort"), mode: text("mode"), paused, coordinator: text("coordinator"), threads })
     };
     c.projects = t.get("projects").and_then(Value::as_array).into_iter().flatten().filter_map(project).collect();
     (c.auto_fix, c.auto_merge, c.auto_comments) = (flag("auto_fix", false), flag("auto_merge", false), flag("auto_comments", false));
@@ -490,6 +519,11 @@ pub fn render(c: &Config) -> String {
         }
         row.insert("folder".into(), path(&p.folder));
         row.insert("pinned".into(), Value::Array(p.pinned.iter().map(path).collect()));
+        row.insert("folders".into(), Value::Array(p.folders.iter().map(path).collect()));
+        row.insert("paused".into(), Value::Boolean(p.paused));
+        row.insert("coordinator".into(), Value::String(p.coordinator.clone()));
+        let thread = |t: &Thread| Value::Table(Table::from_iter([("id".to_string(), Value::String(t.id.clone())), ("title".into(), Value::String(t.title.clone())), ("resolved".into(), Value::Boolean(t.resolved))]));
+        row.insert("threads".into(), Value::Array(p.threads.iter().map(thread).collect()));
         Value::Table(row)
     };
     if !c.projects.is_empty() {
@@ -721,6 +755,48 @@ impl Config {
                 *bar = own;
             }
         }
+    }
+
+    pub fn project_of(&self, id: &str) -> Option<&Project> {
+        self.projects.iter().find(|p| p.has(id))
+    }
+
+    pub fn paused(&self, id: &str) -> bool {
+        self.project_of(id).is_some_and(|p| p.paused)
+    }
+
+    pub fn thread(&mut self, id: &str) -> Option<&mut Thread> {
+        self.projects.iter_mut().flat_map(|p| &mut p.threads).find(|t| t.id == id)
+    }
+
+    pub fn relink(&mut self, from: &str, to: &str) -> bool {
+        let Some(p) = self.projects.iter_mut().find(|p| p.has(from)) else { return false };
+        if p.coordinator == from {
+            p.coordinator = to.into();
+        }
+        p.threads.iter_mut().filter(|t| t.id == from).for_each(|t| t.id = to.into());
+        true
+    }
+
+    pub fn forget(&mut self, gone: &[&str]) -> bool {
+        let before = self.projects.clone();
+        for p in &mut self.projects {
+            p.threads.retain(|t| !gone.contains(&t.id.as_str()));
+            if gone.contains(&p.coordinator.as_str()) {
+                p.coordinator.clear();
+            }
+        }
+        before != self.projects
+    }
+
+    pub fn dirs_for(&self, folder: &Path) -> Vec<PathBuf> {
+        let mut dirs = self.add_dirs.clone();
+        for d in self.projects.iter().filter(|p| p.folder == folder).flat_map(|p| &p.folders) {
+            if !dirs.contains(d) {
+                dirs.push(d.clone());
+            }
+        }
+        dirs
     }
 
     /// `prompt` after an `@` mention of each file pinned in the project whose folder is `folder`; a slash command goes as it is.
@@ -963,11 +1039,32 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
     }
 
     #[test]
+    fn a_project_keeps_its_threads_through_a_handoff_and_drops_the_oldest_resolved_one() {
+        let work = Path::new("work").join("api");
+        let mut c = Config { add_dirs: vec!["shared".into()], ..Config::default() };
+        c.projects = vec![Project { folder: work.clone(), folders: vec!["web".into(), "shared".into()], coordinator: "lead".into(), ..Project::default() }, Project::default()];
+        for n in 0..MOST_THREADS {
+            c.projects[0].add_thread(&format!("t{n}"), "job");
+        }
+        c.thread("t3").unwrap().resolved = true;
+        c.projects[0].add_thread("new", "job");
+        assert!(c.projects[0].threads.len() == MOST_THREADS && c.project_of("t3").is_none() && c.project_of("t0").is_some());
+        assert!(c.project_of("").is_none(), "a project with no coordinator owns no chat");
+        assert!(c.relink("lead", "lead2") && c.relink("t0", "t0b") && !c.relink("stranger", "x"));
+        assert!(c.projects[0].coordinator == "lead2" && c.project_of("t0b").is_some() && c.project_of("t0").is_none());
+        c.projects[0].paused = true;
+        assert!(c.paused("t0b") && c.paused("lead2") && !c.paused("stranger"));
+        assert_eq!((c.dirs_for(&work), c.dirs_for(Path::new("else"))), (vec!["shared".into(), "web".into()], vec![PathBuf::from("shared")]), "only the project's main folder brings its other folders");
+        assert!(c.forget(&["lead2", "t0b"]) && !c.forget(&["lead2"]));
+        assert!(c.projects[0].coordinator.is_empty() && c.project_of("t0b").is_none());
+    }
+
+    #[test]
     fn projects_round_trip_open_with_their_defaults_and_pin_files_on_a_new_chat() {
         let work = Path::new("Joe's Stuff").join("Taxes 2026");
         let mut c = Config::default();
         c.projects = vec![
-            Project { name: "Taxes 2026".into(), folder: work.clone(), pinned: vec![work.join("notes.md"), work.join("receipts").join("march list.txt"), PathBuf::from(r"D:\ref\rates.md")], model: "claude-opus-5-5".into(), effort: String::new(), mode: "plan".into() },
+            Project { name: "Taxes 2026".into(), folder: work.clone(), folders: vec![PathBuf::from(r"D:\ref")], pinned: vec![work.join("notes.md"), work.join("receipts").join("march list.txt"), PathBuf::from(r"D:\ref\rates.md")], model: "claude-opus-5-5".into(), effort: String::new(), mode: "plan".into(), paused: true, coordinator: "lead".into(), threads: vec![Thread { id: "t1".into(), title: "Sort \"March\"".into(), resolved: true }] },
             Project { name: "api".into(), folder: PathBuf::from(r"C:\work\api"), ..Project::default() },
         ];
         assert_eq!(parse(&render(&c)), c);

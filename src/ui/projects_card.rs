@@ -1,16 +1,19 @@
 use super::*;
-use crate::config::Project;
+use crate::agents::git::Pr;
+use crate::config::{Project, Thread};
 use crate::ui::BUBBLE;
 
 pub(super) const PROJECTS: &str = "\u{E838}";
-const TABS: [&str; 5] = ["Instructions", "Pinned files", "Memory", "Defaults", "Sessions"];
+const TABS: [&str; 5] = ["Instructions", "Pinned files", "Memory", "Settings", "Threads"];
 const TIPS: [&str; 5] = [
     "The folder's CLAUDE.md, which Claude reads at the start of every chat there",
     "Files sent as @ mentions with the first message of each new chat in the folder",
     "Every memory file Claude loads in this folder: read, edit, create and delete them here",
-    "The model, effort and permission mode the bar takes when you open the project",
-    "Past chats in the folder",
+    "The model, effort and permission mode new chats here start with, and the project's folders",
+    "The coordinator, the threads it started by status, and other chats in the folder",
 ];
+const THREADS: usize = 4;
+const GROUPS: [&str; 6] = ["Ready for review", "Waiting on you", "Working", "Landing", "Idle", "Resolved"];
 const DEFAULTS: [&str; 3] = ["Model", "Effort", "Permission mode"];
 const UNSET: &str = "Bar's choice";
 
@@ -29,6 +32,23 @@ enum Do {
     File(PathBuf),
     Pick(usize),
     Session(String),
+    Load(String),
+    Coordinate,
+    Pause,
+    Resolve(String, bool),
+    Folder,
+    Unfolder(usize),
+}
+
+fn group(t: &Thread, chat: Option<(Status, bool)>, pr: Option<&Pr>, merging: bool) -> usize {
+    match (chat, pr.filter(|p| p.open && !p.draft)) {
+        _ if t.resolved => 5,
+        (Some((Status::NeedsPermission | Status::Error, _) | (_, true)), _) => 1,
+        (Some((Status::Working, _)), _) => 2,
+        (_, Some(_)) if merging => 3,
+        (_, Some(_)) => 0,
+        _ => 4,
+    }
 }
 
 #[derive(Default)]
@@ -69,6 +89,59 @@ impl Shell {
         self.config.projects.push(Project { name: name.clone(), folder, ..Project::default() });
         self.config.save();
         (self.notice_ok, self.notice) = (true, Some(format!("Added the project {name}")));
+    }
+
+    pub fn add_project_folder(&mut self, folder: &Path, dir: PathBuf) {
+        let Some(p) = self.config.projects.iter_mut().find(|p| p.folder == folder) else { return };
+        let said = if p.folder == dir || p.folders.contains(&dir) {
+            (false, format!("{} is already in {}", dir.display(), p.name))
+        } else {
+            p.folders.push(dir.clone());
+            (true, format!("Added {}: new chats in {} can read and edit it", dir.display(), p.name))
+        };
+        self.config.save();
+        (self.notice_ok, self.notice) = (said.0, Some(said.1));
+    }
+
+    fn thread_rows(&mut self, v: &View, pr: &Project) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let status = |id: &str| v.store.get(id).map(|a| (a.status, v.store.agents.iter().any(|s| s.parent.as_deref() == Some(id) && s.status == Status::NeedsPermission)));
+        if pr.coordinator.is_empty() {
+            let chips = vec![("Start", Do::Coordinate, "Opens a chat that splits what you ask into threads, and posts an update when one finishes, fails or needs you")];
+            rows.push(Row { chips, ..line("project-coordinator", "No coordinator yet: it splits work into threads and keeps you updated", DIM) });
+        } else {
+            let side = match status(&pr.coordinator) {
+                _ if pr.paused => "Paused",
+                Some((s, _)) => s.label(),
+                None => "Idle",
+            };
+            let pause = if pr.paused { ("Resume", Do::Pause, "Lets the coordinator, its threads and the project's schedules run again") } else { ("Pause", Do::Pause, "Stops the coordinator and its threads, and holds new threads, schedules and messages until you resume") };
+            let new = ("New", Do::Coordinate, "Starts a fresh coordinator that takes over these threads; the old chat stays in the session list");
+            rows.push(Row { side: side.into(), tip: "Opens the coordinator: tell it what you want done".into(), click: Some(Do::Load(pr.coordinator.clone())), chips: vec![pause, new], ..line("project-coordinator", "Coordinator", TEXT) });
+        }
+        let mut groups: [Vec<Row>; GROUPS.len()] = Default::default();
+        for t in pr.threads.iter().rev() {
+            let chat = v.store.get(&t.id);
+            let pull = chat.filter(|_| !t.resolved).and_then(|a| self.repos.get(&a.folder)).and_then(|r| r.pr.filter(|p| p.open && p.head == r.branch));
+            let merging = self.pilot.chats.get(&t.id).is_some_and(|c| c.merge);
+            let k = group(t, status(&t.id), pull.as_ref(), merging);
+            let side = [chat.map(|a| model_label(&a.model)), pull.map(|p| format!("PR #{}", p.number))].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            let chip = if t.resolved { ("Reopen", Do::Resolve(t.id.clone(), false), "Moves the thread back to Idle") } else { ("Resolve", Do::Resolve(t.id.clone(), true), "Marks the thread as done and ends its process; a message opens it again") };
+            groups[k].push(Row { side, tip: "Opens the thread".into(), click: Some(Do::Load(t.id.clone())), chips: vec![chip], ..line(format!("project-thread:{}", t.id), t.title.clone(), TEXT) });
+        }
+        for (name, list) in GROUPS.iter().zip(groups).filter(|g| !g.1.is_empty()) {
+            rows.push(line(format!("project-group:{name}"), format!("{name} ({})", list.len()), DIM));
+            rows.extend(list);
+        }
+        let chats: Vec<&Agent> = crate::ui::sessions::listed(v.store, "", 0, std::time::SystemTime::now()).into_iter().filter(|a| a.folder == pr.folder && !pr.has(&a.id)).collect();
+        if !chats.is_empty() {
+            rows.push(line("project-chats", format!("Other chats ({})", chats.len()), DIM));
+        }
+        for a in &chats {
+            let side = [a.status.label().to_string(), model_label(&a.model)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            rows.push(Row { side, tip: "Opens the chat".into(), click: Some(Do::Session(a.id.clone())), ..line(format!("project-chat:{}", a.id), a.title.lines().next().unwrap_or_default(), TEXT) });
+        }
+        rows
     }
 
     pub fn pin_file(&mut self, folder: &Path, file: PathBuf) {
@@ -156,22 +229,21 @@ impl Shell {
                         rows.push(Row { choice: Some(value), click: Some(Do::Pick(c)), ..line(format!("project-default:{c}"), *name, TEXT) });
                     }
                     rows.push(line("project-defaults-note", "Opening the project sets these on the bar; Bar's choice leaves the bar's as it is", DIM));
-                }
-                _ => {
-                    let chats: Vec<&Agent> = crate::ui::sessions::listed(v.store, "", 0, std::time::SystemTime::now()).into_iter().filter(|a| a.folder == pr.folder).collect();
-                    for a in &chats {
-                        let side = [a.status.label().to_string(), model_label(&a.model)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                        rows.push(Row { side, tip: "Opens the chat".into(), click: Some(Do::Session(a.id.clone())), ..line(format!("project-chat:{}", a.id), a.title.lines().next().unwrap_or_default(), TEXT) });
+                    rows.push(Row { side: "main folder".into(), ..line("project-folder", pr.folder.display().to_string(), TEXT) });
+                    for (k, f) in pr.folders.iter().enumerate() {
+                        let chips = vec![("Remove", Do::Unfolder(k), "Takes the folder out of the project; its files stay")];
+                        rows.push(Row { chips, ..line(format!("project-folder:{k}"), f.display().to_string(), TEXT) });
                     }
-                    if chats.is_empty() {
-                        rows.push(line("project-chats-none", "No chats in this folder yet", DIM));
-                    }
+                    let chips = vec![("Add", Do::Folder, "Pick another folder that new chats in this project can read and edit")];
+                    rows.push(Row { chips, ..line("project-folder-add", "Add a folder to this project…", TEXT) });
                 }
+                _ => rows = self.thread_rows(v, &pr),
             }
         } else {
             for (i, pr) in self.config.projects.iter().enumerate() {
                 let chips = vec![("Remove", Do::Remove(i), "Forgets the project in Nova; its folder and files stay")];
-                rows.push(Row { side: pr.folder.display().to_string(), tip: "Opens the project: new chats start in its folder with its defaults".into(), click: Some(Do::Open(i)), chips, ..line(format!("project:{i}"), pr.name.clone(), TEXT) });
+                let paused = if pr.paused { "Paused · " } else { "" };
+                rows.push(Row { side: format!("{paused}{}", pr.folder.display()), tip: "Opens the project: new chats start in its folder with its defaults".into(), click: Some(Do::Open(i)), chips, ..line(format!("project:{i}"), pr.name.clone(), TEXT) });
             }
             if rows.is_empty() {
                 rows.push(line("projects-none", "No projects yet: a project is a folder with its own instructions, pinned files, defaults and chats", DIM));
@@ -272,7 +344,8 @@ impl Shell {
                 self.config.save();
                 let pr = self.config.projects[i].clone();
                 say(self, true, format!("New chats start in {}", pr.name));
-                (p.folder, p.tab, p.tab_glide, p.row, p.scroll) = (Some(pr.folder), 0, Glide::new(0.0), None, Scroll::default());
+                let tab = if pr.coordinator.is_empty() { 0 } else { THREADS };
+                (p.folder, p.tab, p.tab_glide, p.row, p.scroll) = (Some(pr.folder), tab, Glide::new(tab as f32), None, Scroll::default());
             }
             Some(Do::Remove(i)) => {
                 let gone = self.config.projects.remove(i);
@@ -325,6 +398,24 @@ impl Shell {
                 self.open_aimed(ui, id);
                 p.closing = !p.pinned;
             }
+            Some(Do::Load(id)) => {
+                action = Some(Action::Open(id));
+                p.closing = !p.pinned;
+            }
+            Some(Do::Coordinate) => {
+                action = p.folder.clone().map(Action::Coordinate);
+                p.closing = !p.pinned && !demo;
+            }
+            Some(Do::Pause) => action = p.folder.clone().map(Action::Pause),
+            Some(Do::Resolve(id, on)) => action = Some(Action::Resolve(id, on)),
+            Some(Do::Folder) => action = p.folder.clone().map(Action::ProjectFolder),
+            Some(Do::Unfolder(k)) => {
+                if let Some(i) = open {
+                    let gone = self.config.projects[i].folders.remove(k);
+                    self.config.save();
+                    say(self, true, format!("Took {} out of the project; its files stay", gone.display()));
+                }
+            }
             None => {}
         }
         if let (Some((c, anchor, mut menu)), Some(i)) = (p.menu.take(), open) {
@@ -350,5 +441,25 @@ impl Shell {
             }
         }
         action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_lands_in_the_group_that_says_what_it_needs() {
+        let (open, done) = (Thread::default(), Thread { resolved: true, ..Thread::default() });
+        let pr = Pr { open: true, ..Pr::default() };
+        let name = |t: &Thread, chat, pr: Option<&Pr>, merging| GROUPS[group(t, chat, pr, merging)];
+        assert_eq!(name(&open, Some((Status::Waiting, false)), Some(&pr), false), "Ready for review");
+        assert_eq!(name(&open, Some((Status::Waiting, false)), Some(&pr), true), "Landing");
+        assert_eq!(name(&open, Some((Status::Working, false)), Some(&pr), true), "Working");
+        assert_eq!(name(&open, Some((Status::Working, true)), None, false), "Waiting on you", "a subagent's question counts");
+        assert_eq!(name(&open, Some((Status::Error, false)), Some(&pr), false), "Waiting on you");
+        assert_eq!(name(&open, Some((Status::Waiting, false)), Some(&Pr { draft: true, ..pr.clone() }), false), "Idle", "a draft is not ready");
+        assert_eq!(name(&open, None, None, false), "Idle");
+        assert_eq!(name(&done, Some((Status::Error, true)), Some(&pr), true), "Resolved");
     }
 }

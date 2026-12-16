@@ -52,6 +52,10 @@ pub fn root(folder: &Path) -> PathBuf {
     folder.join(".nova").join("context")
 }
 
+pub fn project(folder: &Path) -> PathBuf {
+    root(folder).join("project")
+}
+
 pub fn file(dir: &Path, kind: &str) -> PathBuf {
     dir.join(format!("{kind}.md"))
 }

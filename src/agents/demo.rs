@@ -33,7 +33,7 @@ const WHERE: &str = r"The bucket is in src/limits.rs:79 and the middleware asks 
 
 type Row =(&'static str, &'static str, &'static str, &'static str, u64, &'static str, &'static str, State);
 
-const AGENTS: [Row; 9] = [
+const AGENTS: [Row; 10] = [
     ("orbit-api", "claude-fable-5-2", "high", "Add rate limiting to the API", 412_000, "Add per-key rate limiting to the public API.", REPLY, State::Working),
     ("orbit-api", "claude-sonnet-5-5", "medium", "Fix the flaky checkout test", 96_000, "The checkout test fails about one run in five. Find out why.", "The test raced the payment mock. It now waits for the mock to be ready.", State::Waiting),
     ("orbit-api", "claude-opus-5-5", "high", "Review the auth middleware", 268_000, "Review the auth middleware for missing checks.", "I want to run the test suite before I report.", State::Asking),
@@ -43,6 +43,7 @@ const AGENTS: [Row; 9] = [
     ("tide-cli", "claude-fable-5-2", "high", "Profile the cold start", 655_000, "Find out why the first command takes two seconds.", "Most of the time goes to loading every plugin up front. Measuring a lazy load.", State::Working),
     ("tide-cli", "claude-sonnet-5-5", "medium", "Refactor the config loader", 74_000, "Split the config loader into parse and validate steps.", "The build failed: `validate` is missing a case for nested tables.", State::Error),
     ("field-notes", "claude-haiku-5-5", "low", "Check the reading list links", 22_000, "Open each link in the reading list and note the dead ones.", "Opening the first link in Chrome.", State::Asking),
+    ("orbit-api", "claude-opus-5-5", "high", "Coordinator: orbit-api", 64_000, "Ship rate limiting this week: the limiter, the flaky test and an auth review.", "Three threads are on it. The limiter is being built, the flaky test is fixed and ready for your review, and the auth review needs you to allow a test run.", State::Waiting),
 ];
 
 const TOOLS: [(&str, &str); 6] = [
@@ -293,8 +294,9 @@ mod tests {
 pub fn projects() -> Vec<crate::config::Project> {
     use crate::config::Project;
     let at = |name: &str| std::path::Path::new(ROOT).join(name);
+    let thread = |id: &str, title: &str, resolved| crate::config::Thread { id: id.into(), title: title.into(), resolved };
     vec![
-        Project { name: "orbit-api".into(), folder: at("orbit-api"), pinned: vec![at("orbit-api").join("docs").join("architecture.md"), at("orbit-api").join("src").join("limits.rs")], model: "claude-opus-5-5".into(), effort: "high".into(), ..Project::default() },
+        Project { name: "orbit-api".into(), folder: at("orbit-api"), pinned: vec![at("orbit-api").join("docs").join("architecture.md"), at("orbit-api").join("src").join("limits.rs")], model: "claude-opus-5-5".into(), effort: "high".into(), folders: vec![at("orbit-docs")], coordinator: "demo-9".into(), threads: vec![thread("demo-old", "Write the API docs", true), thread("demo-2", "Review the auth middleware", false), thread("demo-1", "Fix the flaky checkout test", false), thread("demo-0", "Add rate limiting to the API", false)], ..Project::default() },
         Project { name: "lumen-web".into(), folder: at("lumen-web"), pinned: vec![at("lumen-web").join("DESIGN.md")], effort: "medium".into(), mode: "acceptEdits".into(), ..Project::default() },
         Project { name: "field-notes".into(), folder: at("field-notes"), ..Project::default() },
     ]

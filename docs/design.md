@@ -26,7 +26,8 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 | `/` key | Opens the same prompt bar prefilled with `/` and command autocomplete |
 | Strand click | Opens that agent's chat card: messages, tool calls, files, diff and terminal |
 | Permissions | Asked in the agent's chat card and in its hover card; mode picker in the bottom bar |
-| Chats calling chats | A switch in Settings > New agents, off by default, gives a chat tools to start, message and read other chats |
+| Chats calling chats | A switch in Settings > New agents, off by default, gives a chat tools to start, message and read up to 20 other chats, and a message when one finishes, fails or needs the user |
+| Project coordinator | A chat started from a project's Threads tab that splits work into threads; the tab groups them by status and can pause them all |
 | Window | Frameless, tray icon, close hides to tray |
 | Alerts | Toast, taskbar flash and a sound; quiet hours hold them back |
 | Rendering cost | Adaptive frame rate |
