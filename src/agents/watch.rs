@@ -32,6 +32,7 @@ pub struct Watcher {
     loading: HashSet<PathBuf>,
     wanted: HashSet<String>,
     quiet: HashMap<PathBuf, u64>,
+    missing: HashSet<String>,
 }
 
 #[cfg(windows)]
@@ -97,7 +98,7 @@ fn load(path: &Path) -> Option<Loaded> {
 
 impl Watcher {
     pub fn new(home: PathBuf) -> Self {
-        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new() }
+        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new(), missing: HashSet::new() }
     }
 
     /// Walks the project folders and reads old transcripts on threads of its own: a walk of hundreds of folders costs
@@ -293,8 +294,15 @@ impl Watcher {
         if let Some((path, _)) = self.tails.iter().find(|(path, tail)| tail.0 == id && path.file_stem().is_some_and(|s| s == id)) {
             return Some(path.clone());
         }
-        let projects = fs::read_dir(self.home.join("projects")).ok()?.flatten();
-        let path = projects.map(|dir| dir.path().join(format!("{id}.jsonl"))).find(|p| p.exists())?;
+        let scanned = self.recent.iter().map(|r| &r.0).find(|p| p.file_stem().is_some_and(|s| s == id)).cloned();
+        if scanned.is_none() && !self.missing.insert(id.into()) {
+            return None;
+        }
+        let path = scanned.or_else(|| {
+            let projects = fs::read_dir(self.home.join("projects")).ok()?.flatten();
+            projects.map(|dir| dir.path().join(format!("{id}.jsonl"))).find(|p| p.exists())
+        })?;
+        self.missing.remove(id);
         self.tails.insert(path.clone(), (id.into(), 0));
         Some(path)
     }
@@ -368,6 +376,24 @@ mod tests {
     use super::*;
     use crate::agents::tests::{CHILD, SESSION};
     use serde_json::json;
+
+    #[test]
+    fn a_session_without_a_transcript_is_searched_for_once_and_found_when_it_is_written() {
+        let home = std::env::temp_dir().join(format!("nova-watch-late-{}", std::process::id()));
+        let project = home.join("projects").join("work");
+        fs::create_dir_all(home.join("sessions")).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::write(home.join("sessions").join("1.json"), json!({"pid": std::process::id(), "sessionId": SESSION, "cwd": "/work"}).to_string()).unwrap();
+        let (mut store, mut watcher) = (Store::default(), Watcher::new(home.clone()));
+        watcher.poll(&mut store);
+        assert!(watcher.missing.contains(SESSION) && store.get(SESSION).is_some());
+        fs::write(project.join(format!("{SESSION}.jsonl")), include_str!("fixtures/transcript.jsonl")).unwrap();
+        watcher.poll(&mut store);
+        assert!(store.get(SESSION).unwrap().messages.is_empty(), "the known miss is not searched for again");
+        watcher.poll(&mut store);
+        assert!(!store.get(SESSION).unwrap().messages.is_empty() && watcher.missing.is_empty(), "the scan brings it");
+        fs::remove_dir_all(&home).unwrap();
+    }
 
     #[test]
     fn follows_a_registered_session() {
