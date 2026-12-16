@@ -35,7 +35,7 @@ build-essential`); no other development packages.
 | `--model <m>` | Model |
 | `--effort <e>` | Effort level |
 | `--mode <m>` | Permission mode |
-| `--fast`, `--persistent`, `--eco` | Start it in that mode |
+| `--fast`, `--persistent`, `--eco`, `--feather` | Start it in that mode |
 | `--once` | Print its messages as JSON and quit when it is finished |
 | `-- <args>` | Pass the rest to `claude` |
 

@@ -5366,10 +5366,10 @@ impl Shell {
         }
         let speed = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
         let speed_clicked = ui.button(speed);
-        let on = [(self.config.fast_mode, "fast"), (self.config.persistent, "persistent"), (self.config.eco, "eco")].into_iter().find(|o| o.0).map(|o| o.1);
+        let on = [(self.config.fast_mode, "fast"), (self.config.persistent, "persistent"), (self.config.eco, "eco"), (self.config.feather, "feather")].into_iter().find(|o| o.0).map(|o| o.1);
         let lit = on.is_some();
         ui.press_icon("bar:speed", speed, BOLT, size, if lit { super::YOU } else if self.speed.is_some() { TEXT } else { DIM });
-        let tip = on.map_or("Fast, persistent or eco mode for new agents: all off".to_string(), |on| format!("New agents start in {on} mode"));
+        let tip = on.map_or("Fast, persistent, eco or feather mode for new agents: all off".to_string(), |on| format!("New agents start in {on} mode"));
         if self.speed.is_none() {
             ui.hint(speed, &tip);
         }
@@ -5450,6 +5450,7 @@ impl Shell {
                 (BOLT, "Fast mode", "New Claude chats answer sooner on models that have a fast mode, at its higher price.", self.config.fast_mode),
                 (PERSIST, "Persistent mode", "New Codex chats keep working on one task for up to 24 hours, on models that offer it: GPT-6.3 Astra with Codex 0.177.3 or newer.", self.config.persistent),
                 (LEAF, "Eco mode", "New chats use fewer tokens through smaller reads, fewer steps and shorter replies. Keeps your effort setting.", self.config.eco),
+                (super::FEATHER, "Feather mode", "New chats save the most tokens by also running at low effort. Good for clear tasks; plans, audits and hard problems can miss more.", self.config.feather),
             ];
             match icon_menu(ui, &mut menu, speed, &items) {
                 Some(picked) => {
@@ -9355,14 +9356,14 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "speed");
         settle(&mut ui, &mut shell);
-        for (i, name) in ["Fast", "Persistent", "Eco"].into_iter().enumerate() {
+        for (i, name) in ["Fast", "Persistent", "Eco", "Feather"].into_iter().enumerate() {
             click(&mut ui, &mut shell, &format!("menu:{i}:{name} mode"));
             settle(&mut ui, &mut shell);
             let c = &shell.config;
             assert_eq!([c.fast_mode, c.persistent, c.eco, c.feather].map(usize::from), std::array::from_fn(|k| (k == i) as usize), "one mode at a time");
         }
-        click(&mut ui, &mut shell, "menu:2:Eco mode");
-        assert!(!shell.config.eco, "a second click turns it off");
+        click(&mut ui, &mut shell, "menu:3:Feather mode");
+        assert!(!shell.config.feather, "a second click turns it off");
         assert!(shell.wants_keys(), "an open menu gets Escape");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         settle(&mut ui, &mut shell);
