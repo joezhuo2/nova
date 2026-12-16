@@ -1041,8 +1041,9 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
     let thought = |m: &crate::agents::Message| -> Cow<str> {
         if open.contains(&key(&m.text)) { format!("Thinking\n{}", m.text).into() } else { "Thinking…".into() }
     };
+    let sent: Vec<_> = a.messages.iter().map(|m| if tab == 0 && m.user { ui.attached(&m.text) } else { None }).collect();
     let rows: Vec<(Cow<str>, [u8; 4])> = match tab {
-        0 => a.messages.iter().map(|m| if m.thinking { (thought(m), DIM) } else { (Cow::from(m.text.as_str()), if m.user { YOU } else if m.marker { DIM } else { TEXT }) }).collect(),
+        0 => a.messages.iter().zip(&sent).map(|(m, s)| if let Some(s) = s { (Cow::from(s.0.as_str()), YOU) } else if m.thinking { (thought(m), DIM) } else { (Cow::from(m.text.as_str()), if m.user { YOU } else if m.marker { DIM } else { TEXT }) }).collect(),
         1 => a.steps.iter().map(|s| (if s.rule.is_empty() { s.arg.as_str().into() } else { format!("{} · allowed by the Nova rule {}", s.arg, s.rule).into() }, DIM)).collect(),
         _ => a.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
@@ -1050,8 +1051,8 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
     let card_h = super::artifacts::height(ui);
     let attach: Vec<usize> = cards.iter().map(|c| a.messages.iter().rposition(|m| m.at <= c.at).unwrap_or(0)).collect();
     let extra = |i: usize| if tab == 0 { attach.iter().filter(|&&j| j == i).count() as f32 * (card_h + gap) } else { 0.0 };
-    let lead = if tab == 2 { cards.len() as f32 * (card_h + gap) } else { 0.0 };
-    if rows.is_empty() && lead == 0.0 {
+    let made = if tab == 2 { cards.len() as f32 * (card_h + gap) } else { 0.0 };
+    if rows.is_empty() && made == 0.0 {
         scroll.content = (size * LINE).round();
         ui.text(EMPTY[tab.min(2)],Vec2::new(view.x + shift, view.y), size, DIM, Font::Text, Some(view));
         return None;
@@ -1070,6 +1071,10 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
     let rewindable = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.user && m.id.is_some());
     let (wrap, chip_w) = (view.w - indent - if tab == 0 { ui.px(34.0) } else { 0.0 }, ui.px(32.0));
     let wrap_at = |i: usize| wrap - lead_at(i) - if rewindable(i) { chip_w * 2.0 } else { 0.0 };
+    let (tile, tile_gap) = (ui.px(96.0), ui.px(8.0));
+    let across = |i: usize| (((wrap_at(i) + tile_gap) / (tile + tile_gap)) as usize).max(1);
+    let words = |ui: &mut Ui, i: usize, text: &str| if text.is_empty() && sent.get(i).is_some_and(|s| s.is_some()) { 0.0 } else { ui.wrapped_height(text, size, wrap_at(i)) + tile_gap };
+    let tiles = |ui: &mut Ui, i: usize, text: &str| sent.get(i).and_then(|s| s.as_ref()).map(|s| words(ui, i, text) + s.1.len().div_ceil(across(i)) as f32 * (tile + tile_gap) - tile_gap);
     let rich = |color: [u8; 4]| tab == 0 && color == TEXT;
     let detail = |i: usize| a.steps.get(i).filter(|s| tab == 1 && !s.detail.is_empty()).map(|s| s.detail.as_str());
     let folds: Vec<f32> = if tab == 0 { a.messages.iter().map(|m| if m.thinking { ui.collapse(&format!("thinking-fold:{}", key(&m.text)), open.contains(&key(&m.text))) } else { 0.0 }).collect() } else { Vec::new() };
@@ -1080,13 +1085,14 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
             (match a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
                 Some(m) => ui.wrapped_height("Thinking", size, 0.0) + ui.wrapped_height(&m.text, size, wrap_at(i)) * folds[i],
                 None if rich(*color) => ui.markdown_height(text, size, wrap_at(i)),
+                None if let Some(h) = tiles(ui, i, text) => h,
                 None => ui.wrapped_height(text, size, wrap_at(i)) + detail(i).map_or(0.0, |d| gap + ui.markdown_height(d, size, wrap_at(i))),
             }) + gap
                 + extra(i)
         })
         .collect();
     let mut rewind = None;
-    let total = (heights.iter().sum::<f32>() - gap + lead).max(0.0);
+    let total = (heights.iter().sum::<f32>() - gap + made).max(0.0);
     if mark.is_some_and(|m| m.2) {
         ui.find_seek = ui.time;
     }
@@ -1097,7 +1103,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
     let mut y = ui.scroll(scroll, view, total);
     let x = view.x + shift;
     let card_w = (view.w - shift.max(0.0)).min(ui.px(520.0)).max(0.0);
-    if lead > 0.0 {
+    if made > 0.0 {
         for (k, c) in cards.iter().enumerate() {
             super::artifacts::card(ui, c, Rect::new(x, y, card_w, card_h), view, &format!("made:{k}"));
             y += card_h + gap;
@@ -1186,6 +1192,13 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
                     }
                 }
                 let line = ui.selectable(text, Vec2::new(x + indent + shift, y), size, *color, Font::Text, wrap, Some(view)).y;
+                if let Some(s) = sent.get(i).and_then(|s| s.as_ref()) {
+                    let (top, n) = (y + words(ui, i, text), across(i));
+                    for (k, path) in s.1.iter().enumerate() {
+                        let spot = Vec2::new((k % n) as f32, (k / n) as f32) * (tile + tile_gap);
+                        ui.tile(path, Rect::new(x + indent + shift + spot.x, top + spot.y, tile, tile), view);
+                    }
+                }
                 if let Some(d) = detail(i) {
                     ui.markdown(d, Vec2::new(x + indent, y + line + gap), size, TEXT, wrap, view);
                 }
@@ -1506,6 +1519,41 @@ mod tests {
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         (ui.input.cursor, ui.input.pressed) = (Some(cursor), pressed);
         ui
+    }
+
+    #[test]
+    fn a_sent_image_shows_as_a_picture_that_opens_in_place_of_its_path() {
+        let dir = std::env::temp_dir().join(format!("nova sent image {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = dir.join("a 10%25.png");
+        image::RgbaImage::from_pixel(80, 40, image::Rgba([200, 100, 50, 255])).save(&shot).unwrap();
+        let at = super::super::input::path_text(&shot);
+        let store = agent([format!("Fix this {at}"), at.clone(), "Fix this".into()].map(|text| AgentEvent::Text(Message { user: true, text, ..Default::default() })).into());
+        let a = store.get("a").unwrap();
+        let view = Rect::new(0.0, 0.0, 400.0, 600.0);
+        let mut ui = ui_at(Vec2::ZERO, false);
+        let mut scroll = Scroll::default();
+        for _ in 0..200 {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+            history(&mut ui, a, 0, NOW, &mut scroll, &mut HashSet::new(), &mut None, view, 0.0, None);
+            let done = ui.textured.len() == 2;
+            ui.end();
+            if done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(ui.textured.len(), 2, "both pictures are drawn");
+        let rows: Vec<&str> = ui.access.iter().filter(|n| n.key.starts_with("row:")).map(|n| n.label.as_str()).collect();
+        assert_eq!(rows, ["You: Fix this", "You: ", "You: Fix this"], "no path in the words");
+        let line = ui.wrapped_height("Fix this", 13.0, 300.0);
+        assert_eq!(scroll.content, line * 2.0 + 8.0 + 96.0 * 2.0 + 10.0 * 2.0, "an image alone takes no line of text");
+        let spot = ui.access.iter().find(|n| n.key.starts_with("attached:")).unwrap().rect;
+        ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(spot.x + 5.0, spot.y + 5.0)), true);
+        history(&mut ui, a, 0, NOW, &mut scroll, &mut HashSet::new(), &mut None, view, 0.0, None);
+        assert_eq!(ui.link.as_deref(), shot.to_str());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -304,6 +304,7 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 - A collapsed chat shows one line for the current step. Settings > Visual
   picks what it shows: the task in progress, the latest tool, file, words or
   error, or nothing.
+- Images you sent show as pictures in Messages; click one to open it.
 - Drop files on the window, or paste copied files or a screenshot with
   `Ctrl+V`, to put their paths in the message box. While you hold files over
   the window, a dashed box marks the chat they will land in; with no chat

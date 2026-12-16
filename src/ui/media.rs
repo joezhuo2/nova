@@ -42,6 +42,9 @@ struct Entry {
     family: u64,
 }
 
+/// A sent message's words without its image paths, and those images.
+pub type Attached = (String, Vec<std::path::PathBuf>);
+
 pub type Job = Box<dyn FnOnce() -> Option<Raster> + Send>;
 
 /// Pictures made off the UI thread, kept as textures while they are drawn and dropped a while after.
@@ -53,13 +56,14 @@ pub struct Media {
     pub uploads: Vec<(u64, Raster)>,
     pub dropped: Vec<u64>,
     pub changed: u64,
+    attached: HashMap<u64, Option<std::rc::Rc<Attached>>>,
     /// The interface's fonts, shared with the diagram renderer.
     pub fonts: Option<std::sync::Arc<glyphon::fontdb::Database>>,
 }
 
 impl Default for Media {
     fn default() -> Self {
-        Media { entries: HashMap::new(), latest: HashMap::new(), jobs: None, done: channel(), uploads: Vec::new(), dropped: Vec::new(), changed: 0, fonts: None }
+        Media { entries: HashMap::new(), latest: HashMap::new(), jobs: None, done: channel(), uploads: Vec::new(), dropped: Vec::new(), changed: 0, attached: HashMap::new(), fonts: None }
     }
 }
 
@@ -209,6 +213,45 @@ impl Ui {
         };
         let look = self.media.look(key, key, self.time, 0.0, web(&target), job);
         (target, look)
+    }
+
+    /// The images a sent message names, looked for on disk once per message.
+    pub fn attached(&mut self, text: &str) -> Option<std::rc::Rc<Attached>> {
+        let mut hasher = DefaultHasher::new();
+        text.hash(&mut hasher);
+        let find = || {
+            let (kept, found) = super::bar::take_images(text);
+            (!found.is_empty()).then(|| std::rc::Rc::new((kept.trim_end().to_string(), found)))
+        };
+        self.media.attached.entry(hasher.finish()).or_insert_with(find).clone()
+    }
+
+    /// An image file filling `rect` with its middle, or an icon in its place; a click opens the file.
+    pub fn tile(&mut self, path: &std::path::Path, rect: Rect, clip: Rect) {
+        let shown = rect.intersect(&clip);
+        if shown.h < 1.0 || shown.w < 1.0 {
+            return;
+        }
+        let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        match self.picture(&path.to_string_lossy().replace('%', "%25")).1 {
+            Look::Ready(tex) => {
+                let (w, h) = (tex.w as f32, tex.h as f32);
+                let k = (rect.w / w).max(rect.h / h);
+                let full = Rect::new(rect.x + (rect.w - w * k) * 0.5, rect.y + (rect.h - h * k) * 0.5, w * k, h * k);
+                self.texture(&tex, full, shown, [1.0; 4], self.px(8.0));
+            }
+            _ => {
+                self.fill(shown, self.px(8.0), super::KEY);
+                let size = self.px(16.0);
+                let w = self.measure(super::bar::IMAGE, size, super::Font::Icon);
+                self.text_in(super::bar::IMAGE, Rect { x: rect.x + (rect.w - w) * 0.5, ..rect }, size, super::DIM, super::Font::Icon, Some(shown));
+            }
+        }
+        self.hint(shown, &format!("{name}, click to open"));
+        self.describe(format!("attached:{}", path.display()), accesskit::Role::Image, format!("Attached image {name}"), shown);
+        if self.clicked(shown) {
+            self.link = Some(path.to_string_lossy().into_owned());
+        }
     }
 
     /// Draws `tex` stretched over `rect`, cut to `clip`, multiplied by `tint` and faded with the card.

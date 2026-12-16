@@ -122,7 +122,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Header row (title, status icon, stop) | Agent name, status, stop button | `ui/bar.rs` | `fn panel` (agent branch), `inspect::icon_button` in `ui/inspect.rs` |
 | Pin and chevron buttons | Top-right of every card | `ui/bar.rs` | `fn header_buttons` |
 | Tab row | Messages, Tool calls, Files, Diff, Terminal, Preview, Context (only for a chat whose task has a subagent, with shared memory on), Team or Workflow; tabs narrow to fit the card | `ui/inspect.rs` | `const TABS`, `fn tabs`, `CONTEXT_TAB`; drawn in `fn panel` |
-| Messages and Tool calls lists | Bubbles, tool rows, thinking orb, rewind hover | `ui/inspect.rs` | `fn history` |
+| Messages and Tool calls lists | Bubbles, pictures of sent images, tool rows, thinking orb, rewind hover | `ui/inspect.rs`, `ui/media.rs` | `fn history`, `fn tile` |
 | Message text rendering | Markdown, code, links, file refs | `ui/markdown.rs` | `fn markdown`, `fn lay`, `fn rich`, `fn code` |
 | Code colouring | Syntax tones | `ui/syntax.rs` | `fn spans`, `fn color` |
 | Maths and diagrams in messages | LaTeX, mermaid | `ui/math.rs`, `ui/diagram.rs` | `fn render` in each |

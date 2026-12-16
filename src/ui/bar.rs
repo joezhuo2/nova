@@ -89,7 +89,7 @@ const MODES: &Choices = &[("Auto", "auto"), ("Manual", "manual"), ("Accept edits
 const FOLDER_ICON: &str = "\u{E8B7}";
 const GEAR: &str = "\u{E713}";
 const EXPORT: &str = "\u{E896}";
-const IMAGE: &str = "\u{EB9F}";
+pub(super) const IMAGE: &str = "\u{EB9F}";
 const MIC: &str = "\u{E720}";
 const ACTIVITY: &str = "\u{E9D9}";
 pub(crate) const CLOCK: &str = "\u{E823}";
@@ -985,10 +985,11 @@ fn matches(commands: &[(String, String)], text: &str) -> Vec<String> {
 
 const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 
-fn take_images(text: &str) -> (String, Vec<PathBuf>) {
-    let is_image = |s: &str| {
-        let p = Path::new(s);
-        p.is_absolute() && p.extension().is_some_and(|e| IMAGE_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x))) && p.is_file()
+pub(super) fn take_images(text: &str) -> (String, Vec<PathBuf>) {
+    let image = |s: &str| {
+        let drive = s.strip_prefix("/mnt/").filter(|r| cfg!(windows) && r.as_bytes().get(1) == Some(&b'/'));
+        let p = drive.map_or_else(|| PathBuf::from(s), |r| PathBuf::from(format!("{}:\\{}", r[..1].to_ascii_uppercase(), r[2..].replace('/', "\\"))));
+        (p.is_absolute() && p.extension().is_some_and(|e| IMAGE_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x))) && p.is_file()).then_some(p)
     };
     let (mut out, mut found, mut i) = (String::new(), Vec::new(), 0);
     while let Some(c) = text[i..].chars().next() {
@@ -1005,8 +1006,8 @@ fn take_images(text: &str) -> (String, Vec<PathBuf>) {
             }
         };
         i = end;
-        if is_image(inner) {
-            found.push(PathBuf::from(inner));
+        if let Some(p) = image(inner) {
+            found.push(p);
             i += text[i..].starts_with(' ') as usize;
         } else {
             out.push_str(token);
@@ -1292,7 +1293,8 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
     ui.find = query.clone();
     let mut found = Vec::new();
     for (i, m) in a.messages.iter().enumerate().rev().filter(|m| !query.is_empty() && !m.1.marker) {
-        let n = ui.occurrences(&m.text, !m.user && !m.thinking);
+        let sent = if m.user { ui.attached(&m.text) } else { None };
+        let n = ui.occurrences(sent.as_ref().map_or(&m.text, |s| &s.0), !m.user && !m.thinking);
         found.extend((0..n).rev().map(|k| (false, i, k)));
     }
     earlier(p, a, &query);
@@ -9066,6 +9068,10 @@ mod tests {
         let (kept, found) = take_images(&text);
         assert_eq!(kept, "look at and C:\\missing.png please");
         assert_eq!(found, [shot.clone()]);
+        if let Some((drive, rest)) = shot.to_str().and_then(|s| s.split_once(":\\")).filter(|_| cfg!(windows)) {
+            let wsl = format!("\"/mnt/{}/{}\"", drive.to_lowercase(), rest.replace('\\', "/"));
+            assert_eq!(take_images(&wsl).1, [shot.clone()], "a WSL chat's message names the same file");
+        }
         assert_eq!(attach("fix it", &found, Path::new("C:\\dev")), format!("fix it \"{}\"", shot.display()), "paths go back into the prompt when it is sent");
         let wsl = crate::remote::Remote::Wsl { distro: "Ubuntu".into() }.path("/home/u");
         assert_eq!(attach("see", &[PathBuf::from("C:\\Users\\Me\\a b.png")], &wsl), "see \"/mnt/c/Users/Me/a b.png\"", "a WSL agent reads the image through /mnt");
