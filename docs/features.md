@@ -96,7 +96,10 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   by default) gives a new chat and the agents it starts one memory for the
   task: its goal, decisions, facts, failed attempts, tests and blockers, kept
   as markdown files in `.nova/context/<task>` in the chat's folder. The agents
-  get four tools to search, read, add to and retire entries. Once the chat has
+  get four tools to search, read, add to and retire entries. Claude chats and
+  their subagents are shown the entries when they start, and new ones from
+  other agents after their next tool call; other providers' chats have to read
+  them. Once the chat has
   started a subagent it shows a **Context** tab (`Ctrl+7`), where you read and
   edit the files; lines you change are marked as yours. Nova adds `.nova/` to
   the repository's `.git/info/exclude`, so the files stay out of git.
@@ -697,6 +700,10 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   **Reopen**, brings it back. The coordinator can resolve threads too.
 - The coordinator and its threads share one memory for the project, in
   `.nova/context/project`, whether or not shared memory is on for other chats.
+- When the coordinator resolves a thread, Nova asks it to retire entries that
+  are outdated and, once no thread is working, to save what later sessions need
+  where your own instructions keep long-term notes. **Resolve** on the Threads
+  tab does not ask for this.
 - Nova remembers the coordinator and its threads after you quit. Send the
   coordinator a message to carry on; it can reopen its threads itself.
 - **New** starts a fresh coordinator that takes over the threads. The old chat
