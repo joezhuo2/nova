@@ -1,8 +1,10 @@
 use serde_json::{Value, json};
 use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const ENV: &str = "NOVA_CONTEXT";
@@ -10,6 +12,13 @@ pub const HUMAN: &str = "human";
 pub const CAP: usize = 280;
 const OLD: u64 = 86_400;
 const MOST: usize = 20;
+const NEWS: &str = "context_news";
+const NEWS_CHARS: usize = 6_000;
+const NEWS_ORDER: [&str; 6] = ["goal", "decisions", "failed", "blockers", "facts", "tests"];
+static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Mutex::default);
+
+type Seen = HashMap<String, HashSet<String>>;
+
 const MEMBERS: &str = ".chats";
 const SURE: [&str; 3] = ["high", "medium", "low"];
 pub const KINDS: [(&str, &str); 6] = [
@@ -160,17 +169,21 @@ fn append(dir: &Path, kind: &str, line: &str) -> Result<(), String> {
     fs::create_dir_all(dir).and_then(|()| fs::OpenOptions::new().create(true).append(true).open(&path)?.write_all(format!("{head}{line}\n").as_bytes())).map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
+fn trim(text: &str) -> (String, bool) {
+    let text = squash(text);
+    match text.chars().count() > CAP {
+        true => (format!("{}…", text.chars().take(CAP - 1).collect::<String>().trim_end()), true),
+        false => (text, false),
+    }
+}
+
 pub fn add(dir: &Path, kind: &str, text: &str, sure: &str, model: &str, now: u64) -> Result<String, String> {
     let kind = known(kind)?;
     let sure = SURE.iter().find(|s| **s == sure.trim()).ok_or("confidence must be high, medium or low")?;
     let model = model_name(model)?;
-    let mut text = squash(text);
+    let (text, long) = trim(text);
     if text.is_empty() {
         return Err("The entry is empty".into());
-    }
-    let long = text.chars().count() > CAP;
-    if long {
-        text = format!("{}…", text.chars().take(CAP - 1).collect::<String>().trim_end());
     }
     let list = entries(dir, kind);
     if let Some(i) = list.iter().position(|e| e.retired.is_none() && e.text.eq_ignore_ascii_case(&text)) {
@@ -222,11 +235,72 @@ fn human_edit(old: &str, new: &str, now: u64) -> String {
     lines.join("\n") + if new.ends_with('\n') { "\n" } else { "" }
 }
 
+fn news(dir: &Path, seen: &mut Seen, args: &Value, now: u64) -> String {
+    let s = |k: &str| args[k].as_str().unwrap_or_default();
+    if s("event") == "PreCompact" {
+        seen.remove(s("agent"));
+        return "{}".into();
+    }
+    let first = !seen.contains_key(s("agent"));
+    let seen = seen.entry(s("agent").into()).or_default();
+    let (own, reason) = ([trim(s("text")).0, trim(s("correction")).0], squash(s("reason")));
+    let mut fresh = Vec::new();
+    for kind in NEWS_ORDER {
+        for (i, e) in entries(dir, kind).iter().enumerate().rev() {
+            let key = |e: &Entry| format!("{kind} {}", line(e));
+            if !seen.insert(key(e)) {
+                continue;
+            }
+            let wanted = match &e.retired {
+                Some(why) => seen.contains(&key(&Entry { retired: None, ..e.clone() })) && (reason.is_empty() || !why.ends_with(&reason)),
+                None => !own.contains(&e.text),
+            };
+            if wanted {
+                fresh.push(show(kind, i + 1, e, now));
+            }
+        }
+    }
+    if fresh.is_empty() {
+        return "{}".into();
+    }
+    let mut room = NEWS_CHARS;
+    let fits = fresh.iter().take_while(|l| room.checked_sub(l.chars().count() + 1).inspect(|left| room = *left).is_some()).count();
+    let head = if first { "Shared memory so far, newest first in each kind:" } else { "New in the shared memory since you last looked:" };
+    let more = if fits < fresh.len() { format!("\n{} more: use context_search", fresh.len() - fits) } else { String::new() };
+    json!({"hookSpecificOutput": {"hookEventName": s("event"), "additionalContext": format!("{head}\n{}{more}", fresh[..fits].join("\n"))}}).to_string()
+}
+
+pub fn hooks(args: &mut Vec<String>) {
+    let hook = |event: &str| {
+        let input = json!({"event": event, "agent": "${agent_id}", "text": "${tool_input.text}", "correction": "${tool_input.correction}", "reason": "${tool_input.reason}"});
+        json!([{"hooks": [{"type": "mcp_tool", "server": crate::calls::NAME, "tool": NEWS, "input": input, "timeout": 5}]}])
+    };
+    let hooks: serde_json::Map<String, Value> = ["UserPromptSubmit", "SubagentStart", "PostToolUse", "PreCompact"].into_iter().map(|e| (e.into(), hook(e))).collect();
+    let at = args.iter().position(|a| a == "--settings").map(|i| i + 1).filter(|i| *i < args.len());
+    let mut settings = at.and_then(|i| serde_json::from_str::<Value>(&args[i]).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    settings["hooks"] = hooks.into();
+    match at {
+        Some(i) => args[i] = settings.to_string(),
+        None => args.extend(["--settings".into(), settings.to_string()]),
+    }
+}
+
+pub fn tidy(dir: &Path) -> Option<String> {
+    let live = KINDS.iter().flat_map(|k| entries(dir, k.0)).filter(|e| e.retired.is_none()).count();
+    (live > 0).then(|| {
+        format!(
+            "Now tidy the shared memory ({live} live entries): retire what this chat's work made wrong or outdated and what only it needed, but never the user's entries. \
+If no other chat is still working, also save what a future session would need where the user's instructions keep long-term notes; if they name no such place, skip that."
+        )
+    })
+}
+
 pub fn call(dir: &Path, tool: &str, args: &Value, now: u64) -> Result<String, String> {
     let s = |k: &str| args[k].as_str().unwrap_or_default();
     match tool {
         "context_search" => search(dir, s("query"), Some(s("kind")).filter(|k| !k.trim().is_empty()), now),
         "context_read" => read(dir, s("kind"), now),
+        NEWS => Ok(news(dir, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()), args, now)),
         "context_add" => add(dir, s("kind"), s("text"), s("confidence"), s("model"), now),
         "context_retire" => {
             let n = args["entry"].as_u64().or_else(|| s("entry").rsplit('#').next()?.trim().parse().ok()).ok_or("Give the entry number, the n in kind#n")?;
@@ -241,16 +315,22 @@ pub fn call(dir: &Path, tool: &str, args: &Value, now: u64) -> Result<String, St
     }
 }
 
-pub fn guide(dir: &Path) -> String {
+pub fn guide(dir: &Path, pushed: bool) -> String {
+    let start = if pushed {
+        "- Nova shows you these entries at the start, and new ones from other agents after your tool calls: do not read them again. If there is no goal, add it and what success means."
+    } else {
+        "- Your first tool call is context_read goal; if empty, add the goal and what success means."
+    };
+    let hand = if pushed { "it sees these entries and can add its own" } else { "give it this folder, tell it to search first and record findings" };
     let others = dir.parent().map_or(String::new(), |p| p.display().to_string());
     format!(
         "Shared memory for this task, its subagents and later chats: {} (goal, decisions, facts, failed, tests, blockers .md). Use context_search, context_read, context_add, context_retire.\n\
-- Your first tool call is context_read goal; if empty, add the goal and what success means.\n\
+{start}\n\
 - Search before trying an approach; never retry a failed entry without new evidence.\n\
 - Record decisions, facts, constraints, failures with why, tests and blockers as they happen. Terse.\n\
 - Confirm entries marked old before acting. Weigh by model and confidence; human entries win.\n\
 - Retire wrong entries with a reason; never delete.\n\
-- Before starting a subagent, record what you know; give it this folder, tell it to search first and record findings.\n\
+- Before starting a subagent, record what you know; {hand}.\n\
 - Other tasks: {others}.",
         dir.display()
     )
@@ -422,6 +502,62 @@ mod tests {
         assert!(found.starts_with("facts#2 [claude-opus-5-5 high") && found.contains("facts#1 [RETIRED"), "{found}");
         assert!(retire(&dir, "facts", 1, "again", "m", now).unwrap_err().contains("already"));
         assert!(retire(&dir, "facts", 9, "why", "m", now).is_err());
+        _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_agent_hears_every_entry_once_and_never_its_own() {
+        let dir = temp("news");
+        let mut seen = Seen::new();
+        let now = 2_000_000_000;
+        let mut hear = |agent: &str, event: &str, more: Value| {
+            let mut args = json!({"event": event, "agent": agent});
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let said: Value = serde_json::from_str(&news(&dir, &mut seen, &args, now)).unwrap();
+            let out = &said["hookSpecificOutput"];
+            assert!(out.is_null() || out["hookEventName"] == event);
+            out["additionalContext"].as_str().unwrap_or_default().to_string()
+        };
+        assert_eq!(hear("", "UserPromptSubmit", json!({})), "", "an empty memory says nothing");
+        add(&dir, "goal", "Ship it", "high", "m", now).unwrap();
+        assert_eq!(hear("", "PostToolUse", json!({"text": " Ship  it "})), "", "an agent's own entry is not news to it");
+        add(&dir, "facts", "Port 80 is taken", "high", "m", now).unwrap();
+        add(&dir, "decisions", "Use port 81", "high", "m", now).unwrap();
+        let start = hear("sub", "SubagentStart", json!({}));
+        assert_eq!(start.lines().map(|l| l.split(' ').next().unwrap()).collect::<Vec<_>>(), ["Shared", "goal#1", "decisions#1", "facts#1"], "{start}");
+        assert!(hear("", "PostToolUse", json!({})).starts_with("New in the shared memory") && hear("", "PostToolUse", json!({})).is_empty());
+        retire(&dir, "facts", 1, "it is free", "m", now).unwrap();
+        assert!(hear("sub", "PostToolUse", json!({"reason": "it is free"})).is_empty());
+        assert!(hear("", "PostToolUse", json!({})).contains("facts#1 [RETIRED"));
+        assert!(!hear("late", "SubagentStart", json!({})).contains("RETIRED"), "a new agent is spared what was retired before it came");
+        assert!(hear("", "PreCompact", json!({})).is_empty() && hear("", "PostToolUse", json!({})).contains("goal#1"), "a compacted chat hears it all again");
+        for n in 0..60 {
+            add(&dir, "facts", &format!("{n} {}", "word ".repeat(60)), "low", "m", now).unwrap();
+        }
+        let long = hear("", "PostToolUse", json!({}));
+        assert!(long.chars().count() < NEWS_CHARS + 120 && long.contains("facts#61") && long.ends_with("more: use context_search"), "{long}");
+        _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hooks_join_the_settings_a_launch_already_has() {
+        let mut args = vec!["--settings".to_string(), r#"{"fastMode":true}"#.to_string(), "--chrome".into()];
+        hooks(&mut args);
+        let v: Value = serde_json::from_str(&args[1]).unwrap();
+        assert!(args.len() == 3 && v["fastMode"] == true && v["hooks"]["PostToolUse"][0]["hooks"][0]["tool"] == NEWS);
+        let mut bare = vec!["--chrome".to_string()];
+        hooks(&mut bare);
+        assert!(bare.len() == 3 && bare[1] == "--settings");
+    }
+
+    #[test]
+    fn tidying_is_asked_only_while_entries_are_live() {
+        let dir = temp("tidy");
+        assert_eq!(tidy(&dir), None);
+        add(&dir, "facts", "Port 80 is taken", "high", "m", 1).unwrap();
+        assert!(tidy(&dir).unwrap().contains("1 live"));
+        retire(&dir, "facts", 1, "no", "m", 2).unwrap();
+        assert_eq!(tidy(&dir), None);
         _ = fs::remove_dir_all(&dir);
     }
 

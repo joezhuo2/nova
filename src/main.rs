@@ -1650,6 +1650,9 @@ impl State {
         let s = self.calls.as_ref()?;
         let token = s.token();
         args.extend(s.args(&token, calls, task.as_deref(), role.as_deref()));
+        if task.is_some() {
+            context::hooks(args);
+        }
         Some((token, calls, task.map(|t| (t, called))))
     }
 
@@ -1698,7 +1701,8 @@ impl State {
             "send_message" | "read_reply" | "resolve_chat" if !mine => Err(format!("{chat} is not a chat you started: use an id start_chat gave you")),
             "resolve_chat" => {
                 self.resolve(&chat, true);
-                Ok(format!("Resolved chat {chat}; send_message opens it again"))
+                let tidy = self.project_memory(&c.caller).or_else(|| self.store.task(&c.caller).cloned()).and_then(|dir| context::tidy(&dir));
+                Ok(format!("Resolved chat {chat}; send_message opens it again. {}", tidy.unwrap_or_default()).trim_end().into())
             }
             "send_message" | "read_reply" if self.store.get(&chat).is_none() => Err(format!("Chat {chat} is being read from disk: try again in a few seconds. If this repeats, it is gone, so start a new one")),
             "send_message" => calls::prompt(c.args["prompt"].as_str().unwrap_or_default()).map(|text| {
