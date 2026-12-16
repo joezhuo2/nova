@@ -835,6 +835,9 @@ impl Ui {
                                 let (key, extent) = self.cached(cell, size, font(r), 0.0);
                                 let at = Vec2::new(x, y + ((row_h - extent.y) * 0.5).round());
                                 self.select(key, extent, at, if r == 0 { DIM } else { color }, Rect::new(x, y, w, row_h).intersect(&clip));
+                                if extent.x > w + 1.0 {
+                                    self.hint(Rect::new(x, y, w, row_h).intersect(&clip), cell);
+                                }
                                 x += w + space;
                             }
                         }
@@ -1165,6 +1168,22 @@ mod tests {
         assert_eq!(xs.len(), 2, "two columns: {xs:?}");
         assert!(xs[1] > 20.0 + ui.measure("a wide first cell", 13.0, Font::Text), "the second column starts past the widest first cell");
         assert_eq!(ui.quads.len(), 1, "one hairline under the header");
+    }
+
+    #[test]
+    fn a_cut_off_table_cell_shows_its_whole_text_on_hover() {
+        let long = "a cell with far more words than its column has room for";
+        let src = format!("| name | about |\n|---|---|\n| b | {long} |");
+        let hint = |wrap: f32| {
+            let mut ui = Ui::new();
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            let h = ui.markdown_height(&src, 13.0, wrap);
+            ui.input.cursor = Some(Vec2::new(20.0 + wrap * 0.5, 20.0 + h - 8.0));
+            ui.markdown(&src, Vec2::new(20.0, 20.0), 13.0, TEXT, wrap, Rect::new(0.0, 0.0, 800.0, 600.0));
+            ui.hint.take().map(|h| h.1)
+        };
+        assert_eq!(hint(200.0).as_deref(), Some(long));
+        assert_eq!(hint(700.0), None, "a cell that fits needs no tooltip");
     }
 
     #[test]
