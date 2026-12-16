@@ -422,6 +422,7 @@ impl State {
         scene::live::set_model_colors(&c.strand_colors);
         ui::bar::set_models(c.model_choices());
         platform::NOTIFY.store(c.alert_permission || c.alert_finished, Relaxed);
+        platform::set_quiet(&c.quiet_hours);
         remote::set_hosts(&c.remotes);
         (self.ui.reduced, self.scene.reduced) = (reduced, reduced);
         (self.text_scale, self.ui.contrast) = (platform::text_scale(), platform::high_contrast());
@@ -1091,9 +1092,9 @@ impl State {
                     _ = self.notify(toast::note("Update found", &format!("Nova v{version} is ready. Install it from the More menu.")));
                 }
             }
-            TrayEvent::FrameRate | TrayEvent::QuietHours | TrayEvent::Quick => {}
+            TrayEvent::FrameRate | TrayEvent::Quick => {}
             TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::QuietHours | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
@@ -1103,6 +1104,7 @@ impl State {
                     TrayEvent::VimKeys => c.vim ^= true,
                     TrayEvent::KeepAwake => c.keep_awake ^= true,
                     TrayEvent::QuietFullscreen => c.quiet_fullscreen ^= true,
+                    TrayEvent::QuietHours => c.toggle_quiet(),
                     TrayEvent::EmptyHint => c.empty_hint ^= true,
                     TrayEvent::CursorTrail => c.cursor_trail ^= true,
                     TrayEvent::UsageNumbers => c.usage_numbers ^= true,

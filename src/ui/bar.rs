@@ -6911,7 +6911,10 @@ impl Shell {
                             2 => self.config.max_turns = n,
                             3 => self.config.max_budget = n,
                             4 => self.config.append_prompt = digits.trim().to_string(),
-                            _ => self.config.quiet_hours = crate::toast::hours(&digits).map(|(a, b)| format!("{:02}:{:02}-{:02}:{:02}", a / 60, a % 60, b / 60, b % 60)).unwrap_or_default(),
+                            _ => {
+                                self.config.quiet_hours = crate::toast::hours(&digits).map(|(a, b)| format!("{:02}:{:02}-{:02}:{:02}", a / 60, a % 60, b / 60, b % 60)).unwrap_or_default();
+                                crate::platform::set_quiet(&self.config.quiet_hours);
+                            }
                         }
                         self.config.save();
                         p.typing = None;

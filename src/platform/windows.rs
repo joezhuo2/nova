@@ -1,4 +1,4 @@
-use super::{HANDED, QUICK_HOTKEY, SHOW_HOTKEY, SINK, TrayEvent, send};
+use super::{HANDED, NOTIFY, QUICK_HOTKEY, QUIET, SHOW_HOTKEY, SINK, TrayEvent, send};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -26,7 +26,7 @@ use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, FindWindowExW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIcon, CreatePopupMenu, FindWindowW, GetForegroundWindow, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
-    FlashWindowEx, GetCursorPos, GetSystemMetrics, HICON, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+    FlashWindowEx, GetCursorPos, GetSystemMetrics, HICON, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
     PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WNDCLASSW, WS_OVERLAPPED,
 };
@@ -37,6 +37,9 @@ const CALLBACK: u32 = WM_APP + 1;
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
 const SHOW: i32 = 1;
 const QUIT: i32 = 2;
+const ALERTS: i32 = 3;
+const HUSH: i32 = 4;
+const LOGIN: i32 = 5;
 const UPDATE: i32 = 6;
 static SHOW_KEY: Mutex<String> = Mutex::new(String::new());
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -357,6 +360,11 @@ unsafe fn menu(hwnd: HWND) {
         let m = CreatePopupMenu();
         AppendMenuW(m, MF_STRING, SHOW as usize, wide(&format!("Show Nova\t{}", SHOW_KEY.lock().map(|k| k.clone()).unwrap_or_default())).as_ptr());
         AppendMenuW(m, MF_SEPARATOR, 0, null());
+        let quiet = QUIET.lock().map(|q| q.clone()).unwrap_or_default();
+        for (id, on, label) in [(ALERTS, NOTIFY.load(std::sync::atomic::Ordering::Relaxed), "Notifications".into()), (HUSH, !quiet.is_empty(), format!("Quiet hours\t{quiet}")), (LOGIN, launches_at_login(), "Launch at login".into())] {
+            AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { 0 }, id as usize, wide(&label).as_ptr());
+        }
+        AppendMenuW(m, MF_SEPARATOR, 0, null());
         let busy = if crate::update::busy() { MF_GRAYED } else { 0 };
         AppendMenuW(m, MF_STRING | busy, UPDATE as usize, wide(&crate::update::label()).as_ptr());
         AppendMenuW(m, MF_SEPARATOR, 0, null());
@@ -370,6 +378,9 @@ unsafe fn menu(hwnd: HWND) {
         match picked {
             SHOW => send(TrayEvent::Show),
             QUIT => send(TrayEvent::Quit),
+            ALERTS => send(TrayEvent::Notifications),
+            HUSH => send(TrayEvent::QuietHours),
+            LOGIN => send(TrayEvent::Login),
             UPDATE => send(TrayEvent::Update),
             _ => {}
         }

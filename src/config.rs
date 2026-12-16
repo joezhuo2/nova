@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
+const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub const HOTKEYS: [(&str, &str, &str); 48] = [
@@ -112,6 +113,7 @@ pub struct Config {
     pub keep_awake: bool,
     pub quiet_fullscreen: bool,
     pub quiet_hours: String,
+    pub quiet_kept: String,
     pub max_strands: u32,
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
@@ -198,6 +200,7 @@ impl Default for Config {
             keep_awake: false,
             quiet_fullscreen: false,
             quiet_hours: String::new(),
+            quiet_kept: String::new(),
             max_strands: 0,
             window: None,
             maximized: false,
@@ -292,7 +295,7 @@ fn parse(text: &str) -> Config {
     (c.empty_hint, c.cursor_trail) = (flag("empty_hint", true), flag("cursor_trail", true));
     c.keep_awake = flag("keep_awake", false);
     c.quiet_fullscreen = flag("quiet_fullscreen", false);
-    c.quiet_hours = text_of("quiet_hours").filter(|h| crate::toast::hours(h).is_some()).unwrap_or_default();
+    [c.quiet_hours, c.quiet_kept] = ["quiet_hours", "quiet_kept"].map(|k| text_of(k).filter(|h| crate::toast::hours(h).is_some()).unwrap_or_default());
     c.window = numbers.and_then(|n| n.try_into().ok());
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
     (c.worktree, c.fast_mode, c.wide_context, c.persistent) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true), flag("persistent", false));
@@ -406,6 +409,7 @@ pub fn render(c: &Config) -> String {
     t.insert("keep_awake".into(), Value::Boolean(c.keep_awake));
     t.insert("quiet_fullscreen".into(), Value::Boolean(c.quiet_fullscreen));
     t.insert("quiet_hours".into(), Value::String(c.quiet_hours.clone()));
+    t.insert("quiet_kept".into(), Value::String(c.quiet_kept.clone()));
     t.insert("max_strands".into(), Value::Integer(c.max_strands.into()));
     if let Some(w) = c.window {
         t.insert("window".into(), Value::Array(w.iter().map(|&n| Value::Integer(n.into())).collect()));
@@ -554,6 +558,15 @@ impl Config {
             Some(h) if h.2 == chord => _ = self.hotkeys.remove(action),
             Some(_) => _ = self.hotkeys.insert(action.into(), chord.into()),
             None => {}
+        }
+    }
+
+    pub fn toggle_quiet(&mut self) {
+        if self.quiet_hours.is_empty() {
+            let kept = std::mem::take(&mut self.quiet_kept);
+            self.quiet_hours = if kept.is_empty() { QUIET.into() } else { kept };
+        } else {
+            self.quiet_kept = std::mem::take(&mut self.quiet_hours);
         }
     }
 
@@ -849,6 +862,18 @@ hidden_models = [\"claude-fable-5-2\"]");
     }
 
     #[test]
+    fn quiet_hours_switched_off_come_back_as_they_were() {
+        let mut c = Config::default();
+        c.toggle_quiet();
+        assert_eq!(c.quiet_hours, QUIET, "never set, so the usual night");
+        c.quiet_hours = "21:15-06:00".into();
+        c.toggle_quiet();
+        assert!(c.quiet_hours.is_empty());
+        c.toggle_quiet();
+        assert_eq!(c.quiet_hours, "21:15-06:00");
+    }
+
+    #[test]
     fn launch_options_become_claude_arguments() {
         let mut c = parse("");
         assert_eq!(c.launch_args(None), ["--no-chrome"], "Claude in Chrome is off unless the switch is on, whatever /chrome says");
@@ -900,7 +925,7 @@ bad line
         (c.frame_rate, c.alert_sound, c.tray_notice, c.hover_tips) = ("30".into(), false, true, false);
         (c.diff_split, c.fade_minutes, c.account, c.step_text) = (true, 0, Some("Work key".into()), "error".into());
         (c.empty_hint, c.max_strands, c.cursor_trail, c.chrome) = (false, 12, false, true);
-        (c.keep_awake, c.quiet_fullscreen, c.quiet_hours) = (true, true, "22:30-07:00".into());
+        (c.keep_awake, c.quiet_fullscreen, c.quiet_hours, c.quiet_kept) = (true, true, "22:30-07:00".into(), "23:00-06:00".into());
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
         c.strand_colors.insert("opus".into(), 0x7FE3C4);
         let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000 };

@@ -50,6 +50,7 @@ pub static REDUCED: AtomicBool = AtomicBool::new(false);
 pub static AUTO_UPDATE: AtomicBool = AtomicBool::new(true);
 pub static TIPS: AtomicBool = AtomicBool::new(true);
 pub static NOTIFY: AtomicBool = AtomicBool::new(true);
+static QUIET: Mutex<String> = Mutex::new(String::new());
 
 type Sink = Box<dyn Fn(TrayEvent) + Send + Sync>;
 static SINK: OnceLock<Sink> = OnceLock::new();
@@ -58,6 +59,12 @@ static HANDED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 pub fn send(e: TrayEvent) {
     if let Some(sink) = SINK.get() {
         sink(e);
+    }
+}
+
+pub fn set_quiet(hours: &str) {
+    if let Ok(mut q) = QUIET.lock() {
+        *q = hours.into();
     }
 }
 
