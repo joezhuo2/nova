@@ -1,6 +1,6 @@
-use super::{AgentEvent, Message, Source, Store, parse::parse};
+use super::{AgentEvent, Store, parse::parse};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -280,30 +280,6 @@ pub fn start(roots: Vec<PathBuf>, query: String) -> Arc<Mutex<Found>> {
     found
 }
 
-pub fn history(roots: &[PathBuf], id: &str) -> Vec<Message> {
-    let Some(file) = roots.iter().find_map(|r| super::export::find_in(r, id)).and_then(|p| fs::File::open(p).ok()) else { return Vec::new() };
-    let mut store = Store::default();
-    store.apply(id, AgentEvent::Init { source: Source::External, folder: PathBuf::new(), model: String::new(), mode: String::new() });
-    let mut all = Vec::new();
-    for line in BufReader::with_capacity(1 << 16, file).split(b'\n').map_while(Result::ok) {
-        if let Ok(v) = serde_json::from_slice::<Value>(&line) {
-            store.apply_line(id, &v);
-        }
-        if let Some(a) = store.agents.iter_mut().find(|a| a.id == id) {
-            all.extend(a.messages.drain(..a.messages.len().saturating_sub(8)));
-        }
-    }
-    all.extend(store.agents.into_iter().find(|a| a.id == id).map(|a| a.messages).unwrap_or_default());
-    all
-}
-
-pub fn window_start(all: &[Message], shown: &VecDeque<Message>) -> usize {
-    let real = |m: &&Message| !m.marker && !m.thinking;
-    let head: Vec<&Message> = shown.iter().filter(real).take_while(|m| !m.live).take(8).collect();
-    let fits = |j: &usize| real(&&all[*j]) && all[*j..].iter().filter(real).zip(&head).all(|(a, m)| a.user == m.user && a.text == m.text);
-    (0..all.len()).find(fits).unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,27 +367,6 @@ mod tests {
         fs::write(&file, b"garbage").unwrap();
         assert!(load(Some(&file)).is_empty());
         fs::remove_file(&file).ok();
-    }
-
-    #[test]
-    fn history_replays_every_message_and_finds_where_the_loaded_window_starts() {
-        let home = std::env::temp_dir().join(format!("nova-history-{}", std::process::id()));
-        let project = home.join("projects").join("C--work");
-        fs::create_dir_all(&project).unwrap();
-        let lines: Vec<Value> = (0..100).map(|i| said(&format!("line {}", i % 50), i % 2 == 0)).collect();
-        write(&project.join("s3.jsonl"), &lines, false);
-        let all = history(std::slice::from_ref(&home), "s3");
-        assert_eq!(all.len(), 100);
-        assert_eq!(all[99].text, "line 49");
-        let shown: VecDeque<Message> = all[36..].iter().cloned().collect();
-        assert_eq!(window_start(&all, &shown), 36);
-        let mut noted = shown.clone();
-        noted.insert(2, Message { text: "Compacted".into(), marker: true, ..Message::default() });
-        noted.insert(4, Message { text: "hmm".into(), thinking: true, ..Message::default() });
-        noted.back_mut().unwrap().live = true;
-        assert_eq!(window_start(&all, &noted), 36, "markers and thinking in the chat do not hide where it starts");
-        assert_eq!(window_start(&all, &VecDeque::from([Message { text: "nowhere".into(), ..Message::default() }])), 0);
-        fs::remove_dir_all(&home).ok();
     }
 
     #[test]

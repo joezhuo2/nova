@@ -270,6 +270,7 @@ pub struct Agent {
     pub diffs: VecDeque<Diff>,
     pub steps_total: u32,
     pub messages: VecDeque<Message>,
+    pub past: Vec<Message>,
     pub todos: Vec<Todo>,
     pub tasks: Vec<Task>,
     pub limited_until: Option<u64>,
@@ -322,6 +323,7 @@ impl Agent {
             diffs: VecDeque::new(),
             steps_total: 0,
             messages: VecDeque::new(),
+            past: Vec::new(),
             todos: Vec::new(),
             tasks: Vec::new(),
             limited_until: None,
@@ -396,8 +398,8 @@ impl Agent {
         if m.at == 0 {
             m.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         }
-        if self.messages.len() >= MESSAGES {
-            self.messages.pop_front();
+        if self.messages.len() == MESSAGES {
+            self.past.extend(self.messages.pop_front());
         }
         if m.user && self.asked.is_empty() {
             self.asked = m.text.chars().take(60).collect();
@@ -618,15 +620,17 @@ impl Store {
         self.agents.push(a);
     }
 
-    pub fn prepend(&mut self, id: &str, older: Vec<Message>) {
+    pub fn older(&mut self, id: &str, n: usize) {
         if let Some(a) = self.agents.iter_mut().find(|a| a.id == id) {
-            older.into_iter().rev().for_each(|m| a.messages.push_front(m));
+            let from = a.past.len().saturating_sub(n);
+            a.past.drain(from..).rev().for_each(|m| a.messages.push_front(m));
         }
     }
 
     pub fn trim(&mut self, id: &str) {
         if let Some(a) = self.agents.iter_mut().find(|a| a.id == id) {
-            a.messages.drain(..a.messages.len().saturating_sub(MESSAGES));
+            let over = a.messages.len().saturating_sub(MESSAGES);
+            a.past.extend(a.messages.drain(..over));
         }
     }
 
