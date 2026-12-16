@@ -799,7 +799,9 @@ mod tests {
         std::fs::create_dir_all(dir.join(".claude/projects/-srv")).unwrap();
         let unix = |p: &Path| p.to_string_lossy().replace('\\', "/");
         let run = |script: &str, args: &[&str], input: &[u8]| {
-            let mut child = Command::new(sh).args(["-c", script, "sh"]).args(args).env("HOME", unix(&dir)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            let mut cmd = Command::new(sh);
+            hidden(&mut cmd);
+            let mut child = cmd.args(["-c", script, "sh"]).args(args).env("HOME", unix(&dir)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
             child.stdin.take().unwrap().write_all(input).unwrap();
             child.wait_with_output().unwrap()
         };

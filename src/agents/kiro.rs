@@ -392,7 +392,10 @@ mod tests {
     #[test]
     fn a_process_environment_names_the_claude_chat_that_started_it() {
         let (cmd, args): (&str, &[&str]) = if cfg!(windows) { ("ping", &["-n", "30", "127.0.0.1"]) } else { ("sleep", &["30"]) };
-        let mut child = std::process::Command::new(cmd).args(args).env("CLAUDE_CODE_SESSION_ID", "abc-123").stdout(std::process::Stdio::null()).spawn().unwrap();
+        let mut cmd = std::process::Command::new(cmd);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+        let mut child = cmd.args(args).env("CLAUDE_CODE_SESSION_ID", "abc-123").stdout(std::process::Stdio::null()).spawn().unwrap();
         let mut found = None;
         for _ in 0..50 {
             found = claude_session(child.id());
