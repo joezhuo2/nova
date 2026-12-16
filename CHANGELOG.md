@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.6] - 2026-12-16
+
+- The app icon is the tray icon's star, in the taskbar, Start menu and installer too (#247).
+- Fixed: the whole app froze for a moment about once a second while sessions without a transcript were open, most of all with many strands on screen.
+
 ## [0.4.5] - 2026-12-16
 
 - A chat you start opens its card with its messages showing.
