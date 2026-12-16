@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.3] - 2026-12-15
+
+- Projects have a coordinator: Start on the new Threads tab opens a chat that splits what you ask into threads, hears when one finishes, fails or needs you, and posts an update. The coordinator and its threads share one memory for the project.
+- The Threads tab, in place of Sessions, groups threads as Ready for review, Waiting on you, Working, Landing, Idle and Resolved, each with Resolve or Reopen. Other chats in the folder are listed below them.
+- Pause on the Threads tab stops a project's coordinator and threads and holds its messages and scheduled prompts until you resume.
+- A project can hold several folders, added on its Settings tab (Defaults before). New chats in the project can read and edit all of them.
+- Chats that call other chats can have 20 open at once, up from 5, and are told when one finishes, fails or has waited a minute for you. They can also give a chat a title, start it in its own git worktree, and resolve it when it is done.
+- The tray icon's menu has switches for notifications, quiet hours and launch at login (#244).
+- Fixed: scrolling up in a long chat stopped at its last 64 messages. It now loads back to the first one as you scroll.
+- The README is shorter; the details are in `docs/`.
+
 ## [0.4.2] - 2026-12-14
 
 - Fixed: a chat whose permission request was answered by Auto mode on another provider, or by a Nova permission rule, waited forever at that request. The answer now reaches the chat.
