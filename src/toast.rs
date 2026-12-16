@@ -380,7 +380,7 @@ mod registry {
         unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), REG_SZ, data.as_ptr() as _, (data.len() * 2) as u32) };
     }
 
-    // the 64 px PNG of the icon built into nova.exe, so the notification centre shows Nova's own icon
+    // the 256 px PNG of the icon built into nova.exe, so the notification centre shows Nova's own icon
     fn icon() -> Option<&'static [u8]> {
         unsafe {
             let module = GetModuleHandleW(null());
@@ -389,7 +389,7 @@ mod registry {
             if group.is_null() || dir.is_null() {
                 return None;
             }
-            let entry = FindResourceW(module, LookupIconIdFromDirectoryEx(dir, 1, 64, 64, 0) as usize as _, RT_ICON);
+            let entry = FindResourceW(module, LookupIconIdFromDirectoryEx(dir, 1, 256, 256, 0) as usize as _, RT_ICON);
             let data = LockResource(LoadResource(module, entry)) as *const u8;
             let bytes = (!entry.is_null() && !data.is_null()).then(|| std::slice::from_raw_parts(data, SizeofResource(module, entry) as usize))?;
             bytes.starts_with(b"\x89PNG").then_some(bytes)
@@ -401,11 +401,15 @@ mod registry {
         let command = format!("\"{}\" --toast \"%1\"", exe.display());
         let open = format!("Software\\Classes\\{SCHEME}\\shell\\open\\command");
         let now = read(&open, "");
+        let png = std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join("nova").join("nova.png"));
+        let stale = now.as_deref() == Some(command.as_str()) && png.as_ref().zip(icon()).is_some_and(|(p, new)| std::fs::read(p).is_ok_and(|old| old != new));
+        if stale {
+            _ = png.as_ref().zip(icon()).map(|(p, new)| std::fs::write(p, new));
+        }
         if now.as_deref() == Some(command.as_str()) || (!force && now.is_some()) {
             return;
         }
         let app = format!("Software\\Classes\\AppUserModelId\\{APP_ID}");
-        let png = std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join("nova").join("nova.png"));
         if let (Some(png), Some(bytes)) = (&png, icon()) {
             _ = png.parent().map(std::fs::create_dir_all);
             if std::fs::write(png, bytes).is_ok() {

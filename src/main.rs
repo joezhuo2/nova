@@ -3160,7 +3160,8 @@ impl ApplicationHandler<UserEvent> for App {
             .with_maximized(config.maximized);
         #[cfg(windows)]
         {
-            attrs = attrs.with_undecorated_shadow(true).with_window_icon(Icon::from_resource(1, None).ok());
+            let icon = |side| Icon::from_resource(1, Some(PhysicalSize::new(side, side))).ok();
+            attrs = attrs.with_undecorated_shadow(true).with_window_icon(icon(32)).with_taskbar_icon(icon(256));
         }
         let on_screen = |x: i32, y: i32| el.available_monitors().any(|m| {
             let (p, s) = (m.position(), m.size());

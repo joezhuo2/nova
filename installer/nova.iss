@@ -23,6 +23,7 @@ WizardStyle=modern
 SetupIconFile=..\assets\nova.ico
 UninstallDisplayIcon={app}\nova.exe
 CloseApplications=force
+ChangesAssociations=yes
 
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; DestName: "nova.exe"; Flags: ignoreversion
