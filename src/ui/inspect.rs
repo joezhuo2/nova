@@ -1085,8 +1085,10 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
             (match a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
                 Some(m) => ui.wrapped_height("Thinking", size, 0.0) + ui.wrapped_height(&m.text, size, wrap_at(i)) * folds[i],
                 None if rich(*color) => ui.markdown_height(text, size, wrap_at(i)),
-                None if let Some(h) = tiles(ui, i, text) => h,
-                None => ui.wrapped_height(text, size, wrap_at(i)) + detail(i).map_or(0.0, |d| gap + ui.markdown_height(d, size, wrap_at(i))),
+                None => match tiles(ui, i, text) {
+                    Some(h) => h,
+                    None => ui.wrapped_height(text, size, wrap_at(i)) + detail(i).map_or(0.0, |d| gap + ui.markdown_height(d, size, wrap_at(i))),
+                },
             }) + gap
                 + extra(i)
         })
