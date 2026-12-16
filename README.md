@@ -99,6 +99,7 @@ Settings > Hotkeys.
 | File | What it covers |
 |---|---|
 | [docs/features.md](docs/features.md) | Every feature in detail |
+| [docs/modes/eco.md](docs/modes/eco.md) | How much Eco mode saves and what it keeps, measured |
 | [docs/hotkeys.md](docs/hotkeys.md) | Mouse controls and keyboard shortcuts |
 | [docs/macos-linux.md](docs/macos-linux.md) | What differs on macOS and Linux |
 | [docs/privacy.md](docs/privacy.md) | What Nova stores, reads and sends |
