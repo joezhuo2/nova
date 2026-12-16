@@ -25,7 +25,7 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, FindWindowExW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIcon, CreatePopupMenu, FindWindowW, GetForegroundWindow, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
+    AppendMenuW, CreatePopupMenu, IMAGE_ICON, LR_SHARED, LoadImageW, FindWindowW, GetForegroundWindow, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
     FlashWindowEx, GetCursorPos, GetSystemMetrics, HICON, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
     PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WNDCLASSW, WS_OVERLAPPED,
@@ -290,36 +290,10 @@ pub fn input_tick() -> u32 {
     info.dwTime
 }
 
-// shortcut: the starburst is drawn here, embed the artwork as a second icon resource once it exists as a file
-fn star(size: usize) -> Vec<u8> {
-    let half = size as f32 * 0.5;
-    let width = (1.0 / half).max(0.06);
-    let mut bgra = Vec::with_capacity(size * size * 4);
-    for i in 0..size * size {
-        let (x, y) = (((i % size) as f32 + 0.5) / half - 1.0, ((i / size) as f32 + 0.5) / half - 1.0);
-        let (r, angle) = ((x * x + y * y).sqrt(), y.atan2(x));
-        let mut glow = (-(r / 0.46).powi(2)).exp();
-        for k in 0..16 {
-            let length = [1.3, 0.8, 1.05, 0.8][k % 4];
-            let across = r * (angle - k as f32 * std::f32::consts::TAU / 16.0).sin().abs();
-            let along = r * (angle - k as f32 * std::f32::consts::TAU / 16.0).cos();
-            let taper = (1.0 - along / length).clamp(0.0, 1.0);
-            if along > 0.0 {
-                glow += taper.sqrt() * (-(across / (width * (0.7 + 0.5 * taper))).powi(2)).exp();
-            }
-        }
-        let (alpha, heat) = ((glow * 1.6).min(1.0), (glow - 0.7).clamp(0.0, 1.0));
-        let rgb = [255.0, 150.0 + 105.0 * heat, 40.0 + 200.0 * heat];
-        bgra.extend([rgb[2], rgb[1], rgb[0], 255.0].map(|c| (c * alpha) as u8));
-    }
-    bgra
-}
-
 fn icon() -> HICON {
     unsafe {
-        let size = GetSystemMetrics(SM_CXSMICON).max(GetSystemMetrics(SM_CYSMICON)).max(16) as usize;
-        let mask = vec![0u8; size.div_ceil(16) * 2 * size];
-        CreateIcon(GetModuleHandleW(null()), size as i32, size as i32, 1, 32, mask.as_ptr(), star(size).as_ptr())
+        let size = GetSystemMetrics(SM_CXSMICON).max(GetSystemMetrics(SM_CYSMICON)).max(16);
+        LoadImageW(GetModuleHandleW(null()), 1 as _, IMAGE_ICON, size, size, LR_SHARED)
     }
 }
 
@@ -492,12 +466,10 @@ mod tests {
     }
 
     #[test]
-    fn tray_star_reaches_the_edges_of_its_square() {
-        let px = super::star(16);
-        let alpha = |x: usize, y: usize| px[(y * 16 + x) * 4 + 3];
-        assert!(alpha(8, 8) == 255 && alpha(8, 5) == 255, "solid core");
-        assert!(alpha(8, 1) > 100 && alpha(1, 8) > 100 && alpha(14, 8) > 100, "the long rays run to the edge");
-        assert!(alpha(0, 0) < 30 && alpha(4, 1) < 30, "clear between the rays");
+    fn the_app_icon_has_every_size_the_tray_asks_for() {
+        let ico = include_bytes!("../../assets/nova.ico");
+        let sizes: Vec<u8> = (0..ico[4] as usize).map(|i| ico[6 + i * 16]).collect();
+        assert!([16, 20, 24, 32, 40, 48, 64, 0].iter().all(|s| sizes.contains(s)), "0 is 256 px");
     }
 
     #[test]
