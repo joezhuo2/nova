@@ -289,6 +289,7 @@ struct State {
     lens_on: f32,
     text_scale: f32,
     dragging: bool,
+    leave_ok: bool,
     press_at: Option<Vec2>,
     last_press: Instant,
     hover: Option<(String, Vec2)>,
@@ -1165,20 +1166,13 @@ impl State {
         c.save();
     }
 
-    fn may_quit(&mut self) -> bool {
-        let running = self.drivers.iter().filter(|d| self.store.get(&d.id).is_some_and(|a| a.busy())).count();
-        if running > 0 {
-            let ask = format!("{running} agent{} still running. Quit Nova and stop {}?", if running == 1 { " is" } else { "s are" }, if running == 1 { "it" } else { "them" });
-            let answer = rfd::MessageDialog::new()
-                .set_parent(&*self.window)
-                .set_title("Quit Nova")
-                .set_description(ask)
-                .set_buttons(rfd::MessageButtons::YesNo)
-                .show();
-            (self.ui.input.down, self.dragging) = (false, false);
-            if answer != rfd::MessageDialogResult::Yes {
-                return false;
-            }
+    fn may_quit(&mut self, update: bool) -> bool {
+        let busy = self.drivers.iter().any(|d| self.store.get(&d.id).is_some_and(|a| a.busy()));
+        let sure = std::mem::take(&mut self.leave_ok);
+        if busy && !sure {
+            self.show();
+            self.shell.ask_leave(&mut self.ui, update);
+            return false;
         }
         if !self.hidden {
             self.save_window();
@@ -1214,7 +1208,7 @@ impl State {
             TrayEvent::Show => self.show(),
             TrayEvent::Toggle if self.hidden || !self.focused => self.show(),
             TrayEvent::Toggle => self.hide(),
-            TrayEvent::Quit => return self.may_quit(),
+            TrayEvent::Quit => return self.may_quit(false),
             TrayEvent::Update if update::ready() => self.install_update(true),
             TrayEvent::Update if matches!(update::state(), update::State::Found { .. }) => update::download(true),
             TrayEvent::Update => update::check(true),
@@ -1294,7 +1288,7 @@ impl State {
     }
 
     fn install_update(&mut self, relaunch: bool) {
-        if !self.may_quit() {
+        if !self.may_quit(true) {
             return;
         }
         let chat = self.shell.showing().map(|id| root_of(&self.store, id).to_string());
@@ -2187,6 +2181,10 @@ impl State {
             Some(Action::Answer(id, allow, input)) => self.answer(&id, allow, input),
             Some(Action::Change(id, what, value)) => self.change(&id, what, &value),
             Some(Action::Tray(e)) => _ = self.tray_event(e),
+            Some(Action::Leave(update)) => {
+                self.leave_ok = true;
+                platform::send(if update { TrayEvent::Update } else { TrayEvent::Quit });
+            }
             Some(Action::Respond(id, response)) => self.respond(&id, response),
             Some(Action::Stop(id)) => self.stop(&id),
             Some(Action::Rewind(id, at, restore, resend)) => self.rewind(&id, &at, restore, resend, None),
@@ -2862,6 +2860,7 @@ impl State {
                 }
             }
             "quick" => platform::send(TrayEvent::Quick),
+            "leave" => self.shell.ask_leave(&mut self.ui, arg == "update"),
             "line" if self.demo => {
                 let chat = self.selected.clone().or_else(|| self.store.agents.iter().find(|a| a.parent.is_none()).map(|a| a.id.clone())).unwrap_or_default();
                 match serde_json::from_str::<Value>(&arg.replace('\'', "\"")) {
@@ -3218,6 +3217,7 @@ impl ApplicationHandler<UserEvent> for App {
             lens_on: 0.0,
             text_scale: 1.0,
             dragging: false,
+            leave_ok: false,
             press_at: None,
             last_press: now,
             hover: None,
@@ -3332,7 +3332,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         match event {
             WindowEvent::CloseRequested if s.tray.is_some() => s.hide(),
-            WindowEvent::CloseRequested if s.may_quit() => el.exit(),
+            WindowEvent::CloseRequested if s.may_quit(false) => el.exit(),
             WindowEvent::Resized(size) => {
                 s.hidden = size.width == 0 || size.height == 0 || !s.window.is_visible().unwrap_or(true);
                 s.renderer.resize(size.width, size.height);
@@ -3365,7 +3365,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let mods = s.ui.input.mods;
                 match (&event.logical_key, &event.text) {
                     (WinitKey::Character(c), _) if mods.control_key() && !mods.alt_key() && c.to_lowercase() == "q" => {
-                        if s.may_quit() {
+                        if s.may_quit(false) {
                             el.exit();
                         }
                     }

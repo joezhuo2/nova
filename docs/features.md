@@ -655,8 +655,10 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   own `/insights` in the background (`claude -p /insights`) and opens the
   report it writes under `~/.claude/usage-data` in your browser. It uses
   tokens from your plan and can take a few minutes.
-- Close hides Nova to the tray, and agents keep running. Quit asks first if
-  agents are running.
+- Close hides Nova to the tray, and agents keep running. Quitting or updating
+  while agents work shows a card in Nova with their names first: **Quit
+  anyway** or **Update anyway**, or **Not now** (`Esc`). Enter alone does not
+  stop them.
 - Opening Nova again while it runs shows the window that is already open.
 - `Ctrl+Alt+N` shows or hides Nova from anywhere in Windows.
 - Right-click the tray icon for Show, switches for **Notifications**, **Quiet

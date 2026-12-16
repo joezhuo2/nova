@@ -253,7 +253,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Chat "..." menu, git menu, rewind menu, diff chip menu | `ui/bar.rs` | `fn card_menu`, `fn git_menu`, `fn rewind_menu`, `fn diff_menu` |
 | Command palette (Ctrl+K): search field near the top with a result list under it, over everything else | `ui/bar.rs` | `fn open_palette`, `fn palette`, `fn commands`, `fn rank`; rows come from `fn more_items`, `fn card_items`, `fn setting_rows` |
 | Quick-entry popup (Ctrl+Alt+Space): its own small borderless window with one prompt line, shown over any app | `quick.rs`, `main.rs` | `struct Quick`, `fn build`, `State::open_quick`, `close_quick`, `quick_frame`, `quick_event`; `TrayEvent::Quick` |
-| Quit confirmation when agents run | `main.rs` | `fn may_quit` |
+| "N agents are still running" card before quitting or updating: agent titles, Update anyway / Quit anyway, Not now, over everything else | `ui/leave_card.rs`, `main.rs` | `fn leave_card`, `fn ask_leave`; `fn may_quit` |
 | Tray icon menu: show Nova, ticks for notifications, quiet hours and launch at login, updates, quit | `main.rs`, `platform/windows.rs` | `fn tray_event`; tray in `platform/windows.rs`; `Config::toggle_quiet` |
 | Folder chooser (native) | `main.rs` | `fn choose_folder`, `fn browser` |
 | Drag-and-drop highlight and drop handling | `ui/bar.rs`, `main.rs` | `fn drag_over`, `fn drop_text`; `fn dropped` |

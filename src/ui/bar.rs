@@ -43,6 +43,8 @@ mod share_row;
 mod handoff_ui;
 #[path = "rules_card.rs"]
 mod rules_card;
+#[path = "leave_card.rs"]
+mod leave_card;
 
 type Choices = [(&'static str, &'static str)];
 const CLAUDE_MODELS: &Choices = &crate::config::CLAUDE_MODELS;
@@ -439,6 +441,7 @@ pub enum Action {
     Answer(String, bool, Option<Value>),
     Change(String, Pick, String),
     Tray(TrayEvent),
+    Leave(bool),
     Respond(String, Value),
     Stop(String),
     Rewind(String, String, bool, Option<String>),
@@ -522,6 +525,7 @@ pub struct Shell {
     /// The bar's bolt menu: fast mode and persistent mode for new agents.
     speed: Option<Menu>,
     palette: Option<Menu>,
+    leave: Option<leave_card::Leave>,
     palette_input: usize,
     palette_recent: Vec<String>,
     pub replay: Option<String>,
@@ -1456,6 +1460,7 @@ impl Shell {
             more: None,
             speed: None,
             palette: None,
+            leave: None,
             palette_input: ui.new_input(),
             palette_recent: Vec::new(),
             replay: None,
@@ -1562,7 +1567,7 @@ impl Shell {
     }
 
     pub fn wants_keys(&self) -> bool {
-        self.open || self.usage_open || self.sessions.searching() || self.focus.is_some() || self.pick.as_ref().is_some_and(|p| !p.2.closing)
+        self.leaving() || self.open || self.usage_open || self.sessions.searching() || self.focus.is_some() || self.pick.as_ref().is_some_and(|p| !p.2.closing)
             || [self.more.as_ref(), self.speed.as_ref(), self.palette.as_ref()].into_iter().flatten().any(|m| !m.closing)
     }
 
@@ -2445,10 +2450,10 @@ impl Shell {
             }
         }
         let terminal = self.panels.last().is_some_and(|p| self.open && !p.closing && p.aim.is_some() && p.expanded && p.tab == TERMINAL_TAB);
-        if !terminal && self.palette.as_ref().is_none_or(|m| m.closing) && shortcut(ui, self.config.key("palette")) {
+        if !terminal && !self.leaving() && self.palette.as_ref().is_none_or(|m| m.closing) && shortcut(ui, self.config.key("palette")) {
             self.open_palette(ui);
         }
-        let held = self.palette.as_ref().is_some_and(|m| !m.closing).then(|| (std::mem::take(&mut ui.input.keys), ui.input.cursor.take(), std::mem::take(&mut ui.input.pressed), std::mem::take(&mut ui.input.scroll)));
+        let held = (self.leaving() || self.palette.as_ref().is_some_and(|m| !m.closing)).then(|| (std::mem::take(&mut ui.input.keys), ui.input.cursor.take(), std::mem::take(&mut ui.input.pressed), std::mem::take(&mut ui.input.scroll)));
         let focus = if self.open { self.panels.last().and_then(|p| p.aim.as_deref()) } else { v.hover.map(|h| h.0) }.and_then(|id| v.store.get(id));
         let target = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
         let target = target.filter(|a| a.parent.is_none() && (v.live)(&a.id));
@@ -2822,10 +2827,17 @@ impl Shell {
             ui.columns(&text, Some(at), ui.px(13.0), Some(r));
             ui.alpha = alpha;
         }
+        let leaving = self.leaving();
+        if leaving {
+            action = self.palette(ui, &v, target, tasks).or(action);
+        }
         if let Some((keys, cursor, pressed, scroll)) = held {
             (ui.input.keys, ui.input.cursor, ui.input.pressed, ui.input.scroll) = (keys, cursor, pressed, scroll);
         }
-        action = self.palette(ui, &v, target, tasks).or(action);
+        if !leaving {
+            action = self.palette(ui, &v, target, tasks).or(action);
+        }
+        action = self.leave_card(ui, &v).or(action);
         ui.hints();
         if self.config.cursor_trail {
             ui.stardust();
@@ -11047,6 +11059,49 @@ mod tests {
         frame_with(&mut ui, &mut shell, vec![Key::Text("hi".into())], &store, true);
         let action = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
         assert!(matches!(action, Some(Action::Send(id, text)) if id == "a" && crate::agents::relay::shown(&text).as_deref() == Some("to Echo helper: hi")));
+    }
+
+    #[test]
+    fn leaving_with_agents_running_asks_first_and_holds_everything_under_it() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        for i in 0..6 {
+            let id = format!("a{i}");
+            store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+            store.apply(&id, AgentEvent::Title(format!("Task {i}")));
+            store.apply(&id, AgentEvent::Status(Status::Working));
+        }
+        let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone());
+        let settle = |ui: &mut Ui, shell: &mut Shell, store: &Store| (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), store, true)));
+        let press = |ui: &mut Ui, shell: &mut Shell, store: &Store, key: &str| {
+            let r = ui.access.iter().find(|a| a.key == key).unwrap().rect;
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            frame_with(ui, shell, Vec::new(), store, true)
+        };
+
+        shell.ask_leave(&mut ui, true);
+        assert!(shell.wants_keys());
+        settle(&mut ui, &mut shell, &store);
+        assert!(label(&ui, "leave:title").unwrap().starts_with("6 agents are still running"));
+        assert_eq!(label(&ui, "leave:agent:4").as_deref(), Some("and 2 more"));
+        assert_eq!(label(&ui, "leave:yes").as_deref(), Some("Update anyway"));
+        assert!(frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true).is_none(), "Enter alone stops no agent");
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+K".into())], &store, true);
+        assert!(label(&ui, "palette-search").is_none() && label(&ui, "leave:yes").is_some(), "hotkeys wait for the answer");
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
+        settle(&mut ui, &mut shell, &store);
+        assert!(label(&ui, "leave:title").is_none() && !shell.wants_keys(), "Escape keeps the agents");
+
+        shell.ask_leave(&mut ui, false);
+        settle(&mut ui, &mut shell, &store);
+        assert!(matches!(press(&mut ui, &mut shell, &store, "leave:yes"), Some(Action::Leave(false))));
+        settle(&mut ui, &mut shell, &store);
+
+        shell.ask_leave(&mut ui, true);
+        (0..6).for_each(|i| store.apply(&format!("a{i}"), AgentEvent::Status(Status::Waiting)));
+        settle(&mut ui, &mut shell, &store);
+        assert_eq!(label(&ui, "leave:yes").as_deref(), Some("Update"), "the card follows agents that finish");
     }
 
     #[test]

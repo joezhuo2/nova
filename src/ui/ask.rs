@@ -101,7 +101,7 @@ pub fn height(ui: &mut Ui, p: &Permission, a: &Asked, w: f32, most: f32) -> f32 
     (body + buttons).min(most).max(ui.px(120.0)).round()
 }
 
-fn button(ui: &mut Ui, right: f32, y: f32, label: &str, primary: bool, key: &str) -> (Rect, bool) {
+pub(super) fn button(ui: &mut Ui, right: f32, y: f32, label: &str, primary: bool, key: &str) -> (Rect, bool) {
     let (size, h) = (ui.px(13.0), ui.px(30.0));
     let w = ui.measure(label, size, Font::Text) + ui.px(24.0);
     let r = Rect::new((right - w).round(), y, w, h);
