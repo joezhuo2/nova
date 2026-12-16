@@ -127,6 +127,8 @@ pub struct Config {
     pub thinking: bool,
     pub fast_mode: bool,
     pub persistent: bool,
+    pub eco: bool,
+    pub feather: bool,
     pub chrome: bool,
     pub wide_context: bool,
     pub max_turns: u32,
@@ -242,6 +244,8 @@ impl Default for Config {
             thinking: false,
             fast_mode: false,
             persistent: false,
+            eco: false,
+            feather: false,
             chrome: false,
             wide_context: true,
             max_turns: 0,
@@ -332,7 +336,10 @@ fn parse(text: &str) -> Config {
     [c.quiet_hours, c.quiet_kept] = ["quiet_hours", "quiet_kept"].map(|k| text_of(k).filter(|h| crate::toast::hours(h).is_some()).unwrap_or_default());
     c.window = numbers.and_then(|n| n.try_into().ok());
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
-    (c.worktree, c.fast_mode, c.wide_context, c.persistent) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true), flag("persistent", false));
+    (c.worktree, c.fast_mode, c.wide_context, c.persistent, c.eco, c.feather) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true), flag("persistent", false), flag("eco", false), flag("feather", false));
+    if let Some(first) = [c.fast_mode, c.persistent, c.eco, c.feather].iter().position(|on| *on) {
+        (c.fast_mode, c.persistent, c.eco, c.feather) = (first == 0, first == 1, first == 2, first == 3);
+    }
     (c.thinking, c.chrome) = (flag("thinking", false), flag("chrome", false));
     let count = |k: &str| t.get(k).and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
     (c.max_turns, c.max_budget) = (count("max_turns"), count("max_budget"));
@@ -458,6 +465,8 @@ pub fn render(c: &Config) -> String {
     t.insert("thinking".into(), Value::Boolean(c.thinking));
     t.insert("fast_mode".into(), Value::Boolean(c.fast_mode));
     t.insert("persistent".into(), Value::Boolean(c.persistent));
+    t.insert("eco".into(), Value::Boolean(c.eco));
+    t.insert("feather".into(), Value::Boolean(c.feather));
     t.insert("chrome".into(), Value::Boolean(c.chrome));
     t.insert("wide_context".into(), Value::Boolean(c.wide_context));
     t.insert("max_turns".into(), Value::Integer(c.max_turns.into()));
@@ -614,13 +623,24 @@ impl Config {
         }
     }
 
+    /// Turns mode `i` (fast, persistent, eco, feather) on alone, or off when it is on.
+    pub fn pick_mode(&mut self, i: usize) {
+        let all = [&mut self.fast_mode, &mut self.persistent, &mut self.eco, &mut self.feather];
+        all.into_iter().enumerate().for_each(|(k, on)| *on = k == i && !*on);
+    }
+
+    pub fn modes(&self) -> crate::modes::Modes {
+        crate::modes::Modes { fast: self.fast_mode, persistent: self.persistent, eco: self.eco, feather: self.feather }
+    }
+
     /// Extra `claude` arguments from the launch options; worktrees only for a fresh session in a git folder.
     pub fn launch_args(&self, fresh_in: Option<&std::path::Path>) -> Vec<String> {
         let mut args = vec![if self.chrome { "--chrome" } else { "--no-chrome" }.to_string()];
         for dir in &self.add_dirs {
             args.extend(["--add-dir".to_string(), dir.to_string_lossy().into_owned()]);
         }
-        if self.fast_mode {
+        let own = self.modes().own(&self.model);
+        if self.fast_mode && !own.fast {
             args.extend(["--settings".to_string(), r#"{"fastMode":true}"#.to_string()]);
         }
         if self.thinking {
@@ -631,8 +651,9 @@ impl Config {
                 args.extend([flag.to_string(), n.to_string()]);
             }
         }
-        if !self.append_prompt.trim().is_empty() {
-            args.extend(["--append-system-prompt".to_string(), self.append_prompt.trim().to_string()]);
+        let said = [self.append_prompt.trim(), &self.modes().text(&self.model)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+        if !said.is_empty() {
+            args.extend(["--append-system-prompt".to_string(), said]);
         }
         if self.suggestions {
             args.extend(["--prompt-suggestions".to_string(), "true".to_string()]);
@@ -976,7 +997,10 @@ hidden_models = [\"claude-fable-5-2\"]");
         assert_eq!(c.model_for("kiro:claude-sonnet-5.5"), "kiro:claude-sonnet-5.5");
         (c.fast_mode, c.worktree, c.add_dirs, c.chrome, c.persistent) = (true, true, vec![PathBuf::from(r"C:\work")], true, true);
         let c = parse(&render(&c));
+        assert!(c.fast_mode && !c.persistent, "one mode at a time, also from an older config");
         assert_eq!(c.launch_args(None), ["--chrome", "--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#]);
+        let c = Config { eco: true, fast_mode: false, ..c };
+        assert_eq!(c.launch_args(None)[3..], ["--append-system-prompt".to_string(), c.modes().text(&c.model)]);
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");
         let capped = Config { max_turns: 12, max_budget: 5, append_prompt: " Answer in French. ".into(), ..Config::default() };
         assert_eq!(parse(&render(&capped)).launch_args(None), ["--no-chrome", "--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", "Answer in French."]);

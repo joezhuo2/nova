@@ -1,10 +1,10 @@
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use crate::modes::{self, Modes};
+use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 use std::time::Instant;
 
@@ -60,19 +60,17 @@ pub fn find(cmd: &str) -> Option<PathBuf> {
     found.or(home.filter(|p| p.is_file()))
 }
 
-/// Whether new Codex chats work in persistent mode, on the models whose catalog offers it.
-pub static PERSISTENT: AtomicBool = AtomicBool::new(false);
-static PERSISTENT_MODELS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-
-/// Whether the model (`codex:<slug>`) lists a `persistent` reasoning level in `codex debug models`.
-pub fn offers_persistent(model: &str) -> bool {
-    PERSISTENT_MODELS.lock().unwrap().as_ref().is_some_and(|m| m.contains(model))
-}
-
-fn learn_persistent(p: &Provider, catalog: &Value) {
-    let levels = |m: &&Value| m["supported_reasoning_levels"].as_array().into_iter().flatten().any(|l| l["effort"] == "persistent");
-    let found = catalog["models"].as_array().into_iter().flatten().filter(levels).filter_map(|m| m["slug"].as_str().or(m["model_id"].as_str()));
-    PERSISTENT_MODELS.lock().unwrap().get_or_insert_default().extend(found.map(|m| format!("{}:{m}", p.id)));
+fn learn_modes(p: &Provider, catalog: &Value) {
+    for m in catalog["models"].as_array().into_iter().flatten() {
+        let Some(id) = m["slug"].as_str().or(m["model_id"].as_str()).map(|s| format!("{}:{s}", p.id)) else { continue };
+        if m["supported_reasoning_levels"].as_array().into_iter().flatten().any(|l| l["effort"] == modes::PERSISTENT) {
+            modes::learn(modes::PERSISTENT, id.clone(), modes::PERSISTENT);
+        }
+        let quick = |t: &&Value| ["id", "name"].iter().any(|k| t[*k].as_str().is_some_and(|s| matches!(s.to_lowercase().as_str(), "fast" | "priority")));
+        if let Some(tier) = m["service_tiers"].as_array().into_iter().flatten().find(quick).and_then(|t| t["id"].as_str()) {
+            modes::learn(modes::FAST, id, tier);
+        }
+    }
 }
 
 /// Lets a chat Nova did not start, such as an imported one, resume the provider's session `sid`.
@@ -168,7 +166,7 @@ pub fn models(p: &Provider) -> Vec<String> {
     if let Ok(v) = serde_json::from_str::<Value>(&out) {
         let found = v["models"].as_array().into_iter().flatten().filter_map(|m| Some((format!("{}:{}", p.id, m["model_id"].as_str()?), m["context_window_tokens"].as_u64()?)));
         WINDOWS.lock().unwrap().get_or_insert_default().extend(found);
-        learn_persistent(p, &v);
+        learn_modes(p, &v);
     }
     let mut ids = listed(&out);
     if ids.is_empty() {
@@ -313,7 +311,7 @@ struct Session<F, W> {
     prompt_rpc: Value,
     turn_id: String,
     thoughts: bool,
-    persistent: bool,
+    picked: Modes,
     subtasks: HashMap<String, String>,
     under: Option<String>,
     back: Option<Sender<Msg>>,
@@ -358,7 +356,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             prompt_rpc: Value::Null,
             turn_id: String::new(),
             thoughts: true,
-            persistent: false,
+            picked: Modes::default(),
             subtasks: HashMap::new(),
             under: None,
             back: None,
@@ -380,13 +378,14 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         let env = |s: &Value| s["env"].as_array().into_iter().flatten().map(|e| (text(&e["name"]), e["value"].clone())).collect::<serde_json::Map<_, _>>();
         let servers = params["mcpServers"].as_array().into_iter().flatten().map(|s| (format!("mcp_servers.{}", text(&s["name"])), json!({"command": s["command"], "args": s["args"], "env": env(s), "tool_timeout_sec": 660})));
         let config = Some(Value::Object(servers.collect())).filter(|c| c.as_object().is_some_and(|o| !o.is_empty()));
+        let told = Some(self.picked.text(&self.shown())).filter(|t| !t.is_empty());
         match v["method"].as_str() {
             Some("initialize") => vec![json!({"id": id, "method": "initialize", "params": {"clientInfo": params["clientInfo"]}})],
             Some("session/new") => {
                 let policy = if matches!(self.mode.as_str(), "manual" | "default") { "untrusted" } else { "on-request" };
-                vec![json!({"method": "initialized"}), json!({"id": id, "method": "thread/start", "params": {"cwd": params["cwd"], "approvalPolicy": policy, "config": config}})]
+                vec![json!({"method": "initialized"}), json!({"id": id, "method": "thread/start", "params": {"cwd": params["cwd"], "approvalPolicy": policy, "config": config, "developerInstructions": told}})]
             }
-            Some("session/load") => vec![json!({"method": "initialized"}), json!({"id": id, "method": "thread/resume", "params": {"threadId": params["sessionId"], "config": config}})],
+            Some("session/load") => vec![json!({"method": "initialized"}), json!({"id": id, "method": "thread/resume", "params": {"threadId": params["sessionId"], "config": config, "developerInstructions": told}})],
             Some("session/prompt") => {
                 self.prompt_rpc = id.clone();
                 let input = |b: &Value| match b["type"].as_str() {
@@ -397,8 +396,14 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 if !self.model.is_empty() {
                     start["model"] = self.model.clone().into();
                 }
-                if self.persistent && offers_persistent(&format!("{}:{}", self.p.id, self.model)) {
-                    start["effort"] = "persistent".into();
+                let (model, own) = (self.shown(), self.picked.own(&self.shown()));
+                if let Some(level) = modes::native(modes::PERSISTENT, &model).filter(|_| self.picked.persistent) {
+                    start["effort"] = level.into();
+                } else if own.fast || own.feather {
+                    start["effort"] = self.picked.effort(&model, "high").into();
+                }
+                if let Some(tier) = modes::native(modes::FAST, &model).filter(|_| self.picked.fast) {
+                    start["serviceTier"] = tier.into();
                 }
                 vec![json!({"id": id, "method": "turn/start", "params": start})]
             }
@@ -525,6 +530,10 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         let mut prompt = vec![json!({"type": "text", "text": content.as_str().or(content[0]["text"].as_str()).unwrap_or_default()})];
         let images = content.as_array().into_iter().flatten().filter(|b| self.images && b["type"] == "image");
         prompt.extend(images.map(|b| json!({"type": "image", "mimeType": b["source"]["media_type"], "data": b["source"]["data"]})));
+        let told = self.picked.text(&self.shown());
+        if self.turns == 0 && self.p.id != "codex" && !told.is_empty() {
+            prompt.insert(0, json!({"type": "text", "text": told}));
+        }
         (self.busy, self.turn, self.turns) = (true, Instant::now(), self.turns + 1);
         self.init();
         self.call("prompt", "session/prompt", json!({"sessionId": self.sid, "prompt": prompt}));
@@ -839,7 +848,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
     }
 }
 
-pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), resume: Option<&str>, mcp: Value, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
+pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), modes: Modes, resume: Option<&str>, mcp: Value, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
     let exe = find(p.cmd).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} is not installed", p.cmd)))?;
     let mut child = hidden(Command::new(exe).args(p.args).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).spawn()?;
     let (out, stdout) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
@@ -855,7 +864,7 @@ pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, though
     });
     let resume = resume.and_then(|from| SESSIONS.lock().unwrap().get_or_insert_default().get(from).cloned());
     let mut s = Session::new(p, id, out, emit, folder, model, mode, resume);
-    (s.thoughts, s.back, s.mcp, s.persistent) = (thoughts, Some(tx.clone()), mcp, PERSISTENT.load(Relaxed));
+    (s.thoughts, s.back, s.mcp, s.picked) = (thoughts, Some(tx.clone()), mcp, modes);
     std::thread::spawn(move || {
         s.start();
         for msg in rx {
@@ -1054,17 +1063,33 @@ mod tests {
     }
 
     #[test]
-    fn persistent_mode_goes_only_to_codex_models_that_offer_it() {
-        learn_persistent(provider("codex:").unwrap().0, &json!({"models": [
-            {"slug": "gpt-6.3-astra", "supported_reasoning_levels": [{"effort": "max"}, {"effort": "persistent"}]},
-            {"slug": "gpt-6-luna", "supported_reasoning_levels": [{"effort": "max"}]}
+    fn codex_models_get_their_own_modes_and_the_rest_get_novas_instructions() {
+        learn_modes(provider("codex:").unwrap().0, &json!({"models": [
+            {"slug": "gpt-test-astra", "supported_reasoning_levels": [{"effort": "max"}, {"effort": "persistent"}], "service_tiers": [{"id": "priority", "name": "Fast"}]},
+            {"slug": "gpt-test-luna", "supported_reasoning_levels": [{"effort": "max"}], "service_tiers": []}
         ]}));
-        for (model, persistent, want) in [("gpt-6.3-astra", true, Some("persistent")), ("gpt-6-luna", true, None), ("gpt-6.3-astra", false, None)] {
+        let (fast, persistent) = (Modes { fast: true, ..Modes::default() }, Modes { persistent: true, ..Modes::default() });
+        for (model, modes, effort, tier, told) in [("gpt-test-astra", fast, None, Some("priority"), false), ("gpt-test-luna", fast, None, None, false), ("gpt-test-astra", persistent, Some("persistent"), None, false), ("gpt-test-luna", persistent, None, None, false), ("gpt-test-astra", Modes::default(), None, None, false)] {
             let mut s = Session::new(provider("codex:").unwrap().0, "chat", Vec::new(), |_: &str, _| {}, Path::new("C:/work"), model, "manual", None);
-            s.persistent = persistent;
+            s.picked = modes;
             let start = s.to_codex(json!({"id": 3, "method": "session/prompt", "params": {"prompt": [{"text": "go"}]}}));
-            assert_eq!(start[0]["params"]["effort"].as_str(), want, "{model} with persistent {persistent}");
+            assert_eq!((start[0]["params"]["effort"].as_str(), start[0]["params"]["serviceTier"].as_str()), (effort, tier), "{model} with {modes:?}");
+            let thread = s.to_codex(json!({"id": 2, "method": "session/new", "params": {"cwd": "/work"}}));
+            assert_eq!(thread[1]["params"]["developerInstructions"].is_string(), told, "{model} with {modes:?}");
         }
+    }
+
+    #[test]
+    fn other_providers_hear_the_mode_once_before_the_first_message() {
+        let mut s = Session::new(provider("kiro:").unwrap().0, "chat", Vec::new(), |_: &str, _| {}, Path::new("C:/work"), "claude-opus-5.5", "manual", None);
+        (s.picked, s.ready) = (Modes { eco: true, ..Modes::default() }, true);
+        for text in ["one", "two"] {
+            s.nova(&json!({"type": "user", "message": {"content": text}}));
+            s.busy = false;
+        }
+        let out = String::from_utf8_lossy(&s.out).into_owned();
+        let said: Vec<usize> = out.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v["params"]["prompt"].as_array().map(Vec::len)).collect();
+        assert_eq!(said, [2, 1]);
     }
 
     #[test]

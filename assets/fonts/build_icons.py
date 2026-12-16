@@ -6,7 +6,9 @@ import sys
 import urllib.request
 
 from fontTools import subset
+from fontTools.pens.recordingPen import RecordingPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.svgLib.path import parse_path
 from fontTools.ttLib import TTFont
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -15,6 +17,12 @@ BASE = "https://raw.githubusercontent.com/microsoft/fluentui-system-icons/main/"
 
 SCALE = 1.2
 DISC = (0xEA3B, "DOT", 0.465)
+FEATHER = (0xF8F0, "FEATHER", 1.4)
+FEATHER_LINES = [
+    "M14.086 18.412A2 2 0 0 1 12.67 19H5v-7.672a2 2 0 0 1 .586-1.414L11.75 3.75a6 6 0 1 1 8.49 8.49z",
+    "M16 8 2 22",
+    "M17.488 15H9",
+]
 
 ICONS = [
     (0xE700, "MENU", "navigation"),
@@ -61,6 +69,7 @@ ICONS = [
     (0xE8B7, "FOLDER_ICON", "folder"),
     (0xE8BB, "CLOSE", "dismiss", 1.67),
     (0xE8BD, "Status::Waiting", "chat"),
+    (0xE8BE, "LEAF", "leaf_one"),
     (0xE8C8, "COPY", "copy", 1.05),
     (0xE8EA, "PHONE", "phone"),
     (0xE8F2, "CHATS", "chat_multiple"),
@@ -94,6 +103,34 @@ def fetch(name):
     if not path.exists():
         path.write_bytes(urllib.request.urlopen(BASE + name).read())
     return path
+
+
+def feather(upem):
+    unit, half = upem / 24 * 1.08, FEATHER[2] / 2
+    pen = TTGlyphPen(None)
+    for line in FEATHER_LINES:
+        path = RecordingPen()
+        parse_path(line, path)
+        points = []
+        for step, args in path.value:
+            if step == "curveTo":
+                points += [tuple((1 - t) ** 3 * p + 3 * (1 - t) ** 2 * t * q + 3 * (1 - t) * t * t * r + t ** 3 * e for p, q, r, e in zip(points[-1], *args)) for t in (k / 6 for k in range(1, 7))]
+            elif step == "closePath":
+                points.append(points[0])
+            elif args:
+                points.append(args[0])
+        for (ax, ay), (bx, by) in zip(points, points[1:]):
+            far = math.hypot(bx - ax, by - ay)
+            if far < 0.01:
+                continue
+            turn = math.atan2(by - ay, bx - ax)
+            ends = [(x + half * math.cos(turn + side + math.pi / 6 * k), y + half * math.sin(turn + side + math.pi / 6 * k)) for x, y, side in ((bx, by, -math.pi / 2), (ax, ay, math.pi / 2)) for k in range(7)]
+            ends = [(round(upem / 2 + (x - 12) * unit), round(upem / 2 - (y - 12) * unit)) for x, y in ends]
+            pen.moveTo(ends[0])
+            for end in ends[1:]:
+                pen.lineTo(end)
+            pen.closePath()
+    return pen.glyph()
 
 
 def main():
@@ -137,6 +174,11 @@ def main():
     glyf["disc"].recalcBounds(glyf)
     font["hmtx"]["disc"] = (upem, glyf["disc"].xMin)
     cmap[DISC[0]] = "disc"
+
+    glyf["feather"] = feather(upem)
+    glyf["feather"].recalcBounds(glyf)
+    font["hmtx"]["feather"] = (upem, glyf["feather"].xMin)
+    cmap[FEATHER[0]] = "feather"
 
     for table in font["cmap"].tables:
         table.cmap = dict(cmap) if table.isUnicode() else {}

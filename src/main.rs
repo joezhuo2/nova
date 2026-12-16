@@ -19,6 +19,7 @@ mod scene;
 mod setup;
 mod memory;
 mod instructions;
+mod modes;
 #[cfg(windows)]
 mod splash;
 mod term;
@@ -318,6 +319,7 @@ struct State {
     owed: HashSet<String>,
     heard: HashSet<String>,
     resets: Vec<(String, u64)>,
+    persisting: HashMap<String, modes::Watch>,
     waits: Vec<(String, calls::Reply)>,
     tracked: bool,
     running: Vec<crash::Chat>,
@@ -427,7 +429,6 @@ impl State {
         platform::REDUCED.store(reduced, Relaxed);
         platform::AUTO_UPDATE.store(c.auto_update, Relaxed);
         platform::TIPS.store(c.hover_tips, Relaxed);
-        agents::acp::PERSISTENT.store(c.persistent, Relaxed);
         agents::set_fade_minutes(c.fade_minutes);
         ui::editor::set_editor(&c.file_editor);
         scene::live::set_max_strands(c.max_strands);
@@ -443,6 +444,9 @@ impl State {
 
     fn stop(&mut self, id: &str) {
         let root = root_of(&self.store, id);
+        if let Some(w) = self.persisting.get_mut(root) {
+            w.stop();
+        }
         if let Some(Err(e)) = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.interrupt()) {
             self.shell.notice = Some(format!("Could not stop: {e}"));
         }
@@ -469,8 +473,15 @@ impl State {
             (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{} is paused: resume it on its Projects card to send messages", p.name)));
             return self.shell.set_draft(&mut self.ui, id.into(), text);
         }
+        if let Some(w) = self.persisting.get_mut(id) {
+            w.asked();
+        }
         let first = project.filter(|p| p.coordinator == id && self.store.get(id).is_some_and(|a| a.messages.is_empty()));
         let text = &first.map_or(text.to_string(), |p| self.shell.config.with_pins(&p.folder, text));
+        self.deliver_text(id, text);
+    }
+
+    fn deliver_text(&mut self, id: &str, text: &str) {
         let sent = self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.prompt(text));
         match sent {
             Some(Ok(uuid)) => self.said(id, text, Some(uuid)),
@@ -483,7 +494,7 @@ impl State {
 
     fn args_for(&self, a: &agents::Agent) -> Vec<String> {
         let c = &self.shell.config;
-        Config { chrome: a.chrome.unwrap_or(c.chrome), add_dirs: c.dirs_for(&a.folder), ..c.clone() }.launch_args(None)
+        Config { model: a.model.clone(), chrome: a.chrome.unwrap_or(c.chrome), add_dirs: c.dirs_for(&a.folder), ..c.clone() }.launch_args(None)
     }
 
     fn resume(&mut self, from: &str, text: &str) {
@@ -504,9 +515,10 @@ impl State {
         }
         let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
         let fork = a.source == Source::External && a.ended.is_none();
-        let mut launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.shell.config.agent_env() };
+        let mut launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.shell.config.agent_env(), modes: self.shell.config.modes() };
         let token = self.call_args(&launch.folder, Some(from), &mut launch.args);
         let Some((id, _)) = self.start(&launch, "") else { return };
+        self.watch_over(&id, &launch);
         self.took_calls(&id, Some(from), token);
         self.store.fork(from, &id);
         self.carry_dirs(&id);
@@ -664,8 +676,9 @@ impl State {
         args.extend(parent.iter().flat_map(|p| ["--resume-session-at".to_string(), p.clone()]));
         let resume = parent.as_ref().map(|_| from.to_string());
         let token = self.call_args(&a.folder, Some(from), &mut args);
-        let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env };
+        let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env, modes: self.shell.config.modes() };
         let Some((id, _)) = self.start(&launch, "") else { return };
+        self.watch_over(&id, &launch);
         self.took_calls(&id, Some(from), token);
         self.store.fork_at(from, &id, keep);
         self.carry_dirs(&id);
@@ -1609,11 +1622,13 @@ impl State {
         let c = Config { add_dirs: dirs, ..c };
         let (mut args, sent) = (c.launch_args(Some(&folder)), c.with_pins(&folder, prompt));
         let token = if tools { self.call_args(&folder, None, &mut args) } else { None };
-        let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(c.effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env() };
+        let effort = c.modes().effort(&c.model, &c.effort);
+        let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes() };
         let (id, uuid) = self.start(&launch, &sent)?;
+        self.watch_over(&id, &launch);
         self.took_calls(&id, None, token);
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: launch.folder, model: c.model, mode: c.mode });
-        self.store.apply(&id, AgentEvent::Effort(c.effort));
+        self.store.apply(&id, AgentEvent::Effort(effort));
         self.store.apply(&id, AgentEvent::Chrome(c.chrome));
         self.store.apply(&id, AgentEvent::Title(prompt.chars().take(60).collect()));
         if !sent.is_empty() {
@@ -1767,6 +1782,7 @@ impl State {
         let title: String = title.chars().take(60).collect();
         self.store.apply(&id, AgentEvent::Title(title.clone()));
         self.called.insert(id.clone(), caller.into());
+        self.persisting.remove(&id);
         self.owed.insert(id.clone());
         if let Some(p) = self.shell.config.projects.iter_mut().find(|p| p.coordinator == caller) {
             p.add_thread(&id, &title);
@@ -1863,6 +1879,7 @@ impl State {
         let (before, limits) = (self.store.usage, self.store.limits.clone());
         while let Ok((id, line)) = self.lines.1.try_recv() {
             if let Some(folder) = self.probes.remove(&id) {
+                line.iter().for_each(modes::learn_claude);
                 if self.shell.config.add_claude_models(&line.as_ref().map(agents::parse::claude_models).unwrap_or_default()) {
                     self.shell.config.save();
                     ui::bar::set_models(self.shell.config.model_choices());
@@ -2007,6 +2024,9 @@ impl State {
             let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
             let was = self.store.get(&id).map(|a| a.status);
             self.store.apply_live(&id, &line);
+            if let Some(w) = self.persisting.get_mut(&id) {
+                w.hear(&line);
+            }
             self.log_failure(&id, was);
             if let Some(why) = agents::parse::refusal(&line) {
                 (self.shell.notice_ok, self.shell.notice) = (false, Some(why));
@@ -2018,10 +2038,12 @@ impl State {
             if line["type"] == "result" {
                 self.early.retain(|e| e.0 != id);
                 if self.shell.handoff.as_deref() == Some(id.as_str()) {
+                    self.persisting.remove(&id);
                     self.finish_handoff(&id, &line);
                 }
                 self.await_reset(&id);
                 self.on_limit(&id);
+                self.persist(&id, &line);
             }
             let source = self.store.get(&id).and_then(|a| agents::acp::provider(&a.model)).map_or("claude", |p| p.0.id);
             if turned && source != "claude" && !self.demo {
@@ -2092,6 +2114,7 @@ impl State {
                 _ = std::fs::write(path, agents::parse::save_usage(u).to_string());
             }
         }
+        modes::CREDITS.store(self.store.usage.is_some_and(|u| u.credits.is_some()), std::sync::atomic::Ordering::Relaxed);
         if self.store.limits != limits && !self.demo {
             self.save_limits();
         }
@@ -2422,12 +2445,14 @@ impl State {
         let mut args = c.launch_args(None);
         args.extend(["--teleport".to_string(), agents::cloud::id(&url).unwrap_or_default().to_string()]);
         let token = self.call_args(&folder, None, &mut args);
-        let launch = Launch { folder, model: model.clone(), effort: Some(c.effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env() };
+        let effort = c.modes().effort(&c.model, &c.effort);
+        let launch = Launch { folder, model: model.clone(), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes() };
         let Some((id, _)) = self.start(&launch, "") else { return };
+        self.watch_over(&id, &launch);
         self.took_calls(&id, None, token);
         self.store.fork(from, &id);
         let text = format!("**Teleporting** [{url}]({url}) into this chat: its conversation comes along; send a message to carry on.");
-        for event in [AgentEvent::Cloud(None), AgentEvent::Model(model.unwrap_or_default()), AgentEvent::Mode(c.mode), AgentEvent::Effort(c.effort), AgentEvent::Text(Message { user: false, text, ..Default::default() })] {
+        for event in [AgentEvent::Cloud(None), AgentEvent::Model(model.unwrap_or_default()), AgentEvent::Mode(c.mode), AgentEvent::Effort(effort), AgentEvent::Text(Message { user: false, text, ..Default::default() })] {
             self.store.apply(&id, event);
         }
         self.scene.sync(&self.store);
@@ -2457,6 +2482,23 @@ impl State {
         }
     }
 
+    fn watch_over(&mut self, id: &str, launch: &Launch) {
+        if launch.modes.own(launch.model.as_deref().unwrap_or_default()).persistent {
+            self.persisting.insert(id.into(), modes::Watch::new());
+        }
+    }
+
+    fn persist(&mut self, id: &str, result: &Value) {
+        let Some(a) = self.store.get(id) else { return };
+        let held = a.limited_until.is_some_and(|u| u > context::now()) || self.shell.config.paused(id) || self.shell.has_queued(id);
+        let Some(w) = self.persisting.get_mut(id) else { return };
+        match w.turn_end(result, !a.tasks.is_empty()) {
+            modes::Next::Send(text) if !held => self.deliver_text(id, text),
+            modes::Next::Stop(why) => self.store.apply(id, AgentEvent::Text(Message { user: false, text: format!("**Persistent mode stopped:** {why}. Send a message to carry on."), ..Default::default() })),
+            _ => {}
+        }
+    }
+
     fn await_reset(&mut self, id: &str) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         self.resets.retain(|r| r.0 != id);
@@ -2469,7 +2511,7 @@ impl State {
         let Some(k) = self.resets.iter().position(|r| agents::handoff::reset(r.1, now) && !self.shell.config.paused(&r.0)) else { return };
         let (id, until) = self.resets.remove(k);
         let waits = self.store.get(&id).is_some_and(|a| a.limited_until == Some(until) && !a.busy() && a.pending_permission.is_none());
-        if self.shell.config.continue_on_reset && waits && (self.demo || self.drivers.iter().any(|d| d.id == id)) {
+        if (self.shell.config.continue_on_reset || self.persisting.contains_key(&id)) && waits && (self.demo || self.drivers.iter().any(|d| d.id == id)) {
             self.send(&id, agents::handoff::RESET);
             _ = self.notify(toast::note("Usage limit reset", "A chat that stopped on its usage limit is carrying on"));
         }
@@ -3245,6 +3287,7 @@ impl ApplicationHandler<UserEvent> for App {
             owed: HashSet::new(),
             heard: HashSet::new(),
             resets: Vec::new(),
+            persisting: HashMap::new(),
             called: HashMap::new(),
             waits: Vec::new(),
             tracked: !self.args.demo && Args::plain(),

@@ -56,9 +56,16 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   pull request automation defaults and the merge method, next prompt suggestions, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.
-- The bolt button on the bar, left of the `☰` menu, turns fast mode and persistent
-  mode on for new agents. Persistent mode lets a Codex chat keep working on one
-  task for up to 24 hours, on models whose Codex catalog offers it.
+- The bolt button on the bar, left of the `☰` menu, starts new agents in fast,
+  persistent or eco mode. One mode is on at a time, and a chat keeps the mode it
+  started with.
+  - **Fast mode** is Claude's own: quicker answers at a higher price, on models
+    that have it.
+  - **Persistent mode** lets a Codex chat keep working on one task for up to 24
+    hours, on models whose Codex catalog offers it.
+  - **Eco mode** spends about a third less for the same quality, on every model
+    of every provider: smaller reads, fewer steps and shorter replies. Your
+    effort setting stays ([results](modes/eco.md)).
 - **Import previous sessions**, in the bar's `☰` menu, lists older Claude, Codex
   and Kiro sessions, newest first; pick one to read or continue it in Nova.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows

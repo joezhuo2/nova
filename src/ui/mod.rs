@@ -95,6 +95,9 @@ pub fn attrs(font: Font) -> Attrs<'static> {
 
 fn runs(text: &str, font: Font) -> Vec<(&str, Attrs<'static>)> {
     let plain = attrs(font);
+    if font == Font::Icon && text == FEATHER {
+        return vec![(text, plain.family(Family::Name(ICON_FONTS[2])))];
+    }
     if !matches!(font, Font::Text | Font::Label) {
         return vec![(text, plain)];
     }
@@ -115,6 +118,7 @@ fn is_icon(c: char) -> bool {
     ('\u{E000}'..='\u{F8FF}').contains(&c)
 }
 
+pub const FEATHER: &str = "\u{F8F0}";
 const ICON_FONTS: [&str; 3] = ["Segoe Fluent Icons", "Segoe MDL2 Assets", "Nova Icons"];
 static ICON_FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 const MONO_FONTS: [&str; 8] = ["Cascadia Mono", "Consolas", "Menlo", "SF Mono", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono"];
@@ -1435,6 +1439,7 @@ mod tests {
         assert_eq!(runs.iter().map(|r| r.0).collect::<Vec<_>>(), ["\u{E72C}", " Refresh ", "12"]);
         assert_eq!(runs[0].1.family, attrs(Font::Icon).family);
         assert_eq!(runs[1].1.family, attrs(Font::Label).family);
+        assert_eq!(super::runs(FEATHER, Font::Icon)[0].1.family, Family::Name("Nova Icons"), "Windows has no feather icon");
     }
 
     #[test]

@@ -35,6 +35,9 @@ build-essential`); no other development packages.
 | `--model <m>` | Model |
 | `--effort <e>` | Effort level |
 | `--mode <m>` | Permission mode |
+| `--fast`, `--persistent`, `--eco` | Start it in that mode |
+| `--once` | Print its messages as JSON and quit when it is finished |
+| `-- <args>` | Pass the rest to `claude` |
 
 ```bash
 nova --agents --prompt "list the files here" --cwd . --model sonnet --mode plan

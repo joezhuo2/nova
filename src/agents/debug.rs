@@ -1,6 +1,7 @@
 use super::driver::{Driver, Launch};
 use super::watch::Watcher;
 use super::{Agent, AgentEvent, Source, Store};
+use crate::modes::{Modes, Next, Watch};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io;
@@ -64,8 +65,8 @@ fn input(driver: &mut Driver, store: &mut Store, text: &str) -> io::Result<()> {
 }
 
 pub fn run(mut args: impl Iterator<Item = String>) {
-    let mut launch = Launch { folder: ".".into(), model: None, effort: None, mode: None, resume: None, fork: false, args: Vec::new(), env: Vec::new() };
-    let mut prompt = None;
+    let mut launch = Launch { folder: ".".into(), model: None, effort: None, mode: None, resume: None, fork: false, args: Vec::new(), env: Vec::new(), modes: Modes::default() };
+    let (mut prompt, mut once) = (None, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--prompt" => prompt = args.next(),
@@ -73,9 +74,22 @@ pub fn run(mut args: impl Iterator<Item = String>) {
             "--model" => launch.model = args.next(),
             "--effort" => launch.effort = args.next(),
             "--mode" => launch.mode = args.next(),
+            "--fast" => launch.modes.fast = true,
+            "--persistent" => launch.modes.persistent = true,
+            "--eco" => launch.modes.eco = true,
+            "--feather" => launch.modes.feather = true,
+            "--once" => once = true,
+            "--" => launch.args.extend(args.by_ref()),
             _ => eprintln!("unknown argument {arg}"),
         }
     }
+
+    let model = launch.model.clone().unwrap_or_default();
+    let (told, mut watch) = (launch.modes.text(&model), launch.modes.own(&model).persistent.then(Watch::new));
+    if !told.is_empty() {
+        launch.args.extend(["--append-system-prompt".into(), told]);
+    }
+    launch.effort = launch.effort.map(|e| launch.modes.effort(&model, &e));
 
     let (tx, rx) = mpsc::channel();
     let mut store = Store::default();
@@ -111,7 +125,26 @@ pub fn run(mut args: impl Iterator<Item = String>) {
     let mut polled: Option<Instant> = None;
     loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
-            Ok(Msg::Line(id, Some(line))) => store.apply_live(&id, &line),
+            Ok(Msg::Line(id, Some(line))) => {
+                store.apply_live(&id, &line);
+                if once && (line["type"] == "result" || line["type"] == "assistant") {
+                    println!("{line}");
+                }
+                if let Some(w) = &mut watch {
+                    w.hear(&line);
+                }
+                if line["type"] == "result" {
+                    let next = watch.as_mut().map_or(Next::Rest, |w| w.turn_end(&line, store.get(&id).is_some_and(|a| !a.tasks.is_empty())));
+                    match (next, &mut driver) {
+                        (Next::Send(text), Some(d)) => {
+                            println!("nova: {text}");
+                            d.prompt(text).map(drop).unwrap_or_else(|e| eprintln!("send failed: {e}"));
+                        }
+                        _ if once => break,
+                        _ => {}
+                    }
+                }
+            }
             Ok(Msg::Line(id, None)) => {
                 store.apply(&id, AgentEvent::Exited);
                 driver = None;

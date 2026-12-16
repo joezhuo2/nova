@@ -120,6 +120,7 @@ const NEW_BRANCH: &str = "Create and switch to a new git branch with a short des
 const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
 const BAR_STOPS: [&str; 9] = ["sessions", "usage:rings", "bar:0", "bar:1", "bar:2", "bar:3", "speed", "more", "needs"];
 const PERSIST: &str = "\u{E895}";
+const LEAF: &str = "\u{E8BE}";
 const NEEDS: &str = "\u{EA8F}";
 const FEEDBACK: &str = "\u{ED15}";
 pub(super) const CROSS: &str = "\u{E711}";
@@ -1053,6 +1054,55 @@ fn hint(agent: Option<&Agent>, typed: &str) -> String {
     crate::voice::context(typed, &said[said.len().saturating_sub(6)..])
 }
 
+fn icon_menu(ui: &mut Ui, m: &mut Menu, anchor: Rect, items: &[(&str, &str, &str, bool)]) -> Option<usize> {
+    let (cell, pad, size) = (ui.px(34.0), ui.px(5.0), ui.px(16.0));
+    let live = !m.closing;
+    m.t = (m.t + ui.motion_dt() / if live { super::anim::BASE } else { -super::anim::FAST }).clamp(0.0, 1.0);
+    let (w, full) = (cell * items.len() as f32 + pad * 2.0, cell + pad * 2.0);
+    let h = (full * super::anim::bezier(super::anim::EASE, m.t)).round();
+    let x = (anchor.x + (anchor.w - w) * 0.5).min(ui.size.x - w - pad).max(pad).round();
+    let panel = Rect::new(x, anchor.y - ui.px(8.0) - h, w, h);
+    m.rect = if h < 2.0 { Rect::default() } else { panel };
+    if h < 2.0 {
+        return None;
+    }
+    ui.panel(panel, ui.px(9.0), m.t);
+    ui.occlude(Rect { h: panel.h + ui.px(8.0), ..panel });
+    ui.menus.push(panel);
+    let n = items.len();
+    if live && ui.key(NamedKey::ArrowRight) {
+        m.sel = (m.sel + 1) % n;
+    }
+    if live && ui.key(NamedKey::ArrowLeft) {
+        m.sel = (m.sel + n - 1) % n;
+    }
+    let mut picked = (live && ui.key(NamedKey::Enter)).then_some(m.sel);
+    for (i, &(icon, name, about, on)) in items.iter().enumerate() {
+        let r = Rect::new(x + pad + cell * i as f32, panel.y + pad, cell, cell);
+        let seen = r.intersect(&panel);
+        if live && ui.hovered(seen) {
+            if ui.input.moved {
+                m.sel = i;
+            }
+            if ui.input.pressed {
+                picked = Some(i);
+            }
+        }
+        if i == m.sel {
+            ui.fill(seen, ui.px(7.0), super::HOVER);
+        }
+        let color = if on { super::YOU } else if i == m.sel { TEXT } else { DIM };
+        let mark = ui.measure(icon, size, Font::Icon);
+        ui.text_in(icon, Rect { x: (r.x + (cell - mark) * 0.5).round(), ..r }, size, [color[0], color[1], color[2], (color[3] as f32 * m.t) as u8], Font::Icon, Some(seen));
+        if live {
+            let state = if on { "on" } else { "off" };
+            ui.describe(format!("menu:{i}:{name}"), Role::MenuItem, format!("{name}, {state}, {about}"), seen);
+            ui.hint(r, &format!("{name}: {state}\n{about}"));
+        }
+    }
+    picked
+}
+
 fn strayed(ui: &Ui, menu: &Menu, anchor: Rect) -> bool {
     ui.input.pressed && !ui.input.cursor.is_some_and(|p| menu.rect.contains(p) || anchor.contains(p))
 }
@@ -1804,6 +1854,10 @@ impl Shell {
             Step::Submit => ask::answers(p, a).map(|r| Action::Respond(id.into(), r)),
             Step::Decline => Some(Action::Respond(id.into(), ask::declined())),
         }
+    }
+
+    pub fn has_queued(&self, id: &str) -> bool {
+        self.queued.contains_key(id)
     }
 
     pub fn toggle_settings(&mut self, ui: &mut Ui) {
@@ -5310,10 +5364,10 @@ impl Shell {
         }
         let speed = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
         let speed_clicked = ui.button(speed);
-        let lit = self.config.fast_mode || self.config.persistent;
+        let on = [(self.config.fast_mode, "fast"), (self.config.persistent, "persistent"), (self.config.eco, "eco")].into_iter().find(|o| o.0).map(|o| o.1);
+        let lit = on.is_some();
         ui.press_icon("bar:speed", speed, BOLT, size, if lit { super::YOU } else if self.speed.is_some() { TEXT } else { DIM });
-        let on = [(self.config.fast_mode, "fast mode"), (self.config.persistent, "persistent mode")].into_iter().filter(|o| o.0).map(|o| o.1).collect::<Vec<_>>();
-        let tip = if on.is_empty() { "Fast mode and persistent mode for new agents: both off".to_string() } else { format!("New agents start with {} on", on.join(" and ")) };
+        let tip = on.map_or("Fast, persistent or eco mode for new agents: all off".to_string(), |on| format!("New agents start in {on} mode"));
         if self.speed.is_none() {
             ui.hint(speed, &tip);
         }
@@ -5390,25 +5444,14 @@ impl Shell {
             }
         }
         if let Some(mut menu) = self.speed.take() {
-            let mark = |on: bool| if on { format!(" {CHECK}") } else { String::new() };
-            let codex = if self.config.model_choices().iter().any(|m| crate::agents::acp::offers_persistent(&m.1)) {
-                "A Codex model you have offers it"
-            } else {
-                "None of your models offers it yet: it needs GPT-6.3 Astra on Codex 0.177.3 or newer"
-            };
             let items = [
-                format!("{BOLT} Fast mode{}\tNew Claude chats start with fast mode on: quicker answers on models that support it, at a higher price", mark(self.config.fast_mode)),
-                format!("{PERSIST} Persistent mode{}\tNew Codex chats keep working on one task for up to 24 hours instead of stopping when they think they are done. {codex}", mark(self.config.persistent)),
+                (BOLT, "Fast mode", "New Claude chats answer sooner on models that have a fast mode, at its higher price.", self.config.fast_mode),
+                (PERSIST, "Persistent mode", "New Codex chats keep working on one task for up to 24 hours, on models that offer it: GPT-6.3 Astra with Codex 0.177.3 or newer.", self.config.persistent),
+                (LEAF, "Eco mode", "New chats use fewer tokens through smaller reads, fewer steps and shorter replies. Keeps your effort setting.", self.config.eco),
             ];
-            match ui.menu(&mut menu, speed, true, ui.px(160.0), &items) {
+            match icon_menu(ui, &mut menu, speed, &items) {
                 Some(picked) => {
-                    match picked {
-                        0 => self.config.fast_mode ^= true,
-                        _ => {
-                            self.config.persistent ^= true;
-                            crate::agents::acp::PERSISTENT.store(self.config.persistent, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    }
+                    self.config.pick_mode(picked);
                     self.config.save();
                 }
                 None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, speed)) => menu.closing = true,
@@ -9299,23 +9342,25 @@ mod tests {
     }
 
     #[test]
-    fn the_bolt_menu_flips_fast_and_persistent_mode_for_new_agents() {
+    fn the_bolt_menu_picks_one_mode_for_new_agents() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "speed");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:1:Persistent mode");
-        assert!(shell.config.persistent && !shell.config.fast_mode);
-        settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:0:Fast mode");
-        assert!(shell.config.fast_mode, "the menu stays open, so both can be set in one go");
+        for (i, name) in ["Fast", "Persistent", "Eco"].into_iter().enumerate() {
+            click(&mut ui, &mut shell, &format!("menu:{i}:{name} mode"));
+            settle(&mut ui, &mut shell);
+            let c = &shell.config;
+            assert_eq!([c.fast_mode, c.persistent, c.eco, c.feather].map(usize::from), std::array::from_fn(|k| (k == i) as usize), "one mode at a time");
+        }
+        click(&mut ui, &mut shell, "menu:2:Eco mode");
+        assert!(!shell.config.eco, "a second click turns it off");
         assert!(shell.wants_keys(), "an open menu gets Escape");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         settle(&mut ui, &mut shell);
         assert!(shell.speed.is_none(), "Escape closes it");
-        crate::agents::acp::PERSISTENT.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[test]

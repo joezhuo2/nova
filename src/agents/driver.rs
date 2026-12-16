@@ -22,6 +22,7 @@ pub struct Launch {
     pub fork: bool,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    pub modes: crate::modes::Modes,
 }
 
 pub struct Driver {
@@ -131,7 +132,7 @@ impl Driver {
             let mode = launch.mode.as_deref().unwrap_or_default();
             let thoughts = launch.args.iter().any(|a| a == "--thinking-display");
             let mcp = crate::calls::acp_servers(&launch.args);
-            let (mut child, acp) = acp::spawn(p, &id, &launch.folder, (model, mode, thoughts), launch.resume.as_deref(), mcp, on_line)?;
+            let (mut child, acp) = acp::spawn(p, &id, &launch.folder, (model, mode, thoughts), launch.modes, launch.resume.as_deref(), mcp, on_line)?;
             let (stderr, _) = keep_tail(child.stderr.take(), None);
             return Ok(Driver { id, child, stdin: None, acp: Some(acp), requests: 0, stderr });
         }
