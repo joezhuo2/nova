@@ -1,0 +1,44 @@
+# Privacy
+
+- Nova keeps no session data of its own. On launch it rebuilds strands from
+  Claude's transcripts.
+- Tokens are never logged or sent anywhere but Anthropic, and the session
+  `.key` files are never read.
+- Settings live in `%APPDATA%/nova/config.toml`.
+- An SSH password you type stays in Nova's memory until Nova quits or the
+  server refuses it. It is never written to `config.toml`, logs or notices and
+  never put on a command line; `ssh` gets it from Nova over a local
+  connection that only answers with a per-run token.
+- Each chat Nova starts on this PC gets Nova's own tools: the Preview tab's
+  three, and the chat-to-chat ones while Chats can call other chats is on or the
+  chat is a project's coordinator.
+  They reach Nova over a connection on this PC only (127.0.0.1) with a token
+  for that chat alone, which ends when the chat does. A chat started with the
+  switch off can only use the preview tools.
+- The Preview tab is an Edge WebView2 with its own profile in
+  `%APPDATA%\nova\webview`, separate from your browser. A screenshot the agent
+  takes is saved in your temp folder and sent to the model like any image.
+- Dictation and voice chat turn speech into text with a Whisper model that
+  runs on this PC; no audio leaves it. The model is downloaded once from
+  huggingface.co. The microphone is open only while the mic button shows the
+  listening orb. Voice chat reads replies with the Windows voice, also on
+  this PC.
+- Dispatch from phone runs `claude remote-control`, so sessions started from
+  your phone run on this PC in the bar's folder with the bar's permission
+  mode.
+- An image a reply names by a web address is downloaded from that address.
+- A cloud session runs on Anthropic's servers: Claude Code uploads the
+  folder's repository to start it, as `claude --cloud` does in a terminal.
+- Diff tab comments and card sizes are saved in `%APPDATA%/nova`.
+- Shared memory files stay in the project's `.nova/context` folder. Nova's
+  permission rules (`rules.toml`), the outcome log (`outcomes.log`), and the
+  records of what Nova shared or wrote for other CLIs (`shared.json`,
+  `instructions.json`) are in `%APPDATA%/nova`; the two records hold
+  fingerprints, not the contents of a server's settings.
+- Continuing a chat on another provider sends that chat's messages to the
+  provider you pick, or to the next one in your list when the switch is on.
+- Usage history reads the session files of the other provider CLIs on this
+  PC and sends nothing.
+- Release notes download Claude Code's public changelog and send nothing about
+  you. Feedback only opens a link in your browser; nothing is sent until you
+  submit the issue on GitHub.

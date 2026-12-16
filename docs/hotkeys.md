@@ -1,0 +1,64 @@
+# Hotkeys and controls
+
+Every shortcut with a row in Settings > Hotkeys can be changed there.
+
+`Ctrl+K` opens the command palette: one search box over every More menu row,
+the open chat's own menu, every setting, hotkey and session. Type a few
+letters, pick with the arrow keys and press Enter; it runs the same thing the
+menu row, hotkey or setting would. With nothing typed it lists what you ran
+last, then the rows by group. Each row shows its hotkey at the right.
+
+| Action | Input |
+|---|---|
+| Orbit | Drag, or arrow keys |
+| Zoom | Scroll, or `+` and `-` |
+| Open prompt bar | Click the nucleus, start typing or pasting (`Ctrl+V`), or `/` |
+| Open a strand | Click it, or `Alt+N` to select and Enter |
+| Cycle strands | `Alt+N` and `Alt+Shift+N` |
+| Reach the bottom bar | `Tab` or `F6`, then arrows or `Tab` |
+| Move through a card's controls | `Tab` and `Shift+Tab` (or `F6` first); `Enter` or `Space` presses, `Esc` leaves |
+| Expand the card | Chevron, or `Alt+Z` |
+| Messages, Tool calls, Files, Diff, Terminal, Preview, Context | `Ctrl+1` to `Ctrl+7` |
+| Next or previous tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
+| Send | `Enter` |
+| Queue a message until the agent is idle | `Ctrl+Enter` |
+| Search earlier prompts | `Ctrl+R` |
+| Write the message in your editor | `Ctrl+G` |
+| Put the draft aside or bring it back | `Ctrl+Shift+S` |
+| Undo, redo in a text field | `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z` |
+| Undo a removal while its notice shows | `Ctrl+Z`, or **Undo** on the notice |
+| Take the suggested next prompt | `Tab` or `Right` in the empty box |
+| Search the chat | `Ctrl+F` in the Messages tab |
+| Save the file open in the Files tab | `Ctrl+S` |
+| Close that file | `Esc` while its text has the keyboard |
+| Pin or unpin the chat | `Ctrl+P` |
+| Close the chat | `Esc`, or click outside it unless it is pinned |
+| Allow a permission | `Ctrl+Y` while one is asked |
+| Deny a permission | `Ctrl+N` |
+| Stop a working agent | `Ctrl+.`, or `Esc` in its chat |
+| Export the chat's transcript | `Ctrl+E` |
+| Remote control on or off | `Alt+R` |
+| Dispatch from phone on or off | `Alt+D` |
+| Claude in Chrome on or off (the open chat, else new agents) | `Alt+B` |
+| Dictate into the message box | `Alt+V` |
+| Voice chat with the open chat on or off | `Alt+Shift+V` |
+| Send a prompt to a new cloud session | `Alt+K` |
+| Teleport the open cloud session into a local chat | `Alt+T` |
+| Hand the open chat off to a fresh chat with its summary | `Alt+G` |
+| Use the bar's model, not the workflow rule, for the next chat | `Alt+W` |
+| Auto-fix CI, Auto-merge when green, Auto-send review comments on or off (the open chat, else new chats) | `Alt+Shift+F`, `Alt+Shift+M`, `Alt+Shift+C` |
+| Address review comments | `Alt+C` |
+| Review, Security review | `Alt+Shift+R`, `Alt+Shift+S` |
+| Next model, effort, permission mode | `Alt+M`, `Alt+E`, `Alt+P` |
+| Next recent folder | `Alt+F` |
+| Hover tooltips on or off | `Alt+H` |
+| Session list | `Ctrl+B` |
+| Rename or delete the selected session in the list | `F2`, `Delete` twice |
+| Background tasks | `Ctrl+J` |
+| Open the next agent that needs you | `Alt+U` |
+| Settings | `Ctrl+,` |
+| Command palette | `Ctrl+K` |
+| Start a chat from any app | `Ctrl+Alt+Space` |
+| Move the window | Drag the top strip, away from strands |
+| Show or hide Nova | `Ctrl+Alt+N`, from any app |
+| Message the subagent selected in the session list | `Shift+Enter` |
