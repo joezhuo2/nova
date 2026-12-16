@@ -19,6 +19,7 @@ pub struct State {
     pub loading: bool,
     pub error: Option<String>,
     pub broken: Option<String>,
+    open: Option<PathBuf>,
     console: VecDeque<String>,
     waiting: Vec<Reply>,
 }
@@ -65,6 +66,8 @@ pub struct Page {
     pub started: bool,
     pub asked: f32,
     pub file: Option<PathBuf>,
+    pub line: u32,
+    pub trail: Vec<(PathBuf, u32)>,
     making: Option<Receiver<Result<String, String>>>,
     pub state: Rc<RefCell<State>>,
     #[cfg(windows)]
@@ -89,15 +92,18 @@ impl Previews {
         self.pages.entry(id.into()).or_default()
     }
 
-    pub fn open_file(&mut self, id: &str, path: &Path) {
+    pub fn open_file(&mut self, id: &str, path: &Path, line: u32) {
         let url = crate::artifacts::file_url(path);
-        if !crate::artifacts::office(path) {
+        let page = self.page(id);
+        if let Some(f) = page.file.take().filter(|f| f != path) {
+            page.trail.push((f, page.line));
+        }
+        if crate::artifacts::native(path) {
             self.go(id, Go::Url(url));
             self.page(id).file = Some(path.into());
             return;
         }
-        let page = self.page(id);
-        (page.started, page.file) = (true, Some(path.into()));
+        (page.started, page.file, page.line) = (true, Some(path.into()), line);
         let (tx, rx) = std::sync::mpsc::channel();
         page.making = Some(rx);
         let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
@@ -105,13 +111,20 @@ impl Previews {
         (s.url, s.title, s.loading, s.error) = (url, name, true, None);
         drop(s);
         let path = path.to_path_buf();
-        std::thread::spawn(move || _ = tx.send(crate::artifacts::convert(&path)));
+        std::thread::spawn(move || _ = tx.send(crate::artifacts::convert(&path, line)));
     }
 
     pub fn go(&mut self, id: &str, to: Go) {
         let page = self.page(id);
-        if let (Go::Reload, Some(f)) = (&to, page.file.clone().filter(|f| crate::artifacts::office(f))) {
-            return self.open_file(id, &f);
+        if let (Go::Reload, Some(f)) = (&to, page.file.clone().filter(|f| !crate::artifacts::native(f))) {
+            let line = page.line;
+            return self.open_file(id, &f, line);
+        }
+        if matches!(to, Go::Back) && page.state.borrow().url.starts_with("file:") {
+            if let Some((f, line)) = page.trail.pop() {
+                page.file = None;
+                return self.open_file(id, &f, line);
+            }
         }
         if matches!(to, Go::Url(_) | Go::Back) {
             (page.file, page.making) = (None, None);
@@ -149,6 +162,10 @@ impl Previews {
                 Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => page.making = None,
                 _ => {}
             }
+        }
+        let open: Vec<_> = self.pages.iter().filter_map(|(id, p)| Some((id.clone(), p.state.borrow_mut().open.take()?))).collect();
+        for (id, path) in open {
+            self.open_file(&id, &path, 0);
         }
         #[cfg(windows)]
         for page in self.pages.values_mut() {
@@ -559,8 +576,18 @@ mod win {
             c.SetBounds(RECT { left: 0, top: 0, right: 1280, bottom: 800 })?;
             let w = c.CoreWebView2()?;
             let mut token = 0i64;
-            let st = s.clone();
-            w.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |_, _| {
+            let (st, up) = (s.clone(), wake.clone());
+            w.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |sender, args| {
+                if let (Some(w), Some(a)) = (&sender, &args) {
+                    if let Some(path) = crate::artifacts::linked(&take(|p| a.Uri(p))) {
+                        a.SetCancel(true)?;
+                        if path.is_file() && !take(|p| w.Source(p)).starts_with("http") {
+                            st.borrow_mut().open = Some(path);
+                            up();
+                        }
+                        return Ok(());
+                    }
+                }
                 st.borrow_mut().loading = true;
                 Ok(())
             })), &mut token)?;
@@ -703,6 +730,20 @@ mod tests {
         assert_eq!(dev_url("old http://127.0.0.1:3000/app, then http://localhost:3001.").as_deref(), Some("http://localhost:3001"));
         assert_eq!(dev_url("see https://example.com:443/x and http://localhost/ and (http://[::1]:9000/)").as_deref(), Some("http://[::1]:9000/"));
         assert_eq!(dev_url("no server here"), None);
+    }
+
+    #[test]
+    fn back_returns_to_the_file_opened_before() {
+        let mut p = Previews::default();
+        let (a, b) = (Path::new("/w/a.md"), Path::new("/w/b.rs"));
+        p.open_file("x", a, 3);
+        p.open_file("x", b, 7);
+        p.go("x", Go::Reload);
+        assert_eq!(p.page("x").trail, [(a.into(), 3)], "a reload is not a step");
+        p.go("x", Go::Back);
+        let page = p.page("x");
+        assert_eq!((page.file.as_deref(), page.line, page.trail.len()), (Some(a), 3, 0));
+        assert_eq!(page.state.borrow().url, "file:///w/a.md");
     }
 
     #[test]

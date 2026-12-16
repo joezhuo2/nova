@@ -76,7 +76,7 @@ pub(super) fn card(ui: &mut Ui, c: &Card, r: Rect, clip: Rect, key: &str) {
         let at = Rect::new(right + i as f32 * (b + ui.px(2.0)), r.y + ((r.h - b) * 0.5).round(), b, b);
         if super::preview_tab::icon(ui, at, glyph, tip, &format!("{key}:{what}"), true) {
             match what {
-                0 => ui.preview = Some(c.path.clone()),
+                0 => ui.preview = Some((c.path.clone(), 0)),
                 1 => _ = crate::platform::open(&c.path),
                 _ => _ = crate::platform::reveal(&c.path),
             }

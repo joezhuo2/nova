@@ -59,8 +59,8 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 - The bolt button on the bar, left of the `☰` menu, starts new agents in fast,
   persistent, eco or feather mode. One mode is on at a time, and a chat keeps the
   mode it started with. [When to use each mode](modes.md) has advice and results.
-  - **Fast mode** is Claude's own: quicker answers at a higher price, on models
-    that have it.
+  - **Fast mode** is the provider's own: quicker answers at a higher price, on
+    Claude and Codex models that have it.
   - **Persistent mode** lets a Codex chat keep working on one task for up to 24
     hours, on models whose Codex catalog offers it.
   - **Eco mode** spends about a third less for the same quality, on every model
@@ -285,9 +285,13 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   and LaTeX maths typeset inline and as display equations, with no browser
   engine.
 - A file path in a reply, such as `src/main.rs:957` or a Markdown link to a
-  local file, is a link that opens the file. It opens at that line when
-  `VISUAL` or `EDITOR` names VS Code, Cursor, Windsurf or VSCodium, and in the
-  file's default app otherwise.
+  local file, is a link that opens the file in the chat's Preview tab:
+  Markdown as a formatted page, code in colour at that line, and images, PDFs,
+  web pages and Office files too. Links from one Markdown file to another work
+  there as well. The open button beside the address opens the
+  file in your editor, at the line when `VISUAL` or `EDITOR` names VS Code,
+  Cursor, Windsurf or VSCodium. On macOS and Linux, which have no Preview tab,
+  the link opens your editor directly.
 - `Ctrl+F` in the Messages tab searches the chat and marks every match. The
   counter counts matches, `Enter` steps to the match before and `Shift+Enter`
   to the one after.

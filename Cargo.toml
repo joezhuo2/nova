@@ -15,7 +15,7 @@ glyphon = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 miniz_oxide = "0.8"
-pulldown-cmark = { version = "0.13", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 resvg = { version = "0.47", default-features = false, features = ["text"] }
 pollster = "1.0.3"
 ratex-font = "0.1.16"

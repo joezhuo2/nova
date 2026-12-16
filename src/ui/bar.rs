@@ -2943,7 +2943,7 @@ impl Shell {
         let mut area = Rect { x: view.x + tree_w + gap, w: view.w - tree_w - gap, ..view };
         if cfg!(windows) && matches!(crate::artifacts::kind(&f.key), Some("html" | "htm")) {
             if super::artifacts::choice(ui, Rect { h: ui.px(28.0), ..area }, false, "file-view") == Some(true) {
-                ui.preview = Some(PathBuf::from(&f.key));
+                ui.preview = Some((PathBuf::from(&f.key), 0));
             }
             area = Rect { y: area.y + ui.px(34.0), h: (area.h - ui.px(34.0)).max(0.0), ..area };
         }
@@ -5901,7 +5901,12 @@ impl Shell {
                         page.asked = ui.time;
                         action = Some(Action::TaskOutput(a.id.clone(), shells[(ui.time as usize / 2) % shells.len()].id.clone()));
                     }
-                    if let Some(path) = super::preview_tab::tab(ui, &mut self.previews, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, found) {
+                    let mut said = None;
+                    let source = super::preview_tab::tab(ui, &mut self.previews, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, found, &mut said);
+                    if let Some((ok, text)) = said {
+                        (self.notice_ok, self.notice) = (ok, Some(text));
+                    }
+                    if let Some(path) = source {
                         p.tab = 2;
                         self.show_file(ui, p, &a.folder, Some(path));
                     }
@@ -5938,6 +5943,10 @@ impl Shell {
                     let picked = inspect::history(ui, a, p.tab, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
                     ui.find.clear();
                     ui.folder = None;
+                    if let Some((path, line, _)) = ui.link.as_deref().filter(|_| cfg!(windows)).and_then(|l| l.strip_prefix(super::markdown::LOCAL)).and_then(super::markdown::file_ref) {
+                        ui.preview = Some((path.into(), line));
+                        ui.link = None;
+                    }
                     if p.tab == 0 && action.is_none() {
                         if !a.past.is_empty() && p.scroll.content - p.scroll.target < view.h * 2.0 {
                             action = Some(Action::Older(a.id.clone(), OLDER_PART));
@@ -5960,9 +5969,9 @@ impl Shell {
                         None => {}
                     }
                 }
-                if let Some(path) = ui.preview.take() {
+                if let Some((path, line)) = ui.preview.take() {
                     p.tab = PREVIEW_TAB;
-                    self.previews.open_file(&a.id, &path);
+                    self.previews.open_file(&a.id, &path, line);
                 }
                 ui.alpha = p.open_t;
                 y += history;
@@ -9078,6 +9087,30 @@ mod tests {
         assert_eq!(attach("see", &[PathBuf::from("C:\\Users\\Me\\a b.png")], &wsl), "see \"/mnt/c/Users/Me/a b.png\"", "a WSL agent reads the image through /mnt");
         assert_eq!(crate::remote::seen(&crate::remote::Remote::Ssh { target: "u@h".into(), port: None }.path("/srv"), &shot), None, "an SSH machine cannot see it");
         _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_link_in_a_message_opens_in_the_preview_tab_at_its_line() {
+        let dir = std::env::temp_dir().join(format!("nova-link-tab-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src").join("a.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: dir.clone(), model: "m".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Text(Message { text: "src/a.rs:2".into(), ..Default::default() }));
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.open_aimed(&mut ui, "a".into());
+        shell.panels.last_mut().unwrap().expanded = true;
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let r = ui.access.iter().find(|a| a.key == "row:0").unwrap().rect;
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + 10.0, r.y + 8.0)), true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        ui.input.pressed = false;
+        assert!(shell.top().tab == PREVIEW_TAB && ui.link.is_none(), "it does not go to the editor");
+        let page = shell.previews.page("a");
+        assert_eq!((page.file.clone(), page.line), (Some(dir.join("src").join("a.rs")), 2));
+        _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

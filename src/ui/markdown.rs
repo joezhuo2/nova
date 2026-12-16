@@ -704,7 +704,12 @@ impl Ui {
                                 let said = match file {
                                     Some((path, line, _)) => {
                                         let near = self.folder.as_deref().and_then(|f| Path::new(path).strip_prefix(f).ok());
-                                        super::editor::open_hint(&near.map_or(path.into(), |p| p.display().to_string()), line)
+                                        let near = near.map_or(path.into(), |p| p.display().to_string());
+                                        match (cfg!(windows), line) {
+                                            (false, _) => super::editor::open_hint(&near, line),
+                                            (true, 0) => format!("Open {near} in the Preview tab"),
+                                            (true, _) => format!("Open {near} at line {line} in the Preview tab"),
+                                        }
                                     }
                                     None if opens => format!("Open {url}"),
                                     None => url.clone(),

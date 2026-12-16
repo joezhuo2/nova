@@ -14,7 +14,7 @@ pub mod media;
 pub mod render;
 mod sessions;
 pub use sessions::deleted as deleted_notice;
-mod syntax;
+pub mod syntax;
 pub mod history;
 mod draft;
 
@@ -366,7 +366,7 @@ pub struct Ui {
     /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
     pub caret: Option<Rect>,
     pub natives: Vec<(String, Rect, usize, f32)>,
-    pub preview: Option<std::path::PathBuf>,
+    pub preview: Option<(std::path::PathBuf, u32)>,
     stats: HashMap<std::path::PathBuf, (Option<(u64, u64)>, f32)>,
     copied: Option<(TextKey, f32)>,
     typed_at: f32,

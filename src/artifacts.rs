@@ -11,6 +11,8 @@ const MAX_ENTRY: usize = 64 << 20;
 const MAX_FILE: u64 = 200 << 20;
 const COLUMNS: usize = 200;
 const STYLE: &str = "body{font:14px/1.5 'Segoe UI',system-ui,sans-serif;margin:24px 32px;color:#1d1d1f;background:#fff}table{border-collapse:collapse;margin:8px 0 20px}td{border:1px solid #d0d0d0;padding:3px 8px;vertical-align:top}h2.sheet{font-size:15px;margin:16px 0 4px}section{border:1px solid #ddd;border-radius:8px;padding:12px 18px;margin:0 0 16px}.n{font-size:12px;color:#777;margin:0 0 6px}.cut{color:#a15c00}";
+const LINKED: &str = "https://nova-file";
+const DARK: &str = "html{color-scheme:dark}body{color:#e6e8ee;background:#0f1115;margin:0}article{max-width:820px;margin:0 auto;padding:20px 28px}a{color:#aad2ff}h1,h2{border-bottom:1px solid #2a2d35;padding-bottom:6px}td,th{border:1px solid #2f333c;padding:4px 10px}blockquote{margin:0;padding:0 14px;border-left:3px solid #3a3f4a;color:#b4b8c2}blockquote[class]{color:inherit;border-color:var(--c);margin:14px 0;padding:8px 14px}blockquote[class]>p{margin:6px 0}blockquote[class]::before{content:var(--t);color:var(--c);font-weight:600}.markdown-alert-note{--c:#4c9aff;--t:\"Note\"}.markdown-alert-tip{--c:#4fc27a;--t:\"Tip\"}.markdown-alert-important{--c:#b48cff;--t:\"Important\"}.markdown-alert-warning{--c:#e0a53a;--t:\"Warning\"}.markdown-alert-caution{--c:#ff6b64;--t:\"Caution\"}hr{border:0;border-top:1px solid #2a2d35}code{font:13px Consolas,monospace;background:#1c1f26;border-radius:4px;padding:1px 5px}article pre{background:#1c1f26;border-radius:8px;padding:12px 14px;overflow:auto}article pre code{padding:0}body>pre{font:13px/1.55 Consolas,monospace;margin:0;padding:10px 0;tab-size:4}body>pre div{padding-right:16px;min-height:1.55em;width:max-content;min-width:100%;box-sizing:border-box}body>pre i{display:inline-block;width:48px;margin-right:16px;text-align:right;font-style:normal;color:#5c6270;user-select:none}body>pre b{font-weight:400}.hit{background:#2a3550;outline:0}pre .c{color:#7d828e}pre .q{color:#b0e0a8}pre .n{color:#ffc8a0}pre .k{color:#c4aaff}";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Made {
@@ -31,6 +33,11 @@ pub struct Card {
 pub fn kind(path: &str) -> Option<&'static str> {
     let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
     KINDS.into_iter().find(|k| *k == ext)
+}
+
+pub fn native(path: &Path) -> bool {
+    let ext = path.extension().map_or(String::new(), |e| e.to_string_lossy().to_ascii_lowercase());
+    ["html", "htm", "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"].contains(&ext.as_str())
 }
 
 pub fn office(path: &Path) -> bool {
@@ -104,6 +111,12 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
+#[cfg(any(windows, test))]
+pub fn linked(url: &str) -> Option<PathBuf> {
+    let path = url.strip_prefix(LINKED)?.split(['#', '?']).next()?;
+    Some(crate::ui::media::locate(&format!("file://{path}"), Path::new("")).into())
+}
+
 pub fn file_url(path: &Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/");
     let mut url = String::from(if text.starts_with('/') { "file://" } else { "file:///" });
@@ -116,13 +129,16 @@ pub fn file_url(path: &Path) -> String {
     url
 }
 
-pub fn convert(path: &Path) -> Result<String, String> {
+pub fn convert(path: &Path, line: u32) -> Result<String, String> {
     let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
     let len = std::fs::metadata(path).map_err(|e| format!("Could not read {name}: {e}"))?.len();
     if len > MAX_FILE {
         return Err(format!("{name} is too big to preview"));
     }
     let data = std::fs::read(path).map_err(|e| format!("Could not read {name}: {e}"))?;
+    if !office(path) {
+        return text(path, &name, &data, line).ok_or_else(|| format!("{name} is not a text file"));
+    }
     let zip = Zip::open(&data).ok_or_else(|| format!("{name} is not a valid Office file"))?;
     let body = match path.to_str().and_then(kind) {
         Some("docx") => docx(&zip),
@@ -132,6 +148,53 @@ pub fn convert(path: &Path) -> Result<String, String> {
     }
     .ok_or_else(|| format!("Could not read the contents of {name}"))?;
     Ok(page(&name, &body))
+}
+
+fn text(path: &Path, name: &str, data: &[u8], line: u32) -> Option<String> {
+    use crate::ui::syntax::{Tone, spans};
+    if data.iter().take(8192).any(|b| *b == 0) {
+        return None;
+    }
+    let src = String::from_utf8_lossy(data);
+    let ext = path.extension().map_or(String::new(), |e| e.to_string_lossy().to_ascii_lowercase());
+    let mut body = format!("<style>{DARK}</style>");
+    if matches!(ext.as_str(), "md" | "markdown") && src.len() < MAX_HTML / 2 {
+        use pulldown_cmark::{Options, Parser, html};
+        let folder = file_url(path.parent().unwrap_or(path)).replacen("file://", LINKED, 1);
+        _ = write!(body, "<base href=\"{folder}/\"><article>");
+        html::push_html(&mut body, Parser::new_ext(&src, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_GFM));
+        body.push_str("</article>");
+        return Some(page(name, &body));
+    }
+    let (mut at, mut n) = (0, 1);
+    let row = |n: u32| if n == line { format!("<div class=\"hit\" tabindex=\"-1\" autofocus><i>{n}</i>") } else { format!("<div><i>{n}</i>") };
+    body.push_str("<pre>");
+    body.push_str(&row(n));
+    for (end, tone) in spans(&src, &ext) {
+        let class = match tone {
+            Tone::Plain => "p",
+            Tone::Comment => "c",
+            Tone::Quoted => "q",
+            Tone::Number => "n",
+            Tone::Keyword => "k",
+        };
+        for (i, part) in src[std::mem::replace(&mut at, end)..end].split('\n').enumerate() {
+            if i > 0 {
+                body.push_str("</div>");
+                if cut(&mut body) {
+                    return Some(page(name, &body));
+                }
+                n += 1;
+                body.push_str(&row(n));
+            }
+            let part = part.trim_end_matches('\r');
+            if !part.is_empty() {
+                _ = write!(body, "<b class=\"{class}\">{}</b>", esc(part));
+            }
+        }
+    }
+    body.push_str("</div></pre>");
+    Some(page(name, &body))
 }
 
 fn page(title: &str, body: &str) -> String {
@@ -508,6 +571,28 @@ mod tests {
         let html = xlsx(&Zip::open(&data).unwrap()).unwrap();
         assert_eq!(html.matches("<tr>").count(), ROWS);
         assert!(html.ends_with("Showing the first 2000 rows.</p>"));
+    }
+
+    #[test]
+    fn text_files_become_pages_with_markdown_formatted_and_code_marked_at_its_line() {
+        let dir = std::env::temp_dir().join(format!("nova-text-page-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let made = |name: &str, data: &[u8], line: u32| {
+            std::fs::write(dir.join(name), data).unwrap();
+            convert(&dir.join(name), line)
+        };
+        let md = made("a.md", b"# Eco\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n> [!TIP]\n> Small\n", 0).unwrap();
+        assert!(md.contains("<h1>Eco</h1>") && md.contains("<td>2</td>") && md.contains("default-src 'none'"), "{md}");
+        assert!(md.contains("<blockquote class=\"markdown-alert-tip\">") && !md.contains("[!TIP]"), "{md}");
+        let base = md.split("<base href=\"").nth(1).and_then(|b| b.split('"').next()).unwrap();
+        assert_eq!(linked(&format!("{base}b%20c.md#top")), Some(PathBuf::from(dir.join("b c.md").to_string_lossy().replace('\\', if cfg!(windows) { "/" } else { "\\" }))));
+        assert_eq!(linked("https://example.com/a.md"), None);
+        let rs = made("a.rs", b"fn a() {}\r\nlet x = \"<b>\";\n", 2).unwrap();
+        assert!(rs.contains("<div><i>1</i><b class=\"k\">fn</b>"), "{rs}");
+        assert!(rs.contains("autofocus><i>2</i><b class=\"k\">let</b>") && rs.contains("&lt;b&gt;") && !rs.contains('\r'), "{rs}");
+        assert_eq!(rs.matches("autofocus").count(), 1);
+        assert_eq!(made("a.bin", &[1, 0, 2], 0), Err("a.bin is not a text file".into()));
+        _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

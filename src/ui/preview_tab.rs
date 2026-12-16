@@ -20,7 +20,7 @@ pub(super) fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: 
     hit
 }
 
-pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, view: Rect, focused: bool, found: Option<String>) -> Option<String> {
+pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, view: Rect, focused: bool, found: Option<String>, notice: &mut Option<(bool, String)>) -> Option<String> {
     let (size, row, gap) = (ui.px(12.5), ui.px(28.0), ui.px(6.0));
     if let Some(url) = found.filter(|_| !previews.page(&a.id).started) {
         previews.go(&a.id, Go::Url(url));
@@ -30,7 +30,7 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, view: Rect, f
     let state = page.state.clone();
     let (url, back) = {
         let s = state.borrow();
-        (s.url.clone(), s.back)
+        (s.url.clone(), s.back || !page.trail.is_empty() && s.url.starts_with("file:"))
     };
     let head = Rect { h: row, ..view };
     let body = Rect { y: view.y + row + gap, h: (view.h - row - gap).max(0.0), ..view };
@@ -57,8 +57,14 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, view: Rect, f
             back_to = Some(path);
         }
     }
-    if icon(ui, open, OPEN, "Open in browser", "preview-open", !url.is_empty()) {
-        if url.starts_with("http") {
+    let page = previews.page(&a.id);
+    let edits = page.file.clone().filter(|f| !crate::artifacts::native(f) && !crate::artifacts::office(f)).map(|f| (f, page.line));
+    let tip = edits.as_ref().map_or("Open in browser".into(), |(f, line)| super::editor::open_hint(&f.file_name().unwrap_or_default().to_string_lossy(), *line));
+    if icon(ui, open, OPEN, &tip, "preview-open", !url.is_empty()) {
+        if let Some((f, line)) = edits {
+            let super::editor::Event::Notice(ok, said) = super::editor::open_at(&format!("{}:{line}:0", f.display())) else { return back_to };
+            *notice = Some((ok, said));
+        } else if url.starts_with("http") {
             crate::platform::browse(&url);
         } else {
             _ = crate::platform::open(&url);
