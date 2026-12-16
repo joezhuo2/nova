@@ -66,6 +66,7 @@ Linux needs.
 |---|---|
 | **[The scene](docs/features.md#what-you-see)** | Every agent as a strand of light, coloured by model and as long as its context, with its status at the tip |
 | **[Launching](docs/features.md#launch-agents)** | A prompt bar with slash commands and `@` files, a prompt box over any app, git worktrees, and the model, effort and permission mode per chat |
+| **[Modes](docs/modes.md)** | Fast for quicker answers, Persistent for long jobs, and Eco and Feather to spend less: 33% and 57% cheaper in tests |
 | **[Chats](docs/features.md#inspect-and-talk)** | Messages back to the first one, tool calls, files, diffs with comments, a terminal and a live web preview |
 | **[Projects](docs/features.md#projects)** | Folders with their own instructions, files and defaults, and a [coordinator](docs/features.md#coordinator-and-threads) that splits work into threads and keeps you updated |
 | **[Providers](docs/features.md#launch-agents)** | Codex, opencode, Kiro, GitHub Copilot, Gemini, Qwen, Antigravity and Grok beside Claude, with several accounts and handoff between them |
@@ -99,7 +100,7 @@ Settings > Hotkeys.
 | File | What it covers |
 |---|---|
 | [docs/features.md](docs/features.md) | Every feature in detail |
-| [docs/modes/eco.md](docs/modes/eco.md) | How much Eco mode saves and what it keeps, measured |
+| [docs/modes.md](docs/modes.md) | Fast, Persistent, Eco and Feather mode: when to use each, and measured results |
 | [docs/hotkeys.md](docs/hotkeys.md) | Mouse controls and keyboard shortcuts |
 | [docs/macos-linux.md](docs/macos-linux.md) | What differs on macOS and Linux |
 | [docs/privacy.md](docs/privacy.md) | What Nova stores, reads and sends |

@@ -58,7 +58,7 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   message, a spend cap for each agent and text added to the system prompt.
 - The bolt button on the bar, left of the `☰` menu, starts new agents in fast,
   persistent, eco or feather mode. One mode is on at a time, and a chat keeps the
-  mode it started with.
+  mode it started with. [When to use each mode](modes.md) has advice and results.
   - **Fast mode** is Claude's own: quicker answers at a higher price, on models
     that have it.
   - **Persistent mode** lets a Codex chat keep working on one task for up to 24
@@ -66,8 +66,8 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   - **Eco mode** spends about a third less for the same quality, on every model
     of every provider: smaller reads, fewer steps and shorter replies. Your
     effort setting stays ([results](modes/eco.md)).
-  - **Feather mode** spends about half: Eco at low effort. Best for clear
-    tasks; plans, audits and hard problems can miss more
+  - **Feather mode** spends less than half: Eco with a lower quality target, at
+    low effort. Best for clear tasks; plans, audits and hard problems can miss more
     ([results](modes/feather.md)).
 - **Import previous sessions**, in the bar's `☰` menu, lists older Claude, Codex
   and Kiro sessions, newest first; pick one to read or continue it in Nova.

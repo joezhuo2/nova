@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.8] - 2026-12-16
+
+- Feather mode in the bolt menu: Eco with a lower quality target, at low effort. In tests on nine tasks it cost 57% less and finished 64% sooner, and quality was 1 point lower, mostly on Haiku. Best for small, clear tasks.
+- A new page says [when to use each mode](https://github.com/joezhuo2/nova/blob/main/docs/modes.md), and when not to.
+
 ## [0.4.7] - 2026-12-16
 
 - Eco mode in the bolt menu: new agents read less, take fewer steps and reply shorter. In tests on nine tasks it cost about a third less and finished sooner for the same quality, on Opus, Sonnet and Haiku. Other providers get the same instructions, not measured yet. Your effort setting stays. [How it was measured](https://github.com/joezhuo2/nova/blob/main/docs/modes/eco.md).
