@@ -19,7 +19,7 @@ pub struct UiRenderer {
     globals: wgpu::Buffer,
     quads: wgpu::Buffer,
     capacity: usize,
-    backdrop: Option<wgpu::TextureView>,
+    backdrop: Option<(wgpu::TextureView, wgpu::TextureView)>,
     sampler: wgpu::Sampler,
     thumbs: wgpu::Texture,
     bind: Option<wgpu::BindGroup>,
@@ -78,7 +78,7 @@ impl UiRenderer {
         }
     }
 
-    fn bind_with(&self, device: &wgpu::Device, backdrop: &wgpu::TextureView, image: &wgpu::Texture) -> wgpu::BindGroup {
+    fn bind_with(&self, device: &wgpu::Device, (backdrop, sharp): (&wgpu::TextureView, &wgpu::TextureView), image: &wgpu::Texture) -> wgpu::BindGroup {
         let image = image.create_view(&wgpu::TextureViewDescriptor::default());
         let resources = [
             self.globals.as_entire_binding(),
@@ -86,6 +86,7 @@ impl UiRenderer {
             wgpu::BindingResource::TextureView(backdrop),
             wgpu::BindingResource::Sampler(&self.sampler),
             wgpu::BindingResource::TextureView(&image),
+            wgpu::BindingResource::TextureView(sharp),
         ];
         let entries: Vec<_> = resources
             .into_iter()
@@ -95,11 +96,11 @@ impl UiRenderer {
         device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("ui"), layout: &self.pipe.get_bind_group_layout(0), entries: &entries })
     }
 
-    pub fn set_backdrop(&mut self, device: &wgpu::Device, backdrop: &wgpu::TextureView) {
-        self.bind = Some(self.bind_with(device, backdrop, &self.thumbs));
-        let binds: Vec<_> = self.images.iter().map(|(k, (t, _))| (*k, self.bind_with(device, backdrop, t))).collect();
+    pub fn set_backdrop(&mut self, device: &wgpu::Device, backdrop: &wgpu::TextureView, sharp: &wgpu::TextureView) {
+        self.bind = Some(self.bind_with(device, (backdrop, sharp), &self.thumbs));
+        let binds: Vec<_> = self.images.iter().map(|(k, (t, _))| (*k, self.bind_with(device, (backdrop, sharp), t))).collect();
         binds.into_iter().for_each(|(k, b)| _ = self.images.get_mut(&k).map(|i| i.1 = Some(b)));
-        self.backdrop = Some(backdrop.clone());
+        self.backdrop = Some((backdrop.clone(), sharp.clone()));
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui, size: Vec2) {
@@ -125,7 +126,7 @@ impl UiRenderer {
                 view_formats: &[],
             });
             queue.write_texture(texture.as_image_copy(), &r.pixels, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(r.w * 4), rows_per_image: Some(r.h) }, size);
-            let bind = self.backdrop.as_ref().map(|b| self.bind_with(device, b, &texture));
+            let bind = self.backdrop.as_ref().map(|(b, s)| self.bind_with(device, (b, s), &texture));
             self.images.insert(key, (texture, bind));
         }
         for key in std::mem::take(&mut ui.media.dropped) {
@@ -135,8 +136,8 @@ impl UiRenderer {
         if ui.quads.len() > self.capacity {
             self.capacity = ui.quads.len().next_power_of_two();
             self.quads = quad_buffer(device, self.capacity);
-            if let Some(backdrop) = self.backdrop.take() {
-                self.set_backdrop(device, &backdrop);
+            if let Some((backdrop, sharp)) = self.backdrop.take() {
+                self.set_backdrop(device, &backdrop, &sharp);
             }
         }
         let quads = &ui.quads[..];

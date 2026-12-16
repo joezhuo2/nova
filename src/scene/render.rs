@@ -265,7 +265,7 @@ impl Renderer {
 
         let targets = Self::targets(&device, &config, &post_bgl, &composite, &sampler);
         let mut ui = UiRenderer::new(&device, &queue, config.format);
-        ui.set_backdrop(&device, targets.backdrop());
+        ui.set_backdrop(&device, targets.backdrop(), &targets.hdr);
         Renderer {
             instance,
             surface,
@@ -373,7 +373,7 @@ impl Renderer {
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
         self.targets = Self::targets(&self.device, &self.config, &self.post_bgl, &self.composite, &self.sampler);
-        self.ui.set_backdrop(&self.device, self.targets.backdrop());
+        self.ui.set_backdrop(&self.device, self.targets.backdrop(), &self.targets.hdr);
     }
 
     pub fn size(&self) -> Vec2 {
@@ -396,7 +396,8 @@ impl Renderer {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        ui.set_backdrop(&self.device, &black.create_view(&Default::default()));
+        let black = black.create_view(&Default::default());
+        ui.set_backdrop(&self.device, &black, &black);
         Some(Popup { surface, config, ui })
     }
 

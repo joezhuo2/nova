@@ -6,7 +6,7 @@ struct Quad {
     rect: vec4<f32>,
     color: vec4<f32>,
     border: vec4<f32>,
-    params: vec4<f32>,   // radius, border width, glass, opacity
+    params: vec4<f32>,   // radius, border width, glass (2 = lens), opacity
     extra: vec4<f32>,    // kind, then beam: phase | specular: cursor x, cursor y, intensity | arc: share | spectrum: hue (<0 every hue)
 };
 
@@ -15,6 +15,7 @@ struct Quad {
 @group(0) @binding(2) var backdrop: texture_2d<f32>;
 @group(0) @binding(3) var samp: sampler;
 @group(0) @binding(4) var thumbs: texture_2d<f32>;
+@group(0) @binding(5) var sharp: texture_2d<f32>;
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,
@@ -35,12 +36,30 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     return o;
 }
 
+const LENS_REACH: f32 = 1.18;
+const LENS_SPLIT: f32 = 0.03;
+const LENS_CLEAR: f32 = 0.8;
+const LENS_MID: f32 = 0.22;
+const LENS_TAPS: u32 = 16u;
 const GLASS_LUMA: f32 = 0.022;
 const GLASS_CHROMA: f32 = 0.4;
 const GLASS_HOT_CHROMA: f32 = 0.08;
 
 fn aces(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn lens_bend(p: vec2<f32>, half: vec2<f32>, r: f32, tall: f32) -> f32 {
+    let c = abs(p) - half + r;
+    let d = length(max(c, vec2<f32>(0.0))) + min(max(c.x, c.y), 0.0) - r;
+    return 1.0 - 0.93 / (1.0 + exp(1.7 * (d / tall + 0.035) / 0.145));
+}
+
+fn folded(p: vec2<f32>, half: vec2<f32>) -> vec2<f32> {
+    let span = half * 4.0;
+    let t = p + half;
+    let w = t - span * floor(t / span);
+    return half - abs(w - half * 2.0);
 }
 
 fn perimeter(p: vec2<f32>, half: vec2<f32>) -> f32 {
@@ -140,6 +159,29 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
     var rgb = q.color.rgb;
     var a = q.color.a;
     var rim = 1.0 - 0.65 * clamp(i.local.y / half.y * 0.5 + 0.5, 0.0, 1.0);
+    if (q.params.z > 1.5) {
+        let tall = min(q.rect.w, q.rect.z);
+        let mid = i.pos.xy - i.local;
+        let glow = textureSampleLevel(backdrop, samp, i.pos.xy / g.viewport.xy, 0.0).rgb * 0.22;
+        var lensed = vec3<f32>(0.0);
+        for (var k = 0u; k < LENS_TAPS; k++) {
+            let at = i.local + vec2<f32>(fract(f32(k) * 0.618034 + 0.5), (f32(k) + 0.5) / f32(LENS_TAPS)) - 0.5;
+            let off = vec2<f32>(at.x / half.x, 1.0) * lens_bend(at, half, r, tall) * LENS_REACH * tall;
+            lensed += aces(glow + vec3<f32>(
+                textureSampleLevel(sharp, samp, (mid + folded(at + off, half)) / g.viewport.xy, 0.0).r,
+                textureSampleLevel(sharp, samp, (mid + folded(at + off * (1.0 - LENS_SPLIT), half)) / g.viewport.xy, 0.0).g,
+                textureSampleLevel(sharp, samp, (mid + folded(at + off * (1.0 - LENS_SPLIT * 2.0), half)) / g.viewport.xy, 0.0).b,
+            ));
+        }
+        let top = clamp(0.5 - i.local.y / half.y * 0.5, 0.0, 1.0);
+        let soft = d / (0.16 * tall);
+        let lit = smoothstep(0.01, 0.3, dot(aces(glow * 4.5), vec3<f32>(0.2126, 0.7152, 0.0722)));
+        let ring = hair * mix(0.01, 0.022, top) * (1.0 + lit) + 0.022 * exp(-soft * soft) * lit;
+        let clear = mix(LENS_MID, LENS_CLEAR, smoothstep(0.1, 0.45, lens_bend(i.local, half, r, tall)));
+        rgb = mix(lensed / f32(LENS_TAPS) * clear, vec3<f32>(1.0), ring);
+        a = inside * q.params.w;
+        return vec4<f32>(rgb * a, a);
+    }
     if (q.params.z > 0.5) {
         let blur = textureSampleLevel(backdrop, samp, i.pos.xy / g.viewport.xy, 0.0).rgb;
         let lit = aces(blur * 0.9);

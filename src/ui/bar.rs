@@ -5245,7 +5245,7 @@ impl Shell {
         let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.floor = bar.y;
-        ui.panel(bar, ui.px(11.0), 1.0);
+        ui.lens(bar, bar.h * 0.5, 1.0);
         if self.notice.as_ref().is_some_and(|n| *n != self.notice_at.0) {
             self.notice_at = (self.notice.clone().unwrap_or_default(), ui.time);
         }
@@ -5310,7 +5310,8 @@ impl Shell {
             }
         }
         let list = Rect::new(bar.x + gap, bar.y + gap, gear_w, h - gap * 2.0);
-        if ui.button(list) {
+        let round = list.h * 0.5;
+        if ui.round_button(list, round) {
             self.sessions.toggle(ui);
         }
         ui.press_icon("bar:sessions", list, super::sessions::TOGGLE, size, if self.sessions.open { TEXT } else { DIM });
@@ -5324,7 +5325,7 @@ impl Shell {
             if ui.hovered(at) && !self.usage_open {
                 self.usage_at = set.0;
             }
-            if ui.button(at) {
+            if ui.round_button(at, round) {
                 self.ring_click(set.0, next, ui.input.mods.shift_key());
             }
             spots.push(at.x);
@@ -5340,7 +5341,7 @@ impl Shell {
             segs[i] = seg;
             ui.describe(format!("bar:{i}"), Role::Button, format!("{name} {whose}: {text}"), seg);
             let fixed = target.is_some() && kind == Pick::Folder;
-            if !fixed && ui.button(seg) {
+            if !fixed && ui.round_button(seg, round) {
                 match &mut self.pick {
                     Some(p) if p.0 == kind => p.2.closing = !p.2.closing,
                     _ => self.pick = Some((kind, seg, Menu { sel: index, ..Menu::default() })),
@@ -5365,7 +5366,7 @@ impl Shell {
             x += w + gap;
         }
         let speed = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
-        let speed_clicked = ui.button(speed);
+        let speed_clicked = ui.round_button(speed, round);
         let on = [(self.config.fast_mode, "fast"), (self.config.persistent, "persistent"), (self.config.eco, "eco"), (self.config.feather, "feather")].into_iter().find(|o| o.0).map(|o| o.1);
         let lit = on.is_some();
         ui.press_icon("bar:speed", speed, BOLT, size, if lit { super::YOU } else if self.speed.is_some() { TEXT } else { DIM });
@@ -5376,7 +5377,7 @@ impl Shell {
         ui.describe("speed", Role::Button, tip, speed);
         let mut at = Rect { x: speed.x + gear_w + gap, ..speed };
         let pill = Rect { x: at.x + gear_w + gap, w: pill_w, ..at };
-        let more_clicked = ui.button(at);
+        let more_clicked = ui.round_button(at, round);
         let rolled = ui.count("bar:tasks", tasks as f64).round() as usize;
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
         ui.press_icon("bar:more", at, MENU, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM });
@@ -5394,8 +5395,7 @@ impl Shell {
         ui.describe("more", Role::Button, tip, at);
         let mut jump = false;
         if pill_w > 0.0 {
-            jump = ui.button(pill);
-            ui.fill(pill, pill.h * 0.5, [1.0, 0.72, 0.3, 0.06]);
+            jump = ui.round_button(pill, round);
             let icon_w = ui.measure(NEEDS, size, Font::Icon);
             ui.text_in(NEEDS, Rect { x: pill.x + pad, ..pill }, size, super::AMBER, Font::Icon, None);
             ui.text_in(&count, Rect { x: pill.x + pad + icon_w + ui.px(7.0), ..pill }, size, TEXT, Font::Label, None);

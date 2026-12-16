@@ -66,7 +66,7 @@ These flags exist in the installed CLI (2.1.337). Stdin stays open so further me
 - **Strand simulation (CPU).** Each strand is about 48 points. Rest shape: a curve from the nucleus along its cluster direction with slow noise drift. Each frame a critically damped spring pulls points to the rest shape. Points near the cursor ray are pushed sideways with a smooth falloff. Dozens of strands cost almost nothing.
 - **Strand drawing.** Points go to a vertex buffer; the vertex shader expands them into camera-facing ribbons, several filaments per strand with small offsets. Additive blend into an HDR target. Pulse position and fade are per-strand uniforms.
 - **Stars.** Instanced points; the vertex shader applies the lens offset from the cursor position.
-- **Post.** Bloom from a half-resolution mip chain. The same blurred chain feeds the glass panels, so glass costs no extra blur pass.
+- **Post.** Bloom from a half-resolution mip chain. The same blurred chain feeds the glass panels, so glass costs no extra blur pass. The bottom bar is a lens instead: it samples the sharp HDR scene 16 times a pixel.
 - **Camera.** Orbit with yaw, pitch and distance targets; shown values ease toward targets using frame time. Selecting a strand eases the camera toward it.
 - **Picking.** Cursor distance to each strand's undisturbed curve in screen space; nearest within a threshold wins. Using the undisturbed curve means the push effect never moves a strand out from under the cursor.
 - **Labels.** Tip positions are projected to screen and drawn as UI text, sorted by depth.
@@ -79,7 +79,7 @@ As built in M3 (`src/ui/`):
 
 - `mod.rs`: `Ui` holds the frame's input, the draw lists (rounded quads and text items), a cache of shaped labels and the text inputs. Widgets: `panel`, `button`, `text`, `menu` (popup list with eased open and eased scrolling, arrow keys, Enter, wheel).
 - `input.rs`: `TextInput` over the `cosmic-text` editor: selection by keyboard and mouse, word motion, clipboard, wrapping. IME text arrives as commits only; the preedit string is not drawn yet.
-- `render.rs` and `ui.wgsl`: one instanced pipeline for quads (rounded-box SDF, border highlight, glass fill sampled from bloom mip 3) and `glyphon` for text, both drawn in the composite pass. All quads draw before all text, so overlapping panels are not layered.
+- `render.rs` and `ui.wgsl`: one instanced pipeline for quads (rounded-box SDF, border highlight, glass fill sampled from bloom mip 3, or the lens fill from the HDR scene) and `glyphon` for text, both drawn in the composite pass. All quads draw before all text, so overlapping panels are not layered.
 - `bar.rs`: `Shell` builds the bottom bar, its pickers and the prompt bar from `Config`, and returns `Launch(prompt)` or `ChooseFolder` to `main.rs`. Slash commands come from each agent's init message, cached per folder, with the latest list as the fallback.
 
 As built in M4:

@@ -307,10 +307,10 @@ Nova has no separate help window. Help-like surfaces are cards in 4c: Doctor, Re
 
 | Piece | File | fn/struct |
 |---|---|---|
-| UI draw pipeline (instanced quads, glass sampled from blurred scene) | `ui/render.rs`, `ui/ui.wgsl` | `UiRenderer::prepare`, `UiRenderer::draw`, `UiRenderer::set_backdrop` |
+| UI draw pipeline (instanced quads, glass sampled from blurred scene, the lens from the sharp one) | `ui/render.rs`, `ui/ui.wgsl` | `UiRenderer::prepare`, `UiRenderer::draw`, `UiRenderer::set_backdrop` |
 | Scene render pipeline, offscreen targets, resize | `scene/render.rs` | `fn pipeline`, `fn targets`, `fn resize` |
 | Draw lists and text items | `ui/mod.rs` | `struct Ui`, `struct Quad`, `Ui::fill`, `Ui::text`, `Ui::text_in`, `Ui::text_areas` |
-| Glass and card surfaces | `ui/mod.rs` | `Ui::panel`, `Ui::card` |
+| Glass and card surfaces, and the bar's lens | `ui/mod.rs` | `Ui::panel`, `Ui::card`, `Ui::lens` |
 | Theme colours | `ui/mod.rs` | consts `TEXT`, `DIM`, `AMBER`, `RED`, `GLASS`, `CARD`, `BORDER`, `SELECTED`, `HOVER`, `CARET`, `RING` |
 | Model and strand colours | `scene/live.rs` | `fn model_color`, `fn model_rgb`, `fn family_rgb` |
 | Status colours | `ui/inspect.rs` | `fn status_color` |

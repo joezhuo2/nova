@@ -51,7 +51,7 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 
 ## Interface
 
-**Bottom glass bar** (blurred scene behind, thin highlight border):
+**Bottom glass bar** (a clear pill with round ends that bends the strands and stars behind it, most at the rim and hardly at all in the middle; over empty space only a faint outline shows, and the rim glows only where light is behind it; solid black in high contrast; cards keep the plain dark glass):
 
 `[sessions] (rings) 62% | [folder] halo | Fable 5.2 | High | Auto | [more] [bell] 3`
 

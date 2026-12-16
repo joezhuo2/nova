@@ -1139,19 +1139,30 @@ impl Ui {
         self.hits.push(rect);
     }
 
+    pub fn lens(&mut self, rect: Rect, radius: f32, opacity: f32) {
+        self.panel(rect, radius, opacity);
+        if let (false, Some(q)) = (self.contrast, self.quads.last_mut()) {
+            q.params[2] = 2.0;
+        }
+    }
+
     pub fn card(&mut self, rect: Rect, radius: f32, opacity: f32) {
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border: if self.contrast { [0.0; 4] } else { BORDER }, params: [radius, self.px(1.0), 1.0, opacity], extra: [0.0; 4] });
         self.hits.push(rect);
     }
 
     pub fn button(&mut self, rect: Rect) -> bool {
+        self.round_button(rect, self.px(7.0))
+    }
+
+    pub fn round_button(&mut self, rect: Rect, radius: f32) -> bool {
         let hovered = self.hovered(rect);
         let t = self.transition(&format!("button:{:.0}:{:.0}", rect.x, rect.y), hovered, anim::FAST);
         if t > 0.0 {
             let pressed = hovered && self.input.down;
             let inset = if pressed { self.px(1.0) } else { 0.0 };
             let r = Rect::new(rect.x + inset, rect.y + inset, rect.w - inset * 2.0, rect.h - inset * 2.0);
-            self.fill(r, self.px(7.0) - inset, [HOVER[0], HOVER[1], HOVER[2], HOVER[3] * t * if pressed { 2.0 } else { 1.0 }]);
+            self.fill(r, radius - inset, [HOVER[0], HOVER[1], HOVER[2], HOVER[3] * t * if pressed { 2.0 } else { 1.0 }]);
         }
         self.clicked(rect)
     }
