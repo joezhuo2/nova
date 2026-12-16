@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.5] - 2026-12-16
+
+- A chat you start opens its card with its messages showing.
+- `Alt+L` starts a new coordinator chat for the open chat's project, or for the project whose folder is on the bar.
+- Settings moved from its gear on the bottom bar to the top of the More menu. `Ctrl+,` still opens it.
+- Settings has a Visual tab for display, scene and bar, strands and strand colours. General keeps alerts, the app, and the terminal and editor.
+- Blinking stars: stars in the background blink now and then. On by default, and off while Reduce motion is on.
+- Star density: Low, Medium (as before) or High.
+- The Fast mode switch left Settings. It stays in the bolt menu on the bar.
+- Removing a project asks first. Remove, Add, New, Folder and the buttons that confirm them are icons with a tooltip in the Projects card.
+- Fixed: a chat title cut off in its card had no tooltip. Resting on it shows the whole title.
+- Fixed: resting on a table cell whose text is cut off showed only how long ago the message came. It shows the whole cell.
+
 ## [0.4.4] - 2026-12-15
 
 - Shared memory reaches Claude agents on its own: a chat or subagent is shown the goal, decisions, failed attempts and other entries when it starts, and new entries from other agents after its next tool call, each once. Chats on other providers still read it themselves.
