@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.9] - 2026-12-16
+
+- A link to a file in a message opens in the chat's Preview tab instead of your default editor (Windows): Markdown as a formatted page, code in colour at the linked line, and images, PDFs, web pages and Office files. The open button beside the address still opens the file in your editor.
+- Markdown in the Preview tab shows GitHub's coloured notes, tips and warnings, follows links to other files, and Back returns to the file before.
+- The [guide to the modes](https://github.com/joezhuo2/nova/blob/main/docs/modes.md) says which mode to pick, what each one changes and what to watch out for.
+
 ## [0.4.8] - 2026-12-16
 
 - Feather mode in the bolt menu: Eco with a lower quality target, at low effort. In tests on nine tasks it cost 57% less and finished 64% sooner, and quality was 1 point lower, mostly on Haiku. Best for small, clear tasks.
