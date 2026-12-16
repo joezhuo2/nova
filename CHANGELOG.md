@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.4] - 2026-12-15
+
+- Shared memory reaches Claude agents on its own: a chat or subagent is shown the goal, decisions, failed attempts and other entries when it starts, and new entries from other agents after its next tool call, each once. Chats on other providers still read it themselves.
+- A coordinator that resolves a thread is asked to retire outdated memory entries and to save lasting facts where your instructions keep long-term notes. It also resolves threads once their work is checked, even if the branch is not merged.
+
 ## [0.4.3] - 2026-12-15
 
 - Projects have a coordinator: Start on the new Threads tab opens a chat that splits what you ask into threads, hears when one finishes, fails or needs you, and posts an update. The coordinator and its threads share one memory for the project.
