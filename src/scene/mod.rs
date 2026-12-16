@@ -8,7 +8,7 @@ use camera::Camera;
 use glam::{Vec2, Vec3};
 use strand::{POINTS, Strand};
 
-const STARS: usize = 3000;
+const STARS: usize = 6000;
 const FORK: f32 = 0.7;
 
 pub struct Rng(u64);
@@ -52,6 +52,8 @@ pub struct Scene {
     pub camera: Camera,
     pub strands: Vec<Strand>,
     pub stars: Vec<[f32; 4]>,
+    pub shown_stars: usize,
+    pub blink: bool,
     pub time: f32,
     pub breath: f32,
     pub flare: f32,
@@ -70,7 +72,7 @@ impl Scene {
             })
             .collect();
         let strands = fake::spawn(fake_strands, working, &mut rng);
-        Scene { camera: Camera::new(), strands, stars, time: 0.0, breath: 0.0, flare: 0.0, usage: 0.0, reduced: false, rng }
+        Scene { camera: Camera::new(), strands, stars, shown_stars: STARS / 2, blink: true, time: 0.0, breath: 0.0, flare: 0.0, usage: 0.0, reduced: false, rng }
     }
 
     pub fn update(&mut self, dt: f32, cursor_ray: Option<(Vec3, Vec3)>) {

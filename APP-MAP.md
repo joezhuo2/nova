@@ -69,9 +69,9 @@ Frame order: `main.rs` `fn frame` runs `scene.update`, `ui.begin`, `shell.build`
 
 ```
 +--------------------------------------------------------------------------+
-| [list] [rings] | [folder] | [model] | [effort] | [mode] | [bolt] [gear] [more] [..] |
+| [list] [rings] | [folder] | [model] | [effort] | [mode] | [bolt] [more] |
 +--------------------------------------------------------------------------+
-   ^ sessions    ^ usage      ^ each opens a picker menu above   ^ settings ^ More menu
+   ^ sessions    ^ usage      ^ each opens a picker menu above      ^ More menu
  [Undo / notice pill above the bar]
 ```
 
@@ -83,9 +83,8 @@ Frame order: `main.rs` `fn frame` runs `scene.update`, `ui.begin`, `shell.build`
 | Usage popover (hover rings) | Percent and reset times | `ui/bar.rs` | `fn bar`, `fn usage_lines`, `fn usage_text` |
 | Folder, Model, Effort, Mode segments | Four labelled segments | `ui/bar.rs` | `fn bar` (the `segments` array), `enum Pick` |
 | Picker menu (folder, model, effort, mode) | Dropdown opening above the segment | `ui/bar.rs` | `Shell::build` (the `self.pick.take()` block), `struct Picker` |
-| Bolt button (left of the gear) and menu | Fast mode and persistent mode (Codex) toggles for new agents | `ui/bar.rs` | `fn bar` (`self.speed`), `PERSISTENT` in `agents/acp.rs` |
-| Gear button | Opens Settings card | `ui/bar.rs` | `fn bar`, `fn toggle_settings` |
-| More button (hamburger, count badge while tasks run; the menu repeats the count on its Background tasks row) and menu | Three groups split by rules (`RULE` in `ui/mod.rs`): Claude Code settings, permission rules, connectors, skills, memory, setup / tasks, schedules, cloud, dispatch, projects, workflows, import previous sessions, history / release notes, updates, feedback | `ui/bar.rs` | `fn bar` (the `self.more` menu items) |
+| Bolt button (left of More) and menu | Fast mode and persistent mode (Codex) toggles for new agents | `ui/bar.rs` | `fn bar` (`self.speed`), `PERSISTENT` in `agents/acp.rs` |
+| More button (hamburger, count badge while tasks run; the menu repeats the count on its Background tasks row) and menu | Three groups split by rules (`RULE` in `ui/mod.rs`): Settings (`fn toggle_settings`), Claude Code settings, permission rules, connectors, skills, memory, setup / tasks, schedules, cloud, dispatch, projects, workflows, import previous sessions, history / release notes, updates, feedback | `ui/bar.rs` | `fn bar` (the `self.more` menu items) |
 | Import previous sessions card (opens from the More menu) | Older Claude, Codex and Kiro sessions and the other providers' chats Nova kept, newest first; a click opens one, the icon button at the top right imports all a few per frame | `ui/import_card.rs`, `agents/import.rs`, `agents/watch.rs`, `main.rs` | `Shell::imports_card`, `fn toggle_imports`, `fn import_chunk`; `import::find`, `import::load`; `Watcher::want_at`; `Action::ImportSome` |
 | Needs you pill (bell and count, right of More; hidden at 0 or when no room) | Agents waiting on a permission, question or plan; hover lists them, click or Alt+U cycles | `ui/bar.rs` | `fn needing`, `fn next_needing`, `fn bar` |
 | Update and sign-in buttons | Extra icons at the bar's right end | `ui/bar.rs` | `fn bar` |
@@ -155,12 +154,12 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Rewind menu | Rewind to before a message | `ui/bar.rs` | `fn rewind_menu`, `fn undo_turn`, `fn turn_plan` |
 | Orb on thinking rows | Animated thinking mark | `ui/orb.rs` | `fn orb`, `fn row_orb`, `fn loading` |
 
-### 4b. Settings card (gear)
+### 4b. Settings card (first row of the More menu)
 
 ```
 +-----------------------------------------------+
 | Settings                      [search] [pin]  |
-| General | New agents | Hotkeys | Accounts | Providers |
+| General | Visual | New agents | Hotkeys | Accounts | Providers |
 |  rows: label + description   switch / dropdown / key chip |
 +-----------------------------------------------+
 ```
@@ -168,7 +167,8 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
 | All tabs and rows | Switches, dropdowns, numbers, hotkey rebinding | `ui/bar.rs` | `fn settings`, `SETTINGS_TABS` |
-| Subheadings in General, New agents and Hotkeys | Small group names above the first row of each group; hidden while searching | `ui/bar.rs` | `fn subheading`, `fn settings` |
+| Visual tab | Display, scene and bar (with Blinking stars and Star density), strands, strand colours | `ui/bar.rs`, `scene/scene.wgsl` | `fn setting_rows`; `Config::stars`, `vs_star` |
+| Subheadings in General, Visual, New agents and Hotkeys | Small group names above the first row of each group; hidden while searching | `ui/bar.rs` | `fn subheading`, `fn settings` |
 | Settings search | Matching rows from all tabs | `ui/bar.rs` | `fn settings`, `fn setting_words` |
 | Terminal shell and Editor for file links (General tab dropdowns) | Shells and editors found on this machine; a file link opens at its line in the picked editor | `ui/bar.rs`, `term.rs`, `ui/editor.rs` | `fn settings`; `fn shells`, `fn chosen` in `term.rs`; `fn editors`, `fn args`, `fn open_at` in `ui/editor.rs` |
 | Accounts tab actions | Switch account | `ui/bar.rs` | `fn refresh_accounts`, `fn use_account` |
@@ -193,7 +193,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Remotes (WSL, SSH) | Hosts, distros, path | `ui/bar.rs`, `remote.rs` | `fn remotes_card`, `fn load_distros` |
 | Memory | Memory files list and editor; with the NOVA.md switch on, each of User and Project starts with a NOVA.md row (Adopt or Create chip, delete), the CLI files it writes indented under it ("from NOVA.md", "changed outside Nova" with a Take and Overwrite line, "not created" with Create) | `ui/memory_card.rs`, `memory.rs`, `instructions.rs` | `Shell::memory_card` (`Line::Fix`, `fn nova_do`), `fn toggle_memory`; `fn scan`; `FILES`, `fn render`, `fn merge`, `fn regenerate`, `fn adopt`, `fn take` |
 | Skills and plugins | Skills, plugins, hooks, marketplaces; with sharing on, a user skill row gets a Share, Replace theirs or Take back chip | `ui/skills_card.rs`, `ui/share_row.rs` | `Shell::skills_card`, `fn toggle_skills`, `fn plugin_job`, `Shell::share_skill` |
-| Projects | Project list (with Paused); an open project has the tabs Instructions, Pinned files, Memory, Settings (defaults and folders) and Threads (coordinator row with Start or New and Pause or Resume, its threads under status groups with Resolve or Reopen, then other chats) | `ui/projects_card.rs`, `config.rs`, `main.rs` | `Shell::projects_card`, `fn thread_rows`, `fn group`, `fn toggle_projects`; `struct Project`; `fn coordinate`, `fn pause`, `fn resolve` |
+| Projects | Project list (with Paused; Remove turns the row into a question with a tick and a cross; Remove, Add, New, Folder and their confirm buttons are icons); an open project has the tabs Instructions, Pinned files, Memory, Settings (defaults and folders) and Threads (coordinator row with Start or New and Pause or Resume, its threads under status groups with Resolve or Reopen, then other chats) | `ui/projects_card.rs`, `config.rs`, `main.rs` | `Shell::projects_card`, `fn thread_rows`, `fn group`, `fn toggle_projects`; `struct Project`; `fn coordinate`, `fn pause`, `fn resolve` |
 | Workflows | Rules that pick the provider and model per Nova action, prefix or keywords: list with Up, Down, Remove (Undo), New rule, Start from examples; a rule's edit view; skipped rules in amber | `ui/workflows_card.rs`, `workflows.rs`, `main.rs` | `Shell::workflows_card`, `fn toggle_workflows`; `routed`, `skipped`; `fn work`, `fn launch_ruled` |
 | Usage history | Tokens per model in strand colours for every provider with logs on disk (`usage.rs`, `usage/providers.rs`), bars grow in on a range switch; By provider rows (share of sessions bar, sessions, messages, tokens or "not reported", and an auto-fix CI and diff hunk line from `usage/outcomes.rs`) or By project rows (temp folders left out), picked by a second navbar under the chart; range switch | `ui/history.rs` | `Card::draw` (file's `fn draw`), `fn insights` in `bar.rs` |
 | Doctor | Environment checks | `ui/help_card.rs`, `doctor.rs` | `Shell::doctor_card`, `fn open_doctor` |

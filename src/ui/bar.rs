@@ -116,7 +116,7 @@ const FIX_CI: &str = "CI is failing on this branch's pull request. Run `gh pr ch
 const COMMIT: &str = "Commit all current changes with a short, clear commit message. Do not push.";
 const NEW_BRANCH: &str = "Create and switch to a new git branch with a short descriptive name for this work, keeping the current changes.";
 const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
-const BAR_STOPS: [&str; 10] = ["sessions", "usage:rings", "bar:0", "bar:1", "bar:2", "bar:3", "speed", "gear", "more", "needs"];
+const BAR_STOPS: [&str; 9] = ["sessions", "usage:rings", "bar:0", "bar:1", "bar:2", "bar:3", "speed", "more", "needs"];
 const PERSIST: &str = "\u{E895}";
 const NEEDS: &str = "\u{EA8F}";
 const FEEDBACK: &str = "\u{ED15}";
@@ -138,7 +138,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 17] = [
+const TOGGLES: [(&str, TrayEvent); 19] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -149,6 +149,8 @@ const TOGGLES: [(&str, TrayEvent); 17] = [
     ("Hover tooltips", TrayEvent::HoverTips),
     ("Empty scene hint", TrayEvent::EmptyHint),
     ("Cursor trail", TrayEvent::CursorTrail),
+    ("Blinking stars", TrayEvent::BlinkingStars),
+    ("Star density", TrayEvent::StarDensity),
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
     ("Provider letters on the bar", TrayEvent::UsageLetters),
     ("Auto update", TrayEvent::AutoUpdate),
@@ -159,7 +161,7 @@ const TOGGLES: [(&str, TrayEvent); 17] = [
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 14] = [
+const TOGGLES: [(&str, TrayEvent); 16] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -169,16 +171,17 @@ const TOGGLES: [(&str, TrayEvent); 14] = [
     ("Hover tooltips", TrayEvent::HoverTips),
     ("Empty scene hint", TrayEvent::EmptyHint),
     ("Cursor trail", TrayEvent::CursorTrail),
+    ("Blinking stars", TrayEvent::BlinkingStars),
+    ("Star density", TrayEvent::StarDensity),
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
     ("Provider letters on the bar", TrayEvent::UsageLetters),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
 ];
-const LAUNCH: [(&str, &str); 16] = [
+const LAUNCH: [(&str, &str); 15] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
-    ("Fast mode", "New agents start with fast mode on"),
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
     ("Run missed schedules", "A scheduled prompt whose time passed while Nova was closed runs once when Nova opens"),
     ("Claude in Chrome", "New agents can use Chrome or Edge through the Claude in Chrome extension; off keeps it off even when /chrome turned it on"),
@@ -245,12 +248,13 @@ const PALETTE_RECENT: usize = 5;
 const SETTINGS_GROW: f32 = 200.0;
 const CARD_SIZE: [f32; 2] = [576.0, 300.0];
 const PR_SWITCHES: [(&str, &str); 3] = [("Auto-fix CI", "auto_fix"), ("Auto-merge when green", "auto_merge"), ("Auto-send review comments", "auto_comments")];
-const MERGE_ROW: usize = 9;
+const MERGE_ROW: usize = 8;
 const STEP_ROW: [&str; 2] = ["Current step line shows", "The line above a collapsed chat's stats"];
 const STEP_TEXTS: &Choices = &[("Task in progress, else latest tool", "auto"), ("Latest tool", "tool"), ("Latest file read or edited", "file"), ("Latest words", "text"), ("Latest error", "error"), ("Nothing", "off")];
 const SHELL_ROW: [&str; 2] = ["Terminal shell", "The shell the Terminal tab starts. A terminal already open keeps its shell: type exit, then press Enter for the new one"];
 const EDITOR_ROW: [&str; 2] = ["Editor for file links", "The editor a file link in a chat opens in, at the linked line. System default uses VISUAL or EDITOR when it is VS Code or a fork of it, else the file's default app"];
 const RATE_ROW: [&str; 2] = ["Frame rate", "How often Nova draws. Adaptive draws less while nothing moves and at the display's rate while you work or zoom in close"];
+const DENSITY_ROW: [&str; 2] = ["Star density", "How many stars the background shows"];
 const RINGS_ROW: [&str; 2] = ["Usage rings on the bar", "Claude's rings are always there. A provider switched on above gets its own rings when it reports usage (Codex and Kiro do)"];
 const RINGS: &Choices = &[("Side by side", "side"), ("One set, click for the next", "cycle")];
 const FILE_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"];
@@ -278,7 +282,7 @@ const TAB_KEYS: [&str; 7] = ["messages", "tools", "files", "diff", "terminal", "
 const TERMINAL: &str = "\u{E756}";
 const TERMINAL_TAB: usize = 4;
 const PREVIEW_TAB: usize = 5;
-const SETTINGS_TABS: [&str; 5] = ["General", "New agents", "Hotkeys", "Accounts", "Providers"];
+const SETTINGS_TABS: [&str; 6] = ["General", "Visual", "New agents", "Hotkeys", "Accounts", "Providers"];
 const CLAUDE_PAGES: [&str; 4] = ["General", "Permissions", "Environment", "Subagents"];
 const ACCOUNT_ADDS: [(&str, &str); 4] = [
     ("Add a Claude login…", "A separate Claude sign-in with its own folder; the sign-in opens next"),
@@ -321,6 +325,7 @@ struct SettingRows {
     shell_row: usize,
     editor_row: usize,
     rate_row: usize,
+    density_row: usize,
     quiet_row: usize,
     colors: usize,
     color_rows: Vec<(String, String)>,
@@ -336,7 +341,7 @@ struct SettingRows {
     ranks: Vec<String>,
     models_at: usize,
     model_rows: Vec<(String, String, bool)>,
-    sections: [Vec<usize>; 5],
+    sections: [Vec<usize>; 6],
 }
 
 #[derive(Clone)]
@@ -1293,10 +1298,12 @@ pub(super) fn pills_in(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: R
     let (h, size) = (ui.px(26.0), ui.px(13.0));
     let mut spans = Vec::with_capacity(names.len());
     let mut tx = view.x;
-    for name in names {
-        let w = ui.measure(name, size, Font::Text) + ui.px(20.0);
-        spans.push(Rect::new(tx, view.y, w, h));
-        tx += w + ui.px(2.0);
+    let widths: Vec<f32> = names.iter().map(|name| ui.measure(name, size, Font::Text)).collect();
+    let n = names.len().max(1) as f32;
+    let pad = ((view.w - widths.iter().sum::<f32>() - ui.px(2.0) * (n - 1.0)) / n).clamp(ui.px(8.0), ui.px(20.0));
+    for w in widths {
+        spans.push(Rect::new(tx, view.y, w + pad, h));
+        tx += w + pad + ui.px(2.0);
     }
     let track = Rect::new(view.x, view.y, tx - view.x - ui.px(2.0), h);
     ui.fill(track.intersect(&clip), ui.px(8.0), HOVER);
@@ -1317,7 +1324,7 @@ pub(super) fn pills_in(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: R
         let node = ui.access.len();
         ui.describe(format!("{key}:{name}"), Role::Tab, tips[i].clone(), hit);
         ui.access[node].value = (i == at).then(|| "selected".into());
-        ui.text_in(name, Rect { x: span.x + ui.px(10.0), ..span }, size, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(clip));
+        ui.text_in(name, Rect { x: span.x + pad / 2.0, ..span }, size, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(clip));
     }
     picked
 }
@@ -2476,6 +2483,9 @@ impl Shell {
         }
         if shortcut(ui, self.config.key("cloud")) {
             self.cloud_prompt(ui);
+        }
+        if shortcut(ui, self.config.key("coordinate")) {
+            action = self.new_coordinator(&v).or(action);
         }
         if shortcut(ui, self.config.key("dispatch")) {
             self.toggle_dispatch();
@@ -4818,6 +4828,7 @@ impl Shell {
             None => format!("{REFRESH} Check for updates\tLooks on GitHub for a newer Nova; you have v{}", env!("CARGO_PKG_VERSION")),
         };
         vec![
+            (format!("{GEAR} Settings\tHow Nova looks and alerts you, what new agents start with, hotkeys, accounts and providers · {}", self.config.key("settings")), "settings"),
             (format!("{CODE} Claude Code settings\tPermissions, environment variables, hooks, plugins and subagents in Claude Code's settings.json"), "claude"),
             (format!("{SHIELD} Permission rules\tAllow, ask and deny rules that every provider's requests are checked against before they reach you"), "rules"),
             (format!("{PLUG} Connectors\tMCP servers and claude.ai connectors: add them, sign in and choose their tools"), "connectors"),
@@ -4846,6 +4857,7 @@ impl Shell {
         match (id, self.panels.last_mut().filter(|p| p.claude && self.open)) {
             ("claude", Some(p)) => (p.closing, self.open) = (true, false),
             ("claude", None) => self.open_claude(ui, folder, false),
+            ("settings", _) => self.toggle_settings(ui),
             ("rules", _) => self.toggle_rules(ui, folder),
             ("connectors", _) => self.toggle_connectors(ui, folder),
             ("skills", _) => self.toggle_skills(ui, folder),
@@ -5124,7 +5136,7 @@ impl Shell {
         let gear_w = ui.measure(GEAR, size, Font::Icon) + pad * 2.0;
         let update = update_offer();
         let marks: Vec<f32> = drawn.iter().map(|s| if sets.len() > 1 && s.0 != "claude" && self.config.usage_letters { ui.px(9.0) } else { 0.0 }).collect();
-        let extras = (3 + drawn.len() + update.is_some() as usize + signed_out as usize) as f32 * (gear_w + gap) + marks.iter().sum::<f32>();
+        let extras = (2 + drawn.len() + update.is_some() as usize + signed_out as usize) as f32 * (gear_w + gap) + marks.iter().sum::<f32>();
         let texts: Vec<f32> = segments.iter().map(|s| ui.measure(&s.1, size, Font::Label)).collect();
         let room = ui.size.x - ui.px(36.0) - (texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + gap * (segments.len() + 2) as f32);
         let count = (ui.count("bar:needs", needs.len() as f64).round() as usize).to_string();
@@ -5294,16 +5306,7 @@ impl Shell {
             ui.hint(speed, &tip);
         }
         ui.describe("speed", Role::Button, tip, speed);
-        let gear = Rect { x: speed.x + gear_w + gap, ..speed };
-        let key = self.config.key("settings").to_string();
-        if ui.button(gear) {
-            self.toggle_settings(ui);
-        }
-        let shown = self.panels.iter().any(|p| p.settings && !p.closing);
-        ui.press_icon("bar:gear", gear, GEAR, size, if shown { TEXT } else { DIM });
-        ui.hint(gear, &format!("Settings ({key})"));
-        ui.describe("gear", Role::Button, format!("Settings, {key}"), gear);
-        let mut at = Rect { x: gear.x + gear_w + gap, ..gear };
+        let mut at = Rect { x: speed.x + gear_w + gap, ..speed };
         let pill = Rect { x: at.x + gear_w + gap, w: pill_w, ..at };
         let more_clicked = ui.button(at);
         let rolled = ui.count("bar:tasks", tasks as f64).round() as usize;
@@ -5314,7 +5317,7 @@ impl Shell {
             ui.count_badge(rolled, spot);
         }
         let tip = match tasks {
-            0 => "More: Claude Code settings, background tasks, scheduled prompts, cloud sessions, connectors, setup, memory, projects, skills and plugins, usage history, release notes, updates and feedback".to_string(),
+            0 => "More: settings, Claude Code settings, background tasks, scheduled prompts, cloud sessions, connectors, setup, memory, projects, skills and plugins, usage history, release notes, updates and feedback".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
@@ -5359,14 +5362,13 @@ impl Shell {
                 }
             }
         }
-        let keyed = self.bar_keys(ui, &[list, rings, segs[0], segs[1], segs[2], segs[3], speed, gear, at, pill], target);
+        let keyed = self.bar_keys(ui, &[list, rings, segs[0], segs[1], segs[2], segs[3], speed, at, pill], target);
         match keyed {
             Some(0) => self.sessions.toggle(ui),
             Some(1) => {
                 let after = drawn.iter().position(|s| s.0 == self.usage_at).filter(|_| self.usage_open).map_or(0, |k| k + 1);
                 self.ring_click(drawn.get(after).map_or(self.usage_at, |s| s.0), next, ui.input.mods.shift_key());
             }
-            Some(7) => self.toggle_settings(ui),
             _ => {}
         }
         if speed_clicked || keyed == Some(6) {
@@ -5404,10 +5406,10 @@ impl Shell {
                 self.speed = Some(menu);
             }
         }
-        if jump || keyed == Some(9) {
+        if jump || keyed == Some(8) {
             self.next_needing(ui, needs);
         }
-        if more_clicked || keyed == Some(8) {
+        if more_clicked || keyed == Some(7) {
             match &mut self.more {
                 Some(m) => m.closing = !m.closing,
                 None => self.more = Some(Menu { right: true, tips: true, ..Menu::default() }),
@@ -5632,8 +5634,12 @@ impl Shell {
             let status_x = right - if working { orb } else { ui.measure(status, small, Font::Icon) };
             let title = Rect { x, w: status_x - ui.px(18.0) - x, ..row };
             let big = ui.px(14.0);
-            let shown = ui.fit(a.title.lines().next().unwrap_or_default(), big, Font::Title, if folded { title.w * 0.45 } else { title.w });
+            let full = a.title.lines().next().unwrap_or_default();
+            let shown = ui.fit(full, big, Font::Title, if folded { title.w * 0.45 } else { title.w });
             ui.text_in(&shown, title, big, TEXT, Font::Title, Some(title));
+            if shown != full {
+                ui.hint(title, full);
+            }
             if folded {
                 let at = title.x + ui.measure(&shown, big, Font::Title) + ui.px(14.0);
                 let room = Rect { x: at, w: (title.x + title.w - at).max(0.0), ..row };
@@ -6648,6 +6654,7 @@ impl Shell {
             TrayEvent::HoverTips => c.hover_tips,
             TrayEvent::EmptyHint => c.empty_hint,
             TrayEvent::CursorTrail => c.cursor_trail,
+            TrayEvent::BlinkingStars => c.blinking_stars,
             TrayEvent::UsageNumbers => c.usage_numbers,
             TrayEvent::UsageLetters => c.usage_letters,
             TrayEvent::UsageAlerts => c.usage_alerts,
@@ -6694,8 +6701,8 @@ impl Shell {
         let step_row = fade_row + 2;
         let shell_row = step_row + 1;
         let editor_row = shell_row + 1;
-        let rate_row = HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == TrayEvent::FrameRate).unwrap_or(0);
-        let quiet_row = HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == TrayEvent::QuietHours).unwrap_or(0);
+        let toggle_at = |e: TrayEvent| HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == e).unwrap_or(0);
+        let [rate_row, density_row, quiet_row] = [TrayEvent::FrameRate, TrayEvent::StarDensity, TrayEvent::QuietHours].map(toggle_at);
         let colors = editor_row + 1;
         let color_rows = self.color_rows();
         let launch = colors + color_rows.len();
@@ -6710,18 +6717,20 @@ impl Shell {
         let rings_row = accounts_end + PROVIDERS.len();
         let (switch_row, ranks) = (rings_row + 1, self.ranking());
         let (models_at, model_rows) = (switch_row + 1 + ranks.len(), self.config.model_rows());
-        let bar_rows = [TrayEvent::UsageNumbers, TrayEvent::UsageLetters].map(|e| HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == e).unwrap_or(0));
-        let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i)).collect();
+        let bar_rows = [TrayEvent::UsageNumbers, TrayEvent::UsageLetters].map(toggle_at);
+        let scene = [TrayEvent::ReduceMotion, TrayEvent::FrameRate, TrayEvent::HoverTips, TrayEvent::EmptyHint, TrayEvent::CursorTrail, TrayEvent::BlinkingStars, TrayEvent::StarDensity].map(toggle_at);
+        let visual: Vec<usize> = scene.into_iter().chain(fade_row..=step_row).chain(colors..launch).collect();
+        let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i) && !visual.contains(i)).collect();
         let providers = (accounts_end..=rings_row).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
-        let sections = [general, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers];
-        SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, quiet_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections }
+        let sections = [general, visual, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers];
+        SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections }
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, field: Rect, focused: bool) -> Option<Action> {
         let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
-        let SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, quiet_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections } = self.setting_rows(ui);
+        let SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections } = self.setting_rows(ui);
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -6959,8 +6968,8 @@ impl Shell {
                 ui.hint(shown, "SSH machines and WSL distros agents can run on");
                 ui.describe("settings-remotes", Role::Button, format!("Remotes {value}, click to add or change them"), shown);
                 self.want_remotes |= picked;
-            } else if i == step_row || i == rate_row || i == shell_row || i == editor_row {
-                let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else if i == editor_row { (EDITOR_ROW, editor::editors(), editor::chosen(&self.config.file_editor)) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
+            } else if i == step_row || i == rate_row || i == density_row || i == shell_row || i == editor_row {
+                let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else if i == editor_row { (EDITOR_ROW, editor::editors(), editor::chosen(&self.config.file_editor)) } else if i == density_row { (DENSITY_ROW, &crate::config::STAR_DENSITIES, &self.config.star_density) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
                 let at = list.iter().position(|c| c.1 == now).unwrap_or(0);
                 if ui.hovered(shown) || busy {
                     ui.fill(shown, ui.px(7.0), HOVER);
@@ -7246,7 +7255,7 @@ impl Shell {
                     }
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.fast_mode, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset][k];
+                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -7261,18 +7270,17 @@ impl Shell {
                         match k {
                             0 => c.thinking ^= true,
                             1 => c.worktree ^= true,
-                            2 => c.fast_mode ^= true,
-                            3 => c.wide_context ^= true,
-                            4 => c.catch_up ^= true,
-                            5 => c.chrome ^= true,
-                            6 => c.auto_fix ^= true,
-                            7 => c.auto_merge ^= true,
-                            8 => c.auto_comments ^= true,
-                            10 => c.suggestions ^= true,
-                            11 => c.calls ^= true,
-                            12 => c.shared_memory ^= true,
-                            13 => c.unified_instructions ^= true,
-                            14 => c.share ^= true,
+                            2 => c.wide_context ^= true,
+                            3 => c.catch_up ^= true,
+                            4 => c.chrome ^= true,
+                            5 => c.auto_fix ^= true,
+                            6 => c.auto_merge ^= true,
+                            7 => c.auto_comments ^= true,
+                            9 => c.suggestions ^= true,
+                            10 => c.calls ^= true,
+                            11 => c.shared_memory ^= true,
+                            12 => c.unified_instructions ^= true,
+                            13 => c.share ^= true,
                             _ => c.continue_on_reset ^= true,
                         }
                         c.save();
@@ -7417,13 +7425,13 @@ impl Shell {
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         if let Some((c, anchor, mut menu)) = p.menu.take() {
-            let list: &Choices = if c == step_row { STEP_TEXTS } else if c == shell_row { crate::term::shells() } else if c == editor_row { editor::editors() } else if c == rate_row { &crate::config::FRAME_RATES } else if c == rings_row { RINGS } else { &crate::pr::METHODS };
+            let list: &Choices = if c == step_row { STEP_TEXTS } else if c == shell_row { crate::term::shells() } else if c == editor_row { editor::editors() } else if c == rate_row { &crate::config::FRAME_RATES } else if c == density_row { &crate::config::STAR_DENSITIES } else if c == rings_row { RINGS } else { &crate::pr::METHODS };
             let items: Vec<String> = list.iter().map(|c| c.0.to_string()).collect();
             let widest = items.iter().map(|i| ui.measure(i, ui.px(13.0), Font::Text)).fold(0.0, f32::max);
             match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
                 Some(k) => {
                     menu.closing = true;
-                    *if c == step_row { &mut self.config.step_text } else if c == shell_row { &mut self.config.terminal_shell } else if c == editor_row { &mut self.config.file_editor } else if c == rate_row { &mut self.config.frame_rate } else if c == rings_row { &mut self.config.usage_rings } else { &mut self.config.merge_method } = list[k].1.into();
+                    *if c == step_row { &mut self.config.step_text } else if c == shell_row { &mut self.config.terminal_shell } else if c == editor_row { &mut self.config.file_editor } else if c == rate_row { &mut self.config.frame_rate } else if c == density_row { &mut self.config.star_density } else if c == rings_row { &mut self.config.usage_rings } else { &mut self.config.merge_method } = list[k].1.into();
                     self.config.save();
                     editor::set_editor(&self.config.file_editor);
                 }
@@ -7572,6 +7580,7 @@ impl Shell {
             None if i == HOTKEYS.len() => "Restore default hotkeys".into(),
             None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::FrameRate => format!("{} {}", RATE_ROW.join("\t"), crate::config::FRAME_RATES.map(|c| c.0).join(" ")),
             None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::QuietHours => NUMBERS[5].join("\t"),
+            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::StarDensity => format!("{} {}", DENSITY_ROW.join("\t"), crate::config::STAR_DENSITIES.map(|c| c.0).join(" ")),
             None if i < colors - 5 => TOGGLES[i - HOTKEYS.len() - 1].0.into(),
             None if i < colors - 3 => NUMBERS[i + 5 - colors].join("\t"),
             None if i < colors - 2 => format!("{} {}", STEP_ROW.join("\t"), STEP_TEXTS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
@@ -8168,7 +8177,8 @@ mod tests {
         assert!(shell.config.quiet_hours == "22:00-07:00" && shell.notice.as_deref().is_some_and(|n| n.contains("22-7")), "hours that cannot be read are refused");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         frame(&mut ui, &mut shell, Vec::new());
-        shell.panels.last_mut().unwrap().scroll.target = 420.0;
+        shell.settings_tab = 1;
+        shell.panels.last_mut().unwrap().scroll.target = 200.0;
         (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "strands");
         frame(&mut ui, &mut shell, Vec::new());
@@ -9249,7 +9259,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:13:Import previous sessions");
+        click(&mut ui, &mut shell, "menu:14:Import previous sessions");
         let said = |ui: &Ui| ui.access.iter().find(|a| a.key == "import-count").map(|a| a.label.clone()).unwrap_or_default();
         for _ in 0..200 {
             if said(&ui) == "No older sessions to import" {
@@ -9305,15 +9315,19 @@ mod tests {
         assert!(!ui.access.iter().any(|a| a.key == "tasks" || a.key == "claude-settings"), "both moved off the bar");
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(ui.access.iter().any(|a| a.key == "menu:0:Claude Code settings"));
-        click(&mut ui, &mut shell, "menu:7:Background tasks");
+        assert!(ui.access.iter().any(|a| a.key == "menu:1:Claude Code settings"));
+        click(&mut ui, &mut shell, "menu:8:Background tasks");
         assert!(shell.top().tasks && shell.prompt_open());
         settle(&mut ui, &mut shell);
         assert!(shell.more.is_none(), "the menu closes after a pick");
         assert!(!ui.access.iter().any(|a| a.key == "schedules"), "the clock moved off the bar too");
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:8:Scheduled prompts");
+        for _ in 0..8 {
+            frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
+        }
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:9:Scheduled prompts");
         settle(&mut ui, &mut shell);
         assert!(shell.top().schedules && ui.access.iter().any(|a| a.key == "schedules-none"));
         let at = |prompt: &str, next| crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: prompt.into(), folder: None, model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next };
@@ -9467,7 +9481,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:2:Connectors");
+        click(&mut ui, &mut shell, "menu:3:Connectors");
         assert!(shell.top().connectors && shell.prompt_open());
         settle(&mut ui, &mut shell);
         let node = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| (a.label.clone(), a.value.clone()));
@@ -9508,7 +9522,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:2:Connectors");
+        click(&mut ui, &mut shell, "menu:3:Connectors");
         settle(&mut ui, &mut shell);
         let node = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone());
         let files = || std::fs::read_dir(&roots.home).unwrap().count();
@@ -9558,8 +9572,8 @@ mod tests {
         *crate::setup::lock(&shell.setup) = crate::setup::demo("done").unwrap();
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(node(&ui, "menu:5:Setup").is_some_and(|l| l.contains("Claude CLI 2.1.330 · update available")), "{:?}", node(&ui, "menu:5:Setup"));
-        click(&mut ui, &mut shell, "menu:5:Setup");
+        assert!(node(&ui, "menu:6:Setup").is_some_and(|l| l.contains("Claude CLI 2.1.330 · update available")), "{:?}", node(&ui, "menu:6:Setup"));
+        click(&mut ui, &mut shell, "menu:6:Setup");
         settle(&mut ui, &mut shell);
         assert!(shell.top().setup && node(&ui, "setup-step:2:done").is_some());
         assert!(node(&ui, "setup-newest-button").is_some_and(|l| l == "Update: Version 2.1.340 is out"));
@@ -9627,7 +9641,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:4:Memory");
+        click(&mut ui, &mut shell, "menu:5:Memory");
         settle(&mut ui, &mut shell);
         assert!(shell.top().memory && ui.access.iter().any(|a| a.key == "memory-place" && a.label == "Project: api, the bar's folder"));
         assert!(ui.access.iter().any(|a| a.label == "Local: CLAUDE.local.md, not created"));
@@ -9735,7 +9749,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:11:Projects");
+        click(&mut ui, &mut shell, "menu:12:Projects");
         settle(&mut ui, &mut shell);
         assert!(shell.top().projects && on(&ui, "project:0") && on(&ui, "project-new") && on(&ui, "project-add-add"));
         click(&mut ui, &mut shell, "project:0");
@@ -9797,6 +9811,14 @@ mod tests {
         shell.toggle_projects(&mut ui);
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "project:0-remove");
+        settle(&mut ui, &mut shell);
+        assert!(shell.config.projects.len() == 1 && ui.access.iter().any(|a| a.key == "project:0" && a.label.starts_with("Remove api?")), "the first click only asks");
+        click(&mut ui, &mut shell, "project:0-keep");
+        settle(&mut ui, &mut shell);
+        assert!(ui.access.iter().any(|a| a.key == "project:0" && a.label.starts_with("api")) && !on(&ui, "project:0-keep"), "Keep puts the row back");
+        click(&mut ui, &mut shell, "project:0-remove");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "project:0-remove");
         assert!(shell.config.projects.is_empty() && api.join("notes.md").is_file() && api.join("CLAUDE.md").is_file(), "removing forgets the project and leaves its folder");
@@ -9871,12 +9893,12 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        for _ in 0..6 {
+        for _ in 0..7 {
             frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
         }
-        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(7));
+        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(8));
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
-        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(5));
+        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(6));
     }
 
     #[test]
@@ -9890,7 +9912,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:16:Release notes");
+        click(&mut ui, &mut shell, "menu:17:Release notes");
         settle(&mut ui, &mut shell);
         assert!(shell.top().notes);
         assert!(ui.access.iter().any(|a| a.key == "notes-section:0:0" && a.label.starts_with(env!("CARGO_PKG_VERSION")) && a.label.ends_with("· running")), "Nova's newest entry comes first and is marked");
@@ -9903,15 +9925,15 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key == "notes-offline") && ui.access.iter().any(|a| a.key == "notes-retry"));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(!ui.access.iter().any(|a| a.key == "menu:18:Send feedback"), "the menu shows eight rows and scrolls to the last");
+        assert!(!ui.access.iter().any(|a| a.key == "menu:19:Send feedback"), "the menu shows eight rows and scrolls to the last");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        assert!(matches!(click(&mut ui, &mut shell, "menu:17:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
+        assert!(matches!(click(&mut ui, &mut shell, "menu:18:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:18:Send feedback");
+        click(&mut ui, &mut shell, "menu:19:Send feedback");
         assert_eq!(shell.notice.as_deref(), Some("The demo opens no browser"));
         shell.feedback(&mut ui, "Paste & crash");
         let url = ui.link.take().unwrap_or_default();
@@ -9937,11 +9959,14 @@ mod tests {
     }
 
     #[test]
-    fn the_gear_opens_settings_where_a_row_rebinds_and_a_taken_chord_swaps() {
+    fn the_more_menu_opens_settings_where_a_row_rebinds_and_a_taken_chord_swaps() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         frame(&mut ui, &mut shell, Vec::new());
-        click(&mut ui, &mut shell, "gear");
+        assert!(!ui.access.iter().any(|a| a.key == "gear"), "the gear moved off the bar");
+        click(&mut ui, &mut shell, "more");
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        click(&mut ui, &mut shell, "menu:0:Settings");
         assert!(shell.top().settings && shell.prompt_open());
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(!ui.access.iter().any(|a| a.key == "hotkey:allow"), "settings open on General");
@@ -9972,14 +9997,14 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:12", "launch:16"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:11", "launch:15"], "rows from New agents then Hotkeys, by label or tip, any case");
         frame(&mut ui, &mut shell, vec![Key::Text("zzz".into())]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!ui.access.iter().any(|a| a.key.starts_with("launch:") || a.key.starts_with("hotkey:")), "nothing matches");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(ui.inputs[shell.search_input].text().is_empty() && !shell.top().closing, "Escape clears the search first");
-        assert!(ui.access.iter().any(|a| a.key == "toggle:0"), "and General is back");
+        assert!(ui.access.iter().any(|a| a.key == "toggle:2"), "and General is back");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         assert!(shell.top().closing, "then closes the card");
     }
@@ -9991,27 +10016,27 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let heads = |ui: &Ui| ui.access.iter().filter_map(|a| a.key.strip_prefix("heading:").map(String::from)).collect::<Vec<_>>();
-        assert_eq!(heads(&ui)[..2], ["Display", "Alerts"], "General is grouped under subheadings");
+        assert_eq!(heads(&ui)[..2], ["Alerts", "App"], "General is grouped under subheadings");
         let toggle = ui.access.iter().find(|a| a.key == "toggle:2").expect("General shows the toggles");
         assert_eq!(toggle.value.as_deref(), Some("on"), "notifications start on");
         assert!(matches!(click(&mut ui, &mut shell, "toggle:2"), Some(Action::Tray(TrayEvent::Notifications))));
         shell.config.hotkeys.insert("model".into(), "Alt+J".into());
-        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+3".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let card = shell.top().rect;
         ui.input.cursor = Some(Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5));
         shell.panels.last_mut().unwrap().scroll.target = 9999.0;
         (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "restore");
-        assert!(shell.config.hotkeys.is_empty(), "Ctrl+3 opens Hotkeys, where restore sits at the end");
+        assert!(shell.config.hotkeys.is_empty(), "Ctrl+4 opens Hotkeys, where restore sits at the end");
         click(&mut ui, &mut shell, "settings-tab:New agents");
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert_eq!(heads(&ui)[..2], ["Agents", "Pull requests"], "New agents is grouped under subheadings");
-        assert!(click(&mut ui, &mut shell, "launch:2").is_none());
-        assert!(shell.config.fast_mode, "launch options flip in the config");
-        assert!(click(&mut ui, &mut shell, "launch:5").is_none() && shell.config.chrome, "Claude in Chrome for new agents");
-        assert!(click(&mut ui, &mut shell, "launch:7").is_none() && shell.config.auto_merge, "Auto-merge when green for new chats");
-        click(&mut ui, &mut shell, "launch:9");
+        assert!(!ui.access.iter().any(|a| a.label == "Fast mode"), "fast mode lives in the bar's bolt menu only");
+        assert!(click(&mut ui, &mut shell, "launch:2").is_none() && !shell.config.wide_context, "launch options flip in the config");
+        assert!(click(&mut ui, &mut shell, "launch:4").is_none() && shell.config.chrome, "Claude in Chrome for new agents");
+        assert!(click(&mut ui, &mut shell, "launch:6").is_none() && shell.config.auto_merge, "Auto-merge when green for new chats");
+        click(&mut ui, &mut shell, "launch:8");
         (0..20).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let rebase = ui.access.iter().find(|a| a.label.starts_with("Rebase")).map(|a| a.key.clone()).expect("the merge method dropdown lists Rebase");
         click(&mut ui, &mut shell, &rebase);
@@ -10019,16 +10044,16 @@ mod tests {
         (0..20).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         shell.panels.last_mut().unwrap().scroll.target = 340.0;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        assert!(click(&mut ui, &mut shell, "launch:10").is_none() && shell.config.suggestions, "next prompt suggestions");
-        assert!(!shell.config.calls && click(&mut ui, &mut shell, "launch:11").is_none() && shell.config.calls, "chats can call other chats, off until switched on");
-        assert!(!shell.config.shared_memory && click(&mut ui, &mut shell, "launch:12").is_none() && shell.config.shared_memory, "shared memory, off until switched on");
-        assert!(!shell.config.unified_instructions && click(&mut ui, &mut shell, "launch:13").is_none() && shell.config.unified_instructions, "one instructions file, off until switched on");
-        assert!(!shell.config.share && click(&mut ui, &mut shell, "launch:14").is_none() && shell.config.share, "sharing with every CLI, off until switched on");
-        assert!(!shell.config.continue_on_reset && click(&mut ui, &mut shell, "launch:15").is_none() && shell.config.continue_on_reset, "carrying on after a limit resets, off until switched on");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:16"), Some(Action::AddDir)));
-        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
+        assert!(click(&mut ui, &mut shell, "launch:9").is_none() && shell.config.suggestions, "next prompt suggestions");
+        assert!(!shell.config.calls && click(&mut ui, &mut shell, "launch:10").is_none() && shell.config.calls, "chats can call other chats, off until switched on");
+        assert!(!shell.config.shared_memory && click(&mut ui, &mut shell, "launch:11").is_none() && shell.config.shared_memory, "shared memory, off until switched on");
+        assert!(!shell.config.unified_instructions && click(&mut ui, &mut shell, "launch:12").is_none() && shell.config.unified_instructions, "one instructions file, off until switched on");
+        assert!(!shell.config.share && click(&mut ui, &mut shell, "launch:13").is_none() && shell.config.share, "sharing with every CLI, off until switched on");
+        assert!(!shell.config.continue_on_reset && click(&mut ui, &mut shell, "launch:14").is_none() && shell.config.continue_on_reset, "carrying on after a limit resets, off until switched on");
+        assert!(matches!(click(&mut ui, &mut shell, "launch:15"), Some(Action::AddDir)));
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+4 opens Accounts with the default first");
+        let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+5 opens Accounts with the default first");
         assert_eq!(default.value.as_deref(), Some("in use"));
         for add in ["Add a Claude login", "Add an API key", "Add a Bedrock profile", "Add a Vertex profile"] {
             assert!(ui.access.iter().any(|a| a.label == add), "{add} is offered");
@@ -10044,12 +10069,13 @@ mod tests {
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let rows = |shell: &Shell| shell.color_rows().into_iter().map(|r| r.1).collect::<Vec<_>>();
         assert_eq!(rows(&shell), ["Fable 5.2 strands", "Opus 5.5 strands", "Sonnet 5.5 strands", "Haiku 5.5 strands", "Other model strands"]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+2".into())]);
         shell.panels.last_mut().unwrap().scroll.target = 9999.0;
         (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        assert!(ui.access.iter().any(|a| a.key == "color:0" && a.label.starts_with("Fable 5.2 strands")), "General lists them");
+        assert!(ui.access.iter().any(|a| a.key == "color:0" && a.label.starts_with("Fable 5.2 strands")), "Visual lists them");
         shell.config.toggle_model("claude-opus-5-5");
         assert_eq!(rows(&shell).len(), 4, "a model that is off has no colour row");
-        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
         shell.panels.last_mut().unwrap().scroll.target = 9999.0;
         (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let node = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| (a.label.clone(), a.value.clone())).unwrap_or_else(|| panic!("{key} is not on screen"));
@@ -10063,7 +10089,7 @@ mod tests {
         frame(&mut ui, &mut shell, Vec::new());
         assert!(node(&ui, "model-down:claude-fable-5-2").0.ends_with("Move to the bottom"), "Shift turns the move buttons into top and bottom");
         ui.input.mods = winit::keyboard::ModifiersState::empty();
-        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(!ui.access.iter().any(|a| a.key == "signin:gemini"), "a CLI that is not installed has no sign-in row");
         assert_eq!(node(&ui, "signin:codex").1, None, "unknown stays unmarked");
@@ -10082,7 +10108,7 @@ mod tests {
         let at = |id: &str| PROVIDERS.iter().position(|p| p.id == id).unwrap();
         shell.clis = (f32::MAX, std::array::from_fn(|k| k == at("antigravity") || k == at("codex")));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
-        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let value = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).and_then(|a| a.value.clone()).unwrap_or_else(|| panic!("{key} is not on screen"));
         assert_eq!([value(&ui, "provider:antigravity"), value(&ui, "provider:codex"), value(&ui, "provider:qwen"), value(&ui, "provider:grok")], ["on", "off", "not installed", "not installed"]);
@@ -10238,9 +10264,9 @@ mod tests {
         settle(&mut ui, &mut shell);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)])));
         settle(&mut ui, &mut shell);
-        let label = ui.access.iter().find(|a| a.key == "menu:10:Dispatch from phone: off").map(|a| a.label.clone()).unwrap_or_default();
+        let label = ui.access.iter().find(|a| a.key == "menu:11:Dispatch from phone: off").map(|a| a.label.clone()).unwrap_or_default();
         assert!(label.contains("Start new agents in api") && label.ends_with("Alt+D"), "{label}");
-        click(&mut ui, &mut shell, "menu:10:Dispatch from phone: off");
+        click(&mut ui, &mut shell, "menu:11:Dispatch from phone: off");
         settle(&mut ui, &mut shell);
         assert_eq!(shell.config.dispatch.as_deref(), Some(api.as_path()));
         assert!(shell.notice.as_deref().is_some_and(|n| n.contains("pretend")), "{:?}", shell.notice);
@@ -10248,7 +10274,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)])));
         settle(&mut ui, &mut shell);
-        let label = ui.access.iter().find(|a| a.key == "menu:10:Dispatch from phone: on").map(|a| a.label.clone()).unwrap_or_default();
+        let label = ui.access.iter().find(|a| a.key == "menu:11:Dispatch from phone: on").map(|a| a.label.clone()).unwrap_or_default();
         assert!(label.contains("env_01DEMO run in api"), "{label}");
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Alt+D".into())]);
         assert!(shell.config.dispatch.is_none() && crate::dispatch::lock(&shell.dispatch).state() == "off");
@@ -10709,7 +10735,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:3:Skills and plugins");
+        click(&mut ui, &mut shell, "menu:4:Skills and plugins");
         settle(&mut ui, &mut shell);
         assert!(shell.top().skills && on(&ui, "skill:user:old"), "the menu item opens the card with the user's skills");
         click(&mut ui, &mut shell, "skill-create");
@@ -10768,6 +10794,11 @@ mod tests {
             sizes.push(shell.top().rect.h);
         }
         assert!(sizes.iter().all(|h| *h == sizes[0] && *h < 560.0), "a short tab leaves space and a long one scrolls: {sizes:?}");
+        let names = SETTINGS_TABS.map(|t| format!("settings-tab:{t}"));
+        for (name, text) in names.iter().zip(SETTINGS_TABS) {
+            let shown = ui.access.iter().find(|a| a.key == *name).unwrap().rect.w;
+            assert!(shown >= ui.measure(text, ui.px(13.0), Font::Text), "{text} is cut off");
+        }
         shell.settings_tab = 0;
         frame(&mut ui, &mut shell, Vec::new());
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
@@ -10797,8 +10828,9 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         shell.toggle_settings(&mut ui);
+        shell.settings_tab = 1;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        shell.panels.last_mut().unwrap().scroll.target = 420.0;
+        shell.panels.last_mut().unwrap().scroll.target = 200.0;
         (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "step");
         assert!(shell.top().menu.is_some(), "the row opens a menu of choices");
@@ -10814,6 +10846,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         shell.toggle_settings(&mut ui);
+        shell.settings_tab = 1;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let row = ui.access.iter().find(|a| a.key == "toggle:1").expect("the frame rate row");
         assert_eq!((row.label.as_str(), row.value.as_deref()), ("Frame rate", Some("Adaptive")));
@@ -10822,6 +10855,62 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         assert_eq!(shell.config.frame_rate, "240");
+    }
+
+    #[test]
+    fn the_visual_tab_groups_the_look_and_star_density_is_a_dropdown_of_three() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.toggle_settings(&mut ui);
+        shell.settings_tab = 1;
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let heads: Vec<&str> = ui.access.iter().filter_map(|a| a.key.strip_prefix("heading:")).collect();
+        assert_eq!(heads[..3], ["Display", "Scene and bar", "Strands"]);
+        let key = |ui: &Ui, label: &str| ui.access.iter().find(|a| a.label == label && a.key.starts_with("toggle:")).map(|a| (a.key.clone(), a.value.clone().unwrap_or_default())).unwrap_or_else(|| panic!("{label} is not on screen"));
+        let (blink, density) = (key(&ui, "Blinking stars"), key(&ui, "Star density"));
+        assert_eq!((blink.1.as_str(), density.1.as_str(), shell.config.stars()), ("on", "Medium", 3000));
+        assert!(matches!(click(&mut ui, &mut shell, &blink.0), Some(Action::Tray(TrayEvent::BlinkingStars))));
+        click(&mut ui, &mut shell, &density.0);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert_eq!((shell.config.star_density.as_str(), shell.config.stars()), ("high", 6000));
+    }
+
+    #[test]
+    fn the_coordinator_hotkey_starts_one_in_the_bars_or_the_open_chats_project() {
+        let mut ui = Ui::new();
+        let project = |name: &str| crate::config::Project { name: name.into(), folder: format!("/work/{name}").into(), folders: vec![format!("/work/{name}-docs").into()], ..Default::default() };
+        let mut shell = Shell::new(&mut ui, Config { projects: vec![project("api"), project("web")], ..Config::default() });
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work/web-docs".into(), model: "m".into(), mode: "auto".into() });
+        let press = |shell: &mut Shell, ui: &mut Ui| match frame_with(ui, shell, vec![Key::Shortcut("Alt+L".into())], &store, true) {
+            Some(Action::Coordinate(f)) => Some(f),
+            _ => None,
+        };
+        assert!(press(&mut shell, &mut ui).is_none() && !shell.notice_ok && shell.notice.as_deref().is_some_and(|n| n.contains("project")), "no project folder is picked");
+        shell.config.folder = Some("/work/api".into());
+        assert_eq!(press(&mut shell, &mut ui), Some("/work/api".into()));
+        shell.open_aimed(&mut ui, "a".into());
+        assert_eq!(press(&mut shell, &mut ui), Some("/work/web".into()), "the open chat's project wins over the bar's folder");
+    }
+
+    #[test]
+    fn hovering_a_cut_off_chat_title_shows_all_of_it() {
+        let hint = |title: &str| {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config::default());
+            let mut store = Store::default();
+            store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: "auto".into() });
+            store.apply("a", AgentEvent::Title(title.into()));
+            shell.open_aimed(&mut ui, "a".into());
+            (0..60).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+            let h = shell.top().handle;
+            ui.input.cursor = Some(Vec2::new(h.x + 40.0, h.y + h.h * 0.5));
+            (0..120).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+            ui.hint_from.is_some()
+        };
+        assert!(hint(&"A long title that does not fit ".repeat(8)));
+        assert!(!hint("Short"));
     }
 
     #[test]
@@ -10910,7 +10999,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:14:Usage history");
+        click(&mut ui, &mut shell, "menu:15:Usage history");
         assert!(shell.top().history && shell.prompt_open());
         settle(&mut ui, &mut shell);
         let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();
@@ -11026,7 +11115,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:1:Permission rules");
+        click(&mut ui, &mut shell, "menu:2:Permission rules");
         settle(&mut ui, &mut shell);
         assert!(shell.top().rules && on(&ui, "rules-note") && on(&ui, "rules-group:deny") && on(&ui, "rules-group:allow") && on(&ui, "rules-add-add"));
         let typed = |ui: &mut Ui, shell: &mut Shell, text: &str| {

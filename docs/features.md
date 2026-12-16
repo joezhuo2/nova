@@ -10,7 +10,7 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 - **Strands**: each agent is one strand leaving the nucleus. Colour shows the
   model (Fable gold, Opus orange, Sonnet pale blue, Haiku ice white, grey if
   unknown), and length shows how much of the context window is used. Settings >
-  General has a colour row for each model in the model list.
+  Visual has a colour row for each model in the model list.
 - **Activity**: a bright pulse runs along the strand on each tool call.
 - **Tip label**: a short title and a status: `working`, `waiting`,
   `needs permission`, `done` or `error`. The tip glows amber when the agent
@@ -21,11 +21,13 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   steps, edits and context, and Kiro's usage ring refreshes when it ends.
   Strands from the same project folder cluster together under a faint label.
 - **Lifetime**: a finished strand dims and fades away after about 10 minutes.
-  Settings > General sets the time, or never, and can limit how many strands
+  Settings > Visual sets the time, or never, and can limit how many strands
   the scene shows. The time counts from the session's last message, so an old
   session does not come back when Claude Code rewrites its transcript file.
 - **Nucleus**: pulses with total activity, shifts toward red as the 5h limit
   fills, and flares when you launch an agent.
+- **Stars**: one blinks now and then. Settings > Visual turns that off and sets
+  how many stars there are.
 - **Cursor**: stars lens around it, and strands bend away from it.
 
 ## Launch agents
@@ -50,11 +52,11 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   output, and `#` adds a line to the folder's `CLAUDE.md`. `Ctrl+R` searches
   earlier prompts.
 - Settings > New agents sets how agents start: a git worktree per session,
-  fast mode, the 1M context window on Sonnet, Thinking lines, Claude in Chrome,
+  the 1M context window on Sonnet, Thinking lines, Claude in Chrome,
   pull request automation defaults and the merge method, next prompt suggestions, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.
-- The bolt button on the bar, left of the gear, turns fast mode and persistent
+- The bolt button on the bar, left of the `☰` menu, turns fast mode and persistent
   mode on for new agents. Persistent mode lets a Codex chat keep working on one
   task for up to 24 hours, on models whose Codex catalog offers it.
 - **Import previous sessions**, in the bar's `☰` menu, lists older Claude, Codex
@@ -291,8 +293,8 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   time Nova starts. An unsent draft comes back when
   the chat reopens, also after Nova restarts.
 - Rest the cursor on the status icon, the pin or the chevron of a chat for a
-  tooltip.
-- A collapsed chat shows one line for the current step. Settings > General
+  tooltip, and on a title or a table cell that is cut off to read all of it.
+- A collapsed chat shows one line for the current step. Settings > Visual
   picks what it shows: the task in progress, the latest tool, file, words or
   error, or nothing.
 - Drop files on the window, or paste copied files or a screenshot with
@@ -437,9 +439,9 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 
 ## Settings
 
-- The gear on the bottom bar, or `Ctrl+,`, opens Settings. Its search field
+- **Settings** in the bar's `☰` menu, or `Ctrl+,`, opens Settings. Its search field
   (`Ctrl+F`) filters the rows of every tab.
-- **General**:
+- **Visual**:
   - **Reduce motion** holds the strands still and drops the decorative
     animation. It follows the Windows animation setting until you change it.
   - **Frame rate** caps how often Nova draws: 15, 30, 60, 120 or 240 fps, or
@@ -448,12 +450,18 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
     close. A cap above your display's refresh rate draws at the display rate.
     Motion moves at the same speed at every choice. Configs that turned the old
     **Adaptive frame rate** switch off now read as 240 fps.
+  - **Hover tooltips** shows the card when you point at a strand (`Alt+H`).
+  - **Empty scene hint** and **Cursor trail**.
+  - **Blinking stars** lets a star in the background blink now and then (on by
+    default; Reduce motion stops it). **Star density** is Low, Medium or High.
+  - The fade time of finished strands, the most strands in the scene, the
+    current step line, and a strand colour for each model.
+- **General**:
   - **Notifications** shows a toast and flashes the taskbar when an agent
     needs permission or finishes. **Alert sound** plays the Windows sound
     with each toast.
-  - **Hover tooltips** shows the card when you point at a strand (`Alt+H`).
-  - **Empty scene hint**, **Cursor trail**, **Auto update** and **Launch at
-    login**, which starts Nova in the tray when you sign in to Windows.
+  - **Auto update** and **Launch at login**, which starts Nova in the tray when
+    you sign in to Windows.
   - **Vim keys in the message box**: `Esc` leaves insert mode, and normal
     mode has `h j k l w b e 0 ^ $ gg G`, `i a I A o O`, `x`, `dd`, `dw`, `D`,
     `cc`, `cw`, `C`, and `u` and `Ctrl+R` to undo and redo. A second `Esc`
@@ -466,8 +474,6 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
     When the quiet time ends they arrive as one notification that lists them;
     a single held one arrives as itself, buttons included. One for a chat you
     opened or a request you answered in the meantime is dropped.
-  - The fade time of finished strands, the most strands in the scene, the
-    current step line, and a strand colour for each model.
 - **Hotkeys**: click a row and press new keys to rebind it. The `[hotkeys]`
   table in `config.toml` can set them too.
 - The bar's `☰` menu opens **Claude Code settings**, which edits
@@ -658,7 +664,7 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   back as you last set them, or 22:00 to 07:00 the first time. **Up to
   date** checks GitHub for a new release. **Update found** downloads the
   installer, closes Nova and installs it. A download button also shows beside
-  the gear when an update is found, and the More menu's **Check for updates**
+  the `☰` menu when an update is found, and the More menu's **Check for updates**
   row does the same as the tray item.
 - Nova follows the Windows text size and contrast theme settings.
 
@@ -671,8 +677,8 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 folder as a project** picks an existing folder; **New project** takes a name and
 creates `Documents\Nova\<name>`, and its **Folder** button picks another parent
 folder, which Nova remembers. Opening a project sets the bar's folder and its
-defaults. Projects live in `config.toml`; **Remove** only forgets one (with Undo)
-and never touches its folder.
+defaults. Projects live in `config.toml`; **Remove** asks first, only
+forgets the project (with Undo) and never touches its folder.
 
 | Tab | What it holds |
 |---|---|
@@ -684,7 +690,8 @@ and never touches its folder.
 
 ### Coordinator and threads
 
-**Start** on the Threads tab opens a coordinator: a Claude chat that splits what
+**Start** on the Threads tab, or `Alt+L` with the project's folder on the bar or
+one of its chats open, opens a coordinator: a Claude chat that splits what
 you ask into threads, each a normal chat of its own. Tell it the goal and it
 starts the threads, reviews what they report and posts an update when one
 finishes, fails or needs you. Ask it in the chat for more or fewer updates.
@@ -706,7 +713,7 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   tab does not ask for this.
 - Nova remembers the coordinator and its threads after you quit. Send the
   coordinator a message to carry on; it can reopen its threads itself.
-- **New** starts a fresh coordinator that takes over the threads. The old chat
+- **New**, or `Alt+L` again, starts a fresh coordinator that takes over the threads. The old chat
   stays in the session list.
 
 ### Pause

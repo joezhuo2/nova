@@ -67,7 +67,11 @@ fn vs_star(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     clip = vec4<f32>(clip.xy + px_to_ndc(lens + c * size) * clip.w, clip.zw);
     o.pos = clip;
     o.uv = c;
-    o.b = s.w;
+    let seed = fract(sin(f32(ii) * 12.9898) * 43758.547);
+    let period = 9.0 + 14.0 * seed;
+    let t = fract(g.viewport.w / period + fract(seed * 97.0)) * period;
+    let blink = smoothstep(0.0, 0.35, t) * (1.0 - smoothstep(0.45, 1.0, t));
+    o.b = s.w * (1.0 - 0.95 * blink * g.cam_up.w);
     return o;
 }
 

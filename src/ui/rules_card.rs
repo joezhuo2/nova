@@ -4,7 +4,7 @@ use crate::ui::BUBBLE;
 
 const NEW: usize = usize::MAX;
 const GROUPS: [&str; 3] = ["Deny", "Ask", "Allow"];
-const ADD: &str = "\u{E710}";
+pub(super) const ADD: &str = "\u{E710}";
 const ASK: &str = "\u{E897}";
 const SAVE: &str = "\u{E74E}";
 const DELETE: &str = "\u{E74D}";

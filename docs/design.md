@@ -35,17 +35,17 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 
 ## Scene
 
-- **Stars**: a few thousand points, about one pixel, varied brightness. They shift radially away from the cursor (gravitational lens), strongest within about 120 px.
+- **Stars**: a few thousand points, about one pixel, varied brightness. They shift radially away from the cursor (gravitational lens), strongest within about 120 px. Each dims and comes back for under a second every 9 to 23 s, at its own time. Settings > Visual turns the blink off and picks one of three densities.
 - **Nucleus**: white-hot centre fading to orange `#FF7A1A`, with bloom. Breathing rate follows the number of working agents. Hue moves toward red as the 5h usage rises. A short flare plays when a strand is released.
 - **Strand**: a bundle of about seven fine filaments following one curve, additive blending, so it reads like the reference. It drifts slowly on its own.
-- **Colours**: Fable gold `#FFD36B`, Opus orange `#FF8A3C`, Sonnet pale blue `#9CC4FF`, Haiku ice white `#EAF4FF`, unknown model grey `#8A8F98`. These are the defaults: Settings > General has a colour row for each model that is on. The model name is also in the hover card, so colour is never the only cue.
+- **Colours**: Fable gold `#FFD36B`, Opus orange `#FF8A3C`, Sonnet pale blue `#9CC4FF`, Haiku ice white `#EAF4FF`, unknown model grey `#8A8F98`. These are the defaults: Settings > Visual has a colour row for each model that is on. The model name is also in the hover card, so colour is never the only cue.
 - **Length**: from a minimum to a maximum as context goes 0 to 100%.
 - **Pulse**: one bright packet runs nucleus to tip per tool call. A waiting agent is still.
 - **Tip label**: a status icon and a short title. The status word (`Working`, `Waiting`, `Needs permission`, `Done`, `Error`) joins it while the strand is hovered or selected. Where labels overlap, the agent that needs you most keeps its label, and the folder label counts the ones it hides (`+2`).
 - **Alert glow**: the tip blinks amber for a permission or input request, red for an error.
 - **Subagent**: forks from the parent at the parent's length at spawn time, thinner, in its own model colour.
 - **Folder clusters**: each folder owns a stable direction on the sphere; its strands leave within a cone around it, with a faint letter-spaced folder label.
-- **Fade**: when an agent ends its strand loses brightness over 10 minutes, then is removed. Interacting with it resets the fade. Settings > General sets the minutes (0 means never) and the most strands the scene shows.
+- **Fade**: when an agent ends its strand loses brightness over 10 minutes, then is removed. Interacting with it resets the fade. Settings > Visual sets the minutes (0 means never) and the most strands the scene shows.
 - **Motion**: every spring is critically damped (no overshoot). Scroll input sets a target; the shown value eases toward it. The same easing drives camera zoom and list scrolling. Interface tweens use three durations on one ease-out curve: 120 ms for hovers, presses and fades, 200 ms for menus, tabs and small moves, 320 ms for folds and panels. Reduce motion in Settings turns the tweens off.
 - **Type**: Inter for text, in medium for labels; Literata for titles, the closest open fonts to the Claude app's sans and serif; Cascadia Mono for code and file paths. Both bundled fonts ship with the app, and so do the icons: Nova Icons, a subset of Microsoft's Fluent UI System Icons (MIT) mapped onto the Segoe codepoints, which draws wherever the Segoe icon fonts are missing. Markdown prose reads at 1.5 leading, interface rows at 1.3.
 
@@ -53,7 +53,7 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 
 **Bottom glass bar** (blurred scene behind, thin highlight border):
 
-`[sessions] (rings) 62% | [folder] halo | Fable 5.2 | High | Auto | [gear] [more] [bell] 3`
+`[sessions] (rings) 62% | [folder] halo | Fable 5.2 | High | Auto | [more] [bell] 3`
 
 - Sessions: opens the session list, a card with every session, the ones that ask for a permission or failed on top.
 - Usage: one set of rings per provider that is on; Claude's are its 5h and 7d windows. A ring with no data yet is an empty track. Past 60% the higher percentage is written beside the rings; the other providers' rings carry a letter (C, O, K). Hovering a provider's rings shows its percentages and their time to reset; a click pins that card. Settings > Providers can turn the numbers and the letters off.
@@ -61,8 +61,8 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 - Model: click opens a list of the models that are on, with a tick on the current one.
 - Effort: click opens a list of the levels the CLI accepts.
 - Mode: Auto, Manual, Accept edits, Plan.
-- Gear opens Settings: General, New agents, Hotkeys, Accounts, Providers, with a search over all of them.
-- More: a menu in three groups (Claude Code's own settings, work in progress, Nova itself), with a count badge while tasks run.
+- More: a menu in three groups (Settings and Claude Code's own settings, work in progress, Nova itself), with a count badge while tasks run.
+- Settings, first in the More menu: General, Visual, New agents, Hotkeys, Accounts, Providers, with a search over all of them.
 - Needs you: a bell and a count of the agents that wait on a permission, a question or a plan. Hovering lists them; a click goes to the next one. It is hidden at zero.
 - The bar sets defaults for new agents. While a chat card is open it shows and changes that agent's values.
 

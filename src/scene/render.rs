@@ -70,7 +70,6 @@ pub struct Renderer {
     points: wgpu::Buffer,
     strands: wgpu::Buffer,
     capacity: usize,
-    star_count: u32,
     star_pipe: wgpu::RenderPipeline,
     nucleus_pipe: wgpu::RenderPipeline,
     strand_pipe: wgpu::RenderPipeline,
@@ -277,7 +276,6 @@ impl Renderer {
             points,
             strands,
             capacity: FIRST_STRANDS,
-            star_count: scene.stars.len() as u32,
             star_pipe,
             nucleus_pipe,
             strand_pipe,
@@ -430,7 +428,7 @@ impl Renderer {
         let globals = Globals {
             view_proj: vp.to_cols_array_2d(),
             cam_right: right.extend(crowd(scene.strands.iter().filter(|s| s.fork.is_none()).count())).to_array(),
-            cam_up: up.extend(0.0).to_array(),
+            cam_up: up.extend((scene.blink && !scene.reduced) as u8 as f32).to_array(),
             viewport: [size.x, size.y, scale, scene.time],
             cursor: [lens.0.x, lens.0.y, lens.1, pieces as f32],
             misc: [scene.breath, scene.flare, scene.usage, filaments(scene.strands.len()) as f32],
@@ -483,7 +481,7 @@ impl Renderer {
             if show {
                 p.set_pipeline(&self.star_pipe);
                 p.set_bind_group(0, &self.star_bg, &[]);
-                p.draw(0..6, 0..self.star_count);
+                p.draw(0..6, 0..scene.shown_stars.min(scene.stars.len()) as u32);
                 p.set_pipeline(&self.nucleus_pipe);
                 p.set_bind_group(0, &self.nucleus_bg, &[]);
                 p.draw(0..6, 0..1);

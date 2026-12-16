@@ -1250,9 +1250,9 @@ impl State {
                     _ = self.notify(toast::note("Update found", &format!("Nova v{version} is ready. Install it from the More menu.")));
                 }
             }
-            TrayEvent::FrameRate | TrayEvent::Quick => {}
+            TrayEvent::FrameRate | TrayEvent::StarDensity | TrayEvent::Quick => {}
             TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::QuietHours | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BlinkingStars | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::QuietHours | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
@@ -1265,6 +1265,7 @@ impl State {
                     TrayEvent::QuietHours => c.toggle_quiet(),
                     TrayEvent::EmptyHint => c.empty_hint ^= true,
                     TrayEvent::CursorTrail => c.cursor_trail ^= true,
+                    TrayEvent::BlinkingStars => c.blinking_stars ^= true,
                     TrayEvent::UsageNumbers => c.usage_numbers ^= true,
                     TrayEvent::UsageLetters => c.usage_letters ^= true,
                     TrayEvent::UsageAlerts => c.usage_alerts ^= true,
@@ -1554,7 +1555,9 @@ impl State {
     fn launch(&mut self, prompt: &str) {
         let skip = std::mem::take(&mut self.shell.unrouted);
         let rule = workflows::routed(&self.shell.config, workflows::Act::NewChat, prompt).filter(|_| !skip).cloned();
-        self.launch_ruled(self.shell.config.clone(), prompt, rule);
+        let Some(id) = self.launch_ruled(self.shell.config.clone(), prompt, rule) else { return };
+        self.scene.sync(&self.store);
+        self.shell.open_aimed_with(&mut self.ui, id, "");
     }
 
     fn launch_ruled(&mut self, c: Config, prompt: &str, rule: Option<workflows::Rule>) -> Option<String> {
@@ -3078,6 +3081,7 @@ impl State {
         }
         self.ime_at = caret;
         let built = Instant::now();
+        (self.scene.blink, self.scene.shown_stars) = (self.shell.config.blinking_stars, self.shell.config.stars());
         let waited = self.renderer.render(&self.scene, &mut self.ui, scale, (self.lens, self.lens_on), !self.shell.zoomed());
         self.ui.end();
         if !report {

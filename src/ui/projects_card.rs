@@ -21,6 +21,8 @@ const UNSET: &str = "Bar's choice";
 enum Do {
     Open(usize),
     Remove(usize),
+    Forget(usize),
+    Keep,
     New,
     Name,
     Parent,
@@ -38,6 +40,16 @@ enum Do {
     Resolve(String, bool),
     Folder,
     Unfolder(usize),
+}
+
+fn icon(act: &Do) -> Option<&'static str> {
+    match act {
+        Do::New | Do::Add | Do::Folder => Some(rules_card::ADD),
+        Do::Name | Do::Forget(_) => Some(CHECK),
+        Do::Parent => Some(FOLDER_ICON),
+        Do::Remove(_) | Do::Unfolder(_) | Do::Keep => Some(CROSS),
+        _ => None,
+    }
 }
 
 fn group(t: &Thread, chat: Option<(Status, bool)>, pr: Option<&Pr>, merging: bool) -> usize {
@@ -79,6 +91,21 @@ impl Shell {
         if let Some(p) = self.panels.last_mut().filter(|_| fresh) {
             p.grow.x = ui.px(160.0);
         }
+    }
+
+    pub(super) fn new_coordinator(&mut self, v: &View) -> Option<Action> {
+        let top = self.panels.last().filter(|p| self.open && !p.closing);
+        let chat = top.and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
+        let folder = match (top.filter(|p| p.projects).and_then(|p| p.folder.clone()), chat) {
+            (Some(f), _) => Some(f),
+            (None, Some(a)) => Some(self.config.project_of(&a.id).map_or(a.folder.clone(), |p| p.folder.clone())),
+            (None, None) => self.config.folder.clone(),
+        };
+        let project = folder.and_then(|f| self.config.projects.iter().find(|p| p.folder == f || p.folders.contains(&f)));
+        if project.is_none() {
+            (self.notice_ok, self.notice) = (false, Some("A coordinator works in a project: pick a project's folder on the bar, or add one in More > Projects".into()));
+        }
+        project.map(|p| Action::Coordinate(p.folder.clone()))
     }
 
     pub fn add_project(&mut self, folder: PathBuf) {
@@ -241,7 +268,13 @@ impl Shell {
             }
         } else {
             for (i, pr) in self.config.projects.iter().enumerate() {
-                let chips = vec![("Remove", Do::Remove(i), "Forgets the project in Nova; its folder and files stay")];
+                let asked = format!("project:{}", pr.folder.display());
+                if self.removing.as_ref().is_some_and(|(n, t)| *n == asked && ui.time - t < CONFIRM_SECS) {
+                    let chips = vec![("Remove", Do::Forget(i), "Forgets the project in Nova; its folder and files stay"), ("Keep", Do::Keep, "Leaves the project as it is")];
+                    rows.push(Row { chips, ..line(format!("project:{i}"), format!("Remove {}? Its folder and files stay", pr.name), RED) });
+                    continue;
+                }
+                let chips = vec![("Remove", Do::Remove(i), "Forgets the project in Nova after you confirm; its folder and files stay")];
                 let paused = if pr.paused { "Paused · " } else { "" };
                 rows.push(Row { side: format!("{paused}{}", pr.folder.display()), tip: "Opens the project: new chats start in its folder with its defaults".into(), click: Some(Do::Open(i)), chips, ..line(format!("project:{i}"), pr.name.clone(), TEXT) });
             }
@@ -291,10 +324,17 @@ impl Shell {
                 let label = Rect { x: at.x + inset, w: at.w - inset * 2.0, ..at };
                 let mut right = label.x + label.w;
                 for (k, (word, act, tip)) in r.chips.iter().enumerate().rev() {
-                    let c = word_chip(ui, word, right, at, list);
+                    let key = format!("{}-{}", r.key, word.to_lowercase().replace(' ', "-"));
+                    let c = match icon(act) {
+                        Some(icon) => icon_chip(ui, &key, icon, right, at, list),
+                        None => word_chip(ui, word, right, at, list),
+                    };
                     right = c.x - ui.px(6.0);
-                    ui.hint_row(c, shown, tip);
-                    ui.describe(format!("{}-{}", r.key, word.to_lowercase().replace(' ', "-")), Role::Button, format!("{word}: {}", r.text), c);
+                    match icon(act) {
+                        Some(_) => ui.hint(c.intersect(&list), &format!("{word}\n{tip}")),
+                        None => ui.hint_row(c, shown, tip),
+                    }
+                    ui.describe(key, Role::Button, format!("{word}: {}", r.text), c);
                     if ui.clicked(c) || (activate && lit && k == 0 && r.click.is_none()) {
                         did = Some(act.clone());
                     }
@@ -347,7 +387,10 @@ impl Shell {
                 let tab = if pr.coordinator.is_empty() { 0 } else { THREADS };
                 (p.folder, p.tab, p.tab_glide, p.row, p.scroll) = (Some(pr.folder), tab, Glide::new(tab as f32), None, Scroll::default());
             }
-            Some(Do::Remove(i)) => {
+            Some(Do::Remove(i)) => self.removing = Some((format!("project:{}", self.config.projects[i].folder.display()), ui.time)),
+            Some(Do::Keep) => self.removing = None,
+            Some(Do::Forget(i)) => {
+                self.removing = None;
                 let gone = self.config.projects.remove(i);
                 self.config.save();
                 self.removed(format!("Removed the project {}; its folder stays", gone.name), Undo::Project(i, gone));

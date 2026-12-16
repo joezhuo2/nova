@@ -8,7 +8,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 48] = [
+pub const HOTKEYS: [(&str, &str, &str); 49] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -41,6 +41,7 @@ pub const HOTKEYS: [(&str, &str, &str); 48] = [
     ("mode", "Next permission mode", "Alt+P"),
     ("folder", "Next recent folder", "Alt+F"),
     ("workflow", "Use the bar's model, not the workflow rule", "Alt+W"),
+    ("coordinate", "Start a new coordinator chat for the project", "Alt+L"),
     ("settings", "Settings", "Ctrl+,"),
     ("palette", "Command palette", "Ctrl+K"),
     ("sessions", "Session list", "Ctrl+B"),
@@ -85,6 +86,7 @@ pub fn plan_name(plan: &str) -> String {
 }
 
 pub const FRAME_RATES: [(&str, &str); 6] = [("15 fps", "15"), ("30 fps", "30"), ("60 fps", "60"), ("120 fps", "120"), ("240 fps", "240"), ("Adaptive", "adaptive")];
+pub const STAR_DENSITIES: [(&str, &str); 3] = [("Low", "low"), ("Medium", "medium"), ("High", "high")];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -110,6 +112,8 @@ pub struct Config {
     pub fade_minutes: u32,
     pub empty_hint: bool,
     pub cursor_trail: bool,
+    pub blinking_stars: bool,
+    pub star_density: String,
     pub keep_awake: bool,
     pub quiet_fullscreen: bool,
     pub quiet_hours: String,
@@ -223,6 +227,8 @@ impl Default for Config {
             fade_minutes: 10,
             empty_hint: true,
             cursor_trail: true,
+            blinking_stars: true,
+            star_density: "medium".into(),
             keep_awake: false,
             quiet_fullscreen: false,
             quiet_hours: String::new(),
@@ -319,6 +325,8 @@ fn parse(text: &str) -> Config {
     c.fade_minutes = t.get("fade_minutes").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(c.fade_minutes);
     c.max_strands = t.get("max_strands").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
     (c.empty_hint, c.cursor_trail) = (flag("empty_hint", true), flag("cursor_trail", true));
+    c.blinking_stars = flag("blinking_stars", true);
+    c.star_density = text_of("star_density").filter(|d| STAR_DENSITIES.iter().any(|x| x.1 == d)).unwrap_or(c.star_density);
     c.keep_awake = flag("keep_awake", false);
     c.quiet_fullscreen = flag("quiet_fullscreen", false);
     [c.quiet_hours, c.quiet_kept] = ["quiet_hours", "quiet_kept"].map(|k| text_of(k).filter(|h| crate::toast::hours(h).is_some()).unwrap_or_default());
@@ -435,6 +443,8 @@ pub fn render(c: &Config) -> String {
     t.insert("fade_minutes".into(), Value::Integer(c.fade_minutes.into()));
     t.insert("empty_hint".into(), Value::Boolean(c.empty_hint));
     t.insert("cursor_trail".into(), Value::Boolean(c.cursor_trail));
+    t.insert("blinking_stars".into(), Value::Boolean(c.blinking_stars));
+    t.insert("star_density".into(), Value::String(c.star_density.clone()));
     t.insert("keep_awake".into(), Value::Boolean(c.keep_awake));
     t.insert("quiet_fullscreen".into(), Value::Boolean(c.quiet_fullscreen));
     t.insert("quiet_hours".into(), Value::String(c.quiet_hours.clone()));
@@ -757,6 +767,14 @@ impl Config {
         }
     }
 
+    pub fn stars(&self) -> usize {
+        match self.star_density.as_str() {
+            "low" => 1500,
+            "high" => 6000,
+            _ => 3000,
+        }
+    }
+
     pub fn project_of(&self, id: &str) -> Option<&Project> {
         self.projects.iter().find(|p| p.has(id))
     }
@@ -1001,6 +1019,7 @@ bad line
         (c.frame_rate, c.alert_sound, c.tray_notice, c.hover_tips) = ("30".into(), false, true, false);
         (c.diff_split, c.fade_minutes, c.account, c.step_text) = (true, 0, Some("Work key".into()), "error".into());
         (c.empty_hint, c.max_strands, c.cursor_trail, c.chrome) = (false, 12, false, true);
+        (c.blinking_stars, c.star_density) = (false, "high".into());
         (c.keep_awake, c.quiet_fullscreen, c.quiet_hours, c.quiet_kept) = (true, true, "22:30-07:00".into(), "23:00-06:00".into());
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
         c.strand_colors.insert("opus".into(), 0x7FE3C4);

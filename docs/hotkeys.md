@@ -46,6 +46,7 @@ last, then the rows by group. Each row shows its hotkey at the right.
 | Teleport the open cloud session into a local chat | `Alt+T` |
 | Hand the open chat off to a fresh chat with its summary | `Alt+G` |
 | Use the bar's model, not the workflow rule, for the next chat | `Alt+W` |
+| Start a new coordinator chat for the open chat's or the bar's project | `Alt+L` |
 | Auto-fix CI, Auto-merge when green, Auto-send review comments on or off (the open chat, else new chats) | `Alt+Shift+F`, `Alt+Shift+M`, `Alt+Shift+C` |
 | Address review comments | `Alt+C` |
 | Review, Security review | `Alt+Shift+R`, `Alt+Shift+S` |
