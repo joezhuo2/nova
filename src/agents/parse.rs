@@ -494,7 +494,10 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                     _ => Vec::new(),
                 };
                 for (path, shell) in made {
-                    emit(own, AgentEvent::Made(crate::artifacts::Made { path, at: 0, shell }));
+                    emit(own, AgentEvent::Made(crate::artifacts::Made { path, shell, ..Default::default() }));
+                }
+                if let Some(title) = crate::artifacts::publishes(name, input) {
+                    emit(own, AgentEvent::Made(crate::artifacts::Made { call: text(&b["id"]), title, ..Default::default() }));
                 }
                 let todo = |t: &Value| Todo { id: text(&t["taskId"]), text: text(t.get("content").unwrap_or(&t["subject"])), active: text(&t["activeForm"]), status: t["status"].as_str().unwrap_or("pending").into() };
                 match name {
@@ -528,8 +531,14 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             emit(own, AgentEvent::Status(if m["stop_reason"] == "end_turn" { Status::Waiting } else { Status::Working }));
         }
         ("attachment", _) => from_afar(line).into_iter().for_each(|m| emit(own, AgentEvent::Text(m))),
+        ("derived-from", _) if line["sessions"].as_array().into_iter().flatten().any(|s| s["via"] == "subprocess") => emit(own, AgentEvent::Scripted(true)),
         ("user", _) => {
             let content = &line["message"]["content"];
+            if line["promptSource"] == "typed" {
+                emit(own, AgentEvent::Scripted(false));
+            } else if line["entrypoint"].as_str().is_some_and(|e| e.starts_with("sdk")) {
+                emit(own, AgentEvent::Scripted(true));
+            }
             if content.as_str().is_some_and(|c| c.starts_with("<local-command") || c.starts_with("<command-")) {
                 return out;
             }
@@ -566,6 +575,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 };
                 if let Some(url) = crate::preview::dev_url(&said).filter(|_| b["type"] == "tool_result") {
                     emit(own, AgentEvent::Served(url));
+                }
+                if let Some(url) = crate::artifacts::published(result["url"].as_str().unwrap_or(&said)).filter(|_| !to.is_empty() && b["is_error"] != true) {
+                    emit(own, AgentEvent::Linked { call: to.into(), url, title: text(&result["title"]) });
                 }
                 if let Some(note) = b["content"].as_str().filter(|_| b["is_error"] == true).and_then(blocked) {
                     emit(own, AgentEvent::Text(Message { user: false, text: note, thinking: false, id: None, ..Default::default() }));
@@ -826,6 +838,30 @@ mod tests {
         });
         let seen: Vec<_> = cards.iter().map(|c| (c.name.as_str(), c.kind, c.size, c.at - base)).collect();
         assert_eq!(seen, [("deck.pptx", "pptx", Some(900), 10), ("report.html", "html", None, 12)]);
+    }
+
+    #[test]
+    fn pages_published_to_claude_become_cards_that_open_them() {
+        let mut store = session();
+        let call = |id: &str, name: &str, input: Value| json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}});
+        let result = |id: &str, said: &str, failed: bool| json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": failed, "content": said}]}});
+        let cards = |store: &super::super::Store| crate::artifacts::cards(store.get("s").unwrap(), |_| None).into_iter().map(|c| (c.name, c.path.to_string_lossy().into_owned(), c.kind)).collect::<Vec<_>>();
+        let online = |name: &str, url: &str| (name.to_string(), url.to_string(), crate::artifacts::ONLINE);
+        store.apply_line("s", &call("t1", "Artifact", json!({"file_path": "C:/w/q3-report.html"})));
+        store.apply_line("s", &call("t2", "Artifact", json!({"action": "list"})));
+        assert!(cards(&store).is_empty(), "no card before the page has a link");
+        store.apply_line("s", &result("t2", "- (mine) Old https://claude.ai/artifact/old1", false));
+        store.apply_line("s", &result("t1", "Published at https://claude.ai/artifact/AbC-12_x. It is private.", false));
+        assert_eq!(cards(&store), [online("q3-report", "https://claude.ai/artifact/AbC-12_x")]);
+        store.apply_line("s", &call("t3", "Artifact", json!({"file_path": "C:/w/b.html"})));
+        store.apply_line("s", &result("t3", "Claude wants to publish, see https://claude.ai/artifact/no", true));
+        assert_eq!(cards(&store).len(), 1, "a refused publish makes no card");
+        store.apply_line("s", &call("t4", "mcp__claude_ai_Claude_Docs__create", json!({"object": "file", "payload": {"title": "Trip plan"}})));
+        store.apply_line("s", &result("t4", "{\"link\":\"https://claude.ai/code/artifact/trip-9f\"}", false));
+        store.apply_line("s", &call("t5", "mcp__claude_ai_Claude_Docs__batch", json!({"payload": "x"})));
+        store.apply_line("s", &result("t5", "ok https://claude.ai/code/artifact/trip-9f", false));
+        assert_eq!(cards(&store), [online("q3-report", "https://claude.ai/artifact/AbC-12_x"), online("Trip plan", "https://claude.ai/code/artifact/trip-9f")], "an edit keeps the one card and its title");
+        assert_eq!(crate::artifacts::published("https://evil.com/claude.ai/artifact/x https://claude.ai/settings"), None);
     }
 
     const SCRIPT: &str = "export const meta = {\n  description: 'rename the files, then check',\n  name: 'tidy-up',\n  phases: [{ title: 'Rename' }, { title: \"Check\", detail: 'x' }, { title: `Ship` }],\n}\nconst phases = [{ title: 'not a phase' }]";

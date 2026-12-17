@@ -32,6 +32,7 @@ enum Do {
     Pin,
     Unpin(usize),
     File(PathBuf),
+    Shut,
     Pick(usize),
     Session(String),
     Load(String),
@@ -74,6 +75,7 @@ struct Row {
     chips: Vec<(&'static str, Do, &'static str)>,
     choice: Option<String>,
     field: bool,
+    on: bool,
 }
 
 fn line(key: impl Into<String>, text: impl Into<String>, tone: [u8; 4]) -> Row {
@@ -180,6 +182,21 @@ impl Shell {
         }
     }
 
+    fn project_file(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) -> Option<bool> {
+        let f = p.file.as_mut()?;
+        let home = std::env::home_dir().unwrap_or_default();
+        let title = f.path.strip_prefix(&home).map_or(f.path.display().to_string(), |r| format!("~{}{}", std::path::MAIN_SEPARATOR, r.display()));
+        match f.draw(ui, area, &title, focused, self.config.key("save"), self.config.vim, self.repos.demo.is_some()) {
+            Some(editor::Event::Close) => return Some(true),
+            Some(editor::Event::Notice(ok, said)) => {
+                let path = f.path.clone();
+                self.nova_saved(&path, ok, said);
+            }
+            None => {}
+        }
+        Some(false)
+    }
+
     pub(super) fn projects_card(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, area: Rect, focused: bool) -> Option<Action> {
         let (size, small, row, tab_h) = (ui.px(13.0), ui.px(12.0), ui.px(32.0), ui.px(34.0));
         let demo = self.repos.demo.is_some();
@@ -188,12 +205,16 @@ impl Shell {
             self.memory_show(ui, p, None);
         }
         let (mut did, mut view, mut rows) = (None, area, Vec::new());
-        let reading = p.tab == 2 && (p.file.as_ref().is_some_and(|f| f.focus && !f.locked) || p.adding.is_some());
+        let reading = matches!(p.tab, 1 | 2) && (p.file.as_ref().is_some_and(|f| f.focus && !f.locked) || p.adding.is_some());
+        let mut viewing = false;
         if let Some(i) = open {
             let pr = self.config.projects[i].clone();
             let free = focused && p.adding.is_none() && p.menu.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
             let step = free.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.tab, s, TABS.len()));
             if let Some(t) = pills(ui, &TABS, p.tab, p.tab_pos, area, "project-tab", &TIPS.map(String::from)).or(step) {
+                if p.tab == 1 && p.file.as_ref().is_some_and(|f| pr.pinned.contains(&f.path)) {
+                    self.memory_show(ui, p, None);
+                }
                 (p.tab, p.row, p.scroll, p.menu, p.adding) = (t, None, Scroll::default(), None, None);
             }
             let back = word_chip(ui, "All projects", area.x + area.w, Rect { y: area.y - ui.px(5.0), h: ui.px(36.0), ..area }, area);
@@ -210,19 +231,9 @@ impl Shell {
                     if p.file.as_ref().map(|f| &f.path) != path.as_ref() && path.as_ref().is_some_and(|f| f.is_file()) {
                         self.memory_show(ui, p, path.clone().map(|f| (f, false)));
                     }
-                    match &mut p.file {
-                        Some(f) => {
-                            let home = std::env::home_dir().unwrap_or_default();
-                            let title = f.path.strip_prefix(&home).map_or(f.path.display().to_string(), |r| format!("~{}{}", std::path::MAIN_SEPARATOR, r.display()));
-                            match f.draw(ui, view, &title, focused, self.config.key("save"), self.config.vim, demo) {
-                                Some(editor::Event::Close) => did = Some(Do::Back),
-                                Some(editor::Event::Notice(ok, said)) => {
-                                    let path = f.path.clone();
-                                    self.nova_saved(&path, ok, said);
-                                }
-                                None => {}
-                            }
-                        }
+                    match self.project_file(ui, p, view, focused) {
+                        Some(true) => did = Some(Do::Back),
+                        Some(false) => {}
                         None => {
                             let chips = path.into_iter().map(|f| ("Create", Do::Create(f), "Makes an empty CLAUDE.md in the project's folder")).collect();
                             rows.push(Row { chips, ..line("project-instructions", "No CLAUDE.md yet: Claude reads it at the start of every chat in this folder", DIM) });
@@ -230,11 +241,21 @@ impl Shell {
                     }
                 }
                 1 => {
+                    viewing = p.file.as_ref().is_some_and(|f| pr.pinned.contains(&f.path));
+                    if viewing {
+                        let list_w = if view.w < ui.px(560.0) { 0.0 } else { (view.w * 0.36).clamp(ui.px(220.0), ui.px(300.0)) };
+                        let gap = if list_w > 0.0 { ui.px(6.0) } else { 0.0 };
+                        if self.project_file(ui, p, Rect { x: view.x + list_w + gap, w: view.w - list_w - gap, ..view }, focused) == Some(true) {
+                            did = Some(Do::Shut);
+                        }
+                        view.w = list_w;
+                    }
                     for (k, f) in pr.pinned.iter().enumerate() {
                         let name = f.file_name().map_or(f.display().to_string(), |n| n.to_string_lossy().into_owned());
                         let dir = f.parent().map(|d| d.strip_prefix(&pr.folder).unwrap_or(d).display().to_string()).unwrap_or_default();
                         let chips = vec![("Unpin", Do::Unpin(k), "Stops sending it with new chats; the file stays")];
-                        rows.push(Row { side: dir, tip: format!("Open {}", f.display()), click: Some(Do::File(f.clone())), chips, ..line(format!("project-pin:{k}"), name, TEXT) });
+                        let on = viewing && p.file.as_ref().is_some_and(|v| v.path == *f);
+                        rows.push(Row { side: if viewing { String::new() } else { dir }, tip: format!("Read or edit {}", f.display()), click: Some(Do::File(f.clone())), chips, on, ..line(format!("project-pin:{k}"), name, TEXT) });
                     }
                     if pr.pinned.is_empty() {
                         rows.push(line("project-pins-none", "No pinned files yet", DIM));
@@ -288,11 +309,11 @@ impl Shell {
             rows.push(Row { chips: vec![("Add", Do::Add, "Pick a folder you already have")], ..line("project-add", "Add a folder as a project", TEXT) });
         }
         let mut anchor_of = None;
-        if !rows.is_empty() {
+        if !rows.is_empty() && view.w > 0.0 {
             ui.fill(view, ui.px(8.0), BUBBLE);
             let pad = ui.px(8.0);
             let list = Rect::new(view.x + pad, view.y + pad, view.w - pad * 2.0, (view.h - pad * 2.0).max(0.0));
-            let keyed = focused && p.adding.is_none() && p.menu.is_none();
+            let keyed = focused && p.adding.is_none() && p.menu.is_none() && !reading;
             let usable: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].click.is_some() || !rows[i].chips.is_empty()).collect();
             let step_by = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
             if step_by != 0 && !usable.is_empty() {
@@ -317,8 +338,8 @@ impl Shell {
                     continue;
                 }
                 let (live, lit) = (r.click.is_some() || !r.chips.is_empty(), focused && p.row == Some(i));
-                if live && (ui.hovered(shown) || lit) {
-                    ui.fill(shown, ui.px(7.0), HOVER);
+                if r.on || (live && (ui.hovered(shown) || lit)) {
+                    ui.fill(shown, ui.px(7.0), if r.on { FROST } else { HOVER });
                 }
                 let inset = ui.px(8.0);
                 let label = Rect { x: at.x + inset, w: at.w - inset * 2.0, ..at };
@@ -374,7 +395,7 @@ impl Shell {
             ui.scroll_cue(p.scroll.pos, p.scroll.content, list);
         }
         if open.is_some() && focused && !reading && p.adding.is_none() && p.menu.is_none() && ui.key(NamedKey::Escape) {
-            did = Some(Do::Back);
+            did = Some(if viewing { Do::Shut } else { Do::Back });
         }
         let mut action = None;
         let say = |s: &mut Shell, ok: bool, said: String| (s.notice_ok, s.notice) = (ok, Some(said));
@@ -417,16 +438,16 @@ impl Shell {
             Some(Do::Pin) => action = p.folder.clone().map(Action::PinFile),
             Some(Do::Unpin(k)) => {
                 if let Some(i) = open {
-                    self.config.projects[i].pinned.remove(k);
+                    let gone = self.config.projects[i].pinned.remove(k);
+                    if p.file.as_ref().is_some_and(|f| f.path == gone) {
+                        self.memory_show(ui, p, None);
+                    }
                     self.config.save();
                 }
             }
             Some(Do::File(_)) if demo => say(self, true, "The demo opens nothing".into()),
-            Some(Do::File(path)) => {
-                if let editor::Event::Notice(ok, said) = editor::open_at(&path.display().to_string()) {
-                    say(self, ok, said);
-                }
-            }
+            Some(Do::File(path)) => self.memory_show(ui, p, Some((path, false))),
+            Some(Do::Shut) => self.memory_show(ui, p, None),
             Some(Do::Pick(c)) => match (&mut p.menu, anchor_of) {
                 (Some(m), _) if m.0 == c => m.2.closing = !m.2.closing,
                 (_, Some(a)) => {

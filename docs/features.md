@@ -56,7 +56,8 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 - Settings > New agents sets how agents start: a git worktree per session,
   the 1M context window on Sonnet, compacting a Claude chat near 400K tokens
   (40% of a 1M context), Thinking lines, Claude in Chrome,
-  pull request automation defaults and the merge method, next prompt suggestions, extra folders
+  pull request automation defaults and the merge method, next prompt suggestions,
+  Claude Artifacts, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.
 - The mode button on the bar starts new agents in fast, persistent, eco or
@@ -236,7 +237,8 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   page of their text, tables and slides (no scripts run, the first 2,000 rows
   of a sheet). **Open** starts the app Windows uses for that file and **Show
   in folder** selects it in Explorer. A web page in the Files list has a
-  Source / Rendered choice.
+  Source / Rendered choice. A page or Claude Doc a chat publishes to claude.ai
+  gets a card too, and **Open** shows it in your browser, where you are signed in.
 - A chat's ⋯ menu has git (branch, pull request and CI status; commit, new
   branch, open a PR; send failing CI to the agent), the terminal, Claude
   settings and transcript export to Markdown in Downloads.
@@ -281,8 +283,9 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   site (saved as `ClaudeInChromeDomain(site)` in the folder's
   `.claude/settings.local.json`) and Deny. Desktop control (computer use) is
   not offered: the Claude Code CLI has it on macOS only.
-- The small ring by a chat's "% ctx" fills with the context used, out of 400K
-  when the chat compacts early. Click it for
+- The small ring by a chat's "% ctx" fills with the context used, out of the
+  size at which Claude Code compacts that chat, such as 400K of a 1M window. Nova
+  asks Claude Code for it at the start and end of every turn. Click it for
   a popup with each part's tokens and what is left. The parts show for running
   Claude chats; ended chats, subagents and other providers show only the total.
 - Messages sent from the Claude app through Remote control show in the chat
@@ -495,6 +498,10 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   - **Notifications** shows a toast and flashes the taskbar when an agent
     needs permission or finishes. **Alert sound** plays the Windows sound
     with each toast.
+  - **Notifications from subagents** covers a subagent that needs permission.
+    **Notifications from agents you did not start** covers `claude -p` and SDK
+    runs started by scripts, tests or other agents, and chats that another chat
+    started. Both are on by default; a chat you start yourself always notifies.
   - **Auto update** and **Launch at login**, which starts Nova in the tray when
     you sign in to Windows.
   - **Vim keys in the message box**: `Esc` leaves insert mode, and normal
@@ -726,7 +733,7 @@ forgets the project (with Undo) and never touches its folder.
 | Tab | What it holds |
 |---|---|
 | Instructions | The folder's `CLAUDE.md`, read at the start of every chat there |
-| Pinned files | Files sent as `@path` mentions with the first message of every new chat in the folder |
+| Pinned files | Files sent as `@path` mentions with the first message of every new chat in the folder. Click one to preview, edit and save it there |
 | Memory | Every memory file Claude loads there, to edit, create and delete |
 | Settings | Default model, effort and permission mode, and the project's other folders |
 | Threads | The coordinator, the threads it started, and other chats in the folder |

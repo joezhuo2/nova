@@ -1,6 +1,6 @@
 use super::{AMBER, DIM, Font, HOVER, LINE, Rect, TEXT, Ui};
 use crate::agents::Agent;
-use crate::artifacts::Card;
+use crate::artifacts::{Card, ONLINE};
 use accesskit::Role;
 
 const LOG: &str = "\u{E8A5}";
@@ -10,6 +10,7 @@ const CODE: &str = "\u{E943}";
 const VIEW: &str = "\u{E890}";
 const OPEN: &str = "\u{E8A7}";
 const EXPLORE: &str = "\u{E838}";
+const GLOBE: &str = "\u{E774}";
 
 impl Ui {
     pub(super) fn cards(&mut self, a: &Agent) -> Vec<Card> {
@@ -35,6 +36,7 @@ fn glyph(kind: &str) -> &'static str {
         "xlsx" => CHART,
         "pptx" => PICTURE,
         "html" | "htm" => CODE,
+        ONLINE => GLOBE,
         _ => LOG,
     }
 }
@@ -45,13 +47,16 @@ pub(super) fn card(ui: &mut Ui, c: &Card, r: Rect, clip: Rect, key: &str) {
     if shown.h < 1.0 {
         return;
     }
+    let online = c.kind == ONLINE;
     ui.fill(shown, ui.px(8.0), HOVER);
     let icon = Rect::new(r.x + pad, r.y, ui.px(22.0), r.h);
     let w = ui.measure(glyph(c.kind), ui.px(18.0), Font::Icon);
     let line = (size * LINE).round();
-    ui.text_in(glyph(c.kind), Rect { x: (icon.x + (icon.w - w) * 0.5).round(), y: r.y + ((r.h - line) * 0.5).round(), h: line, ..icon }, ui.px(18.0), if c.size.is_some() { TEXT } else { DIM }, Font::Icon, Some(shown));
+    ui.text_in(glyph(c.kind), Rect { x: (icon.x + (icon.w - w) * 0.5).round(), y: r.y + ((r.h - line) * 0.5).round(), h: line, ..icon }, ui.px(18.0), if online || c.size.is_some() { TEXT } else { DIM }, Font::Icon, Some(shown));
     let all = [(VIEW, format!("Preview {} in the chat", c.name), 0), (OPEN, format!("Open {} in its app", c.name), 1), (EXPLORE, format!("Show {} in its folder", c.name), 2)];
+    let web = [(OPEN, format!("Open {} in your browser", c.name), 3)];
     let buttons = match (c.size.is_some(), cfg!(windows)) {
+        _ if online => &web[..],
         (false, _) => &all[..0],
         (true, true) => &all[..],
         (true, false) => &all[1..],
@@ -65,6 +70,7 @@ pub(super) fn card(ui: &mut Ui, c: &Card, r: Rect, clip: Rect, key: &str) {
     ui.text_in(&name, Rect::new(text_x, top, text_w, line), size, TEXT, Font::Text, Some(shown));
     let (about, tone) = match c.size {
         Some(s) => (format!("{} · {}", c.kind.to_uppercase(), crate::artifacts::size(s)), DIM),
+        None if online => ("Page on claude.ai".into(), DIM),
         None => ("Missing: the file is no longer there".into(), AMBER),
     };
     ui.text_in(&about, Rect::new(text_x, top + line, text_w, (small * LINE).round()), small, tone, Font::Text, Some(shown));
@@ -78,6 +84,7 @@ pub(super) fn card(ui: &mut Ui, c: &Card, r: Rect, clip: Rect, key: &str) {
             match what {
                 0 => ui.preview = Some((c.path.clone(), 0)),
                 1 => _ = crate::platform::open(&c.path),
+                3 => crate::platform::browse(&c.path.to_string_lossy()),
                 _ => _ = crate::platform::reveal(&c.path),
             }
         }

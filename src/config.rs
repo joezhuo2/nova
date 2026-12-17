@@ -100,6 +100,8 @@ pub struct Config {
     pub recent: Vec<PathBuf>,
     pub alert_permission: bool,
     pub alert_finished: bool,
+    pub alert_subagents: bool,
+    pub alert_scripted: bool,
     pub reduced_motion: Option<bool>,
     pub frame_rate: String,
     pub alert_sound: bool,
@@ -164,6 +166,7 @@ pub struct Config {
     pub calls: bool,
     pub shared_memory: bool,
     pub unified_instructions: bool,
+    pub artifacts: bool,
     pub share: bool,
     pub continue_on_reset: bool,
     pub starred: Vec<String>,
@@ -221,6 +224,8 @@ impl Default for Config {
             recent: Vec::new(),
             alert_permission: true,
             alert_finished: true,
+            alert_subagents: true,
+            alert_scripted: true,
             reduced_motion: None,
             frame_rate: "adaptive".into(),
             alert_sound: true,
@@ -285,6 +290,7 @@ impl Default for Config {
             calls: false,
             shared_memory: false,
             unified_instructions: false,
+            artifacts: false,
             share: false,
             continue_on_reset: false,
             starred: Vec::new(),
@@ -346,6 +352,7 @@ fn parse(text: &str) -> Config {
     c.star_density = text_of("star_density").filter(|d| STAR_DENSITIES.iter().any(|x| x.1 == d)).unwrap_or(c.star_density);
     c.keep_awake = flag("keep_awake", false);
     c.quiet_fullscreen = flag("quiet_fullscreen", false);
+    (c.alert_subagents, c.alert_scripted) = (flag("alert_subagents", true), flag("alert_scripted", true));
     [c.quiet_hours, c.quiet_kept] = ["quiet_hours", "quiet_kept"].map(|k| text_of(k).filter(|h| crate::toast::hours(h).is_some()).unwrap_or_default());
     c.window = numbers.and_then(|n| n.try_into().ok());
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
@@ -386,6 +393,7 @@ fn parse(text: &str) -> Config {
     c.compact_early = flag("compact_early", false);
     c.shared_memory = flag("shared_memory", false);
     c.unified_instructions = flag("unified_instructions", false);
+    c.artifacts = flag("artifacts", false);
     c.share = flag("share_with_clis", false);
     c.continue_on_reset = flag("continue_on_reset", false);
     let schedule = |s: &Value| {
@@ -452,6 +460,8 @@ pub fn render(c: &Config) -> String {
     t.insert("recent".into(), Value::Array(c.recent.iter().map(path).collect()));
     t.insert("alert_permission".into(), Value::Boolean(c.alert_permission));
     t.insert("alert_finished".into(), Value::Boolean(c.alert_finished));
+    t.insert("alert_subagents".into(), Value::Boolean(c.alert_subagents));
+    t.insert("alert_scripted".into(), Value::Boolean(c.alert_scripted));
     if let Some(on) = c.reduced_motion {
         t.insert("reduced_motion".into(), Value::Boolean(on));
     }
@@ -511,6 +521,7 @@ pub fn render(c: &Config) -> String {
     t.insert("calls".into(), Value::Boolean(c.calls));
     t.insert("shared_memory".into(), Value::Boolean(c.shared_memory));
     t.insert("unified_instructions".into(), Value::Boolean(c.unified_instructions));
+    t.insert("artifacts".into(), Value::Boolean(c.artifacts));
     t.insert("share_with_clis".into(), Value::Boolean(c.share));
     t.insert("continue_on_reset".into(), Value::Boolean(c.continue_on_reset));
     let schedule = |s: &Schedule| {
@@ -793,7 +804,8 @@ impl Config {
 
     /// env.txt, then the active account's variables, for every agent Nova starts.
     pub fn agent_env(&self) -> Vec<(String, String)> {
-        let mut env = launch_env();
+        let mut env: Vec<_> = self.artifacts.then(|| ("CLAUDE_CODE_ARTIFACT".to_string(), "1".to_string())).into_iter().collect();
+        env.extend(launch_env());
         env.extend(crate::accounts::env(self.account.as_deref()));
         env
     }
@@ -1077,6 +1089,7 @@ bad line
         c.set_folder(Some(PathBuf::from("C:\\Users\\Joe's Stuff\\my project")));
         (c.alert_finished, c.reduced_motion, c.window, c.maximized) = (false, Some(true), Some([-1200, 40, 1280, 800]), true);
         (c.frame_rate, c.alert_sound, c.tray_notice, c.hover_tips) = ("30".into(), false, true, false);
+        (c.alert_subagents, c.alert_scripted, c.artifacts) = (false, false, true);
         (c.diff_split, c.fade_minutes, c.account, c.step_text) = (true, 0, Some("Work key".into()), "error".into());
         (c.empty_hint, c.max_strands, c.cursor_trail, c.chrome) = (false, 12, false, true);
         (c.blinking_stars, c.star_density) = (false, "high".into());
@@ -1086,6 +1099,8 @@ bad line
         let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000 };
         c.schedules = vec![every.clone(), Schedule { when: crate::schedule::When::Daily(545), folder: None, ..every }];
         (c.catch_up, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset) = (true, true, true, true, true, true);
+        assert!(!parse("").artifacts && !Config::default().agent_env().iter().any(|v| v.0 == "CLAUDE_CODE_ARTIFACT"), "Claude Artifacts are off until switched on");
+        assert_eq!(c.agent_env()[0], ("CLAUDE_CODE_ARTIFACT".into(), "1".into()));
         assert!(!Config::default().unified_instructions && !parse("").unified_instructions, "one instructions file is off until switched on");
         (c.switch_on_limit, c.provider_order) = (true, vec!["codex".into(), "claude/Work key".into(), "claude".into()]);
         (c.terminal_shell, c.file_editor) = ("cmd".into(), "zed".into());

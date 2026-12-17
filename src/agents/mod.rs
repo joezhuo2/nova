@@ -247,6 +247,8 @@ pub enum AgentEvent {
     Mail(Mail),
     Served(String),
     Made(crate::artifacts::Made),
+    Linked { call: String, url: String, title: String },
+    Scripted(bool),
     Ruled { tool_use: String, rule: String },
 }
 
@@ -295,6 +297,7 @@ pub struct Agent {
     pub mail: VecDeque<Mail>,
     pub served: Option<String>,
     pub made: Vec<crate::artifacts::Made>,
+    pub scripted: bool,
     ruled: Vec<(String, String)>,
     pub lean: bool,
 }
@@ -351,6 +354,7 @@ impl Agent {
             mail: VecDeque::new(),
             served: None,
             made: Vec::new(),
+            scripted: false,
             ruled: Vec::new(),
             lean: false,
         }
@@ -504,12 +508,21 @@ impl Agent {
                 if m.at == 0 {
                     m.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 }
-                self.made.retain(|o| o.path != m.path);
+                self.made.retain(|o| if m.path.is_empty() { o.call != m.call } else { o.path != m.path });
                 if self.made.len() == STEPS {
-                    self.made.remove(0);
+                    self.made.remove(self.made.iter().position(|o| o.path.is_empty()).unwrap_or(0));
                 }
                 self.made.push(m);
             }
+            AgentEvent::Linked { call, url, title } => {
+                let Some(i) = self.made.iter().position(|m| m.call == call) else { return };
+                let mut m = self.made.remove(i);
+                let old = self.made.iter().position(|o| o.path == url).map(|k| self.made.remove(k).title);
+                m.title = [title, m.title, old.unwrap_or_default()].into_iter().find(|t| !t.is_empty()).unwrap_or_default();
+                m.path = url;
+                self.made.push(m);
+            }
+            AgentEvent::Scripted(on) => self.scripted = on,
             AgentEvent::Ruled { tool_use, rule } if !tool_use.is_empty() => match self.steps.iter_mut().rev().find(|s| s.id == tool_use) {
                 Some(s) => s.rule = rule,
                 None => {

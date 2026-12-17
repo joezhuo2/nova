@@ -127,18 +127,23 @@ pub struct ContextUse {
     pub free: u64,
 }
 
+fn room(r: &Value) -> f64 {
+    let max = r["maxTokens"].as_f64().unwrap_or(0.0).max(0.0);
+    r["autoWindowAhead"].as_f64().filter(|w| *w > 0.0).map_or(max, |w| w.min(max))
+}
+
 pub fn context_use(reply: &Value) -> Result<ContextUse, String> {
     let r = &reply["response"];
     let Some(list) = r["categories"].as_array().filter(|_| reply["subtype"] != "error") else {
         return Err(format!("Claude did not say what fills it: {}", reply["error"].as_str().unwrap_or("no reason given")));
     };
     let count = |v: &Value| v.as_f64().unwrap_or(0.0).max(0.0) as u64;
-    let (used, max) = (count(&r["totalTokens"]), count(&r["maxTokens"]));
+    let (used, max) = (count(&r["totalTokens"]), room(r) as u64);
     let (mut parts, mut slots, mut free) = (Vec::new(), 0.., None);
     for c in list {
         let tokens = count(&c["tokens"]);
         if c["kind"] == "free" {
-            free = Some(tokens);
+            free = Some(tokens.saturating_sub(count(&r["maxTokens"]) - max));
             continue;
         }
         let slot = if c["kind"] == "used" { slots.next() } else { None };
@@ -159,7 +164,7 @@ pub fn note(name: &str, args: &str, reply: &Value) -> String {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     match name {
         "context" => {
-            let (used, max) = (r["totalTokens"].as_f64().unwrap_or(0.0), r["maxTokens"].as_f64().unwrap_or(0.0));
+            let (used, max) = (r["totalTokens"].as_f64().unwrap_or(0.0), room(r));
             let cats: Vec<&Value> = r["categories"].as_array().into_iter().flatten().filter(|c| c["kind"] != "free" && c["tokens"].as_f64().unwrap_or(0.0) > 0.0).collect();
             let top = cats.iter().filter_map(|c| c["tokens"].as_f64()).fold(1.0, f64::max);
             let width = cats.iter().map(|c| text(&c["name"]).chars().count()).max().unwrap_or(0);
@@ -172,7 +177,7 @@ pub fn note(name: &str, args: &str, reply: &Value) -> String {
                     format!("{:<width$}  {bar} {}{tag}", text(&c["name"]), tokens(n))
                 })
                 .collect();
-            format!("**Context:** {} of {} tokens ({}%)\n```\n{}\n```", tokens(used), tokens(max), r["percentage"].as_f64().unwrap_or(0.0).round(), rows.join("\n"))
+            format!("**Context:** {} of {} tokens ({}%)\n```\n{}\n```", tokens(used), tokens(max), (used / max.max(1.0) * 100.0).round(), rows.join("\n"))
         }
         "status" => r["sections"]
             .as_array()
@@ -244,6 +249,11 @@ mod tests {
         ]}});
         let read = context_use(&reply).ok().unwrap();
         assert_eq!((read.used, read.max, read.free, read.parts.len(), read.parts[1].slot), (30883, 1_000_000, 936_117, 2, Some(1)));
+        let mut ahead = reply.clone();
+        ahead["response"]["autoWindowAhead"] = json!(400_000);
+        let read = context_use(&ahead).ok().unwrap();
+        assert_eq!((read.max, read.free), (400_000, 336_117), "the window Claude Code compacts at counts from the first turn");
+        assert!(note("context", "", &ahead).starts_with("**Context:** 30.9k of 400.0k tokens (8%)"), "{}", note("context", "", &ahead));
         assert!(context_use(&json!({"subtype": "error", "error": "no session"})).is_err_and(|e| e.ends_with("no session")));
         let context = note("context", "", &reply);
         assert!(context.starts_with("**Context:** 30.9k of 1.0M tokens (3%)"), "{context}");

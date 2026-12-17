@@ -26,6 +26,9 @@
 - Dispatch from phone runs `claude remote-control`, so sessions started from
   your phone run on this PC in the bar's folder with the bar's permission
   mode.
+- With Settings > New agents > Claude Artifacts on, Claude Code can upload a page
+  to claude.ai after you allow it. The page is private to you until you share it.
+  The switch is off by default.
 - An image a reply names by a web address is downloaded from that address.
 - A cloud session runs on Anthropic's servers: Claude Code uploads the
   folder's repository to start it, as `claude --cloud` does in a terminal.

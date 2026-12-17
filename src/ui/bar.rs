@@ -143,10 +143,12 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 20] = [
+const TOGGLES: [(&str, TrayEvent); 22] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
+    ("Notifications from subagents", TrayEvent::AlertSubagents),
+    ("Notifications from agents you did not start", TrayEvent::AlertScripted),
     ("Alert sound", TrayEvent::AlertSound),
     ("Hold notifications while an app is full screen", TrayEvent::QuietFullscreen),
     ("Quiet hours", TrayEvent::QuietHours),
@@ -167,10 +169,12 @@ const TOGGLES: [(&str, TrayEvent); 20] = [
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 17] = [
+const TOGGLES: [(&str, TrayEvent); 19] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
+    ("Notifications from subagents", TrayEvent::AlertSubagents),
+    ("Notifications from agents you did not start", TrayEvent::AlertScripted),
     ("Alert sound", TrayEvent::AlertSound),
     ("Quiet hours", TrayEvent::QuietHours),
     ("Usage alerts at 60%, 75% and 90%", TrayEvent::UsageAlerts),
@@ -186,7 +190,7 @@ const TOGGLES: [(&str, TrayEvent); 17] = [
     ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
 ];
-const LAUNCH: [(&str, &str); 16] = [
+const LAUNCH: [(&str, &str); 17] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
@@ -203,6 +207,7 @@ const LAUNCH: [(&str, &str); 16] = [
     ("Share MCP servers and skills with every CLI", "The Connectors and Skills cards get a Share chip that copies a user server or skill into each provider CLI that is on, and takes it back. Off reads and writes nothing; what was shared stays"),
     ("Continue a chat when its usage limit resets", "A chat that stopped on a usage limit is told to carry on about a minute after the limit resets, if it is still open in this run of Nova and has not moved to another provider. Off leaves it waiting for you"),
     ("Compact at 40% of a 1M context", "Claude Code sums up the older messages once a chat nears 400K tokens, so long chats cost less; it can lose details. Off leaves it to Claude Code, which waits until the context is almost full. Applies to new and resumed Claude chats"),
+    ("Claude Artifacts", "Claude can publish pages to claude.ai, private to you, and asks first. The tools add about 13K tokens to each chat and need a paid Claude plan. Applies to new and resumed Claude chats"),
 ];
 const NUMBERS: [[&str; 2]; 6] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
@@ -6994,6 +6999,8 @@ impl Shell {
             TrayEvent::ToolsInMessages => c.tools_in_messages,
             TrayEvent::KeepAwake => c.keep_awake,
             TrayEvent::QuietFullscreen => c.quiet_fullscreen,
+            TrayEvent::AlertSubagents => c.alert_subagents,
+            TrayEvent::AlertScripted => c.alert_scripted,
             _ => crate::platform::launches_at_login(),
         }
     }
@@ -7590,7 +7597,7 @@ impl Shell {
                     }
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early][k];
+                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early, c.artifacts][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -7617,7 +7624,8 @@ impl Shell {
                             12 => c.unified_instructions ^= true,
                             13 => c.share ^= true,
                             14 => c.continue_on_reset ^= true,
-                            _ => c.compact_early ^= true,
+                            15 => c.compact_early ^= true,
+                            _ => c.artifacts ^= true,
                         }
                         c.save();
                     }
@@ -10242,6 +10250,34 @@ mod tests {
         assert!(api.join("CLAUDE.md").is_file() && shell.top().file.as_ref().is_some_and(|f| f.path == api.join("CLAUDE.md") && f.focus), "the instructions tab edits the folder's CLAUDE.md, ready for typing");
         click(&mut ui, &mut shell, "project-tab:Pinned files");
         settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "project-pin:0");
+        (0..40).for_each(|_| {
+            settle(&mut ui, &mut shell);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        });
+        assert!(shell.top().file.as_ref().is_some_and(|f| f.path == api.join("notes.md")) && ui.access.iter().any(|a| a.key == "file-text" && a.label.ends_with("preview")), "a pinned file opens in the card as its preview");
+        click(&mut ui, &mut shell, "file-view:source");
+        let top = shell.panels.last_mut().unwrap();
+        let file = top.file.as_mut().unwrap();
+        file.focus = true;
+        frame(&mut ui, &mut shell, vec![Key::Text("Hi ".into())]);
+        assert!(shell.top().file.as_ref().is_some_and(|f| f.edited), "and takes typing");
+        let save = shell.config.key("save").to_string();
+        frame(&mut ui, &mut shell, vec![Key::Shortcut(save)]);
+        assert!(std::fs::read_to_string(api.join("notes.md")).unwrap().contains("Hi "), "the save key writes it");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().file.is_none() && shell.top().folder.is_some() && on(&ui, "project-pin:0"), "Esc closes the file and keeps the list");
+        click(&mut ui, &mut shell, "project-pin:0");
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        assert!(shell.top().file.is_none() && shell.top().folder.is_some(), "also while it shows the preview");
+        click(&mut ui, &mut shell, "project-pin:0");
+        click(&mut ui, &mut shell, "project-tab:Instructions");
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().file.as_ref().is_some_and(|f| f.path == api.join("CLAUDE.md")), "the instructions tab goes back to CLAUDE.md");
+        click(&mut ui, &mut shell, "project-tab:Pinned files");
+        settle(&mut ui, &mut shell);
         assert!(on(&ui, "project-pin:0") && matches!(click(&mut ui, &mut shell, "project-pin-add-pin"), Some(Action::PinFile(f)) if f == api));
         click(&mut ui, &mut shell, "project-tab:Memory");
         settle(&mut ui, &mut shell);
@@ -10495,7 +10531,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:11", "launch:16"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:11", "launch:17"], "rows from New agents then Hotkeys, by label or tip, any case");
         ui.set_input(shell.search_input, "compact at");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "launch:15");
@@ -10550,9 +10586,10 @@ mod tests {
         assert!(!shell.config.calls && click(&mut ui, &mut shell, "launch:10").is_none() && shell.config.calls, "chats can call other chats, off until switched on");
         assert!(!shell.config.shared_memory && click(&mut ui, &mut shell, "launch:11").is_none() && shell.config.shared_memory, "shared memory, off until switched on");
         assert!(!shell.config.unified_instructions && click(&mut ui, &mut shell, "launch:12").is_none() && shell.config.unified_instructions, "one instructions file, off until switched on");
+        assert!(!shell.config.artifacts && click(&mut ui, &mut shell, "launch:16").is_none() && shell.config.artifacts, "Claude Artifacts, off until switched on");
         assert!(!shell.config.share && click(&mut ui, &mut shell, "launch:13").is_none() && shell.config.share, "sharing with every CLI, off until switched on");
         assert!(!shell.config.continue_on_reset && click(&mut ui, &mut shell, "launch:14").is_none() && shell.config.continue_on_reset, "carrying on after a limit resets, off until switched on");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:16"), Some(Action::AddDir)));
+        assert!(matches!(click(&mut ui, &mut shell, "launch:17"), Some(Action::AddDir)));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+5 opens Accounts with the default first");

@@ -34,7 +34,7 @@ mod workflows;
 
 use agents::driver::{Driver, Launch};
 use agents::watch::Watcher;
-use agents::{AgentEvent, Message, Source, Status, Store};
+use agents::{Agent, AgentEvent, Message, Source, Status, Store};
 use config::Config;
 use accesskit::{Node, NodeId, Role, Tree, TreeId, TreeUpdate};
 use glam::{Vec2, Vec3, Vec4Swizzles};
@@ -134,6 +134,12 @@ fn alert_for(was: Status, now: Status, root: bool) -> Option<Alert> {
         (Working | NeedsPermission, Error) if root => Some(Alert::Failed),
         _ => None,
     }
+}
+
+fn wants(c: &Config, kind: Alert, a: &Agent, root: &Agent, called: bool) -> bool {
+    let on = if kind == Alert::Permission { c.alert_permission } else { c.alert_finished };
+    let scripted = called || (root.source == Source::External && root.scripted);
+    on && (c.alert_subagents || a.parent.is_none()) && (c.alert_scripted || !scripted)
 }
 
 fn usage_in_app(seen: bool, c: &Config) -> bool {
@@ -902,9 +908,9 @@ impl State {
         let (c, now) = (&self.shell.config, SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
         let (mut flash, mut ready) = (false, Vec::new());
         for (id, kind) in fired.into_iter().filter(|f| !told.contains(&f.0)) {
-            let wanted = if kind == Alert::Permission { c.alert_permission } else { c.alert_finished };
-            let Some(a) = self.store.get(&id).filter(|_| wanted && !(self.focused && !self.hidden)) else { continue };
             let chat = root_of(&self.store, &id);
+            let root = self.store.get(chat).filter(|_| !(self.focused && !self.hidden));
+            let Some((a, _)) = self.store.get(&id).zip(root).filter(|(a, root)| wants(c, kind, a, root, self.called.contains_key(chat))) else { continue };
             ready.push(toast::for_agent(&self.store, a, kind, chat, self.drivers.iter().any(|d| d.id == chat), now));
             self.toasted.insert(chat.to_string());
         }
@@ -1281,7 +1287,7 @@ impl State {
             }
             TrayEvent::FrameRate | TrayEvent::StarDensity | TrayEvent::Quick => {}
             TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BlinkingStars | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::QuietHours | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BlinkingStars | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::QuietHours | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
@@ -1292,6 +1298,8 @@ impl State {
                     TrayEvent::ToolsInMessages => c.tools_in_messages ^= true,
                     TrayEvent::KeepAwake => c.keep_awake ^= true,
                     TrayEvent::QuietFullscreen => c.quiet_fullscreen ^= true,
+                    TrayEvent::AlertSubagents => c.alert_subagents ^= true,
+                    TrayEvent::AlertScripted => c.alert_scripted ^= true,
                     TrayEvent::QuietHours => c.toggle_quiet(),
                     TrayEvent::EmptyHint => c.empty_hint ^= true,
                     TrayEvent::CursorTrail => c.cursor_trail ^= true,
@@ -2087,6 +2095,9 @@ impl State {
                 if let Some(c) = self.store.get(&id).filter(|a| a.parent.is_none()).and_then(agents::chats::live) {
                     agents::chats::keep(c);
                 }
+            }
+            if turned && source == "claude" && self.drivers.iter().any(|d| d.id == id) {
+                self.ask_context(id.clone());
             }
             if turned {
                 self.usage_due.insert(source);
@@ -3590,6 +3601,30 @@ mod tests {
         assert_eq!(alert_for(Working, Done, false), None, "subagents finishing stay quiet");
         assert_eq!(alert_for(Waiting, Done, true), None, "a session already idle is not news");
         assert_eq!(alert_for(NeedsPermission, Working, true), None);
+    }
+
+    #[test]
+    fn subagents_and_agents_the_user_did_not_start_can_be_kept_quiet() {
+        let mut store = Store::default();
+        for (id, source) in [("mine", Source::Spawned), ("terminal", Source::External), ("script", Source::External), ("nested", Source::External)] {
+            store.apply(id, AgentEvent::Init { source, folder: "/w".into(), model: "m".into(), mode: String::new() });
+        }
+        store.apply("mine", AgentEvent::Subagent { id: "sub".into(), title: "look".into(), model: None });
+        store.apply_line("mine", &serde_json::json!({"type": "user", "entrypoint": "sdk-cli", "promptSource": "sdk", "message": {"content": "go"}}));
+        store.apply_line("terminal", &serde_json::json!({"type": "user", "entrypoint": "cli", "promptSource": "typed", "message": {"content": "go"}}));
+        store.apply_line("script", &serde_json::json!({"type": "user", "entrypoint": "sdk-cli", "promptSource": "sdk", "message": {"content": "go"}}));
+        store.apply_line("nested", &serde_json::json!({"type": "derived-from", "sessions": [{"id": "x", "via": "subprocess"}]}));
+        let told = |c: &Config, id: &str, called: bool| {
+            let a = store.get(id).unwrap();
+            wants(c, if id == "sub" { Alert::Permission } else { Alert::Finished }, a, store.get(root_of(&store, id)).unwrap(), called)
+        };
+        let on = Config::default();
+        assert!(["mine", "sub", "terminal", "script", "nested"].iter().all(|id| told(&on, id, false)), "everything notifies until it is switched off");
+        let quiet = Config { alert_scripted: false, ..Config::default() };
+        assert_eq!(["mine", "sub", "terminal", "script", "nested"].map(|id| told(&quiet, id, false)), [true, true, true, false, false]);
+        assert!(!told(&quiet, "mine", true), "a chat another chat started");
+        let quiet = Config { alert_subagents: false, ..Config::default() };
+        assert!(told(&quiet, "mine", false) && !told(&quiet, "sub", false));
     }
 
     #[test]

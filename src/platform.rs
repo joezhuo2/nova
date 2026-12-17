@@ -40,6 +40,8 @@ pub enum TrayEvent {
     #[cfg_attr(unix, allow(dead_code))]
     QuietFullscreen,
     QuietHours,
+    AlertSubagents,
+    AlertScripted,
     #[cfg_attr(unix, allow(dead_code))]
     Login,
     Checked { manual: bool, ok: bool },

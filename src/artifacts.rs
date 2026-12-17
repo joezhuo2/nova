@@ -11,14 +11,17 @@ const MAX_ENTRY: usize = 64 << 20;
 const MAX_FILE: u64 = 200 << 20;
 const COLUMNS: usize = 200;
 const STYLE: &str = "body{font:14px/1.5 'Segoe UI',system-ui,sans-serif;margin:24px 32px;color:#1d1d1f;background:#fff}table{border-collapse:collapse;margin:8px 0 20px}td{border:1px solid #d0d0d0;padding:3px 8px;vertical-align:top}h2.sheet{font-size:15px;margin:16px 0 4px}section{border:1px solid #ddd;border-radius:8px;padding:12px 18px;margin:0 0 16px}.n{font-size:12px;color:#777;margin:0 0 6px}.cut{color:#a15c00}";
+pub const ONLINE: &str = "claude.ai";
 const LINKED: &str = "https://nova-file";
 const DARK: &str = "html{color-scheme:dark}body{color:#e6e8ee;background:#0f1115;margin:0}article{max-width:820px;margin:0 auto;padding:20px 28px}a{color:#aad2ff}h1,h2{border-bottom:1px solid #2a2d35;padding-bottom:6px}td,th{border:1px solid #2f333c;padding:4px 10px}blockquote{margin:0;padding:0 14px;border-left:3px solid #3a3f4a;color:#b4b8c2}blockquote[class]{color:inherit;border-color:var(--c);margin:14px 0;padding:8px 14px}blockquote[class]>p{margin:6px 0}blockquote[class]::before{content:var(--t);color:var(--c);font-weight:600}.markdown-alert-note{--c:#4c9aff;--t:\"Note\"}.markdown-alert-tip{--c:#4fc27a;--t:\"Tip\"}.markdown-alert-important{--c:#b48cff;--t:\"Important\"}.markdown-alert-warning{--c:#e0a53a;--t:\"Warning\"}.markdown-alert-caution{--c:#ff6b64;--t:\"Caution\"}hr{border:0;border-top:1px solid #2a2d35}code{font:13px Consolas,monospace;background:#1c1f26;border-radius:4px;padding:1px 5px}article pre{background:#1c1f26;border-radius:8px;padding:12px 14px;overflow:auto}article pre code{padding:0}body>pre{font:13px/1.55 Consolas,monospace;margin:0;padding:10px 0;tab-size:4}body>pre div{padding-right:16px;min-height:1.55em;width:max-content;min-width:100%;box-sizing:border-box}body>pre i{display:inline-block;width:48px;margin-right:16px;text-align:right;font-style:normal;color:#5c6270;user-select:none}body>pre b{font-weight:400}.hit{background:#2a3550;outline:0}pre .c{color:#7d828e}pre .q{color:#b0e0a8}pre .n{color:#ffc8a0}pre .k{color:#c4aaff}";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Made {
     pub path: String,
     pub at: u64,
     pub shell: bool,
+    pub call: String,
+    pub title: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +36,26 @@ pub struct Card {
 pub fn kind(path: &str) -> Option<&'static str> {
     let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
     KINDS.into_iter().find(|k| *k == ext)
+}
+
+pub fn publishes(tool: &str, input: &serde_json::Value) -> Option<String> {
+    let named = |v: &serde_json::Value| v["title"].as_str().map(String::from);
+    if let Some((_, what)) = tool.split_once("Claude_Docs__") {
+        return matches!(what, "create" | "batch" | "update").then(|| named(&input["payload"]).unwrap_or_default());
+    }
+    let shows = tool == "Artifact" && matches!(input["action"].as_str(), None | Some("publish" | "open")) && input["asset"] != true;
+    let stem = || Some(Path::new(input["file_path"].as_str()?).file_stem()?.to_string_lossy().into_owned());
+    shows.then(|| named(input).or_else(stem).unwrap_or_default())
+}
+
+pub fn published(text: &str) -> Option<String> {
+    text.match_indices("https://").find_map(|(at, _)| {
+        let rest = &text[at + 8..];
+        let path = rest.strip_prefix("claude.ai/").or_else(|| rest.strip_prefix("preview.claude.ai/"))?;
+        let id = path.strip_prefix("artifact/").or_else(|| path.strip_prefix("code/artifact/"))?;
+        let len = id.find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_').unwrap_or(id.len());
+        (len > 0).then(|| text[at..at + 8 + rest.len() - id.len() + len].to_string())
+    })
 }
 
 pub fn native(path: &Path) -> bool {
@@ -79,13 +102,15 @@ pub fn resolve(folder: &Path, path: &str) -> PathBuf {
 }
 
 pub fn cards(a: &Agent, mut stat: impl FnMut(&Path) -> Option<(u64, u64)>) -> Vec<Card> {
-    if crate::remote::split(&a.folder).is_some() {
-        return Vec::new();
-    }
+    let far = crate::remote::split(&a.folder).is_some();
     a.made
         .iter()
         .filter_map(|m| {
-            let kind = kind(&m.path)?;
+            if m.path.starts_with("https://") {
+                let name = if m.title.is_empty() { "Claude page".into() } else { m.title.clone() };
+                return Some(Card { path: PathBuf::from(&m.path), name, kind: ONLINE, size: None, at: m.at });
+            }
+            let kind = kind(&m.path).filter(|_| !far)?;
             let path = resolve(&a.folder, &m.path);
             let seen = stat(&path);
             if m.shell && !seen.is_some_and(|(_, t)| t + 5 >= m.at) {
