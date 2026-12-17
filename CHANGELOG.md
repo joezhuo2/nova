@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.15] - 2026-12-17
+
+- Claude chats start answering sooner: the first message no longer waits for slow MCP servers to connect. A one-word reply took about 4.5 seconds instead of 11 in tests. Slow servers join the chat as soon as they are ready.
+- The mode button on the bottom bar shows the mode of the chat in focus. With no chat in focus it shows the mode for new agents, or the last one you used (#263).
+- Fixed: a chat that was stopped but still open in Nova could not be deleted from the session list. Only a chat that is still working has to be stopped first (#262).
+- Fixed: "% ctx" was too high on Sonnet 5.5 and Haiku 5.5 chats, and did not match the context card when chats compact at 40% (#264).
+- Fixed: the strand of a chat waiting for your next message never faded. It now fades after the time set in Settings > Visual; the chat stays open in the session list.
+- Fixed: a chat that resumed took the mode picked on the bar instead of keeping the one it started with.
+
 ## [0.4.14] - 2026-12-17
 
 - Chats, Settings, the session list and the other cards are the same glass as the bottom bar: strands bend at the edge and melt into a near-black middle, and the outline is faint. The light that runs round a working chat stays (#254).
