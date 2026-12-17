@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.16] - 2026-12-17
+
+- Nova uses less of your computer. With up to 50 strands, memory fell from about 210 to 140 MB; with about 3,200 real sessions it fell from 420 to 190 MB, and processor use from 4.6% to under 2%.
+- Finished sessions keep only their last question and answer in memory. Opening one reads the rest back from its transcript; a very long one can take a moment to fill in.
+- With 3,000 strands or more, Nova animates at a steady 30 fps while you do not touch it; it managed about 35 before.
+- The glass of the bottom bar and the cards is less dark in the middle and keeps the colour of what is behind it.
+- Cards have a slightly wider blank border, and only that border bends the strands, so text and icons always sit on a calm background.
+- Fixed: with a limit on the number of strands, Nova could read the same transcripts over and over and keep one processor core busy.
+- Fixed: the Install Nova and sign-in buttons on the bottom bar had a rounded square behind them when you hovered; they now light up and press like the other buttons.
+
 ## [0.4.15] - 2026-12-17
 
 - Claude chats start answering sooner: the first message no longer waits for slow MCP servers to connect. A one-word reply took about 4.5 seconds instead of 11 in tests. Slow servers join the chat as soon as they are ready.
