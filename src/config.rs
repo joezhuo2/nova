@@ -641,7 +641,6 @@ impl Config {
         }
     }
 
-    /// Turns mode `i` of `WORK_MODES` on alone, or off when it is on.
     pub fn pick_mode(&mut self, i: usize) {
         self.last_mode = WORK_MODES[i].1.into();
         self.set_mode(if self.mode_on() == Some(i) { "" } else { WORK_MODES[i].1 });
