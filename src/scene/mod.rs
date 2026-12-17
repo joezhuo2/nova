@@ -86,6 +86,16 @@ impl Scene {
         let zoom = self.camera.home_ratio();
         for i in 0..self.strands.len() {
             let me = &self.strands[i];
+            let steady = me.forked.is_some_and(|(k, moves)| self.strands.get(k).is_some_and(|p| p.moves == moves && me.branch.as_ref().is_some_and(|b| b.0 == p.id)));
+            if steady {
+                let s = &mut self.strands[i];
+                s.owed += dt;
+                if !s.idle(cursor_ray, zoom) {
+                    let (owed, carry) = (std::mem::take(&mut s.owed), s.carry);
+                    s.step(owed, self.time, cursor_ray, carry);
+                }
+                continue;
+            }
             let fork = me.branch.as_ref().and_then(|(parent, at)| {
                 let last = me.fork.map(|f| f.0).filter(|&k| self.strands.get(k).is_some_and(|p| p.id == *parent));
                 let k = last.or_else(|| self.strands.iter().position(|p| p.id == *parent))?;
@@ -93,14 +103,17 @@ impl Scene {
                 let t = (at / p.length.max(1e-3)).min(FORK);
                 Some((k, t, p.rest_at(t), (p.point_at(t + 0.02) - p.point_at(t - 0.02)).normalize_or_zero(), p.point_at(t) - p.rest_at(t)))
             });
+            let parent_moves = fork.and_then(|f| Some((f.0, self.strands.get(f.0)?.moves)));
             let s = &mut self.strands[i];
             let was = s.fork;
             s.fork = fork.map(|(k, t, _, heading, _)| (k, t, heading));
+            s.forked = parent_moves;
             let carry = fork.map_or(Vec3::ZERO, |f| f.4);
             if let Some((_, _, f, _, _)) = fork {
                 let d = f - s.origin;
                 s.pts.iter_mut().chain(&mut s.at_rest).for_each(|p| *p += d);
                 s.origin = f;
+                s.moves = s.moves.wrapping_add(1);
             }
             s.owed += dt;
             let still = (carry - s.carry).length_squared() < 1e-8 && was.map(|f| f.2) == s.fork.map(|f| f.2);

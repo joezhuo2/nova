@@ -48,7 +48,7 @@ These flags exist in the installed CLI (2.1.337). Stdin stays open so further me
 
 **Subagents.** Stream messages from a subagent carry the parent's tool-use id; the parent's Agent tool call gives the description, type and model. On disk they are `~/.claude/projects/<slug>/<session>/subagents/agent-<id>.jsonl` with a `.meta.json` holding `agentType`, `description`, `toolUseId` and `spawnDepth` (seen on this machine).
 
-**External sessions.** Once a second Nova reads the live-session registry `~/.claude/sessions/<pid>.json` (never the `.key` files), drops entries whose pid is gone, and tails each live session's `<session>.jsonl` and its `subagents/` files from the last read offset. New lines are parsed with the same event mapping. The registry's `busy` or `idle` sets the status and its `name` the title. Headless sessions that are not in the registry are picked up in M5. Session ids Nova spawned are skipped so nothing shows twice. Resuming an idle external session runs `claude -p --resume <id> --fork-session ...`, which leaves the original transcript untouched.
+**External sessions.** Once a second Nova reads the live-session registry `~/.claude/sessions/<pid>.json` (never the `.key` files), drops entries whose pid is gone, and tails each live session's `<session>.jsonl` and its `subagents/` files from the last read offset. New lines are parsed with the same event mapping. The registry's `busy` or `idle` sets the status and its `name` the title. Headless sessions that are not in the registry are picked up in M5. Session ids Nova spawned are skipped so nothing shows twice. Resuming an idle external session runs `claude -p --resume <id> --fork-session ...`, which leaves the original transcript untouched. An ended session is lean: `Watcher::rest` drops all but its last question, answer and step, and `Watcher::whole` reads it back when a chat opens it or before a resume, hand-off or rewind. The eight opened last stay whole. The folder scan relists a folder only when it changed, holds a file written in the last ten minutes, or on every tenth pass.
 
 **Per-strand numbers.**
 - Context %: input plus cache tokens of the latest assistant message, over the model's window. The window comes from the turn result (`modelUsage.<model>.contextWindow`); transcripts never state it, so external sessions assume 200k until the context outgrows that.
@@ -114,6 +114,7 @@ As built in M6:
 
 - Interaction or working agents: display refresh rate.
 - Nothing moving but ambient drift: about 15 fps.
+- Crowds: from 3,000 strands (`CROWD`) animation runs at 30 fps while untouched.
 - Minimised, hidden to tray or fully occluded: no frames; agent events still update state and can raise toasts.
 
 ## Storage

@@ -296,6 +296,7 @@ pub struct Agent {
     pub served: Option<String>,
     pub made: Vec<crate::artifacts::Made>,
     ruled: Vec<(String, String)>,
+    pub lean: bool,
 }
 
 fn fill(old: &mut String, new: String) {
@@ -351,7 +352,21 @@ impl Agent {
             served: None,
             made: Vec::new(),
             ruled: Vec::new(),
+            lean: false,
         }
+    }
+
+    fn shed(&mut self) {
+        let last = self.messages.iter().rposition(|m| !m.thinking).or(self.messages.len().checked_sub(1)).unwrap_or(0);
+        let asked = self.messages.iter().rposition(|m| m.user).filter(|_| self.parent.is_none()).unwrap_or(last);
+        let kept = std::mem::take(&mut self.messages).into_iter().enumerate().filter(|(i, m)| *i == last || (*i >= asked && !m.thinking));
+        self.messages = kept.map(|(_, m)| m).collect::<Vec<_>>().into_boxed_slice().into_vec().into();
+        self.steps = self.steps.pop_back().into_iter().collect::<Vec<_>>().into();
+        (self.past, self.diffs, self.lean) = (Vec::new(), VecDeque::new(), true);
+    }
+
+    fn heavy(&self) -> bool {
+        !self.lean || !self.past.is_empty() || self.steps.len() > 8
     }
 
     pub fn known_as(&self) -> &str {

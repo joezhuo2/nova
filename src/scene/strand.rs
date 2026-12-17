@@ -12,6 +12,8 @@ const ROOT_HOLD: f32 = 0.3;
 // a strand nothing touches only sways, so it is simulated about this often and not every frame
 const QUIET_STEP: f32 = 0.1;
 
+static TAGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
 pub struct Strand {
     pub id: String,
     /// Where the strand's agent sat in the store at the last sync: a hint, check the id.
@@ -40,6 +42,9 @@ pub struct Strand {
     quiet: bool,
     settling: bool,
     side: Vec3,
+    pub(super) tag: u32,
+    pub(super) moves: u32,
+    pub(super) forked: Option<(usize, u32)>,
 }
 
 pub fn length_for(context: f32) -> f32 {
@@ -77,6 +82,9 @@ impl Strand {
             quiet: false,
             settling: false,
             side: Vec3::ZERO,
+            tag: TAGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            moves: 0,
+            forked: None,
         };
         for i in 0..POINTS {
             s.pts[i] = s.rest(i, 0.0);
@@ -93,6 +101,24 @@ impl Strand {
         });
         // a skipped step shows as a jump that grows on screen as the camera comes closer, so close up they are skipped less
         self.quiet && self.owed < QUIET_STEP * zoom * zoom * (0.75 + 0.5 * (self.seed * 7.31).fract()) && !ray.is_some_and(coming)
+    }
+
+    fn curve(&self, time: f32) -> [Vec3; POINTS] {
+        const STEP: f32 = 1.0 / (POINTS - 1) as f32;
+        let ((ds1, dc1), (ds2, dc2)) = ((2.0 * STEP).sin_cos(), (1.3 * STEP).sin_cos());
+        let (mut s1, mut c1) = (self.seed + time * 0.05).sin_cos();
+        let (mut s2, mut c2) = (self.seed * 1.7 + time * 0.04).sin_cos();
+        let pull = self.fork.map(|f| f.2).filter(|h| *h != Vec3::ZERO).map_or(Vec3::ZERO, |heading| {
+            let start = (self.dir + (self.n1 * s1 + self.n2 * c2) * 0.18) * self.length;
+            heading * start.length() - start
+        });
+        std::array::from_fn(|i| {
+            let t = i as f32 * STEP;
+            let p = self.origin + self.dir * (self.length * t) + (self.n1 * s1 + self.n2 * c2) * (0.18 * self.length * t) + pull * (t * (1.0 - t).powi(4));
+            (s1, c1) = (s1 * dc1 + c1 * ds1, c1 * dc1 - s1 * ds1);
+            (s2, c2) = (s2 * dc2 + c2 * ds2, c2 * dc2 - s2 * ds2);
+            p
+        })
     }
 
     pub fn rest(&self, i: usize, time: f32) -> Vec3 {
@@ -113,7 +139,8 @@ impl Strand {
         let goal = length_for(self.context) * if self.branch.is_some() { BRANCH_LENGTH } else { 1.0 };
         self.length += (goal - self.length) * (1.0 - (-3.0 * dt).exp());
         let mut max_err = 0.0f32;
-        let rest: [Vec3; POINTS] = std::array::from_fn(|i| self.rest(i, time));
+        let rest = self.curve(time);
+        self.moves = self.moves.wrapping_add(1);
         let lens = ray.map(|(o, d)| rest.map(|r| offset(r, o, d)));
         let near = lens.and_then(|l| l.into_iter().map(|(off, r)| (off, reach(off, r))).min_by(|a, b| a.1.total_cmp(&b.1)));
         if let Some((off, u)) = near.filter(|n| n.1 < 1.0) {
@@ -192,6 +219,16 @@ mod tests {
                 assert!(x.x >= 0.0, "overshoot at dt {dt}: {}", x.x);
             }
             assert!(x.x < 1e-3, "not settled at dt {dt}: {}", x.x);
+        }
+    }
+
+    #[test]
+    fn the_whole_curve_matches_its_points() {
+        let mut s = Strand::new(Vec3::new(0.3, -0.8, 0.5), 93.7, Vec3::ONE, 1.0);
+        for fork in [None, Some((0, 0.5, Vec3::Y))] {
+            s.fork = fork;
+            let curve = s.curve(5000.0);
+            assert!((0..POINTS).all(|i| curve[i].distance(s.rest(i, 5000.0)) < 2e-3));
         }
     }
 

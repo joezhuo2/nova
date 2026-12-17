@@ -51,33 +51,40 @@ nova --agents --prompt "list the files here" --cwd . --model sonnet --mode plan
 - **Lifetime**: every child sits in one Windows job object, so none outlives
   Nova.
 - **External sessions**: Nova reads Claude's session registry and transcripts
-  once a second, using the same event model as launched agents.
+  once a second, using the same event model as launched agents. A finished
+  session keeps only its last question and answer in memory until you open it.
 - **Rendering**: wgpu with HDR bloom and an adaptive frame rate: the display
   rate while you interact or zoom in close, 60 fps while agents work, 15 fps
-  when nothing moves and nothing at all while minimised or hidden. Strands
+  when nothing moves and nothing at all while minimised or hidden. From
+  3,000 strands the scene animates at 30 fps while nobody touches it. Strands
   nothing touches are simulated about ten times a second at the default zoom,
   more often as the camera comes closer and every frame at the closest zoom,
   so they drift without visible jumps.
 
 ## Performance
 
-Nova is built to stay out of the way while agents run. These numbers are from
-v0.1.1 on a laptop with a Radeon 890M integrated GPU, in a 2560x1600 window
-with 8 agents working:
+Nova is built to stay out of the way while agents run. The
+targets are under 1% CPU, 15% GPU and 150 MB with up to 50 strands, and under
+2% CPU, 25% GPU and 200 MB with more than 1,000. These numbers were measured
+for v0.4.16 on a laptop with a Radeon 890M integrated GPU and 24 threads, in
+a 2560x1600 window with agents working:
 
 | State | Frame rate | GPU | CPU | Memory |
 |---|---|---|---|---|
-| Agents working | 60 fps | 11 to 15% | 0.3% | 193 MB |
-| Nothing moving | 15 fps | 3 to 4% | 0.1% | 194 MB |
-| You move the mouse or type | Display rate (126 fps here) | 24% | | |
+| 8 to 40 strands | 60 fps | 8 to 12% | 0.5% | 133 to 144 MB |
+| 1,000 test strands | 60 fps | 13 to 22% | 0.7% | 133 to 135 MB |
+| 1,150 strands of real sessions | 60 fps | 10 to 15% | 1.6% | 163 MB |
+| 3,230 strands of real sessions | 30 fps | 8 to 10% | 1.7 to 2.0% | 183 to 191 MB |
+| You move the mouse, 40 strands | Display rate (120 fps here) | 17 to 18% | 1.0% | |
+| You move the mouse, 1,000 test strands | Display rate (120 fps here) | 44% | 3.2% | |
 | Minimised or in the tray | Nothing drawn | | | |
 
 CPU is the share of all cores, and memory is the private working set.
 
 - **Frame pacing**: Nova draws only as often as the scene needs. Before this,
   the same scene ran at about 460 fps and used 83% of the GPU.
-- **Memory**: the renderer asks the GPU allocator for small memory blocks,
-  which cut about 100 MB.
+- **Memory**: the renderer asks the GPU allocator for small memory blocks that
+  do not grow, a small descriptor heap and two swap-chain buffers.
 - **Measure it yourself**: `nova --stats --strands 8` prints frames per second
   and CPU time per frame each second.
 

@@ -84,11 +84,26 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     targets: Targets,
     scratch_points: Vec<[f32; 4]>,
+    held: Vec<(u32, u32)>,
     scratch_strands: Vec<StrandGpu>,
     ui: UiRenderer,
 }
 
 pub fn pipeline(
+    device: &wgpu::Device,
+    layout: Option<&wgpu::PipelineLayout>,
+    module: &wgpu::ShaderModule,
+    vs: &str,
+    fs: &str,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    pipeline_of(wgpu::PrimitiveTopology::TriangleList, device, layout, module, vs, fs, format, blend)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pipeline_of(
+    topology: wgpu::PrimitiveTopology,
     device: &wgpu::Device,
     layout: Option<&wgpu::PipelineLayout>,
     module: &wgpu::ShaderModule,
@@ -106,7 +121,7 @@ pub fn pipeline(
             compilation_options: Default::default(),
             buffers: &[],
         },
-        primitive: wgpu::PrimitiveState::default(),
+        primitive: wgpu::PrimitiveState { topology, ..Default::default() },
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
@@ -191,8 +206,10 @@ impl Renderer {
             .expect("no GPU adapter");
         let info = adapter.get_info();
         eprintln!("adapter {} ({:?}, {:?})", info.name, info.backend, info.device_type);
+        let required_limits = wgpu::Limits { max_non_sampler_bindings: 16_384, ..Default::default() };
+        let memory_hints = wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 4 << 20..8 << 20 };
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() })
+            .request_device(&wgpu::DeviceDescriptor { required_limits, memory_hints, ..Default::default() })
             .await
             .expect("no GPU device");
 
@@ -203,6 +220,7 @@ impl Renderer {
         let caps = surface.get_capabilities(&adapter);
         config.format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
         config.present_mode = wgpu::PresentMode::AutoVsync;
+        config.desired_maximum_frame_latency = 1;
         surface.configure(&device, &config);
 
         let scene_mod = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
@@ -221,7 +239,7 @@ impl Renderer {
         });
         let star_pipe = pipeline(&device, None, &scene_mod, "vs_star", "fs_star", HDR, Some(ADD));
         let nucleus_pipe = pipeline(&device, None, &scene_mod, "vs_nucleus", "fs_nucleus", HDR, Some(ADD));
-        let strand_pipe = pipeline(&device, None, &scene_mod, "vs_strand", "fs_strand", HDR, Some(ADD));
+        let strand_pipe = pipeline_of(wgpu::PrimitiveTopology::TriangleStrip, &device, None, &scene_mod, "vs_strand", "fs_strand", HDR, Some(ADD));
         let g = globals.as_entire_binding();
         let star_bg = bind_group(&device, &star_pipe.get_bind_group_layout(0), &[g.clone(), stars.as_entire_binding()]);
         let nucleus_bg = bind_group(&device, &nucleus_pipe.get_bind_group_layout(0), &[g.clone()]);
@@ -290,6 +308,7 @@ impl Renderer {
             sampler,
             targets,
             scratch_points: Vec::new(),
+            held: Vec::new(),
             scratch_strands: Vec::new(),
             ui,
         }
@@ -440,11 +459,18 @@ impl Renderer {
         if strands.len() > self.capacity {
             self.capacity = strands.len().next_power_of_two();
             (self.points, self.strands, self.strand_bg) = Self::strand_buffers(&self.device, &self.globals, &self.strand_pipe, self.capacity);
+            self.held.clear();
         }
-        self.scratch_points.clear();
+        self.scratch_points.resize(strands.len() * POINTS, [0.0; 4]);
+        self.held.resize(strands.len(), (0, 0));
         self.scratch_strands.clear();
-        for s in strands {
-            self.scratch_points.extend(s.pts.iter().map(|p| p.extend(0.0).to_array()));
+        let mut moved: Option<(usize, usize)> = None;
+        for (i, s) in strands.iter().enumerate() {
+            if self.held[i] != (s.tag, s.moves) {
+                self.held[i] = (s.tag, s.moves);
+                self.scratch_points[i * POINTS..][..POINTS].iter_mut().zip(&s.pts).for_each(|(to, p)| *to = p.extend(0.0).to_array());
+                moved = Some((moved.map_or(i, |m| m.0), i + 1));
+            }
             let pulse = s.pulse.unwrap_or(-1.0);
             let intensity = if s.working { 1.0 } else { 0.7 };
             let thin = if s.branch.is_some() { 0.6 } else { 1.0 };
@@ -457,8 +483,10 @@ impl Renderer {
                 fork: s.fork.map_or([-1.0, 0.0, 0.0, 0.0], |(k, t, _)| [k as f32, t, 0.0, 0.0]),
             });
         }
+        if let Some((from, to)) = moved {
+            self.queue.write_buffer(&self.points, (from * POINTS * 16) as u64, bytemuck::cast_slice(&self.scratch_points[from * POINTS..to * POINTS]));
+        }
         if !strands.is_empty() {
-            self.queue.write_buffer(&self.points, 0, bytemuck::cast_slice(&self.scratch_points));
             self.queue.write_buffer(&self.strands, 0, bytemuck::cast_slice(&self.scratch_strands));
         }
 
@@ -490,7 +518,7 @@ impl Renderer {
             if show && !strands.is_empty() {
                 p.set_pipeline(&self.strand_pipe);
                 p.set_bind_group(0, &self.strand_bg, &[]);
-                p.draw(0..(POINTS as u32 - 1) * 6 * pieces, 0..strands.len() as u32 * filaments(strands.len()));
+                p.draw(0..((POINTS as u32 - 1) * pieces + 1) * 2, 0..strands.len() as u32 * filaments(strands.len()));
             }
         }
         for (m, bg) in t.down.iter().enumerate() {

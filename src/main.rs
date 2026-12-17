@@ -71,6 +71,7 @@ const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 const BACKGROUND_ANIMATED: Duration = Duration::from_millis(33);
 const BACKGROUND_AMBIENT: Duration = Duration::from_millis(100);
 const ANIMATED_FRAME: Duration = Duration::from_millis(16);
+const CROWD: usize = 3000;
 const INPUT_ACTIVE: Duration = Duration::from_millis(1500);
 // closer than half the home distance the strands' drift is several pixels a second, so adaptive draws at the display's rate
 const CLOSE_UP: f32 = 0.5;
@@ -253,6 +254,7 @@ struct State {
     /// Whether this instance starts scheduled prompts: not a demo, and not a second window beside the real one.
     schedules: bool,
     watchers: Vec<Watcher>,
+    places: HashMap<std::ffi::OsString, (String, Vec3)>,
     kiro: agents::kiro::Workers,
     rooted: Option<Instant>,
     polled: Option<Instant>,
@@ -440,6 +442,7 @@ impl State {
         (self.ui.reduced, self.scene.reduced) = (reduced, reduced);
         (self.text_scale, self.ui.contrast) = (platform::text_scale(), platform::high_contrast());
         self.hide_archived();
+        self.places.clear();
     }
 
     fn stop(&mut self, id: &str) {
@@ -500,12 +503,17 @@ impl State {
         c
     }
 
+    fn whole(&mut self, id: &str) {
+        self.watchers.iter_mut().for_each(|w| w.whole(&mut self.store, id, true));
+    }
+
     fn args_for(&self, a: &agents::Agent) -> Vec<String> {
         let c = &self.config_of(&a.id);
         Config { model: a.model.clone(), chrome: a.chrome.unwrap_or(c.chrome), add_dirs: c.dirs_for(&a.folder), ..c.clone() }.launch_args(None)
     }
 
     fn resume(&mut self, from: &str, text: &str) {
+        self.whole(from);
         if let Some(c) = self.store.get(from).filter(|a| agents::acp::provider(&a.model).is_some()).and_then(|_| agents::chats::get(from)).filter(|c| !c.resumable) {
             return self.carry_on(&c, text);
         }
@@ -541,6 +549,7 @@ impl State {
     }
 
     fn carry(&mut self, id: &str, text: &str, to: Option<agents::handoff::Dest>, skip: &str) -> Option<String> {
+        self.whole(id);
         let a = self.store.get(id).filter(|_| !text.is_empty())?;
         let said: Vec<(bool, &str)> = a.messages.iter().filter(|m| !m.thinking && m.text != skip).map(|m| (m.user, m.text.as_str())).collect();
         let name = agents::acp::provider(&a.model).map_or("Claude", |p| p.0.name);
@@ -641,6 +650,7 @@ impl State {
 
     /// Forks the session from just before user message `at`, with that message back in the prompt; `restore` also puts files back as they were then.
     fn rewind(&mut self, from: &str, at: &str, restore: bool, resend: Option<String>, found: Option<Option<String>>) {
+        self.whole(from);
         let Some(a) = self.store.get(from).cloned() else { return };
         let Some(keep) = a.messages.iter().position(|m| m.id.as_deref() == Some(at)) else { return };
         if restore && a.busy() {
@@ -1132,6 +1142,7 @@ impl State {
 
     // a chat Nova was started for shows up once the watcher has read its transcript
     fn open_chat(&mut self, chat: String, since: Instant, note: Option<&'static str>) {
+        self.whole(&chat);
         if self.store.get(&chat).is_some() {
             if let Some(note) = note {
                 self.store.apply(&chat, AgentEvent::Text(Message { user: false, text: format!("**{note}.**"), thinking: false, id: None, ..Default::default() }));
@@ -3062,6 +3073,9 @@ impl State {
         if self.polled.is_none_or(|t| t.elapsed() >= POLL) {
             self.poll();
         }
+        for id in self.shell.aims() {
+            self.watchers.iter_mut().for_each(|w| w.whole(&mut self.store, &id, false));
+        }
         let polled = Instant::now();
         self.step();
         if let Some(chord) = self.shell.replay.take() {
@@ -3091,14 +3105,17 @@ impl State {
         let project = self.scene.camera.projector(size);
         let mut folders: Vec<(Vec2, String)> = Vec::new();
         let (mut seen, mut drawn) = (HashSet::new(), 0);
+        let mut longest: Vec<(f32, Vec3)> = self.scene.strands.iter().filter(|s| s.branch.is_none()).map(|s| (s.length, s.dir)).collect();
+        longest.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         for s in &self.scene.strands {
             let Some(a) = agent_of(s) else { continue };
             drawn += 1;
             if s.branch.is_none() && seen.insert(a.folder.as_os_str()) {
-                let name = config::folder_name(&a.folder).unwrap_or("no folder".into());
-                let dir = folder_dir(&a.folder);
-                let in_cluster = self.scene.strands.iter().filter(|s| s.branch.is_none() && s.dir.dot(dir) > 0.8);
-                let reach = in_cluster.map(|s| s.length).fold(0.0, f32::max) + FOLDER_LABEL_GAP;
+                if !self.places.contains_key(a.folder.as_os_str()) {
+                    self.places.insert(a.folder.as_os_str().into(), (config::folder_name(&a.folder).unwrap_or("no folder".into()), folder_dir(&a.folder)));
+                }
+                let (name, dir) = self.places[a.folder.as_os_str()].clone();
+                let reach = longest.iter().find(|s| s.1.dot(dir) > 0.8).map_or(0.0, |s| s.0) + FOLDER_LABEL_GAP;
                 if let Some((pos, _)) = project(dir * reach) {
                     folders.push((pos, name));
                 }
@@ -3277,6 +3294,7 @@ impl ApplicationHandler<UserEvent> for App {
             watch: self.args.strands == 0 && !self.args.demo,
             schedules: !self.args.demo && (Args::plain() || !self.args.script.is_empty()),
             watchers: Vec::new(),
+            places: HashMap::new(),
             kiro: agents::kiro::Workers::new(std::env::home_dir().unwrap_or_default().join(".kiro")),
             rooted: None,
             polled: None,
@@ -3507,7 +3525,7 @@ impl ApplicationHandler<UserEvent> for App {
         let next = match (s.shell.config.frame_cap(), active, (s.scene.animating() && !s.shell.zoomed()) || s.ui.counting()) {
             (Some(_), ..) => s.due,
             (None, true, _) => s.last_frame + s.display_frame,
-            (None, false, true) => s.last_frame + if s.focused { ANIMATED_FRAME.max(s.display_frame) } else { BACKGROUND_ANIMATED },
+            (None, false, true) => s.last_frame + if s.focused && s.scene.strands.len() < CROWD { ANIMATED_FRAME.max(s.display_frame) } else { BACKGROUND_ANIMATED },
             (None, false, false) => s.last_frame + if s.focused { AMBIENT_FRAME } else { BACKGROUND_AMBIENT },
         };
         if next <= now {

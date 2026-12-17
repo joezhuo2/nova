@@ -4,16 +4,20 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::time::{Duration, Instant, SystemTime};
 
 type Recent = Vec<(PathBuf, SystemTime, u64)>;
+type Folders = HashMap<PathBuf, (Option<SystemTime>, Recent)>;
 type Tails = HashMap<PathBuf, (String, u64)>;
 type Loaded = (Vec<Agent>, Tails);
 
 const STALL: Duration = Duration::from_secs(300);
 // most transcripts handed to the loader thread at once, so little is read past a strand limit
 const IN_FLIGHT: usize = 64;
+const ACTIVE: Duration = Duration::from_secs(600);
+const FULL_SCAN: usize = 10;
+const KEPT_WHOLE: usize = 8;
 // how long one poll may spend reading transcripts it has not seen when no loader thread does it
 const ADMIT_BUDGET: Duration = Duration::from_millis(30);
 
@@ -28,11 +32,12 @@ pub struct Watcher {
     pub limit: usize,
     /// Recent sessions left on disk because of `limit`.
     pub waiting: usize,
-    loader: Option<(Sender<PathBuf>, Receiver<(PathBuf, Option<Loaded>)>)>,
+    loader: Option<(Sender<(PathBuf, bool)>, Receiver<(PathBuf, Option<Loaded>)>)>,
     loading: HashSet<PathBuf>,
     wanted: HashSet<String>,
     quiet: HashMap<PathBuf, u64>,
     missing: HashSet<String>,
+    used: Vec<String>,
     afar: HashMap<String, (Option<PathBuf>, u64)>,
 }
 
@@ -71,18 +76,32 @@ fn cwd_of(path: &Path) -> Option<PathBuf> {
     lines.filter_map(cwd).next()
 }
 
-fn scan(home: &Path) -> Recent {
-    let now = SystemTime::now();
-    let projects = fs::read_dir(home.join("projects")).into_iter().flatten().flatten();
-    let files = projects.flat_map(|dir| fs::read_dir(dir.path()).into_iter().flatten().flatten());
-    let recent = files.filter_map(|file| {
+fn transcripts(dir: &Path) -> Recent {
+    let files = fs::read_dir(dir).into_iter().flatten().flatten();
+    let found = files.filter_map(|file| {
         let name = file.file_name();
         name.to_str()?.strip_suffix(".jsonl").filter(|id| !id.starts_with("agent-"))?;
         let meta = file.metadata().ok()?;
-        let written = meta.modified().ok()?;
-        (now.duration_since(written).unwrap_or_default() < fade_time()).then(|| (file.path(), written, meta.len()))
+        Some((file.path(), meta.modified().ok()?, meta.len()))
     });
-    let mut recent: Recent = recent.collect();
+    found.collect()
+}
+
+fn scan(home: &Path, seen: &mut Folders, all: bool) -> Recent {
+    let now = SystemTime::now();
+    let age = |t: &SystemTime| now.duration_since(*t).unwrap_or_default();
+    let mut folders = Folders::new();
+    for dir in fs::read_dir(home.join("projects")).into_iter().flatten().flatten() {
+        let path = dir.path();
+        let changed = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let files = match seen.remove(&path) {
+            Some((at, files)) if !all && at == changed && files.iter().all(|f| age(&f.1) > ACTIVE) => files,
+            _ => transcripts(&path),
+        };
+        folders.insert(path, (changed, files));
+    }
+    *seen = folders;
+    let mut recent: Recent = seen.values().flat_map(|f| &f.1).filter(|f| age(&f.1) < fade_time()).cloned().collect();
     recent.sort_by(|a, b| b.1.cmp(&a.1));
     recent
 }
@@ -99,7 +118,7 @@ fn load(path: &Path) -> Option<Loaded> {
 
 impl Watcher {
     pub fn new(home: PathBuf) -> Self {
-        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new(), missing: HashSet::new(), afar: HashMap::new() }
+        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new(), missing: HashSet::new(), used: Vec::new(), afar: HashMap::new() }
     }
 
     /// Walks the project folders and reads old transcripts on threads of its own: a walk of hundreds of folders costs
@@ -108,15 +127,34 @@ impl Watcher {
         let (tx, rx) = sync_channel(1);
         let dir = home.clone();
         std::thread::spawn(move || {
-            while tx.send(scan(&dir)).is_ok() {
+            let mut seen = Folders::new();
+            for n in 0.. {
+                if tx.send(scan(&dir, &mut seen, n % FULL_SCAN == 0)).is_err() {
+                    break;
+                }
                 std::thread::sleep(Duration::from_secs(1));
             }
         });
-        let (want, wanted) = channel::<PathBuf>();
+        let (want, wanted) = channel::<(PathBuf, bool)>();
         let (done, loaded) = channel();
         std::thread::spawn(move || {
-            for path in wanted {
-                let found = load(&path);
+            let mut read = false;
+            loop {
+                let (path, whole) = match wanted.recv_timeout(Duration::from_secs(5)) {
+                    Ok(next) => next,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if std::mem::take(&mut read) {
+                            crate::platform::trim_heap();
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                read = true;
+                let mut found = load(&path);
+                if let Some((agents, _)) = found.as_mut().filter(|_| !whole) {
+                    agents.iter_mut().for_each(Agent::shed);
+                }
                 if done.send((path, found)).is_err() {
                     break;
                 }
@@ -153,6 +191,68 @@ impl Watcher {
         self.recent(store, &live);
         self.live = live;
         self.from_afar(store);
+        if self.loader.is_some() {
+            self.rest(store);
+        }
+    }
+
+    fn rest(&self, store: &mut Store) {
+        let root = |a: &Agent| a.parent.clone().unwrap_or_else(|| a.id.clone());
+        let busy: HashSet<String> = store.agents.iter().filter(|a| a.ended.is_none() || a.source == Source::Spawned || a.remote.is_some() || a.diffs.iter().any(|d| d.undone)).map(root).collect();
+        let rests = |a: &Agent| a.heavy() && !busy.contains(&root(a)) && !self.used.contains(&root(a));
+        let mut due: HashSet<String> = store.agents.iter().filter(|a| rests(a)).map(root).collect();
+        if !due.is_empty() {
+            let ours: HashSet<&str> = self.tails.iter().filter(|(path, t)| path.file_stem().is_some_and(|s| s == t.0.as_str())).map(|(_, t)| t.0.as_str()).collect();
+            due.retain(|id| ours.contains(id.as_str()));
+            store.agents.iter_mut().filter(|a| due.contains(&root(a))).for_each(Agent::shed);
+        }
+    }
+
+    pub fn whole(&mut self, store: &mut Store, id: &str, now: bool) {
+        const SHORT: u64 = 2 << 20;
+        let id = crate::root_of(store, id).to_string();
+        if store.get(&id).is_none_or(|a| a.source == Source::Spawned) {
+            return;
+        }
+        if self.used.first() != Some(&id) {
+            self.used.retain(|u| *u != id);
+            self.used.insert(0, id.clone());
+            self.used.truncate(KEPT_WHOLE);
+        }
+        if store.get(&id).is_none_or(|a| !a.lean) {
+            return;
+        }
+        let Some(path) = self.transcript(&id).filter(|p| now || !self.loading.contains(p)) else { return };
+        match &self.loader {
+            Some((want, _)) if !now && fs::metadata(&path).is_ok_and(|m| m.len() > SHORT) => {
+                if want.send((path.clone(), true)).is_ok() {
+                    self.loading.insert(path);
+                }
+            }
+            _ => {
+                if let Some(found) = load(&path) {
+                    self.restore(store, found);
+                }
+            }
+        }
+    }
+
+    fn restore(&mut self, store: &mut Store, (agents, tails): Loaded) {
+        for mut new in agents {
+            match store.agents.iter_mut().find(|a| a.id == new.id && a.parent == new.parent) {
+                Some(a) if a.lean => {
+                    (new.status, new.started, new.since, new.ended, new.remote, new.cloud, new.chrome) = (a.status, a.started, a.since, a.ended, a.remote.take(), a.cloud.take(), a.chrome);
+                    new.dirs = std::mem::take(&mut a.dirs);
+                    if !a.title.is_empty() {
+                        new.title = std::mem::take(&mut a.title);
+                    }
+                    *a = new;
+                }
+                Some(_) => {}
+                None => store.agents.push(new),
+            }
+        }
+        self.tails.extend(tails);
     }
 
     fn from_afar(&mut self, store: &mut Store) {
@@ -204,7 +304,7 @@ impl Watcher {
     fn fetch(&mut self, store: &mut Store, path: PathBuf) {
         match &self.loader {
             Some((want, _)) => {
-                if want.send(path.clone()).is_ok() {
+                if want.send((path.clone(), true)).is_ok() {
                     self.loading.insert(path);
                 }
             }
@@ -219,6 +319,9 @@ impl Watcher {
     fn merge(&mut self, store: &mut Store, (agents, tails): Loaded) {
         let Some(id) = agents.first().map(|a| a.id.clone()) else { return };
         let wanted = self.wanted.remove(&id);
+        if !wanted && !agents[0].lean && store.get(&id).is_some_and(|a| a.lean) {
+            return self.restore(store, (agents, tails));
+        }
         let quiet = agents[0].last_said().is_some_and(|t| t.elapsed().unwrap_or_default() >= fade_time());
         if quiet && !wanted {
             for path in tails.keys().filter(|p| p.file_stem().is_some_and(|s| s == id.as_str())) {
@@ -245,7 +348,7 @@ impl Watcher {
     fn recent(&mut self, store: &mut Store, live: &[String]) {
         match &self.scans {
             Some(scans) => self.recent = scans.try_iter().last().unwrap_or(std::mem::take(&mut self.recent)),
-            None => self.recent = scan(&self.home),
+            None => self.recent = scan(&self.home, &mut Folders::new(), true),
         }
         let finished: Vec<_> = self.loader.iter().flat_map(|l| l.1.try_iter()).collect();
         for (path, found) in finished {
@@ -257,7 +360,7 @@ impl Watcher {
         let (now, started) = (SystemTime::now(), Instant::now());
         let known: HashMap<&str, &Agent> = store.agents.iter().map(|a| (a.id.as_str(), a)).collect();
         // subagents take room in the scene too, so every agent counts
-        let mut have = known.len() + self.loading.len();
+        let mut have = store.agents.len() + self.loading.len();
         let (mut grown, mut unseen) = (Vec::new(), Vec::new());
         self.waiting = 0;
         for (i, (path, written, len)) in self.recent.iter().enumerate() {
@@ -283,7 +386,7 @@ impl Watcher {
             let path = self.recent[i].0.clone();
             match &self.loader {
                 Some((want, _)) => {
-                    if want.send(path.clone()).is_ok() {
+                    if want.send((path.clone(), false)).is_ok() {
                         self.loading.insert(path);
                     }
                 }
@@ -449,6 +552,67 @@ mod tests {
         fs::write(project.join(format!("{fresh}.jsonl")), phone("u5", "first message of the chat")).unwrap();
         watcher.poll(&mut store);
         assert_eq!(store.get(fresh).unwrap().messages.len(), 1, "a chat with no transcript yet misses nothing");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_finished_session_keeps_only_its_end_until_it_is_opened() {
+        let home = std::env::temp_dir().join(format!("nova-watch-lean-{}", std::process::id()));
+        let project = home.join("projects").join("C--work");
+        let subagents = project.join(SESSION).join("subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        fs::write(project.join(format!("{SESSION}.jsonl")), include_str!("fixtures/transcript.jsonl")).unwrap();
+        fs::write(subagents.join("agent-a1.jsonl"), include_str!("fixtures/subagent.jsonl")).unwrap();
+        fs::write(subagents.join("agent-a1.meta.json"), include_str!("fixtures/subagent.meta.json")).unwrap();
+        let (mut store, mut watcher) = (Store::default(), Watcher::new(home.clone()));
+        watcher.poll(&mut store);
+        let shape = |store: &Store| store.agents.iter().map(|a| (a.id.clone(), a.status, a.messages.clone(), a.steps.len(), a.diffs.len(), a.files.clone(), a.lean)).collect::<Vec<_>>();
+        let full = shape(&store);
+        assert!(full.len() == 2 && full[0].3 > 1);
+        let (ended, reply) = (store.get(SESSION).unwrap().ended, crate::calls::reply(store.get(SESSION).unwrap()));
+        assert!(ended.is_some());
+
+        watcher.used = vec![SESSION.into()];
+        watcher.rest(&mut store);
+        assert_eq!(shape(&store), full, "a session that was just opened stays whole");
+        watcher.used.clear();
+        watcher.rest(&mut store);
+        let a = store.get(SESSION).unwrap();
+        assert!(a.lean && a.steps.len() == 1 && a.diffs.is_empty() && store.get(CHILD).unwrap().lean);
+        assert_eq!((a.files.clone(), crate::calls::reply(a)), (full[0].5.clone(), reply), "what it changed and said last is still there");
+
+        watcher.whole(&mut store, CHILD, true);
+        assert_eq!((shape(&store), store.get(SESSION).unwrap().ended), (full.clone(), ended), "opening a subagent brings the whole session back as it was");
+        watcher.poll(&mut store);
+        assert_eq!(shape(&store), full, "and nothing is read twice");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_quiet_folder_is_listed_again_when_it_gets_a_file_or_on_a_full_scan() {
+        let home = std::env::temp_dir().join(format!("nova-watch-scan-{}", std::process::id()));
+        let project = home.join("projects").join("old");
+        fs::create_dir_all(&project).unwrap();
+        let write = |name: &str, text: &str, secs: u64| {
+            let file = project.join(name);
+            fs::write(&file, text).unwrap();
+            fs::File::options().write(true).open(&file).unwrap().set_modified(SystemTime::now() - Duration::from_secs(secs)).unwrap();
+        };
+        write("a.jsonl", "1", 5000);
+        let mut seen = Folders::new();
+        let mut sizes = |all| {
+            scan(&home, &mut seen, all);
+            let mut sizes: Vec<u64> = seen.values().flat_map(|f| &f.1).map(|f| f.2).collect();
+            sizes.sort();
+            sizes
+        };
+        assert_eq!(sizes(true), [1]);
+        write("a.jsonl", "22", 4000);
+        assert_eq!(sizes(false), [1], "a write to an old file waits for the full scan");
+        assert_eq!(sizes(true), [2]);
+        std::thread::sleep(Duration::from_millis(50));
+        write("b.jsonl", "333", 3000);
+        assert_eq!(sizes(false), [2, 3], "a new file is seen at once");
         fs::remove_dir_all(&home).unwrap();
     }
 

@@ -186,6 +186,10 @@ impl Ui {
         t.0
     }
 
+    pub fn moving(&self, key: &str) -> bool {
+        self.tweens.contains_key(key)
+    }
+
     /// Progress of `key` toward `on`, moving at 1/`secs` per second and reversing from where it is.
     pub fn transition(&mut self, key: &str, on: bool, secs: f32) -> f32 {
         let step = if self.reduced { 1.0 } else { self.dt / secs.max(1e-3) };

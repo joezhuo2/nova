@@ -120,6 +120,8 @@ pub fn input_tick() -> u32 {
 
 pub fn attach_console() {}
 
+pub fn trim_heap() {}
+
 pub fn reduced_motion() -> bool {
     false
 }

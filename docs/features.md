@@ -482,6 +482,7 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
     **Adaptive** (the default), which draws at 60 fps while agents work, 15 fps
     while nothing moves, and at the display rate while you interact or zoom in
     close. A cap above your display's refresh rate draws at the display rate.
+    From 3,000 strands Adaptive animates at 30 fps while you do not touch it.
     Motion moves at the same speed at every choice. Configs that turned the old
     **Adaptive frame rate** switch off now read as 240 fps.
   - **Hover tooltips** shows the card when you point at a strand (`Alt+H`).

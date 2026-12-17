@@ -147,39 +147,70 @@ const HALO: [(f32, f32); 3] = [(4.5, 16.0), (3.0, 30.0), (1.5, 90.0)];
 fn halo(ui: &mut Ui, text: &str, at: Vec2, size: f32, alpha: f32, font: Font, lean: bool) {
     for (reach, a) in &HALO[if lean { 2 } else { 0 }..] {
         let (d, shade) = (ui.px(*reach), [0, 0, 0, (a * alpha) as u8]);
-        for k in 0..8 {
+        for k in (0..8).step_by(if lean { 2 } else { 1 }) {
             let turn = k as f32 * std::f32::consts::FRAC_PI_4;
             ui.text(text, at + Vec2::new(turn.cos(), turn.sin()) * d, size, shade, font, None);
         }
     }
 }
 
-pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<(Rect, String)> {
-    tips.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.depth.total_cmp(&b.depth)));
-    let mut dropped: HashMap<String, usize> = HashMap::new();
+struct Taken(f32, Vec<Vec<Rect>>);
+
+impl Taken {
+    fn rows(&self, r: &Rect) -> std::ops::Range<usize> {
+        let row = |y: f32| (y / self.0).clamp(0.0, self.1.len() as f32 - 1.0) as usize;
+        row(r.y)..row(r.y + r.h) + 1
+    }
+
+    fn add(&mut self, r: Rect) {
+        let rows = self.rows(&r);
+        self.1[rows].iter_mut().for_each(|row| row.push(r));
+    }
+
+    fn hits(&self, r: &Rect) -> bool {
+        self.1[self.rows(r)].iter().flatten().any(|o| o.overlaps(r))
+    }
+}
+
+pub fn labels(ui: &mut Ui, tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<(Rect, String)> {
+    let mut order: Vec<(u8, f32, usize)> = tips.iter().enumerate().map(|(i, t)| (rank(t), t.depth, i)).collect();
+    order.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let first = !ui.moving("labels");
+    ui.transition("labels", true, 0.0);
+    let mut dropped: HashMap<&std::ffi::OsStr, usize> = HashMap::new();
     let lean = tips.len() > LEAN_LABELS;
     let (size, gap) = (ui.px(12.0), ui.px(6.0));
     let orb = (size * 1.4).round();
-    let mut placed = vec![Rect::new(0.0, 0.0, ui.size.x, ui.px(super::CAPTION))];
+    let row = (size * LINE).round().max(1.0);
+    let mut placed = Taken(row, vec![Vec::new(); (ui.size.y / row).max(0.0) as usize + 1]);
+    placed.add(Rect::new(0.0, 0.0, ui.size.x, ui.px(super::CAPTION)));
+    ui.hits.iter().for_each(|h| placed.add(*h));
     let (mut strands, mut key) = (Vec::new(), String::new());
-    for t in tips {
+    for t in order.iter().map(|o| &tips[o.2]) {
         let r = ui.px(9.0);
         let ring = Rect::new(t.pos.x - r, t.pos.y - r, r * 2.0, r * 2.0);
         if t.selected && !ui.hits.iter().any(|h| h.overlaps(&ring)) {
             ui.ring(ring, r);
+        }
+        let (x, y, h) = (t.pos.x + ui.px(10.0), t.pos.y - size * 0.6, row);
+        if placed.hits(&Rect::new(x, y, gap, h)) {
+            *dropped.entry(t.folder.as_os_str()).or_default() += 1;
+            continue;
         }
         let title = if t.title.len() <= 32 && !t.title.contains('\n') { std::borrow::Cow::Borrowed(t.title) } else { short(t.title, 32).into() };
         let (status, working) = (status_icon(t.status), t.status == Status::Working);
         let tone = status_color(t.status);
         let tw = ui.measure(&title, size, Font::Title);
         let w = tw + gap + if working { orb } else { ui.measure(status, size, Font::Icon) };
-        let rect = Rect::new(t.pos.x + ui.px(10.0), t.pos.y - size * 0.6, w, (size * LINE).round());
+        let rect = Rect::new(x, y, w, h);
+        if placed.hits(&rect) {
+            *dropped.entry(t.folder.as_os_str()).or_default() += 1;
+            continue;
+        }
         key.clear();
         key.extend(["label:", t.id]);
-        if placed.iter().chain(&ui.hits).any(|r| r.overlaps(&rect)) {
+        if !first && !ui.moving(&key) {
             ui.transition(&key, false, 0.0);
-            *dropped.entry(crate::config::folder_name(t.folder).unwrap_or("no folder".into())).or_default() += 1;
-            continue;
         }
         let k = (0.3 + 0.7 * t.fade.clamp(0.0, 1.0)) * ui.transition(&key, true, super::anim::BASE);
         let faded = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * k) as u8];
@@ -200,16 +231,24 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
             halo(ui, word, at, size, k, Font::Text, lean);
             ui.text(word, at, size, faded(tone), Font::Text, None);
         }
-        placed.push(rect);
+        placed.add(rect);
         strands.push((rect, t.id.to_string()));
     }
     let small = ui.px(10.5);
+    let mut hidden: HashMap<String, usize> = HashMap::new();
+    for (folder, n) in dropped {
+        *hidden.entry(crate::config::folder_name(std::path::Path::new(folder)).unwrap_or("no folder".into())).or_default() += n;
+    }
     for (pos, name) in folders {
-        let more = dropped.get(&name).map(|n| format!("+{n}"));
+        let middle = Rect::new(pos.x - 1.0, pos.y - small * 0.6, 2.0, (small * LINE).round());
+        if middle.y > ui.size.y || middle.y + middle.h < 0.0 || placed.hits(&middle) {
+            continue;
+        }
+        let more = hidden.get(&name).map(|n| format!("+{n}"));
         let w = ui.measure(&name, small, Font::Tag);
         let chip = more.as_ref().map_or(0.0, |m| gap + ui.measure(m, small, Font::Tag));
         let rect = Rect::new((pos.x - w * 0.5).round(), pos.y - small * 0.6, w + chip, (small * LINE).round());
-        if !placed.iter().chain(&ui.hits).any(|r| r.overlaps(&rect)) {
+        if !placed.hits(&rect) {
             halo(ui, &name, Vec2::new(rect.x, rect.y), small, 0.5, Font::Tag, lean);
             ui.text(&name, Vec2::new(rect.x, rect.y), small, FOLDER, Font::Tag, None);
             if let Some(m) = more {

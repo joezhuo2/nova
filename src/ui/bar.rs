@@ -1328,7 +1328,7 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
     let node = ui.access.len();
     ui.describe("find-field", Role::SearchInput, "Search this chat, Enter for the match before, Shift+Enter for the one after", Rect { w: bar.w - row, ..bar });
     ui.access[node].value = Some(if count.is_empty() { typed.clone() } else { format!("{typed}, {count}") });
-    let moved = typed != before || step != 0 || std::mem::take(&mut p.find_jump);
+    let moved = typed != before || step != 0 || (!a.lean && std::mem::take(&mut p.find_jump));
     match found.get(p.find_sel) {
         Some(&(false, i, k)) => (Some((i, k, moved)), None),
         Some(&(true, j, _)) if moved => {
@@ -1879,6 +1879,10 @@ impl Shell {
     }
 
     pub fn showing(&self) -> Option<&str> {
+    pub fn aims(&self) -> Vec<String> {
+        self.panels.iter().filter(|p| !p.closing).filter_map(|p| p.aim.clone()).collect()
+    }
+
         self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref())
     }
 

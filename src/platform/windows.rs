@@ -125,6 +125,20 @@ pub fn attach_console() {
     }
 }
 
+pub fn trim_heap() {
+    unsafe extern "system" {
+        fn GetProcessHeap() -> *mut std::ffi::c_void;
+        fn HeapCompact(heap: *mut std::ffi::c_void, flags: u32) -> usize;
+        fn HeapSetInformation(heap: *mut std::ffi::c_void, class: i32, info: *const u32, len: usize) -> i32;
+    }
+    const OPTIMIZE_RESOURCES: i32 = 3;
+    let info = [1u32, 0];
+    unsafe {
+        HeapSetInformation(std::ptr::null_mut(), OPTIMIZE_RESOURCES, info.as_ptr(), size_of_val(&info));
+        HeapCompact(GetProcessHeap(), 0);
+    }
+}
+
 pub fn reduced_motion() -> bool {
     let mut animations: i32 = 1;
     unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut animations as *mut _ as _, 0) };

@@ -119,16 +119,13 @@ struct StrandOut {
 
 @vertex
 fn vs_strand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> StrandOut {
-    var ends = array<vec2<f32>, 6>(
-        vec2<f32>(0.0, -1.0), vec2<f32>(0.0, 1.0), vec2<f32>(1.0, -1.0),
-        vec2<f32>(1.0, -1.0), vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0));
+    let side = f32(vi % 2u) * 2.0 - 1.0;
     let fil = u32(g.misc.w);
     let s = ii / fil;
     let f = ii % fil;
     let st = strands[s];
-    let c = ends[vi % 6u];
     let pieces = u32(g.cursor.w);
-    let j = vi / 6u + u32(c.x);
+    let j = vi / 2u;
     let i = j / pieces;
     let u = f32(j % pieces) / f32(pieces);
     let base = s * PTS;
@@ -173,7 +170,7 @@ fn vs_strand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     let sd = normalize(to_px(ahead) - to_px(clip) + vec2<f32>(1e-5, 0.0));
     let perp = vec2<f32>(-sd.y, sd.x);
     let hw = mix(ps.params.y, st.params.y, k) * g.viewport.z * 0.5 + 1.0;
-    clip = vec4<f32>(clip.xy + px_to_ndc(perp * c.y * hw) * clip.w, clip.zw);
+    clip = vec4<f32>(clip.xy + px_to_ndc(perp * side * hw) * clip.w, clip.zw);
 
     // the side filaments share the light six of them give, so a strand drawn with fewer is as bright
     let shade = select(3.0 / f32(fil - 1u), 1.0, f == 0u);
@@ -188,7 +185,7 @@ fn vs_strand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     let crowd = g.cam_right.w;
     let root = select(mix(crowd, sqrt(crowd), smoothstep(0.3, 1.0, t)), 1.0, st.fork.x >= 0.0);
     o.col = mix(ps.color.rgb * ps.color.a * lum_f, st.color.rgb * st.color.a * lum, k) * emerge * root + st.alert.rgb * (st.alert.a * 7.0 * exp(-tip * tip));
-    o.across = c.y;
+    o.across = side;
     return o;
 }
 
