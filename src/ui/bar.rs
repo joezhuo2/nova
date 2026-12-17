@@ -1,4 +1,4 @@
-use super::anim::{bezier, Glide, BASE, EASE, FAST, SLOW};
+use super::anim::{bezier, covered, stretched, Glide, Rubber, BASE, EASE, FAST, SLOW};
 use super::ask::{self, Asked, Step};
 use super::draft::{self, Draft, Outside};
 use super::editor::{self, FileView};
@@ -539,10 +539,10 @@ pub struct Shell {
     notes: inspect::Notes,
     pub task_output: HashMap<String, String>,
     task_asked: f32,
-    settings_pill: Glide,
+    settings_pill: Rubber,
     /// The Claude Code settings card's page: General, Permissions, Environment or Subagents.
     claude_page: usize,
-    claude_pill: Glide,
+    claude_pill: Rubber,
     terms: HashMap<String, Result<crate::term::Term, String>>,
     pub previews: crate::preview::Previews,
     files: HashMap<PathBuf, Vec<String>>,
@@ -713,8 +713,8 @@ struct Panel {
     list_h: f32,
     fit_h: f32,
     tab: usize,
-    tab_pos: f32,
-    tab_glide: Glide,
+    tab_pos: [f32; 2],
+    tab_glide: Rubber,
     scroll: Scroll,
     offset: Vec2,
     grab: Option<Vec2>,
@@ -761,7 +761,7 @@ struct Panel {
     editing: Option<(String, String, Rect)>,
     skills: bool,
     section: usize,
-    section_glide: Glide,
+    section_glide: Rubber,
     history: bool,
     pastes: Vec<String>,
     outside: Option<Outside>,
@@ -1078,19 +1078,18 @@ fn icon_menu(ui: &mut Ui, m: &mut Menu, anchor: Rect, items: &[(&str, &str, &str
         m.sel = (m.sel + n - 1) % n;
     }
     let mut picked = (live && ui.key(NamedKey::Enter)).then_some(m.sel);
+    let spot = |i: usize| Rect::new(x + pad + cell * i as f32, panel.y + pad, cell, cell);
+    let over = (0..n).find(|&i| live && ui.input.moved && ui.hovered(spot(i).intersect(&panel)));
+    m.sel = over.unwrap_or(m.sel);
+    let lit = m.glide(cell * m.sel as f32, over.is_some(), ui.motion_dt());
+    ui.fill(Rect { x: x + pad + lit, ..spot(0) }.intersect(&panel), ui.px(super::MENU_ROUND) - pad, super::HOVER);
     for (i, &(icon, name, about, on)) in items.iter().enumerate() {
-        let r = Rect::new(x + pad + cell * i as f32, panel.y + pad, cell, cell);
+        let r = spot(i);
         let seen = r.intersect(&panel);
         if live && ui.hovered(seen) {
-            if ui.input.moved {
-                m.sel = i;
-            }
             if ui.input.pressed {
                 picked = Some(i);
             }
-        }
-        if i == m.sel {
-            ui.fill(seen, ui.px(super::MENU_ROUND) - pad, super::HOVER);
         }
         let color = if on { super::YOU } else if i == m.sel { TEXT } else { DIM };
         let mark = ui.measure(icon, size, Font::Icon);
@@ -1346,11 +1345,11 @@ fn earlier(p: &mut Panel, a: &Agent, query: &str) {
 }
 
 /// Pill tabs along the top of `view`; returns a clicked tab other than `at`.
-pub(super) fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect, key: &str, tips: &[String]) -> Option<usize> {
+pub(super) fn pills(ui: &mut Ui, names: &[&str], at: usize, pos: [f32; 2], view: Rect, key: &str, tips: &[String]) -> Option<usize> {
     pills_in(ui, names, at, pos, view, view, key, tips)
 }
 
-pub(super) fn pills_in(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: Rect, clip: Rect, key: &str, tips: &[String]) -> Option<usize> {
+pub(super) fn pills_in(ui: &mut Ui, names: &[&str], at: usize, pos: [f32; 2], view: Rect, clip: Rect, key: &str, tips: &[String]) -> Option<usize> {
     let (h, size) = (ui.px(26.0), ui.px(13.0));
     let mut spans = Vec::with_capacity(names.len());
     let mut tx = view.x;
@@ -1363,12 +1362,8 @@ pub(super) fn pills_in(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: R
     }
     let track = Rect::new(view.x, view.y, tx - view.x - ui.px(2.0), h);
     ui.fill(track.intersect(&clip), ui.px(8.0), HOVER);
-    let from = (pos as usize).min(spans.len().saturating_sub(2));
-    let f = pos - from as f32;
-    let (a0, a1) = (spans[from], spans[(from + 1).min(spans.len() - 1)]);
-    let pill = Rect { x: a0.x + (a1.x - a0.x) * f, w: a0.w + (a1.w - a0.w) * f, ..a0 };
     if at < names.len() {
-        ui.fill(pill.intersect(&clip), ui.px(7.0), FROST);
+        ui.fill(stretched(&spans, pos).intersect(&clip), ui.px(7.0), FROST);
     }
     let mut picked = None;
     for (i, (span, name)) in spans.into_iter().zip(names).enumerate() {
@@ -1376,7 +1371,7 @@ pub(super) fn pills_in(ui: &mut Ui, names: &[&str], at: usize, pos: f32, view: R
         if ui.clicked(hit) && i != at {
             picked = Some(i);
         }
-        let near = if at < names.len() { (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0) } else { 0.0 };
+        let near = if at < names.len() { covered(pos, i) } else { 0.0 };
         let node = ui.access.len();
         ui.describe(format!("{key}:{name}"), Role::Tab, tips[i].clone(), hit);
         ui.access[node].value = (i == at).then(|| "selected".into());
@@ -1523,9 +1518,9 @@ impl Shell {
             notes: inspect::load_notes(),
             task_output: HashMap::new(),
             task_asked: f32::MIN,
-            settings_pill: Glide::default(),
+            settings_pill: Rubber::default(),
             claude_page: 0,
-            claude_pill: Glide::default(),
+            claude_pill: Rubber::default(),
             terms: HashMap::new(),
             previews: Default::default(),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
@@ -1793,7 +1788,7 @@ impl Shell {
     /// The settings.json card for a project folder, on its User tab or, for a folder, its Project tab.
     pub fn open_claude(&mut self, ui: &mut Ui, folder: Option<PathBuf>, project: bool) {
         let tab = (project && folder.is_some()) as usize;
-        self.focus_on(ui, "", Panel { claude: true, folder, tab, tab_pos: tab as f32, tab_glide: Glide::new(tab as f32), ..Panel::default() });
+        self.focus_on(ui, "", Panel { claude: true, folder, tab, tab_pos: [tab as f32; 2], tab_glide: Rubber::new(tab as f32), ..Panel::default() });
     }
 
     fn answer(&self, v: &View, id: String, allow: bool, always: bool) -> Option<Action> {
@@ -5752,18 +5747,11 @@ impl Shell {
                 }
                 let track = Rect::new(x, y, tx - x - ui.px(2.0), tabs - ui.px(6.0));
                 ui.fill(track.intersect(&area), ui.px(8.0), HOVER);
-                let at = |pos: f32| {
-                    let from = (pos as usize).min(spans.len() - 2);
-                    let (a0, a1, f) = (spans[from], spans[from + 1], pos - from as f32);
-                    (a0.x + (a1.x - a0.x) * f, a0.x + a0.w + (a1.x + a1.w - a0.x - a0.w) * f)
-                };
-                let (l, r) = at(p.tab_pos);
-                let pill = Rect { x: l, w: r - l, ..spans[0] };
-                ui.fill(pill.intersect(&area), ui.px(7.0), FROST);
+                ui.fill(stretched(&spans, p.tab_pos).intersect(&area), ui.px(7.0), FROST);
                 for (i, (span, name)) in spans.into_iter().zip(names).enumerate() {
                     let r = span.intersect(&area);
                     let hit = Rect { h: span.h.max(ui.px(28.0)), ..span }.intersect(&area);
-                    let near = (1.0 - (p.tab_pos - i as f32).abs()).clamp(0.0, 1.0);
+                    let near = covered(p.tab_pos, i);
                     if ui.clicked(hit) && i != p.tab {
                         (p.tab, p.scroll) = (i, Scroll::default());
                     }
@@ -5796,6 +5784,7 @@ impl Shell {
                     }
                 }
                 let view = Rect::new(x, y + tabs, inner_w, (history - tabs - ui.px(6.0)).max(0.0));
+                p.tab_glide.toward(p.tab as f32, 0.0);
                 let slide = p.tab_glide.left();
                 ui.alpha = p.open_t * (1.0 - slide.abs().min(1.0));
                 if p.tab == 3 {
@@ -8666,6 +8655,19 @@ mod tests {
         assert_eq!(ui.inputs[shell.top().input].text(), "draft");
         frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
         assert!(shell.top().closing, "Escape closes even a pinned chat");
+    }
+
+    #[test]
+    fn a_new_tab_starts_its_slide_in_the_frame_it_is_picked() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        (0..60).for_each(|_| drop(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+1".into())], &store, true)));
+        assert_eq!(shell.top().tab_glide.left(), 0.0);
+        frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+2".into())], &store, true);
+        assert_eq!((shell.top().tab, shell.top().tab_glide.left()), (1, 1.0), "its content does not show in place for a frame first");
     }
 
     #[test]

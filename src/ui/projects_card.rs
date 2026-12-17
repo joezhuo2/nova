@@ -385,7 +385,7 @@ impl Shell {
                 let pr = self.config.projects[i].clone();
                 say(self, true, format!("New chats start in {}", pr.name));
                 let tab = if pr.coordinator.is_empty() { 0 } else { THREADS };
-                (p.folder, p.tab, p.tab_glide, p.row, p.scroll) = (Some(pr.folder), tab, Glide::new(tab as f32), None, Scroll::default());
+                (p.folder, p.tab, p.tab_glide, p.row, p.scroll) = (Some(pr.folder), tab, Rubber::new(tab as f32), None, Scroll::default());
             }
             Some(Do::Remove(i)) => self.removing = Some((format!("project:{}", self.config.projects[i].folder.display()), ui.time)),
             Some(Do::Keep) => self.removing = None,

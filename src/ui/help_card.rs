@@ -51,7 +51,7 @@ impl Shell {
         self.open_notes(ui);
         let tab = (name != "nova") as usize;
         if let Some(p) = self.panels.last_mut() {
-            (p.tab, p.tab_pos, p.tab_glide, p.scroll) = (tab, tab as f32, Glide::new(tab as f32), Scroll::default());
+            (p.tab, p.tab_pos, p.tab_glide, p.scroll) = (tab, [tab as f32; 2], Rubber::new(tab as f32), Scroll::default());
         }
     }
 

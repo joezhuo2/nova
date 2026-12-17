@@ -14,12 +14,12 @@ pub struct Card {
     range: Range,
     shown: Option<(Range, u64, i64, Summary)>,
     row: bool,
-    pill: super::anim::Glide,
+    pill: super::anim::Rubber,
     by_sessions: bool,
     ascending: bool,
     switches: u64,
     by_project: bool,
-    view_pill: super::anim::Glide,
+    view_pill: super::anim::Rubber,
 }
 
 pub enum Event {
@@ -74,7 +74,7 @@ impl Card {
         let range = self.range;
         let at = RANGES.iter().position(|r| r.0 == range).unwrap_or(1);
         if self.shown.is_none() {
-            self.pill = super::anim::Glide::new(at as f32);
+            self.pill = super::anim::Rubber::new(at as f32);
         }
         let s = match self.shown.take() {
             Some(s) if (s.0, s.1, s.2) == (range, version, day) => s.3,

@@ -99,7 +99,7 @@ pub struct FileView {
     md: bool,
     pub source: bool,
     preview: Option<String>,
-    pill: super::anim::Glide,
+    pill: super::anim::Rubber,
 }
 
 fn rendered(text: &str) -> String {
@@ -113,7 +113,7 @@ impl FileView {
     pub fn open(ui: &mut Ui, input: usize, key: String, path: PathBuf) -> Self {
         let far = crate::remote::local(&path).is_none();
         let md = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
-        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, fresh: true, loading: None, far, saving: None, locked: false, cells: None, scroll: super::Scroll::default(), rewrite: None, md, source: !md, preview: None, pill: super::anim::Glide::new(0.0) };
+        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, fresh: true, loading: None, far, saving: None, locked: false, cells: None, scroll: super::Scroll::default(), rewrite: None, md, source: !md, preview: None, pill: super::anim::Rubber::new(0.0) };
         f.load(true);
         f
     }
@@ -253,7 +253,7 @@ impl FileView {
             right = track.x - ui.px(2.0);
             ui.fill(track, ui.px(7.0), super::HOVER);
             let pos = self.pill.toward(self.source as u8 as f32, ui.motion_dt());
-            ui.fill(Rect { x: track.x + w * pos, w, ..track }, ui.px(6.0), FROST);
+            ui.fill(Rect { x: track.x + w * pos[0], w: w * (1.0 + pos[1] - pos[0]), ..track }, ui.px(6.0), FROST);
             for (i, (icon, key, tip)) in [(VIEW, "file-view:preview", "Preview"), (CODE, "file-view:source", "Source: the Markdown text, to edit it")].into_iter().enumerate() {
                 let r = Rect { x: track.x + w * i as f32, w, ..track };
                 let on = self.source == (i == 1);

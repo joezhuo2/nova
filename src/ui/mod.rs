@@ -323,6 +323,14 @@ pub struct Menu {
     t: f32,
     scroll: f32,
     target: f32,
+    lit: anim::Glide,
+}
+
+impl Menu {
+    /// Where the highlight is on its way to `to`: it glides after the pointer, and is there at once for keys or a menu just opened.
+    fn glide(&mut self, to: f32, pointer: bool, dt: f32) -> f32 {
+        self.lit.follow(to, pointer && self.t > 0.5, dt)
+    }
 }
 
 pub struct Ui {
@@ -1266,8 +1274,20 @@ impl Ui {
         }
 
         let mut picked = (live && !items.is_empty() && !m.locked.contains(&m.sel) && self.key(NamedKey::Enter)).then_some(m.sel);
-        let alpha = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * m.t.min(1.0)) as u8];
         let first = self.access.len();
+        let plain = |i: usize| items[i] != RULE && !items[i].starts_with(HEAD);
+        let spot = |i: usize, scroll: f32| Rect::new(x + pad, top + pad + tops[i] - scroll, width - pad * 2.0, heights[i]);
+        let aims = live && (self.input.moved || wheel != 0.0);
+        let over = (0..len).find(|&i| aims && plain(i) && self.hovered(spot(i, m.scroll).intersect(&list)));
+        m.sel = over.unwrap_or(m.sel);
+        if m.sel < len && plain(m.sel) {
+            let lit = m.glide(tops[m.sel], over.is_some(), self.motion_dt());
+            let pill = Rect { y: top + pad + lit - m.scroll, ..spot(m.sel, 0.0) }.intersect(&list);
+            if pill.h > 0.0 {
+                self.fill(pill, self.px(MENU_ROUND) - pad, HOVER);
+            }
+        }
+        let alpha = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * m.t.min(1.0)) as u8];
         for (i, item) in items.iter().enumerate() {
             let r = Rect::new(x + pad, top + pad + tops[i] - m.scroll, width - pad * 2.0, heights[i]);
             let visible = r.intersect(&list);
@@ -1288,16 +1308,8 @@ impl Ui {
                 }
                 continue;
             }
-            if live && self.hovered(visible) {
-                if self.input.moved || wheel != 0.0 {
-                    m.sel = i;
-                }
-                if self.input.pressed && !m.locked.contains(&i) {
-                    picked = Some(i);
-                }
-            }
-            if i == m.sel {
-                self.fill(visible, self.px(MENU_ROUND) - pad, HOVER);
+            if live && self.hovered(visible) && self.input.pressed && !m.locked.contains(&i) {
+                picked = Some(i);
             }
             let solid = self.alpha;
             if m.locked.contains(&i) {

@@ -60,10 +60,79 @@ impl Glide {
         self.from + (self.to - self.from) * bezier(EASE, self.t)
     }
 
-    /// The way still to go, for content that slides along with the pill.
-    pub fn left(&self) -> f32 {
-        self.to - self.get()
+    /// Eases to `to` when `eased` or already on its way there, else goes there at once.
+    pub fn follow(&mut self, to: f32, eased: bool, dt: f32) -> f32 {
+        if !eased && to != self.to {
+            *self = Glide::new(to);
+        }
+        self.toward(to, dt)
     }
+}
+
+const HOLD: f32 = 0.1;
+
+/// The left and right edge of a navbar's pill, as tab positions: the leading edge goes first and the other lets go of its tab a moment later.
+#[derive(Clone, Copy, Default)]
+pub struct Rubber {
+    from: [f32; 2],
+    to: f32,
+    t: f32,
+}
+
+impl Rubber {
+    pub fn new(at: f32) -> Self {
+        Rubber { from: [at; 2], to: at, t: HOLD + SLOW }
+    }
+
+    pub fn toward(&mut self, to: f32, dt: f32) -> [f32; 2] {
+        if to != self.to {
+            *self = Rubber { from: self.get(), to, t: 0.0 };
+        }
+        self.t = (self.t + dt).min(HOLD + SLOW);
+        self.get()
+    }
+
+    fn lead(&self) -> usize {
+        (self.to * 2.0 > self.from[0] + self.from[1]) as usize
+    }
+
+    pub fn get(&self) -> [f32; 2] {
+        if self.t >= HOLD + SLOW {
+            return [self.to; 2];
+        }
+        let ease = |t: f32| bezier(EASE, t.clamp(0.0, 1.0));
+        [0, 1].map(|k| {
+            let (from, way) = (self.from[k], self.to - self.from[k]);
+            if k == self.lead() {
+                return from + way * ease(self.t / BASE);
+            }
+            let early = way * (1.0 - way.abs().max(1.0).sqrt().recip());
+            let held = from + early * ease(self.t.min(HOLD) / BASE);
+            held + (self.to - held) * ease((self.t - HOLD) / SLOW)
+        })
+    }
+
+    /// The way the leading edge still has to go, for content that slides along with the pill.
+    pub fn left(&self) -> f32 {
+        self.to - self.get()[self.lead()]
+    }
+}
+
+/// How much of tab `i` a pill reaching from `l` to `r` covers.
+pub fn covered([l, r]: [f32; 2], i: usize) -> f32 {
+    (1.0 - (l - i as f32).max(i as f32 - r).max(0.0)).clamp(0.0, 1.0)
+}
+
+/// The pill between tab positions `l` and `r` over the tabs' own `spans`.
+pub fn stretched(spans: &[Rect], [l, r]: [f32; 2]) -> Rect {
+    let last = spans.len() - 1;
+    let edge = |pos: f32, side: f32| {
+        let i = (pos as usize).min(last);
+        let (a, b) = (spans[i], spans[(i + 1).min(last)]);
+        a.x + a.w * side + (b.x + b.w * side - a.x - a.w * side) * (pos - i as f32)
+    };
+    let x = edge(l, 0.0);
+    Rect { x, w: edge(r, 1.0) - x, ..spans[0] }
 }
 
 /// CSS cubic-bezier(x1, y1, x2, y2) at progress `t`.
@@ -279,12 +348,42 @@ mod tests {
     fn a_glide_settles_without_overshoot_and_restarts_from_where_it_is() {
         let mut g = Glide::new(0.0);
         let path: Vec<f32> = (0..40).map(|_| g.toward(2.0, 0.016)).collect();
-        assert!(path.windows(2).all(|w| w[0] <= w[1] && w[1] <= 2.0) && g.get() == 2.0 && g.left() == 0.0);
+        assert!(path.windows(2).all(|w| w[0] <= w[1] && w[1] <= 2.0) && g.get() == 2.0);
         g.toward(0.0, 0.1);
-        assert!(g.left() < 0.0 && g.left() > -2.0, "content still has part of the way back to go");
         let mid = g.get();
         g.toward(3.0, 0.0);
         assert_eq!(g.get(), mid, "a new target starts from where the pill is");
+    }
+
+    #[test]
+    fn a_followed_glide_eases_for_the_pointer_and_jumps_for_keys() {
+        let mut g = Glide::new(0.0);
+        let first = g.follow(30.0, true, 0.016);
+        assert!(first > 0.0 && first < 30.0);
+        assert!(g.follow(30.0, false, 0.016) < 30.0, "a pointer that rests does not cut the glide short");
+        assert_eq!(g.follow(60.0, false, 0.016), 60.0);
+    }
+
+    #[test]
+    fn a_rubber_pill_reaches_ahead_then_lets_go_without_overshoot() {
+        let mut p = Rubber::new(0.0);
+        let path: Vec<[f32; 2]> = (0..40).map(|_| p.toward(1.0, 0.016)).collect();
+        assert!(path[4][0] == 0.0 && path[4][1] > 0.7, "the left edge holds while the right one goes: {:?}", path[4]);
+        assert!(path.windows(2).all(|w| w[0][0] <= w[1][0] && w[0][1] <= w[1][1]) && path.iter().all(|e| e[0] <= e[1] && e[1] <= 1.0));
+        assert!(p.get() == [1.0; 2] && p.left() == 0.0);
+        p.toward(0.0, 0.0);
+        assert_eq!(p.left(), -1.0, "content starts the whole way off in the frame the tab changes");
+        let back = p.toward(0.0, 0.05);
+        assert!(back[0] < 0.6 && back[1] == 1.0, "going left the left edge leads: {back:?}");
+        assert_eq!(p.toward(0.0, 1.0), [0.0; 2], "reduced motion goes there at once");
+    }
+
+    #[test]
+    fn a_stretched_pill_covers_both_tabs_and_lights_their_names() {
+        let spans = [Rect::new(0.0, 0.0, 40.0, 20.0), Rect::new(42.0, 0.0, 60.0, 20.0), Rect::new(104.0, 0.0, 30.0, 20.0)];
+        let at = |e| { let r = stretched(&spans, e); (r.x, r.w) };
+        assert_eq!((at([0.0, 1.0]), at([2.0, 2.0])), ((0.0, 102.0), (104.0, 30.0)));
+        assert_eq!([covered([0.0, 1.0], 0), covered([0.0, 1.0], 1), covered([0.0, 1.0], 2), covered([0.5, 0.5], 1)], [1.0, 1.0, 0.0, 0.5]);
     }
 
     #[test]
