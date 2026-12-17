@@ -69,28 +69,29 @@ Frame order: `main.rs` `fn frame` runs `scene.update`, `ui.begin`, `shell.build`
 
 ```
 +--------------------------------------------------------------------------+
-| [list] [rings] | [folder] | [model] | [effort] | [mode] | [bolt] [more] |
+| [gear] [rings] | [folder] | [model] | [effort] | [mode] | [bolt] [pins] [more] |
 +--------------------------------------------------------------------------+
-   ^ sessions    ^ usage      ^ each opens a picker menu above      ^ More menu
+   ^ settings    ^ usage      ^ each opens a picker menu above      ^ More menu
  [Undo / notice pill above the bar]
 ```
 
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
 | Whole bar layout and widths | Glass pill along the bottom | `ui/bar.rs` | `fn bar` |
-| Sessions toggle (left sidebar icon) | Opens the sessions list | `ui/bar.rs` | `fn bar` (the `list` rect) |
+| Settings gear | Opens Settings | `ui/bar.rs` | `fn bar` (the `list` rect) |
+| Pinned buttons (right of the mode button, only as many as fit) | The More rows the user pinned; a click runs the row | `ui/bar.rs`, `config.rs` | `fn bar` (`pins`), `fn more_run`, `fn shows`; `Config::bar_pins` |
 | Usage rings | 5h / 7d / provider rings | `ui/bar.rs` | `fn usage_rings`, `fn ring_sets`, `fn next_ring`, `fn ring_click` |
 | Usage popover (hover rings) | Percent and reset times | `ui/bar.rs` | `fn bar`, `fn usage_lines`, `fn usage_text` |
 | Folder, Model, Effort, Mode segments | Four labelled segments | `ui/bar.rs` | `fn bar` (the `segments` array), `enum Pick` |
-| Picker menu (folder, model, effort, mode) | Dropdown opening above the segment | `ui/bar.rs` | `Shell::build` (the `self.pick.take()` block), `struct Picker` |
-| Mode button (left of More) and menu | The icon of the mode that is on, else the last one used, else a bolt; fast, persistent, eco and feather mode toggles for new agents | `ui/bar.rs` | `fn bar` (`self.speed`), `Modes` in `modes.rs` |
-| More button (hamburger, count badge while tasks run; the menu repeats the count on its Background tasks row) and menu | Three groups split by rules (`RULE` in `ui/mod.rs`): Settings (`fn toggle_settings`), Claude Code settings, permission rules, connectors, skills, memory, setup / tasks, schedules, cloud, dispatch, projects, workflows, import previous sessions, history / release notes, updates, feedback | `ui/bar.rs` | `fn bar` (the `self.more` menu items) |
+| Picker menu (folder, model, effort, mode) | Dropdown opening above the segment | `ui/bar.rs` | `fn bar_menus` (drawn after the cards), `fn keep_for_menu`, `struct Picker` |
+| Mode button (left of More) and menu | The icon of the mode that is on, else the last one used, else a bolt; fast, persistent, eco and feather mode toggles for new agents | `ui/bar.rs` | `fn bar`, `fn bar_menus` (`self.speed`), `Modes` in `modes.rs` |
+| More button (hamburger, count badge while tasks run; the menu repeats the count on its Background tasks row) and menu | Three groups split by rules (`RULE` in `ui/mod.rs`), each row with a pin icon that puts it on the bar: session list, Claude Code settings, permission rules, connectors, skills, memory, setup / tasks, schedules, cloud, dispatch, projects, workflows, import previous sessions, history / release notes, updates, feedback | `ui/bar.rs` | `fn more_items`, `fn bar_menus` (`self.more`); `Menu::pins` in `ui/mod.rs` |
 | Import previous sessions card (opens from the More menu) | Older Claude, Codex and Kiro sessions and the other providers' chats Nova kept, newest first; a click opens one, the icon button at the top right imports all a few per frame | `ui/import_card.rs`, `agents/import.rs`, `agents/watch.rs`, `main.rs` | `Shell::imports_card`, `fn toggle_imports`, `fn import_chunk`; `import::find`, `import::load`; `Watcher::want_at`; `Action::ImportSome` |
 | Needs you pill (bell and count, right of More; hidden at 0 or when no room) | Agents waiting on a permission, question or plan; hover lists them, click or Alt+U cycles | `ui/bar.rs` | `fn needing`, `fn next_needing`, `fn bar` |
 | Update and sign-in buttons | Extra icons at the bar's right end | `ui/bar.rs` | `fn bar` |
 | Undo / notice pill | Short message with Undo | `ui/bar.rs` | `fn bar` (`self.notice`, `self.undo`) |
 | Resume interrupted chats prompt (above the notice pill, after a crash) | Resume (Enter) and Dismiss (Esc); chats running at the crash start again in place | `ui/bar.rs`, `main.rs`, `crash.rs` | `fn bar` (`self.resume_offer`), `Action::Interrupted`; `fn resume_interrupted`, `fn note_running`; `crash::begin` |
-| Keyboard stops across the bar | Focus ring, arrow keys | `ui/bar.rs` | `fn bar_keys`, `BAR_STOPS` |
+| Keyboard stops across the bar | Focus ring, arrow keys | `ui/bar.rs` | `fn bar_keys`, `bar_stops` |
 | Colour dots in model rows | Per-model colour picker | `ui/bar.rs` | `fn color_picker`, `fn color_rows`, `fn set_strand_color` |
 
 ---

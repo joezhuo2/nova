@@ -356,7 +356,10 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   guesses your next message after each turn from the second one on, and it
   shows dimmed in the empty message box. `Tab` or `Right` takes it into the
   box; it is never sent by itself. Claude Code spends a few tokens on each guess.
-- The session list (`Ctrl+B`) searches and sorts every session. Its search
+- Any row of the bar's `☰` menu can sit on the bar itself: rest on the row and
+  click its pin, or press `P`. Pinned rows show as buttons right of the mode
+  button, in the order you pinned them, as many as fit; the menu keeps them all.
+- The session list (`Ctrl+B`, or the first row of the `☰` menu) searches and sorts every session. Its search
   also looks inside every transcript: matching lines show under "In
   transcripts", and picking one opens that session with the words marked.
   `F2` renames the selected session and `Delete`, pressed twice, deletes it.
@@ -463,7 +466,7 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 
 ## Settings
 
-- **Settings** in the bar's `☰` menu, or `Ctrl+,`, opens Settings. Its search field
+- The gear at the left end of the bar, or `Ctrl+,`, opens Settings. Its search field
   (`Ctrl+F`) filters the rows of every tab.
 - **Visual**:
   - **Reduce motion** holds the strands still and drops the decorative

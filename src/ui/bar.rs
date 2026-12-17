@@ -121,7 +121,6 @@ const COMMIT: &str = "Commit all current changes with a short, clear commit mess
 const NEW_BRANCH: &str = "Create and switch to a new git branch with a short descriptive name for this work, keeping the current changes.";
 const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
 const MODE_ICONS: [&str; 4] = [BOLT, PERSIST, LEAF, super::FEATHER];
-const BAR_STOPS: [&str; 9] = ["sessions", "usage:rings", "bar:0", "bar:1", "bar:2", "bar:3", "speed", "more", "needs"];
 const PERSIST: &str = "\u{E895}";
 const LEAF: &str = "\u{E8BE}";
 const NEEDS: &str = "\u{EA8F}";
@@ -353,7 +352,7 @@ struct SettingRows {
 
 #[derive(Clone)]
 enum Run {
-    More(usize),
+    More(&'static str),
     Card(usize),
     Key(&'static str),
     Setting(usize, String),
@@ -531,6 +530,7 @@ pub struct Shell {
     /// The bar's bolt menu: fast mode and persistent mode for new agents.
     speed: Option<Menu>,
     bar_at: (Rect, Rect, usize),
+    bar_stops: Vec<String>,
     palette: Option<Menu>,
     leave: Option<leave_card::Leave>,
     palette_input: usize,
@@ -1516,6 +1516,7 @@ impl Shell {
             more: None,
             speed: None,
             bar_at: Default::default(),
+            bar_stops: Vec::new(),
             palette: None,
             leave: None,
             palette_input: ui.new_input(),
@@ -1626,7 +1627,7 @@ impl Shell {
     }
 
     pub fn wants_keys(&self) -> bool {
-        self.leaving() || self.open || self.usage_open || self.sessions.searching() || self.focus.is_some() || self.pick.as_ref().is_some_and(|p| !p.2.closing)
+        self.leaving() || self.open || self.usage_open || self.sessions.searching() || self.focus.is_some() || self.bar_menu().is_some()
             || [self.more.as_ref(), self.speed.as_ref(), self.palette.as_ref()].into_iter().flatten().any(|m| !m.closing)
     }
 
@@ -1715,7 +1716,7 @@ impl Shell {
                 _ => "prompt".into(),
             });
         }
-        self.focus.and_then(|i| BAR_STOPS.get(i)).map(|k| k.to_string())
+        self.focus.and_then(|i| self.bar_stops.get(i)).cloned()
     }
 
     pub fn holds_clicks(&self) -> bool {
@@ -2404,13 +2405,21 @@ impl Shell {
         None
     }
 
+    fn bar_menu(&self) -> Option<&Menu> {
+        self.pick.as_ref().map(|p| &p.2).into_iter().chain(&self.speed).chain(&self.more).find(|m| !m.closing)
+    }
+
     fn keep_for_menu(&mut self, ui: &mut Ui) -> Option<(Vec<Key>, Option<(Vec2, bool, f32)>)> {
         if self.leaving() || self.palette.as_ref().is_some_and(|m| !m.closing) {
             return None;
         }
-        let sideways = self.speed.as_ref().is_some_and(|m| !m.closing);
-        let menu = self.pick.as_ref().map(|p| &p.2).into_iter().chain(&self.speed).chain(&self.more).find(|m| !m.closing)?;
-        let own = |k: &Key| matches!(k, Key::Named(NamedKey::Enter | NamedKey::Escape | NamedKey::ArrowUp | NamedKey::ArrowDown)) || (sideways && matches!(k, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)));
+        let menu = self.bar_menu()?;
+        let (sideways, pins) = (self.speed.is_some(), !menu.pins.is_empty());
+        let own = |k: &Key| match k {
+            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight) => sideways,
+            Key::Text(t) => pins && t.eq_ignore_ascii_case("p"),
+            k => matches!(k, Key::Named(NamedKey::Enter | NamedKey::Escape | NamedKey::ArrowUp | NamedKey::ArrowDown)),
+        };
         let (keys, rest) = std::mem::take(&mut ui.input.keys).into_iter().partition(own);
         ui.input.keys = rest;
         let over = ui.input.cursor.filter(|c| menu.rect.contains(*c)).map(|c| {
@@ -4884,7 +4893,7 @@ impl Shell {
             None => format!("{REFRESH} Check for updates\tLooks on GitHub for a newer Nova; you have v{}", env!("CARGO_PKG_VERSION")),
         };
         vec![
-            (format!("{GEAR} Settings\tHow Nova looks and alerts you, what new agents start with, hotkeys, accounts and providers · {}", self.config.key("settings")), "settings"),
+            (format!("{} Session list\tEvery chat Nova knows: search, group, star and archive them · {}", super::sessions::TOGGLE, self.config.key("sessions")), "sessions"),
             (format!("{CODE} Claude Code settings\tPermissions, environment variables, hooks, plugins and subagents in Claude Code's settings.json"), "claude"),
             (format!("{SHIELD} Permission rules\tAllow, ask and deny rules that every provider's requests are checked against before they reach you"), "rules"),
             (format!("{PLUG} Connectors\tMCP servers and claude.ai connectors: add them, sign in and choose their tools"), "connectors"),
@@ -4907,13 +4916,15 @@ impl Shell {
         ]
     }
 
-    fn more_run(&mut self, ui: &mut Ui, picked: usize, target: Option<&Agent>) -> Option<Action> {
+    fn more_run(&mut self, ui: &mut Ui, id: &str, target: Option<&Agent>) -> Option<Action> {
         let folder = target.map(|a| a.folder.clone()).or(self.config.folder.clone());
-        let id = self.more_items(0).get(picked).map_or("", |m| m.1);
         match (id, self.panels.last_mut().filter(|p| p.claude && self.open)) {
             ("claude", Some(p)) => (p.closing, self.open) = (true, false),
             ("claude", None) => self.open_claude(ui, folder, false),
-            ("settings", _) => self.toggle_settings(ui),
+            ("sessions", _) => {
+                self.sessions.toggle(ui);
+                self.sessions_top |= self.sessions.open;
+            }
             ("rules", _) => self.toggle_rules(ui, folder),
             ("connectors", _) => self.toggle_connectors(ui, folder),
             ("skills", _) => self.toggle_skills(ui, folder),
@@ -4962,9 +4973,9 @@ impl Shell {
             let key = hotkey(id);
             all.push(("This chat", Command { text: trim(text, &key), id: format!("card:{id}"), key, run: Some(Run::Card(k)), off: false }));
         }
-        for (k, (text, id)) in more.iter().enumerate().filter(|m| !m.1.1.is_empty()) {
+        for (text, id) in more.iter().filter(|m| !m.1.is_empty()) {
             let key = hotkey(id);
-            all.push(("More", Command { text: trim(text, &key), id: format!("more:{id}"), key, run: Some(Run::More(k)), off: false }));
+            all.push(("More", Command { text: trim(text, &key), id: format!("more:{id}"), key, run: Some(Run::More(id)), off: false }));
         }
         for a in self.sessions.list(v.store, &self.config) {
             let title = if a.title.is_empty() { "Untitled agent" } else { a.title.as_str() };
@@ -5090,7 +5101,7 @@ impl Shell {
         self.palette_recent.insert(0, id);
         self.palette_recent.truncate(PALETTE_RECENT);
         match run {
-            Run::More(k) => return self.more_run(ui, k, target),
+            Run::More(id) => return self.more_run(ui, id, target),
             Run::Card(k) => return chat.and_then(|a| self.card_run(ui, a, field, &card, k)),
             Run::Key(id) => self.replay = Some(self.config.key(id).to_string()),
             Run::Setting(i, name) => self.open_setting(ui, i, &name),
@@ -5099,9 +5110,10 @@ impl Shell {
         None
     }
 
-    fn bar_keys(&mut self, ui: &mut Ui, stops: &[Rect; BAR_STOPS.len()], target: Option<&Agent>) -> Option<usize> {
-        let last = stops.iter().rposition(|r| r.w > 0.0).unwrap_or(0);
-        let f = self.focus.filter(|_| self.pick.as_ref().is_none_or(|p| p.2.closing) && self.more.as_ref().is_none_or(|m| m.closing) && self.speed.as_ref().is_none_or(|m| m.closing))?;
+    fn bar_keys(&mut self, ui: &mut Ui, stops: Vec<(String, Rect)>, target: Option<&Agent>) -> Option<String> {
+        self.bar_stops = stops.iter().map(|s| s.0.clone()).collect();
+        let last = stops.len() - 1;
+        let f = self.focus.filter(|_| self.bar_menu().is_none())?;
         if ui.key(NamedKey::Escape) || ui.key(NamedKey::F6) {
             self.focus = None;
             return None;
@@ -5116,18 +5128,18 @@ impl Shell {
             f = (f + 1).min(last);
         }
         self.focus = Some(f);
-        ui.ring(stops[f], ui.px(7.0));
+        ui.ring(stops[f].1, ui.px(7.0));
         let space = ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
         if !(ui.key(NamedKey::Enter) || space) {
             return None;
         }
-        let Some(&pick) = f.checked_sub(2).and_then(|k| PICKS.get(k)) else { return Some(f) };
+        let Some(&pick) = f.checked_sub(2).and_then(|k| PICKS.get(k)) else { return Some(stops[f].0.clone()) };
         if !(target.is_some() && pick == Pick::Folder) {
             let index = match pick {
                 Pick::Folder => 0,
                 what => what.choices().iter().position(|m| m.1 == self.setting(what, target)).unwrap_or(0),
             };
-            self.pick = Some((pick, stops[f], Menu { sel: index, ..Menu::default() }));
+            self.pick = Some((pick, stops[f].1, Menu { sel: index, ..Menu::default() }));
         }
         None
     }
@@ -5150,6 +5162,27 @@ impl Shell {
                 self.usage_open = !(self.usage_open && self.usage_at == id);
                 self.usage_at = id;
             }
+        }
+    }
+
+    fn shows(&self, id: &str) -> bool {
+        let Some(p) = self.panels.last().filter(|p| self.open && !p.closing && id != "sessions") else { return id == "sessions" && self.sessions.open };
+        match id {
+            "settings" => p.settings,
+            "claude" => p.claude,
+            "rules" => p.rules,
+            "connectors" => p.connectors,
+            "skills" => p.skills,
+            "memory" => p.memory,
+            "setup" => p.setup,
+            "tasks" => p.tasks,
+            "schedules" => p.schedules,
+            "projects" => p.projects,
+            "workflows" => p.workflows,
+            "import" => p.imports,
+            "history" => p.history,
+            "notes" => p.notes,
+            _ => false,
         }
     }
 
@@ -5224,11 +5257,20 @@ impl Shell {
         if let Some(mut menu) = self.more.take() {
             let more = self.more_items(tasks);
             menu.badge = more.iter().position(|m| m.1 == "tasks").filter(|_| tasks > 0).map(|k| (k, rolled));
-            let items: Vec<String> = more.into_iter().map(|i| i.0).collect();
-            match ui.menu(&mut menu, at, true, ui.px(160.0), &items) {
+            menu.pins = more.iter().map(|m| (!m.1.is_empty()).then(|| self.config.bar_pins.iter().any(|p| p == m.1))).collect();
+            let (items, ids): (Vec<String>, Vec<&str>) = more.into_iter().unzip();
+            let picked = ui.menu(&mut menu, at, true, ui.px(160.0), &items);
+            if let Some(i) = menu.pin {
+                match self.config.bar_pins.iter().position(|p| p == ids[i]) {
+                    Some(k) => _ = self.config.bar_pins.remove(k),
+                    None => self.config.bar_pins.push(ids[i].into()),
+                }
+                self.config.save();
+            }
+            match picked {
                 Some(picked) => {
                     menu.closing = true;
-                    action = self.more_run(ui, picked, target).or(action);
+                    action = self.more_run(ui, ids[picked], target).or(action);
                 }
                 None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, at)) => menu.closing = true,
                 None => {}
@@ -5286,6 +5328,13 @@ impl Shell {
         let pill_w = ui.measure(NEEDS, size, Font::Icon) + ui.measure(&count, size, Font::Label) + ui.px(7.0) + pad * 2.0;
         let pill_w = if !needs.is_empty() && extras + pill_w + gap <= room { pill_w } else { 0.0 };
         let extras = extras + if pill_w > 0.0 { pill_w + gap } else { 0.0 };
+        let (step, least) = (gear_w + gap, ui.px(56.0));
+        let spare = room - extras + texts[..2].iter().map(|w| (w - least).max(0.0)).sum::<f32>();
+        let mut pins: Vec<(String, &'static str)> = if self.config.bar_pins.is_empty() { Vec::new() } else { self.more_items(tasks) };
+        pins.retain(|m| self.config.bar_pins.iter().any(|p| p == m.1));
+        pins.sort_by_key(|m| self.config.bar_pins.iter().position(|p| p == m.1));
+        pins.truncate((spare / step).max(0.0) as usize);
+        let extras = extras + pins.len() as f32 * step;
         let small = ui.px(12.0);
         let numbers: Vec<Option<RingNumber>> = drawn
             .iter()
@@ -5386,13 +5435,11 @@ impl Shell {
         }
         let list = Rect::new(bar.x + gap, bar.y + gap, gear_w, h - gap * 2.0);
         let round = list.h * 0.5;
-        if ui.round_button(list, round) {
-            self.sessions.toggle(ui);
-        }
-        ui.press_icon("bar:sessions", list, super::sessions::TOGGLE, size, if self.sessions.open { TEXT } else { DIM });
-        let tip = format!("Session list ({})", self.config.key("sessions"));
+        let gear_clicked = ui.round_button(list, round);
+        ui.press_icon("bar:settings", list, GEAR, size, if self.shows("settings") { TEXT } else { DIM });
+        let tip = format!("Settings ({})", self.config.key("settings"));
         ui.hint(list, &tip);
-        ui.describe("sessions", Role::Button, tip, list);
+        ui.describe("settings", Role::Button, tip, list);
         let rings = Rect { x: list.x + gear_w + gap, w: drawn.len() as f32 * (gear_w + gap) - gap + marks.iter().sum::<f32>() + numbers.iter().flatten().map(|n| n.2).sum::<f32>(), ..list };
         let (mut x, mut spots) = (rings.x, Vec::new());
         for (k, (set, mark)) in drawn.iter().zip(&marks).enumerate() {
@@ -5451,18 +5498,40 @@ impl Shell {
             ui.hint(speed, &tip);
         }
         ui.describe("speed", Role::Button, tip, speed);
+        let mut stops: Vec<(String, Rect)> = [("settings", list), ("usage:rings", rings), ("bar:0", segs[0]), ("bar:1", segs[1]), ("bar:2", segs[2]), ("bar:3", segs[3]), ("speed", speed)].map(|s| (s.0.to_string(), s.1)).into();
         let mut at = Rect { x: speed.x + gear_w + gap, ..speed };
+        let rolled = ui.count("bar:tasks", tasks as f64).round() as usize;
+        let badge = |ui: &mut Ui, icon: &str, at: Rect| {
+            let spot = Vec2::new(at.x + pad + ui.measure(icon, size, Font::Icon) - ui.px(5.0), at.y + ui.px(3.0));
+            ui.count_badge(rolled, spot);
+        };
+        let mut pinned = None;
+        for (text, id) in &pins {
+            let (name, about) = text.split_once('\t').unwrap_or((text, ""));
+            let (icon, name) = name.split_once(' ').unwrap_or((name, ""));
+            let (key, busy) = (format!("pinned:{id}"), *id == "tasks" && tasks > 0);
+            if ui.round_button(at, round) {
+                pinned = Some(*id);
+            }
+            ui.press_icon(&format!("bar:{key}"), at, icon, size, if busy { super::YOU } else if self.shows(id) { TEXT } else { DIM });
+            if busy {
+                badge(ui, icon, at);
+            }
+            ui.hint(at, &format!("{name}\n{about}"));
+            ui.describe(key.clone(), Role::Button, format!("{name}, {about}"), at);
+            stops.push((key, at));
+            at.x += step;
+        }
         let pill = Rect { x: at.x + gear_w + gap, w: pill_w, ..at };
         let more_clicked = ui.round_button(at, round);
-        let rolled = ui.count("bar:tasks", tasks as f64).round() as usize;
+        let tasks = if pins.iter().any(|p| p.1 == "tasks") { 0 } else { tasks };
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
         ui.press_icon("bar:more", at, MENU, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM });
         if tasks > 0 {
-            let spot = Vec2::new(at.x + pad + ui.measure(MENU, size, Font::Icon) - ui.px(5.0), at.y + ui.px(3.0));
-            ui.count_badge(rolled, spot);
+            badge(ui, MENU, at);
         }
         let tip = match tasks {
-            0 => "More: settings, Claude Code settings, background tasks, scheduled prompts, cloud sessions, connectors, setup, memory, projects, skills and plugins, usage history, release notes, updates and feedback".to_string(),
+            0 => "More: session list, Claude Code settings, background tasks, scheduled prompts, cloud sessions, connectors, setup, memory, projects, skills and plugins, usage history, release notes, updates and feedback".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
@@ -5506,25 +5575,35 @@ impl Shell {
                 }
             }
         }
-        let keyed = self.bar_keys(ui, &[list, rings, segs[0], segs[1], segs[2], segs[3], speed, at, pill], target);
+        stops.push(("more".into(), at));
+        if pill_w > 0.0 {
+            stops.push(("needs".into(), pill));
+        }
+        let keyed = self.bar_keys(ui, stops, target);
+        let keyed = keyed.as_deref();
+        if gear_clicked || keyed == Some("settings") {
+            self.toggle_settings(ui);
+        }
+        if let Some(id) = pinned.or_else(|| pins.iter().map(|p| p.1).find(|id| keyed.and_then(|k| k.strip_prefix("pinned:")) == Some(id))) {
+            action = self.more_run(ui, id, target).or(action);
+        }
         match keyed {
-            Some(0) => self.sessions.toggle(ui),
-            Some(1) => {
+            Some("usage:rings") => {
                 let after = drawn.iter().position(|s| s.0 == self.usage_at).filter(|_| self.usage_open).map_or(0, |k| k + 1);
                 self.ring_click(drawn.get(after).map_or(self.usage_at, |s| s.0), next, ui.input.mods.shift_key());
             }
             _ => {}
         }
-        if speed_clicked || keyed == Some(6) {
+        if speed_clicked || keyed == Some("speed") {
             match &mut self.speed {
                 Some(m) => m.closing = !m.closing,
                 None => self.speed = Some(Menu { tips: true, ..Menu::default() }),
             }
         }
-        if jump || keyed == Some(8) {
+        if jump || keyed == Some("needs") {
             self.next_needing(ui, needs);
         }
-        if more_clicked || keyed == Some(7) {
+        if more_clicked || keyed == Some("more") {
             match &mut self.more {
                 Some(m) => m.closing = !m.closing,
                 None => self.more = Some(Menu { right: true, tips: true, ..Menu::default() }),
@@ -9471,6 +9550,47 @@ mod tests {
     }
 
     #[test]
+    fn a_more_row_pins_to_the_bar_and_runs_from_there() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        let on = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        settle(&mut ui, &mut shell);
+        assert!(on(&ui, "settings") && !on(&ui, "sessions") && !ui.access.iter().any(|a| a.key.starts_with("pinned:")));
+        click(&mut ui, &mut shell, "more");
+        settle(&mut ui, &mut shell);
+        let r = ui.access.iter().find(|a| a.key == "menu:0:Session list").unwrap().rect;
+        (ui.input.cursor, ui.input.moved) = (Some(Vec2::new(r.x + 20.0, r.y + 5.0)), true);
+        frame(&mut ui, &mut shell, Vec::new());
+        click(&mut ui, &mut shell, "pin:0:Session list");
+        assert_eq!(shell.config.bar_pins, ["sessions"]);
+        assert!(!shell.sessions.open && shell.more.is_some(), "the pin keeps the menu open and runs nothing");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown), Key::Text("p".into())]);
+        assert_eq!(shell.config.bar_pins, ["sessions", "rules"], "P pins the row the keys are on");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        settle(&mut ui, &mut shell);
+        let x = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect.x).unwrap();
+        assert!(x(&ui, "speed") < x(&ui, "pinned:sessions") && x(&ui, "pinned:sessions") < x(&ui, "pinned:rules") && x(&ui, "pinned:rules") < x(&ui, "more"));
+        click(&mut ui, &mut shell, "pinned:sessions");
+        assert!(shell.sessions.open);
+        click(&mut ui, &mut shell, "pinned:sessions");
+        assert!(!shell.sessions.open);
+        settle(&mut ui, &mut shell);
+        shell.focus_bar();
+        (0..6).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowRight)])));
+        assert_eq!(shell.focus_key().as_deref(), Some("pinned:rules"));
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().rules);
+        shell.config.bar_pins = shell.more_items(0).iter().map(|m| m.1.to_string()).filter(|id| !id.is_empty()).collect();
+        settle(&mut ui, &mut shell);
+        let shown = ui.access.iter().filter(|a| a.key.starts_with("pinned:")).count();
+        let more = ui.access.iter().find(|a| a.key == "more").unwrap().rect;
+        assert!(shown > 5 && more.x + more.w < ui.size.x, "pins show while they fit: {shown}");
+    }
+
+    #[test]
     fn the_bolt_menu_picks_one_mode_for_new_agents() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
@@ -10153,7 +10273,7 @@ mod tests {
         assert!(!ui.access.iter().any(|a| a.key == "gear"), "the gear moved off the bar");
         click(&mut ui, &mut shell, "more");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        click(&mut ui, &mut shell, "menu:0:Settings");
+        click(&mut ui, &mut shell, "settings");
         assert!(shell.top().settings && shell.prompt_open());
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(!ui.access.iter().any(|a| a.key == "hotkey:allow"), "settings open on General");

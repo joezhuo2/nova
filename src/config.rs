@@ -130,6 +130,7 @@ pub struct Config {
     pub eco: bool,
     pub feather: bool,
     pub last_mode: String,
+    pub bar_pins: Vec<String>,
     pub chrome: bool,
     pub wide_context: bool,
     pub compact_early: bool,
@@ -249,6 +250,7 @@ impl Default for Config {
             eco: false,
             feather: false,
             last_mode: String::new(),
+            bar_pins: Vec::new(),
             chrome: false,
             wide_context: true,
             compact_early: false,
@@ -361,6 +363,7 @@ fn parse(text: &str) -> Config {
     c.hidden_models = t.get("hidden_models").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.starred = t.get("starred").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.archived = t.get("archived").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    c.bar_pins = t.get("bar_pins").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.group_sessions = flag("group_sessions", false);
     let pair = |m: &Value| Some((m.get(0)?.as_str()?.to_string(), m.get(1)?.as_str()?.to_string()));
     let models: Vec<(String, String)> = t.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(pair).collect();
@@ -427,6 +430,7 @@ pub fn render(c: &Config) -> String {
     t.insert("hidden_models".into(), Value::Array(c.hidden_models.iter().cloned().map(Value::String).collect()));
     t.insert("starred".into(), Value::Array(c.starred.iter().cloned().map(Value::String).collect()));
     t.insert("archived".into(), Value::Array(c.archived.iter().cloned().map(Value::String).collect()));
+    t.insert("bar_pins".into(), Value::Array(c.bar_pins.iter().cloned().map(Value::String).collect()));
     t.insert("group_sessions".into(), Value::Boolean(c.group_sessions));
     let pair = |(id, name): &(String, String)| Value::Array(vec![Value::String(id.clone()), Value::String(name.clone())]);
     t.insert("models".into(), Value::Array(c.models.iter().map(pair).collect()));
@@ -1021,6 +1025,8 @@ hidden_models = [\"claude-fable-5-2\"]");
         let c = parse(&render(&c));
         assert!(c.fast_mode && !c.persistent, "one mode at a time, also from an older config");
         assert_eq!(c.launch_args(None), ["--chrome", "--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#]);
+        let pinned = Config { bar_pins: vec!["tasks".into(), "notes".into()], ..Config::default() };
+        assert_eq!((parse(&render(&pinned)).bar_pins, parse("").bar_pins), (pinned.bar_pins, Vec::<String>::new()));
         assert_eq!((c.last_mode.as_str(), parse("last_mode = \"eco\"").last_mode, parse("last_mode = \"x\"").last_mode), ("fast", "eco".into(), String::new()));
         let c = Config { eco: true, fast_mode: false, ..c };
         assert_eq!(c.launch_args(None)[3..], ["--append-system-prompt".to_string(), c.modes().text(&c.model)]);

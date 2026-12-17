@@ -16,6 +16,7 @@ last, then the rows by group. Each row shows its hotkey at the right.
 | Open a strand | Click it, or `Alt+N` to select and Enter |
 | Cycle strands | `Alt+N` and `Alt+Shift+N` |
 | Reach the bottom bar | `Tab` or `F6`, then arrows or `Tab` |
+| Pin the selected row of the More menu to the bar, or unpin it | `P` |
 | Move through a card's controls | `Tab` and `Shift+Tab` (or `F6` first); `Enter` or `Space` presses, `Esc` leaves |
 | Expand the card | Chevron, or `Alt+Z` |
 | Messages, Tool calls, Files, Diff, Terminal, Preview, Context | `Ctrl+1` to `Ctrl+7` |

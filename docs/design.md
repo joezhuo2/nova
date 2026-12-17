@@ -53,16 +53,18 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 
 **Bottom glass bar** (a clear pill with round ends that bends the strands and stars behind it, most at the rim and hardly at all in the middle; over empty space only a faint outline shows, and the rim glows only where light is behind it; solid black in high contrast; cards keep the plain dark glass):
 
-`[sessions] (rings) 62% | [folder] halo | Fable 5.2 | High | Auto | [more] [bell] 3`
+`[settings] (rings) 62% | [folder] halo | Fable 5.2 | High | Auto | [mode] [pins] [more] [bell] 3`
 
-- Sessions: opens the session list, a card with every session, the ones that ask for a permission or failed on top.
+- Settings: General, Visual, New agents, Hotkeys, Accounts, Providers, with a search over all of them.
 - Usage: one set of rings per provider that is on; Claude's are its 5h and 7d windows. A ring with no data yet is an empty track. Past 60% the higher percentage is written beside the rings; the other providers' rings carry a letter (C, O, K). Hovering a provider's rings shows its percentages and their time to reset; a click pins that card. Settings > Providers can turn the numbers and the letters off.
 - Folder: monochrome icon and folder name, or `none`. Click opens the native folder picker and a recent-folders list. With no folder, new agents run in a per-agent scratch directory under Nova's data folder.
 - Model: click opens a list of the models that are on, with a tick on the current one.
 - Effort: click opens a list of the levels the CLI accepts.
 - Mode: Auto, Manual, Accept edits, Plan.
-- More: a menu in three groups (Settings and Claude Code's own settings, work in progress, Nova itself), with a count badge while tasks run.
-- Settings, first in the More menu: General, Visual, New agents, Hotkeys, Accounts, Providers, with a search over all of them.
+- Mode button: the icon of the mode new agents start in, lit while one is on.
+- Pins: the More rows the user pinned, as many as fit.
+- More: a menu in three groups (chats and Claude Code's own settings, work in progress, Nova itself), with a count badge while tasks run. The bar's menus open over the cards.
+- Session list, first in the More menu: a card with every session, the ones that ask for a permission or failed on top.
 - Needs you: a bell and a count of the agents that wait on a permission, a question or a plan. Hovering lists them; a click goes to the next one. It is hidden at zero.
 - The bar sets defaults for new agents. While a chat card is open it shows and changes that agent's values.
 

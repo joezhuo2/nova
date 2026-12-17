@@ -318,6 +318,8 @@ pub struct Menu {
     pub badge: Option<(usize, usize)>,
     pub locked: Vec<usize>,
     pub keys: Vec<String>,
+    pub pins: Vec<Option<bool>>,
+    pub pin: Option<usize>,
     pub rows: usize,
     pub rect: Rect,
     t: f32,
@@ -1230,6 +1232,8 @@ impl Ui {
                 need = need.max(self.px(12.0) + self.measure(about, size, Font::Text));
             }
         }
+        let pin_w = if m.pins.is_empty() { 0.0 } else { self.px(24.0) };
+        need += pin_w;
         let width = width.max((col.min(self.px(320.0)) + need + self.px(20.0) + pad * 2.0).min(self.px(560.0))).min(self.size.x - pad * 2.0);
         let col = col.min(width * 0.6);
         let (gap, want) = (self.px(8.0), real.min(if m.rows > 0 { m.rows } else { MENU_ROWS }));
@@ -1279,6 +1283,8 @@ impl Ui {
         }
 
         let mut picked = (live && !items.is_empty() && !m.locked.contains(&m.sel) && self.key(NamedKey::Enter)).then_some(m.sel);
+        let typed = if live && !m.pins.is_empty() { self.input.keys.iter().position(|k| matches!(k, Key::Text(t) if t.eq_ignore_ascii_case("p"))) } else { None };
+        m.pin = typed.map(|i| self.input.keys.remove(i)).map(|_| m.sel).filter(|&i| m.pins.get(i).is_some_and(Option::is_some));
         let first = self.access.len();
         let plain = |i: usize| items[i] != RULE && !items[i].starts_with(HEAD);
         let spot = |i: usize, scroll: f32| Rect::new(x + pad, top + pad + tops[i] - scroll, width - pad * 2.0, heights[i]);
@@ -1313,8 +1319,14 @@ impl Ui {
                 }
                 continue;
             }
+            let pin = m.pins.get(i).copied().flatten().map(|on| (on, Rect { x: r.x + r.w - pin_w - self.px(4.0), w: pin_w, ..r }));
+            let on_pin = pin.is_some_and(|p| self.hovered(p.1.intersect(&visible)));
             if live && self.hovered(visible) && self.input.pressed && !m.locked.contains(&i) {
-                picked = Some(i);
+                if on_pin {
+                    m.pin = Some(i);
+                } else {
+                    picked = Some(i);
+                }
             }
             let solid = self.alpha;
             if m.locked.contains(&i) {
@@ -1352,7 +1364,7 @@ impl Ui {
                 self.hint_beside(visible, item.split_once('\t').map_or("", |i| i.1));
             }
             let mark: f32 = icons.iter().map(|icon| self.measure(icon, size, Font::Icon) + self.px(8.0)).sum();
-            let fitted = self.fit(name, size, code(name), if about.is_empty() { r.w - self.px(20.0) - kw } else { col } - mark);
+            let fitted = self.fit(name, size, code(name), if about.is_empty() { r.w - self.px(20.0) - kw - pin_w } else { col } - mark);
             if live && fitted != name {
                 self.hint(visible, name);
             }
@@ -1364,8 +1376,18 @@ impl Ui {
                 let w = self.count_badge_width(n);
                 let faded = self.alpha;
                 self.alpha *= m.t.min(1.0);
-                self.count_badge(n, Vec2::new(r.x + r.w - self.px(10.0) - w, (r.y + (r.h - self.px(13.0)) * 0.5).round()));
+                self.count_badge(n, Vec2::new(r.x + r.w - self.px(10.0) - pin_w - w, (r.y + (r.h - self.px(13.0)) * 0.5).round()));
                 self.alpha = faded;
+            }
+            if let Some((on, at)) = pin.filter(|p| p.0 || i == m.sel) {
+                let icon = if on { bar::PINNED } else { bar::PIN };
+                let tone = if on_pin { TEXT } else if on { YOU } else { DIM };
+                self.text_in(icon, Rect { x: at.x + self.px(5.0), ..at }, size, alpha(tone), Font::Icon, Some(visible));
+                if live {
+                    let tip = if on { "Unpin from the bar (P)" } else { "Pin to the bar (P)" };
+                    self.hint(at.intersect(&visible), tip);
+                    self.describe(format!("pin:{i}:{name}"), accesskit::Role::Button, format!("{tip}: {name}"), at.intersect(&visible));
+                }
             }
             if !about.is_empty() {
                 let x = end.max(label.x + col) + self.px(12.0);
