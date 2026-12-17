@@ -6,7 +6,7 @@ struct Quad {
     rect: vec4<f32>,
     color: vec4<f32>,
     border: vec4<f32>,
-    params: vec4<f32>,   // radius, border width, glass (2 = lens), opacity
+    params: vec4<f32>,   // radius, border width, glass (2 = popup, 3 = lens), opacity
     extra: vec4<f32>,    // kind, then beam: phase | specular: cursor x, cursor y, intensity | arc: share | spectrum: hue (<0 every hue)
 };
 
@@ -159,7 +159,7 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
     var rgb = q.color.rgb;
     var a = q.color.a;
     var rim = 1.0 - 0.65 * clamp(i.local.y / half.y * 0.5 + 0.5, 0.0, 1.0);
-    if (q.params.z > 1.5) {
+    if (q.params.z > 2.5) {
         let tall = min(q.rect.w, q.rect.z);
         let mid = i.pos.xy - i.local;
         let glow = textureSampleLevel(backdrop, samp, i.pos.xy / g.viewport.xy, 0.0).rgb * 0.22;
@@ -189,7 +189,7 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
         let calm = mix(vec3<f32>(lum), lit, mix(GLASS_CHROMA, GLASS_HOT_CHROMA, smoothstep(0.02, 0.25, lum)));
         rgb = mix(calm * min(1.0, GLASS_LUMA / max(lum, 0.0001)), q.color.rgb, q.color.a);
         a = 1.0;
-        if (q.border.a < 0.99) {
+        if (q.border.a < 0.99 && q.params.z < 1.5) {
             let u = (i.local.x / half.x * 0.5 + i.local.y / half.y * 0.866) / 1.366 * 0.5 + 0.5;
             rim = 2.5 * mix(mix(1.0, 0.14, smoothstep(0.0, 0.45, u)), 0.6, smoothstep(0.6, 1.0, u));
         }

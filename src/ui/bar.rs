@@ -1067,7 +1067,7 @@ fn icon_menu(ui: &mut Ui, m: &mut Menu, anchor: Rect, items: &[(&str, &str, &str
     if h < 2.0 {
         return None;
     }
-    ui.panel(panel, ui.px(9.0), m.t);
+    ui.popup(panel, ui.px(super::MENU_ROUND), m.t);
     ui.occlude(Rect { h: panel.h + ui.px(8.0), ..panel });
     ui.menus.push(panel);
     let n = items.len();
@@ -1090,7 +1090,7 @@ fn icon_menu(ui: &mut Ui, m: &mut Menu, anchor: Rect, items: &[(&str, &str, &str
             }
         }
         if i == m.sel {
-            ui.fill(seen, ui.px(7.0), super::HOVER);
+            ui.fill(seen, ui.px(super::MENU_ROUND) - pad, super::HOVER);
         }
         let color = if on { super::YOU } else if i == m.sel { TEXT } else { DIM };
         let mark = ui.measure(icon, size, Font::Icon);
@@ -2877,7 +2877,7 @@ impl Shell {
         }
         self.labels = if self.zoom.is_some() { Vec::new() } else { inspect::labels(ui, std::mem::take(&mut v.tips), std::mem::take(&mut v.folders)) };
         if let Some((r, text, at, open)) = self.usage_card.take() {
-            ui.panel(r, ui.px(9.0), open);
+            ui.popup(r, ui.px(super::MENU_ROUND), open);
             ui.occlude(r);
             let alpha = std::mem::replace(&mut ui.alpha, open);
             ui.columns(&text, Some(at), ui.px(13.0), Some(r));
@@ -5066,7 +5066,7 @@ impl Shell {
         let picked = ui.menu(&mut menu, field, false, w, &items);
         let alpha = ui.alpha;
         ui.alpha *= e;
-        ui.panel(field, ui.px(11.0), e);
+        ui.popup(field, ui.px(super::MENU_ROUND), e);
         ui.occlude(field);
         let pad = ui.px(14.0);
         let icon_w = ui.measure(FIND, size, Font::Icon) + ui.px(10.0);
@@ -6370,7 +6370,7 @@ impl Shell {
                     (self.complete, self.shown) = (Menu::default(), Vec::new());
                     let h = ui.px(42.0);
                     let r = Rect::new(rect.x, rect.y - ui.px(8.0) - h, rect.w, h);
-                    ui.panel(r, ui.px(9.0), 1.0);
+                    ui.popup(r, ui.px(super::MENU_ROUND), 1.0);
                     ui.occlude(r);
                     ui.text_in("No commands match", Rect { x: r.x + ui.px(16.0), ..r }, size, DIM, Font::Text, None);
                     ui.describe("no-commands", Role::Label, "No commands match", r);
@@ -7612,7 +7612,7 @@ impl Shell {
         }
         let shown = bezier(EASE, k.t);
         ui.occlude(rect);
-        ui.panel(rect, ui.px(10.0), shown);
+        ui.popup(rect, ui.px(super::MENU_ROUND), shown);
         let alpha = std::mem::replace(&mut ui.alpha, shown);
         ui.spectrum(sv, ui.px(6.0), Some(k.hsv[0]));
         ui.spectrum(bar, bar_h, None);

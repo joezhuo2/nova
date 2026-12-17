@@ -66,6 +66,8 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 - Needs you: a bell and a count of the agents that wait on a permission, a question or a plan. Hovering lists them; a click goes to the next one. It is hidden at zero.
 - The bar sets defaults for new agents. While a chat card is open it shows and changes that agent's values.
 
+**Popups** (menus, tooltips, the usage card, the command palette, the colour picker): near-black and almost solid, with the bar's faint outline. They never bend the scene, since they can open over a card. Corners are 14 px, 10 for tooltips, and row highlights follow the corner.
+
 **Prompt bar** (centred):
 
 - Opens on nucleus click (empty) or on `/` (prefilled, with autocomplete of slash commands and skills). Enter releases a new strand. Escape closes.

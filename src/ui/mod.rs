@@ -47,6 +47,9 @@ const FOLDER: [u8; 4] = [236, 238, 244, 130];
 const GLASS: [f32; 4] = [0.015, 0.017, 0.024, 0.5];
 const CARD: [f32; 4] = [0.025, 0.025, 0.03, 0.78];
 const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
+const POPUP: [f32; 4] = [0.004, 0.004, 0.005, 0.92];
+const POPUP_EDGE: [f32; 4] = [1.0, 1.0, 1.0, 0.03];
+const MENU_ROUND: f32 = 14.0;
 const SELECTED: [f32; 4] = [0.35, 0.55, 1.0, 0.2];
 const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.016];
 const RING: [f32; 4] = [1.0, 0.72, 0.45, 0.85];
@@ -1005,8 +1008,8 @@ impl Ui {
         let (w, h) = (extent.x + pad.x * 2.0, extent.y + pad.y * 2.0);
         let rect = hint_rect(self.size, anchor, Vec2::new(w, h), self.hint_side, self.px(8.0), pad.y);
         self.occlude(rect);
-        let border = if self.contrast { [1.0; 4] } else { BORDER };
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border, params: [self.px(7.0), self.px(1.0), 1.0, shown], extra: [0.0; 4] });
+        let border = if self.contrast { [1.0; 4] } else { POPUP_EDGE };
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(POPUP), border, params: [self.px(10.0), self.px(1.0), 2.0, shown], extra: [0.0; 4] });
         let alpha = std::mem::replace(&mut self.alpha, shown);
         let at = Vec2::new(rect.x + pad.x, rect.y + pad.y);
         if table {
@@ -1142,8 +1145,14 @@ impl Ui {
     pub fn lens(&mut self, rect: Rect, radius: f32, opacity: f32) {
         self.panel(rect, radius, opacity);
         if let (false, Some(q)) = (self.contrast, self.quads.last_mut()) {
-            q.params[2] = 2.0;
+            q.params[2] = 3.0;
         }
+    }
+
+    pub fn popup(&mut self, rect: Rect, radius: f32, opacity: f32) {
+        let border = if self.contrast { [1.0; 4] } else { POPUP_EDGE };
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(POPUP), border, params: [radius, self.px(1.0), 2.0, opacity], extra: [0.0; 4] });
+        self.hits.push(rect);
     }
 
     pub fn card(&mut self, rect: Rect, radius: f32, opacity: f32) {
@@ -1229,7 +1238,7 @@ impl Ui {
         if h < 2.0 {
             return None;
         }
-        self.panel(panel, self.px(9.0), m.t.min(1.0));
+        self.popup(panel, self.px(MENU_ROUND), m.t.min(1.0));
         self.occlude(Rect { y: panel.y - if above { 0.0 } else { gap }, h: panel.h + gap, ..panel });
         self.menus.push(panel);
 
@@ -1252,7 +1261,8 @@ impl Ui {
         m.target = (m.target - wheel * row * 2.0).clamp(0.0, (content - view).max(0.0));
         ease(&mut m.scroll, m.target, 18.0, self.dt);
         if live {
-            self.scroll_cue(m.scroll, content, Rect::new(x + pad, top + pad, width - pad * 2.0, full - pad * 2.0));
+            let ends = self.px(4.0);
+            self.scroll_cue(m.scroll, content - ends * 2.0, Rect::new(x + pad, top + pad + ends, width - pad * 2.0, full - (pad + ends) * 2.0));
         }
 
         let mut picked = (live && !items.is_empty() && !m.locked.contains(&m.sel) && self.key(NamedKey::Enter)).then_some(m.sel);
@@ -1287,7 +1297,7 @@ impl Ui {
                 }
             }
             if i == m.sel {
-                self.fill(visible, self.px(7.0), HOVER);
+                self.fill(visible, self.px(MENU_ROUND) - pad, HOVER);
             }
             let solid = self.alpha;
             if m.locked.contains(&i) {
