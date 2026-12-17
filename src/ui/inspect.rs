@@ -63,9 +63,7 @@ fn rank(t: &Tip) -> u8 {
 
 pub fn status_color(status: Status) -> [u8; 4] {
     match status {
-        Status::NeedsPermission => AMBER,
-        Status::Error => RED,
-        Status::Working => TEXT,
+        Status::NeedsPermission | Status::Error | Status::Working => TEXT,
         _ => DIM,
     }
 }
@@ -172,7 +170,7 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
         }
         let title = if t.title.len() <= 32 && !t.title.contains('\n') { std::borrow::Cow::Borrowed(t.title) } else { short(t.title, 32).into() };
         let (status, working) = (status_icon(t.status), t.status == Status::Working);
-        let tone = if matches!(t.status, Status::NeedsPermission | Status::Error) { TEXT } else { status_color(t.status) };
+        let tone = status_color(t.status);
         let tw = ui.measure(&title, size, Font::Title);
         let w = tw + gap + if working { orb } else { ui.measure(status, size, Font::Icon) };
         let rect = Rect::new(t.pos.x + ui.px(10.0), t.pos.y - size * 0.6, w, (size * LINE).round());
@@ -270,7 +268,7 @@ pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool
         if rule_h > 0.0 {
             let at = Vec2::new(area.x, buttons.y - gap - rule_h);
             let shown = ui.fit(what, small, Font::Text, area.w);
-            ui.text(&shown, at, small, [AMBER[0], AMBER[1], AMBER[2], 200], Font::Text, Some(Rect { y: at.y, h: rule_h, ..area }));
+            ui.text(&shown, at, small, DIM, Font::Text, Some(Rect { y: at.y, h: rule_h, ..area }));
         }
     }
     let (allow, allowed) = icon_button(ui, right, buttons, ALLOW_ICON, press(true, false));
