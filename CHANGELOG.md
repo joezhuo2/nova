@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.12] - 2026-12-16
+
+- A small ring next to a chat's "% ctx" fills with the context used. Click it to see what fills the window: system prompt, tools, memory files, messages and more, each with its tokens, and how much is left (#248).
+- Settings > New agents > **Compact at 40% of a 1M context** makes Claude chats sum up their older messages near 400K tokens instead of when the context is almost full. It is off by default and applies to new and resumed chats.
+- Fixed: messages you sent from the Claude app through Remote control did not show in the chat in Nova.
+
 ## [0.4.11] - 2026-12-16
 
 - Menus, tooltips, the usage card, the command palette and the colour picker match the bottom bar: near-black, with a faint outline and rounder corners.
