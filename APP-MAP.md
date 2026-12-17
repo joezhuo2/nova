@@ -145,7 +145,8 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Slash and `@` completion menu | Command list, file and subagent picks | `ui/bar.rs` | `fn panel` (the `self.complete` menu), `fn matches`, `fn find_files` |
 | Dictation and voice chat | Mic button with the listening orb; the message box shows what voice chat is doing (listening, waiting, reading aloud) | `ui/bar.rs`, `voice.rs` | `fn dictate`, `fn talk`, `enum Talk`; `voice::Dictation`, `voice::Speech` |
 | In-chat find (Ctrl+F) | Search box over messages, older ones read from the transcript | `ui/bar.rs`, `agents/search.rs` | `fn find_chat`, `fn earlier`, `fn finds`, `search::history` |
-| Stats row | Context bar, tokens, time, PR and CI; in the header instead when the window is under 520 logical px tall | `ui/inspect.rs` | `fn stats`, `fn ci_label`, `fn context_color` |
+| Stats row | Context ring and %, tokens, time, PR and CI; in the header instead when the window is under 520 logical px tall | `ui/inspect.rs` | `fn stats`, `fn ci_label`, `fn context_color` |
+| Context popup (click the ring in the stats row) | Ring split by category, a row for each part with its tokens, and what is left | `ui/context_card.rs` | `fn context_ring`, `fn context_card` |
 | Error strip (failed chat) | Cause, Retry last message, Show log (opens the error log at the chat's entry, else reveals the transcript), in the permission row's slot; after a usage limit or the spend cap, up to two "Continue on <provider>" chips from the ranking in Settings > Providers | `ui/bar.rs`, `crash.rs`, `ui/handoff_ui.rs` | `fn panel` (the `failed` closure), `crash::find`; `Shell::limit_chips`, `Shell::continue_on` |
 | Collapsed-chat step line | Todo or last tool call | `ui/bar.rs` | `fn current_step`, `fn step` |
 | Chat's "..." menu | Handoff, cloud, PR, Chrome, rewind entries | `ui/bar.rs` | `fn card_menu`, `fn pr_do` |

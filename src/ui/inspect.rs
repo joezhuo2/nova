@@ -1,6 +1,6 @@
 use super::bar::{effort_label, model_label, remaining, CLOCK, REPAIR};
 use super::markdown;
-use super::anim::{bezier, EASE};
+use super::anim::{bezier, EASE, FAST};
 use super::{ADDED, AMBER, BUBBLE, DIM, FOLDER, Font, HOVER, KEY, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
 use crate::agents::diff::Hunk;
 use crate::agents::{Agent, Permission, Status};
@@ -371,11 +371,18 @@ pub fn level(pct: f32, [blue, orange, red]: [f32; 3], base: [u8; 4]) -> [u8; 4] 
     [(red, RED), (orange, REMOVED), (blue, ADDED)].into_iter().find(|t| pct > t.0).map_or(base, |t| t.1)
 }
 
-fn context_color(pct: f32, base: [u8; 4]) -> [u8; 4] {
+pub fn context_color(pct: f32, base: [u8; 4]) -> [u8; 4] {
     level(pct, [40.0, 60.0, 80.0], base)
 }
 
+pub fn linear([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+    let [r, g, b] = crate::scene::srgb(u32::from_be_bytes([0, r, g, b])).to_array().map(|c| (c * 255.0).round() as u8);
+    [r, g, b, a]
+}
+
 type Part = (String, [u8; 4]);
+
+const METER: &str = "\u{F8FF}";
 
 fn icon(part: &str) -> (&str, &str) {
     part.chars().next().filter(|c| ('\u{E000}'..='\u{F8FF}').contains(c)).map_or(("", part), |c| part.split_at(c.len_utf8()))
@@ -399,7 +406,9 @@ fn spaced(ui: &mut Ui, parts: &[Part], pos: Vec2, size: f32, clip: Rect, gap: f3
             break;
         }
         let (glyph, part) = icon(part);
-        if !glyph.is_empty() {
+        if glyph == METER {
+            x += ui.measure(CLOCK, size * 0.92, Font::Icon) + space;
+        } else if !glyph.is_empty() {
             x += ui.text(glyph, Vec2::new(x, pos.y + ui.px(1.0)), size * 0.92, *color, Font::Icon, Some(clip)) + space;
         }
         let shown = ui.fit(part, size, Font::Text, (clip.x + clip.w - x).max(0.0));
@@ -425,7 +434,7 @@ fn stat_nums(a: &Agent) -> [f64; 5] {
 }
 
 fn stat_parts(a: &Agent, [pct, tokens, steps, added, removed]: [f64; 5], full: bool, calls: bool, now: u64, ci: Option<crate::agents::git::Ci>) -> Vec<Part> {
-    let mut parts = vec![(format!("{pct:.0}% ctx"), context_color(pct as f32, DIM)), (compact(tokens.round() as u64), DIM)];
+    let mut parts = vec![(format!("{METER}{pct:.0}% ctx"), context_color(pct as f32, DIM)), (compact(tokens.round() as u64), DIM)];
     if let Some(m) = a.messages.back() {
         parts.push((format!("{CLOCK}{} ago", ago(now.saturating_sub(m.at))), DIM));
     }
@@ -451,7 +460,7 @@ pub fn ci_label(ci: crate::agents::git::Ci, asking: bool) -> Part {
     (text.into(), if asking { DIM } else { tone })
 }
 
-pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>) -> f32 {
+pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>, open: bool) -> (f32, Rect) {
     let size = ui.px(12.0);
     let trouble = match (&a.retry, a.limited_until) {
         (_, Some(u64::MAX)) => Some(("Reached the spend cap".to_string(), RED)),
@@ -478,10 +487,22 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agen
             (full, calls) = narrower;
         }
     }
-    let parts = build(nums, full, calls);
+    let mut parts = build(nums, full, calls);
+    let at = parts.iter().position(|p| p.0.starts_with(METER)).unwrap_or(0);
+    let space = ui.measure("a a", size, Font::Text) - ui.measure("aa", size, Font::Text);
+    let x = row.x + if at > 0 { spaced_width(ui, &parts[..at], size, STAT_GAP) + space * STAT_GAP } else { 0.0 };
+    let ring = Rect { x, w: spaced_width(ui, &parts[at..=at], size, STAT_GAP), ..row }.intersect(&row);
+    let lit = ui.transition(&format!("context-ring:{}", a.id), open || ui.hovered(ring), FAST);
+    let [r, g, b, alpha] = parts[at].1.map(f32::from);
+    let tone = [r + (255.0 - r) * lit * 0.5, g + (255.0 - g) * lit * 0.5, b + (255.0 - b) * lit * 0.5, alpha + (255.0 - alpha) * lit].map(|c| c.round() as u8);
+    parts[at].1 = tone;
+    let wide = ui.measure(CLOCK, size * 0.92, Font::Icon);
+    if ring.w > wide {
+        ui.arc(Vec2::new(x + wide * 0.5, row.y + row.h * 0.5), wide * 0.5, ui.px(2.0), nums[0] as f32 / 100.0, linear(tone), [1.0, 1.0, 1.0, 0.1]);
+    }
     ui.describe("stats", accesskit::Role::Label, join(&build(goal, full, calls)), row);
     spaced(ui, &parts, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row, STAT_GAP);
-    spaced_width(ui, &build(goal, full, calls), size, STAT_GAP)
+    (spaced_width(ui, &build(goal, full, calls), size, STAT_GAP), ring)
 }
 
 fn state_parts(a: &Agent, tone: [u8; 4], pct: f32, tokens: u64) -> Vec<Part> {
@@ -1609,7 +1630,7 @@ mod tests {
         let store = agent(vec![AgentEvent::Status(Status::Working), AgentEvent::Retry { attempt: 1, max: 10, at: 105, error: "server_error".into() }]);
         let said = |now| {
             let mut ui = ui_at(Vec2::ZERO, false);
-            stats(&mut ui, store.get("a").unwrap(), Rect::new(0.0, 0.0, 900.0, 20.0), now, None);
+            stats(&mut ui, store.get("a").unwrap(), Rect::new(0.0, 0.0, 900.0, 20.0), now, None, false);
             ui.access.iter().find(|n| n.key == "stats").unwrap().label.clone()
         };
         assert!(said(100).starts_with("API error, retry 1 of 10 in 5s"));

@@ -114,6 +114,42 @@ fn said(screen: &str) -> String {
     why.or_else(|| screen.lines().last().map(str::to_string)).unwrap_or_else(|| "The sign-in failed".into())
 }
 
+pub struct ContextPart {
+    pub name: String,
+    pub tokens: u64,
+    pub slot: Option<usize>,
+}
+
+pub struct ContextUse {
+    pub parts: Vec<ContextPart>,
+    pub used: u64,
+    pub max: u64,
+    pub free: u64,
+}
+
+pub fn context_use(reply: &Value) -> Result<ContextUse, String> {
+    let r = &reply["response"];
+    let Some(list) = r["categories"].as_array().filter(|_| reply["subtype"] != "error") else {
+        return Err(format!("Claude did not say what fills it: {}", reply["error"].as_str().unwrap_or("no reason given")));
+    };
+    let count = |v: &Value| v.as_f64().unwrap_or(0.0).max(0.0) as u64;
+    let (used, max) = (count(&r["totalTokens"]), count(&r["maxTokens"]));
+    let (mut parts, mut slots, mut free) = (Vec::new(), 0.., None);
+    for c in list {
+        let tokens = count(&c["tokens"]);
+        if c["kind"] == "free" {
+            free = Some(tokens);
+            continue;
+        }
+        let slot = if c["kind"] == "used" { slots.next() } else { None };
+        if tokens > 0 {
+            parts.push(ContextPart { name: c["name"].as_str().unwrap_or("Other").into(), tokens, slot });
+        }
+    }
+    parts.sort_by_key(|p| p.slot.is_none());
+    Ok(ContextUse { parts, used, max, free: free.unwrap_or(max.saturating_sub(used)) })
+}
+
 /// A chat note from the answer to the request for `name`.
 pub fn note(name: &str, args: &str, reply: &Value) -> String {
     let r = &reply["response"];
@@ -206,6 +242,9 @@ mod tests {
         let reply = json!({"subtype": "success", "response": {"totalTokens": 30883, "maxTokens": 1000000, "percentage": 3, "categories": [
             {"name": "System prompt", "tokens": 2681, "kind": "used"}, {"name": "Messages", "tokens": 5223, "kind": "used"}, {"name": "Free space", "tokens": 936117, "kind": "free"}
         ]}});
+        let read = context_use(&reply).ok().unwrap();
+        assert_eq!((read.used, read.max, read.free, read.parts.len(), read.parts[1].slot), (30883, 1_000_000, 936_117, 2, Some(1)));
+        assert!(context_use(&json!({"subtype": "error", "error": "no session"})).is_err_and(|e| e.ends_with("no session")));
         let context = note("context", "", &reply);
         assert!(context.starts_with("**Context:** 30.9k of 1.0M tokens (3%)"), "{context}");
         assert!(context.contains("Messages       ████████████████████████ 5.2k") && !context.contains("Free space"), "{context}");

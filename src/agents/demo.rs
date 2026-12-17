@@ -258,6 +258,19 @@ pub fn store() -> Store {
     store
 }
 
+pub fn context_use(a: &super::Agent) -> serde_json::Value {
+    let (total, max) = (a.context_tokens, a.window());
+    let share = |n: u64| total * n / 100;
+    let fixed = [("System prompt", 6), ("System tools", 14), ("MCP tools", 11), ("Memory files", 5), ("Skills", 3)].map(|(name, n)| (name, share(n)));
+    let said = total - fixed.iter().map(|f| f.1).sum::<u64>();
+    let mut categories: Vec<_> = fixed.into_iter().chain([("Messages", said)]).map(|(name, tokens)| serde_json::json!({"name": name, "tokens": tokens, "kind": "used"})).collect();
+    let buffer = (max - total).min(33_000);
+    categories.push(serde_json::json!({"name": "MCP tools (deferred)", "tokens": 198_746, "kind": "deferred"}));
+    categories.push(serde_json::json!({"name": "Autocompact buffer", "tokens": buffer, "kind": "buffer"}));
+    categories.push(serde_json::json!({"name": "Free space", "tokens": max - total - buffer, "kind": "free"}));
+    serde_json::json!({"subtype": "success", "response": {"totalTokens": total, "maxTokens": max, "percentage": a.context_pct(), "categories": categories}})
+}
+
 pub fn tick(store: &mut Store) {
     let t = now() as usize;
     let (tool, arg) = TOOLS[t % TOOLS.len()];

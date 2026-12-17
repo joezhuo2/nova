@@ -1967,6 +1967,9 @@ impl State {
                             self.shell.task_output.insert(task, out.to_string());
                         }
                     }
+                    Some((agent, name, _)) if name == "context_use" => {
+                        self.shell.context_use.insert(agent, agents::slash::context_use(reply));
+                    }
                     Some((_, name, _)) if name == "stop_task" => {
                         if reply["subtype"] == "error" {
                             self.shell.notice = Some(format!("Could not stop the task: {}", reply["error"].as_str().unwrap_or("no reason given")));
@@ -2223,6 +2226,7 @@ impl State {
             Some(Action::Provider(id)) => self.provider(id),
             Some(Action::SignIn(id)) => self.sign_in(id),
             Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
+            Some(Action::ContextUse(id)) => self.ask_context(id),
             Some(Action::TaskOutput(agent, task)) => self.ask_task(agent, "task_output", task),
             Some(Action::StopTask(agent, task)) => self.ask_task(agent, "stop_task", task),
             Some(Action::RemoveWorktree(id, root, folder)) => {
@@ -2582,6 +2586,25 @@ impl State {
             }
             Err(e) => (self.shell.notice_ok, self.shell.notice) = (false, Some(e)),
         }
+    }
+
+    fn ask_context(&mut self, id: String) {
+        let Some(a) = self.store.get(&id) else { return };
+        let other = agents::acp::provider(&a.model).map(|p| p.0.name);
+        let known = match self.drivers.iter_mut().find(|d| d.id == id) {
+            _ if self.shell.repos.demo.is_some() => agents::slash::context_use(&agents::demo::context_use(a)),
+            _ if other.is_some() => Err(format!("{} reports only the total.", other.unwrap_or_default())),
+            _ if a.parent.is_some() => Err("Subagents report only the total.".into()),
+            None => Err("This chat is not running, so only the total is known. Send a message to resume it.".into()),
+            Some(d) => match d.ask(serde_json::json!({"subtype": "get_context_usage"})) {
+                Ok(request) => {
+                    self.asked.insert((id.clone(), request), (id, "context_use".into(), String::new()));
+                    return;
+                }
+                Err(e) => Err(format!("Could not ask the agent: {e}")),
+            },
+        };
+        self.shell.context_use.insert(id, known);
     }
 
     fn ask_task(&mut self, agent: String, name: &str, task: String) {

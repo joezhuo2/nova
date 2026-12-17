@@ -33,6 +33,8 @@ mod help;
 mod import_card;
 #[path = "projects_card.rs"]
 mod projects;
+#[path = "context_card.rs"]
+mod context_card;
 #[path = "context_tab.rs"]
 mod context_tab;
 #[path = "workflows_card.rs"]
@@ -465,6 +467,7 @@ pub enum Action {
     PinFile(PathBuf),
     Slash(Option<String>, String, String),
     TaskOutput(String, String),
+    ContextUse(String),
     StopTask(String, String),
     RemoveWorktree(String, PathBuf, PathBuf),
     Rename(String, String),
@@ -538,6 +541,8 @@ pub struct Shell {
     settings_tab: usize,
     notes: inspect::Notes,
     pub task_output: HashMap<String, String>,
+    pub context_use: HashMap<String, Result<crate::agents::slash::ContextUse, String>>,
+    context_card: Option<context_card::ContextCard>,
     task_asked: f32,
     settings_pill: Rubber,
     /// The Claude Code settings card's page: General, Permissions, Environment or Subagents.
@@ -721,6 +726,7 @@ struct Panel {
     grow: Vec2,
     resize: Option<(Vec2, Vec2, Vec2, Vec2)>,
     handle: Rect,
+    ring: Rect,
     rect: Rect,
     beam: f32,
     recall: Option<usize>,
@@ -1517,6 +1523,8 @@ impl Shell {
             settings_tab: 0,
             notes: inspect::load_notes(),
             task_output: HashMap::new(),
+            context_use: HashMap::new(),
+            context_card: None,
             task_asked: f32::MIN,
             settings_pill: Rubber::default(),
             claude_page: 0,
@@ -1722,6 +1730,7 @@ impl Shell {
         all.extend(self.handoff_menu.as_mut().map(|m| (m.0.as_str(), &mut m.2)));
         all.extend(self.rewind_menu.as_mut().map(|m| (m.0.as_str(), &mut m.3)));
         all.extend(self.diff_menu.as_mut().map(|m| (m.aim.as_str(), &mut m.menu)));
+        all.extend(self.context_card.as_mut().map(|c| (c.id.as_str(), &mut c.menu)));
         all
     }
 
@@ -2752,7 +2761,8 @@ impl Shell {
             }
             let mut p = std::mem::take(&mut self.panels[i]);
             let focused = self.open && i + 1 == self.panels.len() && !(over.is_some() && self.sessions.searching());
-            ui.cover = self.panels[i + 1..].iter().map(|q| q.rect).chain(over).collect();
+            let popup = self.context_card.as_ref().filter(|c| !c.menu.closing).map(|c| c.menu.rect);
+            ui.cover = self.panels[i + 1..].iter().map(|q| q.rect).chain(over).chain(popup).collect();
             let cursor = ui.input.cursor;
             if p.closing || cursor.is_some_and(|c| ui.cover.iter().any(|r| r.contains(c))) {
                 ui.input.cursor = None;
@@ -2829,6 +2839,7 @@ impl Shell {
         action = self.handoff_menu(ui, &v).or(action);
         action = self.rewind_menu(ui, &v).or(action);
         self.diff_menu(ui, &v);
+        self.context_card(ui, &v);
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
             (self.open, self.focus) = (false, None);
             self.dismiss();
@@ -5615,7 +5626,7 @@ impl Shell {
             }
             match (p.grab, ui.input.cursor) {
                 (Some(grab), Some(c)) if ui.input.down => p.offset = c - grab,
-                (None, Some(c)) if ui.input.pressed && p.resize.is_none() && p.handle.contains(c) && zoom == 0.0 => p.grab = Some(c - p.offset),
+                (None, Some(c)) if ui.input.pressed && p.resize.is_none() && p.handle.contains(c) && !p.ring.contains(c) && zoom == 0.0 => p.grab = Some(c - p.offset),
                 (Some(_), _) if !ui.input.down => p.grab = None,
                 _ => {}
             }
@@ -5693,10 +5704,12 @@ impl Shell {
             if shown != full {
                 ui.hint(title, full);
             }
+            p.ring = Rect::default();
             if folded {
                 let at = title.x + ui.measure(&shown, big, Font::Title) + ui.px(14.0);
                 let room = Rect { x: at, w: (title.x + title.w - at).max(0.0), ..row };
-                inspect::stats(ui, a, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci));
+                p.ring = inspect::stats(ui, a, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), self.context_open(&a.id)).1;
+                action = self.context_ring(ui, a, p.ring).or(action);
             }
             p.handle = Rect { w: status_x - x, ..row };
             if working {
@@ -6068,7 +6081,13 @@ impl Shell {
                 }
                 row.w -= cw + ui.px(8.0);
             }
-            let used = if folded { 0.0 } else { inspect::stats(ui, a, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci)) + ui.px(18.0) };
+            let used = if folded {
+                0.0
+            } else {
+                let (w, ring) = inspect::stats(ui, a, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), self.context_open(&a.id));
+                action = self.context_ring(ui, a, ring).or(action);
+                w + ui.px(18.0)
+            };
             let input = || {
                 let transcript = self.transcript_paths.get(&a.id, Duration::MAX, || None).flatten();
                 let folder = a.folder.display().to_string();

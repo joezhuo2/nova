@@ -272,6 +272,11 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   site (saved as `ClaudeInChromeDomain(site)` in the folder's
   `.claude/settings.local.json`) and Deny. Desktop control (computer use) is
   not offered: the Claude Code CLI has it on macOS only.
+- The small ring by a chat's "% ctx" fills with the context used. Click it for
+  a popup with each part's tokens and what is left. The parts show for running
+  Claude chats; ended chats, subagents and other providers show only the total.
+- Messages sent from the Claude app through Remote control show in the chat
+  within a second or so. Chats on a remote machine do not show them yet.
 - Nova answers `/context`, `/status`, `/cost`, `/mcp` and other slash commands
   itself. `/btw` asks a side question while the turn keeps running, `/rename`
   names the session, and `/mcp login NAME` signs in to an MCP server in your

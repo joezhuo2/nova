@@ -125,6 +125,9 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
             let tip = vec2<f32>(sin(end), -cos(end)) * mid;
             arc = min(length(i.local - vec2<f32>(0.0, -mid)), length(i.local - tip)) - w * 0.5;
         }
+        if (q.extra.w > 0.5) {
+            arc = max(band, max(q.extra.z * 6.2831853 - turn, turn - end) * length(i.local));
+        }
         let fa = clamp(0.5 - arc, 0.0, 1.0) * q.color.a * step(0.0005, q.extra.y);
         let ta = clamp(0.5 - band, 0.0, 1.0) * q.border.a * (1.0 - fa);
         return vec4<f32>(q.color.rgb * fa + q.border.rgb * ta, fa + ta) * q.params.w;
