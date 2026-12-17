@@ -172,6 +172,7 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
         }
         let title = if t.title.len() <= 32 && !t.title.contains('\n') { std::borrow::Cow::Borrowed(t.title) } else { short(t.title, 32).into() };
         let (status, working) = (status_icon(t.status), t.status == Status::Working);
+        let tone = if matches!(t.status, Status::NeedsPermission | Status::Error) { TEXT } else { status_color(t.status) };
         let tw = ui.measure(&title, size, Font::Title);
         let w = tw + gap + if working { orb } else { ui.measure(status, size, Font::Icon) };
         let rect = Rect::new(t.pos.x + ui.px(10.0), t.pos.y - size * 0.6, w, (size * LINE).round());
@@ -194,12 +195,12 @@ pub fn labels(ui: &mut Ui, mut tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> 
             if !lean {
                 halo(ui, status, Vec2::new(rect.x + tw + gap, rect.y), size, k, Font::Icon, lean);
             }
-            ui.text_in(status, Rect { x: rect.x + tw + gap, ..rect }, size, faded(status_color(t.status)), Font::Icon, None);
+            ui.text_in(status, Rect { x: rect.x + tw + gap, ..rect }, size, faded(tone), Font::Icon, None);
         }
         if t.selected || t.hover || ui.hovered(rect) {
             let (word, at) = (t.status.label(), Vec2::new(rect.x + rect.w + gap, rect.y));
             halo(ui, word, at, size, k, Font::Text, lean);
-            ui.text(word, at, size, faded(status_color(t.status)), Font::Text, None);
+            ui.text(word, at, size, faded(tone), Font::Text, None);
         }
         placed.push(rect);
         strands.push((rect, t.id.to_string()));
@@ -422,7 +423,7 @@ fn stat_parts(a: &Agent, [pct, tokens, steps, added, removed]: [f64; 5], full: b
         parts.extend(Some(model_label(&a.model)).filter(|m| !m.is_empty()).map(|m| (m, DIM)));
         parts.extend(a.effort.iter().map(|e| (effort_label(e), DIM)));
     }
-    parts.extend([(format!("+{added:.0}"), ADDED), (format!("−{removed:.0}"), REMOVED)]);
+    parts.extend([(format!("+{added:.0}"), DIM), (format!("−{removed:.0}"), DIM)]);
     parts
 }
 
@@ -514,7 +515,7 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
     let (added, removed) = a.files.values().fold((0, 0), |(x, y), f| (x + f.added, y + f.removed));
     let mut work = Vec::new();
     if !a.files.is_empty() {
-        work.extend([(plural(a.files.len(), "file"), DIM), (format!("+{added}"), ADDED), (format!("−{removed}"), REMOVED)]);
+        work.extend([(plural(a.files.len(), "file"), DIM), (format!("+{added}"), DIM), (format!("−{removed}"), DIM)]);
     }
     if subagents > 0 {
         work.push((format!("{}{}", if work.is_empty() { "" } else { "· " }, plural(subagents, "subagent")), DIM));
@@ -1260,8 +1261,8 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
                 ui.hint(row, &format!("{} ago", ago(now.saturating_sub(at))));
             }
             if let Some((added, removed)) = counts.get(i) {
-                ui.text(added, Vec2::new(x, y), size, ADDED, Font::Text, Some(view));
-                ui.text(removed, Vec2::new(x + plus + space, y), size, REMOVED, Font::Text, Some(view));
+                ui.text(added, Vec2::new(x, y), size, DIM, Font::Text, Some(view));
+                ui.text(removed, Vec2::new(x + plus + space, y), size, DIM, Font::Text, Some(view));
             }
             if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
                 let k = key(&m.text);

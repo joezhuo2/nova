@@ -320,7 +320,7 @@ Nova has no separate help window. Help-like surfaces are cards in 4c: Doctor, Re
 | Scene render pipeline, offscreen targets, resize | `scene/render.rs` | `fn pipeline`, `fn targets`, `fn resize` |
 | Draw lists and text items | `ui/mod.rs` | `struct Ui`, `struct Quad`, `Ui::fill`, `Ui::text`, `Ui::text_in`, `Ui::text_areas` |
 | Glass and card surfaces, and the bar's lens | `ui/mod.rs` | `Ui::panel`, `Ui::card`, `Ui::lens`, `Ui::popup` |
-| Theme colours | `ui/mod.rs` | consts `TEXT`, `DIM`, `AMBER`, `RED`, `GLASS`, `CARD`, `BORDER`, `SELECTED`, `HOVER`, `CARET`, `RING` |
+| Theme colours | `ui/mod.rs` | consts `TEXT`, `DIM`, `AMBER`, `RED`, `GLASS`, `BORDER`, `SELECTED`, `HOVER`, `CARET`, `RING` |
 | Model and strand colours | `scene/live.rs` | `fn model_color`, `fn model_rgb`, `fn family_rgb` |
 | Status colours | `ui/inspect.rs` | `fn status_color` |
 | Fonts (Inter, Literata, Cascadia Mono, Nova Icons) | `ui/mod.rs`, `assets/fonts/` | `enum Font`, `fn fonts`, `fn icon_font` |

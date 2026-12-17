@@ -522,6 +522,7 @@ pub struct Shell {
     usage_card: Option<(Rect, String, Vec2, f32)>,
     usage_quiet: bool,
     bar_w: [Glide; 5],
+    bar_slots: Vec<(&'static str, Glide)>,
     undo: Option<(String, Undo)>,
     transcripts: HashMap<String, (bool, f32)>,
     statuslines: crate::agents::statusline::Statuslines,
@@ -1589,6 +1590,7 @@ impl Shell {
             usage_card: None,
             usage_quiet: false,
             bar_w: Default::default(),
+            bar_slots: Vec::new(),
             undo: None,
             transcripts: HashMap::new(),
             files: HashMap::new(),
@@ -5417,10 +5419,26 @@ impl Shell {
         let extras = extras + if pill_w > 0.0 { pill_w + gap } else { 0.0 };
         let (step, least) = (gear_w + gap, ui.px(56.0));
         let spare = room - extras + texts[..2].iter().map(|w| (w - least).max(0.0)).sum::<f32>();
-        let mut pins: Vec<(String, &'static str)> = if self.config.bar_pins.is_empty() { Vec::new() } else { self.more_items(tasks) };
+        let mut pins: Vec<(String, &'static str)> = if self.config.bar_pins.is_empty() && self.bar_slots.is_empty() { Vec::new() } else { self.more_items(tasks) };
+        let mut drawn_pins = pins.clone();
         pins.retain(|m| self.config.bar_pins.iter().any(|p| p == m.1));
         pins.sort_by_key(|m| self.config.bar_pins.iter().position(|p| p == m.1));
         pins.truncate((spare / step).max(0.0) as usize);
+        let dt = ui.motion_dt();
+        let fresh = self.bar_w[4].get() == 0.0;
+        for (_, id) in &pins {
+            if !self.bar_slots.iter().any(|s| s.0 == *id) {
+                self.bar_slots.push((id, Glide::new(fresh as u8 as f32)));
+            }
+        }
+        self.bar_slots.retain_mut(|(id, g)| g.toward(pins.iter().any(|p| p.1 == *id) as u8 as f32, dt) > 0.0 || pins.iter().any(|p| p.1 == *id));
+        if self.bar_slots.len() == pins.len() {
+            self.bar_slots.sort_by_key(|s| pins.iter().position(|p| p.1 == s.0));
+        }
+        drawn_pins.retain(|m| self.bar_slots.iter().any(|s| s.0 == m.1));
+        drawn_pins.sort_by_key(|m| self.bar_slots.iter().position(|s| s.0 == m.1));
+        let slots: f32 = self.bar_slots.iter().map(|s| s.1.get() * step).sum();
+        let settled = extras;
         let extras = extras + pins.len() as f32 * step;
         let small = ui.px(12.0);
         let numbers: Vec<Option<RingNumber>> = drawn
@@ -5435,6 +5453,7 @@ impl Shell {
             })
             .collect();
         let numbers: Vec<Option<RingNumber>> = if extras + numbers.iter().flatten().map(|n| n.2).sum::<f32>() <= room { numbers } else { vec![None; drawn.len()] };
+        let settled = settled + numbers.iter().flatten().map(|n| n.2).sum::<f32>();
         let extras = extras + numbers.iter().flatten().map(|n| n.2).sum::<f32>();
         let over = extras - room;
         let cap = shrink(texts[0], texts[1], over);
@@ -5444,7 +5463,6 @@ impl Shell {
             .zip(&shown)
             .map(|((pick, _, _), text)| ui.measure(text, size, Font::Label) + pad * 2.0 + if *pick == Pick::Folder { icon } else { 0.0 })
             .collect();
-        let dt = ui.motion_dt();
         let glide = |g: &mut Glide, to: f32| {
             if g.get() == 0.0 {
                 *g = Glide::new(to);
@@ -5452,7 +5470,7 @@ impl Shell {
             g.toward(to, dt).round()
         };
         let widths: Vec<f32> = widths.into_iter().zip(&mut self.bar_w).map(|(w, g)| glide(g, w)).collect();
-        let extra = glide(&mut self.bar_w[4], extras);
+        let extra = glide(&mut self.bar_w[4], settled) + slots.round();
         let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
         let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.floor = bar.y;
@@ -5593,27 +5611,36 @@ impl Shell {
             ui.count_badge(rolled, spot);
         };
         let mut pinned = None;
-        for (text, id) in &pins {
+        let faded = ui.alpha;
+        for (text, id) in &drawn_pins {
+            let t = self.bar_slots.iter().find(|s| s.0 == *id).map_or(1.0, |s| s.1.get());
+            let spot = Rect { w: gear_w * t, ..at };
+            at.x += step * t;
+            ui.alpha = faded * t * t;
             let (name, about) = text.split_once('\t').unwrap_or((text, ""));
             let (icon, name) = name.split_once(' ').unwrap_or((name, ""));
             let (key, busy) = (format!("pinned:{id}"), *id == "tasks" && tasks > 0);
-            if ui.round_button(at, round) {
+            let live = pins.iter().any(|p| p.1 == *id);
+            if live && ui.round_button(spot, spot.w.min(spot.h) * 0.5) {
                 pinned = Some(*id);
             }
-            ui.press_icon(&format!("bar:{key}"), at, icon, size, if busy { super::YOU } else if self.shows(id) { TEXT } else { DIM });
+            ui.press_icon(&format!("bar:{key}"), spot, icon, size, if busy || self.shows(id) { TEXT } else { DIM });
             if busy {
-                badge(ui, icon, at);
+                badge(ui, icon, spot);
             }
-            ui.hint(at, &format!("{name}\n{about}"));
-            ui.describe(key.clone(), Role::Button, format!("{name}, {about}"), at);
-            stops.push((key, at));
-            at.x += step;
+            if live {
+                ui.hint(spot, &format!("{name}\n{about}"));
+                ui.describe(key.clone(), Role::Button, format!("{name}, {about}"), spot);
+                stops.push((key, spot));
+            }
         }
+        ui.alpha = faded;
+        at.x = at.x.round();
         let pill = Rect { x: at.x + gear_w + gap, w: pill_w, ..at };
         let more_clicked = ui.round_button(at, round);
         let tasks = if pins.iter().any(|p| p.1 == "tasks") { 0 } else { tasks };
         let open = self.more.as_ref().is_some_and(|m| !m.closing);
-        ui.press_icon("bar:more", at, MENU, size, if tasks > 0 { super::YOU } else if open { TEXT } else { DIM });
+        ui.press_icon("bar:more", at, MENU, size, if tasks > 0 || open { TEXT } else { DIM });
         if tasks > 0 {
             badge(ui, MENU, at);
         }
@@ -5627,14 +5654,16 @@ impl Shell {
         ui.describe("more", Role::Button, tip, at);
         let mut jump = false;
         if pill_w > 0.0 {
+            ui.alpha = faded * ((bar.x + bar.w - pill.x) / (pill_w + gap)).clamp(0.0, 1.0);
             jump = ui.round_button(pill, round);
             let icon_w = ui.measure(NEEDS, size, Font::Icon);
-            ui.text_in(NEEDS, Rect { x: pill.x + pad, ..pill }, size, super::AMBER, Font::Icon, None);
+            ui.text_in(NEEDS, Rect { x: pill.x + pad, ..pill }, size, TEXT, Font::Icon, None);
             ui.text_in(&count, Rect { x: pill.x + pad + icon_w + ui.px(7.0), ..pill }, size, TEXT, Font::Label, None);
             let key = self.config.key("needs");
             let list = needs.iter().take(8).map(|n| n.1.as_str()).collect::<Vec<_>>().join("\n");
             let rest = if needs.len() > 8 { format!("\nand {} more", needs.len() - 8) } else { String::new() };
             ui.hint(pill, &format!("{} need you ({key}, or click, opens the next)\n{list}{rest}", inspect::plural(needs.len(), "agent")));
+            ui.alpha = faded;
             ui.describe("needs", Role::Button, format!("Needs you: {}, {key} opens the next", needs.iter().map(|n| n.1.as_str()).collect::<Vec<_>>().join(", ")), pill);
         }
         let over = ui.hovered(rings);
@@ -9661,8 +9690,13 @@ mod tests {
         let r = ui.access.iter().find(|a| a.key == "menu:0:Session list").unwrap().rect;
         (ui.input.cursor, ui.input.moved) = (Some(Vec2::new(r.x + 20.0, r.y + 5.0)), true);
         frame(&mut ui, &mut shell, Vec::new());
+        let spot = |ui: &Ui| ui.access.iter().find(|a| a.key == "more").unwrap().rect.x;
+        let before = spot(&ui);
         click(&mut ui, &mut shell, "pin:0:Session list");
         assert_eq!(shell.config.bar_pins, ["sessions"]);
+        let path: Vec<f32> = (0..30).map(|_| { frame(&mut ui, &mut shell, Vec::new()); spot(&ui) }).collect();
+        let end = path[29];
+        assert!(path.iter().any(|x| *x > before + 1.0 && *x < end - 1.0) && path.windows(2).all(|w| w[1] >= w[0] - 1.0), "the bar eases open around a new pin: {before} {path:?}");
         assert!(!shell.sessions.open && shell.more.is_some(), "the pin keeps the menu open and runs nothing");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown), Key::Text("p".into())]);

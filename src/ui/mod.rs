@@ -1199,12 +1199,12 @@ impl Ui {
         (self.measure(&count, self.px(9.5), Font::Label) + self.px(7.0)).max(self.px(13.0))
     }
 
-    /// The small blue pill with a count in it, its top left at `at`; shows 9+ past nine.
+    /// The small pale pill with a count in it, its top left at `at`; shows 9+ past nine.
     pub fn count_badge(&mut self, n: usize, at: Vec2) {
         let (count, small, high) = (if n > 9 { "9+".to_string() } else { n.to_string() }, self.px(9.5), self.px(13.0));
         let digits = self.measure(&count, small, Font::Label);
         let badge = Rect::new(at.x, at.y, self.count_badge_width(n), high);
-        self.fill(badge, high * 0.5, [0.67, 0.82, 1.0, 1.0]);
+        self.fill(badge, high * 0.5, [0.8, 0.8, 0.8, 1.0]);
         self.text_in(&count, Rect { x: (badge.x + (badge.w - digits) * 0.5).round(), ..badge }, small, [13, 11, 12, 255], Font::Label, None);
     }
 
@@ -1372,9 +1372,12 @@ impl Ui {
                 self.alpha = faded;
             }
             if let Some((on, at)) = pin.filter(|p| p.0 || i == m.sel) {
-                let icon = if on { bar::PINNED } else { bar::PIN };
-                let tone = if on_pin { TEXT } else if on { YOU } else { DIM };
-                self.text_in(icon, Rect { x: at.x + self.px(5.0), ..at }, size, alpha(tone), Font::Icon, Some(visible));
+                let tone = if on_pin || on { TEXT } else { DIM };
+                let spot = Rect { x: at.x + self.px(5.0), ..at };
+                if on {
+                    self.text_in(bar::PINNED, spot, size, alpha(tone), Font::Icon, Some(visible));
+                }
+                self.text_in(bar::PIN, spot, size, alpha(tone), Font::Icon, Some(visible));
                 if live {
                     let tip = if on { "Unpin from the bar (P)" } else { "Pin to the bar (P)" };
                     self.hint(at.intersect(&visible), tip);
