@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.11] - 2026-12-16
+
+- Menus, tooltips, the usage card, the command palette and the colour picker match the bottom bar: near-black, with a faint outline and rounder corners.
+- The highlight in every menu and dropdown glides to the row under the pointer (#249).
+- The highlight in every navbar stretches to the section you pick, then lets go of the old one (#250).
+- Fixed: a chat card's content flashed for a moment when you switched tabs (#250).
+
 ## [0.4.10] - 2026-12-16
 
 - The bottom bar is clear glass: a pill with round ends that bends the strands and stars behind it, most at the rim. Its middle stays dim so the labels read well. Over empty space only a faint outline shows. In high contrast it stays solid black.
