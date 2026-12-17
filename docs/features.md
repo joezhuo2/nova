@@ -20,7 +20,9 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   (`kiro-cli chat --no-interactive`) is a subagent of that chat too, with its
   steps, edits and context, and Kiro's usage ring refreshes when it ends.
   Strands from the same project folder cluster together under a faint label.
-- **Lifetime**: a finished strand dims and fades away after about 10 minutes.
+- **Lifetime**: a finished strand, or one whose chat waits for you, dims and
+  fades away after about 10 minutes. A waiting chat stays open in the session
+  list, and its strand returns when it works again.
   Settings > Visual sets the time, or never, and can limit how many strands
   the scene shows. The time counts from the session's last message, so an old
   session does not come back when Claude Code rewrites its transcript file.
@@ -59,8 +61,9 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   message, a spend cap for each agent and text added to the system prompt.
 - The mode button on the bar starts new agents in fast, persistent, eco or
   feather mode. It shows the icon of the mode that is on, or of the last one you
-  used, or a bolt before you use any. One mode is on at a time, and a chat keeps
-  the mode it started with. [When to use each mode](modes.md) has advice and results.
+  used, or a bolt before you use any. With a chat Nova has run since it opened in
+  focus, it shows that chat's mode instead. One mode is on at a time, and a chat
+  keeps the mode it started with. [When to use each mode](modes.md) has advice and results.
   - **Fast mode** is the provider's own: quicker answers at a higher price, on
     Claude and Codex models that have it.
   - **Persistent mode** lets a Codex chat keep working on one task for up to 24
@@ -278,7 +281,8 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   site (saved as `ClaudeInChromeDomain(site)` in the folder's
   `.claude/settings.local.json`) and Deny. Desktop control (computer use) is
   not offered: the Claude Code CLI has it on macOS only.
-- The small ring by a chat's "% ctx" fills with the context used. Click it for
+- The small ring by a chat's "% ctx" fills with the context used, out of 400K
+  when the chat compacts early. Click it for
   a popup with each part's tokens and what is left. The parts show for running
   Claude chats; ended chats, subagents and other providers show only the total.
 - Messages sent from the Claude app through Remote control show in the chat

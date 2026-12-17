@@ -237,6 +237,8 @@ pub enum AgentEvent {
     Remote(Option<String>),
     Cloud(Option<String>),
     Chrome(bool),
+    ContextCap(u64),
+    ContextMax(u64),
     Kind(String),
     Suggest(Option<String>),
     AgentId(String),
@@ -262,9 +264,11 @@ pub struct Agent {
     pub asked: String,
     pub context_tokens: u64,
     pub context_window: u64,
+    pub context_cap: u64,
     pub tokens: u64,
     pub duration_ms: u64,
     pub started: SystemTime,
+    pub since: SystemTime,
     pub ended: Option<SystemTime>,
     pub files: BTreeMap<String, FileStat>,
     pub steps: VecDeque<Step>,
@@ -315,9 +319,11 @@ impl Agent {
             asked: String::new(),
             context_tokens: 0,
             context_window: 0,
+            context_cap: 0,
             tokens: 0,
             duration_ms: 0,
             started: SystemTime::now(),
+            since: SystemTime::now(),
             ended: None,
             files: BTreeMap::new(),
             steps: VecDeque::new(),
@@ -376,8 +382,9 @@ impl Agent {
     }
 
     pub fn window(&self) -> u64 {
-        let wide = self.context_tokens > 200_000 || ["fable", "mythos", "opus", "[1m]"].iter().any(|m| self.model.contains(m));
-        self.context_window.max(if wide { 1_000_000 } else { 200_000 })
+        let wide = self.context_tokens > 200_000 || ["fable", "mythos", "opus", "sonnet-5", "haiku-5", "[1m]"].iter().any(|m| self.model.contains(m));
+        let window = self.context_window.max(if wide { 1_000_000 } else { 200_000 });
+        if self.context_cap > 0 { window.min(self.context_cap) } else { window }
     }
 
     pub fn context_pct(&self) -> f32 {
@@ -389,7 +396,8 @@ impl Agent {
     }
 
     pub fn fade(&self, now: SystemTime) -> f32 {
-        let age = self.ended.map_or(Duration::ZERO, |e| now.duration_since(e).unwrap_or_default());
+        let idle = (self.status == Status::Waiting && self.tasks.is_empty()).then_some(self.since);
+        let age = self.ended.or(idle).map_or(Duration::ZERO, |e| now.duration_since(e).unwrap_or_default());
         (1.0 - age.as_secs_f32() / fade_time().as_secs_f32()).max(0.0)
     }
 
@@ -422,6 +430,7 @@ impl Agent {
                 self.suggestion = None;
             }
             self.status = status;
+            self.since = SystemTime::now();
             self.ended = matches!(status, Status::Done | Status::Error).then(SystemTime::now);
         }
     }
@@ -521,6 +530,12 @@ impl Agent {
             AgentEvent::Remote(url) => self.remote = url,
             AgentEvent::Cloud(url) => self.cloud = url,
             AgentEvent::Chrome(on) => self.chrome = Some(on),
+            AgentEvent::ContextCap(cap) => self.context_cap = cap,
+            AgentEvent::ContextMax(max) => {
+                self.context_window = self.context_window.max(max);
+                self.context_cap = 0;
+                self.context_cap = if max < self.window() { max } else { 0 };
+            }
             AgentEvent::Kind(k) => self.kind = k,
             AgentEvent::Suggest(s) => self.suggestion = s,
             AgentEvent::AgentId(id) => self.agent_id = id,
@@ -590,13 +605,14 @@ impl Store {
     }
 
     pub fn touch(&mut self, id: &str) {
-        if let Some(ended) = self.agents.iter_mut().find(|a| a.id == id).and_then(|a| a.ended.as_mut()) {
-            *ended = SystemTime::now();
+        if let Some(a) = self.agents.iter_mut().find(|a| a.id == id) {
+            a.since = SystemTime::now();
+            a.ended = a.ended.map(|_| a.since);
         }
     }
 
     pub fn expire(&mut self, now: SystemTime) {
-        self.agents.retain(|a| a.fade(now) > 0.0);
+        self.agents.retain(|a| a.ended.is_none() || a.fade(now) > 0.0);
         let roots: std::collections::HashSet<&str> = self.agents.iter().filter(|a| a.parent.is_none()).map(|a| a.id.as_str()).collect();
         let keep: Vec<bool> = self.agents.iter().map(|a| a.parent.as_deref().is_none_or(|p| roots.contains(p))).collect();
         let mut keep = keep.into_iter();
@@ -607,19 +623,19 @@ impl Store {
     pub fn fork(&mut self, from: &str, to: &str) {
         if from == to {
             if let Some(a) = self.agents.iter_mut().find(|a| a.id == from) {
-                (a.source, a.status, a.ended, a.pending_permission) = (Source::Spawned, Status::Waiting, None, None);
+                (a.source, a.status, a.since, a.ended, a.pending_permission) = (Source::Spawned, Status::Waiting, SystemTime::now(), None, None);
             }
             return;
         }
         let Some(mut a) = self.get(from).cloned() else { return };
-        (a.id, a.source, a.status, a.ended, a.pending_permission) = (to.into(), Source::Spawned, Status::Waiting, None, None);
+        (a.id, a.source, a.status, a.since, a.ended, a.pending_permission) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None);
         self.agents.push(a);
     }
 
     /// A fork from before message `keep`: what came after it is gone from the copy.
     pub fn fork_at(&mut self, from: &str, to: &str, keep: usize) {
         let Some(mut a) = self.get(from).cloned() else { return };
-        (a.id, a.source, a.status, a.ended, a.pending_permission) = (to.into(), Source::Spawned, Status::Waiting, None, None);
+        (a.id, a.source, a.status, a.since, a.ended, a.pending_permission) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None);
         a.messages.truncate(keep);
         (a.steps, a.diffs, a.files, a.todos, a.tasks, a.steps_total) = Default::default();
         self.agents.push(a);
@@ -754,6 +770,24 @@ mod tests {
 
     pub const SESSION: &str = "11111111-1111-4111-8111-111111111111";
     pub const CHILD: &str = "toolu_01CGkCSyV9ofxZnU4CGXKa91";
+
+    #[test]
+    fn the_context_share_matches_what_the_cli_reports() {
+        let mut store = Store::default();
+        let share = |store: &Store| store.get("a").unwrap().context_pct().round();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/w".into(), model: "claude-sonnet-5-5".into(), mode: String::new() });
+        store.agents[0].context_tokens = 100_000;
+        assert_eq!(share(&store), 10.0, "Sonnet 5.5 has a 1M window before its first result says so");
+        store.apply("a", AgentEvent::ContextCap(400_000));
+        assert_eq!(share(&store), 25.0, "compacting early fills a 400K window");
+        store.apply("a", AgentEvent::ContextMax(400_000));
+        assert_eq!(share(&store), 25.0);
+        store.apply("a", AgentEvent::ContextMax(1_000_000));
+        assert_eq!(share(&store), 10.0);
+        store.agents[0].model = "claude-sonnet-4-5".into();
+        (store.agents[0].context_window, store.agents[0].context_cap) = (0, 0);
+        assert_eq!(share(&store), 50.0);
+    }
 
     #[test]
     fn a_rule_marks_its_tool_row_whether_the_row_comes_first_or_after() {
@@ -942,6 +976,9 @@ mod tests {
         store.apply("b", init());
         store.apply("a", AgentEvent::Status(Status::Done));
         let now = SystemTime::now();
+        let idle = store.get("b").unwrap().fade(now + fade_time() / 2);
+        assert!((idle - 0.5).abs() < 0.01, "a waiting chat fades too: {idle}");
+        store.apply("b", AgentEvent::Status(Status::Working));
         assert_eq!(store.get("b").unwrap().fade(now + fade_time() * 2), 1.0);
         let half = store.get("a").unwrap().fade(now + fade_time() / 2);
         assert!((half - 0.5).abs() < 0.01, "{half}");
@@ -960,7 +997,7 @@ mod tests {
         store.touch("a");
         store.expire(now + fade_time() * 2);
         let left: Vec<_> = store.agents.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(left, ["b", "c"], "the ended root goes with its subagent");
+        assert_eq!(left, ["b", "c"], "the ended root goes with its subagent, waiting chats stay open");
     }
 
     #[test]

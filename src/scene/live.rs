@@ -29,12 +29,14 @@ pub fn set_hidden(ids: Vec<String>) {
 /// then the root agents that fade least, newest first on a tie, each followed by its subagents.
 fn shown<'a>(store: &'a Store, max: usize, now: SystemTime, hidden: &[String]) -> HashSet<&'a str> {
     let urgent = |a: &Agent| matches!(a.status, Status::NeedsPermission | Status::Error);
+    let led: HashSet<&str> = store.agents.iter().filter(|a| a.busy()).filter_map(|a| a.parent.as_deref()).collect();
     let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut roots = Vec::new();
     for (i, a) in store.agents.iter().enumerate() {
         match a.parent.as_deref() {
             Some(p) => children.entry(p).or_default().push(&a.id),
             None if hidden.contains(&a.id) && !urgent(a) => {}
+            None if a.fade(now) <= 0.0 && !led.contains(a.id.as_str()) && !urgent(a) => {}
             None => roots.push((urgent(a), a.fade(now), i, a.id.as_str())),
         }
     }
@@ -249,6 +251,12 @@ mod tests {
         assert_eq!(scene.strands[0].alert, Some(srgb(0xFF6E62)));
         assert!(scene.strands[0].fade > 0.99 && scene.strands[1].fade > 0.99);
 
+        let late = SystemTime::now() + crate::agents::fade_time() * 2;
+        store.apply("idle", AgentEvent::Init { source: Source::Spawned, folder: "/w".into(), model: String::new(), mode: String::new() });
+        assert!(shown(&store, 0, SystemTime::now(), &[]).contains("idle") && !shown(&store, 0, late, &[]).contains("idle"), "a waiting chat loses its strand");
+        store.apply("idle", AgentEvent::Subagent { id: "kid".into(), title: "t".into(), model: None });
+        assert!(shown(&store, 0, late, &[]).contains("idle"), "but not while its subagent works");
+        store.agents.retain(|a| a.id != "idle" && a.id != "kid");
         store.expire(SystemTime::now() + crate::agents::fade_time());
         scene.sync(&store);
         assert!(scene.strands.is_empty(), "expired agents lose their strands");

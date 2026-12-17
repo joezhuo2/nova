@@ -549,6 +549,7 @@ pub struct Shell {
     settings_tab: usize,
     notes: inspect::Notes,
     pub task_output: HashMap<String, String>,
+    pub moded: HashMap<String, String>,
     pub context_use: HashMap<String, Result<crate::agents::slash::ContextUse, String>>,
     context_card: Option<context_card::ContextCard>,
     task_asked: f32,
@@ -1616,6 +1617,7 @@ impl Shell {
             settings_tab: 0,
             notes: inspect::load_notes(),
             task_output: HashMap::new(),
+            moded: HashMap::new(),
             context_use: HashMap::new(),
             context_card: None,
             task_asked: f32::MIN,
@@ -2635,6 +2637,7 @@ impl Shell {
         let held = (self.leaving() || self.palette.as_ref().is_some_and(|m| !m.closing)).then(|| (std::mem::take(&mut ui.input.keys), ui.input.cursor.take(), std::mem::take(&mut ui.input.pressed), std::mem::take(&mut ui.input.scroll)));
         let focus = if self.open { self.panels.last().and_then(|p| p.aim.as_deref()) } else { v.hover.map(|h| h.0) }.and_then(|id| v.store.get(id));
         let target = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
+        let ran = target.and_then(|a| self.moded.get(a.parent.as_ref().unwrap_or(&a.id))).cloned();
         let target = target.filter(|a| a.parent.is_none() && (v.live)(&a.id));
         let asking = focus.filter(|a| a.pending_permission.is_some()).or_else(|| v.store.agents.iter().find(|a| a.pending_permission.is_some()));
         let typing = self.panels.last().filter(|_| self.open).map(|p| p.file.as_ref().filter(|f| f.focus).map_or(p.input, |f| f.input));
@@ -2788,7 +2791,7 @@ impl Shell {
         if shortcut(ui, self.config.key("needs")) {
             self.next_needing(ui, &needs);
         }
-        action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, target, v.store.signed_out, tasks, &needs).or(action);
+        action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, (target, ran), v.store.signed_out, tasks, &needs).or(action);
         if std::mem::take(&mut self.importing.2) {
             self.toggle_imports(ui, v.store);
         }
@@ -5371,7 +5374,7 @@ impl Shell {
         action
     }
 
-    fn bar(&mut self, ui: &mut Ui, (usage, limits): (Option<Usage>, &BTreeMap<String, Limits>), now: u64, target: Option<&Agent>, signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
+    fn bar(&mut self, ui: &mut Ui, (usage, limits): (Option<Usage>, &BTreeMap<String, Limits>), now: u64, (target, ran): (Option<&Agent>, Option<String>), signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(40.0), ui.px(10.0), ui.px(4.0));
         let usage = usage.map(|mut u| {
             (u.five_hour.used, u.seven_day.used) = (ui.count("ring:5h", u.five_hour.used), ui.count("ring:7d", u.seven_day.used));
@@ -5594,11 +5597,17 @@ impl Shell {
         }
         let speed = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
         let speed_clicked = ui.round_button(speed, round);
-        let picked = self.config.mode_on();
+        let ran = ran.filter(|_| self.speed.is_none());
+        let picked = ran.as_ref().map_or_else(|| self.config.mode_on(), |m| WORK_MODES.iter().position(|w| w.1 == m));
         let last = WORK_MODES.iter().position(|m| m.1 == self.config.last_mode);
         let (on, lit) = (picked.map(|i| WORK_MODES[i].1), picked.is_some());
-        ui.press_icon("bar:speed", speed, picked.or(last).map_or(BOLT, |i| MODE_ICONS[i]), size, if lit { super::YOU } else if self.speed.is_some() { TEXT } else { DIM });
-        let tip = on.map_or("Fast, persistent, eco or feather mode for new agents: all off".to_string(), |on| format!("New agents start in {on} mode"));
+        ui.press_icon("bar:speed", speed, picked.or(last.filter(|_| ran.is_none())).map_or(BOLT, |i| MODE_ICONS[i]), size, if lit { super::YOU } else if self.speed.is_some() { TEXT } else { DIM });
+        let tip = match (&ran, on) {
+            (Some(_), Some(on)) => format!("This chat is in {on} mode. Click to pick one for new agents"),
+            (Some(_), None) => "This chat is in no mode. Click to pick one for new agents".to_string(),
+            (None, Some(on)) => format!("New agents start in {on} mode"),
+            (None, None) => "Fast, persistent, eco or feather mode for new agents: all off".to_string(),
+        };
         if self.speed.is_none() {
             ui.hint(speed, &tip);
         }
@@ -9721,6 +9730,27 @@ mod tests {
         let shown = ui.access.iter().filter(|a| a.key.starts_with("pinned:")).count();
         let more = ui.access.iter().find(|a| a.key == "more").unwrap().rect;
         assert!(shown > 5 && more.x + more.w < ui.size.x, "pins show while they fit: {shown}");
+    }
+
+    #[test]
+    fn the_mode_button_shows_the_focused_chats_mode() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { eco: true, last_mode: "eco".into(), ..Config::default() });
+        let mut store = Store::default();
+        for id in ["a", "b", "c"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/w".into(), model: String::new(), mode: String::new() });
+        }
+        shell.moded = [("a", "feather"), ("b", crate::config::NO_MODE)].map(|(id, m)| (id.to_string(), m.to_string())).into();
+        let said = |ui: &mut Ui, shell: &mut Shell| {
+            frame_with(ui, shell, Vec::new(), &store, false);
+            ui.access.iter().find(|a| a.key == "speed").unwrap().label.clone()
+        };
+        assert_eq!(said(&mut ui, &mut shell), "New agents start in eco mode");
+        for (id, want) in [("a", "This chat is in feather mode"), ("b", "This chat is in no mode"), ("c", "New agents start in eco mode")] {
+            shell.open_aimed(&mut ui, id.into());
+            let got = said(&mut ui, &mut shell);
+            assert!(got.starts_with(want), "{id}: {got}");
+        }
     }
 
     #[test]

@@ -320,7 +320,6 @@ struct State {
     heard: HashSet<String>,
     resets: Vec<(String, u64)>,
     persisting: HashMap<String, modes::Watch>,
-    moded: HashMap<String, String>,
     waits: Vec<(String, calls::Reply)>,
     tracked: bool,
     running: Vec<crash::Chat>,
@@ -495,7 +494,7 @@ impl State {
 
     fn config_of(&self, id: &str) -> Config {
         let mut c = self.shell.config.clone();
-        if let Some(mode) = self.moded.get(id) {
+        if let Some(mode) = self.shell.moded.get(id) {
             c.set_mode(mode);
         }
         c
@@ -527,9 +526,9 @@ impl State {
         let mut launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.shell.config.agent_env(), modes: self.config_of(from).modes() };
         let token = self.call_args(&launch.folder, Some(from), &mut launch.args);
         let Some((id, _)) = self.start(&launch, "") else { return };
-        self.watch_over(&id, &launch);
         self.took_calls(&id, Some(from), token);
         self.store.fork(from, &id);
+        self.watch_over(&id, &launch);
         self.carry_dirs(&id);
         if !text.is_empty() {
             self.shell.aim_at(id.clone());
@@ -687,9 +686,9 @@ impl State {
         let token = self.call_args(&a.folder, Some(from), &mut args);
         let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env, modes: self.config_of(from).modes() };
         let Some((id, _)) = self.start(&launch, "") else { return };
-        self.watch_over(&id, &launch);
         self.took_calls(&id, Some(from), token);
         self.store.fork_at(from, &id, keep);
+        self.watch_over(&id, &launch);
         self.carry_dirs(&id);
         self.scene.sync(&self.store);
         match resend {
@@ -984,8 +983,8 @@ impl State {
         if let Some(caller) = self.called.get(from).cloned() {
             self.called.insert(to.into(), caller);
         }
-        if let Some(mode) = self.moded.get(from).cloned() {
-            self.moded.insert(to.into(), mode);
+        if let Some(mode) = self.shell.moded.get(from).cloned() {
+            self.shell.moded.insert(to.into(), mode);
         }
         self.called.values_mut().filter(|c| *c == from).for_each(|c| *c = to.into());
         self.reports.iter_mut().filter(|r| r.caller == from).for_each(|r| r.caller = to.into());
@@ -1583,9 +1582,6 @@ impl State {
     fn launch_ruled(&mut self, c: Config, prompt: &str, rule: Option<workflows::Rule>) -> Option<String> {
         let id = self.launch_as(workflows::apply(c, rule.as_ref()), prompt, true)?;
         if let Some(r) = &rule {
-            if !r.mode.is_empty() {
-                self.moded.insert(id.clone(), r.mode.clone());
-            }
             self.store.apply(&id, AgentEvent::Text(Message { user: false, text: workflows::note(r), ..Default::default() }));
         }
         Some(id)
@@ -1641,9 +1637,9 @@ impl State {
         let effort = c.modes().effort(&c.model, &c.effort);
         let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes() };
         let (id, uuid) = self.start(&launch, &sent)?;
-        self.watch_over(&id, &launch);
         self.took_calls(&id, None, token);
-        self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: launch.folder, model: c.model, mode: c.mode });
+        self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: launch.folder.clone(), model: c.model, mode: c.mode });
+        self.watch_over(&id, &launch);
         self.store.apply(&id, AgentEvent::Effort(effort));
         self.store.apply(&id, AgentEvent::Chrome(c.chrome));
         self.store.apply(&id, AgentEvent::Title(prompt.chars().take(60).collect()));
@@ -1805,9 +1801,6 @@ impl State {
         self.store.apply(&id, AgentEvent::Title(title.clone()));
         self.called.insert(id.clone(), caller.into());
         self.persisting.remove(&id);
-        if let Some(m) = chosen {
-            self.moded.insert(id.clone(), m);
-        }
         self.owed.insert(id.clone());
         if let Some(p) = self.shell.config.projects.iter_mut().find(|p| p.coordinator == caller) {
             p.add_thread(&id, &title);
@@ -1994,7 +1987,11 @@ impl State {
                         }
                     }
                     Some((agent, name, _)) if name == "context_use" => {
-                        self.shell.context_use.insert(agent, agents::slash::context_use(reply));
+                        let known = agents::slash::context_use(reply);
+                        if let Some(u) = known.as_ref().ok().filter(|u| u.max > 0) {
+                            self.store.apply(&agent, AgentEvent::ContextMax(u.max));
+                        }
+                        self.shell.context_use.insert(agent, known);
                     }
                     Some((_, name, _)) if name == "stop_task" => {
                         if reply["subtype"] == "error" {
@@ -2345,8 +2342,12 @@ impl State {
         let jobs: Vec<(String, Result<bool, &'static str>)> = ids
             .into_iter()
             .map(|id| {
-                let busy = self.drivers.iter().any(|d| d.id == id) || self.store.get(&id).is_some_and(|a| a.status == agents::Status::Working);
+                let busy = self.store.get(&id).is_some_and(|a| a.busy());
                 let how = if self.store.get(&id).is_some_and(|a| a.cloud.is_some()) { Ok(true) } else if busy { Err("Stop the session before deleting it") } else { Ok(false) };
+                if how == Ok(false) {
+                    self.drivers.retain(|d| d.id != id);
+                    self.persisting.remove(&id);
+                }
                 (id, how)
             })
             .collect();
@@ -2478,9 +2479,9 @@ impl State {
         let effort = c.modes().effort(&c.model, &c.effort);
         let launch = Launch { folder, model: model.clone(), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes() };
         let Some((id, _)) = self.start(&launch, "") else { return };
-        self.watch_over(&id, &launch);
         self.took_calls(&id, None, token);
         self.store.fork(from, &id);
+        self.watch_over(&id, &launch);
         let text = format!("**Teleporting** [{url}]({url}) into this chat: its conversation comes along; send a message to carry on.");
         for event in [AgentEvent::Cloud(None), AgentEvent::Model(model.unwrap_or_default()), AgentEvent::Mode(c.mode), AgentEvent::Effort(effort), AgentEvent::Text(Message { user: false, text, ..Default::default() })] {
             self.store.apply(&id, event);
@@ -2513,6 +2514,9 @@ impl State {
     }
 
     fn watch_over(&mut self, id: &str, launch: &Launch) {
+        self.shell.moded.insert(id.into(), launch.modes.id().into());
+        let early = launch.args.iter().any(|a| a == "--autocompact") && launch.model.as_deref().and_then(agents::acp::provider).is_none();
+        self.store.apply(id, AgentEvent::ContextCap(if early { config::COMPACT_AT } else { 0 }));
         if launch.modes.own(launch.model.as_deref().unwrap_or_default()).persistent {
             self.persisting.insert(id.into(), modes::Watch::new());
         }
@@ -3338,7 +3342,6 @@ impl ApplicationHandler<UserEvent> for App {
             heard: HashSet::new(),
             resets: Vec::new(),
             persisting: HashMap::new(),
-            moded: HashMap::new(),
             called: HashMap::new(),
             waits: Vec::new(),
             tracked: !self.args.demo && Args::plain(),

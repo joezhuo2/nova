@@ -295,6 +295,7 @@ impl Default for Config {
     }
 }
 
+pub const COMPACT_AT: u64 = 400_000;
 pub const WORK_MODES: [(&str, &str); 4] = [("Fast", "fast"), ("Persistent", "persistent"), ("Eco", "eco"), ("Feather", "feather")];
 pub const NO_MODE: &str = "none";
 
@@ -652,7 +653,7 @@ impl Config {
     }
 
     pub fn mode_on(&self) -> Option<usize> {
-        [self.fast_mode, self.persistent, self.eco, self.feather].iter().position(|on| *on)
+        self.modes().on()
     }
 
     pub fn modes(&self) -> crate::modes::Modes {
@@ -670,7 +671,7 @@ impl Config {
             args.extend(["--settings".to_string(), r#"{"fastMode":true}"#.to_string()]);
         }
         if self.compact_early {
-            args.extend(["--autocompact".to_string(), "400k".to_string()]);
+            args.extend(["--autocompact".to_string(), format!("{}k", COMPACT_AT / 1000)]);
         }
         if self.thinking {
             args.extend(["--thinking-display".to_string(), "summarized".to_string()]);

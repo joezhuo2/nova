@@ -79,6 +79,14 @@ pub struct Modes {
 }
 
 impl Modes {
+    pub fn on(self) -> Option<usize> {
+        [self.fast, self.persistent, self.eco, self.feather].iter().position(|on| *on)
+    }
+
+    pub fn id(self) -> &'static str {
+        self.on().map_or(crate::config::NO_MODE, |i| crate::config::WORK_MODES[i].1)
+    }
+
     pub fn own(self, _model: &str) -> Modes {
         Modes { fast: false, persistent: false, ..self }
     }
