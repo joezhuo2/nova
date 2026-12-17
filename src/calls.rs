@@ -372,6 +372,14 @@ fn said(a: &Agent, most: usize) -> String {
     }
 }
 
+pub fn take_servers(args: &mut Vec<String>) -> Option<Value> {
+    let at = args.iter().position(|a| a == "--mcp-config").filter(|i| i + 1 < args.len())?;
+    let config: Value = serde_json::from_str(&args[at + 1]).ok()?;
+    let servers = config.get("mcpServers")?.clone();
+    args.drain(at..at + 2);
+    Some(servers)
+}
+
 pub fn acp_servers(args: &[String]) -> Value {
     let config = args.iter().position(|a| a == "--mcp-config").and_then(|i| args.get(i + 1)).and_then(|c| serde_json::from_str::<Value>(c).ok());
     let servers = config.as_ref().and_then(|c| c["mcpServers"].as_object()).into_iter().flatten();
@@ -382,6 +390,16 @@ pub fn acp_servers(args: &[String]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn novas_server_leaves_the_launch_arguments() {
+        let mut args: Vec<String> = ["--no-chrome", "--mcp-config", r#"{"mcpServers":{"nova":{"command":"nova"}}}"#, "--worktree"].map(String::from).into();
+        assert_eq!(take_servers(&mut args), Some(json!({"nova": {"command": "nova"}})));
+        assert_eq!(args, ["--no-chrome", "--worktree"]);
+        assert_eq!(take_servers(&mut args), None);
+        let mut odd = vec!["--mcp-config".to_string()];
+        assert_eq!((take_servers(&mut odd), odd.len()), (None, 1));
+    }
 
     #[test]
     fn a_called_chat_never_gets_a_freer_mode_than_its_caller_or_the_default() {

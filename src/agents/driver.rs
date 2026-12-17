@@ -146,7 +146,8 @@ impl Driver {
                 argv.extend([flag, value]);
             }
         }
-        let args = crate::remote::trim_args(&launch.folder, &launch.args);
+        let mut args = crate::remote::trim_args(&launch.folder, &launch.args);
+        let servers = crate::calls::take_servers(&mut args);
         argv.extend(args.iter().map(String::as_str));
         if let Some(from) = &launch.resume {
             argv.extend(["--resume", from]);
@@ -179,6 +180,9 @@ impl Driver {
         });
         let mut driver = Driver { id, child, stdin: Some(stdin), acp: None, requests: 0, stderr };
         driver.control(json!({"subtype": "initialize"}))?;
+        if let Some(servers) = servers {
+            driver.control(json!({"subtype": "mcp_set_servers", "servers": servers}))?;
+        }
         Ok(driver)
     }
 
