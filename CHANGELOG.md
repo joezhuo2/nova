@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.17] - 2026-12-17
+
+- Claude can publish pages to claude.ai from a chat: turn on Settings > New agents > **Claude Artifacts**. Claude asks before it publishes, and pages start private to you. It is off by default because the tools add about 13K tokens to each chat (#266).
+- A page or a Claude Doc that a chat publishes or edits gets a card under the message and in the Files tab, with a button that opens it in your browser (#266).
+- A project's pinned files open inside the Projects card, with the same preview, editor and save as the Instructions tab (#265).
+- Settings > General has two new switches, both on by default: **Notifications from subagents**, and **Notifications from agents you did not start**, which covers `claude -p` runs by scripts, tests and other agents, and chats that another chat started.
+- Fixed: a chat's "% ctx" could jump when you clicked its ring, for example from 25% to 62%. Nova now asks Claude Code for the chat's real limit at the start and end of every turn, so the number, the ring and the popup agree.
+
 ## [0.4.16] - 2026-12-17
 
 - Nova uses less of your computer. With up to 50 strands, memory fell from about 210 to 140 MB; with about 3,200 real sessions it fell from 420 to 190 MB, and processor use from 4.6% to under 2%.
