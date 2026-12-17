@@ -75,6 +75,8 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 - Opens on nucleus click (empty) or on `/` (prefilled, with autocomplete of slash commands and skills). Enter releases a new strand. Escape closes.
 - Pasting text or an image with nothing open starts a prompt with it.
 
+**Settings and Release notes** (glass, 760 x 440, smaller in a small window): a search field across the top, the sections or versions down the left with a pill on the one shown, its rows or text on the right.
+
 **Chat card** (glass, movable and resizable, several can be open):
 
 - Opens on strand click, aimed at that agent. The header has the title, the folder, stop, pin and a chevron that folds the card.

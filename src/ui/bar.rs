@@ -253,7 +253,8 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
 const PALETTE_SESSIONS: usize = 8;
 const PALETTE_HITS: usize = 50;
 const PALETTE_RECENT: usize = 5;
-const SETTINGS_GROW: f32 = 200.0;
+const WIDE_CARD: [f32; 2] = [760.0, 440.0];
+pub(super) const RAIL_W: f32 = 164.0;
 const CARD_SIZE: [f32; 2] = [576.0, 300.0];
 const PR_SWITCHES: [(&str, &str); 3] = [("Auto-fix CI", "auto_fix"), ("Auto-merge when green", "auto_merge"), ("Auto-send review comments", "auto_comments")];
 const MERGE_ROW: usize = 8;
@@ -291,6 +292,7 @@ const TERMINAL: &str = "\u{E756}";
 const TERMINAL_TAB: usize = 4;
 const PREVIEW_TAB: usize = 5;
 const SETTINGS_TABS: [&str; 6] = ["General", "Visual", "New agents", "Hotkeys", "Accounts", "Providers"];
+const SETTINGS_ICONS: [&str; 6] = [GEAR, VIEW, rules_card::ADD, TERMINAL, LOGIN, CLOUD];
 const CLAUDE_PAGES: [&str; 4] = ["General", "Permissions", "Environment", "Subagents"];
 const ACCOUNT_ADDS: [(&str, &str); 4] = [
     ("Add a Claude login…", "A separate Claude sign-in with its own folder; the sign-in opens next"),
@@ -1391,6 +1393,88 @@ pub(super) fn pills_in(ui: &mut Ui, names: &[&str], at: usize, pos: [f32; 2], vi
     picked
 }
 
+pub(super) struct RailRow {
+    pub icon: &'static str,
+    pub name: String,
+    pub tag: &'static str,
+    pub key: String,
+    pub tip: String,
+}
+
+pub(super) fn rail_step(ui: &Ui) -> f32 {
+    ui.px(32.0)
+}
+
+pub(super) fn rail(ui: &mut Ui, rows: &[RailRow], at: usize, [l, r]: [f32; 2], top: f32, view: Rect) -> Option<usize> {
+    let (step, h, size, small, pad) = (rail_step(ui), ui.px(30.0), ui.px(13.0), ui.px(11.0), ui.px(10.0));
+    if at < rows.len() {
+        let pill = Rect::new(view.x, top + l * step, view.w, (r - l) * step + h);
+        ui.fill(pill.intersect(&view), ui.px(7.0), FROST);
+    }
+    let mut picked = None;
+    for (i, row) in rows.iter().enumerate() {
+        let span = Rect::new(view.x, top + i as f32 * step, view.w, h);
+        let shown = span.intersect(&view);
+        if shown.h < 1.0 {
+            continue;
+        }
+        if ui.hovered(shown) && i != at {
+            ui.fill(shown, ui.px(7.0), HOVER);
+        }
+        if ui.clicked(shown) {
+            picked = Some(i);
+        }
+        let near = if at < rows.len() { covered([l, r], i) } else { 0.0 };
+        let color = [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8];
+        let mut x = span.x + pad;
+        if !row.icon.is_empty() {
+            ui.text_in(row.icon, Rect { x, ..span }, size, color, Font::Icon, Some(view));
+            x += ui.px(24.0);
+        }
+        let tag_w = if row.tag.is_empty() { 0.0 } else { ui.measure(row.tag, small, Font::Text) };
+        ui.text_in(row.tag, Rect { x: span.x + span.w - pad - tag_w, w: tag_w, ..span }, small, DIM, Font::Text, Some(view));
+        let name = ui.fit(&row.name, size, Font::Text, span.x + span.w - pad * 1.5 - tag_w - x);
+        ui.text_in(&name, Rect { x, ..span }, size, color, Font::Text, Some(view));
+        let node = ui.access.len();
+        ui.describe(row.key.clone(), Role::Tab, row.tip.clone(), shown);
+        ui.access[node].value = (i == at).then(|| "selected".into());
+    }
+    picked
+}
+
+pub(super) fn search_bar(ui: &mut Ui, input: usize, field: Rect, typing: bool, ghost: &str, tip: &str, key: &str) {
+    let (size, small) = (ui.px(14.0), ui.px(12.0));
+    let query = ui.inputs[input].text();
+    ui.fill(field, ui.px(7.0), if typing { HOVER } else { super::KEY });
+    let icon_w = ui.measure(FIND, small, Font::Icon) + ui.px(8.0);
+    ui.text_in(FIND, Rect { x: field.x + ui.px(10.0), ..field }, small, DIM, Font::Icon, Some(field));
+    let line = (size * LINE).round();
+    let text = Rect::new(field.x + ui.px(10.0) + icon_w, field.y + ((field.h - line) * 0.5).round(), field.w - icon_w - ui.px(10.0) - field.h, line);
+    if !query.is_empty() {
+        let clear = Rect::new(field.x + field.w - field.h, field.y, field.h, field.h);
+        if ui.button(clear) {
+            ui.set_input(input, "");
+        }
+        let w = ui.measure(CROSS, small, Font::Icon);
+        ui.text_in(CROSS, Rect { x: (clear.x + (clear.w - w) * 0.5).round(), ..clear }, small, DIM, Font::Icon, Some(field));
+        ui.hint(clear, "Clear the search");
+        ui.describe(format!("{key}-clear"), Role::Button, "Clear the search", clear);
+    }
+    if typing {
+        ui.input_field(input, text, size);
+    } else {
+        ui.input_text(input, text);
+    }
+    let query = ui.inputs[input].text();
+    if query.is_empty() {
+        ui.text_in(ghost, Rect { x: text.x + ui.caret_room(), ..text }, size, DIM, Font::Text, Some(field));
+        ui.hint(text, tip);
+    }
+    let n = ui.access.len();
+    ui.describe(format!("{key}-search"), Role::SearchInput, format!("{ghost}, Ctrl+F"), field);
+    ui.access[n].value = Some(query);
+}
+
 /// Where each row of a list starts and how much of it shows when a run of rows folding open or shut shows `open` of its height, and the list's whole height.
 pub(super) fn fold_tops(open: &[f32], row: f32) -> (Vec<(f32, f32)>, f32) {
     let (mut y, mut tops) = (0.0, Vec::with_capacity(open.len()));
@@ -1712,6 +1796,7 @@ impl Shell {
                 Some(p) if p.settings && p.adding.is_some() => "account-field".into(),
                 Some(p) if p.settings && p.typing.is_some() => "number-field".into(),
                 Some(p) if p.settings && p.finding => "settings-search".into(),
+                Some(p) if p.notes && p.finding => "notes-search".into(),
                 Some(p) if p.settings => item_key(self.row.unwrap_or(0), self.color_rows().len()),
                 Some(p) if p.claude && p.adding.is_some() => "claude-field".into(),
                 Some(p) if p.claude => format!("claude:{}", p.row.unwrap_or(0)),
@@ -1756,7 +1841,7 @@ impl Shell {
                 let draft = new.aim.as_ref().and_then(|id| self.drafts.remove(id)).filter(|_| text.is_empty()).unwrap_or_default();
                 ui.set_input(input, if text.is_empty() { &draft.text } else { text });
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
-                let grow = if new.sized() { Vec2::new(ui.px(CARD_SIZE[0] - 640.0), ui.px(CARD_SIZE[1] - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), if new.settings { ui.px(SETTINGS_GROW) } else { f32::INFINITY }) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
+                let grow = if new.settings || new.notes { Vec2::new(ui.px(WIDE_CARD[0] - 640.0), ui.px(WIDE_CARD[1] - 240.0)) } else if new.sized() { Vec2::new(ui.px(CARD_SIZE[0] - 640.0), ui.px(CARD_SIZE[1] - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
                 self.panels.push(Panel { input, expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), pastes: draft.pastes, images: draft.images, ..new });
             }
         }
@@ -6309,13 +6394,11 @@ impl Shell {
             let pin = self.header_buttons(ui, p, row, focused, "settings", "settings");
             ui.text_in(GEAR, row, small, DIM, Font::Icon, None);
             let title = Rect { x: x + ui.px(22.0), w: pin.x - x - ui.px(28.0), ..row };
-            let tw = ui.text_in("Settings", title, ui.px(14.0), TEXT, Font::Title, Some(title));
+            ui.text_in("Settings", title, ui.px(14.0), TEXT, Font::Title, Some(title));
             ui.describe("settings-title", Role::Label, "Settings", title);
-            let fw = (pin.x - title.x - tw - ui.px(24.0)).min(ui.px(220.0));
-            let field = Rect::new(pin.x - ui.px(8.0) - fw, row.y + ui.px(3.0), fw, row.h - ui.px(6.0));
-            p.handle = Rect { w: if history > 1.0 { field.x } else { pin.x } - x, ..row };
+            p.handle = Rect { w: pin.x - x, ..row };
             if history > 1.0 {
-                action = self.settings(ui, p, Rect::new(x - ui.px(6.0), row.y + head, inner_w + ui.px(12.0), history), field, focused);
+                action = self.settings(ui, p, Rect::new(x - ui.px(6.0), row.y + head, inner_w + ui.px(12.0), history), focused);
             }
             if focused && ui.key(NamedKey::Escape) {
                 (p.closing, self.open) = (true, false);
@@ -6926,8 +7009,9 @@ impl Shell {
         SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections }
     }
 
-    fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, field: Rect, focused: bool) -> Option<Action> {
+    fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
         let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(32.0), ui.px(6.0));
+        let field = Rect::new(view.x + inset, view.y, view.w - inset * 2.0, ui.px(32.0));
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
         let SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections } = self.setting_rows(ui);
@@ -6979,19 +7063,22 @@ impl Shell {
             (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
             ui.set_input(self.search_input, "");
         }
-        let tab_h = ui.px(32.0);
-        let tips: Vec<String> = SETTINGS_TABS.iter().zip(TAB_KEYS).map(|(name, k)| format!("{name}, {}", self.config.key(k))).collect();
         let pill = self.settings_pill.toward(self.settings_tab as f32, ui.motion_dt());
         let q = query.trim().to_lowercase();
         let searching = !q.is_empty();
+        let top = field.h + ui.px(10.0);
+        let body = Rect { y: view.y + top, h: (view.h - top).max(0.0), ..view };
+        let side = Rect { x: field.x, w: ui.px(RAIL_W), ..body };
+        let stops: Vec<RailRow> = SETTINGS_TABS.iter().zip(SETTINGS_ICONS).zip(TAB_KEYS).map(|((name, icon), k)| RailRow { icon, name: name.to_string(), tag: "", key: format!("settings-tab:{name}"), tip: format!("{name}, {}", self.config.key(k)) }).collect();
         let alpha = ui.alpha;
         ui.alpha *= if searching { 0.5 } else { 1.0 };
-        if let Some(i) = pills(ui, &SETTINGS_TABS, if searching { usize::MAX } else { self.settings_tab }, pill, view, "settings-tab", &tips) {
+        if let Some(i) = rail(ui, &stops, if searching { usize::MAX } else { self.settings_tab }, pill, side.y, side) {
             (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
             ui.set_input(self.search_input, "");
         }
         ui.alpha = alpha;
-        let view = Rect { y: view.y + tab_h, h: (view.h - tab_h).max(0.0), ..view };
+        let x = side.x + side.w + ui.px(10.0);
+        let view = Rect { x, w: body.x + body.w - x, ..body };
         let rows: Vec<usize> = match searching {
             true => sections.iter().flatten().copied().filter(|&i| self.setting_words(i, [colors, launch, items], &color_rows, &logins, &model_rows).replace('\t', " ").to_lowercase().contains(&q)).collect(),
             false => sections[self.settings_tab].clone(),
@@ -7644,33 +7731,7 @@ impl Shell {
             }
         }
         p.finding &= p.typing.is_none() && p.adding.is_none() && self.binding.is_none() && self.picker.as_ref().is_none_or(|k| k.closing);
-        ui.fill(field, ui.px(7.0), if p.finding && focused { HOVER } else { super::KEY });
-        let icon_w = ui.measure(FIND, small, Font::Icon) + ui.px(8.0);
-        ui.text_in(FIND, Rect { x: field.x + ui.px(8.0), ..field }, small, DIM, Font::Icon, Some(field));
-        let line = (size * LINE).round();
-        let text = Rect::new(field.x + ui.px(8.0) + icon_w, field.y + ((field.h - line) * 0.5).round(), field.w - icon_w - ui.px(8.0) - field.h, line);
-        if !query.is_empty() {
-            let clear = Rect::new(field.x + field.w - field.h + ui.px(4.0), field.y, field.h - ui.px(4.0), field.h);
-            if ui.button(clear) {
-                ui.set_input(self.search_input, "");
-            }
-            let w = ui.measure(CROSS, small, Font::Icon);
-            ui.text_in(CROSS, Rect { x: (clear.x + (clear.w - w) * 0.5).round(), ..clear }, small, DIM, Font::Icon, Some(field));
-            ui.hint(clear, "Clear the search");
-            ui.describe("settings-clear", Role::Button, "Clear the search", clear);
-        }
-        if focused && p.finding {
-            ui.input_field(self.search_input, text, size);
-        } else {
-            ui.input_text(self.search_input, text);
-        }
-        if query.is_empty() {
-            ui.text_in("Search settings", text, size, DIM, Font::Text, Some(field));
-            ui.hint(text, "Search every tab (Ctrl+F)");
-        }
-        let n = ui.access.len();
-        ui.describe("settings-search", Role::SearchInput, "Search settings, Ctrl+F", field);
-        ui.access[n].value = Some(query);
+        search_bar(ui, self.search_input, field, focused && p.finding, "Search settings", "Search every section (Ctrl+F)", "settings");
         self.color_picker(ui, view, focused);
         action
     }
@@ -10265,6 +10326,24 @@ mod tests {
         settle(&mut ui, &mut shell);
         assert!(ui.access.iter().any(|a| a.key == "notes-section:1:0" && a.label == "2.1.340"));
         assert!(ui.access.iter().any(|a| a.key == "notes-section:1:2" && a.label == "2.1.337 · installed"), "the demo's installed CLI is marked");
+        let nav = |ui: &Ui| ui.access.iter().filter(|a| a.key.starts_with("notes-nav:")).map(|a| (a.label.clone(), a.value.is_some())).collect::<Vec<_>>();
+        assert_eq!(nav(&ui), [("2.1.340".into(), true), ("2.1.339".into(), false), ("2.1.337 · installed".into(), false)]);
+        for i in [2, 1] {
+            click(&mut ui, &mut shell, &format!("notes-nav:{i}"));
+            (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+            assert!(nav(&ui)[i].1, "the version clicked is the one marked");
+            let at = |key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect.y);
+            assert!(at(&format!("notes-section:1:{i}")).is_some() && at(&format!("notes-section:1:{}", i - 1)).is_none(), "and it starts the page, the last one too");
+        }
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("VERTEX".into())]);
+        settle(&mut ui, &mut shell);
+        assert_eq!(nav(&ui), [("2.1.337 · installed".into(), true)], "the search keeps the versions that say it, in any case");
+        frame(&mut ui, &mut shell, vec![Key::Text("zzz".into())]);
+        settle(&mut ui, &mut shell);
+        assert!(nav(&ui).is_empty() && ui.access.iter().any(|a| a.key == "notes-none"));
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        settle(&mut ui, &mut shell);
+        assert!(nav(&ui).len() == 3 && !shell.top().closing && ui.find.is_empty(), "Escape clears the search first");
         shell.demo_notes(&mut ui, "offline");
         settle(&mut ui, &mut shell);
         assert!(ui.access.iter().any(|a| a.key == "notes-offline") && ui.access.iter().any(|a| a.key == "notes-retry"));
@@ -11148,6 +11227,11 @@ mod tests {
             let shown = ui.access.iter().find(|a| a.key == *name).unwrap().rect.w;
             assert!(shown >= ui.measure(text, ui.px(13.0), Font::Text), "{text} is cut off");
         }
+        let spot = |key: &str| ui.access.iter().find(|a| a.key == key).unwrap().rect;
+        let stops = names.each_ref().map(|n| spot(n));
+        assert!(stops.windows(2).all(|w| w[0].x == w[1].x && w[0].y + w[0].h <= w[1].y), "the sections stand in a column");
+        let field = spot("settings-search");
+        assert!(field.y + field.h <= stops[0].y && field.w > shell.top().rect.w * 0.9, "under a search field as wide as the card");
         shell.settings_tab = 1;
         frame(&mut ui, &mut shell, Vec::new());
         let card = shell.top().rect;

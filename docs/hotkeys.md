@@ -30,6 +30,7 @@ last, then the rows by group. Each row shows its hotkey at the right.
 | Undo a removal while its notice shows | `Ctrl+Z`, or **Undo** on the notice |
 | Take the suggested next prompt | `Tab` or `Right` in the empty box |
 | Search the chat | `Ctrl+F` in the Messages tab |
+| Search Settings or the release notes | `Ctrl+F` in the card |
 | Save the file open in the Files tab | `Ctrl+S` |
 | Close that file | `Esc` while its text has the keyboard |
 | Pin or unpin the chat | `Ctrl+P` |

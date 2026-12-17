@@ -468,8 +468,9 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 
 ## Settings
 
-- The gear at the left end of the bar, or `Ctrl+,`, opens Settings. Its search field
-  (`Ctrl+F`) filters the rows of every tab.
+- The gear at the left end of the bar, or `Ctrl+,`, opens Settings: the
+  sections are listed on the left, their rows on the right. The search field at
+  the top (`Ctrl+F`) filters the rows of every section.
 - **Visual**:
   - **Reduce motion** holds the strands still and drops the decorative
     animation. It follows the Windows animation setting until you change it.
@@ -628,7 +629,11 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   warning or a problem with a one-line fix. Below them is the text the CLI's
   own `claude doctor` prints, run hidden. **Run again** (or `Enter`) checks
   everything again. For a folder on a remote, only this PC is checked.
-- **Release notes**, in the bar's `☰` menu or `/release-notes`, has two tabs.
+- **Release notes**, in the bar's `☰` menu or `/release-notes`, lists the
+  versions on the left and their notes on the right. Click a version to go to
+  it; the list marks the one you are reading. The search field at the top
+  (`Ctrl+F`) keeps the versions that contain the text and highlights it. Two
+  pills over the list pick the source.
   **Nova** shows the changelog built into this version, newest first, with the
   running version marked. **Claude Code** shows the newest entries of the
   CLI's `CHANGELOG.md` from github.com/anthropics/claude-code (up to 25

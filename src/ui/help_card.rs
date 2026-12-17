@@ -169,12 +169,27 @@ impl Shell {
 
     pub(super) fn notes_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
         let (size, tab_h, tall) = (ui.px(13.0), ui.px(34.0), ui.px(32.0));
+        let before = ui.inputs[p.input].text();
+        let field = Rect { h: tall, ..area };
+        if (focused && shortcut(ui, "Ctrl+F")) || ui.clicked(field) {
+            p.finding = true;
+        }
+        if focused && ui.key(NamedKey::Escape) {
+            match before.is_empty() {
+                true => (p.closing, self.open) = (true, false),
+                false => ui.set_input(p.input, ""),
+            }
+        }
+        let top = tall + ui.px(10.0);
+        let under = Rect { y: area.y + top, h: (area.h - top).max(0.0), ..area };
+        let side = Rect { w: ui.px(RAIL_W), ..under };
+        let body = Rect { x: side.x + side.w + ui.px(10.0), w: under.w - side.w - ui.px(10.0), ..under };
         let tips = ["Nova's changelog, built into this version".to_string(), "Claude Code's release notes from its GitHub repository".to_string()];
         let step = focused.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.tab, s, TABS.len()));
-        if let Some(i) = pills(ui, &TABS, p.tab, p.tab_pos, area, "notes-tab", &tips).or(step) {
-            (p.tab, p.scroll) = (i, Scroll::default());
+        if let Some(i) = pills(ui, &TABS, p.tab, p.tab_pos, side, "notes-tab", &tips).or(step) {
+            (p.tab, p.section, p.scroll, p.tree_scroll) = (i, 0, Scroll::default(), Scroll::default());
         }
-        let body = Rect { y: area.y + tab_h, h: (area.h - tab_h).max(0.0), ..area };
+        let versions = Rect { y: side.y + tab_h, h: (side.h - tab_h).max(0.0), ..side };
         ui.fill(body, ui.px(8.0), crate::ui::BUBBLE);
         let view = Rect::new(body.x + ui.px(14.0), body.y + ui.px(10.0), body.w - ui.px(28.0), (body.h - ui.px(20.0)).max(0.0));
         let demo = self.repos.demo.is_some();
@@ -208,16 +223,42 @@ impl Shell {
             (_, Some(_), true) => Some(("notes-stale", "Could not refresh them, so this is the copy saved earlier", true)),
             _ => None,
         };
-        let secs = &p.texts[&key];
-        let gap = ui.px(18.0);
-        let heights: Vec<f32> = secs.iter().map(|s| ui.markdown_height(s, size, view.w)).collect();
-        let total = note.map_or(0.0, |_| tall) + heights.iter().sum::<f32>() + gap * heights.len().saturating_sub(1) as f32;
-        let total = if total > view.h { total + ui.px(34.0) } else { total };
         if focused {
             scroll_keys(ui, &mut p.scroll, view);
         }
         let mut retry = focused && note.is_some_and(|n| n.2) && ui.key(NamedKey::Enter);
+        search_bar(ui, p.input, field, focused && p.finding, "Search release notes", "Search every version (Ctrl+F)", "notes");
+        let typed = ui.inputs[p.input].text();
+        if typed != before {
+            (p.section, p.scroll, p.tree_scroll) = (0, Scroll::default(), Scroll::default());
+        }
+        let query = typed.trim().to_lowercase();
+        let secs: Vec<(usize, &String)> = p.texts[&key].iter().enumerate().filter(|(_, s)| query.is_empty() || s.to_lowercase().contains(&query)).collect();
+        let none = secs.is_empty() && !query.is_empty() && note.is_none_or(|n| n.0 == "notes-stale");
+        let gap = ui.px(18.0);
+        let heights: Vec<f32> = secs.iter().map(|(_, s)| ui.markdown_height(s, size, view.w)).collect();
+        let mut end = note.map_or(0.0, |_| tall);
+        let tops: Vec<f32> = heights.iter().map(|h| (end, end += h + gap).0).collect();
+        let total = tops.last().zip(heights.last()).map_or(end.max(tall), |(t, h)| if secs.len() > 1 { t + h.max(view.h) } else { t + h });
+        let stops: Vec<RailRow> = secs.iter().map(|(i, s)| {
+            let head = s.lines().next().unwrap_or_default().trim_start_matches("## ");
+            let version = head.split_whitespace().next().unwrap_or_default().trim_start_matches('v');
+            let tag = ["running", "installed"].into_iter().find(|t| head.ends_with(&format!(" · {t}"))).unwrap_or("");
+            RailRow { icon: "", name: format!("v{version}"), tag, key: format!("notes-nav:{i}"), tip: head.to_string() }
+        }).collect();
+        let row = rail_step(ui);
+        let y0 = ui.scroll_top(&mut p.tree_scroll, versions, row * stops.len() as f32);
+        let glide = p.section_glide.toward(p.section as f32, ui.motion_dt());
+        if let Some(k) = rail(ui, &stops, p.section, glide, y0, versions) {
+            p.scroll.target = tops[k];
+        }
+        ui.scroll_cue(p.tree_scroll.pos, p.tree_scroll.content, versions);
         let mut y = ui.scroll_top(&mut p.scroll, view, total);
+        let at = tops.iter().rposition(|t| *t <= p.scroll.target + 1.0).unwrap_or(0);
+        if at != p.section {
+            p.section = at;
+            p.tree_scroll.target = p.tree_scroll.target.max((at + 1) as f32 * row - versions.h).min(at as f32 * row);
+        }
         let back = crate::ui::sessions::BackToTop::new(ui, &p.scroll, view, "notes-top");
         if let Some((nkey, said, can_retry)) = note {
             let at = Rect::new(view.x, y, view.w, tall);
@@ -239,7 +280,13 @@ impl Shell {
             }
             ui.describe(nkey, if can_retry { Role::Alert } else { Role::Label }, said, at.intersect(&view));
         }
-        for (i, (s, h)) in secs.iter().zip(heights).enumerate() {
+        if none {
+            let at = Rect::new(view.x, y, view.w, tall);
+            ui.text_in("No versions match", at, size, DIM, Font::Text, Some(view));
+            ui.describe("notes-none", Role::Label, "No versions match", at.intersect(&view));
+        }
+        ui.find = query;
+        for ((i, s), h) in secs.iter().zip(heights) {
             let at = Rect::new(view.x, y, view.w, h);
             if at.overlaps(&view) {
                 ui.markdown(s, Vec2::new(view.x, y), size, TEXT, view.w, view);
@@ -247,6 +294,7 @@ impl Shell {
             }
             y += h + gap;
         }
+        ui.find.clear();
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         back.draw(ui, &mut p.scroll);
         if retry && demo {

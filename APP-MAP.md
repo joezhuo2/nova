@@ -157,13 +157,18 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Rewind menu | Rewind to before a message | `ui/bar.rs` | `fn rewind_menu`, `fn undo_turn`, `fn turn_plan` |
 | Orb on thinking rows | Animated thinking mark | `ui/orb.rs` | `fn orb`, `fn row_orb`, `fn loading` |
 
-### 4b. Settings card (first row of the More menu)
+### 4b. Settings card (gear at the left end of the bar)
 
 ```
 +-----------------------------------------------+
-| Settings                      [search] [pin]  |
-| General | Visual | New agents | Hotkeys | Accounts | Providers |
-|  rows: label + description   switch / dropdown / key chip |
+| Settings                                [pin] |
+| [ search                                    ] |
+| General     |  Subheading                     |
+| Visual      |  row: label   switch / dropdown / key chip |
+| New agents  |                                 |
+| Hotkeys     |                                 |
+| Accounts    |                                 |
+| Providers   |                                 |
 +-----------------------------------------------+
 ```
 
@@ -172,7 +177,8 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | All tabs and rows | Switches, dropdowns, numbers, hotkey rebinding | `ui/bar.rs` | `fn settings`, `SETTINGS_TABS` |
 | Visual tab | Display, scene and bar (with Blinking stars and Star density), strands, strand colours | `ui/bar.rs`, `scene/scene.wgsl` | `fn setting_rows`; `Config::stars`, `vs_star` |
 | Subheadings in General, Visual, New agents and Hotkeys | Small group names above the first row of each group; hidden while searching | `ui/bar.rs` | `fn subheading`, `fn settings` |
-| Settings search | Matching rows from all tabs | `ui/bar.rs` | `fn settings`, `fn setting_words` |
+| Section list on the left | One row per section with its icon | `ui/bar.rs` | `fn rail`, `SETTINGS_TABS`, `SETTINGS_ICONS` |
+| Settings search, full width at the top | Matching rows from every section | `ui/bar.rs` | `fn search_bar`, `fn settings`, `fn setting_words` |
 | Terminal shell and Editor for file links (General tab dropdowns) | Shells and editors found on this machine; a file link opens at its line in the picked editor | `ui/bar.rs`, `term.rs`, `ui/editor.rs` | `fn settings`; `fn shells`, `fn chosen` in `term.rs`; `fn editors`, `fn args`, `fn open_at` in `ui/editor.rs` |
 | Accounts tab actions | Switch account | `ui/bar.rs` | `fn refresh_accounts`, `fn use_account` |
 | Providers tab | Provider on/off, download | `ui/bar.rs` | `fn refresh_providers`, `fn settings` |
@@ -200,7 +206,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Workflows | Rules that pick the provider, model, effort and mode per Nova action, prefix or keywords: list with Up, Down, Remove (Undo), New rule, Start from examples; a rule's edit view; skipped rules in amber | `ui/workflows_card.rs`, `workflows.rs`, `main.rs` | `Shell::workflows_card`, `fn toggle_workflows`; `routed`, `skipped`; `fn work`, `fn launch_ruled` |
 | Usage history | Tokens per model in strand colours for every provider with logs on disk (`usage.rs`, `usage/providers.rs`), bars grow in on a range switch; By provider rows (share of sessions bar, sessions, messages, tokens or "not reported", and an auto-fix CI and diff hunk line from `usage/outcomes.rs`) or By project rows (temp folders left out), picked by a second navbar under the chart; range switch | `ui/history.rs` | `Card::draw` (file's `fn draw`), `fn insights` in `bar.rs` |
 | Doctor | Environment checks | `ui/help_card.rs`, `doctor.rs` | `Shell::doctor_card`, `fn open_doctor` |
-| Release notes | Nova and Claude Code changes, back to top button bottom right once scrolled | `ui/help_card.rs`, `notes.rs` | `Shell::notes_card`, `fn toggle_notes`, `BackToTop` in `ui/sessions.rs` |
+| Release notes | Search field at the top, Nova / Claude Code pills over a list of versions on the left, the notes on the right, back to top button bottom right once scrolled | `ui/help_card.rs`, `notes.rs` | `Shell::notes_card`, `fn rail` and `fn search_bar` in `ui/bar.rs`, `fn toggle_notes`, `BackToTop` in `ui/sessions.rs` |
 | Sign out, feedback | Commands | `ui/help_card.rs` | `fn sign_out`, `fn feedback` |
 
 ---
