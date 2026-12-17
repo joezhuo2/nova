@@ -538,7 +538,7 @@ fn state_parts(a: &Agent, tone: [u8; 4], pct: f32, tokens: u64) -> Vec<Part> {
 }
 
 pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>, keys: [&str; 2], always: &mut bool) -> (Rect, Option<bool>) {
-    let (title, size, small, pad) = (ui.px(15.0), ui.px(13.0), ui.px(12.0), ui.px(12.0));
+    let (title, size, small, pad, margin) = (ui.px(15.0), ui.px(13.0), ui.px(12.0), ui.px(20.0), ui.px(12.0));
     let folder = crate::config::folder_name(&a.folder).unwrap_or("none".into());
     let effort = a.effort.as_deref().map_or(String::new(), |e| format!(" · {}", effort_label(e)));
     let (tone, pct) = (status_color(a.status), ui.count(&format!("card:{}:ctx", a.id), a.context_pct() as f64) as f32);
@@ -583,7 +583,7 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
     let ask = a.pending_permission.as_ref().map_or(0.0, |p| ask_height(ui, p, ui.px(84.0)));
     let w = widest.clamp(ui.px(if ask > 0.0 { 320.0 } else { 220.0 }), ui.px(400.0)) + pad * 2.0;
     let h = (0..rows.len()).map(height).sum::<f32>() + pad * 2.0 + ask;
-    let rect = Rect::new(anchor.x.min(ui.size.x - w - pad).max(pad), anchor.y.min(ui.size.y - ui.px(58.0) - h - pad).max(ui.px(32.0) + pad), w, h);
+    let rect = Rect::new(anchor.x.min(ui.size.x - w - margin).max(margin), anchor.y.min(ui.size.y - ui.px(58.0) - h - margin).max(ui.px(32.0) + margin), w, h);
     ui.panel(rect, ui.px(9.0), ui.alpha);
     let inner = Rect::new(rect.x + pad, rect.y, w - pad * 2.0, h);
     let mut top = rect.y + pad;

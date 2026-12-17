@@ -253,6 +253,7 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
 const PALETTE_SESSIONS: usize = 8;
 const PALETTE_HITS: usize = 50;
 const PALETTE_RECENT: usize = 5;
+const CARD_GLASS: f32 = 10.0;
 const WIDE_CARD: [f32; 2] = [760.0, 440.0];
 pub(super) const RAIL_W: f32 = 164.0;
 const CARD_SIZE: [f32; 2] = [576.0, 300.0];
@@ -1878,11 +1879,11 @@ impl Shell {
         self.focus_on(ui, text, Panel { aim: Some(id), expanded: true, ..Panel::default() });
     }
 
-    pub fn showing(&self) -> Option<&str> {
     pub fn aims(&self) -> Vec<String> {
         self.panels.iter().filter(|p| !p.closing).filter_map(|p| p.aim.clone()).collect()
     }
 
+    pub fn showing(&self) -> Option<&str> {
         self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref())
     }
 
@@ -5745,18 +5746,19 @@ impl Shell {
         }
         let fits = |at: Rect| at.x + gear_w <= bar.x + bar.w;
         if signed_out && fits(at) {
-            if ui.button(at) {
+            if ui.round_button(at, round) {
                 action = Some(Action::Slash(None, "login".into(), String::new()));
             }
-            ui.text_in(LOGIN, Rect { x: at.x + pad, ..at }, size, super::AMBER, Font::Icon, None);
+            ui.press_icon("bar:login", at, LOGIN, size, super::AMBER);
             let tip = "Signed out of Claude: sign in again";
             ui.hint(at, tip);
             ui.describe("login", Role::Button, tip, at);
             at.x += gear_w + gap;
         }
         let Some((version, downloading)) = update.filter(|_| fits(at)) else { return action };
-        let clicked = !downloading && ui.button(at);
-        ui.morph("update", (EXPORT, super::YOU), (inspect::status_icon(crate::agents::Status::Working), DIM), downloading, at, size);
+        let clicked = !downloading && ui.round_button(at, round);
+        let squeeze = if downloading { 1.0 } else { ui.squeeze("bar:update", at) };
+        ui.morph("update", (EXPORT, super::YOU), (inspect::status_icon(crate::agents::Status::Working), DIM), downloading, at, size * squeeze);
         let tip = if downloading { format!("Downloading Nova v{version}…") } else { format!("Install Nova v{version}") };
         ui.hint(at, &tip);
         ui.describe("update", Role::Button, tip, at);
@@ -5770,8 +5772,9 @@ impl Shell {
         let base_y = (ui.size.y * 0.58).round();
         let plain = Vec2::new(ui.px(640.0).min(ui.size.x - ui.px(48.0)), ui.px(240.0).min(base_y - ui.px(150.0)).max(0.0));
         let least = plain.min(Vec2::new(ui.px(360.0), ui.px(80.0)));
-        let (top, floor) = (ui.px(super::CAPTION + 12.0), ui.size.y - ui.px(88.0));
-        let most = Vec2::new(ui.size.x - ui.px(48.0), if p.card() { floor - top - ui.px(44.0) } else { ui.size.y - ui.px(270.0) }).max(plain);
+        let g = ui.px(CARD_GLASS).round();
+        let (top, floor) = (ui.px(super::CAPTION + 12.0) + g, ui.size.y - ui.px(88.0) - g);
+        let most = Vec2::new(ui.size.x - ui.px(48.0), if p.card() { floor - top - ui.px(52.0) } else { ui.size.y - ui.px(270.0) }).max(plain);
         let fit = move |grow: Vec2| {
             let s = (plain + grow).max(least).min(most);
             Vec2::new((s.x * 0.5).round() * 2.0, s.y.round())
@@ -5801,7 +5804,7 @@ impl Shell {
                 let held = fit(p.grow);
                 let list = if !p.expanded { -tab_row } else if p.grow.y == 0.0 || p.card() { p.list_h.max(least.y) } else { held.y };
                 let from = Vec2::new(held.x - plain.x, if near.y == 0.0 { p.grow.y } else { list - plain.y });
-                p.resize = Some((near, c, from, p.offset - Vec2::new(near.x * 0.5, near.y.max(0.0)) * Vec2::new(r.w, r.h)));
+                p.resize = Some((near, c, from, p.offset - Vec2::new(near.x * 0.5, near.y.max(0.0)) * Vec2::new(r.w - g * 2.0, r.h - g * 2.0)));
             }
             _ => {}
         }
@@ -5866,34 +5869,36 @@ impl Shell {
         let strip = if p.card() || (chips.is_empty() && p.outside.is_none() && !self.stashes.contains_key(&here)) { 0.0 } else { ui.px(30.0) };
         let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(68.0) } + strip;
         let above = head + now + stats + body + thumbs;
-        let height = above + if p.card() { ui.px(8.0) } else { lines as f32 * line + pad * 2.0 };
+        let height = above + if p.card() { ui.px(16.0) } else { lines as f32 * line + pad * 2.0 };
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), (base_y - above).min(floor - height).max(if p.card() { top } else { f32::MIN }));
         let mut at = home;
         if agent.is_some() || p.card() {
             if let Some((dir, _, _, base)) = p.resize {
                 p.offset = base + Vec2::new(dir.x * 0.5, dir.y.max(0.0)) * Vec2::new(w, height);
             }
+            let grip = Rect { y: r.y, h: p.handle.y + p.handle.h - r.y, ..p.handle };
             match (p.grab, ui.input.cursor) {
                 (Some(grab), Some(c)) if ui.input.down => p.offset = c - grab,
-                (None, Some(c)) if ui.input.pressed && p.resize.is_none() && p.handle.contains(c) && !p.ring.contains(c) && zoom == 0.0 => p.grab = Some(c - p.offset),
+                (None, Some(c)) if ui.input.pressed && p.resize.is_none() && grip.contains(c) && !p.ring.contains(c) && zoom == 0.0 => p.grab = Some(c - p.offset),
                 (Some(_), _) if !ui.input.down => p.grab = None,
                 _ => {}
             }
-            let edge = ui.px(12.0);
+            let edge = ui.px(12.0) + g;
             at = (home + p.offset).min(Vec2::new(ui.size.x - w - edge, floor - height)).max(Vec2::new(edge, top)).round();
             p.offset = at - home;
         }
-        let full = Rect::new(ui.px(12.0), top, ui.size.x - ui.px(24.0), floor - top);
+        let full = Rect::new(ui.px(12.0) + g, top, ui.size.x - ui.px(24.0) - g * 2.0, floor - top);
         let extra = ((full.h - height).max(0.0) * zoom).round();
         let (history, above, height) = (history + extra, above + extra, height + extra);
         let w = (w + (full.w - w) * zoom).round();
         let at = (at + (Vec2::new(full.x, full.y) - at) * zoom).round();
         let settle = 1.0 - p.open_t;
         let rect = Rect::new(at.x, (at.y + ui.px(8.0) * settle).round(), w, height);
-        p.rect = rect;
+        let outer = Rect::new(rect.x - g, rect.y - g, rect.w + g * 2.0, rect.h + g * 2.0);
+        p.rect = outer;
         let input_y = rect.y + above;
         let inset = (w * 0.02 * settle).round();
-        let glass = Rect { x: rect.x + inset, w: w - inset * 2.0, ..rect };
+        let glass = Rect { x: outer.x + inset, w: outer.w - inset * 2.0, ..outer };
         ui.panel(glass, ui.px(12.0), p.open_t);
         ease(&mut p.beam, agent.is_some_and(|a| a.status == crate::agents::Status::Working) as u8 as f32, 6.0, motion);
         if p.beam > 0.01 {
@@ -6612,8 +6617,9 @@ impl Shell {
                 p.recall = (i + 1 < self.prompts.len()).then_some(i + 1);
                 ui.set_input(p.input, p.recall.map_or("", |i| self.prompts[i].as_str()));
             }
-            let below = ui.menu_rows(rect).1 >= super::MENU_FLOOR;
-            let anchor = if below { rect } else { Rect { y: input_y - stats - thumbs, h: rect.y + rect.h - input_y + stats + thumbs, ..rect } };
+            let below = ui.menu_rows(outer).1 >= super::MENU_FLOOR;
+            let tall = Rect { y: outer.y, h: outer.h, ..rect };
+            let anchor = if below { tall } else { Rect { y: input_y - stats - thumbs, h: outer.y + outer.h - input_y + stats + thumbs, ..rect } };
             if !found.is_empty() {
                 self.complete.closing = false;
                 let picked = ui.menu(&mut self.complete, anchor, !below, rect.w, &found);
@@ -6626,7 +6632,7 @@ impl Shell {
                 if unknown {
                     (self.complete, self.shown) = (Menu::default(), Vec::new());
                     let h = ui.px(42.0);
-                    let r = Rect::new(rect.x, rect.y - ui.px(8.0) - h, rect.w, h);
+                    let r = Rect::new(rect.x, outer.y - ui.px(8.0) - h, rect.w, h);
                     ui.popup(r, ui.px(super::MENU_ROUND), 1.0);
                     ui.occlude(r);
                     ui.text_in("No commands match", Rect { x: r.x + ui.px(16.0), ..r }, size, DIM, Font::Text, None);

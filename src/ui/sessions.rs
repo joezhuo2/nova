@@ -360,7 +360,8 @@ impl Sessions {
     pub fn build(&mut self, ui: &mut Ui, store: &Store, panels: &[Rect], config: &mut Config, roots: &[PathBuf]) -> Option<String> {
         let pin_key = config.key("pin").to_string();
         let pin_key = pin_key.as_str();
-        let (size, small, pad, row) = (ui.px(14.0), ui.px(12.0), ui.px(12.0), ui.px(30.0));
+        let (size, small, pad, row) = (ui.px(14.0), ui.px(12.0), ui.px(20.0), ui.px(30.0));
+        let margin = ui.px(12.0);
         let asked = ui.inputs[self.input].text().trim().to_lowercase();
         if asked != self.asked {
             let deep = asked.chars().count() >= 2;
@@ -406,13 +407,13 @@ impl Sessions {
             items.push(Row::Label(label, !done));
             items.extend(hits.iter().map(Row::Found));
         }
-        let width = ui.px(300.0).min(ui.size.x * 0.4);
+        let width = ui.px(316.0).min(ui.size.x * 0.4);
         let fits = pad * 2.0 + row * 2.0 + ui.px(12.0) + (items.len().max(1) + usize::from(!self.picked.is_empty())) as f32 * row;
         let cursor = ui.input.cursor;
         if cursor.is_some_and(|c| panels.iter().any(|r| r.contains(c))) || !self.open {
             ui.input.cursor = None;
         }
-        let (head_h, least, most) = (pad * 2.0 + row, Vec2::new(ui.px(260.0), pad * 2.0 + row * 3.0 + ui.px(12.0)), Vec2::new(ui.size.x - pad * 2.0, ui.size.y - ui.px(110.0)));
+        let (head_h, least, most) = (pad * 2.0 + row, Vec2::new(ui.px(276.0), pad * 2.0 + row * 3.0 + ui.px(12.0)), Vec2::new(ui.size.x - margin * 2.0, ui.size.y - ui.px(110.0)));
         let near = ui.input.cursor.zip(last).filter(|(c, r)| self.grab.is_none() && r.contains(*c)).map_or(Vec2::ZERO, |(c, r)| edge_at(ui, r, c));
         match (self.resize, ui.input.cursor, last) {
             (Some((dir, from, start, offset)), Some(c), _) if ui.input.down => {
@@ -443,8 +444,8 @@ impl Sessions {
         let w = if self.size.x > 0.0 { self.size.x.min(most.x).max(least.x) } else { width };
         let full = (if self.size.y > 0.0 { self.size.y } else { fits }).min(most.y).max(row * 3.0);
         let h = (head_h + (full - head_h) * fold).round();
-        let home = Vec2::new(pad, ui.px(40.0));
-        let at = (home + self.offset).min(Vec2::new(ui.size.x - w - pad, ui.size.y - ui.px(88.0) - h)).max(home).round();
+        let home = Vec2::new(margin, ui.px(40.0));
+        let at = (home + self.offset).min(Vec2::new(ui.size.x - w - margin, ui.size.y - ui.px(88.0) - h)).max(home).round();
         self.offset = at - home;
         let rect = Rect::new(at.x - (1.0 - e) * ui.px(24.0), at.y, w, h);
         self.rect = Some(rect);
@@ -1243,7 +1244,7 @@ mod tests {
         assert!(listed);
         frame(&mut s, fold, true, true);
         let (folded, fold, _, listed) = frame(&mut s, Vec2::ZERO, false, false);
-        assert_eq!((folded.h, folded.w, listed), (54.0, grown.w, false), "folded, only the header is left");
+        assert_eq!((folded.h, folded.w, listed), (70.0, grown.w, false), "folded, only the header is left");
         frame(&mut s, fold, true, true);
         let (open, _, _, listed) = frame(&mut s, Vec2::ZERO, false, false);
         assert_eq!((open.h, listed), (grown.h, true), "and it unfolds to the size it had");

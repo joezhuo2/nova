@@ -39,14 +39,14 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 const LENS_REACH: f32 = 1.18;
 const LENS_SPLIT: f32 = 0.03;
 const LENS_CLEAR: f32 = 0.8;
-const LENS_MID: f32 = 0.22;
+const LENS_MID: f32 = 0.34;
 const LENS_TAPS: u32 = 16u;
 const CARD_RIM: f32 = 40.0;
-const CARD_FADE: f32 = 56.0;
+const CARD_FADE: f32 = 20.0;
 const CARD_HAZE: f32 = 0.16;
 const GLASS_LUMA: f32 = 0.022;
 const GLASS_CHROMA: f32 = 0.4;
-const GLASS_HOT_CHROMA: f32 = 0.08;
+const GLASS_HOT_CHROMA: f32 = 0.4;
 
 fn aces(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -190,12 +190,12 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
         let lit = smoothstep(0.01, 0.3, dot(aces(glow * 4.5), vec3<f32>(0.2126, 0.7152, 0.0722)));
         let ring = hair * mix(0.01, 0.022, top) * (1.0 + lit) + 0.022 * exp(-soft * soft) * lit;
         let scene = lensed / f32(LENS_TAPS);
-        var body = scene * mix(LENS_MID, LENS_CLEAR, smoothstep(0.1, 0.45, lens_bend(i.local, half, r, tall)));
+        var body = scene * mix(LENS_MID, LENS_CLEAR, smoothstep(0.06, 0.5, lens_bend(i.local, half, r, tall)));
         if (card) {
             let deep = clamp(-d / fade, 0.0, 1.0);
             let gap = max(max(q.border.xy - i.pos.xy, i.pos.xy - q.border.zw), vec2<f32>(0.0));
             let apart = select(1.0, smoothstep(0.0, 24.0 * px, length(gap)), q.border.z > q.border.x);
-            let clear = pow(1.0 - smoothstep(0.0, 0.4, deep), 1.5) * apart;
+            let clear = pow(1.0 - smoothstep(0.0, 1.0, deep), 1.5) * apart;
             let haze = aces(glow * 4.5) * CARD_HAZE * (1.0 - deep) * (1.0 - deep) * apart;
             body = mix(dark + haze, scene * LENS_CLEAR, clear);
         }
