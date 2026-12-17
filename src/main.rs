@@ -320,6 +320,7 @@ struct State {
     heard: HashSet<String>,
     resets: Vec<(String, u64)>,
     persisting: HashMap<String, modes::Watch>,
+    moded: HashMap<String, String>,
     waits: Vec<(String, calls::Reply)>,
     tracked: bool,
     running: Vec<crash::Chat>,
@@ -492,8 +493,16 @@ impl State {
         }
     }
 
+    fn config_of(&self, id: &str) -> Config {
+        let mut c = self.shell.config.clone();
+        if let Some(mode) = self.moded.get(id) {
+            c.set_mode(mode);
+        }
+        c
+    }
+
     fn args_for(&self, a: &agents::Agent) -> Vec<String> {
-        let c = &self.shell.config;
+        let c = &self.config_of(&a.id);
         Config { model: a.model.clone(), chrome: a.chrome.unwrap_or(c.chrome), add_dirs: c.dirs_for(&a.folder), ..c.clone() }.launch_args(None)
     }
 
@@ -515,7 +524,7 @@ impl State {
         }
         let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
         let fork = a.source == Source::External && a.ended.is_none();
-        let mut launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.shell.config.agent_env(), modes: self.shell.config.modes() };
+        let mut launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.shell.config.agent_env(), modes: self.config_of(from).modes() };
         let token = self.call_args(&launch.folder, Some(from), &mut launch.args);
         let Some((id, _)) = self.start(&launch, "") else { return };
         self.watch_over(&id, &launch);
@@ -676,7 +685,7 @@ impl State {
         args.extend(parent.iter().flat_map(|p| ["--resume-session-at".to_string(), p.clone()]));
         let resume = parent.as_ref().map(|_| from.to_string());
         let token = self.call_args(&a.folder, Some(from), &mut args);
-        let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env, modes: self.shell.config.modes() };
+        let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env, modes: self.config_of(from).modes() };
         let Some((id, _)) = self.start(&launch, "") else { return };
         self.watch_over(&id, &launch);
         self.took_calls(&id, Some(from), token);
@@ -974,6 +983,9 @@ impl State {
         self.hear(from);
         if let Some(caller) = self.called.get(from).cloned() {
             self.called.insert(to.into(), caller);
+        }
+        if let Some(mode) = self.moded.get(from).cloned() {
+            self.moded.insert(to.into(), mode);
         }
         self.called.values_mut().filter(|c| *c == from).for_each(|c| *c = to.into());
         self.reports.iter_mut().filter(|r| r.caller == from).for_each(|r| r.caller = to.into());
@@ -1570,6 +1582,9 @@ impl State {
     fn launch_ruled(&mut self, c: Config, prompt: &str, rule: Option<workflows::Rule>) -> Option<String> {
         let id = self.launch_as(workflows::apply(c, rule.as_ref()), prompt, true)?;
         if let Some(r) = &rule {
+            if !r.mode.is_empty() {
+                self.moded.insert(id.clone(), r.mode.clone());
+            }
             self.store.apply(&id, AgentEvent::Text(Message { user: false, text: workflows::note(r), ..Default::default() }));
         }
         Some(id)
@@ -1750,7 +1765,13 @@ impl State {
         if let Some(i) = c.projects.iter().position(|p| p.coordinator == caller) {
             c.use_project(i);
         }
-        let c = workflows::apply(c, rule.as_ref());
+        let mut c = workflows::apply(c, rule.as_ref());
+        let asked = given("work_mode").map(calls::work_mode).transpose()?.map(String::from);
+        let chosen = asked.or_else(|| rule.as_ref().map(|r| r.mode.clone()).filter(|m| !m.is_empty()));
+        if let Some(m) = &chosen {
+            c.set_mode(m);
+        }
+        let working = c.mode_on().map_or(String::new(), |i| format!(" in {} mode", config::WORK_MODES[i].0));
         let model = match given("model") {
             Some(m) => calls::pick(m, &c.model_choices()).ok_or_else(|| format!("{m} is not a model you can use: pick one from list_targets"))?.1.clone(),
             None => c.model.clone(),
@@ -1783,6 +1804,9 @@ impl State {
         self.store.apply(&id, AgentEvent::Title(title.clone()));
         self.called.insert(id.clone(), caller.into());
         self.persisting.remove(&id);
+        if let Some(m) = chosen {
+            self.moded.insert(id.clone(), m);
+        }
         self.owed.insert(id.clone());
         if let Some(p) = self.shell.config.projects.iter_mut().find(|p| p.coordinator == caller) {
             p.add_thread(&id, &title);
@@ -1790,7 +1814,7 @@ impl State {
         }
         self.scene.sync(&self.store);
         let ruled = rule.map_or(String::new(), |r| format!(" (picked by the workflow rule {})", r.name));
-        Ok(format!("Started chat {id} on {model}{ruled} in {} with permission mode {mode}. Nova messages you when it finishes, fails or needs the user.", folder.display()))
+        Ok(format!("Started chat {id} on {model}{working}{ruled} in {} with permission mode {mode}. Nova messages you when it finishes, fails or needs the user.", folder.display()))
     }
 
     fn pretend(&mut self, c: Config, prompt: &str) -> String {
@@ -1827,8 +1851,9 @@ impl State {
             (None, t) => t.map(|t| format!("- {id}: {} (idle)", t.title)),
         }).collect();
         let mode = calls::mode(None, &own.1, &c.mode).unwrap_or_default();
+        let working = c.mode_on().map_or(config::NO_MODE, |i| config::WORK_MODES[i].1);
         format!(
-            "Models (default {}):\n{}\n\nAccounts, for Claude models only (default {}):\n{}\n\nFolders:\n{}\n\nChats you started ({} open, at most {}):\n{}\n\nA chat you start gets permission mode {mode} at most and cannot call other chats.",
+            "Models (default {}):\n{}\n\nAccounts, for Claude models only (default {}):\n{}\n\nFolders:\n{}\n\nChats you started ({} open, at most {}):\n{}\n\nModes for work_mode (default {working}): fast, persistent, eco, feather, none\n\nA chat you start gets permission mode {mode} at most and cannot call other chats.",
             c.model,
             models.join("\n"),
             c.account.as_deref().unwrap_or(accounts::DEFAULT),
@@ -2555,7 +2580,7 @@ impl State {
     }
 
     fn handoff_config(&self, a: &agents::Agent, to: Option<agents::handoff::Dest>) -> Config {
-        let c = &self.shell.config;
+        let c = &self.config_of(&a.id);
         let given = |s: &str, or: &str| if s.is_empty() { or.to_string() } else { s.to_string() };
         let (model, account) = match to {
             Some(d) => (d.model, d.account.or_else(|| c.account.clone())),
@@ -3312,6 +3337,7 @@ impl ApplicationHandler<UserEvent> for App {
             heard: HashSet::new(),
             resets: Vec::new(),
             persisting: HashMap::new(),
+            moded: HashMap::new(),
             called: HashMap::new(),
             waits: Vec::new(),
             tracked: !self.args.demo && Args::plain(),

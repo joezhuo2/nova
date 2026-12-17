@@ -57,9 +57,10 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   pull request automation defaults and the merge method, next prompt suggestions, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.
-- The bolt button on the bar, left of the `☰` menu, starts new agents in fast,
-  persistent, eco or feather mode. One mode is on at a time, and a chat keeps the
-  mode it started with. [When to use each mode](modes.md) has advice and results.
+- The mode button on the bar starts new agents in fast, persistent, eco or
+  feather mode. It shows the icon of the mode that is on, or of the last one you
+  used, or a bolt before you use any. One mode is on at a time, and a chat keeps
+  the mode it started with. [When to use each mode](modes.md) has advice and results.
   - **Fast mode** is the provider's own: quicker answers at a higher price, on
     Claude and Codex models that have it.
   - **Persistent mode** lets a Codex chat keep working on one task for up to 24
@@ -92,12 +93,14 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   gives it, and its permission requests show in Nova as usual. It runs in the
   caller's folder or one from the bar's folder list, in its own git worktree if
   the caller asks, never with a freer permission mode than its caller or your
-  default, and cannot call further. One chat may have 20 open at once. Nova
+  default, and cannot call further. The caller, such as a project's coordinator,
+  can pick its mode (fast, persistent, eco, feather or none); otherwise it starts
+  in the workflow rule's mode, or the bar's. One chat may have 20 open at once. Nova
   messages the caller when a called chat finishes, fails or has waited a minute
   for you; messages that come while the caller is busy are sent together. Chats
   already running keep what they started with.
 - **Workflows**, in the bar's `☰` menu, holds rules that pick the provider,
-  model and effort a chat starts on. A rule fires on a Nova action (New chat,
+  model, effort and mode a chat starts with. A rule fires on a Nova action (New chat,
   Review, Security review, Fix CI, Address review comments, Handoff, Scheduled
   prompt), on a prompt prefix such as `/design`, or on keywords in the prompt.
   The first match wins: the action's rule, then prefixes, then keywords.

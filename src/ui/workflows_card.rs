@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::{NO_MODE, WORK_MODES};
 use crate::ui::BUBBLE;
 use crate::workflows::{self as wf, Act, Rule, Trigger};
 
@@ -9,6 +10,8 @@ const EXAMPLES: [(&str, &str); 4] = [
     ("Security", "Security review (/security-review)"),
 ];
 const CHAT_EFFORT: &str = "Chat's choice";
+const BAR_MODE: &str = "Bar's choice";
+const MODE_IDS: [&str; 6] = ["", NO_MODE, WORK_MODES[0].1, WORK_MODES[1].1, WORK_MODES[2].1, WORK_MODES[3].1];
 
 #[derive(Clone)]
 enum Do {
@@ -48,7 +51,7 @@ pub(super) fn count(c: &Config) -> String {
 }
 
 fn target(r: &Rule) -> String {
-    if r.model.is_empty() { "No model yet".into() } else { model_label(&r.model) }
+    if r.model.is_empty() { "No model yet".into() } else { wf::target(r) }
 }
 
 fn text_of(t: &Trigger) -> String {
@@ -116,9 +119,11 @@ impl Shell {
                         rows.push(Row { side, click: Some(Do::Type(1)), field: Some(1), ..line("workflow-text", name, TEXT) });
                     }
                 }
-                rows.push(Row { choice: Some(target(&r)), click: Some(Do::Pick(2)), ..line("workflow-model", "Provider and model", TEXT) });
+                rows.push(Row { choice: Some(if r.model.is_empty() { target(&r) } else { model_label(&r.model) }), click: Some(Do::Pick(2)), ..line("workflow-model", "Provider and model", TEXT) });
                 let effort = if r.effort.is_empty() { CHAT_EFFORT.into() } else { label(EFFORTS, &r.effort) };
                 rows.push(Row { choice: Some(effort), click: Some(Do::Pick(3)), ..line("workflow-effort", "Effort", TEXT) });
+                let mode = if r.mode == NO_MODE { "None" } else { wf::mode_name(&r.mode).unwrap_or(BAR_MODE) };
+                rows.push(Row { choice: Some(mode.into()), click: Some(Do::Pick(4)), ..line("workflow-mode", "Mode", TEXT) });
                 let said = match (wf::skipped(&self.config, &r), &r.trigger) {
                     (Some(why), _) => format!("Skipped until fixed: {why}"),
                     (None, Trigger::Action(Act::NewChat)) => "New chats that no other rule picks start on this model".into(),
@@ -273,7 +278,7 @@ impl Shell {
                 self.removed(format!("Removed the rule {}", gone.name), Undo::Workflow(i, gone));
             }
             Some(Do::Add) => {
-                self.config.workflows.push(Rule { name: "New rule".into(), trigger: Trigger::Prefix(String::new()), model: String::new(), effort: String::new() });
+                self.config.workflows.push(Rule { name: "New rule".into(), trigger: Trigger::Prefix(String::new()), model: String::new(), effort: String::new(), mode: String::new() });
                 self.config.save();
                 (p.rule, p.row, p.scroll, p.adding) = (Some(n), None, Scroll::default(), Some(0));
                 ui.set_input(p.input, "");
@@ -307,6 +312,7 @@ impl Shell {
                 menu.locked = models.iter().enumerate().filter(|m| locked(m.1.1).is_some()).map(|m| m.0).collect();
                 models.iter().map(|m| format!("{}{}", m.0, locked(m.1).map_or(String::new(), |why| format!("\t{why}")))).collect()
             }
+            4 => [BAR_MODE, "None"].into_iter().chain(WORK_MODES.iter().map(|m| m.0)).map(String::from).collect(),
             _ => std::iter::once(CHAT_EFFORT.to_string()).chain(EFFORTS.iter().map(|e| e.0.to_string())).collect(),
         };
         if !menu.closing && menu.sel == 0 {
@@ -314,6 +320,7 @@ impl Shell {
                 0 => wf::kind(&r.trigger),
                 1 => wf::ACTS.iter().position(|a| Trigger::Action(a.0) == r.trigger).unwrap_or(0),
                 2 => models.iter().position(|m| m.1 == r.model).unwrap_or(0),
+                4 => MODE_IDS.iter().position(|m| *m == r.mode).unwrap_or(0),
                 _ => EFFORTS.iter().position(|e| e.1 == r.effort).map_or(0, |k| k + 1),
             };
         }
@@ -333,6 +340,7 @@ impl Shell {
                     }
                     1 => r.trigger = Trigger::Action(wf::ACTS[k].0),
                     2 => r.model = models[k].1.to_string(),
+                    4 => r.mode = MODE_IDS[k].into(),
                     _ => r.effort = k.checked_sub(1).map_or(String::new(), |e| EFFORTS[e].1.to_string()),
                 }
                 self.config.save();
@@ -392,6 +400,12 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "menu:1:Opus 5.5");
         assert_eq!(shell.config.workflows[0].model, "claude-opus-5-5");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "workflow-mode");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:5:Feather");
+        assert_eq!(shell.config.workflows[0].mode, "feather");
+        settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "workflow-text");
         let input = shell.top().input;
         ui.set_input(input, "figma, css");
@@ -431,7 +445,7 @@ mod tests {
     #[test]
     fn the_prompt_shows_the_rule_it_would_use_and_a_click_or_key_turns_it_off() {
         let mut ui = Ui::new();
-        let rule = Rule { name: "Design".into(), trigger: Trigger::Prefix("/design".into()), model: "claude-opus-5-5".into(), effort: String::new() };
+        let rule = Rule { name: "Design".into(), trigger: Trigger::Prefix("/design".into()), model: "claude-opus-5-5".into(), effort: String::new(), mode: String::new() };
         let mut shell = Shell::new(&mut ui, Config { workflows: vec![rule], ..Config::default() });
         shell.open_prompt(&mut ui, "/design a logo");
         settle(&mut ui, &mut shell);

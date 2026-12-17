@@ -8,7 +8,7 @@ use accesskit::Role;
 use crate::agents::diff::{self, Hunk};
 use crate::agents::git::{self, Cache, Ci, DiffSource, Files, Refs};
 use crate::agents::{Agent, Permission, Source, Status, Store, Usage, Window};
-use crate::config::{Config, HOTKEYS};
+use crate::config::{Config, HOTKEYS, WORK_MODES};
 use crate::platform::TrayEvent;
 use crate::agents::acp::PROVIDERS;
 use crate::agents::limits::Limits;
@@ -120,6 +120,7 @@ const FIX_CI: &str = "CI is failing on this branch's pull request. Run `gh pr ch
 const COMMIT: &str = "Commit all current changes with a short, clear commit message. Do not push.";
 const NEW_BRANCH: &str = "Create and switch to a new git branch with a short descriptive name for this work, keeping the current changes.";
 const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
+const MODE_ICONS: [&str; 4] = [BOLT, PERSIST, LEAF, super::FEATHER];
 const BAR_STOPS: [&str; 9] = ["sessions", "usage:rings", "bar:0", "bar:1", "bar:2", "bar:3", "speed", "more", "needs"];
 const PERSIST: &str = "\u{E895}";
 const LEAF: &str = "\u{E8BE}";
@@ -5374,9 +5375,10 @@ impl Shell {
         }
         let speed = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
         let speed_clicked = ui.round_button(speed, round);
-        let on = [(self.config.fast_mode, "fast"), (self.config.persistent, "persistent"), (self.config.eco, "eco"), (self.config.feather, "feather")].into_iter().find(|o| o.0).map(|o| o.1);
-        let lit = on.is_some();
-        ui.press_icon("bar:speed", speed, BOLT, size, if lit { super::YOU } else if self.speed.is_some() { TEXT } else { DIM });
+        let picked = self.config.mode_on();
+        let last = WORK_MODES.iter().position(|m| m.1 == self.config.last_mode);
+        let (on, lit) = (picked.map(|i| WORK_MODES[i].1), picked.is_some());
+        ui.press_icon("bar:speed", speed, picked.or(last).map_or(BOLT, |i| MODE_ICONS[i]), size, if lit { super::YOU } else if self.speed.is_some() { TEXT } else { DIM });
         let tip = on.map_or("Fast, persistent, eco or feather mode for new agents: all off".to_string(), |on| format!("New agents start in {on} mode"));
         if self.speed.is_none() {
             ui.hint(speed, &tip);
@@ -5454,10 +5456,10 @@ impl Shell {
         }
         if let Some(mut menu) = self.speed.take() {
             let items = [
-                (BOLT, "Fast mode", "New Claude chats answer sooner on models that have a fast mode, at its higher price.", self.config.fast_mode),
-                (PERSIST, "Persistent mode", "New Codex chats keep working on one task for up to 24 hours, on models that offer it: GPT-6.3 Astra with Codex 0.177.3 or newer.", self.config.persistent),
-                (LEAF, "Eco mode", "New chats use fewer tokens through smaller reads, fewer steps and shorter replies. Keeps your effort setting.", self.config.eco),
-                (super::FEATHER, "Feather mode", "New chats save the most tokens by also running at low effort. Good for clear tasks; plans, audits and hard problems can miss more.", self.config.feather),
+                (MODE_ICONS[0], "Fast mode", "New Claude chats answer sooner on models that have a fast mode, at its higher price.", self.config.fast_mode),
+                (MODE_ICONS[1], "Persistent mode", "New Codex chats keep working on one task for up to 24 hours, on models that offer it: GPT-6.3 Astra with Codex 0.177.3 or newer.", self.config.persistent),
+                (MODE_ICONS[2], "Eco mode", "New chats use fewer tokens through smaller reads, fewer steps and shorter replies. Keeps your effort setting.", self.config.eco),
+                (MODE_ICONS[3], "Feather mode", "New chats save the most tokens by also running at low effort. Good for clear tasks; plans, audits and hard problems can miss more.", self.config.feather),
             ];
             match icon_menu(ui, &mut menu, speed, &items) {
                 Some(picked) => {
@@ -9420,6 +9422,7 @@ mod tests {
         }
         click(&mut ui, &mut shell, "menu:3:Feather mode");
         assert!(!shell.config.feather, "a second click turns it off");
+        assert_eq!(shell.config.last_mode, "feather", "the bar keeps showing the last mode used");
         assert!(shell.wants_keys(), "an open menu gets Escape");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         settle(&mut ui, &mut shell);
@@ -10313,7 +10316,7 @@ mod tests {
         let other = enter(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::ArrowUp), Key::Named(NamedKey::Enter)]);
         assert!(matches!(other, Some(Action::Handoff(id, Some(to))) if id == "a" && to.model != shell.config.model && to.account.is_none()), "another model is the fresh chat's destination");
         shell.handoff = None;
-        shell.config.workflows = vec![crate::workflows::Rule { name: "Handoff".into(), trigger: crate::workflows::Trigger::Action(crate::workflows::Act::Handoff), model: "claude-haiku-5-5".into(), effort: String::new() }];
+        shell.config.workflows = vec![crate::workflows::Rule { name: "Handoff".into(), trigger: crate::workflows::Trigger::Action(crate::workflows::Act::Handoff), model: "claude-haiku-5-5".into(), effort: String::new(), mode: String::new() }];
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+G".into())], &store, true).is_none());
         let ruled = enter(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::Enter)]);
         assert!(matches!(ruled, Some(Action::Handoff(id, Some(to))) if id == "a" && to.model == "claude-haiku-5-5"), "a Handoff workflow rule picks the model the picker starts on");

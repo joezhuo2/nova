@@ -129,6 +129,7 @@ pub struct Config {
     pub persistent: bool,
     pub eco: bool,
     pub feather: bool,
+    pub last_mode: String,
     pub chrome: bool,
     pub wide_context: bool,
     pub compact_early: bool,
@@ -247,6 +248,7 @@ impl Default for Config {
             persistent: false,
             eco: false,
             feather: false,
+            last_mode: String::new(),
             chrome: false,
             wide_context: true,
             compact_early: false,
@@ -288,6 +290,9 @@ impl Default for Config {
         }
     }
 }
+
+pub const WORK_MODES: [(&str, &str); 4] = [("Fast", "fast"), ("Persistent", "persistent"), ("Eco", "eco"), ("Feather", "feather")];
+pub const NO_MODE: &str = "none";
 
 pub const DIR_UNSET: &str = if cfg!(windows) { "APPDATA is not set" } else { "HOME is not set" };
 
@@ -339,9 +344,9 @@ fn parse(text: &str) -> Config {
     c.window = numbers.and_then(|n| n.try_into().ok());
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
     (c.worktree, c.fast_mode, c.wide_context, c.persistent, c.eco, c.feather) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true), flag("persistent", false), flag("eco", false), flag("feather", false));
-    if let Some(first) = [c.fast_mode, c.persistent, c.eco, c.feather].iter().position(|on| *on) {
-        (c.fast_mode, c.persistent, c.eco, c.feather) = (first == 0, first == 1, first == 2, first == 3);
-    }
+    let on = c.mode_on().map_or("", |i| WORK_MODES[i].1);
+    c.set_mode(on);
+    c.last_mode = text_of("last_mode").filter(|m| WORK_MODES.iter().any(|x| x.1 == m)).unwrap_or(on.into());
     (c.thinking, c.chrome) = (flag("thinking", false), flag("chrome", false));
     let count = |k: &str| t.get(k).and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
     (c.max_turns, c.max_budget) = (count("max_turns"), count("max_budget"));
@@ -470,6 +475,7 @@ pub fn render(c: &Config) -> String {
     t.insert("persistent".into(), Value::Boolean(c.persistent));
     t.insert("eco".into(), Value::Boolean(c.eco));
     t.insert("feather".into(), Value::Boolean(c.feather));
+    t.insert("last_mode".into(), Value::String(c.last_mode.clone()));
     t.insert("chrome".into(), Value::Boolean(c.chrome));
     t.insert("wide_context".into(), Value::Boolean(c.wide_context));
     t.insert("compact_early".into(), Value::Boolean(c.compact_early));
@@ -627,10 +633,19 @@ impl Config {
         }
     }
 
-    /// Turns mode `i` (fast, persistent, eco, feather) on alone, or off when it is on.
+    /// Turns mode `i` of `WORK_MODES` on alone, or off when it is on.
     pub fn pick_mode(&mut self, i: usize) {
+        self.last_mode = WORK_MODES[i].1.into();
+        self.set_mode(if self.mode_on() == Some(i) { "" } else { WORK_MODES[i].1 });
+    }
+
+    pub fn set_mode(&mut self, id: &str) {
         let all = [&mut self.fast_mode, &mut self.persistent, &mut self.eco, &mut self.feather];
-        all.into_iter().enumerate().for_each(|(k, on)| *on = k == i && !*on);
+        all.into_iter().zip(WORK_MODES).for_each(|(on, m)| *on = m.1 == id);
+    }
+
+    pub fn mode_on(&self) -> Option<usize> {
+        [self.fast_mode, self.persistent, self.eco, self.feather].iter().position(|on| *on)
     }
 
     pub fn modes(&self) -> crate::modes::Modes {
@@ -1006,6 +1021,7 @@ hidden_models = [\"claude-fable-5-2\"]");
         let c = parse(&render(&c));
         assert!(c.fast_mode && !c.persistent, "one mode at a time, also from an older config");
         assert_eq!(c.launch_args(None), ["--chrome", "--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#]);
+        assert_eq!((c.last_mode.as_str(), parse("last_mode = \"eco\"").last_mode, parse("last_mode = \"x\"").last_mode), ("fast", "eco".into(), String::new()));
         let c = Config { eco: true, fast_mode: false, ..c };
         assert_eq!(c.launch_args(None)[3..], ["--append-system-prompt".to_string(), c.modes().text(&c.model)]);
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");

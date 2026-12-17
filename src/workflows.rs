@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config::{Config, NO_MODE, WORK_MODES};
 use std::sync::Mutex;
 use toml::{Table, Value};
 
@@ -38,6 +38,7 @@ pub struct Rule {
     pub trigger: Trigger,
     pub model: String,
     pub effort: String,
+    pub mode: String,
 }
 
 const REVIEW: &str = "Review the changes on this branch and the uncommitted changes in this folder: point out bugs, risky code and missing tests, most important first.";
@@ -66,7 +67,7 @@ pub fn describe(t: &Trigger) -> String {
 }
 
 pub fn examples() -> [Rule; 4] {
-    let rule = |name: &str, trigger| Rule { name: name.into(), trigger, model: String::new(), effort: String::new() };
+    let rule = |name: &str, trigger| Rule { name: name.into(), trigger, model: String::new(), effort: String::new(), mode: String::new() };
     [rule("Coding", Trigger::Action(Act::NewChat)), rule("Review", Trigger::Action(Act::Review)), rule("Design", Trigger::Keywords("design, ui, css, layout".into())), rule("Security", Trigger::Action(Act::Security))]
 }
 
@@ -79,7 +80,8 @@ pub fn parse(v: Option<&Value>) -> Vec<Rule> {
             "keywords" => Trigger::Keywords(text("text")),
             _ => return None,
         };
-        Some(Rule { name: text("name"), trigger, model: text("model"), effort: text("effort") })
+        let mode = Some(text("mode")).filter(|m| m == NO_MODE || WORK_MODES.iter().any(|x| x.1 == m)).unwrap_or_default();
+        Some(Rule { name: text("name"), trigger, model: text("model"), effort: text("effort"), mode })
     };
     v.and_then(Value::as_array).into_iter().flatten().filter_map(rule).collect()
 }
@@ -92,7 +94,7 @@ pub fn render(rules: &[Rule]) -> Value {
             Trigger::Keywords(t) => ("keywords", t.clone()),
         };
         let mut t = Table::new();
-        for (k, v) in [("name", r.name.clone()), ("kind", kind.into()), ("text", text), ("model", r.model.clone()), ("effort", r.effort.clone())] {
+        for (k, v) in [("name", r.name.clone()), ("kind", kind.into()), ("text", text), ("model", r.model.clone()), ("effort", r.effort.clone()), ("mode", r.mode.clone())] {
             t.insert(k.into(), Value::String(v));
         }
         Value::Table(t)
@@ -152,16 +154,28 @@ pub fn apply(mut c: Config, r: Option<&Rule>) -> Config {
         if !r.effort.is_empty() {
             c.effort = r.effort.clone();
         }
+        if !r.mode.is_empty() {
+            c.set_mode(&r.mode);
+        }
     }
     c
 }
 
+pub fn mode_name(id: &str) -> Option<&'static str> {
+    WORK_MODES.iter().find(|m| m.1 == id).map(|m| m.0)
+}
+
+pub fn target(r: &Rule) -> String {
+    let model = crate::ui::bar::model_label(&r.model);
+    mode_name(&r.mode).map_or(model.clone(), |m| format!("{model}, {m} mode"))
+}
+
 pub fn chip(r: &Rule) -> String {
-    format!("{}: {}", r.name, crate::ui::bar::model_label(&r.model))
+    format!("{}: {}", r.name, target(r))
 }
 
 pub fn note(r: &Rule) -> String {
-    format!("The workflow rule **{}** picked {} for this chat. Change it in More > Workflows.", r.name, crate::ui::bar::model_label(&r.model))
+    format!("The workflow rule **{}** picked {} for this chat. Change it in More > Workflows.", r.name, target(r))
 }
 
 pub fn prompt_for(model: &str, text: &str) -> String {
@@ -177,7 +191,7 @@ mod tests {
     use super::*;
 
     fn rule(name: &str, trigger: Trigger, model: &str) -> Rule {
-        Rule { name: name.into(), trigger, model: model.into(), effort: String::new() }
+        Rule { name: name.into(), trigger, model: model.into(), effort: String::new(), mode: String::new() }
     }
 
     fn config(rules: Vec<Rule>) -> Config {
@@ -238,10 +252,14 @@ mod tests {
 
     #[test]
     fn rules_survive_the_config_file_and_a_rule_sets_model_and_effort() {
-        let rules = vec![rule("Design", Trigger::Prefix("/design".into()), "codex:gpt-6-luna"), Rule { effort: "low".into(), ..rule("Fix", Trigger::Action(Act::FixCi), "claude-haiku-5-5") }];
+        let rules = vec![rule("Design", Trigger::Prefix("/design".into()), "codex:gpt-6-luna"), Rule { effort: "low".into(), mode: "eco".into(), ..rule("Fix", Trigger::Action(Act::FixCi), "claude-haiku-5-5") }];
         assert_eq!(parse(Some(&render(&rules))), rules);
         let c = apply(Config::default(), Some(&rules[1]));
-        assert_eq!((c.model.as_str(), c.effort.as_str()), ("claude-haiku-5-5", "low"));
+        assert_eq!((c.model.as_str(), c.effort.as_str(), c.mode_on()), ("claude-haiku-5-5", "low", Some(2)));
+        assert_eq!(chip(&rules[1]), "Fix: Haiku 5.5, Eco mode");
+        let fast = Config { fast_mode: true, ..Config::default() };
+        assert_eq!(apply(fast.clone(), Some(&rules[0])).mode_on(), Some(0), "no mode keeps the bar's");
+        assert_eq!(apply(fast, Some(&Rule { mode: NO_MODE.into(), ..rules[0].clone() })).mode_on(), None, "None turns the bar's mode off for the chat");
         assert_eq!(apply(Config::default(), Some(&rules[0])).effort, Config::default().effort, "no effort keeps the bar's");
         assert_eq!(prompt_for("codex:gpt-6-luna", "/review"), REVIEW);
         assert_eq!(prompt_for("claude-opus-5-5", "/review"), "/review");
