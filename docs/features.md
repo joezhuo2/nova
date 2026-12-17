@@ -52,7 +52,8 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   output, and `#` adds a line to the folder's `CLAUDE.md`. `Ctrl+R` searches
   earlier prompts.
 - Settings > New agents sets how agents start: a git worktree per session,
-  the 1M context window on Sonnet, Thinking lines, Claude in Chrome,
+  the 1M context window on Sonnet, compacting a Claude chat near 400K tokens
+  (40% of a 1M context), Thinking lines, Claude in Chrome,
   pull request automation defaults and the merge method, next prompt suggestions, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.

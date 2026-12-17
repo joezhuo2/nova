@@ -92,7 +92,7 @@ impl Shell {
         ui.alpha *= e;
 
         let (used, max, pct) = match usage {
-            Some(u) => (u.used, u.max, u.used as f32 / u.max.max(1) as f32),
+            Some(u) => (u.used, u.max.max(a.window()), u.used as f32 / u.max.max(a.window()) as f32),
             None => (a.context_tokens, a.window(), a.context_pct() / 100.0),
         };
         let parts = usage.map_or(&[][..], |u| &u.parts);
@@ -165,10 +165,11 @@ impl Shell {
                 ui.fill(Rect::new(r.x + pad, last.y - (rule * 0.5).round(), w - pad * 2.0, ui.px(1.0).max(1.0)), 0.0, [HAIRLINE[0], HAIRLINE[1], HAIRLINE[2], 0.08]);
                 let n = inspect::count(u.free);
                 let n_w = ui.measure(&n, small, Font::Text);
-                ui.text_in("Available", Rect { x: r.x + pad, ..last }, small, DIM, Font::Text, Some(r));
+                let left = if u.max < max { "Left before it compacts" } else { "Available" };
+                ui.text_in(left, Rect { x: r.x + pad, ..last }, small, DIM, Font::Text, Some(r));
                 ui.text_in(&n, Rect { x: r.x + w - pad - n_w, ..last }, small, DIM, Font::Text, Some(r));
                 if live {
-                    ui.describe("context-free", Role::Label, format!("Available: {n} tokens"), last);
+                    ui.describe("context-free", Role::Label, format!("{left}: {n} tokens"), last);
                 }
             }
         } else {

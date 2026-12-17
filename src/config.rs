@@ -131,6 +131,7 @@ pub struct Config {
     pub feather: bool,
     pub chrome: bool,
     pub wide_context: bool,
+    pub compact_early: bool,
     pub max_turns: u32,
     pub max_budget: u32,
     pub append_prompt: String,
@@ -248,6 +249,7 @@ impl Default for Config {
             feather: false,
             chrome: false,
             wide_context: true,
+            compact_early: false,
             max_turns: 0,
             max_budget: 0,
             append_prompt: String::new(),
@@ -369,6 +371,7 @@ fn parse(text: &str) -> Config {
     c.terminal_shell = text_of("terminal_shell").unwrap_or_default();
     c.file_editor = text_of("file_editor").unwrap_or(c.file_editor);
     (c.catch_up, c.suggestions, c.calls) = (flag("catch_up", false), flag("suggestions", false), flag("calls", false));
+    c.compact_early = flag("compact_early", false);
     c.shared_memory = flag("shared_memory", false);
     c.unified_instructions = flag("unified_instructions", false);
     c.share = flag("share_with_clis", false);
@@ -469,6 +472,7 @@ pub fn render(c: &Config) -> String {
     t.insert("feather".into(), Value::Boolean(c.feather));
     t.insert("chrome".into(), Value::Boolean(c.chrome));
     t.insert("wide_context".into(), Value::Boolean(c.wide_context));
+    t.insert("compact_early".into(), Value::Boolean(c.compact_early));
     t.insert("max_turns".into(), Value::Integer(c.max_turns.into()));
     t.insert("max_budget".into(), Value::Integer(c.max_budget.into()));
     t.insert("append_prompt".into(), Value::String(c.append_prompt.clone()));
@@ -642,6 +646,9 @@ impl Config {
         let own = self.modes().own(&self.model);
         if self.fast_mode && !own.fast {
             args.extend(["--settings".to_string(), r#"{"fastMode":true}"#.to_string()]);
+        }
+        if self.compact_early {
+            args.extend(["--autocompact".to_string(), "400k".to_string()]);
         }
         if self.thinking {
             args.extend(["--thinking-display".to_string(), "summarized".to_string()]);
@@ -1004,6 +1011,8 @@ hidden_models = [\"claude-fable-5-2\"]");
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");
         let capped = Config { max_turns: 12, max_budget: 5, append_prompt: " Answer in French. ".into(), ..Config::default() };
         assert_eq!(parse(&render(&capped)).launch_args(None), ["--no-chrome", "--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", "Answer in French."]);
+        let early = Config { compact_early: true, ..Config::default() };
+        assert_eq!(parse(&render(&early)).launch_args(None), ["--no-chrome", "--autocompact", "400k"]);
         let shown = Config { thinking: true, suggestions: true, ..Config::default() };
         assert_eq!(parse(&render(&shown)).launch_args(None), ["--no-chrome", "--thinking-display", "summarized", "--prompt-suggestions", "true"]);
         assert_eq!(env_vars("# note
