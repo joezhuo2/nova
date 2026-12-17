@@ -8480,7 +8480,7 @@ mod tests {
         shell.open_aimed(&mut ui, "a".into());
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         let allow = ui.access.iter().find(|a| a.key == "allow").map(|a| a.rect).unwrap();
-        assert!(allow.w > 60.0 && !ui.quads.iter().any(|q| q.extra[0] == 1.0), "a button with its words, and no beam while it waits");
+        assert!(allow.w < 40.0 && !ui.quads.iter().any(|q| q.extra[0] == 1.0), "an icon button with no words, and no beam while it waits");
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(allow.x + allow.w * 0.5, allow.y + allow.h * 0.5)), true);
         assert!(frame_with(&mut ui, &mut shell, Vec::new(), &store, true).is_none(), "the press plays first");
         let answer = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));

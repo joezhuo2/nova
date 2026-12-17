@@ -51,7 +51,7 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 
 ## Interface
 
-**Bottom glass bar** (a clear pill with round ends that bends the strands and stars behind it, most at the rim and hardly at all in the middle; over empty space only a faint outline shows, and the rim glows only where light is behind it; solid black in high contrast; cards keep the plain dark glass):
+**Bottom glass bar** (a clear pill with round ends that bends the strands and stars behind it, most at the rim and hardly at all in the middle; over empty space only a faint outline shows, and the rim glows only where light is behind it; solid black in high contrast; cards are the same glass, bending only along their rim, with a near black middle to read on):
 
 `[settings] (rings) 62% | [folder] halo | Fable 5.2 | High | Auto | [mode] [pins] [more] [bell] 3`
 
@@ -81,8 +81,9 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 
 - Opens on strand click, aimed at that agent. The header has the title, the folder, stop, pin and a chevron that folds the card.
 - Tabs: Messages (with each message's tool calls under it, or in their own Tool calls tab when the setting is off), Files, Diff, Terminal, and Team or Workflow once the agent has subagents. Lists scroll with easing.
+- While the agent works, a light runs round the card's faint outline and fades out behind itself.
 - The card is only as tall as its messages need, up to its usual size.
-- A permission request sits above the message box with the rule it would add and three word buttons: Allow once, Always allow, Deny. Questions and plans are cards in the same place.
+- A permission request sits above the message box with the rule it would add and three plain icon buttons, named by their tooltips: Allow once, Always allow, Deny. Questions and plans are cards in the same place.
 - A failed chat shows a strip with the cause, Retry last message and Show log.
 - The stats row under the message box has context %, tokens, time, and the pull request with its CI state. In a short window it moves into the header.
 - For an external session that is still running, the input is disabled with the reason shown. Once idle, sending resumes it inside Nova.

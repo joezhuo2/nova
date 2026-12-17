@@ -246,15 +246,6 @@ pub fn icon_button(ui: &mut Ui, right: f32, row: Rect, icon: &str, press: Option
     (rect, clicked)
 }
 
-fn word_button(ui: &mut Ui, right: f32, row: Rect, word: &str, color: [f32; 4], tone: [u8; 4], press: Option<f32>) -> (Rect, bool) {
-    let (size, h) = (ui.px(12.0), ui.px(28.0));
-    let w = ui.measure(word, size, Font::Label) + ui.px(20.0);
-    let rect = Rect::new((right - w).round(), row.y + ((row.h - h) * 0.5).round(), w, h);
-    let clicked = pressable(ui, rect, color, press);
-    ui.text_in(word, Rect { x: rect.x + ui.px(10.0), ..rect }, size, tone, Font::Label, None);
-    (rect, clicked)
-}
-
 pub fn ask_height(ui: &Ui, p: &Permission, base: f32) -> f32 {
     if standing(p).is_some() { ui.px(100.0) } else { base }
 }
@@ -268,21 +259,10 @@ pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool
     let press = |allow: bool, kept: bool| pressed.filter(|p| p.0 == allow && (!allow || *always == kept)).map(|p| p.1);
     let rule = standing(p);
     let rule_h = if stacked && rule.is_some() { (small * LINE).round() } else { 0.0 };
-    let wide = ["Allow once", "Always allow", "Deny"].map(|w| ui.measure(w, small, Font::Label) + ui.px(20.0));
-    let need = wide[0] + wide[2] + gap + rule.as_ref().map_or(0.0, |_| wide[1] + gap);
-    let words = need + if stacked { 0.0 } else { ui.px(220.0) } <= area.w;
-    let (deny, denied) = if words {
-        word_button(ui, buttons.x + buttons.w, buttons, "Deny", KEY, RED, press(false, false))
-    } else {
-        icon_button(ui, buttons.x + buttons.w, buttons, DENY_ICON, press(false, false))
-    };
+    let (deny, denied) = icon_button(ui, buttons.x + buttons.w, buttons, DENY_ICON, press(false, false));
     let (mut right, mut kept) = (deny.x - gap, false);
     if let Some(what) = &rule {
-        let (rect, clicked) = if words {
-            word_button(ui, right, buttons, "Always allow", [1.0, 0.72, 0.3, 0.06], AMBER, press(true, true))
-        } else {
-            icon_button(ui, right, buttons, ALWAYS_ICON, press(true, true))
-        };
+        let (rect, clicked) = icon_button(ui, right, buttons, ALWAYS_ICON, press(true, true));
         ui.hint(rect, what);
         ui.describe("always", accesskit::Role::Button, what.clone(), rect);
         (right, kept) = (rect.x - gap, clicked);
@@ -292,12 +272,7 @@ pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool
             ui.text(&shown, at, small, [AMBER[0], AMBER[1], AMBER[2], 200], Font::Text, Some(Rect { y: at.y, h: rule_h, ..area }));
         }
     }
-    let (allow, allowed) = if words {
-        word_button(ui, right, buttons, "Allow once", [0.35, 0.55, 1.0, 0.06], YOU, press(true, false))
-    } else {
-        icon_button(ui, right, buttons, ALLOW_ICON, press(true, false))
-    };
-    ui.specular(allow, ui.px(7.0), press(true, false).map_or(0.0, |t| 1.0 - t));
+    let (allow, allowed) = icon_button(ui, right, buttons, ALLOW_ICON, press(true, false));
     ui.hint(allow, &format!("Allow once ({})", keys[0]));
     ui.hint(deny, &format!("Deny ({})", keys[1]));
     let left = allow.x;
@@ -571,7 +546,7 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
     let w = widest.clamp(ui.px(if ask > 0.0 { 320.0 } else { 220.0 }), ui.px(400.0)) + pad * 2.0;
     let h = (0..rows.len()).map(height).sum::<f32>() + pad * 2.0 + ask;
     let rect = Rect::new(anchor.x.min(ui.size.x - w - pad).max(pad), anchor.y.min(ui.size.y - ui.px(58.0) - h - pad).max(ui.px(32.0) + pad), w, h);
-    ui.card(rect, ui.px(9.0), ui.alpha);
+    ui.panel(rect, ui.px(9.0), ui.alpha);
     let inner = Rect::new(rect.x + pad, rect.y, w - pad * 2.0, h);
     let mut top = rect.y + pad;
     for (i, (text, color)) in rows.iter().enumerate() {

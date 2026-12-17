@@ -44,12 +44,12 @@ const BUBBLE: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
 const CLOSE_HOVER: [f32; 4] = [0.77, 0.17, 0.12, 0.9];
 const CARET: [f32; 4] = [1.0, 0.62, 0.28, 1.0];
 const FOLDER: [u8; 4] = [236, 238, 244, 130];
-const GLASS: [f32; 4] = [0.015, 0.017, 0.024, 0.5];
-const CARD: [f32; 4] = [0.025, 0.025, 0.03, 0.78];
+const GLASS: [f32; 4] = [0.004, 0.004, 0.005, 0.8];
 const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
 const POPUP: [f32; 4] = [0.004, 0.004, 0.005, 0.92];
 const POPUP_EDGE: [f32; 4] = [1.0, 1.0, 1.0, 0.03];
 const MENU_ROUND: f32 = 14.0;
+const CARD_GLASS: f32 = 4.0;
 const SELECTED: [f32; 4] = [0.35, 0.55, 1.0, 0.2];
 const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.016];
 const RING: [f32; 4] = [1.0, 0.72, 0.45, 0.85];
@@ -727,16 +727,6 @@ impl Ui {
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: BEAM_TAIL, border: head, params: [radius, self.px(1.5), 0.0, 1.0], extra: [1.0, phase, 0.0, 0.0] });
     }
 
-    /// A frost blue highlight on the outline of `rect` that slides toward the cursor and brightens as it nears or on `press`.
-    pub fn specular(&mut self, rect: Rect, radius: f32, press: f32) {
-        let centre = Vec2::new(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
-        let to = self.input.cursor.map_or(Vec2::new(-rect.w, -rect.h), |c| c - centre);
-        let t = if self.input.cursor.is_some() { (1.0 - to.length() / self.px(250.0)).max(0.0) } else { 0.0 };
-        let level = 0.35 + 0.65 * t * t * (3.0 - 2.0 * t) + 0.8 * press;
-        let line = [GLOW[0] as f32 / 255.0, GLOW[1] as f32 / 255.0, GLOW[2] as f32 / 255.0, 1.0];
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: HAIRLINE, border: line, params: [radius, self.px(1.2).max(1.0), 0.0, self.alpha], extra: [2.0, to.x, to.y, level] });
-    }
-
     pub fn end(&mut self) {
         self.cache.retain(|_, c| std::mem::take(&mut c.used));
         self.docs.retain(|_, d| std::mem::take(&mut d.1));
@@ -1151,10 +1141,17 @@ impl Ui {
     }
 
     pub fn panel(&mut self, rect: Rect, radius: f32, opacity: f32) {
-        let params = [radius, self.px(1.0), 1.0, opacity];
-        let border = if self.contrast { [1.0; 4] } else { BORDER };
+        let params = [radius, self.px(1.0), if self.contrast { 1.0 } else { CARD_GLASS }, opacity];
+        let border = if self.contrast { [1.0; 4] } else { self.under(rect) };
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(GLASS), border, params, extra: [0.0; 4] });
         self.hits.push(rect);
+    }
+
+    fn under(&self, rect: Rect) -> [f32; 4] {
+        let cards = self.quads.iter().filter(|q| q.params[2] == CARD_GLASS && q.extra[0] == 0.0);
+        let shared = cards.map(|q| Rect::new(q.rect[0], q.rect[1], q.rect[2], q.rect[3]).intersect(&rect));
+        let r = shared.max_by(|a, b| (a.w * a.h).total_cmp(&(b.w * b.h))).unwrap_or_default();
+        [r.x, r.y, r.x + r.w, r.y + r.h]
     }
 
     pub fn lens(&mut self, rect: Rect, radius: f32, opacity: f32) {
@@ -1167,11 +1164,6 @@ impl Ui {
     pub fn popup(&mut self, rect: Rect, radius: f32, opacity: f32) {
         let border = if self.contrast { [1.0; 4] } else { POPUP_EDGE };
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(POPUP), border, params: [radius, self.px(1.0), 2.0, opacity], extra: [0.0; 4] });
-        self.hits.push(rect);
-    }
-
-    pub fn card(&mut self, rect: Rect, radius: f32, opacity: f32) {
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(CARD), border: if self.contrast { [0.0; 4] } else { BORDER }, params: [radius, self.px(1.0), 1.0, opacity], extra: [0.0; 4] });
         self.hits.push(rect);
     }
 
@@ -1712,6 +1704,17 @@ mod tests {
         assert!(size.x > x[3] && size.y > 40.0);
         ui.dashed(Rect::new(0.0, 0.0, 120.0, 60.0));
         assert!(ui.quads.last().is_some_and(|q| q.extra[0] == 5.0 && q.extra[1] >= 4.0 && q.params[0] > 0.0), "a dashed outline is one rounded quad the shader dashes");
+    }
+
+    #[test]
+    fn a_card_over_another_knows_where_not_to_bend_the_scene() {
+        let mut ui = Ui::new();
+        ui.panel(Rect::new(0.0, 0.0, 100.0, 100.0), 12.0, 1.0);
+        ui.panel(Rect::new(80.0, 50.0, 100.0, 100.0), 12.0, 1.0);
+        assert_eq!((ui.quads[0].border[2], ui.quads[1].border), (0.0, [80.0, 50.0, 100.0, 100.0]));
+        ui.contrast = true;
+        ui.panel(Rect::new(0.0, 0.0, 10.0, 10.0), 12.0, 1.0);
+        assert_eq!((ui.quads[2].params[2], ui.quads[2].border), (1.0, [1.0; 4]), "high contrast stays solid");
     }
 
     #[test]

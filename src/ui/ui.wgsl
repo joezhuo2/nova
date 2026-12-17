@@ -6,8 +6,8 @@ struct Quad {
     rect: vec4<f32>,
     color: vec4<f32>,
     border: vec4<f32>,
-    params: vec4<f32>,   // radius, border width, glass (2 = popup, 3 = lens), opacity
-    extra: vec4<f32>,    // kind, then beam: phase | specular: cursor x, cursor y, intensity | arc: share | spectrum: hue (<0 every hue)
+    params: vec4<f32>,   // radius, border width, glass (2 = popup, 3 = lens, 4 = card), opacity
+    extra: vec4<f32>,    // kind, then beam: phase | arc: share | spectrum: hue (<0 every hue)
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -41,6 +41,7 @@ const LENS_SPLIT: f32 = 0.03;
 const LENS_CLEAR: f32 = 0.8;
 const LENS_MID: f32 = 0.22;
 const LENS_TAPS: u32 = 16u;
+const CARD_RIM: f32 = 40.0;
 const GLASS_LUMA: f32 = 0.022;
 const GLASS_CHROMA: f32 = 0.4;
 const GLASS_HOT_CHROMA: f32 = 0.08;
@@ -62,6 +63,20 @@ fn folded(p: vec2<f32>, half: vec2<f32>) -> vec2<f32> {
     return half - abs(w - half * 2.0);
 }
 
+fn outward(p: vec2<f32>, half: vec2<f32>, r: f32) -> vec2<f32> {
+    let c = abs(p) - half + r;
+    let side = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), c.x > c.y);
+    let corner = max(c, vec2<f32>(0.0));
+    return sign(p) * select(side, corner / max(length(corner), 0.001), min(c.x, c.y) > 0.0);
+}
+
+fn calm(uv: vec2<f32>) -> vec3<f32> {
+    let lit = aces(textureSampleLevel(backdrop, samp, uv, 0.0).rgb * 0.9);
+    let lum = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let soft = mix(vec3<f32>(lum), lit, mix(GLASS_CHROMA, GLASS_HOT_CHROMA, smoothstep(0.02, 0.25, lum)));
+    return soft * GLASS_LUMA / (lum + GLASS_LUMA);
+}
+
 fn perimeter(p: vec2<f32>, half: vec2<f32>) -> f32 {
     let q = clamp(p, -half, half);
     let size = half * 2.0;
@@ -77,10 +92,6 @@ fn perimeter(p: vec2<f32>, half: vec2<f32>) -> f32 {
         s = size.x * 2.0 + size.y + half.y - q.y;
     }
     return s / (2.0 * (size.x + size.y));
-}
-
-fn around(a: f32, b: f32) -> f32 {
-    return abs(fract(a - b + 0.5) - 0.5);
 }
 
 @fragment
@@ -138,38 +149,33 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
         let ia = c.a * inside * q.params.w;
         return vec4<f32>(c.rgb * ia, ia);
     }
-    if (q.extra.x > 1.5) {
-        let at = perimeter(i.local, half);
-        let spot = perimeter(q.extra.yz, half);
-        let key = 1.0 - smoothstep(0.04, 0.16, around(at, spot));
-        let back = 1.0 - smoothstep(0.04, 0.16, around(at, spot + 0.5));
-        let streak = max(key, back * 0.45);
-        let glow = streak * 0.2 * exp(-abs(d + w * 0.5) / (5.0 * px)) * inside;
-        let light = clamp((hair * streak + glow) * q.extra.w, 0.0, 1.0);
-        let base = hair * 0.6 * (1.0 - light);
-        return vec4<f32>(q.border.rgb * light + q.color.rgb * base, light + base) * q.params.w;
-    }
     if (q.extra.x > 0.5) {
         let behind = fract(q.extra.y - perimeter(i.local, half));
-        var lobe = max(exp(-behind * 8.0), exp((behind - 1.0) * 28.0));
+        var lobe = max(exp(-behind * 12.0), exp((behind - 1.0) * 28.0));
         if (q.extra.y < 0.0) {
-            lobe = 0.35;
+            lobe = 0.2;
         }
         let glow = exp(d / (5.0 * px)) * 0.25 * inside * lobe;
-        let light = clamp((hair + glow) * lobe + hair * 0.06, 0.0, 1.0) * q.border.a * q.params.w;
+        let light = clamp((hair + glow) * lobe, 0.0, 1.0) * q.border.a * q.params.w;
         return vec4<f32>(mix(q.border.rgb, q.color.rgb, clamp(min(behind, 1.0 - behind) * 5.0, 0.0, 1.0)) * light, light);
     }
     var rgb = q.color.rgb;
     var a = q.color.a;
     var rim = 1.0 - 0.65 * clamp(i.local.y / half.y * 0.5 + 0.5, 0.0, 1.0);
     if (q.params.z > 2.5) {
-        let tall = min(q.rect.w, q.rect.z);
+        let card = q.params.z > 3.5;
+        let tall = min(min(q.rect.w, q.rect.z), select(1e6, CARD_RIM * px, card));
+        let dark = mix(calm(i.pos.xy / g.viewport.xy), q.color.rgb, q.color.a);
+        let under = all(i.pos.xy >= q.border.xy) && all(i.pos.xy < q.border.zw);
+        if (card && (under || d < -tall)) {
+            return vec4<f32>(mix(dark, vec3<f32>(1.0), hair * 0.016), 1.0) * inside * q.params.w;
+        }
         let mid = i.pos.xy - i.local;
         let glow = textureSampleLevel(backdrop, samp, i.pos.xy / g.viewport.xy, 0.0).rgb * 0.22;
         var lensed = vec3<f32>(0.0);
         for (var k = 0u; k < LENS_TAPS; k++) {
             let at = i.local + vec2<f32>(fract(f32(k) * 0.618034 + 0.5), (f32(k) + 0.5) / f32(LENS_TAPS)) - 0.5;
-            let off = vec2<f32>(at.x / half.x, 1.0) * lens_bend(at, half, r, tall) * LENS_REACH * tall;
+            let off = select(vec2<f32>(at.x / half.x, 1.0), outward(at, half, r), card) * lens_bend(at, half, r, tall) * LENS_REACH * tall;
             lensed += aces(glow + vec3<f32>(
                 textureSampleLevel(sharp, samp, (mid + folded(at + off, half)) / g.viewport.xy, 0.0).r,
                 textureSampleLevel(sharp, samp, (mid + folded(at + off * (1.0 - LENS_SPLIT), half)) / g.viewport.xy, 0.0).g,
@@ -180,17 +186,15 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
         let soft = d / (0.16 * tall);
         let lit = smoothstep(0.01, 0.3, dot(aces(glow * 4.5), vec3<f32>(0.2126, 0.7152, 0.0722)));
         let ring = hair * mix(0.01, 0.022, top) * (1.0 + lit) + 0.022 * exp(-soft * soft) * lit;
-        let clear = mix(LENS_MID, LENS_CLEAR, smoothstep(0.1, 0.45, lens_bend(i.local, half, r, tall)));
-        rgb = mix(lensed / f32(LENS_TAPS) * clear, vec3<f32>(1.0), ring);
+        let near = smoothstep(0.1, 0.45, lens_bend(i.local, half, r, tall));
+        let scene = lensed / f32(LENS_TAPS);
+        let body = select(scene * mix(LENS_MID, LENS_CLEAR, near), mix(dark, scene * LENS_CLEAR, near), card);
+        rgb = mix(body, vec3<f32>(1.0), ring);
         a = inside * q.params.w;
         return vec4<f32>(rgb * a, a);
     }
     if (q.params.z > 0.5) {
-        let blur = textureSampleLevel(backdrop, samp, i.pos.xy / g.viewport.xy, 0.0).rgb;
-        let lit = aces(blur * 0.9);
-        let lum = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let calm = mix(vec3<f32>(lum), lit, mix(GLASS_CHROMA, GLASS_HOT_CHROMA, smoothstep(0.02, 0.25, lum)));
-        rgb = mix(calm * min(1.0, GLASS_LUMA / max(lum, 0.0001)), q.color.rgb, q.color.a);
+        rgb = mix(calm(i.pos.xy / g.viewport.xy), q.color.rgb, q.color.a);
         a = 1.0;
         if (q.border.a < 0.99 && q.params.z < 1.5) {
             let u = (i.local.x / half.x * 0.5 + i.local.y / half.y * 0.866) / 1.366 * 0.5 + 0.5;

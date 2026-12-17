@@ -927,7 +927,7 @@ impl BackToTop {
         let faded = ui.alpha;
         ui.alpha *= self.lifted;
         ui.occlude(back);
-        ui.card(back, back.w * 0.5, 1.0);
+        ui.popup(back, back.w * 0.5, 1.0);
         if on {
             ui.fill(back, back.w * 0.5, HOVER);
         }
