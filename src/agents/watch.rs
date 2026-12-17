@@ -33,6 +33,7 @@ pub struct Watcher {
     wanted: HashSet<String>,
     quiet: HashMap<PathBuf, u64>,
     missing: HashSet<String>,
+    afar: HashMap<String, (Option<PathBuf>, u64)>,
 }
 
 #[cfg(windows)]
@@ -98,7 +99,7 @@ fn load(path: &Path) -> Option<Loaded> {
 
 impl Watcher {
     pub fn new(home: PathBuf) -> Self {
-        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new(), missing: HashSet::new() }
+        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new(), missing: HashSet::new(), afar: HashMap::new() }
     }
 
     /// Walks the project folders and reads old transcripts on threads of its own: a walk of hundreds of folders costs
@@ -151,6 +152,31 @@ impl Watcher {
         }
         self.recent(store, &live);
         self.live = live;
+        self.from_afar(store);
+    }
+
+    fn from_afar(&mut self, store: &mut Store) {
+        self.afar.retain(|id, _| store.get(id).is_some_and(|a| a.remote.is_some()));
+        for a in store.agents.iter_mut().filter(|a| a.source == Source::Spawned && a.remote.is_some()) {
+            let found = self.recent.iter().find(|r| r.0.file_stem().is_some_and(|s| s == a.id.as_str()));
+            let (path, offset) = self.afar.entry(a.id.clone()).or_insert_with(|| (None, found.map_or(0, |f| f.2)));
+            if path.is_none() {
+                *path = found.map(|f| f.0.clone());
+            }
+            let Some(mut file) = path.as_ref().and_then(|p| fs::File::open(p).ok()) else { continue };
+            if file.seek(SeekFrom::Start(*offset)).is_err() {
+                continue;
+            }
+            let (mut lines, mut line) = (BufReader::new(file), Vec::new());
+            while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) && line.ends_with(b"\n") {
+                *offset += line.len() as u64;
+                let said = serde_json::from_slice::<Value>(&line).ok().and_then(|v| super::parse::from_afar(&v));
+                if let Some(m) = said.filter(|m| m.id.is_none() || !a.messages.iter().any(|o| o.id == m.id)) {
+                    a.apply(AgentEvent::Text(m));
+                }
+                line.clear();
+            }
+        }
     }
 
     fn admit(&mut self, store: &mut Store, id: &str, folder: PathBuf) {
@@ -392,6 +418,37 @@ mod tests {
         assert!(store.get(SESSION).unwrap().messages.is_empty(), "the known miss is not searched for again");
         watcher.poll(&mut store);
         assert!(!store.get(SESSION).unwrap().messages.is_empty() && watcher.missing.is_empty(), "the scan brings it");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn messages_sent_through_remote_control_reach_the_chat() {
+        let home = std::env::temp_dir().join(format!("nova-watch-afar-{}", std::process::id()));
+        let project = home.join("projects").join("work");
+        fs::create_dir_all(&project).unwrap();
+        let file = project.join(format!("{SESSION}.jsonl"));
+        let phone = |id: &str, text: &str| json!({"type": "user", "uuid": id, "origin": {"kind": "human"}, "clientPlatform": "ios", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}).to_string() + "\n";
+        let mut log = phone("u0", "before remote control was on");
+        fs::write(&file, &log).unwrap();
+        let (mut store, mut watcher) = (Store::default(), Watcher::new(home.clone()));
+        store.apply(SESSION, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: String::new(), mode: String::new() });
+        store.apply(SESSION, AgentEvent::Remote(Some("https://claude.ai/code/session_1".into())));
+        watcher.poll(&mut store);
+        log += &phone("u1", "from the phone");
+        log += &(json!({"type": "user", "uuid": "u2", "message": {"role": "user", "content": "typed in Nova"}}).to_string() + "\n");
+        log += &(json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "typed in Nova mid-turn", "source_uuid": "u3", "rowSource": "local"}}).to_string() + "\n");
+        log += &(json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "from the phone mid-turn", "source_uuid": "u4", "origin": {"kind": "human"}}}).to_string() + "\n");
+        fs::write(&file, &log).unwrap();
+        (0..3).for_each(|_| watcher.poll(&mut store));
+        let said: Vec<&str> = store.get(SESSION).unwrap().messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(said, ["from the phone", "from the phone mid-turn"], "Nova already shows its own, and nothing shows twice");
+        let fresh = "44444444-4444-4444-8444-444444444444";
+        store.apply(fresh, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: String::new(), mode: String::new() });
+        store.apply(fresh, AgentEvent::Remote(Some("https://claude.ai/code/session_2".into())));
+        watcher.poll(&mut store);
+        fs::write(project.join(format!("{fresh}.jsonl")), phone("u5", "first message of the chat")).unwrap();
+        watcher.poll(&mut store);
+        assert_eq!(store.get(fresh).unwrap().messages.len(), 1, "a chat with no transcript yet misses nothing");
         fs::remove_dir_all(&home).unwrap();
     }
 

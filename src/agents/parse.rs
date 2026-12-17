@@ -71,6 +71,19 @@ pub(super) fn typed(content: &Value) -> Option<&str> {
     }
 }
 
+pub(super) fn from_afar(line: &Value) -> Option<Message> {
+    let queued = line["type"] == "attachment" && line["attachment"]["type"] == "queued_command";
+    let (origin, content, id) = match queued {
+        true => (&line["attachment"]["origin"], &line["attachment"]["prompt"], &line["attachment"]["source_uuid"]),
+        false => (&line["origin"], &line["message"]["content"], &line["uuid"]),
+    };
+    if origin["kind"] != "human" || line["isMeta"] == true || !(queued || line["type"] == "user") {
+        return None;
+    }
+    let text = content.as_str().or_else(|| content.as_array()?.iter().find_map(|b| b["text"].as_str())).map(tidy).filter(|t| !t.is_empty())?;
+    Some(Message { user: true, text, id: id.as_str().map(Into::into), ..Default::default() })
+}
+
 pub(super) fn tidy(text: &str) -> String {
     if let Some(shown) = super::relay::shown(text) {
         return shown;
@@ -514,6 +527,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             }
             emit(own, AgentEvent::Status(if m["stop_reason"] == "end_turn" { Status::Waiting } else { Status::Working }));
         }
+        ("attachment", _) => from_afar(line).into_iter().for_each(|m| emit(own, AgentEvent::Text(m))),
         ("user", _) => {
             let content = &line["message"]["content"];
             if content.as_str().is_some_and(|c| c.starts_with("<local-command") || c.starts_with("<command-")) {
@@ -523,6 +537,8 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             let mail = content.as_str().map_or(Vec::new(), teammates);
             if let Some(said) = typed(content).filter(|_| line["isReplay"] != true && !summary && mail.is_empty()).map(tidy).filter(|s| !s.is_empty()) {
                 emit(own, AgentEvent::Text(Message { user: true, text: said, thinking: false, id: line["uuid"].as_str().map(Into::into), ..Default::default() }));
+            } else if let Some(m) = from_afar(line).filter(|_| typed(content).is_none()) {
+                emit(own, AgentEvent::Text(m));
             }
             for m in mail {
                 emit(own, AgentEvent::Mail(m));
