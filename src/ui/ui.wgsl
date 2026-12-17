@@ -42,6 +42,8 @@ const LENS_CLEAR: f32 = 0.8;
 const LENS_MID: f32 = 0.22;
 const LENS_TAPS: u32 = 16u;
 const CARD_RIM: f32 = 40.0;
+const CARD_FADE: f32 = 56.0;
+const CARD_HAZE: f32 = 0.16;
 const GLASS_LUMA: f32 = 0.022;
 const GLASS_CHROMA: f32 = 0.4;
 const GLASS_HOT_CHROMA: f32 = 0.08;
@@ -167,7 +169,8 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
         let tall = min(min(q.rect.w, q.rect.z), select(1e6, CARD_RIM * px, card));
         let dark = mix(calm(i.pos.xy / g.viewport.xy), q.color.rgb, q.color.a);
         let under = all(i.pos.xy >= q.border.xy) && all(i.pos.xy < q.border.zw);
-        if (card && (under || d < -tall)) {
+        let fade = min(min(half.x, half.y), CARD_FADE * px);
+        if (card && (under || d < -fade)) {
             return vec4<f32>(mix(dark, vec3<f32>(1.0), hair * 0.016), 1.0) * inside * q.params.w;
         }
         let mid = i.pos.xy - i.local;
@@ -186,9 +189,16 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
         let soft = d / (0.16 * tall);
         let lit = smoothstep(0.01, 0.3, dot(aces(glow * 4.5), vec3<f32>(0.2126, 0.7152, 0.0722)));
         let ring = hair * mix(0.01, 0.022, top) * (1.0 + lit) + 0.022 * exp(-soft * soft) * lit;
-        let near = smoothstep(0.1, 0.45, lens_bend(i.local, half, r, tall));
         let scene = lensed / f32(LENS_TAPS);
-        let body = select(scene * mix(LENS_MID, LENS_CLEAR, near), mix(dark, scene * LENS_CLEAR, near), card);
+        var body = scene * mix(LENS_MID, LENS_CLEAR, smoothstep(0.1, 0.45, lens_bend(i.local, half, r, tall)));
+        if (card) {
+            let deep = clamp(-d / fade, 0.0, 1.0);
+            let gap = max(max(q.border.xy - i.pos.xy, i.pos.xy - q.border.zw), vec2<f32>(0.0));
+            let apart = select(1.0, smoothstep(0.0, 24.0 * px, length(gap)), q.border.z > q.border.x);
+            let clear = pow(1.0 - smoothstep(0.0, 0.4, deep), 1.5) * apart;
+            let haze = aces(glow * 4.5) * CARD_HAZE * (1.0 - deep) * (1.0 - deep) * apart;
+            body = mix(dark + haze, scene * LENS_CLEAR, clear);
+        }
         rgb = mix(body, vec3<f32>(1.0), ring);
         a = inside * q.params.w;
         return vec4<f32>(rgb * a, a);

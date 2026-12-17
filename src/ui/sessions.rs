@@ -584,7 +584,8 @@ impl Sessions {
             ui.input_text(self.input, text);
         }
         if query.is_empty() {
-            ui.text_in("Search sessions and transcripts", Rect { x: text.x + ui.caret_room(), ..text }, size, DIM, Font::Text, Some(field));
+            let ghost = ui.fit("Search sessions and transcripts", size, Font::Text, text.w + row - ui.caret_room() - ui.px(8.0));
+            ui.text_in(&ghost, Rect { x: text.x + ui.caret_room(), ..text }, size, DIM, Font::Text, Some(field));
         }
         let access = ui.access.len();
         ui.describe("sessions-search", Role::SearchInput, "Search sessions and what was said in every transcript", field);
