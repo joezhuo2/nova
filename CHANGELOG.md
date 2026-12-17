@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.10] - 2026-12-16
+
+- The bottom bar is clear glass: a pill with round ends that bends the strands and stars behind it, most at the rim. Its middle stays dim so the labels read well. Over empty space only a faint outline shows. In high contrast it stays solid black.
+- The bell on the bottom bar has no orange background, and highlights on the bar are round like the bar.
+
 ## [0.4.9] - 2026-12-16
 
 - A link to a file in a message opens in the chat's Preview tab instead of your default editor (Windows): Markdown as a formatted page, code in colour at the linked line, and images, PDFs, web pages and Office files. The open button beside the address still opens the file in your editor.
