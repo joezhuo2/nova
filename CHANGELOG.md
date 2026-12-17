@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.13] - 2026-12-17
+
+- Settings and Release notes are wider, with a search field across the top and a list down the left: the sections of Settings, each with an icon, and every version in Release notes. The release notes search keeps the versions that contain your text and highlights it (#259).
+- A chat's tool calls show in the Messages tab, under the message they followed: the last three, with the earlier ones behind a click. The Tool calls tab is gone; turn off Settings > General > **Tool calls in the Messages tab** to get it back (#256).
+- The Settings gear is back on the bottom bar, and the session list moved to the first row of the `☰` menu. Rest on any row of that menu and click its pin, or press `P`, to put it on the bar (#260).
+- A coordinator can pick the mode (fast, persistent, eco, feather or none) of the chats it starts, and a workflow rule can set one too. The mode button on the bar shows the icon of the mode that is on, or of the last one you used (#253).
+- Fixed: the bottom bar's menus and their tooltips opened under the cards. They now open over them (#255).
+
 ## [0.4.12] - 2026-12-16
 
 - A small ring next to a chat's "% ctx" fills with the context used. Click it to see what fills the window: system prompt, tools, memory files, messages and more, each with its tokens, and how much is left (#248).
