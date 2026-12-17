@@ -530,6 +530,7 @@ pub struct Shell {
     more: Option<Menu>,
     /// The bar's bolt menu: fast mode and persistent mode for new agents.
     speed: Option<Menu>,
+    bar_at: (Rect, Rect, usize),
     palette: Option<Menu>,
     leave: Option<leave_card::Leave>,
     palette_input: usize,
@@ -1514,6 +1515,7 @@ impl Shell {
             card_menu: None,
             more: None,
             speed: None,
+            bar_at: Default::default(),
             palette: None,
             leave: None,
             palette_input: ui.new_input(),
@@ -2402,6 +2404,22 @@ impl Shell {
         None
     }
 
+    fn keep_for_menu(&mut self, ui: &mut Ui) -> Option<(Vec<Key>, Option<(Vec2, bool, f32)>)> {
+        if self.leaving() || self.palette.as_ref().is_some_and(|m| !m.closing) {
+            return None;
+        }
+        let sideways = self.speed.as_ref().is_some_and(|m| !m.closing);
+        let menu = self.pick.as_ref().map(|p| &p.2).into_iter().chain(&self.speed).chain(&self.more).find(|m| !m.closing)?;
+        let own = |k: &Key| matches!(k, Key::Named(NamedKey::Enter | NamedKey::Escape | NamedKey::ArrowUp | NamedKey::ArrowDown)) || (sideways && matches!(k, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)));
+        let (keys, rest) = std::mem::take(&mut ui.input.keys).into_iter().partition(own);
+        ui.input.keys = rest;
+        let over = ui.input.cursor.filter(|c| menu.rect.contains(*c)).map(|c| {
+            ui.input.cursor = None;
+            (c, std::mem::take(&mut ui.input.pressed), std::mem::take(&mut ui.input.scroll))
+        });
+        Some((keys, over))
+    }
+
     pub fn build(&mut self, ui: &mut Ui, mut v: View) -> Option<Action> {
         let mut action = None;
         if let Some((id, allow, t)) = self.pressed.take() {
@@ -2432,6 +2450,7 @@ impl Shell {
         self.sessions.keep_pinned(&pinned);
         self.reopen = Some((wait, left - ui.dt));
         (self.card, self.resize) = (None, Vec2::ZERO);
+        let kept = self.keep_for_menu(ui);
         // the card under an open card menu would take the wheel before the menu is drawn
         let wheel = self.card_menus().iter().any(|m| ui.input.cursor.is_some_and(|c| m.1.rect.contains(c))).then(|| std::mem::take(&mut ui.input.scroll));
         if let Some(url) = ui.link.take() {
@@ -2679,52 +2698,6 @@ impl Shell {
             p.2.closing = true;
         }
         self.sessions_top |= self.sessions.open && !listed;
-        if let Some((kind, anchor, mut menu)) = self.pick.take() {
-            let name = |p: &PathBuf| crate::config::folder_name(p).unwrap_or_else(|| p.display().to_string());
-            let hosts = self.config.remotes.iter().map(|h| format!("On {}…\t{}", h.name, h.remote.label()));
-            let items: Vec<String> = match kind {
-                Pick::Folder => {
-                    let here = self.config.folder.as_ref();
-                    let mark = |text: String, now: bool| if now { format!("{text} {CHECK}") } else { text };
-                    let recent = self.config.recent.iter().map(|p| mark(name(p), Some(p) == here));
-                    ["Choose folder…".to_string(), mark("No folder".to_string(), here.is_none())].into_iter().chain(recent).chain(hosts).collect()
-                }
-                other => {
-                    let now = self.setting(other, target);
-                    let now = now.trim_end_matches("[1m]");
-                    menu.locked = other.choices().iter().enumerate().filter(|(_, c)| other == Pick::Model && locked(c.1).is_some()).map(|(i, _)| i).collect();
-                    other.choices().iter().map(|c| format!("{}{}{}{}", c.0, if c.1 == "max" { format!(" {MAX_WARNING}") } else { String::new() }, if c.1 == now { format!(" {CHECK}") } else { String::new() }, locked(c.1).filter(|_| other == Pick::Model).map_or(String::new(), |why| format!("\t{why}")))).collect()
-                }
-            };
-            let size = ui.px(13.0);
-            let widest = items.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or_default(), size, Font::Text)).fold(0.0, f32::max);
-            let width = widest.clamp(ui.px(120.0), ui.px(320.0)) + ui.px(34.0);
-            let picked = ui.menu(&mut menu, anchor, true, width, &items);
-            if items.get(menu.sel).is_some_and(|i| i.contains(MAX_WARNING)) && ui.hovered(menu.rect) {
-                ui.hint(menu.rect, MAX_TIP);
-            }
-            if let Some(path) = menu.sel.checked_sub(2).and_then(|i| self.config.recent.get(i)).filter(|_| kind == Pick::Folder && ui.hovered(menu.rect)) {
-                ui.hint(menu.rect, &path.display().to_string());
-            }
-            if let Some(i) = picked {
-                match kind {
-                    Pick::Folder if i == 0 => action = Some(Action::ChooseFolder),
-                    Pick::Folder if i >= 2 + self.config.recent.len() => self.pick_remote(ui, i - 2 - self.config.recent.len()),
-                    Pick::Folder => {
-                        let folder = if i == 1 { None } else { self.config.recent.get(i - 2).cloned() };
-                        self.config.set_folder(folder);
-                        self.config.save();
-                    }
-                    other => action = self.choose(other, other.choices()[i].1, target).or(action),
-                }
-                menu.closing = true;
-            } else if !menu.closing && ui.key(NamedKey::Escape) {
-                menu.closing = true;
-            }
-            if !menu.done() {
-                self.pick = Some((kind, anchor, menu));
-            }
-        }
         let live = v.hover.filter(|_| !self.open && self.config.hover_tips).and_then(|(id, at)| Some((v.store.get(id)?, at)));
         match (live, &mut self.tip_card) {
             (Some((a, at)), Some(c)) => (c.0, c.1) = (a.id.clone(), at),
@@ -2842,6 +2815,13 @@ impl Shell {
         action = self.rewind_menu(ui, &v).or(action);
         self.diff_menu(ui, &v);
         self.context_card(ui, &v);
+        if let Some((keys, at)) = kept {
+            ui.input.keys.extend(keys);
+            if let Some((cursor, pressed, scroll)) = at {
+                (ui.input.cursor, ui.input.pressed, ui.input.scroll) = (Some(cursor), pressed, scroll);
+            }
+        }
+        action = self.bar_menus(ui, target, tasks).or(action);
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
             (self.open, self.focus) = (false, None);
             self.dismiss();
@@ -5173,6 +5153,93 @@ impl Shell {
         }
     }
 
+    fn bar_menus(&mut self, ui: &mut Ui, target: Option<&Agent>, tasks: usize) -> Option<Action> {
+        let mut action = None;
+        let (speed, at, rolled) = self.bar_at;
+        if let Some((kind, anchor, mut menu)) = self.pick.take() {
+            let name = |p: &PathBuf| crate::config::folder_name(p).unwrap_or_else(|| p.display().to_string());
+            let hosts = self.config.remotes.iter().map(|h| format!("On {}…\t{}", h.name, h.remote.label()));
+            let items: Vec<String> = match kind {
+                Pick::Folder => {
+                    let here = self.config.folder.as_ref();
+                    let mark = |text: String, now: bool| if now { format!("{text} {CHECK}") } else { text };
+                    let recent = self.config.recent.iter().map(|p| mark(name(p), Some(p) == here));
+                    ["Choose folder…".to_string(), mark("No folder".to_string(), here.is_none())].into_iter().chain(recent).chain(hosts).collect()
+                }
+                other => {
+                    let now = self.setting(other, target);
+                    let now = now.trim_end_matches("[1m]");
+                    menu.locked = other.choices().iter().enumerate().filter(|(_, c)| other == Pick::Model && locked(c.1).is_some()).map(|(i, _)| i).collect();
+                    other.choices().iter().map(|c| format!("{}{}{}{}", c.0, if c.1 == "max" { format!(" {MAX_WARNING}") } else { String::new() }, if c.1 == now { format!(" {CHECK}") } else { String::new() }, locked(c.1).filter(|_| other == Pick::Model).map_or(String::new(), |why| format!("\t{why}")))).collect()
+                }
+            };
+            let size = ui.px(13.0);
+            let widest = items.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or_default(), size, Font::Text)).fold(0.0, f32::max);
+            let width = widest.clamp(ui.px(120.0), ui.px(320.0)) + ui.px(34.0);
+            let picked = ui.menu(&mut menu, anchor, true, width, &items);
+            if items.get(menu.sel).is_some_and(|i| i.contains(MAX_WARNING)) && ui.hovered(menu.rect) {
+                ui.hint(menu.rect, MAX_TIP);
+            }
+            if let Some(path) = menu.sel.checked_sub(2).and_then(|i| self.config.recent.get(i)).filter(|_| kind == Pick::Folder && ui.hovered(menu.rect)) {
+                ui.hint(menu.rect, &path.display().to_string());
+            }
+            if let Some(i) = picked {
+                match kind {
+                    Pick::Folder if i == 0 => action = Some(Action::ChooseFolder),
+                    Pick::Folder if i >= 2 + self.config.recent.len() => self.pick_remote(ui, i - 2 - self.config.recent.len()),
+                    Pick::Folder => {
+                        let folder = if i == 1 { None } else { self.config.recent.get(i - 2).cloned() };
+                        self.config.set_folder(folder);
+                        self.config.save();
+                    }
+                    other => action = self.choose(other, other.choices()[i].1, target).or(action),
+                }
+                menu.closing = true;
+            } else if !menu.closing && ui.key(NamedKey::Escape) {
+                menu.closing = true;
+            }
+            if !menu.done() {
+                self.pick = Some((kind, anchor, menu));
+            }
+        }
+        if let Some(mut menu) = self.speed.take() {
+            let items = [
+                (MODE_ICONS[0], "Fast mode", "New Claude chats answer sooner on models that have a fast mode, at its higher price.", self.config.fast_mode),
+                (MODE_ICONS[1], "Persistent mode", "New Codex chats keep working on one task for up to 24 hours, on models that offer it: GPT-6.3 Astra with Codex 0.177.3 or newer.", self.config.persistent),
+                (MODE_ICONS[2], "Eco mode", "New chats use fewer tokens through smaller reads, fewer steps and shorter replies. Keeps your effort setting.", self.config.eco),
+                (MODE_ICONS[3], "Feather mode", "New chats save the most tokens by also running at low effort. Good for clear tasks; plans, audits and hard problems can miss more.", self.config.feather),
+            ];
+            match icon_menu(ui, &mut menu, speed, &items) {
+                Some(picked) => {
+                    self.config.pick_mode(picked);
+                    self.config.save();
+                }
+                None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, speed)) => menu.closing = true,
+                None => {}
+            }
+            if !menu.done() {
+                self.speed = Some(menu);
+            }
+        }
+        if let Some(mut menu) = self.more.take() {
+            let more = self.more_items(tasks);
+            menu.badge = more.iter().position(|m| m.1 == "tasks").filter(|_| tasks > 0).map(|k| (k, rolled));
+            let items: Vec<String> = more.into_iter().map(|i| i.0).collect();
+            match ui.menu(&mut menu, at, true, ui.px(160.0), &items) {
+                Some(picked) => {
+                    menu.closing = true;
+                    action = self.more_run(ui, picked, target).or(action);
+                }
+                None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, at)) => menu.closing = true,
+                None => {}
+            }
+            if !menu.done() {
+                self.more = Some(menu);
+            }
+        }
+        action
+    }
+
     fn bar(&mut self, ui: &mut Ui, (usage, limits): (Option<Usage>, &BTreeMap<String, Limits>), now: u64, target: Option<&Agent>, signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(40.0), ui.px(10.0), ui.px(4.0));
         let usage = usage.map(|mut u| {
@@ -5454,25 +5521,6 @@ impl Shell {
                 None => self.speed = Some(Menu { tips: true, ..Menu::default() }),
             }
         }
-        if let Some(mut menu) = self.speed.take() {
-            let items = [
-                (MODE_ICONS[0], "Fast mode", "New Claude chats answer sooner on models that have a fast mode, at its higher price.", self.config.fast_mode),
-                (MODE_ICONS[1], "Persistent mode", "New Codex chats keep working on one task for up to 24 hours, on models that offer it: GPT-6.3 Astra with Codex 0.177.3 or newer.", self.config.persistent),
-                (MODE_ICONS[2], "Eco mode", "New chats use fewer tokens through smaller reads, fewer steps and shorter replies. Keeps your effort setting.", self.config.eco),
-                (MODE_ICONS[3], "Feather mode", "New chats save the most tokens by also running at low effort. Good for clear tasks; plans, audits and hard problems can miss more.", self.config.feather),
-            ];
-            match icon_menu(ui, &mut menu, speed, &items) {
-                Some(picked) => {
-                    self.config.pick_mode(picked);
-                    self.config.save();
-                }
-                None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, speed)) => menu.closing = true,
-                None => {}
-            }
-            if !menu.done() {
-                self.speed = Some(menu);
-            }
-        }
         if jump || keyed == Some(8) {
             self.next_needing(ui, needs);
         }
@@ -5482,22 +5530,7 @@ impl Shell {
                 None => self.more = Some(Menu { right: true, tips: true, ..Menu::default() }),
             }
         }
-        if let Some(mut menu) = self.more.take() {
-            let more = self.more_items(tasks);
-            menu.badge = more.iter().position(|m| m.1 == "tasks").filter(|_| tasks > 0).map(|k| (k, rolled));
-            let items: Vec<String> = more.into_iter().map(|i| i.0).collect();
-            match ui.menu(&mut menu, at, true, ui.px(160.0), &items) {
-                Some(picked) => {
-                    menu.closing = true;
-                    action = self.more_run(ui, picked, target).or(action);
-                }
-                None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, at)) => menu.closing = true,
-                None => {}
-            }
-            if !menu.done() {
-                self.more = Some(menu);
-            }
-        }
+        self.bar_at = (speed, at, rolled);
         at.x += gear_w + gap;
         if pill_w > 0.0 {
             at.x += pill_w + gap;
@@ -9404,6 +9437,37 @@ mod tests {
             }
         }
         assert_eq!(got, (0..10).map(|i| format!("old-{i}")).collect::<Vec<_>>(), "every session is imported once, in order");
+    }
+
+    #[test]
+    fn the_bars_menus_draw_above_a_card_and_take_its_clicks_and_keys() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        shell.open_prompt(&mut ui, "hello");
+        settle(&mut ui, &mut shell);
+        for (button, row) in [("more", "Permission rules"), ("bar:1", "Opus 5.5"), ("speed", "Eco mode")] {
+            shell.open_prompt(&mut ui, "hello");
+            settle(&mut ui, &mut shell);
+            click(&mut ui, &mut shell, button);
+            settle(&mut ui, &mut shell);
+            let menu = shell.pick.as_ref().map(|p| p.2.rect).or(shell.speed.as_ref().or(shell.more.as_ref()).map(|m| m.rect)).unwrap();
+            let last = |r: Rect| ui.quads.iter().rposition(|q| q.rect == [r.x, r.y, r.w, r.h]).unwrap();
+            assert!(last(menu) > last(shell.top().rect), "{button} opens above the card");
+            let (key, at) = ui.access.iter().find(|a| a.key.starts_with("menu:") && a.key.ends_with(row)).map(|a| (a.key.clone(), a.rect)).unwrap();
+            shell.panels.last_mut().unwrap().rect = Rect::new(at.x - 50.0, at.y - 50.0, at.w + 100.0, at.h + 100.0);
+            assert!(click(&mut ui, &mut shell, &key).is_none(), "the card under the menu gets no click");
+            settle(&mut ui, &mut shell);
+            assert_eq!(shell.top().rules, button == "more");
+        }
+        assert!(shell.config.eco && shell.config.model == "claude-opus-5-5");
+        shell.open_prompt(&mut ui, "hello");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "bar:1");
+        settle(&mut ui, &mut shell);
+        let keys = vec![Key::Named(NamedKey::ArrowDown), Key::Named(NamedKey::Enter)];
+        assert!(frame(&mut ui, &mut shell, keys).is_none(), "Enter picks from the menu and does not send the prompt");
+        assert_eq!(shell.config.model, "claude-sonnet-5-5");
     }
 
     #[test]
