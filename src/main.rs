@@ -1271,7 +1271,7 @@ impl State {
             }
             TrayEvent::FrameRate | TrayEvent::StarDensity | TrayEvent::Quick => {}
             TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BlinkingStars | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::QuietHours | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BlinkingStars | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::QuietHours | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
@@ -1279,6 +1279,7 @@ impl State {
                     TrayEvent::InstallUpdates => c.install_updates ^= true,
                     TrayEvent::HoverTips => c.hover_tips ^= true,
                     TrayEvent::VimKeys => c.vim ^= true,
+                    TrayEvent::ToolsInMessages => c.tools_in_messages ^= true,
                     TrayEvent::KeepAwake => c.keep_awake ^= true,
                     TrayEvent::QuietFullscreen => c.quiet_fullscreen ^= true,
                     TrayEvent::QuietHours => c.toggle_quiet(),

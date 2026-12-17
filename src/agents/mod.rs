@@ -98,6 +98,7 @@ pub struct Step {
     pub detail: String,
     pub id: String,
     pub rule: String,
+    pub after: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -449,6 +450,7 @@ impl Agent {
                 if let Some(k) = self.ruled.iter().position(|r| !s.id.is_empty() && r.0 == s.id) {
                     s.rule = self.ruled.swap_remove(k).1;
                 }
+                s.after = self.past.len() + self.messages.len();
                 self.steps.push_back(s);
                 self.steps_total += 1;
             }

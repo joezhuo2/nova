@@ -147,12 +147,14 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 - An MCP server that asks for input gets a form card in the chat, or a link to
   open, each with Decline.
 - Click a strand to send that agent a message. Expand the chat for its tabs:
-  Messages, Tool calls, Files, Diff and Terminal.
+  Messages, Files, Diff and Terminal. Tool calls show under the message they
+  followed: the last three, with the earlier ones behind a click. Click a cut
+  call to see all of it. A setting gives them their own tab instead.
 - Scroll up to read back to a chat's first message; older messages load as you
   get near them.
 - A reply appears as Claude writes it. Rest the cursor on a message to see how
-  long ago it was sent, and to copy it. A row in the Tool calls tab shows how
-  long ago that call ran.
+  long ago it was sent, and to copy it. A tool call shows how long
+  ago it ran.
 - The mic button in the message box, or `Alt+V`, dictates: a Whisper speech
   model on this PC turns what you say into text at the caret each time you
   pause. It is given the file names and identifiers from the chat's last
@@ -304,8 +306,8 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 - `Ctrl+F` in the Messages tab searches the chat and marks every match. The
   counter counts matches, `Enter` steps to the match before and `Shift+Enter`
   to the one after.
-- A Jupyter notebook reads as cells with their outputs, not raw JSON: in the
-  Tool calls tab for a notebook Read or NotebookEdit, and when opened from the
+- A Jupyter notebook reads as cells with their outputs, not raw JSON: when you
+  click a notebook Read or NotebookEdit call, and when opened from the
   Files tab.
 - A chat that runs a Workflow or messages teammates gets a **Workflow** or
   **Team** tab, with each phase's agents and every message between them.
@@ -493,6 +495,8 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
     mode has `h j k l w b e 0 ^ $ gg G`, `i a I A o O`, `x`, `dd`, `dw`, `D`,
     `cc`, `cw`, `C`, and `u` and `Ctrl+R` to undo and redo. A second `Esc`
     stops the agent or closes the chat.
+  - **Tool calls in the Messages tab** (on by default) shows each tool call
+    under the message it followed and hides the Tool calls tab.
   - **Keep the PC awake while agents work** stops the computer from going to
     sleep for as long as an agent is working; the screen can still turn off.
     macOS runs `caffeinate` for it and Linux `systemd-inhibit`.

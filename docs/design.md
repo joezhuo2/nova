@@ -78,7 +78,7 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 **Chat card** (glass, movable and resizable, several can be open):
 
 - Opens on strand click, aimed at that agent. The header has the title, the folder, stop, pin and a chevron that folds the card.
-- Tabs: Messages, Tool calls, Files, Diff, Terminal, and Team or Workflow once the agent has subagents. Lists scroll with easing.
+- Tabs: Messages (with each message's tool calls under it, or in their own Tool calls tab when the setting is off), Files, Diff, Terminal, and Team or Workflow once the agent has subagents. Lists scroll with easing.
 - The card is only as tall as its messages need, up to its usual size.
 - A permission request sits above the message box with the rule it would add and three word buttons: Allow once, Always allow, Deny. Questions and plans are cards in the same place.
 - A failed chat shows a strip with the cause, Retry last message and Show log.

@@ -19,7 +19,7 @@ last, then the rows by group. Each row shows its hotkey at the right.
 | Pin the selected row of the More menu to the bar, or unpin it | `P` |
 | Move through a card's controls | `Tab` and `Shift+Tab` (or `F6` first); `Enter` or `Space` presses, `Esc` leaves |
 | Expand the card | Chevron, or `Alt+Z` |
-| Messages, Tool calls, Files, Diff, Terminal, Preview, Context | `Ctrl+1` to `Ctrl+7` |
+| Messages, Tool calls, Files, Diff, Terminal, Preview, Context (`Ctrl+2` opens Messages while it holds the tool calls) | `Ctrl+1` to `Ctrl+7` |
 | Next or previous tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
 | Send | `Enter` |
 | Queue a message until the agent is idle | `Ctrl+Enter` |

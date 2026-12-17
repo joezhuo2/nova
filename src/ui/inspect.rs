@@ -3,7 +3,7 @@ use super::markdown;
 use super::anim::{bezier, EASE, FAST};
 use super::{ADDED, AMBER, BUBBLE, DIM, FOLDER, Font, HOVER, KEY, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
 use crate::agents::diff::Hunk;
-use crate::agents::{Agent, Permission, Status};
+use crate::agents::{Agent, Permission, Status, Step};
 use glam::Vec2;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -25,6 +25,7 @@ pub fn tabs(a: &Agent, context: bool) -> Vec<&'static str> {
 const FOLDER_GLYPH: &str = "\u{E8B7}";
 const COMMENT: &str = "\u{E90A}";
 const CHEVRON: &str = "\u{E76C}";
+const RUN_SHOWN: usize = 3;
 const EMPTY: [&str; 3] = ["No messages yet", "No tool calls yet", "No files changed"];
 const ADD_BG: [f32; 4] = [0.35, 0.55, 1.0, 0.05];
 const DEL_BG: [f32; 4] = [1.0, 0.55, 0.35, 0.05];
@@ -1043,13 +1044,116 @@ pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, selected
     picked
 }
 
+fn hash_of(what: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    what.hash(&mut h);
+    h.finish()
+}
+
+fn step_text(s: &Step) -> Cow<'_, str> {
+    if s.rule.is_empty() { s.arg.as_str().into() } else { format!("{} · allowed by the Nova rule {}", s.arg, s.rule).into() }
+}
+
+fn tool_run(ui: &mut Ui, steps: &[(usize, &Step)], id: u64, open: &mut HashSet<u64>, folds: &mut HashMap<u64, f32>, at: Rect, view: Option<Rect>, now: u64) -> f32 {
+    let (size, gap) = (ui.px(13.0), ui.px(6.0));
+    let line = (size * LINE).round();
+    let row = line + ui.px(4.0);
+    let tools = steps.iter().map(|s| ui.measure(&s.1.tool, size, Font::Text)).fold(0.0, f32::max).min(at.w * 0.3);
+    let x = at.x + ui.px(14.0);
+    let text_x = x + tools + ui.px(10.0);
+    let room = (at.x + at.w - text_x).max(1.0);
+    let older = steps.len().saturating_sub(RUN_SHOWN);
+    let keys: Vec<u64> = steps.iter().map(|(_, s)| hash_of((&s.id, s.at, &s.tool, &s.arg))).collect();
+    for k in keys.iter().copied().chain([id]) {
+        folds.entry(k).or_insert_with(|| ui.collapse(&format!("run:{k}"), open.contains(&k)));
+    }
+    let heights: Vec<f32> = steps
+        .iter()
+        .zip(&keys)
+        .map(|((_, s), k)| {
+            let grown = folds[k];
+            if grown == 0.0 {
+                return row;
+            }
+            let detail = if s.detail.is_empty() { 0.0 } else { gap + ui.markdown_height(&s.detail, size, room) };
+            row + (ui.wrapped_height(&step_text(s), size, room) - line + detail).max(0.0) * grown
+        })
+        .collect();
+    let head = if older > 0 { row } else { 0.0 };
+    let hidden = heights[..older].iter().sum::<f32>() * folds[&id];
+    let total = head + hidden + heights[older..].iter().sum::<f32>();
+    let Some(view) = view else { return total };
+    if older > 0 {
+        let shown = open.contains(&id);
+        let label = format!("{older} earlier tool call{}", if older == 1 { "" } else { "s" });
+        let lw = ui.measure(&label, size, Font::Text);
+        let button = ui.reach(Rect::new(x, at.y, lw + ui.px(20.0), line)).intersect(&view);
+        let tone = if ui.hovered(button) { TEXT } else { DIM };
+        ui.text(&label, Vec2::new(x, at.y), size, tone, Font::Text, Some(view));
+        let chevron = Rect::new(x + lw + gap, at.y, ui.px(14.0), line);
+        if chevron.within(&view) {
+            ui.morph(&format!("run-mark:{id}"), (CHEVRON_DOWN, tone), (CHEVRON_UP, tone), shown, chevron, ui.px(10.0));
+        }
+        if button.h > 0.0 {
+            ui.describe(format!("run:{}", steps[0].0), accesskit::Role::Button, format!("{} {label}", if shown { "Hide" } else { "Show" }), button);
+            if ui.clicked(button) && !open.remove(&id) {
+                open.insert(id);
+            }
+        }
+    }
+    let above = Rect::new(view.x, at.y + head, view.w, hidden).intersect(&view);
+    let mut y = at.y + head;
+    for (n, ((&(i, s), key), h)) in steps.iter().zip(&keys).zip(&heights).enumerate() {
+        if n == older {
+            y = at.y + head + hidden;
+        }
+        let clip = if n < older { above } else { view };
+        let mine = Rect::new(view.x, y, view.w, h - ui.px(2.0)).intersect(&clip);
+        let top = y;
+        y += h;
+        if mine.h < 0.5 {
+            continue;
+        }
+        let (text, wide) = (step_text(s), open.contains(key));
+        let fitted = ui.fit(&text.lines().map(str::trim).collect::<Vec<_>>().join(" "), size, Font::Text, room);
+        let can = fitted != *text || !s.detail.is_empty();
+        let hit = if wide { Rect { w: text_x - view.x, h: mine.h.min(row), ..mine } } else { mine };
+        if can && ui.hovered(hit) {
+            let left = x - ui.px(5.0);
+            ui.fill(Rect { x: left, w: hit.x + hit.w - left, ..hit }, ui.px(6.0), HOVER);
+        }
+        ui.text(&s.tool, Vec2::new(x, top), size, YOU, Font::Text, Some(Rect::new(x, top, tools, line).intersect(&clip)));
+        if folds[key] > 0.0 {
+            let end = ui.selectable(&text, Vec2::new(text_x, top), size, DIM, Font::Text, room, Some(mine)).y;
+            if !s.detail.is_empty() {
+                ui.markdown(&s.detail, Vec2::new(text_x, top + end + gap), size, TEXT, room, mine);
+            }
+        } else {
+            ui.text(&fitted, Vec2::new(text_x, top), size, DIM, Font::Text, Some(mine));
+        }
+        let when = (s.at > 0).then(|| format!("{} ago", ago(now.saturating_sub(s.at))));
+        let act = can.then(|| if wide { "click to show less" } else { "click to show all of it" }.to_string());
+        let tip = when.into_iter().chain(act).collect::<Vec<_>>().join(", ");
+        if !tip.is_empty() {
+            ui.hint(hit, &tip);
+        }
+        ui.describe(format!("step:{i}"), if can { accesskit::Role::Button } else { accesskit::Role::ListItem }, format!("{} {text}", s.tool), hit);
+        if can && ui.clicked(hit) && !open.remove(key) {
+            open.insert(*key);
+        }
+    }
+    ui.fill(Rect::new(at.x + ui.px(4.0), at.y, ui.px(1.0), total - ui.px(4.0)).intersect(&view), 0.0, RULE);
+    total
+}
+
 /// Draws a history tab; returns a user message picked to rewind to (or, when the flag is set, to edit) with its button, or on the Files tab a file clicked to open with its row.
-pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32, mark: Option<(usize, usize, bool)>) -> Option<(String, Rect, bool)> {
+pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32, mark: Option<(usize, usize, bool)>) -> Option<(String, Rect, bool)> {
     let size = ui.px(13.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
     ui.fill(card, ui.px(8.0), BUBBLE);
     let view = Rect::new(card.x + pad.x, card.y + pad.y, card.w - pad.x * 2.0, (card.h - pad.y * 2.0).max(0.0));
     let gap = ui.px(if tab == 0 { 10.0 } else { 4.0 });
+    let ui_pad = ui.px(34.0);
     let shown = |path: &str| Path::new(path).strip_prefix(&a.folder).map_or(path.to_string(), |p| p.display().to_string());
     let key = |text: &str| {
         let mut h = DefaultHasher::new();
@@ -1065,15 +1169,26 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
     let sent: Vec<_> = a.messages.iter().map(|m| if tab == 0 && m.user { ui.attached(&m.text) } else { None }).collect();
     let rows: Vec<(Cow<str>, [u8; 4])> = match tab {
         0 => a.messages.iter().zip(&sent).map(|(m, s)| if let Some(s) = s { (Cow::from(s.0.as_str()), YOU) } else if m.thinking { (thought(m), DIM) } else { (Cow::from(m.text.as_str()), if m.user { YOU } else if m.marker { DIM } else { TEXT }) }).collect(),
-        1 => a.steps.iter().map(|s| (if s.rule.is_empty() { s.arg.as_str().into() } else { format!("{} · allowed by the Nova rule {}", s.arg, s.rule).into() }, DIM)).collect(),
+        1 => a.steps.iter().map(|s| (step_text(s), DIM)).collect(),
         _ => a.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
     let cards = if tab == 0 || tab == 2 { ui.cards(a) } else { Vec::new() };
     let card_h = super::artifacts::height(ui);
     let attach: Vec<usize> = cards.iter().map(|c| a.messages.iter().rposition(|m| m.at <= c.at).unwrap_or(0)).collect();
-    let extra = |i: usize| if tab == 0 { attach.iter().filter(|&&j| j == i).count() as f32 * (card_h + gap) } else { 0.0 };
+    let mut runs: Vec<Vec<(usize, &Step)>> = vec![Vec::new(); if tab == 0 && tools_in { a.messages.len() + 1 } else { 0 }];
+    for (k, s) in a.steps.iter().enumerate().filter(|(_, s)| s.after > a.past.len() || a.past.is_empty()) {
+        if let Some(run) = s.after.checked_sub(a.past.len()).and_then(|i| runs.get_mut(i)) {
+            run.push((k, s));
+        }
+    }
+    let run_id = |i: usize| hash_of(("run", &a.id, a.past.len() + i));
+    let run_at = |x: f32, y: f32| Rect::new(x, y, view.w - ui_pad, 0.0);
+    let mut run_folds = HashMap::new();
+    let run_h: Vec<f32> = runs.iter().enumerate().map(|(i, r)| if r.is_empty() { 0.0 } else { tool_run(ui, r, run_id(i), open, &mut run_folds, run_at(view.x, 0.0), None, now) + gap }).collect();
+    let before = run_h.first().copied().unwrap_or(0.0);
+    let extra = |i: usize| run_h.get(i + 1).copied().unwrap_or(0.0) + if tab == 0 { attach.iter().filter(|&&j| j == i).count() as f32 * (card_h + gap) } else { 0.0 };
     let made = if tab == 2 { cards.len() as f32 * (card_h + gap) } else { 0.0 };
-    if rows.is_empty() && made == 0.0 {
+    if rows.is_empty() && made + before == 0.0 {
         scroll.content = (size * LINE).round();
         ui.text(EMPTY[tab.min(2)],Vec2::new(view.x + shift, view.y), size, DIM, Font::Text, Some(view));
         return None;
@@ -1115,12 +1230,12 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
         })
         .collect();
     let mut rewind = None;
-    let total = (heights.iter().sum::<f32>() - gap + made).max(0.0);
+    let total = (heights.iter().sum::<f32>() - gap + made + before).max(0.0);
     if mark.is_some_and(|m| m.2) {
         ui.find_seek = ui.time;
     }
     // for a moment after a jump the match is followed until it is in view, so it is never pinned against a scroll by hand
-    let seek = mark.filter(|_| ui.time - ui.find_seek < 0.6).map(|m| (m.0, heights[..m.0.min(heights.len())].iter().sum::<f32>()));
+    let seek = mark.filter(|_| ui.time - ui.find_seek < 0.6).map(|m| (m.0, before + heights[..m.0.min(heights.len())].iter().sum::<f32>()));
     let (mut row_y, line) = (None, (size * LINE).round());
     ui.find_at = None;
     let mut y = ui.scroll(scroll, view, total);
@@ -1132,6 +1247,10 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
             y += card_h + gap;
         }
     }
+    if before > 0.0 && y + before > view.y {
+        tool_run(ui, &runs[0], run_id(0), open, &mut run_folds, run_at(x, y), Some(view), now);
+    }
+    y += before;
     for (i, ((text, color), h_all)) in rows.iter().zip(heights).enumerate() {
         let (wrap, h) = (wrap_at(i), h_all - extra(i));
         if y + h > view.y && y < view.y + view.h {
@@ -1285,6 +1404,11 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, now: u64, scroll: &mut Scroll
         }
         if tab == 0 && y + h_all > view.y && y < view.y + view.h {
             let mut top = y + h;
+            if let Some(run) = runs.get(i + 1).filter(|r| !r.is_empty()) {
+                ui.find_now = None;
+                tool_run(ui, run, run_id(i + 1), open, &mut run_folds, run_at(x, top), Some(view), now);
+                top += run_h[i + 1];
+            }
             for (k, c) in cards.iter().enumerate().filter(|(k, _)| attach[*k] == i) {
                 super::artifacts::card(ui, c, Rect::new(x, top, card_w, card_h), view, &format!("made:{k}"));
                 top += card_h + gap;
@@ -1558,7 +1682,7 @@ mod tests {
         let mut scroll = Scroll::default();
         for _ in 0..200 {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
-            history(&mut ui, a, 0, NOW, &mut scroll, &mut HashSet::new(), &mut None, view, 0.0, None);
+            history(&mut ui, a, 0, false, NOW, &mut scroll, &mut HashSet::new(), &mut None, view, 0.0, None);
             let done = ui.textured.len() == 2;
             ui.end();
             if done {
@@ -1574,7 +1698,7 @@ mod tests {
         let spot = ui.access.iter().find(|n| n.key.starts_with("attached:")).unwrap().rect;
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(spot.x + 5.0, spot.y + 5.0)), true);
-        history(&mut ui, a, 0, NOW, &mut scroll, &mut HashSet::new(), &mut None, view, 0.0, None);
+        history(&mut ui, a, 0, false, NOW, &mut scroll, &mut HashSet::new(), &mut None, view, 0.0, None);
         assert_eq!(ui.link.as_deref(), shot.to_str());
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1662,9 +1786,42 @@ mod tests {
         store.apply_line("a", &line);
         let a = store.get("a").unwrap();
         let mut ui = ui_at(Vec2::new(20.0, 10.0), false);
-        history(&mut ui, a, 1, a.steps[0].at + 90, &mut Scroll::default(), &mut HashSet::new(), &mut None, Rect::new(0.0, 0.0, 400.0, 200.0), 0.0, None);
+        history(&mut ui, a, 1, false, a.steps[0].at + 90, &mut Scroll::default(), &mut HashSet::new(), &mut None, Rect::new(0.0, 0.0, 400.0, 200.0), 0.0, None);
         assert!(a.steps[0].at > 0, "the transcript's time");
         assert_eq!(ui.hint.take().map(|h| h.1).as_deref(), Some("1m ago"));
+    }
+
+    #[test]
+    fn tool_calls_sit_under_the_message_they_followed_and_older_ones_fold() {
+        let step = |n: usize| AgentEvent::Step(Step { tool: "Bash".into(), arg: format!("run {n}"), id: format!("t{n}"), at: NOW - 90, ..Default::default() });
+        let said = |user, text: &str| AgentEvent::Text(Message { user, text: text.into(), ..Default::default() });
+        let mut events = vec![step(0), said(true, "go")];
+        events.extend((1..6).map(step));
+        events.extend([said(false, "done"), AgentEvent::Step(Step { tool: "Read".into(), arg: "a very long path ".repeat(20), id: "long".into(), ..Default::default() })]);
+        let store = agent(events);
+        let a = store.get("a").unwrap();
+        let view = Rect::new(0.0, 0.0, 500.0, 700.0);
+        let (mut ui, mut open) = (ui_at(Vec2::ZERO, false), HashSet::new());
+        let mut draw = |click: Option<&str>, merged: bool| {
+            let at = click.map(|key| ui.access.iter().find(|n| n.key == key).map(|n| Vec2::new(n.rect.x + 4.0, n.rect.y + 4.0)).unwrap_or_else(|| panic!("{key} is not on screen")));
+            let mut scroll = Scroll::default();
+            for press in std::iter::once(at).chain((0..40).map(|_| None)) {
+                ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+                (ui.input.cursor, ui.input.pressed) = (press, press.is_some());
+                history(&mut ui, a, 0, merged, NOW, &mut scroll, &mut open, &mut None, view, 0.0, None);
+            }
+            let mut rows: Vec<(f32, String)> = ui.access.iter().filter(|n| ["row:", "step:", "run:"].iter().any(|k| n.key.starts_with(k))).map(|n| (n.rect.y, n.label.chars().take(12).collect())).collect();
+            rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            (rows.into_iter().map(|r| r.1).collect::<Vec<_>>(), scroll.content)
+        };
+        assert_eq!(draw(None, false).0, ["You: go", "done"], "off, the calls keep their own tab");
+        let (rows, shut) = draw(None, true);
+        assert_eq!(rows, ["Bash run 0", "You: go", "Show 2 earli", "Bash run 3", "Bash run 4", "Bash run 5", "done", "Read a very "]);
+        let (rows, tall) = draw(Some("run:1"), true);
+        assert_eq!(rows[2..6], ["Hide 2 earli", "Bash run 1", "Bash run 2", "Bash run 3"]);
+        assert!(tall > shut);
+        assert!(draw(Some("step:6"), true).1 > tall, "a cut call opens to all of its text");
+        assert_eq!(draw(Some("step:6"), true).1, tall, "and closes again");
     }
 
     #[test]
@@ -1725,7 +1882,7 @@ mod tests {
         let mut open = HashSet::new();
         for (tab, drawn) in [(0, 4), (1, 1), (2, 3)] {
             let (before, quads) = (ui.texts.len(), ui.quads.len());
-            history(&mut ui, store.get("a").unwrap(), tab, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
+            history(&mut ui, store.get("a").unwrap(), tab, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
             assert_eq!(ui.texts.len() - before, drawn, "tab {tab}");
             assert_eq!(ui.quads.len() - quads, 1, "one inner card for the whole section");
         }
@@ -1737,13 +1894,13 @@ mod tests {
         let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 400.0, 200.0));
         let mut open = HashSet::new();
         let mut ui = ui_at(Vec2::new(300.0, 18.0), true);
-        history(&mut ui, a, 0, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
+        history(&mut ui, a, 0, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
         assert!(open.is_empty(), "a click past the label leaves it closed");
         let button = ui.access.iter().find(|n| n.key == "thinking:0").map(|n| n.rect).expect("the label is a button");
         assert!(button.w < 120.0, "the button hugs the label, so its tip sits above the text");
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(button.x + 4.0, button.y + 4.0)), true);
-        history(&mut ui, a, 0, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
+        history(&mut ui, a, 0, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
         assert_eq!(open.len(), 1);
     }
 
@@ -1752,7 +1909,7 @@ mod tests {
         let mut store = agent(vec![AgentEvent::Text(Message { user: true, text: "hi".into(), thinking: false, id: None, ..Default::default() })]);
         store.agents[0].status = Status::Working;
         let mut ui = ui_at(Vec2::ZERO, false);
-        history(&mut ui, store.get("a").unwrap(), 0, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, Rect::new(0.0, 0.0, 400.0, 200.0), 0.0, None);
+        history(&mut ui, store.get("a").unwrap(), 0, false, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, Rect::new(0.0, 0.0, 400.0, 200.0), 0.0, None);
         let text_x = ui.texts.iter().map(|t| t.pos.x).fold(f32::MAX, f32::min);
         let orb_right = ui.quads[1..].iter().map(|q| q.rect[0] + q.rect[2]).fold(0.0, f32::max);
         assert!(ui.quads.len() > 1 && orb_right <= text_x, "orb ends at {orb_right}, text starts at {text_x}");
@@ -1763,7 +1920,7 @@ mod tests {
         let store = agent(vec![AgentEvent::Text(Message { user: true, text: "hi".into(), thinking: false, id: Some("u1".into()), ..Default::default() })]);
         let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 400.0, 200.0));
         let mut ui = ui_at(Vec2::new(40.0, 18.0), false);
-        let draw = |ui: &mut Ui| history(ui, a, 0, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0, None);
+        let draw = |ui: &mut Ui| history(ui, a, 0, false, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0, None);
         for _ in 0..30 {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
             draw(&mut ui);
@@ -1780,7 +1937,7 @@ mod tests {
         let view = Rect::new(0.0, 0.0, 400.0, 200.0);
         let hint = |store: &Store, cursor| {
             let mut ui = ui_at(cursor, false);
-            history(&mut ui, store.get("a").unwrap(), 0, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0, None);
+            history(&mut ui, store.get("a").unwrap(), 0, false, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0, None);
             ui.hint.take().map(|h| h.1)
         };
         assert_eq!(hint(&store, Vec2::new(40.0, 18.0)).as_deref(), Some("3m ago"));

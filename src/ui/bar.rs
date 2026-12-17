@@ -143,7 +143,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 19] = [
+const TOGGLES: [(&str, TrayEvent); 20] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -162,11 +162,12 @@ const TOGGLES: [(&str, TrayEvent); 19] = [
     ("Install updates automatically", TrayEvent::InstallUpdates),
     ("Launch at login", TrayEvent::Login),
     ("Vim keys in the message box", TrayEvent::VimKeys),
+    ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
     ("Keep the PC awake while agents work", TrayEvent::KeepAwake),
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 16] = [
+const TOGGLES: [(&str, TrayEvent); 17] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -182,6 +183,7 @@ const TOGGLES: [(&str, TrayEvent); 16] = [
     ("Provider letters on the bar", TrayEvent::UsageLetters),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Vim keys in the message box", TrayEvent::VimKeys),
+    ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
 ];
 const LAUNCH: [(&str, &str); 16] = [
@@ -5689,7 +5691,12 @@ impl Shell {
         let motion = ui.motion_dt();
         ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 33.0 } else { 14.0 }, motion);
         p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / SLOW).clamp(0.0, 1.0);
-        p.tab_pos = p.tab_glide.toward(p.tab as f32, motion);
+        let merged = agent.is_some() && self.config.tools_in_messages;
+        if merged && p.tab == 1 {
+            p.tab = 0;
+        }
+        let place = |tab: usize| tab - (merged && tab > 1) as usize;
+        p.tab_pos = p.tab_glide.toward(place(p.tab) as f32, motion);
         let tasks = p.tasks && v.store.agents.iter().any(|a| !a.tasks.is_empty());
         let task = agent.and_then(|a| v.store.orchestrated(&a.id)).filter(|_| self.config.shared_memory).cloned();
         let on_task = task.is_some() && p.tab == inspect::CONTEXT_TAB;
@@ -5841,11 +5848,12 @@ impl Shell {
             let keyed = inspect::TABS.len() + task.is_some() as usize;
             for (i, hotkey) in TAB_KEYS.iter().take(keyed).enumerate() {
                 if focused && shortcut(ui, self.config.key(hotkey)) {
-                    (p.expanded, p.tab, p.scroll) = (true, i, Scroll::default());
+                    (p.expanded, p.tab, p.scroll) = (true, if merged && i == 1 { 0 } else { i }, Scroll::default());
                 }
             }
+            let order: Vec<usize> = (0..names.len()).filter(|i| !(merged && *i == 1)).collect();
             if let Some(step) = focused.then(|| self.tab_step(ui)).flatten() {
-                (p.expanded, p.tab, p.scroll) = (true, cycle(p.tab, step, names.len()), Scroll::default());
+                (p.expanded, p.tab, p.scroll) = (true, order[cycle(place(p.tab), step, order.len())], Scroll::default());
             }
             if let Some(f) = p.file.as_mut().filter(|_| (p.tab != 2 && !on_task) || !p.expanded) {
                 f.focus = false;
@@ -5862,10 +5870,10 @@ impl Shell {
             let mut y = row.y + head;
             if history > 1.0 {
                 let area = Rect::new(x, y, inner_w, history);
-                let mut spans = vec![Rect::default(); names.len()];
+                let mut spans = vec![Rect::default(); order.len()];
                 let mut tx = x;
-                let widths: Vec<f32> = names.iter().map(|name| ui.measure(name, small, Font::Text)).collect();
-                let (count, words) = (names.len() as f32, widths.iter().sum::<f32>());
+                let widths: Vec<f32> = order.iter().map(|&i| ui.measure(names[i], small, Font::Text)).collect();
+                let (count, words) = (order.len() as f32, widths.iter().sum::<f32>());
                 let room = inner_w - ui.px(2.0) * (count - 1.0);
                 let pad = ((room - words) / count).clamp(ui.px(8.0), ui.px(20.0));
                 let fit = (room / (words + pad * count)).min(1.0);
@@ -5876,10 +5884,11 @@ impl Shell {
                 let track = Rect::new(x, y, tx - x - ui.px(2.0), tabs - ui.px(6.0));
                 ui.fill(track.intersect(&area), ui.px(8.0), HOVER);
                 ui.fill(stretched(&spans, p.tab_pos).intersect(&area), ui.px(7.0), FROST);
-                for (i, (span, name)) in spans.into_iter().zip(names).enumerate() {
+                for (at, (span, &i)) in spans.into_iter().zip(&order).enumerate() {
+                    let name = names[i];
                     let r = span.intersect(&area);
                     let hit = Rect { h: span.h.max(ui.px(28.0)), ..span }.intersect(&area);
-                    let near = covered(p.tab_pos, i);
+                    let near = covered(p.tab_pos, at);
                     if ui.clicked(hit) && i != p.tab {
                         (p.tab, p.scroll) = (i, Scroll::default());
                     }
@@ -5912,7 +5921,7 @@ impl Shell {
                     }
                 }
                 let view = Rect::new(x, y + tabs, inner_w, (history - tabs - ui.px(6.0)).max(0.0));
-                p.tab_glide.toward(p.tab as f32, 0.0);
+                p.tab_glide.toward(place(p.tab) as f32, 0.0);
                 let slide = p.tab_glide.left();
                 ui.alpha = p.open_t * (1.0 - slide.abs().min(1.0));
                 if p.tab == 3 {
@@ -6057,7 +6066,7 @@ impl Shell {
                         }
                         view = Rect { y: view.y + bar.h + ui.px(6.0), h: (view.h - bar.h - ui.px(6.0)).max(0.0), ..view };
                     }
-                    let picked = inspect::history(ui, a, p.tab, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
+                    let picked = inspect::history(ui, a, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
                     ui.find.clear();
                     ui.folder = None;
                     if let Some((path, line, _)) = ui.link.as_deref().filter(|_| cfg!(windows)).and_then(|l| l.strip_prefix(super::markdown::LOCAL)).and_then(super::markdown::file_ref) {
@@ -6851,6 +6860,7 @@ impl Shell {
             TrayEvent::AutoUpdate => c.auto_update,
             TrayEvent::InstallUpdates => c.install_updates,
             TrayEvent::VimKeys => c.vim,
+            TrayEvent::ToolsInMessages => c.tools_in_messages,
             TrayEvent::KeepAwake => c.keep_awake,
             TrayEvent::QuietFullscreen => c.quiet_fullscreen,
             _ => crate::platform::launches_at_login(),
@@ -8795,7 +8805,7 @@ mod tests {
     #[test]
     fn a_new_tab_starts_its_slide_in_the_frame_it_is_picked() {
         let mut ui = Ui::new();
-        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut shell = Shell::new(&mut ui, Config { tools_in_messages: false, ..Config::default() });
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "auto".into() });
         shell.open_aimed(&mut ui, "a".into());
@@ -9330,7 +9340,7 @@ mod tests {
     #[test]
     fn ctrl_number_opens_a_history_tab() {
         let mut ui = Ui::new();
-        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut shell = Shell::new(&mut ui, Config { tools_in_messages: false, ..Config::default() });
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
         shell.open_aimed(&mut ui, "a".into());
@@ -9348,7 +9358,7 @@ mod tests {
     #[test]
     fn a_narrow_chat_card_keeps_every_tab_inside_it() {
         let mut ui = Ui::new();
-        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut shell = Shell::new(&mut ui, Config { tools_in_messages: false, ..Config::default() });
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
         shell.open_aimed(&mut ui, "a".into());
@@ -9547,6 +9557,34 @@ mod tests {
         let keys = vec![Key::Named(NamedKey::ArrowDown), Key::Named(NamedKey::Enter)];
         assert!(frame(&mut ui, &mut shell, keys).is_none(), "Enter picks from the menu and does not send the prompt");
         assert_eq!(shell.config.model, "claude-sonnet-5-5");
+    }
+
+    #[test]
+    fn tool_calls_have_a_tab_only_when_they_are_not_in_messages() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        shell.panels.last_mut().unwrap().expanded = true;
+        let press = |ui: &mut Ui, shell: &mut Shell, key: Option<&str>| {
+            let keys = key.map(|k| Key::Shortcut(shell.config.key(k).into())).into_iter().collect::<Vec<_>>();
+            for keys in [keys].into_iter().chain((0..30).map(|_| Vec::new())) {
+                ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+                ui.input.keys = keys;
+                let view = View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None };
+                shell.build(ui, view);
+                ui.end();
+            }
+            (shell.top().tab, ui.access.iter().any(|a| a.key == "tab:1"))
+        };
+        assert_eq!(press(&mut ui, &mut shell, None), (0, false));
+        assert_eq!(press(&mut ui, &mut shell, Some("next_tab")), (2, false), "the next tab skips the hidden one");
+        assert_eq!(press(&mut ui, &mut shell, Some("tools")), (0, false), "its key goes to Messages");
+        shell.config.tools_in_messages = false;
+        assert_eq!(press(&mut ui, &mut shell, Some("tools")), (1, true));
+        shell.config.tools_in_messages = true;
+        assert_eq!(press(&mut ui, &mut shell, None), (0, false));
     }
 
     #[test]
