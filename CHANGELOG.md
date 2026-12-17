@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.14] - 2026-12-17
+
+- Chats, Settings, the session list and the other cards are the same glass as the bottom bar: strands bend at the edge and melt into a near-black middle, and the outline is faint. The light that runs round a working chat stays (#254).
+- Allow once, Always allow and Deny are plain icon buttons. Hover one to see its name.
+- Less colour: line counts, the bell, the `☰` button and its count, the permission and error icons, and the rule that Always allow would add are now plain.
+- Fixed: the bottom bar jumped when you pinned or unpinned a button, and a pinned row's pin had no point (#261).
+- Fixed: the hint in the session list's search field was cut off mid-letter; it now ends in an ellipsis.
+
 ## [0.4.13] - 2026-12-17
 
 - Settings and Release notes are wider, with a search field across the top and a list down the left: the sections of Settings, each with an icon, and every version in Release notes. The release notes search keeps the versions that contain your text and highlights it (#259).
