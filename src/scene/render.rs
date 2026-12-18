@@ -385,7 +385,7 @@ impl Renderer {
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 {
+        if width == 0 || height == 0 || (width, height) == (self.config.width, self.config.height) {
             return;
         }
         self.config.width = width;
@@ -504,6 +504,7 @@ impl Renderer {
         let out = frame.texture.create_view(&Default::default());
         let mut enc = self.device.create_command_encoder(&Default::default());
         let t = &self.targets;
+        let covered = || wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() });
         {
             let space = wgpu::Color { r: 0.0012, g: 0.0014, b: 0.0022, a: 1.0 };
             let mut p = pass(&mut enc, &t.hdr, wgpu::LoadOp::Clear(space));
@@ -522,7 +523,7 @@ impl Renderer {
             }
         }
         for (m, bg) in t.down.iter().enumerate() {
-            let mut p = pass(&mut enc, &t.mips[m], wgpu::LoadOp::Clear(wgpu::Color::BLACK));
+            let mut p = pass(&mut enc, &t.mips[m], if show { covered() } else { wgpu::LoadOp::Clear(wgpu::Color::BLACK) });
             if show {
                 p.set_pipeline(if m == 0 { &self.down_first } else { &self.down });
                 p.set_bind_group(0, bg, &[]);
@@ -536,7 +537,7 @@ impl Renderer {
             p.draw(0..3, 0..1);
         }
         {
-            let mut p = pass(&mut enc, &out, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
+            let mut p = pass(&mut enc, &out, covered());
             p.set_pipeline(&self.composite);
             p.set_bind_group(0, &t.composite, &[]);
             p.draw(0..3, 0..1);

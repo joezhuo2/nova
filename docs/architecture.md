@@ -66,7 +66,7 @@ These flags exist in the installed CLI (2.1.337). Stdin stays open so further me
 - **Strand simulation (CPU).** Each strand is about 48 points. Rest shape: a curve from the nucleus along its cluster direction with slow noise drift. Each frame a critically damped spring pulls points to the rest shape. Points near the cursor ray are pushed sideways with a smooth falloff. Dozens of strands cost almost nothing.
 - **Strand drawing.** Points go to a vertex buffer; the vertex shader expands them into camera-facing ribbons, several filaments per strand with small offsets. Additive blend into an HDR target. Pulse position and fade are per-strand uniforms.
 - **Stars.** Instanced points; the vertex shader applies the lens offset from the cursor position.
-- **Post.** Bloom from a half-resolution mip chain. The same blurred chain feeds the glass panels, so glass costs no extra blur pass. The bottom bar is a lens instead: it samples the sharp HDR scene 16 times a pixel.
+- **Post.** Bloom from a half-resolution mip chain. The same blurred chain feeds the glass panels, so glass costs no extra blur pass. The bottom bar is a lens instead: it samples the sharp HDR scene 16 times a pixel. Passes that cover every pixel of their target do not clear it first.
 - **Camera.** Orbit with yaw, pitch and distance targets; shown values ease toward targets using frame time. Selecting a strand eases the camera toward it.
 - **Picking.** Cursor distance to each strand's undisturbed curve in screen space; nearest within a threshold wins. Using the undisturbed curve means the push effect never moves a strand out from under the cursor.
 - **Labels.** Tip positions are projected to screen and drawn as UI text, sorted by depth.
