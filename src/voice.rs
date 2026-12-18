@@ -24,6 +24,8 @@ const LEAD: usize = 15;
 const PAUSE: usize = 40;
 const SPOKEN: usize = 8;
 const LONGEST: usize = RATE * 25;
+#[cfg(windows)]
+const SLACK: usize = 256;
 
 pub enum Heard {
     #[cfg_attr(unix, allow(dead_code))]
@@ -202,6 +204,7 @@ fn transcribe(state: &mut whisper_rs::WhisperState, audio: &[f32], hint: &str) -
     }
     let mut padded = audio.to_vec();
     padded.resize(audio.len().max(RATE * 11 / 10), 0.0);
+    p.set_audio_ctx((padded.len() / FRAME + SLACK).min(1500) as i32);
     if state.full(p, &padded).is_err() {
         return String::new();
     }

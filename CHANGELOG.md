@@ -5,6 +5,7 @@
 - Computer use on Windows: turn on Settings > New agents > **Computer use** and new chats on any provider can see your main screen and click, drag, scroll, type and press keys in your apps. It is off by default, and each kind of action asks first unless the chat's permission mode skips asking (#257).
 - Press Esc twice in any app to stop every chat that is using your computer. Switching Computer use off stops them too, and Nova's own window is off limits to them.
 - Permission rules have a Computer category: `Computer(click)` covers one kind of action and `Computer(app:chrome)` one app, so you can deny the apps an agent must never touch.
+- Dictation and voice chat turn what you say into text about four times sooner: a short phrase now takes about a quarter of a second instead of about a second.
 
 ## [0.4.17] - 2026-12-17
 
