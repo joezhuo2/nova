@@ -64,27 +64,36 @@ nova --agents --prompt "list the files here" --cwd . --model sonnet --mode plan
 ## Performance
 
 Nova is built to stay out of the way while agents run. The
-targets are under 1% CPU, 15% GPU and 150 MB with up to 50 strands, and under
+targets are under 1% CPU, 10% GPU and 100 MB with up to 50 strands, and under
 2% CPU, 25% GPU and 200 MB with more than 1,000. These numbers were measured
-for v0.4.16 on a laptop with a Radeon 890M integrated GPU and 24 threads, in
-a 2560x1600 window with agents working:
+on a laptop with a Radeon 890M integrated GPU and 24 threads, in a 2560x1600
+window with agents working. The first two rows are from v0.5.1, the rest from
+v0.4.16:
 
 | State | Frame rate | GPU | CPU | Memory |
 |---|---|---|---|---|
-| 8 to 40 strands | 60 fps | 8 to 12% | 0.5% | 133 to 144 MB |
-| 1,000 test strands | 60 fps | 13 to 22% | 0.7% | 133 to 135 MB |
+| 8 to 40 strands | 60 fps | 8 to 9% | 0.4 to 0.6% | 10 MB |
+| 1,000 test strands | 60 fps | 18 to 19% | 1.4% | 15 MB |
 | 1,150 strands of real sessions | 60 fps | 10 to 15% | 1.6% | 163 MB |
 | 3,230 strands of real sessions | 30 fps | 8 to 10% | 1.7 to 2.0% | 183 to 191 MB |
 | You move the mouse, 40 strands | Display rate (120 fps here) | 17 to 18% | 1.0% | |
 | You move the mouse, 1,000 test strands | Display rate (120 fps here) | 44% | 3.2% | |
 | Minimised or in the tray | Nothing drawn | | | |
 
-CPU is the share of all cores, and memory is the private working set.
+CPU is the share of all cores, and memory is the private working set, the
+number Task Manager shows. Memory Nova has reserved is higher and did not
+change: about 145 MB in this window, nearly all of it the graphics driver and
+the render targets, which the processor never reads after start-up.
 
 - **Frame pacing**: Nova draws only as often as the scene needs. Before this,
   the same scene ran at about 460 fps and used 83% of the GPU.
 - **Memory**: the renderer asks the GPU allocator for small memory blocks that
-  do not grow, a small descriptor heap and two swap-chain buffers.
+  do not grow, a small descriptor heap and two swap-chain buffers. On Windows
+  Nova hands the pages it no longer reads back to the system 8 seconds after
+  it starts or is resized, 30 seconds after it loses focus, and when it hides
+  to the tray. Pages it still uses come straight back.
+- **Clears**: a pass that draws over every pixel of its target does not clear
+  the target first. The picture is the same, pixel for pixel.
 - **Measure it yourself**: `nova --stats --strands 8` prints frames per second
   and CPU time per frame each second.
 

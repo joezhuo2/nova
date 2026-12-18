@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.1] - 2026-12-18
+
+- Nova uses less of your graphics chip: with up to 50 strands and agents working it fell from about 12% to 9% of an integrated GPU, and with 1,000 strands from 22% to 19%. The picture is unchanged.
+- Task Manager shows about 10 MB of memory for Nova instead of about 135 MB. On Windows, Nova now hands memory it no longer reads back to the system shortly after it starts, is resized, loses focus or hides to the tray. The memory it has reserved is the same as before.
+- Nova starts with a lower memory peak: it no longer rebuilds its drawing surfaces when the window is shown at the size it already has.
+
 ## [0.5.0] - 2026-12-17
 
 - Computer use on Windows: turn on Settings > New agents > **Computer use** and new chats on any provider can see your main screen and click, drag, scroll, type and press keys in your apps. It is off by default, and each kind of action asks first unless the chat's permission mode skips asking (#257).
