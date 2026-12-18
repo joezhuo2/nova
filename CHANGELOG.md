@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0] - 2026-12-17
+
+- Computer use on Windows: turn on Settings > New agents > **Computer use** and new chats on any provider can see your main screen and click, drag, scroll, type and press keys in your apps. It is off by default, and each kind of action asks first unless the chat's permission mode skips asking (#257).
+- Press Esc twice in any app to stop every chat that is using your computer. Switching Computer use off stops them too, and Nova's own window is off limits to them.
+- Permission rules have a Computer category: `Computer(click)` covers one kind of action and `Computer(app:chrome)` one app, so you can deny the apps an agent must never touch.
+
 ## [0.4.17] - 2026-12-17
 
 - Claude can publish pages to claude.ai from a chat: turn on Settings > New agents > **Claude Artifacts**. Claude asks before it publishes, and pages start private to you. It is off by default because the tools add about 13K tokens to each chat (#266).
