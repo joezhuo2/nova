@@ -81,6 +81,8 @@ const HOVER_LINGER: f32 = 0.12;
 const PICK_RADIUS: f32 = 9.0;
 const POLL: Duration = Duration::from_secs(1);
 const HIDDEN_CHECK: Duration = Duration::from_secs(20);
+const TRIM_SETTLED: Duration = Duration::from_secs(8);
+const TRIM_UNFOCUSED: Duration = Duration::from_secs(30);
 const ROOTS_EVERY: Duration = Duration::from_secs(10);
 const MODELS_EVERY: Duration = Duration::from_secs(6 * 3600);
 const OPEN_WAIT: Duration = Duration::from_secs(30);
@@ -313,6 +315,7 @@ struct State {
     last_frame: Instant,
     due: Instant,
     last_input: Instant,
+    trim_at: Option<Instant>,
     input_seen: (u32, Instant),
     display_frame: Duration,
     hidden: bool,
@@ -1187,6 +1190,7 @@ impl State {
         self.shell.save_drafts(&self.ui);
         self.window.set_visible(false);
         self.hidden = true;
+        self.trim_at = Some(Instant::now());
     }
 
     fn track_window(&mut self) {
@@ -3388,6 +3392,7 @@ impl ApplicationHandler<UserEvent> for App {
             last_frame: now,
             due: now,
             last_input: now,
+            trim_at: Some(now + TRIM_SETTLED),
             input_seen: (0, now),
             display_frame: Duration::ZERO,
             hidden: false,
@@ -3495,11 +3500,16 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Resized(size) => {
                 s.hidden = size.width == 0 || size.height == 0 || !s.window.is_visible().unwrap_or(true);
                 s.renderer.resize(size.width, size.height);
+                s.trim_at = Some(Instant::now() + if s.hidden { Duration::ZERO } else { TRIM_SETTLED });
                 s.track_window();
             }
             WindowEvent::Moved(_) => s.track_window(),
             WindowEvent::Focused(focused) => {
                 s.focused = focused;
+                if !focused {
+                    let idle = Instant::now() + TRIM_UNFOCUSED;
+                    s.trim_at = Some(s.trim_at.map_or(idle, |t| t.min(idle)));
+                }
                 if focused {
                     if s.cli_at.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) {
                         s.refresh_cli();
@@ -3555,6 +3565,10 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(s) = &mut self.state else { return };
         s.idle_update();
+        if s.trim_at.is_some_and(|t| t <= Instant::now()) {
+            s.trim_at = None;
+            platform::trim_working_set();
+        }
         if s.hidden {
             // no frames are drawn while hidden, so wake for the next schedule
             s.run_schedules(true);

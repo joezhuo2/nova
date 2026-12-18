@@ -139,6 +139,13 @@ pub fn trim_heap() {
     }
 }
 
+pub fn trim_working_set() {
+    unsafe extern "system" {
+        fn SetProcessWorkingSetSize(process: *mut std::ffi::c_void, min: usize, max: usize) -> i32;
+    }
+    unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+}
+
 pub fn reduced_motion() -> bool {
     let mut animations: i32 = 1;
     unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut animations as *mut _ as _, 0) };

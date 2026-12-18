@@ -122,6 +122,8 @@ pub fn attach_console() {}
 
 pub fn trim_heap() {}
 
+pub fn trim_working_set() {}
+
 pub fn reduced_motion() -> bool {
     false
 }
