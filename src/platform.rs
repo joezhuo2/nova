@@ -22,6 +22,7 @@ pub enum TrayEvent {
     FrameRate,
     AlertSound,
     Handed,
+    Escaped,
     Update,
     AutoUpdate,
     #[cfg_attr(unix, allow(dead_code))]

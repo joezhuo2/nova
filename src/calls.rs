@@ -83,9 +83,9 @@ impl Server {
         self.tokens.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
-    pub fn args(&self, token: &str, calls: bool, context: Option<&Path>, role: Option<&str>) -> Vec<String> {
+    pub fn args(&self, token: &str, calls: bool, computer: bool, context: Option<&Path>, role: Option<&str>) -> Vec<String> {
         let exe = std::env::current_exe().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut env = json!({ENV: format!("{} {token}{}", self.port, if calls { "" } else { " preview" })});
+        let mut env = json!({ENV: format!("{} {token}{}{}", self.port, if calls { "" } else { " preview" }, if computer { " computer" } else { "" })});
         if let Some(dir) = context {
             env[crate::context::ENV] = dir.display().to_string().into();
         }
@@ -113,7 +113,7 @@ fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, (String, bool)>>, tx:
     let Ok(v) = serde_json::from_str::<Value>(&line) else { return };
     let caller = v["token"].as_str().and_then(|t| tokens.lock().unwrap_or_else(|e| e.into_inner()).get(t).cloned());
     let (tool, args) = (v["tool"].as_str().unwrap_or_default().to_string(), v["args"].clone());
-    let Some(caller) = caller.filter(|c| c.1 || tool.starts_with("preview_")).map(|c| c.0) else {
+    let Some(caller) = caller.filter(|c| c.1 || tool.starts_with("preview_") || tool.starts_with(crate::computer::PREFIX)).map(|c| c.0) else {
         _ = writeln!(&stream, "{}", json!({"error": "This chat can no longer call other chats"}));
         return;
     };
@@ -140,9 +140,12 @@ pub fn wait_of(args: &Value) -> u64 {
     args["wait_seconds"].as_u64().unwrap_or(WAIT).min(MOST_WAIT)
 }
 
-pub fn tools(calls: bool) -> Value {
+pub fn tools(calls: bool, computer: bool) -> Value {
     let text = |what: &str| json!({"type": "string", "description": what});
-    let preview = crate::preview::tools();
+    let mut preview = crate::preview::tools();
+    if let (Some(list), true) = (preview.as_array_mut(), computer) {
+        list.extend(crate::computer::tools().as_array().into_iter().flatten().cloned());
+    }
     if !calls {
         return preview;
     }
@@ -200,7 +203,7 @@ pub fn role(project: &str) -> String {
     )
 }
 
-pub fn answer(msg: &Value, calls: bool, context: Option<&Path>, project: Option<&str>, forward: impl FnOnce(&str, &Value) -> Result<String, String>) -> Option<Value> {
+pub fn answer(msg: &Value, calls: bool, computer: bool, context: Option<&Path>, project: Option<&str>, forward: impl FnOnce(&str, &Value) -> Result<String, String>) -> Option<Value> {
     let id = msg.get("id").filter(|_| msg["method"].is_string())?.clone();
     let result = match msg["method"].as_str().unwrap_or_default() {
         "initialize" => {
@@ -213,7 +216,7 @@ pub fn answer(msg: &Value, calls: bool, context: Option<&Path>, project: Option<
             v
         }
         "tools/list" => {
-            let mut all = tools(calls);
+            let mut all = tools(calls, computer);
             if let (Some(list), true) = (all.as_array_mut(), context.is_some()) {
                 list.extend(crate::context::tools().as_array().into_iter().flatten().cloned());
             }
@@ -225,8 +228,13 @@ pub fn answer(msg: &Value, calls: bool, context: Option<&Path>, project: Option<
                 Some(dir) => crate::context::call(dir, tool, &msg["params"]["arguments"], crate::context::now()),
                 None => forward(tool, &msg["params"]["arguments"]),
             };
-            let shot = said.as_ref().ok().filter(|_| tool == "preview_screenshot").and_then(|s| s.split_once('\n')).and_then(|(path, what)| Some((std::fs::read(path).ok()?, path, what)));
+            let screen = tool.starts_with(crate::computer::PREFIX);
+            let shot = said.as_ref().ok().filter(|_| screen || tool == "preview_screenshot").and_then(|s| s.split_once('\n')).and_then(|(path, what)| Some((std::fs::read(path).ok()?, path, what)));
             match shot {
+                Some((png, path, what)) if screen => {
+                    _ = std::fs::remove_file(path);
+                    json!({"content": [{"type": "image", "data": crate::agents::attach::base64(&png), "mimeType": "image/png"}, {"type": "text", "text": what}], "isError": false})
+                }
                 Some((png, path, what)) => json!({"content": [{"type": "image", "data": crate::agents::attach::base64(&png), "mimeType": "image/png"}, {"type": "text", "text": format!("{what}\nSaved as {path}")}], "isError": false}),
                 None => json!({"content": [{"type": "text", "text": said.as_ref().unwrap_or_else(|e| e)}], "isError": said.is_err()}),
             }
@@ -253,7 +261,8 @@ pub fn mcp() -> i32 {
     let spec = std::env::var(ENV).unwrap_or_default();
     let mut words = spec.split(' ');
     let (Some(Ok(port)), Some(token)) = (words.next().map(str::parse::<u16>), words.next().map(String::from)) else { return 1 };
-    let calls = words.next() != Some("preview");
+    let rest: Vec<&str> = words.collect();
+    let (calls, computer) = (!rest.contains(&"preview"), rest.contains(&"computer"));
     let context = std::env::var_os(crate::context::ENV).map(PathBuf::from);
     let project = std::env::var(ROLE).ok();
     let (out, mut running) = (Arc::new(Mutex::new(io::stdout())), Vec::new());
@@ -261,7 +270,7 @@ pub fn mcp() -> i32 {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
         let (out, token, context, project) = (out.clone(), token.clone(), context.clone(), project.clone());
         let reply = move || {
-            if let Some(v) = answer(&msg, calls, context.as_deref(), project.as_deref(), |tool, args| forward(port, &token, tool, args)) {
+            if let Some(v) = answer(&msg, calls, computer, context.as_deref(), project.as_deref(), |tool, args| forward(port, &token, tool, args)) {
                 let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
                 _ = writeln!(o, "{v}");
                 _ = o.flush();
@@ -434,28 +443,34 @@ mod tests {
 
     #[test]
     fn the_mcp_server_answers_the_handshake_and_forwards_tool_calls() {
-        let init = answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), true, None, None, |_, _| unreachable!()).unwrap();
+        let init = answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), true, false, None, None, |_, _| unreachable!()).unwrap();
         assert_eq!((init["result"]["protocolVersion"].as_str(), init["result"]["serverInfo"]["name"].as_str()), (Some("2025-06-18"), Some(NAME)));
-        assert!(answer(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), true, None, None, |_, _| unreachable!()).is_none(), "notifications get no reply");
+        assert!(answer(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), true, false, None, None, |_, _| unreachable!()).is_none(), "notifications get no reply");
         let names = |calls: bool| {
-            let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), calls, None, None, |_, _| unreachable!()).unwrap();
+            let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), calls, false, None, None, |_, _| unreachable!()).unwrap();
             list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(String::from)).collect::<Vec<_>>()
         };
         assert_eq!(names(true), ["list_targets", "start_chat", "send_message", "read_reply", "resolve_chat", "preview_navigate", "preview_screenshot", "preview_console"]);
         assert_eq!(names(false), ["preview_navigate", "preview_screenshot", "preview_console"], "a chat without calls gets only its preview");
+        let desk = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), false, true, None, None, |_, _| unreachable!()).unwrap();
+        assert_eq!(desk["result"]["tools"].as_array().unwrap().len(), 3 + crate::computer::ACTIONS.len(), "computer use adds its tools only when it is switched on");
         let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_reply", "arguments": {"chat": "c"}}});
-        let ok = answer(&call, true, None, None, |tool, args| Ok(format!("{tool} {}", args["chat"]))).unwrap();
+        let ok = answer(&call, true, false, None, None, |tool, args| Ok(format!("{tool} {}", args["chat"]))).unwrap();
         assert_eq!((ok["id"].as_i64(), ok["result"]["content"][0]["text"].as_str(), ok["result"]["isError"].as_bool()), (Some(3), Some("read_reply \"c\""), Some(false)));
-        let refused = answer(&call, true, None, None, |_, _| Err("no".into())).unwrap();
+        let refused = answer(&call, true, false, None, None, |_, _| Err("no".into())).unwrap();
         assert_eq!(refused["result"]["isError"], true);
-        assert_eq!(answer(&json!({"id": 4, "method": "resources/list"}), true, None, None, |_, _| unreachable!()).unwrap()["error"]["code"], -32601);
+        assert_eq!(answer(&json!({"id": 4, "method": "resources/list"}), true, false, None, None, |_, _| unreachable!()).unwrap()["error"]["code"], -32601);
         let png = std::env::temp_dir().join(format!("nova-shot-test-{}.png", std::process::id()));
         std::fs::write(&png, b"\x89PNG").unwrap();
         let shot = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "preview_screenshot", "arguments": {}}});
-        let seen = answer(&shot, false, None, None, |_, _| Ok(format!("{}\nhttp://localhost:5173/ (App)", png.display()))).unwrap();
+        let seen = answer(&shot, false, false, None, None, |_, _| Ok(format!("{}\nhttp://localhost:5173/ (App)", png.display()))).unwrap();
         _ = std::fs::remove_file(&png);
         let content = &seen["result"]["content"];
         assert_eq!((content[0]["type"].as_str(), content[0]["data"].as_str(), content[0]["mimeType"].as_str()), (Some("image"), Some("iVBORw=="), Some("image/png")));
+        std::fs::write(&png, b"\x89PNG").unwrap();
+        let click = json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "computer_click", "arguments": {"x": 1, "y": 2}}});
+        let after = answer(&click, false, true, None, None, |_, _| Ok(format!("{}\nScreen 4x2", png.display()))).unwrap();
+        assert_eq!((after["result"]["content"][0]["data"].as_str(), after["result"]["content"][1]["text"].as_str(), png.exists()), (Some("iVBORw=="), Some("Screen 4x2"), false), "a desktop action answers with the screen and leaves no file");
         assert!(content[1]["text"].as_str().unwrap().starts_with("http://localhost:5173/ (App)\nSaved as "));
         assert_eq!(wait_of(&json!({"wait_seconds": 9999})), MOST_WAIT);
         assert!(init["result"].get("instructions").is_none(), "no shared memory, no prompt text");
@@ -482,23 +497,23 @@ mod tests {
     #[test]
     fn shared_memory_adds_its_tools_and_guide_and_answers_them_without_nova() {
         let dir = std::env::temp_dir().join(format!("nova-calls-context-{}", std::process::id()));
-        let init = answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}), false, Some(&dir), None, |_, _| unreachable!()).unwrap();
+        let init = answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}), false, false, Some(&dir), None, |_, _| unreachable!()).unwrap();
         let guide = init["result"]["instructions"].as_str().unwrap();
         assert!(guide.contains(&dir.display().to_string()) && guide.split_whitespace().count() <= 130, "{guide}");
         let claude = json!({"jsonrpc": "2.0", "id": 5, "method": "initialize", "params": {"clientInfo": {"name": "claude-code"}}});
-        let pushed = answer(&claude, false, Some(&dir), None, |_, _| unreachable!()).unwrap();
+        let pushed = answer(&claude, false, false, Some(&dir), None, |_, _| unreachable!()).unwrap();
         assert!(guide.contains("context_read goal") && !pushed["result"]["instructions"].as_str().unwrap().contains("context_read goal"), "only Claude chats have the hooks that show entries");
-        let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), false, Some(&dir), None, |_, _| unreachable!()).unwrap();
+        let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), false, false, Some(&dir), None, |_, _| unreachable!()).unwrap();
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(names[3..], ["context_search", "context_read", "context_add", "context_retire"]);
         let add = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "context_add", "arguments": {"kind": "facts", "text": "Port 8080 is taken", "confidence": "high", "model": "claude-haiku-5-5"}}});
-        let said = answer(&add, false, Some(&dir), None, |_, _| unreachable!()).unwrap();
+        let said = answer(&add, false, false, Some(&dir), None, |_, _| unreachable!()).unwrap();
         assert_eq!(said["result"]["content"][0]["text"], "Added facts#1");
         assert!(std::fs::read_to_string(dir.join("facts.md")).unwrap().contains("claude-haiku-5-5 high: Port 8080 is taken"));
         let s = Server::start(|| {}).unwrap();
-        assert!(s.args("t", true, Some(&dir), None)[1].contains(crate::context::ENV) && !s.args("t", true, None, None)[1].contains(crate::context::ENV));
-        assert!(s.args("t", true, None, Some("Orbit"))[1].contains("\"NOVA_PROJECT\":\"Orbit\""));
-        let lead = answer(&json!({"jsonrpc": "2.0", "id": 4, "method": "initialize", "params": {}}), true, Some(&dir), Some("Orbit"), |_, _| unreachable!()).unwrap();
+        assert!(s.args("t", true, false, Some(&dir), None)[1].contains(crate::context::ENV) && !s.args("t", true, false, None, None)[1].contains(crate::context::ENV));
+        assert!(s.args("t", true, false, None, Some("Orbit"))[1].contains("\"NOVA_PROJECT\":\"Orbit\""));
+        let lead = answer(&json!({"jsonrpc": "2.0", "id": 4, "method": "initialize", "params": {}}), true, false, Some(&dir), Some("Orbit"), |_, _| unreachable!()).unwrap();
         let both = lead["result"]["instructions"].as_str().unwrap();
         assert!(both.starts_with("You coordinate the Nova project \"Orbit\"") && both.contains(guide), "{both}");
         assert!(both.len() - dir.display().to_string().len() < 2048 - 200, "Claude Code cuts instructions at 2 KB: {}", both.len());
@@ -509,8 +524,8 @@ mod tests {
     fn a_token_reaches_nova_only_for_a_chat_it_was_bound_to() {
         let s = Server::start(|| {}).unwrap();
         let token = s.token();
-        let args = s.args(&token, true, None, None);
-        assert!(!s.args(&token, false, None, None)[1].contains(&format!("{token}\"")), "a chat without calls is marked for its preview only");
+        let args = s.args(&token, true, false, None, None);
+        assert!(!s.args(&token, false, false, None, None)[1].contains(&format!("{token}\"")), "a chat without calls is marked for its preview only");
         assert_eq!(args[0], "--mcp-config");
         let acp = acp_servers(&args);
         assert_eq!((acp[0]["name"].as_str(), acp[0]["args"][0].as_str(), acp[0]["env"][0]["name"].as_str()), (Some(NAME), Some("--mcp"), Some(ENV)));

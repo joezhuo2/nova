@@ -167,6 +167,7 @@ pub struct Config {
     pub shared_memory: bool,
     pub unified_instructions: bool,
     pub artifacts: bool,
+    pub computer: bool,
     pub share: bool,
     pub continue_on_reset: bool,
     pub starred: Vec<String>,
@@ -291,6 +292,7 @@ impl Default for Config {
             shared_memory: false,
             unified_instructions: false,
             artifacts: false,
+            computer: false,
             share: false,
             continue_on_reset: false,
             starred: Vec::new(),
@@ -394,6 +396,7 @@ fn parse(text: &str) -> Config {
     c.shared_memory = flag("shared_memory", false);
     c.unified_instructions = flag("unified_instructions", false);
     c.artifacts = flag("artifacts", false);
+    c.computer = flag("computer", false);
     c.share = flag("share_with_clis", false);
     c.continue_on_reset = flag("continue_on_reset", false);
     let schedule = |s: &Value| {
@@ -522,6 +525,7 @@ pub fn render(c: &Config) -> String {
     t.insert("shared_memory".into(), Value::Boolean(c.shared_memory));
     t.insert("unified_instructions".into(), Value::Boolean(c.unified_instructions));
     t.insert("artifacts".into(), Value::Boolean(c.artifacts));
+    t.insert("computer".into(), Value::Boolean(c.computer));
     t.insert("share_with_clis".into(), Value::Boolean(c.share));
     t.insert("continue_on_reset".into(), Value::Boolean(c.continue_on_reset));
     let schedule = |s: &Schedule| {
@@ -1089,7 +1093,7 @@ bad line
         c.set_folder(Some(PathBuf::from("C:\\Users\\Joe's Stuff\\my project")));
         (c.alert_finished, c.reduced_motion, c.window, c.maximized) = (false, Some(true), Some([-1200, 40, 1280, 800]), true);
         (c.frame_rate, c.alert_sound, c.tray_notice, c.hover_tips) = ("30".into(), false, true, false);
-        (c.alert_subagents, c.alert_scripted, c.artifacts) = (false, false, true);
+        (c.alert_subagents, c.alert_scripted, c.artifacts, c.computer) = (false, false, true, true);
         (c.diff_split, c.fade_minutes, c.account, c.step_text) = (true, 0, Some("Work key".into()), "error".into());
         (c.empty_hint, c.max_strands, c.cursor_trail, c.chrome) = (false, 12, false, true);
         (c.blinking_stars, c.star_density) = (false, "high".into());

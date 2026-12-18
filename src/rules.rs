@@ -78,6 +78,7 @@ enum Pattern<'a> {
     File(bool, &'a str),
     Fetch(&'a str),
     Mcp(&'a str),
+    Computer(&'a str),
 }
 
 fn pattern(text: &str) -> Result<Pattern<'_>, String> {
@@ -109,9 +110,12 @@ fn pattern(text: &str) -> Result<Pattern<'_>, String> {
             Some(d) if !d.is_empty() && !d.contains(['/', '\\', ':', ' ', '@']) => Ok(Pattern::Fetch(d)),
             _ => Err("Write a web rule as WebFetch(domain:example.com)".into()),
         },
+        ("Computer", None | Some("*")) => Ok(Pattern::Whole("Computer")),
+        ("Computer", Some(s)) if crate::computer::ACTIONS.contains(&s) || s.strip_prefix("app:").is_some_and(|a| !a.trim().is_empty() && !a.contains(['/', '\\', ' '])) => Ok(Pattern::Computer(s)),
+        ("Computer", _) => Err(format!("Write a computer use rule as Computer({}) or Computer(app:notepad)", crate::computer::ACTIONS.join("|"))),
         ("Write" | "MultiEdit" | "NotebookEdit", _) => Err("Use Edit(…): Edit rules cover every file change".into()),
         ("Glob" | "Grep", _) => Err("Use Read(…): Read rules cover searches too".into()),
-        _ => Err(format!("Nova rules cover Bash, Edit, Read, WebFetch and mcp__ tools, not {tool}")),
+        _ => Err(format!("Nova rules cover Bash, Edit, Read, WebFetch, Computer and mcp__ tools, not {tool}")),
     }
 }
 
@@ -130,6 +134,7 @@ enum Item {
     File { edit: bool, forms: Vec<String>, shown: PathBuf },
     Fetch(String),
     Mcp(String),
+    Computer { tool: String, app: Option<String> },
 }
 
 #[derive(Debug)]
@@ -171,6 +176,7 @@ pub fn request(tool: &str, input: &Value, acp: Option<&Value>, folder: &Path) ->
         "Glob" if s("pattern").is_some_and(|p| p.contains("..") || p.starts_with(['/', '\\', '~']) || p.contains(':')) => None,
         "Grep" | "Glob" => files(false, vec![s("path").or(folder.to_str())?]),
         "WebFetch" => one(s("url").and_then(host).map(Item::Fetch)),
+        t if t.strip_prefix("mcp__").and_then(|t| t.strip_prefix(crate::calls::NAME)).is_some_and(|t| t.starts_with(&format!("__{}", crate::computer::PREFIX))) => one(Some(Item::Computer { tool: t.into(), app: None })),
         t if t.starts_with("mcp__") => one(Some(Item::Mcp(t.into()))),
         _ => None,
     }
@@ -607,8 +613,13 @@ fn hits(p: &Pattern, item: &Item, folder: &Path, loose: bool) -> bool {
             if loose { forms.iter().any(on) } else { forms.iter().all(on) }
         }
         (Pattern::Fetch(rule), Item::Fetch(host)) => domain(rule, host),
-        (Pattern::Mcp(rule), Item::Mcp(name)) if rule.contains('*') => glob(rule, name, false),
-        (Pattern::Mcp(rule), Item::Mcp(name)) => name == rule || name.starts_with(&format!("{rule}__")),
+        (Pattern::Mcp(rule), Item::Mcp(name) | Item::Computer { tool: name, .. }) if rule.contains('*') => glob(rule, name, false),
+        (Pattern::Mcp(rule), Item::Mcp(name) | Item::Computer { tool: name, .. }) => name == rule || name.starts_with(&format!("{rule}__")),
+        (Pattern::Whole("Computer"), Item::Computer { .. }) => true,
+        (Pattern::Computer(spec), Item::Computer { tool, app }) => match spec.strip_prefix("app:") {
+            Some(named) => app.as_deref().is_some_and(|a| glob(&named.trim().to_lowercase(), a, false)),
+            None => tool.rsplit_once(crate::computer::PREFIX).is_some_and(|(_, action)| action == *spec),
+        },
         _ => false,
     }
 }
@@ -667,7 +678,7 @@ fn suggest(req: &Request, folder: &Path) -> Option<String> {
             }
         }
         Item::Fetch(host) => Some(format!("WebFetch(domain:{host})")),
-        Item::Mcp(name) => Some(name.clone()),
+        Item::Mcp(name) | Item::Computer { tool: name, .. } => Some(name.clone()),
     }
 }
 
@@ -689,7 +700,10 @@ pub enum Screen {
 pub fn screen(rules: &[Rule], asked: &Value, folder: &Path) -> Screen {
     let tool = asked["tool_name"].as_str().unwrap_or_default();
     let acp = asked.get("nova_acp");
-    let req = request(tool, &asked["input"], acp, folder);
+    let mut req = request(tool, &asked["input"], acp, folder);
+    if let (Some(Item::Computer { app, .. }), Some(seen)) = (req.as_mut().and_then(|r| r.items.first_mut()), asked["nova_app"].as_str()) {
+        *app = Some(seen.to_lowercase());
+    }
     match req.as_ref().and_then(|r| decide(rules, r, folder)) {
         Some((Verdict::Deny, r)) => {
             let input = &asked["input"];
@@ -854,6 +868,27 @@ mod tests {
         assert_eq!(mcp(&[rule(Verdict::Allow, "mcp__*")], "mcp__github__x"), None, "an allow cannot glob the server");
         assert_eq!(mcp(&[rule(Verdict::Deny, "mcp__*")], "mcp__github__x"), Some(Verdict::Deny));
         assert_eq!(mcp(&[rule(Verdict::Allow, "Bash")], "AskUserQuestion"), None, "an unknown tool matches nothing");
+    }
+
+    #[test]
+    fn computer_rules_match_by_action_and_by_the_app_acted_on() {
+        let folder = PathBuf::from("/work/app");
+        let on = |rules: &[Rule], action: &str, app: Option<&str>| match screen(rules, &json!({"tool_name": format!("mcp__nova__computer_{action}"), "input": {}, "nova_app": app}), &folder) {
+            Screen::Deny(..) => Some(Verdict::Deny),
+            Screen::Allow(_) => Some(Verdict::Allow),
+            _ => None,
+        };
+        let rules = [rule(Verdict::Allow, "Computer(screenshot)"), rule(Verdict::Allow, "Computer(app:notepad)"), rule(Verdict::Deny, "Computer(app:*pass*)"), rule(Verdict::Deny, "Computer(drag)")];
+        assert_eq!(on(&rules, "screenshot", None), Some(Verdict::Allow));
+        assert_eq!(on(&rules, "click", Some("Notepad")), Some(Verdict::Allow), "an app name matches in any case");
+        assert_eq!(on(&rules, "type", Some("chrome")), None, "no rule: the card asks");
+        assert_eq!(on(&rules, "type", None), None, "an app rule never covers an action whose app is unknown");
+        assert_eq!(on(&rules, "click", Some("1password")), Some(Verdict::Deny));
+        assert_eq!(on(&rules, "drag", Some("notepad")), Some(Verdict::Deny), "deny wins over allow");
+        assert_eq!(on(&[rule(Verdict::Deny, "Computer")], "key", None), Some(Verdict::Deny), "Computer alone is every action");
+        assert_eq!(on(&[rule(Verdict::Allow, "mcp__nova__computer_click")], "click", None), Some(Verdict::Allow), "the rule Claude Code's own Always allow saves still counts");
+        assert_eq!(on(&[rule(Verdict::Deny, "Computer")], "click", None).is_some(), on(&[rule(Verdict::Deny, "mcp__nova__*")], "click", None).is_some());
+        assert!(check("Computer(fly)", Verdict::Deny).is_err() && check("Computer(app:)", Verdict::Deny).is_err() && check("Computer(app:notepad)", Verdict::Allow).is_ok());
     }
 
     #[test]

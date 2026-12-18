@@ -57,7 +57,7 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   the 1M context window on Sonnet, compacting a Claude chat near 400K tokens
   (40% of a 1M context), Thinking lines, Claude in Chrome,
   pull request automation defaults and the merge method, next prompt suggestions,
-  Claude Artifacts, extra folders
+  Claude Artifacts, Computer use, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.
 - The mode button on the bar starts new agents in fast, persistent, eco or
@@ -281,8 +281,24 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   on with its messages, and a line in the chat says so. When an agent asks to
   act on a website, the card shows the site with Allow once, Always allow this
   site (saved as `ClaudeInChromeDomain(site)` in the folder's
-  `.claude/settings.local.json`) and Deny. Desktop control (computer use) is
-  not offered: the Claude Code CLI has it on macOS only.
+  `.claude/settings.local.json`) and Deny.
+- **Computer use** (Settings > New agents, off by default, Windows only) gives
+  new chats on any provider tools to see your main screen and to click, move,
+  drag, scroll, type and press keys in your apps. A chat has the tools from
+  its start and uses them only when its task needs the desktop; a chat that
+  was already open gets them when its session next starts. Each action
+  answers with a new screenshot, so the agent sees what happened. Actions ask
+  like any other tool, one kind at a time, and follow the chat's permission
+  mode. Press `Esc` twice anywhere to stop every chat that is acting on the
+  desktop. Switching it off stops the tools at once, for running chats too.
+  Nova's own window is off limits, so an agent cannot answer its own
+  permission cards. **Permission rules** has a Computer category:
+  `Computer` is every action, `Computer(click)` one kind (screenshot, click,
+  move, drag, scroll, type, key) and `Computer(app:chrome)` the app acted on,
+  named by its program file without `.exe`, with `*` for any run of
+  characters. A deny rule here always holds, whatever the permission mode. It
+  sees only the main screen, cannot act on windows that run as administrator,
+  and a screenshot still shows apps a rule denies.
 - The small ring by a chat's "% ctx" fills with the context used, out of the
   size at which Claude Code compacts that chat, such as 400K of a 1M window. Nova
   asks Claude Code for it at the start and end of every turn. Click it for
@@ -531,7 +547,7 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   provider and leaves a line in the chat that names the rule; an allow answers
   at once and marks the tool row. A pattern is written like Claude Code's:
   `Bash(cargo test:*)`, `Edit(src/**)`, `Read(~/.ssh/**)`,
-  `WebFetch(domain:example.com)` or `mcp__github__*`, and a rule counts
+  `WebFetch(domain:example.com)`, `Computer(app:notepad)` or `mcp__github__*`, and a rule counts
   everywhere or in one folder. A command made of several parts is allowed
   only when every part matches an allow rule. **Always allow** on a request
   also saves a Nova rule for that folder. Nova only sees what a provider asks

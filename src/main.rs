@@ -4,6 +4,7 @@ mod accounts;
 mod agents;
 mod artifacts;
 mod calls;
+mod computer;
 mod config;
 mod context;
 mod crash;
@@ -329,6 +330,7 @@ struct State {
     resets: Vec<(String, u64)>,
     persisting: HashMap<String, modes::Watch>,
     waits: Vec<(String, calls::Reply)>,
+    steered: HashMap<String, Instant>,
     tracked: bool,
     running: Vec<crash::Chat>,
     interrupted: Vec<crash::Chat>,
@@ -1318,6 +1320,15 @@ impl State {
                 self.window.request_redraw();
             }
             TrayEvent::Login => platform::toggle_launch_at_login(),
+            TrayEvent::Escaped => {
+                self.steered.retain(|_, at| at.elapsed() < computer::WATCH);
+                let ids: Vec<String> = self.steered.keys().filter(|id| self.store.get(id).is_some_and(|a| a.status == Status::Working)).cloned().collect();
+                ids.iter().for_each(|id| self.stop(id));
+                if !ids.is_empty() {
+                    (self.shell.notice_ok, self.shell.notice) = (true, Some("Esc twice: computer use stopped".into()));
+                    self.window.request_redraw();
+                }
+            }
             TrayEvent::Handed => {
                 for uri in platform::handed() {
                     self.toasted(&uri, Args::plain());
@@ -1692,7 +1703,7 @@ impl State {
         let task = context::pick(on, known, folder, from);
         let s = self.calls.as_ref()?;
         let token = s.token();
-        args.extend(s.args(&token, calls, task.as_deref(), role.as_deref()));
+        args.extend(s.args(&token, calls, self.shell.config.computer && cfg!(windows) && !self.demo, task.as_deref(), role.as_deref()));
         if task.is_some() {
             context::hooks(args);
         }
@@ -1729,6 +1740,22 @@ impl State {
         }
     }
 
+    fn steer(&mut self, c: calls::Call) {
+        let folder = self.store.get(&c.caller).map(|a| a.folder.clone()).unwrap_or_default();
+        let asked = serde_json::json!({"tool_name": format!("mcp__{}__{}", calls::NAME, c.tool), "input": c.args, "nova_app": computer::app(&c.tool, &c.args)});
+        let refused = match rules::screen(&self.shell.rules, &asked, &folder) {
+            _ if !self.shell.config.computer => Some("Computer use is switched off in Nova: the user turns it on in Settings, under New agents".to_string()),
+            rules::Screen::Deny(rule, _) => Some(format!("Denied by the Nova rule {rule}.")),
+            _ => None,
+        };
+        if let Some(why) = refused {
+            _ = c.reply.send(Err(why));
+            return;
+        }
+        self.steered.insert(c.caller.clone(), Instant::now());
+        std::thread::spawn(move || _ = c.reply.send(computer::run(&c.tool, &c.args)));
+    }
+
     fn call(&mut self, c: calls::Call) {
         let chat = c.args["chat"].as_str().unwrap_or_default().to_string();
         let mine = self.called.get(&chat).is_some_and(|by| *by == c.caller);
@@ -1738,6 +1765,7 @@ impl State {
         }
         let said = match c.tool.as_str() {
             t if t.starts_with("preview_") => return self.shell.previews.call(&c.caller, t, &c.args, c.reply),
+            t if t.starts_with(computer::PREFIX) => return self.steer(c),
             _ if sends && self.shell.config.paused(&c.caller) => Err("The user paused this project: stop here until they resume it".into()),
             "list_targets" => Ok(self.targets(&c.caller)),
             "start_chat" => self.call_start(&c.caller, &c.args),
@@ -2054,6 +2082,10 @@ impl State {
             }
             if line["type"] == "control_request" && line["request"]["subtype"] == "can_use_tool" {
                 let folder = self.store.get(&id).map(|a| a.folder.clone()).unwrap_or_default();
+                let desk = line["request"]["tool_name"].as_str().and_then(|t| t.strip_prefix("mcp__")?.strip_prefix(calls::NAME)?.strip_prefix("__")).filter(|t| t.starts_with(computer::PREFIX));
+                if let Some(app) = desk.and_then(|t| computer::app(t, &line["request"]["input"])) {
+                    line["request"]["nova_app"] = app.into();
+                }
                 match rules::screen(&self.shell.rules, &line["request"], &folder) {
                     rules::Screen::Show(offer) => {
                         if let Some(offer) = offer {
@@ -2962,13 +2994,13 @@ impl State {
                 m.set(ModifiersState::ALT, held("alt"));
                 self.ui.input.mods = m;
             }
-            "call" if !self.shell.config.calls && !arg.starts_with("preview_") => eprintln!("call\tthe switch is off"),
+            "call" if !self.shell.config.calls && !arg.starts_with("preview_") && !arg.starts_with(computer::PREFIX) => eprintln!("call\tthe switch is off"),
             "call" => {
                 let caller = self.selected.clone().or_else(|| self.store.agents.iter().find(|a| a.parent.is_none()).map(|a| a.id.clone())).unwrap_or_default();
                 let (tool, args) = arg.split_once(' ').unwrap_or((arg, "{}"));
                 let (reply, said) = channel();
                 self.call(calls::Call { caller, tool: tool.into(), args: serde_json::from_str(args).unwrap_or_default(), reply });
-                let (tool, later) = (tool.to_string(), tool.starts_with("preview_"));
+                let (tool, later) = (tool.to_string(), tool.starts_with("preview_") || tool.starts_with(computer::PREFIX));
                 let print = move || eprintln!("call\t{tool}\t{}", if later { said.recv_timeout(Duration::from_secs(30)).ok() } else { said.try_recv().ok() }.map_or_else(|| "waiting".into(), |r| r.unwrap_or_else(|e| e)).replace('\n', " | "));
                 if later {
                     std::thread::spawn(print);
@@ -3373,6 +3405,7 @@ impl ApplicationHandler<UserEvent> for App {
             persisting: HashMap::new(),
             called: HashMap::new(),
             waits: Vec::new(),
+            steered: HashMap::new(),
             tracked: !self.args.demo && Args::plain(),
             running: Vec::new(),
             interrupted: Vec::new(),

@@ -73,6 +73,7 @@ Linux needs.
 | **[Pull requests](docs/features.md#inspect-and-talk)** | Auto-fix CI, auto-merge when green and review comments sent to the agent |
 | **[Away from the desk](docs/features.md#inspect-and-talk)** | Remote control, dispatch from your phone, cloud sessions and [scheduled prompts](docs/features.md#settings) |
 | **[Voice](docs/features.md#inspect-and-talk)** | Dictation and hands-free voice chat, transcribed on your PC |
+| **[Computer use](docs/features.md#inspect-and-talk)** | On Windows, agents on any provider can see your screen and work in your apps, with rules for what they may touch and Esc twice to stop |
 | **[Other machines](docs/features.md#ssh-and-wsl)** | Chats on SSH hosts and WSL distros, and [sessions started outside Nova](docs/features.md#external-sessions) |
 | **[Alerts](docs/features.md#alerts)** | Notifications with Allow and Deny, quiet hours, and switches for both in the [tray menu](docs/features.md#usage-and-tray) |
 | **[Claude Code setup](docs/features.md#settings)** | Settings, permission rules, connectors, skills, plugins, memory files and sign-in, all without a terminal |

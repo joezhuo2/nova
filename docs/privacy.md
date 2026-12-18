@@ -26,6 +26,11 @@
 - Dispatch from phone runs `claude remote-control`, so sessions started from
   your phone run on this PC in the bar's folder with the bar's permission
   mode.
+- With Settings > New agents > Computer use on, a chat can take screenshots of
+  your main screen and act in your apps. Each screenshot is sent to that
+  chat's model like any image, so whatever is on screen goes with it; the
+  file in your temp folder is deleted as soon as it is sent. Nova takes a
+  screenshot only when a chat asks for one or has just acted.
 - With Settings > New agents > Claude Artifacts on, Claude Code can upload a page
   to claude.ai after you allow it. The page is private to you until you share it.
   The switch is off by default.
