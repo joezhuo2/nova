@@ -787,6 +787,7 @@ struct Panel {
     aim: Option<String>,
     dock_t: f32,
     berth: Option<Berth>,
+    seated: bool,
     low: Rect,
     settings: bool,
     input: usize,
@@ -3246,7 +3247,8 @@ impl Shell {
             self.next_needing(ui, &needs);
         }
         let (alpha, cursor) = (ui.alpha, ui.input.cursor);
-        action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, (target, ran), v.store.signed_out, tasks, &needs).or(action);
+        let mute = self.pane.as_deref().and_then(|id| v.store.get(id)).is_some_and(|a| a.parent.is_some() || a.cloud.is_some());
+        action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, (target, ran, mute), v.store.signed_out, tasks, &needs).or(action);
         (ui.alpha, ui.input.cursor) = (alpha, cursor);
         if self.field.is_some_and(|f| f.2 > 0.5) {
             ui.access.truncate(self.bar_mark);
@@ -5867,7 +5869,7 @@ impl Shell {
         action
     }
 
-    fn bar(&mut self, ui: &mut Ui, (usage, limits): (Option<Usage>, &BTreeMap<String, Limits>), now: u64, (target, ran): (Option<&Agent>, Option<String>), signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
+    fn bar(&mut self, ui: &mut Ui, (usage, limits): (Option<Usage>, &BTreeMap<String, Limits>), now: u64, (target, ran, mute): (Option<&Agent>, Option<String>, bool), signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(40.0), ui.px(10.0), ui.px(4.0));
         let usage = usage.map(|mut u| {
             (u.five_hour.used, u.seven_day.used) = (ui.count("ring:5h", u.five_hour.used), ui.count("ring:7d", u.seven_day.used));
@@ -5908,9 +5910,9 @@ impl Shell {
         let marks: Vec<f32> = drawn.iter().map(|s| if sets.len() > 1 && s.0 != "claude" && self.config.usage_letters { ui.px(9.0) } else { 0.0 }).collect();
         let extras = (2 + drawn.len() + update.is_some() as usize + signed_out as usize) as f32 * (gear_w + gap) + marks.iter().sum::<f32>();
         let texts: Vec<f32> = segments.iter().map(|s| ui.measure(&s.1, size, Font::Label)).collect();
-        let pane = self.console() && self.veil < 0.5 && self.pane.as_ref().is_some_and(|id| self.berths.contains_key(id));
+        let seat = self.console() && self.pane.as_ref().is_some_and(|id| self.berths.contains_key(id));
+        let pane = seat && self.veil < 0.5;
         self.compose &= pane;
-        let mute = target.is_some_and(|a| Some(a.id.as_str()) == self.pane.as_deref() && (a.parent.is_some() || a.cloud.is_some()));
         let tail = gear_w + if mute { gap } else { ui.px(38.0) };
         let tail_t = bezier(EASE, ui.transition("bar:compose", pane, BASE));
         let k = bezier(EASE, ui.transition("bar:field", pane && self.compose, BASE));
@@ -5978,7 +5980,7 @@ impl Shell {
         let bar = Rect::new(((self.span - total) * 0.5).min(ui.size.x - total - ui.px(8.0)).max(ui.px(8.0)).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.floor = bar.y;
         let tall = self.field_h.max(h);
-        let goal = self.main.filter(|_| tail_t > 0.0).map(|m| Rect::new((m.x + (m.w - m.w.min(ui.px(860.0))) * 0.5).round(), bar.y + h - tall, m.w.min(ui.px(860.0)), tall));
+        let goal = self.main.filter(|_| seat || tail_t > 0.0).map(|m| Rect::new((m.x + (m.w - m.w.min(ui.px(860.0))) * 0.5).round(), bar.y + h - tall, m.w.min(ui.px(860.0)), tall));
         let shape = goal.map_or(bar, |to| {
             let r = bar.toward(&to, k);
             Rect::new(r.x.round(), r.y.round(), r.w.round(), r.h.round())
@@ -6451,6 +6453,7 @@ impl Shell {
         let w = (w + (full.w - w) * zoom).round();
         let at = (at + (Vec2::new(full.x, full.y) - at) * zoom).round();
         let shared = berth.is_some_and(|b| self.panels.iter().any(|q| q.berth.is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y)));
+        p.seated |= shared && docked > 0.0;
         let seen = p.open_t * if docked > 0.0 && agent.is_some() { 1.0 - self.veil } else { 1.0 };
         let settle = (1.0 - p.open_t) * (1.0 - ui.flat);
         let rect = Rect::new(at.x, (at.y + ui.px(8.0) * settle).round(), w, height);
@@ -6477,7 +6480,7 @@ impl Shell {
         let in_use = berth.is_some_and(|b| b.slot.is_some()) && docked > 0.0;
         let inset = (w * 0.02 * settle).round();
         let glass = Rect { x: outer.x + inset, w: outer.w - inset * 2.0, ..outer };
-        ui.panel(glass, ui.px(12.0), if shared && docked > 0.0 { seen / p.open_t.max(1e-3) } else { seen });
+        ui.panel(glass, ui.px(12.0), if (shared || (p.seated && !p.closing)) && docked > 0.0 { seen / p.open_t.max(1e-3) } else { seen });
         ease(&mut p.beam, agent.is_some_and(|a| a.status == crate::agents::Status::Working) as u8 as f32, 6.0, motion);
         if p.beam > 0.01 && ui.flat < 1.0 {
             ui.beam(glass, ui.px(12.0), p.beam * seen * (1.0 - ui.flat));
@@ -12169,6 +12172,20 @@ mod tests {
     }
 
     #[test]
+    fn the_console_bar_leaves_no_microphone_gap_for_a_chat_that_takes_no_messages() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+        store.apply("a", AgentEvent::Subagent { id: "child".into(), title: "helper".into(), model: None });
+        shell.open_aimed(&mut ui, "child".into());
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let at = |key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect);
+        let (bar, icon) = (shell.field.unwrap().0, at("compose").unwrap());
+        assert!(at("dictate").is_none() && bar.x + bar.w - (icon.x + icon.w) < 8.0, "the pencil ends the bar: {icon:?} {bar:?}");
+    }
+
+    #[test]
     fn dragging_the_edge_of_the_docked_session_list_resizes_it() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
@@ -12544,5 +12561,36 @@ mod tests {
         assert!(shell.rules.is_empty() && shell.notice.as_deref() == Some("Deleted the rule Bash(rm:*)"));
         shell.take_back(&mut ui);
         assert_eq!(shell.rules.len(), 1, "Undo puts it back");
+    }
+
+    #[test]
+    fn a_console_pane_keeps_its_tile_while_one_chat_replaces_another() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        for id in ["a", "b", "c"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+        }
+        let tiles = |ui: &Ui| -> Vec<[f32; 2]> { ui.quads.iter().filter(|q| q.params[2] == 4.0 && q.rect[2] > 300.0 && q.rect[3] > 200.0).map(|q| [q.rect[3], q.params[3]]).collect() };
+        shell.open_aimed(&mut ui, "a".into());
+        (0..60).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let whole = tiles(&ui)[0][0];
+        shell.open_aimed(&mut ui, "b".into());
+        for f in 0..40 {
+            frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+            assert!(tiles(&ui).iter().any(|t| t[1] >= 0.999), "frame {f} of the switch dims the tile: {:?}", tiles(&ui));
+        }
+        shell.open_prompt(&mut ui, "");
+        (0..60).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        shell.panels.last_mut().unwrap().closing = true;
+        shell.open_aimed(&mut ui, "c".into());
+        let mut least = 0.0;
+        for f in 0..40 {
+            frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+            let top = tiles(&ui).iter().map(|t| t[1]).fold(0.0, f32::max);
+            assert!(top >= least - 1e-3 && tiles(&ui).iter().all(|t| t[0] == whole), "frame {f} after a new chat: the tile dims or changes height: {:?}", tiles(&ui));
+            least = top;
+        }
+        assert!(least >= 0.999);
     }
 }
