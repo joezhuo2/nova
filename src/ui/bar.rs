@@ -618,6 +618,10 @@ pub struct Shell {
     pane: Option<String>,
     low_h: f32,
     berths: HashMap<String, Berth>,
+    aimed: Option<(String, Vec2)>,
+    ghost: Option<Rect>,
+    ghost_at: Rect,
+    shift: f32,
     column: Option<Rect>,
     main: Option<Rect>,
     complete: Menu,
@@ -777,6 +781,23 @@ fn place(grid: &mut Vec<Vec<String>>, id: String) -> Option<String> {
     Some(std::mem::replace(grid.last_mut()?.last_mut()?, id))
 }
 
+fn moved(grid: &[Vec<String>], id: &str, target: &str, z: Vec2) -> Result<Vec<Vec<String>>, String> {
+    let mut grid: Vec<Vec<String>> = grid.iter().map(|col| col.iter().filter(|x| *x != id).cloned().collect()).filter(|col: &Vec<String>| !col.is_empty()).collect();
+    let (ci, ri) = grid.iter().enumerate().find_map(|(ci, col)| Some((ci, col.iter().position(|x| x == target)?))).ok_or(String::new())?;
+    if z == Vec2::ZERO {
+        grid[ci][ri] = id.into();
+    } else if z.x != 0.0 && grid.len() >= GRID[0] {
+        return Err(format!("Split view holds {} columns", GRID[0]));
+    } else if z.x != 0.0 {
+        grid.insert(ci + (z.x > 0.0) as usize, vec![id.into()]);
+    } else if grid[ci].len() >= GRID[1] {
+        return Err(format!("A column holds {} chats", GRID[1]));
+    } else {
+        grid[ci].insert(ri + (z.y > 0.0) as usize, id.into());
+    }
+    Ok(grid)
+}
+
 fn zone_at(cell: Rect, c: Vec2) -> Vec2 {
     let f = Vec2::new((c.x - cell.x) / cell.w.max(1.0), (c.y - cell.y) / cell.h.max(1.0)) - 0.5;
     if f.abs().max_element() < 0.25 {
@@ -793,6 +814,7 @@ struct Panel {
     aim: Option<String>,
     dock_t: f32,
     berth: Option<Berth>,
+    seat: Option<Rect>,
     seated: bool,
     low: Rect,
     settings: bool,
@@ -1743,6 +1765,10 @@ impl Shell {
             pane: None,
             low_h: 0.0,
             berths: HashMap::new(),
+            aimed: None,
+            ghost: None,
+            ghost_at: Rect::default(),
+            shift: 0.0,
             column: None,
             main: None,
             complete: Menu::default(),
@@ -1993,6 +2019,8 @@ impl Shell {
             self.compose = ui.input.cursor.is_none_or(|c| own.contains(c));
         }
         self.berths.clear();
+        (self.aimed, self.ghost) = (None, None);
+        self.shift = if self.sessions.drag.is_some() { 0.5 } else { (self.shift - ui.dt).max(0.0) };
         (self.column, self.main, self.sessions.dock, self.span) = (None, None, None, ui.size.x);
         let console = self.console();
         if console != self.was_console {
@@ -2047,25 +2075,53 @@ impl Shell {
         let area = Rect { h: main.h - low - gap, ..main };
         let across = area.w - gap * cols.len().saturating_sub(1) as f32;
         let sum: f32 = self.shares.iter().map(|s| s.0).sum();
-        let mut x = area.x;
-        for (c, col) in cols.iter().enumerate() {
-            let cw = across * self.shares[c].0 / sum;
-            let down = area.h - gap * (col.len() - 1) as f32;
-            let rows: f32 = self.shares[c].1.iter().sum();
-            let mut y = area.y;
-            for (r, id) in col.iter().enumerate() {
-                let ch = down * self.shares[c].1[r] / rows;
-                let cell = Rect::new(x.round(), y.round(), cw.round(), ch.round());
-                self.berths.insert(id.clone(), Berth { cell, slot: (self.pane.as_deref() == Some(id.as_str())).then_some(slot) });
-                if r + 1 < col.len() {
-                    sashes.push(((3, c, r), Rect::new(cell.x, cell.y + cell.h - ui.px(3.0), cell.w, gap + ui.px(6.0)), [ch, down * self.shares[c].1[r + 1] / rows]));
+        let grip = ui.px(3.0);
+        let lay = |cols: &[Vec<String>], shares: &[(f32, Vec<f32>)]| {
+            let (mut cells, mut sashes) = (Vec::new(), Vec::new());
+            let across = area.w - gap * cols.len().saturating_sub(1) as f32;
+            let sum: f32 = shares.iter().map(|s| s.0).sum();
+            let mut x = area.x;
+            for (c, col) in cols.iter().enumerate() {
+                let cw = across * shares[c].0 / sum;
+                let down = area.h - gap * (col.len() - 1) as f32;
+                let rows: f32 = shares[c].1.iter().sum();
+                let mut y = area.y;
+                for (r, id) in col.iter().enumerate() {
+                    let ch = down * shares[c].1[r] / rows;
+                    let cell = Rect::new(x.round(), y.round(), cw.round(), ch.round());
+                    cells.push((id.clone(), cell));
+                    if r + 1 < col.len() {
+                        sashes.push(((3, c, r), Rect::new(cell.x, cell.y + cell.h - grip, cell.w, gap + grip * 2.0), [ch, down * shares[c].1[r + 1] / rows]));
+                    }
+                    y += ch + gap;
                 }
-                y += ch + gap;
+                if c + 1 < cols.len() {
+                    sashes.push(((2, c, 0), Rect::new(x + cw - grip, area.y, gap + grip * 2.0, area.h), [cw, across * shares[c + 1].0 / sum]));
+                }
+                x += cw + gap;
             }
-            if c + 1 < cols.len() {
-                sashes.push(((2, c, 0), Rect::new(x + cw - ui.px(3.0), area.y, gap + ui.px(6.0), area.h), [cw, across * self.shares[c + 1].0 / sum]));
+            (cells, sashes)
+        };
+        let (cells, between) = lay(&cols, &self.shares);
+        sashes.extend(between);
+        for (id, cell) in cells {
+            let slot = (self.pane.as_deref() == Some(id.as_str())).then_some(slot);
+            self.berths.insert(id, Berth { cell, slot });
+        }
+        if let Some((id, c)) = self.sessions.drag.clone().zip(ui.input.cursor).filter(|_| console) {
+            self.aimed = self.berths.iter().find(|(k, b)| b.cell.contains(c) && **k != id).map(|(k, b)| (k.clone(), zone_at(b.cell, c)));
+            if let Some(Ok(grid)) = self.aimed.as_ref().map(|(target, z)| moved(&cols, &id, target, *z)) {
+                let even: Vec<(f32, Vec<f32>)> = grid.iter().map(|c| (1.0, vec![1.0; c.len()])).collect();
+                let same = self.shares.len() == grid.len() && self.shares.iter().zip(&grid).all(|(s, c)| s.1.len() == c.len());
+                for (k, cell) in lay(&grid, if same { &self.shares } else { &even }).0 {
+                    if k == id {
+                        self.ghost = Some(cell);
+                    }
+                    if let Some(b) = self.berths.get_mut(&k) {
+                        b.cell = cell;
+                    }
+                }
             }
-            x += cw + gap;
         }
         if self.veil > 0.5 {
             sashes.retain(|s| s.0.0 < 2);
@@ -2119,52 +2175,51 @@ impl Shell {
 
     fn split(&mut self, ui: &mut Ui, store: &Store) {
         let dropped = self.sessions.dropped.take();
-        let (Some(id), Some(c)) = (self.sessions.drag.clone().or(dropped.clone()), ui.input.cursor) else { return };
+        let (Some(id), Some(c)) = (self.sessions.drag.clone().or(dropped.clone()), ui.input.cursor) else {
+            self.ghost_at = Rect::default();
+            return;
+        };
         if !self.console() {
             return;
         }
         let title = store.get(&id).map_or("", |a| a.title.as_str());
         let title = ui.fit(if title.is_empty() { "Untitled session" } else { title }, ui.px(12.0), Font::Text, ui.px(220.0));
-        let chip = Rect::new(c.x + ui.px(14.0), c.y + ui.px(10.0), ui.measure(&title, ui.px(12.0), Font::Text) + ui.px(18.0), ui.px(26.0));
-        let hit = self.berths.iter().find(|(k, b)| b.cell.contains(c) && **k != id).map(|(k, b)| (k.clone(), b.cell));
-        let empty = self.berths.is_empty() && self.main.is_some_and(|m| m.contains(c));
-        let zone = hit.as_ref().map(|(_, cell)| zone_at(*cell, c));
-        if let (Some((_, cell)), Some(z)) = (&hit, zone) {
-            let half = Rect::new(cell.x + cell.w * 0.5 * z.x.max(0.0), cell.y + cell.h * 0.5 * z.y.max(0.0), cell.w * if z.x == 0.0 { 1.0 } else { 0.5 }, cell.h * if z.y == 0.0 { 1.0 } else { 0.5 });
-            ui.fill(half, ui.px(12.0), super::SELECTED);
+        let wide = ui.measure(&title, ui.px(12.0), Font::Text) + ui.px(18.0);
+        let chip = Rect::new((c.x + ui.px(14.0)).min(ui.size.x - wide - ui.px(8.0)), c.y + ui.px(10.0), wide, ui.px(26.0));
+        let hit = self.aimed.clone().or_else(|| self.berths.iter().find(|(k, b)| b.cell.contains(c) && **k != id).map(|(k, b)| (k.clone(), zone_at(b.cell, c))));
+        let empty = self.main.filter(|m| self.berths.is_empty() && m.contains(c));
+        match self.ghost.or(empty) {
+            Some(to) => {
+                self.ghost_at = if self.ghost_at.w == 0.0 { to } else { self.ghost_at.toward(&to, 1.0 - (-18.0 * ui.motion_dt()).exp()) };
+                let [r, g, b] = super::RAISED;
+                ui.fill(self.ghost_at, ui.px(12.0), [r, g, b, 0.6]);
+                ui.outline(self.ghost_at, ui.px(12.0), [FROST[0], FROST[1], FROST[2], 0.5]);
+            }
+            None => self.ghost_at = Rect::default(),
         }
         ui.popup(chip, ui.px(8.0), 1.0);
         ui.text_in(&title, Rect { x: chip.x + ui.px(9.0), ..chip }, ui.px(12.0), TEXT, Font::Text, None);
         if dropped.is_none() {
             return;
         }
-        let Some((target, z)) = hit.map(|h| h.0).zip(zone) else {
-            if empty {
+        let Some((target, z)) = hit else {
+            if empty.is_some() {
                 self.open_aimed(ui, id);
             }
             return;
         };
-        let mut grid = self.grid.clone();
-        grid.iter_mut().for_each(|col| col.retain(|x| *x != id));
-        grid.retain(|col| !col.is_empty());
-        let Some((ci, ri)) = grid.iter().enumerate().find_map(|(ci, col)| Some((ci, col.iter().position(|x| *x == target)?))) else { return };
-        if z == Vec2::ZERO {
-            grid[ci][ri] = id.clone();
-            if let Some(p) = self.panels.iter_mut().find(|p| p.aim.as_deref() == Some(target.as_str())) {
-                p.closing = true;
+        match moved(&self.grid, &id, &target, z) {
+            Ok(grid) => self.grid = grid,
+            Err(e) => {
+                if !e.is_empty() {
+                    (self.notice_ok, self.notice) = (false, Some(e));
+                }
+                return;
             }
-        } else if z.x != 0.0 && grid.len() >= GRID[0] {
-            (self.notice_ok, self.notice) = (false, Some(format!("Split view holds {} columns", GRID[0])));
-            return;
-        } else if z.x != 0.0 {
-            grid.insert(ci + (z.x > 0.0) as usize, vec![id.clone()]);
-        } else if grid[ci].len() >= GRID[1] {
-            (self.notice_ok, self.notice) = (false, Some(format!("A column holds {} chats", GRID[1])));
-            return;
-        } else {
-            grid[ci].insert(ri + (z.y > 0.0) as usize, id.clone());
         }
-        self.grid = grid;
+        if let Some(p) = self.panels.iter_mut().find(|p| z == Vec2::ZERO && p.aim.as_deref() == Some(target.as_str())) {
+            p.closing = true;
+        }
         if !self.panels.iter().any(|p| !p.closing && p.aim.as_deref() == Some(id.as_str())) {
             self.open_aimed(ui, id);
         }
@@ -3341,6 +3396,7 @@ impl Shell {
             self.panels[i] = p;
         }
         ui.cover.clear();
+        action = self.notices(ui).or(action);
         self.split(ui, v.store);
         if let Some(folder) = self.sessions.fresh.take() {
             self.config.set_folder(Some(folder).filter(|f| !f.as_os_str().is_empty()));
@@ -5881,6 +5937,84 @@ impl Shell {
         action
     }
 
+    fn notices(&mut self, ui: &mut Ui) -> Option<Action> {
+        let (size, lift) = (ui.px(13.0), self.field.map_or(ui.floor, |f| f.0.y));
+        if self.notice.as_ref().is_some_and(|n| *n != self.notice_at.0) {
+            self.notice_at = (self.notice.clone().unwrap_or_default(), ui.time);
+        }
+        let age = ui.time - self.notice_at.1;
+        let mut action = None;
+        if age > NOTICE_SECS + NOTICE_FADE {
+            (self.notice, self.notice_ok, self.notice_at.0, self.undo) = (None, false, String::new(), None);
+        }
+        if let Some(notice) = self.notice.clone() {
+            let fade = 1.0 - ((age - NOTICE_SECS) / NOTICE_FADE).clamp(0.0, 1.0);
+            let (icon, tone) = if self.notice_ok { (inspect::status_icon(crate::agents::Status::Done), super::ADDED) } else { (CROSS, RED) };
+            let loading = self.notice_ok && notice.ends_with('…');
+            let iw = if loading { ui.px(22.0) } else { ui.measure(icon, size, Font::Icon) + ui.px(8.0) };
+            let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
+            let uw = if undo { ui.measure("Undo", size, Font::Label) + ui.px(16.0) } else { 0.0 };
+            let w = ui.measure(&notice, size, Font::Text) + iw;
+            let at = Rect::new(((self.span - w - uw) * 0.5).round(), lift - ui.px(28.0), w, (size * LINE).round());
+            let a = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * fade) as u8];
+            if ui.flat > 0.0 {
+                let pill = Rect::new(at.x - ui.px(10.0), at.y - ui.px(4.0), w + uw + ui.px(20.0), at.h + ui.px(8.0));
+                ui.popup(pill, ui.px(12.0), fade * ui.flat);
+                ui.occlude(pill);
+            }
+            if loading {
+                let solid = ui.alpha;
+                ui.alpha *= fade;
+                ui.row_orb(at, None);
+                ui.alpha = solid;
+            } else {
+                ui.text(icon, Vec2::new(at.x, at.y + ui.px(2.0)), size, a(tone), Font::Icon, None);
+            }
+            ui.text(&notice, Vec2::new(at.x + iw, at.y), size, a(if self.notice_ok { TEXT } else { RED }), Font::Text, None);
+            ui.describe("notice", Role::Alert, notice.clone(), at);
+            if undo {
+                let r = Rect::new(at.x + w + ui.px(4.0), at.y - ui.px(2.0), uw, at.h + ui.px(4.0));
+                ui.hits.push(r);
+                let clicked = ui.button(r);
+                ui.text_in("Undo", Rect { x: r.x + ui.px(8.0), ..r }, size, a(super::YOU), Font::Label, None);
+                ui.describe("undo", Role::Button, format!("Undo: {notice}, Ctrl+Z"), r);
+                ui.hint(r, "Undo (Ctrl+Z)");
+                if clicked {
+                    action = self.take_back(ui);
+                }
+            }
+        }
+        if let Some(offer) = self.resume_offer.clone() {
+            let row = (size * LINE).round();
+            let buttons = [("Resume", "resume-chats", "Enter"), ("Dismiss", "dismiss-resume", "Esc")];
+            let widths = buttons.map(|b| ui.measure(b.0, size, Font::Label) + ui.px(16.0));
+            let w = ui.measure(&offer, size, Font::Text);
+            let at = Rect::new(((self.span - w - widths.iter().sum::<f32>() - ui.px(4.0)) * 0.5).round(), lift - ui.px(28.0) - if self.notice.is_some() { row + ui.px(10.0) } else { 0.0 }, w, row);
+            if ui.flat > 0.0 {
+                let pill = Rect::new(at.x - ui.px(10.0), at.y - ui.px(4.0), w + widths.iter().sum::<f32>() + ui.px(24.0), at.h + ui.px(8.0));
+                ui.popup(pill, ui.px(12.0), ui.flat);
+                ui.occlude(pill);
+            }
+            ui.text(&offer, Vec2::new(at.x, at.y), size, TEXT, Font::Text, None);
+            ui.describe("resume-offer", Role::Alert, offer.clone(), at);
+            let mut x = at.x + w + ui.px(4.0);
+            for ((label, key, keys), bw) in buttons.into_iter().zip(widths) {
+                let r = Rect::new(x, at.y - ui.px(2.0), bw, at.h + ui.px(4.0));
+                ui.hits.push(r);
+                let clicked = ui.button(r);
+                ui.text_in(label, Rect { x: r.x + ui.px(8.0), ..r }, size, if key == "resume-chats" { super::YOU } else { DIM }, Font::Label, None);
+                let tip = if key == "resume-chats" { format!("Start the interrupted chats again where they were ({keys})") } else { format!("Leave them stopped ({keys})") };
+                ui.describe(key, Role::Button, format!("{label}: {tip}"), r);
+                ui.hint(r, &tip);
+                if clicked {
+                    action = Some(Action::Interrupted(key == "resume-chats"));
+                }
+                x += bw;
+            }
+        }
+        action
+    }
+
     fn bar(&mut self, ui: &mut Ui, (usage, limits): (Option<Usage>, &BTreeMap<String, Limits>), now: u64, (target, ran, mute): (Option<&Agent>, Option<String>, bool), signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(40.0), ui.px(10.0), ui.px(4.0));
         let usage = usage.map(|mut u| {
@@ -5998,76 +6132,13 @@ impl Shell {
             Rect::new(r.x.round(), r.y.round(), r.w.round(), r.h.round())
         });
         self.field = goal.map(|to| (shape, to, k));
-        let lift = shape.y - ui.px(24.0) * tail_t;
         ui.lens(shape, h * 0.5, 1.0);
         if ui.flat > 0.0 {
             let [r, g, b] = super::TILE;
             ui.fill(shape, h * 0.5, [r, g, b, ui.flat]);
             ui.outline(shape, h * 0.5, [0.09, 0.09, 0.085, ui.flat]);
         }
-        if self.notice.as_ref().is_some_and(|n| *n != self.notice_at.0) {
-            self.notice_at = (self.notice.clone().unwrap_or_default(), ui.time);
-        }
-        let age = ui.time - self.notice_at.1;
         let mut action = None;
-        if age > NOTICE_SECS + NOTICE_FADE {
-            (self.notice, self.notice_ok, self.notice_at.0, self.undo) = (None, false, String::new(), None);
-        }
-        if let Some(notice) = self.notice.clone() {
-            let fade = 1.0 - ((age - NOTICE_SECS) / NOTICE_FADE).clamp(0.0, 1.0);
-            let (icon, tone) = if self.notice_ok { (inspect::status_icon(crate::agents::Status::Done), super::ADDED) } else { (CROSS, RED) };
-            let loading = self.notice_ok && notice.ends_with('…');
-            let iw = if loading { ui.px(22.0) } else { ui.measure(icon, size, Font::Icon) + ui.px(8.0) };
-            let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
-            let uw = if undo { ui.measure("Undo", size, Font::Label) + ui.px(16.0) } else { 0.0 };
-            let w = ui.measure(&notice, size, Font::Text) + iw;
-            let at = Rect::new(((self.span - w - uw) * 0.5).round(), lift - ui.px(28.0), w, (size * LINE).round());
-            let a = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * fade) as u8];
-            if loading {
-                let solid = ui.alpha;
-                ui.alpha *= fade;
-                ui.row_orb(at, None);
-                ui.alpha = solid;
-            } else {
-                ui.text(icon, Vec2::new(at.x, at.y + ui.px(2.0)), size, a(tone), Font::Icon, None);
-            }
-            ui.text(&notice, Vec2::new(at.x + iw, at.y), size, a(if self.notice_ok { TEXT } else { RED }), Font::Text, None);
-            ui.describe("notice", Role::Alert, notice.clone(), at);
-            if undo {
-                let r = Rect::new(at.x + w + ui.px(4.0), at.y - ui.px(2.0), uw, at.h + ui.px(4.0));
-                ui.hits.push(r);
-                let clicked = ui.button(r);
-                ui.text_in("Undo", Rect { x: r.x + ui.px(8.0), ..r }, size, a(super::YOU), Font::Label, None);
-                ui.describe("undo", Role::Button, format!("Undo: {notice}, Ctrl+Z"), r);
-                ui.hint(r, "Undo (Ctrl+Z)");
-                if clicked {
-                    action = self.take_back(ui);
-                }
-            }
-        }
-        if let Some(offer) = self.resume_offer.clone() {
-            let row = (size * LINE).round();
-            let buttons = [("Resume", "resume-chats", "Enter"), ("Dismiss", "dismiss-resume", "Esc")];
-            let widths = buttons.map(|b| ui.measure(b.0, size, Font::Label) + ui.px(16.0));
-            let w = ui.measure(&offer, size, Font::Text);
-            let at = Rect::new(((self.span - w - widths.iter().sum::<f32>() - ui.px(4.0)) * 0.5).round(), lift - ui.px(28.0) - if self.notice.is_some() { row + ui.px(10.0) } else { 0.0 }, w, row);
-            ui.text(&offer, Vec2::new(at.x, at.y), size, TEXT, Font::Text, None);
-            ui.describe("resume-offer", Role::Alert, offer.clone(), at);
-            let mut x = at.x + w + ui.px(4.0);
-            for ((label, key, keys), bw) in buttons.into_iter().zip(widths) {
-                let r = Rect::new(x, at.y - ui.px(2.0), bw, at.h + ui.px(4.0));
-                ui.hits.push(r);
-                let clicked = ui.button(r);
-                ui.text_in(label, Rect { x: r.x + ui.px(8.0), ..r }, size, if key == "resume-chats" { super::YOU } else { DIM }, Font::Label, None);
-                let tip = if key == "resume-chats" { format!("Start the interrupted chats again where they were ({keys})") } else { format!("Leave them stopped ({keys})") };
-                ui.describe(key, Role::Button, format!("{label}: {tip}"), r);
-                ui.hint(r, &tip);
-                if clicked {
-                    action = Some(Action::Interrupted(key == "resume-chats"));
-                }
-                x += bw;
-            }
-        }
         self.bar_mark = ui.access.len();
         let bar = Rect { x: bar.x - (ui.px(16.0) * k).round(), ..bar };
         ui.alpha *= (1.0 - k) * (1.0 - k);
@@ -6462,9 +6533,13 @@ impl Shell {
             p.offset = at - home;
         }
         let full = Rect::new(ui.px(12.0) + g, top, ui.size.x - ui.px(24.0) - g * 2.0, floor - top);
-        let lower = if agent.is_some() { height - above + stats + thumbs } else { 0.0 };
-        let (full, zoom, docked) = match berth.filter(|_| dock > 0.0) {
-            Some(b) => (Rect::new(b.cell.x + g, b.cell.y + g, b.cell.w - g * 2.0, b.cell.h - g * 2.0 + lower).toward(&full, zoom), dock.max(zoom), dock * (1.0 - zoom)),
+        let lower = if agent.is_some() { height - above + thumbs } else { 0.0 };
+        p.seat = berth.map(|b| match p.seat {
+            Some(s) if self.shift > 0.0 => s.toward(&b.cell, 1.0 - (-18.0 * motion).exp()),
+            _ => b.cell,
+        });
+        let (full, zoom, docked) = match p.seat.filter(|_| dock > 0.0) {
+            Some(c) => (Rect::new(c.x + g, c.y + g, c.w - g * 2.0, c.h - g * 2.0 + lower).toward(&full, zoom), dock.max(zoom), dock * (1.0 - zoom)),
             None => (full, zoom, 0.0),
         };
         let extra = (if docked > 0.0 { (full.h - height).max(-history) } else { (full.h - height).max(0.0) } * zoom).round();
@@ -6479,21 +6554,22 @@ impl Shell {
         let outer = Rect::new(rect.x - g, rect.y - g, rect.w + g * 2.0, rect.h - (lower * docked).round() + g * 2.0);
         p.rect = outer;
         let typed = height - above;
-        let (input_y, lx, lw) = match berth.filter(|_| docked > 0.0).map(|b| b.slot.map(|s| field.map_or(s, |f| Rect { y: f.0.y - stats, h: f.0.h + stats, ..f.0 }))) {
+        let (input_y, lx, lw) = match berth.filter(|_| docked > 0.0).map(|b| b.slot.map(|s| field.map_or(s, |f| f.0))) {
             Some(Some(s)) => (rect.y + above + (s.y + s.h - typed - rect.y - above) * docked, rect.x + pad + (s.x - rect.x) * docked, rect.w - pad * 2.0 + (s.w - rect.w) * docked),
             Some(None) => (rect.y + above + (ui.size.y + ui.px(80.0) - rect.y - above) * docked, rect.x + pad, rect.w - pad * 2.0),
             None => (rect.y + above, rect.x + pad, rect.w - pad * 2.0),
         };
         let (input_y, lx, lw) = (input_y.round(), lx.round(), lw.round());
-        let crown = field.filter(|_| docked > 0.0).map_or(input_y - stats - thumbs, |f| f.0.y - stats);
+        let brow = rect.y + above - thumbs - stats;
+        let crown = if docked > 0.0 { field.map_or(input_y - thumbs, |f| f.0.y) } else { brow };
         let (fade, hidden) = field.map_or((1.0, false), |f| (1.0 - (1.0 - f.2 * f.2) * docked, f.2 < 0.5 && docked > 0.5));
         p.low = Rect::default();
         if let Some(Berth { slot: Some(_), .. }) = berth.filter(|_| docked > 0.0) {
             p.low = Rect::new(lx - pad, crown, lw + pad * 2.0, input_y + typed - crown);
             self.low_h = p.low.h;
             if let Some((f, to, _)) = field {
-                p.low = Rect::new(f.x.min(to.x), crown, f.w.max(to.w), stats + if hidden { 0.0 } else { f.h });
-                (self.low_h, self.field_h) = (stats + (f.h - ui.px(40.0)).max(0.0), thumbs + typed);
+                p.low = Rect::new(f.x.min(to.x), crown, f.w.max(to.w), if hidden { 0.0 } else { f.h });
+                (self.low_h, self.field_h) = ((f.h - ui.px(40.0)).max(0.0), thumbs + typed);
             }
         }
         let in_use = berth.is_some_and(|b| b.slot.is_some()) && docked > 0.0;
@@ -6506,7 +6582,9 @@ impl Shell {
         }
         ui.alpha = seen;
         if in_use && self.berths.len() > 1 {
-            ui.outline(glass, ui.px(12.0), [0.16, 0.16, 0.15, docked * seen]);
+            let (one, tone) = (ui.px(1.0), [FROST[0], FROST[1], FROST[2], 0.9 * docked * seen]);
+            ui.outline(glass, ui.px(12.0), tone);
+            ui.outline(Rect::new(glass.x + one, glass.y + one, glass.w - one * 2.0, glass.h - one * 2.0), ui.px(11.0), tone);
         }
         if greets.is_some() {
             let (said, big) = ("What are we building?", ui.px(24.0));
@@ -6903,7 +6981,7 @@ impl Shell {
             }
             if let Some(text) = doing.as_deref().filter(|_| now > 0.5) {
                 let (size, orb, full) = (ui.px(12.0), ui.px(16.0), ui.px(24.0));
-                let row = Rect::new(lx, crown - now, lw, now);
+                let row = Rect::new(x, brow - now, inner_w, now);
                 let alpha = ui.alpha;
                 ui.alpha *= (1.0 - p.expand_t * 2.0).max(0.0);
                 ui.orb_at(Rect::new(x - ui.px(2.0), row.y + ((full - orb) * 0.5).round(), orb, orb), orb, working);
@@ -6916,7 +6994,7 @@ impl Shell {
                 ui.describe("now", Role::Label, format!("{}: {text}", if working { "Working on" } else { "Last step" }), row);
                 ui.alpha = alpha;
             }
-            let mut row = field.filter(|_| docked > 0.0).map_or(Rect::new(lx, crown, lw, stats), |f| Rect::new(f.1.x + pad, crown, f.1.w - pad * 2.0, stats));
+            let mut row = Rect::new(x, brow, inner_w, stats);
             let chip = p.comment_on.as_ref().map(|(path, line, _)| format!("Commenting on {}:{line}", Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned())));
             if let Some(c) = &chip {
                 let size = ui.px(12.0);
@@ -12092,6 +12170,11 @@ mod tests {
         let cell = Rect::new(100.0, 100.0, 400.0, 200.0);
         let zone = |x: f32, y: f32| zone_at(cell, Vec2::new(x, y));
         assert_eq!((zone(300.0, 200.0), zone(120.0, 200.0), zone(480.0, 200.0), zone(300.0, 110.0), zone(300.0, 290.0)), (Vec2::ZERO, Vec2::NEG_X, Vec2::X, Vec2::NEG_Y, Vec2::Y));
+        let two = vec![vec!["a".to_string()], vec!["b".to_string()]];
+        assert_eq!(moved(&two, "c", "a", Vec2::Y).unwrap(), [vec!["a", "c"], vec!["b"]]);
+        assert_eq!(moved(&two, "b", "a", Vec2::NEG_X).unwrap(), [["b"], ["a"]], "an open chat moves instead of doubling");
+        assert_eq!(moved(&two, "c", "b", Vec2::ZERO).unwrap(), [["a"], ["c"]]);
+        assert!(moved(&grid, "x", "c0", Vec2::X).is_err() && moved(&grid, "x", "c0", Vec2::Y).is_err(), "a full grid takes no more");
     }
 
     #[test]
@@ -12223,6 +12306,47 @@ mod tests {
         let at = |key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect);
         let (bar, icon) = (shell.field.unwrap().0, at("compose").unwrap());
         assert!(at("dictate").is_none() && bar.x + bar.w - (icon.x + icon.w) < 8.0, "the pencil ends the bar: {icon:?} {bar:?}");
+    }
+
+    #[test]
+    fn a_dragged_chat_shows_a_ghost_in_the_slot_it_will_take_and_each_pane_keeps_its_own_stats() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        for id in ["a", "b"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+        }
+        shell.open_aimed(&mut ui, "a".into());
+        let run = |ui: &mut Ui, shell: &mut Shell, at: Option<Vec2>| {
+            for _ in 0..60 {
+                ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+                ui.input.cursor = at;
+                shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            }
+        };
+        let pane = |shell: &Shell, id: &str| shell.panels.iter().find(|p| !p.closing && p.aim.as_deref() == Some(id)).unwrap().rect;
+        run(&mut ui, &mut shell, None);
+        let whole = shell.berths["a"].cell;
+        let right = Some(Vec2::new(whole.x + whole.w - 20.0, whole.y + whole.h * 0.5));
+        shell.sessions.drag = Some("b".into());
+        run(&mut ui, &mut shell, right);
+        let (ghost, aside) = (shell.ghost.expect("a ghost while dragging"), pane(&shell, "a"));
+        assert!(ghost.x > whole.x + whole.w * 0.4 && ghost.x + ghost.w == whole.x + whole.w && aside.x + aside.w <= ghost.x, "the open pane moves aside for it: {ghost:?} {aside:?}");
+        assert_eq!(shell.grid, [["a"]], "and nothing is placed before the drop");
+        (shell.sessions.drag, shell.sessions.dropped) = (None, Some("b".into()));
+        run(&mut ui, &mut shell, right);
+        assert!(shell.ghost.is_none() && shell.grid == [["a"], ["b"]], "{:?}", shell.grid);
+        let rows: Vec<Rect> = ui.access.iter().filter(|n| n.key.starts_with("stats")).map(|n| n.rect).collect();
+        let inside = |row: &Rect, id: &str| pane(&shell, id).intersect(row) == *row;
+        assert!(rows.len() == 2 && rows.iter().any(|r| inside(r, "a")) && rows.iter().any(|r| inside(r, "b")), "each pane holds its own stats row: {rows:?}");
+        assert!(ui.quads.iter().any(|q| q.border[..3] == FROST[..3] && q.rect[0] == pane(&shell, "b").x), "the pane in use has a frost blue outline");
+        shell.notice = Some("A column holds 2 chats".into());
+        run(&mut ui, &mut shell, None);
+        let said = ui.access.iter().find(|n| n.key == "notice").expect("the notice").rect;
+        let plate = ui.quads.iter().rposition(|q| q.params[2] == 2.0 && q.rect[1] < said.y && q.rect[0] < said.x).expect("a plate behind the notice");
+        let tile = ui.quads.iter().rposition(|q| q.rect[2] > 300.0 && q.rect[3] > 200.0).unwrap();
+        assert!(plate > tile && said.y + said.h <= shell.field.unwrap().0.y, "the notice sits on its own plate over the panes and above the bar");
     }
 
     #[test]

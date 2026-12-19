@@ -45,7 +45,7 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 | [J list toggle]   caption strip            [B min max close] |
 | [C sessions,   | [K chat pane] [K chat pane] | [M side card] |
 |  docked left]  | [K chat pane] [K chat pane] |               |
-|                | [L stats row of the pane in use]            |
+|                |  each pane ends with its own stats row      |
 |                |   [I bottom bar, flat ... L pencil, mic]    |
 +--------------------------------------------------------------+
 ```
@@ -56,7 +56,7 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 | J | Button that hides or shows the session list | `ui/bar.rs` | `fn chrome` (`chrome:sidebar`) |
 | C | Session list as a card down the left edge, from the caption strip to the bottom of the window: folder groups, 5 chats each then "Show N more", subagents folded into "N subagents", a `+` at the right end of each folder row for a new chat in that folder | `ui/sessions.rs` | `Sessions::build` (`docked`, `Row::Group` with `add`, `Sessions::fresh`; `folds` and `grow` shrink and grow the rows of a folding group, "Show N more" and "N subagents"), `fn grouped` (`cap`), `fn rows` (`fold`), `DOCK_ROWS` |
 | K | Open chats as tiles in a grid of up to 3 columns by 2 rows | `ui/bar.rs` | `fn dock` (cells into `berths`), `fn settle` (which chat sits where), `fn place`, `Berth`, `Panel::dock_t` |
-| K drag | Chip under the cursor and the highlighted half of the pane a dragged chat will take | `ui/bar.rs`, `ui/sessions.rs` | `fn split`, `fn zone_at`; `Sessions::drag`, `dropped` |
+| K drag | Chip under the cursor and a ghost card, an empty outlined tile, in the slot a dragged chat will take; the open panes slide aside for it | `ui/bar.rs`, `ui/sessions.rs` | `fn dock` (`lay`, `Shell::aimed`, `ghost`, `shift`), `fn moved`, `fn split` (`ghost_at`), `fn zone_at`, `Panel::seat`; `Sessions::drag`, `dropped` |
 | sashes | The gaps beside the session list, between panes and beside the side column drag to resize; a blue line shows in the gap under the cursor | `ui/bar.rs` | `fn dock` (`sashes`, `Shell::sash`, `widths`, `shares`) |
 | K outline | Lighter edge on the pane the message box writes to, when more than one is open | `ui/bar.rs` | `fn panel` (`ui.outline`) |
 | L | Message box of the pane in use, inside the bar: a pencil icon and a microphone button at the bar's right end while closed; open, the bar's other items fade out and the pill widens into the field, growing upward for more lines and attachments. The chat's stats row sits just above the bar | `ui/bar.rs` | `fn bar` (`compose`, `tail`, `shape`, `Shell::field`), `fn panel` (`field`, `crown`, `fade`, `hidden`), `fn dock` (closes it on a press elsewhere), `Shell::low_h`, `field_h` |
@@ -109,6 +109,7 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
 | Whole bar layout and widths | Glass pill along the bottom | `ui/bar.rs` | `fn bar` |
+| Undo / notice pill and the resume prompt | Drawn after the cards, on a dark plate in Console | `ui/bar.rs` | `fn notices` |
 | Settings gear | Opens Settings | `ui/bar.rs` | `fn bar` (the `list` rect) |
 | Pinned buttons (right of the mode button, only as many as fit) | The More rows the user pinned; a click runs the row | `ui/bar.rs`, `config.rs` | `fn bar` (`pins`), `fn more_run`, `fn shows`; `Config::bar_pins` |
 | Usage rings | 5h / 7d / provider rings | `ui/bar.rs` | `fn usage_rings`, `fn ring_sets`, `fn next_ring`, `fn ring_click` |
@@ -120,8 +121,8 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 | Import previous sessions card (opens from the More menu) | Older Claude, Codex and Kiro sessions and the other providers' chats Nova kept, newest first; a click opens one, the icon button at the top right imports all a few per frame | `ui/import_card.rs`, `agents/import.rs`, `agents/watch.rs`, `main.rs` | `Shell::imports_card`, `fn toggle_imports`, `fn import_chunk`; `import::find`, `import::load`; `Watcher::want_at`; `Action::ImportSome` |
 | Needs you pill (bell and count, right of More; hidden at 0 or when no room) | Agents waiting on a permission, question or plan; hover lists them, click or Alt+U cycles | `ui/bar.rs` | `fn needing`, `fn next_needing`, `fn bar` |
 | Update and sign-in buttons | Extra icons at the bar's right end | `ui/bar.rs` | `fn bar` |
-| Undo / notice pill | Short message with Undo | `ui/bar.rs` | `fn bar` (`self.notice`, `self.undo`) |
-| Resume interrupted chats prompt (above the notice pill, after a crash) | Resume (Enter) and Dismiss (Esc); chats running at the crash start again in place | `ui/bar.rs`, `main.rs`, `crash.rs` | `fn bar` (`self.resume_offer`), `Action::Interrupted`; `fn resume_interrupted`, `fn note_running`; `crash::begin` |
+| Undo / notice pill | Short message with Undo | `ui/bar.rs` | `fn notices` (`self.notice`, `self.undo`) |
+| Resume interrupted chats prompt (above the notice pill, after a crash) | Resume (Enter) and Dismiss (Esc); chats running at the crash start again in place | `ui/bar.rs`, `main.rs`, `crash.rs` | `fn notices` (`self.resume_offer`), `Action::Interrupted`; `fn resume_interrupted`, `fn note_running`; `crash::begin` |
 | Keyboard stops across the bar | Focus ring, arrow keys | `ui/bar.rs` | `fn bar_keys`, `bar_stops` |
 | Colour dots in model rows | Per-model colour picker | `ui/bar.rs` | `fn color_picker`, `fn color_rows`, `fn set_strand_color` |
 
@@ -141,9 +142,9 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 |  message / tool / file / diff / terminal body            |
 |----------------------------------------------------------|
 | [ask or permission card: Allow / Deny / Always]          |
-| [chips: pasted text, images]   [strip: queued, mode]     |
-| > message box ..................................  [send]  |
 | [stats row: context %, tokens, duration, PR, CI]         |
+| [chips: pasted text, images]   [strip: queued, mode]     |
+| > message box ...................................  [mic]  |
 +----------------------------------------------------------+
 ```
 
@@ -316,7 +317,7 @@ Not drawn by the UI renderer: OS toasts with Allow, Deny, open actions.
 | When a toast fires, taskbar flash | `main.rs` | `fn alert`, `fn notify`, `fn toast`, `fn toasted` |
 | Update ready toast (Install now) and the install when idle or on quit | `main.rs`, `update.rs` | `fn tray_event` (`Downloaded`), `fn idle_update`, `fn install_update`; `install_when_idle`, `installer_args` |
 | Usage alerts at 60%, 75% and 90% of a usage window (once per step, again after the window resets; an in-app notice while Nova is in front) | `toast.rs`, `main.rs` | `UsageWatch`, `fn usage_windows`, `fn usage`; `fn usage_alerts` |
-| In-app short notice (not a toast) | `ui/bar.rs` | `fn bar` (`self.notice`) |
+| In-app short notice (not a toast) | `ui/bar.rs` | `fn notices` (`self.notice`) |
 
 ---
 

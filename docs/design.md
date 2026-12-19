@@ -86,7 +86,7 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 - The card is only as tall as its messages need, up to its usual size.
 - A permission request sits above the message box with the rule it would add and three plain icon buttons, named by their tooltips: Allow once, Always allow, Deny. Questions and plans are cards in the same place.
 - A failed chat shows a strip with the cause, Retry last message and Show log.
-- The stats row under the message box has context %, tokens, time, and the pull request with its CI state. In a short window it moves into the header.
+- The stats row under the message box has context %, tokens, time, and the pull request with its CI state. In Console it is the last row inside each pane. In a short window it moves into the header.
 - For an external session that is still running, the input is disabled with the reason shown. Once idle, sending resumes it inside Nova.
 
 **Hover card** (glass, beside the cursor): title, model, effort, folder and status, then only what has been reported: context %, tokens, time, files changed with lines added and removed, the tasks in progress or the latest steps, number of subagents. A pending permission request appears here too, with the same three buttons.

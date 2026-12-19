@@ -59,9 +59,10 @@ rows stay, and so does the thinking orb.
   the button at the left of the caption strip hides and shows the whole list.
 - **Chats**: a click on a session opens it as a pane in place of the pane in
   use. Drag a session from the list onto a pane to split the view: the left,
-  right, top or bottom half of the pane takes it, and the middle replaces the
-  chat there. The view holds up to 3 columns of 2 chats, and says so when a
-  drop would pass that. The cross on a pane closes it. Open panes come back
+  right, top or bottom edge of the pane makes room for it there, and the middle
+  replaces the chat there. While you drag, an empty outline of a card shows the
+  place the chat will take and the open panes slide aside for it. The view
+  holds up to 3 columns of 2 chats, and says so when a drop would pass that. The cross on a pane closes it. Open panes come back
   the next time Nova starts.
 - **Resizing**: drag the gap beside the session list, between two panes or
   beside the right column to resize the cards on either side. The widths of
@@ -73,8 +74,9 @@ rows stay, and so does the thinking orb.
   just start typing and the bar's other items fade away while the pill widens
   into the message box, the microphone moving to its right end. More lines and
   attachments make it taller, upward. A click anywhere else, or `Esc`, closes
-  it again and brings the bar back. The chat's stats row sits just above the
-  bar. Click a pane to use it; with several open, its edge is lighter.
+  it again and brings the bar back. Each pane keeps its own stats row along
+  its bottom edge. Click a pane to use it; with several open, it has a frost
+  blue outline.
 - **New chat**: the prompt takes the whole main area, in the middle under
   "What are we building?". Open panes are hidden while it is up and come back
   when it closes or the chat starts. With no chat open it is always there.
