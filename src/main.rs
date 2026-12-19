@@ -67,6 +67,7 @@ use winit::window::Icon;
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 
 const USAGE_EVERY: Duration = Duration::from_secs(60);
+const WOKEN: Duration = Duration::from_secs(10);
 const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 // while another window has focus, working strands animate at 30 fps and the idle scene at 10 fps, so a Nova left open costs half the GPU
 const BACKGROUND_ANIMATED: Duration = Duration::from_millis(33);
@@ -273,6 +274,8 @@ struct State {
     asked: HashMap<(String, String), (String, String, String)>,
     early: Vec<(String, String, Value)>,
     restarts: Vec<String>,
+    waking: Vec<(String, Action)>,
+    woken: HashMap<String, Instant>,
     rewound: Option<Receiver<Result<(), String>>>,
     looked: Option<Receiver<(String, String, bool, Option<String>, Result<Option<String>, String>)>>,
     renamed: (Sender<(String, String, Result<(), String>)>, Receiver<(String, String, Result<(), String>)>),
@@ -1966,6 +1969,19 @@ impl State {
                 }
                 continue;
             }
+            if let Some(distro) = line.as_ref().filter(|l| l["type"] == "nova_waking").and_then(|l| l["distro"].as_str()) {
+                (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Starting WSL ({distro}): this goes ahead once it is up")));
+                continue;
+            }
+            if let Some(distro) = line.as_ref().filter(|l| l["type"] == "nova_woke").and_then(|l| l["distro"].as_str()) {
+                self.woken.insert(distro.into(), Instant::now());
+                let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waking).into_iter().partition(|w| w.0 == distro);
+                self.waking = later;
+                for (_, action) in due {
+                    self.act(Some(action));
+                }
+                continue;
+            }
             if let Some(l) = line.as_ref().filter(|l| l["type"] == "nova_limits") {
                 if let (Some(p), Some(windows)) = (l["provider"].as_str(), agents::limits::load(&l["windows"])) {
                     self.store.limits.insert(p.into(), windows);
@@ -2280,7 +2296,42 @@ impl State {
         }
     }
 
+    fn asleep(&self, action: &Action) -> Option<String> {
+        if self.demo || !cfg!(windows) {
+            return None;
+        }
+        let folder = match action {
+            Action::Launch(_) => self.shell.config.folder.clone(),
+            Action::Send(id, _) | Action::Work(id, ..) if !self.drivers.iter().any(|d| d.id == *id) => self.store.get(id).map(|a| a.folder.clone()),
+            Action::Coordinate(folder) => Some(folder.clone()),
+            _ => None,
+        }?;
+        remote::distro_of(&folder).filter(|d| self.woken.get(d).is_none_or(|t| t.elapsed() > WOKEN))
+    }
+
+    fn wake_for(&mut self, distro: String, action: Action) {
+        if !self.waking.iter().any(|w| w.0 == distro) {
+            let (tx, proxy, name) = (self.lines.0.clone(), self.proxy.clone(), distro.clone());
+            std::thread::spawn(move || {
+                let say = |kind: &str| {
+                    let _ = tx.send((String::new(), Some(serde_json::json!({"type": kind, "distro": name}))));
+                    let _ = proxy.send_event(UserEvent::Lines);
+                };
+                remote::wake(&name, || say("nova_waking"));
+                say("nova_woke");
+            });
+        }
+        self.waking.push((distro, action));
+    }
+
     fn act(&mut self, action: Option<Action>) {
+        let action = match action {
+            Some(a) => match self.asleep(&a) {
+                Some(distro) => return self.wake_for(distro, a),
+                None => Some(a),
+            },
+            None => None,
+        };
         match action {
             Some(Action::Launch(prompt)) => self.launch(&prompt),
             Some(Action::Send(id, text)) => self.send(&id, &text),
@@ -3351,6 +3402,8 @@ impl ApplicationHandler<UserEvent> for App {
             asked: HashMap::new(),
             early: Vec::new(),
             restarts: Vec::new(),
+            waking: Vec::new(),
+            woken: HashMap::new(),
             rewound: None,
             looked: None,
             renamed: channel(),

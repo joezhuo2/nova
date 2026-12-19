@@ -144,6 +144,26 @@ pub fn local(path: &Path) -> Option<PathBuf> {
     }
 }
 
+pub fn distro_of(path: &Path) -> Option<String> {
+    let s = path.to_str()?.replace('/', "\\");
+    let low = s.to_ascii_lowercase();
+    let at = [r"\\wsl.localhost\", r"\\wsl$\"].iter().find(|p| low.starts_with(**p))?.len();
+    s[at..].split('\\').next().filter(|d| valid_distro(d)).map(str::to_string)
+}
+
+pub fn wake(distro: &str, starting: impl FnOnce()) {
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new("wsl.exe");
+        cmd.args(args).stdin(Stdio::null());
+        hidden(&mut cmd);
+        cmd.output()
+    };
+    if !run(&["-l", "--running", "-q"]).is_ok_and(|o| distros(&o.stdout).iter().any(|d| d.eq_ignore_ascii_case(distro))) {
+        starting();
+        _ = run(&["-d", distro, "--exec", "true"]);
+    }
+}
+
 // a file on this PC as the agent's machine sees it: WSL mounts the Windows drives, an SSH machine cannot reach them
 pub fn seen(folder: &Path, file: &Path) -> Option<PathBuf> {
     match split(folder) {
@@ -677,6 +697,15 @@ mod tests {
         assert_eq!(split(Path::new("ssh://-oProxyCommand=calc/home")), None);
         assert_eq!(split(Path::new("ssh://joe@dev:0/x")), None);
         assert_eq!(split(Path::new("C:\\work\\nova")), None);
+    }
+
+    #[test]
+    fn a_folder_reached_through_the_wsl_share_names_its_distro() {
+        let of = |p: &str| distro_of(Path::new(p));
+        assert_eq!(of(r"\\wsl.localhost\Ubuntu-24.04\home\u\code"), Some("Ubuntu-24.04".into()));
+        assert_eq!(of(r"\\WSL$\Debian"), Some("Debian".into()));
+        assert_eq!(of("//wsl.localhost/Ubuntu/home"), Some("Ubuntu".into()));
+        assert_eq!((of(r"\\server\share\x"), of(r"\\wsl.localhost\"), of("wsl://Ubuntu/home"), of("/home/u")), (None, None, None, None));
     }
 
     #[test]

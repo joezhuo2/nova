@@ -460,6 +460,10 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   to sign in there.
 - When the connection drops, the chat says so; send a message to resume the
   session on that machine.
+- A folder opened as a Windows path into WSL (`\\wsl.localhost\<distro>\…`)
+  works like a folder on this PC. When that distro is not running, Nova starts
+  it in the background first, says so, and starts the chat or sends your
+  message once it is up, so the window never waits on WSL.
 
 > [!NOTE]
 > On a remote, `--add-dir` folders and the worktree option are left out, Claude
