@@ -412,7 +412,9 @@ rows stay, and so does the thinking orb.
   `Ctrl+V`, to put their paths in the message box. While you hold files over
   the window, a dashed box marks the chat they will land in; with no chat
   open, the prompt bar opens for them. A pasted image is saved as a PNG first
-  and shows as a thumbnail above the message box.
+  and shows as a thumbnail above the message box. More thumbnails than fit
+  stay in one row inside the card: the mouse wheel over the row scrolls it
+  sideways, and a new image scrolls it to the end.
 - In the message box, `Shift+Enter` starts a new line and continues a `- ` or
   `* ` list. Text you are composing with an input method shows underlined at
   the caret. Settings > General can turn on Vim keys there. `Up` in an empty box brings back your last prompt, also after a

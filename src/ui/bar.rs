@@ -809,6 +809,7 @@ struct Panel {
     thoughts: std::collections::HashSet<u64>,
     copied: Option<(u64, f32)>,
     images: Vec<PathBuf>,
+    strip: Scroll,
     comment_on: Option<(String, u32, char)>,
     tasks: bool,
     schedules: bool,
@@ -7018,18 +7019,30 @@ impl Shell {
         }
         if !p.images.is_empty() {
             let side = ui.px(56.0);
-            let mut tx = x;
+            let view = Rect::new(x, input_y - thumbs + ui.px(6.0), inner_w, side);
+            let all = p.images.len() as f32 * (side + ui.px(8.0)) - ui.px(8.0);
+            let over = (all - view.w).max(0.0);
+            let wheel = if over > 0.0 && ui.hovered(view) { std::mem::take(&mut ui.input.scroll) } else { 0.0 };
+            let s = &mut p.strip;
+            s.target = if all > s.content { over } else { (s.target - wheel * ui.px(60.0)).clamp(0.0, over) };
+            s.content = all;
+            ease(&mut s.pos, s.target, super::SCROLL_RATE, ui.dt);
+            let mut tx = x - s.pos.min(over).round();
             let mut removed = None;
             for (k, path) in p.images.iter().enumerate() {
-                let r = Rect::new(tx, input_y - thumbs + ui.px(6.0), side, side);
+                let whole = Rect::new(tx, view.y, side, side);
                 tx += side + ui.px(8.0);
-                if !ui.image(path, r, ui.px(8.0)) {
+                let r = whole.intersect(&view);
+                if r.w < 1.0 {
+                    continue;
+                }
+                if !ui.image(path, whole, ui.px(8.0), Some(view)) {
                     ui.fill(r, ui.px(8.0), super::KEY);
                     let w = ui.measure(IMAGE, small, Font::Icon);
-                    ui.text_in(IMAGE, Rect { x: r.x + (r.w - w) * 0.5, ..r }, small, DIM, Font::Icon, None);
+                    ui.text_in(IMAGE, Rect { x: whole.x + (whole.w - w) * 0.5, ..whole }, small, DIM, Font::Icon, Some(view));
                 }
                 let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-                if ui.hovered(r) {
+                if ui.hovered(r) && r.w >= ui.px(24.0) {
                     let dot = Rect::new(r.x + r.w - ui.px(20.0), r.y + ui.px(4.0), ui.px(16.0), ui.px(16.0));
                     ui.fill(dot, ui.px(8.0), [0.0, 0.0, 0.0, 0.7]);
                     let w = ui.measure(CROSS, ui.px(8.0), Font::Icon);
@@ -12007,6 +12020,28 @@ mod tests {
         assert!((span - total) * 0.5 > 308.0 && (span + total) * 0.5 < x, "and the bar sits between the list and the card: {span} {total} {x}");
         let narrow = ends(1000.0);
         assert!(narrow.0 < 740.0, "a narrow one ends it above the bar: {narrow:?}");
+    }
+
+    #[test]
+    fn attached_images_stay_inside_the_card_and_scroll_sideways() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        shell.panels.last_mut().unwrap().images = (0..30).map(|i| PathBuf::from(format!("shot{i}.png"))).collect();
+        (0..60).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let card = shell.panels.last().unwrap().rect;
+        let shots = |ui: &Ui| ui.access.iter().filter(|a| a.key.starts_with("image:")).map(|a| (a.key.clone(), a.rect)).collect::<Vec<_>>();
+        let seen = shots(&ui);
+        assert!(seen.len() < 30 && seen.iter().all(|s| s.1.x >= card.x && s.1.x + s.1.w <= card.x + card.w), "{seen:?} in {card:?}");
+        assert_eq!(seen.last().unwrap().0, "image:29", "a new image scrolls the row to its end");
+        let over = seen[0].1;
+        for _ in 0..60 {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+            (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(over.x + 4.0, over.y + 4.0)), 3.0);
+            shell.build(&mut ui, View { store: &Store::default(), now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+            ui.end();
+        }
+        assert_eq!(shots(&ui)[0].0, "image:0", "and the wheel scrolls it back");
     }
 
     #[test]

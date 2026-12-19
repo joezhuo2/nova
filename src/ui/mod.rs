@@ -671,7 +671,7 @@ impl Ui {
         stops.get(next).copied()
     }
 
-    pub fn image(&mut self, path: &std::path::Path, rect: Rect, radius: f32) -> bool {
+    pub fn image(&mut self, path: &std::path::Path, rect: Rect, radius: f32, clip: Option<Rect>) -> bool {
         let t = &mut self.thumbs;
         let found = t.slots.iter().position(|s| s.0 == path);
         let slot = match found {
@@ -700,7 +700,13 @@ impl Ui {
         let (uw, uh) = if sw / sh.max(1e-4) > aspect { (sh * aspect, sh) } else { (sw, sw / aspect) };
         let (u0, v0) = ((sw - uw) * 0.5, (sh - uh) * 0.5);
         let cell = 1.0 / THUMB_SLOTS as f32;
-        let uv = [(slot as f32 + u0) * cell, v0, (slot as f32 + u0 + uw) * cell, v0 + uh];
+        let shown = clip.map_or(rect, |c| rect.intersect(&c));
+        if shown.w < 1.0 || shown.h < 1.0 {
+            return true;
+        }
+        let (fx, fy) = ([(shown.x - rect.x) / rect.w, (shown.x + shown.w - rect.x) / rect.w], [(shown.y - rect.y) / rect.h, (shown.y + shown.h - rect.y) / rect.h]);
+        let uv = [(slot as f32 + u0 + uw * fx[0]) * cell, v0 + uh * fy[0], (slot as f32 + u0 + uw * fx[1]) * cell, v0 + uh * fy[1]];
+        let rect = shown;
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [1.0; 4], border: uv, params: [radius, 0.0, 0.0, self.alpha], extra: [3.0, 0.0, 0.0, 0.0] });
         true
     }
