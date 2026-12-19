@@ -206,9 +206,84 @@ pub fn markets(run: impl Fn(&[String]) -> Result<String, String>) -> Result<Vec<
     Ok(all.collect())
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Public {
+    pub source: String,
+    pub name: String,
+    pub installs: u64,
+}
+
+const TOP: &str = "https://skills.sh/api/skills/all-time/0";
+
+pub fn public_url(query: &str) -> String {
+    if query.chars().count() < 2 {
+        return TOP.into();
+    }
+    let q: String = query.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    format!("https://skills.sh/api/search?limit=30&q={q}")
+}
+
+fn word_ok(w: &str) -> bool {
+    !w.is_empty() && w.len() <= 100 && !w.starts_with(['-', '.']) && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+pub fn public(text: &str) -> Result<Vec<Public>, String> {
+    let v: Value = serde_json::from_str(text).map_err(|_| "skills.sh did not answer with a list".to_string())?;
+    if let Some(e) = v["error"].as_str() {
+        return Err(e.chars().filter(|c| !c.is_control()).take(200).collect());
+    }
+    let one = |s: &Value| {
+        let (source, name) = (s["source"].as_str()?, s["skillId"].as_str()?);
+        let ok = source.split_once('/').is_some_and(|(owner, repo)| word_ok(owner) && word_ok(repo)) && word_ok(name);
+        ok.then(|| Public { source: source.into(), name: name.into(), installs: s["installs"].as_u64().unwrap_or(0) })
+    };
+    Ok(v["skills"].as_array().ok_or("skills.sh did not answer with a list")?.iter().filter_map(one).take(60).collect())
+}
+
+pub fn public_args(p: &Public) -> Vec<String> {
+    ["npx", "-y", "skills", "add", &p.source, "-s", &p.name, "-g", "-a", "claude-code", "-y", "--copy"].map(String::from).into()
+}
+
+pub fn public_add(p: &Public, env: &[(String, String)], user: Option<&Path>) -> Result<String, String> {
+    let words = public_args(p);
+    let mut cmd = std::process::Command::new(if cfg!(windows) { "cmd" } else { "npx" });
+    cmd.args(if cfg!(windows) { ["/C".to_string()].iter().chain(&words).cloned().collect::<Vec<_>>() } else { words[1..].to_vec() });
+    cmd.envs(env.iter().map(|(k, v)| (k, v))).env("DISABLE_TELEMETRY", "1").env("NO_COLOR", "1").stdin(std::process::Stdio::null());
+    if let Some(u) = user {
+        cmd.env("CLAUDE_CONFIG_DIR", u);
+    }
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    const NO_NODE: &str = "Install Node.js first: npx was not found";
+    let out = cmd.output().map_err(|_| NO_NODE.to_string())?;
+    let landed = dir(0, None, user).is_some_and(|d| d.join(&p.name).join("SKILL.md").is_file());
+    if out.status.success() && landed {
+        return Ok(format!("Installed the skill {}: new chats load it", p.name));
+    }
+    let said = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if said.contains("is not recognized") {
+        return Err(NO_NODE.into());
+    }
+    let plain = |l: &str| l.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').collect::<String>().trim().to_string();
+    let why = said.lines().map(plain).filter(|l| l.chars().any(char::is_alphanumeric)).last();
+    Err(why.filter(|_| !out.status.success()).unwrap_or_else(|| format!("npx skills add did not put {} in your skills folder", p.name)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_skills_are_read_from_skills_sh_and_only_checked_words_reach_the_install_command() {
+        let said = r#"{"skills":[{"id":"anthropics/skills/pdf","source":"anthropics/skills","skillId":"pdf","name":"pdf","installs":254093},{"source":"evil/repo & calc","skillId":"x","installs":1},{"source":"a/b","skillId":"-g","installs":1},{"source":"a/b","skillId":"ok_1.2"}]}"#;
+        let found = public(said).unwrap();
+        assert_eq!(found, [Public { source: "anthropics/skills".into(), name: "pdf".into(), installs: 254093 }, Public { source: "a/b".into(), name: "ok_1.2".into(), installs: 0 }]);
+        assert_eq!(public_args(&found[0]).join(" "), "npx -y skills add anthropics/skills -s pdf -g -a claude-code -y --copy");
+        assert_eq!(public(r#"{"error":"Query must be at least 2 characters"}"#), Err("Query must be at least 2 characters".into()));
+        assert!(public("<html>").is_err());
+        assert_eq!(public_url("p"), TOP, "a query too short to search lists the most installed");
+        assert_eq!(public_url("pdf & docs"), "https://skills.sh/api/search?limit=30&q=pdf%20%26%20docs");
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("nova-skills-{name}-{}", std::process::id()));

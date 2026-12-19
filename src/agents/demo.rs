@@ -444,6 +444,10 @@ pub fn project_home(folder: &std::path::Path) -> Option<std::path::PathBuf> {
     ])
 }
 
+pub fn public_skills() -> Vec<super::skills::Public> {
+    [("anthropics/skills", "pdf", 254_093), ("anthropics/skills", "docx", 241_955), ("vercel-labs/skills", "find-skills", 4_866_609)].map(|(source, name, installs)| super::skills::Public { source: source.into(), name: name.into(), installs }).into()
+}
+
 pub fn markets() -> Vec<super::skills::Market> {
     let plugins = |all: &[(&str, &str)]| all.iter().map(|(n, d)| (n.to_string(), d.to_string())).collect();
     vec![

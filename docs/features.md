@@ -639,7 +639,7 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   **Take** (bring the change into `NOVA.md`) and **Overwrite**.
 - **Projects**, also in the bar's `☰` menu, keeps folders with their own
   instructions, files, defaults and coordinator: see [Projects](#projects).
-- **Skills and plugins**, also in the bar's `☰` menu, has four tabs.
+- **Skills and plugins**, also in the bar's `☰` menu, has five tabs.
   **Skills** lists your skills (`~/.claude/skills`), the project's
   (`.claude/skills` in the bar's folder) and, read-only, the ones installed
   plugins bring, each with the name and description from its `SKILL.md`; a
@@ -648,7 +648,13 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   `name: what it does and when to use it` (lowercase letters, digits and
   hyphens), writes `<name>/SKILL.md` with a starter body in the scope its chip
   shows (User or Project) and opens it. **Delete this skill** asks once more,
-  then moves the whole folder to the Recycle Bin. **Plugins** switches each
+  then moves the whole folder to the Recycle Bin. **Browse** opens on the most
+  installed public skills on [skills.sh](https://skills.sh); its search row
+  finds skills there and plugins in your marketplaces. **Install** on a skill
+  copies it into your skills folder with `npx skills add` (needs Node.js), and
+  on a plugin runs `claude plugin install` for you. A skill you already have
+  says Installed. Read a public skill before you use it: it runs with the
+  agent's permissions. **Plugins** switches each
   plugin on, off or back to not set at user, project or local level, searches
   the marketplaces to install one, and has **Update** and **Uninstall** (asks
   once more) on each installed plugin and **Update all plugins**; they run

@@ -2,9 +2,10 @@ use super::*;
 use crate::agents::skills::{self as sk, Install};
 
 pub(super) const PUZZLE: &str = "\u{EA86}";
-const SECTIONS: [&str; 4] = ["Skills", "Plugins", "Marketplaces", "Hooks"];
-const SECTION_TIPS: [&str; 4] = [
+const SECTIONS: [&str; 5] = ["Skills", "Browse", "Plugins", "Marketplaces", "Hooks"];
+const SECTION_TIPS: [&str; 5] = [
     "Your own skills, the project's, and the ones plugins bring",
+    "Find a skill on skills.sh or a plugin in your marketplaces and install it",
     "Turn plugins on or off in each scope, update and uninstall them",
     "Where plugins come from: add, update, remove and browse",
     "Commands Claude Code runs on its events",
@@ -20,6 +21,10 @@ pub(super) struct Hub {
     /// The skill folders last read off the UI thread, with the folders they were read from.
     scan: Option<(Vec<PathBuf>, Vec<sk::Skill>, Vec<Install>)>,
     scanning: bool,
+    public: Option<Result<Vec<sk::Public>, String>>,
+    searching: bool,
+    asked: Option<String>,
+    hits: Vec<(String, String)>,
 }
 
 fn lock(hub: &Mutex<Hub>) -> std::sync::MutexGuard<'_, Hub> {
@@ -129,8 +134,9 @@ impl Shell {
         let body = Rect { y: area.y + tab_h, h: (area.h - tab_h).max(0.0), ..area };
         match p.section {
             0 => self.skills_list(ui, p, body, focused),
-            2 => self.markets_list(ui, p, body, focused),
-            s => self.claude_card(ui, p, body, focused, Some(if s == 1 { 5 } else { 4 })),
+            1 => self.browse_list(ui, p, body, focused),
+            3 => self.markets_list(ui, p, body, focused),
+            s => self.claude_card(ui, p, body, focused, Some(if s == 2 { 5 } else { 4 })),
         }
         p.scroll.content += tab_h;
     }
@@ -435,6 +441,208 @@ impl Shell {
             }
             (self.removing, p.sub, p.extras) = (None, None, None);
         }
+    }
+
+    fn skill_search(&mut self, query: &str) {
+        let hub = self.skills.clone();
+        let q = query.to_lowercase();
+        let mut h = lock(&hub);
+        let plugins = h.markets.iter().flatten().flatten().flat_map(|m| m.plugins.iter().map(move |(name, about)| (format!("{name}@{}", m.name), about.clone())));
+        h.hits = if q.chars().count() < 2 { Vec::new() } else { plugins.filter(|(id, about)| id.to_lowercase().contains(&q) || about.to_lowercase().contains(&q)).take(20).collect() };
+        h.asked = Some(query.to_string());
+        if cfg!(test) || self.repos.demo.is_some() {
+            (h.searching, h.public) = (false, Some(Ok(crate::agents::demo::public_skills().into_iter().filter(|s| s.name.contains(&q) || s.source.contains(&q)).collect())));
+            return;
+        }
+        h.searching = true;
+        drop(h);
+        let (url, query) = (sk::public_url(query), query.to_string());
+        std::thread::spawn(move || {
+            let got = crate::update::curl(&["--max-time", "20", "-H", "User-Agent: nova", &url]).ok_or("Could not reach skills.sh".to_string());
+            let found = got.and_then(|b| sk::public(&String::from_utf8_lossy(&b)));
+            let mut h = lock(&hub);
+            if h.asked.as_deref() == Some(&query) {
+                (h.public, h.searching) = (Some(found), false);
+            }
+        });
+    }
+
+    fn browse_list(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Line {
+            Search,
+            Note,
+            Head(&'static str),
+            Plugin(usize),
+            Skill(usize),
+        }
+        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
+        self.refresh_accounts();
+        let user = self.skills_root();
+        let key = PathBuf::from("browse");
+        if p.extras.as_ref().is_none_or(|e| e.0 != key || ui.time - e.1 > 2.0 || e.1 < self.ran_at) {
+            let have = sk::dir(0, None, user.as_deref()).and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            p.extras = Some((key, ui.time, Extras { installs: sk::installed(user.as_deref()), have, ..Extras::default() }));
+        }
+        let (installs, have) = p.extras.as_ref().map(|e| (e.2.installs.clone(), e.2.have.clone())).unwrap_or_default();
+        if { let h = lock(&self.skills); h.asked.as_deref() != Some(&p.search) && h.markets.is_some() } {
+            self.skill_search(&p.search);
+        }
+        let (public, searching, hits, busy, failed) = {
+            let h = lock(&self.skills);
+            (h.public.clone(), h.searching, h.hits.clone(), h.busy.clone(), h.failed.clone())
+        };
+        let list = public.as_ref().and_then(|f| f.as_ref().ok()).cloned().unwrap_or_default();
+        let note = match &public {
+            _ if searching => Some(("Asking skills.sh…".to_string(), DIM)),
+            None => Some(("Loading…".to_string(), DIM)),
+            Some(Err(e)) => Some((format!("Could not list the skills: {e}"), RED)),
+            Some(Ok(v)) if v.is_empty() && hits.is_empty() => Some((format!("Nothing found for “{}”", p.search), DIM)),
+            _ => None,
+        };
+        let mut lines = vec![Line::Search];
+        lines.extend(note.iter().map(|_| Line::Note));
+        if !hits.is_empty() {
+            lines.push(Line::Head("Plugins in your marketplaces"));
+            lines.extend((0..hits.len()).map(Line::Plugin));
+        }
+        if !list.is_empty() && !searching {
+            lines.push(Line::Head(if p.search.chars().count() < 2 { "Most installed on skills.sh" } else { "Skills on skills.sh" }));
+            lines.extend((0..list.len()).map(Line::Skill));
+        }
+        let usable = |l: &Line| !matches!(l, Line::Note | Line::Head(_));
+        let keyed = focused && p.adding.is_none();
+        let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+        if step != 0 {
+            let mut i = p.row.filter(|r| *r < lines.len()).map_or(if step > 0 { -1 } else { lines.len() as i32 }, |r| r as i32);
+            while (0..lines.len() as i32).contains(&(i + step)) {
+                i += step;
+                if usable(&lines[i as usize]) {
+                    p.row = Some(i as usize);
+                    let top = i as f32 * row;
+                    p.scroll.target = p.scroll.target.clamp(top + row - view.h, top);
+                    break;
+                }
+            }
+        }
+        let activate = keyed && ui.key(NamedKey::Enter);
+        if p.adding.is_some() && focused {
+            if ui.key(NamedKey::Escape) {
+                p.adding = None;
+            } else if ui.key(NamedKey::Enter) {
+                let text = ui.inputs[p.input].text().trim().to_string();
+                self.skill_search(&text);
+                (p.search, p.adding, p.scroll, p.row) = (text, None, Scroll::default(), Some(0));
+            }
+        }
+        let y0 = ui.scroll_top(&mut p.scroll, view, lines.len() as f32 * row + ui.px(6.0));
+        for (i, &line) in lines.iter().enumerate() {
+            let r = Rect::new(view.x, y0 + i as f32 * row, view.w, row);
+            let shown = r.intersect(&view);
+            if shown.h < 1.0 {
+                continue;
+            }
+            let inset = ui.px(8.0);
+            let label = Rect { x: r.x + inset, w: r.w - inset * 2.0, ..r };
+            let typing = line == Line::Search && p.adding.is_some();
+            let picked = usable(&line) && !typing && (ui.clicked(shown) || (activate && p.row == Some(i)));
+            if usable(&line) && (typing || ui.hovered(shown) || (focused && p.row == Some(i))) {
+                ui.fill(shown, ui.px(7.0), HOVER);
+            }
+            let entry = match line {
+                Line::Search => {
+                    if typing {
+                        connector_field(ui, p.input, (label, r, view), focused, "Type, then Enter searches skills.sh and your marketplaces", ("skill-search-field", "Search for a skill or plugin, Enter searches, Esc cancels"));
+                        if ui.input.pressed && !ui.hovered(shown) {
+                            p.adding = None;
+                        }
+                    } else {
+                        let said = if p.search.is_empty() { "Search skills and plugins…".to_string() } else { format!("Results for “{}”", p.search) };
+                        ui.text_in(FIND, label, small, DIM, Font::Icon, Some(view));
+                        let fitted = ui.fit(&said, size, Font::Text, label.w - ui.px(22.0));
+                        ui.text_in(&fitted, Rect { x: label.x + ui.px(22.0), w: label.w - ui.px(22.0), ..label }, size, TEXT, Font::Text, Some(view));
+                        ui.hint(shown, "Searches the public skills.sh directory and the plugins in your marketplaces. The words you type are sent to skills.sh");
+                        ui.describe("skill-search", Role::Button, said, shown);
+                        if picked {
+                            (p.adding, p.row) = (Some(0), Some(i));
+                            let query = p.search.clone();
+                            ui.set_input_in(p.input, &query, Font::Text);
+                        }
+                    }
+                    None
+                }
+                Line::Note => {
+                    let (said, tone) = note.clone().unwrap_or_default();
+                    if tone == DIM && (searching || public.is_none()) {
+                        ui.loading(&said, label, size, tone, Some(view));
+                    } else {
+                        let fitted = ui.fit(&said, size, Font::Text, label.w);
+                        ui.text_in(&fitted, label, size, tone, Font::Text, Some(view));
+                        ui.hint(shown, &said);
+                    }
+                    ui.describe("browse-note", if tone == RED { Role::Alert } else { Role::Label }, said, shown);
+                    None
+                }
+                Line::Head(said) => {
+                    ui.text_in(said, label, small, DIM, Font::Text, Some(view));
+                    ui.describe(format!("browse-head:{said}"), Role::Label, said, shown);
+                    None
+                }
+                Line::Plugin(k) => {
+                    let (id, about) = &hits[k];
+                    let tip = if about.is_empty() { id.clone() } else { format!("{id}. {about}") };
+                    Some((id.split('@').next().unwrap_or(id).to_string(), about.clone(), id.clone(), installs.iter().any(|x| x.id == *id), format!("{tip}. Install adds the plugin for you in every folder"), None))
+                }
+                Line::Skill(k) => {
+                    let s = &list[k];
+                    let rest = format!("{} · {} installs", s.source, inspect::count(s.installs));
+                    let tip = format!("skills.sh/{}/{}. Install copies it into your skills folder with npx skills add. Read a skill before you use it: it runs with the agent's permissions", s.source, s.name);
+                    Some((s.name.clone(), rest, format!("skill:{}/{}", s.source, s.name), have.contains(&s.name), tip, Some(s.clone())))
+                }
+            };
+            if let Some((name, about, id, installed, tip, skill)) = entry {
+                let mut right = label.x + label.w;
+                let chip = match busy.get(&id) {
+                    _ if installed => {
+                        let w = ui.measure("Installed", small, Font::Text);
+                        ui.text_in("Installed", Rect { x: right - w, w, ..label }, small, DIM, Font::Text, Some(view));
+                        right -= w + ui.px(8.0);
+                        None
+                    }
+                    Some(doing) => {
+                        right = ui.loading_before(doing, right, label, small, DIM, Some(view)) - ui.px(8.0);
+                        None
+                    }
+                    None => Some(word_chip(ui, "Install", right, r, view)),
+                };
+                right = chip.map_or(right, |c| c.x - ui.px(8.0));
+                let text = Rect { w: (right - label.x).max(0.0), ..label };
+                let (rest, tone) = failed.get(&id).map_or((about, DIM), |e| (e.clone(), RED));
+                let shown_name = ui.fit(&name, size, Font::Text, text.w * 0.45);
+                let nw = ui.text_in(&shown_name, text, size, TEXT, Font::Text, Some(view)) + ui.px(10.0);
+                let fitted = ui.fit(&rest, small, Font::Text, (text.w - nw).max(0.0));
+                ui.text_in(&fitted, Rect { x: text.x + nw, w: (text.w - nw).max(0.0), ..text }, small, tone, Font::Text, Some(view));
+                ui.hint(Rect { w: (right - shown.x).max(0.0), ..shown }, &if tone == RED { rest.clone() } else { tip });
+                ui.describe(format!("browse:{id}"), Role::Label, format!("{name}, {rest}{}", if installed { ", installed" } else { "" }), shown);
+                if let Some(c) = chip {
+                    ui.hint(c, if skill.is_some() { "Copies it into your skills folder; new chats load it" } else { "Installs it for you in every folder; new chats load it" });
+                    ui.describe(format!("browse-install:{id}"), Role::Button, format!("Install {name}"), c);
+                    if ui.clicked(c) || (activate && p.row == Some(i)) {
+                        match skill {
+                            Some(s) => {
+                                let user = user.clone();
+                                self.plugin_job(p.folder.clone(), Some((id, "Installing…")), move |env, _| sk::public_add(&s, env, user.as_deref()));
+                            }
+                            None => self.plugin_cli(&id, sk::plugin_args("install", &id, "user"), "Installing…", format!("Installed {id}: new chats load it"), p.folder.clone()),
+                        }
+                    }
+                }
+            }
+            if focused && p.row == Some(i) {
+                ui.ring(shown, ui.px(7.0));
+            }
+        }
+        ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
     }
 
     fn markets_list(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) {

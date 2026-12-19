@@ -719,6 +719,7 @@ struct Extras {
     agents: Vec<crate::agents::settings::Subagent>,
     installs: Vec<crate::agents::skills::Install>,
     skills: Vec<crate::agents::skills::Skill>,
+    have: Vec<String>,
 }
 
 #[derive(Default)]
@@ -8038,7 +8039,7 @@ impl Shell {
         if p.extras.as_ref().is_none_or(|e| e.0 != path || ((ui.time - e.1 > 2.0 || e.1 < self.ran_at) && !demo)) {
             let (folder, user) = (p.folder.as_deref(), user.as_deref());
             let agents = agents_dir.as_ref().map_or(Vec::new(), |d| cs::subagents(d));
-            let extras = Extras { styles: cs::output_styles(folder, user), plugins: cs::plugins(user), agents, installs: crate::agents::skills::installed(user), skills: Vec::new() };
+            let extras = Extras { styles: cs::output_styles(folder, user), plugins: cs::plugins(user), agents, installs: crate::agents::skills::installed(user), skills: Vec::new(), have: Vec::new() };
             p.extras = Some((path.clone(), ui.time, extras));
         }
         let ex = p.extras.as_ref().map(|e| e.2.clone()).unwrap_or_default();
@@ -11294,6 +11295,18 @@ mod tests {
         assert!(made.is_file(), "the first click only asks");
         click(&mut ui, &mut shell, "skill-delete:notes");
         assert!(!home.join("skills").join("notes").exists() && home.join("skills").join("old").exists());
+        click(&mut ui, &mut shell, "skills-section:Browse");
+        settle(&mut ui, &mut shell);
+        assert!(on(&ui, "browse-head:Most installed on skills.sh") && on(&ui, "browse-install:skill:anthropics/skills/pdf") && on(&ui, "browse:skill:vercel-labs/skills/find-skills"), "Browse opens on the most installed public skills");
+        click(&mut ui, &mut shell, "skill-search");
+        frame(&mut ui, &mut shell, vec![Key::Text("docx".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        settle(&mut ui, &mut shell);
+        assert!(on(&ui, "browse-head:Skills on skills.sh") && on(&ui, "browse-install:skill:anthropics/skills/docx") && !on(&ui, "browse:skill:anthropics/skills/pdf"), "a search lists only what matches");
+        std::fs::create_dir_all(home.join("skills").join("docx")).unwrap();
+        ui.time += 3.0;
+        settle(&mut ui, &mut shell);
+        assert!(on(&ui, "browse:skill:anthropics/skills/docx") && !on(&ui, "browse-install:skill:anthropics/skills/docx"), "a skill you already have offers no Install");
         click(&mut ui, &mut shell, "skills-section:Plugins");
         settle(&mut ui, &mut shell);
         assert!(on(&ui, "plugin-update:hello@m") && on(&ui, "plugin-uninstall:hello@m") && on(&ui, "plugins-update-all"));
