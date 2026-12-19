@@ -120,7 +120,7 @@ impl Shell {
             let to = from + p.tokens as f32 / max.max(1) as f32;
             let quiet = ui.transition(&format!("context:quiet:{i}"), single.is_some_and(|s| s != i), FAST);
             let [sr, sg, sb, sa] = color(p.slot);
-            ui.slice(centre, dial * 0.5, thick, [from * grown, to * grown], [sr, sg, sb, sa * (1.0 - quiet * 0.8)]);
+            ui.slice(centre, dial * 0.5, thick, [from * grown, to * grown], [sr, sg, sb, sa * (1.0 - quiet * 0.8)], None);
             from = to;
         }
         let said = format!("{:.0}%", pct * 100.0);

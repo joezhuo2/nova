@@ -11574,7 +11574,11 @@ mod tests {
         shell.panels.last_mut().unwrap().scroll.target = f32::MAX;
         settle(&mut ui, &mut shell);
         assert!(label(&ui, "usage-provider:0").starts_with("Claude: ") && label(&ui, "usage-project:0").is_empty(), "the providers show first, without the projects");
+        assert!(label(&ui, "usage-donut").starts_with("Share of sessions by provider: Claude "), "{}", label(&ui, "usage-donut"));
+        shell.panels.last_mut().unwrap().scroll.target -= ui.px(150.0);
+        settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "usage-view:By project");
+        assert!(label(&ui, "usage-donut").starts_with("Share of tokens by project: nova "), "{}", label(&ui, "usage-donut"));
         shell.panels.last_mut().unwrap().scroll.target = f32::MAX;
         settle(&mut ui, &mut shell);
         assert!(label(&ui, "usage-project:0").starts_with("nova: ") && label(&ui, "usage-provider:0").is_empty(), "the busiest project comes first");

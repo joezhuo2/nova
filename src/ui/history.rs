@@ -20,6 +20,64 @@ pub struct Card {
     switches: u64,
     by_project: bool,
     view_pill: super::anim::Rubber,
+    turns: u64,
+}
+
+const TOP: usize = 5;
+const SLICES: [u32; TOP] = [0x338ced, 0xe76624, 0x00a888, 0xd28e05, 0xe24d8b];
+const OTHER: u32 = 0x6f6f6f;
+
+struct Part {
+    name: String,
+    value: u64,
+    tip: String,
+    rest: bool,
+}
+
+fn slices(mut all: Vec<Part>, total: u64, unit: &str) -> Vec<Part> {
+    all.retain(|p| p.value > 0);
+    all.sort_by(|a, b| b.value.cmp(&a.value));
+    let rest = all.split_off(all.len().min(TOP));
+    let other = total.saturating_sub(all.iter().map(|p| p.value).sum());
+    if other > 0 {
+        let named: u64 = rest.iter().map(|p| p.value).sum();
+        let mut tip = format!("Other\t{} {unit}", exact(other));
+        for p in rest.iter().take(8) {
+            tip += &format!("\n{}\t{}", p.name, exact(p.value));
+        }
+        if rest.len() > 8 {
+            tip += &format!("\n{} more\t{}", rest.len() - 8, exact(rest[8..].iter().map(|p| p.value).sum()));
+        }
+        if other > named {
+            tip += &format!("\nTemporary folders\t{}", exact(other - named));
+        }
+        all.push(Part { name: "Other".into(), value: other, tip, rest: true });
+    }
+    all
+}
+
+fn slice_at(off: Vec2, inner: f32, outer: f32, shares: &[f32]) -> Option<usize> {
+    if !(inner..=outer).contains(&off.length()) {
+        return None;
+    }
+    let turn = off.x.atan2(-off.y).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+    let mut to = 0.0;
+    shares.iter().position(|s| {
+        to += s;
+        turn < to
+    })
+}
+
+fn provider_tip(p: &usage::Provider, share: f32) -> String {
+    let ([sent, pass, fail], [took, left]) = (p.fixes, p.hunks);
+    let tokens = if p.reported { exact(p.tokens.counted()) } else { "not reported".into() };
+    let quiet = if p.reported { String::new() } else { format!("\n{} does not write token counts to disk", p.name()) };
+    format!("{}\nSessions\t{} ({:.0}%)\nMessages\t{}\nTokens\t{tokens}\nAuto-fix CI\t{sent} sent, {pass} passed, {fail} failed\nDiff hunks\t{took} accepted, {left} rejected{quiet}", p.name(), exact(p.sessions as u64), share * 100.0, exact(p.messages as u64))
+}
+
+fn project_tip(p: &usage::Project, share: f32) -> String {
+    let place = if p.path.is_empty() { &p.name } else { &p.path };
+    format!("{place}\nSessions\t{}\nTokens\t{} ({:.0}%)\n{}", exact(p.sessions as u64), exact(p.tokens.counted()), share * 100.0, split(&p.tokens))
 }
 
 pub enum Event {
@@ -99,7 +157,8 @@ impl Card {
         let (sub, block) = (ui.px(18.0), prow + ui.px(12.0));
         let by_provider = line + s.providers.len() as f32 * block + ui.px(10.0);
         let table = if self.by_project { line + s.projects.len() as f32 * prow } else { by_provider };
-        let body = if waiting { line } else { line + ch + ui.px(18.0) + legend_h + explain_h + ui.px(4.0) + row + table };
+        let donut_h = ui.px(132.0);
+        let body = if waiting { line } else { line + ch + ui.px(18.0) + legend_h + explain_h + ui.px(4.0) + row + donut_h + table };
         let content = if report.is_some() { row } else { 0.0 } + body;
         // the range tabs and the report button stay put above the list
         let top = Rect::new(view.x, view.y, view.w, row);
@@ -263,9 +322,55 @@ impl Card {
         let tips = ["Each provider's share of sessions, messages and tokens", "Tokens and sessions for each project folder"].map(String::from);
         let pos = self.view_pill.toward(self.by_project as u8 as f32, ui.motion_dt());
         if let Some(i) = super::bar::pills_in(ui, &views, self.by_project as usize, pos, nav, nav.intersect(&view), "usage-view", &tips) {
+            self.turns += u64::from(self.by_project != (i == 1));
             self.by_project = i == 1;
         }
         let by_project = self.by_project;
+
+        let unit = if by_project { "tokens" } else { "sessions" };
+        let total = if by_project { s.tokens.counted() } else { s.providers.iter().map(|p| p.sessions as u64).sum() };
+        let of = |n: u64| n as f32 / total.max(1) as f32;
+        let parts = match by_project {
+            true => s.projects.iter().map(|p| Part { name: p.name.clone(), value: p.tokens.counted(), tip: project_tip(p, of(p.tokens.counted())), rest: false }).collect(),
+            false => s.providers.iter().map(|p| Part { name: p.name().to_string(), value: p.sessions as u64, tip: provider_tip(p, of(p.sessions as u64)), rest: false }).collect(),
+        };
+        let parts = slices(parts, total, unit);
+        let shares: Vec<f32> = parts.iter().map(|p| of(p.value)).collect();
+        let band = Rect::new(view.x, y, view.w, donut_h);
+        y += donut_h;
+        let (outer, thick) = (ui.px(52.0), ui.px(15.0));
+        let centre = Vec2::new((band.x + band.w * 0.5).round(), (band.y + band.h * 0.5).round());
+        let reach = Rect::new(centre.x - outer, centre.y - outer, outer * 2.0, outer * 2.0).intersect(&view);
+        let over = ui.input.cursor.filter(|_| ui.hovered(reach)).and_then(|c| slice_at(c - centre, outer - thick - ui.px(4.0), outer + ui.px(4.0), &shares));
+        let swept = (1.0 - (self.turns as f64 - ui.count("usage:sweep", self.turns as f64))).clamp(0.0, 1.0) as f32;
+        let gap = if shares.len() > 1 { ui.px(1.0) / (std::f32::consts::TAU * (outer - thick * 0.5)) } else { 0.0 };
+        let mut from = 0.0;
+        for (i, (p, share)) in parts.iter().zip(&shares).enumerate() {
+            let to = from + share;
+            let lift = ui.transition(&format!("usage-slice:{i}"), over == Some(i), super::anim::FAST) * ui.px(3.0);
+            let quiet = ui.transition(&format!("usage-quiet:{i}"), over.is_some_and(|o| o != i), super::anim::FAST);
+            let rgb = crate::scene::srgb(if p.rest { OTHER } else { SLICES[i] });
+            let (a, b) = ((from + gap) * swept, (to - gap) * swept);
+            if b > a {
+                ui.slice(centre, outer + lift, thick + lift, [a, b], rgb.extend(1.0 - quiet * 0.65).to_array(), Some(view));
+            }
+            from = to;
+        }
+        let (head, word) = match over {
+            Some(i) => (format!("{:.0}%", shares[i] * 100.0), parts[i].name.clone()),
+            None => (count(roll(ui, "donut", total)), unit.to_string()),
+        };
+        let room = (outer - thick) * 2.0 - ui.px(10.0);
+        let word = ui.fit(&word, ui.px(11.0), Font::Text, room);
+        for (text, size, tone, top) in [(&head, ui.px(15.0), TEXT, -17.0), (&word, ui.px(11.0), DIM, 1.0)] {
+            let w = ui.measure(text, size, Font::Text);
+            ui.text_in(text, Rect::new((centre.x - w * 0.5).round(), centre.y + ui.px(top), w, ui.px(16.0)), size, tone, Font::Text, Some(view));
+        }
+        if let Some(i) = over {
+            ui.hint(reach, &parts[i].tip);
+        }
+        let listed: Vec<String> = parts.iter().zip(&shares).map(|(p, s)| format!("{} {:.0}%", p.name, s * 100.0)).collect();
+        ui.describe("usage-donut", Role::Image, format!("Share of {unit} by {}: {}", if by_project { "project" } else { "provider" }, if listed.is_empty() { "none".to_string() } else { listed.join(", ") }), band.intersect(&view));
 
         let inset = ui.px(8.0);
         let right = |ui: &mut Ui, text: &str, r: f32, at: Rect, tone: [u8; 4]| {
@@ -311,7 +416,7 @@ impl Card {
                 right(ui, &sessions.to_string(), ses_r, r, DIM);
                 right(ui, &count(messages), msg_r, r, DIM);
                 if p.reported { right(ui, &count(tokens), tok_r, r, TEXT) } else { right(ui, "not reported", tok_r, r, DIM) }
-                let [sent, pass, fail] = p.fixes;
+                let [_, pass, fail] = p.fixes;
                 let [took, left] = p.hunks;
                 let rate = |what: &str, good: usize, all: usize, verb: &str| match all {
                     0 => format!("{what}: no data yet"),
@@ -320,9 +425,7 @@ impl Card {
                 let outcome = format!("{} · {}", rate("Auto-fix CI", pass, pass + fail, "passed"), rate("Diff hunks", took, took + left, "accepted"));
                 let fitted = ui.fit(&outcome, small, Font::Text, below.w);
                 ui.text_in(&fitted, below, small, DIM, Font::Text, Some(view));
-                let tokens_said = if p.reported { exact(p.tokens.counted()) } else { "not reported".into() };
-                let quiet = if p.reported { String::new() } else { format!("\n{} does not write token counts to disk", p.name()) };
-                ui.hint(shown, &format!("{}\nSessions\t{} ({:.0}%)\nMessages\t{}\nTokens\t{tokens_said}\nAuto-fix CI\t{sent} sent, {pass} passed, {fail} failed\nDiff hunks\t{took} accepted, {left} rejected{quiet}", p.name(), exact(p.sessions as u64), share * 100.0, exact(p.messages as u64)));
+                ui.hint(shown, &provider_tip(p, share));
                 let tokens_spoken = if p.reported { format!("{} tokens", count(p.tokens.counted())) } else { "tokens not reported".into() };
                 ui.describe(format!("usage-provider:{i}"), Role::Label, format!("{}: {:.0}% of sessions, {}, {}, {tokens_spoken}. {outcome}", p.name(), share * 100.0, plural(p.sessions, "session"), plural(p.messages, "message")), shown);
             }
@@ -383,15 +486,41 @@ impl Card {
                 let (sessions, tokens) = (roll(ui, &format!("{place}:sessions"), p.sessions as u64), roll(ui, &format!("{place}:tokens"), p.tokens.counted()));
                 right(ui, &sessions.to_string(), sessions_r, r, DIM);
                 right(ui, &count(tokens), tokens_r, r, TEXT);
-                let place = if p.path.is_empty() { p.name.clone() } else { p.path.clone() };
-                ui.hint(shown, &format!("{place}\nSessions\t{}\nTokens\t{} ({:.0}%)\n{}", exact(p.sessions as u64), exact(p.tokens.counted()), share * 100.0, split(&p.tokens)));
+                ui.hint(shown, &project_tip(p, share));
                 ui.describe(format!("usage-project:{i}"), Role::Label, format!("{}: {}, {} tokens, {:.0}% of the total", p.name, plural(p.sessions, "session"), count(p.tokens.counted()), share * 100.0), shown);
             }
         }
         ui.scroll_cue(scroll.pos, scroll.content, view);
         scroll.content += row;
         self.switches += u64::from(pick.is_some_and(|p| p != range));
+        self.turns += u64::from(pick.is_some_and(|p| p != range));
         (self.range, self.shown) = (pick.unwrap_or(range), Some((range, version, day, s)));
         event
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(name: &str, value: u64) -> Part {
+        Part { name: name.into(), value, tip: String::new(), rest: false }
+    }
+
+    #[test]
+    fn the_donut_keeps_the_five_largest_and_folds_the_rest_into_other() {
+        let all = [("a", 5), ("b", 40), ("c", 0), ("d", 10), ("e", 8), ("f", 7), ("g", 6), ("h", 4)].map(|(n, v)| part(n, v)).into();
+        let got = slices(all, 100, "tokens");
+        assert_eq!(got.iter().map(|p| (p.name.as_str(), p.value)).collect::<Vec<_>>(), [("b", 40), ("d", 10), ("e", 8), ("f", 7), ("g", 6), ("Other", 29)]);
+        assert_eq!(got[5].tip, "Other\t29 tokens\na\t5\nh\t4\nTemporary folders\t20");
+        assert!(got[5].rest && slices(vec![part("a", 3)], 3, "sessions").len() == 1, "nothing left over means no Other");
+    }
+
+    #[test]
+    fn the_pointer_finds_its_slice_clockwise_from_the_top_and_only_on_the_ring() {
+        let shares = [0.25, 0.25, 0.5];
+        let at = |x: f32, y: f32| slice_at(Vec2::new(x, y), 30.0, 50.0, &shares);
+        assert_eq!((at(28.0, -28.0), at(28.0, 28.0), at(-40.0, 0.0)), (Some(0), Some(1), Some(2)));
+        assert_eq!((at(0.0, -10.0), at(60.0, 0.0)), (None, None), "the hole and the outside belong to no slice");
     }
 }

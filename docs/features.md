@@ -735,6 +735,10 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   sessions with, where Nova saw them, its auto-fix CI pass rate and the diff
   hunks you accepted. Those outcomes are kept as one line each in
   `%APPDATA%\nova\outcomes.log`.
+  Above the rows of **By provider** and **By project** a ring chart shows the
+  shares: providers by sessions, projects by tokens, the five largest and an
+  **Other** slice, with the total in the middle. Rest the pointer on a slice
+  to bring it forward and see the same details as its row.
 - **Create insights report** in that card, or `/insights`, runs Claude Code's
   own `/insights` in the background (`claude -p /insights`) and opens the
   report it writes under `~/.claude/usage-data` in your browser. It uses

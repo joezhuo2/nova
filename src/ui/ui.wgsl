@@ -140,6 +140,9 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
         }
         if (q.extra.w > 0.5) {
             arc = max(band, max(q.extra.z * 6.2831853 - turn, turn - end) * length(i.local));
+            if (q.border.y > q.border.x) {
+                arc = max(arc, max(q.border.x - i.pos.y, i.pos.y - q.border.y));
+            }
         }
         let fa = clamp(0.5 - arc, 0.0, 1.0) * q.color.a * step(0.0005, q.extra.y);
         let ta = clamp(0.5 - band, 0.0, 1.0) * q.border.a * (1.0 - fa);

@@ -1070,9 +1070,10 @@ impl Ui {
         self.quads.push(Quad { rect, color: fill, border: track, params: [radius, thick, 0.0, self.alpha], extra: [4.0, share.clamp(0.0, 1.0), 0.0, 0.0] });
     }
 
-    pub fn slice(&mut self, centre: Vec2, radius: f32, thick: f32, [from, to]: [f32; 2], color: [f32; 4]) {
+    pub fn slice(&mut self, centre: Vec2, radius: f32, thick: f32, [from, to]: [f32; 2], color: [f32; 4], clip: Option<Rect>) {
         let rect = [centre.x - radius, centre.y - radius, radius * 2.0, radius * 2.0];
-        self.quads.push(Quad { rect, color, border: [0.0; 4], params: [radius, thick, 0.0, self.alpha], extra: [4.0, to.min(1.0), from, 1.0] });
+        let border = clip.map_or([0.0; 4], |c| [c.y, c.y + c.h, 0.0, 0.0]);
+        self.quads.push(Quad { rect, color, border, params: [radius, thick, 0.0, self.alpha], extra: [4.0, to.min(1.0), from, 1.0] });
     }
 
     /// A dashed outline, the mark of a place that takes a dropped file.
