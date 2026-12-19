@@ -3233,7 +3233,7 @@ impl State {
             }
             let Some((pos, depth)) = project(s.pts[POINTS - 1]) else { continue };
             let r = 12.0 * scale;
-            if self.read_aloud || self.scripted {
+            if (self.read_aloud || self.scripted) && !self.shell.console() {
                 let title = if a.title.is_empty() { "Untitled agent" } else { a.title.as_str() };
                 self.ui.describe(format!("strand:{}", a.id), Role::Button, format!("{title}, {}", a.status.label()), ui::Rect::new(pos.x - r, pos.y - r, r * 2.0, r * 2.0));
             }

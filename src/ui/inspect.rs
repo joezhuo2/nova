@@ -26,6 +26,7 @@ const FOLDER_GLYPH: &str = "\u{E8B7}";
 const COMMENT: &str = "\u{E90A}";
 const CHEVRON: &str = "\u{E76C}";
 const RUN_SHOWN: usize = 3;
+const READING: f32 = 760.0;
 const EMPTY: [&str; 3] = ["No messages yet", "No tool calls yet", "No files changed"];
 const ADD_BG: [f32; 4] = [0.35, 0.55, 1.0, 0.05];
 const DEL_BG: [f32; 4] = [1.0, 0.55, 0.35, 0.05];
@@ -1175,6 +1176,8 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
     ui.fill(card, ui.px(8.0), BUBBLE);
     let view = Rect::new(card.x + pad.x, card.y + pad.y, card.w - pad.x * 2.0, (card.h - pad.y * 2.0).max(0.0));
+    let narrow = if tab == 0 { ((view.w - ui.px(READING)).max(0.0) * ui.flat).round() } else { 0.0 };
+    let view = Rect { x: view.x + (narrow * 0.5).round(), w: view.w - narrow, ..view };
     let gap = ui.px(if tab == 0 { 10.0 } else { 4.0 });
     let ui_pad = ui.px(34.0);
     let shown = |path: &str| Path::new(path).strip_prefix(&a.folder).map_or(path.to_string(), |p| p.display().to_string());

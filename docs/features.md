@@ -32,6 +32,41 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   how many stars there are.
 - **Cursor**: stars lens around it, and strands bend away from it.
 
+### Console layout
+
+Nova has two layouts with the same features. **Orbit** is the space scene
+above. **Console** is a flat, warm dark grey window laid out like a desktop
+chat app, with no scene, glass, bloom or cursor lens. Slides, fades and folding
+rows stay, and so does the thinking orb.
+
+- **Switching**: Settings > Visual > Layout > **Console layout**, `Alt+Shift+O`,
+  or "Switch between the Orbit and Console layouts" in the `Ctrl+K` palette.
+  The switch is live: the session list and the open chats slide to their new
+  places while the scene fades, and the choice is kept in `config.toml` as
+  `layout`.
+- **Session list**: docked on the left. Chats are grouped by project folder,
+  and a click on a folder's row folds it. Each folder lists its 5 newest main
+  chats, then **Show N more**. Subagents stay folded under their chat as
+  **N subagents** until you click that row. `+` starts a new chat. `Ctrl+B` or
+  the button at the left of the caption strip hides and shows the whole list.
+- **Chats**: a click on a session opens it as a pane in place of the pane in
+  use. Drag a session from the list onto a pane to split the view: the left,
+  right, top or bottom half of the pane takes it, and the middle replaces the
+  chat there. The view holds up to 3 columns of 2 chats, and says so when a
+  drop would pass that. The cross on a pane closes it. Open panes come back
+  the next time Nova starts.
+- **Message box**: one box sits above the bar and writes to the pane in use,
+  with that chat's stats row above it. Click a pane to use it; with several
+  open, its edge is lighter.
+- **New chat**: with no chat open, the prompt waits in the middle under
+  "What are we building?".
+- **Cards**: Background tasks, Scheduled prompts, Memory, Notes, Usage
+  history, Connectors, Skills and plugins, Permission rules and Workflows open
+  in a column on the right, beside the chats, one at a time. Settings and the
+  other cards open over a dimmed window.
+- **Reading width**: messages keep to a column 760 px wide in the middle of a
+  wide pane. Files, diffs, the terminal and the preview use the whole pane.
+
 ## Launch agents
 
 - Click the nucleus or start typing to open the prompt bar, then press Enter

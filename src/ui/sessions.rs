@@ -63,7 +63,15 @@ pub struct Sessions {
     found: Option<Arc<Mutex<Found>>>,
     pub find: Option<(String, String)>,
     cards: Value,
+    pub dock: Option<Rect>,
+    pub shown: f32,
+    pub fresh: bool,
+    press: Option<(String, Vec2)>,
+    pub drag: Option<String>,
+    pub dropped: Option<String>,
 }
+
+pub const DOCK_ROWS: usize = 5;
 
 #[derive(Debug, PartialEq)]
 pub enum Did {
@@ -97,7 +105,7 @@ fn matches(a: &Agent, q: &str) -> bool {
     q.is_empty() || [a.title.clone(), folder(a), model_label(&a.model), a.kind.clone(), cloud.into()].iter().any(|s| s.to_lowercase().contains(q))
 }
 
-pub fn rows<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: &[String]) -> Vec<Row<'a>> {
+pub fn rows<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: &[String], fold: bool) -> Vec<Row<'a>> {
     let q = query.trim().to_lowercase();
     let mut out = Vec::new();
     for &a in list {
@@ -107,7 +115,7 @@ pub fn rows<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: &[S
             subs.retain(|s| matches(s, &q));
         }
         subs.sort_by_key(|s| !s.busy());
-        let cap = if subs.len() > SUBS && !unfolded.contains(&a.id) { SUBS - 1 } else { subs.len() };
+        let cap = if unfolded.contains(&a.id) { subs.len() } else if fold && q.is_empty() { 0 } else if subs.len() > SUBS { SUBS - 1 } else { subs.len() };
         out.extend(subs[..cap].iter().map(|&s| Row::Sub(s)));
         if cap < subs.len() {
             out.push(Row::More(&a.id, subs.len() - cap));
@@ -124,7 +132,7 @@ pub fn shelved<'a>(mut list: Vec<&'a Agent>, starred: &[String], hidden: &[Strin
     list
 }
 
-pub fn grouped<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: &[String], collapsed: &[PathBuf]) -> Vec<Row<'a>> {
+pub fn grouped<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: &[String], collapsed: &[PathBuf], cap: Option<usize>) -> Vec<Row<'a>> {
     let mut folders: Vec<&Path> = Vec::new();
     for a in list {
         if !folders.contains(&a.folder.as_path()) {
@@ -137,7 +145,12 @@ pub fn grouped<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: 
         let shut = collapsed.iter().any(|c| c == f);
         out.push(Row::Group(f, group.len(), shut));
         if !shut {
-            out.extend(rows(store, &group, query, unfolded));
+            let key = f.to_str().unwrap_or_default();
+            let n = cap.filter(|_| query.trim().is_empty() && !unfolded.iter().any(|u| u == key)).map_or(group.len(), |n| n.min(group.len()));
+            out.extend(rows(store, &group[..n], query, unfolded, cap.is_some()));
+            if n < group.len() {
+                out.push(Row::More(key, group.len() - n));
+            }
         }
     }
     out
@@ -278,6 +291,12 @@ impl Sessions {
             kept: Vec::new(),
             found: None,
             find: None,
+            dock: None,
+            shown: 0.0,
+            fresh: false,
+            press: None,
+            drag: None,
+            dropped: None,
             cards: json!({}),
         }
         .restored(load_cards())
@@ -309,6 +328,18 @@ impl Sessions {
     pub fn keep_pinned(&mut self, ids: &[&str]) {
         if self.pinned_chats() != ids {
             self.cards["pinned"] = ids.into();
+            save_cards(&self.cards);
+        }
+    }
+
+    pub fn grid(&self) -> Vec<Vec<String>> {
+        let column = |c: &Value| c.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+        self.cards["grid"].as_array().into_iter().flatten().map(column).collect()
+    }
+
+    pub fn keep_grid(&mut self, grid: &[Vec<String>]) {
+        if self.grid() != grid {
+            self.cards["grid"] = json!(grid);
             save_cards(&self.cards);
         }
     }
@@ -350,7 +381,7 @@ impl Sessions {
         } else if !self.picked.is_empty() {
             (self.picked, self.bulk) = (Vec::new(), None);
         } else if ui.inputs[self.input].text().is_empty() {
-            (self.open, self.searching) = (false, false);
+            (self.open, self.searching) = (self.open && self.dock.is_some(), false);
         } else {
             ui.set_input(self.input, "");
         }
@@ -396,7 +427,8 @@ impl Sessions {
             let mut seen: std::collections::HashSet<String> = list.iter().map(|a| a.id.clone()).chain(hidden.iter().cloned()).collect();
             hits.retain(|h| seen.insert(h.id.clone()));
         }
-        let mut items = if config.group_sessions { grouped(store, &list, &query, &self.unfolded, &self.collapsed) } else { rows(store, &list, &query, &self.unfolded) };
+        let docked = self.dock.is_some() && config.layout == "console";
+        let mut items = if docked { grouped(store, &list, &query, &self.unfolded, &self.collapsed, Some(DOCK_ROWS)) } else if config.group_sessions { grouped(store, &list, &query, &self.unfolded, &self.collapsed, None) } else { rows(store, &list, &query, &self.unfolded, false) };
         if self.found.is_some() {
             let label = match (done, hits.is_empty()) {
                 (false, _) => "Searching transcripts…",
@@ -414,7 +446,7 @@ impl Sessions {
             ui.input.cursor = None;
         }
         let (head_h, least, most) = (pad * 2.0 + row, Vec2::new(ui.px(276.0), pad * 2.0 + row * 3.0 + ui.px(12.0)), Vec2::new(ui.size.x - margin * 2.0, ui.size.y - ui.px(110.0)));
-        let near = ui.input.cursor.zip(last).filter(|(c, r)| self.grab.is_none() && r.contains(*c)).map_or(Vec2::ZERO, |(c, r)| edge_at(ui, r, c));
+        let near = ui.input.cursor.zip(last).filter(|(c, r)| self.grab.is_none() && !docked && r.contains(*c)).map_or(Vec2::ZERO, |(c, r)| edge_at(ui, r, c));
         match (self.resize, ui.input.cursor, last) {
             (Some((dir, from, start, offset)), Some(c), _) if ui.input.down => {
                 let pulled = dir * (c - from);
@@ -436,11 +468,12 @@ impl Sessions {
         self.pull = self.resize.map_or(near, |r| r.0);
         match (self.grab, ui.input.cursor) {
             (Some(grab), Some(c)) if ui.input.down => self.offset = c - grab,
-            (None, Some(c)) if ui.input.pressed && self.resize.is_none() && self.handle.contains(c) => self.grab = Some(c - self.offset),
+            (None, Some(c)) if ui.input.pressed && self.resize.is_none() && !docked && self.handle.contains(c) => self.grab = Some(c - self.offset),
             (Some(_), _) if !ui.input.down => self.grab = None,
             _ => {}
         }
-        let fold = super::anim::bezier(super::anim::EASE, ui.transition("sessions-fold", !self.folded, super::anim::SLOW));
+        let folded = self.folded && !docked;
+        let fold = super::anim::bezier(super::anim::EASE, ui.transition("sessions-fold", !folded, super::anim::SLOW));
         let w = if self.size.x > 0.0 { self.size.x.min(most.x).max(least.x) } else { width };
         let full = (if self.size.y > 0.0 { self.size.y } else { fits }).min(most.y).max(row * 3.0);
         let h = (head_h + (full - head_h) * fold).round();
@@ -448,10 +481,11 @@ impl Sessions {
         let at = (home + self.offset).min(Vec2::new(ui.size.x - w - margin, ui.size.y - ui.px(88.0) - h)).max(home).round();
         self.offset = at - home;
         let rect = Rect::new(at.x - (1.0 - e) * ui.px(24.0), at.y, w, h);
-        self.rect = Some(rect);
+        let rect = self.dock.map_or(rect, |d| rect.toward(&Rect { x: d.x - (1.0 - e) * d.w, ..d }, ui.flat));
+        (self.rect, self.shown) = (Some(rect), e);
         let (alpha, first) = (ui.alpha, ui.access.len());
         ui.alpha *= e;
-        ui.panel(rect, ui.px(12.0), e);
+        ui.panel(rect, ui.px(12.0), e * (1.0 - ui.flat));
         let inner = Rect::new(rect.x + pad, rect.y + pad, rect.w - pad * 2.0, rect.h - pad * 2.0);
 
         let head = Rect { h: row, ..inner };
@@ -462,24 +496,34 @@ impl Sessions {
         let label = SORTS[self.sort];
         let cw = ui.measure(label, small, Font::Text) + ui.px(16.0);
         let chevron = Rect::new(head.x + head.w - ui.px(26.0), head.y + ui.px(2.0), ui.px(28.0), row - ui.px(4.0));
-        if ui.button(chevron) {
-            self.folded = !self.folded;
-        }
-        let fold_verb = if self.folded { "Show" } else { "Hide" };
-        ui.morph("fold:sessions", (CHEVRON_DOWN, DIM), (CHEVRON_UP, DIM), !self.folded, chevron, small);
-        ui.hint(chevron, &format!("{fold_verb} the list"));
-        ui.describe("sessions-fold", Role::Button, format!("{fold_verb} the session list"), chevron);
         let pin = Rect { x: chevron.x - ui.px(30.0), ..chevron };
-        if ui.button(pin) | (self.searching && shortcut(ui, pin_key)) {
-            self.pinned = !self.pinned;
+        if docked {
+            if ui.button(chevron) {
+                self.fresh = true;
+            }
+            let w = ui.measure("+", ui.px(17.0), Font::Text);
+            ui.text_in("+", Rect { x: (chevron.x + (chevron.w - w) * 0.5).round(), ..chevron }, ui.px(17.0), DIM, Font::Text, Some(inner));
+            ui.hint(chevron, "New chat");
+            ui.describe("sessions-new", Role::Button, "New chat", chevron);
+        } else {
+            if ui.button(chevron) {
+                self.folded = !self.folded;
+            }
+            let fold_verb = if self.folded { "Show" } else { "Hide" };
+            ui.morph("fold:sessions", (CHEVRON_DOWN, DIM), (CHEVRON_UP, DIM), !self.folded, chevron, small);
+            ui.hint(chevron, &format!("{fold_verb} the list"));
+            ui.describe("sessions-fold", Role::Button, format!("{fold_verb} the session list"), chevron);
+            if ui.button(pin) | (self.searching && shortcut(ui, pin_key)) {
+                self.pinned = !self.pinned;
+            }
+            ui.pin("pin:sessions", self.pinned, pin, small);
+            let verb = if self.pinned { "Unpin" } else { "Pin" };
+            ui.hint(pin, &format!("{verb} session list ({pin_key})"));
+            let node = ui.access.len();
+            ui.describe("sessions-pin", Role::Button, format!("{verb} the session list so a click elsewhere keeps it open, {pin_key}"), pin);
+            ui.access[node].value = self.pinned.then(|| "pinned".into());
         }
-        ui.pin("pin:sessions", self.pinned, pin, small);
-        let verb = if self.pinned { "Unpin" } else { "Pin" };
-        ui.hint(pin, &format!("{verb} session list ({pin_key})"));
-        let node = ui.access.len();
-        ui.describe("sessions-pin", Role::Button, format!("{verb} the session list so a click elsewhere keeps it open, {pin_key}"), pin);
-        ui.access[node].value = self.pinned.then(|| "pinned".into());
-        let chip = Rect::new(pin.x - ui.px(6.0) - cw, head.y + ui.px(4.0), cw, row - ui.px(8.0));
+        let chip = Rect::new(if docked { chevron.x } else { pin.x } - ui.px(6.0) - cw, head.y + ui.px(4.0), cw, row - ui.px(8.0));
         ui.fill(chip, ui.px(6.0), KEY);
         ui.button(chip);
         if ui.clicked(ui.reach(chip)) {
@@ -490,21 +534,21 @@ impl Sessions {
         ui.describe("sessions-sort", Role::Button, format!("Sorted by {label}"), ui.reach(chip));
         self.handle = Rect::new(rect.x, rect.y, chip.x - rect.x, head_h);
 
-        let field = Rect::new(inner.x, head.y + row + ui.px(4.0), inner.w - (row + ui.px(4.0)) * 2.0, row);
-        if self.folded || field.y + row + pad > rect.y + rect.h {
-            self.searching &= !self.folded;
+        let field = Rect::new(inner.x, head.y + row + ui.px(4.0), inner.w - (row + ui.px(4.0)) * if docked { 1.0 } else { 2.0 }, row);
+        if folded || field.y + row + pad > rect.y + rect.h {
+            self.searching &= !folded;
             (ui.alpha, ui.input.cursor) = (alpha, cursor);
             return None;
         }
         ui.alpha *= fold;
         let group = Rect::new(field.x + field.w + ui.px(4.0), field.y, row, row);
-        let shelf = Rect { x: group.x + row + ui.px(4.0), ..group };
+        let shelf = if docked { group } else { Rect { x: group.x + row + ui.px(4.0), ..group } };
         let archived = store.agents.iter().filter(|a| config.archived.contains(&a.id)).count();
         let toggles = [
-            (group, FOLDER, config.group_sessions, "sessions-group", "Group by project".to_string(), "Group the sessions under their project folders".to_string()),
+            (group, FOLDER, config.group_sessions || docked, "sessions-group", "Group by project".to_string(), "Group the sessions under their project folders".to_string()),
             (shelf, VIEW, self.show_archived, "sessions-archived", if self.show_archived { format!("Hide archived sessions ({archived})") } else { format!("Show archived sessions ({archived})") }, format!("{} the {} in the list and the scene", if self.show_archived { "Hide" } else { "Show" }, plural(archived, "archived session"))),
         ];
-        for (i, (at, icon, on, key, tip, said)) in toggles.into_iter().enumerate() {
+        for (i, (at, icon, on, key, tip, said)) in toggles.into_iter().enumerate().skip(docked as usize) {
             if ui.button(at) {
                 if i == 0 {
                     config.group_sessions ^= true;
@@ -693,8 +737,10 @@ impl Sessions {
                     continue;
                 }
                 Row::More(p, n) => {
-                    ui.text_in(&format!("+{n} more"), Rect { x: line.x + ui.px(42.0), ..line }, small, DIM, Font::Text, Some(view));
-                    ui.describe(format!("subagents-more:{p}"), Role::Button, format!("Show {}", plural(n, "more subagent")), shown);
+                    let (subs, first) = (store.get(p).is_some(), !matches!(i.checked_sub(1).and_then(|k| items.get(k)), Some(Row::Sub(_))));
+                    let said = if !subs { format!("Show {n} more") } else if first { plural(n, "subagent") } else { format!("+{n} more") };
+                    ui.text_in(&said, Rect { x: line.x + ui.px(if subs { 42.0 } else { 22.0 }), ..line }, small, DIM, Font::Text, Some(view));
+                    ui.describe(format!("{}:{p}", if subs { "subagents-more" } else { "group-more" }), Role::Button, if subs { format!("Show {}", plural(n, "more subagent")) } else { format!("Show {}", plural(n, "more session")) }, shown);
                     if picked {
                         self.unfolded.push(p.to_string());
                     }
@@ -765,6 +811,7 @@ impl Sessions {
             let edit = Rect { x: erase.x - tool, ..erase };
             let shelve = Rect { x: edit.x - tool, ..erase };
             let star = Rect { x: shelve.x - tool, ..erase };
+            let place = if docked { place.strip_suffix(folder(a).as_str()).unwrap_or(&place).trim_end().to_string() } else { place };
             let pw = if tools { tool * 4.0 - ui.px(12.0) } else if editing { 0.0 } else { ui.measure(&place, small, Font::Text).min(line.w * 0.4) };
             let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(34.0) - pw, ..line };
             if editing {
@@ -833,9 +880,27 @@ impl Sessions {
             if picked && !on_tool && (ctrl || shift) {
                 pick(&mut self.picked, &mut self.anchor, &order, &a.id, ctrl, shift);
                 self.bulk = None;
+            } else if picked && !on_tool && docked {
+                self.press = ui.input.cursor.map(|c| (a.id.clone(), c));
             } else if picked && !on_tool {
                 (self.picked, self.bulk, self.anchor) = (Vec::new(), None, Some(a.id.clone()));
                 opened = Some(a.id.clone());
+            }
+        }
+        if let Some((id, from)) = self.press.clone() {
+            let far = cursor.is_some_and(|c| c.distance(from) > ui.px(8.0));
+            if far && ui.input.down && self.drag.is_none() {
+                self.drag = Some(id.clone());
+            }
+            if !ui.input.down && !ui.input.pressed {
+                self.press = None;
+                match self.drag.take() {
+                    Some(id) => self.dropped = Some(id),
+                    None => {
+                        (self.picked, self.bulk, self.anchor) = (Vec::new(), None, Some(id.clone()));
+                        opened = Some(id);
+                    }
+                }
             }
         }
         ui.alpha = row_alpha;
@@ -1021,16 +1086,28 @@ mod tests {
     fn subagents_sit_under_their_session_running_first_and_fold_past_a_handful() {
         let store = family();
         let list = |q: &str| listed(&store, q, 2, SystemTime::now());
-        assert_eq!(shape(&rows(&store, &list(""), "", &[])), ["b", "a", "  s4:working", "  s1:working", "  s5:done", "  a+3"], "newest first within each state");
-        let all = shape(&rows(&store, &list(""), "", &["a".into()]));
+        assert_eq!(shape(&rows(&store, &list(""), "", &[], false)), ["b", "a", "  s4:working", "  s1:working", "  s5:done", "  a+3"], "newest first within each state");
+        let all = shape(&rows(&store, &list(""), "", &["a".into()], false));
         assert_eq!(all[2..].to_vec(), ["  s4:working", "  s1:working", "  s5:done", "  s3:done", "  s2:error", "  s0:done"], "unfolded, every subagent shows");
         assert_eq!(list("").len(), 2, "the header still counts sessions");
+        assert_eq!(shape(&rows(&store, &list(""), "", &[], true)), ["b", "a", "  a+6"], "docked, subagents stay folded under their chat");
+        assert_eq!(shape(&rows(&store, &list(""), "", &["a".into()], true)).len(), 8, "until the row is opened");
+    }
+
+    #[test]
+    fn a_docked_group_lists_its_newest_chats_and_offers_the_rest() {
+        let nova = "work/nova";
+        let store = folders(&[("a", nova), ("b", nova), ("c", nova)]);
+        let list = listed(&store, "", 2, SystemTime::now());
+        assert_eq!(shape(&grouped(&store, &list, "", &[], &[], Some(2))), [format!("[{nova}] 3"), "a".into(), "b".into(), format!("  {nova}+1")]);
+        assert_eq!(shape(&grouped(&store, &list, "", &[nova.into()], &[], Some(2))).len(), 4, "Show more lists the whole group");
+        assert_eq!(shape(&grouped(&store, &list, "c", &[], &[], Some(2))).len(), 4, "a search is never cut short");
     }
 
     #[test]
     fn a_search_keeps_a_session_with_its_subagents_and_a_matching_subagent_with_its_session() {
         let store = family();
-        let found = |q: &str| shape(&rows(&store, &listed(&store, q, 2, SystemTime::now()), q, &[]));
+        let found = |q: &str| shape(&rows(&store, &listed(&store, q, 2, SystemTime::now()), q, &[], false));
         assert_eq!(found("helper 2"), ["a", "  s2:error"], "a subagent match brings its session and only that subagent");
         assert_eq!(found("explore"), ["a", "  s2:error"], "the agent type is searched too");
         assert_eq!(found("fix the"), ["a", "  s4:working", "  s1:working", "  s5:done", "  a+3"], "a session match keeps its subagents");
@@ -1299,8 +1376,8 @@ mod tests {
         assert_eq!(ids(&store, &["c"], &[]), ["c", "a", "b", "d"], "a starred session comes first");
         assert_eq!(ids(&store, &[], &["a"]), ["b", "c", "d"], "an archived one is left out");
         let list = shelved(listed(&store, "", 2, now), &["d".into()], &[]);
-        assert_eq!(shape(&grouped(&store, &list, "", &[], &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2"), "a".into(), "c".into()], "groups in the order of their first session, the star first within its group");
-        assert_eq!(shape(&grouped(&store, &list, "", &[], &[PathBuf::from(nova)])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2 shut")], "a folded group keeps only its header");
+        assert_eq!(shape(&grouped(&store, &list, "", &[], &[], None)), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2"), "a".into(), "c".into()], "groups in the order of their first session, the star first within its group");
+        assert_eq!(shape(&grouped(&store, &list, "", &[], &[PathBuf::from(nova)], None)), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2 shut")], "a folded group keeps only its header");
         store.apply("b", AgentEvent::Status(Status::NeedsPermission));
         assert_eq!(ids(&store, &["c"], &[]), ["b", "c", "a", "d"], "a permission request still leads the star");
         store.apply("a", AgentEvent::Status(Status::Error));

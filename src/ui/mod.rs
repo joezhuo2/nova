@@ -46,6 +46,7 @@ const CARET: [f32; 4] = [1.0, 0.62, 0.28, 1.0];
 const FOLDER: [u8; 4] = [236, 238, 244, 130];
 const GLASS: [f32; 4] = [0.004, 0.004, 0.005, 0.62];
 pub const GROUND: [f32; 3] = [0.0137, 0.0130, 0.0123];
+pub const RAISED: [f32; 3] = [0.0296, 0.0296, 0.0273];
 const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
 const POPUP: [f32; 4] = [0.004, 0.004, 0.005, 0.92];
 const POPUP_EDGE: [f32; 4] = [1.0, 1.0, 1.0, 0.03];
@@ -166,6 +167,11 @@ impl Rect {
         let (x, y) = (self.x.max(o.x), self.y.max(o.y));
         let (r, b) = ((self.x + self.w).min(o.x + o.w), (self.y + self.h).min(o.y + o.h));
         Rect::new(x, y, (r - x).max(0.0), (b - y).max(0.0))
+    }
+
+    pub fn toward(&self, o: &Rect, t: f32) -> Rect {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Rect::new(mix(self.x, o.x), mix(self.y, o.y), mix(self.w, o.w), mix(self.h, o.h))
     }
 
     pub fn within(&self, o: &Rect) -> bool {
@@ -707,6 +713,10 @@ impl Ui {
         self.quads.iter().skip(since).any(|q| Rect::new(q.rect[0], q.rect[1], q.rect[2], q.rect[3]).overlaps(&rect))
     }
 
+    pub fn outline(&mut self, rect: Rect, radius: f32, color: [f32; 4]) {
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [0.0; 4], border: color, params: [radius, self.px(1.0), 0.0, self.alpha], extra: [0.0; 4] });
+    }
+
     pub fn ring(&mut self, rect: Rect, radius: f32) {
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [0.0; 4], border: RING, params: [radius, self.px(1.5), 0.0, self.alpha], extra: [0.0; 4] });
     }
@@ -1147,7 +1157,10 @@ impl Ui {
     pub fn ground(&mut self, opacity: f32) {
         let all = Rect::new(0.0, 0.0, self.size.x, self.size.y);
         self.fill(all, 0.0, [GROUND[0], GROUND[1], GROUND[2], opacity]);
-        self.hits.push(all);
+        if opacity >= 0.5 {
+            let strip = self.px(CAPTION);
+            self.hits.push(Rect::new(0.0, strip, all.w, all.h - strip));
+        }
     }
 
     pub fn panel(&mut self, rect: Rect, radius: f32, opacity: f32) {

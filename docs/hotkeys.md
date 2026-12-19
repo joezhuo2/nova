@@ -56,6 +56,7 @@ last, then the rows by group. Each row shows its hotkey at the right.
 | Next model, effort, permission mode | `Alt+M`, `Alt+E`, `Alt+P` |
 | Next recent folder | `Alt+F` |
 | Hover tooltips on or off | `Alt+H` |
+| Switch between the Orbit and Console layouts | `Alt+Shift+O` |
 | Session list | `Ctrl+B` |
 | Rename or delete the selected session in the list | `F2`, `Delete` twice |
 | Background tasks | `Ctrl+J` |

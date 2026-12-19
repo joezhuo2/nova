@@ -36,6 +36,35 @@ Orientation: `ui/bar.rs` owns `Shell`, which builds nearly every panel. `Shell::
 
 Frame order: `main.rs` `fn frame` runs `scene.update`, `ui.begin`, `shell.build`, `renderer.render`, `ui.end`.
 
+### 1b. Console layout (`layout = "console"`)
+
+The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` when the layout switches and `ui.flat` is its eased value: every rect below is the Orbit rect moved toward its Console berth by that amount, so cards travel while the scene fades under `Ui::ground`.
+
+```
++--------------------------------------------------------------+
+| [J list toggle]   caption strip            [B min max close] |
+| [C sessions,   | [K chat pane] [K chat pane] | [M side card] |
+|  docked left]  | [K chat pane] [K chat pane] |               |
+|                | [L stats row and message box of the pane    |
+|                |    in use]                                  |
+|        [I bottom bar, flat]                                  |
++--------------------------------------------------------------+
+```
+
+| Region | What you see | File | fn/struct |
+|---|---|---|---|
+| ground | Flat warm grey over the whole window; the scene, bloom and glass are not drawn | `ui/mod.rs`, `scene/render.rs`, `ui/ui.wgsl` | `Ui::ground`, `GROUND`, `render(.., flat)`, `FLAT_TILE`, `FLAT_POPUP` |
+| J | Button that hides or shows the session list | `ui/bar.rs` | `fn chrome` (`chrome:sidebar`) |
+| C | Session list as a left sidebar: folder groups, 5 chats each then "Show N more", subagents folded into "N subagents", `+` for a new chat | `ui/sessions.rs` | `Sessions::build` (`docked`), `fn grouped` (`cap`), `fn rows` (`fold`), `DOCK_ROWS` |
+| K | Open chats as tiles in a grid of up to 3 columns by 2 rows | `ui/bar.rs` | `fn dock` (cells into `berths`), `fn settle` (which chat sits where), `fn place`, `Berth`, `Panel::dock_t` |
+| K drag | Chip under the cursor and the highlighted half of the pane a dragged chat will take | `ui/bar.rs`, `ui/sessions.rs` | `fn split`, `fn zone_at`; `Sessions::drag`, `dropped` |
+| K outline | Lighter edge on the pane the message box writes to, when more than one is open | `ui/bar.rs` | `fn panel` (`ui.outline`) |
+| L | One stats row and message box above the bar, for the pane in use | `ui/bar.rs` | `fn panel` (`berth.slot`, `p.low`, `Shell::low_h`) |
+| M | Right column for the cards that work beside a chat | `ui/bar.rs` | `Panel::side`, `fn dock` (`self.column`) |
+| dialogs | The other cards float over a dimmed window | `ui/bar.rs` | `Shell::build` (the fill before `self.panel`) |
+| greeting | "What are we building?" over the centred prompt when no chat is open | `ui/bar.rs` | `fn panel` (`greets`) |
+| reading column | Messages keep to 760 px in the middle of a wide pane | `ui/inspect.rs` | `fn history` (`READING`) |
+
 ---
 
 ## 2. Space scene

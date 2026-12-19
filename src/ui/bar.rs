@@ -591,6 +591,17 @@ pub struct Shell {
     zoom: Option<Zoom>,
     zoom_t: f32,
     console_t: f32,
+    was_console: bool,
+    grid: Vec<Vec<String>>,
+    grid_loaded: bool,
+    restore: Vec<String>,
+    grid_wait: f32,
+    adopt: bool,
+    pane: Option<String>,
+    low_h: f32,
+    berths: HashMap<String, Berth>,
+    column: Option<Rect>,
+    main: Option<Rect>,
     complete: Menu,
     shown: Vec<String>,
     queued: HashMap<String, String>,
@@ -726,9 +737,45 @@ struct Extras {
     have: Vec<String>,
 }
 
+const SIDEBAR: f32 = 288.0;
+const COLUMN: f32 = 480.0;
+const GRID: [usize; 2] = [3, 2];
+
+#[derive(Clone, Copy)]
+struct Berth {
+    cell: Rect,
+    slot: Option<Rect>,
+}
+
+fn place(grid: &mut Vec<Vec<String>>, id: String) -> Option<String> {
+    if grid.len() < GRID[0] {
+        grid.push(vec![id]);
+        return None;
+    }
+    if let Some(c) = grid.iter_mut().find(|c| c.len() < GRID[1]) {
+        c.push(id);
+        return None;
+    }
+    Some(std::mem::replace(grid.last_mut()?.last_mut()?, id))
+}
+
+fn zone_at(cell: Rect, c: Vec2) -> Vec2 {
+    let f = Vec2::new((c.x - cell.x) / cell.w.max(1.0), (c.y - cell.y) / cell.h.max(1.0)) - 0.5;
+    if f.abs().max_element() < 0.25 {
+        Vec2::ZERO
+    } else if f.x.abs() >= f.y.abs() {
+        Vec2::new(f.x.signum(), 0.0)
+    } else {
+        Vec2::new(0.0, f.y.signum())
+    }
+}
+
 #[derive(Default)]
 struct Panel {
     aim: Option<String>,
+    dock_t: f32,
+    berth: Option<Berth>,
+    low: Rect,
     settings: bool,
     input: usize,
     closing: bool,
@@ -815,6 +862,10 @@ struct Zoom {
 impl Panel {
     fn card(&self) -> bool {
         self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills || self.history || self.doctor || self.notes || self.projects || self.imports || self.workflows || self.rules
+    }
+
+    fn side(&self) -> bool {
+        self.tasks || self.schedules || self.memory || self.notes || self.history || self.connectors || self.skills || self.rules || self.workflows
     }
 
     fn sized(&self) -> bool {
@@ -1652,6 +1703,17 @@ impl Shell {
             zoom: None,
             zoom_t: 0.0,
             console_t,
+            was_console: false,
+            grid: Vec::new(),
+            grid_loaded: false,
+            restore: Vec::new(),
+            grid_wait: 0.0,
+            adopt: false,
+            pane: None,
+            low_h: 0.0,
+            berths: HashMap::new(),
+            column: None,
+            main: None,
             complete: Menu::default(),
             shown: Vec::new(),
             queued: HashMap::new(),
@@ -1842,7 +1904,153 @@ impl Shell {
     }
 
     fn dismiss(&mut self) {
-        self.panels.iter_mut().for_each(|p| p.closing |= !p.pinned);
+        let console = self.console();
+        self.panels.iter_mut().for_each(|p| p.closing |= !p.pinned && !(console && (p.aim.is_some() || p.side())));
+    }
+
+    fn settle(&mut self, ui: &mut Ui, store: &Store) {
+        if !std::mem::replace(&mut self.grid_loaded, true) {
+            self.grid = self.sessions.grid();
+            self.restore = self.grid.iter().flatten().cloned().collect();
+            self.grid_wait = 30.0;
+        }
+        self.grid_wait -= ui.dt;
+        let chats = |s: &Shell| -> Vec<String> { s.panels.iter().filter(|p| !p.closing && !p.card()).filter_map(|p| p.aim.clone()).collect() };
+        let open = chats(self);
+        for id in std::mem::take(&mut self.restore) {
+            if open.contains(&id) {
+            } else if store.get(&id).is_some() {
+                self.open_aimed(ui, id);
+            } else if self.grid_wait > 0.0 {
+                self.restore.push(id);
+            }
+        }
+        let (open, waiting) = (chats(self), self.restore.clone());
+        self.grid.iter_mut().for_each(|c| c.retain(|id| open.contains(id) || waiting.contains(id)));
+        self.grid.retain(|c| !c.is_empty());
+        let known: Vec<String> = self.grid.iter().flatten().cloned().collect();
+        let adopt = std::mem::take(&mut self.adopt);
+        for id in open.iter().filter(|id| !known.contains(id)) {
+            let seat = self.pane.clone().filter(|_| !adopt).and_then(|a| self.grid.iter().enumerate().find_map(|(c, col)| Some((c, col.iter().position(|x| *x == a)?))));
+            let out = match seat {
+                Some((c, r)) => Some(std::mem::replace(&mut self.grid[c][r], id.clone())),
+                None => place(&mut self.grid, id.clone()),
+            };
+            if let Some(p) = out.and_then(|gone| self.panels.iter_mut().find(|p| p.aim.as_deref() == Some(gone.as_str()))) {
+                p.closing = true;
+            }
+        }
+        let ids: Vec<String> = self.grid.iter().flatten().cloned().collect();
+        self.pane = self.panels.iter().rev().filter(|p| !p.closing && !p.card()).filter_map(|p| p.aim.clone()).find(|id| ids.contains(id));
+        self.sessions.keep_grid(&self.grid);
+        if self.console_t >= 1.0 && self.restore.is_empty() && !self.config.first_run && self.panels.iter().all(|p| p.closing) {
+            self.open_prompt(ui, "");
+        }
+        if !self.open {
+            if let Some(i) = self.panels.iter().rposition(|p| !p.closing) {
+                let top = self.panels.remove(i);
+                self.panels.push(top);
+                self.open = true;
+            }
+        }
+    }
+
+    fn dock(&mut self, ui: &mut Ui, store: &Store) {
+        self.berths.clear();
+        (self.column, self.main, self.sessions.dock) = (None, None, None);
+        let console = self.console();
+        if console != self.was_console {
+            self.was_console = console;
+            (self.adopt, self.sessions.open) = (console, console || self.sessions.pinned);
+        }
+        if !console && self.console_t <= 0.0 {
+            return;
+        }
+        let (gap, top, bottom) = (ui.px(6.0), ui.px(super::CAPTION), ui.size.y - ui.px(64.0));
+        let side = Rect::new(0.0, top, ui.px(SIDEBAR).min(ui.size.x * 0.4).round(), bottom - top);
+        self.sessions.dock = Some(side);
+        let left = (side.w * self.sessions.shown).round();
+        let mut main = Rect::new(left + gap, top, ui.size.x - left - gap * 2.0, bottom - top);
+        let column = self.panels.iter().filter(|p| p.side()).map(|p| p.open_t).fold(0.0, f32::max);
+        if column > 0.0 {
+            let w = ui.px(COLUMN).min(main.w * 0.5).round();
+            self.column = Some(Rect::new(main.x + main.w - (w * column).round(), main.y, w, main.h));
+            main.w -= ((w + gap) * column).round();
+        }
+        self.main = Some(main);
+        if console {
+            self.settle(ui, store);
+        }
+        let open: Vec<&str> = self.panels.iter().filter(|p| !p.closing && !p.card()).filter_map(|p| p.aim.as_deref()).collect();
+        let cols: Vec<Vec<String>> = self.grid.iter().map(|c| c.iter().filter(|id| open.contains(&id.as_str())).cloned().collect::<Vec<_>>()).filter(|c| !c.is_empty()).collect();
+        if cols.is_empty() || self.pane.is_none() {
+            self.low_h = 0.0;
+        }
+        let low = self.low_h;
+        let wide = main.w.min(ui.px(860.0));
+        let slot = Rect::new((main.x + (main.w - wide) * 0.5).round(), main.y + main.h - low, wide, low);
+        let area = Rect { h: main.h - low - gap, ..main };
+        let cw = (area.w - gap * cols.len().saturating_sub(1) as f32) / cols.len().max(1) as f32;
+        for (c, col) in cols.iter().enumerate() {
+            let ch = (area.h - gap * (col.len() - 1) as f32) / col.len() as f32;
+            for (r, id) in col.iter().enumerate() {
+                let cell = Rect::new((area.x + c as f32 * (cw + gap)).round(), (area.y + r as f32 * (ch + gap)).round(), cw.round(), ch.round());
+                self.berths.insert(id.clone(), Berth { cell, slot: (self.pane.as_deref() == Some(id.as_str())).then_some(slot) });
+            }
+        }
+    }
+
+    fn split(&mut self, ui: &mut Ui, store: &Store) {
+        let dropped = self.sessions.dropped.take();
+        let (Some(id), Some(c)) = (self.sessions.drag.clone().or(dropped.clone()), ui.input.cursor) else { return };
+        if !self.console() {
+            return;
+        }
+        let title = store.get(&id).map_or("", |a| a.title.as_str());
+        let title = ui.fit(if title.is_empty() { "Untitled session" } else { title }, ui.px(12.0), Font::Text, ui.px(220.0));
+        let chip = Rect::new(c.x + ui.px(14.0), c.y + ui.px(10.0), ui.measure(&title, ui.px(12.0), Font::Text) + ui.px(18.0), ui.px(26.0));
+        let hit = self.berths.iter().find(|(k, b)| b.cell.contains(c) && **k != id).map(|(k, b)| (k.clone(), b.cell));
+        let empty = self.berths.is_empty() && self.main.is_some_and(|m| m.contains(c));
+        let zone = hit.as_ref().map(|(_, cell)| zone_at(*cell, c));
+        if let (Some((_, cell)), Some(z)) = (&hit, zone) {
+            let half = Rect::new(cell.x + cell.w * 0.5 * z.x.max(0.0), cell.y + cell.h * 0.5 * z.y.max(0.0), cell.w * if z.x == 0.0 { 1.0 } else { 0.5 }, cell.h * if z.y == 0.0 { 1.0 } else { 0.5 });
+            ui.fill(half, ui.px(12.0), super::SELECTED);
+        }
+        ui.popup(chip, ui.px(8.0), 1.0);
+        ui.text_in(&title, Rect { x: chip.x + ui.px(9.0), ..chip }, ui.px(12.0), TEXT, Font::Text, None);
+        if dropped.is_none() {
+            return;
+        }
+        let Some((target, z)) = hit.map(|h| h.0).zip(zone) else {
+            if empty {
+                self.open_aimed(ui, id);
+            }
+            return;
+        };
+        let mut grid = self.grid.clone();
+        grid.iter_mut().for_each(|col| col.retain(|x| *x != id));
+        grid.retain(|col| !col.is_empty());
+        let Some((ci, ri)) = grid.iter().enumerate().find_map(|(ci, col)| Some((ci, col.iter().position(|x| *x == target)?))) else { return };
+        if z == Vec2::ZERO {
+            grid[ci][ri] = id.clone();
+            if let Some(p) = self.panels.iter_mut().find(|p| p.aim.as_deref() == Some(target.as_str())) {
+                p.closing = true;
+            }
+        } else if z.x != 0.0 && grid.len() >= GRID[0] {
+            (self.notice_ok, self.notice) = (false, Some(format!("Split view holds {} columns", GRID[0])));
+            return;
+        } else if z.x != 0.0 {
+            grid.insert(ci + (z.x > 0.0) as usize, vec![id.clone()]);
+        } else if grid[ci].len() >= GRID[1] {
+            (self.notice_ok, self.notice) = (false, Some(format!("A column holds {} chats", GRID[1])));
+            return;
+        } else {
+            grid[ci].insert(ri + (z.y > 0.0) as usize, id.clone());
+        }
+        self.grid = grid;
+        if !self.panels.iter().any(|p| !p.closing && p.aim.as_deref() == Some(id.as_str())) {
+            self.open_aimed(ui, id);
+        }
     }
 
     fn card_menus(&mut self) -> Vec<(&str, &mut Menu)> {
@@ -1858,6 +2066,9 @@ impl Shell {
 
     fn focus_on(&mut self, ui: &mut Ui, text: &str, new: Panel) {
         self.dismiss();
+        if new.side() {
+            self.panels.iter_mut().filter(|p| p.side()).for_each(|p| p.closing = true);
+        }
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown, self.accounts.0) = (Menu::default(), Vec::new(), true);
         let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder) || (new.doctor && p.doctor) || (new.notes && p.notes) || (new.projects && p.projects) || (new.imports && p.imports) || (new.workflows && p.workflows) || (new.rules && p.rules);
@@ -1872,7 +2083,7 @@ impl Shell {
                 ui.set_input(input, if text.is_empty() { &draft.text } else { text });
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
                 let grow = if new.settings || new.notes { Vec2::new(ui.px(WIDE_CARD[0] - 640.0), ui.px(WIDE_CARD[1] - 240.0)) } else if new.sized() { Vec2::new(ui.px(CARD_SIZE[0] - 640.0), ui.px(CARD_SIZE[1] - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
-                self.panels.push(Panel { input, expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), pastes: draft.pastes, images: draft.images, ..new });
+                self.panels.push(Panel { input, dock_t: self.console_t.round(), expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), pastes: draft.pastes, images: draft.images, ..new });
             }
         }
         ui.input.pressed = false;
@@ -2408,7 +2619,7 @@ impl Shell {
 
     fn raise(&mut self, c: Vec2, dismiss: bool) {
         let last = self.panels.len().saturating_sub(1);
-        let hit = self.panels.iter().rposition(|p| !p.closing && p.rect.contains(c));
+        let hit = self.panels.iter().rposition(|p| !p.closing && (p.rect.contains(c) || p.low.contains(c)));
         if hit.is_some() {
             self.sessions_top = false;
         }
@@ -2630,7 +2841,7 @@ impl Shell {
                 self.sessions_top = true;
             } else {
                 self.raise(c, true);
-                if under {
+                if under && !self.console() {
                     self.sessions.dismiss();
                 }
             }
@@ -2776,6 +2987,7 @@ impl Shell {
         if ui.flat > 0.0 {
             ui.ground(ui.flat);
         }
+        self.dock(ui, v.store);
         self.zoom_step(ui);
         if self.zoom_t > 0.0 {
             ui.fill(Rect::new(0.0, 0.0, ui.size.x, ui.size.y), 0.0, [0.0, 0.0, 0.0, bezier(EASE, self.zoom_t)]);
@@ -2891,6 +3103,9 @@ impl Shell {
                 std::mem::swap(&mut self.asked, &mut p.asked);
                 std::mem::swap(&mut self.other_input, other);
             }
+            if ui.flat > 0.0 && p.card() && !p.side() {
+                ui.fill(Rect::new(0.0, 0.0, ui.size.x, ui.size.y), 0.0, [0.0, 0.0, 0.0, 0.4 * p.open_t * ui.flat]);
+            }
             action = self.panel(ui, &v, &mut p, focused).or(action);
             if let Some(other) = p.other.as_mut().filter(|_| own) {
                 std::mem::swap(&mut self.asked, &mut p.asked);
@@ -2908,6 +3123,10 @@ impl Shell {
             self.panels[i] = p;
         }
         ui.cover.clear();
+        self.split(ui, v.store);
+        if std::mem::take(&mut self.sessions.fresh) {
+            self.open_prompt(ui, "");
+        }
         let chat = self.panels.last().filter(|p| self.open && !p.closing && !p.card()).map(|p| p.input);
         if self.dictation.as_ref().is_some_and(|d| Some(d.0) != chat) {
             self.dictation = None;
@@ -2965,7 +3184,9 @@ impl Shell {
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p)) {
             (self.open, self.focus) = (false, None);
             self.dismiss();
-            self.sessions.dismiss();
+            if !self.console() {
+                self.sessions.dismiss();
+            }
             if let Some(p) = &mut self.pick {
                 p.2.closing = true;
             }
@@ -4980,6 +5201,23 @@ impl Shell {
         let (w, h, size) = (ui.px(46.0), ui.px(super::CAPTION), ui.px(10.0));
         let controls = [(MINIMIZE, "Minimise"), (if maximized { RESTORE } else { MAXIMIZE }, if maximized { "Restore" } else { "Maximise" }), (CLOSE, if cfg!(windows) { "Close to tray" } else { "Close" })];
         let mut action = None;
+        if self.console() {
+            let r = Rect::new(0.0, 0.0, w, h);
+            ui.hits.push(r);
+            let hovered = ui.hovered(r);
+            if hovered {
+                ui.fill(r, 0.0, HOVER);
+            }
+            let (icon, big) = (super::sessions::TOGGLE, ui.px(14.0));
+            let iw = ui.measure(icon, big, Font::Icon);
+            ui.text_in(icon, Rect { x: (r.x + (w - iw) * 0.5).round(), ..r }, big, if hovered { TEXT } else { DIM }, Font::Icon, None);
+            let said = format!("{} the session list · {}", if self.sessions.open { "Hide" } else { "Show" }, self.config.key("sessions"));
+            ui.hint(r, &said);
+            ui.describe("chrome:sidebar", Role::Button, said, r);
+            if ui.clicked(r) {
+                self.sessions.toggle(ui);
+            }
+        }
         for (i, (icon, name)) in controls.into_iter().enumerate() {
             let r = Rect::new(ui.size.x - w * (3 - i) as f32, 0.0, w, h);
             ui.hits.push(r);
@@ -5819,7 +6057,7 @@ impl Shell {
         let tab_row = if p.card() { 0.0 } else { tabs };
         let r = p.rect;
         let zoom = self.zoom.as_ref().filter(|z| p.aim.as_deref() == Some(z.id.as_str())).map_or(0.0, |_| bezier(EASE, self.zoom_t));
-        let free = (agent.is_some() || p.card()) && !p.closing && p.grab.is_none() && zoom == 0.0;
+        let free = (agent.is_some() || p.card()) && !p.closing && p.grab.is_none() && zoom == 0.0 && p.dock_t == 0.0;
         let near = ui.input.cursor.filter(|c| free && r.contains(*c)).map_or(Vec2::ZERO, |c| edge_at(ui, r, c));
         match (p.resize, ui.input.cursor) {
             (Some((dir, from, grow, _)), Some(c)) if ui.input.down => {
@@ -5850,11 +6088,25 @@ impl Shell {
         }
         let fitted = fit(p.grow);
         let (w, list) = (fitted.x, fitted.y);
+        let greets = self.main.filter(|_| agent.is_none() && !p.card() && ui.flat > 0.0);
+        let w = greets.filter(|_| ui.flat >= 1.0).map_or(w, |m| w.min(m.w - ui.px(48.0)));
         let blocked = agent.and_then(|a| a.parent.as_ref().map(|_| "Subagents take no messages").or(a.cloud.as_ref().map(|_| "A cloud session: teleport it from ⋯ to chat here")));
         let waits = agent.is_some_and(|a| a.parent.is_none() && !(v.live)(&a.id) && a.source == Source::External && a.busy());
         let resumes = blocked.is_none() && !waits && agent.is_some_and(|a| !(v.live)(&a.id));
         let lines = if blocked.is_some() { 1 } else { ui.inputs[p.input].lines().min(PROMPT_LINES) };
         let motion = ui.motion_dt();
+        let found = match &p.aim {
+            Some(id) if !p.card() => self.berths.get(id).copied(),
+            None if p.side() => self.column.map(|cell| Berth { cell, slot: None }),
+            _ => None,
+        };
+        if found.is_some() || !p.closing {
+            p.berth = found;
+        }
+        let berth = p.berth;
+        p.dock_t = (p.dock_t + (if berth.is_some() && self.console() { motion } else { -motion }) / SLOW).clamp(0.0, 1.0);
+        let dock = if berth.is_some() { bezier(EASE, p.dock_t) } else { 0.0 };
+        p.expanded |= dock > 0.0;
         ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 33.0 } else { 14.0 }, motion);
         p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / SLOW).clamp(0.0, 1.0);
         let merged = agent.is_some() && self.config.tools_in_messages;
@@ -5907,6 +6159,7 @@ impl Shell {
         let above = head + now + stats + body + thumbs;
         let height = above + if p.card() { ui.px(16.0) } else { lines as f32 * line + pad * 2.0 };
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), (base_y - above).min(floor - height).max(if p.card() { top } else { f32::MIN }));
+        let home = greets.map_or(home, |m| Vec2::new((home.x + (m.x + (m.w - w) * 0.5 - home.x) * ui.flat).round(), home.y));
         let mut at = home;
         if agent.is_some() || p.card() {
             if let Some((dir, _, _, base)) = p.resize {
@@ -5915,7 +6168,7 @@ impl Shell {
             let grip = Rect { y: r.y, h: p.handle.y + p.handle.h - r.y, ..p.handle };
             match (p.grab, ui.input.cursor) {
                 (Some(grab), Some(c)) if ui.input.down => p.offset = c - grab,
-                (None, Some(c)) if ui.input.pressed && p.resize.is_none() && grip.contains(c) && !p.ring.contains(c) && zoom == 0.0 => p.grab = Some(c - p.offset),
+                (None, Some(c)) if ui.input.pressed && p.resize.is_none() && grip.contains(c) && !p.ring.contains(c) && zoom == 0.0 && dock == 0.0 => p.grab = Some(c - p.offset),
                 (Some(_), _) if !ui.input.down => p.grab = None,
                 _ => {}
             }
@@ -5924,15 +6177,31 @@ impl Shell {
             p.offset = at - home;
         }
         let full = Rect::new(ui.px(12.0) + g, top, ui.size.x - ui.px(24.0) - g * 2.0, floor - top);
-        let extra = ((full.h - height).max(0.0) * zoom).round();
+        let lower = if agent.is_some() { height - above + stats + thumbs } else { 0.0 };
+        let (full, zoom, docked) = match berth.filter(|_| dock > 0.0) {
+            Some(b) => (Rect::new(b.cell.x + g, b.cell.y + g, b.cell.w - g * 2.0, b.cell.h - g * 2.0 + lower).toward(&full, zoom), dock.max(zoom), dock * (1.0 - zoom)),
+            None => (full, zoom, 0.0),
+        };
+        let extra = (if docked > 0.0 { (full.h - height).max(-history) } else { (full.h - height).max(0.0) } * zoom).round();
         let (history, above, height) = (history + extra, above + extra, height + extra);
         let w = (w + (full.w - w) * zoom).round();
         let at = (at + (Vec2::new(full.x, full.y) - at) * zoom).round();
         let settle = 1.0 - p.open_t;
         let rect = Rect::new(at.x, (at.y + ui.px(8.0) * settle).round(), w, height);
-        let outer = Rect::new(rect.x - g, rect.y - g, rect.w + g * 2.0, rect.h + g * 2.0);
+        let outer = Rect::new(rect.x - g, rect.y - g, rect.w + g * 2.0, rect.h - (lower * docked).round() + g * 2.0);
         p.rect = outer;
-        let input_y = rect.y + above;
+        let typed = height - above;
+        let (input_y, lx, lw) = match berth.filter(|_| docked > 0.0).map(|b| b.slot) {
+            Some(Some(s)) => (rect.y + above + (s.y + s.h - typed - rect.y - above) * docked, rect.x + pad + (s.x - rect.x) * docked, rect.w - pad * 2.0 + (s.w - rect.w) * docked),
+            Some(None) => (rect.y + above + (ui.size.y + ui.px(80.0) - rect.y - above) * docked, rect.x + pad, rect.w - pad * 2.0),
+            None => (rect.y + above, rect.x + pad, rect.w - pad * 2.0),
+        };
+        let (input_y, lx, lw) = (input_y.round(), lx.round(), lw.round());
+        p.low = Rect::default();
+        if let Some(Berth { slot: Some(_), .. }) = berth.filter(|_| docked > 0.0) {
+            p.low = Rect::new(lx - pad, input_y - stats - thumbs, lw + pad * 2.0, stats + thumbs + typed);
+            self.low_h = p.low.h;
+        }
         let inset = (w * 0.02 * settle).round();
         let glass = Rect { x: outer.x + inset, w: outer.w - inset * 2.0, ..outer };
         ui.panel(glass, ui.px(12.0), p.open_t);
@@ -5941,6 +6210,20 @@ impl Shell {
             ui.beam(glass, ui.px(12.0), p.beam * p.open_t * (1.0 - ui.flat));
         }
         ui.alpha = p.open_t;
+        if p.low.h > 0.0 && self.berths.len() > 1 {
+            ui.outline(glass, ui.px(12.0), [0.16, 0.16, 0.15, docked * p.open_t]);
+        }
+        if greets.is_some() {
+            let (said, big) = ("What are we building?", ui.px(24.0));
+            let wide = ui.measure(said, big, Font::Title);
+            let alpha = std::mem::replace(&mut ui.alpha, p.open_t * ui.flat);
+            ui.text(said, Vec2::new((rect.x + (rect.w - wide) * 0.5).round(), rect.y - ui.px(72.0)), big, TEXT, Font::Title, None);
+            ui.alpha = alpha;
+        }
+        if p.low.h > 0.0 {
+            let [r, g, b] = super::RAISED;
+            ui.fill(Rect { y: input_y - thumbs, h: thumbs + typed, ..p.low }, ui.px(14.0), [r, g, b, docked * p.open_t]);
+        }
 
         let (x, inner_w) = (rect.x + pad, rect.w - pad * 2.0);
         let mut action = None;
@@ -6325,7 +6608,7 @@ impl Shell {
             }
             if let Some(text) = doing.as_deref().filter(|_| now > 0.5) {
                 let (size, orb, full) = (ui.px(12.0), ui.px(16.0), ui.px(24.0));
-                let row = Rect::new(x, input_y - stats - thumbs - now, inner_w, now);
+                let row = Rect::new(lx, input_y - stats - thumbs - now, lw, now);
                 let alpha = ui.alpha;
                 ui.alpha *= (1.0 - p.expand_t * 2.0).max(0.0);
                 ui.orb_at(Rect::new(x - ui.px(2.0), row.y + ((full - orb) * 0.5).round(), orb, orb), orb, working);
@@ -6338,7 +6621,7 @@ impl Shell {
                 ui.describe("now", Role::Label, format!("{}: {text}", if working { "Working on" } else { "Last step" }), row);
                 ui.alpha = alpha;
             }
-            let mut row = Rect::new(x, input_y - stats - thumbs, inner_w, stats);
+            let mut row = Rect::new(lx, input_y - stats - thumbs, lw, stats);
             let chip = p.comment_on.as_ref().map(|(path, line, _)| format!("Commenting on {}:{line}", Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned())));
             if let Some(c) = &chip {
                 let size = ui.px(12.0);
@@ -6517,6 +6800,8 @@ impl Shell {
             ui.describe("target", Role::Label, format!("{target}, {settings}"), row);
         }
 
+        let (x, inner_w) = (lx, lw);
+        let (rect, outer) = if docked > 0.0 { (Rect::new(lx - pad, input_y - stats - thumbs, lw + pad * 2.0, stats + thumbs + typed), Rect::new(lx - pad, input_y - stats - thumbs, lw + pad * 2.0, stats + thumbs + typed)) } else { (rect, outer) };
         if blocked.is_none() {
             let (kept, found) = take_images(&ui.inputs[p.input].text());
             if !found.is_empty() {
@@ -6705,7 +6990,7 @@ impl Shell {
                 self.toggle_zoom();
             } else if let Some(a) = running.filter(|_| ui.key(NamedKey::Escape)) {
                 action = Some(Action::Stop(a.id.clone()));
-            } else if ui.key(NamedKey::Escape) {
+            } else if dock < 1.0 && ui.key(NamedKey::Escape) {
                 (p.closing, self.open) = (true, false);
             } else if blocked.is_none() && !ui.input.mods.shift_key() && p.images.iter().any(|f| crate::remote::seen(&folder, f).is_none()) && ui.key(NamedKey::Enter) {
                 (self.notice_ok, self.notice) = (false, Some("Images on this PC cannot reach an SSH machine: remove them, or copy them there and give the path".into()));
@@ -6990,6 +7275,16 @@ impl Shell {
         let chevron = Rect::new(row.x + row.w - ui.px(22.0), row.y + ui.px(4.0), ui.px(30.0), row.h - ui.px(8.0));
         let pin = Rect { x: chevron.x - ui.px(32.0), ..chevron };
         let pin_key = self.config.key("pin");
+        if p.dock_t >= 1.0 {
+            if ui.button(chevron) {
+                p.closing = true;
+            }
+            let w = ui.measure(CROSS, ui.px(10.0), Font::Icon);
+            ui.text_in(CROSS, Rect { x: (chevron.x + (chevron.w - w) * 0.5).round(), ..chevron }, ui.px(10.0), DIM, Font::Icon, None);
+            ui.hint(chevron, &format!("Close this {noun}"));
+            ui.describe(body, Role::Button, format!("Close this {noun}"), chevron);
+            return Rect { x: chevron.x + ui.px(4.0), ..chevron };
+        }
         if ui.button(pin) | (focused && shortcut(ui, pin_key)) {
             p.pinned = !p.pinned;
         }
@@ -11455,6 +11750,34 @@ mod tests {
     }
 
     #[test]
+    fn split_view_fills_three_columns_then_two_rows_and_reads_the_drop_zone() {
+        let mut grid = Vec::new();
+        let out: Vec<Option<String>> = (0..7).map(|i| place(&mut grid, format!("c{i}"))).collect();
+        assert_eq!(grid, [["c0", "c3"], ["c1", "c4"], ["c2", "c6"]], "columns first, then a second row, then the last cell is replaced");
+        assert_eq!(out[6].as_deref(), Some("c5"));
+        assert!(out[..6].iter().all(Option::is_none));
+        let cell = Rect::new(100.0, 100.0, 400.0, 200.0);
+        let zone = |x: f32, y: f32| zone_at(cell, Vec2::new(x, y));
+        assert_eq!((zone(300.0, 200.0), zone(120.0, 200.0), zone(480.0, 200.0), zone(300.0, 110.0), zone(300.0, 290.0)), (Vec2::ZERO, Vec2::NEG_X, Vec2::X, Vec2::NEG_Y, Vec2::Y));
+    }
+
+    #[test]
+    fn console_docks_the_session_list_and_keeps_a_new_chat_prompt_open() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(shell.flat() && shell.covers_scene());
+        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        assert!(has(&ui, "chrome:sidebar") && has(&ui, "sessions-new") && !has(&ui, "sessions-fold") && !has(&ui, "sessions-group"));
+        assert!(shell.prompt_open(), "with no chat open the prompt waits in the middle");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(shell.prompt_open(), "and Esc brings it straight back");
+        let keys = vec![Key::Shortcut(shell.config.key("layout").into())];
+        assert!(matches!(frame(&mut ui, &mut shell, keys), Some(Action::Tray(TrayEvent::Console))));
+    }
+
+    #[test]
     fn the_visual_tab_groups_the_look_and_star_density_is_a_dropdown_of_three() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
@@ -11462,7 +11785,7 @@ mod tests {
         shell.settings_tab = 1;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let heads: Vec<&str> = ui.access.iter().filter_map(|a| a.key.strip_prefix("heading:")).collect();
-        assert_eq!(heads[..3], ["Display", "Scene and bar", "Strands"]);
+        assert_eq!(heads[..4], ["Layout", "Display", "Scene and bar", "Strands"]);
         let key = |ui: &Ui, label: &str| ui.access.iter().find(|a| a.label == label && a.key.starts_with("toggle:")).map(|a| (a.key.clone(), a.value.clone().unwrap_or_default())).unwrap_or_else(|| panic!("{label} is not on screen"));
         let (blink, density) = (key(&ui, "Blinking stars"), key(&ui, "Star density"));
         assert_eq!((blink.1.as_str(), density.1.as_str(), shell.config.stars()), ("on", "Medium", 3000));
