@@ -478,7 +478,10 @@ rows stay, and so does the thinking orb.
 - **Message a subagent**: Nova asks the chat's main agent to pass your
   message on to the subagent word for word, through Claude Code's
   SendMessage tool. A subagent running in the background gets it at its next
-  tool call, and a finished one starts again with it. Two ways: the send button on a hovered
+  tool call, and a finished one starts again with it. Three ways: open the
+  subagent and write in its own message box, by typing or with the microphone
+  (slash commands, `!` and `#` are sent as plain text there, and voice chat is
+  for main chats). Or the send button on a hovered
   subagent row in the session list (or `Shift+Enter` on a selected row) turns
   the row into a small message box; `Enter` sends, `Esc` closes. Or start a chat
   message with `@` and the subagent's name: typing `@` lists the chat's
@@ -488,7 +491,7 @@ rows stay, and so does the thinking orb.
   the message unchanged. The chat shows it as "to NAME: your text". This
   works only in Claude chats Nova runs, and only once Claude has given the
   subagent's id (a subagent that failed to start has none); the row's
-  tooltip says when it cannot.
+  tooltip and the subagent's message box say when it cannot.
 - **Needs you**: when an agent waits for a permission, an answer to a question or a plan approval, a bell with their count appears at the right end of the bar (it gives way first when the bar is narrow). Rest the pointer on it to see which agents and why; click it or press `Alt+U` to open them one after another.
 - **Background tasks** (`Ctrl+J`, or the bar's `☰` menu) lists each agent's
   running tasks, with their live output and a button to stop them.

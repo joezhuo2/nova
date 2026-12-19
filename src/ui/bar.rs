@@ -3308,7 +3308,7 @@ impl Shell {
             self.next_needing(ui, &needs);
         }
         let (alpha, cursor) = (ui.alpha, ui.input.cursor);
-        let mute = self.pane.as_deref().and_then(|id| v.store.get(id)).is_some_and(|a| a.parent.is_some() || a.cloud.is_some());
+        let mute = self.pane.as_deref().and_then(|id| v.store.get(id)).is_some_and(|a| a.cloud.is_some() || (a.parent.is_some() && crate::agents::relay::able(v.store, a).is_err()));
         action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, (target, ran, mute), v.store.signed_out, tasks, &needs).or(action);
         (ui.alpha, ui.input.cursor) = (alpha, cursor);
         if self.field.is_some_and(|f| f.2 > 0.5) {
@@ -6437,9 +6437,11 @@ impl Shell {
         let (w, list) = (fitted.x, fitted.y);
         let greets = self.main.filter(|_| agent.is_none() && !p.card() && ui.flat > 0.0);
         let w = greets.filter(|_| ui.flat >= 1.0).map_or(w, |m| w.min(m.w - ui.px(48.0)));
-        let blocked = agent.and_then(|a| a.parent.as_ref().map(|_| "Subagents take no messages").or(a.cloud.as_ref().map(|_| "A cloud session: teleport it from ⋯ to chat here")));
+        let unable = agent.filter(|a| a.parent.is_some()).and_then(|a| crate::agents::relay::able(v.store, a).err());
+        let blocked = unable.as_deref().or(agent.and_then(|a| a.cloud.as_ref().map(|_| "A cloud session: teleport it from ⋯ to chat here")));
+        let sub = agent.filter(|a| a.parent.is_some() && blocked.is_none());
         let waits = agent.is_some_and(|a| a.parent.is_none() && !(v.live)(&a.id) && a.source == Source::External && a.busy());
-        let resumes = blocked.is_none() && !waits && agent.is_some_and(|a| !(v.live)(&a.id));
+        let resumes = blocked.is_none() && sub.is_none() && !waits && agent.is_some_and(|a| !(v.live)(&a.id));
         let lines = if blocked.is_some() { 1 } else { ui.inputs[p.input].lines().min(PROMPT_LINES) };
         let motion = ui.motion_dt();
         let found = match &p.aim {
@@ -7266,7 +7268,7 @@ impl Shell {
             if blocked.is_none() && (shortcut(ui, self.config.key("dictate")) || (listening && ui.key(NamedKey::Escape))) {
                 self.dictate(p.input, hint(agent, &text));
             }
-            if blocked.is_none() && shortcut(ui, self.config.key("talk")) {
+            if blocked.is_none() && sub.is_none() && shortcut(ui, self.config.key("talk")) {
                 self.talk(p.input, agent, &text);
             }
             if blocked.is_none() && shortcut(ui, self.config.key("stash")) {
@@ -7289,12 +7291,9 @@ impl Shell {
                 self.want = Some(folder.clone());
             }
             let commands = self.commands.get(&folder).filter(|l| !l.is_empty()).unwrap_or(&self.latest_commands);
-            let mut found = match blocked {
-                Some(_) => Vec::new(),
-                None => matches(commands, &text),
-            };
+            let mut found = if blocked.is_some() || sub.is_some() { Vec::new() } else { matches(commands, &text) };
             let known = |q: &str| crate::agents::slash::NATIVE.iter().map(|n| n.0).chain(commands.iter().map(|c| c.0.as_str())).any(|n| n == q);
-            let unknown = blocked.is_none() && found.is_empty() && text.strip_prefix('/').is_some_and(|q| !q.is_empty() && !q.contains(char::is_whitespace) && !known(q));
+            let unknown = blocked.is_none() && sub.is_none() && found.is_empty() && text.strip_prefix('/').is_some_and(|q| !q.is_empty() && !q.contains(char::is_whitespace) && !known(q));
             let token = text.rfind(char::is_whitespace).map_or(0, |i| i + 1);
             let at = text[token..].strip_prefix('@').filter(|_| blocked.is_none() && found.is_empty() && !folder.as_os_str().is_empty());
             if let Some(q) = at {
@@ -7367,7 +7366,7 @@ impl Shell {
             }
             let running = agent.filter(|a| stoppable(v, a));
             let comment = p.comment_on.clone().filter(|_| !text.trim().is_empty() && !ui.input.mods.shift_key());
-            let resend = p.editing.as_ref().filter(|_| blocked.is_none() && !ui.input.mods.shift_key() && !(text.trim().is_empty() && p.images.is_empty())).map(|e| (e.0.clone(), e.2));
+            let resend = p.editing.as_ref().filter(|_| blocked.is_none() && sub.is_none() && !ui.input.mods.shift_key() && !(text.trim().is_empty() && p.images.is_empty())).map(|e| (e.0.clone(), e.2));
             let mut sent = false;
             if asking {
             } else if ui.vim_escape(p.input, self.config.vim && blocked.is_none()) {
@@ -7409,7 +7408,15 @@ impl Shell {
                 p.recall = None;
                 let memory = prompt.strip_prefix('#').filter(|m| !m.contains('\n') && !m.starts_with('#')).map(str::trim).filter(|m| !m.is_empty());
                 let run = prompt.strip_prefix('!').map(str::trim).filter(|c| !c.is_empty());
-                if memory.is_some_and(|line| self.nova_line(&folder, line)) {
+                if let Some(s) = sub {
+                    match crate::agents::relay::send(v.store, &s.id, &prompt) {
+                        Ok((root, said)) => {
+                            ui.set_input(p.input, "");
+                            action = Some(Action::Send(root, said));
+                        }
+                        Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
+                    }
+                } else if memory.is_some_and(|line| self.nova_line(&folder, line)) {
                     ui.set_input(p.input, "");
                 } else if let Some(line) = memory {
                     ui.set_input(p.input, "");
@@ -7499,6 +7506,7 @@ impl Shell {
             let tip = match (on, &self.talk) {
                 (true, Some(_)) => format!("End voice chat ({talk_key} or Esc)"),
                 (true, None) => format!("Stop dictation ({dictate_key} or Esc)"),
+                _ if sub.is_some() => format!("Dictate with your microphone ({dictate_key})"),
                 _ => format!("Dictate with your microphone ({dictate_key}), or talk with this chat by voice ({talk_key})"),
             };
             ui.hint(b, &tip);
@@ -7521,8 +7529,10 @@ impl Shell {
         let editing = p.editing.as_ref().map(|_| "Editing an earlier message, Enter resends it, Esc cancels");
         let suggested = ghost.filter(|_| !dropping).map(|g| format!("{g}   Tab takes it"));
         let shows = format!("Message this agent, {} shows its history", self.config.key("fold"));
+        let passes = sub.map_or(String::new(), |s| format!("Message {}, the main agent passes it on", crate::agents::relay::name(s)));
         let hint = queued.as_deref().or(blocked).or(commenting.as_deref()).or(editing).or(suggested.as_deref()).unwrap_or(match agent {
             _ if dropping => "Drop the files to add them to this message",
+            Some(_) if sub.is_some() => &passes,
             Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "ExitPlanMode") => "Feedback for Keep planning, Enter sends it",
             Some(_) if waits => "Running elsewhere, Enter queues a message until it is idle",
             Some(a) if stoppable(v, a) => "Enter steers it now, Ctrl+Enter queues until idle, Esc stops",
@@ -12306,6 +12316,24 @@ mod tests {
         let at = |key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect);
         let (bar, icon) = (shell.field.unwrap().0, at("compose").unwrap());
         assert!(at("dictate").is_none() && bar.x + bar.w - (icon.x + icon.w) < 8.0, "the pencil ends the bar: {icon:?} {bar:?}");
+    }
+
+    #[test]
+    fn a_subagent_pane_takes_typing_and_dictation_and_sends_through_the_main_agent() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+        store.apply("a", AgentEvent::Subagent { id: "child".into(), title: "helper".into(), model: None });
+        store.apply("child", AgentEvent::AgentId("a1b2".into()));
+        shell.open_aimed(&mut ui, "child".into());
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let prompt = ui.access.iter().find(|a| a.key == "prompt").unwrap();
+        assert!(ui.access.iter().any(|a| a.key == "dictate") && prompt.label.starts_with("Message helper"), "{}", prompt.label);
+        frame_with(&mut ui, &mut shell, vec![Key::Text("/go".into())], &store, true);
+        assert!(shell.compose && shell.shown.is_empty(), "typing opens the box, and a slash is plain text here");
+        let action = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
+        assert!(matches!(action, Some(Action::Send(id, text)) if id == "a" && crate::agents::relay::shown(&text).as_deref() == Some("to helper: /go")));
     }
 
     #[test]
