@@ -1,10 +1,10 @@
 use super::{AgentEvent, Message, Source, Status, Store};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
 const MOST: usize = 300;
@@ -22,6 +22,29 @@ pub struct Old {
 }
 
 pub type Found = Arc<Mutex<Option<Vec<Old>>>>;
+
+type Heads = HashMap<PathBuf, (SystemTime, Option<Old>)>;
+
+static HEADS: LazyLock<Mutex<Heads>> = LazyLock::new(Mutex::default);
+
+fn kept(path: PathBuf, read: impl FnOnce(&Path, SystemTime) -> Option<Old>) -> Option<Old> {
+    let when = modified(&path)?;
+    let mut heads = HEADS.lock().unwrap_or_else(|e| e.into_inner());
+    match heads.get_mut(&path) {
+        Some((at, old)) if *at == when || old.as_ref().is_some_and(|o| !o.title.is_empty()) => {
+            *at = when;
+            old.as_mut().map(|o| {
+                o.when = when;
+                o.clone()
+            })
+        }
+        _ => {
+            let old = read(&path, when);
+            heads.insert(path, (when, old.clone()));
+            old
+        }
+    }
+}
 
 fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
@@ -46,10 +69,10 @@ fn said(content: &Value) -> Option<String> {
 fn claude(root: &Path) -> Vec<Old> {
     let projects = fs::read_dir(root.join("projects")).into_iter().flatten().flatten();
     let files = projects.flat_map(|d| fs::read_dir(d.path()).into_iter().flatten().flatten()).map(|f| f.path());
-    let one = |path: PathBuf| {
+    let one = |path: &Path, when| {
         let id = path.file_name()?.to_str()?.strip_suffix(".jsonl").filter(|n| !n.starts_with("agent-"))?.to_string();
         let (mut folder, mut title) = (None, None);
-        for v in head(&path) {
+        for v in head(path) {
             folder = folder.or(v["cwd"].as_str().map(PathBuf::from));
             if title.is_none() && v["type"] == "user" && v["isMeta"] != true {
                 title = said(&v["message"]["content"]);
@@ -58,9 +81,9 @@ fn claude(root: &Path) -> Vec<Old> {
                 break;
             }
         }
-        Some(Old { id, provider: "claude", title: title.unwrap_or_default(), folder: folder?, model: String::new(), when: modified(&path)?, path })
+        Some(Old { id, provider: "claude", title: title.unwrap_or_default(), folder: folder?, model: String::new(), when, path: path.into() })
     };
-    files.filter_map(one).collect()
+    files.filter_map(|f| kept(f, one)).collect()
 }
 
 pub(crate) fn rollouts(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -77,9 +100,9 @@ pub(crate) fn rollouts(dir: &Path, out: &mut Vec<PathBuf>) {
 fn codex(home: &Path) -> Vec<Old> {
     let mut files = Vec::new();
     rollouts(&home.join("sessions"), &mut files);
-    let one = |path: PathBuf| {
+    let one = |path: &Path, when| {
         let (mut id, mut folder, mut title, mut model) = (None, None, None, String::new());
-        for v in head(&path) {
+        for v in head(path) {
             let p = &v["payload"];
             match v["type"].as_str() {
                 Some("session_meta") => (id, folder) = (p["id"].as_str().map(String::from), p["cwd"].as_str().map(PathBuf::from)),
@@ -91,9 +114,9 @@ fn codex(home: &Path) -> Vec<Old> {
                 break;
             }
         }
-        Some(Old { id: id?, provider: "codex", title: title.unwrap_or_default(), folder: folder?, model: format!("codex:{model}"), when: modified(&path)?, path })
+        Some(Old { id: id?, provider: "codex", title: title.unwrap_or_default(), folder: folder?, model: format!("codex:{model}"), when, path: path.into() })
     };
-    files.into_iter().filter_map(one).collect()
+    files.into_iter().filter_map(|f| kept(f, one)).collect()
 }
 
 fn kiro(home: &Path) -> Vec<Old> {
@@ -103,34 +126,51 @@ fn kiro(home: &Path) -> Vec<Old> {
     super::kiro::saved(home).into_iter().filter_map(one).collect()
 }
 
-/// Every saved session of the enabled providers that is not in `known`, newest first, read on a thread of its own.
-pub fn find(claude_roots: Vec<PathBuf>, providers: Vec<String>, known: HashSet<String>) -> Found {
+fn all(claude_roots: &[PathBuf], providers: &[String]) -> Vec<Old> {
+    let home = std::env::home_dir().unwrap_or_default();
+    let mut all: Vec<Old> = claude_roots.iter().flat_map(|r| claude(r)).collect();
+    if providers.iter().any(|p| p == "codex") {
+        all.extend(codex(&home.join(".codex")));
+    }
+    if providers.iter().any(|p| p == "kiro") {
+        all.extend(kiro(&home.join(".kiro")));
+    }
+    let kept = super::chats::saved();
+    all.retain(|o| !kept.iter().any(|c| c.sid == o.id));
+    let ours = |c: super::chats::Chat| {
+        let p = super::acp::provider(&c.model).filter(|p| providers.iter().any(|x| x == p.0.id))?.0;
+        let when = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(c.when);
+        Some(Old { id: c.id, provider: p.id, title: c.title, folder: c.folder, model: c.model, when, path: c.history.unwrap_or_default() })
+    };
+    all.extend(kept.into_iter().filter_map(ours));
+    all.sort_by(|a, b| b.when.cmp(&a.when));
+    all.dedup_by(|a, b| a.id == b.id);
+    all
+}
+
+fn spawn(list: impl FnOnce() -> Vec<Old> + Send + 'static) -> Found {
     let found: Found = Arc::new(Mutex::new(None));
     let out = found.clone();
     std::thread::spawn(move || {
-        let home = std::env::home_dir().unwrap_or_default();
-        let mut all: Vec<Old> = claude_roots.iter().flat_map(|r| claude(r)).collect();
-        if providers.iter().any(|p| p == "codex") {
-            all.extend(codex(&home.join(".codex")));
-        }
-        if providers.iter().any(|p| p == "kiro") {
-            all.extend(kiro(&home.join(".kiro")));
-        }
-        let kept = super::chats::saved();
-        all.retain(|o| !kept.iter().any(|c| c.sid == o.id));
-        let ours = |c: super::chats::Chat| {
-            let p = super::acp::provider(&c.model).filter(|p| providers.iter().any(|x| x == p.0.id))?.0;
-            let when = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(c.when);
-            Some(Old { id: c.id, provider: p.id, title: c.title, folder: c.folder, model: c.model, when, path: c.history.unwrap_or_default() })
-        };
-        all.extend(kept.into_iter().filter_map(ours));
-        all.retain(|o| !known.contains(&o.id));
-        all.sort_by(|a, b| b.when.cmp(&a.when));
-        all.dedup_by(|a, b| a.id == b.id);
-        all.truncate(MOST);
+        let all = list();
         *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
     });
     found
+}
+
+/// Every saved session of the enabled providers that is not in `known`, newest first, read on a thread of its own.
+pub fn find(claude_roots: Vec<PathBuf>, providers: Vec<String>, known: HashSet<String>) -> Found {
+    spawn(move || {
+        let mut all = all(&claude_roots, &providers);
+        all.retain(|o| !known.contains(&o.id));
+        all.truncate(MOST);
+        all
+    })
+}
+
+/// Every saved session of the enabled providers, newest first, read on a thread of its own.
+pub fn every(claude_roots: Vec<PathBuf>, providers: Vec<String>) -> Found {
+    spawn(move || all(&claude_roots, &providers))
 }
 
 pub(super) fn codex_replay(path: &Path) -> Vec<AgentEvent> {
@@ -196,6 +236,8 @@ mod tests {
         let mut found = claude(&home);
         found.extend(codex(&home));
         assert_eq!(found.iter().map(|o| (o.id.as_str(), o.title.as_str(), o.model.as_str())).collect::<Vec<_>>(), [("a1", "Fix the bar", ""), ("T1", "Add a test", "codex:gpt-6-luna")]);
+        fs::write(project.join("a1.jsonl"), "{}\n").unwrap();
+        assert_eq!(claude(&home)[0].title, "Fix the bar", "a session whose title is known is not read again");
         let mut store = Store::default();
         load(&mut store, &found[1]);
         let a = store.get("T1").unwrap();

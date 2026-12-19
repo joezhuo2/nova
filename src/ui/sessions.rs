@@ -1,11 +1,13 @@
 use super::bar::{Action, CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, edge_at, model_label, shortcut};
-use super::inspect::{duration, mark, plural, status_word};
+use super::inspect::{ago, duration, mark, plural, status_word};
 use super::{DIM, Font, HOVER, KEY, LINE, RED, Rect, SELECTED, Scroll, TEXT, Ui, YOU};
+use crate::agents::import::{self, Old};
 use crate::agents::search::{self, Found, Hit};
 use crate::agents::{Agent, Status, Store, relay};
 use crate::config::Config;
 use accesskit::Role;
 use glam::Vec2;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
@@ -29,6 +31,9 @@ const UNSTAR: &str = "\u{2606}";
 // past this many subagents under one session the older ones fold into a "+N more" row
 const SUBS: usize = 4;
 const CHAT_SIZES: usize = 100;
+const FROST: [u8; 4] = [128, 184, 255, 255];
+const TEMP: &str = "Temporary folders";
+const RESCAN: f32 = 60.0;
 
 pub struct Sessions {
     pub open: bool,
@@ -69,6 +74,10 @@ pub struct Sessions {
     press: Option<(String, Vec2)>,
     pub drag: Option<String>,
     pub dropped: Option<String>,
+    olds: Arc<Vec<(PathBuf, Vec<Old>)>>,
+    scan: Option<import::Found>,
+    scanned: Option<f32>,
+    pub import: Option<Old>,
 }
 
 pub const DOCK_ROWS: usize = 5;
@@ -98,6 +107,7 @@ pub enum Row<'a> {
     Label(&'a str, bool),
     Found(&'a Hit),
     Group(&'a Path, usize, bool),
+    Old(&'a Old),
 }
 
 fn matches(a: &Agent, q: &str) -> bool {
@@ -132,27 +142,49 @@ pub fn shelved<'a>(mut list: Vec<&'a Agent>, starred: &[String], hidden: &[Strin
     list
 }
 
-pub fn grouped<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: &[String], collapsed: &[PathBuf], cap: Option<usize>) -> Vec<Row<'a>> {
+pub fn grouped<'a>(store: &'a Store, list: &[&'a Agent], rest: &[(&'a Path, Vec<&'a Old>)], query: &str, unfolded: &[String], collapsed: &[PathBuf], cap: Option<usize>) -> Vec<Row<'a>> {
     let mut folders: Vec<&Path> = Vec::new();
     for a in list {
         if !folders.contains(&a.folder.as_path()) {
             folders.push(&a.folder);
         }
     }
+    let live = folders.len();
+    let more: Vec<&Path> = rest.iter().map(|g| g.0).filter(|f| !folders.contains(f)).collect();
+    folders.extend(more);
     let mut out = Vec::new();
-    for f in folders {
-        let group: Vec<&Agent> = list.iter().copied().filter(|a| a.folder == f).collect();
+    for (i, f) in folders.into_iter().enumerate() {
+        let group: Vec<&Agent> = list.iter().copied().filter(|a| i < live && a.folder == f).collect();
+        let old = rest.iter().find(|g| g.0 == f).map_or(&[][..], |g| &g.1[..]);
+        let total = group.len() + old.len();
         let shut = collapsed.iter().any(|c| c == f);
-        out.push(Row::Group(f, group.len(), shut));
+        out.push(Row::Group(f, total, shut));
         if !shut {
             let key = f.to_str().unwrap_or_default();
-            let n = cap.filter(|_| query.trim().is_empty() && !unfolded.iter().any(|u| u == key)).map_or(group.len(), |n| n.min(group.len()));
-            out.extend(rows(store, &group[..n], query, unfolded, cap.is_some()));
-            if n < group.len() {
-                out.push(Row::More(key, group.len() - n));
+            let n = cap.filter(|_| query.trim().is_empty() && !unfolded.iter().any(|u| u == key)).map_or(total, |n| n.min(total));
+            let ours = n.min(group.len());
+            out.extend(rows(store, &group[..ours], query, unfolded, cap.is_some()));
+            out.extend(old[..n - ours].iter().map(|o| Row::Old(o)));
+            if n < total {
+                out.push(Row::More(key, total - n));
             }
         }
     }
+    out
+}
+
+fn by_folder(all: Vec<Old>) -> Vec<(PathBuf, Vec<Old>)> {
+    let mut at: HashMap<PathBuf, usize> = HashMap::new();
+    let mut out: Vec<(PathBuf, Vec<Old>)> = Vec::new();
+    for o in all {
+        let f = if crate::usage::temporary(&o.folder.to_string_lossy()) { PathBuf::from(TEMP) } else { o.folder.clone() };
+        let i = *at.entry(f.clone()).or_insert_with(|| {
+            out.push((f, Vec::new()));
+            out.len() - 1
+        });
+        out[i].1.push(o);
+    }
+    out.sort_by_key(|g| g.0 == Path::new(TEMP));
     out
 }
 
@@ -297,6 +329,10 @@ impl Sessions {
             press: None,
             drag: None,
             dropped: None,
+            olds: Arc::default(),
+            scan: None,
+            scanned: None,
+            import: None,
             cards: json!({}),
         }
         .restored(load_cards())
@@ -431,28 +467,40 @@ impl Sessions {
         if self.picked.is_empty() {
             self.bulk = None;
         }
+        let docked = self.dock.is_some() && config.layout == "console";
+        if docked && !roots.is_empty() && !cfg!(test) && self.scan.is_none() && self.scanned.is_none_or(|t| ui.time - t > RESCAN) {
+            (self.scan, self.scanned) = (Some(import::every(roots.to_vec(), config.providers.clone())), Some(ui.time));
+        }
+        if let Some(all) = self.scan.as_ref().and_then(|f| f.lock().unwrap_or_else(|e| e.into_inner()).take()) {
+            (self.olds, self.scan) = (Arc::new(by_folder(all)), None);
+        }
+        let olds = self.olds.clone();
+        let known: HashSet<&str> = store.agents.iter().map(|a| a.id.as_str()).chain(hidden.iter().map(String::as_str)).collect();
+        let q = query.trim().to_lowercase();
+        let wanted = |o: &Old, f: &Path| !known.contains(o.id.as_str()) && (q.is_empty() || o.title.to_lowercase().contains(&q) || group_name(config, f).to_lowercase().contains(&q));
+        let rest: Vec<(&Path, Vec<&Old>)> = olds.iter().filter(|_| docked).map(|(f, all)| (f.as_path(), all.iter().filter(|o| wanted(o, f)).collect::<Vec<_>>())).filter(|g| !g.1.is_empty()).collect();
         let (mut hits, done) = self.found.as_ref().map_or((Vec::new(), true), |f| {
             let f = f.lock().unwrap_or_else(|e| e.into_inner());
             (self.kept.iter().chain(&f.hits).cloned().collect::<Vec<_>>(), f.done)
         });
         if !hits.is_empty() {
-            let mut seen: std::collections::HashSet<String> = list.iter().map(|a| a.id.clone()).chain(hidden.iter().cloned()).collect();
+            let mut seen: std::collections::HashSet<String> = list.iter().map(|a| a.id.clone()).chain(hidden.iter().cloned()).chain(rest.iter().flat_map(|g| &g.1).map(|o| o.id.clone())).collect();
             hits.retain(|h| seen.insert(h.id.clone()));
         }
-        let docked = self.dock.is_some() && config.layout == "console";
         let smooth = |t: f32| super::anim::bezier(super::anim::EASE, t);
-        let (mut folds, mut shut): (Vec<(&Path, f32)>, Vec<PathBuf>) = (Vec::new(), Vec::new());
-        for a in list.iter().filter(|_| docked || config.group_sessions) {
-            if !folds.iter().any(|f| f.0 == a.folder) {
-                let closed = self.collapsed.contains(&a.folder);
-                let t = ui.transition(&format!("fold:{}", a.folder.display()), !closed, super::anim::BASE);
+        let nested = docked || config.group_sessions;
+        let (mut folds, mut shut): (HashMap<&Path, f32>, Vec<PathBuf>) = (HashMap::new(), Vec::new());
+        for f in list.iter().filter(|_| nested).map(|a| a.folder.as_path()).chain(rest.iter().map(|g| g.0)) {
+            if !folds.contains_key(f) {
+                let closed = self.collapsed.iter().any(|c| c == f);
+                let t = ui.transition(&format!("fold:{}", f.display()), !closed, super::anim::BASE);
                 if closed && t <= 0.0 {
-                    shut.push(a.folder.clone());
+                    shut.push(f.to_path_buf());
                 }
-                folds.push((&a.folder, smooth(t)));
+                folds.insert(f, smooth(t));
             }
         }
-        let mut items = if docked { grouped(store, &list, &query, &self.unfolded, &shut, Some(DOCK_ROWS)) } else if config.group_sessions { grouped(store, &list, &query, &self.unfolded, &shut, None) } else { rows(store, &list, &query, &self.unfolded, false) };
+        let mut items = if nested { grouped(store, &list, &rest, &query, &self.unfolded, &shut, docked.then_some(DOCK_ROWS)) } else { rows(store, &list, &query, &self.unfolded, false) };
         if self.found.is_some() {
             let label = match (done, hits.is_empty()) {
                 (false, _) => "Searching transcripts…",
@@ -636,6 +684,7 @@ impl Sessions {
                     Some(Row::Session(a) | Row::Sub(a)) => opened = Some(a.id.clone()),
                     Some(Row::More(p, _)) => self.unfolded.push(p.to_string()),
                     Some(Row::Found(h)) => self.find = Some((h.id.clone(), self.asked.clone())),
+                    Some(Row::Old(o)) => self.import = Some((*o).clone()),
                     Some(Row::Group(f, ..)) => flip_path(&mut self.collapsed, f),
                     Some(Row::Label(..)) | None => {}
                 }
@@ -672,7 +721,7 @@ impl Sessions {
                 Row::Group(f, _, closed) => {
                     *closed = self.collapsed.iter().any(|c| c == *f);
                     let key = f.to_str().unwrap_or_default();
-                    (fold, nth) = (folds.iter().find(|x| x.0 == *f).map_or(1.0, |x| x.1), 0);
+                    (fold, nth) = (folds.get(*f).copied().unwrap_or(1.0), 0);
                     more = if self.unfolded.iter().any(|u| u == key) { lit(key, true) } else { 1.0 };
                     1.0
                 }
@@ -680,6 +729,11 @@ impl Sessions {
                     (nth, sub, under) = (nth + 1, 0, a.id.as_str());
                     spread = if self.unfolded.contains(&a.id) { lit(&a.id, true) } else { 1.0 };
                     chat = fold * if docked && nth > DOCK_ROWS { more } else { 1.0 };
+                    chat
+                }
+                Row::Old(_) => {
+                    (nth, sub, under) = (nth + 1, 0, "");
+                    chat = fold * if nth > DOCK_ROWS { more } else { 1.0 };
                     chat
                 }
                 Row::Sub(_) => {
@@ -716,7 +770,8 @@ impl Sessions {
             if (hot || (self.searching && i == self.sel)) && !matches!(entry, Row::Label(..)) {
                 ui.fill(shown, ui.px(7.0), HOVER);
             }
-            let line = Rect { x: r.x + ui.px(8.0), w: r.w - ui.px(16.0), ..r };
+            let dent = if nested && matches!(entry, Row::Session(_) | Row::Sub(_) | Row::More(..) | Row::Old(_)) { ui.px(14.0) } else { 0.0 };
+            let line = Rect { x: r.x + ui.px(8.0) + dent, w: r.w - ui.px(16.0) - dent, ..r };
             let picked = ui.clicked(shown) && !on_back && self.pull == Vec2::ZERO;
             let a = match *entry {
                 Row::Session(a) => a,
@@ -783,7 +838,7 @@ impl Sessions {
                 }
                 Row::More(p, n) => {
                     let (subs, first) = (store.get(p).is_some(), !matches!(i.checked_sub(1).and_then(|k| items.get(k)), Some(Row::Sub(_))));
-                    let said = if !subs { format!("Show {n} more") } else if first { plural(n, "subagent") } else { format!("+{n} more") };
+                    let said = if !subs { format!("Show {n} more") } else if first { format!("Show {}", plural(n, "subagent")) } else { format!("+{n} more") };
                     ui.text_in(&said, Rect { x: line.x + ui.px(if subs { 42.0 } else { 22.0 }), ..line }, small, DIM, Font::Text, Some(view));
                     ui.describe(format!("{}:{p}", if subs { "subagents-more" } else { "group-more" }), Role::Button, if subs { format!("Show {}", plural(n, "more subagent")) } else { format!("Show {}", plural(n, "more session")) }, shown);
                     if picked {
@@ -803,17 +858,18 @@ impl Sessions {
                     ui.text_in(if shut { CHEVRON_RIGHT } else { CHEVRON_DOWN }, Rect { w, ..line }, small, DIM, Font::Icon, Some(view));
                     let count = (ui.count(&format!("sessions:group:{}", f.display()), n as f64).round() as usize).to_string();
                     let cw = ui.measure(&count, small, Font::Text);
-                    let add = Rect { x: r.x + r.w - side, w: if docked { side } else { 0.0 }, ..r };
-                    let end = if docked { add.x - ui.px(4.0) } else { line.x + line.w };
+                    let adds = docked && f != Path::new(TEMP);
+                    let add = Rect { x: r.x + r.w - side, w: if adds { side } else { 0.0 }, ..r };
+                    let end = if adds { add.x - ui.px(4.0) } else { line.x + line.w };
                     let title = Rect { x: line.x + ui.px(22.0), w: end - line.x - ui.px(30.0) - cw, ..line };
                     let fitted = ui.fit(&name, small, Font::Label, title.w);
-                    ui.text_in(&fitted, title, small, TEXT, Font::Label, Some(title.intersect(&view)));
+                    ui.text_in(&fitted, title, small, FROST, Font::Label, Some(title.intersect(&view)));
                     ui.text_in(&count, Rect { x: end - cw, w: cw, ..line }, small, DIM, Font::Text, Some(view));
-                    let adding = docked && ui.hovered(add.intersect(&view));
+                    let adding = adds && ui.hovered(add.intersect(&view));
                     let node = ui.access.len();
                     ui.describe(format!("group:{}", f.display()), Role::Button, format!("{name}, {}. Click to {} it", plural(n, "session"), if shut { "show" } else { "fold" }), shown);
                     ui.access[node].value = Some(if shut { "collapsed" } else { "expanded" }.into());
-                    if docked {
+                    if adds {
                         let w = ui.measure("+", ui.px(17.0), Font::Text);
                         ui.text_in("+", Rect { x: (add.x + (add.w - w) * 0.5).round(), ..add }, ui.px(17.0), if adding { TEXT } else { DIM }, Font::Text, Some(view));
                         ui.hint(add.intersect(&view), &format!("New chat in {name}"));
@@ -823,6 +879,25 @@ impl Sessions {
                         self.fresh = Some(f.to_path_buf());
                     } else if picked {
                         flip_path(&mut self.collapsed, f);
+                    }
+                    continue;
+                }
+                Row::Old(o) => {
+                    mark(ui, Status::Done, line, view);
+                    let name = if o.title.is_empty() { "Untitled session" } else { o.title.as_str() };
+                    let age = ago(now.duration_since(o.when).unwrap_or_default().as_secs());
+                    let pw = ui.measure(&age, small, Font::Text);
+                    let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(34.0) - pw, ..line };
+                    let fitted = ui.fit(name, size, Font::Text, title.w);
+                    ui.text_in(&fitted, title, size, TEXT, Font::Text, Some(title.intersect(&view)));
+                    let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
+                    ui.text_in(&age, at, small, DIM, Font::Text, Some(at.intersect(&view)));
+                    if !on_back {
+                        ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\nLast used {age} ago · {}", o.folder.display()));
+                    }
+                    ui.describe(format!("old:{}", o.id), Role::Button, format!("{name}, last used {age} ago. Click to open it"), shown);
+                    if picked {
+                        self.import = Some(o.clone());
                     }
                     continue;
                 }
@@ -967,8 +1042,11 @@ impl Sessions {
         back.draw(ui, &mut self.scroll);
         ui.alpha = alpha;
         ui.input.cursor = cursor;
-        if opened.is_some() || self.find.is_some() {
+        if opened.is_some() || self.find.is_some() || self.import.is_some() {
             self.searching = false;
+        }
+        if let Some(Did::Delete(ids)) = &self.did {
+            Arc::make_mut(&mut self.olds).iter_mut().for_each(|g| g.1.retain(|o| !ids.contains(&o.id)));
         }
         if self.searching() {
             ui.scope(first, false);
@@ -1135,7 +1213,7 @@ mod tests {
     }
 
     fn shape(rows: &[Row]) -> Vec<String> {
-        rows.iter().map(|r| match r { Row::Session(a) => a.id.clone(), Row::Sub(s) => format!("  {}:{}", s.id, s.status.label()), Row::More(p, n) => format!("  {p}+{n}"), Row::Label(said, _) => said.to_string(), Row::Found(h) => format!("~{}", h.id), Row::Group(f, n, shut) => format!("[{}] {n}{}", f.display(), if *shut { " shut" } else { "" }) }).collect()
+        rows.iter().map(|r| match r { Row::Session(a) => a.id.clone(), Row::Sub(s) => format!("  {}:{}", s.id, s.status.label()), Row::More(p, n) => format!("  {p}+{n}"), Row::Label(said, _) => said.to_string(), Row::Found(h) => format!("~{}", h.id), Row::Old(o) => format!("old:{}", o.id), Row::Group(f, n, shut) => format!("[{}] {n}{}", f.display(), if *shut { " shut" } else { "" }) }).collect()
     }
 
     #[test]
@@ -1155,9 +1233,52 @@ mod tests {
         let nova = "work/nova";
         let store = folders(&[("a", nova), ("b", nova), ("c", nova)]);
         let list = listed(&store, "", 2, SystemTime::now());
-        assert_eq!(shape(&grouped(&store, &list, "", &[], &[], Some(2))), [format!("[{nova}] 3"), "a".into(), "b".into(), format!("  {nova}+1")]);
-        assert_eq!(shape(&grouped(&store, &list, "", &[nova.into()], &[], Some(2))).len(), 4, "Show more lists the whole group");
-        assert_eq!(shape(&grouped(&store, &list, "c", &[], &[], Some(2))).len(), 4, "a search is never cut short");
+        assert_eq!(shape(&grouped(&store, &list, &[], "", &[], &[], Some(2))), [format!("[{nova}] 3"), "a".into(), "b".into(), format!("  {nova}+1")]);
+        assert_eq!(shape(&grouped(&store, &list, &[], "", &[nova.into()], &[], Some(2))).len(), 4, "Show more lists the whole group");
+        assert_eq!(shape(&grouped(&store, &list, &[], "c", &[], &[], Some(2))).len(), 4, "a search is never cut short");
+    }
+
+    fn old(id: &str, folder: &str) -> Old {
+        Old { id: id.into(), provider: "claude", title: id.to_uppercase(), folder: folder.into(), model: String::new(), when: SystemTime::now(), path: PathBuf::new() }
+    }
+
+    #[test]
+    fn a_docked_group_lists_the_sessions_that_left_the_store_after_its_chats_and_temporary_folders_share_one_group() {
+        let (nova, halo) = ("work/nova", "work/halo");
+        let store = folders(&[("a", nova)]);
+        let list = listed(&store, "", 2, SystemTime::now());
+        let all = by_folder(vec![old("x", nova), old("t", "/tmp/probe"), old("y", halo), old("z", nova), old("u", "/tmp/other")]);
+        assert_eq!(all.iter().map(|g| (g.0.to_str().unwrap(), g.1.len())).collect::<Vec<_>>(), [(nova, 2), (halo, 1), (TEMP, 2)]);
+        let rest: Vec<(&Path, Vec<&Old>)> = all.iter().map(|g| (g.0.as_path(), g.1.iter().collect())).collect();
+        let want = [format!("[{nova}] 3"), "a".into(), "old:x".into(), format!("  {nova}+1"), format!("[{halo}] 1"), "old:y".into(), format!("[{TEMP}] 2"), "old:t".into(), "old:u".into()];
+        assert_eq!(shape(&grouped(&store, &list, &rest, "", &[], &[], Some(2))), want);
+    }
+
+    #[test]
+    fn a_docked_old_session_shows_until_the_store_has_it_and_a_click_asks_to_open_it() {
+        let store = folders(&[("a", "work/nova")]);
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.toggle(&mut ui);
+        (s.dock, s.olds) = (Some(Rect::new(12.0, 40.0, 300.0, 700.0)), Arc::new(by_folder(vec![old("a", "work/nova"), old("x", "work/nova")])));
+        let mut config = Config::default();
+        config.layout = "console".into();
+        let mut frame = |s: &mut Sessions, at: Option<&str>| {
+            let centre = at.and_then(|key| ui.access.iter().find(|a| a.key == key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
+            (ui.input.cursor, ui.input.pressed) = (centre.or(Some(Vec2::ZERO)), centre.is_some());
+            s.build(&mut ui, &store, &[], &mut config, &[]);
+            ui.access.iter().map(|a| (a.key.clone(), a.label.clone())).collect::<Vec<_>>()
+        };
+        let rows = frame(&mut s, None);
+        let has = |key: &str| rows.iter().any(|r| r.0 == key);
+        assert!(has("old:x") && !has("old:a") && has("session:a"), "{rows:?}");
+        assert!(rows.iter().any(|r| r.0 == "group:work/nova" && r.1.starts_with("nova, 2 sessions")), "the folder counts both: {rows:?}");
+        frame(&mut s, Some("old:x"));
+        assert_eq!(s.import.take().map(|o| o.id).as_deref(), Some("x"));
+        s.did = Some(Did::Delete(vec!["x".into()]));
+        frame(&mut s, None);
+        assert!(!frame(&mut s, None).iter().any(|r| r.0 == "old:x"), "a deleted session does not come back as an old row");
     }
 
     #[test]
@@ -1432,8 +1553,8 @@ mod tests {
         assert_eq!(ids(&store, &["c"], &[]), ["c", "a", "b", "d"], "a starred session comes first");
         assert_eq!(ids(&store, &[], &["a"]), ["b", "c", "d"], "an archived one is left out");
         let list = shelved(listed(&store, "", 2, now), &["d".into()], &[]);
-        assert_eq!(shape(&grouped(&store, &list, "", &[], &[], None)), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2"), "a".into(), "c".into()], "groups in the order of their first session, the star first within its group");
-        assert_eq!(shape(&grouped(&store, &list, "", &[], &[PathBuf::from(nova)], None)), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2 shut")], "a folded group keeps only its header");
+        assert_eq!(shape(&grouped(&store, &list, &[], "", &[], &[], None)), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2"), "a".into(), "c".into()], "groups in the order of their first session, the star first within its group");
+        assert_eq!(shape(&grouped(&store, &list, &[], "", &[], &[PathBuf::from(nova)], None)), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2 shut")], "a folded group keeps only its header");
         store.apply("b", AgentEvent::Status(Status::NeedsPermission));
         assert_eq!(ids(&store, &["c"], &[]), ["b", "c", "a", "d"], "a permission request still leads the star");
         store.apply("a", AgentEvent::Status(Status::Error));

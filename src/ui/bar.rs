@@ -3434,6 +3434,9 @@ impl Shell {
             action = Some(Action::Open(found.0.clone()));
             self.find = Some(found);
         }
+        if let Some(old) = self.sessions.import.take() {
+            action = Some(Action::Import(old));
+        }
         match self.sessions.relay.take().map(|(sub, said)| crate::agents::relay::send(v.store, &sub, &said)) {
             Some(Ok((root, prompt))) => action = Some(Action::Send(root, prompt)),
             Some(Err(e)) => (self.notice_ok, self.notice) = (false, Some(e)),

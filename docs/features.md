@@ -53,11 +53,19 @@ rows stay, and so does the thinking orb.
   `layout`.
 - **Session list**: a card down the left edge, from the top of the window to
   the bottom; the bar sits beside it, or under it when the window is too
-  narrow for both. Chats are grouped by project folder,
+  narrow for both. Chats are grouped by project folder, with the folder names
+  in frost blue and the chats indented under them,
   and a click on a folder's row folds it. Each folder lists its 5 newest main
-  chats, then **Show N more**. Subagents stay folded under their chat as
-  **N subagents** until you click that row. Rows slide open and shut when a
-  folder, **Show N more** or **N subagents** is clicked. The `+` at the right end of a folder row starts a new chat in that folder. `Ctrl+B` or
+  chats, then **Show N more**. The list holds every saved session, not only
+  the ones in the scene: **Finished strands fade after** and **Most strands in
+  scene** do not apply to it. A session that is no longer in the scene shows
+  how long ago it was last used and opens on a click; sessions from temporary
+  and scratch folders share one **Temporary folders** group at the end. Nova
+  reads each session's folder and first message once and keeps them while it
+  runs, and looks for new sessions about once a minute. Subagents stay folded
+  under their chat as **Show N subagents** until you click that row. Rows slide
+  open and shut when a folder, **Show N more** or **Show N subagents** is
+  clicked. The `+` at the right end of a folder row starts a new chat in that folder. `Ctrl+B` or
   the button at the left of the caption strip hides and shows the whole list.
 - **Chats**: a click on a session opens it as a pane in place of the pane in
   use. Drag a session from the list onto a pane to split the view: the left,
