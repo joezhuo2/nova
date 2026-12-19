@@ -65,6 +65,7 @@ Linux needs.
 | | What it does |
 |---|---|
 | **[The scene](docs/features.md#what-you-see)** | Every agent as a strand of light, coloured by model and as long as its context, with its status at the tip |
+| **[Two layouts](docs/features.md#console-layout)** | Orbit, the space scene, or Console, a flat grey window with a session list, split chat panes and side cards; `Alt+Shift+O` switches live |
 | **[Launching](docs/features.md#launch-agents)** | A prompt bar with slash commands and `@` files, a prompt box over any app, git worktrees, and the model, effort and permission mode per chat |
 | **[Modes](docs/modes.md)** | Fast for quicker answers, Persistent for long jobs, and Eco and Feather to spend less: 33% and 57% cheaper in tests |
 | **[Chats](docs/features.md#inspect-and-talk)** | Messages back to the first one, tool calls, files, diffs with comments, a terminal and a live web preview |

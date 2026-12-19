@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.3] - 2026-12-18
+
+- Nova has a second layout, **Console**: a flat, warm dark grey window laid out like a desktop chat app, with every feature of the space scene, which is now called **Orbit**. Switch in Settings > Visual > Layout, with `Alt+Shift+O`, or from the `Ctrl+K` palette. The switch is live: cards slide to their new places while the scene fades. A new install is asked which layout to use, with Orbit recommended (#276).
+- In Console the session list is a card down the left edge. Chats are grouped by project folder, each folder shows its 5 newest chats and then **Show N more**, subagents fold under their chat, and the rows slide open and shut. `Ctrl+B` hides the list.
+- In Console a click on a session opens it as a pane. Drag a session from the list onto the edge of a pane to split the view, up to 3 columns of 2 chats. Drag the gap beside any card to resize it.
+- In Console the message box lives in the bar: a pencil icon with the microphone beside it. Click the pencil or just start typing and the bar widens into the message box; a click elsewhere or `Esc` brings the bar back. A new chat gets the whole main area, with the prompt in the middle.
+- In Console, Background tasks, Scheduled prompts, Memory, Notes, Usage history, Connectors, Skills and plugins, Permission rules and Workflows open in a column on the right, beside your chats. Settings and the other cards open over a dimmed window. Messages keep to a readable column in a wide pane.
+- Usage history shows the By provider and By project shares as a donut with the total in the middle. Hover a slice for its numbers (#275).
+- Fixed: many attached images ran past the edge of the card. They now stay in one row inside it that scrolls with the mouse wheel or a sideways swipe.
+
 ## [0.5.2] - 2026-12-18
 
 - Skills and plugins has a **Browse** tab. It opens on the most installed public skills on skills.sh, searches them and the plugins in your marketplaces, and installs one with a click. Installing a public skill needs Node.js (#268).
