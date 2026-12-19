@@ -2004,7 +2004,7 @@ impl Shell {
             if drop {
                 self.span -= (w + gap) * column * ui.flat;
             }
-            if column >= 1.0 {
+            if column >= 0.99 {
                 sashes.push(((1, 0, 0), Rect::new(cell.x - gap - ui.px(3.0), cell.y, gap + ui.px(6.0), cell.h), [self.widths[1], 0.0]));
             }
         }
@@ -11993,9 +11993,16 @@ mod tests {
                 ui.end();
             }
             let column = shell.column.expect("the card docks on the right");
-            (column.y + column.h, column.x, shell.span, shell.bar_total)
+            for (x, pressed, down) in [(column.x - 4.0, true, true), (column.x - 54.0, false, true), (column.x - 54.0, false, false)] {
+                ui.begin(Vec2::new(width, 800.0), 1.0, 0.016);
+                (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(Vec2::new(x, 400.0)), pressed, down);
+                shell.build(&mut ui, View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            }
+            (column.y + column.h, column.x, shell.span, shell.bar_total, shell.widths[1])
         };
-        let (bottom, x, span, total) = ends(2400.0);
+        let (bottom, x, span, total, dragged) = ends(2400.0);
+        assert_eq!(dragged, COLUMN + 50.0, "the gap beside the card drags as soon as the card has opened");
         assert_eq!(bottom, 788.0, "a wide window gives the card the full height");
         assert!((span - total) * 0.5 > 308.0 && (span + total) * 0.5 < x, "and the bar sits between the list and the card: {span} {total} {x}");
         let narrow = ends(1000.0);
