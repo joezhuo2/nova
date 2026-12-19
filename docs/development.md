@@ -21,6 +21,7 @@ build-essential`); no other development packages.
 | `--stats` | Print frames per second and CPU per frame each second |
 | `--hidden` | Start in the tray with no window |
 | `--demo` | Show placeholder agents instead of your sessions |
+| `--first-run` | Show the layout choice a new install starts with |
 | `--strands N` | Show N fake strands (default 30) |
 | `--idle` | Fake strands rest instead of working |
 | `--agents` | Print live agent state with no window |

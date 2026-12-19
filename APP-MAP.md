@@ -64,6 +64,7 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 | dialogs | The other cards float over a dimmed window | `ui/bar.rs` | `Shell::build` (the fill before `self.panel`) |
 | greeting | "What are we building?" over the centred prompt when no chat is open | `ui/bar.rs` | `fn panel` (`greets`) |
 | reading column | Messages keep to 760 px in the middle of a wide pane | `ui/inspect.rs` | `fn history` (`READING`) |
+| layout choice | "Choose a layout" dialog on a new install: two drawn preview tiles and Continue, over everything | `ui/bar.rs`, `config.rs` | `fn welcome`, `Config::first_run` |
 
 ---
 

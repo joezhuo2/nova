@@ -39,6 +39,11 @@ above. **Console** is a flat, warm dark grey window laid out like a desktop
 chat app, with no scene, glass, bloom or cursor lens. Slides, fades and folding
 rows stay, and so does the thinking orb.
 
+- **First start**: a new install asks which layout to use before anything
+  else: two preview tiles, Orbit marked Recommended and already selected. The
+  arrow keys or a click choose, the window behind shows the layout in focus,
+  and Enter continues. It is not asked again, and never of an install that
+  already has a `config.toml`.
 - **Switching**: Settings > Visual > Layout > **Console layout**, `Alt+Shift+O`,
   or "Switch between the Orbit and Console layouts" in the `Ctrl+K` palette.
   The switch is live: the session list and the open chats slide to their new

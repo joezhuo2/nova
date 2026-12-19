@@ -528,6 +528,7 @@ pub struct Shell {
     talk: Option<Talk>,
     notice_at: (String, f32),
     usage_open: bool,
+    choice: usize,
     usage_at: &'static str,
     usage_card: Option<(Rect, String, Vec2, f32)>,
     usage_quiet: bool,
@@ -1651,6 +1652,7 @@ impl Shell {
             talk: None,
             notice_at: (String::new(), 0.0),
             usage_open: false,
+            choice: 0,
             usage_at: "claude",
             usage_card: None,
             usage_quiet: false,
@@ -1793,7 +1795,7 @@ impl Shell {
     }
 
     pub fn wants_keys(&self) -> bool {
-        self.leaving() || self.open || self.usage_open || self.sessions.searching() || self.focus.is_some() || self.bar_menu().is_some()
+        self.config.first_run || self.leaving() || self.open || self.usage_open || self.sessions.searching() || self.focus.is_some() || self.bar_menu().is_some()
             || [self.more.as_ref(), self.speed.as_ref(), self.palette.as_ref()].into_iter().flatten().any(|m| !m.closing)
     }
 
@@ -2050,6 +2052,97 @@ impl Shell {
         self.grid = grid;
         if !self.panels.iter().any(|p| !p.closing && p.aim.as_deref() == Some(id.as_str())) {
             self.open_aimed(ui, id);
+        }
+    }
+
+    fn welcome(&mut self, ui: &mut Ui) {
+        const LAYOUTS: [(&str, &str, &str); 2] = [("orbit", "Orbit", "Agents as strands of light in space"), ("console", "Console", "A flat window with a sidebar and panes")];
+        if ui.key(NamedKey::ArrowLeft) || ui.key(NamedKey::ArrowRight) || ui.key(NamedKey::Tab) {
+            self.choice ^= 1;
+        }
+        let mut done = ui.key(NamedKey::Enter);
+        ui.input.keys.clear();
+        let all = Rect::new(0.0, 0.0, ui.size.x, ui.size.y);
+        ui.fill(all, 0.0, [0.0, 0.0, 0.0, 0.5]);
+        let (w, h, pad) = (ui.px(640.0).min(ui.size.x - ui.px(24.0)), ui.px(392.0), ui.px(28.0));
+        let card = Rect::new(((ui.size.x - w) * 0.5).round(), ((ui.size.y - h) * 0.5).round(), w, h);
+        ui.popup(card, ui.px(14.0), 1.0);
+        ui.occlude(card);
+        ui.hits.push(all);
+        ui.text("Choose a layout", Vec2::new(card.x + pad, card.y + ui.px(24.0)), ui.px(20.0), TEXT, Font::Title, None);
+        ui.text("Both have every feature. You can change this in Settings > Visual.", Vec2::new(card.x + pad, card.y + ui.px(58.0)), ui.px(13.0), DIM, Font::Text, Some(card));
+        let (gap, small) = (ui.px(16.0), ui.px(12.0));
+        let tw = ((w - pad * 2.0 - gap) * 0.5).round();
+        for (i, (_, name, about)) in LAYOUTS.into_iter().enumerate() {
+            let t = Rect::new(card.x + pad + (tw + gap) * i as f32, card.y + ui.px(96.0), tw, ui.px(168.0));
+            let reach = Rect { h: t.h + ui.px(56.0), ..t };
+            if ui.clicked(reach) {
+                self.choice = i;
+            }
+            let dot = |ui: &mut Ui, x: f32, y: f32, r: f32, c: [f32; 4]| ui.fill(Rect::new(t.x + t.w * x - r, t.y + t.h * y - r, r * 2.0, r * 2.0), r, c);
+            let bar = |ui: &mut Ui, x: f32, y: f32, w: f32, h: f32, c: [f32; 4]| ui.fill(Rect::new((t.x + t.w * x).round(), (t.y + t.h * y).round(), (t.w * w).round(), (t.h * h).round()), (t.h * h * 0.5).min(ui.px(5.0)), c);
+            if i == 0 {
+                ui.fill(t, ui.px(10.0), [0.001, 0.001, 0.003, 1.0]);
+                for k in 0..22 {
+                    let (x, y) = ((k as f32 * 0.6180).fract(), (k as f32 * 0.3819 + 0.11).fract());
+                    dot(ui, 0.04 + x * 0.92, 0.06 + y * 0.8, ui.px(0.8), [1.0, 1.0, 1.0, 0.35]);
+                }
+                let tints = [[1.0, 0.72, 0.25], [1.0, 0.45, 0.18], [0.55, 0.75, 1.0], [0.85, 0.92, 1.0], [1.0, 0.72, 0.25]];
+                for (k, [r, g, b]) in tints.into_iter().enumerate() {
+                    let turn = k as f32 * 1.3 + 0.4;
+                    let reach = 0.2 + (k % 3) as f32 * 0.07;
+                    for s in 1..=16 {
+                        let f = s as f32 / 16.0;
+                        let a = turn + f * 0.5;
+                        dot(ui, 0.5 + a.cos() * reach * f * t.h / t.w, 0.44 + a.sin() * reach * f, ui.px(if s == 16 { 2.2 } else { 1.0 }), [r, g, b, 0.25 + 0.75 * f]);
+                    }
+                }
+                dot(ui, 0.5, 0.44, ui.px(11.0), [1.0, 0.7, 0.3, 0.12]);
+                dot(ui, 0.5, 0.44, ui.px(4.5), [1.0, 0.86, 0.62, 1.0]);
+                bar(ui, 0.3, 0.86, 0.4, 0.07, [1.0, 1.0, 1.0, 0.07]);
+            } else {
+                let [r, g, b] = super::GROUND;
+                ui.fill(t, ui.px(10.0), [r, g, b, 1.0]);
+                let [r, g, b] = super::RAISED;
+                for (k, wide) in [0.16, 0.2, 0.13, 0.18, 0.15, 0.2, 0.12].into_iter().enumerate() {
+                    bar(ui, 0.05, 0.1 + k as f32 * 0.085, wide, 0.035, [1.0, 1.0, 1.0, if k % 3 == 0 { 0.07 } else { 0.16 }]);
+                }
+                bar(ui, 0.31, 0.07, 0.64, 0.6, [r, g, b, 1.0]);
+                for (k, wide) in [0.4, 0.52, 0.3, 0.46].into_iter().enumerate() {
+                    bar(ui, 0.36, 0.15 + k as f32 * 0.1, wide, 0.035, [1.0, 1.0, 1.0, 0.14]);
+                }
+                bar(ui, 0.31, 0.72, 0.64, 0.1, [r * 1.6, g * 1.6, b * 1.6, 1.0]);
+                bar(ui, 0.3, 0.88, 0.4, 0.06, [1.0, 1.0, 1.0, 0.07]);
+            }
+            let on = self.choice == i;
+            let edge = Rect::new(t.x - ui.px(3.0), t.y - ui.px(3.0), t.w + ui.px(6.0), t.h + ui.px(6.0));
+            if on {
+                ui.outline(edge, ui.px(13.0), [0.4, 0.62, 1.0, 1.0]);
+            } else if ui.hovered(reach) {
+                ui.outline(edge, ui.px(13.0), [1.0, 1.0, 1.0, 0.12]);
+            }
+            let y = t.y + t.h + ui.px(12.0);
+            let named = ui.text(name, Vec2::new(t.x, y), ui.px(14.0), TEXT, Font::Text, None);
+            if i == 0 {
+                let chip = Rect::new(t.x + named + ui.px(8.0), y - ui.px(1.0), ui.measure("Recommended", ui.px(11.0), Font::Text) + ui.px(14.0), ui.px(20.0));
+                ui.fill(chip, ui.px(10.0), super::SELECTED);
+                ui.text_in("Recommended", Rect { x: chip.x + ui.px(7.0), ..chip }, ui.px(11.0), super::YOU, Font::Text, None);
+            }
+            ui.text(about, Vec2::new(t.x, y + ui.px(22.0)), small, DIM, Font::Text, Some(card));
+            ui.describe(format!("layout:{}", LAYOUTS[i].0), Role::Button, format!("{name} layout{}: {about}{}", if i == 0 { ", recommended" } else { "" }, if on { ", selected" } else { "" }), reach);
+        }
+        let label = format!("Continue with {}", LAYOUTS[self.choice].1);
+        let bw = ui.measure(&label, ui.px(13.0), Font::Text) + ui.px(28.0);
+        let button = Rect::new(card.x + card.w - pad - bw, card.y + card.h - ui.px(22.0) - ui.px(32.0), bw, ui.px(32.0));
+        ui.fill(button, ui.px(8.0), super::SELECTED);
+        done |= ui.button(button);
+        ui.text_in(&label, Rect { x: button.x + ui.px(14.0), ..button }, ui.px(13.0), TEXT, Font::Text, None);
+        ui.text_in("Arrow keys choose, Enter continues", Rect { x: card.x + pad, ..button }, small, DIM, Font::Text, None);
+        ui.describe("layout-continue", Role::Button, format!("{label}, Enter"), button);
+        self.config.layout = LAYOUTS[self.choice].0.into();
+        if done {
+            self.config.first_run = false;
+            self.config.save();
         }
     }
 
@@ -2763,6 +2856,7 @@ impl Shell {
 
     pub fn build(&mut self, ui: &mut Ui, mut v: View) -> Option<Action> {
         let mut action = None;
+        let asked = self.config.first_run.then(|| (std::mem::take(&mut ui.input.keys), ui.input.cursor.take(), std::mem::take(&mut ui.input.pressed)));
         if let Some((id, allow, t)) = self.pressed.take() {
             let t = t + ui.dt / PRESS_SECONDS;
             if t >= 1.0 {
@@ -3245,6 +3339,10 @@ impl Shell {
             action = self.palette(ui, &v, target, tasks).or(action);
         }
         action = self.leave_card(ui, &v).or(action);
+        if let Some((keys, cursor, pressed)) = asked {
+            (ui.input.keys, ui.input.cursor, ui.input.pressed) = (keys, cursor, pressed);
+            self.welcome(ui);
+        }
         ui.hints();
         if self.config.cursor_trail && !self.console() {
             ui.stardust();
@@ -11775,6 +11873,24 @@ mod tests {
         assert!(shell.prompt_open(), "and Esc brings it straight back");
         let keys = vec![Key::Shortcut(shell.config.key("layout").into())];
         assert!(matches!(frame(&mut ui, &mut shell, keys), Some(Action::Tray(TrayEvent::Console))));
+    }
+
+    #[test]
+    fn a_new_install_chooses_its_layout_before_anything_else_takes_keys() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { first_run: true, ..Config::default() });
+        frame(&mut ui, &mut shell, Vec::new());
+        let said = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();
+        assert!(said(&ui, "layout:orbit").contains("recommended") && said(&ui, "layout:orbit").ends_with("selected") && !said(&ui, "layout:console").ends_with("selected"));
+        frame(&mut ui, &mut shell, vec![Key::Text("/".into())]);
+        assert!(!shell.prompt_open(), "nothing under the choice hears the keys");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowRight)]);
+        assert!(shell.console() && shell.config.first_run, "the layout behind follows the tile in focus");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowLeft)]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(!shell.console() && !shell.config.first_run);
+        frame(&mut ui, &mut shell, Vec::new());
+        assert!(said(&ui, "layout:orbit").is_empty(), "and it is not asked again");
     }
 
     #[test]

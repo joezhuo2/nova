@@ -201,6 +201,7 @@ struct Args {
     stats: bool,
     hidden: bool,
     demo: bool,
+    first_run: bool,
     script: VecDeque<String>,
     toast: Option<String>,
 }
@@ -219,7 +220,7 @@ impl Args {
     }
 
     fn parse() -> Self {
-        let mut a = Args { strands: 0, working: true, stats: false, hidden: false, demo: false, script: VecDeque::new(), toast: None };
+        let mut a = Args { strands: 0, working: true, stats: false, hidden: false, demo: false, first_run: false, script: VecDeque::new(), toast: None };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
             match arg.as_str() {
@@ -228,6 +229,7 @@ impl Args {
                 "--stats" => a.stats = true,
                 "--hidden" => a.hidden = true,
                 "--demo" => a.demo = true,
+                "--first-run" => a.first_run = true,
                 "--script" => a.script = it.next().unwrap_or_default().split(';').map(Into::into).collect(),
                 "--toast" => a.toast = it.next(),
                 _ => eprintln!("unknown argument {arg}"),
@@ -3332,7 +3334,8 @@ impl ApplicationHandler<UserEvent> for App {
         if self.state.is_some() {
             return;
         }
-        let config = Config::load();
+        let mut config = Config::load();
+        config.first_run = self.args.first_run || (config.first_run && Args::plain());
         let mut attrs = Window::default_attributes()
             .with_title("Nova")
             .with_min_inner_size(LogicalSize::new(640.0, 420.0))
