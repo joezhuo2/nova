@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.4] - 2026-12-19
+
+- A click on a picture in a chat enlarges it inside Nova, over a dimmed window, instead of opening another app. `Esc` or a click beside it closes it, `Left` and `Right` step through the other pictures of that message, and **Open** still hands it to its own app (#279).
+- Pictures a tool sends back to the agent, such as a screenshot or an image file it read, show in a row under the message that asked for them: up to four, or three and a **+N more** tile. Claude chats only (#278).
+- Three new switches (#277). Settings > General > **Open a new chat's card when you send it**: off sends the prompt and leaves the chat for you to open. Settings > Visual > **Bend space under the pointer** and **Bend strands under the pointer** turn off the way stars part and strands lean away from the pointer.
+- In Console the **+** for a new chat moved from the top of the session list to the right end of each folder row, and starts the chat in that folder.
+- Fixed: in Console the bar kept an empty space at its right end while the open chat was a subagent or a cloud session.
+- Fixed: in Console the chat pane flickered when one chat replaced another and after a new chat was sent. The old chat now fades out as the new one fades in, on a tile that stays.
+
 ## [0.5.3] - 2026-12-18
 
 - Nova has a second layout, **Console**: a flat, warm dark grey window laid out like a desktop chat app, with every feature of the space scene, which is now called **Orbit**. Switch in Settings > Visual > Layout, with `Alt+Shift+O`, or from the `Ctrl+K` palette. The switch is live: cards slide to their new places while the scene fades. A new install is asked which layout to use, with Orbit recommended (#276).
