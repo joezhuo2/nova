@@ -7099,8 +7099,9 @@ impl Shell {
             let view = Rect::new(x, input_y - thumbs + ui.px(6.0), inner_w, side);
             let all = p.images.len() as f32 * (side + ui.px(8.0)) - ui.px(8.0);
             let over = (all - view.w).max(0.0);
-            let wheel = if over > 0.0 && ui.hovered(view) { std::mem::take(&mut ui.input.scroll) } else { 0.0 };
+            let wheel = if over > 0.0 && ui.hovered(view) { std::mem::take(&mut ui.input.scroll) + std::mem::take(&mut ui.input.pan) } else { 0.0 };
             let s = &mut p.strip;
+            self.compose |= field.is_some() && all > s.content;
             s.target = if all > s.content { over } else { (s.target - wheel * ui.px(60.0)).clamp(0.0, over) };
             s.content = all;
             ease(&mut s.pos, s.target, super::SCROLL_RATE, ui.dt);
@@ -12133,6 +12134,13 @@ mod tests {
             ui.end();
         }
         assert_eq!(shots(&ui)[0].0, "image:0", "and the wheel scrolls it back");
+        for _ in 0..60 {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+            (ui.input.cursor, ui.input.pan) = (Some(Vec2::new(over.x + 4.0, over.y + 4.0)), -3.0);
+            shell.build(&mut ui, View { store: &Store::default(), now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+            ui.end();
+        }
+        assert_eq!(shots(&ui).last().unwrap().0, "image:29", "a sideways swipe scrolls it too");
     }
 
     #[test]

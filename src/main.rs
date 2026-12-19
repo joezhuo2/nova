@@ -3593,10 +3593,16 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorMoved { position, .. } => s.pointer(Some(Vec2::new(position.x as f32, position.y as f32))),
             WindowEvent::CursorLeft { .. } => s.pointer(None),
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => s.button(state == ElementState::Pressed),
-            WindowEvent::MouseWheel { delta, .. } => s.wheel(match delta {
-                MouseScrollDelta::LineDelta(_, y) => y,
-                MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
-            }),
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (x, y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x, y),
+                    MouseScrollDelta::PixelDelta(p) => (p.x as f32 / 50.0, p.y as f32 / 50.0),
+                };
+                if x != 0.0 && s.over_ui() {
+                    s.ui.input.pan += x;
+                }
+                s.wheel(y)
+            }
             WindowEvent::ModifiersChanged(m) => s.ui.input.mods = m.state(),
             // winit replays every key still held when the window gains focus: the show hotkey's letter, Alt+Tab's Tab
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state.is_pressed() => {

@@ -234,6 +234,7 @@ pub struct Input {
     pub double: bool,
     pub moved: bool,
     pub scroll: f32,
+    pub pan: f32,
     pub keys: Vec<Key>,
     pub mods: ModifiersState,
 }
@@ -755,7 +756,7 @@ impl Ui {
         self.counts.retain(|_, c| std::mem::take(&mut c.used));
         self.media.trim(self.time);
         let i = &mut self.input;
-        (i.pressed, i.double, i.moved, i.scroll) = (false, false, false, 0.0);
+        (i.pressed, i.double, i.moved, i.scroll, i.pan) = (false, false, false, 0.0, 0.0);
         i.keys.clear();
     }
 
