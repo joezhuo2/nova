@@ -42,7 +42,7 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 - **Colours**: Fable gold `#FFD36B`, Opus orange `#FF8A3C`, Sonnet pale blue `#9CC4FF`, Haiku ice white `#EAF4FF`, unknown model grey `#8A8F98`. These are the defaults: Settings > Visual has a colour row for each model that is on. The model name is also in the hover card, so colour is never the only cue.
 - **Length**: from a minimum to a maximum as context goes 0 to 100%.
 - **Pulse**: one bright packet runs nucleus to tip per tool call. A waiting agent is still.
-- **Tip label**: a status icon and a short title. The status word (`Working`, `Waiting`, `Needs permission`, `Done`, `Error`) joins it while the strand is hovered or selected. Where labels overlap, the agent that needs you most keeps its label, and the folder label counts the ones it hides (`+2`).
+- **Tip label**: a status icon and a short title, with the work mode's icon (Fast, Persistent, Eco or Feather) between them for a chat started in that mode. The status word (`Working`, `Waiting`, `Needs permission`, `Done`, `Error`) joins it while the strand is hovered or selected. Where labels overlap, the agent that needs you most keeps its label, and the folder label counts the ones it hides (`+2`).
 - **Alert glow**: the tip blinks amber for a permission or input request, red for an error. Status icons and words stay uncoloured everywhere else, as do line counts, the bell, the More button and their counts.
 - **Subagent**: forks from the parent at the parent's length at spawn time, thinner, in its own model colour.
 - **Folder clusters**: each folder owns a stable direction on the sphere; its strands leave within a cone around it, with a faint letter-spaced folder label.

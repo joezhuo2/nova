@@ -43,6 +43,7 @@ pub struct Tip<'a> {
     pub depth: f32,
     pub fade: f32,
     pub title: &'a str,
+    pub mode: &'a str,
     pub status: Status,
     pub selected: bool,
     pub sub: bool,
@@ -202,6 +203,7 @@ pub fn labels(ui: &mut Ui, tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<
         let (status, working) = (status_icon(t.status), t.status == Status::Working);
         let tone = status_color(t.status);
         let tw = ui.measure(&title, size, Font::Title);
+        let tw = if t.mode.is_empty() { tw } else { tw + gap + ui.measure(t.mode, size, Font::Icon) };
         let w = tw + gap + if working { orb } else { ui.measure(status, size, Font::Icon) };
         let rect = Rect::new(x, y, w, h);
         if placed.hits(&rect) {
@@ -217,6 +219,13 @@ pub fn labels(ui: &mut Ui, tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<
         let faded = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * k) as u8];
         halo(ui, &title, Vec2::new(rect.x, rect.y), size, k, Font::Title, lean);
         ui.text(&title, Vec2::new(rect.x, rect.y), size, faded(if ui.hovered(rect) { TEXT } else { LABEL }), Font::Title, None);
+        if !t.mode.is_empty() {
+            let at = Vec2::new(rect.x + tw - ui.measure(t.mode, size, Font::Icon), rect.y);
+            if !lean {
+                halo(ui, t.mode, at, size, k, Font::Icon, lean);
+            }
+            ui.text_in(t.mode, Rect { x: at.x, ..rect }, size, faded(LABEL), Font::Icon, None);
+        }
         if working {
             let alpha = std::mem::replace(&mut ui.alpha, k);
             ui.orb(Rect::new(rect.x + tw + gap, rect.y + ((rect.h - orb) * 0.5).round(), orb, orb), orb);
@@ -1895,10 +1904,18 @@ mod tests {
     #[test]
     fn labels_hide_behind_nearer_ones_and_history_draws_every_tab() {
         let mut ui = ui_at(Vec2::ZERO, false);
-        let tip = |depth| Tip { id: "a".into(), pos: Vec2::new(300.0, 300.0), depth, fade: 1.0, title: "Fix the bar".into(), status: Status::Waiting, selected: false, sub: false, hover: false, folder: Path::new("C:/work/halo") };
+        let tip = |depth| Tip { id: "a".into(), pos: Vec2::new(300.0, 300.0), depth, fade: 1.0, title: "Fix the bar".into(), mode: "", status: Status::Waiting, selected: false, sub: false, hover: false, folder: Path::new("C:/work/halo") };
         let folders = vec![(Vec2::new(320.0, 300.0), "nova".to_string()), (Vec2::new(900.0, 500.0), "halo".to_string())];
         assert_eq!(labels(&mut ui, vec![tip(9.0), tip(4.0)], folders).len(), 1, "only the label that shows can be clicked");
         assert_eq!(ui.texts.len(), 4 * 25, "one title, one status and the folder label that is clear of them with the count of the label it lost, each over a 24-copy halo");
+
+        let mut ui = ui_at(Vec2::ZERO, false);
+        let mut fast = tip(9.0);
+        fast.mode = crate::ui::bar::mode_icon("fast");
+        let wide = labels(&mut ui, vec![fast], Vec::new())[0].0.w;
+        assert_eq!(ui.texts.len(), 3 * 25, "a chat started in a work mode shows that mode's icon between its title and its status");
+        let mut ui = ui_at(Vec2::ZERO, false);
+        assert!(labels(&mut ui, vec![tip(9.0)], Vec::new())[0].0.w < wide, "and its label is that much wider");
 
         let mut ui = ui_at(Vec2::ZERO, false);
         let mut urgent = tip(9.0);

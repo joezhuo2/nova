@@ -13,7 +13,9 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   Visual has a colour row for each model in the model list.
 - **Activity**: a bright pulse runs along the strand on each tool call.
 - **Tip label**: a short title and a status: `working`, `waiting`,
-  `needs permission`, `done` or `error`. The tip glows amber when the agent
+  `needs permission`, `done` or `error`. A chat started in a work mode (Fast,
+  Persistent, Eco or Feather) since Nova opened shows that mode's icon after
+  its title. The tip glows amber when the agent
   needs you, and red on an error.
 - **Grouping**: a subagent is a thinner strand branching off its parent. A
   Kiro CLI run that a Claude Code chat starts from its shell

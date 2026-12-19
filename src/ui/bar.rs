@@ -122,6 +122,10 @@ const COMMIT: &str = "Commit all current changes with a short, clear commit mess
 const NEW_BRANCH: &str = "Create and switch to a new git branch with a short descriptive name for this work, keeping the current changes.";
 const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
 const MODE_ICONS: [&str; 4] = [BOLT, PERSIST, LEAF, super::FEATHER];
+
+pub fn mode_icon(mode: &str) -> &'static str {
+    crate::config::WORK_MODES.iter().position(|m| m.1 == mode).map_or("", |i| MODE_ICONS[i])
+}
 const PERSIST: &str = "\u{E895}";
 const LEAF: &str = "\u{E8BE}";
 const NEEDS: &str = "\u{EA8F}";

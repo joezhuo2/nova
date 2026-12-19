@@ -282,7 +282,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
-| Tip label at each strand's end | Title and status, hidden when overlapped | `ui/inspect.rs` | `fn labels`, `struct Tip` |
+| Tip label at each strand's end | Title, the work mode's icon for a chat started in one, and status; hidden when overlapped | `ui/inspect.rs`, `ui/bar.rs` | `fn labels`, `struct Tip` (`mode`); `fn mode_icon` |
 | Hover card | Title, model, stats, last steps, Allow and Deny | `ui/inspect.rs` | `fn card`, `fn stats` |
 | Hover card linger and placement | Stays 0.4 s after cursor leaves | `main.rs` | `fn update_hover`, `HOVER_LINGER` |
 | Folder cluster labels | Faint folder name in the scene | `ui/inspect.rs`, `ui/bar.rs` | `fn labels` (folders arg); `View.folders` in `Shell::build` |
