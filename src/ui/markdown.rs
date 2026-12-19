@@ -19,6 +19,7 @@ const PARAGRAPHS: usize = 2000;
 const SCALES: [f32; 5] = [1.0, 1.08, 1.2, 1.38, 0.45];
 const IMAGE_HEIGHT: f32 = 360.0;
 const SLOT: &str = "\u{FFFC}";
+const ELLIPSIS: &str = "…";
 const SUPER: (&str, &str) = ("0123456789+-=()nixyabcdefghjklmoprstuvwzT", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱˣʸᵃᵇᶜᵈᵉᶠᵍʰʲᵏˡᵐᵒᵖʳˢᵗᵘᵛʷᶻᵀ");
 const SUB: (&str, &str) = ("0123456789+-=()aehijklmnoprstuvx", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ");
 const BLACKBOARD: (&str, &str) = ("RNZQCPE", "ℝℕℤℚℂℙ𝔼");
@@ -658,7 +659,7 @@ impl Ui {
         self.lay(text, pos, size, color, wrap, Some(clip))
     }
 
-    // shortcut: wrapped list lines start at the margin and a table wider than the message squeezes its columns and clips cells, give those their own layout if it reads badly
+    // shortcut: wrapped list lines start at the margin and a table wider than the message keeps its narrow columns whole and cuts the wide ones to one line ending in …, give those their own layout if it reads badly
     fn lay(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], wrap: f32, draw: Option<Rect>) -> f32 {
         let (doc_key, doc) = self.doc(text);
         let mut hasher = DefaultHasher::new();
@@ -831,24 +832,41 @@ impl Ui {
                         }
                     }
                     let gaps = space * widths.len().saturating_sub(1) as f32;
-                    let fit = ((wrap - gaps) / widths.iter().sum::<f32>()).min(1.0);
+                    let mut order: Vec<usize> = (0..widths.len()).collect();
+                    order.sort_by(|&a, &b| widths[a].total_cmp(&widths[b]));
+                    let mut left = (wrap - gaps).max(0.0);
+                    for (n, &c) in order.iter().enumerate() {
+                        widths[c] = widths[c].min((left / (order.len() - n) as f32).floor());
+                        left -= widths[c];
+                    }
                     for (r, row) in rows.iter().enumerate() {
                         if let Some(clip) = draw {
                             let mut x = pos.x;
                             for (c, cell) in row.iter().enumerate() {
-                                let w = (widths[c] * fit).floor();
+                                let w = widths[c];
                                 let (key, extent) = self.cached(cell, size, font(r), 0.0);
                                 let at = Vec2::new(x, y + ((row_h - extent.y) * 0.5).round());
-                                self.select(key, extent, at, if r == 0 { DIM } else { color }, Rect::new(x, y, w, row_h).intersect(&clip));
-                                if extent.x > w + 1.0 {
-                                    self.hint(Rect::new(x, y, w, row_h).intersect(&clip), cell);
+                                let tone = if r == 0 { DIM } else { color };
+                                let whole = Rect::new(x, y, w, row_h).intersect(&clip);
+                                let cut = extent.x > w + 1.0;
+                                let shown = if cut {
+                                    let room = w - self.measure(ELLIPSIS, size, font(r));
+                                    let glyphs = self.cache[&key].buffer.layout_runs().flat_map(|l| l.glyphs.iter().map(move |g| (g.x + g.w, l.text[g.start..g.end].trim().is_empty())));
+                                    glyphs.take_while(|g| g.0 <= room).filter(|g| !g.1).last().map_or(0.0, |g| g.0)
+                                } else {
+                                    w
+                                };
+                                self.select(key, extent, at, tone, Rect::new(x, y, shown, row_h).intersect(&clip));
+                                if cut {
+                                    self.text(ELLIPSIS, Vec2::new(x + shown, at.y), size, tone, font(r), Some(whole));
+                                    self.hint(whole, cell);
                                 }
                                 x += w + space;
                             }
                         }
                         y += row_h;
                         if r == 0 {
-                            let w = (widths.iter().sum::<f32>() * fit + gaps).min(wrap);
+                            let w = (widths.iter().sum::<f32>() + gaps).min(wrap);
                             let hair = draw.map_or(Rect::default(), |clip| Rect::new(pos.x, (y + self.px(3.0)).round(), w, self.px(1.0)).intersect(&clip));
                             if hair.h > 0.0 {
                                 self.fill(hair, 0.0, super::BORDER);
@@ -1189,6 +1207,21 @@ mod tests {
         };
         assert_eq!(hint(200.0).as_deref(), Some(long));
         assert_eq!(hint(700.0), None, "a cell that fits needs no tooltip");
+    }
+
+    #[test]
+    fn a_wide_table_keeps_its_narrow_column_whole_and_ends_a_cut_cell_with_an_ellipsis() {
+        let mut ui = Ui::new();
+        ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+        let src = "| Id | Idea |\n|---|---|\n| C1 | a cell with far more words than its column has room for |";
+        ui.markdown(src, Vec2::new(20.0, 20.0), 13.0, TEXT, 200.0, Rect::new(0.0, 0.0, 800.0, 600.0));
+        let (id, dots) = (ui.measure("C1", 13.0, Font::Text), ui.measure(ELLIPSIS, 13.0, Font::Text));
+        assert_eq!(ui.texts.len(), 5, "four cells and one ellipsis");
+        assert!(ui.texts.iter().filter(|t| t.pos.x == 20.0).all(|t| t.clip.w >= id), "the first column is as wide as its widest cell");
+        let last = ui.texts.iter().max_by(|a, b| a.pos.x.total_cmp(&b.pos.x)).unwrap();
+        assert!(last.pos.x + dots <= 220.0, "the ellipsis ends inside the table: {}", last.pos.x);
+        let cut = ui.texts.iter().filter(|t| t.pos.x > 20.0).map(|t| t.clip.x + t.clip.w).fold(f32::MAX, f32::min);
+        assert!(cut <= last.pos.x && cut > last.pos.x - 13.0, "the cut cell stops at a letter's edge, where the ellipsis starts: {cut}");
     }
 
     #[test]
