@@ -37,7 +37,7 @@ last, then the rows by group. Each row shows its hotkey at the right.
 | Close the chat | `Esc`, or click outside it unless it is pinned |
 | Allow a permission | `Ctrl+Y` while one is asked |
 | Deny a permission | `Ctrl+N` |
-| Stop a working agent | `Ctrl+.`, or `Esc` in its chat |
+| Stop a working agent | `Ctrl+.` |
 | Stop agents that are using your computer | `Esc` twice, from any app |
 | Export the chat's transcript | `Ctrl+E` |
 | Remote control on or off | `Alt+R` |

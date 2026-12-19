@@ -245,7 +245,8 @@ rows stay, and so does the thinking orb.
   brings it into a local chat. Nova lists only the cloud sessions it started,
   until it restarts.
 - `Enter` on a working agent steers it at once, `Ctrl+Enter` queues the
-  message until it is idle, and `Esc` stops the turn.
+  message until it is idle, and `Ctrl+.` stops the turn. `Esc` never stops an
+  agent: it only closes the chat or the message box.
 - Plans and questions appear as cards in the chat: approve a plan or keep
   planning with feedback, and answer questions with options or your own text.
 - To-do lists and tasks show as a live checklist. Thinking folds to one line;

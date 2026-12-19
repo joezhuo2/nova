@@ -7370,7 +7370,6 @@ impl Shell {
                     }
                 }
             }
-            let running = agent.filter(|a| stoppable(v, a));
             let comment = p.comment_on.clone().filter(|_| !text.trim().is_empty() && !ui.input.mods.shift_key());
             let resend = p.editing.as_ref().filter(|_| blocked.is_none() && sub.is_none() && !ui.input.mods.shift_key() && !(text.trim().is_empty() && p.images.is_empty())).map(|e| (e.0.clone(), e.2));
             let mut sent = false;
@@ -7391,8 +7390,6 @@ impl Shell {
                 p.comment_on = None;
             } else if zoom > 0.0 && self.zoom.as_ref().is_some_and(|z| !z.leaving) && ui.key(NamedKey::Escape) {
                 self.toggle_zoom();
-            } else if let Some(a) = running.filter(|_| ui.key(NamedKey::Escape)) {
-                action = Some(Action::Stop(a.id.clone()));
             } else if field.is_some() && self.compose && ui.key(NamedKey::Escape) {
                 self.compose = false;
             } else if dock < 1.0 && ui.key(NamedKey::Escape) {
@@ -7535,13 +7532,14 @@ impl Shell {
         let editing = p.editing.as_ref().map(|_| "Editing an earlier message, Enter resends it, Esc cancels");
         let suggested = ghost.filter(|_| !dropping).map(|g| format!("{g}   Tab takes it"));
         let shows = format!("Message this agent, {} shows its history", self.config.key("fold"));
+        let steers = format!("Enter steers it now, Ctrl+Enter queues until idle, {} stops", self.config.key("stop"));
         let passes = sub.map_or(String::new(), |s| format!("Message {}, the main agent passes it on", crate::agents::relay::name(s)));
         let hint = queued.as_deref().or(blocked).or(commenting.as_deref()).or(editing).or(suggested.as_deref()).unwrap_or(match agent {
             _ if dropping => "Drop the files to add them to this message",
             Some(_) if sub.is_some() => &passes,
             Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "ExitPlanMode") => "Feedback for Keep planning, Enter sends it",
             Some(_) if waits => "Running elsewhere, Enter queues a message until it is idle",
-            Some(a) if stoppable(v, a) => "Enter steers it now, Ctrl+Enter queues until idle, Esc stops",
+            Some(a) if stoppable(v, a) => &steers,
             Some(a) if a.pending_permission.is_some() => "Waiting on your answer above, Allow or Deny to continue",
             Some(_) if resumes => "Message to resume this session in Nova",
             Some(_) => &shows,
@@ -9410,21 +9408,20 @@ mod tests {
     }
 
     #[test]
-    fn esc_stops_a_running_turn_and_ctrl_enter_queues() {
+    fn esc_closes_a_working_chat_without_stopping_it_and_ctrl_enter_queues() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
         store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
         shell.open_aimed(&mut ui, "a".into());
-        let stop = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
-        assert!(matches!(stop, Some(Action::Stop(id)) if id == "a"));
-        assert!(shell.prompt_open(), "Esc stops the turn and keeps the chat open");
         frame_with(&mut ui, &mut shell, vec![Key::Text("later".into())], &store, true);
         ui.input.mods = winit::keyboard::ModifiersState::CONTROL;
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true).is_none());
         ui.input.mods = winit::keyboard::ModifiersState::empty();
         assert_eq!(shell.queued.get("a").map(String::as_str), Some("later"));
+        let esc = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
+        assert!(esc.is_none() && !shell.prompt_open(), "Esc closes the chat and leaves the agent working: only the stop key stops it");
     }
 
     #[test]
