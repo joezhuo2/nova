@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.2] - 2026-12-18
+
+- Skills and plugins has a **Browse** tab. It opens on the most installed public skills on skills.sh, searches them and the plugins in your marketplaces, and installs one with a click. Installing a public skill needs Node.js (#268).
+- While a chat works, the last line of Messages says what it is doing and for how long: starting Claude, running your hooks, sending your prompt, waiting for the model, thinking (with a token count), writing, or running a tool. The thinking orb moved to this line, so the wait before the first words is no longer silent (#271, #272).
+- A prompt you send stays dimmed and marked "not read yet" until Claude has it, so a prompt sent while Claude is busy no longer looks read at once (#274).
+- Fixed: a long tool name stayed cut off after you opened its row. An opened row now shows the whole name on lines of its own (#270).
+- Fixed: Nova froze for about 20 seconds when a chat started in a folder on a WSL distro that was not running (a `\\wsl.localhost\...` folder). Nova now starts the distro in the background, says so, and goes ahead once it is up (#273).
+
 ## [0.5.1] - 2026-12-18
 
 - Nova uses less of your graphics chip: with up to 50 strands and agents working it fell from about 12% to 9% of an integrated GPU, and with 1,000 strands from 22% to 19%. The picture is unchanged.
