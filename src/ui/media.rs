@@ -164,6 +164,14 @@ impl Media {
     }
 }
 
+/// What a picture is called: its file name, or "Picture" for one kept from a tool, whose file name is only a hash.
+fn title(target: &str) -> String {
+    if std::path::Path::new(target).parent().is_some_and(|p| p.ends_with("nova/shots")) {
+        return "Picture".into();
+    }
+    target.rsplit(['/', '\\']).next().unwrap_or_default().into()
+}
+
 fn web(src: &str) -> bool {
     src.starts_with("https://") || src.starts_with("http://")
 }
@@ -256,12 +264,13 @@ impl Ui {
         }
         let all = Rect::new(0.0, 0.0, self.size.x, self.size.y);
         let alpha = std::mem::replace(&mut self.alpha, t);
-        self.fill(all, 0.0, [0.0, 0.0, 0.0, 0.72]);
+        self.fill(all, 0.0, [0.0, 0.0, 0.0, 0.8]);
+        self.texts.iter_mut().for_each(|x| x.color[3] = (x.color[3] as f32 * (1.0 - 0.8 * t)) as u8);
         self.hits.push(all);
         let (size, edge, row, side) = (self.px(13.0), self.px(64.0), self.px(28.0), self.px(36.0));
         let room = Rect::new(edge, edge, (self.size.x - edge * 2.0).max(1.0), (self.size.y - edge * 2.0 - row).max(1.0));
         let target = v.items[v.at.min(n - 1)].clone();
-        let name = target.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
+        let name = title(&target);
         let src = if web(&target) { target.clone() } else { target.replace('%', "%25") };
         let mut frame = Rect::new(room.x + (room.w - self.px(240.0)) * 0.5, room.y + (room.h - self.px(120.0)) * 0.5, self.px(240.0), self.px(120.0));
         match self.picture(&src).1 {
@@ -300,6 +309,7 @@ impl Ui {
         let mut step = step;
         for (key, icon, tip, x, by) in [("viewer-back", "\u{E76B}", "Picture before (Left)", self.px(14.0), n - 1), ("viewer-next", "\u{E76C}", "Next picture (Right)", self.size.x - side - self.px(14.0), 1)].into_iter().filter(|_| n > 1) {
             let b = Rect::new(x, ((self.size.y - side) * 0.5).round(), side, side);
+            self.occlude(b);
             self.fill(b, side * 0.5, if self.hovered(b) { super::HOVER } else { super::KEY });
             let w = self.measure(icon, size, Font::Icon);
             self.text_in(icon, Rect { x: (b.x + (b.w - w) * 0.5).round(), ..b }, size, super::TEXT, Font::Icon, None);
@@ -324,7 +334,7 @@ impl Ui {
         if shown.h < 1.0 || shown.w < 1.0 {
             return;
         }
-        let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        let name = title(&path.to_string_lossy());
         match self.picture(&path.to_string_lossy().replace('%', "%25")).1 {
             Look::Ready(tex) => {
                 let (w, h) = (tex.w as f32, tex.h as f32);
