@@ -6385,7 +6385,14 @@ impl Shell {
         p.expanded |= dock > 0.0;
         let field = self.field.filter(|_| berth.is_some_and(|b| b.slot.is_some()));
         let dip = if field.is_some() { ui.px(4.0) * dock } else { 0.0 };
-        ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 33.0 } else { 14.0 }, motion);
+        let heir = berth.filter(|_| p.closing && self.console()).and_then(|b| {
+            let takes = |q: &&Panel| !q.closing && if p.side() { q.side() } else { q.aim.as_ref().and_then(|id| self.berths.get(id)).is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y) };
+            self.panels.iter().find(takes).map(|q| q.open_t)
+        });
+        match heir {
+            Some(n) => p.open_t = p.open_t.min(1.0 - n * n * n),
+            None => ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 33.0 } else { 14.0 }, motion),
+        }
         p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / SLOW).clamp(0.0, 1.0);
         let merged = agent.is_some() && self.config.tools_in_messages;
         if merged && p.tab == 1 {
@@ -12616,6 +12623,8 @@ mod tests {
         for f in 0..40 {
             frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
             assert!(tiles(&ui).iter().any(|t| t[1] >= 0.999), "frame {f} of the switch dims the tile: {:?}", tiles(&ui));
+            let gone: f32 = shell.panels.iter().map(|p| 1.0 - p.open_t).product();
+            assert!(gone < 0.16, "frame {f} of the switch: the old chat fades faster than the new one shows, leaving {gone} of the pane bare");
         }
         shell.open_prompt(&mut ui, "");
         (0..60).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
