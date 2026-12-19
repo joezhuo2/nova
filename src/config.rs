@@ -116,6 +116,9 @@ pub struct Config {
     pub fade_minutes: u32,
     pub empty_hint: bool,
     pub cursor_trail: bool,
+    pub bend_space: bool,
+    pub bend_strands: bool,
+    pub open_on_send: bool,
     pub blinking_stars: bool,
     pub star_density: String,
     pub keep_awake: bool,
@@ -243,6 +246,9 @@ impl Default for Config {
             fade_minutes: 10,
             empty_hint: true,
             cursor_trail: true,
+            bend_space: true,
+            bend_strands: true,
+            open_on_send: true,
             blinking_stars: true,
             star_density: "medium".into(),
             keep_awake: false,
@@ -355,6 +361,7 @@ fn parse(text: &str) -> Config {
     c.fade_minutes = t.get("fade_minutes").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(c.fade_minutes);
     c.max_strands = t.get("max_strands").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
     (c.empty_hint, c.cursor_trail) = (flag("empty_hint", true), flag("cursor_trail", true));
+    (c.bend_space, c.bend_strands, c.open_on_send) = (flag("bend_space", true), flag("bend_strands", true), flag("open_on_send", true));
     c.blinking_stars = flag("blinking_stars", true);
     c.star_density = text_of("star_density").filter(|d| STAR_DENSITIES.iter().any(|x| x.1 == d)).unwrap_or(c.star_density);
     c.keep_awake = flag("keep_awake", false);
@@ -487,6 +494,9 @@ pub fn render(c: &Config) -> String {
     t.insert("fade_minutes".into(), Value::Integer(c.fade_minutes.into()));
     t.insert("empty_hint".into(), Value::Boolean(c.empty_hint));
     t.insert("cursor_trail".into(), Value::Boolean(c.cursor_trail));
+    t.insert("bend_space".into(), Value::Boolean(c.bend_space));
+    t.insert("bend_strands".into(), Value::Boolean(c.bend_strands));
+    t.insert("open_on_send".into(), Value::Boolean(c.open_on_send));
     t.insert("blinking_stars".into(), Value::Boolean(c.blinking_stars));
     t.insert("star_density".into(), Value::String(c.star_density.clone()));
     t.insert("keep_awake".into(), Value::Boolean(c.keep_awake));
@@ -1106,6 +1116,7 @@ bad line
         (c.diff_split, c.fade_minutes, c.account, c.step_text) = (true, 0, Some("Work key".into()), "error".into());
         (c.empty_hint, c.max_strands, c.cursor_trail, c.chrome) = (false, 12, false, true);
         (c.blinking_stars, c.star_density) = (false, "high".into());
+        (c.bend_space, c.bend_strands, c.open_on_send) = (false, false, false);
         (c.keep_awake, c.quiet_fullscreen, c.quiet_hours, c.quiet_kept) = (true, true, "22:30-07:00".into(), "23:00-06:00".into());
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
         c.strand_colors.insert("opus".into(), 0x7FE3C4);

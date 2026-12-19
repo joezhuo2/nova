@@ -1309,7 +1309,7 @@ impl State {
             }
             TrayEvent::FrameRate | TrayEvent::StarDensity | TrayEvent::Quick => {}
             TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BlinkingStars | TrayEvent::Console | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::QuietHours | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BendSpace | TrayEvent::BendStrands | TrayEvent::OpenOnSend | TrayEvent::BlinkingStars | TrayEvent::Console | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::QuietHours | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
@@ -1325,6 +1325,9 @@ impl State {
                     TrayEvent::QuietHours => c.toggle_quiet(),
                     TrayEvent::EmptyHint => c.empty_hint ^= true,
                     TrayEvent::CursorTrail => c.cursor_trail ^= true,
+                    TrayEvent::BendSpace => c.bend_space ^= true,
+                    TrayEvent::BendStrands => c.bend_strands ^= true,
+                    TrayEvent::OpenOnSend => c.open_on_send ^= true,
                     TrayEvent::BlinkingStars => c.blinking_stars ^= true,
                     TrayEvent::Console => c.layout = if c.layout == "console" { "orbit" } else { "console" }.into(),
                     TrayEvent::UsageNumbers => c.usage_numbers ^= true,
@@ -1627,7 +1630,9 @@ impl State {
         let rule = workflows::routed(&self.shell.config, workflows::Act::NewChat, prompt).filter(|_| !skip).cloned();
         let Some(id) = self.launch_ruled(self.shell.config.clone(), prompt, rule) else { return };
         self.scene.sync(&self.store);
-        self.shell.open_aimed_with(&mut self.ui, id, "");
+        if self.shell.config.open_on_send {
+            self.shell.open_aimed_with(&mut self.ui, id, "");
+        }
     }
 
     fn launch_ruled(&mut self, c: Config, prompt: &str, rule: Option<workflows::Rule>) -> Option<String> {
@@ -3203,7 +3208,7 @@ impl State {
             self.shell.drag_over(&mut self.ui, at);
         }
         self.bend(dt);
-        let ray = self.cursor_ray();
+        let ray = self.cursor_ray().filter(|_| self.shell.config.bend_strands);
         if !self.shell.covers_scene() {
             self.scene.update(dt, ray);
         }
@@ -3306,7 +3311,7 @@ impl State {
         self.ime_at = caret;
         let built = Instant::now();
         (self.scene.blink, self.scene.shown_stars) = (self.shell.config.blinking_stars, self.shell.config.stars());
-        let waited = self.renderer.render(&self.scene, &mut self.ui, scale, (self.lens, self.lens_on), !self.shell.zoomed(), self.shell.flat());
+        let waited = self.renderer.render(&self.scene, &mut self.ui, scale, (self.lens, if self.shell.config.bend_space { self.lens_on } else { 0.0 }), !self.shell.zoomed(), self.shell.flat());
         self.ui.end();
         if !report {
             return;

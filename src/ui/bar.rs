@@ -144,7 +144,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 23] = [
+const TOGGLES: [(&str, TrayEvent); 26] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -157,6 +157,8 @@ const TOGGLES: [(&str, TrayEvent); 23] = [
     ("Hover tooltips", TrayEvent::HoverTips),
     ("Empty scene hint", TrayEvent::EmptyHint),
     ("Cursor trail", TrayEvent::CursorTrail),
+    ("Bend space under the pointer", TrayEvent::BendSpace),
+    ("Bend strands under the pointer", TrayEvent::BendStrands),
     ("Blinking stars", TrayEvent::BlinkingStars),
     ("Star density", TrayEvent::StarDensity),
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
@@ -166,12 +168,13 @@ const TOGGLES: [(&str, TrayEvent); 23] = [
     ("Launch at login", TrayEvent::Login),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
+    ("Open a new chat's card when you send it", TrayEvent::OpenOnSend),
     ("Keep the PC awake while agents work", TrayEvent::KeepAwake),
     ("Console layout", TrayEvent::Console),
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 20] = [
+const TOGGLES: [(&str, TrayEvent); 23] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -183,6 +186,8 @@ const TOGGLES: [(&str, TrayEvent); 20] = [
     ("Hover tooltips", TrayEvent::HoverTips),
     ("Empty scene hint", TrayEvent::EmptyHint),
     ("Cursor trail", TrayEvent::CursorTrail),
+    ("Bend space under the pointer", TrayEvent::BendSpace),
+    ("Bend strands under the pointer", TrayEvent::BendStrands),
     ("Blinking stars", TrayEvent::BlinkingStars),
     ("Star density", TrayEvent::StarDensity),
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
@@ -190,6 +195,7 @@ const TOGGLES: [(&str, TrayEvent); 20] = [
     ("Auto update", TrayEvent::AutoUpdate),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
+    ("Open a new chat's card when you send it", TrayEvent::OpenOnSend),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
     ("Console layout", TrayEvent::Console),
 ];
@@ -7628,6 +7634,9 @@ impl Shell {
             TrayEvent::HoverTips => c.hover_tips,
             TrayEvent::EmptyHint => c.empty_hint,
             TrayEvent::CursorTrail => c.cursor_trail,
+            TrayEvent::BendSpace => c.bend_space,
+            TrayEvent::BendStrands => c.bend_strands,
+            TrayEvent::OpenOnSend => c.open_on_send,
             TrayEvent::BlinkingStars => c.blinking_stars,
             TrayEvent::Console => c.layout == "console",
             TrayEvent::UsageNumbers => c.usage_numbers,
@@ -7696,7 +7705,7 @@ impl Shell {
         let (switch_row, ranks) = (rings_row + 1, self.ranking());
         let (models_at, model_rows) = (switch_row + 1 + ranks.len(), self.config.model_rows());
         let bar_rows = [TrayEvent::UsageNumbers, TrayEvent::UsageLetters].map(toggle_at);
-        let scene = [TrayEvent::Console, TrayEvent::ReduceMotion, TrayEvent::FrameRate, TrayEvent::HoverTips, TrayEvent::EmptyHint, TrayEvent::CursorTrail, TrayEvent::BlinkingStars, TrayEvent::StarDensity].map(toggle_at);
+        let scene = [TrayEvent::Console, TrayEvent::ReduceMotion, TrayEvent::FrameRate, TrayEvent::HoverTips, TrayEvent::EmptyHint, TrayEvent::CursorTrail, TrayEvent::BendSpace, TrayEvent::BendStrands, TrayEvent::BlinkingStars, TrayEvent::StarDensity].map(toggle_at);
         let visual: Vec<usize> = scene.into_iter().chain(fade_row..=step_row).chain(colors..launch).collect();
         let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i) && !visual.contains(i)).collect();
         let providers = (accounts_end..=rings_row).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
@@ -12254,11 +12263,15 @@ mod tests {
         shell.settings_tab = 1;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let heads: Vec<&str> = ui.access.iter().filter_map(|a| a.key.strip_prefix("heading:")).collect();
-        assert_eq!(heads[..4], ["Layout", "Display", "Scene and bar", "Strands"]);
+        assert_eq!(heads[..3], ["Layout", "Display", "Scene and bar"]);
         let key = |ui: &Ui, label: &str| ui.access.iter().find(|a| a.label == label && a.key.starts_with("toggle:")).map(|a| (a.key.clone(), a.value.clone().unwrap_or_default())).unwrap_or_else(|| panic!("{label} is not on screen"));
         let (blink, density) = (key(&ui, "Blinking stars"), key(&ui, "Star density"));
         assert_eq!((blink.1.as_str(), density.1.as_str(), shell.config.stars()), ("on", "Medium", 3000));
         assert!(matches!(click(&mut ui, &mut shell, &blink.0), Some(Action::Tray(TrayEvent::BlinkingStars))));
+        let (space, strands) = (key(&ui, "Bend space under the pointer"), key(&ui, "Bend strands under the pointer"));
+        assert_eq!((space.1.as_str(), strands.1.as_str()), ("on", "on"));
+        assert!(matches!(click(&mut ui, &mut shell, &space.0), Some(Action::Tray(TrayEvent::BendSpace))));
+        assert!(matches!(click(&mut ui, &mut shell, &strands.0), Some(Action::Tray(TrayEvent::BendStrands))));
         click(&mut ui, &mut shell, &density.0);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);

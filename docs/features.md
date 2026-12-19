@@ -579,6 +579,9 @@ rows stay, and so does the thinking orb.
     **Adaptive frame rate** switch off now read as 240 fps.
   - **Hover tooltips** shows the card when you point at a strand (`Alt+H`).
   - **Empty scene hint** and **Cursor trail**.
+  - **Bend space under the pointer** lets the stars part around the pointer,
+    and **Bend strands under the pointer** lets a strand lean away from it.
+    Both are on by default.
   - **Blinking stars** lets a star in the background blink now and then (on by
     default; Reduce motion stops it). **Star density** is Low, Medium or High.
   - The fade time of finished strands, the most strands in the scene, the
@@ -599,6 +602,9 @@ rows stay, and so does the thinking orb.
     stops the agent or closes the chat.
   - **Tool calls in the Messages tab** (on by default) shows each tool call
     under the message it followed and hides the Tool calls tab.
+  - **Open a new chat's card when you send it** (on by default). Off sends
+    the prompt and leaves only the new strand, or the new row in Console's
+    session list, for you to open.
   - **Keep the PC awake while agents work** stops the computer from going to
     sleep for as long as an agent is working; the screen can still turn off.
     macOS runs `caffeinate` for it and Linux `systemd-inhibit`.
