@@ -530,6 +530,7 @@ pub struct Shell {
     usage_open: bool,
     choice: usize,
     span: f32,
+    bar_total: f32,
     widths: [f32; 2],
     shares: Vec<(f32, Vec<f32>)>,
     sash: Option<((u8, usize, usize), Vec2, [f32; 2])>,
@@ -1658,6 +1659,7 @@ impl Shell {
             usage_open: false,
             choice: 0,
             span: 0.0,
+            bar_total: 0.0,
             widths: [SIDEBAR, COLUMN],
             shares: Vec::new(),
             sash: None,
@@ -1979,9 +1981,11 @@ impl Shell {
         }
         let (gap, edge, top, bottom, unit) = (ui.px(8.0), ui.px(12.0), ui.px(super::CAPTION), ui.size.y - ui.px(64.0), ui.px(1.0));
         let side = Rect::new(edge, top, ui.px(self.widths[0]).min(ui.size.x * 0.45).max(ui.px(200.0)).round(), ui.size.y - top - edge);
-        self.sessions.dock = Some(side);
         let left = ((side.w + gap) * self.sessions.shown).round();
-        self.span = ui.size.x + left * ui.flat;
+        let beside = ui.size.x - edge * 2.0 - left >= self.bar_total;
+        let side = if beside { side } else { Rect { h: bottom - top, ..side } };
+        self.sessions.dock = Some(side);
+        self.span = ui.size.x + if beside { left * ui.flat } else { 0.0 };
         let mut main = Rect::new(edge + left, top, ui.size.x - edge * 2.0 - left, bottom - top);
         let column = self.panels.iter().filter(|p| p.side()).map(|p| p.open_t).fold(0.0, f32::max);
         let mut sashes = Vec::new();
@@ -5933,6 +5937,7 @@ impl Shell {
         let widths: Vec<f32> = widths.into_iter().zip(&mut self.bar_w).map(|(w, g)| glide(g, w)).collect();
         let extra = glide(&mut self.bar_w[4], settled) + slots.round();
         let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
+        self.bar_total = total;
         let bar = Rect::new(((self.span - total) * 0.5).min(ui.size.x - total - ui.px(8.0)).max(ui.px(8.0)).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.floor = bar.y;
         ui.lens(bar, bar.h * 0.5, 1.0);

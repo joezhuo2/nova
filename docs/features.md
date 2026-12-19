@@ -50,7 +50,8 @@ rows stay, and so does the thinking orb.
   places while the scene fades, and the choice is kept in `config.toml` as
   `layout`.
 - **Session list**: a card down the left edge, from the top of the window to
-  the bottom; the bar sits beside it. Chats are grouped by project folder,
+  the bottom; the bar sits beside it, or under it when the window is too
+  narrow for both. Chats are grouped by project folder,
   and a click on a folder's row folds it. Each folder lists its 5 newest main
   chats, then **Show N more**. Subagents stay folded under their chat as
   **N subagents** until you click that row. `+` starts a new chat. `Ctrl+B` or
