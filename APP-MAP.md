@@ -47,7 +47,7 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 |  docked left]  | [K chat pane] [K chat pane] |               |
 |                | [L stats row and message box of the pane    |
 |                |    in use]                                  |
-|        [I bottom bar, flat]                                  |
+|                |        [I bottom bar, flat]                 |
 +--------------------------------------------------------------+
 ```
 
@@ -55,9 +55,10 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 |---|---|---|---|
 | ground | Flat warm grey over the whole window; the scene, bloom and glass are not drawn | `ui/mod.rs`, `scene/render.rs`, `ui/ui.wgsl` | `Ui::ground`, `GROUND`, `render(.., flat)`, `FLAT_TILE`, `FLAT_POPUP` |
 | J | Button that hides or shows the session list | `ui/bar.rs` | `fn chrome` (`chrome:sidebar`) |
-| C | Session list as a left sidebar: folder groups, 5 chats each then "Show N more", subagents folded into "N subagents", `+` for a new chat | `ui/sessions.rs` | `Sessions::build` (`docked`), `fn grouped` (`cap`), `fn rows` (`fold`), `DOCK_ROWS` |
+| C | Session list as a card down the left edge, from the caption strip to the bottom of the window: folder groups, 5 chats each then "Show N more", subagents folded into "N subagents", `+` for a new chat | `ui/sessions.rs` | `Sessions::build` (`docked`), `fn grouped` (`cap`), `fn rows` (`fold`), `DOCK_ROWS` |
 | K | Open chats as tiles in a grid of up to 3 columns by 2 rows | `ui/bar.rs` | `fn dock` (cells into `berths`), `fn settle` (which chat sits where), `fn place`, `Berth`, `Panel::dock_t` |
 | K drag | Chip under the cursor and the highlighted half of the pane a dragged chat will take | `ui/bar.rs`, `ui/sessions.rs` | `fn split`, `fn zone_at`; `Sessions::drag`, `dropped` |
+| sashes | The gaps beside the session list, between panes and beside the side column drag to resize; a blue line shows in the gap under the cursor | `ui/bar.rs` | `fn dock` (`sashes`, `Shell::sash`, `widths`, `shares`) |
 | K outline | Lighter edge on the pane the message box writes to, when more than one is open | `ui/bar.rs` | `fn panel` (`ui.outline`) |
 | L | One stats row and message box above the bar, for the pane in use | `ui/bar.rs` | `fn panel` (`berth.slot`, `p.low`, `Shell::low_h`) |
 | M | Right column for the cards that work beside a chat | `ui/bar.rs` | `Panel::side`, `fn dock` (`self.column`) |

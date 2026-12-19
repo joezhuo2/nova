@@ -49,7 +49,8 @@ rows stay, and so does the thinking orb.
   The switch is live: the session list and the open chats slide to their new
   places while the scene fades, and the choice is kept in `config.toml` as
   `layout`.
-- **Session list**: docked on the left. Chats are grouped by project folder,
+- **Session list**: a card down the left edge, from the top of the window to
+  the bottom; the bar sits beside it. Chats are grouped by project folder,
   and a click on a folder's row folds it. Each folder lists its 5 newest main
   chats, then **Show N more**. Subagents stay folded under their chat as
   **N subagents** until you click that row. `+` starts a new chat. `Ctrl+B` or
@@ -60,6 +61,10 @@ rows stay, and so does the thinking orb.
   chat there. The view holds up to 3 columns of 2 chats, and says so when a
   drop would pass that. The cross on a pane closes it. Open panes come back
   the next time Nova starts.
+- **Resizing**: drag the gap beside the session list, between two panes or
+  beside the right column to resize the cards on either side. The widths of
+  the session list and the right column are kept for the next start; pane
+  sizes last until the split changes.
 - **Message box**: one box sits above the bar and writes to the pane in use,
   with that chat's stats row above it. Click a pane to use it; with several
   open, its edge is lighter.

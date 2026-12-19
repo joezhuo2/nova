@@ -344,6 +344,18 @@ impl Sessions {
         }
     }
 
+    pub fn widths(&self) -> Option<[f32; 2]> {
+        let w = &self.cards["console"];
+        Some([w[0].as_f64()? as f32, w[1].as_f64()? as f32])
+    }
+
+    pub fn keep_widths(&mut self, widths: [f32; 2]) {
+        if self.widths() != Some(widths) {
+            self.cards["console"] = json!(widths);
+            save_cards(&self.cards);
+        }
+    }
+
     pub fn keep_chat_size(&mut self, id: &str, grow: Vec2) {
         let mut list = self.cards["chats"].as_array().cloned().unwrap_or_default();
         list.retain(|c| c[0] != id);
@@ -481,11 +493,11 @@ impl Sessions {
         let at = (home + self.offset).min(Vec2::new(ui.size.x - w - margin, ui.size.y - ui.px(88.0) - h)).max(home).round();
         self.offset = at - home;
         let rect = Rect::new(at.x - (1.0 - e) * ui.px(24.0), at.y, w, h);
-        let rect = self.dock.map_or(rect, |d| rect.toward(&Rect { x: d.x - (1.0 - e) * d.w, ..d }, ui.flat));
+        let rect = self.dock.map_or(rect, |d| rect.toward(&Rect { x: d.x - (1.0 - e) * (d.w + d.x), ..d }, ui.flat));
         (self.rect, self.shown) = (Some(rect), e);
         let (alpha, first) = (ui.alpha, ui.access.len());
         ui.alpha *= e;
-        ui.panel(rect, ui.px(12.0), e * (1.0 - ui.flat));
+        ui.panel(rect, ui.px(12.0), e);
         let inner = Rect::new(rect.x + pad, rect.y + pad, rect.w - pad * 2.0, rect.h - pad * 2.0);
 
         let head = Rect { h: row, ..inner };

@@ -529,6 +529,10 @@ pub struct Shell {
     notice_at: (String, f32),
     usage_open: bool,
     choice: usize,
+    span: f32,
+    widths: [f32; 2],
+    shares: Vec<(f32, Vec<f32>)>,
+    sash: Option<((u8, usize, usize), Vec2, [f32; 2])>,
     usage_at: &'static str,
     usage_card: Option<(Rect, String, Vec2, f32)>,
     usage_quiet: bool,
@@ -1653,6 +1657,10 @@ impl Shell {
             notice_at: (String::new(), 0.0),
             usage_open: false,
             choice: 0,
+            span: 0.0,
+            widths: [SIDEBAR, COLUMN],
+            shares: Vec::new(),
+            sash: None,
             usage_at: "claude",
             usage_card: None,
             usage_quiet: false,
@@ -1913,6 +1921,7 @@ impl Shell {
     fn settle(&mut self, ui: &mut Ui, store: &Store) {
         if !std::mem::replace(&mut self.grid_loaded, true) {
             self.grid = self.sessions.grid();
+            self.widths = self.sessions.widths().unwrap_or(self.widths);
             self.restore = self.grid.iter().flatten().cloned().collect();
             self.grid_wait = 30.0;
         }
@@ -1959,7 +1968,7 @@ impl Shell {
 
     fn dock(&mut self, ui: &mut Ui, store: &Store) {
         self.berths.clear();
-        (self.column, self.main, self.sessions.dock) = (None, None, None);
+        (self.column, self.main, self.sessions.dock, self.span) = (None, None, None, ui.size.x);
         let console = self.console();
         if console != self.was_console {
             self.was_console = console;
@@ -1968,16 +1977,25 @@ impl Shell {
         if !console && self.console_t <= 0.0 {
             return;
         }
-        let (gap, top, bottom) = (ui.px(6.0), ui.px(super::CAPTION), ui.size.y - ui.px(64.0));
-        let side = Rect::new(0.0, top, ui.px(SIDEBAR).min(ui.size.x * 0.4).round(), bottom - top);
+        let (gap, edge, top, bottom, unit) = (ui.px(8.0), ui.px(12.0), ui.px(super::CAPTION), ui.size.y - ui.px(64.0), ui.px(1.0));
+        let side = Rect::new(edge, top, ui.px(self.widths[0]).min(ui.size.x * 0.45).max(ui.px(200.0)).round(), ui.size.y - top - edge);
         self.sessions.dock = Some(side);
-        let left = (side.w * self.sessions.shown).round();
-        let mut main = Rect::new(left + gap, top, ui.size.x - left - gap * 2.0, bottom - top);
+        let left = ((side.w + gap) * self.sessions.shown).round();
+        self.span = ui.size.x + left * ui.flat;
+        let mut main = Rect::new(edge + left, top, ui.size.x - edge * 2.0 - left, bottom - top);
         let column = self.panels.iter().filter(|p| p.side()).map(|p| p.open_t).fold(0.0, f32::max);
+        let mut sashes = Vec::new();
+        if self.sessions.shown >= 1.0 {
+            sashes.push(((0, 0, 0), Rect::new(side.x + side.w - ui.px(3.0), side.y, gap + ui.px(6.0), side.h), [self.widths[0], 0.0]));
+        }
         if column > 0.0 {
-            let w = ui.px(COLUMN).min(main.w * 0.5).round();
-            self.column = Some(Rect::new(main.x + main.w - (w * column).round(), main.y, w, main.h));
+            let w = ui.px(self.widths[1]).min(main.w * 0.6).max(ui.px(300.0)).round();
+            let cell = Rect::new(main.x + main.w - (w * column).round(), main.y, w, main.h);
+            self.column = Some(cell);
             main.w -= ((w + gap) * column).round();
+            if column >= 1.0 {
+                sashes.push(((1, 0, 0), Rect::new(cell.x - gap - ui.px(3.0), cell.y, gap + ui.px(6.0), cell.h), [self.widths[1], 0.0]));
+            }
         }
         self.main = Some(main);
         if console {
@@ -1988,17 +2006,79 @@ impl Shell {
         if cols.is_empty() || self.pane.is_none() {
             self.low_h = 0.0;
         }
+        if self.shares.len() != cols.len() || self.shares.iter().zip(&cols).any(|(s, c)| s.1.len() != c.len()) {
+            self.shares = cols.iter().map(|c| (1.0, vec![1.0; c.len()])).collect();
+        }
         let low = self.low_h;
         let wide = main.w.min(ui.px(860.0));
         let slot = Rect::new((main.x + (main.w - wide) * 0.5).round(), main.y + main.h - low, wide, low);
         let area = Rect { h: main.h - low - gap, ..main };
-        let cw = (area.w - gap * cols.len().saturating_sub(1) as f32) / cols.len().max(1) as f32;
+        let across = area.w - gap * cols.len().saturating_sub(1) as f32;
+        let sum: f32 = self.shares.iter().map(|s| s.0).sum();
+        let mut x = area.x;
         for (c, col) in cols.iter().enumerate() {
-            let ch = (area.h - gap * (col.len() - 1) as f32) / col.len() as f32;
+            let cw = across * self.shares[c].0 / sum;
+            let down = area.h - gap * (col.len() - 1) as f32;
+            let rows: f32 = self.shares[c].1.iter().sum();
+            let mut y = area.y;
             for (r, id) in col.iter().enumerate() {
-                let cell = Rect::new((area.x + c as f32 * (cw + gap)).round(), (area.y + r as f32 * (ch + gap)).round(), cw.round(), ch.round());
+                let ch = down * self.shares[c].1[r] / rows;
+                let cell = Rect::new(x.round(), y.round(), cw.round(), ch.round());
                 self.berths.insert(id.clone(), Berth { cell, slot: (self.pane.as_deref() == Some(id.as_str())).then_some(slot) });
+                if r + 1 < col.len() {
+                    sashes.push(((3, c, r), Rect::new(cell.x, cell.y + cell.h - ui.px(3.0), cell.w, gap + ui.px(6.0)), [ch, down * self.shares[c].1[r + 1] / rows]));
+                }
+                y += ch + gap;
             }
+            if c + 1 < cols.len() {
+                sashes.push(((2, c, 0), Rect::new(x + cw - ui.px(3.0), area.y, gap + ui.px(6.0), area.h), [cw, across * self.shares[c + 1].0 / sum]));
+            }
+            x += cw + gap;
+        }
+        let busy = ui.flat < 1.0 || self.zoomed() || self.config.first_run || self.sessions.drag.is_some() || self.panels.iter().any(|p| p.card() && !p.side() && !p.closing);
+        let Some(at) = ui.input.cursor.filter(|_| !busy) else {
+            self.sash = None;
+            return;
+        };
+        if self.sash.is_some() && !ui.input.down {
+            self.sash = None;
+            self.sessions.keep_widths(self.widths);
+        }
+        if self.sash.is_none() && ui.input.pressed {
+            if let Some((key, _, from)) = sashes.iter().find(|s| s.1.contains(at)) {
+                self.sash = Some((*key, at, *from));
+                ui.input.pressed = false;
+                if key.0 == 2 {
+                    self.shares.iter_mut().for_each(|s| s.0 *= across / sum);
+                } else if key.0 == 3 {
+                    let down = area.h - gap * (cols[key.1].len() - 1) as f32;
+                    let rows: f32 = self.shares[key.1].1.iter().sum();
+                    self.shares[key.1].1.iter_mut().for_each(|s| *s *= down / rows);
+                }
+            }
+        }
+        let held = self.sash.map(|s| s.0);
+        if let Some(((kind, c, r), from, [a, b])) = self.sash {
+            let moved = at - from;
+            let between = |d: f32, least: f32| (a + d).clamp(least.min(a), (a + b - least).max(a));
+            match kind {
+                0 => self.widths[0] = (a + moved.x / unit).clamp(200.0, ui.size.x * 0.45 / unit),
+                1 => self.widths[1] = (a - moved.x / unit).clamp(300.0, (main.w + ui.px(self.widths[1])) * 0.6 / unit),
+                2 => {
+                    let w = between(moved.x, ui.px(240.0));
+                    (self.shares[c].0, self.shares[c + 1].0) = (w, a + b - w);
+                }
+                _ => {
+                    let h = between(moved.y, ui.px(140.0));
+                    (self.shares[c].1[r], self.shares[c].1[r + 1]) = (h, a + b - h);
+                }
+            }
+        }
+        if let Some((key, r, _)) = sashes.iter().find(|s| held.map_or(s.1.contains(at), |h| h == s.0)) {
+            let upright = key.0 != 3;
+            self.resize = if upright { Vec2::X } else { Vec2::Y };
+            let line = if upright { Rect::new((r.x + r.w * 0.5 - unit).round(), r.y + ui.px(10.0), unit * 2.0, r.h - ui.px(20.0)) } else { Rect::new(r.x + ui.px(10.0), (r.y + r.h * 0.5 - unit).round(), r.w - ui.px(20.0), unit * 2.0) };
+            ui.fill(line, unit, [0.4, 0.62, 1.0, if held.is_some() { 0.9 } else { 0.45 }]);
         }
     }
 
@@ -3084,7 +3164,8 @@ impl Shell {
         self.dock(ui, v.store);
         self.zoom_step(ui);
         if self.zoom_t > 0.0 {
-            ui.fill(Rect::new(0.0, 0.0, ui.size.x, ui.size.y), 0.0, [0.0, 0.0, 0.0, bezier(EASE, self.zoom_t)]);
+            let [r, g, b] = super::GROUND.map(|c| c * ui.flat);
+            ui.fill(Rect::new(0.0, 0.0, ui.size.x, ui.size.y), 0.0, [r, g, b, bezier(EASE, self.zoom_t)]);
         }
         action = self.chrome(ui, v.maximized).or(action);
         let listed = self.sessions.open;
@@ -5852,7 +5933,7 @@ impl Shell {
         let widths: Vec<f32> = widths.into_iter().zip(&mut self.bar_w).map(|(w, g)| glide(g, w)).collect();
         let extra = glide(&mut self.bar_w[4], settled) + slots.round();
         let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
-        let bar = Rect::new(((ui.size.x - total) * 0.5).round(), ui.size.y - h - ui.px(18.0), total, h);
+        let bar = Rect::new(((self.span - total) * 0.5).min(ui.size.x - total - ui.px(8.0)).max(ui.px(8.0)).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.floor = bar.y;
         ui.lens(bar, bar.h * 0.5, 1.0);
         if self.notice.as_ref().is_some_and(|n| *n != self.notice_at.0) {
@@ -5871,7 +5952,7 @@ impl Shell {
             let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
             let uw = if undo { ui.measure("Undo", size, Font::Label) + ui.px(16.0) } else { 0.0 };
             let w = ui.measure(&notice, size, Font::Text) + iw;
-            let at = Rect::new(((ui.size.x - w - uw) * 0.5).round(), bar.y - ui.px(28.0), w, (size * LINE).round());
+            let at = Rect::new(((self.span - w - uw) * 0.5).round(), bar.y - ui.px(28.0), w, (size * LINE).round());
             let a = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * fade) as u8];
             if loading {
                 let solid = ui.alpha;
@@ -5900,7 +5981,7 @@ impl Shell {
             let buttons = [("Resume", "resume-chats", "Enter"), ("Dismiss", "dismiss-resume", "Esc")];
             let widths = buttons.map(|b| ui.measure(b.0, size, Font::Label) + ui.px(16.0));
             let w = ui.measure(&offer, size, Font::Text);
-            let at = Rect::new(((ui.size.x - w - widths.iter().sum::<f32>() - ui.px(4.0)) * 0.5).round(), bar.y - ui.px(28.0) - if self.notice.is_some() { row + ui.px(10.0) } else { 0.0 }, w, row);
+            let at = Rect::new(((self.span - w - widths.iter().sum::<f32>() - ui.px(4.0)) * 0.5).round(), bar.y - ui.px(28.0) - if self.notice.is_some() { row + ui.px(10.0) } else { 0.0 }, w, row);
             ui.text(&offer, Vec2::new(at.x, at.y), size, TEXT, Font::Text, None);
             ui.describe("resume-offer", Role::Alert, offer.clone(), at);
             let mut x = at.x + w + ui.px(4.0);
@@ -11873,6 +11954,29 @@ mod tests {
         assert!(shell.prompt_open(), "and Esc brings it straight back");
         let keys = vec![Key::Shortcut(shell.config.key("layout").into())];
         assert!(matches!(frame(&mut ui, &mut shell, keys), Some(Action::Tray(TrayEvent::Console))));
+    }
+
+    #[test]
+    fn dragging_the_edge_of_the_docked_session_list_resizes_it() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        let store = Store::default();
+        let mut step = |shell: &mut Shell, x: f32, pressed: bool, down: bool| {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+            (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(Vec2::new(x, 400.0)), pressed, down);
+            shell.build(&mut ui, View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+            ui.end();
+        };
+        step(&mut shell, 304.0, false, false);
+        assert_eq!((shell.widths[0], shell.resize), (SIDEBAR, Vec2::X), "the gap beside the list shows the resize cursor");
+        step(&mut shell, 304.0, true, true);
+        step(&mut shell, 364.0, false, true);
+        step(&mut shell, 364.0, false, false);
+        assert_eq!((shell.widths[0], shell.sash.is_none()), (SIDEBAR + 60.0, true));
+        step(&mut shell, 364.0, true, true);
+        step(&mut shell, 2000.0, false, true);
+        assert_eq!(shell.widths[0], 1280.0 * 0.45, "and it stops short of half the window");
     }
 
     #[test]
