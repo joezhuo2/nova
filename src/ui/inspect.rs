@@ -1092,8 +1092,9 @@ fn tool_run(ui: &mut Ui, steps: &[(usize, &Step)], id: u64, open: &mut HashSet<u
                 return row;
             }
             let detail = if s.detail.is_empty() { 0.0 } else { gap + ui.markdown_height(&s.detail, size, room) };
-            let name = if *cut { ui.wrapped_height(&s.tool, size, full) } else { 0.0 };
-            row + (name + ui.wrapped_height(&step_text(s), size, room) - line + detail).max(0.0) * grown
+            let (name, said) = (if *cut { ui.wrapped_height(&s.tool, size, full) } else { 0.0 }, step_text(s));
+            let body = if *cut && said.is_empty() { 0.0 } else { ui.wrapped_height(&said, size, room) };
+            row + (name + body - line + detail).max(0.0) * grown
         })
         .collect();
     let head = if older > 0 { row } else { 0.0 };
@@ -1144,7 +1145,7 @@ fn tool_run(ui: &mut Ui, steps: &[(usize, &Step)], id: u64, open: &mut HashSet<u
             if !cut[n] {
                 ui.text(&s.tool, Vec2::new(x, top), size, YOU, Font::Text, Some(mine));
             }
-            let end = name + ui.selectable(&text, Vec2::new(text_x, top + name), size, DIM, Font::Text, room, Some(mine)).y;
+            let end = name + if cut[n] && text.is_empty() { 0.0 } else { ui.selectable(&text, Vec2::new(text_x, top + name), size, DIM, Font::Text, room, Some(mine)).y };
             if !s.detail.is_empty() {
                 ui.markdown(&s.detail, Vec2::new(text_x, top + end + gap), size, TEXT, room, mine);
             }
