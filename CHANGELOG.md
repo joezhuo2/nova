@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.6] - 2026-12-19
+
+- In Console the session list holds every saved session, not only the ones in the scene: **Finished strands fade after** and **Most strands in scene** no longer cut it. A session that left the scene shows how long ago it was last used and opens on a click, and sessions from temporary and scratch folders share one **Temporary folders** group at the end. Nova reads each session's folder and first message once and keeps them while it runs, so the list is not searched again each time it opens (#285).
+- In the grouped session list the folder names are frost blue and the sessions are indented under their folder, and the folded subagents row reads **Show N subagents** (#285).
+- Fixed: `Esc` in the chat of a working agent stopped the agent. Only the stop key (`Ctrl+.` unless you changed it) and the Stop button stop it now; `Esc` just closes the chat or the message box (#286).
+- In Orbit the label at the end of a strand shows the icon of the work mode (Fast, Persistent, Eco or Feather) a chat was started in, between its title and its status (#287).
+
 ## [0.5.5] - 2026-12-19
 
 - In Console, dragging a session over a pane shows an empty outline of a card in the place the chat will take, and the open panes slide aside to make room for it. This replaces the grey tint over half of the pane (#281).
