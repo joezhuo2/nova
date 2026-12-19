@@ -487,6 +487,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 error: line["is_error"] == true,
             };
             emit(own, end);
+            if line["is_error"] != true && line["queued_turn_count"].as_u64().is_some_and(|n| n > 0) {
+                emit(own, AgentEvent::Status(Status::Working));
+            }
         }
         ("assistant", _) => {
             let m = &line["message"];
@@ -839,6 +842,15 @@ mod tests {
         assert_eq!(of(json!({"type": "system", "subtype": "hook_started", "hook_event": "UserPromptSubmit"})), doing("Running your prompt hooks"));
         assert_eq!(of(json!({"type": "system", "subtype": "hook_started", "hook_event": "PreToolUse"})), []);
         assert!(of(json!({"type": "system", "subtype": "init", "cwd": "w", "model": "m"})).contains(&AgentEvent::Read(Vec::new())), "a turn's start hands over every prompt sent before it");
+    }
+
+    #[test]
+    fn a_turn_that_ends_with_a_prompt_still_queued_stays_working() {
+        let of = |line: Value| parse(&line, "s").into_iter().map(|e| e.1).collect::<Vec<_>>();
+        let working = AgentEvent::Status(Status::Working);
+        assert_eq!(of(json!({"type": "result", "subtype": "success", "queued_turn_count": 1})).last(), Some(&working), "the next turn starts by itself, so the chat is not finished");
+        assert!(!of(json!({"type": "result", "subtype": "success", "queued_turn_count": 0})).contains(&working));
+        assert!(!of(json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "queued_turn_count": 1})).contains(&working), "a failed turn still shows its error");
     }
 
     #[test]

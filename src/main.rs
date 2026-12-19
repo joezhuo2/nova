@@ -475,6 +475,15 @@ impl State {
         }
     }
 
+    fn deliver_now(&mut self, id: &str, uuid: &str) {
+        let remote = self.store.get(id).is_some_and(|a| a.remote.is_some() && a.status == Status::Working);
+        if remote && self.shell.handoff.as_deref() != Some(id) {
+            if let Some(d) = self.drivers.iter_mut().find(|d| d.id == id) {
+                let _ = d.steer(uuid);
+            }
+        }
+    }
+
     fn said(&mut self, id: &str, text: &str, uuid: Option<String>) {
         if let Some(t) = self.shell.config.thread(id).filter(|t| t.resolved) {
             t.resolved = false;
@@ -2137,6 +2146,9 @@ impl State {
                         continue;
                     }
                 }
+            }
+            if line["type"] == "command_lifecycle" && line["state"] == "queued" {
+                self.deliver_now(&id, line["command_uuid"].as_str().unwrap_or_default());
             }
             let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
             let was = self.store.get(&id).map(|a| a.status);

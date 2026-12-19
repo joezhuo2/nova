@@ -31,6 +31,7 @@ pub struct Driver {
     stdin: Option<Sender<Value>>,
     acp: Option<Sender<Msg>>,
     requests: u32,
+    sent: Vec<String>,
     stderr: Tail,
 }
 
@@ -124,6 +125,10 @@ pub fn fresh(folder: Option<&std::path::Path>, env: &[(String, String)], session
     answer
 }
 
+fn send_now(sent: &[String], uuid: &str) -> Option<Value> {
+    (!uuid.is_empty() && !sent.iter().any(|s| s == uuid)).then(|| json!({"subtype": "interrupt", "send_now": true, "message_uuid": uuid}))
+}
+
 impl Driver {
     pub fn spawn(launch: &Launch, on_line: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<Driver> {
         let in_place = launch.resume.clone().filter(|_| !launch.fork);
@@ -134,7 +139,7 @@ impl Driver {
             let mcp = crate::calls::acp_servers(&launch.args);
             let (mut child, acp) = acp::spawn(p, &id, &launch.folder, (model, mode, thoughts), launch.modes, launch.resume.as_deref(), mcp, on_line)?;
             let (stderr, _) = keep_tail(child.stderr.take(), None);
-            return Ok(Driver { id, child, stdin: None, acp: Some(acp), requests: 0, stderr });
+            return Ok(Driver { id, child, stdin: None, acp: Some(acp), requests: 0, sent: Vec::new(), stderr });
         }
         let mut argv: Vec<&str> = vec!["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--include-partial-messages"];
         argv.extend(["--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
@@ -178,7 +183,7 @@ impl Driver {
             }
             on_line(&reader_id, None);
         });
-        let mut driver = Driver { id, child, stdin: Some(stdin), acp: None, requests: 0, stderr };
+        let mut driver = Driver { id, child, stdin: Some(stdin), acp: None, requests: 0, sent: Vec::new(), stderr };
         driver.control(json!({"subtype": "initialize"}))?;
         if let Some(servers) = servers {
             driver.control(json!({"subtype": "mcp_set_servers", "servers": servers}))?;
@@ -213,7 +218,15 @@ impl Driver {
     pub fn prompt(&mut self, text: &str) -> io::Result<String> {
         let id = uuid();
         self.send(json!({"type": "user", "message": {"role": "user", "content": text}, "uuid": id, "parent_tool_use_id": null, "session_id": ""}))?;
+        self.sent.push(id.clone());
         Ok(id)
+    }
+
+    pub fn steer(&mut self, uuid: &str) -> io::Result<()> {
+        match send_now(&self.sent, uuid) {
+            Some(request) if self.stdin.is_some() => self.control(request),
+            _ => Ok(()),
+        }
     }
 
     /// Returns the request id: the CLI answers an error and keeps its model when the plan cannot use the new one.
@@ -270,5 +283,14 @@ mod tests {
         let parts: Vec<_> = a.split('-').map(str::len).collect();
         assert_eq!(parts, [8, 4, 4, 4, 12]);
         assert!(a[14..].starts_with('4') && matches!(&a[19..20], "8" | "9" | "a" | "b"));
+    }
+
+    #[test]
+    fn only_a_prompt_nova_did_not_send_is_sent_now() {
+        let sent = ["mine".to_string()];
+        assert_eq!(super::send_now(&sent, "mine"), None, "Nova's own prompt is taken in at the next tool call");
+        assert_eq!(super::send_now(&sent, ""), None);
+        let request = super::send_now(&sent, "phone").expect("a prompt from the Claude app");
+        assert_eq!(request, serde_json::json!({"subtype": "interrupt", "send_now": true, "message_uuid": "phone"}), "never a plain interrupt, which would stop the turn");
     }
 }

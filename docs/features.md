@@ -386,6 +386,10 @@ rows stay, and so does the thinking orb.
   Claude chats; ended chats, subagents and other providers show only the total.
 - Messages sent from the Claude app through Remote control show in the chat
   within a second or so. Chats on a remote machine do not show them yet.
+- A message sent from the Claude app while the chat is working reaches the
+  model at once instead of waiting for the agent to stop: Claude Code moves
+  the tool that is running to the background and the agent reads the message,
+  then carries on.
 - Nova answers `/context`, `/status`, `/cost`, `/mcp` and other slash commands
   itself. `/btw` asks a side question while the turn keeps running, `/rename`
   names the session, and `/mcp login NAME` signs in to an MCP server in your
