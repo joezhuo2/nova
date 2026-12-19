@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.7] - 2026-12-19
+
+- A message sent from the Claude app through Remote control while the chat is working reaches the agent at once. Before, it waited until the agent stopped, so a running task could not be steered from the phone. Claude Code moves the tool that is running to the background, the agent reads the message, and the work carries on (#288).
+- When a turn ends with another message already waiting, the chat stays working and no "finished" alert is raised between the two.
+- Fixed: a wide table in a message or a Markdown file squeezed every column by the same amount, so a short first column lost half its letters, and cut cells stopped in the middle of a letter. Short columns keep their full width now and a cut cell ends with "…"; hovering it still shows the whole text.
+
 ## [0.5.6] - 2026-12-19
 
 - In Console the session list holds every saved session, not only the ones in the scene: **Finished strands fade after** and **Most strands in scene** no longer cut it. A session that left the scene shows how long ago it was last used and opens on a click, and sessions from temporary and scratch folders share one **Temporary folders** group at the end. Nova reads each session's folder and first message once and keeps them while it runs, so the list is not searched again each time it opens (#285).
