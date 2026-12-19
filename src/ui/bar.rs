@@ -143,7 +143,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 22] = [
+const TOGGLES: [(&str, TrayEvent); 23] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -166,10 +166,11 @@ const TOGGLES: [(&str, TrayEvent); 22] = [
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
     ("Keep the PC awake while agents work", TrayEvent::KeepAwake),
+    ("Console layout", TrayEvent::Console),
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 19] = [
+const TOGGLES: [(&str, TrayEvent); 20] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -189,6 +190,7 @@ const TOGGLES: [(&str, TrayEvent); 19] = [
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
+    ("Console layout", TrayEvent::Console),
 ];
 const LAUNCH: [(&str, &str); 18] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
@@ -233,6 +235,7 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
     }
     match i.checked_sub(HOTKEYS.len() + 1).and_then(|t| TOGGLES.get(t)).map(|t| t.1) {
         Some(TrayEvent::ReduceMotion) => Some("Display"),
+        Some(TrayEvent::Console) => Some("Layout"),
         Some(TrayEvent::Notifications) => Some("Alerts"),
         Some(TrayEvent::HoverTips) => Some("Scene and bar"),
         Some(TrayEvent::AutoUpdate) => Some("App"),
@@ -587,6 +590,7 @@ pub struct Shell {
     focus: Option<usize>,
     zoom: Option<Zoom>,
     zoom_t: f32,
+    console_t: f32,
     complete: Menu,
     shown: Vec<String>,
     queued: HashMap<String, String>,
@@ -1579,6 +1583,7 @@ fn look_up_versions(out: &Mutex<[(Option<String>, Option<String>); PROVIDERS.len
 impl Shell {
     pub fn new(ui: &mut Ui, config: Config) -> Self {
         let (accounts, config_dir) = (crate::accounts::list(), claude_dir(&config));
+        let console_t = (config.layout == "console") as u8 as f32;
         Shell {
             want: Some(config.folder.clone().unwrap_or_default()),
             config,
@@ -1646,6 +1651,7 @@ impl Shell {
             focus: None,
             zoom: None,
             zoom_t: 0.0,
+            console_t,
             complete: Menu::default(),
             shown: Vec::new(),
             queued: HashMap::new(),
@@ -1735,6 +1741,18 @@ impl Shell {
 
     pub fn hidden_sessions(&self) -> Vec<String> {
         self.sessions.hidden(&self.config)
+    }
+
+    pub fn console(&self) -> bool {
+        self.config.layout == "console"
+    }
+
+    pub fn flat(&self) -> bool {
+        self.console() && self.console_t >= 1.0
+    }
+
+    pub fn covers_scene(&self) -> bool {
+        self.zoomed() || self.flat()
     }
 
     pub fn zoomed(&self) -> bool {
@@ -2749,6 +2767,15 @@ impl Shell {
                 c.save();
             }
         }
+        if shortcut(ui, self.config.key("layout")) {
+            action = Some(Action::Tray(TrayEvent::Console));
+        }
+        let step = ui.motion_dt() / SLOW;
+        self.console_t = (self.console_t + if self.console() { step } else { -step }).clamp(0.0, 1.0);
+        ui.flat = bezier(EASE, self.console_t);
+        if ui.flat > 0.0 {
+            ui.ground(ui.flat);
+        }
         self.zoom_step(ui);
         if self.zoom_t > 0.0 {
             ui.fill(Rect::new(0.0, 0.0, ui.size.x, ui.size.y), 0.0, [0.0, 0.0, 0.0, bezier(EASE, self.zoom_t)]);
@@ -2969,14 +2996,16 @@ impl Shell {
             }
             action = v.store.get(&id).map(|_| Action::Send(id, first.into()));
         }
-        if let Some((centre, radius)) = v.nucleus.filter(|_| self.panels.is_empty() && self.config.empty_hint) {
+        if let Some((centre, radius)) = v.nucleus.filter(|_| self.panels.is_empty() && self.config.empty_hint && !self.console()) {
             let (text, size) = ("Type to start an agent", ui.px(13.0));
             let w = ui.measure(text, size, Font::Text);
             let at = Rect::new((centre.x - w * 0.5).round(), (centre.y + radius + ui.px(18.0)).round(), w, (size * LINE).round());
             ui.text(text, Vec2::new(at.x, at.y), size, DIM, Font::Text, None);
             ui.describe("empty-hint", Role::Label, text, at);
         }
-        self.labels = if self.zoom.is_some() { Vec::new() } else { inspect::labels(ui, std::mem::take(&mut v.tips), std::mem::take(&mut v.folders)) };
+        ui.alpha = 1.0 - ui.flat;
+        self.labels = if self.zoom.is_some() || self.flat() { Vec::new() } else { inspect::labels(ui, std::mem::take(&mut v.tips), std::mem::take(&mut v.folders)) };
+        ui.alpha = 1.0;
         if let Some((r, text, at, open)) = self.usage_card.take() {
             ui.popup(r, ui.px(super::MENU_ROUND), open);
             ui.occlude(r);
@@ -2996,7 +3025,7 @@ impl Shell {
         }
         action = self.leave_card(ui, &v).or(action);
         ui.hints();
-        if self.config.cursor_trail {
+        if self.config.cursor_trail && !self.console() {
             ui.stardust();
         } else {
             ui.motes.clear();
@@ -5908,8 +5937,8 @@ impl Shell {
         let glass = Rect { x: outer.x + inset, w: outer.w - inset * 2.0, ..outer };
         ui.panel(glass, ui.px(12.0), p.open_t);
         ease(&mut p.beam, agent.is_some_and(|a| a.status == crate::agents::Status::Working) as u8 as f32, 6.0, motion);
-        if p.beam > 0.01 {
-            ui.beam(glass, ui.px(12.0), p.beam * p.open_t);
+        if p.beam > 0.01 && ui.flat < 1.0 {
+            ui.beam(glass, ui.px(12.0), p.beam * p.open_t * (1.0 - ui.flat));
         }
         ui.alpha = p.open_t;
 
@@ -6992,6 +7021,7 @@ impl Shell {
             TrayEvent::EmptyHint => c.empty_hint,
             TrayEvent::CursorTrail => c.cursor_trail,
             TrayEvent::BlinkingStars => c.blinking_stars,
+            TrayEvent::Console => c.layout == "console",
             TrayEvent::UsageNumbers => c.usage_numbers,
             TrayEvent::UsageLetters => c.usage_letters,
             TrayEvent::UsageAlerts => c.usage_alerts,
@@ -7058,7 +7088,7 @@ impl Shell {
         let (switch_row, ranks) = (rings_row + 1, self.ranking());
         let (models_at, model_rows) = (switch_row + 1 + ranks.len(), self.config.model_rows());
         let bar_rows = [TrayEvent::UsageNumbers, TrayEvent::UsageLetters].map(toggle_at);
-        let scene = [TrayEvent::ReduceMotion, TrayEvent::FrameRate, TrayEvent::HoverTips, TrayEvent::EmptyHint, TrayEvent::CursorTrail, TrayEvent::BlinkingStars, TrayEvent::StarDensity].map(toggle_at);
+        let scene = [TrayEvent::Console, TrayEvent::ReduceMotion, TrayEvent::FrameRate, TrayEvent::HoverTips, TrayEvent::EmptyHint, TrayEvent::CursorTrail, TrayEvent::BlinkingStars, TrayEvent::StarDensity].map(toggle_at);
         let visual: Vec<usize> = scene.into_iter().chain(fade_row..=step_row).chain(colors..launch).collect();
         let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i) && !visual.contains(i)).collect();
         let providers = (accounts_end..=rings_row).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();

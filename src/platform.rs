@@ -31,6 +31,7 @@ pub enum TrayEvent {
     EmptyHint,
     CursorTrail,
     BlinkingStars,
+    Console,
     StarDensity,
     UsageNumbers,
     UsageLetters,

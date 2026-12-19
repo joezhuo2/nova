@@ -439,7 +439,7 @@ impl Renderer {
     }
 
     /// Returns the time spent waiting for the swap chain, so callers can report CPU work alone.
-    pub fn render(&mut self, scene: &Scene, ui: &mut Ui, scale: f32, lens: (Vec2, f32), show: bool) -> Duration {
+    pub fn render(&mut self, scene: &Scene, ui: &mut Ui, scale: f32, lens: (Vec2, f32), show: bool, flat: bool) -> Duration {
         let size = self.size();
         let vp = scene.camera.view_proj(size.x / size.y);
         let view = scene.camera.view();
@@ -505,6 +505,13 @@ impl Renderer {
         let mut enc = self.device.create_command_encoder(&Default::default());
         let t = &self.targets;
         let covered = || wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() });
+        if flat {
+            let [r, g, b] = crate::ui::GROUND.map(f64::from);
+            self.ui.draw(&mut pass(&mut enc, &out, wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 })));
+            self.queue.submit([enc.finish()]);
+            self.queue.present(frame);
+            return waited;
+        }
         {
             let space = wgpu::Color { r: 0.0012, g: 0.0014, b: 0.0022, a: 1.0 };
             let mut p = pass(&mut enc, &t.hdr, wgpu::LoadOp::Clear(space));

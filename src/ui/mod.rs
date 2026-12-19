@@ -45,6 +45,7 @@ const CLOSE_HOVER: [f32; 4] = [0.77, 0.17, 0.12, 0.9];
 const CARET: [f32; 4] = [1.0, 0.62, 0.28, 1.0];
 const FOLDER: [u8; 4] = [236, 238, 244, 130];
 const GLASS: [f32; 4] = [0.004, 0.004, 0.005, 0.62];
+pub const GROUND: [f32; 3] = [0.0137, 0.0130, 0.0123];
 const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
 const POPUP: [f32; 4] = [0.004, 0.004, 0.005, 0.92];
 const POPUP_EDGE: [f32; 4] = [1.0, 1.0, 1.0, 0.03];
@@ -348,6 +349,7 @@ pub struct Ui {
     scope: Option<std::ops::Range<usize>>,
     pub reduced: bool,
     pub contrast: bool,
+    pub flat: f32,
     pub alpha: f32,
     pub cover: Vec<Rect>,
     pub thumbs: Thumbs,
@@ -539,6 +541,7 @@ impl Ui {
             scope: None,
             reduced: false,
             contrast: false,
+            flat: 0.0,
             alpha: 1.0,
             cover: Vec::new(),
             thumbs: Thumbs::default(),
@@ -1139,6 +1142,12 @@ impl Ui {
 
     pub fn fill(&mut self, rect: Rect, radius: f32, color: [f32; 4]) {
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color, border: [0.0; 4], params: [radius, 0.0, 0.0, self.alpha], extra: [0.0; 4] });
+    }
+
+    pub fn ground(&mut self, opacity: f32) {
+        let all = Rect::new(0.0, 0.0, self.size.x, self.size.y);
+        self.fill(all, 0.0, [GROUND[0], GROUND[1], GROUND[2], opacity]);
+        self.hits.push(all);
     }
 
     pub fn panel(&mut self, rect: Rect, radius: f32, opacity: f32) {

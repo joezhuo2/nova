@@ -8,7 +8,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 49] = [
+pub const HOTKEYS: [(&str, &str, &str); 50] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -48,6 +48,7 @@ pub const HOTKEYS: [(&str, &str, &str); 49] = [
     ("tasks", "Background tasks", "Ctrl+J"),
     ("needs", "Open the next agent that needs you", "Alt+U"),
     ("tips", "Hover tooltips on or off", "Alt+H"),
+    ("layout", "Switch between the Orbit and Console layouts", "Alt+Shift+O"),
     ("show", "Show or hide Nova from anywhere", "Ctrl+Alt+N"),
     ("quick", "Start a chat from anywhere", "Ctrl+Alt+Space"),
     ("auto_fix", "Auto-fix CI on or off", "Alt+Shift+F"),
@@ -173,6 +174,8 @@ pub struct Config {
     pub starred: Vec<String>,
     pub archived: Vec<String>,
     pub group_sessions: bool,
+    pub layout: String,
+    pub first_run: bool,
     pub workflows: Vec<crate::workflows::Rule>,
 }
 
@@ -298,6 +301,8 @@ impl Default for Config {
             starred: Vec::new(),
             archived: Vec::new(),
             group_sessions: false,
+            layout: "orbit".into(),
+            first_run: false,
             workflows: Vec::new(),
         }
     }
@@ -378,6 +383,7 @@ fn parse(text: &str) -> Config {
     c.archived = t.get("archived").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.bar_pins = t.get("bar_pins").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.group_sessions = flag("group_sessions", false);
+    c.layout = text_of("layout").filter(|l| l == "console").unwrap_or(c.layout);
     let pair = |m: &Value| Some((m.get(0)?.as_str()?.to_string(), m.get(1)?.as_str()?.to_string()));
     let models: Vec<(String, String)> = t.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(pair).collect();
     if !models.is_empty() {
@@ -447,6 +453,7 @@ pub fn render(c: &Config) -> String {
     t.insert("archived".into(), Value::Array(c.archived.iter().cloned().map(Value::String).collect()));
     t.insert("bar_pins".into(), Value::Array(c.bar_pins.iter().cloned().map(Value::String).collect()));
     t.insert("group_sessions".into(), Value::Boolean(c.group_sessions));
+    t.insert("layout".into(), Value::String(c.layout.clone()));
     let pair = |(id, name): &(String, String)| Value::Array(vec![Value::String(id.clone()), Value::String(name.clone())]);
     t.insert("models".into(), Value::Array(c.models.iter().map(pair).collect()));
     t.insert("effort".into(), Value::String(c.effort.clone()));
@@ -599,8 +606,10 @@ pub fn render(c: &Config) -> String {
 
 impl Config {
     pub fn load() -> Config {
-        let text = config_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        let mut c = parse(&text);
+        let text = config_path().and_then(|p| std::fs::read_to_string(p).ok());
+        let first_run = text.is_none() && !cfg!(test);
+        let text = text.unwrap_or_default();
+        let mut c = Config { first_run, ..parse(&text) };
         // until the switch is first saved, keep what the user chose with /chrome in the CLI
         if !text.parse::<Table>().is_ok_and(|t| t.contains_key("chrome")) {
             let claude = std::env::home_dir().and_then(|h| std::fs::read_to_string(h.join(".claude.json")).ok());

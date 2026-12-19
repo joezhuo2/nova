@@ -104,7 +104,7 @@ impl UiRenderer {
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui, size: Vec2) {
-        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&[size.x, size.y, ui.scale, 0.0]));
+        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&[size.x, size.y, ui.scale, ui.flat]));
         for (slot, pixels) in std::mem::take(&mut ui.thumbs.pending) {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo { texture: &self.thumbs, mip_level: 0, origin: wgpu::Origin3d { x: slot as u32 * THUMB, y: 0, z: 0 }, aspect: wgpu::TextureAspect::All },

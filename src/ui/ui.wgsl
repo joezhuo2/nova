@@ -1,5 +1,5 @@
 struct Globals {
-    viewport: vec4<f32>,
+    viewport: vec4<f32>,   // width, height, scale, flat (1 = Console: no glass)
 };
 
 struct Quad {
@@ -47,6 +47,9 @@ const CARD_HAZE: f32 = 0.16;
 const GLASS_LUMA: f32 = 0.022;
 const GLASS_CHROMA: f32 = 0.4;
 const GLASS_HOT_CHROMA: f32 = 0.4;
+const FLAT_TILE: vec3<f32> = vec3<f32>(0.0194, 0.0194, 0.0176);
+const FLAT_POPUP: vec3<f32> = vec3<f32>(0.0296, 0.0296, 0.0273);
+const FLAT_EDGE: f32 = 0.035;
 
 fn aces(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -169,12 +172,20 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
     var rim = 1.0 - 0.65 * clamp(i.local.y / half.y * 0.5 + 0.5, 0.0, 1.0);
     if (q.params.z > 2.5) {
         let card = q.params.z > 3.5;
+        let flat = g.viewport.w;
+        var plain = vec4<f32>(0.0);
+        if (card) {
+            plain = vec4<f32>(mix(FLAT_TILE, vec3<f32>(1.0), hair * FLAT_EDGE), 1.0) * inside * q.params.w;
+        }
+        if (flat >= 1.0) {
+            return plain;
+        }
         let tall = min(min(q.rect.w, q.rect.z), select(1e6, CARD_RIM * px, card));
         let dark = mix(calm(i.pos.xy / g.viewport.xy), q.color.rgb, q.color.a);
         let under = all(i.pos.xy >= q.border.xy) && all(i.pos.xy < q.border.zw);
         let fade = min(min(half.x, half.y), CARD_FADE * px);
         if (card && (under || d < -fade)) {
-            return vec4<f32>(mix(dark, vec3<f32>(1.0), hair * 0.016), 1.0) * inside * q.params.w;
+            return mix(vec4<f32>(mix(dark, vec3<f32>(1.0), hair * 0.016), 1.0) * inside * q.params.w, plain, flat);
         }
         let mid = i.pos.xy - i.local;
         let glow = textureSampleLevel(backdrop, samp, i.pos.xy / g.viewport.xy, 0.0).rgb * 0.22;
@@ -204,10 +215,13 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
         }
         rgb = mix(body, vec3<f32>(1.0), ring);
         a = inside * q.params.w;
-        return vec4<f32>(rgb * a, a);
+        return mix(vec4<f32>(rgb * a, a), plain, flat);
     }
     if (q.params.z > 0.5) {
         rgb = mix(calm(i.pos.xy / g.viewport.xy), q.color.rgb, q.color.a);
+        if (q.params.z > 1.5) {
+            rgb = mix(rgb, FLAT_POPUP, g.viewport.w);
+        }
         a = 1.0;
         if (q.border.a < 0.99 && q.params.z < 1.5) {
             let u = (i.local.x / half.x * 0.5 + i.local.y / half.y * 0.866) / 1.366 * 0.5 + 0.5;
