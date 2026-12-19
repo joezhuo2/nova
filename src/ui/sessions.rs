@@ -65,7 +65,7 @@ pub struct Sessions {
     cards: Value,
     pub dock: Option<Rect>,
     pub shown: f32,
-    pub fresh: bool,
+    pub fresh: Option<PathBuf>,
     press: Option<(String, Vec2)>,
     pub drag: Option<String>,
     pub dropped: Option<String>,
@@ -293,7 +293,7 @@ impl Sessions {
             find: None,
             dock: None,
             shown: 0.0,
-            fresh: false,
+            fresh: None,
             press: None,
             drag: None,
             dropped: None,
@@ -521,15 +521,7 @@ impl Sessions {
         let cw = ui.measure(label, small, Font::Text) + ui.px(16.0);
         let chevron = Rect::new(head.x + head.w - ui.px(26.0), head.y + ui.px(2.0), ui.px(28.0), row - ui.px(4.0));
         let pin = Rect { x: chevron.x - ui.px(30.0), ..chevron };
-        if docked {
-            if ui.button(chevron) {
-                self.fresh = true;
-            }
-            let w = ui.measure("+", ui.px(17.0), Font::Text);
-            ui.text_in("+", Rect { x: (chevron.x + (chevron.w - w) * 0.5).round(), ..chevron }, ui.px(17.0), DIM, Font::Text, Some(inner));
-            ui.hint(chevron, "New chat");
-            ui.describe("sessions-new", Role::Button, "New chat", chevron);
-        } else {
+        if !docked {
             if ui.button(chevron) {
                 self.folded = !self.folded;
             }
@@ -547,7 +539,7 @@ impl Sessions {
             ui.describe("sessions-pin", Role::Button, format!("{verb} the session list so a click elsewhere keeps it open, {pin_key}"), pin);
             ui.access[node].value = self.pinned.then(|| "pinned".into());
         }
-        let chip = Rect::new(if docked { chevron.x } else { pin.x } - ui.px(6.0) - cw, head.y + ui.px(4.0), cw, row - ui.px(8.0));
+        let chip = Rect::new(if docked { head.x + head.w } else { pin.x - ui.px(6.0) } - cw, head.y + ui.px(4.0), cw, row - ui.px(8.0));
         ui.fill(chip, ui.px(6.0), KEY);
         ui.button(chip);
         if ui.clicked(ui.reach(chip)) {
@@ -811,14 +803,25 @@ impl Sessions {
                     ui.text_in(if shut { CHEVRON_RIGHT } else { CHEVRON_DOWN }, Rect { w, ..line }, small, DIM, Font::Icon, Some(view));
                     let count = (ui.count(&format!("sessions:group:{}", f.display()), n as f64).round() as usize).to_string();
                     let cw = ui.measure(&count, small, Font::Text);
-                    let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(30.0) - cw, ..line };
+                    let add = Rect { x: r.x + r.w - side, w: if docked { side } else { 0.0 }, ..r };
+                    let end = if docked { add.x - ui.px(4.0) } else { line.x + line.w };
+                    let title = Rect { x: line.x + ui.px(22.0), w: end - line.x - ui.px(30.0) - cw, ..line };
                     let fitted = ui.fit(&name, small, Font::Label, title.w);
                     ui.text_in(&fitted, title, small, TEXT, Font::Label, Some(title.intersect(&view)));
-                    ui.text_in(&count, Rect { x: line.x + line.w - cw, w: cw, ..line }, small, DIM, Font::Text, Some(view));
+                    ui.text_in(&count, Rect { x: end - cw, w: cw, ..line }, small, DIM, Font::Text, Some(view));
+                    let adding = docked && ui.hovered(add.intersect(&view));
                     let node = ui.access.len();
                     ui.describe(format!("group:{}", f.display()), Role::Button, format!("{name}, {}. Click to {} it", plural(n, "session"), if shut { "show" } else { "fold" }), shown);
                     ui.access[node].value = Some(if shut { "collapsed" } else { "expanded" }.into());
-                    if picked {
+                    if docked {
+                        let w = ui.measure("+", ui.px(17.0), Font::Text);
+                        ui.text_in("+", Rect { x: (add.x + (add.w - w) * 0.5).round(), ..add }, ui.px(17.0), if adding { TEXT } else { DIM }, Font::Text, Some(view));
+                        ui.hint(add.intersect(&view), &format!("New chat in {name}"));
+                        ui.describe(format!("group-new:{}", f.display()), Role::Button, format!("New chat in {name}"), add.intersect(&view));
+                    }
+                    if picked && adding {
+                        self.fresh = Some(f.to_path_buf());
+                    } else if picked {
                         flip_path(&mut self.collapsed, f);
                     }
                     continue;

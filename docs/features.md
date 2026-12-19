@@ -55,7 +55,7 @@ rows stay, and so does the thinking orb.
   and a click on a folder's row folds it. Each folder lists its 5 newest main
   chats, then **Show N more**. Subagents stay folded under their chat as
   **N subagents** until you click that row. Rows slide open and shut when a
-  folder, **Show N more** or **N subagents** is clicked. `+` starts a new chat. `Ctrl+B` or
+  folder, **Show N more** or **N subagents** is clicked. The `+` at the right end of a folder row starts a new chat in that folder. `Ctrl+B` or
   the button at the left of the caption strip hides and shows the whole list.
 - **Chats**: a click on a session opens it as a pane in place of the pane in
   use. Drag a session from the list onto a pane to split the view: the left,

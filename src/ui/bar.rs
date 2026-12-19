@@ -3336,7 +3336,9 @@ impl Shell {
         }
         ui.cover.clear();
         self.split(ui, v.store);
-        if std::mem::take(&mut self.sessions.fresh) {
+        if let Some(folder) = self.sessions.fresh.take() {
+            self.config.set_folder(Some(folder).filter(|f| !f.as_os_str().is_empty()));
+            self.config.save();
             self.open_prompt(ui, "");
         }
         let chat = self.panels.last().filter(|p| self.open && !p.closing && !p.card()).map(|p| p.input);
@@ -12079,13 +12081,31 @@ mod tests {
         (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(shell.flat() && shell.covers_scene());
         let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
-        assert!(has(&ui, "chrome:sidebar") && has(&ui, "sessions-new") && !has(&ui, "sessions-fold") && !has(&ui, "sessions-group"));
+        assert!(has(&ui, "chrome:sidebar") && !has(&ui, "sessions-new") && !has(&ui, "sessions-fold") && !has(&ui, "sessions-group"));
         assert!(shell.prompt_open() && shell.veil > 0.99, "with no chat open the prompt waits in the middle, as the whole view");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(shell.prompt_open(), "and Esc brings it straight back");
         let keys = vec![Key::Shortcut(shell.config.key("layout").into())];
         assert!(matches!(frame(&mut ui, &mut shell, keys), Some(Action::Tray(TrayEvent::Console))));
+    }
+
+    #[test]
+    fn a_folder_row_in_the_docked_list_starts_a_new_chat_in_that_folder() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work/api".into(), model: "m".into(), mode: "manual".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let at = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect);
+        let (add, row) = (at(&ui, "group-new:/work/api").unwrap(), at(&ui, "group:/work/api").unwrap());
+        let asking = |shell: &Shell| shell.panels.iter().any(|p| p.aim.is_none() && !p.card() && !p.closing);
+        assert!(!asking(&shell) && add.y >= row.y && add.x + add.w <= row.x + row.w + 1.0 && add.x > row.x + row.w - 40.0, "the + ends the folder's row: {add:?} {row:?}");
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(add.x + add.w * 0.5, add.y + add.h * 0.5)), true);
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert!(asking(&shell) && shell.config.folder.as_deref() == Some(Path::new("/work/api")), "{:?}", shell.config.folder);
+        assert!(at(&ui, "session:a").is_some(), "and the folder stays open");
     }
 
     #[test]
