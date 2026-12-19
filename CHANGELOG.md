@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.5] - 2026-12-19
+
+- In Console, dragging a session over a pane shows an empty outline of a card in the place the chat will take, and the open panes slide aside to make room for it. This replaces the grey tint over half of the pane (#281).
+- In Console the pane the message box writes to has a frost blue outline, so it is easy to tell which of several panes is in use (#282).
+- In Console every chat pane keeps its own stats row (context, tokens, time, pull request and CI) along its bottom edge. Before, only the pane in use showed one, above the bar; the panes now reach down to the bar (#283).
+- A subagent's own message box works: open the subagent and type or dictate, and Nova passes the message on through its main agent, as the session list's send button and `@name` already did. In Console typing opens the box and the microphone is there, like for any other chat. A subagent that cannot take messages says why (#280).
+- In Console the short notice above the bar sits on its own dark plate, so it stays readable over the panes.
+
 ## [0.5.4] - 2026-12-19
 
 - A click on a picture in a chat enlarges it inside Nova, over a dimmed window, instead of opening another app. `Esc` or a click beside it closes it, `Left` and `Right` step through the other pictures of that message, and **Open** still hands it to its own app (#279).
