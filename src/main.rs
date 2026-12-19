@@ -479,7 +479,11 @@ impl State {
             self.shell.config.save();
         }
         let text = agents::relay::shown(text).unwrap_or_else(|| text.into());
-        self.store.apply(id, AgentEvent::Text(Message { user: true, text, thinking: false, id: uuid, ..Default::default() }));
+        let streamed = uuid.is_some() && self.store.get(id).is_some_and(|a| agents::acp::provider(&a.model).is_none());
+        if streamed && self.store.get(id).is_some_and(|a| a.status != Status::Working) {
+            self.store.apply(id, AgentEvent::Doing("Sending your prompt".into()));
+        }
+        self.store.apply(id, AgentEvent::Text(Message { user: true, text, thinking: false, id: uuid, unread: streamed, ..Default::default() }));
         self.store.apply(id, AgentEvent::Status(Status::Working));
         self.scene.sync(&self.store);
     }
@@ -555,6 +559,13 @@ impl State {
         if !text.is_empty() {
             self.shell.aim_at(id.clone());
             self.send(&id, text);
+            self.starting(&id);
+        }
+    }
+
+    fn starting(&mut self, id: &str) {
+        if self.store.get(id).is_some_and(|a| !a.doing.is_empty()) {
+            self.store.apply(id, AgentEvent::Doing("Starting Claude".into()));
         }
     }
 
@@ -1682,6 +1693,7 @@ impl State {
         self.store.apply(&id, AgentEvent::Title(prompt.chars().take(60).collect()));
         if !sent.is_empty() {
             self.said(&id, &sent, uuid);
+            self.starting(&id);
         }
         Some(id)
     }

@@ -153,7 +153,17 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 - Click a strand to send that agent a message. Expand the chat for its tabs:
   Messages, Files, Diff and Terminal. Tool calls show under the message they
   followed: the last three, with the earlier ones behind a click. Click a cut
-  call to see all of it. A setting gives them their own tab instead.
+  call to see all of it: a tool name too long for its column ends in `…` and
+  is shown whole above the call's text. A setting gives them their own tab
+  instead.
+- While a chat works, the last line of Messages has the thinking orb and says
+  what is happening and for how long: starting Claude, sending your prompt,
+  running your hooks, waiting for the model, thinking (with its token count),
+  writing, or running a tool. Other providers' chats and sessions Nova only
+  watches say "Working".
+- A prompt you sent is dimmed until the model has it, then takes its usual
+  colour. One sent while the agent is busy stays dim until the agent picks it
+  up, which is after its current tool call.
 - Scroll up to read back to a chat's first message; older messages load as you
   get near them.
 - A reply appears as Claude writes it. Rest the cursor on a message to see how

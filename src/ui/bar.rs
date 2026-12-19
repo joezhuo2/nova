@@ -11107,9 +11107,11 @@ mod tests {
         run(&mut ui, &mut shell, &store, Vec::new());
         assert!(!offered(&mut ui, &mut shell, &store, 0), "a turn that changed no files offers no undo");
         store.apply("sess", AgentEvent::Status(crate::agents::Status::Working));
+        run(&mut ui, &mut shell, &store, Vec::new());
         assert!(!offered(&mut ui, &mut shell, &store, 2), "not while that turn still runs");
         store.apply("sess", AgentEvent::Status(crate::agents::Status::Waiting));
         store.apply("sess", AgentEvent::Model("codex:gpt-5".into()));
+        run(&mut ui, &mut shell, &store, Vec::new());
         assert!(!offered(&mut ui, &mut shell, &store, 2), "not in another provider's chat");
         store.apply("sess", AgentEvent::Model("m".into()));
         let mut far = store.get("sess").unwrap().clone();

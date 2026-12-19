@@ -110,6 +110,7 @@ pub struct Message {
     pub at: u64,
     pub live: bool,
     pub marker: bool,
+    pub unread: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -250,6 +251,8 @@ pub enum AgentEvent {
     Linked { call: String, url: String, title: String },
     Scripted(bool),
     Ruled { tool_use: String, rule: String },
+    Doing(String),
+    Read(Vec<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -300,6 +303,7 @@ pub struct Agent {
     pub scripted: bool,
     ruled: Vec<(String, String)>,
     pub lean: bool,
+    pub doing: String,
 }
 
 fn fill(old: &mut String, new: String) {
@@ -357,6 +361,7 @@ impl Agent {
             scripted: false,
             ruled: Vec::new(),
             lean: false,
+            doing: String::new(),
         }
     }
 
@@ -447,6 +452,9 @@ impl Agent {
         if status != self.status {
             if status == Status::Working {
                 self.suggestion = None;
+            } else if status != Status::NeedsPermission {
+                self.doing.clear();
+                self.messages.iter_mut().for_each(|m| m.unread = false);
             }
             self.status = status;
             self.since = SystemTime::now();
@@ -566,6 +574,8 @@ impl Agent {
             }
             AgentEvent::Kind(k) => self.kind = k,
             AgentEvent::Suggest(s) => self.suggestion = s,
+            AgentEvent::Doing(what) => self.doing = what,
+            AgentEvent::Read(ids) => self.messages.iter_mut().filter(|m| ids.is_empty() || m.id.as_ref().is_some_and(|id| ids.contains(id))).for_each(|m| m.unread = false),
             AgentEvent::AgentId(id) => self.agent_id = id,
             AgentEvent::Name(n) => self.name = n,
             AgentEvent::Run(r) => self.run(r),

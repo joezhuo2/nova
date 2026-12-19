@@ -327,12 +327,18 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             let chrome = line["mcp_servers"].as_array().into_iter().flatten().any(|s| s["name"] == "claude-in-chrome" && s["status"] != "disabled");
             emit(own, AgentEvent::Chrome(chrome));
             emit(own, AgentEvent::Status(Status::Working));
+            emit(own, AgentEvent::Read(Vec::new()));
         }
         ("system", "status") => {
             if let Some(mode) = line["permissionMode"].as_str() {
                 emit(own, AgentEvent::Mode(mode.into()));
             }
+            if line["status"] == "requesting" {
+                emit(own, AgentEvent::Read(line["user_message_uuids"].as_array().into_iter().flatten().filter_map(|u| u.as_str().map(Into::into)).collect()));
+                emit(own, AgentEvent::Doing("Waiting for the model".into()));
+            }
             if line["status"] == "compacting" {
+                emit(own, AgentEvent::Doing("Compacting the conversation".into()));
                 emit(own, marker(COMPACTING.into()));
             } else if line["compact_result"] == "failed" {
                 emit(own, marker(format!("Compaction failed: {}", line["compact_error"].as_str().unwrap_or("no reason given"))));
@@ -395,10 +401,36 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             let duration_ms = line["durationMs"].as_u64().unwrap_or(0);
             emit(own, AgentEvent::TurnEnd { duration_ms, windows: Vec::new(), error: false });
         }
+        ("system", "hook_started") => {
+            let doing = match line["hook_event"].as_str() {
+                Some("SessionStart") => "Starting Claude, running your start hooks",
+                Some("UserPromptSubmit") => "Running your prompt hooks",
+                Some("Stop") => "Finishing, running your stop hooks",
+                _ => "",
+            };
+            if !doing.is_empty() {
+                emit(own, AgentEvent::Doing(doing.into()));
+            }
+        }
+        ("system", "thinking_tokens") => {
+            if let Some(n) = line["estimated_tokens"].as_u64() {
+                emit(own, AgentEvent::Doing(format!("Thinking, {} tokens", crate::ui::inspect::count(n))));
+            }
+        }
         ("stream_event", _) => {
             let delta = &line["event"]["delta"];
             if let Some(more) = delta["text"].as_str().filter(|_| delta["type"] == "text_delta") {
                 emit(own, AgentEvent::Delta(more.into()));
+            }
+            let block = &line["event"]["content_block"];
+            let doing = match block["type"].as_str().filter(|_| line["event"]["type"] == "content_block_start") {
+                Some("thinking") => "Thinking".to_string(),
+                Some("text") => "Writing".to_string(),
+                Some("tool_use") => format!("Running {}", block["name"].as_str().unwrap_or("a tool")),
+                _ => String::new(),
+            };
+            if !doing.is_empty() {
+                emit(own, AgentEvent::Doing(doing));
             }
         }
         ("ai-title", _) => emit(own, AgentEvent::Title(text(&line["aiTitle"]))),
@@ -789,6 +821,19 @@ mod tests {
         assert!(on(json!([{"name": "claude-in-chrome", "status": "pending", "source": "dynamic"}])));
         assert!(!on(json!([{"name": "claude-in-chrome", "status": "disabled"}])), "switched off in /mcp");
         assert!(!on(json!([{"name": "playwright", "status": "connected"}])));
+    }
+
+    #[test]
+    fn the_stream_says_what_the_agent_is_doing_and_which_prompts_the_model_has() {
+        let of = |line: Value| parse(&line, "s").into_iter().map(|e| e.1).collect::<Vec<_>>();
+        let doing = |what: &str| vec![AgentEvent::Doing(what.into())];
+        assert_eq!(of(json!({"type": "system", "subtype": "status", "status": "requesting", "user_message_uuids": ["u1", "u2"]})), [AgentEvent::Read(vec!["u1".into(), "u2".into()]), AgentEvent::Doing("Waiting for the model".into())]);
+        assert_eq!(of(json!({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "tool_use", "name": "Bash"}}})), doing("Running Bash"));
+        assert_eq!(of(json!({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "thinking"}}})), doing("Thinking"));
+        assert_eq!(of(json!({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 229})), doing("Thinking, 229 tokens"));
+        assert_eq!(of(json!({"type": "system", "subtype": "hook_started", "hook_event": "UserPromptSubmit"})), doing("Running your prompt hooks"));
+        assert_eq!(of(json!({"type": "system", "subtype": "hook_started", "hook_event": "PreToolUse"})), []);
+        assert!(of(json!({"type": "system", "subtype": "init", "cwd": "w", "model": "m"})).contains(&AgentEvent::Read(Vec::new())), "a turn's start hands over every prompt sent before it");
     }
 
     #[test]
