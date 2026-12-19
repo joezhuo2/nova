@@ -54,7 +54,8 @@ rows stay, and so does the thinking orb.
   narrow for both. Chats are grouped by project folder,
   and a click on a folder's row folds it. Each folder lists its 5 newest main
   chats, then **Show N more**. Subagents stay folded under their chat as
-  **N subagents** until you click that row. `+` starts a new chat. `Ctrl+B` or
+  **N subagents** until you click that row. Rows slide open and shut when a
+  folder, **Show N more** or **N subagents** is clicked. `+` starts a new chat. `Ctrl+B` or
   the button at the left of the caption strip hides and shows the whole list.
 - **Chats**: a click on a session opens it as a pane in place of the pane in
   use. Drag a session from the list onto a pane to split the view: the left,
@@ -69,12 +70,17 @@ rows stay, and so does the thinking orb.
 - **Message box**: one box sits above the bar and writes to the pane in use,
   with that chat's stats row above it. Click a pane to use it; with several
   open, its edge is lighter.
-- **New chat**: with no chat open, the prompt waits in the middle under
-  "What are we building?".
+- **New chat**: the prompt takes the whole main area, in the middle under
+  "What are we building?". Open panes are hidden while it is up and come back
+  when it closes or the chat starts. With no chat open it is always there.
+- **Bar**: one outlined pill, centred in the space between the session list
+  and the right column.
 - **Cards**: Background tasks, Scheduled prompts, Memory, Notes, Usage
   history, Connectors, Skills and plugins, Permission rules and Workflows open
-  in a column on the right, beside the chats, one at a time. Settings and the
-  other cards open over a dimmed window.
+  in a column on the right, beside the chats, one at a time; opening another
+  fades it in where the first was. The column runs to the bottom of the window
+  when the bar fits beside it, and ends above the bar when it does not.
+  Settings and the other cards open over a dimmed window.
 - **Reading width**: messages keep to a column 760 px wide in the middle of a
   wide pane. Files, diffs, the terminal and the preview use the whole pane.
 

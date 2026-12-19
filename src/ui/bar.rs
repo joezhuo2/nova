@@ -531,6 +531,7 @@ pub struct Shell {
     choice: usize,
     span: f32,
     bar_total: f32,
+    veil: f32,
     widths: [f32; 2],
     shares: Vec<(f32, Vec<f32>)>,
     sash: Option<((u8, usize, usize), Vec2, [f32; 2])>,
@@ -1660,6 +1661,7 @@ impl Shell {
             choice: 0,
             span: 0.0,
             bar_total: 0.0,
+            veil: 0.0,
             widths: [SIDEBAR, COLUMN],
             shares: Vec::new(),
             sash: None,
@@ -1987,16 +1989,21 @@ impl Shell {
         self.sessions.dock = Some(side);
         self.span = ui.size.x + if beside { left * ui.flat } else { 0.0 };
         let mut main = Rect::new(edge + left, top, ui.size.x - edge * 2.0 - left, bottom - top);
-        let column = self.panels.iter().filter(|p| p.side()).map(|p| p.open_t).fold(0.0, f32::max);
+        let swap = self.panels.iter().any(|p| p.side() && p.closing) && self.panels.iter().any(|p| p.side() && !p.closing);
+        let column = if swap { 1.0 } else { self.panels.iter().filter(|p| p.side()).map(|p| p.open_t).fold(0.0, f32::max) };
         let mut sashes = Vec::new();
         if self.sessions.shown >= 1.0 {
             sashes.push(((0, 0, 0), Rect::new(side.x + side.w - ui.px(3.0), side.y, gap + ui.px(6.0), side.h), [self.widths[0], 0.0]));
         }
         if column > 0.0 {
             let w = ui.px(self.widths[1]).min(main.w * 0.6).max(ui.px(300.0)).round();
-            let cell = Rect::new(main.x + main.w - (w * column).round(), main.y, w, main.h);
+            let drop = beside && main.w - w - gap >= self.bar_total;
+            let cell = Rect::new(main.x + main.w - (w * column).round(), main.y, w, if drop { ui.size.y - top - edge } else { main.h });
             self.column = Some(cell);
             main.w -= ((w + gap) * column).round();
+            if drop {
+                self.span -= (w + gap) * column * ui.flat;
+            }
             if column >= 1.0 {
                 sashes.push(((1, 0, 0), Rect::new(cell.x - gap - ui.px(3.0), cell.y, gap + ui.px(6.0), cell.h), [self.widths[1], 0.0]));
             }
@@ -2038,6 +2045,9 @@ impl Shell {
                 sashes.push(((2, c, 0), Rect::new(x + cw - ui.px(3.0), area.y, gap + ui.px(6.0), area.h), [cw, across * self.shares[c + 1].0 / sum]));
             }
             x += cw + gap;
+        }
+        if self.veil > 0.5 {
+            sashes.retain(|s| s.0.0 < 2);
         }
         let busy = ui.flat < 1.0 || self.zoomed() || self.config.first_run || self.sessions.drag.is_some() || self.panels.iter().any(|p| p.card() && !p.side() && !p.closing);
         let Some(at) = ui.input.cursor.filter(|_| !busy) else {
@@ -3261,6 +3271,7 @@ impl Shell {
         }
         let over = self.sessions.rect.filter(|_| self.sessions_top);
         let alone = self.zoomed().then(|| self.panels.len().saturating_sub(1));
+        self.veil = self.panels.iter().filter(|p| p.aim.is_none() && !p.card()).map(|p| p.open_t).fold(0.0, f32::max) * ui.flat;
         for i in 0..self.panels.len() {
             if alone.is_some_and(|k| k != i) {
                 continue;
@@ -3270,7 +3281,8 @@ impl Shell {
             let popup = self.context_card.as_ref().filter(|c| !c.menu.closing).map(|c| c.menu.rect);
             ui.cover = self.panels[i + 1..].iter().map(|q| q.rect).chain(over).chain(popup).collect();
             let cursor = ui.input.cursor;
-            if p.closing || cursor.is_some_and(|c| ui.cover.iter().any(|r| r.contains(c))) {
+            let veiled = self.veil > 0.5 && p.aim.is_some() && !p.card();
+            if p.closing || veiled || cursor.is_some_and(|c| ui.cover.iter().any(|r| r.contains(c))) {
                 ui.input.cursor = None;
             }
             let first = ui.access.len();
@@ -3291,7 +3303,7 @@ impl Shell {
                 std::mem::swap(&mut self.other_input, other);
             }
             ui.input.cursor = cursor;
-            if p.closing {
+            if p.closing || veiled {
                 ui.access.truncate(first);
             } else if focused {
                 ui.scope(first, false);
@@ -5941,6 +5953,11 @@ impl Shell {
         let bar = Rect::new(((self.span - total) * 0.5).min(ui.size.x - total - ui.px(8.0)).max(ui.px(8.0)).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.floor = bar.y;
         ui.lens(bar, bar.h * 0.5, 1.0);
+        if ui.flat > 0.0 {
+            let [r, g, b] = super::TILE;
+            ui.fill(bar, bar.h * 0.5, [r, g, b, ui.flat]);
+            ui.outline(bar, bar.h * 0.5, [0.09, 0.09, 0.085, ui.flat]);
+        }
         if self.notice.as_ref().is_some_and(|n| *n != self.notice_at.0) {
             self.notice_at = (self.notice.clone().unwrap_or_default(), ui.time);
         }
@@ -6370,7 +6387,9 @@ impl Shell {
         let (history, above, height) = (history + extra, above + extra, height + extra);
         let w = (w + (full.w - w) * zoom).round();
         let at = (at + (Vec2::new(full.x, full.y) - at) * zoom).round();
-        let settle = 1.0 - p.open_t;
+        let shared = berth.is_some_and(|b| self.panels.iter().any(|q| q.berth.is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y)));
+        let seen = p.open_t * if docked > 0.0 && agent.is_some() { 1.0 - self.veil } else { 1.0 };
+        let settle = (1.0 - p.open_t) * (1.0 - ui.flat);
         let rect = Rect::new(at.x, (at.y + ui.px(8.0) * settle).round(), w, height);
         let outer = Rect::new(rect.x - g, rect.y - g, rect.w + g * 2.0, rect.h - (lower * docked).round() + g * 2.0);
         p.rect = outer;
@@ -6388,14 +6407,14 @@ impl Shell {
         }
         let inset = (w * 0.02 * settle).round();
         let glass = Rect { x: outer.x + inset, w: outer.w - inset * 2.0, ..outer };
-        ui.panel(glass, ui.px(12.0), p.open_t);
+        ui.panel(glass, ui.px(12.0), if shared && docked > 0.0 { seen / p.open_t.max(1e-3) } else { seen });
         ease(&mut p.beam, agent.is_some_and(|a| a.status == crate::agents::Status::Working) as u8 as f32, 6.0, motion);
         if p.beam > 0.01 && ui.flat < 1.0 {
-            ui.beam(glass, ui.px(12.0), p.beam * p.open_t * (1.0 - ui.flat));
+            ui.beam(glass, ui.px(12.0), p.beam * seen * (1.0 - ui.flat));
         }
-        ui.alpha = p.open_t;
+        ui.alpha = seen;
         if p.low.h > 0.0 && self.berths.len() > 1 {
-            ui.outline(glass, ui.px(12.0), [0.16, 0.16, 0.15, docked * p.open_t]);
+            ui.outline(glass, ui.px(12.0), [0.16, 0.16, 0.15, docked * seen]);
         }
         if greets.is_some() {
             let (said, big) = ("What are we building?", ui.px(24.0));
@@ -6406,7 +6425,7 @@ impl Shell {
         }
         if p.low.h > 0.0 {
             let [r, g, b] = super::RAISED;
-            ui.fill(Rect { y: input_y - thumbs, h: thumbs + typed, ..p.low }, ui.px(14.0), [r, g, b, docked * p.open_t]);
+            ui.fill(Rect { y: input_y - thumbs, h: thumbs + typed, ..p.low }, ui.px(14.0), [r, g, b, docked * seen]);
         }
 
         let (x, inner_w) = (rect.x + pad, rect.w - pad * 2.0);
@@ -6558,7 +6577,7 @@ impl Shell {
                 let view = Rect::new(x, y + tabs, inner_w, (history - tabs - ui.px(6.0)).max(0.0));
                 p.tab_glide.toward(place(p.tab) as f32, 0.0);
                 let slide = p.tab_glide.left();
-                ui.alpha = p.open_t * (1.0 - slide.abs().min(1.0));
+                ui.alpha = seen * (1.0 - slide.abs().min(1.0));
                 if p.tab == 3 {
                     let reviewing = self.review.as_ref().is_some_and(|r| a.pending_permission.as_ref().is_some_and(|q| q.request_id == r.request));
                     let source = p.diff_source.clone();
@@ -6734,7 +6753,7 @@ impl Shell {
                     p.tab = PREVIEW_TAB;
                     self.previews.open_file(&a.id, &path, line);
                 }
-                ui.alpha = p.open_t;
+                ui.alpha = seen;
                 y += history;
             }
             if let Some(q) = a.pending_permission.as_ref().filter(|q| ask::is_card(q)) {
@@ -11953,12 +11972,34 @@ mod tests {
         assert!(shell.flat() && shell.covers_scene());
         let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
         assert!(has(&ui, "chrome:sidebar") && has(&ui, "sessions-new") && !has(&ui, "sessions-fold") && !has(&ui, "sessions-group"));
-        assert!(shell.prompt_open(), "with no chat open the prompt waits in the middle");
+        assert!(shell.prompt_open() && shell.veil > 0.99, "with no chat open the prompt waits in the middle, as the whole view");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(shell.prompt_open(), "and Esc brings it straight back");
         let keys = vec![Key::Shortcut(shell.config.key("layout").into())];
         assert!(matches!(frame(&mut ui, &mut shell, keys), Some(Action::Tray(TrayEvent::Console))));
+    }
+
+    #[test]
+    fn a_side_card_reaches_the_bottom_when_the_bar_fits_between_it_and_the_list() {
+        let store = Store::default();
+        let ends = |width: f32| {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+            for i in 0..80 {
+                ui.begin(Vec2::new(width, 800.0), 1.0, 0.016);
+                ui.input.keys = if i == 40 { vec![Key::Shortcut(shell.config.key("tasks").into())] } else { Vec::new() };
+                shell.build(&mut ui, View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            }
+            let column = shell.column.expect("the card docks on the right");
+            (column.y + column.h, column.x, shell.span, shell.bar_total)
+        };
+        let (bottom, x, span, total) = ends(2400.0);
+        assert_eq!(bottom, 788.0, "a wide window gives the card the full height");
+        assert!((span - total) * 0.5 > 308.0 && (span + total) * 0.5 < x, "and the bar sits between the list and the card: {span} {total} {x}");
+        let narrow = ends(1000.0);
+        assert!(narrow.0 < 740.0, "a narrow one ends it above the bar: {narrow:?}");
     }
 
     #[test]

@@ -55,15 +55,16 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 |---|---|---|---|
 | ground | Flat warm grey over the whole window; the scene, bloom and glass are not drawn | `ui/mod.rs`, `scene/render.rs`, `ui/ui.wgsl` | `Ui::ground`, `GROUND`, `render(.., flat)`, `FLAT_TILE`, `FLAT_POPUP` |
 | J | Button that hides or shows the session list | `ui/bar.rs` | `fn chrome` (`chrome:sidebar`) |
-| C | Session list as a card down the left edge, from the caption strip to the bottom of the window: folder groups, 5 chats each then "Show N more", subagents folded into "N subagents", `+` for a new chat | `ui/sessions.rs` | `Sessions::build` (`docked`), `fn grouped` (`cap`), `fn rows` (`fold`), `DOCK_ROWS` |
+| C | Session list as a card down the left edge, from the caption strip to the bottom of the window: folder groups, 5 chats each then "Show N more", subagents folded into "N subagents", `+` for a new chat | `ui/sessions.rs` | `Sessions::build` (`docked`; `folds` and `grow` shrink and grow the rows of a folding group, "Show N more" and "N subagents"), `fn grouped` (`cap`), `fn rows` (`fold`), `DOCK_ROWS` |
 | K | Open chats as tiles in a grid of up to 3 columns by 2 rows | `ui/bar.rs` | `fn dock` (cells into `berths`), `fn settle` (which chat sits where), `fn place`, `Berth`, `Panel::dock_t` |
 | K drag | Chip under the cursor and the highlighted half of the pane a dragged chat will take | `ui/bar.rs`, `ui/sessions.rs` | `fn split`, `fn zone_at`; `Sessions::drag`, `dropped` |
 | sashes | The gaps beside the session list, between panes and beside the side column drag to resize; a blue line shows in the gap under the cursor | `ui/bar.rs` | `fn dock` (`sashes`, `Shell::sash`, `widths`, `shares`) |
 | K outline | Lighter edge on the pane the message box writes to, when more than one is open | `ui/bar.rs` | `fn panel` (`ui.outline`) |
 | L | One stats row and message box above the bar, for the pane in use | `ui/bar.rs` | `fn panel` (`berth.slot`, `p.low`, `Shell::low_h`) |
-| M | Right column for the cards that work beside a chat | `ui/bar.rs` | `Panel::side`, `fn dock` (`self.column`) |
+| M | Right column for the cards that work beside a chat; it reaches the bottom of the window when the bar fits between it and the session list, and ends above the bar otherwise. One card fades into the next in a column that stays | `ui/bar.rs` | `Panel::side`, `fn dock` (`self.column`, `drop`, `swap`) |
+| I | The bar as one outlined pill, centred in the space between the session list and the right column | `ui/bar.rs` | `fn bar` (`ui.outline`, `Shell::span`, `bar_total`) |
 | dialogs | The other cards float over a dimmed window | `ui/bar.rs` | `Shell::build` (the fill before `self.panel`) |
-| greeting | "What are we building?" over the centred prompt when no chat is open | `ui/bar.rs` | `fn panel` (`greets`) |
+| greeting | "What are we building?" over the centred prompt, alone in the main area: open panes are hidden while the prompt is up | `ui/bar.rs` | `fn panel` (`greets`, `seen`), `Shell::veil` |
 | reading column | Messages keep to 760 px in the middle of a wide pane | `ui/inspect.rs` | `fn history` (`READING`) |
 | layout choice | "Choose a layout" dialog on a new install: two drawn preview tiles and Continue, over everything | `ui/bar.rs`, `config.rs` | `fn welcome`, `Config::first_run` |
 
