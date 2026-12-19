@@ -67,9 +67,14 @@ rows stay, and so does the thinking orb.
   beside the right column to resize the cards on either side. The widths of
   the session list and the right column are kept for the next start; pane
   sizes last until the split changes.
-- **Message box**: one box sits above the bar and writes to the pane in use,
-  with that chat's stats row above it. Click a pane to use it; with several
-  open, its edge is lighter.
+- **Message box**: it lives in the bar and writes to the pane in use. Closed,
+  it is a pencil icon at the bar's right end with the microphone as a button
+  beside it; the pencil shows a dot while a draft is kept. Click the pencil or
+  just start typing and the bar's other items fade away while the pill widens
+  into the message box, the microphone moving to its right end. More lines and
+  attachments make it taller, upward. A click anywhere else, or `Esc`, closes
+  it again and brings the bar back. The chat's stats row sits just above the
+  bar. Click a pane to use it; with several open, its edge is lighter.
 - **New chat**: the prompt takes the whole main area, in the middle under
   "What are we building?". Open panes are hidden while it is up and come back
   when it closes or the chat starts. With no chat open it is always there.

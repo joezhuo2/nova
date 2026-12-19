@@ -45,9 +45,8 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 | [J list toggle]   caption strip            [B min max close] |
 | [C sessions,   | [K chat pane] [K chat pane] | [M side card] |
 |  docked left]  | [K chat pane] [K chat pane] |               |
-|                | [L stats row and message box of the pane    |
-|                |    in use]                                  |
-|                |        [I bottom bar, flat]                 |
+|                | [L stats row of the pane in use]            |
+|                |   [I bottom bar, flat ... L pencil, mic]    |
 +--------------------------------------------------------------+
 ```
 
@@ -60,7 +59,7 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 | K drag | Chip under the cursor and the highlighted half of the pane a dragged chat will take | `ui/bar.rs`, `ui/sessions.rs` | `fn split`, `fn zone_at`; `Sessions::drag`, `dropped` |
 | sashes | The gaps beside the session list, between panes and beside the side column drag to resize; a blue line shows in the gap under the cursor | `ui/bar.rs` | `fn dock` (`sashes`, `Shell::sash`, `widths`, `shares`) |
 | K outline | Lighter edge on the pane the message box writes to, when more than one is open | `ui/bar.rs` | `fn panel` (`ui.outline`) |
-| L | One stats row and message box above the bar, for the pane in use | `ui/bar.rs` | `fn panel` (`berth.slot`, `p.low`, `Shell::low_h`) |
+| L | Message box of the pane in use, inside the bar: a pencil icon and a microphone button at the bar's right end while closed; open, the bar's other items fade out and the pill widens into the field, growing upward for more lines and attachments. The chat's stats row sits just above the bar | `ui/bar.rs` | `fn bar` (`compose`, `tail`, `shape`, `Shell::field`), `fn panel` (`field`, `crown`, `fade`, `hidden`), `fn dock` (closes it on a press elsewhere), `Shell::low_h`, `field_h` |
 | M | Right column for the cards that work beside a chat; it reaches the bottom of the window when the bar fits between it and the session list, and ends above the bar otherwise. One card fades into the next in a column that stays | `ui/bar.rs` | `Panel::side`, `fn dock` (`self.column`, `drop`, `swap`) |
 | I | The bar as one outlined pill, centred in the space between the session list and the right column | `ui/bar.rs` | `fn bar` (`ui.outline`, `Shell::span`, `bar_total`) |
 | dialogs | The other cards float over a dimmed window | `ui/bar.rs` | `Shell::build` (the fill before `self.panel`) |

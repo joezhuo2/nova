@@ -93,6 +93,7 @@ const GEAR: &str = "\u{E713}";
 const EXPORT: &str = "\u{E896}";
 pub(super) const IMAGE: &str = "\u{EB9F}";
 const MIC: &str = "\u{E720}";
+const COMPOSE: &str = "\u{E70F}";
 const ACTIVITY: &str = "\u{E9D9}";
 pub(crate) const CLOCK: &str = "\u{E823}";
 pub const CLOUD: &str = "\u{E753}";
@@ -532,6 +533,10 @@ pub struct Shell {
     span: f32,
     bar_total: f32,
     veil: f32,
+    compose: bool,
+    field: Option<(Rect, Rect, f32)>,
+    field_h: f32,
+    bar_mark: usize,
     widths: [f32; 2],
     shares: Vec<(f32, Vec<f32>)>,
     sash: Option<((u8, usize, usize), Vec2, [f32; 2])>,
@@ -1663,6 +1668,10 @@ impl Shell {
             span: 0.0,
             bar_total: 0.0,
             veil: 0.0,
+            compose: false,
+            field: None,
+            field_h: 0.0,
+            bar_mark: 0,
             widths: [SIDEBAR, COLUMN],
             shares: Vec::new(),
             sash: None,
@@ -1972,6 +1981,10 @@ impl Shell {
     }
 
     fn dock(&mut self, ui: &mut Ui, store: &Store) {
+        if let Some((f, to, _)) = self.field.filter(|_| self.compose && ui.input.pressed && self.shown.is_empty()) {
+            let own = Rect::new(f.x.min(to.x), f.y - ui.px(24.0), f.w.max(to.w), f.h + ui.px(24.0));
+            self.compose = ui.input.cursor.is_none_or(|c| own.contains(c));
+        }
         self.berths.clear();
         (self.column, self.main, self.sessions.dock, self.span) = (None, None, None, ui.size.x);
         let console = self.console();
@@ -3232,7 +3245,12 @@ impl Shell {
         if shortcut(ui, self.config.key("needs")) {
             self.next_needing(ui, &needs);
         }
+        let (alpha, cursor) = (ui.alpha, ui.input.cursor);
         action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, (target, ran), v.store.signed_out, tasks, &needs).or(action);
+        (ui.alpha, ui.input.cursor) = (alpha, cursor);
+        if self.field.is_some_and(|f| f.2 > 0.5) {
+            ui.access.truncate(self.bar_mark);
+        }
         if std::mem::take(&mut self.importing.2) {
             self.toggle_imports(ui, v.store);
         }
@@ -5890,7 +5908,13 @@ impl Shell {
         let marks: Vec<f32> = drawn.iter().map(|s| if sets.len() > 1 && s.0 != "claude" && self.config.usage_letters { ui.px(9.0) } else { 0.0 }).collect();
         let extras = (2 + drawn.len() + update.is_some() as usize + signed_out as usize) as f32 * (gear_w + gap) + marks.iter().sum::<f32>();
         let texts: Vec<f32> = segments.iter().map(|s| ui.measure(&s.1, size, Font::Label)).collect();
-        let room = ui.size.x - ui.px(36.0) - (texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + gap * (segments.len() + 2) as f32);
+        let pane = self.console() && self.veil < 0.5 && self.pane.as_ref().is_some_and(|id| self.berths.contains_key(id));
+        self.compose &= pane;
+        let mute = target.is_some_and(|a| Some(a.id.as_str()) == self.pane.as_deref() && (a.parent.is_some() || a.cloud.is_some()));
+        let tail = gear_w + if mute { gap } else { ui.px(38.0) };
+        let tail_t = bezier(EASE, ui.transition("bar:compose", pane, BASE));
+        let k = bezier(EASE, ui.transition("bar:field", pane && self.compose, BASE));
+        let room = ui.size.x - ui.px(36.0) - (texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + gap * (segments.len() + 2) as f32) - if pane { tail } else { 0.0 };
         let count = (ui.count("bar:needs", needs.len() as f64).round() as usize).to_string();
         let pill_w = ui.measure(NEEDS, size, Font::Icon) + ui.measure(&count, size, Font::Label) + ui.px(7.0) + pad * 2.0;
         let pill_w = if !needs.is_empty() && extras + pill_w + gap <= room { pill_w } else { 0.0 };
@@ -5949,15 +5973,23 @@ impl Shell {
         };
         let widths: Vec<f32> = widths.into_iter().zip(&mut self.bar_w).map(|(w, g)| glide(g, w)).collect();
         let extra = glide(&mut self.bar_w[4], settled) + slots.round();
-        let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32;
+        let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32 + (tail * tail_t).round();
         self.bar_total = total;
         let bar = Rect::new(((self.span - total) * 0.5).min(ui.size.x - total - ui.px(8.0)).max(ui.px(8.0)).round(), ui.size.y - h - ui.px(18.0), total, h);
         ui.floor = bar.y;
-        ui.lens(bar, bar.h * 0.5, 1.0);
+        let tall = self.field_h.max(h);
+        let goal = self.main.filter(|_| tail_t > 0.0).map(|m| Rect::new((m.x + (m.w - m.w.min(ui.px(860.0))) * 0.5).round(), bar.y + h - tall, m.w.min(ui.px(860.0)), tall));
+        let shape = goal.map_or(bar, |to| {
+            let r = bar.toward(&to, k);
+            Rect::new(r.x.round(), r.y.round(), r.w.round(), r.h.round())
+        });
+        self.field = goal.map(|to| (shape, to, k));
+        let lift = shape.y - ui.px(24.0) * tail_t;
+        ui.lens(shape, h * 0.5, 1.0);
         if ui.flat > 0.0 {
             let [r, g, b] = super::TILE;
-            ui.fill(bar, bar.h * 0.5, [r, g, b, ui.flat]);
-            ui.outline(bar, bar.h * 0.5, [0.09, 0.09, 0.085, ui.flat]);
+            ui.fill(shape, h * 0.5, [r, g, b, ui.flat]);
+            ui.outline(shape, h * 0.5, [0.09, 0.09, 0.085, ui.flat]);
         }
         if self.notice.as_ref().is_some_and(|n| *n != self.notice_at.0) {
             self.notice_at = (self.notice.clone().unwrap_or_default(), ui.time);
@@ -5975,7 +6007,7 @@ impl Shell {
             let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
             let uw = if undo { ui.measure("Undo", size, Font::Label) + ui.px(16.0) } else { 0.0 };
             let w = ui.measure(&notice, size, Font::Text) + iw;
-            let at = Rect::new(((self.span - w - uw) * 0.5).round(), bar.y - ui.px(28.0), w, (size * LINE).round());
+            let at = Rect::new(((self.span - w - uw) * 0.5).round(), lift - ui.px(28.0), w, (size * LINE).round());
             let a = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * fade) as u8];
             if loading {
                 let solid = ui.alpha;
@@ -6004,7 +6036,7 @@ impl Shell {
             let buttons = [("Resume", "resume-chats", "Enter"), ("Dismiss", "dismiss-resume", "Esc")];
             let widths = buttons.map(|b| ui.measure(b.0, size, Font::Label) + ui.px(16.0));
             let w = ui.measure(&offer, size, Font::Text);
-            let at = Rect::new(((self.span - w - widths.iter().sum::<f32>() - ui.px(4.0)) * 0.5).round(), bar.y - ui.px(28.0) - if self.notice.is_some() { row + ui.px(10.0) } else { 0.0 }, w, row);
+            let at = Rect::new(((self.span - w - widths.iter().sum::<f32>() - ui.px(4.0)) * 0.5).round(), lift - ui.px(28.0) - if self.notice.is_some() { row + ui.px(10.0) } else { 0.0 }, w, row);
             ui.text(&offer, Vec2::new(at.x, at.y), size, TEXT, Font::Text, None);
             ui.describe("resume-offer", Role::Alert, offer.clone(), at);
             let mut x = at.x + w + ui.px(4.0);
@@ -6021,6 +6053,34 @@ impl Shell {
                 }
                 x += bw;
             }
+        }
+        self.bar_mark = ui.access.len();
+        let bar = Rect { x: bar.x - (ui.px(16.0) * k).round(), ..bar };
+        ui.alpha *= (1.0 - k) * (1.0 - k);
+        if k > 0.5 {
+            ui.input.cursor = None;
+        }
+        if tail_t > 0.0 {
+            let spot = Rect::new(bar.x + bar.w - tail, bar.y + gap, gear_w, h - gap * 2.0);
+            let faded = ui.alpha;
+            ui.alpha *= tail_t;
+            let draft = self.panels.iter().any(|p| p.aim.is_some() && p.aim == self.pane && !(ui.inputs[p.input].text().is_empty() && p.images.is_empty()));
+            if ui.round_button(spot, spot.h * 0.5) && pane {
+                self.compose = true;
+                if let Some(i) = self.panels.iter().position(|p| p.aim.is_some() && p.aim == self.pane) {
+                    let top = self.panels.remove(i);
+                    self.panels.push(top);
+                    self.open = true;
+                }
+            }
+            ui.press_icon("bar:compose", spot, COMPOSE, size, if draft { TEXT } else { DIM });
+            if draft {
+                ui.text(DOT, Vec2::new(spot.x + spot.w - ui.px(13.0), spot.y + ui.px(5.0)), ui.px(7.0), super::AMBER, Font::Icon, None);
+            }
+            let tip = if draft { "Message this chat: your draft is kept. Click, or just type" } else { "Message this chat: click, or just start typing" };
+            ui.hint(spot, tip);
+            ui.describe("compose", Role::Button, tip, spot);
+            ui.alpha = faded;
         }
         let list = Rect::new(bar.x + gap, bar.y + gap, gear_w, h - gap * 2.0);
         let round = list.h * 0.5;
@@ -6220,7 +6280,7 @@ impl Shell {
         if pill_w > 0.0 {
             at.x += pill_w + gap;
         }
-        let fits = |at: Rect| at.x + gear_w <= bar.x + bar.w;
+        let fits = |at: Rect| at.x + gear_w <= bar.x + bar.w - (tail * tail_t).round();
         if signed_out && fits(at) {
             if ui.round_button(at, round) {
                 action = Some(Action::Slash(None, "login".into(), String::new()));
@@ -6309,6 +6369,8 @@ impl Shell {
         p.dock_t = (p.dock_t + (if berth.is_some() && self.console() { motion } else { -motion }) / SLOW).clamp(0.0, 1.0);
         let dock = if berth.is_some() { bezier(EASE, p.dock_t) } else { 0.0 };
         p.expanded |= dock > 0.0;
+        let field = self.field.filter(|_| berth.is_some_and(|b| b.slot.is_some()));
+        let dip = if field.is_some() { ui.px(4.0) * dock } else { 0.0 };
         ease(&mut p.open_t, if p.closing { 0.0 } else { 1.0 }, if p.closing { 33.0 } else { 14.0 }, motion);
         p.expand_t = (p.expand_t + (if p.expanded { motion } else { -motion }) / SLOW).clamp(0.0, 1.0);
         let merged = agent.is_some() && self.config.tools_in_messages;
@@ -6359,7 +6421,7 @@ impl Shell {
         let strip = if p.card() || (chips.is_empty() && p.outside.is_none() && !self.stashes.contains_key(&here)) { 0.0 } else { ui.px(30.0) };
         let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(68.0) } + strip;
         let above = head + now + stats + body + thumbs;
-        let height = above + if p.card() { ui.px(16.0) } else { lines as f32 * line + pad * 2.0 };
+        let height = above + if p.card() { ui.px(16.0) } else { lines as f32 * line + pad * 2.0 - dip * 2.0 };
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), (base_y - above).min(floor - height).max(if p.card() { top } else { f32::MIN }));
         let home = greets.map_or(home, |m| Vec2::new((home.x + (m.x + (m.w - w) * 0.5 - home.x) * ui.flat).round(), home.y));
         let mut at = home;
@@ -6395,17 +6457,24 @@ impl Shell {
         let outer = Rect::new(rect.x - g, rect.y - g, rect.w + g * 2.0, rect.h - (lower * docked).round() + g * 2.0);
         p.rect = outer;
         let typed = height - above;
-        let (input_y, lx, lw) = match berth.filter(|_| docked > 0.0).map(|b| b.slot) {
+        let (input_y, lx, lw) = match berth.filter(|_| docked > 0.0).map(|b| b.slot.map(|s| field.map_or(s, |f| Rect { y: f.0.y - stats, h: f.0.h + stats, ..f.0 }))) {
             Some(Some(s)) => (rect.y + above + (s.y + s.h - typed - rect.y - above) * docked, rect.x + pad + (s.x - rect.x) * docked, rect.w - pad * 2.0 + (s.w - rect.w) * docked),
             Some(None) => (rect.y + above + (ui.size.y + ui.px(80.0) - rect.y - above) * docked, rect.x + pad, rect.w - pad * 2.0),
             None => (rect.y + above, rect.x + pad, rect.w - pad * 2.0),
         };
         let (input_y, lx, lw) = (input_y.round(), lx.round(), lw.round());
+        let crown = field.filter(|_| docked > 0.0).map_or(input_y - stats - thumbs, |f| f.0.y - stats);
+        let (fade, hidden) = field.map_or((1.0, false), |f| (1.0 - (1.0 - f.2 * f.2) * docked, f.2 < 0.5 && docked > 0.5));
         p.low = Rect::default();
         if let Some(Berth { slot: Some(_), .. }) = berth.filter(|_| docked > 0.0) {
-            p.low = Rect::new(lx - pad, input_y - stats - thumbs, lw + pad * 2.0, stats + thumbs + typed);
+            p.low = Rect::new(lx - pad, crown, lw + pad * 2.0, input_y + typed - crown);
             self.low_h = p.low.h;
+            if let Some((f, to, _)) = field {
+                p.low = Rect::new(f.x.min(to.x), crown, f.w.max(to.w), stats + if hidden { 0.0 } else { f.h });
+                (self.low_h, self.field_h) = (stats + (f.h - ui.px(40.0)).max(0.0), thumbs + typed);
+            }
         }
+        let in_use = berth.is_some_and(|b| b.slot.is_some()) && docked > 0.0;
         let inset = (w * 0.02 * settle).round();
         let glass = Rect { x: outer.x + inset, w: outer.w - inset * 2.0, ..outer };
         ui.panel(glass, ui.px(12.0), if shared && docked > 0.0 { seen / p.open_t.max(1e-3) } else { seen });
@@ -6414,7 +6483,7 @@ impl Shell {
             ui.beam(glass, ui.px(12.0), p.beam * seen * (1.0 - ui.flat));
         }
         ui.alpha = seen;
-        if p.low.h > 0.0 && self.berths.len() > 1 {
+        if in_use && self.berths.len() > 1 {
             ui.outline(glass, ui.px(12.0), [0.16, 0.16, 0.15, docked * seen]);
         }
         if greets.is_some() {
@@ -6424,7 +6493,7 @@ impl Shell {
             ui.text(said, Vec2::new((rect.x + (rect.w - wide) * 0.5).round(), rect.y - ui.px(72.0)), big, TEXT, Font::Title, None);
             ui.alpha = alpha;
         }
-        if p.low.h > 0.0 {
+        if in_use && field.is_none() {
             let [r, g, b] = super::RAISED;
             ui.fill(Rect { y: input_y - thumbs, h: thumbs + typed, ..p.low }, ui.px(14.0), [r, g, b, docked * seen]);
         }
@@ -6812,7 +6881,7 @@ impl Shell {
             }
             if let Some(text) = doing.as_deref().filter(|_| now > 0.5) {
                 let (size, orb, full) = (ui.px(12.0), ui.px(16.0), ui.px(24.0));
-                let row = Rect::new(lx, input_y - stats - thumbs - now, lw, now);
+                let row = Rect::new(lx, crown - now, lw, now);
                 let alpha = ui.alpha;
                 ui.alpha *= (1.0 - p.expand_t * 2.0).max(0.0);
                 ui.orb_at(Rect::new(x - ui.px(2.0), row.y + ((full - orb) * 0.5).round(), orb, orb), orb, working);
@@ -6825,7 +6894,7 @@ impl Shell {
                 ui.describe("now", Role::Label, format!("{}: {text}", if working { "Working on" } else { "Last step" }), row);
                 ui.alpha = alpha;
             }
-            let mut row = Rect::new(lx, input_y - stats - thumbs, lw, stats);
+            let mut row = field.filter(|_| docked > 0.0).map_or(Rect::new(lx, crown, lw, stats), |f| Rect::new(f.1.x + pad, crown, f.1.w - pad * 2.0, stats));
             let chip = p.comment_on.as_ref().map(|(path, line, _)| format!("Commenting on {}:{line}", Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned())));
             if let Some(c) = &chip {
                 let size = ui.px(12.0);
@@ -7005,7 +7074,15 @@ impl Shell {
         }
 
         let (x, inner_w) = (lx, lw);
-        let (rect, outer) = if docked > 0.0 { (Rect::new(lx - pad, input_y - stats - thumbs, lw + pad * 2.0, stats + thumbs + typed), Rect::new(lx - pad, input_y - stats - thumbs, lw + pad * 2.0, stats + thumbs + typed)) } else { (rect, outer) };
+        let low = Rect::new(lx - pad, crown, lw + pad * 2.0, input_y + typed - crown);
+        let (rect, outer) = if docked > 0.0 { (low, low) } else { (rect, outer) };
+        let held = ui.input.cursor;
+        if field.is_some() {
+            ui.alpha = seen * fade;
+        }
+        if hidden {
+            ui.input.cursor = None;
+        }
         if blocked.is_none() {
             let (kept, found) = take_images(&ui.inputs[p.input].text());
             if !found.is_empty() {
@@ -7066,6 +7143,10 @@ impl Shell {
         }
         let asking = agent.is_some_and(|a| self.rewind_menu.as_ref().is_some_and(|m| m.0 == a.id && m.4.is_some() && !m.3.closing));
         let typing = focused && blocked.is_none() && !asking && !p.finding && !p.file.as_ref().is_some_and(|f| f.focus) && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion")));
+        if field.is_some() {
+            let keyed = typing && ui.input.keys.iter().any(|k| matches!(k, Key::Text(_) | Key::Preedit(_)) || *k == Key::Shortcut("Ctrl+V".into()));
+            self.compose |= keyed || self.dictation.as_ref().is_some_and(|d| d.0 == p.input) || (focused && self.drop.is_some()) || p.editing.is_some() || p.comment_on.is_some();
+        }
         if typing {
             let paste = ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+V".into()));
             if let Some((k, (kept, found))) = paste.and_then(|k| Some((k, take_images(&super::input::pasted()?)))) {
@@ -7156,7 +7237,7 @@ impl Shell {
             }
             let below = ui.menu_rows(outer).1 >= super::MENU_FLOOR;
             let tall = Rect { y: outer.y, h: outer.h, ..rect };
-            let anchor = if below { tall } else { Rect { y: input_y - stats - thumbs, h: outer.y + outer.h - input_y + stats + thumbs, ..rect } };
+            let anchor = if below { tall } else { Rect { y: crown, h: outer.y + outer.h - crown, ..rect } };
             if !found.is_empty() {
                 self.complete.closing = false;
                 let picked = ui.menu(&mut self.complete, anchor, !below, rect.w, &found);
@@ -7206,6 +7287,8 @@ impl Shell {
                 self.toggle_zoom();
             } else if let Some(a) = running.filter(|_| ui.key(NamedKey::Escape)) {
                 action = Some(Action::Stop(a.id.clone()));
+            } else if field.is_some() && self.compose && ui.key(NamedKey::Escape) {
+                self.compose = false;
             } else if dock < 1.0 && ui.key(NamedKey::Escape) {
                 (p.closing, self.open) = (true, false);
             } else if blocked.is_none() && !ui.input.mods.shift_key() && p.images.iter().any(|f| crate::remote::seen(&folder, f).is_none()) && ui.key(NamedKey::Enter) {
@@ -7292,9 +7375,13 @@ impl Shell {
         }
         let text = ui.inputs[p.input].text();
         let mic = if blocked.is_none() { ui.px(30.0) } else { 0.0 };
-        let inner = Rect::new(x, input_y + pad, inner_w - mic, PROMPT_LINES as f32 * line);
+        let inner = Rect::new(x, input_y + pad - dip, inner_w - mic, PROMPT_LINES as f32 * line);
         let dictate_key = self.config.key("dictate").to_string();
         if blocked.is_none() {
+            let dimmed = (ui.alpha, ui.input.cursor);
+            if field.is_some() {
+                (ui.alpha, ui.input.cursor) = (seen, held);
+            }
             let b = Rect::new(x + inner_w - mic + ui.px(6.0), inner.y + ((line - ui.px(24.0)) * 0.5).round(), mic - ui.px(6.0), ui.px(24.0));
             if ui.button(b) {
                 self.dictate(p.input, hint(agent, &text));
@@ -7317,13 +7404,14 @@ impl Shell {
             let node = ui.access.len();
             ui.describe("dictate", Role::Button, tip, b);
             ui.access[node].value = on.then(|| self.talk.as_ref().map_or("listening", Talk::state).into());
+            (ui.alpha, ui.input.cursor) = dimmed;
         }
         let listening = self.dictation.as_ref().is_some_and(|d| d.0 == p.input);
         let queued = agent.and_then(|a| self.queued.get(&a.id)).map(|q| format!("Queued until idle: {}. Backspace edits it", inspect::short(&crate::agents::relay::queued(q, crate::agents::relay::shown, " ").replace('\n', " "), 48)));
         let dropping = focused && blocked.is_none() && self.drop.is_some();
         if dropping {
             let edge = ui.px(4.0);
-            ui.dashed(Rect::new(rect.x + edge, input_y + edge, rect.w - edge * 2.0, lines as f32 * line + pad * 2.0 - edge * 2.0));
+            ui.dashed(Rect::new(rect.x + edge, input_y + edge, rect.w - edge * 2.0, lines as f32 * line + pad * 2.0 - dip * 2.0 - edge * 2.0));
         }
         let commenting = p.comment_on.as_ref().map(|(path, line, _)| {
             let name = Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned());
@@ -7393,10 +7481,13 @@ impl Shell {
                 } else {
                     ui.input.keys.push(Key::Text(crate::voice::spaced(ui.inputs[p.input].around_caret(), &said)));
                 }
-                ui.input_field(p.input, inner, size)
+                ui.field(p.input, inner, size, !hidden)
             }
             (None, _) => ui.input_text(p.input, inner),
             (Some(_), false) => {}
+        }
+        if hidden {
+            ui.input.cursor = held;
         }
         ui.alpha = 1.0;
         action
@@ -12042,6 +12133,31 @@ mod tests {
             ui.end();
         }
         assert_eq!(shots(&ui)[0].0, "image:0", "and the wheel scrolls it back");
+    }
+
+    #[test]
+    fn console_keeps_the_message_box_in_the_bar_and_opens_it_on_a_click_or_a_key() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        let at = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect);
+        let run = |ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>| (0..40).for_each(|i| drop(frame_with(ui, shell, if i == 0 { keys.clone() } else { Vec::new() }, &store, true)));
+        run(&mut ui, &mut shell, Vec::new());
+        let (bar, mic, icon) = (shell.field.unwrap().0, at(&ui, "dictate").unwrap(), at(&ui, "compose").unwrap());
+        assert!(!shell.compose && at(&ui, "bar:0").is_some() && bar.h == 40.0, "closed, it is an icon in the bar");
+        assert!(mic.x > icon.x + icon.w - 1.0 && mic.x + mic.w < bar.x + bar.w && mic.y > bar.y && mic.y + mic.h < bar.y + bar.h, "with the microphone as the button after it: {mic:?} {icon:?} {bar:?}");
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(icon.x + icon.w * 0.5, icon.y + icon.h * 0.5)), true);
+        run(&mut ui, &mut shell, Vec::new());
+        let (wide, mic) = (shell.field.unwrap().0, at(&ui, "dictate").unwrap());
+        assert!(shell.compose && at(&ui, "bar:0").is_none() && at(&ui, "compose").is_none() && wide.w > bar.w + 100.0, "a click opens it over the whole bar");
+        assert!(mic.x + mic.w < wide.x + wide.w && mic.x > wide.x + wide.w - 60.0, "and the microphone rides its right end");
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(700.0, 300.0)), true);
+        run(&mut ui, &mut shell, Vec::new());
+        assert!(!shell.compose && at(&ui, "bar:0").is_some(), "a click elsewhere closes it");
+        run(&mut ui, &mut shell, vec![Key::Text("h".into())]);
+        assert!(shell.compose && ui.inputs[shell.panels.last().unwrap().input].text() == "h", "and typing opens it again with the key kept");
     }
 
     #[test]
