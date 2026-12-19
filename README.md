@@ -19,11 +19,7 @@
   <a href="#license">License</a>
 </p>
 
-> Nova is a native app for working with Claude Code, built to replace
-> the desktop app and the terminal with something easier to navigate and more
-> quality-of-life features. Every agent is a strand of light leaving an orange
-> nucleus: launch agents, watch them work, answer permission requests and
-> resume sessions, all from one window.
+> Nova is a native app for managing AI coding agents from Claude, Codex, Gemini, and other providers in one window, with both a visual Orbit scene and a classic Console layout. Orchestrate multi-agent projects with a coordinator and live shared memory, cut token spend with Eco and Feather modes, and handle diffs, live previews, and PRs without touching a terminal.
 
 <p align="center">
   <img src="assets/demo.webp" alt="Nova demo at 60 frames a second: orbiting the strands, allowing a permission request, a chat's tool calls, files and diff, then the command palette opening Usage history" width="720">
