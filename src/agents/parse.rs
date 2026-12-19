@@ -605,6 +605,11 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                     None if result["file"].is_null() => b["content"].as_str().map(String::from).unwrap_or_else(|| b["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n")),
                     None => String::new(),
                 };
+                for c in b["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "image" && !to.is_empty()) {
+                    if let Some(path) = c["source"]["data"].as_str().and_then(|d| super::attach::keep(d, c["source"]["media_type"].as_str().unwrap_or_default())) {
+                        emit(own, AgentEvent::Shot { call: to.into(), path });
+                    }
+                }
                 if let Some(url) = crate::preview::dev_url(&said).filter(|_| b["type"] == "tool_result") {
                     emit(own, AgentEvent::Served(url));
                 }
@@ -989,5 +994,18 @@ mod tests {
         let said = |content: Value| parse(&json!({"type": "user", "message": {"content": content}}), "s").into_iter().find_map(|(_, e)| if let AgentEvent::Text(m) = e { Some(m.text) } else { None });
         assert_eq!(said(json!([{"type": "text", "text": "see C:\\a.png"}, {"type": "image", "source": {}}])).as_deref(), Some("see C:\\a.png"));
         assert_eq!(said(json!([{"type": "text", "text": "[Request interrupted by user]"}])), None, "text blocks alone stay hidden as before");
+    }
+
+    #[test]
+    fn a_picture_a_tool_sends_back_is_kept_as_a_file_under_its_call() {
+        let mut store = session();
+        store.apply_line("s", &json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Looking"}, {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "a.png"}}]}}));
+        let after = store.get("s").unwrap().messages.len();
+        let line = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}}, {"type": "image", "source": {"type": "base64", "media_type": "text/html", "data": "PGI+"}}]}]}});
+        store.apply_line("s", &line);
+        store.apply_line("s", &line);
+        let a = store.get("s").unwrap();
+        assert_eq!(a.shots.len(), 1, "read twice it is kept once, and only pictures are kept");
+        assert_eq!((a.shots[0].0, std::fs::read(&a.shots[0].1).ok().as_deref()), (after, Some(&b"\x89PNG\r\n\x1a\n"[..])));
     }
 }

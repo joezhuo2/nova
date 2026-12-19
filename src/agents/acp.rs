@@ -202,7 +202,7 @@ pub fn signed_in(p: &Provider, home: &Path) -> bool {
     }
 }
 
-fn unbase64(text: &str) -> Vec<u8> {
+pub(super) fn unbase64(text: &str) -> Vec<u8> {
     let digit = |c: u8| match c {
         b'A'..=b'Z' => Some(c - b'A'),
         b'a'..=b'z' => Some(c - b'a' + 26),

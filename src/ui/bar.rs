@@ -2971,7 +2971,7 @@ impl Shell {
 
     pub fn build(&mut self, ui: &mut Ui, mut v: View) -> Option<Action> {
         let mut action = None;
-        let asked = self.config.first_run.then(|| (std::mem::take(&mut ui.input.keys), ui.input.cursor.take(), std::mem::take(&mut ui.input.pressed)));
+        let asked = (self.config.first_run || ui.viewer.is_some()).then(|| (std::mem::take(&mut ui.input.keys), ui.input.cursor.take(), std::mem::take(&mut ui.input.pressed)));
         if let Some((id, allow, t)) = self.pressed.take() {
             let t = t + ui.dt / PRESS_SECONDS;
             if t >= 1.0 {
@@ -3467,7 +3467,11 @@ impl Shell {
         action = self.leave_card(ui, &v).or(action);
         if let Some((keys, cursor, pressed)) = asked {
             (ui.input.keys, ui.input.cursor, ui.input.pressed) = (keys, cursor, pressed);
-            self.welcome(ui);
+            if self.config.first_run {
+                self.welcome(ui);
+            } else {
+                ui.viewer();
+            }
         }
         ui.hints();
         if self.config.cursor_trail && !self.console() {
@@ -12625,5 +12629,29 @@ mod tests {
             least = top;
         }
         assert!(least >= 0.999);
+    }
+
+    #[test]
+    fn an_enlarged_picture_takes_the_keys_and_esc_or_a_click_beside_it_closes_it() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        frame(&mut ui, &mut shell, Vec::new());
+        let open = |ui: &mut Ui| ui.viewer = Some(crate::ui::media::Viewer::new(vec!["a.png".into(), "b.png".into()], 0));
+        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        open(&mut ui);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowRight), Key::Text("/".into())]);
+        assert!(ui.viewer.as_ref().is_some_and(|v| v.at == 1) && has(&ui, "viewer") && has(&ui, "viewer-next") && has(&ui, "viewer-open"));
+        assert!(!shell.prompt_open(), "what is typed does not reach the window behind");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(ui.viewer.is_none() && !has(&ui, "viewer"), "Esc closes it");
+        open(&mut ui);
+        frame(&mut ui, &mut shell, Vec::new());
+        ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(20.0, 20.0)), true);
+        shell.build(&mut ui, View { store: &Store::default(), now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+        ui.end();
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(ui.viewer.is_none(), "and so does a click beside the picture");
     }
 }

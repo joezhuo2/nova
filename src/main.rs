@@ -3700,6 +3700,7 @@ fn main() {
         return agents::debug::run(std::env::args().skip(2));
     }
     std::thread::spawn(|| _ = (term::shells(), ui::editor::editors()));
+    std::thread::spawn(|| agents::attach::sweep(30));
     let el = EventLoop::with_user_event().build().expect("event loop");
     let mut app = App { args: Args::parse(), proxy: el.create_proxy(), state: None };
     el.run_app(&mut app).expect("event loop failed");

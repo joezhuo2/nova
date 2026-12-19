@@ -249,6 +249,7 @@ pub enum AgentEvent {
     Served(String),
     Made(crate::artifacts::Made),
     Linked { call: String, url: String, title: String },
+    Shot { call: String, path: PathBuf },
     Scripted(bool),
     Ruled { tool_use: String, rule: String },
     Doing(String),
@@ -300,6 +301,8 @@ pub struct Agent {
     pub mail: VecDeque<Mail>,
     pub served: Option<String>,
     pub made: Vec<crate::artifacts::Made>,
+    /// Pictures tools sent back, each with the count of messages said before its call.
+    pub shots: Vec<(usize, PathBuf)>,
     pub scripted: bool,
     ruled: Vec<(String, String)>,
     pub lean: bool,
@@ -358,6 +361,7 @@ impl Agent {
             mail: VecDeque::new(),
             served: None,
             made: Vec::new(),
+            shots: Vec::new(),
             scripted: false,
             ruled: Vec::new(),
             lean: false,
@@ -371,7 +375,7 @@ impl Agent {
         let kept = std::mem::take(&mut self.messages).into_iter().enumerate().filter(|(i, m)| *i == last || (*i >= asked && !m.thinking));
         self.messages = kept.map(|(_, m)| m).collect::<Vec<_>>().into_boxed_slice().into_vec().into();
         self.steps = self.steps.pop_back().into_iter().collect::<Vec<_>>().into();
-        (self.past, self.diffs, self.lean) = (Vec::new(), VecDeque::new(), true);
+        (self.past, self.diffs, self.shots, self.lean) = (Vec::new(), VecDeque::new(), Vec::new(), true);
     }
 
     fn heavy(&self) -> bool {
@@ -530,6 +534,15 @@ impl Agent {
                 m.path = url;
                 self.made.push(m);
             }
+            AgentEvent::Shot { call, path } => {
+                let after = self.steps.iter().rev().find(|s| s.id == call).map_or(self.past.len() + self.messages.len(), |s| s.after);
+                if !self.shots.contains(&(after, path.clone())) {
+                    if self.shots.len() == STEPS {
+                        self.shots.remove(0);
+                    }
+                    self.shots.push((after, path));
+                }
+            }
             AgentEvent::Scripted(on) => self.scripted = on,
             AgentEvent::Ruled { tool_use, rule } if !tool_use.is_empty() => match self.steps.iter_mut().rev().find(|s| s.id == tool_use) {
                 Some(s) => s.rule = rule,
@@ -676,6 +689,7 @@ impl Store {
         (a.id, a.source, a.status, a.since, a.ended, a.pending_permission) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None);
         a.messages.truncate(keep);
         (a.steps, a.diffs, a.files, a.todos, a.tasks, a.steps_total) = Default::default();
+        a.shots.clear();
         self.agents.push(a);
     }
 

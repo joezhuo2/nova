@@ -42,6 +42,20 @@ struct Entry {
     family: u64,
 }
 
+/// The pictures the pop-up viewer steps through, and the one it shows.
+#[derive(Default)]
+pub struct Viewer {
+    pub items: Vec<String>,
+    pub at: usize,
+    closing: bool,
+}
+
+impl Viewer {
+    pub fn new(items: Vec<String>, at: usize) -> Self {
+        Viewer { items, at, closing: false }
+    }
+}
+
 /// A sent message's words without its image paths, and those images.
 pub type Attached = (String, Vec<std::path::PathBuf>);
 
@@ -226,8 +240,86 @@ impl Ui {
         self.media.attached.entry(hasher.finish()).or_insert_with(find).clone()
     }
 
-    /// An image file filling `rect` with its middle, or an icon in its place; a click opens the file.
-    pub fn tile(&mut self, path: &std::path::Path, rect: Rect, clip: Rect) {
+    /// The picture the viewer holds, as large as the window allows over a dimmed window. Esc or a click beside it
+    /// closes it, the arrow keys and the side buttons step through its pictures, Open hands it to the system.
+    pub fn viewer(&mut self) {
+        use super::Font;
+        use winit::keyboard::NamedKey;
+        let Some(mut v) = self.viewer.take().filter(|v| !v.items.is_empty()) else { return };
+        let n = v.items.len();
+        v.closing |= self.key(NamedKey::Escape);
+        let step = self.key(NamedKey::ArrowRight) as usize + if self.key(NamedKey::ArrowLeft) { n - 1 } else { 0 };
+        self.input.keys.clear();
+        let t = super::anim::bezier(super::anim::EASE, self.transition("viewer", !v.closing, FADE));
+        if v.closing && t <= 0.0 {
+            return;
+        }
+        let all = Rect::new(0.0, 0.0, self.size.x, self.size.y);
+        let alpha = std::mem::replace(&mut self.alpha, t);
+        self.fill(all, 0.0, [0.0, 0.0, 0.0, 0.72]);
+        self.hits.push(all);
+        let (size, edge, row, side) = (self.px(13.0), self.px(64.0), self.px(28.0), self.px(36.0));
+        let room = Rect::new(edge, edge, (self.size.x - edge * 2.0).max(1.0), (self.size.y - edge * 2.0 - row).max(1.0));
+        let target = v.items[v.at.min(n - 1)].clone();
+        let name = target.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
+        let src = if web(&target) { target.clone() } else { target.replace('%', "%25") };
+        let mut frame = Rect::new(room.x + (room.w - self.px(240.0)) * 0.5, room.y + (room.h - self.px(120.0)) * 0.5, self.px(240.0), self.px(120.0));
+        match self.picture(&src).1 {
+            Look::Ready(tex) => {
+                let (w, h) = (tex.meta[0].max(1.0) * self.scale, tex.meta[1].max(1.0) * self.scale);
+                let fit = (room.w / w).min(room.h / h).min(1.0);
+                let grow = 0.96 + 0.04 * t;
+                let (w, h) = ((w * fit * grow).round(), (h * fit * grow).round());
+                frame = Rect::new((room.x + (room.w - w) * 0.5).round(), (room.y + (room.h - h) * 0.5).round(), w, h);
+                self.occlude(frame);
+                self.texture(&tex, frame, all, [1.0; 4], self.px(8.0));
+            }
+            look => {
+                self.occlude(frame);
+                self.fill(frame, self.px(8.0), super::KEY);
+                let said = if look == Look::Pending { "Loading the picture…" } else { "This picture could not be read" };
+                let w = self.measure(said, size, Font::Text);
+                self.text_in(said, Rect { x: frame.x + (frame.w - w) * 0.5, ..frame }, size, super::DIM, Font::Text, None);
+            }
+        }
+        self.describe("viewer", accesskit::Role::Image, format!("{name}, picture {} of {n}. Esc closes", v.at + 1), frame);
+        let label = if n > 1 { format!("{name}   {} of {n}", v.at + 1) } else { name };
+        let (lw, ow) = (self.measure(&label, size, Font::Text), self.measure("Open", size, Font::Label) + self.px(20.0));
+        let line = Rect::new(((self.size.x - lw - ow - self.px(12.0)) * 0.5).round(), frame.y + frame.h + self.px(10.0), lw + ow + self.px(12.0), row);
+        self.occlude(line);
+        self.text_in(&label, line, size, super::TEXT, Font::Text, None);
+        let open = Rect { x: line.x + lw + self.px(12.0), w: ow, ..line };
+        self.fill(open, self.px(7.0), if self.hovered(open) { super::HOVER } else { super::KEY });
+        self.text_in("Open", Rect { x: open.x + self.px(10.0), ..open }, size, super::TEXT, Font::Label, None);
+        self.hint(open, "Open it in its own app");
+        self.describe("viewer-open", accesskit::Role::Button, "Open the picture in its own app", open);
+        let mut used = self.hovered(frame) || self.hovered(open);
+        if self.clicked(open) {
+            (self.link, v.closing) = (Some(target), true);
+        }
+        let mut step = step;
+        for (key, icon, tip, x, by) in [("viewer-back", "\u{E76B}", "Picture before (Left)", self.px(14.0), n - 1), ("viewer-next", "\u{E76C}", "Next picture (Right)", self.size.x - side - self.px(14.0), 1)].into_iter().filter(|_| n > 1) {
+            let b = Rect::new(x, ((self.size.y - side) * 0.5).round(), side, side);
+            self.fill(b, side * 0.5, if self.hovered(b) { super::HOVER } else { super::KEY });
+            let w = self.measure(icon, size, Font::Icon);
+            self.text_in(icon, Rect { x: (b.x + (b.w - w) * 0.5).round(), ..b }, size, super::TEXT, Font::Icon, None);
+            self.hint(b, tip);
+            self.describe(key, accesskit::Role::Button, tip, b);
+            used |= self.hovered(b);
+            if self.clicked(b) {
+                step += by;
+            }
+        }
+        v.at = (v.at + step) % n;
+        v.closing |= self.input.pressed && !used;
+        self.input.pressed = false;
+        self.alpha = alpha;
+        self.viewer = Some(v);
+    }
+
+    /// Picture `k` of `all` filling `rect` with its middle, or an icon in its place; a click enlarges it in the viewer.
+    pub fn tile(&mut self, all: &[std::path::PathBuf], k: usize, rect: Rect, clip: Rect) {
+        let path = &all[k];
         let shown = rect.intersect(&clip);
         if shown.h < 1.0 || shown.w < 1.0 {
             return;
@@ -247,10 +339,10 @@ impl Ui {
                 self.text_in(super::bar::IMAGE, Rect { x: rect.x + (rect.w - w) * 0.5, ..rect }, size, super::DIM, super::Font::Icon, Some(shown));
             }
         }
-        self.hint(shown, &format!("{name}, click to open"));
-        self.describe(format!("attached:{}", path.display()), accesskit::Role::Image, format!("Attached image {name}"), shown);
+        self.hint(shown, &format!("{name}, click to enlarge"));
+        self.describe(format!("attached:{}", path.display()), accesskit::Role::Image, format!("Image {name}, click to enlarge"), shown);
         if self.clicked(shown) {
-            self.link = Some(path.to_string_lossy().into_owned());
+            self.viewer = Some(Viewer::new(all.iter().map(|p| p.to_string_lossy().into_owned()).collect(), k));
         }
     }
 

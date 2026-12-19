@@ -870,7 +870,7 @@ impl Ui {
                         self.hint(shown, name);
                         self.describe(format!("image:{target}"), accesskit::Role::Image, name, shown);
                         if self.clicked(shown) {
-                            self.link = Some(target);
+                            self.viewer = Some(media::Viewer::new(vec![target], 0));
                         }
                     }
                     (_, look) => {

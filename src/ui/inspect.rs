@@ -1212,7 +1212,10 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
     let mut run_folds = HashMap::new();
     let run_h: Vec<f32> = runs.iter().enumerate().map(|(i, r)| if r.is_empty() { 0.0 } else { tool_run(ui, r, run_id(i), open, &mut run_folds, run_at(view.x, 0.0), None, now) + gap }).collect();
     let before = run_h.first().copied().unwrap_or(0.0);
-    let extra = |i: usize| run_h.get(i + 1).copied().unwrap_or(0.0) + if tab == 0 { attach.iter().filter(|&&j| j == i).count() as f32 * (card_h + gap) } else { 0.0 };
+    let (tile, tile_gap) = (ui.px(96.0), ui.px(8.0));
+    let seen: Vec<Vec<std::path::PathBuf>> = if tab == 0 && !a.shots.is_empty() { (0..a.messages.len()).map(|i| a.shots.iter().filter(|s| s.0 == a.past.len() + i + 1).map(|s| s.1.clone()).collect()).collect() } else { Vec::new() };
+    let shot_h = |i: usize| if seen.get(i).is_some_and(|s| !s.is_empty()) { tile + gap } else { 0.0 };
+    let extra = |i: usize| run_h.get(i + 1).copied().unwrap_or(0.0) + shot_h(i) + if tab == 0 { attach.iter().filter(|&&j| j == i).count() as f32 * (card_h + gap) } else { 0.0 };
     let made = if tab == 2 { cards.len() as f32 * (card_h + gap) } else { 0.0 };
     if rows.is_empty() && made + before == 0.0 {
         scroll.content = (size * LINE).round();
@@ -1231,7 +1234,6 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
     let rewindable = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.user && m.id.is_some());
     let (wrap, chip_w) = (view.w - indent - if tab == 0 { ui.px(34.0) } else { 0.0 }, ui.px(32.0));
     let wrap_at = |i: usize| wrap - if rewindable(i) { chip_w * 2.0 } else { 0.0 };
-    let (tile, tile_gap) = (ui.px(96.0), ui.px(8.0));
     let across = |i: usize| (((wrap_at(i) + tile_gap) / (tile + tile_gap)) as usize).max(1);
     let words = |ui: &mut Ui, i: usize, text: &str| if text.is_empty() && sent.get(i).is_some_and(|s| s.is_some()) { 0.0 } else { ui.wrapped_height(text, size, wrap_at(i)) + tile_gap };
     let tiles = |ui: &mut Ui, i: usize, text: &str| sent.get(i).and_then(|s| s.as_ref()).map(|s| words(ui, i, text) + s.1.len().div_ceil(across(i)) as f32 * (tile + tile_gap) - tile_gap);
@@ -1352,9 +1354,9 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
                 let line = ui.selectable(text, Vec2::new(x + indent, y), size, tone, Font::Text, wrap, Some(view)).y;
                 if let Some(s) = sent.get(i).and_then(|s| s.as_ref()) {
                     let (top, n) = (y + words(ui, i, text), across(i));
-                    for (k, path) in s.1.iter().enumerate() {
+                    for k in 0..s.1.len() {
                         let spot = Vec2::new((k % n) as f32, (k / n) as f32) * (tile + tile_gap);
-                        ui.tile(path, Rect::new(x + indent + spot.x, top + spot.y, tile, tile), view);
+                        ui.tile(&s.1, k, Rect::new(x + indent + spot.x, top + spot.y, tile, tile), view);
                     }
                 }
                 if let Some(d) = detail(i) {
@@ -1424,6 +1426,27 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
                 ui.find_now = None;
                 tool_run(ui, run, run_id(i + 1), open, &mut run_folds, run_at(x, top), Some(view), now);
                 top += run_h[i + 1];
+            }
+            if let Some(pics) = seen.get(i).filter(|s| !s.is_empty()) {
+                let fit = (((view.w + tile_gap) / (tile + tile_gap)) as usize).clamp(1, 4);
+                let whole = if pics.len() > fit { fit - 1 } else { pics.len() };
+                for k in 0..whole {
+                    ui.tile(pics, k, Rect::new(x + k as f32 * (tile + tile_gap), top, tile, tile), view);
+                }
+                if pics.len() > whole {
+                    let more = Rect::new(x + whole as f32 * (tile + tile_gap), top, tile, tile);
+                    let shown = more.intersect(&view);
+                    let said = format!("+{} more", pics.len() - whole);
+                    ui.fill(shown, ui.px(8.0), if ui.hovered(shown) { HOVER } else { KEY });
+                    let w = ui.measure(&said, size, Font::Text);
+                    ui.text_in(&said, Rect { x: more.x + (more.w - w) * 0.5, ..more }, size, TEXT, Font::Text, Some(shown));
+                    ui.hint(shown, "Click to see the rest");
+                    ui.describe(format!("shots-more:{i}"), accesskit::Role::Button, format!("{} more pictures, click to see them", pics.len() - whole), shown);
+                    if ui.clicked(shown) {
+                        ui.viewer = Some(super::media::Viewer::new(pics.iter().map(|p| p.to_string_lossy().into_owned()).collect(), whole));
+                    }
+                }
+                top += tile + gap;
             }
             for (k, c) in cards.iter().enumerate().filter(|(k, _)| attach[*k] == i) {
                 super::artifacts::card(ui, c, Rect::new(x, top, card_w, card_h), view, &format!("made:{k}"));
@@ -1728,7 +1751,7 @@ mod tests {
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(spot.x + 5.0, spot.y + 5.0)), true);
         history(&mut ui, a, 0, false, NOW, &mut scroll, &mut HashSet::new(), &mut None, view, 0.0, None);
-        assert_eq!(ui.link.as_deref(), shot.to_str());
+        assert!(ui.link.is_none() && ui.viewer.as_ref().is_some_and(|v| v.items.len() == 1 && Some(v.items[0].as_str()) == shot.to_str()), "a click enlarges it in Nova and opens no other app");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2022,5 +2045,32 @@ mod tests {
         };
         assert_eq!(hint(&store, Vec2::new(40.0, 18.0)).as_deref(), Some("3m ago"));
         assert_eq!(hint(&store, Vec2::new(40.0, 150.0)), None, "only over the message");
+    }
+
+    #[test]
+    fn pictures_a_tool_sent_back_show_under_the_message_as_three_and_a_count_of_the_rest() {
+        let pics: Vec<std::path::PathBuf> = (0..5).map(|k| std::env::temp_dir().join(format!("nova-shot-{k}.png"))).collect();
+        let said = ["go", "Looking"].into_iter().enumerate().map(|(i, t)| AgentEvent::Text(Message { user: i == 0, text: t.into(), ..Default::default() }));
+        let shot = |n: usize| pics[..n].iter().map(|p| AgentEvent::Shot { call: "t".into(), path: p.clone() });
+        let view = Rect::new(0.0, 0.0, 600.0, 600.0);
+        let draw = |n: usize, press: Option<Vec2>| {
+            let store = agent(said.clone().chain(shot(n)).collect());
+            let (mut ui, mut scroll) = (ui_at(press.unwrap_or(Vec2::ZERO), press.is_some()), Scroll::default());
+            history(&mut ui, store.get("a").unwrap(), 0, false, NOW, &mut scroll, &mut HashSet::new(), &mut None, view, 0.0, None);
+            (ui, scroll.content)
+        };
+        let keys = |ui: &Ui, with: &str| ui.access.iter().filter(|n| n.key.starts_with(with)).map(|n| n.rect).collect::<Vec<_>>();
+        let (none, plain) = draw(0, None);
+        assert!(keys(&none, "attached:").is_empty());
+        let (four, tall) = draw(4, None);
+        assert_eq!((keys(&four, "attached:").len(), keys(&four, "shots-more:").len(), tall), (4, 0, plain + 96.0 + 10.0), "up to four show whole, in one row under the message");
+        let (five, _) = draw(5, None);
+        let (tiles, more) = (keys(&five, "attached:"), keys(&five, "shots-more:"));
+        assert_eq!((tiles.len(), more.len()), (3, 1));
+        assert!(five.access.iter().any(|n| n.label.starts_with("2 more pictures")) && more[0].x > tiles[2].x && more[0].y == tiles[2].y);
+        let (ui, _) = draw(5, Some(Vec2::new(more[0].x + 5.0, more[0].y + 5.0)));
+        assert!(ui.viewer.as_ref().is_some_and(|v| v.items.len() == 5 && v.at == 3), "the count opens the first hidden one");
+        let (ui, _) = draw(5, Some(Vec2::new(tiles[1].x + 5.0, tiles[1].y + 5.0)));
+        assert!(ui.viewer.as_ref().is_some_and(|v| v.at == 1) && ui.link.is_none(), "a click enlarges the picture in Nova");
     }
 }

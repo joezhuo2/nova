@@ -381,7 +381,7 @@ rows stay, and so does the thinking orb.
 - Agent messages are drawn from their Markdown: headings, bold, italic, lists,
   tables and inline code. A code block gets its own card with a copy button
   and coloured syntax. Click a link to open it in the browser.
-- Replies also show Markdown images inline (click one to open it), Mermaid
+- Replies also show Markdown images inline (click one to enlarge it), Mermaid
   flowcharts and sequence diagrams as pictures with a button for the source,
   and LaTeX maths typeset inline and as display equations, with no browser
   engine.
@@ -412,7 +412,14 @@ rows stay, and so does the thinking orb.
 - A collapsed chat shows one line for the current step. Settings > Visual
   picks what it shows: the task in progress, the latest tool, file, words or
   error, or nothing.
-- Images you sent show as pictures in Messages; click one to open it.
+- Images you sent show as pictures in Messages.
+- Pictures a tool sent back to the agent, such as a screenshot or an image
+  file it read, show in a row under the message that asked for them: up to
+  four, or three and a **+N more** tile. Claude chats only.
+- A click on any picture in a chat enlarges it inside Nova, over a dimmed
+  window. `Esc` or a click beside it closes it, `Left` and `Right` or the
+  side buttons step through the other pictures of that message, and **Open**
+  hands it to its own app.
 - Drop files on the window, or paste copied files or a screenshot with
   `Ctrl+V`, to put their paths in the message box. While you hold files over
   the window, a dashed box marks the chat they will land in; with no chat

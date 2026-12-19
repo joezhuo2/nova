@@ -97,6 +97,31 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
+fn shots_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").filter(|_| !cfg!(test)).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join("nova").join("shots")
+}
+
+/// A picture a tool sent back as base64, written once to Nova's cache folder so a chat can show it.
+pub fn keep(data: &str, mime: &str) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let ext = ["png", "jpeg", "gif", "webp"].into_iter().find(|e| mime.strip_prefix("image/") == Some(e))?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut hasher);
+    let path = shots_dir().join(format!("{:016x}.{ext}", hasher.finish()));
+    if !path.exists() {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::write(&path, super::acp::unbase64(data)).ok()?;
+    }
+    Some(path)
+}
+
+/// Drops kept pictures older than `days`; a chat that is opened again writes its own back.
+pub fn sweep(days: u64) {
+    let old = |e: &std::fs::DirEntry| e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > days * 86_400);
+    std::fs::read_dir(shots_dir()).into_iter().flatten().flatten().filter(old).for_each(|e| _ = std::fs::remove_file(e.path()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

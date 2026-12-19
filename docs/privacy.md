@@ -35,6 +35,9 @@
   to claude.ai after you allow it. The page is private to you until you share it.
   The switch is off by default.
 - An image a reply names by a web address is downloaded from that address.
+- A picture a tool sends back to an agent (a screenshot, an image file it
+  read) is copied from the session file to `%LOCALAPPDATA%/nova/shots` so the
+  chat can show it. Copies older than 30 days are deleted when Nova starts.
 - A cloud session runs on Anthropic's servers: Claude Code uploads the
   folder's repository to start it, as `claude --cloud` does in a terminal.
 - Diff tab comments and card sizes are saved in `%APPDATA%/nova`.
