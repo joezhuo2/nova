@@ -440,7 +440,19 @@ impl Sessions {
             hits.retain(|h| seen.insert(h.id.clone()));
         }
         let docked = self.dock.is_some() && config.layout == "console";
-        let mut items = if docked { grouped(store, &list, &query, &self.unfolded, &self.collapsed, Some(DOCK_ROWS)) } else if config.group_sessions { grouped(store, &list, &query, &self.unfolded, &self.collapsed, None) } else { rows(store, &list, &query, &self.unfolded, false) };
+        let smooth = |t: f32| super::anim::bezier(super::anim::EASE, t);
+        let (mut folds, mut shut): (Vec<(&Path, f32)>, Vec<PathBuf>) = (Vec::new(), Vec::new());
+        for a in list.iter().filter(|_| docked || config.group_sessions) {
+            if !folds.iter().any(|f| f.0 == a.folder) {
+                let closed = self.collapsed.contains(&a.folder);
+                let t = ui.transition(&format!("fold:{}", a.folder.display()), !closed, super::anim::BASE);
+                if closed && t <= 0.0 {
+                    shut.push(a.folder.clone());
+                }
+                folds.push((&a.folder, smooth(t)));
+            }
+        }
+        let mut items = if docked { grouped(store, &list, &query, &self.unfolded, &shut, Some(DOCK_ROWS)) } else if config.group_sessions { grouped(store, &list, &query, &self.unfolded, &shut, None) } else { rows(store, &list, &query, &self.unfolded, false) };
         if self.found.is_some() {
             let label = match (done, hits.is_empty()) {
                 (false, _) => "Searching transcripts…",
@@ -660,7 +672,36 @@ impl Sessions {
         let (ctrl, shift) = (ui.input.mods.control_key(), ui.input.mods.shift_key());
         let row_alpha = ui.alpha;
         let side = ui.px(28.0);
-        let rows = items.len() as f32 * row;
+        let mut grow = Vec::with_capacity(items.len());
+        let (mut fold, mut nth, mut sub, mut more, mut chat, mut spread, mut under) = (1.0, 0, 0, 1.0, 1.0, 1.0, "");
+        for item in items.iter_mut() {
+            let mut lit = |key: &str, on: bool| smooth(ui.transition(&format!("unfold:{key}"), on, super::anim::BASE));
+            grow.push(match item {
+                Row::Group(f, _, closed) => {
+                    *closed = self.collapsed.iter().any(|c| c == *f);
+                    let key = f.to_str().unwrap_or_default();
+                    (fold, nth) = (folds.iter().find(|x| x.0 == *f).map_or(1.0, |x| x.1), 0);
+                    more = if self.unfolded.iter().any(|u| u == key) { lit(key, true) } else { 1.0 };
+                    1.0
+                }
+                Row::Session(a) => {
+                    (nth, sub, under) = (nth + 1, 0, a.id.as_str());
+                    spread = if self.unfolded.contains(&a.id) { lit(&a.id, true) } else { 1.0 };
+                    chat = fold * if docked && nth > DOCK_ROWS { more } else { 1.0 };
+                    chat
+                }
+                Row::Sub(_) => {
+                    sub += 1;
+                    chat * if docked || sub >= SUBS { spread } else { 1.0 }
+                }
+                Row::More(key, _) => {
+                    lit(key, false);
+                    if *key == under { chat } else { fold }
+                }
+                _ => 1.0,
+            });
+        }
+        let rows = grow.iter().sum::<f32>() * row;
         let mut y = ui.scroll_top(&mut self.scroll, view, if rows > view.h { rows + side + ui.px(6.0) } else { rows });
         let back = BackToTop::new(ui, &self.scroll, view, "sessions-top");
         let on_back = back.hovered(ui);
@@ -668,9 +709,9 @@ impl Sessions {
             ui.text_in(if query.is_empty() { "No sessions yet" } else { "No sessions match" }, Rect { x: view.x + ui.px(8.0), h: row, ..view }, size, DIM, Font::Text, Some(view));
         }
         for (i, entry) in items.iter().enumerate() {
-            ui.alpha = row_alpha;
-            let r = Rect::new(view.x, y, view.w, row);
-            y += row;
+            ui.alpha = row_alpha * grow[i] * grow[i];
+            let r = Rect::new(view.x, y, view.w, (row * grow[i]).round());
+            y += r.h;
             let shown = r.intersect(&view);
             if shown.h < 1.0 {
                 continue;
@@ -1497,6 +1538,8 @@ mod tests {
         let keys = frame(&mut s, &mut config, None, false);
         assert!(config.group_sessions && keys.contains(&"group:C:\\work\\nova".to_string()), "{keys:?}");
         frame(&mut s, &mut config, Some("group:C:\\work\\nova"), true);
+        assert!(frame(&mut s, &mut config, None, false).contains(&"session:s0".to_string()), "the rows shrink away over a moment");
+        frame(&mut s, &mut config, None, false);
         let keys = frame(&mut s, &mut config, None, false);
         assert!(!keys.contains(&"session:s0".to_string()) && keys.contains(&"session:s1".to_string()), "a header click folds its group");
     }
