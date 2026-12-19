@@ -2020,7 +2020,8 @@ impl Shell {
         }
         self.berths.clear();
         (self.aimed, self.ghost) = (None, None);
-        self.shift = if self.sessions.drag.is_some() { 0.5 } else { (self.shift - ui.dt).max(0.0) };
+        let held = self.sessions.drag.clone().or_else(|| self.sessions.dropped.clone());
+        self.shift = if held.is_some() { 0.5 } else { (self.shift - ui.dt).max(0.0) };
         (self.column, self.main, self.sessions.dock, self.span) = (None, None, None, ui.size.x);
         let console = self.console();
         if console != self.was_console {
@@ -2108,8 +2109,12 @@ impl Shell {
             let slot = (self.pane.as_deref() == Some(id.as_str())).then_some(slot);
             self.berths.insert(id, Berth { cell, slot });
         }
-        if let Some((id, c)) = self.sessions.drag.clone().zip(ui.input.cursor).filter(|_| console) {
-            self.aimed = self.berths.iter().find(|(k, b)| b.cell.contains(c) && **k != id).map(|(k, b)| (k.clone(), zone_at(b.cell, c)));
+        if let Some((id, c)) = held.zip(ui.input.cursor).filter(|_| console) {
+            let over = self.berths.iter().find(|(k, b)| b.cell.contains(c) && **k != id).map(|(k, b)| (k.clone(), b.cell, zone_at(b.cell, c)));
+            if let Some((_, cell, z)) = over.as_ref().filter(|_| self.ghost_at.w == 0.0) {
+                self.ghost_at = Rect::new(cell.x + (cell.w - 1.0) * z.x.max(0.0), cell.y + (cell.h - 1.0) * z.y.max(0.0), if z.x == 0.0 { cell.w } else { 1.0 }, if z.y == 0.0 { cell.h } else { 1.0 });
+            }
+            self.aimed = over.map(|(k, _, z)| (k, z));
             if let Some(Ok(grid)) = self.aimed.as_ref().map(|(target, z)| moved(&cols, &id, target, *z)) {
                 let even: Vec<(f32, Vec<f32>)> = grid.iter().map(|c| (1.0, vec![1.0; c.len()])).collect();
                 let same = self.shares.len() == grid.len() && self.shares.iter().zip(&grid).all(|(s, c)| s.1.len() == c.len());
@@ -2198,6 +2203,7 @@ impl Shell {
             None => self.ghost_at = Rect::default(),
         }
         ui.popup(chip, ui.px(8.0), 1.0);
+        ui.occlude(chip);
         ui.text_in(&title, Rect { x: chip.x + ui.px(9.0), ..chip }, ui.px(12.0), TEXT, Font::Text, None);
         if dropped.is_none() {
             return;
@@ -12334,6 +12340,36 @@ mod tests {
         assert!(shell.compose && shell.shown.is_empty(), "typing opens the box, and a slash is plain text here");
         let action = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
         assert!(matches!(action, Some(Action::Send(id, text)) if id == "a" && crate::agents::relay::shown(&text).as_deref() == Some("to helper: /go")));
+    }
+
+    #[test]
+    fn a_dropped_chat_lands_without_moving_the_open_pane_again() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        for id in ["a", "b"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+        }
+        shell.open_aimed(&mut ui, "a".into());
+        let mut step = |shell: &mut Shell, at: Vec2, pressed: bool, down: bool| {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+            (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(at), pressed, down);
+            shell.build(&mut ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+            ui.end();
+            (shell.panels.iter().find(|p| p.aim.as_deref() == Some("a")).unwrap().rect, ui.access.iter().find(|n| n.key == "session:b").map(|n| n.rect))
+        };
+        let idle = Vec2::new(900.0, 20.0);
+        let row = (0..60).map(|_| step(&mut shell, idle, false, false).1).last().flatten().expect("the row of b");
+        let whole = shell.berths["a"].cell;
+        let (from, edge) = (Vec2::new(row.x + 40.0, row.y + row.h * 0.5), Vec2::new(whole.x + whole.w - 20.0, whole.y + whole.h * 0.5));
+        step(&mut shell, from, true, true);
+        let aside = (0..60).map(|_| step(&mut shell, edge, false, true).0).last().unwrap();
+        assert!(shell.ghost.is_some() && aside.w < whole.w * 0.6, "the pane makes room while the chat is held over its edge: {aside:?}");
+        for f in 0..30 {
+            let now = step(&mut shell, edge, false, false).0;
+            assert!((now.x - aside.x).abs() < 1.0 && (now.w - aside.w).abs() < 1.0, "frame {f} after the drop moves the pane: {now:?} from {aside:?}");
+        }
+        assert_eq!(shell.grid, [["a"], ["b"]]);
     }
 
     #[test]
