@@ -579,7 +579,7 @@ pub fn parse_sessions(remote: &Remote, text: &str, now: SystemTime) -> Vec<Agent
         }
         let Some(mut a) = store.agents.into_iter().find(|a| a.id == id) else { continue };
         if a.title.is_empty() {
-            a.title = a.messages.iter().find(|m| m.user).map_or(String::new(), |m| m.text.chars().take(60).collect());
+            a.title = a.messages.iter().find(|m| m.user).map_or(String::new(), |m| crate::agents::named(&m.text));
         }
         let ended = written.map(|w| a.last_said().map_or(w, |said| said.min(w)));
         if ended.is_some_and(|e| now.duration_since(e).unwrap_or_default() >= crate::agents::fade_time()) {

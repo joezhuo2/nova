@@ -12,7 +12,8 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   unknown), and length shows how much of the context window is used. Settings >
   Visual has a colour row for each model in the model list.
 - **Activity**: a bright pulse runs along the strand on each tool call.
-- **Tip label**: a short title and a status: `working`, `waiting`,
+- **Tip label**: a short title, without the paths of the files attached to
+  the first message, and a status: `working`, `waiting`,
   `needs permission`, `done` or `error`. A chat started in a work mode (Fast,
   Persistent, Eco or Feather) since Nova opened shows that mode's icon after
   its title. The tip glows amber when the agent
@@ -423,7 +424,8 @@ rows stay, and so does the thinking orb.
   the top or bottom edge of a collapsed chat opens its history. Click a chat
   to type in it, and press `Esc` to close it. Pinned chats open again the next
   time Nova starts. An unsent draft comes back when
-  the chat reopens, also after Nova restarts.
+  the chat reopens, also after Nova restarts. Text typed for a new session is
+  kept the same way when its box closes.
 - Rest the cursor on the status icon, the pin or the chevron of a chat for a
   tooltip, and on a title or a table cell that is cut off to read all of it.
 - A collapsed chat shows one line for the current step. Settings > Visual

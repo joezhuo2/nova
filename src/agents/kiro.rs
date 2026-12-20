@@ -204,7 +204,7 @@ impl Workers {
             if let Some(m) = info["modelId"].as_str().or(rts["model_info"]["model_id"].as_str()) {
                 w.model = format!("kiro:{m}");
             }
-            let title = info["title"].as_str().map(|t| t.trim_start_matches('\u{feff}').lines().next().unwrap_or_default().chars().take(80).collect::<String>()).filter(|t| !t.is_empty());
+            let title = info["title"].as_str().map(|t| super::named(t.trim_start_matches('\u{feff}').lines().next().unwrap_or_default())).filter(|t| !t.is_empty());
             if !w.started {
                 w.started = true;
                 let folder = info["workspacePaths"][0].as_str().or(info["cwd"].as_str()).map(PathBuf::from).unwrap_or_else(|| parent.folder.clone());
@@ -290,7 +290,7 @@ pub fn saved(home: &Path) -> Vec<(String, String, PathBuf, String, PathBuf)> {
     let dirs = fs::read_dir(home.join("sessions")).into_iter().flatten().flatten().flat_map(|d| fs::read_dir(d.path()).into_iter().flatten().flatten());
     let read = |dir: PathBuf| {
         let info: Value = serde_json::from_str(&fs::read_to_string(dir.join("session.json")).ok()?).ok()?;
-        let title = info["title"].as_str().unwrap_or_default().trim_start_matches('\u{feff}').lines().next().unwrap_or_default().chars().take(80).collect();
+        let title = super::named(info["title"].as_str().unwrap_or_default().trim_start_matches('\u{feff}').lines().next().unwrap_or_default());
         let folder = info["workspacePaths"][0].as_str().or(info["cwd"].as_str())?.into();
         Some((info["id"].as_str()?.to_string(), title, folder, format!("kiro:{}", info["modelId"].as_str().unwrap_or_default()), dir))
     };

@@ -1707,7 +1707,7 @@ impl State {
         self.watch_over(&id, &launch);
         self.store.apply(&id, AgentEvent::Effort(effort));
         self.store.apply(&id, AgentEvent::Chrome(c.chrome));
-        self.store.apply(&id, AgentEvent::Title(prompt.chars().take(60).collect()));
+        self.store.apply(&id, AgentEvent::Title(agents::named(prompt)));
         if !sent.is_empty() {
             self.said(&id, &sent, uuid);
             self.starting(&id);
@@ -2597,7 +2597,7 @@ impl State {
 
     fn add_cloud(&mut self, folder: PathBuf, prompt: &str, url: &str, title: &str) {
         let id = agents::cloud::id(url).unwrap_or(url).to_string();
-        let title = if title.is_empty() { prompt.chars().take(60).collect() } else { title.to_string() };
+        let title = if title.is_empty() { agents::named(prompt) } else { title.to_string() };
         let text = format!("**Running in the cloud:** [{url}]({url})\n\nTeleport it from ⋯ ({}) to carry on in a chat here.", self.shell.config.key("teleport"));
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder, model: String::new(), mode: String::new() });
         self.store.apply(&id, AgentEvent::Title(title));

@@ -37,7 +37,7 @@ fn to_json(c: &Chat) -> Value {
 fn from_json(v: &Value) -> Option<Chat> {
     let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
     let said = v["said"].as_array().into_iter().flatten().filter_map(|m| Some((m[0].as_bool()?, m[1].as_str()?.to_string(), m[2].as_u64().unwrap_or(0)))).collect();
-    let chat = Chat { id: s("id"), sid: s("sid"), title: s("title"), folder: v["folder"].as_str()?.into(), model: s("model"), mode: s("mode"), when: v["when"].as_u64()?, resumable: v["resumable"] == true, history: v["history"].as_str().map(PathBuf::from), said };
+    let chat = Chat { id: s("id"), sid: s("sid"), title: super::named(&s("title")), folder: v["folder"].as_str()?.into(), model: s("model"), mode: s("mode"), when: v["when"].as_u64()?, resumable: v["resumable"] == true, history: v["history"].as_str().map(PathBuf::from), said };
     (!chat.id.is_empty() && !chat.sid.is_empty()).then_some(chat)
 }
 

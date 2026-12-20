@@ -63,7 +63,7 @@ fn said(content: &Value) -> Option<String> {
     };
     let text = text.trim();
     let first = text.lines().next()?.trim();
-    (!first.is_empty() && !first.starts_with('<') && !first.starts_with("# AGENTS.md")).then(|| first.chars().take(80).collect())
+    (!first.is_empty() && !first.starts_with('<') && !first.starts_with("# AGENTS.md")).then(|| super::named(text))
 }
 
 fn claude(root: &Path) -> Vec<Old> {

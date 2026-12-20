@@ -309,6 +309,31 @@ pub struct Agent {
     pub doing: String,
 }
 
+fn path_at(text: &str) -> Option<(&str, &str)> {
+    let (mention, bare) = (text.starts_with('@'), text.strip_prefix('@').unwrap_or(text));
+    let (path, rest) = match bare.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
+        None => bare.split_at(bare.find(char::is_whitespace).unwrap_or(bare.len())),
+    };
+    let drive = matches!(path.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic());
+    let rooted = drive || path.starts_with("\\\\") || path.starts_with("~/") || (path.starts_with('/') && path.matches('/').count() > 2);
+    (rooted || (mention && path.contains(['/', '\\']))).then_some((path, rest))
+}
+
+pub fn named(prompt: &str) -> String {
+    let (mut rest, mut files, mut said) = (prompt.trim_start(), Vec::new(), Vec::new());
+    while !rest.is_empty() {
+        let (word, after) = match path_at(rest) {
+            Some((path, after)) => (path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(path), after),
+            None => rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len())),
+        };
+        let lead = said.is_empty() && path_at(rest).is_some();
+        if lead { &mut files } else { &mut said }.push(word);
+        rest = after.trim_start();
+    }
+    if said.is_empty() { files } else { said }.join(" ").chars().take(60).collect()
+}
+
 fn fill(old: &mut String, new: String) {
     if !new.is_empty() {
         *old = new;
@@ -442,7 +467,7 @@ impl Agent {
             self.past.extend(self.messages.pop_front());
         }
         if m.user && self.asked.is_empty() {
-            self.asked = m.text.chars().take(60).collect();
+            self.asked = named(&m.text);
         }
         self.messages.push_back(m);
     }
@@ -822,6 +847,24 @@ mod tests {
 
     pub const SESSION: &str = "11111111-1111-4111-8111-111111111111";
     pub const CHILD: &str = "toolu_01CGkCSyV9ofxZnU4CGXKa91";
+
+    #[test]
+    fn a_chat_is_named_by_its_prompt_and_not_by_the_files_attached_to_it() {
+        for (prompt, name) in [
+            ("@C:/Users/joe/Documents/notes/nova.md\n\nBuild the scene", "Build the scene"),
+            ("\"C:\\my files\\shot 1.png\" C:\\a\\b.png why is this red", "why is this red"),
+            ("Explain C:\\work\\src\\main.rs, then stop", "Explain main.rs, then stop"),
+            ("look at this \"C:\\my files\\shot 1.png\" ", "look at this shot 1.png"),
+            ("@docs/plan.md do it", "do it"),
+            ("C:\\work\\a.png", "a.png"),
+            ("/home/joe/w/a.rs is slow", "is slow"),
+            ("/review src/main.rs", "/review src/main.rs"),
+            ("@helper check the and/or case", "@helper check the and/or case"),
+        ] {
+            assert_eq!(named(prompt), name, "{prompt}");
+            assert_eq!(named(&named(prompt)), name);
+        }
+    }
 
     #[test]
     fn the_context_share_matches_what_the_cli_reports() {

@@ -110,7 +110,7 @@ fn read_on(path: &Path, e: &mut Entry) {
                     AgentEvent::Title(t) if !t.is_empty() => e.title = t,
                     AgentEvent::Text(m) if !m.thinking && !m.marker => {
                         if m.user && e.first.is_empty() {
-                            e.first = m.text.chars().take(60).collect();
+                            e.first = super::named(&m.text);
                         }
                         e.said.push(m.text);
                     }
