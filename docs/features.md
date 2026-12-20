@@ -274,8 +274,11 @@ rows stay, and so does the thinking orb.
   list with a cloud icon and its link. **Teleport** in its ⋯ menu, or `Alt+T`,
   brings it into a local chat. Nova lists only the cloud sessions it started,
   until it restarts.
-- `Enter` on a working agent steers it at once, `Ctrl+Enter` queues the
-  message until it is idle, and `Ctrl+.` stops the turn. `Esc` never stops an
+- `Enter` on a working agent holds the message in Nova until the turn ends:
+  a row above the message box shows it with **Edit**, which puts it back in
+  the box to change (no rewind), and **Send now**. `Ctrl+Enter` sends it to the
+  agent at once, which reads it at its next step; until then it is dimmed and
+  has no Rewind or Edit and resend. `Ctrl+.` stops the turn. `Esc` never stops an
   agent: it only closes the chat or the message box.
 - Plans and questions appear as cards in the chat: approve a plan or keep
   planning with feedback, and answer questions with options or your own text.

@@ -26,7 +26,7 @@ camera to its strand; a message opens at the words you searched for.
 | Messages, Tool calls, Files, Diff, Terminal, Preview, Context (`Ctrl+2` opens Messages while it holds the tool calls) | `Ctrl+1` to `Ctrl+7` |
 | Next or previous tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
 | Send | `Enter` |
-| Queue a message until the agent is idle | `Ctrl+Enter` |
+| Send to a working agent at once instead of holding it until its turn ends | `Ctrl+Enter` |
 | Search earlier prompts | `Ctrl+R` |
 | Write the message in your editor | `Ctrl+G` |
 | Put the draft aside or bring it back | `Ctrl+Shift+S` |

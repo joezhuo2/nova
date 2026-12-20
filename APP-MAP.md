@@ -144,7 +144,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 |----------------------------------------------------------|
 | [ask or permission card: Allow / Deny / Always]          |
 | [stats row: context %, tokens, duration, CI, +x -y, files]|
-| [chips: pasted text, images]   [strip: queued, mode]     |
+| [held: text  Edit  Send now] [chips: pasted text, images]|
 | > message box ...................................  [mic]  |
 +----------------------------------------------------------+
 ```
@@ -155,6 +155,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Focus mode (Alt+O, Esc or Alt+O again leaves) | The chat fills the window above the bar; the scene fades to black and stops rendering, the session list, tip labels and other cards hide; the card's size and place come back after | `ui/bar.rs`, `main.rs`, `scene/render.rs` | `struct Zoom`, `fn toggle_zoom`, `fn zoom_step`, `fn unzoom`, `fn panel` (`zoom`); `Shell::zoomed` in `fn frame`; `show` in `fn render` |
 | Header row (title, status icon, stop) | Agent name, status, stop button | `ui/bar.rs` | `fn panel` (agent branch), `inspect::icon_button` in `ui/inspect.rs` |
 | Pin and chevron buttons | Top-right of every card | `ui/bar.rs` | `fn header_buttons` |
+| Held message row (above the message box) | A message sent with Enter while the agent works waits in Nova: "Held until this turn ends: …" with Edit (back into the box) and Send now; it is sent when the turn ends | `ui/bar.rs`, `agents/relay.rs` | `fn strip` (`held`), `Shell::queued`; `relay::enqueue`, `relay::dequeue` |
 | Back row (Orbit) and tab row (Console) | An Orbit card shows Messages with no tabs; its other views open from the "..." menu and get a back button with the view's name. Console keeps the tabs, narrowed to fit. Views: Messages, Tool calls (only with "Tool calls in the Messages tab" off), Files, Diff, Terminal, Preview, Context (only for a chat whose task has a subagent, with shared memory on), Team or Workflow | `ui/inspect.rs` | `const TABS`, `fn tabs`, `CONTEXT_TAB`; drawn in `fn panel` |
 | Messages and Tool calls lists | Bubbles, pictures of sent images, tool rows, rewind hover; a prompt the model has not taken yet is dimmed | `ui/inspect.rs`, `ui/media.rs` | `fn history`, `fn tile`; `Message::unread`, `AgentEvent::Read` in `agents/mod.rs` |
 | Activity line (last row of Messages while the chat works) | The thinking orb, what the agent is doing (starting Claude, sending your prompt, running hooks, waiting for the model, thinking with its token count, writing, running a tool) and the seconds since the turn began | `ui/inspect.rs`, `agents/parse.rs`, `main.rs` | `fn history` (`busy`, `tail`), `fn activity`; `AgentEvent::Doing`, `Agent::doing`; `fn said`, `fn starting` |

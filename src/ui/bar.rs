@@ -6660,7 +6660,7 @@ impl Shell {
         let body = if p.card() { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() || failed(a) { ask } else { 0.0 }) };
         let here = p.aim.clone().unwrap_or_default();
         let chips = if p.card() { Vec::new() } else { draft::chips(&ui.inputs[p.input].text(), &p.pastes) };
-        let strip = if p.card() || (chips.is_empty() && p.outside.is_none() && !self.stashes.contains_key(&here)) { 0.0 } else { ui.px(30.0) };
+        let strip = if p.card() || (chips.is_empty() && p.outside.is_none() && !self.stashes.contains_key(&here) && !self.queued.contains_key(&here)) { 0.0 } else { ui.px(30.0) };
         let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(68.0) } + strip;
         let above = head + now + stats + body + thumbs;
         let height = above + if p.card() { ui.px(16.0) } else { lines as f32 * line + pad * 2.0 - dip * 2.0 };
@@ -7425,7 +7425,7 @@ impl Shell {
             ui.edit_input(p.input, &back);
         }
         if strip > 0.0 {
-            self.strip(ui, p, Rect::new(x, input_y - strip + ui.px(3.0), inner_w, ui.px(24.0)), &chips, &here);
+            action = self.strip(ui, p, Rect::new(x, input_y - strip + ui.px(3.0), inner_w, ui.px(24.0)), &chips, &here).or(action);
         }
         let asking = agent.is_some_and(|a| self.rewind_menu.as_ref().is_some_and(|m| m.0 == a.id && m.4.is_some() && !m.3.closing));
         let typing = focused && blocked.is_none() && !asking && !p.finding && !p.file.as_ref().is_some_and(|f| f.focus) && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion")));
@@ -7638,7 +7638,7 @@ impl Shell {
                 } else {
                     let prompt = agent.and_then(|a| crate::agents::relay::to(v.store, a, &prompt)).and_then(Result::ok).map_or(prompt, |r| r.1);
                     match agent {
-                        Some(a) if waits || (ui.input.mods.control_key() && a.busy()) => {
+                        Some(a) if waits || (a.busy() && !ui.input.mods.control_key()) => {
                             ui.set_input(p.input, "");
                             crate::agents::relay::enqueue(self.queued.entry(a.id.clone()).or_default(), &prompt);
                         }
@@ -7696,7 +7696,7 @@ impl Shell {
             (ui.alpha, ui.input.cursor) = dimmed;
         }
         let listening = self.dictation.as_ref().is_some_and(|d| d.0 == p.input);
-        let queued = agent.and_then(|a| self.queued.get(&a.id)).map(|q| format!("Queued until idle: {}. Backspace edits it", inspect::short(&crate::agents::relay::queued(q, crate::agents::relay::shown, " ").replace('\n', " "), 48)));
+        let queued = agent.and_then(|a| self.queued.get(&a.id)).map(|q| format!("Held until this turn ends: {}. Backspace edits it", inspect::short(&crate::agents::relay::queued(q, crate::agents::relay::shown, " ").replace('\n', " "), 48)));
         let dropping = focused && blocked.is_none() && self.drop.is_some();
         if dropping {
             let edge = ui.px(4.0);
@@ -7709,7 +7709,7 @@ impl Shell {
         let editing = p.editing.as_ref().map(|_| "Editing an earlier message, Enter resends it, Esc cancels");
         let suggested = ghost.filter(|_| !dropping).map(|g| format!("{g}   Tab takes it"));
         let shows = format!("Message this agent, {} shows its history", self.config.key("fold"));
-        let steers = format!("Enter steers it now, Ctrl+Enter queues until idle, {} stops", self.config.key("stop"));
+        let steers = format!("Enter holds it until this turn ends, Ctrl+Enter sends it now, {} stops", self.config.key("stop"));
         let passes = sub.map_or(String::new(), |s| format!("Message {}, the main agent passes it on", crate::agents::relay::name(s)));
         let hint = queued.as_deref().or(blocked).or(commenting.as_deref()).or(editing).or(suggested.as_deref()).unwrap_or(match agent {
             _ if dropping => "Drop the files to add them to this message",
@@ -7803,9 +7803,44 @@ impl Shell {
         }
     }
 
-    fn strip(&mut self, ui: &mut Ui, p: &mut Panel, row: Rect, chips: &[(usize, usize, usize)], here: &str) {
+    fn strip(&mut self, ui: &mut Ui, p: &mut Panel, row: Rect, chips: &[(usize, usize, usize)], here: &str) -> Option<Action> {
         let small = ui.px(12.0);
         let mut tx = row.x;
+        let mut action = None;
+        if let Some(q) = self.queued.get(here).cloned() {
+            let said = crate::agents::relay::queued(&q, crate::agents::relay::shown, " ").replace('\n', " ");
+            let buttons = [("Edit", "Edit: put the held message back in the box; Enter holds it again"), ("Send now", "Send now: the agent reads it at its next step")];
+            let room = buttons.iter().map(|b| ui.measure(b.0, small, Font::Label) + ui.px(18.0)).sum::<f32>();
+            let label = ui.fit(&format!("Held until this turn ends: {said}"), small, Font::Text, (row.w * 0.7 - room).max(ui.px(60.0)));
+            let r = Rect { x: tx, w: ui.measure(&label, small, Font::Text) + ui.px(20.0) + room, ..row };
+            ui.fill(r, ui.px(6.0), super::KEY);
+            ui.text_in(&label, Rect { x: r.x + ui.px(10.0), ..r }, small, DIM, Font::Text, None);
+            ui.describe("held", Role::Label, format!("Held until this turn ends: {said}"), r);
+            let mut bx = r.x + ui.px(10.0) + ui.measure(&label, small, Font::Text) + ui.px(6.0);
+            for (word, about) in buttons {
+                let b = Rect { x: bx, w: ui.measure(word, small, Font::Label) + ui.px(16.0), ..row };
+                bx += b.w + ui.px(2.0);
+                let hit = ui.button(b);
+                ui.text_in(word, Rect { x: b.x + ui.px(8.0), ..b }, small, super::YOU, Font::Label, None);
+                ui.hint(b, about);
+                ui.describe(format!("held:{word}"), Role::Button, about, b);
+                if hit && word == "Edit" {
+                    let typed = ui.inputs[p.input].text();
+                    let back = crate::agents::relay::queued(&q, crate::agents::relay::typed, "\n\n");
+                    self.queued.remove(here);
+                    ui.set_input(p.input, &if typed.trim().is_empty() { back } else { format!("{back}\n\n{typed}") });
+                } else if hit {
+                    let (first, rest) = crate::agents::relay::dequeue(&q);
+                    action = Some(Action::Send(here.to_string(), first.to_string()));
+                    if rest.is_empty() {
+                        self.queued.remove(here);
+                    } else {
+                        self.queued.insert(here.to_string(), rest.to_string());
+                    }
+                }
+            }
+            tx += r.w + ui.px(6.0);
+        }
         if p.outside.is_some() {
             let said = "Editing in your editor";
             let r = Rect { x: tx, w: ui.measure(said, small, Font::Text), ..row };
@@ -7867,6 +7902,7 @@ impl Shell {
             ui.hint(r, &format!("{}. {key} brings it back, or it comes back after you send", inspect::short(&d.text.replace('\n', " "), 60)));
             ui.describe("stashed", Role::Label, format!("1 stashed draft, {key} brings it back"), r);
         }
+        action
     }
 
     fn header_buttons(&self, ui: &mut Ui, p: &mut Panel, row: Rect, focused: bool, noun: &str, body: &str) -> Rect {
@@ -9585,7 +9621,7 @@ mod tests {
     }
 
     #[test]
-    fn esc_closes_a_working_chat_without_stopping_it_and_ctrl_enter_queues() {
+    fn esc_closes_a_working_chat_without_stopping_it_and_enter_holds_the_message() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
@@ -9593,10 +9629,19 @@ mod tests {
         store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
         shell.open_aimed(&mut ui, "a".into());
         frame_with(&mut ui, &mut shell, vec![Key::Text("later".into())], &store, true);
-        ui.input.mods = winit::keyboard::ModifiersState::CONTROL;
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true).is_none());
-        ui.input.mods = winit::keyboard::ModifiersState::empty();
         assert_eq!(shell.queued.get("a").map(String::as_str), Some("later"));
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        let edit = ui.access.iter().find(|a| a.key == "held:Edit").map(|a| a.rect).expect("the held message shows above the box");
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(edit.x + edit.w * 0.5, edit.y + edit.h * 0.5)), true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        (ui.input.cursor, ui.input.pressed) = (None, false);
+        assert!(shell.queued.is_empty() && ui.inputs[shell.top().input].text() == "later", "Edit puts the held message back in the box");
+        frame_with(&mut ui, &mut shell, vec![Key::Text(" now".into())], &store, true);
+        ui.input.mods = winit::keyboard::ModifiersState::CONTROL;
+        let sent = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
+        ui.input.mods = winit::keyboard::ModifiersState::empty();
+        assert!(matches!(&sent, Some(Action::Send(id, t)) if id == "a" && t == "later now"), "Ctrl+Enter sends it at once");
         let esc = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
         assert!(esc.is_none() && !shell.prompt_open(), "Esc closes the chat and leaves the agent working: only the stop key stops it");
     }

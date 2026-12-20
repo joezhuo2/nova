@@ -1349,7 +1349,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let busy = if tab == 0 { bezier(EASE, ui.transition(&format!("activity:{}", a.id), working, super::anim::BASE)) } else { 0.0 };
     let tail = ((size * LINE).round() + gap) * busy;
     let unread = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.unread);
-    let rewindable = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.user && m.id.is_some());
+    let rewindable = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.user && m.id.is_some() && !m.unread);
     let (wrap, chip_w) = (view.w - indent - if tab == 0 { ui.px(34.0) } else { 0.0 }, ui.px(32.0));
     let wrap_at = |i: usize| wrap - if rewindable(i) { chip_w * 2.0 } else { 0.0 };
     let across = |i: usize| (((wrap_at(i) + tile_gap) / (tile + tile_gap)) as usize).max(1);
