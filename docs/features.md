@@ -215,6 +215,9 @@ rows stay, and so does the thinking orb.
 
 - Hover a strand for its card: model, effort, folder, status, context, tokens,
   duration, files changed with lines added and removed, and the latest message.
+- Hold `Space` on a hovered or selected strand to peek at its chat. The wheel
+  scrolls it, and letting go closes it. The key can be changed in Settings >
+  Hotkeys.
 - Permission requests appear on the card with Allow and Deny, with the command
   or path on its own line. Always allow also saves the rule Claude suggests,
   so the same kind of request is not asked again.

@@ -3025,7 +3025,7 @@ impl State {
     }
 
     fn wheel(&mut self, steps: f32) {
-        if self.over_ui() {
+        if self.over_ui() || self.shell.peeking().is_some() {
             self.ui.input.scroll += steps;
         } else {
             self.scene.camera.zoom(steps);
@@ -3066,6 +3066,7 @@ impl State {
             }
             "down" => self.button(true),
             "up" => self.button(false),
+            "release" => self.shell.unpeek(),
             "wheel" => self.wheel(arg.parse().unwrap_or(0.0)),
             "wait" => self.hold = arg.parse().unwrap_or(0),
             "await" if !self.store.agents.iter().any(|a| a.status.label() == arg) => self.script.push_front(step.clone()),
@@ -3163,6 +3164,17 @@ impl State {
         if self.shell.wants_keys() || (key == Key::Named(NamedKey::Escape) && self.shell.lists_sessions()) {
             return self.ui.input.keys.push(key);
         }
+        let held = match &key {
+            Key::Text(t) if t == " " => "Space",
+            Key::Shortcut(c) => c,
+            _ => "",
+        };
+        if !held.is_empty() && held == self.shell.config.key("peek") {
+            if let Some((id, at)) = &self.hover {
+                self.shell.peek(id, *at);
+            }
+            return;
+        }
         let cam = &mut self.scene.camera;
         match key {
             Key::Text(t) if t == "/" => self.shell.open_prompt(&mut self.ui, "/"),
@@ -3204,7 +3216,7 @@ impl State {
         if self.polled.is_none_or(|t| t.elapsed() >= POLL) {
             self.poll();
         }
-        for id in self.shell.diffed_threads().into_iter().chain(self.shell.aims()) {
+        for id in self.shell.diffed_threads().into_iter().chain(self.shell.peeking().map(String::from)).chain(self.shell.aims()) {
             self.watchers.iter_mut().for_each(|w| w.whole(&mut self.store, &id, false));
         }
         let polled = Instant::now();
@@ -3605,6 +3617,7 @@ impl ApplicationHandler<UserEvent> for App {
                     s.shell.stale_accounts();
                 } else {
                     s.shell.dictation = None;
+                    s.shell.unpeek();
                 }
             }
             WindowEvent::Occluded(occluded) => s.hidden = occluded,
@@ -3642,6 +3655,7 @@ impl ApplicationHandler<UserEvent> for App {
                     _ => {}
                 }
             }
+            WindowEvent::KeyboardInput { .. } => s.shell.unpeek(),
             WindowEvent::HoveredFile(_) => s.dropping = true,
             WindowEvent::HoveredFileCancelled => {
                 s.dropping = false;

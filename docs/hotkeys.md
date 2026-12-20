@@ -15,6 +15,7 @@ last, then the rows by group. Each row shows its hotkey at the right.
 | Open prompt bar | Click the nucleus, start typing or pasting (`Ctrl+V`), or `/` |
 | Open a strand | Click it, or `Alt+N` to select and Enter |
 | Cycle strands | `Alt+N` and `Alt+Shift+N` |
+| Peek at a strand's chat | Hold `Space` on a hovered or selected strand; scroll to read, let go to close |
 | Reach the bottom bar | `Tab` or `F6`, then arrows or `Tab` |
 | Pin the selected row of the More menu to the bar, or unpin it | `P` |
 | Move through a card's controls | `Tab` and `Shift+Tab` (or `F6` first); `Enter` or `Space` presses, `Esc` leaves |

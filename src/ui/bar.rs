@@ -37,6 +37,8 @@ mod projects;
 mod context_card;
 #[path = "files_card.rs"]
 mod files_card;
+#[path = "peek.rs"]
+mod peek;
 #[path = "context_tab.rs"]
 mod context_tab;
 #[path = "workflows_card.rs"]
@@ -589,6 +591,7 @@ pub struct Shell {
     pub context_use: HashMap<String, Result<crate::agents::slash::ContextUse, String>>,
     context_card: Option<context_card::ContextCard>,
     files_card: Option<files_card::FilesCard>,
+    peeked: Option<peek::Peek>,
     task_asked: f32,
     settings_pill: Rubber,
     /// The Claude Code settings card's page: General, Permissions, Environment or Subagents.
@@ -1767,6 +1770,7 @@ impl Shell {
             context_use: HashMap::new(),
             context_card: None,
             files_card: None,
+            peeked: None,
             task_asked: f32::MIN,
             settings_pill: Rubber::default(),
             claude_page: 0,
@@ -3382,7 +3386,7 @@ impl Shell {
             p.2.closing = true;
         }
         self.sessions_top |= self.sessions.open && !listed;
-        let live = v.hover.filter(|_| !self.open && self.config.hover_tips).and_then(|(id, at)| Some((v.store.get(id)?, at)));
+        let live = v.hover.filter(|_| !self.open && self.config.hover_tips && self.peeking().is_none()).and_then(|(id, at)| Some((v.store.get(id)?, at)));
         match (live, &mut self.tip_card) {
             (Some((a, at)), Some(c)) => (c.0, c.1) = (a.id.clone(), at),
             (Some((a, at)), None) => self.tip_card = Some((a.id.clone(), at, 0.0)),
@@ -3576,6 +3580,7 @@ impl Shell {
             ui.columns(&text, Some(at), ui.px(13.0), Some(r));
             ui.alpha = alpha;
         }
+        self.peek_card(ui, &v);
         let leaving = self.leaving();
         if leaving {
             action = self.palette(ui, &v, target, tasks).or(action);
@@ -5733,7 +5738,7 @@ impl Shell {
         let mut group = "";
         for (i, &(id, name, _)) in HOTKEYS.iter().enumerate() {
             group = subheading(i, 0, 0, [0; 2], [usize::MAX; 4]).unwrap_or(group);
-            if matches!(id, "show" | "palette") || taken.contains(&id) {
+            if matches!(id, "show" | "palette" | "peek") || taken.contains(&id) {
                 continue;
             }
             let key = self.config.key(id).to_string();
@@ -12931,6 +12936,33 @@ mod tests {
         (0..6).for_each(|i| store.apply(&format!("a{i}"), AgentEvent::Status(Status::Waiting)));
         settle(&mut ui, &mut shell, &store);
         assert_eq!(label(&ui, "leave:yes").as_deref(), Some("Update"), "the card follows agents that finish");
+    }
+
+    #[test]
+    fn peek_shows_the_chat_of_a_strand_while_held_and_takes_no_clicks() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Title("Fix the parser".into()));
+        (0..40).for_each(|n| store.apply("a", AgentEvent::Text(Message { text: format!("line {n}"), ..Default::default() })));
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+        let card = |ui: &Ui| ui.access.iter().find(|a| a.key == "peek").map(|a| (a.label.clone(), a.rect));
+        settle(&mut ui, &mut shell);
+        shell.peek("a", Vec2::new(5000.0, 5000.0));
+        settle(&mut ui, &mut shell);
+        let (label, r) = card(&ui).unwrap();
+        assert!(label.starts_with("Peek at Fix the parser") && !ui.access.iter().any(|a| a.key.starts_with("row:")));
+        assert!(r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= ui.size.x && r.y + r.h <= ui.size.y, "{r:?}");
+        shell.peek("b", Vec2::ZERO);
+        assert_eq!(shell.peeking(), Some("a"), "a repeating key keeps the first strand");
+        shell.unpeek();
+        settle(&mut ui, &mut shell);
+        assert!(card(&ui).is_none() && shell.peeking().is_none());
+        shell.peek("a", Vec2::ZERO);
+        shell.open_prompt(&mut ui, "");
+        settle(&mut ui, &mut shell);
+        assert!(card(&ui).is_none(), "a card that takes the keys ends it");
     }
 
     #[test]

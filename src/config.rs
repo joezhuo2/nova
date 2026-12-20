@@ -8,7 +8,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 50] = [
+pub const HOTKEYS: [(&str, &str, &str); 51] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -36,6 +36,7 @@ pub const HOTKEYS: [(&str, &str, &str); 50] = [
     ("focus", "Focus mode: the open chat fills the window", "Alt+O"),
     ("next_agent", "Select the next agent in the scene", "Alt+N"),
     ("prev_agent", "Select the previous agent in the scene", "Alt+Shift+N"),
+    ("peek", "Hold on a strand to peek at its chat", "Space"),
     ("model", "Next model", "Alt+M"),
     ("effort", "Next effort", "Alt+E"),
     ("mode", "Next permission mode", "Alt+P"),
@@ -653,7 +654,7 @@ impl Config {
         let old = self.key(action).to_string();
         let other = HOTKEYS.iter().map(|h| h.0).find(|a| *a != action && self.key(a) == chord);
         if let Some(other) = other {
-            self.put(other, &old);
+            self.put(other, if old == "Space" { "" } else { &old });
         }
         self.put(action, chord);
         other
@@ -1229,6 +1230,8 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         assert!(c.hotkeys.is_empty(), "both are back on their defaults");
         assert_eq!(c.bind("model", "Alt+J"), None);
         assert_eq!(c.hotkeys.get("model").map(String::as_str), Some("Alt+J"));
+        assert_eq!(c.bind("peek", "Alt+N"), Some("next_agent"));
+        assert_eq!((c.key("peek"), c.key("next_agent")), ("Alt+N", ""), "only Peek works on a bare Space");
     }
 
     #[test]
