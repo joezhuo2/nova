@@ -105,12 +105,14 @@ pub fn short(text: &str, max: usize) -> String {
 }
 
 pub(crate) fn count(n: u64) -> String {
-    match n {
-        0..=999 => n.to_string(),
-        1000..=999_999 => format!("{:.1}k", n as f64 / 1e3),
-        1_000_000..=999_949_999 => format!("{:.1}M", n as f64 / 1e6),
-        _ => format!("{:.1}B", n as f64 / 1e9),
+    if n < 1000 {
+        return n.to_string();
     }
+    let (mut v, mut unit) = (n as f64 / 1e3, 0);
+    while v >= 999.95 && unit < 3 {
+        (v, unit) = (v / 1e3, unit + 1);
+    }
+    format!("{v:.1}{}", ["k", "M", "B", "T"][unit])
 }
 
 pub(crate) fn compact(n: u64) -> String {
@@ -125,8 +127,12 @@ pub(crate) fn compact(n: u64) -> String {
 }
 
 pub fn duration(ms: u64) -> String {
-    let s = ms / 1000;
-    if s < 60 { format!("{s}s") } else { format!("{}m{:02}s", s / 60, s % 60) }
+    match ms / 1000 {
+        s @ 0..=59 => format!("{s}s"),
+        s @ 60..=3599 => format!("{}m{:02}s", s / 60, s % 60),
+        s @ 3600..=86_399 => format!("{}h{:02}m", s / 3600, s % 3600 / 60),
+        s => format!("{}d{:02}h", s / 86_400, s % 86_400 / 3600),
+    }
 }
 
 pub fn ago(secs: u64) -> String {
@@ -1965,8 +1971,8 @@ mod tests {
 
     #[test]
     fn numbers_read_short() {
-        assert_eq!([950, 12_340, 2_500_000, 999_960_000, 1_240_000_000].map(count), ["950", "12.3k", "2.5M", "1.0B", "1.2B"]);
-        assert_eq!((duration(42_000).as_str(), duration(65_000).as_str()), ("42s", "1m05s"));
+        assert_eq!([950, 12_340, 999_960, 2_500_000, 999_960_000, 1_240_000_000, 999_960_000_000, 3_400_000_000_000].map(count), ["950", "12.3k", "1.0M", "2.5M", "1.0B", "1.2B", "1.0T", "3.4T"]);
+        assert_eq!([42_000, 65_000, 3_725_000, 97_200_000].map(duration), ["42s", "1m05s", "1h02m", "1d03h"]);
         assert_eq!((plural(1, "file").as_str(), plural(3, "file").as_str()), ("1 file", "3 files"));
         assert_eq!(short("first line\nsecond", 40), "first line");
         assert_eq!(short("abcdefgh", 5), "abcd…");
