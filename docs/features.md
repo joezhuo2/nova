@@ -226,7 +226,12 @@ rows stay, and so does the thinking orb.
   followed: the last three, with the earlier ones behind a click. Click a cut
   call to see all of it: a tool name too long for its column ends in `…` and
   is shown whole above the call's text. A setting gives them their own tab
-  instead.
+  instead. File changes get rows of the same kind with their added and removed
+  lines: click one to open the file at the changed line, and close the file to
+  go back to the messages.
+- Rest the cursor on the `+x −y` or the file count in a chat's bottom line for
+  the changed files and how much each changed. Click one to open it at its
+  latest change.
 - While a chat works, the last line of Messages has the thinking orb and says
   what is happening and for how long: starting Claude, sending your prompt,
   running your hooks, waiting for the model, thinking (with its token count),

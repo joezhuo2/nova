@@ -44,6 +44,7 @@ pub fn fade_time() -> Duration {
 }
 
 const STEPS: usize = 200;
+const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 pub const MESSAGES: usize = 64;
 const DIFFS: usize = 30;
 const DIFF_LINES: usize = 400;
@@ -99,6 +100,14 @@ pub struct Step {
     pub id: String,
     pub rule: String,
     pub after: usize,
+    pub change: Option<Change>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Change {
+    pub path: String,
+    pub stat: FileStat,
+    pub line: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -583,6 +592,15 @@ impl Agent {
                 let f = self.files.entry(path.clone()).or_default();
                 f.added += added;
                 f.removed += removed;
+                let change = Some(Change { path: path.clone(), stat: FileStat { added, removed }, line: hunks.first().map_or(1, diff::Hunk::line) });
+                let mine = |s: &Step| s.change.is_none() && EDIT_TOOLS.contains(&s.tool.as_str()) && !s.arg.is_empty() && (path.ends_with(&s.arg) || path.starts_with(&s.arg));
+                match self.steps.iter_mut().rev().find(|s| mine(s)) {
+                    Some(s) => s.change = change,
+                    None => {
+                        self.apply(AgentEvent::Step(Step { tool: "Edit".into(), arg: path.clone(), change, ..Default::default() }));
+                        self.steps_total -= 1;
+                    }
+                }
                 let mut left = DIFF_LINES;
                 hunks.retain_mut(|h| {
                     h.lines.truncate(left);
@@ -847,6 +865,21 @@ mod tests {
 
     pub const SESSION: &str = "11111111-1111-4111-8111-111111111111";
     pub const CHILD: &str = "toolu_01CGkCSyV9ofxZnU4CGXKa91";
+
+    #[test]
+    fn a_file_change_goes_to_the_call_that_made_it_with_its_first_changed_line() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        let step = |tool: &str, arg: &str| AgentEvent::Step(Step { tool: tool.into(), arg: arg.into(), ..Default::default() });
+        let file = |path: &str| AgentEvent::File { path: path.into(), added: 1, removed: 1, hunks: diff::hunks("a\nb\nc\nd\ne\n", "a\nb\nc\nd\nE\n") };
+        for e in [step("Edit", "C:\\work\\a.rs"), step("Read", "C:\\work\\a.rs"), file("C:\\work\\a.rs"), file("C:\\work\\b.rs")] {
+            store.apply("a", e);
+        }
+        let a = store.get("a").unwrap();
+        let got: Vec<_> = a.steps.iter().map(|s| (s.tool.as_str(), s.change.as_ref().map(|c| (c.path.as_str(), c.stat.added, c.line)))).collect();
+        assert_eq!(got, [("Edit", Some(("C:\\work\\a.rs", 1, 5))), ("Read", None), ("Edit", Some(("C:\\work\\b.rs", 1, 5)))]);
+        assert_eq!(a.steps_total, 2, "a change no call reported is not counted as a call");
+    }
 
     #[test]
     fn a_chat_is_named_by_its_prompt_and_not_by_the_files_attached_to_it() {

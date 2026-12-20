@@ -35,6 +35,8 @@ mod import_card;
 mod projects;
 #[path = "context_card.rs"]
 mod context_card;
+#[path = "files_card.rs"]
+mod files_card;
 #[path = "context_tab.rs"]
 mod context_tab;
 #[path = "workflows_card.rs"]
@@ -585,6 +587,7 @@ pub struct Shell {
     pub moded: HashMap<String, String>,
     pub context_use: HashMap<String, Result<crate::agents::slash::ContextUse, String>>,
     context_card: Option<context_card::ContextCard>,
+    files_card: Option<files_card::FilesCard>,
     task_asked: f32,
     settings_pill: Rubber,
     /// The Claude Code settings card's page: General, Permissions, Environment or Subagents.
@@ -897,6 +900,8 @@ struct Panel {
     rule: Option<usize>,
     rules: bool,
     sent: bool,
+    goto: Option<(String, u32)>,
+    back: Option<Scroll>,
 }
 
 struct Zoom {
@@ -913,7 +918,7 @@ impl Panel {
     }
 
     fn show(&mut self, tab: usize) {
-        (self.expanded, self.tab, self.scroll) = (true, tab, Scroll::default());
+        (self.expanded, self.tab, self.scroll, self.back) = (true, tab, Scroll::default(), None);
     }
 
     fn draft_key(&self) -> Option<String> {
@@ -1755,6 +1760,7 @@ impl Shell {
             moded: HashMap::new(),
             context_use: HashMap::new(),
             context_card: None,
+            files_card: None,
             task_asked: f32::MIN,
             settings_pill: Rubber::default(),
             claude_page: 0,
@@ -2348,6 +2354,7 @@ impl Shell {
         all.extend(self.rewind_menu.as_mut().map(|m| (m.0.as_str(), &mut m.3)));
         all.extend(self.diff_menu.as_mut().map(|m| (m.aim.as_str(), &mut m.menu)));
         all.extend(self.context_card.as_mut().map(|c| (c.id.as_str(), &mut c.menu)));
+        all.extend(self.files_card.as_mut().map(|c| (c.id.as_str(), &mut c.menu)));
         all
     }
 
@@ -3402,7 +3409,8 @@ impl Shell {
             let mut p = std::mem::take(&mut self.panels[i]);
             let focused = self.open && i + 1 == self.panels.len() && !(over.is_some() && self.sessions.searching());
             let popup = self.context_card.as_ref().filter(|c| !c.menu.closing).map(|c| c.menu.rect);
-            ui.cover = self.panels[i + 1..].iter().map(|q| q.rect).chain(over).chain(popup).collect();
+            let files = self.files_card.as_ref().filter(|c| !c.menu.closing).map(|c| c.menu.rect);
+            ui.cover = self.panels[i + 1..].iter().map(|q| q.rect).chain(over).chain(popup).chain(files).collect();
             let cursor = ui.input.cursor;
             let veiled = self.veil > 0.5 && p.aim.is_some() && !p.card();
             if p.closing || veiled || cursor.is_some_and(|c| ui.cover.iter().any(|r| r.contains(c))) {
@@ -3494,6 +3502,7 @@ impl Shell {
         action = self.rewind_menu(ui, &v).or(action);
         self.diff_menu(ui, &v);
         self.context_card(ui, &v);
+        self.files_card(ui, &v);
         if let Some((keys, at)) = kept {
             ui.input.keys.extend(keys);
             if let Some((cursor, pressed, scroll)) = at {
@@ -3628,7 +3637,13 @@ impl Shell {
         }
         let title = Path::new(&f.key).strip_prefix(&a.folder).map_or(f.key.clone(), |r| r.display().to_string());
         match f.draw(ui, area, &title, focused, self.config.key("save"), self.config.vim, self.repos.demo.is_some()) {
-            Some(editor::Event::Close) => self.show_file(ui, p, &a.folder, None),
+            Some(editor::Event::Close) => {
+                self.show_file(ui, p, &a.folder, None);
+                if let Some(back) = p.back.take() {
+                    p.show(0);
+                    p.scroll = back;
+                }
+            }
             Some(editor::Event::Notice(ok, said)) => (self.notice_ok, self.notice) = (ok, Some(said)),
             None => {}
         }
@@ -6720,8 +6735,10 @@ impl Shell {
             if folded {
                 let at = title.x + ui.measure(&shown, big, Font::Title) + ui.px(14.0);
                 let room = Rect { x: at, w: (title.x + title.w - at).max(0.0), ..row };
-                p.ring = inspect::stats(ui, a, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), self.context_open(&a.id)).1;
-                action = self.context_ring(ui, a, p.ring).or(action);
+                let (_, [ring, changes]) = inspect::stats(ui, a, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)]);
+                p.ring = ring;
+                action = self.context_ring(ui, a, ring).or(action);
+                self.changed_files(ui, a, changes);
             }
             p.handle = Rect { w: status_x - x, ..row };
             if working {
@@ -6744,6 +6761,15 @@ impl Shell {
             let order: Vec<usize> = (0..names.len()).filter(|i| !(merged && *i == 1)).collect();
             if let Some(step) = focused.then(|| self.tab_step(ui)).flatten() {
                 p.show(order[cycle(place(p.tab), step, order.len())]);
+            }
+            if let Some((path, line)) = p.goto.take() {
+                let back = p.back.take().unwrap_or_else(|| if p.tab == 0 { std::mem::take(&mut p.scroll) } else { Scroll::default() });
+                p.show(2);
+                p.back = Some(back);
+                if p.file.as_ref().is_none_or(|f| f.key != path) {
+                    self.show_file(ui, p, &a.folder, Some(path));
+                }
+                p.file.iter_mut().for_each(|f| f.at = Some(line));
             }
             if let Some(f) = p.file.as_mut().filter(|_| (p.tab != 2 && !on_task) || !p.expanded) {
                 f.focus = false;
@@ -6978,6 +7004,7 @@ impl Shell {
                     let picked = inspect::history(ui, a, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
                     ui.find.clear();
                     ui.folder = None;
+                    p.goto = ui.goto.take();
                     if let Some((path, line, _)) = ui.link.as_deref().filter(|_| cfg!(windows)).and_then(|l| l.strip_prefix(super::markdown::LOCAL)).and_then(super::markdown::file_ref) {
                         ui.preview = Some((path.into(), line));
                         ui.link = None;
@@ -7117,8 +7144,9 @@ impl Shell {
             let used = if folded {
                 0.0
             } else {
-                let (w, ring) = inspect::stats(ui, a, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), self.context_open(&a.id));
+                let (w, [ring, changes]) = inspect::stats(ui, a, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)]);
                 action = self.context_ring(ui, a, ring).or(action);
+                self.changed_files(ui, a, changes);
                 w + ui.px(18.0)
             };
             let input = || {
@@ -10327,6 +10355,51 @@ mod tests {
         }
         wait(&mut ui, &mut shell);
         assert!(!ui.access.iter().any(|a| a.key.starts_with("tab:")));
+    }
+
+    #[test]
+    fn a_changed_file_opens_at_its_line_and_closing_it_goes_back_to_the_messages() {
+        let dir = std::env::temp_dir().join(format!("nova-goto-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, new): (String, String) = ((1..400).map(|n| format!("line {n}\n")).collect(), (1..400).map(|n| if n == 300 { "new\n".into() } else { format!("line {n}\n") }).collect());
+        let path = dir.join("a.rs");
+        std::fs::write(&path, &new).unwrap();
+        let key = path.display().to_string();
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: dir.clone(), model: "m".into(), mode: "manual".into() });
+        store.apply("a", AgentEvent::Text(Message { user: true, text: "go".into(), ..Default::default() }));
+        store.apply("a", AgentEvent::Step(crate::agents::Step { tool: "Edit".into(), arg: key.clone(), ..Default::default() }));
+        store.apply("a", AgentEvent::File { path: key.clone(), added: 1, removed: 0, hunks: crate::agents::diff::hunks(&old, &new) });
+        shell.open_aimed(&mut ui, "a".into());
+        shell.panels.last_mut().unwrap().expanded = true;
+        let wait = |ui: &mut Ui, shell: &mut Shell| (0..60).for_each(|_| {
+            frame_with(ui, shell, Vec::new(), &store, true);
+            std::thread::sleep(Duration::from_millis(2));
+        });
+        let at = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5)).unwrap_or_else(|| panic!("{key} is not on screen"));
+        let press = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            (ui.input.cursor, ui.input.pressed) = (Some(at(ui, key)), true);
+            frame_with(ui, shell, Vec::new(), &store, true);
+            wait(ui, shell);
+        };
+        wait(&mut ui, &mut shell);
+        for popup in [false, true] {
+            if popup {
+                (ui.input.cursor, ui.input.moved) = (Some(at(&ui, "changed-files")), true);
+                wait(&mut ui, &mut shell);
+                assert!(ui.access.iter().any(|a| a.key == "changed-file:0" && a.label == "a.rs +1"), "resting on the counts lists the files");
+                press(&mut ui, &mut shell, "changed-file:0");
+            } else {
+                press(&mut ui, &mut shell, "step:0");
+            }
+            let f = shell.top().file.as_ref().expect("the file is open");
+            assert!(shell.top().tab == 2 && f.key == key && ui.inputs[f.input].scroll() > 3000.0, "it opens at line 300: {}", ui.inputs[f.input].scroll());
+            press(&mut ui, &mut shell, "file-close");
+            assert!(shell.top().tab == 0 && shell.top().file.is_none(), "closing it goes back to the messages");
+        }
+        _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

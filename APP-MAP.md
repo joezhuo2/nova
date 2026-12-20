@@ -143,7 +143,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 |  message / tool / file / diff / terminal body            |
 |----------------------------------------------------------|
 | [ask or permission card: Allow / Deny / Always]          |
-| [stats row: context %, tokens, duration, PR, CI]         |
+| [stats row: context %, tokens, duration, CI, +x -y, files]|
 | [chips: pasted text, images]   [strip: queued, mode]     |
 | > message box ...................................  [mic]  |
 +----------------------------------------------------------+
@@ -159,6 +159,8 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Messages and Tool calls lists | Bubbles, pictures of sent images, tool rows, rewind hover; a prompt the model has not taken yet is dimmed | `ui/inspect.rs`, `ui/media.rs` | `fn history`, `fn tile`; `Message::unread`, `AgentEvent::Read` in `agents/mod.rs` |
 | Activity line (last row of Messages while the chat works) | The thinking orb, what the agent is doing (starting Claude, sending your prompt, running hooks, waiting for the model, thinking with its token count, writing, running a tool) and the seconds since the turn began | `ui/inspect.rs`, `agents/parse.rs`, `main.rs` | `fn history` (`busy`, `tail`), `fn activity`; `AgentEvent::Doing`, `Agent::doing`; `fn said`, `fn starting` |
 | Tool calls under a message (on by default) | The last three calls after that message behind a thin line, "N earlier tool calls" above them; a click on a cut row shows all of it, with a cut tool name on lines of its own above its text | `ui/inspect.rs` | `fn tool_run`; `Step::after` in `agents/mod.rs`; `Config::tools_in_messages` |
+| File changes under a message | Rows like the tool calls with `+x −y`; a click opens the file at the changed line, and closing it returns to the messages | `ui/inspect.rs`, `ui/bar.rs`, `ui/editor.rs`, `agents/mod.rs` | `fn tool_runs`, `fn tool_run`; `Ui::goto`, `Panel::goto`, `Panel::back`; `FileView::at`; `Step::change`, `struct Change` |
+| Changed-files list (rest on `+x −y` or the file count in the stats row) | One row per file with its counts, six at a time, scrolls; a click opens the file | `ui/files_card.rs` | `struct FilesCard`, `fn changed_files`, `fn files_card` |
 | Message text rendering | Markdown, code, links, file refs | `ui/markdown.rs` | `fn markdown`, `fn lay`, `fn rich`, `fn code` |
 | Code colouring | Syntax tones | `ui/syntax.rs` | `fn spans`, `fn color` |
 | Maths and diagrams in messages | LaTeX, mermaid | `ui/math.rs`, `ui/diagram.rs` | `fn render` in each |

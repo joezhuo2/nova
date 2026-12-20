@@ -407,6 +407,7 @@ pub fn linear([r, g, b, a]: [u8; 4]) -> [u8; 4] {
 type Part = (String, [u8; 4]);
 
 const METER: &str = "\u{F8FF}";
+const FILE: &str = "\u{E8A5}";
 
 fn icon(part: &str) -> (&str, &str) {
     part.chars().next().filter(|c| ('\u{E000}'..='\u{F8FF}').contains(c)).map_or(("", part), |c| part.split_at(c.len_utf8()))
@@ -452,12 +453,12 @@ fn spaced_width(ui: &mut Ui, parts: &[Part], size: f32, gap: f32) -> f32 {
 
 const STAT_GAP: f32 = 3.0;
 
-fn stat_nums(a: &Agent) -> [f64; 5] {
+fn stat_nums(a: &Agent) -> [f64; 6] {
     let (added, removed) = a.files.values().fold((0, 0), |(x, y), f| (x + f.added, y + f.removed));
-    [a.context_pct() as f64, a.tokens as f64, a.steps_total as f64, added as f64, removed as f64]
+    [a.context_pct() as f64, a.tokens as f64, a.steps_total as f64, added as f64, removed as f64, a.files.len() as f64]
 }
 
-fn stat_parts(a: &Agent, [pct, tokens, steps, added, removed]: [f64; 5], full: bool, calls: bool, now: u64, ci: Option<crate::agents::git::Ci>) -> Vec<Part> {
+fn stat_parts(a: &Agent, [pct, tokens, steps, added, removed, files]: [f64; 6], full: bool, calls: bool, now: u64, ci: Option<crate::agents::git::Ci>) -> Vec<Part> {
     let mut parts = vec![(format!("{METER}{pct:.0}% ctx"), context_color(pct as f32, DIM)), (compact(tokens.round() as u64), DIM)];
     if let Some(m) = a.messages.back() {
         parts.push((format!("{CLOCK}{} ago", ago(now.saturating_sub(m.at))), DIM));
@@ -470,7 +471,7 @@ fn stat_parts(a: &Agent, [pct, tokens, steps, added, removed]: [f64; 5], full: b
         parts.extend(Some(model_label(&a.model)).filter(|m| !m.is_empty()).map(|m| (m, DIM)));
         parts.extend(a.effort.iter().map(|e| (effort_label(e), DIM)));
     }
-    parts.extend([(format!("+{added:.0}"), DIM), (format!("−{removed:.0}"), DIM)]);
+    parts.extend([(format!("+{added:.0}"), DIM), (format!("−{removed:.0}"), DIM), (format!("{FILE}{files:.0}"), DIM)]);
     parts
 }
 
@@ -484,7 +485,7 @@ pub fn ci_label(ci: crate::agents::git::Ci, asking: bool) -> Part {
     (text.into(), if asking { DIM } else { tone })
 }
 
-pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>, open: bool) -> (f32, Rect) {
+pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>, open: [bool; 2]) -> (f32, [Rect; 2]) {
     let size = ui.px(12.0);
     let trouble = match (&a.retry, a.limited_until) {
         (_, Some(u64::MAX)) => Some(("Reached the spend cap".to_string(), RED)),
@@ -495,11 +496,11 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agen
         }
         _ => None,
     };
-    let (goal, mut nums) = (stat_nums(a), [0.0; 5]);
+    let (goal, mut nums) = (stat_nums(a), [0.0; 6]);
     for (i, n) in nums.iter_mut().enumerate() {
         *n = ui.count(&format!("stat:{}:{i}", a.id), goal[i]);
     }
-    let build = |nums: [f64; 5], full: bool, calls: bool| {
+    let build = |nums: [f64; 6], full: bool, calls: bool| {
         let mut parts = stat_parts(a, nums, full, calls, now, ci);
         parts.splice(0..0, trouble.clone());
         parts.splice(0..0, crate::remote::name(&a.folder).map(|n| (format!("on {n}"), TEXT)));
@@ -516,17 +517,25 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agen
     let space = ui.measure("a a", size, Font::Text) - ui.measure("aa", size, Font::Text);
     let x = row.x + if at > 0 { spaced_width(ui, &parts[..at], size, STAT_GAP) + space * STAT_GAP } else { 0.0 };
     let ring = Rect { x, w: spaced_width(ui, &parts[at..=at], size, STAT_GAP), ..row }.intersect(&row);
-    let lit = ui.transition(&format!("context-ring:{}", a.id), open || ui.hovered(ring), FAST);
-    let [r, g, b, alpha] = parts[at].1.map(f32::from);
-    let tone = [r + (255.0 - r) * lit * 0.5, g + (255.0 - g) * lit * 0.5, b + (255.0 - b) * lit * 0.5, alpha + (255.0 - alpha) * lit].map(|c| c.round() as u8);
+    let lit = ui.transition(&format!("context-ring:{}", a.id), open[0] || ui.hovered(ring), FAST);
+    let bright = |[r, g, b, a]: [u8; 4], lit: f32| {
+        let [r, g, b, a] = [r, g, b, a].map(f32::from);
+        [r + (255.0 - r) * lit * 0.5, g + (255.0 - g) * lit * 0.5, b + (255.0 - b) * lit * 0.5, a + (255.0 - a) * lit].map(|c| c.round() as u8)
+    };
+    let tone = bright(parts[at].1, lit);
     parts[at].1 = tone;
+    let first = parts.len() - 3;
+    let left = row.x + spaced_width(ui, &parts[..first], size, STAT_GAP) + space * STAT_GAP;
+    let changes = Rect { x: left, w: spaced_width(ui, &parts[first..], size, STAT_GAP), ..row }.intersect(&row);
+    let lit = ui.transition(&format!("changed-files:{}", a.id), !a.files.is_empty() && (open[1] || ui.hovered(changes)), FAST);
+    parts[first..].iter_mut().for_each(|p| p.1 = bright(p.1, lit));
     let wide = ui.measure(CLOCK, size * 0.92, Font::Icon);
     if ring.w > wide {
         ui.arc(Vec2::new(x + wide * 0.5, row.y + row.h * 0.5), wide * 0.5, ui.px(2.0), nums[0] as f32 / 100.0, linear(tone), [1.0, 1.0, 1.0, 0.1]);
     }
     ui.describe("stats", accesskit::Role::Label, join(&build(goal, full, calls)), row);
     spaced(ui, &parts, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row, STAT_GAP);
-    (spaced_width(ui, &build(goal, full, calls), size, STAT_GAP), ring)
+    (spaced_width(ui, &build(goal, full, calls), size, STAT_GAP), [ring, changes])
 }
 
 fn state_parts(a: &Agent, tone: [u8; 4], pct: f32, tokens: u64) -> Vec<Part> {
@@ -1073,11 +1082,31 @@ fn hash_of(what: impl Hash) -> u64 {
     h.finish()
 }
 
+pub fn counts(stat: crate::agents::FileStat) -> String {
+    let part = |sign: char, n: u32| (n > 0).then(|| format!("{sign}{n}"));
+    [part('+', stat.added), part('−', stat.removed)].into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
+
+pub fn changed_line(a: &Agent, path: &str) -> u32 {
+    a.diffs.iter().find(|d| !d.undone && d.path == path).and_then(|d| d.hunks.first()).map_or(1, Hunk::line)
+}
+
 fn step_text(s: &Step) -> Cow<'_, str> {
     if s.rule.is_empty() { s.arg.as_str().into() } else { format!("{} · allowed by the Nova rule {}", s.arg, s.rule).into() }
 }
 
-fn tool_run(ui: &mut Ui, steps: &[(usize, &Step)], id: u64, open: &mut HashSet<u64>, folds: &mut HashMap<u64, f32>, at: Rect, view: Option<Rect>, now: u64) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn tool_runs(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open: &mut HashSet<u64>, folds: &mut HashMap<u64, f32>, at: Rect, view: Option<Rect>, now: u64) -> f32 {
+    let (files, tools): (Vec<_>, Vec<_>) = steps.iter().copied().partition(|s| s.1.change.is_some());
+    let mut h = 0.0;
+    for (part, id) in [(tools, id), (files, hash_of((id, "files")))].into_iter().filter(|p| !p.0.is_empty()) {
+        h += tool_run(ui, folder, &part, id, open, folds, Rect { y: at.y + h, ..at }, view, now);
+    }
+    h
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open: &mut HashSet<u64>, folds: &mut HashMap<u64, f32>, at: Rect, view: Option<Rect>, now: u64) -> f32 {
     let (size, gap) = (ui.px(13.0), ui.px(6.0));
     let line = (size * LINE).round();
     let row = line + ui.px(4.0);
@@ -1098,7 +1127,7 @@ fn tool_run(ui: &mut Ui, steps: &[(usize, &Step)], id: u64, open: &mut HashSet<u
         .zip(&cut)
         .map(|(((_, s), k), cut)| {
             let grown = folds[k];
-            if grown == 0.0 {
+            if grown == 0.0 || s.change.is_some() {
                 return row;
             }
             let detail = if s.detail.is_empty() { 0.0 } else { gap + ui.markdown_height(&s.detail, size, room) };
@@ -1113,7 +1142,7 @@ fn tool_run(ui: &mut Ui, steps: &[(usize, &Step)], id: u64, open: &mut HashSet<u
     let Some(view) = view else { return total };
     if older > 0 {
         let shown = open.contains(&id);
-        let label = format!("{older} earlier tool call{}", if older == 1 { "" } else { "s" });
+        let label = format!("{older} earlier {}{}", if steps[0].1.change.is_some() { "file change" } else { "tool call" }, if older == 1 { "" } else { "s" });
         let lw = ui.measure(&label, size, Font::Text);
         let button = ui.reach(Rect::new(x, at.y, lw + ui.px(20.0), line)).intersect(&view);
         let tone = if ui.hovered(button) { TEXT } else { DIM };
@@ -1140,6 +1169,28 @@ fn tool_run(ui: &mut Ui, steps: &[(usize, &Step)], id: u64, open: &mut HashSet<u
         let top = y;
         y += h;
         if mine.h < 0.5 {
+            continue;
+        }
+        if let Some(c) = &s.change {
+            let (path, counts) = (Path::new(&c.path).strip_prefix(folder).map_or(c.path.clone(), |p| p.display().to_string()), counts(c.stat));
+            let hot = ui.hovered(mine);
+            if hot {
+                let left = x - ui.px(5.0);
+                ui.fill(Rect { x: left, w: mine.x + mine.w - left, ..mine }, ui.px(6.0), HOVER);
+            }
+            let name = ui.fit(&s.tool, size, Font::Text, tools);
+            ui.text(&name, Vec2::new(x, top), size, YOU, Font::Text, Some(mine));
+            let wide = ui.measure(&counts, size, Font::Text) + ui.px(8.0);
+            let shown = ui.fit(&path, size, Font::Text, (room - wide).max(0.0));
+            let w = ui.text(&shown, Vec2::new(text_x, top), size, if hot { TEXT } else { DIM }, Font::Text, Some(mine));
+            ui.text(&counts, Vec2::new(text_x + w + ui.px(8.0), top), size, DIM, Font::Text, Some(mine));
+            let when = if s.at > 0 { format!("{} ago, ", ago(now.saturating_sub(s.at))) } else { String::new() };
+            let cut = if shown == path { String::new() } else { format!("{path}\n") };
+            ui.hint(mine, &format!("{cut}{when}click to open it at line {}", c.line));
+            ui.describe(format!("step:{i}"), accesskit::Role::Button, format!("{} {path} {counts}", s.tool), mine);
+            if ui.clicked(mine) {
+                ui.goto = Some((c.path.clone(), c.line));
+            }
             continue;
         }
         let (text, wide) = (step_text(s), open.contains(key));
@@ -1210,8 +1261,8 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
     let cards = if tab == 0 || tab == 2 { ui.cards(a) } else { Vec::new() };
     let card_h = super::artifacts::height(ui);
     let attach: Vec<usize> = cards.iter().map(|c| a.messages.iter().rposition(|m| m.at <= c.at).unwrap_or(0)).collect();
-    let mut runs: Vec<Vec<(usize, &Step)>> = vec![Vec::new(); if tab == 0 && tools_in { a.messages.len() + 1 } else { 0 }];
-    for (k, s) in a.steps.iter().enumerate().filter(|(_, s)| s.after > a.past.len() || a.past.is_empty()) {
+    let mut runs: Vec<Vec<(usize, &Step)>> = vec![Vec::new(); if tab == 0 { a.messages.len() + 1 } else { 0 }];
+    for (k, s) in a.steps.iter().enumerate().filter(|(_, s)| (tools_in || s.change.is_some()) && (s.after > a.past.len() || a.past.is_empty())) {
         if let Some(run) = s.after.checked_sub(a.past.len()).and_then(|i| runs.get_mut(i)) {
             run.push((k, s));
         }
@@ -1219,7 +1270,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
     let run_id = |i: usize| hash_of(("run", &a.id, a.past.len() + i));
     let run_at = |x: f32, y: f32| Rect::new(x, y, view.w - ui_pad, 0.0);
     let mut run_folds = HashMap::new();
-    let run_h: Vec<f32> = runs.iter().enumerate().map(|(i, r)| if r.is_empty() { 0.0 } else { tool_run(ui, r, run_id(i), open, &mut run_folds, run_at(view.x, 0.0), None, now) + gap }).collect();
+    let run_h: Vec<f32> = runs.iter().enumerate().map(|(i, r)| if r.is_empty() { 0.0 } else { tool_runs(ui, &a.folder, r, run_id(i), open, &mut run_folds, run_at(view.x, 0.0), None, now) + gap }).collect();
     let before = run_h.first().copied().unwrap_or(0.0);
     let (tile, tile_gap) = (ui.px(96.0), ui.px(8.0));
     let seen: Vec<Vec<std::path::PathBuf>> = if tab == 0 && !a.shots.is_empty() { (0..a.messages.len()).map(|i| a.shots.iter().filter(|s| s.0 == a.past.len() + i + 1).map(|s| s.1.clone()).collect()).collect() } else { Vec::new() };
@@ -1283,7 +1334,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
         }
     }
     if before > 0.0 && y + before > view.y {
-        tool_run(ui, &runs[0], run_id(0), open, &mut run_folds, run_at(x, y), Some(view), now);
+        tool_runs(ui, &a.folder, &runs[0], run_id(0), open, &mut run_folds, run_at(x, y), Some(view), now);
     }
     y += before;
     for (i, ((text, color), h_all)) in rows.iter().zip(heights).enumerate() {
@@ -1433,7 +1484,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
             let mut top = y + h;
             if let Some(run) = runs.get(i + 1).filter(|r| !r.is_empty()) {
                 ui.find_now = None;
-                tool_run(ui, run, run_id(i + 1), open, &mut run_folds, run_at(x, top), Some(view), now);
+                tool_runs(ui, &a.folder, run, run_id(i + 1), open, &mut run_folds, run_at(x, top), Some(view), now);
                 top += run_h[i + 1];
             }
             if let Some(pics) = seen.get(i).filter(|s| !s.is_empty()) {
@@ -1815,7 +1866,7 @@ mod tests {
         let store = agent(vec![AgentEvent::Status(Status::Working), AgentEvent::Retry { attempt: 1, max: 10, at: 105, error: "server_error".into() }]);
         let said = |now| {
             let mut ui = ui_at(Vec2::ZERO, false);
-            stats(&mut ui, store.get("a").unwrap(), Rect::new(0.0, 0.0, 900.0, 20.0), now, None, false);
+            stats(&mut ui, store.get("a").unwrap(), Rect::new(0.0, 0.0, 900.0, 20.0), now, None, [false; 2]);
             ui.access.iter().find(|n| n.key == "stats").unwrap().label.clone()
         };
         assert!(said(100).starts_with("API error, retry 1 of 10 in 5s"));
@@ -1934,9 +1985,9 @@ mod tests {
         let a = store.get("a").unwrap();
         let last = a.messages.back().unwrap().at;
         let parts = |full, calls, later, ci| join(&stat_parts(a, stat_nums(a), full, calls, last + later, ci));
-        assert_eq!(parts(true, true, 15, None), "0% ctx 0 15s ago 0 Opus 5.5 +3 −1");
-        assert_eq!(parts(false, true, 200, None), "0% ctx 0 3m ago 0 +3 −1");
-        assert_eq!(parts(false, false, 7300, Some(crate::agents::git::Ci::Passing)), "0% ctx 0 2h ago passing CI +3 −1");
+        assert_eq!(parts(true, true, 15, None), "0% ctx 0 15s ago 0 Opus 5.5 +3 −1 1");
+        assert_eq!(parts(false, true, 200, None), "0% ctx 0 3m ago 0 +3 −1 1");
+        assert_eq!(parts(false, false, 7300, Some(crate::agents::git::Ci::Passing)), "0% ctx 0 2h ago passing CI +3 −1 1");
         assert_ne!(ci_label(crate::agents::git::Ci::Failing, true).1, ci_label(crate::agents::git::Ci::Failing, false).1);
         assert_ne!(ci_label(crate::agents::git::Ci::Failing, false).1, RED);
         assert_eq!(join(&state_parts(a, DIM, 0.0, 0)), a.status.label(), "values nothing has reported yet are left out");
@@ -1949,11 +2000,11 @@ mod tests {
         assert_eq!((counting.count("n", 200.0), counting.counting()), (200.0, false));
         assert_eq!((ago(59).as_str(), ago(60).as_str(), ago(86_399).as_str(), ago(200_000).as_str()), ("59s", "1m", "23h", "2d"));
         let mut open = HashSet::new();
-        for (tab, drawn) in [(0, 4), (1, 1), (2, 3)] {
+        for (tab, drawn, filled) in [(0, 7, 2), (1, 2, 1), (2, 3, 1)] {
             let (before, quads) = (ui.texts.len(), ui.quads.len());
             history(&mut ui, store.get("a").unwrap(), tab, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
             assert_eq!(ui.texts.len() - before, drawn, "tab {tab}");
-            assert_eq!(ui.quads.len() - quads, 1, "one inner card for the whole section");
+            assert_eq!(ui.quads.len() - quads, filled, "one inner card for the whole section, and the line beside the file change");
         }
     }
 

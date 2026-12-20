@@ -65,6 +65,10 @@ impl TextInput {
         self.scroll.round()
     }
 
+    pub fn jump(&mut self, y: f32) {
+        (self.scroll, self.target) = (y, y);
+    }
+
     pub fn set_file(&mut self, text: &str, syntax: &str, keep: bool) {
         let at = self.editor.cursor();
         self.editor.with_buffer_mut(|b| b.set_text(text, &attrs(Font::Mono), Shaping::Advanced, None));

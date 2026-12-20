@@ -15,6 +15,12 @@ enum Op<'a> {
     Add(&'a str),
 }
 
+impl Hunk {
+    pub fn line(&self) -> u32 {
+        (self.new_start + self.lines.iter().take_while(|l| l.starts_with(' ')).count() as u32).max(1)
+    }
+}
+
 fn ops<'a>(old: &'a str, new: &'a str) -> Vec<Op<'a>> {
     let (a, b): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
     let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();

@@ -98,6 +98,8 @@ pub struct FileView {
     pub rewrite: Option<fn(&str, &str) -> String>,
     md: bool,
     pub source: bool,
+    pub at: Option<u32>,
+    mark: Option<usize>,
     preview: Option<String>,
     pill: super::anim::Rubber,
 }
@@ -113,7 +115,7 @@ impl FileView {
     pub fn open(ui: &mut Ui, input: usize, key: String, path: PathBuf) -> Self {
         let far = crate::remote::local(&path).is_none();
         let md = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
-        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, fresh: true, loading: None, far, saving: None, locked: false, cells: None, scroll: super::Scroll::default(), rewrite: None, md, source: !md, preview: None, pill: super::anim::Rubber::new(0.0) };
+        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, fresh: true, loading: None, far, saving: None, locked: false, cells: None, scroll: super::Scroll::default(), rewrite: None, md, source: !md, at: None, mark: None, preview: None, pill: super::anim::Rubber::new(0.0) };
         f.load(true);
         f
     }
@@ -320,6 +322,9 @@ impl FileView {
             ui.describe("file-said", Role::Label, said, Rect { h, ..body }.intersect(&body));
             return event;
         }
+        if self.at.is_some() && self.cells.is_none() {
+            (self.source, self.preview) = (true, None);
+        }
         if self.md && !self.source && self.preview.is_none() {
             self.preview = Some(rendered(&ui.inputs[self.input].text()));
         }
@@ -353,6 +358,19 @@ impl FileView {
         let (given, kept): (Vec<Key>, Vec<Key>) = std::mem::take(&mut ui.input.keys).into_iter().partition(|k| typing && mine(k));
         let typed = !given.is_empty();
         ui.input.keys = given;
+        if let Some(line) = self.at.map(|n| (n.max(1) as usize).min(lines) - 1) {
+            let drawn = (ui.quads.len(), ui.texts.len());
+            ui.field(self.input, field, size, false);
+            ui.quads.truncate(drawn.0);
+            ui.texts.truncate(drawn.1);
+            let top = ui.inputs[self.input].buffer().layout_runs().find(|r| r.line_i == line).map(|r| r.line_top);
+            if let Some(top) = top {
+                ui.inputs[self.input].jump((top - field.h * 0.35).max(0.0));
+                (self.at, self.mark) = (None, Some(line));
+            }
+        } else if typed || ui.input.pressed {
+            self.mark = None;
+        }
         ui.field(self.input, field, size, typing);
         ui.input.keys = kept;
         if let (true, Body::Text { text, .. }) = (typed, &self.body) {
@@ -369,6 +387,10 @@ impl FileView {
             .take_while(|(_, y)| *y < field.y + field.h)
             .collect();
         for (i, y) in numbers {
+            if self.mark == Some(i) {
+                let tall = ui.inputs[self.input].buffer().layout_runs().filter(|r| r.line_i == i).count() as f32;
+                ui.fill(Rect::new(body.x, y, body.w, lh * tall).intersect(&body), ui.px(4.0), super::HOVER);
+            }
             let n = (i + 1).to_string();
             let w = ui.measure(&n, size, Font::Mono);
             ui.text(&n, Vec2::new(field.x - ui.px(10.0) - w, y), size, FAINT, Font::Mono, Some(body));

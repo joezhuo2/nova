@@ -1,0 +1,109 @@
+use super::*;
+use crate::ui::MENU_ROUND;
+
+const ROWS: f32 = 6.0;
+const DWELL: f32 = 0.12;
+const LINGER: f32 = 0.2;
+
+pub(super) struct FilesCard {
+    pub(super) id: String,
+    anchor: Rect,
+    pub(super) menu: Menu,
+    scroll: Scroll,
+    rested: f32,
+    away: f32,
+}
+
+impl Shell {
+    pub(super) fn changed_files(&mut self, ui: &mut Ui, a: &Agent, anchor: Rect) {
+        if a.files.is_empty() || anchor.w <= 0.0 {
+            return;
+        }
+        ui.describe("changed-files", Role::Button, format!("{} changed, click one in the list to open it", inspect::plural(a.files.len(), "file")), anchor);
+        let over = ui.hovered(anchor);
+        match &mut self.files_card {
+            Some(c) if c.id == a.id => {
+                c.anchor = anchor;
+                if over && (ui.input.moved || !c.menu.closing) {
+                    (c.away, c.menu.closing) = (0.0, false);
+                }
+            }
+            _ if over && ui.input.moved => self.files_card = Some(FilesCard { id: a.id.clone(), anchor, menu: Menu::default(), scroll: Scroll::default(), rested: 0.0, away: 0.0 }),
+            _ => {}
+        }
+    }
+
+    pub(super) fn files_open(&self, id: &str) -> bool {
+        self.files_card.as_ref().is_some_and(|c| c.id == id && !c.menu.closing && c.rested >= DWELL)
+    }
+
+    pub(super) fn files_card(&mut self, ui: &mut Ui, v: &View) {
+        let Some(mut c) = self.files_card.take() else { return };
+        let Some(a) = v.store.get(&c.id).filter(|a| !a.files.is_empty()) else { return };
+        let Some(p) = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(a.id.as_str()) && !p.closing) else { return };
+        let (row, edge, pad, gap, size) = (ui.px(28.0), ui.px(6.0), ui.px(10.0), ui.px(8.0), ui.px(13.0));
+        let reach = Rect { y: c.menu.rect.y - gap, h: c.menu.rect.h + gap * 2.0, ..c.menu.rect };
+        let near = ui.input.cursor.is_some_and(|p| c.anchor.contains(p) || (c.menu.t > 0.0 && reach.contains(p)));
+        c.away = if near { 0.0 } else { c.away + ui.dt };
+        c.rested += ui.dt;
+        if c.rested < DWELL {
+            if near {
+                self.files_card = Some(c);
+            }
+            return;
+        }
+        c.menu.closing |= c.away > LINGER;
+        let live = !c.menu.closing;
+        c.menu.t = (c.menu.t + ui.motion_dt() / if live { BASE } else { -FAST }).clamp(0.0, 1.0);
+        if c.menu.done() {
+            return;
+        }
+        let rows: Vec<(&String, String, String)> = a.files.iter().map(|(path, stat)| (path, Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned()), inspect::counts(*stat))).collect();
+        let widest = rows.iter().map(|(_, name, counts)| ui.measure(name, size, Font::Text) + ui.measure(counts, size, Font::Text)).fold(0.0, f32::max);
+        let w = (widest + gap + (edge + pad) * 2.0).clamp(ui.px(160.0), ui.px(360.0)).round();
+        let h = (rows.len() as f32).min(ROWS) * row + edge * 2.0;
+        let e = bezier(EASE, c.menu.t);
+        let above = c.anchor.y + c.anchor.h * 0.5 > ui.size.y * 0.5;
+        let drop = (1.0 - e) * gap;
+        let top = if above { c.anchor.y - gap - h + drop } else { c.anchor.y + c.anchor.h + gap - drop };
+        let x = (c.anchor.x - edge - pad).min(ui.size.x - w - edge).max(edge);
+        let r = Rect::new(x.round(), top.round(), w, h);
+        c.menu.rect = r;
+        ui.popup(r, ui.px(MENU_ROUND), e);
+        ui.occlude(r);
+        let alpha = ui.alpha;
+        ui.alpha *= e;
+        let view = Rect::new(r.x + edge, r.y + edge, w - edge * 2.0, h - edge * 2.0);
+        let mut y = ui.scroll_top(&mut c.scroll, view, rows.len() as f32 * row);
+        for (i, (path, name, counts)) in rows.iter().enumerate() {
+            let whole = Rect::new(view.x, y, view.w, row);
+            let shown = whole.intersect(&view);
+            y += row;
+            if shown.h < 1.0 {
+                continue;
+            }
+            let hot = live && ui.hovered(shown);
+            if hot {
+                ui.fill(shown, ui.px(MENU_ROUND) - edge, HOVER);
+            }
+            let wide = ui.measure(counts, size, Font::Text);
+            let name = ui.fit(name, size, Font::Text, (view.w - pad * 2.0 - wide - gap).max(0.0));
+            let end = ui.text_in(&name, Rect { x: whole.x + pad, ..whole }, size, TEXT, Font::Text, Some(shown));
+            ui.text_in(counts, Rect { x: whole.x + pad + end + gap, ..whole }, size, DIM, Font::Text, Some(shown));
+            if !live {
+                continue;
+            }
+            let rel = Path::new(path).strip_prefix(&a.folder).map_or((*path).clone(), |p| p.display().to_string());
+            ui.hint_beside(shown, &rel);
+            ui.describe(format!("changed-file:{i}"), Role::Button, format!("{rel} {counts}"), shown);
+            if ui.clicked(shown) {
+                p.goto = Some(((*path).clone(), inspect::changed_line(a, path)));
+                p.expanded = true;
+                c.menu.closing = true;
+            }
+        }
+        ui.scroll_cue(c.scroll.pos, c.scroll.content, view);
+        ui.alpha = alpha;
+        self.files_card = Some(c);
+    }
+}
