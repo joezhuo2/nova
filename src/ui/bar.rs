@@ -895,6 +895,7 @@ struct Panel {
     workflows: bool,
     rule: Option<usize>,
     rules: bool,
+    sent: bool,
 }
 
 struct Zoom {
@@ -906,6 +907,14 @@ struct Zoom {
 }
 
 impl Panel {
+    fn fresh(&self) -> bool {
+        self.aim.is_none() && !self.card()
+    }
+
+    fn draft_key(&self) -> Option<String> {
+        self.aim.clone().or_else(|| (self.fresh() && !self.sent).then(String::new))
+    }
+
     fn card(&self) -> bool {
         self.settings || self.tasks || self.schedules || self.claude || self.connectors || self.setup || self.remotes || self.memory || self.skills || self.history || self.doctor || self.notes || self.projects || self.imports || self.workflows || self.rules
     }
@@ -2344,7 +2353,7 @@ impl Shell {
         }
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown, self.accounts.0) = (Menu::default(), Vec::new(), true);
-        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder) || (new.doctor && p.doctor) || (new.notes && p.notes) || (new.projects && p.projects) || (new.imports && p.imports) || (new.workflows && p.workflows) || (new.rules && p.rules);
+        let same = |p: &Panel| (new.aim.is_some() && p.aim == new.aim) || (new.fresh() && p.fresh() && !p.sent) || (new.settings && p.settings) || (new.tasks && p.tasks) || (new.schedules && p.schedules) || (new.connectors && p.connectors) || (new.setup && p.setup && p.folder == new.folder) || (new.remotes && p.remotes) || (new.memory && p.memory) || (new.skills && p.skills) || (new.history && p.history) || (new.claude && p.claude && p.folder == new.folder) || (new.doctor && p.doctor) || (new.notes && p.notes) || (new.projects && p.projects) || (new.imports && p.imports) || (new.workflows && p.workflows) || (new.rules && p.rules);
         match self.panels.iter().position(same) {
             Some(i) => {
                 let top = self.panels.remove(i);
@@ -2352,7 +2361,7 @@ impl Shell {
             }
             None => {
                 let input = self.spare.pop().unwrap_or_else(|| ui.new_input());
-                let draft = new.aim.as_ref().and_then(|id| self.drafts.remove(id)).filter(|_| text.is_empty()).unwrap_or_default();
+                let draft = new.draft_key().and_then(|id| self.drafts.remove(&id)).filter(|_| text.is_empty()).unwrap_or_default();
                 ui.set_input(input, if text.is_empty() { &draft.text } else { text });
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
                 let grow = if new.settings || new.notes { Vec2::new(ui.px(WIDE_CARD[0] - 640.0), ui.px(WIDE_CARD[1] - 240.0)) } else if new.sized() { Vec2::new(ui.px(CARD_SIZE[0] - 640.0), ui.px(CARD_SIZE[1] - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
@@ -2363,14 +2372,25 @@ impl Shell {
     }
 
     pub fn open_prompt(&mut self, ui: &mut Ui, text: &str) {
-        self.focus_on(ui, text, Panel::default());
+        self.focus_on(ui, "", Panel::default());
+        let Some(p) = self.panels.last_mut().filter(|_| !text.is_empty()) else { return };
+        let draft = Draft { text: ui.inputs[p.input].text(), pastes: p.pastes.clone(), images: p.images.clone() };
+        if draft.is_empty() || !text.starts_with('/') {
+            ui.set_input(p.input, &format!("{}{text}", draft.text));
+        } else if !self.stashes.contains_key("") {
+            (p.pastes, p.images) = (Vec::new(), Vec::new());
+            ui.set_input(p.input, text);
+            self.stashes.insert(String::new(), draft);
+        }
     }
 
     pub fn cloud_prompt(&mut self, ui: &mut Ui) {
-        match self.panels.last().filter(|p| self.open && p.aim.is_none() && !p.card()).map(|p| p.input) {
-            Some(input) if !ui.inputs[input].text().starts_with("/cloud ") => ui.set_input(input, &format!("/cloud {}", ui.inputs[input].text())),
-            Some(_) => {}
-            None => self.open_prompt(ui, "/cloud "),
+        if !self.open || self.panels.last().is_none_or(|p| !p.fresh()) {
+            self.open_prompt(ui, "");
+        }
+        let Some(input) = self.panels.last().map(|p| p.input) else { return };
+        if !ui.inputs[input].text().starts_with("/cloud ") {
+            ui.set_input(input, &format!("/cloud {}", ui.inputs[input].text()));
         }
     }
 
@@ -2940,7 +2960,7 @@ impl Shell {
 
     fn drafts_now(&self, ui: &Ui) -> Vec<(String, Draft)> {
         let closed = self.drafts.iter().filter_map(|(id, d)| draft::kept(id, d.text.clone(), d.pastes.clone()));
-        let open = self.panels.iter().filter_map(|p| p.aim.as_ref().and_then(|id| draft::kept(id, ui.inputs[p.input].text(), p.pastes.clone())));
+        let open = self.panels.iter().filter_map(|p| p.draft_key().and_then(|id| draft::kept(&id, ui.inputs[p.input].text(), p.pastes.clone())));
         closed.chain(open).collect()
     }
 
@@ -3097,12 +3117,12 @@ impl Shell {
             if let Some(f) = p.file.iter().chain(&p.kept).find(|f| f.edited) {
                 (self.notice_ok, self.notice) = (false, Some(format!("Closed without saving {}", f.name())));
             }
-            if let Some(id) = &p.aim {
+            if let Some(id) = p.draft_key() {
                 let kept = Draft { text: ui.inputs[p.input].text(), pastes: p.pastes.clone(), images: p.images.clone() };
-                if kept.is_empty() {
-                    self.drafts.remove(id);
+                if kept.is_empty() || (p.fresh() && kept.text.trim() == "/") {
+                    self.drafts.remove(&id);
                 } else {
-                    self.drafts.insert(id.clone(), kept);
+                    self.drafts.insert(id, kept);
                 }
             }
         }
@@ -7477,7 +7497,7 @@ impl Shell {
                             action = Some(Action::Send(a.id.clone(), prompt));
                         }
                         None => {
-                            (p.closing, self.open) = (true, false);
+                            (p.closing, p.sent, self.open) = (true, true, false);
                             self.unrouted = self.skip_rule.take().is_some_and(|s| crate::workflows::routed(&self.config, crate::workflows::Act::NewChat, &prompt).is_some_and(|r| r.name == s));
                             action = Some(Action::Launch(prompt));
                         }
@@ -12549,6 +12569,34 @@ mod tests {
         assert!(shell.panels.is_empty());
         shell.open_aimed(&mut ui, "a".into());
         assert_eq!(ui.inputs[shell.top().input].text(), "half a thought");
+    }
+
+    #[test]
+    fn an_unsent_new_prompt_survives_another_card_and_goes_once_it_is_sent() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let wait = |ui: &mut Ui, shell: &mut Shell| (0..60).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        let typed = |ui: &Ui, shell: &Shell| ui.inputs[shell.top().input].text();
+        shell.open_prompt(&mut ui, "");
+        frame(&mut ui, &mut shell, vec![Key::Text("half a plan".into())]);
+        shell.toggle_settings(&mut ui);
+        wait(&mut ui, &mut shell);
+        assert_eq!(shell.panels.len(), 1, "only Settings is left");
+        shell.open_prompt(&mut ui, "!");
+        assert_eq!(typed(&ui, &shell), "half a plan!", "typing in the scene goes on with the draft");
+        shell.dismiss();
+        shell.open_prompt(&mut ui, "");
+        assert_eq!((typed(&ui, &shell), shell.panels.iter().filter(|p| p.fresh()).count()), ("half a plan!".into(), 1), "also while the box is still fading");
+        shell.dismiss();
+        wait(&mut ui, &mut shell);
+        shell.open_prompt(&mut ui, "/");
+        assert_eq!((typed(&ui, &shell), shell.stashes[""].text.as_str()), ("/".into(), "half a plan!"), "a command puts the draft aside");
+        shell.stashes.clear();
+        ui.set_input(shell.top().input, "build it");
+        assert!((0..3).any(|i| matches!(frame(&mut ui, &mut shell, if i == 0 { vec![Key::Named(NamedKey::Enter)] } else { Vec::new() }), Some(Action::Launch(p)) if p == "build it")));
+        wait(&mut ui, &mut shell);
+        shell.open_prompt(&mut ui, "");
+        assert_eq!(typed(&ui, &shell), "", "a sent prompt does not come back");
     }
 
     #[test]
