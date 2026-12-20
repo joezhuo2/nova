@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.9] - 2026-12-20
+
+- Usage history uses one colour per model everywhere. The ring and the share bars are split into bands in the strand colours of the models behind them, like the bars of the chart (#295).
+- What happened between two messages in a chat, such as thinking, tool calls, file changes, pictures and documents, can be hidden and shown with one caret. Everything starts open, and compaction lines always stay visible (#296).
+- The Files and Diff views, the changed files list and the line counts of a chat include the files its subagents changed, and for a project's coordinator those of its threads. A fork icon marks them and its tooltip names who changed the file (#294).
+- Peek: hold `Space` on a strand to see its chat, scroll to read it, and let go to close it. The key can be changed in Settings > Hotkeys (#297).
+- `Ctrl+K` also searches what was said in every chat. Picking a session or a message opens the chat and turns the camera to its strand, at the words you searched for (#298).
+- Fixed: in the Diff tab of a file edited more than once, "unmodified lines" opened under its oldest edit, where they could be the wrong lines. They open under its newest edit now.
+
 ## [0.5.8] - 2026-12-20
 
 - In Orbit a chat's card has no tab row any more. Its files, diff, terminal, preview and context open from the **⋯** menu, which is now grouped: views first, then Git and reviews, then the rest, with a line between the groups. A row at the top of the view takes you back to the messages. Console keeps its tabs (#293).
