@@ -839,7 +839,9 @@ rows stay, and so does the thinking orb.
   Above the rows of **By provider** and **By project** a ring chart shows the
   shares: providers by sessions, projects by tokens, the five largest and an
   **Other** slice, with the total in the middle. Rest the pointer on a slice
-  to bring it forward and see the same details as its row.
+  to bring it forward and see the same details as its row. The ring and the
+  share bars use the strand colours: each share is split into bands by the
+  models behind it, so a colour means the same model everywhere.
 - **Create insights report** in that card, or `/insights`, runs Claude Code's
   own `/insights` in the background (`claude -p /insights`) and opens the
   report it writes under `~/.claude/usage-data` in your browser. It uses

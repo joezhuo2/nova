@@ -324,12 +324,30 @@ impl Bucket {
     }
 }
 
+pub type Models = HashMap<String, [u64; 2]>;
+
+fn mix(into: &mut Models, from: &Models) {
+    for (m, [tokens, replies]) in from {
+        let to = into.entry(m.clone()).or_default();
+        *to = [to[0] + tokens, to[1] + replies];
+    }
+}
+
+pub fn bands(by: &Models) -> Vec<(&str, f32)> {
+    let unit = usize::from(by.values().all(|v| v[0] == 0));
+    let total: u64 = by.values().map(|v| v[unit]).sum();
+    let mut all: Vec<(&str, u64)> = by.iter().map(|(m, v)| (m.as_str(), v[unit])).filter(|b| b.1 > 0).collect();
+    all.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    all.into_iter().map(|(m, v)| (m, v as f32 / total as f32)).collect()
+}
+
 #[derive(Default, Debug)]
 pub struct Project {
     pub path: String,
     pub name: String,
     pub sessions: usize,
     pub tokens: Tokens,
+    pub by: Models,
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -341,6 +359,7 @@ pub struct Provider {
     pub reported: bool,
     pub fixes: [usize; 3],
     pub hunks: [usize; 2],
+    pub by: Models,
 }
 
 impl Provider {
@@ -358,6 +377,7 @@ pub struct Summary {
     pub models: Vec<String>,
     pub buckets: Vec<Bucket>,
     pub projects: Vec<Project>,
+    pub temporary: Models,
     pub providers: Vec<Provider>,
     pub sessions: usize,
     pub messages: usize,
@@ -419,12 +439,14 @@ pub fn summary(files: &[Transcript], outcomes: &[outcomes::Outcome], range: Rang
     let (mut seen, mut projects, mut rows) = (HashSet::new(), HashMap::<String, Project>::new(), HashMap::<String, Provider>::new());
     let own: HashSet<&str> = files.iter().filter(|f| !from_chats(f)).map(|f| f.provider.as_str()).collect();
     for f in files.iter().filter(|f| !from_chats(f) || !own.contains(f.provider.as_str())) {
-        let (mut tokens, mut messages) = (Tokens::default(), 0);
+        let (mut tokens, mut messages, mut by) = (Tokens::default(), 0, Models::new());
         for r in f.replies.iter().filter(|r| seen.insert(r.id)) {
             if let Some(i) = slot(r.at) {
                 s.buckets[i].by.entry(r.model.clone()).or_default().add(&r.tokens);
                 tokens.add(&r.tokens);
                 messages += 1;
+                let of = by.entry(r.model.clone()).or_default();
+                *of = [of[0] + r.tokens.counted(), of[1] + 1];
             }
         }
         messages += f.prompts.iter().filter(|&&t| slot(t).is_some()).count();
@@ -436,8 +458,10 @@ pub fn summary(files: &[Transcript], outcomes: &[outcomes::Outcome], range: Rang
             let row = rows.entry(f.provider.clone()).or_insert_with(|| Provider { id: f.provider.clone(), ..Provider::default() });
             (row.sessions, row.messages) = (row.sessions + usize::from(begun), row.messages + messages);
             row.tokens.add(&tokens);
+            mix(&mut row.by, &by);
         }
         if temporary(&f.project) {
+            mix(&mut s.temporary, &by);
             continue;
         }
         let (key, name) = match crate::config::folder_name(Path::new(&f.project)) {
@@ -448,6 +472,7 @@ pub fn summary(files: &[Transcript], outcomes: &[outcomes::Outcome], range: Rang
         let path = if key == f.project { key.to_string() } else { String::new() };
         let row = projects.entry(key.to_string()).or_insert_with(|| Project { path, name, ..Project::default() });
         row.tokens.add(&tokens);
+        mix(&mut row.by, &by);
         row.sessions += usize::from(begun);
     }
     let mut models: HashMap<&String, u64> = HashMap::new();
@@ -470,6 +495,13 @@ pub fn summary(files: &[Transcript], outcomes: &[outcomes::Outcome], range: Rang
     }
     s.providers = rows.into_values().map(|p| Provider { reported: own.contains(p.id.as_str()) && !providers::QUIET.contains(&p.id.as_str()), ..p }).collect();
     s.providers.sort_by(|a, b| b.sessions.cmp(&a.sessions).then(b.messages.cmp(&a.messages)).then(a.id.cmp(&b.id)));
+    for p in s.providers.iter().filter(|p| p.tokens.counted() == 0) {
+        for (m, _) in bands(&p.by) {
+            if !s.models.iter().any(|k| k == m) {
+                s.models.push(m.to_string());
+            }
+        }
+    }
     s
 }
 
@@ -646,6 +678,21 @@ mod tests {
         let temp = Transcript { path: "t.jsonl".into(), project: r"C:\Users\a\AppData\Local\Temp\probe".into(), replies: vec![Reply { id: 7, at: now - 60, model: "claude-sonnet-5-5".into(), tokens: Tokens { input: 1000, ..Tokens::default() } }], ..t.clone() };
         let s = summary(&[t, temp], &[], Range::Week, now, 0);
         assert_eq!((s.sessions, s.tokens.counted(), s.projects.len()), (2, 1153, 1));
+        assert_eq!(bands(&s.temporary), [("claude-sonnet-5-5", 1.0)]);
+    }
+
+    #[test]
+    fn a_share_splits_by_the_tokens_of_its_models_or_by_their_replies_when_none_are_counted() {
+        let t = parse(LINES.as_bytes(), true);
+        let now = crate::agents::parse::instant("2026-12-08T12:00:00Z").unwrap();
+        let reply = |id, model: &str| Reply { id, at: now - 60, model: model.into(), tokens: Tokens::default() };
+        let quiet = Transcript { path: "k.jsonl".into(), provider: "kiro".into(), replies: vec![reply(21, "kiro:a"), reply(22, "kiro:a"), reply(23, "kiro:a"), reply(24, "kiro:b")], ..t.clone() };
+        let s = summary(&[Transcript { provider: "claude".into(), ..t }, quiet], &[], Range::Week, now, 0);
+        let by = |id: &str| bands(&s.providers.iter().find(|p| p.id == id).unwrap().by);
+        assert_eq!(by("claude"), [("claude-opus-5", 150.0 / 153.0), ("claude-haiku-5-5", 3.0 / 153.0)]);
+        assert_eq!(by("kiro"), [("kiro:a", 0.75), ("kiro:b", 0.25)]);
+        assert_eq!(bands(&s.projects[0].by), by("claude"));
+        assert_eq!(s.models, ["claude-opus-5", "claude-haiku-5-5", "kiro:a", "kiro:b"], "the legend names every colour");
     }
 
     #[test]

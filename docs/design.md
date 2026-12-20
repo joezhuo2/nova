@@ -15,7 +15,7 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 | Second layout | Console: the same features on flat warm dark grey (`GROUND`, tiles `FLAT_TILE`, raised parts `RAISED`), session list docked left, chats as panes, one message box above the bar. No scene, glass, bloom or lens; slides, fades and the thinking orb stay. Orbit and Console switch live in `SLOW` with no overshoot |
 | Camera | Full orbit: drag to orbit, scroll to zoom, both eased |
 | Cursor | Pushes nearby strands aside on a soft spring; star field lenses around it |
-| Strand colour | Model, warm to cool by tier; each model's colour can be changed in Settings |
+| Strand colour | Model, warm to cool by tier; each model's colour can be changed in Settings. Usage history uses the same colours for its bars, ring and shares |
 | Strand length | Context window used |
 | Strand pulse | Light travels along it on each tool call |
 | Strand tip | Label with a status icon and the title; glows when the agent needs you or failed |

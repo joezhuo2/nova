@@ -1,6 +1,6 @@
 use super::inspect::{count, duration, plural};
 use super::{Font, Rect, Scroll, Ui, DIM, RED, TEXT};
-use crate::usage::{self, Range, Summary, Tokens, RANGES};
+use crate::usage::{self, Models, Range, Summary, Tokens, RANGES};
 use accesskit::Role;
 use glam::Vec2;
 use std::path::PathBuf;
@@ -24,17 +24,44 @@ pub struct Card {
 }
 
 const TOP: usize = 5;
-const SLICES: [u32; TOP] = [0x338ced, 0xe76624, 0x00a888, 0xd28e05, 0xe24d8b];
-const OTHER: u32 = 0x6f6f6f;
+const UNKNOWN: u32 = 0x6f6f6f;
 
 struct Part {
     name: String,
     value: u64,
     tip: String,
-    rest: bool,
+    bands: Vec<(u32, f32)>,
 }
 
-fn slices(mut all: Vec<Part>, total: u64, unit: &str) -> Vec<Part> {
+fn colours(by: &Models) -> Vec<(u32, f32)> {
+    let mut all: Vec<(u32, f32)> = Vec::new();
+    for (m, share) in usage::bands(by) {
+        let rgb = crate::scene::live::model_rgb(m);
+        match all.iter_mut().find(|b| b.0 == rgb) {
+            Some(b) => b.1 += share,
+            None => all.push((rgb, share)),
+        }
+    }
+    if all.is_empty() { vec![(UNKNOWN, 1.0)] } else { all }
+}
+
+fn blend(parts: &[(u64, &[(u32, f32)])]) -> Vec<(u32, f32)> {
+    let total = parts.iter().map(|p| p.0).sum::<u64>().max(1) as f32;
+    let mut all: Vec<(u32, f32)> = Vec::new();
+    for (value, bands) in parts {
+        for (rgb, share) in *bands {
+            let part = share * *value as f32 / total;
+            match all.iter_mut().find(|b| b.0 == *rgb) {
+                Some(b) => b.1 += part,
+                None => all.push((*rgb, part)),
+            }
+        }
+    }
+    all.sort_by(|a, b| b.1.total_cmp(&a.1));
+    all
+}
+
+fn slices(mut all: Vec<Part>, total: u64, unit: &str, temporary: &[(u32, f32)]) -> Vec<Part> {
     all.retain(|p| p.value > 0);
     all.sort_by(|a, b| b.value.cmp(&a.value));
     let rest = all.split_off(all.len().min(TOP));
@@ -51,7 +78,10 @@ fn slices(mut all: Vec<Part>, total: u64, unit: &str) -> Vec<Part> {
         if other > named {
             tip += &format!("\nTemporary folders\t{}", exact(other - named));
         }
-        all.push(Part { name: "Other".into(), value: other, tip, rest: true });
+        let mut mixed: Vec<(u64, &[(u32, f32)])> = rest.iter().map(|p| (p.value, p.bands.as_slice())).collect();
+        mixed.push((other.saturating_sub(named), temporary));
+        let bands = blend(&mixed);
+        all.push(Part { name: "Other".into(), value: other, tip, bands });
     }
     all
 }
@@ -66,6 +96,15 @@ fn slice_at(off: Vec2, inner: f32, outer: f32, shares: &[f32]) -> Option<usize> 
         to += s;
         turn < to
     })
+}
+
+fn share_bar(ui: &mut Ui, bar: Rect, by: &Models) {
+    let mut x = bar.x;
+    for (rgb, part) in colours(by) {
+        let w = bar.w * part;
+        ui.fill(Rect { x, w, ..bar }, ui.px(1.5).min(w * 0.5), crate::scene::srgb(rgb).extend(0.9).to_array());
+        x += w;
+    }
 }
 
 fn provider_tip(p: &usage::Provider, share: f32) -> String {
@@ -331,10 +370,10 @@ impl Card {
         let total = if by_project { s.tokens.counted() } else { s.providers.iter().map(|p| p.sessions as u64).sum() };
         let of = |n: u64| n as f32 / total.max(1) as f32;
         let parts = match by_project {
-            true => s.projects.iter().map(|p| Part { name: p.name.clone(), value: p.tokens.counted(), tip: project_tip(p, of(p.tokens.counted())), rest: false }).collect(),
-            false => s.providers.iter().map(|p| Part { name: p.name().to_string(), value: p.sessions as u64, tip: provider_tip(p, of(p.sessions as u64)), rest: false }).collect(),
+            true => s.projects.iter().map(|p| Part { name: p.name.clone(), value: p.tokens.counted(), tip: project_tip(p, of(p.tokens.counted())), bands: colours(&p.by) }).collect(),
+            false => s.providers.iter().map(|p| Part { name: p.name().to_string(), value: p.sessions as u64, tip: provider_tip(p, of(p.sessions as u64)), bands: colours(&p.by) }).collect(),
         };
-        let parts = slices(parts, total, unit);
+        let parts = slices(parts, total, unit, &colours(&s.temporary));
         let shares: Vec<f32> = parts.iter().map(|p| of(p.value)).collect();
         let band = Rect::new(view.x, y, view.w, donut_h);
         y += donut_h;
@@ -349,10 +388,12 @@ impl Card {
             let to = from + share;
             let lift = ui.transition(&format!("usage-slice:{i}"), over == Some(i), super::anim::FAST) * ui.px(3.0);
             let quiet = ui.transition(&format!("usage-quiet:{i}"), over.is_some_and(|o| o != i), super::anim::FAST);
-            let rgb = crate::scene::srgb(if p.rest { OTHER } else { SLICES[i] });
-            let (a, b) = ((from + gap) * swept, (to - gap) * swept);
-            if b > a {
-                ui.slice(centre, outer + lift, thick + lift, [a, b], rgb.extend(1.0 - quiet * 0.65).to_array(), Some(view));
+            let (mut a, end) = ((from + gap) * swept, (to - gap) * swept);
+            let room = end - a;
+            for (rgb, part) in p.bands.iter().filter(|_| room > 0.0) {
+                let b = a + room * part;
+                ui.slice(centre, outer + lift, thick + lift, [a, b], crate::scene::srgb(*rgb).extend(1.0 - quiet * 0.65).to_array(), Some(view));
+                a = b;
             }
             from = to;
         }
@@ -407,7 +448,7 @@ impl Card {
                     let track = Rect::new(pbar_x, r.y + ((prow - ui.px(6.0)) * 0.5).round(), pbar_r - pbar_x, ui.px(6.0));
                     if track.within(&view) {
                         ui.fill(track, ui.px(3.0), [1.0, 1.0, 1.0, 0.06]);
-                        ui.fill(Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, ui.px(3.0), [0.67, 0.82, 1.0, 0.75]);
+                        share_bar(ui, Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, &p.by);
                     }
                 }
                 let key = format!("provider:{}", p.id);
@@ -479,7 +520,7 @@ impl Card {
                     let track = Rect::new(bar_x, r.y + ((prow - ui.px(6.0)) * 0.5).round(), bar_r - bar_x, ui.px(6.0));
                     if track.within(&view) {
                         ui.fill(track, ui.px(3.0), [1.0, 1.0, 1.0, 0.06]);
-                        ui.fill(Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, ui.px(3.0), [0.67, 0.82, 1.0, 0.75]);
+                        share_bar(ui, Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, &p.by);
                     }
                 }
                 let place = if p.path.is_empty() { &p.name } else { &p.path };
@@ -504,16 +545,17 @@ mod tests {
     use super::*;
 
     fn part(name: &str, value: u64) -> Part {
-        Part { name: name.into(), value, tip: String::new(), rest: false }
+        Part { name: name.into(), value, tip: String::new(), bands: vec![(value as u32, 1.0)] }
     }
 
     #[test]
     fn the_donut_keeps_the_five_largest_and_folds_the_rest_into_other() {
         let all = [("a", 5), ("b", 40), ("c", 0), ("d", 10), ("e", 8), ("f", 7), ("g", 6), ("h", 4)].map(|(n, v)| part(n, v)).into();
-        let got = slices(all, 100, "tokens");
+        let got = slices(all, 100, "tokens", &[(5, 0.5), (9, 0.5)]);
         assert_eq!(got.iter().map(|p| (p.name.as_str(), p.value)).collect::<Vec<_>>(), [("b", 40), ("d", 10), ("e", 8), ("f", 7), ("g", 6), ("Other", 29)]);
         assert_eq!(got[5].tip, "Other\t29 tokens\na\t5\nh\t4\nTemporary folders\t20");
-        assert!(got[5].rest && slices(vec![part("a", 3)], 3, "sessions").len() == 1, "nothing left over means no Other");
+        assert_eq!(got[5].bands, [(5, 15.0 / 29.0), (9, 10.0 / 29.0), (4, 4.0 / 29.0)], "Other keeps the colours of what it holds");
+        assert!(slices(vec![part("a", 3)], 3, "sessions", &[]).len() == 1, "nothing left over means no Other");
     }
 
     #[test]
