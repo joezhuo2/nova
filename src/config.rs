@@ -100,6 +100,7 @@ pub struct Config {
     pub mode: String,
     pub folder: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
+    pub folder_order: Vec<PathBuf>,
     pub alert_permission: bool,
     pub alert_finished: bool,
     pub alert_subagents: bool,
@@ -230,6 +231,7 @@ impl Default for Config {
             mode: "auto".into(),
             folder: None,
             recent: Vec::new(),
+            folder_order: Vec::new(),
             alert_permission: true,
             alert_finished: true,
             alert_subagents: true,
@@ -345,6 +347,7 @@ fn parse(text: &str) -> Config {
     c.folder = text_of("folder").map(PathBuf::from);
     c.dispatch = text_of("dispatch").map(PathBuf::from);
     c.projects_parent = text_of("projects_parent").map(PathBuf::from);
+    c.folder_order = t.get("folder_order").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
     if let Some(list) = t.get("recent").and_then(Value::as_array) {
         c.recent = list.iter().filter_map(Value::as_str).map(PathBuf::from).take(RECENT_MAX).collect();
     }
@@ -476,6 +479,7 @@ pub fn render(c: &Config) -> String {
         t.insert("dispatch".into(), path(f));
     }
     t.insert("recent".into(), Value::Array(c.recent.iter().map(path).collect()));
+    t.insert("folder_order".into(), Value::Array(c.folder_order.iter().map(path).collect()));
     t.insert("alert_permission".into(), Value::Boolean(c.alert_permission));
     t.insert("alert_finished".into(), Value::Boolean(c.alert_finished));
     t.insert("alert_subagents".into(), Value::Boolean(c.alert_subagents));
@@ -1244,10 +1248,10 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
 
     #[test]
     fn starred_and_archived_sessions_and_grouping_round_trip() {
-        let c = Config { starred: vec!["a".into()], archived: vec!["b".into(), "c".into()], group_sessions: true, ..Config::default() };
+        let c = Config { starred: vec!["a".into()], archived: vec!["b".into(), "c".into()], group_sessions: true, folder_order: vec!["/w/b".into(), "/w/a".into()], ..Config::default() };
         assert_eq!(parse(&render(&c)), c);
         let d = parse("");
-        assert!(d.starred.is_empty() && d.archived.is_empty() && !d.group_sessions);
+        assert!(d.starred.is_empty() && d.archived.is_empty() && !d.group_sessions && d.folder_order.is_empty());
     }
 
     #[test]

@@ -22,6 +22,7 @@ pub struct Old {
 }
 
 pub type Found = Arc<Mutex<Option<Vec<Old>>>>;
+pub type Growing = Arc<Mutex<(Option<Vec<Old>>, bool)>>;
 
 type Heads = HashMap<PathBuf, (SystemTime, Option<Old>)>;
 
@@ -66,9 +67,16 @@ fn said(content: &Value) -> Option<String> {
     (!first.is_empty() && !first.starts_with('<') && !first.starts_with("# AGENTS.md")).then(|| super::named(text))
 }
 
+fn projects(root: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(root.join("projects")).into_iter().flatten().flatten().map(|d| d.path())
+}
+
 fn claude(root: &Path) -> Vec<Old> {
-    let projects = fs::read_dir(root.join("projects")).into_iter().flatten().flatten();
-    let files = projects.flat_map(|d| fs::read_dir(d.path()).into_iter().flatten().flatten()).map(|f| f.path());
+    projects(root).flat_map(|d| claude_project(&d)).collect()
+}
+
+fn claude_project(dir: &Path) -> Vec<Old> {
+    let files = fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path());
     let one = |path: &Path, when| {
         let id = path.file_name()?.to_str()?.strip_suffix(".jsonl").filter(|n| !n.starts_with("agent-"))?.to_string();
         let (mut folder, mut title) = (None, None);
@@ -127,8 +135,11 @@ fn kiro(home: &Path) -> Vec<Old> {
 }
 
 fn all(claude_roots: &[PathBuf], providers: &[String]) -> Vec<Old> {
+    finish(claude_roots.iter().flat_map(|r| claude(r)).collect(), providers)
+}
+
+fn finish(mut all: Vec<Old>, providers: &[String]) -> Vec<Old> {
     let home = std::env::home_dir().unwrap_or_default();
-    let mut all: Vec<Old> = claude_roots.iter().flat_map(|r| claude(r)).collect();
     if providers.iter().any(|p| p == "codex") {
         all.extend(codex(&home.join(".codex")));
     }
@@ -168,9 +179,22 @@ pub fn find(claude_roots: Vec<PathBuf>, providers: Vec<String>, known: HashSet<S
     })
 }
 
-/// Every saved session of the enabled providers, newest first, read on a thread of its own.
-pub fn every(claude_roots: Vec<PathBuf>, providers: Vec<String>) -> Found {
-    spawn(move || all(&claude_roots, &providers))
+/// Every saved session of the enabled providers, newest first, read on a thread of its own. The list so far is
+/// put in the first slot after each Claude project folder, and the second turns true with the whole list.
+pub fn every(claude_roots: Vec<PathBuf>, providers: Vec<String>) -> Growing {
+    let found: Growing = Arc::default();
+    let out = found.clone();
+    std::thread::spawn(move || {
+        let mut got: Vec<Old> = Vec::new();
+        for dir in claude_roots.iter().flat_map(|r| projects(r)) {
+            got.extend(claude_project(&dir));
+            let mut sofar = got.clone();
+            sofar.sort_by(|a, b| b.when.cmp(&a.when));
+            out.lock().unwrap_or_else(|e| e.into_inner()).0 = Some(sofar);
+        }
+        *out.lock().unwrap_or_else(|e| e.into_inner()) = (Some(finish(got, &providers)), true);
+    });
+    found
 }
 
 pub(super) fn codex_replay(path: &Path) -> Vec<AgentEvent> {

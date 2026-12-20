@@ -232,6 +232,7 @@ pub struct Input {
     pub cursor: Option<Vec2>,
     pub down: bool,
     pub pressed: bool,
+    pub secondary: bool,
     pub double: bool,
     pub moved: bool,
     pub scroll: f32,
@@ -782,7 +783,7 @@ impl Ui {
         self.counts.retain(|_, c| std::mem::take(&mut c.used));
         self.media.trim(self.time);
         let i = &mut self.input;
-        (i.pressed, i.double, i.moved, i.scroll, i.pan) = (false, false, false, 0.0, 0.0);
+        (i.pressed, i.secondary, i.double, i.moved, i.scroll, i.pan) = (false, false, false, false, 0.0, 0.0);
         i.keys.clear();
     }
 

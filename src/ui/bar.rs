@@ -3472,11 +3472,6 @@ impl Shell {
         ui.cover.clear();
         action = self.notices(ui).or(action);
         self.split(ui, v.store);
-        if let Some(folder) = self.sessions.fresh.take() {
-            self.config.set_folder(Some(folder).filter(|f| !f.as_os_str().is_empty()));
-            self.config.save();
-            self.open_prompt(ui, "");
-        }
         let chat = self.panels.last().filter(|p| self.open && !p.closing && !p.card()).map(|p| p.input);
         if self.dictation.as_ref().is_some_and(|d| Some(d.0) != chat) {
             self.dictation = None;
@@ -3493,6 +3488,11 @@ impl Shell {
                 self.resize = self.sessions.pull;
             }
             self.sessions.searching |= self.sessions.open && !listed;
+        }
+        if let Some(folder) = self.sessions.fresh.take() {
+            self.config.set_folder(Some(folder).filter(|f| !f.as_os_str().is_empty()));
+            self.config.save();
+            self.open_prompt(ui, "");
         }
         if let Some(found) = self.sessions.find.take() {
             action = Some(Action::Open(found.0.clone()));
