@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.8] - 2026-12-20
+
+- In Orbit a chat's card has no tab row any more. Its files, diff, terminal, preview and context open from the **⋯** menu, which is now grouped: views first, then Git and reviews, then the rest, with a line between the groups. A row at the top of the view takes you back to the messages. Console keeps its tabs (#293).
+- Hovering the `+x −y` line counts under a chat lists the files it changed and how much each one changed; a click on a file opens it at the changed line. A file icon with the number of changed files stands beside the counts and shows the same list (#293).
+- The messages show file changes as rows, like the tool calls. Hover a row for its details, or click it to open the file at the line that changed (#293).
+- The terminal shows colours: the prompt, the command as you type it, and coloured backgrounds (#293).
+- The drop-down menus of the diff list names only; the explanations moved to their tooltips (#293).
+- Text typed for a new session is kept when its box closes, until you send it (#289).
+- Fixed: a session whose first message starts with an attached file was named by the file's path. It is named by the words of the message now (#290).
+- Fixed: when an agent sent a message to another chat that was not running, the card you had open could switch to that chat (#291).
+- Fixed: turning the wheel back down in a chat first finished the scroll up. The list now turns at once (#292).
+
 ## [0.5.7] - 2026-12-19
 
 - A message sent from the Claude app through Remote control while the chat is working reaches the agent at once. Before, it waited until the agent stopped, so a running task could not be steered from the phone. Claude Code moves the tool that is running to the background, the agent reads the message, and the work carries on (#288).
