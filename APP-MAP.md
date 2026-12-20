@@ -138,7 +138,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 ```
 +----------------------------------------------------------+
 | [status] title / folder        [stop] [pin] [chevron]    |  header
-| Messages | (Tool calls) | Files | Diff | Terminal | Preview |  tabs
+| [< Files]  (only when a view other than Messages is open) |  back row
 |----------------------------------------------------------|
 |  message / tool / file / diff / terminal body            |
 |----------------------------------------------------------|
@@ -155,7 +155,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Focus mode (Alt+O, Esc or Alt+O again leaves) | The chat fills the window above the bar; the scene fades to black and stops rendering, the session list, tip labels and other cards hide; the card's size and place come back after | `ui/bar.rs`, `main.rs`, `scene/render.rs` | `struct Zoom`, `fn toggle_zoom`, `fn zoom_step`, `fn unzoom`, `fn panel` (`zoom`); `Shell::zoomed` in `fn frame`; `show` in `fn render` |
 | Header row (title, status icon, stop) | Agent name, status, stop button | `ui/bar.rs` | `fn panel` (agent branch), `inspect::icon_button` in `ui/inspect.rs` |
 | Pin and chevron buttons | Top-right of every card | `ui/bar.rs` | `fn header_buttons` |
-| Tab row | Messages, Tool calls (only with "Tool calls in the Messages tab" off), Files, Diff, Terminal, Preview, Context (only for a chat whose task has a subagent, with shared memory on), Team or Workflow; tabs narrow to fit the card | `ui/inspect.rs` | `const TABS`, `fn tabs`, `CONTEXT_TAB`; drawn in `fn panel` |
+| Back row (Orbit) and tab row (Console) | An Orbit card shows Messages with no tabs; its other views open from the "..." menu and get a back button with the view's name. Console keeps the tabs, narrowed to fit. Views: Messages, Tool calls (only with "Tool calls in the Messages tab" off), Files, Diff, Terminal, Preview, Context (only for a chat whose task has a subagent, with shared memory on), Team or Workflow | `ui/inspect.rs` | `const TABS`, `fn tabs`, `CONTEXT_TAB`; drawn in `fn panel` |
 | Messages and Tool calls lists | Bubbles, pictures of sent images, tool rows, rewind hover; a prompt the model has not taken yet is dimmed | `ui/inspect.rs`, `ui/media.rs` | `fn history`, `fn tile`; `Message::unread`, `AgentEvent::Read` in `agents/mod.rs` |
 | Activity line (last row of Messages while the chat works) | The thinking orb, what the agent is doing (starting Claude, sending your prompt, running hooks, waiting for the model, thinking with its token count, writing, running a tool) and the seconds since the turn began | `ui/inspect.rs`, `agents/parse.rs`, `main.rs` | `fn history` (`busy`, `tail`), `fn activity`; `AgentEvent::Doing`, `Agent::doing`; `fn said`, `fn starting` |
 | Tool calls under a message (on by default) | The last three calls after that message behind a thin line, "N earlier tool calls" above them; a click on a cut row shows all of it, with a cut tool name on lines of its own above its text | `ui/inspect.rs` | `fn tool_run`; `Step::after` in `agents/mod.rs`; `Config::tools_in_messages` |
@@ -186,7 +186,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Context popup (click the ring in the stats row) | Ring split by category, a row for each part with its tokens, and what is left | `ui/context_card.rs` | `fn context_ring`, `fn context_card` |
 | Error strip (failed chat) | Cause, Retry last message, Show log (opens the error log at the chat's entry, else reveals the transcript), in the permission row's slot; after a usage limit or the spend cap, up to two "Continue on <provider>" chips from the ranking in Settings > Providers | `ui/bar.rs`, `crash.rs`, `ui/handoff_ui.rs` | `fn panel` (the `failed` closure), `crash::find`; `Shell::limit_chips`, `Shell::continue_on` |
 | Collapsed-chat step line | Todo or last tool call | `ui/bar.rs` | `fn current_step`, `fn step` |
-| Chat's "..." menu | Handoff, cloud, PR, Chrome, rewind entries | `ui/bar.rs` | `fn card_menu`, `fn pr_do` |
+| Chat's "..." menu | Three groups with rules between them: the card's views; git, PR and reviews; handoff, remote control, Chrome, export, folders and settings | `ui/bar.rs` | `fn card_menu`, `fn card_items`, `fn card_run`, `fn pr_do` |
 | Handoff picker (the menu's Handoff row or Alt+G) | Where the fresh chat runs: models under provider headings, the chat's own model ticked, plan-locked models dimmed | `ui/handoff_ui.rs`, `main.rs`, `agents/handoff.rs` | `Shell::handoff_menu`, `fn open_handoff`, `fn handoff_rows`; `fn handoff`, `fn carry`, `fn finish_handoff` |
 | Git / PR menu | Commit, push, PR, review | `ui/bar.rs` | `fn git_menu` |
 | Rewind menu | Rewind to before a message | `ui/bar.rs` | `fn rewind_menu`, `fn undo_turn`, `fn turn_plan` |

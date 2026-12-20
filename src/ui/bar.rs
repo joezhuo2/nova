@@ -912,6 +912,10 @@ impl Panel {
         self.aim.is_none() && !self.card()
     }
 
+    fn show(&mut self, tab: usize) {
+        (self.expanded, self.tab, self.scroll) = (true, tab, Scroll::default());
+    }
+
     fn draft_key(&self) -> Option<String> {
         self.aim.clone().or_else(|| (self.fresh() && !self.sent).then(String::new))
     }
@@ -5086,7 +5090,7 @@ impl Shell {
     fn card_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
         let (id, anchor, mut menu) = self.card_menu.take()?;
         let a = v.store.get(&id)?;
-        let items = self.card_items(v, a);
+        let items = self.card_items(v, a, v.store.orchestrated(&a.id).is_some() && self.config.shared_memory);
         let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
         let mut action = None;
         match ui.menu(&mut menu, anchor, false, ui.px(160.0), &labels) {
@@ -5103,49 +5107,35 @@ impl Shell {
         action
     }
 
-    fn card_items(&mut self, v: &View, a: &Agent) -> Vec<(String, &'static str)> {
+    fn card_items(&mut self, v: &View, a: &Agent, context: bool) -> Vec<(String, &'static str)> {
         let id = a.id.clone();
         let place = crate::config::folder_name(&a.folder).unwrap_or("this folder".into());
         let mut items: Vec<(String, &str)> = Vec::new();
-        if let Some(url) = &a.cloud {
-            items.push((format!("{CLOUD} Teleport\tBring this cloud session into a new chat in {place} · {}", self.config.key("teleport")), "teleport"));
-            items.push((format!("{GLOBE} Open on claude.ai\t{url}"), "open"));
+        let names = inspect::tabs(a, context);
+        for (i, name) in names.iter().enumerate().filter(|(i, _)| *i > 0 && !(*i == 1 && self.config.tools_in_messages)) {
+            let key = TAB_KEYS.get(i).filter(|_| i < inspect::TABS.len() + context as usize);
+            let (icon, about) = match (i, key) {
+                (1, _) => (REPAIR, "Every tool call of this chat"),
+                (2, _) => (FOLDER_ICON, "The files this chat changed, to read and edit"),
+                (3, _) => (inspect::EDIT, "What changed: this session's edits, branches or a commit"),
+                (TERMINAL_TAB, _) => (TERMINAL, "A shell in the chat's folder"),
+                (PREVIEW_TAB, _) => (GLOBE, "A live page inside the chat"),
+                (_, Some(_)) => (memory_card::NOTES, "The task's shared memory files"),
+                _ => (CHATS, "The agents this chat works with"),
+            };
+            let said = key.map_or(String::new(), |k| format!(" · {}", self.config.key(k)));
+            items.push((format!("{icon} {name}\t{about}{said}"), key.unwrap_or(&"team")));
         }
+        let mut git: Vec<(String, &str)> = Vec::new();
         if let Some(r) = self.repos.get(&a.folder) {
             let changes = match r.changed {
                 0 => "no changes".to_string(),
                 n => inspect::plural(n, "changed file"),
             };
-            items.push((format!("{BRANCH} Git\t{}, {changes}: commit, push, switch branch or open a pull request", r.branch), "git"));
+            git.push((format!("{BRANCH} Git\t{}, {changes}: commit, push, switch branch or open a pull request", r.branch), "git"));
             if let Some(pr) = r.pr.as_ref().filter(|p| p.open && p.ci == Some(Ci::Failing)) {
-                items.push((format!("{REPAIR} Fix CI\tHave the agent read and fix the failing checks on PR #{}", pr.number), "ci"));
+                git.push((format!("{REPAIR} Fix CI\tHave the agent read and fix the failing checks on PR #{}", pr.number), "ci"));
             }
-        }
-        if a.parent.is_none() && a.cloud.is_none() && ((v.live)(&id) || self.repos.demo.is_some()) {
-            items.push((format!("{HANDOFF} Handoff\tSummarise this chat and carry on in a fresh chat in {place} with that summary, on this model or another provider's · {}", self.config.key("handoff")), "handoff"));
-        }
-        items.push((format!("{TERMINAL} Terminal\tA shell in {place}, in the chat's Terminal tab · {}", self.config.key("terminal")), "terminal"));
-        items.push((format!("{CODE} Claude Code settings\tPermissions, hooks, plugins and environment variables in settings.json for {place}"), "claude"));
-        if (v.live)(&id) && crate::agents::acp::provider(&a.model).is_none() {
-            match &a.remote {
-                Some(url) => {
-                    items.push((format!("{PLUG} Copy remote link\tCopies {url}"), "link"));
-                    items.push((format!("{PHONE} Stop remote control\tThe chat stays here; the phone and claude.ai/code let go · {}", self.config.key("remote")), "remote"));
-                }
-                None => items.push((format!("{PHONE} Remote control\tContinue this chat from your phone or claude.ai/code · {}", self.config.key("remote")), "remote")),
-            }
-        }
-        if ((v.live)(&id) || self.repos.demo.is_some()) && crate::agents::acp::provider(&a.model).is_none() {
-            let (on, key) = (a.chrome.unwrap_or(self.config.chrome), self.config.key("chrome"));
-            let (state, turn) = if on { ("on", "Turn it off") } else { ("off", "Turn it on") };
-            items.push((format!("{GLOBE} Claude in Chrome: {state}\tLets Claude use your Chrome browser. {turn}; the chat's session restarts · {key}"), "chrome"));
-        }
-        if self.transcripts.get(&id).is_some_and(|t| t.0) {
-            items.push((format!("{EXPORT} Export transcript\tSaves the whole chat as Markdown in Downloads · {}", self.config.key("export")), "export"));
-        }
-        if a.parent.is_none() && crate::agents::acp::provider(&a.model).is_none() && crate::remote::split(&a.folder).is_none() {
-            items.push((format!("{NEW_FOLDER} Add a folder\tLet this chat read and edit another folder too · /add-dir"), "add-dir"));
-            items.extend(a.dirs.iter().map(|d| (format!("{REMOVE} Remove {}\tAn extra folder of this chat: {}", crate::config::folder_name(d).unwrap_or_default(), d.display()), "dir")));
         }
         if ((v.live)(&id) || self.repos.demo.is_some()) && crate::agents::acp::provider(&a.model).is_none() {
             let repo = self.repos.get(&a.folder);
@@ -5158,14 +5148,48 @@ impl Shell {
                         (_, true) => format!("stopped after {} tries", crate::pr::TRIES),
                         (on, _) => if on { "on" } else { "off" }.into(),
                     };
-                    items.push((format!("{icon} {name}: {state}\t{} · {}", tips[k], self.config.key(key)), key));
+                    git.push((format!("{icon} {name}: {state}\t{} · {}", tips[k], self.config.key(key)), key));
                 }
             }
             if let Some(pr) = repo.and_then(|r| r.pr.filter(|p| p.open)) {
-                items.push((format!("{CHATS} Address review comments\tPull new review comments on PR #{} into the chat · {}", pr.number, self.config.key("comments")), "comments"));
+                git.push((format!("{CHATS} Address review comments\tPull new review comments on PR #{} into the chat · {}", pr.number, self.config.key("comments")), "comments"));
             }
-            items.push((format!("{VIEW} Review\tSend /review so the agent reviews the changes · {}", self.config.key("review")), "review"));
-            items.push((format!("{SHIELD} Security review\tSend /security-review to check the pending changes for security issues · {}", self.config.key("security")), "security"));
+            git.push((format!("{VIEW} Review\tSend /review so the agent reviews the changes · {}", self.config.key("review")), "review"));
+            git.push((format!("{SHIELD} Security review\tSend /security-review to check the pending changes for security issues · {}", self.config.key("security")), "security"));
+        }
+        let mut chat: Vec<(String, &str)> = Vec::new();
+        if let Some(url) = &a.cloud {
+            chat.push((format!("{CLOUD} Teleport\tBring this cloud session into a new chat in {place} · {}", self.config.key("teleport")), "teleport"));
+            chat.push((format!("{GLOBE} Open on claude.ai\t{url}"), "open"));
+        }
+        if a.parent.is_none() && a.cloud.is_none() && ((v.live)(&id) || self.repos.demo.is_some()) {
+            chat.push((format!("{HANDOFF} Handoff\tSummarise this chat and carry on in a fresh chat in {place} with that summary, on this model or another provider's · {}", self.config.key("handoff")), "handoff"));
+        }
+        if (v.live)(&id) && crate::agents::acp::provider(&a.model).is_none() {
+            match &a.remote {
+                Some(url) => {
+                    chat.push((format!("{PLUG} Copy remote link\tCopies {url}"), "link"));
+                    chat.push((format!("{PHONE} Stop remote control\tThe chat stays here; the phone and claude.ai/code let go · {}", self.config.key("remote")), "remote"));
+                }
+                None => chat.push((format!("{PHONE} Remote control\tContinue this chat from your phone or claude.ai/code · {}", self.config.key("remote")), "remote")),
+            }
+        }
+        if ((v.live)(&id) || self.repos.demo.is_some()) && crate::agents::acp::provider(&a.model).is_none() {
+            let (on, key) = (a.chrome.unwrap_or(self.config.chrome), self.config.key("chrome"));
+            let (state, turn) = if on { ("on", "Turn it off") } else { ("off", "Turn it on") };
+            chat.push((format!("{GLOBE} Claude in Chrome: {state}\tLets Claude use your Chrome browser. {turn}; the chat's session restarts · {key}"), "chrome"));
+        }
+        chat.push((format!("{CODE} Claude Code settings\tPermissions, hooks, plugins and environment variables in settings.json for {place}"), "claude"));
+        if self.transcripts.get(&id).is_some_and(|t| t.0) {
+            chat.push((format!("{EXPORT} Export transcript\tSaves the whole chat as Markdown in Downloads · {}", self.config.key("export")), "export"));
+        }
+        if a.parent.is_none() && crate::agents::acp::provider(&a.model).is_none() && crate::remote::split(&a.folder).is_none() {
+            chat.push((format!("{NEW_FOLDER} Add a folder\tLet this chat read and edit another folder too · /add-dir"), "add-dir"));
+            chat.extend(a.dirs.iter().map(|d| (format!("{REMOVE} Remove {}\tAn extra folder of this chat: {}", crate::config::folder_name(d).unwrap_or_default(), d.display()), "dir")));
+        }
+        for part in [git, chat].into_iter().filter(|p| !p.is_empty()) {
+            items.push((super::RULE.to_string(), ""));
+            items.extend(part);
         }
         items
     }
@@ -5185,10 +5209,9 @@ impl Shell {
                 ui.input.pressed = false;
             }
             "open" => ui.link = a.cloud.clone(),
-            "terminal" => {
-                if let Some(p) = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(id.as_str())) {
-                    (p.expanded, p.tab, p.scroll) = (true, TERMINAL_TAB, Scroll::default());
-                }
+            view if view == "team" || TAB_KEYS.contains(&view) => {
+                let tab = TAB_KEYS.iter().position(|k| *k == view).unwrap_or(inspect::TEAM_TAB + items.iter().any(|x| x.1 == "context") as usize);
+                self.panels.iter_mut().rev().filter(|p| p.aim.as_deref() == Some(id.as_str())).take(1).for_each(|p| p.show(tab));
             }
             "claude" => self.claude_for = Some(a.folder.clone()),
             "remote" => action = Some(Action::Remote(id.clone())),
@@ -5434,7 +5457,7 @@ impl Shell {
                     _ => {
                         self.git_refs.forget(&a.folder);
                         let sel = if *chip == Chip::Mode { self.config.diff_split as usize } else { 0 };
-                        self.diff_menu = Some(DiffMenu { aim: a.id.clone(), chip: *chip, anchor: r, menu: Menu { sel, ..Menu::default() } });
+                        self.diff_menu = Some(DiffMenu { aim: a.id.clone(), chip: *chip, anchor: r, menu: Menu { sel, tips: true, ..Menu::default() } });
                     }
                 }
             }
@@ -5665,7 +5688,7 @@ impl Shell {
         let hotkey = |id: &str| HOTKEYS.iter().find(|h| h.0 == id).map_or(String::new(), |h| self.config.key(h.0).to_string());
         let trim = |text: &str, key: &str| text.strip_suffix(&format!(" · {key}")).filter(|_| !key.is_empty()).unwrap_or(text).to_string();
         let mut all: Vec<(&str, Command)> = Vec::new();
-        for (k, (text, id)) in card.iter().enumerate() {
+        for (k, (text, id)) in card.iter().enumerate().filter(|(_, m)| !m.1.is_empty()) {
             let key = hotkey(id);
             all.push(("This chat", Command { text: trim(text, &key), id: format!("card:{id}"), key, run: Some(Run::Card(k)), off: false }));
         }
@@ -5747,7 +5770,7 @@ impl Shell {
         let field = Rect::new(((ui.size.x - w) * 0.5).round(), (ui.px(super::CAPTION + 40.0) - (1.0 - e) * ui.px(8.0)).round(), w, ui.px(40.0));
         let chat = self.panels.last().filter(|p| self.open && !p.closing && !p.card()).and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
         let card = match chat {
-            Some(a) => self.card_items(v, a),
+            Some(a) => self.card_items(v, a, v.store.orchestrated(&a.id).is_some() && self.config.shared_memory),
             None => Vec::new(),
         };
         let query = ui.inputs[self.palette_input].text();
@@ -6442,7 +6465,7 @@ impl Shell {
             Vec2::new((s.x * 0.5).round() * 2.0, s.y.round())
         };
         let (head, tabs, ask) = (ui.px(36.0), ui.px(32.0), ui.px(48.0));
-        let tab_row = if p.card() { 0.0 } else { tabs };
+        let tab_row = if p.aim.is_some() && self.console() { tabs } else { 0.0 };
         let r = p.rect;
         let zoom = self.zoom.as_ref().filter(|z| p.aim.as_deref() == Some(z.id.as_str())).map_or(0.0, |_| bezier(EASE, self.zoom_t));
         let free = (agent.is_some() || p.card()) && !p.closing && p.grab.is_none() && zoom == 0.0 && p.dock_t == 0.0;
@@ -6662,12 +6685,12 @@ impl Shell {
             if ui.button(more) {
                 match &mut self.card_menu {
                     Some(m) if m.0 == a.id => m.2.closing = !m.2.closing,
-                    _ => self.card_menu = Some((a.id.clone(), more, Menu { right: true, tips: true, ..Menu::default() })),
+                    _ => self.card_menu = Some((a.id.clone(), more, Menu { right: true, tips: true, rows: 14, ..Menu::default() })),
                 }
             }
             let w = ui.measure(MORE, small, Font::Icon);
             ui.text_in(MORE, Rect { x: (more.x + (more.w - w) * 0.5).round(), ..more }, small, if open { TEXT } else { DIM }, Font::Icon, None);
-            let tip = if self.transcripts.get(&a.id).is_some_and(|t| t.0) { "Git, terminal, Claude Code settings and export" } else { "Git, terminal and Claude Code settings" };
+            let tip = if self.transcripts.get(&a.id).is_some_and(|t| t.0) { "Files, diff, terminal, preview, git and export" } else { "Files, diff, terminal, preview and git" };
             if !open {
                 ui.hint(more, tip);
             }
@@ -6715,12 +6738,12 @@ impl Shell {
             let keyed = inspect::TABS.len() + task.is_some() as usize;
             for (i, hotkey) in TAB_KEYS.iter().take(keyed).enumerate() {
                 if focused && shortcut(ui, self.config.key(hotkey)) {
-                    (p.expanded, p.tab, p.scroll) = (true, if merged && i == 1 { 0 } else { i }, Scroll::default());
+                    p.show(if merged && i == 1 { 0 } else { i });
                 }
             }
             let order: Vec<usize> = (0..names.len()).filter(|i| !(merged && *i == 1)).collect();
             if let Some(step) = focused.then(|| self.tab_step(ui)).flatten() {
-                (p.expanded, p.tab, p.scroll) = (true, order[cycle(place(p.tab), step, order.len())], Scroll::default());
+                p.show(order[cycle(place(p.tab), step, order.len())]);
             }
             if let Some(f) = p.file.as_mut().filter(|_| (p.tab != 2 && !on_task) || !p.expanded) {
                 f.focus = false;
@@ -6730,44 +6753,63 @@ impl Shell {
                 if self.review.as_ref().is_none_or(|r| r.request != ask.request_id) {
                     self.review = review(ask);
                     if self.review.is_some() {
-                        (p.expanded, p.tab, p.scroll) = (true, 3, Scroll::default());
+                        p.show(3);
                     }
                 }
             }
             let mut y = row.y + head;
             if history > 1.0 {
                 let area = Rect::new(x, y, inner_w, history);
-                let mut spans = vec![Rect::default(); order.len()];
-                let mut tx = x;
-                let widths: Vec<f32> = order.iter().map(|&i| ui.measure(names[i], small, Font::Text)).collect();
-                let (count, words) = (order.len() as f32, widths.iter().sum::<f32>());
-                let room = inner_w - ui.px(2.0) * (count - 1.0);
-                let pad = ((room - words) / count).clamp(ui.px(8.0), ui.px(20.0));
-                let fit = (room / (words + pad * count)).min(1.0);
-                for (span, w) in spans.iter_mut().zip(&widths) {
-                    *span = Rect::new(tx, y, ((w + pad) * fit).floor(), tabs - ui.px(6.0));
-                    tx += span.w + ui.px(2.0);
-                }
-                let track = Rect::new(x, y, tx - x - ui.px(2.0), tabs - ui.px(6.0));
-                ui.fill(track.intersect(&area), ui.px(8.0), HOVER);
-                ui.fill(stretched(&spans, p.tab_pos).intersect(&area), ui.px(7.0), FROST);
-                for (at, (span, &i)) in spans.into_iter().zip(&order).enumerate() {
-                    let name = names[i];
-                    let r = span.intersect(&area);
-                    let hit = Rect { h: span.h.max(ui.px(28.0)), ..span }.intersect(&area);
-                    let near = covered(p.tab_pos, at);
-                    if ui.clicked(hit) && i != p.tab {
-                        (p.tab, p.scroll) = (i, Scroll::default());
+                let nav = match self.console() {
+                    true => tabs,
+                    false => (tabs * bezier(EASE, ui.transition(&format!("card-back:{}", a.id), p.tab != 0, BASE))).round(),
+                };
+                if self.console() {
+                    let mut spans = vec![Rect::default(); order.len()];
+                    let mut tx = x;
+                    let widths: Vec<f32> = order.iter().map(|&i| ui.measure(names[i], small, Font::Text)).collect();
+                    let (count, words) = (order.len() as f32, widths.iter().sum::<f32>());
+                    let room = inner_w - ui.px(2.0) * (count - 1.0);
+                    let pad = ((room - words) / count).clamp(ui.px(8.0), ui.px(20.0));
+                    let fit = (room / (words + pad * count)).min(1.0);
+                    for (span, w) in spans.iter_mut().zip(&widths) {
+                        *span = Rect::new(tx, y, ((w + pad) * fit).floor(), tabs - ui.px(6.0));
+                        tx += span.w + ui.px(2.0);
                     }
-                    let node = ui.access.len();
-                    let said = TAB_KEYS.get(i).filter(|_| i < keyed).map_or(name.to_string(), |k| format!("{name}, {}", self.config.key(k)));
-                    ui.describe(format!("tab:{i}"), Role::Tab, said, hit);
-                    ui.access[node].value = (i == p.tab).then(|| "selected".into());
-                    let shown = if fit < 1.0 { ui.fit(name, small, Font::Text, span.w - pad * fit) } else { name.to_string() };
-                    ui.text_in(&shown, Rect { x: span.x + (pad * fit * 0.5).round(), ..r }, small, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(area));
-                    if shown != name {
-                        ui.hint(hit, name);
+                    let track = Rect::new(x, y, tx - x - ui.px(2.0), tabs - ui.px(6.0));
+                    ui.fill(track.intersect(&area), ui.px(8.0), HOVER);
+                    ui.fill(stretched(&spans, p.tab_pos).intersect(&area), ui.px(7.0), FROST);
+                    for (at, (span, &i)) in spans.into_iter().zip(&order).enumerate() {
+                        let name = names[i];
+                        let r = span.intersect(&area);
+                        let hit = Rect { h: span.h.max(ui.px(28.0)), ..span }.intersect(&area);
+                        let near = covered(p.tab_pos, at);
+                        if ui.clicked(hit) && i != p.tab {
+                            (p.tab, p.scroll) = (i, Scroll::default());
+                        }
+                        let node = ui.access.len();
+                        let said = TAB_KEYS.get(i).filter(|_| i < keyed).map_or(name.to_string(), |k| format!("{name}, {}", self.config.key(k)));
+                        ui.describe(format!("tab:{i}"), Role::Tab, said, hit);
+                        ui.access[node].value = (i == p.tab).then(|| "selected".into());
+                        let shown = if fit < 1.0 { ui.fit(name, small, Font::Text, span.w - pad * fit) } else { name.to_string() };
+                        ui.text_in(&shown, Rect { x: span.x + (pad * fit * 0.5).round(), ..r }, small, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(area));
+                        if shown != name {
+                            ui.hint(hit, name);
+                        }
                     }
+                } else if nav > 0.0 {
+                    let (name, shown) = (names[p.tab], ui.alpha);
+                    ui.alpha *= nav / tabs;
+                    let back = Rect::new(x - ui.px(6.0), y, ui.px(36.0) + ui.measure(name, small, Font::Text), tabs - ui.px(6.0)).intersect(&Rect { x: x - ui.px(6.0), h: nav, ..area });
+                    if ui.button(back) {
+                        p.show(0);
+                    }
+                    ui.text_in(CHEVRON_LEFT, Rect { x: x + ui.px(2.0), ..back }, ui.px(11.0), DIM, Font::Icon, Some(area));
+                    ui.text_in(name, Rect { x: x + ui.px(20.0), ..back }, small, TEXT, Font::Text, Some(area));
+                    let tip = format!("Back to the messages · {}", self.config.key("messages"));
+                    ui.hint(back, &tip);
+                    ui.describe("tab:0", Role::Button, format!("{name}. {tip}"), back);
+                    ui.alpha = shown;
                 }
                 if p.tab == 3 {
                     if let Some(notes) = self.notes.get(&a.id).filter(|n| !n.is_empty()) {
@@ -6787,7 +6829,7 @@ impl Shell {
                         }
                     }
                 }
-                let view = Rect::new(x, y + tabs, inner_w, (history - tabs - ui.px(6.0)).max(0.0));
+                let view = Rect::new(x, y + nav, inner_w, (history - nav - ui.px(6.0)).max(0.0));
                 p.tab_glide.toward(place(p.tab) as f32, 0.0);
                 let slide = p.tab_glide.left();
                 ui.alpha = seen * (1.0 - slide.abs().min(1.0));
@@ -10244,7 +10286,7 @@ mod tests {
     #[test]
     fn ctrl_number_opens_a_history_tab() {
         let mut ui = Ui::new();
-        let mut shell = Shell::new(&mut ui, Config { tools_in_messages: false, ..Config::default() });
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), tools_in_messages: false, ..Config::default() });
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
         shell.open_aimed(&mut ui, "a".into());
@@ -10260,9 +10302,37 @@ mod tests {
     }
 
     #[test]
+    fn an_orbit_card_has_no_tabs_and_reaches_its_views_from_the_menu() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        shell.panels.last_mut().unwrap().expanded = true;
+        let wait = |ui: &mut Ui, shell: &mut Shell| (0..40).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+        let press = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            let r = ui.access.iter().find(|a| a.key.contains(key)).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            frame_with(ui, shell, Vec::new(), &store, true);
+            wait(ui, shell);
+        };
+        wait(&mut ui, &mut shell);
+        assert!(!ui.access.iter().any(|a| a.key.starts_with("tab:")), "the messages show with no tab row");
+        for (view, tab) in [("Files", 2), ("Diff", 3), ("Terminal", TERMINAL_TAB), ("Preview", PREVIEW_TAB)] {
+            press(&mut ui, &mut shell, "card-more");
+            press(&mut ui, &mut shell, view);
+            assert_eq!(shell.top().tab, tab, "{view}");
+            press(&mut ui, &mut shell, "tab:0");
+            assert_eq!(shell.top().tab, 0, "the back button goes to the messages");
+        }
+        wait(&mut ui, &mut shell);
+        assert!(!ui.access.iter().any(|a| a.key.starts_with("tab:")));
+    }
+
+    #[test]
     fn a_narrow_chat_card_keeps_every_tab_inside_it() {
         let mut ui = Ui::new();
-        let mut shell = Shell::new(&mut ui, Config { tools_in_messages: false, ..Config::default() });
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), tools_in_messages: false, ..Config::default() });
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "manual".into() });
         shell.open_aimed(&mut ui, "a".into());
@@ -10295,7 +10365,7 @@ mod tests {
         store.apply("a", AgentEvent::Subagent { id: "s".into(), title: "Look".into(), model: None });
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+7".into())], &store, true);
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
-        assert!(tabs(&ui).contains(&"Context, Ctrl+7".to_string()) && shell.top().tab == inspect::CONTEXT_TAB);
+        assert!(tabs(&ui).iter().any(|t| t.starts_with("Context")) && shell.top().tab == inspect::CONTEXT_TAB);
         assert!(ui.access.iter().any(|a| a.label == "Task memory: Decisions"), "the task's files are listed");
         shell.config.shared_memory = false;
         (0..5).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
@@ -10466,7 +10536,7 @@ mod tests {
     #[test]
     fn tool_calls_have_a_tab_only_when_they_are_not_in_messages() {
         let mut ui = Ui::new();
-        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
         shell.open_aimed(&mut ui, "a".into());
@@ -11651,6 +11721,8 @@ mod tests {
                 (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), if i % 10 == 0 { -1.0 } else { 0.0 });
                 frame_with(ui, shell, Vec::new(), &store, true);
             }
+            ui.input.scroll = 100.0;
+            (0..40).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
             seen
         };
         shell.open_aimed(&mut ui, "a".into());
@@ -11673,6 +11745,8 @@ mod tests {
         press(&mut ui, &mut shell, "card-more");
         scroll(&mut ui, &mut shell);
         assert!(ui.access.iter().any(|a| a.key.contains("Auto-fix CI: stopped after 3 tries")), "the card marks a stopped auto-fix");
+        ui.input.scroll = -100.0;
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         assert!(matches!(press(&mut ui, &mut shell, "Security review"), Some(Action::Work(id, text, _)) if id == "a" && text == "/security-review"));
         assert!(matches!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+R".into())], &store, true), Some(Action::Work(_, text, _)) if text == "/review"));
         shell.pilot.demo = true;

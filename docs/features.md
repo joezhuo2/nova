@@ -220,8 +220,9 @@ rows stay, and so does the thinking orb.
   so the same kind of request is not asked again.
 - An MCP server that asks for input gets a form card in the chat, or a link to
   open, each with Decline.
-- Click a strand to send that agent a message. Expand the chat for its tabs:
-  Messages, Files, Diff and Terminal. Tool calls show under the message they
+- Click a strand to send that agent a message. Files, Diff, Terminal, Preview
+  and Context open from the chat's ⋯ menu, and the arrow beside the view's name
+  goes back to the messages; in the Console layout they are tabs. Tool calls show under the message they
   followed: the last three, with the earlier ones behind a click. Click a cut
   call to see all of it: a tool name too long for its column ends in `…` and
   is shown whole above the call's text. A setting gives them their own tab
