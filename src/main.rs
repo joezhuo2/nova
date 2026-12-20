@@ -568,7 +568,7 @@ impl State {
         self.watch_over(&id, &launch);
         self.carry_dirs(&id);
         if !text.is_empty() {
-            self.shell.aim_at(id.clone());
+            self.shell.aim_at(from, &id);
             self.send(&id, text);
             self.starting(&id);
         }
@@ -598,7 +598,7 @@ impl State {
         self.relink(id, &new);
         self.store.apply(&new, AgentEvent::Title(format!("Handoff: {title}").chars().take(60).collect()));
         self.scene.sync(&self.store);
-        self.shell.open_aimed(&mut self.ui, new.clone());
+        self.shell.follow(&mut self.ui, id, &new);
         Some(new)
     }
 
@@ -2642,6 +2642,7 @@ impl State {
             self.shell.handoff = None;
             if let Some(new) = self.carry(id, agents::handoff::CARRY_ON, to.clone(), "") {
                 self.took_over(id, &new, to.as_ref());
+                self.shell.open_aimed(&mut self.ui, new);
             }
             return;
         }

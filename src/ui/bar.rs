@@ -2996,9 +2996,15 @@ impl Shell {
         }
     }
 
-    pub fn aim_at(&mut self, id: String) {
-        if let Some(p) = self.panels.last_mut() {
-            p.aim = Some(id);
+    pub fn aim_at(&mut self, from: &str, to: &str) {
+        self.panels.iter_mut().filter(|p| p.aim.as_deref() == Some(from)).for_each(|p| p.aim = Some(to.into()));
+    }
+
+    pub fn follow(&mut self, ui: &mut Ui, from: &str, to: &str) {
+        if self.showing() == Some(from) {
+            self.open_aimed(ui, to.into());
+        } else {
+            self.aim_at(from, to);
         }
     }
 
@@ -12569,6 +12575,24 @@ mod tests {
         assert!(shell.panels.is_empty());
         shell.open_aimed(&mut ui, "a".into());
         assert_eq!(ui.inputs[shell.top().input].text(), "half a thought");
+    }
+
+    #[test]
+    fn a_chat_that_moves_to_a_new_session_takes_only_its_own_card_along() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let aims = |shell: &Shell| shell.panels.iter().filter(|p| !p.closing).filter_map(|p| p.aim.clone()).collect::<Vec<_>>();
+        shell.open_aimed(&mut ui, "worker".into());
+        shell.panels.last_mut().unwrap().pinned = true;
+        shell.open_aimed(&mut ui, "mine".into());
+        shell.aim_at("other", "other-2");
+        shell.follow(&mut ui, "other", "other-2");
+        assert_eq!(aims(&shell), ["worker", "mine"], "a chat with no card leaves the open cards alone");
+        shell.aim_at("worker", "worker-2");
+        shell.follow(&mut ui, "worker-2", "worker-3");
+        assert_eq!(aims(&shell), ["worker-3", "mine"]);
+        shell.follow(&mut ui, "mine", "mine-2");
+        assert_eq!(aims(&shell), ["worker-3", "mine-2"]);
     }
 
     #[test]
