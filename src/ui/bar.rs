@@ -5058,7 +5058,7 @@ impl Shell {
                 }
             }
             if focused && p.row == Some(i) {
-                ui.ring(shown, ui.px(7.0));
+                ui.focus(shown, ui.px(7.0));
             }
         }
         ui.alpha = solid;
@@ -5931,7 +5931,7 @@ impl Shell {
             f = (f + 1).min(last);
         }
         self.focus = Some(f);
-        ui.ring(stops[f].1, ui.px(7.0));
+        ui.focus(stops[f].1, ui.px(7.0));
         let space = ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
         if !(ui.key(NamedKey::Enter) || space) {
             return None;
@@ -8690,7 +8690,7 @@ impl Shell {
                 }
             }
             if focused && self.row == Some(i) {
-                ui.ring(shown, ui.px(7.0));
+                ui.focus(shown, ui.px(7.0));
             }
         }
         if edited {
@@ -9338,7 +9338,7 @@ impl Shell {
                 }
             }
             if focused && p.row == Some(i) {
-                ui.ring(shown, ui.px(7.0));
+                ui.focus(shown, ui.px(7.0));
             }
         }
         ui.alpha = solid;

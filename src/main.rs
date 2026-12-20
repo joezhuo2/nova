@@ -1530,8 +1530,8 @@ impl State {
         }
         self.ui.ring = found.as_ref().map(|f| f.0.clone());
         if let Some((_, r)) = found {
-            let radius = self.ui.px(7.0);
-            self.ui.ring(r, radius);
+            let radius = self.ui.corner(r);
+            self.ui.focus(r, radius);
         }
     }
 

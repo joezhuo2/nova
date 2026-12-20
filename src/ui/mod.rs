@@ -56,6 +56,7 @@ const CARD_GLASS: f32 = 4.0;
 const SELECTED: [f32; 4] = [0.35, 0.55, 1.0, 0.2];
 const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.016];
 const RING: [f32; 4] = [1.0, 0.72, 0.45, 0.85];
+const FOCUS: [f32; 4] = [0.84, 0.91, 1.0, 0.62];
 const DROP: [f32; 4] = [0.67, 0.82, 1.0, 0.8];
 const HINT_DELAY: f32 = 0.45;
 /// How long after a tooltip hides the next one shows at once, without its delay and fade.
@@ -353,6 +354,7 @@ pub struct Ui {
     pub inputs: Vec<TextInput>,
     pub access: Vec<Access>,
     pub ring: Option<String>,
+    corners: Vec<(Rect, f32)>,
     pub spare_tab: bool,
     scope: Option<std::ops::Range<usize>>,
     pub reduced: bool,
@@ -553,6 +555,7 @@ impl Ui {
             inputs: Vec::new(),
             access: Vec::new(),
             ring: None,
+            corners: Vec::new(),
             spare_tab: false,
             scope: None,
             reduced: false,
@@ -622,6 +625,7 @@ impl Ui {
         self.texts.clear();
         self.hits.clear();
         self.access.clear();
+        self.corners.clear();
         (self.scope, self.spare_tab) = (None, false);
         self.menus.clear();
         self.natives.clear();
@@ -738,6 +742,17 @@ impl Ui {
 
     pub fn ring(&mut self, rect: Rect, radius: f32) {
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [0.0; 4], border: RING, params: [radius, self.px(1.5), 0.0, self.alpha], extra: [0.0; 4] });
+    }
+
+    /// The keyboard focus mark: a thin frost ring just outside `rect`, its corners following the control's own.
+    pub fn focus(&mut self, rect: Rect, radius: f32) {
+        let (gap, color) = (self.px(2.0), if self.contrast { [1.0; 4] } else { FOCUS });
+        let r = Rect::new(rect.x - gap, rect.y - gap, rect.w + gap * 2.0, rect.h + gap * 2.0);
+        self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], color: [0.0; 4], border: color, params: [radius.min(rect.h * 0.5) + gap, self.px(1.5), 0.0, self.alpha], extra: [0.0; 4] });
+    }
+
+    pub fn corner(&self, rect: Rect) -> f32 {
+        self.corners.iter().rev().find(|c| c.0 == rect).map_or(self.px(7.0), |c| c.1)
     }
 
     /// The field of a colour picker: saturation across and value down for `hue`, or every hue across with none.
@@ -1214,6 +1229,7 @@ impl Ui {
     }
 
     pub fn round_button(&mut self, rect: Rect, radius: f32) -> bool {
+        self.corners.push((rect, radius));
         let hovered = self.hovered(rect);
         let t = self.transition(&format!("button:{:.0}:{:.0}", rect.x, rect.y), hovered, anim::FAST);
         if t > 0.0 {

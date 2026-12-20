@@ -421,7 +421,7 @@ impl Shell {
                 }
             }
             if focused && p.row == Some(i) {
-                ui.ring(shown, ui.px(7.0));
+                ui.focus(shown, ui.px(7.0));
             }
         }
         ui.alpha = solid;
@@ -639,7 +639,7 @@ impl Shell {
                 }
             }
             if focused && p.row == Some(i) {
-                ui.ring(shown, ui.px(7.0));
+                ui.focus(shown, ui.px(7.0));
             }
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
@@ -873,7 +873,7 @@ impl Shell {
                 }
             }
             if focused && p.row == Some(i) {
-                ui.ring(shown, ui.px(7.0));
+                ui.focus(shown, ui.px(7.0));
             }
         }
         ui.alpha = solid;

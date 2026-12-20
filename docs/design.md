@@ -91,7 +91,7 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 
 **Hover card** (glass, beside the cursor): title, model, effort, folder and status, then only what has been reported: context %, tokens, time, files changed with lines added and removed, the tasks in progress or the latest steps, number of subagents. A pending permission request appears here too, with the same three buttons.
 
-**Keyboard**: `/` opens the prompt bar, Escape closes. Tab and Shift+Tab move focus through the bar and the open card. `Alt+N` and `Alt+Shift+N` select the next and previous agent, Enter opens the selected one, `Alt+Z` shows or hides the open card's history, `Alt+U` goes to the next agent that needs you. Arrow keys orbit, `+` and `-` zoom. Settings > Hotkeys lists every key in groups and can change each.
+**Keyboard**: `/` opens the prompt bar, Escape closes. Tab and Shift+Tab move focus through the bar and the open card; the focused control gets a thin frost ring 2 px outside it, with corners that follow its own. `Alt+N` and `Alt+Shift+N` select the next and previous agent, Enter opens the selected one, `Alt+Z` shows or hides the open card's history, `Alt+U` goes to the next agent that needs you. Arrow keys orbit, `+` and `-` zoom. Settings > Hotkeys lists every key in groups and can change each.
 
 **Window**: frameless and resizable, small custom minimise, maximise and close controls, top strip drags the window. Close hides to the tray. Quit asks first if agents are running.
 
