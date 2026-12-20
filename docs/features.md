@@ -232,6 +232,10 @@ rows stay, and so does the thinking orb.
 - Rest the cursor on the `+x −y` or the file count in a chat's bottom line for
   the changed files and how much each changed. Click one to open it at its
   latest change.
+- What happened between two messages (thinking, tool calls, file changes,
+  pictures and documents) has one line above it that counts it, with a caret.
+  Click the line to hide or show all of it. Everything starts open, and a
+  compaction line always stays visible.
 - While a chat works, the last line of Messages has the thinking orb and says
   what is happening and for how long: starting Claude, sending your prompt,
   running your hooks, waiting for the model, thinking (with its token count),

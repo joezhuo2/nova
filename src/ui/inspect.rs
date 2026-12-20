@@ -1230,6 +1230,42 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
     total
 }
 
+struct Stretch {
+    id: u64,
+    said: String,
+    top: f32,
+    body: f32,
+    h: f32,
+}
+
+fn stretch_id(a: &Agent, start: usize) -> u64 {
+    hash_of(("stretch", &a.id, a.past.len() + start))
+}
+
+fn stretch_head(ui: &mut Ui, s: &Stretch, k: usize, open: &mut HashSet<u64>, at: Rect, view: Rect) {
+    if at.y + at.h <= view.y || at.y >= view.y + view.h {
+        return;
+    }
+    let (size, shown) = (ui.px(13.0), !open.contains(&s.id));
+    let label = ui.fit(&s.said, size, Font::Text, (at.w - ui.px(18.0)).max(1.0));
+    let chevron = Rect { x: at.x + ui.measure(&label, size, Font::Text) + ui.px(4.0), w: ui.px(14.0), ..at };
+    let button = ui.reach(Rect { w: chevron.x + chevron.w - at.x, ..at }).intersect(&view);
+    let tone = if ui.hovered(button) { TEXT } else { DIM };
+    ui.text(&label, Vec2::new(at.x, at.y), size, tone, Font::Text, Some(view));
+    if chevron.within(&view) {
+        ui.morph(&format!("stretch-mark:{}", s.id), (CHEVRON_DOWN, tone), (CHEVRON_UP, tone), shown, chevron, ui.px(10.0));
+    }
+    let act = if shown { "Hide" } else { "Show" };
+    ui.hint(button, &format!("{act} what happened between the messages"));
+    ui.describe(format!("stretch:{k}"), accesskit::Role::Button, format!("{act} {}", s.said), button);
+    if ui.clicked(button) {
+        if !open.remove(&s.id) {
+            open.insert(s.id);
+        }
+        ui.hold = Some((s.id, s.h));
+    }
+}
+
 /// Draws a history tab; returns a user message picked to rewind to (or, when the flag is set, to edit) with its button, or on the Files tab a file clicked to open with its row.
 pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32, mark: Option<(usize, usize, bool)>) -> Option<(String, Rect, bool)> {
     let size = ui.px(13.0);
@@ -1246,8 +1282,9 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
         text.hash(&mut h);
         h.finish()
     };
-    if let Some(m) = mark.filter(|m| m.2).and_then(|m| a.messages.get(m.0)).filter(|m| m.thinking) {
+    if let Some((i, m)) = mark.filter(|m| m.2).and_then(|m| Some((m.0, a.messages.get(m.0)?))).filter(|m| m.1.thinking) {
         open.insert(key(&m.text));
+        open.remove(&stretch_id(a, (0..i).rev().find(|&k| !a.messages[k].thinking).map_or(0, |k| k + 1)));
     }
     let thought = |m: &crate::agents::Message| -> Cow<str> {
         if open.contains(&key(&m.text)) { format!("Thinking\n{}", m.text).into() } else { "Thinking…".into() }
@@ -1300,7 +1337,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
     let rich = |color: [u8; 4]| tab == 0 && color == TEXT;
     let detail = |i: usize| a.steps.get(i).filter(|s| tab == 1 && !s.detail.is_empty()).map(|s| s.detail.as_str());
     let folds: Vec<f32> = if tab == 0 { a.messages.iter().map(|m| if m.thinking { ui.collapse(&format!("thinking-fold:{}", key(&m.text)), open.contains(&key(&m.text))) } else { 0.0 }).collect() } else { Vec::new() };
-    let heights: Vec<f32> = rows
+    let own: Vec<f32> = rows
         .iter()
         .enumerate()
         .map(|(i, (text, color))| {
@@ -1312,19 +1349,69 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
                     None => ui.wrapped_height(text, size, wrap_at(i)) + detail(i).map_or(0.0, |d| gap + ui.markdown_height(d, size, wrap_at(i))),
                 },
             }) + gap
-                + extra(i)
         })
         .collect();
+    let (mut tops, mut extras, mut at_stretch) = (vec![0.0; rows.len()], vec![0.0; rows.len()], vec![None; rows.len() + 1]);
+    let mut stretches: Vec<Stretch> = Vec::new();
+    let (mut end, mut start) = (0.0, 0);
+    while tab == 0 && start <= rows.len() {
+        let next = (start..rows.len()).find(|&i| !a.messages[i].thinking).unwrap_or(rows.len());
+        if start > 0 {
+            tops[start - 1] = end;
+            end += own[start - 1];
+        }
+        let lead = if start > 0 { extra(start - 1) } else { before };
+        let natural = lead + (start..next).map(|i| own[i] + extra(i)).sum::<f32>();
+        let steps = || (start..=next).flat_map(|k| &runs[k]);
+        let inside = |i: usize| i + 1 >= start && i < next;
+        let files = steps().filter(|s| s.1.change.is_some()).count();
+        let pictures: usize = seen.iter().enumerate().filter(|s| inside(s.0)).map(|s| s.1.len()).sum();
+        let counts = [(next - start, "thought"), (steps().count() - files, "tool call"), (files, "file change"), (pictures, "picture"), (attach.iter().filter(|&&i| inside(i)).count(), "document")];
+        let folds = counts.iter().map(|c| c.0).sum::<usize>() > 1;
+        let (id, top) = (stretch_id(a, start), end);
+        let body = top + if folds { (size * LINE).round() + gap } else { 0.0 };
+        let h = if folds { natural * ui.collapse(&format!("stretch:{id}"), !open.contains(&id)) } else { natural };
+        let mut at = body + lead;
+        if start > 0 {
+            extras[start - 1] = body;
+        }
+        for i in start..next {
+            (tops[i], extras[i]) = (at, at + own[i]);
+            at = extras[i] + extra(i);
+        }
+        end = body + h;
+        if folds {
+            at_stretch[start..=next].fill(Some(stretches.len()));
+            let said = counts.iter().filter(|c| c.0 > 0).map(|c| plural(c.0, c.1)).collect::<Vec<_>>().join(", ");
+            stretches.push(Stretch { id, said, top, body, h });
+        }
+        start = next + 1;
+    }
+    if tab > 0 {
+        for (i, h) in own.iter().enumerate() {
+            tops[i] = end;
+            end += h;
+        }
+    }
     let mut rewind = None;
-    let total = (heights.iter().sum::<f32>() - gap + made + before).max(0.0) + tail;
+    let total = (end - gap + made).max(0.0) + tail;
+    if let Some((s, last)) = ui.hold.and_then(|(id, last)| Some((stretches.iter().find(|s| s.id == id)?, last))) {
+        scroll.pos = (scroll.pos + s.h - last).max(0.0);
+        scroll.target = (scroll.target + s.h - last).max(0.0);
+        ui.hold = (s.h != last).then_some((s.id, s.h));
+    }
     if mark.is_some_and(|m| m.2) {
         ui.find_seek = ui.time;
     }
     // for a moment after a jump the match is followed until it is in view, so it is never pinned against a scroll by hand
-    let seek = mark.filter(|_| ui.time - ui.find_seek < 0.6).map(|m| (m.0, before + heights[..m.0.min(heights.len())].iter().sum::<f32>()));
+    let seek = mark.filter(|_| ui.time - ui.find_seek < 0.6).map(|m| (m.0, tops.get(m.0).copied().unwrap_or(end)));
     let (mut row_y, line) = (None, (size * LINE).round());
     ui.find_at = None;
+    let wheel = ui.input.scroll;
     let mut y = ui.scroll(scroll, view, total);
+    if wheel != ui.input.scroll {
+        ui.hold = None;
+    }
     let x = view.x + shift;
     let card_w = (view.w - shift.max(0.0)).min(ui.px(520.0)).max(0.0);
     if made > 0.0 {
@@ -1333,12 +1420,19 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
             y += card_h + gap;
         }
     }
-    if before > 0.0 && y + before > view.y {
-        tool_runs(ui, &a.folder, &runs[0], run_id(0), open, &mut run_folds, run_at(x, y), Some(view), now);
+    let base = y;
+    let whole = view;
+    let begins = |k: usize| at_stretch[k].filter(|&s: &usize| k == 0 || at_stretch[k - 1] != Some(s)).map(|s| &stretches[s]);
+    if let Some(s) = begins(0) {
+        stretch_head(ui, s, 0, open, Rect::new(x, base + s.top, view.w - ui_pad, line), view);
     }
-    y += before;
-    for (i, ((text, color), h_all)) in rows.iter().zip(heights).enumerate() {
-        let (wrap, h) = (wrap_at(i), h_all - extra(i));
+    let clip = |k: usize| at_stretch.get(k).copied().flatten().map_or(whole, |s: usize| Rect { y: base + stretches[s].body, h: stretches[s].h, ..whole }.intersect(&whole));
+    if before > 0.0 && clip(0).h > 0.5 {
+        tool_runs(ui, &a.folder, &runs[0], run_id(0), open, &mut run_folds, run_at(x, base + begins(0).map_or(0.0, |s| s.body)), Some(clip(0)), now);
+    }
+    for (i, (text, color)) in rows.iter().enumerate() {
+        let (wrap, h, y) = (wrap_at(i), own[i], y + tops[i]);
+        let view = if a.messages.get(i).is_some_and(|m| tab == 0 && m.thinking) { clip(i) } else { whole };
         if y + h > view.y && y < view.y + view.h {
             let said = match counts.get(i) {
                 Some((added, removed)) => format!("{added} {removed} {text}"),
@@ -1480,8 +1574,11 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
                 ui.text(&s.tool, Vec2::new(x, y), size, YOU, Font::Text, Some(Rect::new(x, y, tools, h).intersect(&view)));
             }
         }
-        if tab == 0 && y + h_all > view.y && y < view.y + view.h {
-            let mut top = y + h;
+        if let Some(s) = begins(i + 1) {
+            stretch_head(ui, s, i + 1, open, Rect::new(x, base + s.top, whole.w - ui_pad, line), whole);
+        }
+        let (mut top, more, view) = (base + extras[i], extra(i), if tab == 0 { clip(i + 1) } else { whole });
+        if tab == 0 && view.h > 0.5 && top + more > view.y && top < view.y + view.h {
             if let Some(run) = runs.get(i + 1).filter(|r| !r.is_empty()) {
                 ui.find_now = None;
                 tool_runs(ui, &a.folder, run, run_id(i + 1), open, &mut run_folds, run_at(x, top), Some(view), now);
@@ -1513,9 +1610,9 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
                 top += card_h + gap;
             }
         }
-        y += h_all;
     }
-    let row = Rect::new(x, y, (view.w - shift.max(0.0)).max(0.0), (size * LINE).round());
+    let view = whole;
+    let row = Rect::new(x, y + end, (view.w - shift.max(0.0)).max(0.0), (size * LINE).round());
     if busy > 0.0 && row.intersect(&view).h > 0.5 {
         let (said, alpha) = (activity(a), ui.alpha);
         ui.alpha *= busy;
@@ -1937,6 +2034,43 @@ mod tests {
     }
 
     #[test]
+    fn what_happened_between_two_messages_folds_away_while_the_messages_and_a_compaction_stay() {
+        let said = |user, thinking, marker, text: &str| AgentEvent::Text(Message { user, thinking, marker, text: text.into(), ..Default::default() });
+        let step = |n: usize| AgentEvent::Step(Step { tool: "Bash".into(), arg: format!("run {n}"), id: format!("t{n}"), ..Default::default() });
+        let mut events = vec![said(true, false, false, "go"), said(false, true, false, "hmm"), step(0), step(1), said(false, true, false, "so"), step(2), said(false, false, true, "Compacted"), step(3), said(false, false, false, "done")];
+        events.extend((0..30).map(|n| said(false, false, false, &format!("line {n}"))));
+        let store = agent(events);
+        let a = store.get("a").unwrap();
+        let (mut ui, mut open, mut scroll) = (ui_at(Vec2::ZERO, false), HashSet::new(), Scroll { pos: 9999.0, target: 9999.0, ..Default::default() });
+        let view = Rect::new(0.0, 0.0, 500.0, 400.0);
+        let mut draw = |click: Option<Vec2>, open: &mut HashSet<u64>, mark| {
+            for press in std::iter::once(click).chain((0..60).map(|_| None)) {
+                ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+                (ui.input.cursor, ui.input.pressed) = (press, press.is_some());
+                history(&mut ui, a, 0, true, NOW, &mut scroll, open, &mut None, view, 0.0, mark);
+            }
+            let mut keys: Vec<(f32, String, String)> = ui.access.iter().map(|n| (n.rect.y, n.key.clone(), n.label.clone())).collect();
+            keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+            (keys, scroll.pos, scroll.content)
+        };
+        let has = |keys: &[(f32, String, String)], k: &str| keys.iter().any(|n| n.1 == k);
+        let (all, _, tall) = draw(None, &mut open, None);
+        let head = all.iter().find(|n| n.1.starts_with("stretch:")).cloned().unwrap();
+        assert_eq!((head.1.as_str(), head.2.as_str()), ("stretch:1", "Hide 2 thoughts, 3 tool calls"));
+        assert!(has(&all, "row:1") && has(&all, "step:0") && has(&all, "step:2") && has(&all, "step:3"));
+        assert_eq!(all.iter().filter(|n| n.1.starts_with("stretch:")).count(), 1, "a single call needs no line of its own");
+
+        let (shut, _, short) = draw(Some(Vec2::new(20.0, head.0 + 8.0)), &mut open, None);
+        assert!(short < tall && !has(&shut, "row:1") && !has(&shut, "step:0") && !has(&shut, "step:2"));
+        assert!(has(&shut, "row:0") && has(&shut, "row:3") && has(&shut, "step:3"), "the messages and the compaction stay");
+        let now = shut.iter().find(|n| n.1 == "stretch:1").unwrap();
+        assert_eq!((now.0, now.2.as_str()), (head.0, "Show 2 thoughts, 3 tool calls"), "the line stays under the pointer");
+
+        let (found, ..) = draw(None, &mut open, Some((1, 0, true)));
+        assert!(has(&found, "row:1"), "a search match inside opens it again");
+    }
+
+    #[test]
     fn card_stays_inside_the_window_and_asks_only_when_pending() {
         let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}), tool_use: String::new(), suggestions: Default::default() };
         let store = agent(vec![AgentEvent::Step(Step { tool: "Read".into(), arg: "main.rs".into(), ..Default::default() })]);
@@ -2000,7 +2134,7 @@ mod tests {
         assert_eq!((counting.count("n", 200.0), counting.counting()), (200.0, false));
         assert_eq!((ago(59).as_str(), ago(60).as_str(), ago(86_399).as_str(), ago(200_000).as_str()), ("59s", "1m", "23h", "2d"));
         let mut open = HashSet::new();
-        for (tab, drawn, filled) in [(0, 7, 2), (1, 2, 1), (2, 3, 1)] {
+        for (tab, drawn, filled) in [(0, 9, 2), (1, 2, 1), (2, 3, 1)] {
             let (before, quads) = (ui.texts.len(), ui.quads.len());
             history(&mut ui, store.get("a").unwrap(), tab, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
             assert_eq!(ui.texts.len() - before, drawn, "tab {tab}");
@@ -2131,7 +2265,7 @@ mod tests {
         let (none, plain) = draw(0, None);
         assert!(keys(&none, "attached:").is_empty());
         let (four, tall) = draw(4, None);
-        assert_eq!((keys(&four, "attached:").len(), keys(&four, "shots-more:").len(), tall), (4, 0, plain + 96.0 + 10.0), "up to four show whole, in one row under the message");
+        assert_eq!((keys(&four, "attached:").len(), keys(&four, "shots-more:").len(), tall), (4, 0, plain + 96.0 + 10.0 + 17.0 + 10.0), "up to four show whole, in one row under the message and the line that hides them");
         let (five, _) = draw(5, None);
         let (tiles, more) = (keys(&five, "attached:"), keys(&five, "shots-more:"));
         assert_eq!((tiles.len(), more.len()), (3, 1));

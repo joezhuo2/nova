@@ -387,6 +387,7 @@ pub struct Ui {
     pub find_seen: usize,
     pub find_at: Option<f32>,
     pub find_seek: f32,
+    pub hold: Option<(u64, f32)>,
     found: (String, HashMap<TextKey, usize>),
     /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
     pub caret: Option<Rect>,
@@ -582,6 +583,7 @@ impl Ui {
             find_seen: 0,
             find_at: None,
             find_seek: f32::NEG_INFINITY,
+            hold: None,
             found: (String::new(), HashMap::new()),
             caret: None,
             natives: Vec::new(),
