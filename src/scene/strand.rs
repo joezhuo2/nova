@@ -121,6 +121,10 @@ impl Strand {
         })
     }
 
+    pub fn goal(&self) -> Vec3 {
+        self.origin + self.dir * length_for(self.context) * if self.branch.is_some() { BRANCH_LENGTH } else { 1.0 }
+    }
+
     pub fn rest(&self, i: usize, time: f32) -> Vec3 {
         let t = i as f32 / (POINTS - 1) as f32;
         let bend = |t: f32| self.n1 * (t * 2.0 + self.seed + time * 0.05).sin() + self.n2 * (t * 1.3 + self.seed * 1.7 + time * 0.04).cos();

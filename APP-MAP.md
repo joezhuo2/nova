@@ -300,7 +300,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Generic popup menu (animated, scrolling, keyboard) | `ui/mod.rs` | `Ui::menu`, `struct Menu` |
 | Tooltips / hints | `ui/mod.rs` | `Ui::hint`, `Ui::hint_beside`, `Ui::hints` |
 | Chat "..." menu, git menu, rewind menu, diff chip menu | `ui/bar.rs` | `fn card_menu`, `fn git_menu`, `fn rewind_menu`, `fn diff_menu` |
-| Command palette (Ctrl+K): search field near the top with a result list under it, over everything else | `ui/bar.rs` | `fn open_palette`, `fn palette`, `fn commands`, `fn rank`; rows come from `fn more_items`, `fn card_items`, `fn setting_rows` |
+| Command palette (Ctrl+K): search field near the top with a result list under it, over everything else | `ui/bar.rs` | `fn open_palette`, `fn palette`, `fn commands`, `fn rank`; "In messages" rows from `fn said`; a picked session flies to its strand through `fn fly_to` and `Camera::face`; other rows come from `fn more_items`, `fn card_items`, `fn setting_rows` |
 | Picture viewer: the clicked picture enlarged over a dimmed window, its name, "N of M" and Open under it, round back and next buttons at the window's sides | `ui/media.rs`, `ui/bar.rs` | `Ui::viewer`, `struct Viewer`; called at the end of `Shell::build` (`asked`) |
 | Quick-entry popup (Ctrl+Alt+Space): its own small borderless window with one prompt line, shown over any app | `quick.rs`, `main.rs` | `struct Quick`, `fn build`, `State::open_quick`, `close_quick`, `quick_frame`, `quick_event`; `TrayEvent::Quick` |
 | "N agents are still running" card before quitting or updating: agent titles, Update anyway / Quit anyway, Not now, over everything else | `ui/leave_card.rs`, `main.rs` | `fn leave_card`, `fn ask_leave`; `fn may_quit` |

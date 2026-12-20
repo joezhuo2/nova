@@ -12,6 +12,7 @@ use crate::config::{Config, HOTKEYS, WORK_MODES};
 use crate::platform::TrayEvent;
 use crate::agents::acp::PROVIDERS;
 use crate::agents::limits::Limits;
+use crate::agents::search;
 use crate::agents::undo::Fate;
 use std::collections::BTreeMap;
 use crate::scene::live::{family_rgb, model_rgb};
@@ -20,7 +21,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use winit::keyboard::NamedKey;
 
 #[path = "memory_card.rs"]
@@ -278,6 +279,8 @@ const THREAD_DIFFS: usize = 6;
 const PALETTE_SESSIONS: usize = 8;
 const PALETTE_HITS: usize = 50;
 const PALETTE_RECENT: usize = 5;
+const PALETTE_SAID: usize = 20;
+const LOOSE: u8 = 4;
 const CARD_GLASS: f32 = 10.0;
 const WIDE_CARD: [f32; 2] = [760.0, 440.0];
 pub(super) const RAIL_W: f32 = 164.0;
@@ -388,6 +391,7 @@ enum Run {
     Key(&'static str),
     Setting(usize, String),
     Chat(String),
+    Said(String, String),
 }
 
 #[derive(Clone)]
@@ -592,6 +596,8 @@ pub struct Shell {
     context_card: Option<context_card::ContextCard>,
     files_card: Option<files_card::FilesCard>,
     peeked: Option<peek::Peek>,
+    palette_said: Option<(String, Vec<search::Hit>, Arc<Mutex<search::Found>>)>,
+    pub fly: Option<(String, Instant)>,
     task_asked: f32,
     settings_pill: Rubber,
     /// The Claude Code settings card's page: General, Permissions, Environment or Subagents.
@@ -1771,6 +1777,8 @@ impl Shell {
             context_card: None,
             files_card: None,
             peeked: None,
+            palette_said: None,
+            fly: None,
             task_asked: f32::MIN,
             settings_pill: Rubber::default(),
             claude_page: 0,
@@ -5700,6 +5708,7 @@ impl Shell {
 
     fn open_palette(&mut self, ui: &mut Ui) {
         ui.set_input(self.palette_input, "");
+        self.palette_said = None;
         self.more.iter_mut().chain(&mut self.speed).for_each(|m| m.closing = true);
         if let Some(p) = &mut self.pick {
             p.2.closing = true;
@@ -5788,11 +5797,46 @@ impl Shell {
             })
             .collect();
         hits.sort_by_key(|h| (h.0, h.1));
-        out.extend(hits.into_iter().take(PALETTE_HITS).map(|h| h.2));
-        if out.is_empty() {
-            out.push(Command { text: "No matches".into(), key: String::new(), id: String::new(), run: None, off: true });
+        hits.truncate(PALETTE_HITS);
+        let (said, done) = self.said(v.store, query.trim());
+        let close = if said.is_empty() { hits.len() } else { hits.partition_point(|h| h.0 < LOOSE) };
+        let loose = hits.split_off(close);
+        out.extend(hits.into_iter().map(|h| h.2));
+        let note = |text: &str| Command { text: text.into(), key: String::new(), id: String::new(), run: None, off: true };
+        if !said.is_empty() || !done {
+            out.push(heading("In messages"));
+        }
+        out.extend(said.into_iter().map(|h| {
+            let title = h.title.lines().next().filter(|t| !t.is_empty()).unwrap_or("Untitled agent").to_string();
+            Command { text: format!("{FIND} {title}\t{}", h.line), key: String::new(), id: format!("chat:{}", h.id), run: Some(Run::Said(h.id, query.trim().to_lowercase())), off: false }
+        }));
+        if !done {
+            out.push(note("Searching the saved chats…"));
+        }
+        if !loose.is_empty() {
+            out.push(heading("Other matches"));
+            out.extend(loose.into_iter().map(|h| h.2));
+        }
+        if done && out.is_empty() {
+            out.push(note("No matches"));
         }
         out
+    }
+
+    fn said(&mut self, store: &Store, query: &str) -> (Vec<search::Hit>, bool) {
+        let q = query.to_lowercase();
+        if q.chars().count() < 3 {
+            self.palette_said = None;
+            return (Vec::new(), true);
+        }
+        if self.palette_said.as_ref().is_none_or(|s| s.0 != q) {
+            let roots = if self.pilot.demo || cfg!(test) { Vec::new() } else { self.roots.clone() };
+            self.palette_said = Some((q.clone(), search::in_store(store, &q), search::start(roots, q)));
+        }
+        let Some((_, live, found)) = &self.palette_said else { return (Vec::new(), true) };
+        let found = found.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = found.hits.iter().filter(|h| !live.iter().any(|l| l.id == h.id));
+        (live.iter().chain(saved).take(PALETTE_SAID).cloned().collect(), found.done)
     }
 
     fn palette(&mut self, ui: &mut Ui, v: &View, target: Option<&Agent>, tasks: usize) -> Option<Action> {
@@ -5831,10 +5875,10 @@ impl Shell {
             ui.input_text(self.palette_input, text);
         }
         if ui.inputs[self.palette_input].text().is_empty() {
-            ui.text_in("Search actions, settings, sessions and hotkeys", Rect { x: text.x + ui.caret_room(), ..text }, size, DIM, Font::Text, Some(field));
+            ui.text_in("Search sessions, messages, actions and settings", Rect { x: text.x + ui.caret_room(), ..text }, size, DIM, Font::Text, Some(field));
         }
         let node = ui.access.len();
-        ui.describe("palette-search", Role::SearchInput, "Command palette: search actions, settings, sessions and hotkeys", field);
+        ui.describe("palette-search", Role::SearchInput, "Command palette: search sessions, messages, actions, settings and hotkeys", field);
         ui.access[node].value = Some(query.clone());
         ui.alpha = alpha;
         if ui.inputs[self.palette_input].text() != query {
@@ -5857,9 +5901,16 @@ impl Shell {
             Run::Card(k) => return chat.and_then(|a| self.card_run(ui, a, field, &card, k)),
             Run::Key(id) => self.replay = Some(self.config.key(id).to_string()),
             Run::Setting(i, name) => self.open_setting(ui, i, &name),
-            Run::Chat(id) => self.open_aimed(ui, id),
+            Run::Chat(id) => return Some(self.fly_to(id, None)),
+            Run::Said(id, query) => return Some(self.fly_to(id, Some(query))),
         }
         None
+    }
+
+    fn fly_to(&mut self, id: String, query: Option<String>) -> Action {
+        self.fly = Some((id.clone(), Instant::now()));
+        self.find = query.map(|q| (id.clone(), q));
+        Action::Open(id)
     }
 
     fn bar_keys(&mut self, ui: &mut Ui, stops: Vec<(String, Rect)>, target: Option<&Agent>) -> Option<String> {
@@ -12984,6 +13035,7 @@ mod tests {
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
         store.apply("a", AgentEvent::Title("Fix the parser".into()));
+        store.apply("a", AgentEvent::Text(Message { text: "It drops the semicolon at the end".into(), ..Default::default() }));
         let step = |ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>| {
             let action = frame_with(ui, shell, keys, &store, true);
             (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
@@ -13020,7 +13072,24 @@ mod tests {
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
         step(&mut ui, &mut shell, Vec::new());
         ui.input.pressed = false;
-        assert_eq!(shell.showing(), Some("a"), "a click on a session opens that chat");
+        assert!(matches!(step(&mut ui, &mut shell, Vec::new()), None) && shell.fly.take().is_some_and(|f| f.0 == "a"), "a click on a session flies to its strand");
+        shell.open_aimed(&mut ui, "a".into());
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+
+        open(&mut ui, &mut shell, "Semicolon");
+        assert!(has(&ui, "heading:In messages") && has(&ui, "menu:1:Fix the parser"), "a word said in a chat finds the chat");
+        let action = step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(matches!(action, Some(Action::Open(ref id)) if id == "a") && shell.fly.take().is_some_and(|f| f.0 == "a"));
+        shell.open_aimed(&mut ui, "a".into());
+        assert!(shell.top().finding && ui.inputs[shell.find_input].text() == "semicolon", "the chat opens at the words that were searched");
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+
+        open(&mut ui, &mut shell, "semi");
+        let y = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect.y);
+        let (said, other) = (y(&ui, "heading:In messages"), y(&ui, "heading:Other matches"));
+        assert!(said.is_some() && other > said, "looser matches come after the words themselves");
+        step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
 
         open(&mut ui, &mut shell, "");
         assert!(has(&ui, "heading:Recent") && has(&ui, "menu:1:Fix the parser"), "what ran last comes first");

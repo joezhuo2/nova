@@ -3232,6 +3232,12 @@ impl State {
             }
             self.shell.drag_over(&mut self.ui, at);
         }
+        if let Some((id, since)) = self.shell.fly.take().filter(|f| f.1.elapsed() < OPEN_WAIT && !self.shell.covers_scene()) {
+            match self.scene.strands.iter().find(|s| s.id == id).map(|s| s.goal()) {
+                Some(tip) => self.scene.camera.face(tip, self.scene.reduced),
+                None => self.shell.fly = Some((id, since)),
+            }
+        }
         self.bend(dt);
         let ray = self.cursor_ray().filter(|_| self.shell.config.bend_strands);
         if !self.shell.covers_scene() {

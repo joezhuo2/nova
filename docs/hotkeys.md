@@ -7,6 +7,9 @@ the open chat's own menu, every setting, hotkey and session. Type a few
 letters, pick with the arrow keys and press Enter; it runs the same thing the
 menu row, hotkey or setting would. With nothing typed it lists what you ran
 last, then the rows by group. Each row shows its hotkey at the right.
+From three letters on it also searches what was said in every chat, under
+"In messages". Picking a session or a message opens the chat and turns the
+camera to its strand; a message opens at the words you searched for.
 
 | Action | Input |
 |---|---|
@@ -63,7 +66,7 @@ last, then the rows by group. Each row shows its hotkey at the right.
 | Background tasks | `Ctrl+J` |
 | Open the next agent that needs you | `Alt+U` |
 | Settings | `Ctrl+,` |
-| Command palette | `Ctrl+K` |
+| Command palette: search sessions, messages, actions and settings | `Ctrl+K` |
 | Start a chat from any app | `Ctrl+Alt+Space` |
 | Move the window | Drag the top strip, away from strands |
 | Show or hide Nova | `Ctrl+Alt+N`, from any app |

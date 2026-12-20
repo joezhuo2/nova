@@ -510,6 +510,10 @@ rows stay, and so does the thinking orb.
   type, model and run time, running ones first; with more than four, all but
   the first three fold into a "+N more" row. Click one to open its chat, and a search keeps a session
   and its subagents together.
+- **Search everything**: `Ctrl+K` finds sessions by name and by what was said in
+  them, beside every action and setting. Picking one opens the chat and turns
+  the camera until its strand sits beside the card; a message opens at the
+  words you searched for. In the Console layout it opens in the focused pane.
 - **Message a subagent**: Nova asks the chat's main agent to pass your
   message on to the subagent word for word, through Claude Code's
   SendMessage tool. A subagent running in the background gets it at its next

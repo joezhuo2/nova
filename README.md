@@ -77,7 +77,7 @@ Linux needs.
 | **[Usage](docs/features.md#usage-and-tray)** | Limit rings on the bar and token history for every provider |
 
 > [!TIP]
-> `Ctrl+K` searches every menu row, setting, hotkey and session in one box.
+> `Ctrl+K` searches every menu row, setting, hotkey, session and message in one box.
 
 ## A few shortcuts
 
