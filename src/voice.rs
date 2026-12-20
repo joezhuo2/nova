@@ -294,7 +294,7 @@ impl Cut {
             let frame: Vec<f32> = self.rest.drain(..FRAME).collect();
             let level = (frame.iter().map(|s| s * s).sum::<f32>() / FRAME as f32).sqrt();
             self.floor = if level < self.floor || self.floor == 0.0 { level } else { self.floor + (level - self.floor) * 0.0005 };
-            let loud = level > (self.floor * 3.0).max(0.005);
+            let loud = level > (self.floor * 3.0).max(0.001);
             self.speech.extend_from_slice(&frame);
             if loud {
                 (self.voiced, self.quiet) = (self.voiced + 1, 0);
@@ -391,6 +391,16 @@ mod tests {
         let secs = said[0].len() as f32 / RATE as f32;
         assert!((1.9..2.2).contains(&secs), "lead-in, the speech and the pause: {secs}");
         assert_eq!(hiss(0.5).chunks(480).flat_map(|c| cut.push(c)).count(), 1, "the pause after the last one ends it");
+    }
+
+    #[test]
+    fn a_quiet_microphone_is_still_heard() {
+        let tone = |secs: f32, amp: f32| (0..(secs * RATE as f32) as usize).map(|i| amp * (i as f32 * 0.07).sin()).collect::<Vec<f32>>();
+        let mut audio = tone(1.0, 0.0004);
+        audio.extend(tone(1.0, 0.002));
+        audio.extend(tone(1.0, 0.0004));
+        let mut cut = Cut::default();
+        assert_eq!(audio.chunks(480).flat_map(|c| cut.push(c)).count(), 1, "speech at -57 dBFS over a -70 dBFS room");
     }
 
     #[test]
