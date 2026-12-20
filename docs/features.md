@@ -301,6 +301,10 @@ rows stay, and so does the thinking orb.
   syntax, for the session, the working tree, a branch or a commit. A pending edit opens there with
   Accept and Reject on each hunk, and Allow sends only the accepted ones.
   Click a line to comment on it, then send the comments to the agent.
+- A chat's Files, Diff, changed files list and line counts include what its
+  subagents changed, and for a project's coordinator what its threads changed.
+  A fork icon marks those files; rest the pointer on one to see who changed
+  it. The Diff tab loads the edits of up to six finished threads at a time.
 - **Files tab**: click a file to open it beside the list, in syntax colours
   with line numbers. Click in the text to edit it (selection and clipboard
   work; the message box gets the keyboard back with `Esc` or a click outside),

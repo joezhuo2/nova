@@ -166,7 +166,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Code colouring | Syntax tones | `ui/syntax.rs` | `fn spans`, `fn color` |
 | Maths and diagrams in messages | LaTeX, mermaid | `ui/math.rs`, `ui/diagram.rs` | `fn render` in each |
 | Image attachments and thumbnails | Pasted or linked images | `ui/media.rs`, `ui/mod.rs` | `struct Media`, `fn thumbnail`, `Ui::image` |
-| Files tab | File tree and file list | `ui/bar.rs`, `ui/inspect.rs` | `fn file_tab`, `fn file_tree` |
+| Files tab | File tree and file list. Files that subagents or a coordinator's threads changed are in it with a fork icon (`SHARED`) and their names in the tooltip, as in the Diff tab, the changed files card and the stats line | `ui/bar.rs`, `ui/inspect.rs`, `agents/mod.rs` | `fn file_tab`, `fn file_tree`; `Store::touched`, `struct Touched` |
 | File viewer and editor | Open file beside list, edit and save; a Markdown file opens as its rendered preview, with an icon-only Preview and Source navbar in the header | `ui/editor.rs` | `fn draw`, `struct FileView`; hooked by `fn show_file` in `bar.rs` |
 | Diff tab | Hunks, accept toggles, line comments, file list | `ui/inspect.rs` | `fn diffs`, `struct Diffs`, `enum DiffPick` |
 | Diff header chips and menus | Source, mode, base, head, commit chips | `ui/bar.rs` | `fn diff_chips`, `fn diff_menu`, `enum Chip` |

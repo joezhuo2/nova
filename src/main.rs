@@ -3204,7 +3204,7 @@ impl State {
         if self.polled.is_none_or(|t| t.elapsed() >= POLL) {
             self.poll();
         }
-        for id in self.shell.aims() {
+        for id in self.shell.diffed_threads().into_iter().chain(self.shell.aims()) {
             self.watchers.iter_mut().for_each(|w| w.whole(&mut self.store, &id, false));
         }
         let polled = Instant::now();

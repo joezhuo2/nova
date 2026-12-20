@@ -15,11 +15,11 @@ pub(super) struct FilesCard {
 }
 
 impl Shell {
-    pub(super) fn changed_files(&mut self, ui: &mut Ui, a: &Agent, anchor: Rect) {
-        if a.files.is_empty() || anchor.w <= 0.0 {
+    pub(super) fn changed_files(&mut self, ui: &mut Ui, a: &Agent, t: &Touched, anchor: Rect) {
+        if t.files.is_empty() || anchor.w <= 0.0 {
             return;
         }
-        ui.describe("changed-files", Role::Button, format!("{} changed, click one in the list to open it", inspect::plural(a.files.len(), "file")), anchor);
+        ui.describe("changed-files", Role::Button, format!("{} changed, click one in the list to open it", inspect::plural(t.files.len(), "file")), anchor);
         let over = ui.hovered(anchor);
         match &mut self.files_card {
             Some(c) if c.id == a.id => {
@@ -39,7 +39,11 @@ impl Shell {
 
     pub(super) fn files_card(&mut self, ui: &mut Ui, v: &View) {
         let Some(mut c) = self.files_card.take() else { return };
-        let Some(a) = v.store.get(&c.id).filter(|a| !a.files.is_empty()) else { return };
+        let Some(a) = v.store.get(&c.id) else { return };
+        let t = v.store.touched(a, self.config.threads_of(&a.id));
+        if t.files.is_empty() {
+            return;
+        }
         let Some(p) = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(a.id.as_str()) && !p.closing) else { return };
         let (row, edge, pad, gap, size) = (ui.px(28.0), ui.px(6.0), ui.px(10.0), ui.px(8.0), ui.px(13.0));
         let reach = Rect { y: c.menu.rect.y - gap, h: c.menu.rect.h + gap * 2.0, ..c.menu.rect };
@@ -58,9 +62,10 @@ impl Shell {
         if c.menu.done() {
             return;
         }
-        let rows: Vec<(&String, String, String)> = a.files.iter().map(|(path, stat)| (path, Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned()), inspect::counts(*stat))).collect();
+        let rows: Vec<(&str, String, String)> = t.files.iter().map(|(path, stat)| (*path, Path::new(path).file_name().map_or(path.to_string(), |n| n.to_string_lossy().into_owned()), inspect::counts(*stat))).collect();
         let widest = rows.iter().map(|(_, name, counts)| ui.measure(name, size, Font::Text) + ui.measure(counts, size, Font::Text)).fold(0.0, f32::max);
-        let w = (widest + gap + (edge + pad) * 2.0).clamp(ui.px(160.0), ui.px(360.0)).round();
+        let mark = if t.by.is_empty() { 0.0 } else { gap + ui.px(12.0) };
+        let w = (widest + gap + mark + (edge + pad) * 2.0).clamp(ui.px(160.0), ui.px(360.0)).round();
         let h = (rows.len() as f32).min(ROWS) * row + edge * 2.0;
         let e = bezier(EASE, c.menu.t);
         let above = c.anchor.y + c.anchor.h * 0.5 > ui.size.y * 0.5;
@@ -87,17 +92,22 @@ impl Shell {
                 ui.fill(shown, ui.px(MENU_ROUND) - edge, HOVER);
             }
             let wide = ui.measure(counts, size, Font::Text);
-            let name = ui.fit(name, size, Font::Text, (view.w - pad * 2.0 - wide - gap).max(0.0));
+            let name = ui.fit(name, size, Font::Text, (view.w - pad * 2.0 - wide - gap - mark).max(0.0));
             let end = ui.text_in(&name, Rect { x: whole.x + pad, ..whole }, size, TEXT, Font::Text, Some(shown));
             ui.text_in(counts, Rect { x: whole.x + pad + end + gap, ..whole }, size, DIM, Font::Text, Some(shown));
+            let by = t.whose(a, path);
+            if by.is_some() {
+                ui.text_in(inspect::SHARED, Rect { x: whole.x + whole.w - pad - ui.px(12.0), ..whole }, ui.px(12.0), DIM, Font::Icon, Some(shown));
+            }
             if !live {
                 continue;
             }
-            let rel = Path::new(path).strip_prefix(&a.folder).map_or((*path).clone(), |p| p.display().to_string());
-            ui.hint_beside(shown, &rel);
-            ui.describe(format!("changed-file:{i}"), Role::Button, format!("{rel} {counts}"), shown);
+            let rel = Path::new(path).strip_prefix(&a.folder).map_or(path.to_string(), |p| p.display().to_string());
+            let by = by.map_or(String::new(), |by| format!("\n{by}"));
+            ui.hint_beside(shown, &format!("{rel}{by}"));
+            ui.describe(format!("changed-file:{i}"), Role::Button, format!("{rel} {counts}{}", by.replace('\n', ", ")), shown);
             if ui.clicked(shown) {
-                p.goto = Some(((*path).clone(), inspect::changed_line(a, path)));
+                p.goto = Some((path.to_string(), t.line(path)));
                 p.expanded = true;
                 c.menu.closing = true;
             }

@@ -861,6 +861,10 @@ impl Config {
         }
     }
 
+    pub fn threads_of(&self, coordinator: &str) -> &[Thread] {
+        self.project_of(coordinator).filter(|p| p.coordinator == coordinator).map_or(&[], |p| &p.threads)
+    }
+
     pub fn project_of(&self, id: &str) -> Option<&Project> {
         self.projects.iter().find(|p| p.has(id))
     }

@@ -3,7 +3,7 @@ use super::markdown;
 use super::anim::{bezier, EASE, FAST};
 use super::{ADDED, AMBER, BUBBLE, DIM, FOLDER, Font, HOVER, KEY, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
 use crate::agents::diff::Hunk;
-use crate::agents::{Agent, Permission, Status, Step};
+use crate::agents::{Agent, Permission, Status, Step, Touched};
 use glam::Vec2;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -453,9 +453,15 @@ fn spaced_width(ui: &mut Ui, parts: &[Part], size: f32, gap: f32) -> f32 {
 
 const STAT_GAP: f32 = 3.0;
 
-fn stat_nums(a: &Agent) -> [f64; 6] {
-    let (added, removed) = a.files.values().fold((0, 0), |(x, y), f| (x + f.added, y + f.removed));
-    [a.context_pct() as f64, a.tokens as f64, a.steps_total as f64, added as f64, removed as f64, a.files.len() as f64]
+pub const SHARED: &str = "\u{F003}";
+
+fn shared_mark(ui: &mut Ui, at: Rect, clip: Rect) {
+    ui.text_in(SHARED, at, ui.px(12.0), DIM, Font::Icon, Some(clip));
+}
+
+fn stat_nums(a: &Agent, t: &Touched) -> [f64; 6] {
+    let (added, removed) = t.files.values().fold((0, 0), |(x, y), f| (x + f.added, y + f.removed));
+    [a.context_pct() as f64, a.tokens as f64, a.steps_total as f64, added as f64, removed as f64, t.files.len() as f64]
 }
 
 fn stat_parts(a: &Agent, [pct, tokens, steps, added, removed, files]: [f64; 6], full: bool, calls: bool, now: u64, ci: Option<crate::agents::git::Ci>) -> Vec<Part> {
@@ -485,7 +491,7 @@ pub fn ci_label(ci: crate::agents::git::Ci, asking: bool) -> Part {
     (text.into(), if asking { DIM } else { tone })
 }
 
-pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>, open: [bool; 2]) -> (f32, [Rect; 2]) {
+pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>, open: [bool; 2]) -> (f32, [Rect; 2]) {
     let size = ui.px(12.0);
     let trouble = match (&a.retry, a.limited_until) {
         (_, Some(u64::MAX)) => Some(("Reached the spend cap".to_string(), RED)),
@@ -496,7 +502,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agen
         }
         _ => None,
     };
-    let (goal, mut nums) = (stat_nums(a), [0.0; 6]);
+    let (goal, mut nums) = (stat_nums(a, t), [0.0; 6]);
     for (i, n) in nums.iter_mut().enumerate() {
         *n = ui.count(&format!("stat:{}:{i}", a.id), goal[i]);
     }
@@ -527,7 +533,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, row: Rect, now: u64, ci: Option<crate::agen
     let first = parts.len() - 3;
     let left = row.x + spaced_width(ui, &parts[..first], size, STAT_GAP) + space * STAT_GAP;
     let changes = Rect { x: left, w: spaced_width(ui, &parts[first..], size, STAT_GAP), ..row }.intersect(&row);
-    let lit = ui.transition(&format!("changed-files:{}", a.id), !a.files.is_empty() && (open[1] || ui.hovered(changes)), FAST);
+    let lit = ui.transition(&format!("changed-files:{}", a.id), !t.files.is_empty() && (open[1] || ui.hovered(changes)), FAST);
     parts[first..].iter_mut().for_each(|p| p.1 = bright(p.1, lit));
     let wide = ui.measure(CLOCK, size * 0.92, Font::Icon);
     if ring.w > wide {
@@ -556,7 +562,7 @@ fn state_parts(a: &Agent, tone: [u8; 4], pct: f32, tokens: u64) -> Vec<Part> {
     parts
 }
 
-pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>, keys: [&str; 2], always: &mut bool) -> (Rect, Option<bool>) {
+pub fn card(ui: &mut Ui, a: &Agent, t: &Touched, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>, keys: [&str; 2], always: &mut bool) -> (Rect, Option<bool>) {
     let (title, size, small, pad, margin) = (ui.px(15.0), ui.px(13.0), ui.px(12.0), ui.px(20.0), ui.px(12.0));
     let folder = crate::config::folder_name(&a.folder).unwrap_or("none".into());
     let effort = a.effort.as_deref().map_or(String::new(), |e| format!(" · {}", effort_label(e)));
@@ -568,10 +574,10 @@ pub fn card(ui: &mut Ui, a: &Agent, subagents: usize, anchor: Vec2, pressed: Opt
         (format!("{}{effort} · {folder}", model_label(&a.model)), DIM),
         (join(&state), tone),
     ];
-    let (added, removed) = a.files.values().fold((0, 0), |(x, y), f| (x + f.added, y + f.removed));
+    let (added, removed) = t.files.values().fold((0, 0), |(x, y), f| (x + f.added, y + f.removed));
     let mut work = Vec::new();
-    if !a.files.is_empty() {
-        work.extend([(plural(a.files.len(), "file"), DIM), (format!("+{added}"), DIM), (format!("−{removed}"), DIM)]);
+    if !t.files.is_empty() {
+        work.extend([(plural(t.files.len(), "file"), DIM), (format!("+{added}"), DIM), (format!("−{removed}"), DIM)]);
     }
     if subagents > 0 {
         work.push((format!("{}{}", if work.is_empty() { "" } else { "· " }, plural(subagents, "subagent")), DIM));
@@ -640,7 +646,7 @@ type Side<'a> = Option<(char, &'a str, u32)>;
 
 enum Row<'a> {
     Space,
-    File(String),
+    File(String, &'a str),
     Head(usize, &'a Hunk),
     Fold { file: usize, start: u32, count: u32, open: bool },
     Line(usize, Side<'a>, Side<'a>),
@@ -668,6 +674,7 @@ pub struct Diffs<'a> {
     pub texts: &'a HashMap<String, Vec<String>>,
     /// Per file entry, whether its folds can open.
     pub foldable: &'a [bool],
+    pub whose: &'a dyn Fn(&str) -> Option<String>,
     pub empty: &'a str,
 }
 
@@ -798,7 +805,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
             if f > 0 && accepted.is_none() {
                 rows.push(Row::Space);
             }
-            rows.push(Row::File(Path::new(path).strip_prefix(folder).map_or(path.to_string(), |p| p.display().to_string())));
+            rows.push(Row::File(Path::new(path).strip_prefix(folder).map_or(path.to_string(), |p| p.display().to_string()), path));
         }
         let text = whole(f, path).filter(|_| cells[f].is_none());
         let open = |ui: &mut Ui, start: u32| {
@@ -906,9 +913,14 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
         }
         match row {
             Row::Space => {}
-            Row::File(path) => {
-                ui.text_in(path, r, ui.px(13.0), TEXT, Font::Mono, Some(view));
-                ui.describe(format!("diff:{i}"), accesskit::Role::Label, path.clone(), r.intersect(&view));
+            Row::File(path, key) => {
+                let (w, shown) = (ui.text_in(path, r, ui.px(13.0), TEXT, Font::Mono, Some(view)), r.intersect(&view));
+                let whose = (d.whose)(key);
+                if let Some(by) = &whose {
+                    shared_mark(ui, Rect { x: r.x + w + gap, ..r }, view);
+                    ui.hint(shown, by);
+                }
+                ui.describe(format!("diff:{i}"), accesskit::Role::Label, whose.map_or(path.clone(), |by| format!("{path}, {by}")), shown);
             }
             Row::Fold { file, start, count, open } => {
                 let clip = r.intersect(&view);
@@ -1026,7 +1038,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
     picked
 }
 
-pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, selected: Option<&str>, scroll: &mut Scroll, card: Rect) -> Option<Option<String>> {
+pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], whose: &dyn Fn(&str) -> Option<String>, folder: &Path, selected: Option<&str>, scroll: &mut Scroll, card: Rect) -> Option<Option<String>> {
     let (size, pad) = (ui.px(12.5), ui.px(8.0));
     let tall = (size * LINE).round() + ui.px(6.0);
     let lh = tall.max(ui.px(28.0));
@@ -1065,9 +1077,15 @@ pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], folder: &Path, selected
         if chosen || ui.hovered(shown) {
             ui.fill(Rect { y: r.y + ((lh - tall) * 0.5).round(), h: tall, ..r }.intersect(&view), ui.px(6.0), HOVER);
         }
-        ui.text_in(label, at, size, if chosen { TEXT } else { DIM }, Font::Text, Some(shown));
+        let by = path.and_then(whose);
+        let room = if by.is_some() { ui.px(18.0) } else { 0.0 };
+        ui.text_in(label, at, size, if chosen { TEXT } else { DIM }, Font::Text, Some(Rect { w: at.x + at.w - room - shown.x, ..shown }));
+        if let Some(by) = &by {
+            shared_mark(ui, Rect { x: at.x + at.w - ui.px(13.0), ..at }, shown);
+            ui.hint(shown, by);
+        }
         let node = ui.access.len();
-        ui.describe(format!("tree:{i}"), accesskit::Role::TreeItem, label.clone(), shown);
+        ui.describe(format!("tree:{i}"), accesskit::Role::TreeItem, by.map_or(label.clone(), |by| format!("{label}, {by}")), shown);
         ui.access[node].value = chosen.then(|| "selected".into());
         if ui.clicked(shown) && !chosen {
             picked = Some(path.map(String::from));
@@ -1085,10 +1103,6 @@ fn hash_of(what: impl Hash) -> u64 {
 pub fn counts(stat: crate::agents::FileStat) -> String {
     let part = |sign: char, n: u32| (n > 0).then(|| format!("{sign}{n}"));
     [part('+', stat.added), part('−', stat.removed)].into_iter().flatten().collect::<Vec<_>>().join(" ")
-}
-
-pub fn changed_line(a: &Agent, path: &str) -> u32 {
-    a.diffs.iter().find(|d| !d.undone && d.path == path).and_then(|d| d.hunks.first()).map_or(1, Hunk::line)
 }
 
 fn step_text(s: &Step) -> Cow<'_, str> {
@@ -1267,7 +1281,7 @@ fn stretch_head(ui: &mut Ui, s: &Stretch, k: usize, open: &mut HashSet<u64>, at:
 }
 
 /// Draws a history tab; returns a user message picked to rewind to (or, when the flag is set, to edit) with its button, or on the Files tab a file clicked to open with its row.
-pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32, mark: Option<(usize, usize, bool)>) -> Option<(String, Rect, bool)> {
+pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32, mark: Option<(usize, usize, bool)>) -> Option<(String, Rect, bool)> {
     let size = ui.px(13.0);
     let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
     ui.fill(card, ui.px(8.0), BUBBLE);
@@ -1293,7 +1307,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
     let rows: Vec<(Cow<str>, [u8; 4])> = match tab {
         0 => a.messages.iter().zip(&sent).map(|(m, s)| if let Some(s) = s { (Cow::from(s.0.as_str()), YOU) } else if m.thinking { (thought(m), DIM) } else { (Cow::from(m.text.as_str()), if m.user { YOU } else if m.marker { DIM } else { TEXT }) }).collect(),
         1 => a.steps.iter().map(|s| (step_text(s), DIM)).collect(),
-        _ => a.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
+        _ => t.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
     let cards = if tab == 0 || tab == 2 { ui.cards(a) } else { Vec::new() };
     let card_h = super::artifacts::height(ui);
@@ -1319,11 +1333,12 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
         ui.text(EMPTY[tab.min(2)],Vec2::new(view.x + shift, view.y), size, DIM, Font::Text, Some(view));
         return None;
     }
-    let counts: Vec<(String, String)> = if tab < 2 { Vec::new() } else { a.files.values().map(|f| (format!("+{}", f.added), format!("−{}", f.removed))).collect() };
+    let counts: Vec<(String, String)> = if tab < 2 { Vec::new() } else { t.files.values().map(|f| (format!("+{}", f.added), format!("−{}", f.removed))).collect() };
     let column = |ui: &mut Ui, pick: fn(&(String, String)) -> &String| counts.iter().map(|c| ui.measure(pick(c), size, Font::Text)).fold(0.0, f32::max);
     let (plus, minus, space) = (column(ui, |c| &c.0), column(ui, |c| &c.1), ui.px(8.0));
     let tools = if tab == 1 { a.steps.iter().map(|s| ui.measure(&s.tool, size, Font::Text)).fold(0.0, f32::max).min(view.w * 0.3) } else { 0.0 };
-    let indent = if tab == 1 { tools + space * 2.0 } else if counts.is_empty() { 0.0 } else { plus + minus + space * 2.0 };
+    let indent = if tab == 1 { tools + space * 2.0 } else if counts.is_empty() { 0.0 } else { plus + minus + space * 2.0 + if t.by.is_empty() { 0.0 } else { ui.px(20.0) } };
+    let files: Vec<&str> = if tab == 2 { t.files.keys().copied().collect() } else { Vec::new() };
     let working = tab == 0 && a.status == Status::Working;
     let busy = if tab == 0 { bezier(EASE, ui.transition(&format!("activity:{}", a.id), working, super::anim::BASE)) } else { 0.0 };
     let tail = ((size * LINE).round() + gap) * busy;
@@ -1435,7 +1450,7 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
         let view = if a.messages.get(i).is_some_and(|m| tab == 0 && m.thinking) { clip(i) } else { whole };
         if y + h > view.y && y < view.y + view.h {
             let said = match counts.get(i) {
-                Some((added, removed)) => format!("{added} {removed} {text}"),
+                Some((added, removed)) => format!("{added} {removed} {text}{}", files.get(i).and_then(|f| t.whose(a, f)).map_or(String::new(), |by| format!(", {by}"))),
                 None if unread(i) => format!("You, not read yet: {text}"),
                 None if *color == YOU => format!("You: {text}"),
                 None if tab == 1 => format!("{} {text}", a.steps[i].tool),
@@ -1443,13 +1458,13 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
             };
             let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
             ui.describe(format!("row:{i}"), if tab == 2 { accesskit::Role::Button } else { accesskit::Role::ListItem }, said, row);
-            if let Some(path) = a.files.keys().nth(i).filter(|_| tab == 2) {
+            if let Some(path) = files.get(i) {
                 if ui.hovered(row) {
                     let lift = ui.px(4.0);
                     ui.fill(Rect::new(view.x - lift, y - lift * 0.5, view.w + lift * 2.0, h - gap + lift).intersect(&card), ui.px(6.0), HOVER);
                 }
                 if ui.clicked(row) {
-                    rewind = Some((path.clone(), row, false));
+                    rewind = Some((path.to_string(), row, false));
                 }
             }
             ui.find_now = mark.filter(|m| m.0 == i).map(|m| m.1);
@@ -1468,6 +1483,10 @@ pub fn history(ui: &mut Ui, a: &Agent, tab: usize, tools_in: bool, now: u64, scr
             if let Some((added, removed)) = counts.get(i) {
                 ui.text(added, Vec2::new(x, y), size, DIM, Font::Text, Some(view));
                 ui.text(removed, Vec2::new(x + plus + space, y), size, DIM, Font::Text, Some(view));
+                if let Some(by) = files.get(i).and_then(|f| t.whose(a, f)) {
+                    shared_mark(ui, Rect::new(x + indent - ui.px(20.0), y, ui.px(14.0), line), view);
+                    ui.hint(row, &by);
+                }
             }
             if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
                 let k = key(&m.text);
@@ -1891,7 +1910,7 @@ mod tests {
         let mut scroll = Scroll::default();
         for _ in 0..200 {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
-            history(&mut ui, a, 0, false, NOW, &mut scroll, &mut HashSet::new(), &mut None, view, 0.0, None);
+            history(&mut ui, a, &Touched::of(a), 0, false, NOW, &mut scroll, &mut HashSet::new(), &mut None, view, 0.0, None);
             let done = ui.textured.len() == 2;
             ui.end();
             if done {
@@ -1907,7 +1926,7 @@ mod tests {
         let spot = ui.access.iter().find(|n| n.key.starts_with("attached:")).unwrap().rect;
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(spot.x + 5.0, spot.y + 5.0)), true);
-        history(&mut ui, a, 0, false, NOW, &mut scroll, &mut HashSet::new(), &mut None, view, 0.0, None);
+        history(&mut ui, a, &Touched::of(a), 0, false, NOW, &mut scroll, &mut HashSet::new(), &mut None, view, 0.0, None);
         assert!(ui.link.is_none() && ui.viewer.as_ref().is_some_and(|v| v.items.len() == 1 && Some(v.items[0].as_str()) == shot.to_str()), "a click enlarges it in Nova and opens no other app");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1921,7 +1940,7 @@ mod tests {
         let card = Rect::new(0.0, 0.0, 600.0, 700.0);
         let draw = |unfolded: &HashSet<(String, u32)>, foldable: bool| {
             let mut ui = ui_at(Vec2::ZERO, false);
-            let d = Diffs { files: &files, folder: Path::new("C:\\work"), accepted: None, split: false, notes: &[], commenting: None, unfolded, texts: &texts, foldable: &[foldable], empty: "" };
+            let d = Diffs { files: &files, folder: Path::new("C:\\work"), accepted: None, split: false, notes: &[], commenting: None, unfolded, texts: &texts, whose: &|_| None, foldable: &[foldable], empty: "" };
             diffs(&mut ui, &d, &mut Scroll::default(), card, 0.0);
             ui.access.iter().filter(|a| a.key.starts_with("fold:")).map(|a| a.label.clone()).collect::<Vec<_>>()
         };
@@ -1932,7 +1951,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut tall = |unfolded: &HashSet<(String, u32)>| {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.05);
-            let d = Diffs { files: &files, folder: Path::new("C:\\work"), accepted: None, split: false, notes: &[], commenting: None, unfolded, texts: &texts, foldable: &[true], empty: "" };
+            let d = Diffs { files: &files, folder: Path::new("C:\\work"), accepted: None, split: false, notes: &[], commenting: None, unfolded, texts: &texts, whose: &|_| None, foldable: &[true], empty: "" };
             let mut scroll = Scroll::default();
             diffs(&mut ui, &d, &mut scroll, card, 0.0);
             scroll.content
@@ -1963,7 +1982,7 @@ mod tests {
         let store = agent(vec![AgentEvent::Status(Status::Working), AgentEvent::Retry { attempt: 1, max: 10, at: 105, error: "server_error".into() }]);
         let said = |now| {
             let mut ui = ui_at(Vec2::ZERO, false);
-            stats(&mut ui, store.get("a").unwrap(), Rect::new(0.0, 0.0, 900.0, 20.0), now, None, [false; 2]);
+            stats(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), Rect::new(0.0, 0.0, 900.0, 20.0), now, None, [false; 2]);
             ui.access.iter().find(|n| n.key == "stats").unwrap().label.clone()
         };
         assert!(said(100).starts_with("API error, retry 1 of 10 in 5s"));
@@ -1995,7 +2014,7 @@ mod tests {
         store.apply_line("a", &line);
         let a = store.get("a").unwrap();
         let mut ui = ui_at(Vec2::new(20.0, 10.0), false);
-        history(&mut ui, a, 1, false, a.steps[0].at + 90, &mut Scroll::default(), &mut HashSet::new(), &mut None, Rect::new(0.0, 0.0, 400.0, 200.0), 0.0, None);
+        history(&mut ui, a, &Touched::of(a), 1, false, a.steps[0].at + 90, &mut Scroll::default(), &mut HashSet::new(), &mut None, Rect::new(0.0, 0.0, 400.0, 200.0), 0.0, None);
         assert!(a.steps[0].at > 0, "the transcript's time");
         assert_eq!(ui.hint.take().map(|h| h.1).as_deref(), Some("1m ago"));
     }
@@ -2017,7 +2036,7 @@ mod tests {
             for press in std::iter::once(at).chain((0..40).map(|_| None)) {
                 ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
                 (ui.input.cursor, ui.input.pressed) = (press, press.is_some());
-                history(&mut ui, a, 0, merged, NOW, &mut scroll, &mut open, &mut None, view, 0.0, None);
+                history(&mut ui, a, &Touched::of(a), 0, merged, NOW, &mut scroll, &mut open, &mut None, view, 0.0, None);
             }
             let mut rows: Vec<(f32, String)> = ui.access.iter().filter(|n| ["row:", "step:", "run:"].iter().any(|k| n.key.starts_with(k))).map(|n| (n.rect.y, n.label.chars().take(12).collect())).collect();
             rows.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -2047,7 +2066,7 @@ mod tests {
             for press in std::iter::once(click).chain((0..60).map(|_| None)) {
                 ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
                 (ui.input.cursor, ui.input.pressed) = (press, press.is_some());
-                history(&mut ui, a, 0, true, NOW, &mut scroll, open, &mut None, view, 0.0, mark);
+                history(&mut ui, a, &Touched::of(a), 0, true, NOW, &mut scroll, open, &mut None, view, 0.0, mark);
             }
             let mut keys: Vec<(f32, String, String)> = ui.access.iter().map(|n| (n.rect.y, n.key.clone(), n.label.clone())).collect();
             keys.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -2075,14 +2094,14 @@ mod tests {
         let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}), tool_use: String::new(), suggestions: Default::default() };
         let store = agent(vec![AgentEvent::Step(Step { tool: "Read".into(), arg: "main.rs".into(), ..Default::default() })]);
         let mut ui = ui_at(Vec2::new(1270.0, 790.0), true);
-        let (rect, answer) = card(&mut ui, store.get("a").unwrap(), 2, Vec2::new(1270.0, 790.0), None, KEYS, &mut false);
+        let (rect, answer) = card(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), 2, Vec2::new(1270.0, 790.0), None, KEYS, &mut false);
         assert!(rect.x + rect.w <= 1280.0 && rect.y + rect.h <= 800.0);
         assert_eq!(answer, None);
 
         let store = agent(vec![AgentEvent::Permission(Some(p))]);
-        let (asking, _) = card(&mut ui, store.get("a").unwrap(), 0, Vec2::new(100.0, 100.0), None, KEYS, &mut false);
+        let (asking, _) = card(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), 0, Vec2::new(100.0, 100.0), None, KEYS, &mut false);
         let deny = Vec2::new(asking.x + asking.w - 30.0, asking.y + asking.h - 28.0);
-        let (_, answer) = card(&mut ui_at(deny, true), store.get("a").unwrap(), 0, Vec2::new(100.0, 100.0), None, KEYS, &mut false);
+        let (_, answer) = card(&mut ui_at(deny, true), store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), 0, Vec2::new(100.0, 100.0), None, KEYS, &mut false);
         assert_eq!(answer, Some(false));
     }
 
@@ -2118,7 +2137,7 @@ mod tests {
         assert_eq!([40.0, 41.0, 61.0, 81.0].map(|pct| context_color(pct, DIM)), [DIM, ADDED, REMOVED, RED]);
         let a = store.get("a").unwrap();
         let last = a.messages.back().unwrap().at;
-        let parts = |full, calls, later, ci| join(&stat_parts(a, stat_nums(a), full, calls, last + later, ci));
+        let parts = |full, calls, later, ci| join(&stat_parts(a, stat_nums(a, &Touched::of(a)), full, calls, last + later, ci));
         assert_eq!(parts(true, true, 15, None), "0% ctx 0 15s ago 0 Opus 5.5 +3 −1 1");
         assert_eq!(parts(false, true, 200, None), "0% ctx 0 3m ago 0 +3 −1 1");
         assert_eq!(parts(false, false, 7300, Some(crate::agents::git::Ci::Passing)), "0% ctx 0 2h ago passing CI +3 −1 1");
@@ -2136,7 +2155,7 @@ mod tests {
         let mut open = HashSet::new();
         for (tab, drawn, filled) in [(0, 9, 2), (1, 2, 1), (2, 3, 1)] {
             let (before, quads) = (ui.texts.len(), ui.quads.len());
-            history(&mut ui, store.get("a").unwrap(), tab, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
+            history(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), tab, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
             assert_eq!(ui.texts.len() - before, drawn, "tab {tab}");
             assert_eq!(ui.quads.len() - quads, filled, "one inner card for the whole section, and the line beside the file change");
         }
@@ -2148,13 +2167,13 @@ mod tests {
         let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 400.0, 200.0));
         let mut open = HashSet::new();
         let mut ui = ui_at(Vec2::new(300.0, 18.0), true);
-        history(&mut ui, a, 0, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
+        history(&mut ui, a, &Touched::of(a), 0, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
         assert!(open.is_empty(), "a click past the label leaves it closed");
         let button = ui.access.iter().find(|n| n.key == "thinking:0").map(|n| n.rect).expect("the label is a button");
         assert!(button.w < 120.0, "the button hugs the label, so its tip sits above the text");
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(button.x + 4.0, button.y + 4.0)), true);
-        history(&mut ui, a, 0, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
+        history(&mut ui, a, &Touched::of(a), 0, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
         assert_eq!(open.len(), 1);
     }
 
@@ -2166,7 +2185,7 @@ mod tests {
             let mut ui = ui_at(Vec2::ZERO, false);
             for _ in 0..40 {
                 ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
-                history(&mut ui, store.get("a").unwrap(), 0, false, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0, None);
+                history(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), 0, false, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0, None);
             }
             ui
         };
@@ -2202,7 +2221,7 @@ mod tests {
             let mut scroll = Scroll::default();
             for _ in 0..40 {
                 ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
-                history(ui, a, 0, true, NOW, &mut scroll, open, &mut None, view, 0.0, None);
+                history(ui, a, &Touched::of(a), 0, true, NOW, &mut scroll, open, &mut None, view, 0.0, None);
             }
             scroll.content
         };
@@ -2212,7 +2231,7 @@ mod tests {
         assert_eq!(row.0, accesskit::Role::Button, "a cut name alone lets the row open");
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(row.1.x + 20.0, row.1.y + 6.0)), true);
-        history(&mut ui, a, 0, true, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
+        history(&mut ui, a, &Touched::of(a), 0, true, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
         assert_eq!(open.len(), 1);
         ui.input.cursor = None;
         let opened = settle(&mut ui, &mut open);
@@ -2225,7 +2244,7 @@ mod tests {
         let store = agent(vec![AgentEvent::Text(Message { user: true, text: "hi".into(), thinking: false, id: Some("u1".into()), ..Default::default() })]);
         let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 400.0, 200.0));
         let mut ui = ui_at(Vec2::new(40.0, 18.0), false);
-        let draw = |ui: &mut Ui| history(ui, a, 0, false, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0, None);
+        let draw = |ui: &mut Ui| history(ui, a, &Touched::of(a), 0, false, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0, None);
         for _ in 0..30 {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
             draw(&mut ui);
@@ -2242,7 +2261,7 @@ mod tests {
         let view = Rect::new(0.0, 0.0, 400.0, 200.0);
         let hint = |store: &Store, cursor| {
             let mut ui = ui_at(cursor, false);
-            history(&mut ui, store.get("a").unwrap(), 0, false, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0, None);
+            history(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), 0, false, NOW, &mut Scroll::default(), &mut HashSet::new(), &mut None, view, 0.0, None);
             ui.hint.take().map(|h| h.1)
         };
         assert_eq!(hint(&store, Vec2::new(40.0, 18.0)).as_deref(), Some("3m ago"));
@@ -2258,7 +2277,7 @@ mod tests {
         let draw = |n: usize, press: Option<Vec2>| {
             let store = agent(said.clone().chain(shot(n)).collect());
             let (mut ui, mut scroll) = (ui_at(press.unwrap_or(Vec2::ZERO), press.is_some()), Scroll::default());
-            history(&mut ui, store.get("a").unwrap(), 0, false, NOW, &mut scroll, &mut HashSet::new(), &mut None, view, 0.0, None);
+            history(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), 0, false, NOW, &mut scroll, &mut HashSet::new(), &mut None, view, 0.0, None);
             (ui, scroll.content)
         };
         let keys = |ui: &Ui, with: &str| ui.access.iter().filter(|n| n.key.starts_with(with)).map(|n| n.rect).collect::<Vec<_>>();

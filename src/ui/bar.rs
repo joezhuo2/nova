@@ -7,7 +7,7 @@ use super::{CLOSE_HOVER, DIM, Font, HOVER, Key, LINE, Menu, RED, Rect, Scroll, T
 use accesskit::Role;
 use crate::agents::diff::{self, Hunk};
 use crate::agents::git::{self, Cache, Ci, DiffSource, Files, Refs};
-use crate::agents::{Agent, Permission, Source, Status, Store, Usage, Window};
+use crate::agents::{Agent, Permission, Source, Status, Store, Touched, Usage, Window};
 use crate::config::{Config, HOTKEYS, WORK_MODES};
 use crate::platform::TrayEvent;
 use crate::agents::acp::PROVIDERS;
@@ -272,6 +272,7 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
     }
 }
 
+const THREAD_DIFFS: usize = 6;
 const PALETTE_SESSIONS: usize = 8;
 const PALETTE_HITS: usize = 50;
 const PALETTE_RECENT: usize = 5;
@@ -1326,7 +1327,7 @@ fn finds(folder: &Path, path: &str, query: &str) -> bool {
     Path::new(path).strip_prefix(folder).map_or(path.to_string(), |r| r.display().to_string()).to_lowercase().contains(query.trim())
 }
 
-fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&str, &[Hunk])], tree: Rect) -> Option<Option<String>> {
+fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&str, &[Hunk])], whose: &dyn Fn(&str) -> Option<String>, tree: Rect) -> Option<Option<String>> {
     let (size, row, pad) = (ui.px(12.5), ui.px(28.0), ui.px(8.0));
     let head = Rect { h: row, ..tree };
     let rest = Rect { y: tree.y + row + ui.px(4.0), h: (tree.h - row - ui.px(4.0)).max(0.0), ..tree };
@@ -1342,7 +1343,7 @@ fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&
         ui.hint(icon, "Search the changed files");
         ui.describe("find-files", Role::Button, "Search the changed files", icon);
         ui.text_in("Changed files", Rect { x: head.x + pad, w: head.w - row - pad, ..head }, size, DIM, Font::Text, Some(head));
-        return inspect::file_tree(ui, all, folder, p.diff_file.as_deref(), &mut p.tree_scroll, rest);
+        return inspect::file_tree(ui, all, whose, folder, p.diff_file.as_deref(), &mut p.tree_scroll, rest);
     }
     let query = ui.inputs[input].text().to_lowercase();
     let mut paths: Vec<&str> = all.iter().map(|f| f.0).collect();
@@ -1400,8 +1401,13 @@ fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&
         let at = Rect { x: r.x + pad, w: r.w - pad * 2.0, ..r };
         let nw = ui.text_in(&name, at, size, TEXT, Font::Text, Some(shown));
         let dir = Path::new(&rel(path)).parent().map(|d| d.display().to_string()).unwrap_or_default();
-        ui.text_in(&dir, Rect { x: at.x + nw + pad, w: (at.w - nw - pad).max(0.0), ..at }, ui.px(11.5), DIM, Font::Text, Some(shown));
-        ui.describe(format!("found:{i}"), Role::ListItem, rel(path), shown);
+        let dw = ui.text_in(&dir, Rect { x: at.x + nw + pad, w: (at.w - nw - pad).max(0.0), ..at }, ui.px(11.5), DIM, Font::Text, Some(shown));
+        let by = whose(path);
+        if let Some(by) = &by {
+            ui.text_in(inspect::SHARED, Rect { x: at.x + nw + dw + pad * if dw > 0.0 { 2.0 } else { 1.0 }, ..at }, ui.px(12.0), DIM, Font::Icon, Some(shown));
+            ui.hint(shown, by);
+        }
+        ui.describe(format!("found:{i}"), Role::ListItem, by.map_or(rel(path), |by| format!("{}, {by}", rel(path))), shown);
         if ui.clicked(shown) {
             picked = Some(path);
         }
@@ -2424,6 +2430,13 @@ impl Shell {
         self.panels.iter().filter(|p| !p.closing).filter_map(|p| p.aim.clone()).collect()
     }
 
+    pub fn diffed_threads(&self) -> Vec<String> {
+        let leads = self.panels.iter().filter(|p| !p.closing && p.tab == 3).filter_map(|p| p.aim.as_deref());
+        let mut threads: Vec<&crate::config::Thread> = leads.flat_map(|id| self.config.threads_of(id)).collect();
+        threads.sort_by_key(|t| t.resolved);
+        threads.iter().take(THREAD_DIFFS).map(|t| t.id.clone()).collect()
+    }
+
     pub fn showing(&self) -> Option<&str> {
         self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref())
     }
@@ -3384,7 +3397,7 @@ impl Shell {
                     ui.input.cursor = None;
                 }
                 ui.alpha = t;
-                let (rect, answer) = inspect::card(ui, a, subagents, anchor, self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")], &mut self.always);
+                let (rect, answer) = inspect::card(ui, a, &v.store.touched(a, self.config.threads_of(&a.id)), subagents, anchor, self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")], &mut self.always);
                 (ui.alpha, ui.input.cursor) = (1.0, cursor);
                 if live.is_some() {
                     self.card = Some(rect);
@@ -3614,15 +3627,15 @@ impl Shell {
         p.file = Some(FileView::open(ui, input, key, path));
     }
 
-    fn file_tab(&mut self, ui: &mut Ui, p: &mut Panel, a: &Agent, view: Rect, focused: bool) {
-        if p.file.as_ref().is_some_and(|f| !a.files.contains_key(&f.key)) {
+    fn file_tab(&mut self, ui: &mut Ui, p: &mut Panel, a: &Agent, t: &Touched, view: Rect, focused: bool) {
+        if p.file.as_ref().is_some_and(|f| !t.files.contains_key(f.key.as_str())) {
             return self.show_file(ui, p, &a.folder, None);
         }
         let tree_w = if view.w < ui.px(480.0) { 0.0 } else { (view.w * 0.28).clamp(ui.px(150.0), ui.px(240.0)) };
         if tree_w > 0.0 {
-            let files: Vec<(&str, &[Hunk])> = a.files.keys().map(|k| (k.as_str(), &[][..])).collect();
+            let files: Vec<(&str, &[Hunk])> = t.files.keys().map(|k| (*k, &[][..])).collect();
             let open = p.file.as_ref().map(|f| f.key.clone());
-            if let Some(pick) = inspect::file_tree(ui, &files, &a.folder, open.as_deref(), &mut p.tree_scroll, Rect { w: tree_w, ..view }) {
+            if let Some(pick) = inspect::file_tree(ui, &files, &|f| t.whose(a, f), &a.folder, open.as_deref(), &mut p.tree_scroll, Rect { w: tree_w, ..view }) {
                 return self.show_file(ui, p, &a.folder, pick);
             }
         }
@@ -6682,6 +6695,8 @@ impl Shell {
         let (x, inner_w) = (rect.x + pad, rect.w - pad * 2.0);
         let mut action = None;
         if let Some(a) = agent {
+            let threads = self.config.threads_of(&a.id).to_vec();
+            let touched = v.store.touched(a, &threads);
             let row = Rect::new(x, rect.y + ui.px(2.0), inner_w, head);
             let pin = self.header_buttons(ui, p, row, focused, "chat", "history");
             let status = inspect::status_icon(a.status);
@@ -6735,10 +6750,10 @@ impl Shell {
             if folded {
                 let at = title.x + ui.measure(&shown, big, Font::Title) + ui.px(14.0);
                 let room = Rect { x: at, w: (title.x + title.w - at).max(0.0), ..row };
-                let (_, [ring, changes]) = inspect::stats(ui, a, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)]);
+                let (_, [ring, changes]) = inspect::stats(ui, a, &touched, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)]);
                 p.ring = ring;
                 action = self.context_ring(ui, a, ring).or(action);
-                self.changed_files(ui, a, changes);
+                self.changed_files(ui, a, &touched, changes);
             }
             p.handle = Rect { w: status_x - x, ..row };
             if working {
@@ -6887,7 +6902,7 @@ impl Shell {
                             let all: Vec<(&str, &[Hunk])> = match git.as_deref() {
                                 Some(Ok(files)) => files.iter().map(|f| (f.0.as_str(), f.1.as_slice())).collect(),
                                 _ if source == DiffSource::Session => {
-                                    let mut all: Vec<(&str, &[Hunk])> = a.diffs.iter().filter(|d| !d.undone).map(|d| (d.path.as_str(), d.hunks.as_slice())).collect();
+                                    let mut all: Vec<(&str, &[Hunk])> = touched.diffs.iter().map(|d| (d.path.as_str(), d.hunks.as_slice())).collect();
                                     all.sort_by_key(|d| d.0);
                                     all
                                 }
@@ -6902,7 +6917,7 @@ impl Shell {
                             } else {
                                 let tree = Rect { x: view.x + slide * ui.px(28.0), w: tree_w, ..view };
                                 p.finding &= focused;
-                                if let Some(file) = find_files(ui, p, find_input, &a.folder, &all, tree).filter(|f| *f != p.diff_file) {
+                                if let Some(file) = find_files(ui, p, find_input, &a.folder, &all, &|f| touched.whose(a, f), tree).filter(|f| *f != p.diff_file) {
                                     (p.diff_file, p.scroll, p.file_t) = (file, Scroll::default(), 0.0);
                                 }
                                 let query = ui.inputs[find_input].text().to_lowercase();
@@ -6916,7 +6931,8 @@ impl Shell {
                         }
                     };
                     // only a session file's newest edit matches the file on disk that fills its folds
-                    let foldable: Vec<bool> = files.iter().enumerate().map(|(i, f)| source != DiffSource::Session || files.get(i + 1).is_none_or(|n| n.0 != f.0)).collect();
+                    let one = |f: &str| touched.by.get(f).is_none_or(|by| by.len() == 1 && !a.files.contains_key(f));
+                    let foldable: Vec<bool> = files.iter().enumerate().map(|(i, f)| source != DiffSource::Session || (one(f.0) && (i == 0 || files[i - 1].0 != f.0))).collect();
                     let notes = self.notes.get(&a.id).map_or(&[][..], Vec::as_slice);
                     if accepted.is_none() {
                         let unread: Vec<&str> = files.iter().zip(&foldable).filter(|(f, ok)| **ok && f.0.ends_with(".ipynb") && !p.texts.contains_key(f.0)).map(|(f, _)| f.0).collect();
@@ -6926,7 +6942,7 @@ impl Shell {
                         }
                     }
                     ease(&mut p.file_t, 1.0, 10.0, ui.motion_dt());
-                    let d = inspect::Diffs { files: &files, folder: &a.folder, accepted, split: self.config.diff_split, notes, commenting: p.comment_on.as_ref().map(|c| (c.0.as_str(), c.1, c.2)), unfolded: &p.unfolded, texts: &p.texts, foldable: &foldable, empty };
+                    let d = inspect::Diffs { files: &files, folder: &a.folder, accepted, split: self.config.diff_split, notes, commenting: p.comment_on.as_ref().map(|c| (c.0.as_str(), c.1, c.2)), unfolded: &p.unfolded, texts: &p.texts, foldable: &foldable, whose: &|f| touched.whose(a, f), empty };
                     let alpha = ui.alpha;
                     ui.alpha *= p.file_t.clamp(0.0, 1.0);
                     let picked = inspect::diffs(ui, &d, &mut p.scroll, area, slide * ui.px(28.0) + (1.0 - p.file_t) * ui.px(24.0));
@@ -6963,7 +6979,7 @@ impl Shell {
                         action = Some(Action::TaskOutput(a.id.clone(), shells[(ui.time as usize / 2) % shells.len()].id.clone()));
                     }
                     let mut said = None;
-                    let source = super::preview_tab::tab(ui, &mut self.previews, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, found, &mut said);
+                    let source = super::preview_tab::tab(ui, &mut self.previews, a, &touched, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, found, &mut said);
                     if let Some((ok, text)) = said {
                         (self.notice_ok, self.notice) = (ok, Some(text));
                     }
@@ -6978,7 +6994,7 @@ impl Shell {
                         action = Some(Action::Open(id));
                     }
                 } else if p.tab == 2 && p.file.is_some() {
-                    self.file_tab(ui, p, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused);
+                    self.file_tab(ui, p, a, &touched, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused);
                 } else {
                     let (find_input, mut view) = (self.find_input, view);
                     if p.tab == 0 && focused && shortcut(ui, "Ctrl+F") {
@@ -7001,7 +7017,7 @@ impl Shell {
                         }
                         view = Rect { y: view.y + bar.h + ui.px(6.0), h: (view.h - bar.h - ui.px(6.0)).max(0.0), ..view };
                     }
-                    let picked = inspect::history(ui, a, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
+                    let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
                     ui.find.clear();
                     ui.folder = None;
                     p.goto = ui.goto.take();
@@ -7144,9 +7160,9 @@ impl Shell {
             let used = if folded {
                 0.0
             } else {
-                let (w, [ring, changes]) = inspect::stats(ui, a, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)]);
+                let (w, [ring, changes]) = inspect::stats(ui, a, &touched, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)]);
                 action = self.context_ring(ui, a, ring).or(action);
-                self.changed_files(ui, a, changes);
+                self.changed_files(ui, a, &touched, changes);
                 w + ui.px(18.0)
             };
             let input = || {

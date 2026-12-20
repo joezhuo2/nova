@@ -674,6 +674,41 @@ impl Agent {
     }
 }
 
+pub struct Touched<'a> {
+    pub files: BTreeMap<&'a str, FileStat>,
+    pub by: std::collections::HashMap<&'a str, Vec<&'a str>>,
+    pub diffs: Vec<&'a Diff>,
+}
+
+impl<'a> Touched<'a> {
+    pub fn of(a: &'a Agent) -> Self {
+        Self { files: a.files.iter().map(|(p, f)| (p.as_str(), *f)).collect(), by: Default::default(), diffs: a.diffs.iter().filter(|d| !d.undone).collect() }
+    }
+
+    fn add(&mut self, a: &'a Agent) {
+        for (path, stat) in &a.files {
+            let f = self.files.entry(path).or_default();
+            *f = FileStat { added: f.added + stat.added, removed: f.removed + stat.removed };
+            let by = self.by.entry(path).or_default();
+            if !by.contains(&a.known_as()) {
+                by.push(a.known_as());
+            }
+        }
+        self.diffs.extend(a.diffs.iter().filter(|d| !d.undone));
+    }
+
+    pub fn whose(&self, a: &Agent, path: &str) -> Option<String> {
+        let by = self.by.get(path)?;
+        let names = by.iter().take(3).map(|n| n.lines().next().unwrap_or_default()).collect::<Vec<_>>().join(", ");
+        let more = if by.len() > 3 { format!(" and {} more", by.len() - 3) } else { String::new() };
+        Some(format!("{} {names}{more}", if a.files.contains_key(path) { "Also changed by" } else { "Changed by" }))
+    }
+
+    pub fn line(&self, path: &str) -> u32 {
+        self.diffs.iter().find(|d| d.path == path).and_then(|d| d.hunks.first()).map_or(1, diff::Hunk::line)
+    }
+}
+
 #[derive(Default)]
 pub struct Store {
     pub agents: Vec<Agent>,
@@ -686,6 +721,18 @@ pub struct Store {
 impl Store {
     pub fn get(&self, id: &str) -> Option<&Agent> {
         self.agents.iter().find(|a| a.id == id)
+    }
+
+    pub fn touched<'a>(&'a self, a: &'a Agent, threads: &'a [crate::config::Thread]) -> Touched<'a> {
+        let mut all = Touched::of(a);
+        let mut team: std::collections::HashSet<&str> = threads.iter().map(|t| t.id.as_str()).chain([a.id.as_str()]).collect();
+        for c in self.agents.iter().filter(|c| c.id != a.id) {
+            if team.contains(c.id.as_str()) || c.parent.as_deref().is_some_and(|p| team.contains(p)) {
+                team.insert(&c.id);
+                all.add(c);
+            }
+        }
+        all
     }
 
     pub fn task(&self, id: &str) -> Option<&PathBuf> {
@@ -865,6 +912,32 @@ mod tests {
 
     pub const SESSION: &str = "11111111-1111-4111-8111-111111111111";
     pub const CHILD: &str = "toolu_01CGkCSyV9ofxZnU4CGXKa91";
+
+    #[test]
+    fn a_coordinators_files_include_those_of_its_subagents_and_threads_with_their_names() {
+        let mut store = Store::default();
+        let init = || AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() };
+        let file = |path: &str, added| AgentEvent::File { path: path.into(), added, removed: 0, hunks: diff::hunks("", &"x\n".repeat(added as usize)) };
+        for (id, title) in [("lead", "Lead"), ("thread", "Limiter"), ("other", "Other")] {
+            store.apply(id, init());
+            store.apply(id, AgentEvent::Title(title.into()));
+        }
+        store.apply("lead", AgentEvent::Subagent { id: "sub".into(), title: "Tests".into(), model: None });
+        store.apply("thread", AgentEvent::Subagent { id: "deep".into(), title: "Docs".into(), model: None });
+        for (id, path, n) in [("lead", "/work/a.rs", 1), ("sub", "/work/a.rs", 2), ("sub", "/work/b.rs", 3), ("thread", "/work/b.rs", 4), ("deep", "/work/c.rs", 5), ("other", "/work/z.rs", 6)] {
+            store.apply(id, file(path, n));
+        }
+        let lead = store.get("lead").unwrap();
+        let threads = [crate::config::Thread { id: "thread".into(), title: "Limiter".into(), resolved: false }];
+        let alone = store.touched(lead, &[]);
+        assert_eq!(alone.files.iter().map(|(p, f)| (*p, f.added)).collect::<Vec<_>>(), [("/work/a.rs", 3), ("/work/b.rs", 3)]);
+        let all = store.touched(lead, &threads);
+        assert_eq!(all.files.iter().map(|(p, f)| (*p, f.added)).collect::<Vec<_>>(), [("/work/a.rs", 3), ("/work/b.rs", 7), ("/work/c.rs", 5)]);
+        assert_eq!(["/work/a.rs", "/work/b.rs", "/work/c.rs"].map(|p| all.whose(lead, p).unwrap()), ["Also changed by Tests", "Changed by Limiter, Tests", "Changed by Docs"]);
+        assert_eq!((all.diffs.len(), all.line("/work/c.rs")), (5, 1));
+        let sub = store.get("sub").unwrap();
+        assert!(store.touched(sub, &[]).by.is_empty(), "a subagent shows its own files only");
+    }
 
     #[test]
     fn a_file_change_goes_to_the_call_that_made_it_with_its_first_changed_line() {

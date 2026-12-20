@@ -1,5 +1,5 @@
 use super::{AMBER, BUBBLE, DIM, Font, HOVER, LINE, Rect, TEXT, Ui};
-use crate::agents::Agent;
+use crate::agents::{Agent, Touched};
 use crate::preview::{Go, NEEDS_WINDOWS, Previews, RUNTIME, address};
 use accesskit::Role;
 use glam::Vec2;
@@ -20,7 +20,7 @@ pub(super) fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: 
     hit
 }
 
-pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, view: Rect, focused: bool, found: Option<String>, notice: &mut Option<(bool, String)>) -> Option<String> {
+pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, view: Rect, focused: bool, found: Option<String>, notice: &mut Option<(bool, String)>) -> Option<String> {
     let (size, row, gap) = (ui.px(12.5), ui.px(28.0), ui.px(6.0));
     if let Some(url) = found.filter(|_| !previews.page(&a.id).started) {
         previews.go(&a.id, Go::Url(url));
@@ -47,7 +47,7 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, view: Rect, f
         x += row + gap;
     }
     let open = Rect::new(head.x + head.w - row, head.y, row, row);
-    let source = previews.page(&a.id).file.as_ref().and_then(|f| f.to_str()).filter(|f| matches!(crate::artifacts::kind(f), Some("html" | "htm")) && a.files.contains_key(*f)).map(String::from);
+    let source = previews.page(&a.id).file.as_ref().and_then(|f| f.to_str()).filter(|f| matches!(crate::artifacts::kind(f), Some("html" | "htm")) && t.files.contains_key(*f)).map(String::from);
     let mut end = open.x;
     let mut back_to = None;
     if let Some(path) = source {
