@@ -7243,7 +7243,7 @@ impl Shell {
             let wheel = if over > 0.0 && ui.hovered(view) { std::mem::take(&mut ui.input.scroll) + std::mem::take(&mut ui.input.pan) } else { 0.0 };
             let s = &mut p.strip;
             self.compose |= field.is_some() && all > s.content;
-            s.target = if all > s.content { over } else { (s.target - wheel * ui.px(60.0)).clamp(0.0, over) };
+            s.target = if all > s.content { over } else { super::wheeled(s.pos, s.target, -wheel * ui.px(60.0)).clamp(0.0, over) };
             s.content = all;
             ease(&mut s.pos, s.target, super::SCROLL_RATE, ui.dt);
             let mut tx = x - s.pos.min(over).round();

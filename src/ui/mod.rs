@@ -520,6 +520,10 @@ fn hint_rect(screen: Vec2, anchor: Rect, size: Vec2, side: bool, gap: f32, margi
     Rect::new(x, if above < 0.0 { anchor.y + anchor.h + gap } else { above }, w, h)
 }
 
+pub fn wheeled(pos: f32, target: f32, by: f32) -> f32 {
+    by + if by * (target - pos) < 0.0 { pos } else { target }
+}
+
 pub fn ease(value: &mut f32, target: f32, rate: f32, dt: f32) {
     *value += (target - *value) * (1.0 - (-rate * dt).exp());
 }
@@ -1112,7 +1116,7 @@ impl Ui {
         let wheel = if self.hovered(view) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
         let over = (content - view.h).max(0.0);
         s.content = content;
-        s.target = (s.target + wheel * self.px(60.0)).clamp(0.0, over);
+        s.target = wheeled(s.pos, s.target, wheel * self.px(60.0)).clamp(0.0, over);
         ease(&mut s.pos, s.target, SCROLL_RATE, self.dt);
         let top = if over == 0.0 { view.y } else { view.y + view.h - content + s.pos.min(over) };
         self.origin = Vec2::new(view.x, top);
@@ -1122,7 +1126,7 @@ impl Ui {
     pub fn scroll_top(&mut self, s: &mut Scroll, view: Rect, content: f32) -> f32 {
         let wheel = if self.hovered(view) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
         s.content = content;
-        s.target = (s.target - wheel * self.px(60.0)).clamp(0.0, (content - view.h).max(0.0));
+        s.target = wheeled(s.pos, s.target, -wheel * self.px(60.0)).clamp(0.0, (content - view.h).max(0.0));
         ease(&mut s.pos, s.target, SCROLL_RATE, self.dt);
         self.origin = Vec2::new(view.x, view.y - s.pos.round());
         self.origin.y
@@ -1301,7 +1305,7 @@ impl Ui {
             m.target = m.target.clamp((tops[m.sel] + heights[m.sel] - view).max(0.0).min(head), head);
         }
         let wheel = if live && self.hovered(panel) { std::mem::take(&mut self.input.scroll) } else { 0.0 };
-        m.target = (m.target - wheel * row * 2.0).clamp(0.0, (content - view).max(0.0));
+        m.target = wheeled(m.scroll, m.target, -wheel * row * 2.0).clamp(0.0, (content - view).max(0.0));
         ease(&mut m.scroll, m.target, 18.0, self.dt);
         if live {
             let ends = self.px(4.0);
@@ -1779,6 +1783,26 @@ mod tests {
             ui.scroll(&mut s, view, 120.0);
         }
         assert!((ui.scroll(&mut s, view, 120.0) - 100.0).abs() < 0.5, "wheel up stops at the first row");
+    }
+
+    #[test]
+    fn a_wheel_that_turns_back_moves_the_list_back_at_once() {
+        let mut ui = Ui::new();
+        let view = Rect::new(0.0, 100.0, 200.0, 50.0);
+        let mut s = Scroll::default();
+        ui.begin(Vec2::new(400.0, 400.0), 1.0, 0.016);
+        ui.input.cursor = Some(Vec2::new(10.0, 110.0));
+        ui.input.scroll = 4.0;
+        (0..5).for_each(|_| _ = ui.scroll(&mut s, view, 900.0));
+        let was = ui.scroll(&mut s, view, 900.0);
+        ui.input.scroll = -1.0;
+        assert!(ui.scroll(&mut s, view, 900.0) < was, "down goes down even while the list still eases up");
+        let was = ui.scroll_top(&mut s, view, 900.0);
+        ui.input.scroll = -2.0;
+        assert!(ui.scroll_top(&mut s, view, 900.0) < was);
+        let was = ui.scroll_top(&mut s, view, 900.0);
+        ui.input.scroll = 1.0;
+        assert!(ui.scroll_top(&mut s, view, 900.0) > was);
     }
 
     #[test]

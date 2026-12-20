@@ -653,7 +653,7 @@ impl Ui {
         inp.dragging &= self.input.down;
         inp.shape(&mut self.fonts);
         if hovered {
-            inp.target -= std::mem::take(&mut self.input.scroll) * line * 2.0;
+            inp.target = super::wheeled(inp.scroll, inp.target, -std::mem::take(&mut self.input.scroll) * line * 2.0);
         }
         let over = (inp.buffer().layout_runs().count() as f32 * line - rect.h).max(0.0);
         inp.target = inp.target.clamp(0.0, over).round();
