@@ -310,6 +310,7 @@ const SECRET: usize = 11;
 const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
 const TAB_KEYS: [&str; 7] = ["messages", "tools", "files", "diff", "terminal", "preview", "context"];
 const TERMINAL: &str = "\u{E756}";
+const TERMINAL_BACK: u8 = 90;
 const TERMINAL_TAB: usize = 4;
 const PREVIEW_TAB: usize = 5;
 const SETTINGS_TABS: [&str; 6] = ["General", "Visual", "New agents", "Hotkeys", "Accounts", "Providers"];
@@ -3735,7 +3736,7 @@ impl Shell {
         let s = screen.lock().unwrap();
         let first = ((view.y - top) / lh).floor().max(0.0) as usize;
         let x0 = view.x + pad;
-        let look = |c: &crate::term::Cell| (c.inverse, if c.faint { DIM } else { c.fg.map_or(TEXT, |f| [f[0], f[1], f[2], 255]) });
+        let look = |c: &crate::term::Cell| (c.inverse, c.bg, if c.faint { DIM } else { c.fg.map_or(TEXT, |f| [f[0], f[1], f[2], 255]) });
         for (i, line) in s.lines.iter().enumerate().skip(first).take(rows + 2) {
             let y = top + i as f32 * lh;
             if let Some((from, to)) = sel.filter(|(f, t)| (f.0..=t.0).contains(&i)) {
@@ -3746,10 +3747,11 @@ impl Shell {
             }
             let mut start = 0;
             while start < line.len() {
-                let (inverse, color) = look(&line[start]);
-                let end = line[start..].iter().position(|c| look(c) != (inverse, color)).map_or(line.len(), |n| start + n);
-                if inverse {
-                    ui.fill(Rect::new(x0 + start as f32 * cw, y, (end - start) as f32 * cw, lh).intersect(&view), 0.0, super::SELECTED);
+                let (inverse, bg, color) = look(&line[start]);
+                let end = line[start..].iter().position(|c| look(c) != (inverse, bg, color)).map_or(line.len(), |n| start + n);
+                let back = if inverse { Some(super::SELECTED) } else { bg.map(|[r, g, b]| inspect::linear([r, g, b, TERMINAL_BACK]).map(|c| c as f32 / 255.0)) };
+                if let Some(back) = back {
+                    ui.fill(Rect::new(x0 + start as f32 * cw, y, (end - start) as f32 * cw, lh).intersect(&view), 0.0, back);
                 }
                 let run: String = line[start..end].iter().map(|c| c.ch).collect();
                 if !run.trim().is_empty() {

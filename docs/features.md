@@ -300,7 +300,8 @@ rows stay, and so does the thinking orb.
   edits, Save asks whether to overwrite the newer file or reload it. Edits to a
   file you close stay until the chat closes. Files over 1 MB and binary files
   only get the open buttons.
-- **Terminal tab**: a PowerShell in the agent's folder.
+- **Terminal tab**: a PowerShell in the agent's folder, with a coloured prompt,
+  coloured commands as you type them, and the colours your programs print.
 - **Preview tab** (`Ctrl+6`, Windows): a live browser inside the chat, the
   Edge WebView2 that ships with Windows. It opens the chat's dev server by
   itself the first time, taking the newest `localhost` address the Terminal

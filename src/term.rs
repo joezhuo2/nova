@@ -10,12 +10,13 @@ const SCROLLBACK: usize = 3000;
 pub struct Cell {
     pub ch: char,
     pub fg: Option<[u8; 3]>,
+    pub bg: Option<[u8; 3]>,
     pub bold: bool,
     pub faint: bool,
     pub inverse: bool,
 }
 
-const BLANK: Cell = Cell { ch: ' ', fg: None, bold: false, faint: false, inverse: false };
+const BLANK: Cell = Cell { ch: ' ', fg: None, bg: None, bold: false, faint: false, inverse: false };
 
 const PALETTE: [[u8; 3]; 16] = [
     [120, 124, 134], [255, 110, 98], [140, 214, 160], [255, 184, 77], [130, 175, 255], [205, 160, 245], [140, 205, 235], [214, 218, 226],
@@ -23,7 +24,7 @@ const PALETTE: [[u8; 3]; 16] = [
 ];
 
 #[cfg(windows)]
-const THEME: &str = "& { try { $e = [char]27; $d = $e + '[39m'; Set-PSReadLineOption -Colors @{ Command = $d; Keyword = $d; Member = $d; Number = $d; Operator = $d; Parameter = $d; String = $d; Type = $d; Variable = $d; Default = $d; Selection = $e + '[7m' } } catch {} }";
+const THEME: &str = "& { try { $e = [char]27; $c = { param($n) $e + '[' + $n + 'm' }; Set-PSReadLineOption -Colors @{ Command = (& $c 93); Keyword = (& $c 95); Member = (& $c 96); Number = (& $c 35); Operator = (& $c 90); Parameter = (& $c 36); String = (& $c 32); Type = (& $c 33); Variable = (& $c 92); Comment = (& $c 90); Default = (& $c 39); Selection = (& $c 7) } } catch {}; if ((Get-Command prompt).Definition -like '*SessionState.Path.CurrentLocation*') { function global:prompt { $e = [char]27; 'PS ' + $e + '[94m' + $ExecutionContext.SessionState.Path.CurrentLocation + $e + '[39m' + ('>' * ($NestedPromptLevel + 1)) + ' ' } } }";
 
 fn color256(n: u16) -> [u8; 3] {
     match n {
@@ -101,6 +102,9 @@ impl Screen {
                 n @ 30..=37 => self.pen.fg = Some(PALETTE[(n - 30) as usize]),
                 n @ 90..=97 => self.pen.fg = Some(PALETTE[(n - 82) as usize]),
                 39 => self.pen.fg = None,
+                n @ 40..=47 => self.pen.bg = Some(PALETTE[(n - 40) as usize]),
+                n @ 100..=107 => self.pen.bg = Some(PALETTE[(n - 92) as usize]),
+                49 => self.pen.bg = None,
                 code @ (38 | 48) => {
                     let color = match values.get(i + 1) {
                         Some(5) => values.get(i + 2).map(|&n| (color256(n), 3)),
@@ -108,9 +112,7 @@ impl Screen {
                         _ => None,
                     };
                     if let Some((c, used)) = color {
-                        if code == 38 {
-                            self.pen.fg = Some(c);
-                        }
+                        *(if code == 38 { &mut self.pen.fg } else { &mut self.pen.bg }) = Some(c);
                         i += used - 1;
                     }
                 }
@@ -298,7 +300,7 @@ fn installed(id: &str) -> bool {
 fn command(id: &str, bash: Option<&Path>) -> (String, Vec<(String, String)>) {
     match (id, bash) {
         ("pwsh", _) => (format!("pwsh.exe -NoLogo -NoExit -Command \"{THEME}\""), Vec::new()),
-        ("cmd", _) => ("cmd.exe".into(), Vec::new()),
+        ("cmd", _) => ("cmd.exe".into(), vec![("PROMPT".into(), std::env::var("PROMPT").ok().filter(|p| p != "$P$G").unwrap_or("$E[94m$P$E[39m$G".into()))]),
         ("bash", Some(bash)) => (format!("\"{}\" --login -i", bash.display()), vec![("CHERE_INVOKING".into(), "1".into())]),
         ("wsl", _) => ("wsl.exe".into(), Vec::new()),
         _ => (format!("powershell.exe -NoLogo -NoExit -Command \"{THEME}\""), Vec::new()),
@@ -560,6 +562,14 @@ mod tests {
         assert_eq!(text(&s), ["$", "", ""]);
         assert_eq!(s.cursor, (0, 2));
         assert_eq!(s.lines.len(), 4, "the scrolled line stays in the scrollback");
+    }
+
+    #[test]
+    fn backgrounds_are_kept_next_to_text_colours() {
+        let (mut p, mut s) = (vte::Parser::new(), Screen::new(20, 2));
+        p.advance(&mut s, b"\x1b[44;1mdir\x1b[0m \x1b[38;5;1;48;2;1;2;3mx\x1b[49my");
+        let line = &s.lines[0];
+        assert_eq!((line[0].bg, line[3].bg, line[4].bg, line[4].fg, line[5].bg), (Some(PALETTE[4]), None, Some([1, 2, 3]), Some(PALETTE[1]), None));
     }
 
     #[test]
