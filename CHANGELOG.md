@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.5.12] - 2026-12-21
 
 - Dictation writes words again. On many microphones the first moment of sound was near silence, so all later room noise counted as speech and a phrase never ended. Words now type out in the message box while you speak and settle when you pause, and stopping dictation keeps the words still being heard (#302).
 - A video an agent names, links or shows with `![](clip.mp4)` appears as a card in the message: a frame from the video with a play mark when ffmpeg is installed, otherwise the file name. A click plays it in the system player (#313).
