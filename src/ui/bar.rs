@@ -157,7 +157,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 26] = [
+const TOGGLES: [(&str, TrayEvent); 28] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -184,10 +184,12 @@ const TOGGLES: [(&str, TrayEvent); 26] = [
     ("Open a new chat's card when you send it", TrayEvent::OpenOnSend),
     ("Keep the PC awake while agents work", TrayEvent::KeepAwake),
     ("Console layout", TrayEvent::Console),
+    ("Theme", TrayEvent::Theme),
+    ("Zoom", TrayEvent::Zoom),
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 23] = [
+const TOGGLES: [(&str, TrayEvent); 25] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -211,6 +213,8 @@ const TOGGLES: [(&str, TrayEvent); 23] = [
     ("Open a new chat's card when you send it", TrayEvent::OpenOnSend),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
     ("Console layout", TrayEvent::Console),
+    ("Theme", TrayEvent::Theme),
+    ("Zoom", TrayEvent::Zoom),
 ];
 const LAUNCH: [(&str, &str); 18] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
@@ -233,7 +237,7 @@ const LAUNCH: [(&str, &str); 18] = [
     ("Computer use", "New chats get tools to see your main screen and to click, type, press keys and scroll in your apps, and ask before each kind of action. Press Esc twice anywhere to stop them. Rules such as Computer(app:chrome) set what they may touch. Off stops every chat at once. Windows only"),
 ];
 const AUTO_ULTRA_ROW: [&str; 2] = ["Auto ultracode", "A new chat whose task looks large, such as an audit, a migration or a prompt of many pages, starts in ultracode, and a notice says so. Only when no other mode is on"];
-const NUMBERS: [[&str; 2]; 7] = [
+const NUMBERS: [[&str; 2]; 8] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
     ["Most strands in the scene", "Type a number; 0 means no limit"],
     ["Most turns for one message", "New agents stop after this many turns; 0 means no limit"],
@@ -241,6 +245,7 @@ const NUMBERS: [[&str; 2]; 7] = [
     ["Added to the system prompt", "Text every new agent gets after Claude Code's own instructions"],
     ["Quiet hours", "Notifications wait during these hours, then arrive as one. Type them like 22-7 or 22:30-07:00; nothing turns them off"],
     ["Run size", "The most agents an ultracode chat runs at once; 0 leaves only Nova's limit of 20 chats"],
+    ["Zoom", "The size of everything in the Console layout, from 50 to 200 percent. Orbit keeps its own size"],
 ];
 fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize; 2], providers: [usize; 4]) -> Option<&'static str> {
     if let Some(h) = HOTKEYS.get(i) {
@@ -300,6 +305,11 @@ const SHELL_ROW: [&str; 2] = ["Terminal shell", "The shell the Terminal tab star
 const EDITOR_ROW: [&str; 2] = ["Editor for file links", "The editor a file link in a chat opens in, at the linked line. System default uses VISUAL or EDITOR when it is VS Code or a fork of it, else the file's default app"];
 const RATE_ROW: [&str; 2] = ["Frame rate", "How often Nova draws. Adaptive draws less while nothing moves and at the display's rate while you work or zoom in close"];
 const DENSITY_ROW: [&str; 2] = ["Star density", "How many stars the background shows"];
+const THEME_ROW: [&str; 2] = ["Theme", "The colours of the Console layout. Orbit is always dark"];
+const CONSOLE_ONLY: &str = "Console only";
+const LEAST_ROOM: Vec2 = Vec2::new(640.0, 420.0);
+const REVEAL: f32 = 0.45;
+const REVEAL_EASE: [f32; 4] = [0.4, 0.0, 0.2, 1.0];
 const RINGS_ROW: [&str; 2] = ["Usage rings on the bar", "Claude's rings are always there. A provider switched on above gets its own rings when it reports usage (Codex and Kiro do)"];
 const RINGS: &Choices = &[("Side by side", "side"), ("One set, click for the next", "cycle")];
 const FILE_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"];
@@ -374,6 +384,8 @@ struct SettingRows {
     rate_row: usize,
     density_row: usize,
     quiet_row: usize,
+    theme_row: usize,
+    zoom_row: usize,
     colors: usize,
     color_rows: Vec<(String, String)>,
     launch: usize,
@@ -637,6 +649,12 @@ pub struct Shell {
     zoom: Option<Zoom>,
     zoom_t: f32,
     console_t: f32,
+    pub system_light: bool,
+    room: Vec2,
+    pub lit: bool,
+    turning: bool,
+    wipe: Option<(Vec2, f32)>,
+    wipe_from: Option<Vec2>,
     was_console: bool,
     grid: Vec<Vec<String>>,
     grid_loaded: bool,
@@ -1729,6 +1747,7 @@ impl Shell {
     pub fn new(ui: &mut Ui, config: Config) -> Self {
         let (accounts, config_dir) = (crate::accounts::list(), claude_dir(&config));
         let console_t = (config.layout == "console") as u8 as f32;
+        let lit = config.light(false);
         Shell {
             want: Some(config.folder.clone().unwrap_or_default()),
             config,
@@ -1814,6 +1833,12 @@ impl Shell {
             zoom: None,
             zoom_t: 0.0,
             console_t,
+            system_light: false,
+            room: Vec2::INFINITY,
+            lit,
+            turning: false,
+            wipe: None,
+            wipe_from: None,
             was_console: false,
             grid: Vec::new(),
             grid_loaded: false,
@@ -1930,6 +1955,42 @@ impl Shell {
 
     pub fn flat(&self) -> bool {
         self.console() && self.console_t >= 1.0
+    }
+
+    pub fn zoom_for(&mut self, logical: Vec2) -> f32 {
+        self.room = logical;
+        let fits = ((logical.x / LEAST_ROOM.x).min(logical.y / LEAST_ROOM.y) * 10.0 + 0.01).floor() / 10.0;
+        if self.console() { (self.config.zoom as f32 / 100.0).min(fits.max(1.0)) } else { 1.0 }
+    }
+
+    fn set_zoom(&mut self, percent: i64) {
+        self.config.set_zoom(percent);
+        self.config.save();
+        let (zoom, now) = (self.config.zoom, (self.zoom_for(self.room) * 100.0).round() as u32);
+        let said = if self.console() && now < zoom { format!("Zoom {zoom}%, shown at {now}% until the window is bigger") } else { format!("Zoom {zoom}%") };
+        (self.notice_ok, self.notice) = (true, Some(said));
+    }
+
+    fn turn(&mut self, ui: &mut Ui) {
+        (ui.snap, ui.wipe) = (false, None);
+        if let Some((at, t)) = self.wipe.take() {
+            let t = t + ui.dt / REVEAL;
+            self.wipe = (t < 1.0).then_some((at, t));
+        }
+        let want = self.config.light(self.system_light);
+        if want != self.lit && self.wipe.is_none() {
+            let staged = std::mem::take(&mut self.turning);
+            if !staged && self.flat() && !ui.reduced {
+                (self.turning, ui.snap) = (true, true);
+            } else {
+                self.lit = want;
+                let from = self.wipe_from.take().unwrap_or(ui.size * 0.5);
+                self.wipe = staged.then_some((from, 0.0));
+            }
+        }
+        ui.wipe = self.wipe.map(|(at, t)| (at, bezier(REVEAL_EASE, t)));
+        let t = ((ui.flat - 0.1) / 0.25).clamp(0.0, 1.0);
+        ui.light = if self.lit { t * t * (3.0 - 2.0 * t) } else { 0.0 };
     }
 
     pub fn covers_scene(&self) -> bool {
@@ -2220,8 +2281,8 @@ impl Shell {
             let moved = at - from;
             let between = |d: f32, least: f32| (a + d).clamp(least.min(a), (a + b - least).max(a));
             match kind {
-                0 => self.widths[0] = (a + moved.x / unit).clamp(200.0, ui.size.x * 0.45 / unit),
-                1 => self.widths[1] = (a - moved.x / unit).clamp(300.0, (main.w + ui.px(self.widths[1])) * 0.6 / unit),
+                0 => self.widths[0] = (a + moved.x / ui.scale).clamp(200.0, (ui.size.x * 0.45 / ui.scale).max(200.0)),
+                1 => self.widths[1] = (a - moved.x / ui.scale).clamp(300.0, ((main.w + ui.px(self.widths[1])) * 0.6 / ui.scale).max(300.0)),
                 2 => {
                     let w = between(moved.x, ui.px(240.0));
                     (self.shares[c].0, self.shares[c + 1].0) = (w, a + b - w);
@@ -3338,9 +3399,27 @@ impl Shell {
         if shortcut(ui, self.config.key("layout")) {
             action = Some(Action::Tray(TrayEvent::Console));
         }
+        if shortcut(ui, self.config.key("theme")) {
+            let light = self.config.light(self.system_light);
+            self.config.theme = if light { "dark" } else { "light" }.into();
+            self.config.save();
+            self.wipe_from = None;
+            if !self.console() {
+                (self.notice_ok, self.notice) = (true, Some(format!("Console is {} now; Orbit is always dark", self.config.theme)));
+            }
+        }
+        if self.console() {
+            let to = self.config.zoom as i64;
+            for (key, to) in [("zoom_in", to + 10), ("zoom_out", to - 10), ("zoom_reset", 100)] {
+                if shortcut(ui, self.config.key(key)) {
+                    self.set_zoom(to);
+                }
+            }
+        }
         let step = ui.motion_dt() / SLOW;
         self.console_t = (self.console_t + if self.console() { step } else { -step }).clamp(0.0, 1.0);
         ui.flat = bezier(EASE, self.console_t);
+        self.turn(ui);
         if ui.flat > 0.0 {
             ui.ground(ui.flat);
         }
@@ -3471,7 +3550,8 @@ impl Shell {
                 std::mem::swap(&mut self.other_input, other);
             }
             if ui.flat > 0.0 && p.card() && !p.side() {
-                ui.fill(Rect::new(0.0, 0.0, ui.size.x, ui.size.y), 0.0, [0.0, 0.0, 0.0, 0.4 * p.open_t * ui.flat]);
+                ui.fill(Rect::new(0.0, 0.0, ui.size.x, ui.size.y), 0.0, [0.0, 0.0, 0.0, 0.4 * (1.0 - 0.45 * ui.light) * p.open_t * ui.flat]);
+                ui.raw();
             }
             action = self.panel(ui, &v, &mut p, focused).or(action);
             if let Some(other) = p.other.as_mut().filter(|_| own) {
@@ -8066,6 +8146,7 @@ impl Shell {
             TrayEvent::OpenOnSend => c.open_on_send,
             TrayEvent::BlinkingStars => c.blinking_stars,
             TrayEvent::Console => c.layout == "console",
+            TrayEvent::Theme => c.theme == "light",
             TrayEvent::UsageNumbers => c.usage_numbers,
             TrayEvent::UsageLetters => c.usage_letters,
             TrayEvent::UsageAlerts => c.usage_alerts,
@@ -8116,7 +8197,7 @@ impl Shell {
         let shell_row = step_row + 1;
         let editor_row = shell_row + 1;
         let toggle_at = |e: TrayEvent| HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == e).unwrap_or(0);
-        let [rate_row, density_row, quiet_row] = [TrayEvent::FrameRate, TrayEvent::StarDensity, TrayEvent::QuietHours].map(toggle_at);
+        let [rate_row, density_row, quiet_row, theme_row, zoom_row] = [TrayEvent::FrameRate, TrayEvent::StarDensity, TrayEvent::QuietHours, TrayEvent::Theme, TrayEvent::Zoom].map(toggle_at);
         let colors = editor_row + 1;
         let color_rows = self.color_rows();
         let launch = colors + color_rows.len();
@@ -8132,12 +8213,12 @@ impl Shell {
         let (switch_row, ranks) = (rings_row + 1, self.ranking());
         let (models_at, model_rows) = (switch_row + 1 + ranks.len(), self.config.model_rows());
         let bar_rows = [TrayEvent::UsageNumbers, TrayEvent::UsageLetters].map(toggle_at);
-        let scene = [TrayEvent::Console, TrayEvent::ReduceMotion, TrayEvent::FrameRate, TrayEvent::HoverTips, TrayEvent::EmptyHint, TrayEvent::CursorTrail, TrayEvent::BendSpace, TrayEvent::BendStrands, TrayEvent::BlinkingStars, TrayEvent::StarDensity].map(toggle_at);
+        let scene = [TrayEvent::Console, TrayEvent::Theme, TrayEvent::Zoom, TrayEvent::ReduceMotion, TrayEvent::FrameRate, TrayEvent::HoverTips, TrayEvent::EmptyHint, TrayEvent::CursorTrail, TrayEvent::BendSpace, TrayEvent::BendStrands, TrayEvent::BlinkingStars, TrayEvent::StarDensity].map(toggle_at);
         let visual: Vec<usize> = scene.into_iter().chain(fade_row..=step_row).chain(colors..launch).collect();
         let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i) && !visual.contains(i)).collect();
         let providers = (accounts_end..=rings_row).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, visual, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers];
-        SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections }
+        SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections }
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
@@ -8145,7 +8226,7 @@ impl Shell {
         let field = Rect::new(view.x + inset, view.y, view.w - inset * 2.0, ui.px(32.0));
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
-        let SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections } = self.setting_rows(ui);
+        let SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections } = self.setting_rows(ui);
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -8293,15 +8374,18 @@ impl Shell {
                     self.config.hotkeys.clear();
                     self.config.save();
                 }
-            } else if let Some(which) = [fade_row, fade_row + 1, limits, limits + 1, limits + 2, quiet_row, limits + 3].iter().position(|&x| x == i) {
+            } else if let Some(which) = [fade_row, fade_row + 1, limits, limits + 1, limits + 2, quiet_row, limits + 3, zoom_row].iter().position(|&x| x == i) {
                 let [name, tip] = NUMBERS[which];
                 let c = &self.config;
-                let (n, zero, unit) = [(c.fade_minutes, "Never", " min"), (c.max_strands, "No limit", ""), (c.max_turns, "No limit", " turns"), (c.max_budget, "No cap", " USD"), (0, "None", ""), (0, "Off", ""), (c.run_size, "No limit", " agents")][which];
+                let (n, zero, unit) = [(c.fade_minutes, "Never", " min"), (c.max_strands, "No limit", ""), (c.max_turns, "No limit", " turns"), (c.max_budget, "No cap", " USD"), (0, "None", ""), (0, "Off", ""), (c.run_size, "No limit", " agents"), (c.zoom, "", "%")][which];
                 let (words, hours) = (which == 4 || which == 5, which == 5);
                 if ui.hovered(shown) || p.typing == Some(i) {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
-                ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
+                let named = ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
+                if i == zoom_row && !self.console() {
+                    ui.text_in(CONSOLE_ONLY, Rect { x: label.x + named + ui.px(8.0), ..label }, small, DIM, Font::Text, Some(view));
+                }
                 if p.typing == Some(i) {
                     let enter = focused && ui.key(NamedKey::Enter);
                     let w = if hours { ui.px(110.0) } else if words { (label.w * 0.62).round() } else { ui.px(84.0) };
@@ -8343,6 +8427,7 @@ impl Shell {
                             3 => self.config.max_budget = n,
                             4 => self.config.append_prompt = digits.trim().to_string(),
                             6 => self.config.run_size = n,
+                            7 => self.set_zoom(n.into()),
                             _ => {
                                 self.config.quiet_hours = crate::toast::hours(&digits).map(|(a, b)| format!("{:02}:{:02}-{:02}:{:02}", a / 60, a % 60, b / 60, b % 60)).unwrap_or_default();
                                 crate::platform::set_quiet(&self.config.quiet_hours);
@@ -8405,13 +8490,16 @@ impl Shell {
                 ui.hint(shown, "SSH machines and WSL distros agents can run on");
                 ui.describe("settings-remotes", Role::Button, format!("Remotes {value}, click to add or change them"), shown);
                 self.want_remotes |= picked;
-            } else if i == step_row || i == rate_row || i == density_row || i == shell_row || i == editor_row {
-                let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else if i == editor_row { (EDITOR_ROW, editor::editors(), editor::chosen(&self.config.file_editor)) } else if i == density_row { (DENSITY_ROW, &crate::config::STAR_DENSITIES, &self.config.star_density) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
+            } else if i == step_row || i == rate_row || i == density_row || i == shell_row || i == editor_row || i == theme_row {
+                let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else if i == editor_row { (EDITOR_ROW, editor::editors(), editor::chosen(&self.config.file_editor)) } else if i == density_row { (DENSITY_ROW, &crate::config::STAR_DENSITIES, &self.config.star_density) } else if i == theme_row { (THEME_ROW, &crate::config::THEMES, &self.config.theme) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
                 let at = list.iter().position(|c| c.1 == now).unwrap_or(0);
                 if ui.hovered(shown) || busy {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
-                ui.text_in(head[0], label, size, TEXT, Font::Text, Some(view));
+                let named = ui.text_in(head[0], label, size, TEXT, Font::Text, Some(view));
+                if i == theme_row && !self.console() {
+                    ui.text_in(CONSOLE_ONLY, Rect { x: label.x + named + ui.px(8.0), ..label }, small, DIM, Font::Text, Some(view));
+                }
                 let anchor = choice_chip(ui, list[at].0, label, r, view);
                 if !busy {
                     ui.hint(shown, head[1]);
@@ -8779,7 +8867,7 @@ impl Shell {
                 let w = ui.text_in(&fitted, label, size, TEXT, Font::Text, Some(view));
                 let at = Rect::new(label.x + w + ui.px(8.0), r.y + ((row - dot) * 0.5).round(), dot, dot);
                 if at.within(&view) {
-                    ui.fill(at, dot, tint(now));
+                    ui.swatch(at, tint(now));
                 }
                 let x0 = label.x + label.w - step * (PALETTE.len() + 1) as f32 + step - d;
                 let mut over = None;
@@ -8789,7 +8877,7 @@ impl Shell {
                     if sw.intersect(&view) != sw {
                         continue;
                     }
-                    ui.fill(sw, d, tint(c));
+                    ui.swatch(sw, tint(c));
                     if c == now {
                         let g = ui.px(3.0);
                         ui.ring(Rect::new(sw.x - g, sw.y - g, d + g * 2.0, d + g * 2.0), d);
@@ -8808,7 +8896,7 @@ impl Shell {
                     if PALETTE.iter().any(|p| p.1 == now) {
                         ui.spectrum(sw, d, None);
                     } else {
-                        ui.fill(sw, d, tint(now));
+                        ui.swatch(sw, tint(now));
                         let g = ui.px(3.0);
                         ui.ring(Rect::new(sw.x - g, sw.y - g, d + g * 2.0, d + g * 2.0), d);
                     }
@@ -8865,13 +8953,15 @@ impl Shell {
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         if let Some((c, anchor, mut menu)) = p.menu.take() {
-            let list: &Choices = if c == step_row { STEP_TEXTS } else if c == shell_row { crate::term::shells() } else if c == editor_row { editor::editors() } else if c == rate_row { &crate::config::FRAME_RATES } else if c == density_row { &crate::config::STAR_DENSITIES } else if c == rings_row { RINGS } else { &crate::pr::METHODS };
+            let list: &Choices = if c == step_row { STEP_TEXTS } else if c == shell_row { crate::term::shells() } else if c == editor_row { editor::editors() } else if c == rate_row { &crate::config::FRAME_RATES } else if c == density_row { &crate::config::STAR_DENSITIES } else if c == theme_row { &crate::config::THEMES } else if c == rings_row { RINGS } else { &crate::pr::METHODS };
             let items: Vec<String> = list.iter().map(|c| c.0.to_string()).collect();
             let widest = items.iter().map(|i| ui.measure(i, ui.px(13.0), Font::Text)).fold(0.0, f32::max);
             match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
                 Some(k) => {
                     menu.closing = true;
-                    *if c == step_row { &mut self.config.step_text } else if c == shell_row { &mut self.config.terminal_shell } else if c == editor_row { &mut self.config.file_editor } else if c == rate_row { &mut self.config.frame_rate } else if c == density_row { &mut self.config.star_density } else if c == rings_row { &mut self.config.usage_rings } else { &mut self.config.merge_method } = list[k].1.into();
+                    let at = Vec2::new(anchor.x + anchor.w * 0.5, anchor.y + anchor.h * 0.5);
+                    self.wipe_from = Some(ui.input.cursor.filter(|_| ui.input.pressed).unwrap_or(at));
+                    *if c == step_row { &mut self.config.step_text } else if c == shell_row { &mut self.config.terminal_shell } else if c == editor_row { &mut self.config.file_editor } else if c == rate_row { &mut self.config.frame_rate } else if c == density_row { &mut self.config.star_density } else if c == theme_row { &mut self.config.theme } else if c == rings_row { &mut self.config.usage_rings } else { &mut self.config.merge_method } = list[k].1.into();
                     self.config.save();
                     editor::set_editor(&self.config.file_editor);
                 }
@@ -8967,7 +9057,7 @@ impl Shell {
         ui.knob(Vec2::new(bar.x + k.hsv[0] * bar.w, bar.y + bar_h * 0.5));
         let (rgb, dot) = (from_hsv(k.hsv), ui.px(10.0));
         let row = Rect::new(sv.x, bar.y + bar_h + gap, sv.w, foot);
-        ui.fill(Rect::new(row.x, row.y + ((foot - dot) * 0.5).round(), dot, dot), dot, crate::scene::srgb(rgb).extend(1.0).to_array());
+        ui.swatch(Rect::new(row.x, row.y + ((foot - dot) * 0.5).round(), dot, dot), crate::scene::srgb(rgb).extend(1.0).to_array());
         let hex = format!("#{rgb:06X}");
         ui.text_in(&hex, Rect { x: row.x + dot + ui.px(8.0), ..row }, ui.px(12.0), TEXT, Font::Text, None);
         let name = ui.fit(&k.name, ui.px(12.0), Font::Text, row.w - dot - ui.px(72.0));
@@ -8994,6 +9084,8 @@ impl Shell {
             None if i == HOTKEYS.len() => "Restore default hotkeys".into(),
             None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::FrameRate => format!("{} {}", RATE_ROW.join("\t"), crate::config::FRAME_RATES.map(|c| c.0).join(" ")),
             None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::QuietHours => NUMBERS[5].join("\t"),
+            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Zoom => format!("{} size scale bigger smaller", NUMBERS[7].join("\t")),
+            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Theme => format!("{} {} mode", THEME_ROW.join("\t"), crate::config::THEMES.map(|c| c.0).join(" ")),
             None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::StarDensity => format!("{} {}", DENSITY_ROW.join("\t"), crate::config::STAR_DENSITIES.map(|c| c.0).join(" ")),
             None if i < colors - 5 => TOGGLES[i - HOTKEYS.len() - 1].0.into(),
             None if i < colors - 3 => NUMBERS[i + 5 - colors].join("\t"),
@@ -9610,6 +9702,55 @@ mod tests {
         click(&mut ui, &mut shell, "strands");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         assert_eq!(shell.config.max_strands, 3, "Enter with nothing typed keeps it");
+    }
+
+    #[test]
+    fn the_theme_turns_console_light_with_a_reveal_and_leaves_orbit_dark() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let theme = || vec![Key::Shortcut(Config::default().key("theme").into())];
+        (0..60).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(shell.flat() && ui.light == 0.0 && !ui.lit());
+        frame(&mut ui, &mut shell, theme());
+        assert!(shell.config.theme == "light" && ui.snap && ui.light == 0.0, "the old look is drawn once more and kept");
+        frame(&mut ui, &mut shell, Vec::new());
+        assert!(!ui.snap && ui.light == 1.0 && ui.wipe.is_some_and(|(at, _)| at == ui.size * 0.5), "a key reveals from the middle");
+        (0..40).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(ui.wipe.is_none() && ui.light == 1.0);
+        shell.config.layout = "orbit".into();
+        (0..60).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert_eq!(ui.light, 0.0, "Orbit is always dark");
+        frame(&mut ui, &mut shell, theme());
+        assert!(shell.config.theme == "dark" && !ui.snap && ui.wipe.is_none(), "nothing to reveal in Orbit");
+        shell.config.layout = "console".into();
+        (0..60).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        (shell.config.theme, shell.system_light, ui.reduced) = ("system".into(), true, true);
+        frame(&mut ui, &mut shell, Vec::new());
+        assert!(ui.light == 1.0 && !ui.snap && ui.wipe.is_none(), "reduced motion follows the system at once");
+    }
+
+    #[test]
+    fn zoom_keys_work_in_console_only_and_a_small_window_caps_them() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let press = |ui: &mut Ui, shell: &mut Shell, key: &str| drop(frame(ui, shell, vec![Key::Shortcut(Config::default().key(key).into())]));
+        press(&mut ui, &mut shell, "zoom_in");
+        assert!(shell.config.zoom == 100 && shell.zoom_for(Vec2::new(1280.0, 800.0)) == 1.0);
+        shell.config.zoom = 150;
+        assert_eq!(shell.zoom_for(Vec2::new(1280.0, 800.0)), 1.0, "Orbit ignores a saved zoom");
+        (shell.config.zoom, shell.config.layout) = (100, "console".into());
+        shell.zoom_for(Vec2::new(1280.0, 840.0));
+        press(&mut ui, &mut shell, "zoom_in");
+        assert!(shell.config.zoom == 110 && shell.notice.as_deref() == Some("Zoom 110%"));
+        (0..12).for_each(|_| press(&mut ui, &mut shell, "zoom_in"));
+        assert_eq!(shell.config.zoom, 200);
+        assert_eq!(shell.zoom_for(Vec2::new(1280.0, 840.0)), 2.0);
+        assert_eq!(shell.zoom_for(Vec2::new(960.0, 840.0)), 1.5, "a small window keeps room for the layout");
+        assert_eq!(shell.zoom_for(Vec2::new(400.0, 300.0)), 1.0, "a tiny one never goes under 100% by itself");
+        press(&mut ui, &mut shell, "zoom_reset");
+        press(&mut ui, &mut shell, "zoom_out");
+        assert_eq!(shell.config.zoom, 90);
+        assert_eq!(shell.zoom_for(Vec2::new(400.0, 300.0)), 0.9);
     }
 
     #[test]
@@ -12970,6 +13111,8 @@ mod tests {
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let heads: Vec<&str> = ui.access.iter().filter_map(|a| a.key.strip_prefix("heading:")).collect();
         assert_eq!(heads[..3], ["Layout", "Display", "Scene and bar"]);
+        shell.panels.last_mut().unwrap().scroll.target = 120.0;
+        (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let key = |ui: &Ui, label: &str| ui.access.iter().find(|a| a.label == label && a.key.starts_with("toggle:")).map(|a| (a.key.clone(), a.value.clone().unwrap_or_default())).unwrap_or_else(|| panic!("{label} is not on screen"));
         let (blink, density) = (key(&ui, "Blinking stars"), key(&ui, "Star density"));
         assert_eq!((blink.1.as_str(), density.1.as_str(), shell.config.stars()), ("on", "Medium", 3000));

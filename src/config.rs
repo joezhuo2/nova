@@ -8,7 +8,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 51] = [
+pub const HOTKEYS: [(&str, &str, &str); 55] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -50,6 +50,10 @@ pub const HOTKEYS: [(&str, &str, &str); 51] = [
     ("needs", "Open the next agent that needs you", "Alt+U"),
     ("tips", "Hover tooltips on or off", "Alt+H"),
     ("layout", "Switch between the Orbit and Console layouts", "Alt+Shift+O"),
+    ("theme", "Switch Console between dark and light", "Alt+Shift+T"),
+    ("zoom_in", "Zoom in (Console)", "Ctrl+="),
+    ("zoom_out", "Zoom out (Console)", "Ctrl+-"),
+    ("zoom_reset", "Zoom back to 100% (Console)", "Ctrl+0"),
     ("show", "Show or hide Nova from anywhere", "Ctrl+Alt+N"),
     ("quick", "Start a chat from anywhere", "Ctrl+Alt+Space"),
     ("auto_fix", "Auto-fix CI on or off", "Alt+Shift+F"),
@@ -88,6 +92,7 @@ pub fn plan_name(plan: &str) -> String {
 }
 
 pub const FRAME_RATES: [(&str, &str); 6] = [("15 fps", "15"), ("30 fps", "30"), ("60 fps", "60"), ("120 fps", "120"), ("240 fps", "240"), ("Adaptive", "adaptive")];
+pub const THEMES: [(&str, &str); 3] = [("Dark", "dark"), ("Light", "light"), ("Follow system", "system")];
 pub const STAR_DENSITIES: [(&str, &str); 3] = [("Low", "low"), ("Medium", "medium"), ("High", "high")];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -183,6 +188,8 @@ pub struct Config {
     pub archived: Vec<String>,
     pub group_sessions: bool,
     pub layout: String,
+    pub theme: String,
+    pub zoom: u32,
     pub first_run: bool,
     pub workflows: Vec<crate::workflows::Rule>,
 }
@@ -317,6 +324,8 @@ impl Default for Config {
             archived: Vec::new(),
             group_sessions: false,
             layout: "orbit".into(),
+            theme: "dark".into(),
+            zoom: 100,
             first_run: false,
             workflows: Vec::new(),
         }
@@ -404,6 +413,8 @@ fn parse(text: &str) -> Config {
     c.bar_pins = t.get("bar_pins").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.group_sessions = flag("group_sessions", false);
     c.layout = text_of("layout").filter(|l| l == "console").unwrap_or(c.layout);
+    c.theme = text_of("theme").filter(|l| THEMES.iter().any(|x| x.1 == l)).unwrap_or(c.theme);
+    c.set_zoom(t.get("zoom").and_then(Value::as_integer).unwrap_or(100));
     let pair = |m: &Value| Some((m.get(0)?.as_str()?.to_string(), m.get(1)?.as_str()?.to_string()));
     let models: Vec<(String, String)> = t.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(pair).collect();
     if !models.is_empty() {
@@ -474,6 +485,8 @@ pub fn render(c: &Config) -> String {
     t.insert("bar_pins".into(), Value::Array(c.bar_pins.iter().cloned().map(Value::String).collect()));
     t.insert("group_sessions".into(), Value::Boolean(c.group_sessions));
     t.insert("layout".into(), Value::String(c.layout.clone()));
+    t.insert("theme".into(), Value::String(c.theme.clone()));
+    t.insert("zoom".into(), Value::Integer(c.zoom.into()));
     let pair = |(id, name): &(String, String)| Value::Array(vec![Value::String(id.clone()), Value::String(name.clone())]);
     t.insert("models".into(), Value::Array(c.models.iter().map(pair).collect()));
     t.insert("effort".into(), Value::String(c.effort.clone()));
@@ -661,6 +674,14 @@ impl Config {
 
     pub fn frame_cap(&self) -> Option<std::time::Duration> {
         self.frame_rate.parse::<u32>().ok().filter(|&n| n > 0).map(|n| std::time::Duration::from_secs(1) / n)
+    }
+
+    pub fn light(&self, system: bool) -> bool {
+        self.theme == "light" || (self.theme == "system" && system)
+    }
+
+    pub fn set_zoom(&mut self, percent: i64) {
+        self.zoom = (percent.clamp(50, 200) as u32 + 5) / 10 * 10;
     }
 
     pub fn key(&self, action: &str) -> &str {
@@ -1142,6 +1163,14 @@ bad line
     }
 
     #[test]
+    fn the_theme_follows_the_setting_and_the_zoom_keeps_to_steps_of_ten() {
+        let of = |theme: &str| parse(&format!("theme = '{theme}'"));
+        assert_eq!(["dark", "light", "system", "beige"].map(|t| [of(t).light(false), of(t).light(true)]), [[false; 2], [true; 2], [false, true], [false; 2]]);
+        assert_eq!(parse("").theme, "dark");
+        assert_eq!(["", "zoom = 10", "zoom = 126", "zoom = 124", "zoom = 9000", "zoom = -4", "zoom = 'big'"].map(|t| parse(t).zoom), [100, 50, 130, 120, 200, 50, 100]);
+    }
+
+    #[test]
     fn round_trips_awkward_paths() {
         let mut c = Config::default();
         c.model = "claude-opus-4".into();
@@ -1152,6 +1181,7 @@ bad line
         (c.diff_split, c.fade_minutes, c.account, c.step_text) = (true, 0, Some("Work key".into()), "error".into());
         (c.empty_hint, c.max_strands, c.cursor_trail, c.chrome) = (false, 12, false, true);
         (c.blinking_stars, c.star_density) = (false, "high".into());
+        (c.theme, c.zoom) = ("system".into(), 130);
         (c.bend_space, c.bend_strands, c.open_on_send) = (false, false, false);
         (c.keep_awake, c.quiet_fullscreen, c.quiet_hours, c.quiet_kept) = (true, true, "22:30-07:00".into(), "23:00-06:00".into());
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
