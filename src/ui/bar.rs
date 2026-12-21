@@ -879,6 +879,8 @@ struct Panel {
     texts: HashMap<String, Vec<String>>,
     file_t: f32,
     finding: bool,
+    timeline_off: bool,
+    jump: Option<usize>,
     find_sel: usize,
     find_jump: bool,
     older: Option<Older>,
@@ -6659,6 +6661,7 @@ impl Shell {
         let history = ((tab_row + p.list_h) * bezier(EASE, p.expand_t)).round();
         let folded = agent.is_some() && ui.size.y < ui.px(520.0) && p.comment_on.is_none() && p.editing.is_none();
         let stats = if agent.is_some() && !folded { ui.px(24.0) } else { 0.0 };
+        let track = agent.filter(|a| p.tab == 0 && !folded && !p.card() && !super::timeline::items(a).is_empty()).map_or(0.0, |a| (super::timeline::height(ui) * ui.collapse(&format!("timeline-row:{}", a.id), true)).round());
         let doing = agent.and_then(|a| if self.handoff.as_deref() == Some(a.id.as_str()) { Some("Writing the handoff summary…".to_string()) } else { current_step(a, &self.config.step_text) });
         let now = if doing.is_some() { (ui.px(24.0) * (1.0 - bezier(EASE, p.expand_t))).round() } else { 0.0 };
         let card = agent.and_then(|a| a.pending_permission.as_ref()).filter(|q| ask::is_card(q));
@@ -6677,7 +6680,7 @@ impl Shell {
         let chips = if p.card() { Vec::new() } else { draft::chips(&ui.inputs[p.input].text(), &p.pastes) };
         let strip = if p.card() || (chips.is_empty() && p.outside.is_none() && !self.stashes.contains_key(&here) && !self.queued.contains_key(&here)) { 0.0 } else { ui.px(30.0) };
         let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(68.0) } + strip;
-        let above = head + now + stats + body + thumbs;
+        let above = head + now + track + stats + body + thumbs;
         let height = above + if p.card() { ui.px(16.0) } else { lines as f32 * line + pad * 2.0 - dip * 2.0 };
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), (base_y - above).min(floor - height).max(if p.card() { top } else { f32::MIN }));
         let home = greets.map_or(home, |m| Vec2::new((home.x + (m.x + (m.w - w) * 0.5 - home.x) * ui.flat).round(), home.y));
@@ -7073,7 +7076,7 @@ impl Shell {
                         ui.set_input(find_input, "");
                     }
                     p.finding &= focused;
-                    let mut mark = None;
+                    let mut mark = p.jump.take().map(|i| (i, 0, true));
                     ui.folder = match (&self.repos.demo, crate::remote::split(&a.folder)) {
                         (_, Some(_)) => None,
                         (Some(_), None) => crate::agents::demo::folder(&a.folder),
@@ -7188,7 +7191,7 @@ impl Shell {
             }
             if let Some(text) = doing.as_deref().filter(|_| now > 0.5) {
                 let (size, orb, full) = (ui.px(12.0), ui.px(16.0), ui.px(24.0));
-                let row = Rect::new(x, brow - now, inner_w, now);
+                let row = Rect::new(x, brow - track - now, inner_w, now);
                 let alpha = ui.alpha;
                 ui.alpha *= (1.0 - p.expand_t * 2.0).max(0.0);
                 ui.orb_at(Rect::new(x - ui.px(2.0), row.y + ((full - orb) * 0.5).round(), orb, orb), orb, working);
@@ -7200,6 +7203,14 @@ impl Shell {
                 }
                 ui.describe("now", Role::Label, format!("{}: {text}", if working { "Working on" } else { "Last step" }), row);
                 ui.alpha = alpha;
+            }
+            if track > 1.0 {
+                let line = Rect::new(x, brow - track, inner_w, track);
+                let mut open = !p.timeline_off;
+                if let Some(at) = super::timeline::draw(ui, a, line, &mut open) {
+                    p.jump = Some(at);
+                }
+                p.timeline_off = !open;
             }
             let mut row = Rect::new(x, brow, inner_w, stats);
             let chip = p.comment_on.as_ref().map(|(path, line, _)| format!("Commenting on {}:{line}", Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned())));
@@ -12504,7 +12515,7 @@ mod tests {
         assert_eq!(current_step(store.get("a").unwrap()), None, "no row before any work");
         store.apply("a", AgentEvent::Step(crate::agents::Step { tool: "Bash".into(), arg: "cargo test\n  --all".into(), ..Default::default() }));
         assert_eq!(current_step(store.get("a").unwrap()).as_deref(), Some("Bash cargo test --all"));
-        let todo = |status: &str, active: &str| crate::agents::Todo { id: status.into(), text: "Split the parser".into(), active: active.into(), status: status.into() };
+        let todo = |status: &str, active: &str| crate::agents::Todo { id: status.into(), text: "Split the parser".into(), active: active.into(), status: status.into(), at: None };
         store.apply("a", AgentEvent::Todos(vec![todo("completed", ""), todo("in_progress", "Splitting the parser")]));
         assert_eq!(current_step(store.get("a").unwrap()).as_deref(), Some("Splitting the parser"));
         store.apply("a", AgentEvent::Todos(vec![todo("in_progress", "")]));
@@ -12559,7 +12570,7 @@ mod tests {
         store.apply_line("a", &call("Bash", serde_json::json!({"command": "cargo test"})));
         store.apply_line("a", &serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "is_error": true, "content": "Exit code 101\nerror: test failed"}]}}));
         store.apply("a", AgentEvent::Text(Message { text: "Two tests fail.\n\nI will fix the **parser** first.".into(), ..Default::default() }));
-        store.apply("a", AgentEvent::Todos(vec![crate::agents::Todo { id: "1".into(), text: "Fix".into(), active: "Fixing the parser".into(), status: "in_progress".into() }]));
+        store.apply("a", AgentEvent::Todos(vec![crate::agents::Todo { id: "1".into(), text: "Fix".into(), active: "Fixing the parser".into(), status: "in_progress".into(), at: None }]));
         let all: Vec<_> = STEP_TEXTS.iter().map(|c| shown(&store, c.1).unwrap_or_default()).collect();
         assert_eq!(all, ["Fixing the parser", "Bash cargo test", "Edit main.rs", "I will fix the parser first.", "Exit code 101 error: test failed", ""]);
         assert_eq!(shown(&store, "unknown"), shown(&store, "auto"), "a value this version does not know falls back to the default");

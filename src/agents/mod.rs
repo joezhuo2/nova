@@ -137,6 +137,7 @@ pub struct Todo {
     pub text: String,
     pub active: String,
     pub status: String,
+    pub at: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -293,6 +294,7 @@ pub struct Agent {
     pub messages: VecDeque<Message>,
     pub past: Vec<Message>,
     pub todos: Vec<Todo>,
+    pub old_todos: Vec<Vec<Todo>>,
     pub tasks: Vec<Task>,
     pub limited_until: Option<u64>,
     pub retry: Option<(u32, u32, u64, String)>,
@@ -378,6 +380,7 @@ impl Agent {
             messages: VecDeque::new(),
             past: Vec::new(),
             todos: Vec::new(),
+            old_todos: Vec::new(),
             tasks: Vec::new(),
             limited_until: None,
             retry: None,
@@ -647,18 +650,33 @@ impl Agent {
                 self.pending_permission = None;
                 self.set_status(if error { Status::Error } else { Status::Waiting });
             }
-            AgentEvent::Todos(todos) => self.todos = todos,
+            AgentEvent::Todos(todos) => {
+                let here = self.past.len() + self.messages.len();
+                let old = std::mem::replace(&mut self.todos, todos);
+                if !old.is_empty() && old.iter().all(|t| t.status == "completed") && !self.todos.iter().any(|t| old.iter().any(|o| o.text == t.text)) {
+                    self.old_todos.push(old.clone());
+                    self.old_todos.drain(..self.old_todos.len().saturating_sub(8));
+                }
+                for t in &mut self.todos {
+                    let was = old.iter().find(|o| if t.id.is_empty() { o.text == t.text } else { o.id == t.id });
+                    t.at = if t.status == "in_progress" && was.is_none_or(|o| o.status != "in_progress") { Some(here) } else { was.and_then(|o| o.at) };
+                }
+            }
             AgentEvent::Tasks(tasks) => self.tasks = tasks,
             AgentEvent::TodoAdd(mut t) => {
                 if t.id.is_empty() {
                     t.id = (self.todos.iter().filter_map(|t| t.id.parse::<u32>().ok()).max().unwrap_or(0) + 1).to_string();
                 }
+                t.at = (t.status == "in_progress").then(|| self.past.len() + self.messages.len());
                 self.todos.push(t);
             }
             AgentEvent::TodoSet { id, status } => {
                 if status == "deleted" {
                     self.todos.retain(|t| t.id != id);
                 } else if let Some(t) = self.todos.iter_mut().find(|t| t.id == id) {
+                    if status == "in_progress" && t.status != status {
+                        t.at = Some(self.past.len() + self.messages.len());
+                    }
                     t.status = status;
                 }
             }
@@ -786,7 +804,7 @@ impl Store {
         let Some(mut a) = self.get(from).cloned() else { return };
         (a.id, a.source, a.status, a.since, a.ended, a.pending_permission) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None);
         a.messages.truncate(keep);
-        (a.steps, a.diffs, a.files, a.todos, a.tasks, a.steps_total) = Default::default();
+        (a.steps, a.diffs, a.files, a.todos, a.old_todos, a.tasks, a.steps_total) = Default::default();
         a.shots.clear();
         self.agents.push(a);
     }

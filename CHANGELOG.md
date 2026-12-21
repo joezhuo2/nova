@@ -5,6 +5,7 @@
 - Dictation writes words again. On many microphones the first moment of sound was near silence, so all later room noise counted as speech and a phrase never ended. Words now type out in the message box while you speak and settle when you pause, and stopping dictation keeps the words still being heard (#302).
 - A video an agent names, links or shows with `![](clip.mp4)` appears as a card in the message: a frame from the video with a play mark when ffmpeg is installed, otherwise the file name. A click plays it in the system player (#313).
 - A shell code block (`bash`, `sh`, `powershell`, `cmd` and the like, or a plain block that starts with `$ ` or a common command) has a Run button beside Copy. It opens the chat's Terminal tab and types the command there, so it runs in plain sight (#314).
+- A chat with a todo list shows it as a progress timeline just above the stats row, in Orbit and Console: a dot for each step (hollow pending, breathing blue in progress, gray done, amber waiting for you, red failed) that stays put while the messages scroll. Hover a dot for the step, click it to jump to where it began, and fold the row away with its small icon. Nova also asks Claude to write a plan in `TodoWrite` for any task of more than two steps (#315).
 
 ## [0.5.11] - 2026-12-21
 

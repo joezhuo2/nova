@@ -17,6 +17,7 @@ pub use sessions::deleted as deleted_notice;
 pub mod syntax;
 pub mod history;
 mod draft;
+mod timeline;
 
 use glam::Vec2;
 use glyphon::cosmic_text::{Feature, FeatureTag, FontFeatures, Motion};
@@ -394,6 +395,7 @@ pub struct Ui {
     pub find_seen: usize,
     pub find_at: Option<f32>,
     pub find_seek: f32,
+    pub breathing: bool,
     pub hold: Option<(u64, f32)>,
     found: (String, HashMap<TextKey, usize>),
     /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
@@ -594,6 +596,7 @@ impl Ui {
             find_seen: 0,
             find_at: None,
             find_seek: f32::NEG_INFINITY,
+            breathing: false,
             hold: None,
             found: (String::new(), HashMap::new()),
             caret: None,
@@ -622,6 +625,7 @@ impl Ui {
     pub fn begin(&mut self, size: Vec2, scale: f32, dt: f32) {
         (self.size, self.scale, self.dt) = (size, scale, dt);
         self.time += dt;
+        self.breathing = false;
         if self.input.pressed {
             self.selection = None;
             self.grid = None;
