@@ -11,6 +11,7 @@ const COPY: &str = "\u{E8C8}";
 const COPIED: &str = "\u{E73E}";
 const SOURCE: &str = "\u{E943}";
 const PICTURE: &str = "\u{E91B}";
+const PLAY: &str = "\u{E76C}";
 const COPIED_SECONDS: f32 = 1.5;
 const RULE: &str = "────────────────";
 const GAP: u8 = 4;
@@ -365,7 +366,14 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
                     style = Style { italic: quotes > 0, ..Style::default() };
                     b.end(1);
                 }
-                TagEnd::Link => style.link = 0,
+                TagEnd::Link => {
+                    let video = b.table.is_none().then(|| b.links.get(usize::from(style.link).wrapping_sub(1))).flatten().filter(|l| media::video(l)).cloned();
+                    style.link = 0;
+                    if let Some(src) = video {
+                        b.flush();
+                        b.out.push(Piece::Image { alt: String::new(), src });
+                    }
+                }
                 // shortcut: an image inside a line of text becomes its own block, lay it out inline if messages mix them
                 TagEnd::Image => {
                     if let Some((src, alt)) = image.take() {
@@ -881,6 +889,47 @@ impl Ui {
                         }
                     }
                 }
+                Piece::Image { alt, src } if media::video(src) => {
+                    let (target, look) = self.poster(src);
+                    let name = target.rsplit(['/', '\\']).next().unwrap_or_default();
+                    let poster = match &look {
+                        media::Look::Ready(tex) => Some(*tex),
+                        _ => None,
+                    };
+                    let (w, h) = match poster {
+                        Some(tex) => {
+                            let (w, h) = (tex.meta[0] * self.scale, tex.meta[1] * self.scale);
+                            let fit = (wrap / w).min(self.px(IMAGE_HEIGHT) / h).min(1.0);
+                            ((w * fit).round(), (h * fit).round())
+                        }
+                        None => (wrap.min(self.px(360.0)), self.px(64.0)),
+                    };
+                    let at = Rect::new(pos.x, y, w, h);
+                    y += h;
+                    let Some(clip) = draw else { continue };
+                    let shown = at.intersect(&clip);
+                    let label = if alt.is_empty() { name } else { alt };
+                    let disc = self.px(40.0);
+                    let icon = Rect::new(if poster.is_some() { at.x + (w - disc) * 0.5 } else { at.x + self.px(14.0) }, at.y + (h - disc) * 0.5, disc, disc);
+                    match poster {
+                        Some(tex) => self.texture(&tex, at, clip, [1.0; 4], self.px(6.0)),
+                        None => {
+                            self.fill(shown, self.px(8.0), super::BUBBLE);
+                            let text = Rect::new(icon.x + disc + self.px(12.0), at.y, (at.w - disc - self.px(38.0)).max(1.0), h);
+                            self.text_in(label, text, size, TEXT, Font::Text, Some(shown));
+                        }
+                    }
+                    if icon.within(&clip) {
+                        self.fill(icon, disc * 0.5, [0.0, 0.0, 0.0, if self.hovered(shown) { 0.75 } else { 0.55 }]);
+                        let glyph = self.measure(PLAY, self.px(18.0), Font::Icon);
+                        self.text_in(PLAY, Rect { x: (icon.x + (disc - glyph) * 0.5).round(), ..icon }, self.px(18.0), [255; 4], Font::Icon, Some(clip));
+                    }
+                    self.hint(shown, &format!("Play {label}"));
+                    self.describe(format!("video:{target}"), accesskit::Role::Button, format!("Play video {label}"), shown);
+                    if self.clicked(shown) {
+                        self.link = Some(target);
+                    }
+                }
                 Piece::Image { alt, src } => match self.picture(src) {
                     (target, media::Look::Ready(tex)) => {
                         let (w, h) = (tex.meta[0] * self.scale, tex.meta[1] * self.scale);
@@ -971,6 +1020,15 @@ mod tests {
         let (url, file) = if cfg!(windows) { ("file:///D:/pics/x.png", "D:/pics/x.png") } else { ("file:///pics/x.png", "/pics/x.png") };
         assert_eq!(media::locate(url, folder), file);
         assert_eq!(media::locate("https://example.com/a%20b.png", folder), "https://example.com/a%20b.png");
+    }
+
+    #[test]
+    fn a_link_to_a_video_is_followed_by_its_own_card() {
+        let (pieces, links) = parse_links("Watch [the demo](out/demo.mp4) now, or [docs](a.html)");
+        assert_eq!(links, ["out/demo.mp4", "a.html"]);
+        assert_eq!(pieces.len(), 3, "the text before and the card, then the rest");
+        assert_eq!(pieces[1], Piece::Image { alt: String::new(), src: "out/demo.mp4".into() });
+        assert_eq!(parse_links("[docs](a.html)").0.len(), 1);
     }
 
     #[test]

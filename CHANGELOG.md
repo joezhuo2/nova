@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- A video an agent links or shows with `![](clip.mp4)` appears as a card in the message: a frame from the video with a play mark when ffmpeg is installed, otherwise the file name. A click plays it in the system player (#313).
+
 ## [0.5.11] - 2026-12-21
 
 - A pinned chat stays whole: its strand no longer fades or drops out under **Finished strands fade after** and **Most strands in the scene**, and a chat pinned open when Nova closed opens again next time, however old it is (#308).
