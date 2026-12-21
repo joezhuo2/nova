@@ -12,6 +12,7 @@ const COPIED: &str = "\u{E73E}";
 const SOURCE: &str = "\u{E943}";
 const PICTURE: &str = "\u{E91B}";
 const PLAY: &str = "\u{E76C}";
+const RUN: &str = "\u{E756}";
 const COPIED_SECONDS: f32 = 1.5;
 const RULE: &str = "────────────────";
 const GAP: u8 = 4;
@@ -272,6 +273,22 @@ pub fn link_files((pieces, links): &mut (Vec<Piece>, Vec<String>), mut resolve: 
         out.retain(|r| !r.0.is_empty());
         *runs = out;
     }
+}
+
+const SHELLS: [&str; 12] = ["bash", "sh", "shell", "zsh", "powershell", "ps1", "pwsh", "cmd", "bat", "console", "terminal", "shellsession"];
+const COMMANDS: [&str; 17] = ["git", "npm", "npx", "pnpm", "yarn", "cargo", "pip", "python", "node", "cd", "docker", "curl", "winget", "make", "dotnet", "go", "sudo"];
+
+fn shell_lines(text: &str) -> Vec<&str> {
+    text.lines().map(|l| l.trim().strip_prefix("$ ").unwrap_or(l.trim())).filter(|l| !l.is_empty()).collect()
+}
+
+fn runnable(lang: &str, text: &str) -> bool {
+    let lines = shell_lines(text);
+    !lines.is_empty() && if lang.is_empty() { text.trim_start().starts_with("$ ") || lines[0].split_whitespace().next().is_some_and(|w| COMMANDS.contains(&w)) } else { SHELLS.iter().any(|s| lang.eq_ignore_ascii_case(s)) }
+}
+
+pub fn shell_input(text: &str) -> String {
+    shell_lines(text).iter().map(|l| format!("{l}\r")).collect()
 }
 
 /// The pieces of a message and the addresses its links point at.
@@ -801,6 +818,16 @@ impl Ui {
                         let tone = if self.hovered(copy) { TEXT } else { DIM };
                         self.morph(&format!("code-copy:{key}"), (COPY, tone), (COPIED, tone), done, copy, small);
                         let swap = Rect { x: copy.x - copy.w - self.px(4.0), ..copy };
+                        if self.runnable && runnable(lang, text) {
+                            if self.button(swap) {
+                                self.run = Some(shell_input(text));
+                            }
+                            self.hint(swap, "Run in the terminal");
+                            self.describe(format!("run:{key}"), accesskit::Role::Button, "Run in the terminal", swap);
+                            let tone = if self.hovered(swap) { TEXT } else { DIM };
+                            let w = self.measure(RUN, small, Font::Icon);
+                            self.text_in(RUN, Rect { x: (swap.x + (swap.w - w) * 0.5).round(), ..swap }, small, tone, Font::Icon, Some(clip));
+                        }
                         if let Some(id) = mermaid.filter(|id| picture.is_some() || self.sources.contains(id)) {
                             let source = self.sources.contains(&id);
                             let label = if source { "Show the diagram" } else { "Show the source" };
@@ -1020,6 +1047,13 @@ mod tests {
         let (url, file) = if cfg!(windows) { ("file:///D:/pics/x.png", "D:/pics/x.png") } else { ("file:///pics/x.png", "/pics/x.png") };
         assert_eq!(media::locate(url, folder), file);
         assert_eq!(media::locate("https://example.com/a%20b.png", folder), "https://example.com/a%20b.png");
+    }
+
+    #[test]
+    fn only_shell_blocks_can_be_run_and_prompts_are_dropped() {
+        assert!(runnable("bash", "ls") && runnable("PowerShell", "dir") && runnable("ps1", "dir") && runnable("", "$ ls") && runnable("", "cargo test"));
+        assert!(!runnable("rust", "fn main() {}") && !runnable("", "just some words") && !runnable("bash", "  \n"));
+        assert_eq!(shell_input("$ cd app\n\nnpm test\n"), "cd app\rnpm test\r");
     }
 
     #[test]

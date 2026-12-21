@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - A video an agent links or shows with `![](clip.mp4)` appears as a card in the message: a frame from the video with a play mark when ffmpeg is installed, otherwise the file name. A click plays it in the system player (#313).
+- A shell code block (`bash`, `sh`, `powershell`, `cmd` and the like, or a plain block that starts with `$ ` or a common command) has a Run button beside Copy. It opens the chat's Terminal tab and types the command there, so it runs in plain sight (#314).
 
 ## [0.5.11] - 2026-12-21
 

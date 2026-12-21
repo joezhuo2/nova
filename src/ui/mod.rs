@@ -381,6 +381,8 @@ pub struct Ui {
     heights: HashMap<TextKey, (f32, Vec<TextKey>, bool)>,
     /// The address of a link that was clicked, for the shell to open.
     pub link: Option<String>,
+    pub run: Option<String>,
+    pub runnable: bool,
     /// The picture a click enlarged, shown over everything.
     pub viewer: Option<media::Viewer>,
     pub folder: Option<std::path::PathBuf>,
@@ -581,6 +583,8 @@ impl Ui {
             docs: HashMap::new(),
             heights: HashMap::new(),
             link: None,
+            run: None,
+            runnable: false,
             viewer: None,
             folder: None,
             pins: String::new(),
