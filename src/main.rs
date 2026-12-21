@@ -141,13 +141,13 @@ fn alert_for(was: Status, now: Status, root: bool) -> Option<Alert> {
 }
 
 fn wants(c: &Config, kind: Alert, a: &Agent, root: &Agent, called: bool) -> bool {
-    let on = if kind == Alert::Permission { c.alert_permission } else { c.alert_finished };
+    let on = c.tells(toast::kind(kind, a));
     let scripted = called || (root.source == Source::External && root.scripted);
     on && (c.alert_subagents || a.parent.is_none()) && (c.alert_scripted || !scripted)
 }
 
 fn usage_in_app(seen: bool, c: &Config) -> bool {
-    seen || !(c.alert_permission || c.alert_finished)
+    seen || !c.notifications
 }
 
 fn recycle_session(roots: &[PathBuf], id: &str) -> Result<(), &'static str> {
@@ -274,6 +274,8 @@ struct State {
     usage_asked: HashMap<&'static str, Instant>,
     usage_due: HashSet<&'static str>,
     asked: HashMap<(String, String), (String, String, String)>,
+    remote_chosen: HashMap<String, bool>,
+    remote_failed: Option<String>,
     early: Vec<(String, String, Value)>,
     restarts: Vec<String>,
     waking: Vec<(String, Action)>,
@@ -454,7 +456,7 @@ impl State {
         scene::live::set_max_strands(c.max_strands);
         scene::live::set_model_colors(&c.strand_colors);
         ui::bar::set_models(c.model_choices());
-        platform::NOTIFY.store(c.alert_permission || c.alert_finished, Relaxed);
+        platform::NOTIFY.store(c.notifications, Relaxed);
         platform::set_quiet(&c.quiet_hours);
         remote::set_hosts(&c.remotes);
         (self.ui.reduced, self.scene.reduced) = (reduced, reduced);
@@ -589,6 +591,7 @@ impl State {
         self.took_calls(&id, Some(from), token);
         self.store.fork(from, &id);
         self.watch_over(&id, &launch);
+        self.remote_by_default(from, &id);
         self.carry_dirs(&id);
         if !text.is_empty() {
             self.shell.aim_at(from, &id);
@@ -759,6 +762,7 @@ impl State {
         self.took_calls(&id, Some(from), token);
         self.store.fork_at(from, &id, keep);
         self.watch_over(&id, &launch);
+        self.remote_by_default(from, &id);
         self.carry_dirs(&id);
         self.scene.sync(&self.store);
         match resend {
@@ -1156,6 +1160,9 @@ impl State {
     }
 
     fn notify(&mut self, t: toast::Toast) -> bool {
+        if !self.shell.config.tells(t.kind) {
+            return false;
+        }
         if self.quiet() {
             self.held.retain(|h| h.tag != t.tag || h.group != t.group);
             self.held.push(t);
@@ -1171,7 +1178,11 @@ impl State {
         }
         self.quiet_at = Instant::now();
         if !self.quiet() {
-            let held = std::mem::take(&mut self.held);
+            let mut held = std::mem::take(&mut self.held);
+            held.retain(|t| self.shell.config.tells(t.kind));
+            if held.is_empty() {
+                return;
+            }
             self.toast(&toast::digest(held));
             platform::flash(platform::hwnd(&self.window));
         }
@@ -1244,8 +1255,8 @@ impl State {
             _ = self.proxy.send_event(UserEvent::Tray(TrayEvent::Quit));
             return;
         }
-        if let (false, Some(_)) = (self.shell.config.tray_notice, &self.tray) {
-            self.toast(&toast::note("Nova is still running", "Agents keep working. Click the tray icon to reopen Nova, right-click it to quit."));
+        if !self.shell.config.tray_notice && self.shell.config.tells(toast::Kind::Running) {
+            self.toast(&toast::note(toast::Kind::Running, "Nova is still running", "Agents keep working. Click the tray icon to reopen Nova, right-click it to quit."));
             self.shell.config.tray_notice = true;
         }
         self.save_window();
@@ -1336,8 +1347,8 @@ impl State {
                 };
                 match note {
                     Some((good, title, text)) if manual && self.focused => (self.shell.notice_ok, self.shell.notice) = (good, Some(format!("{title}. {text}"))),
-                    Some((_, title, text)) if manual => self.toast(&toast::note(title, &text)),
-                    Some((_, title, text)) => _ = self.notify(toast::note(title, &text)),
+                    Some((_, title, text)) if manual => self.toast(&toast::note(toast::Kind::Asked, title, &text)),
+                    Some((_, title, text)) => _ = self.notify(toast::note(toast::Kind::Update, title, &text)),
                     None => {}
                 }
             }
@@ -1345,17 +1356,17 @@ impl State {
             TrayEvent::Downloaded { ok: true, manual: false } => {
                 if let update::State::Ready(version) = update::state() {
                     let text = format!("Nova v{version} installs once you have been away for a few minutes and no chat is working, then Nova opens again as it was. Quitting Nova also installs it.");
-                    _ = self.notify(toast::Toast { install: true, ..toast::note("Update ready", &text) });
+                    _ = self.notify(toast::Toast { install: true, ..toast::note(toast::Kind::Update, "Update ready", &text) });
                 }
             }
             TrayEvent::Downloaded { ok: false, manual: false } => {
                 if let update::State::Found { version, .. } = update::state() {
-                    _ = self.notify(toast::note("Update found", &format!("Nova v{version} is ready. Install it from the More menu.")));
+                    _ = self.notify(toast::note(toast::Kind::Update, "Update found", &format!("Nova v{version} is ready. Install it from the More menu.")));
                 }
             }
             TrayEvent::FrameRate | TrayEvent::StarDensity | TrayEvent::Theme | TrayEvent::Zoom | TrayEvent::Quick => {}
-            TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BendSpace | TrayEvent::BendStrands | TrayEvent::OpenOnSend | TrayEvent::BlinkingStars | TrayEvent::Console | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::QuietHours | TrayEvent::Notifications => {
+            TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note(toast::Kind::Asked, "Update failed", "The download did not finish. Try again from the More menu.")),
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BendSpace | TrayEvent::BendStrands | TrayEvent::OpenOnSend | TrayEvent::BlinkingStars | TrayEvent::Console | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::AlertPermission | TrayEvent::AlertQuestion | TrayEvent::AlertPlan | TrayEvent::AlertFinished | TrayEvent::AlertFailed | TrayEvent::AlertLimit | TrayEvent::AlertUpdates | TrayEvent::AlertRunning | TrayEvent::QuietHours | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
@@ -1379,7 +1390,15 @@ impl State {
                     TrayEvent::UsageNumbers => c.usage_numbers ^= true,
                     TrayEvent::UsageLetters => c.usage_letters ^= true,
                     TrayEvent::UsageAlerts => c.usage_alerts ^= true,
-                    TrayEvent::Notifications => (c.alert_permission, c.alert_finished) = [!(c.alert_permission || c.alert_finished); 2].into(),
+                    TrayEvent::Notifications => c.notifications ^= true,
+                    TrayEvent::AlertPermission => c.alert_permission ^= true,
+                    TrayEvent::AlertQuestion => c.alert_question ^= true,
+                    TrayEvent::AlertPlan => c.alert_plan ^= true,
+                    TrayEvent::AlertFinished => c.alert_finished ^= true,
+                    TrayEvent::AlertFailed => c.alert_failed ^= true,
+                    TrayEvent::AlertLimit => c.alert_limit ^= true,
+                    TrayEvent::AlertUpdates => c.alert_updates ^= true,
+                    TrayEvent::AlertRunning => c.alert_running ^= true,
                     _ => c.alert_sound ^= true,
                 }
                 c.save();
@@ -1752,6 +1771,7 @@ impl State {
         self.store.apply(&id, AgentEvent::Effort(effort));
         self.store.apply(&id, AgentEvent::Chrome(c.chrome));
         self.store.apply(&id, AgentEvent::Title(agents::named(prompt)));
+        self.remote_by_default("", &id);
         if !sent.is_empty() {
             self.said(&id, &sent, uuid);
             self.starting(&id);
@@ -2161,6 +2181,10 @@ impl State {
                             self.store.apply(&agent, AgentEvent::Remote(url));
                         }
                     }
+                    Some((agent, name, _)) if name == "remote_default" => match reply["response"]["session_url"].as_str() {
+                        Some(url) if reply["subtype"] != "error" => self.store.apply(&agent, AgentEvent::Remote(Some(url.into()))),
+                        _ => self.no_remote(reply["error"].as_str().unwrap_or("no reason given")),
+                    },
                     Some((agent, name, before)) if name == "set_model" => {
                         if reply["subtype"] == "error" {
                             let kept = reply["model"].as_str().filter(|m| !m.is_empty()).map_or(before, String::from);
@@ -2204,6 +2228,12 @@ impl State {
             }
             if line["type"] == "command_lifecycle" && line["state"] == "queued" {
                 self.deliver_now(&id, line["command_uuid"].as_str().unwrap_or_default());
+            }
+            if line["subtype"] == "bridge_state" && self.shell.config.remote_default && !self.remote_chosen.contains_key(&id) && self.store.get(&id).is_some_and(|a| a.remote.is_none()) {
+                if line["state"] == "policy_disabled" || line["failure_kind"] == "terminal" {
+                    self.no_remote(line["detail"].as_str().unwrap_or("the connection was refused"));
+                }
+                continue;
             }
             let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
             let was = self.store.get(&id).map(|a| a.status);
@@ -2486,6 +2516,16 @@ impl State {
                 }
                 (self.ui.input.down, self.dragging) = (false, false);
             }
+            Some(Action::AddRemoteFolder) => {
+                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+                    let c = &mut self.shell.config;
+                    if !c.remote_folders.contains(&dir) {
+                        c.remote_folders.push(dir);
+                        c.save();
+                    }
+                }
+                (self.ui.input.down, self.dragging) = (false, false);
+            }
             Some(Action::AddProject) => {
                 if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
                     self.shell.add_project(dir);
@@ -2623,9 +2663,33 @@ impl State {
         let Some(a) = self.store.get(id) else { return };
         let (on, title) = (a.remote.is_none(), a.title.clone());
         match self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.remote(on, &title)) {
-            Some(Ok(request)) => _ = self.asked.insert((id.into(), request), (id.into(), "remote".into(), String::new())),
+            Some(Ok(request)) => {
+                self.remote_chosen.insert(id.into(), on);
+                self.asked.insert((id.into(), request), (id.into(), "remote".into(), String::new()));
+            }
             Some(Err(e)) => (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("Could not ask the agent: {e}"))),
             None => {}
+        }
+    }
+
+    fn remote_by_default(&mut self, from: &str, id: &str) {
+        if let Some(on) = self.remote_chosen.get(from).copied() {
+            self.remote_chosen.insert(id.into(), on);
+        }
+        let Some(a) = self.store.get(id).filter(|a| !self.demo && agents::acp::provider(&a.model).is_none()) else { return };
+        let title = a.title.clone();
+        if !self.remote_chosen.get(id).copied().unwrap_or_else(|| self.shell.config.remote_in(&a.folder)) {
+            return;
+        }
+        if let Some(Ok(request)) = self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.remote(true, &title)) {
+            self.asked.insert((id.into(), request), (id.into(), "remote_default".into(), String::new()));
+        }
+    }
+
+    fn no_remote(&mut self, why: &str) {
+        if self.remote_failed.as_deref() != Some(why) {
+            (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("New chats start without Remote control: {why}")));
+            self.remote_failed = Some(why.into());
         }
     }
 
@@ -2686,6 +2750,7 @@ impl State {
         for event in [AgentEvent::Cloud(None), AgentEvent::Model(model.unwrap_or_default()), AgentEvent::Mode(c.mode), AgentEvent::Effort(effort), AgentEvent::Text(Message { user: false, text, ..Default::default() })] {
             self.store.apply(&id, event);
         }
+        self.remote_by_default(from, &id);
         self.scene.sync(&self.store);
         self.shell.open_aimed(&mut self.ui, id);
     }
@@ -2716,8 +2781,13 @@ impl State {
 
     fn watch_over(&mut self, id: &str, launch: &Launch) {
         self.shell.moded.insert(id.into(), launch.modes.id().into());
-        let early = launch.args.iter().any(|a| a == "--autocompact") && launch.model.as_deref().and_then(agents::acp::provider).is_none();
-        self.store.apply(id, AgentEvent::ContextCap(if early { config::COMPACT_AT } else { 0 }));
+        let model = launch.model.as_deref().unwrap_or_default();
+        let cap = match agents::compact::asked(&launch.args) {
+            _ if agents::acp::provider(model).is_some() => 0,
+            Some(on) => if on { config::COMPACT_AT } else { 0 },
+            None => agents::compact::of(model, Some(&launch.folder), &launch.env).at,
+        };
+        self.store.apply(id, AgentEvent::ContextCap(cap));
         if launch.modes.own(launch.model.as_deref().unwrap_or_default()).persistent {
             self.persisting.insert(id.into(), modes::Watch::new());
         }
@@ -2748,7 +2818,7 @@ impl State {
         let waits = self.store.get(&id).is_some_and(|a| a.limited_until == Some(until) && !a.busy() && a.pending_permission.is_none());
         if (self.shell.config.continue_on_reset || self.persisting.contains_key(&id)) && waits && (self.demo || self.drivers.iter().any(|d| d.id == id)) {
             self.send(&id, agents::handoff::RESET);
-            _ = self.notify(toast::note("Usage limit reset", "A chat that stopped on its usage limit is carrying on"));
+            _ = self.notify(toast::note(toast::Kind::Limit, "Usage limit reset", "A chat that stopped on its usage limit is carrying on"));
         }
     }
 
@@ -2782,7 +2852,7 @@ impl State {
             }
         };
         (self.shell.notice_ok, self.shell.notice) = (false, Some(said.clone()));
-        _ = self.notify(toast::note("Usage limit reached", &said));
+        _ = self.notify(toast::note(toast::Kind::Limit, "Usage limit reached", &said));
     }
 
     fn handoff_config(&self, a: &agents::Agent, to: Option<agents::handoff::Dest>) -> Config {
@@ -3519,6 +3589,8 @@ impl ApplicationHandler<UserEvent> for App {
             usage_asked: HashMap::new(),
             usage_due: HashSet::new(),
             asked: HashMap::new(),
+            remote_chosen: HashMap::new(),
+            remote_failed: None,
             early: Vec::new(),
             restarts: Vec::new(),
             waking: Vec::new(),
@@ -3866,10 +3938,36 @@ mod tests {
     }
 
     #[test]
+    fn a_skipped_kind_of_notification_is_not_wanted() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/w".into(), model: "m".into(), mode: String::new() });
+        let all = Config::default();
+        let mut told = |c: &Config, alert: Alert, tool: &str| {
+            let ask = agents::Permission { request_id: "r".into(), tool: tool.into(), description: String::new(), input: Value::Null, tool_use: "t".into(), suggestions: Default::default() };
+            store.apply("a", AgentEvent::Permission(Some(ask).filter(|_| !tool.is_empty())));
+            let a = store.get("a").unwrap();
+            wants(c, alert, a, a, false)
+        };
+        let cases = [
+            (Alert::Permission, "Bash", Config { alert_permission: false, ..all.clone() }),
+            (Alert::Permission, "AskUserQuestion", Config { alert_question: false, ..all.clone() }),
+            (Alert::Permission, "Elicitation", Config { alert_question: false, ..all.clone() }),
+            (Alert::Permission, "ExitPlanMode", Config { alert_plan: false, ..all.clone() }),
+            (Alert::Finished, "", Config { alert_finished: false, ..all.clone() }),
+            (Alert::Failed, "", Config { alert_failed: false, ..all.clone() }),
+        ];
+        for (i, (alert, tool, _)) in cases.iter().enumerate() {
+            assert!(told(&all, *alert, tool) && !told(&Config { notifications: false, ..all.clone() }, *alert, tool));
+            for (k, (.., skip)) in cases.iter().enumerate() {
+                assert_eq!(told(skip, *alert, tool), *skip != cases[i].2, "{tool} {i} {k}");
+            }
+        }
+    }
+
+    #[test]
     fn usage_alerts_stay_in_the_app_when_notifications_are_off() {
         let on = Config::default();
-        let off = Config { alert_permission: false, alert_finished: false, ..Config::default() };
-        assert!(on.alert_permission || on.alert_finished);
+        let off = Config { notifications: false, ..Config::default() };
         assert!(!usage_in_app(false, &on), "an unseen window gets a Windows toast");
         assert!(usage_in_app(false, &off) && usage_in_app(true, &on), "with Notifications off, or the window in front, it is an in-app notice");
     }

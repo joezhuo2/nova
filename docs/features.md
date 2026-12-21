@@ -152,12 +152,24 @@ rows stay, and so does the thinking orb.
   output, and `#` adds a line to the folder's `CLAUDE.md`. `Ctrl+R` searches
   earlier prompts.
 - Settings > New agents sets how agents start: a git worktree per session,
-  the 1M context window on Sonnet, compacting a Claude chat near 400K tokens
-  (40% of a 1M context), Thinking lines, Claude in Chrome,
+  the 1M context window on Sonnet, compacting a chat early, Thinking lines, Claude in Chrome,
   pull request automation defaults and the merge method, next prompt suggestions,
   Claude Artifacts, Computer use, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.
+- **Compact at 40% of a 1M context** (Settings > New agents) shows what will
+  really happen: until you click it, it follows Claude Code's own auto-compact
+  window (its `settings.json`, the folder's, or its environment variables), and
+  the row says where that comes from, such as "Set in Claude Code: 400K". On
+  compacts at 400K tokens; off lets Claude chats fill the whole window. Either
+  way Nova passes the choice as it starts the chat and never edits Claude
+  Code's files.
+  Other providers compact at the same share of their own window: Codex, Grok
+  and Antigravity are told at launch, and opencode, Copilot and Kiro get a
+  compact command after a turn that went past it. While Nova only follows
+  Claude Code, a limit you set yourself in Codex's or Grok's `config.toml`, or
+  in Grok's or Antigravity's environment variable, wins. Gemini and Qwen get a default that your own setting always beats. Off
+  leaves every other provider to its own limit.
 - The mode button on the bar starts new agents in fast, persistent, eco,
   feather or ultracode mode. It shows the icon of the mode that is on, or of the last one you
   used, or a bolt before you use any. With a chat Nova has run since it opened in
@@ -423,10 +435,17 @@ rows stay, and so does the thinking orb.
 - **Remote control** in a chat's ⋯ menu lets you continue the chat from the
   Claude app or claude.ai/code. The link is copied when it turns on. `Alt+R`
   turns it on or off for the open chat.
-- **Dispatch from phone** in the bar's `☰` menu, or `Alt+D`, starts new agents
+  **Remote control on by default** in Settings > New agents turns it on by
+  itself for every Claude chat Nova starts or resumes, in **All folders**,
+  **Only these** or **All except these**; a folder on the list counts with its
+  subfolders and git worktrees. The chat's own switch wins for that chat, also
+  after its process restarts. The link is not copied then, and an account
+  without Remote Control gets one short note, not an error in each chat.
+- **Dispatch from phone** in Settings > New agents, or `Alt+D`, starts new agents
   from your phone: it keeps Claude Remote Control running in the bar's folder,
   so an agent you start there from the Claude app or claude.ai/code shows up
-  in Nova as a strand. The row shows whether it is on and its tooltip has the
+  in Nova as a strand. The row shows whether it is off, starting, on or failed
+  and why, with its folder, and its tooltip has the
   claude.ai link, which is also copied when it first connects. It comes back
   after a restart and starts again by itself if it stops.
 - **Claude in Chrome** lets an agent use Chrome or Edge through the
@@ -693,7 +712,14 @@ rows stay, and so does the thinking orb.
   says the agent stopped with Nova, so send a message to carry on.
 - A chat's notifications are removed once you open it, and a permission
   notification is removed when the request is answered in Nova.
-- Turn off **Notifications** in Settings > General to stop them. Nova
+- Turn off **Notifications** in Settings > General, or in the tray menu, to
+  stop them all, or pick below it which kinds show: permission requests,
+  questions, plans ready for review, finished chats, chats stopped by an error,
+  usage alerts at 60%, 75% and 90%, a usage limit reached or reset, Nova
+  updates, and the one-time note that Nova still runs in the tray. A kind you
+  skip shows no notification, does not flash the taskbar and is not in the list
+  that arrives after quiet hours; what Nova says inside its own window stays.
+  A check for updates you ask for yourself always gets its answer. Nova
   registers itself for notifications under
   `HKCU\Software\Classes\AppUserModelId\joezhuo2.Nova` and the `nova-toast:`
   link type; the uninstaller removes both.
@@ -723,9 +749,9 @@ rows stay, and so does the thinking orb.
   - The fade time of finished strands, the most strands in the scene, the
     current step line, and a strand colour for each model.
 - **General**:
-  - **Notifications** shows a toast and flashes the taskbar when an agent
-    needs permission or finishes. **Alert sound** plays the Windows sound
-    with each toast.
+  - **Notifications** is the switch for every toast and taskbar flash, with one
+    switch for each kind under it (see [Alerts](#alerts)). All are on by
+    default. **Alert sound** plays the Windows sound with each toast.
   - **Notifications from subagents** covers a subagent that needs permission.
     **Notifications from agents you did not start** covers `claude -p` and SDK
     runs started by scripts, tests or other agents, and chats that another chat

@@ -47,6 +47,15 @@ pub enum TrayEvent {
     #[cfg_attr(unix, allow(dead_code))]
     QuietFullscreen,
     QuietHours,
+    AlertPermission,
+    AlertQuestion,
+    AlertPlan,
+    AlertFinished,
+    AlertFailed,
+    AlertLimit,
+    AlertUpdates,
+    #[cfg_attr(unix, allow(dead_code))]
+    AlertRunning,
     AlertSubagents,
     AlertScripted,
     #[cfg_attr(unix, allow(dead_code))]

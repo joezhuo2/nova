@@ -106,8 +106,15 @@ pub struct Config {
     pub folder: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
     pub folder_order: Vec<PathBuf>,
+    pub notifications: bool,
     pub alert_permission: bool,
+    pub alert_question: bool,
+    pub alert_plan: bool,
     pub alert_finished: bool,
+    pub alert_failed: bool,
+    pub alert_limit: bool,
+    pub alert_updates: bool,
+    pub alert_running: bool,
     pub alert_subagents: bool,
     pub alert_scripted: bool,
     pub reduced_motion: Option<bool>,
@@ -150,7 +157,7 @@ pub struct Config {
     pub bar_pins: Vec<String>,
     pub chrome: bool,
     pub wide_context: bool,
-    pub compact_early: bool,
+    pub compact_early: Option<bool>,
     pub max_turns: u32,
     pub max_budget: u32,
     pub append_prompt: String,
@@ -175,6 +182,9 @@ pub struct Config {
     pub usage_letters: bool,
     pub usage_alerts: bool,
     pub dispatch: Option<PathBuf>,
+    pub remote_default: bool,
+    pub remote_scope: String,
+    pub remote_folders: Vec<PathBuf>,
     pub projects_parent: Option<PathBuf>,
     pub projects: Vec<Project>,
     pub calls: bool,
@@ -243,8 +253,15 @@ impl Default for Config {
             folder: None,
             recent: Vec::new(),
             folder_order: Vec::new(),
+            notifications: true,
             alert_permission: true,
+            alert_question: true,
+            alert_plan: true,
             alert_finished: true,
+            alert_failed: true,
+            alert_limit: true,
+            alert_updates: true,
+            alert_running: true,
             alert_subagents: true,
             alert_scripted: true,
             reduced_motion: None,
@@ -287,7 +304,7 @@ impl Default for Config {
             bar_pins: Vec::new(),
             chrome: false,
             wide_context: true,
-            compact_early: false,
+            compact_early: None,
             max_turns: 0,
             max_budget: 0,
             append_prompt: String::new(),
@@ -312,6 +329,9 @@ impl Default for Config {
             usage_letters: true,
             usage_alerts: true,
             dispatch: None,
+            remote_default: false,
+            remote_scope: "all".into(),
+            remote_folders: Vec::new(),
             projects_parent: None,
             projects: Vec::new(),
             calls: false,
@@ -337,6 +357,7 @@ impl Default for Config {
 pub const COMPACT_AT: u64 = 400_000;
 pub const WORK_MODES: [(&str, &str); 5] = [("Fast", "fast"), ("Persistent", "persistent"), ("Eco", "eco"), ("Feather", "feather"), ("Ultracode", crate::modes::ULTRACODE)];
 pub const RUN_SIZE: u32 = 10;
+pub const REMOTE_SCOPES: [(&str, &str); 3] = [("All folders", "all"), ("Only these", "only"), ("All except these", "except")];
 pub const NO_MODE: &str = "none";
 
 pub const DIR_UNSET: &str = if cfg!(windows) { "APPDATA is not set" } else { "HOME is not set" };
@@ -365,12 +386,20 @@ fn parse(text: &str) -> Config {
     c.folder = text_of("folder").map(PathBuf::from);
     c.dispatch = text_of("dispatch").map(PathBuf::from);
     c.projects_parent = text_of("projects_parent").map(PathBuf::from);
+    c.remote_scope = text_of("remote_scope").filter(|s| REMOTE_SCOPES.iter().any(|x| x.1 == s)).unwrap_or(c.remote_scope);
+    c.remote_folders = t.get("remote_folders").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
     c.folder_order = t.get("folder_order").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
     if let Some(list) = t.get("recent").and_then(Value::as_array) {
         c.recent = list.iter().filter_map(Value::as_str).map(PathBuf::from).take(RECENT_MAX).collect();
     }
     let flag = |k: &str, default| t.get(k).and_then(Value::as_bool).unwrap_or(default);
-    (c.alert_permission, c.alert_finished, c.maximized) = (flag("alert_permission", true), flag("alert_finished", true), flag("maximized", false));
+    let (asks, ends) = (flag("alert_permission", true), flag("alert_finished", true));
+    c.notifications = flag("notifications", asks || ends);
+    let old = !t.contains_key("notifications") && !asks && !ends;
+    (c.alert_permission, c.alert_question, c.alert_plan) = (asks || old, flag("alert_question", asks || old), flag("alert_plan", asks || old));
+    (c.alert_finished, c.alert_failed) = (ends || old, flag("alert_failed", ends || old));
+    (c.alert_limit, c.alert_updates, c.alert_running) = (flag("alert_limit", true), flag("alert_updates", true), flag("alert_running", true));
+    c.maximized = flag("maximized", false);
     c.reduced_motion = t.get("reduced_motion").and_then(Value::as_bool);
     (c.alert_sound, c.tray_notice) = (flag("alert_sound", true), flag("tray_notice", false));
     // adaptive_frame_rate = false drew at the display's rate, which 240 fps now does on any display up to 240 Hz
@@ -413,6 +442,8 @@ fn parse(text: &str) -> Config {
     c.starred = t.get("starred").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.archived = t.get("archived").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.bar_pins = t.get("bar_pins").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    c.bar_pins.retain(|p| p != "dispatch");
+    c.remote_default = flag("remote_default", false);
     c.group_sessions = flag("group_sessions", false);
     c.layout = text_of("layout").filter(|l| l == "console").unwrap_or(c.layout);
     c.theme = text_of("theme").filter(|l| THEMES.iter().any(|x| x.1 == l)).unwrap_or(c.theme);
@@ -431,7 +462,11 @@ fn parse(text: &str) -> Config {
     c.terminal_shell = text_of("terminal_shell").unwrap_or_default();
     c.file_editor = text_of("file_editor").unwrap_or(c.file_editor);
     (c.catch_up, c.suggestions, c.calls) = (flag("catch_up", false), flag("suggestions", false), flag("calls", false));
-    c.compact_early = flag("compact_early", false);
+    c.compact_early = match t.get("compact_early") {
+        Some(Value::Boolean(true)) => Some(true),
+        Some(Value::String(s)) if s == "off" => Some(false),
+        _ => None,
+    };
     c.shared_memory = flag("shared_memory", false);
     c.unified_instructions = flag("unified_instructions", false);
     c.artifacts = flag("artifacts", false);
@@ -503,10 +538,13 @@ pub fn render(c: &Config) -> String {
     if let Some(f) = &c.dispatch {
         t.insert("dispatch".into(), path(f));
     }
+    t.insert("remote_default".into(), Value::Boolean(c.remote_default));
+    t.insert("remote_scope".into(), Value::String(c.remote_scope.clone()));
+    t.insert("remote_folders".into(), Value::Array(c.remote_folders.iter().map(path).collect()));
     t.insert("recent".into(), Value::Array(c.recent.iter().map(path).collect()));
     t.insert("folder_order".into(), Value::Array(c.folder_order.iter().map(path).collect()));
-    t.insert("alert_permission".into(), Value::Boolean(c.alert_permission));
-    t.insert("alert_finished".into(), Value::Boolean(c.alert_finished));
+    let alerts = [("notifications", c.notifications), ("alert_permission", c.alert_permission), ("alert_question", c.alert_question), ("alert_plan", c.alert_plan), ("alert_finished", c.alert_finished), ("alert_failed", c.alert_failed), ("alert_limit", c.alert_limit), ("alert_updates", c.alert_updates), ("alert_running", c.alert_running)];
+    t.extend(alerts.map(|(k, on)| (k.into(), Value::Boolean(on))));
     t.insert("alert_subagents".into(), Value::Boolean(c.alert_subagents));
     t.insert("alert_scripted".into(), Value::Boolean(c.alert_scripted));
     if let Some(on) = c.reduced_motion {
@@ -550,7 +588,9 @@ pub fn render(c: &Config) -> String {
     t.insert("last_mode".into(), Value::String(c.last_mode.clone()));
     t.insert("chrome".into(), Value::Boolean(c.chrome));
     t.insert("wide_context".into(), Value::Boolean(c.wide_context));
-    t.insert("compact_early".into(), Value::Boolean(c.compact_early));
+    if let Some(on) = c.compact_early {
+        t.insert("compact_early".into(), if on { Value::Boolean(true) } else { Value::String("off".into()) });
+    }
     t.insert("max_turns".into(), Value::Integer(c.max_turns.into()));
     t.insert("max_budget".into(), Value::Integer(c.max_budget.into()));
     t.insert("append_prompt".into(), Value::String(c.append_prompt.clone()));
@@ -712,6 +752,33 @@ impl Config {
         }
     }
 
+    pub fn tells(&self, kind: crate::toast::Kind) -> bool {
+        use crate::toast::Kind::*;
+        let on = match kind {
+            Permission => self.alert_permission,
+            Question => self.alert_question,
+            Plan => self.alert_plan,
+            Finished => self.alert_finished,
+            Failed => self.alert_failed,
+            Usage => self.usage_alerts,
+            Limit => self.alert_limit,
+            Update => self.alert_updates,
+            Running => self.alert_running,
+            Asked => return true,
+        };
+        on && self.notifications
+    }
+
+    pub fn remote_in(&self, folder: &Path) -> bool {
+        let listed = || self.remote_folders.iter().any(|l| covers(l, folder));
+        self.remote_default
+            && match self.remote_scope.as_str() {
+                "only" => listed(),
+                "except" => !listed(),
+                _ => true,
+            }
+    }
+
     pub fn toggle_quiet(&mut self) {
         if self.quiet_hours.is_empty() {
             let kept = std::mem::take(&mut self.quiet_kept);
@@ -750,8 +817,8 @@ impl Config {
         if !settings.is_empty() {
             args.extend(["--settings".to_string(), serde_json::Value::Object(settings).to_string()]);
         }
-        if self.compact_early {
-            args.extend(["--autocompact".to_string(), format!("{}k", COMPACT_AT / 1000)]);
+        if let Some(on) = self.compact_early {
+            args.extend(["--autocompact".to_string(), if on { format!("{}k", COMPACT_AT / 1000) } else { "1M".into() }]);
         }
         if self.thinking {
             args.extend(["--thinking-display".to_string(), "summarized".to_string()]);
@@ -879,7 +946,20 @@ impl Config {
         }
         env.extend(launch_env());
         env.extend(crate::accounts::env(self.account.as_deref()));
+        if self.compact_early.is_some() {
+            env.extend(crate::agents::compact::unset(&env));
+        }
         env
+    }
+
+    pub fn own_compact(&self, folder: Option<&std::path::Path>) -> crate::agents::compact::Own {
+        let model = if crate::agents::acp::provider(&self.model).is_some() { "" } else { &self.model };
+        crate::agents::compact::of(model, folder, &Config { compact_early: None, ..self.clone() }.agent_env())
+    }
+
+    pub fn toggle_compact(&mut self, own: bool) {
+        let on = !self.compact_early.unwrap_or(own);
+        self.compact_early = (on != own).then_some(on);
     }
 
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
@@ -1023,6 +1103,14 @@ pub fn launch_env() -> Vec<(String, String)> {
     env_path().and_then(|p| std::fs::read_to_string(p).ok()).map_or_else(Vec::new, |t| env_vars(&t))
 }
 
+pub fn covers(listed: &Path, folder: &Path) -> bool {
+    let key = |p: &Path| if cfg!(windows) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p.to_path_buf() };
+    let listed = key(listed);
+    let tree = folder.ancestors().find(|d| d.join(".git").exists()).filter(|d| d.join(".git").is_file());
+    let main = tree.and_then(|d| Some(crate::memory::repo_root(d).join(folder.strip_prefix(d).ok()?)));
+    key(folder).starts_with(&listed) || main.is_some_and(|m| key(&m).starts_with(&listed))
+}
+
 pub fn folder_name(folder: &Path) -> Option<String> {
     let scratch = folder.parent().is_some_and(|p| p.ends_with("nova/scratch"));
     let name = folder.file_name().filter(|_| !scratch).map(|n| n.to_string_lossy().into_owned())?;
@@ -1138,8 +1226,18 @@ hidden_models = [\"claude-fable-5-2\"]");
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");
         let capped = Config { max_turns: 12, max_budget: 5, append_prompt: " Answer in French. ".into(), ..Config::default() };
         assert_eq!(parse(&render(&capped)).launch_args(None), ["--no-chrome", "--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", "Answer in French."]);
-        let early = Config { compact_early: true, ..Config::default() };
-        assert_eq!(parse(&render(&early)).launch_args(None), ["--no-chrome", "--autocompact", "400k"]);
+        for (chosen, size) in [(true, "400k"), (false, "1M")] {
+            let early = Config { compact_early: Some(chosen), ..Config::default() };
+            assert_eq!(parse(&render(&early)).launch_args(None), ["--no-chrome", "--autocompact", size]);
+            assert_eq!(parse(&render(&early)), early);
+        }
+        assert_eq!(["true", "false", "\"off\"", "3"].map(|v| parse(&format!("compact_early = {v}")).compact_early), [Some(true), None, Some(false), None], "an old false was only the default");
+        let mut c = Config::default();
+        let said = [true, true, false, false, false].map(|own| {
+            c.toggle_compact(own);
+            c.compact_early
+        });
+        assert_eq!(said, [Some(false), None, Some(true), None, Some(true)], "back to what Claude Code does means following it again");
         let shown = Config { thinking: true, suggestions: true, ..Config::default() };
         assert_eq!(parse(&render(&shown)).launch_args(None), ["--no-chrome", "--thinking-display", "summarized", "--prompt-suggestions", "true"]);
         assert_eq!(env_vars("# note
@@ -1147,6 +1245,53 @@ FOO=1
  BAR = \"two words\" 
 bad line
 =x"), [("FOO".into(), "1".into()), ("BAR".into(), "two words".into())]);
+    }
+
+    #[test]
+    fn remote_control_starts_by_itself_only_in_the_folders_chosen() {
+        let root = std::env::temp_dir().join(format!("nova-remote-default-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&root);
+        let (api, other, tree) = (root.join("api"), root.join("api-two"), root.join("trees").join("fix"));
+        let link = api.join(".git").join("worktrees").join("fix");
+        for d in [&link, &api.join("src"), &other, &tree.join("src")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", link.display())).unwrap();
+        let places = [api.clone(), api.join("src"), other.clone(), tree.clone(), tree.join("src")];
+        let on = |c: &Config| places.each_ref().map(|p| c.remote_in(p));
+        let mut c = Config { remote_folders: vec![api.clone()], ..Config::default() };
+        assert_eq!(on(&c), [false; 5], "off until switched on");
+        c.remote_default = true;
+        assert_eq!(on(&c), [true; 5]);
+        c.remote_scope = "only".into();
+        assert_eq!(on(&c), [true, true, false, true, true], "subfolders and worktrees count, a folder with a longer name does not");
+        c.remote_scope = "except".into();
+        assert_eq!(on(&c), [false, false, true, false, false]);
+        c.remote_folders = vec![api.join("src")];
+        assert_eq!(on(&c), [true, false, true, true, false], "a worktree's subfolder is the main folder's subfolder");
+        assert_eq!(parse(&render(&c)), c);
+        assert_eq!(parse("remote_scope = \"x\"").remote_scope, "all");
+        assert_eq!(parse("bar_pins = [\"tasks\", \"dispatch\", \"notes\"]").bar_pins, ["tasks", "notes"], "its More row is gone, so its pin goes too");
+        _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn each_kind_of_notification_has_its_switch_under_the_one_for_all() {
+        use crate::toast::Kind::{self, *};
+        let kinds: [Kind; 9] = [Permission, Question, Plan, Finished, Failed, Usage, Limit, Update, Running];
+        let told = |text: &str| parse(text).tells(Asked).then(|| kinds.map(|k| parse(text).tells(k))).unwrap();
+        assert_eq!(told(""), [true; 9]);
+        let keys = ["alert_permission", "alert_question", "alert_plan", "alert_finished", "alert_failed", "usage_alerts", "alert_limit", "alert_updates", "alert_running"];
+        for (i, key) in keys.iter().enumerate() {
+            let c = parse(&format!("notifications = true\nalert_question = true\nalert_plan = true\nalert_failed = true\n{key} = false").replacen(&format!("{key} = true\n"), "", 1));
+            assert_eq!(kinds.map(|k| c.tells(k)), std::array::from_fn(|k| k != i), "{key}");
+            assert_eq!(parse(&render(&c)), c);
+        }
+        assert_eq!(told("notifications = false"), [false; 9], "all of them at once, and only what you asked for by hand still answers");
+        let off = parse("alert_permission = false\nalert_finished = false");
+        assert!(!off.notifications && kinds.iter().all(|k| Config { notifications: true, ..off.clone() }.tells(*k)), "an older config with notifications off stays off, and turning them on brings every kind");
+        assert_eq!(told("alert_permission = false"), [false, false, false, true, true, true, true, true, true], "the old switch covered questions and plans too");
+        assert_eq!(told("alert_finished = false")[3..5], [false, false]);
     }
 
     #[test]
