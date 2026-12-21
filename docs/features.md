@@ -558,6 +558,9 @@ rows stay, and so does the thinking orb.
 - The session list (`Ctrl+B`, or the first row of the `☰` menu) searches and sorts every session. Its search
   also looks inside every transcript: matching lines show under "In
   transcripts", and picking one opens that session with the words marked.
+  Matches in what was already indexed show at once; changed and new transcripts are read
+  after them, a few at a time, and join in order. Nova indexes every transcript in the
+  background after it starts, at low priority, and a newer query stops the older one.
   `F2` renames the selected session and `Delete`, pressed twice, deletes it.
   Its pin, place, size and fold are kept across restarts. It closes when
   you click elsewhere. Pin it to keep it open, and rest the cursor on a

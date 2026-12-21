@@ -819,8 +819,12 @@ impl State {
             }
         }
         if self.rooted.is_none_or(|t| t.elapsed() >= ROOTS_EVERY) {
+            let first = self.rooted.is_none();
             self.rooted = Some(Instant::now());
             let roots = accounts::config_roots();
+            if first && !self.demo {
+                agents::search::warm(roots.clone());
+            }
             if self.watch {
                 let skip = self.watchers.first().map(|w| w.skip.clone()).unwrap_or_default();
                 self.watchers.retain(|w| roots.contains(&w.home));

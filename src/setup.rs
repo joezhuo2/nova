@@ -253,7 +253,7 @@ pub fn update_cli(list: &Clis, id: &'static str, line: String, env: Vec<(String,
 }
 
 fn exec(line: &str, env: &[(String, String)], mut seen: impl FnMut(Vec<String>)) -> Result<(Option<u32>, Vec<String>), String> {
-    let mut t = Term::run(Path::new(""), 1000, 40, line, env).map_err(|e| format!("Could not start it: {e}"))?;
+    let t = Term::run(Path::new(""), 1000, 40, line, env).map_err(|e| format!("Could not start it: {e}"))?;
     let begun = Instant::now();
     while t.alive() && begun.elapsed() < Duration::from_secs(900) {
         seen(tail(&t.text()));
