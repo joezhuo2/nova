@@ -35,6 +35,16 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   how many stars there are.
 - **Cursor**: stars lens around it, and strands bend away from it.
 
+### Progress timeline
+
+When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `TaskUpdate`), the chat shows it as a row of dots just above the stats row, in Orbit and Console alike, and it stays put while the messages scroll. A chat with no todos shows nothing.
+
+- Pending is a hollow gray dot, in progress is a frost blue dot that breathes while the chat works, done is a solid gray dot. A step that is in progress shows amber while the chat waits for a permission or an answer, and red when the turn ended in an error; Claude only reports pending, in progress and done, so these two come from the chat.
+- Hover a dot for the step number, its state and its full text. Click it to scroll the messages to where that step went in progress.
+- Dots slide, change colour and fade in and out as the list changes, and always share the same width. When an agent starts a fresh list after finishing one, the finished list squeezes together to leave room for the current one.
+- The small icon at the left end folds the row into itself and brings it back. Reduce motion in Settings jumps instead of animating and stops the breathing.
+- Nova adds one line to every Claude chat's system prompt asking for a plan in `TodoWrite` for any task of more than two steps.
+
 ### Console layout
 
 Nova has two layouts with the same features. **Orbit** is the space scene

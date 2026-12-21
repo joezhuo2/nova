@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- A chat with a todo list shows it as a progress timeline just above the stats row, in Orbit and Console: a dot for each step (hollow pending, breathing blue in progress, gray done, amber waiting for you, red failed) that stays put while the messages scroll. Hover a dot for the step, click it to jump to where it began, and fold the row away with its small icon. Nova also asks Claude to write a plan in `TodoWrite` for any task of more than two steps (#315).
+
 ## [0.5.11] - 2026-12-21
 
 - A pinned chat stays whole: its strand no longer fades or drops out under **Finished strands fade after** and **Most strands in the scene**, and a chat pinned open when Nova closed opens again next time, however old it is (#308).

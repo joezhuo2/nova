@@ -534,7 +534,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 if let Some(title) = crate::artifacts::publishes(name, input) {
                     emit(own, AgentEvent::Made(crate::artifacts::Made { call: text(&b["id"]), title, ..Default::default() }));
                 }
-                let todo = |t: &Value| Todo { id: text(&t["taskId"]), text: text(t.get("content").unwrap_or(&t["subject"])), active: text(&t["activeForm"]), status: t["status"].as_str().unwrap_or("pending").into() };
+                let todo = |t: &Value| Todo { id: text(&t["taskId"]), text: text(t.get("content").unwrap_or(&t["subject"])), active: text(&t["activeForm"]), status: t["status"].as_str().unwrap_or("pending").into(), at: None };
                 match name {
                     "TodoWrite" => emit(own, AgentEvent::Todos(input["todos"].as_array().into_iter().flatten().map(todo).collect())),
                     "TaskCreate" => emit(own, AgentEvent::TodoAdd(todo(input))),

@@ -619,6 +619,8 @@ pub fn render(c: &Config) -> String {
     t.to_string()
 }
 
+pub const PLAN_LINE: &str = "For any task with more than two steps, start by writing the plan with TodoWrite, then keep it current as you go.";
+
 impl Config {
     pub fn load() -> Config {
         let text = config_path().and_then(|p| std::fs::read_to_string(p).ok());
@@ -720,7 +722,7 @@ impl Config {
                 args.extend([flag.to_string(), n.to_string()]);
             }
         }
-        let said = [self.append_prompt.trim(), &self.modes().text(&self.model)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let said = [PLAN_LINE, self.append_prompt.trim(), &self.modes().text(&self.model)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
         if !said.is_empty() {
             args.extend(["--append-system-prompt".to_string(), said]);
         }
@@ -1072,27 +1074,27 @@ hidden_models = [\"claude-fable-5-2\"]");
     #[test]
     fn launch_options_become_claude_arguments() {
         let mut c = parse("");
-        assert_eq!(c.launch_args(None), ["--no-chrome"], "Claude in Chrome is off unless the switch is on, whatever /chrome says");
+        assert_eq!(c.launch_args(None), ["--no-chrome", "--append-system-prompt", PLAN_LINE], "Claude in Chrome is off unless the switch is on, whatever /chrome says");
         assert_eq!(c.model_for("claude-sonnet-5-5"), "claude-sonnet-5-5[1m]");
         assert_eq!(c.model_for("claude-fable-5-2"), "claude-fable-5-2");
         assert_eq!(c.model_for("kiro:claude-sonnet-5.5"), "kiro:claude-sonnet-5.5");
         (c.fast_mode, c.worktree, c.add_dirs, c.chrome, c.persistent) = (true, true, vec![PathBuf::from(r"C:\work")], true, true);
         let c = parse(&render(&c));
         assert!(c.fast_mode && !c.persistent, "one mode at a time, also from an older config");
-        assert_eq!(c.launch_args(None), ["--chrome", "--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#]);
+        assert_eq!(c.launch_args(None), ["--chrome", "--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#, "--append-system-prompt", PLAN_LINE]);
         assert!(parse("").tools_in_messages && !parse(&render(&Config { tools_in_messages: false, ..Config::default() })).tools_in_messages);
         let pinned = Config { bar_pins: vec!["tasks".into(), "notes".into()], ..Config::default() };
         assert_eq!((parse(&render(&pinned)).bar_pins, parse("").bar_pins), (pinned.bar_pins, Vec::<String>::new()));
         assert_eq!((c.last_mode.as_str(), parse("last_mode = \"eco\"").last_mode, parse("last_mode = \"x\"").last_mode), ("fast", "eco".into(), String::new()));
         let c = Config { eco: true, fast_mode: false, ..c };
-        assert_eq!(c.launch_args(None)[3..], ["--append-system-prompt".to_string(), c.modes().text(&c.model)]);
+        assert_eq!(c.launch_args(None)[3..], ["--append-system-prompt".to_string(), format!("{PLAN_LINE}\n\n{}", c.modes().text(&c.model))]);
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");
         let capped = Config { max_turns: 12, max_budget: 5, append_prompt: " Answer in French. ".into(), ..Config::default() };
-        assert_eq!(parse(&render(&capped)).launch_args(None), ["--no-chrome", "--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", "Answer in French."]);
+        assert_eq!(parse(&render(&capped)).launch_args(None), ["--no-chrome", "--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", &format!("{PLAN_LINE}\n\nAnswer in French.")]);
         let early = Config { compact_early: true, ..Config::default() };
-        assert_eq!(parse(&render(&early)).launch_args(None), ["--no-chrome", "--autocompact", "400k"]);
+        assert_eq!(parse(&render(&early)).launch_args(None), ["--no-chrome", "--autocompact", "400k", "--append-system-prompt", PLAN_LINE]);
         let shown = Config { thinking: true, suggestions: true, ..Config::default() };
-        assert_eq!(parse(&render(&shown)).launch_args(None), ["--no-chrome", "--thinking-display", "summarized", "--prompt-suggestions", "true"]);
+        assert_eq!(parse(&render(&shown)).launch_args(None), ["--no-chrome", "--thinking-display", "summarized", "--append-system-prompt", PLAN_LINE, "--prompt-suggestions", "true"]);
         assert_eq!(env_vars("# note
 FOO=1
  BAR = \"two words\" 

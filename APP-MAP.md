@@ -143,6 +143,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 |  message / tool / file / diff / terminal body            |
 |----------------------------------------------------------|
 | [ask or permission card: Allow / Deny / Always]          |
+| [progress timeline: one dot per todo]                    |
 | [stats row: context %, tokens, duration, CI, +x -y, files]|
 | [held: text  Edit  Send now] [chips: pasted text, images]|
 | > message box ...................................  [mic]  |
@@ -186,6 +187,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Slash and `@` completion menu | Command list, file and subagent picks | `ui/bar.rs` | `fn panel` (the `self.complete` menu), `fn matches`, `fn find_files` |
 | Dictation and voice chat | Mic button with the listening orb; the message box shows what voice chat is doing (listening, waiting, reading aloud) | `ui/bar.rs`, `voice.rs` | `fn dictate`, `fn talk`, `enum Talk`; `voice::Dictation`, `voice::Speech` |
 | In-chat find (Ctrl+F) | Search box over messages, older ones read from the transcript | `ui/bar.rs`, `agents/search.rs` | `fn find_chat`, `fn earlier`, `fn finds`, `search::history` |
+| Progress timeline | Sticky row of dots just above the stats row (Orbit and Console panes alike), one per todo of the agent's list: hollow gray pending, breathing frost blue in progress, solid gray done, red failed, amber waiting; finished lists squeeze together. A hover shows the step in a tooltip, a click scrolls the messages to where it began, the small icon at the left folds the row away and back. Nothing when there are no todos | `ui/timeline.rs`, `ui/bar.rs`, `agents/mod.rs` | `fn draw`, `fn spread`, `fn items`, `fn dot`; `fn panel` (`track`, `Panel::timeline_off`, `Panel::jump`); `Todo::at`, `Agent::old_todos` |
 | Stats row | Context ring and %, tokens, time, PR and CI; in the header instead when the window is under 520 logical px tall | `ui/inspect.rs` | `fn stats`, `fn ci_label`, `fn context_color` |
 | Context popup (click the ring in the stats row) | Ring split by category, a row for each part with its tokens, and what is left | `ui/context_card.rs` | `fn context_ring`, `fn context_card` |
 | Error strip (failed chat) | Cause, Retry last message, Show log (opens the error log at the chat's entry, else reveals the transcript), in the permission row's slot; after a usage limit or the spend cap, up to two "Continue on <provider>" chips from the ranking in Settings > Providers | `ui/bar.rs`, `crash.rs`, `ui/handoff_ui.rs` | `fn panel` (the `failed` closure), `crash::find`; `Shell::limit_chips`, `Shell::continue_on` |

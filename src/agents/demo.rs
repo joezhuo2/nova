@@ -194,7 +194,7 @@ pub fn store() -> Store {
         }
         if state == State::Working {
             on(E::Text(Message { user: false, text: "The next step depends on the test results, so run them before changing more code.".into(), thinking: true, id: None, ..Default::default() }));
-            let todo = |text: &str, active: &str, status: &str| Todo { id: String::new(), text: text.into(), active: active.into(), status: status.into() };
+            let todo = |text: &str, active: &str, status: &str| Todo { id: String::new(), text: text.into(), active: active.into(), status: status.into(), at: None };
             on(E::Todos(vec![todo("Read the loader", "Reading the loader", "completed"), todo("Split the parser", "Splitting the parser", "in_progress"), todo("Run the tests", "Running the tests", "pending")]));
             let started_ms = (now() - 140 - 60 * i as u64) * 1000;
             on(E::Tasks(vec![super::Task { id: format!("demo-task-{i}"), kind: "local_bash".into(), description: "cargo watch -x test".into(), started_ms }]));
