@@ -3628,7 +3628,7 @@ impl ApplicationHandler<UserEvent> for App {
                     s.apply_settings();
                     s.shell.stale_accounts();
                 } else {
-                    s.shell.dictation = None;
+                    s.shell.stop_dictation();
                     s.shell.unpeek();
                 }
             }

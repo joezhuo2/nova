@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 #[cfg(windows)]
 use std::path::PathBuf;
 #[cfg(windows)]
@@ -23,6 +23,7 @@ const FRAME: usize = RATE / 50;
 const LEAD: usize = 15;
 const PAUSE: usize = 40;
 const SPOKEN: usize = 8;
+const SETTLE: usize = 25;
 const LONGEST: usize = RATE * 25;
 #[cfg(windows)]
 const SLACK: usize = 256;
@@ -30,6 +31,8 @@ const SLACK: usize = 256;
 pub enum Heard {
     #[cfg_attr(unix, allow(dead_code))]
     Text(String),
+    #[cfg_attr(unix, allow(dead_code))]
+    Partial(String),
     #[cfg_attr(unix, allow(dead_code))]
     Note(String),
     Failed(String),
@@ -39,7 +42,28 @@ pub struct Dictation {
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     hint: Arc<Mutex<String>>,
-    pub heard: Receiver<Heard>,
+    heard: Receiver<Heard>,
+    pub live: Option<Live>,
+    pub ended: bool,
+}
+
+pub struct Live {
+    pub at: (Option<char>, Option<char>),
+    pub text: String,
+    pub typed: f32,
+    pub done: bool,
+    pub shown: String,
+}
+
+impl Live {
+    pub fn new(at: (Option<char>, Option<char>), text: String, done: bool) -> Self {
+        Self { at, text, typed: 0.0, done, shown: String::new() }
+    }
+
+    pub fn revise(&mut self, text: String, done: bool) {
+        let same = self.text.chars().zip(text.chars()).take_while(|(a, b)| a == b).count();
+        (self.typed, self.text, self.done) = (self.typed.min(same as f32), text, done);
+    }
 }
 
 impl Dictation {
@@ -51,7 +75,25 @@ impl Dictation {
                 _ = tx.send(Heard::Failed(e));
             }
         });
-        Self { stop, paused, hint, heard }
+        Self { stop, paused, hint, heard, live: None, ended: false }
+    }
+
+    pub fn finish(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    pub fn take(&mut self) -> Vec<Heard> {
+        let mut got = Vec::new();
+        loop {
+            match self.heard.try_recv() {
+                Ok(h) => got.push(h),
+                Err(TryRecvError::Empty) => return got,
+                Err(TryRecvError::Disconnected) => {
+                    self.ended = true;
+                    return got;
+                }
+            }
+        }
     }
 
     pub fn pause(&self, on: bool) {
@@ -67,7 +109,7 @@ impl Dictation {
 impl Dictation {
     pub fn fake() -> (Sender<Heard>, Self) {
         let (tx, heard) = channel();
-        (tx, Self { stop: Arc::default(), paused: Arc::default(), hint: Arc::default(), heard })
+        (tx, Self { stop: Arc::default(), paused: Arc::default(), hint: Arc::default(), heard, live: None, ended: false })
     }
 
     pub fn paused(&self) -> bool {
@@ -95,26 +137,40 @@ fn run(stop: &AtomicBool, paused: &AtomicBool, hint: &Mutex<String>, tx: &Sender
     let mut state = whisper.create_state().map_err(broken)?;
     let (sound, heard) = channel();
     std::thread::spawn(move || mic(&sound));
-    let mut cut = Cut::default();
-    while !stop.load(Ordering::Relaxed) {
-        let samples = match heard.recv_timeout(Duration::from_millis(100)) {
-            Ok(got) => got?,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(_) => return Err(NO_MIC.into()),
+    let (mut cut, mut shown) = (Cut::default(), 0);
+    loop {
+        let quit = stop.load(Ordering::Relaxed);
+        let samples = match quit {
+            true => Vec::new(),
+            false => match heard.recv_timeout(Duration::from_millis(100)) {
+                Ok(got) => got?,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => return Err(NO_MIC.into()),
+            },
         };
-        if paused.load(Ordering::Relaxed) {
-            cut = Cut::default();
+        if paused.load(Ordering::Relaxed) && !quit {
+            (cut, shown) = (Cut::default(), 0);
             continue;
         }
-        for said in cut.push(&samples) {
-            let hint = hint.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let text = transcribe(&mut state, &said, &hint);
-            if !text.is_empty() && tx.send(Heard::Text(text)).is_err() {
+        let mut said = cut.push(&samples);
+        said.extend(quit.then(|| cut.flush()).flatten());
+        let hint = hint.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for clip in said {
+            shown = 0;
+            if tx.send(Heard::Text(transcribe(&mut state, &clip, &hint))).is_err() {
+                return Ok(());
+            }
+        }
+        if quit {
+            return Ok(());
+        }
+        if let Some(now) = cut.live().filter(|now| now.len() >= RATE && now.len() >= shown + RATE / 2) {
+            shown = now.len();
+            if tx.send(Heard::Partial(transcribe(&mut state, now, &hint))).is_err() {
                 return Ok(());
             }
         }
     }
-    Ok(())
 }
 
 #[cfg(windows)]
@@ -283,6 +339,8 @@ struct Cut {
     voiced: usize,
     quiet: usize,
     floor: f32,
+    level: f32,
+    frames: usize,
 }
 
 impl Cut {
@@ -293,8 +351,12 @@ impl Cut {
         while self.rest.len() >= FRAME {
             let frame: Vec<f32> = self.rest.drain(..FRAME).collect();
             let level = (frame.iter().map(|s| s * s).sum::<f32>() / FRAME as f32).sqrt();
-            self.floor = if level < self.floor || self.floor == 0.0 { level } else { self.floor + (level - self.floor) * 0.0005 };
-            let loud = level > (self.floor * 3.0).max(0.001);
+            self.level = if self.level == 0.0 { level } else { self.level + (level - self.level) * 0.2 };
+            self.frames += 1;
+            if self.frames > SETTLE {
+                self.floor = if self.level < self.floor || self.floor == 0.0 { self.level } else { self.floor + (self.level - self.floor) * 0.0005 };
+            }
+            let loud = self.floor > 0.0 && level > (self.floor * 3.0).max(0.001);
             self.speech.extend_from_slice(&frame);
             if loud {
                 (self.voiced, self.quiet) = (self.voiced + 1, 0);
@@ -313,6 +375,18 @@ impl Cut {
             }
         }
         done
+    }
+
+    #[cfg_attr(unix, allow(dead_code))]
+    fn live(&self) -> Option<&[f32]> {
+        (self.voiced >= SPOKEN).then_some(&self.speech[..])
+    }
+
+    #[cfg_attr(unix, allow(dead_code))]
+    fn flush(&mut self) -> Option<Vec<f32>> {
+        let spoken = self.voiced >= SPOKEN;
+        (self.voiced, self.quiet) = (0, 0);
+        Some(std::mem::take(&mut self.speech)).filter(|_| spoken)
     }
 }
 
@@ -353,6 +427,9 @@ pub fn context(typed: &str, recent: &[&str]) -> String {
 
 pub fn spaced((before, after): (Option<char>, Option<char>), said: &str) -> String {
     let said = said.trim();
+    if said.is_empty() {
+        return String::new();
+    }
     let word = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace());
     let lead = if word(before) && !said.starts_with(|c: char| ",.;:!?)".contains(c)) { " " } else { "" };
     let tail = if word(after) && !after.is_some_and(|c| ",.;:!?)".contains(c)) { " " } else { "" };
@@ -372,6 +449,7 @@ mod tests {
         assert_eq!(spaced((Some('d'), None), ", then"), ", then");
         assert_eq!(spaced((None, Some('f')), "please"), "please ");
         assert_eq!(spaced((Some('x'), Some('.')), "done"), " done");
+        assert_eq!(spaced((Some('x'), Some('y')), " "), "");
     }
 
     #[test]
@@ -401,6 +479,29 @@ mod tests {
         audio.extend(tone(1.0, 0.0004));
         let mut cut = Cut::default();
         assert_eq!(audio.chunks(480).flat_map(|c| cut.push(c)).count(), 1, "speech at -57 dBFS over a -70 dBFS room");
+    }
+
+    #[test]
+    fn a_microphone_that_fades_in_still_ends_each_phrase() {
+        let tone = |secs: f32, amp: f32| (0..(secs * RATE as f32) as usize).map(|i| amp * (i as f32 * 0.07).sin()).collect::<Vec<f32>>();
+        let mut audio = vec![0.0; RATE * 3 / 10];
+        audio.extend(tone(0.02, 0.00014));
+        audio.extend(tone(1.5, 0.002));
+        audio.extend(tone(1.0, 0.01));
+        audio.extend(tone(1.5, 0.002));
+        let mut cut = Cut::default();
+        assert_eq!(audio.chunks(480).flat_map(|c| cut.push(c)).count(), 1, "a near-silent first frame must not pin the floor under the room noise");
+    }
+
+    #[test]
+    fn the_phrase_being_spoken_is_shown_and_kept_on_stop() {
+        let tone = |secs: f32, amp: f32| (0..(secs * RATE as f32) as usize).map(|i| amp * (i as f32 * 0.07).sin()).collect::<Vec<f32>>();
+        let mut cut = Cut::default();
+        assert!(cut.push(&tone(1.0, 0.001)).is_empty() && cut.live().is_none());
+        assert!(cut.push(&tone(0.5, 0.2)).is_empty());
+        assert!(cut.live().is_some_and(|s| s.len() > RATE / 2), "the phrase so far");
+        assert!(cut.flush().is_some_and(|s| s.len() > RATE / 2));
+        assert!(cut.live().is_none() && cut.flush().is_none(), "nothing is left after a flush");
     }
 
     #[test]

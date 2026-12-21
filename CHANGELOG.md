@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Dictation writes words again. On many microphones the first moment of sound was near silence, so all later room noise counted as speech and a phrase never ended. Words now type out in the message box while you speak and settle when you pause, and stopping dictation keeps the words still being heard (#302).
+
 ## [0.5.11] - 2026-12-21
 
 - A pinned chat stays whole: its strand no longer fades or drops out under **Finished strands fade after** and **Most strands in the scene**, and a chat pinned open when Nova closed opens again next time, however old it is (#308).

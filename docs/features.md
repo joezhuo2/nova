@@ -263,11 +263,13 @@ rows stay, and so does the thinking orb.
   long ago it was sent, and to copy it. A tool call shows how long
   ago it ran.
 - The mic button in the message box, or `Alt+V`, dictates: a Whisper speech
-  model on this PC turns what you say into text at the caret each time you
-  pause. It is given the file names and identifiers from the chat's last
+  model on this PC turns what you say into text at the caret. Words type out,
+  underlined, while you speak, and settle into plain text each time you pause.
+  It is given the file names and identifiers from the chat's last
   messages, so it spells them the way the chat does. The first use downloads
   the model (148 MB, English) to `%APPDATA%\nova` and shows the progress. The
-  button, `Alt+V` or `Esc` stops it.
+  button, `Alt+V` or `Esc` stops it, and so does leaving the window; the words
+  still being heard are kept.
 - `Alt+Shift+V` starts voice chat with the open chat: Nova sends what you say
   when you pause, reads the reply aloud without its code blocks, then listens
   again. What the microphone hears while the agent works or Nova speaks is
