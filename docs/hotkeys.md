@@ -14,7 +14,7 @@ camera to its strand; a message opens at the words you searched for.
 | Action | Input |
 |---|---|
 | Orbit | Drag, or arrow keys |
-| Zoom | Scroll, or `+` and `-` |
+| Zoom the scene (Orbit) | Scroll, or `+` and `-` |
 | Open prompt bar | Click the nucleus, start typing or pasting (`Ctrl+V`), or `/` |
 | Open a strand | Click it, or `Alt+N` to select and Enter |
 | Cycle strands | `Alt+N` and `Alt+Shift+N` |
@@ -61,6 +61,8 @@ camera to its strand; a message opens at the words you searched for.
 | Next recent folder | `Alt+F` |
 | Hover tooltips on or off | `Alt+H` |
 | Switch between the Orbit and Console layouts | `Alt+Shift+O` |
+| Console in light or dark | `Alt+Shift+T` |
+| Console zoom in, zoom out, back to 100% | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` |
 | Session list | `Ctrl+B` |
 | Rename or delete the selected session in the list | `F2`, `Delete` twice |
 | Background tasks | `Ctrl+J` |

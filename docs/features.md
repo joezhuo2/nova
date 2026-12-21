@@ -62,6 +62,19 @@ rows stay, and so does the thinking orb.
   The switch is live: the session list and the open chats slide to their new
   places while the scene fades, and the choice is kept in `config.toml` as
   `layout`.
+- **Theme**: Settings > Visual > Layout > **Theme** is Dark (the default), Light
+  or Follow system, or press `Alt+Shift+T` to switch between dark and light.
+  Light is a warm off-white over the whole Console window: cards, menus,
+  dialogs, code, diffs, the terminal, diagrams and charts. Pictures, the
+  Preview page and strand colour swatches keep their own colours. The new look
+  opens as a circle from the row you clicked, or from the middle of the window
+  for the hotkey and a system change; with reduced motion it switches at once.
+  Orbit is always dark. Kept as `theme` ("dark", "light" or "system").
+- **Zoom**: `Ctrl+=` and `Ctrl+-` make everything in Console larger or smaller
+  in steps of 10%, from 50% to 200%, and `Ctrl+0` goes back to 100%; a short
+  notice says the new size. Settings > Visual > Layout > **Zoom** takes a typed
+  number. A window too small for the zoom you chose shows as much of it as fits
+  and grows back with the window. Orbit is not zoomed. Kept as `zoom`.
 - **Session list**: a card down the left edge, from the top of the window to
   the bottom; the bar sits beside it, or under it when the window is too
   narrow for both. Chats are grouped by project folder, with the folder names
