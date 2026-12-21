@@ -342,7 +342,7 @@ const GROUPS: [Group; 3] = [
         id: "library",
         icon: skills::PUZZLE,
         name: "Library",
-        tabs: &[("artifacts", LOG, "Artifacts"), ("skills", BOLT, "Skills"), ("plugins", skills::PUZZLE, "Plugins"), ("connectors", PLUG, "Connectors")],
+        tabs: &[("artifacts", LOG, "Artifacts"), ("skills", skills::PUZZLE, "Skills"), ("plugins", BOLT, "Plugins"), ("connectors", PLUG, "Connectors")],
     },
     Group {
         id: "configure",
