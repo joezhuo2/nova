@@ -2901,7 +2901,7 @@ impl State {
                 None => notice(&mut self.shell, false, "Open a chat to rename it".into()),
             },
             "memory" => self.shell.open_memory(&mut self.ui, a.map(|a| a.folder.clone()).or_else(|| self.shell.config.folder.clone()), a.is_some(), true),
-            "plugin" => self.shell.toggle_skills(&mut self.ui, a.map(|a| a.folder.clone()).or_else(|| self.shell.config.folder.clone())),
+            "plugin" => self.shell.toggle_skills(&mut self.ui, a.map(|a| a.folder.clone()).or_else(|| self.shell.config.folder.clone()), true),
             "agents" | "output-style" => {
                 let folder = a.map(|a| a.folder.clone()).or_else(|| self.shell.config.folder.clone());
                 self.shell.open_claude(&mut self.ui, folder, false);

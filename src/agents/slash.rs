@@ -12,7 +12,7 @@ pub const NATIVE: [(&str, &str); 27] = [
     ("hooks", "Show the hooks for each event"),
     ("memory", "Open the Memory card: CLAUDE.md files and auto memory"),
     ("agents", "Create and edit subagents in the Claude Code settings card"),
-    ("plugin", "Install plugins and switch them on or off in the Skills and plugins card"),
+    ("plugin", "Install plugins and switch them on or off in the Library card"),
     ("output-style", "Pick the output style in the Claude Code settings card"),
     ("config", "Open Settings"),
     ("add-dir", "Give this chat, or new agents, another folder"),

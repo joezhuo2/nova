@@ -50,7 +50,7 @@
   provider you pick, or to the next one in your list when the switch is on.
 - Usage history reads the session files of the other provider CLIs on this
   PC and sends nothing.
-- The Browse tab of Skills and plugins downloads the public skill list from
+- The Browse page of the Library card's Skills tab downloads the public skill list from
   skills.sh when you open it and sends the words you search for there. Install
   runs `npx skills add`, which downloads that skill from GitHub, with its
   telemetry switched off.
