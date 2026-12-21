@@ -206,7 +206,13 @@ impl Shell {
             let pr = self.config.projects[i].clone();
             let free = focused && p.adding.is_none() && p.menu.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
             let step = free.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.tab, s, TABS.len()));
-            if let Some(t) = pills(ui, &TABS, p.tab, p.tab_pos, area, "project-tab", &TIPS.map(String::from)).or(step) {
+            let names = TABS.iter().map(|t| ui.measure(t, size, Font::Text) + ui.px(10.0)).sum::<f32>();
+            let back_w = ui.measure("All projects", small, Font::Text) + ui.px(28.0);
+            let bar = match names + back_w > area.w {
+                true => Rect { y: area.y + tab_h, ..area },
+                false => Rect { w: area.w - back_w, ..area },
+            };
+            if let Some(t) = pills(ui, &TABS, p.tab, p.tab_pos, bar, "project-tab", &TIPS.map(String::from)).or(step) {
                 if p.tab == 1 && p.file.as_ref().is_some_and(|f| pr.pinned.contains(&f.path)) {
                     self.memory_show(ui, p, None);
                 }
@@ -218,7 +224,7 @@ impl Shell {
             if ui.clicked(back) {
                 did = Some(Do::Back);
             }
-            view = Rect { y: area.y + tab_h, h: (area.h - tab_h).max(0.0), ..area };
+            view = Rect { y: bar.y + tab_h, h: (area.y + area.h - bar.y - tab_h).max(0.0), ..area };
             match p.tab {
                 0 => {
                     let nova = |d: &Path| Some(d.join(crate::instructions::FILE)).filter(|f| self.config.unified_instructions && f.is_file());
