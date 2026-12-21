@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLACK_BRUSH, DIB_RGB_COLORS, GetDC, GetStockObject, ReleaseDC, SRCCOPY, StretchDIBits};
+use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLACK_BRUSH, CreateSolidBrush, DIB_RGB_COLORS, GetDC, GetStockObject, ReleaseDC, SRCCOPY, StretchDIBits};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOW, ShowWindow, WNDCLASSW,
@@ -44,6 +44,8 @@ const SHOWN: f32 = 80.0;
 const GHOSTS: usize = 38;
 const LANES: usize = 12;
 const SEGS: usize = 44;
+const PAPER: [u8; 3] = [240, 238, 230];
+const INK: [u8; 3] = [43, 42, 39];
 
 struct Dot {
     x: f32,
@@ -87,7 +89,7 @@ fn composing(t: f32) -> Vec<Dot> {
     dots
 }
 
-fn paint(dots: &[Dot], n: usize) -> Vec<u32> {
+fn paint(dots: &[Dot], n: usize, light: bool) -> Vec<u32> {
     let k = n as f32 / SIZE;
     let mut grey = vec![0f32; n * n];
     for d in dots {
@@ -101,7 +103,9 @@ fn paint(dots: &[Dot], n: usize) -> Vec<u32> {
             }
         }
     }
-    grey.iter().map(|g| (g.clamp(0.0, 1.0) * 255.0) as u32 * 0x010101).collect()
+    let (from, to) = if light { (PAPER, INK) } else { ([0; 3], [255; 3]) };
+    let mix = |g: f32| (0..3).fold(0, |c, i| c << 8 | (from[i] as f32 + (to[i] as f32 - from[i] as f32) * g) as u32);
+    grey.iter().map(|g| mix(g.clamp(0.0, 1.0))).collect()
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -114,13 +118,13 @@ pub struct Splash {
 }
 
 impl Splash {
-    pub fn show([x, y, w, h]: [i32; 4], scale: f32, still: bool) -> Splash {
+    pub fn show([x, y, w, h]: [i32; 4], scale: f32, still: bool, light: bool) -> Splash {
         let done = Arc::new(AtomicBool::new(false));
         let stop = done.clone();
         let thread = std::thread::spawn(move || unsafe {
             let class = crate::platform::wide("NovaSplash");
             let instance = GetModuleHandleW(null());
-            let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: instance, lpszClassName: class.as_ptr(), hbrBackground: GetStockObject(BLACK_BRUSH) as _, ..std::mem::zeroed() };
+            let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: instance, lpszClassName: class.as_ptr(), hbrBackground: if light { CreateSolidBrush(u32::from_le_bytes([PAPER[0], PAPER[1], PAPER[2], 0])) } else { GetStockObject(BLACK_BRUSH) as _ }, ..std::mem::zeroed() };
             RegisterClassW(&wc);
             let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, x, y, w, h, null_mut(), null_mut(), instance, null());
             crate::platform::round_corners(hwnd);
@@ -135,7 +139,7 @@ impl Splash {
                     DispatchMessageW(&msg);
                 }
                 let t = if still { 0.0 } else { start.elapsed().as_secs_f32() * SPEED };
-                let pixels = paint(&composing(t), n as usize);
+                let pixels = paint(&composing(t), n as usize, light);
                 let dc = GetDC(hwnd);
                 StretchDIBits(dc, (w - n) / 2, (h - n) / 2, n, n, 0, 0, n, n, pixels.as_ptr() as _, &info, DIB_RGB_COLORS, SRCCOPY);
                 ReleaseDC(hwnd, dc);
@@ -166,9 +170,12 @@ mod tests {
         assert_eq!(dots.len(), GHOSTS + LANES * SEGS);
         assert!(dots.iter().all(|d| d.x > 0.0 && d.x < SIZE && d.y > 0.0 && d.y < SIZE));
         assert!(dots.windows(2).all(|w| w[0].z <= w[1].z));
-        let pixels = paint(&dots, 160);
+        let pixels = paint(&dots, 160, false);
         assert_eq!(pixels.len(), 160 * 160);
         assert!(pixels.iter().any(|p| p & 0xff > 0xc0), "near dots are close to white");
         assert_eq!(pixels[0], 0, "the corner stays black");
+        let light = paint(&dots, 160, true);
+        assert_eq!(light[0], 0xF0EEE6, "and is paper in light");
+        assert!(light.iter().any(|p| p & 0xff < 0x50), "near dots are close to ink");
     }
 }

@@ -53,6 +53,8 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
 | ground | Flat warm grey over the whole window; the scene, bloom and glass are not drawn | `ui/mod.rs`, `scene/render.rs`, `ui/ui.wgsl` | `Ui::ground`, `GROUND`, `render(.., flat)`, `FLAT_TILE`, `FLAT_POPUP` |
+| light theme | Every colour of the window turned over to warm paper; a soft circle opens the new look from the click over a picture of the old one | `ui/tint.rs`, `ui/render.rs`, `ui/ui.wgsl`, `ui/bar.rs`, `scene/render.rs` | `Ui::lighten`, `Quad::lighten`, `Ui::raw` (keeps a quad's colour), `Ui::swatch`, `Ui::shadow`, `Ui::reveal`, `UiRenderer::snapshot`; `Shell::turn` (`lit`, `turning`, `wipe`), `Config::light` |
+| zoom | Everything in Console larger or smaller, capped so the layout still fits the window | `ui/bar.rs`, `main.rs` | `Shell::zoom_for`, `fn set_zoom`, `LEAST_ROOM`; `Config::set_zoom` |
 | J | Button that hides or shows the session list | `ui/bar.rs` | `fn chrome` (`chrome:sidebar`) |
 | C | Session list as a card down the left edge, from the caption strip to the bottom of the window: folder groups with names in the tool-name blue and the chats indented under them (drag a folder row to reorder, right-click it for New chat here, Open the folder, Copy its path, Fold, Move up and Move down), 5 chats each then "Show N more", subagents folded into "Show N subagents", a `+` at the right end of each folder row for a new chat in that folder. Every saved session is listed: one that is not in the scene is a row with its age that opens on a click, and those from temporary folders share a "Temporary folders" group at the end. The scan starts at launch in either layout and rows come in as each project folder is read, with a "Loading past sessions…" row until the first scan ends | `ui/sessions.rs`, `agents/import.rs` | `Sessions::build` (`docked`, `nested`, `Row::Group` with `add`, `Row::Old`, `Sessions::fresh`, `Sessions::import`; `folds` and `grow` shrink and grow the rows of a folding group, "Show N more" and "Show N subagents"), `fn grouped` (`rest`, `cap`, `order`), `fn reorder`, `Sessions::group_press`, `group_drag`, `group_menu`, `Config::folder_order`, `fn by_folder`, `fn rows` (`fold`), `DOCK_ROWS`; `import::every` (`Growing`), `fn kept` |
 | K | Open chats as tiles in a grid of up to 3 columns by 2 rows | `ui/bar.rs` | `fn dock` (cells into `berths`), `fn settle` (which chat sits where), `fn place`, `Berth`, `Panel::dock_t` |
@@ -219,6 +221,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 |---|---|---|---|
 | All tabs and rows | Switches, dropdowns, numbers, hotkey rebinding | `ui/bar.rs` | `fn settings`, `SETTINGS_TABS` |
 | Visual tab | Display, scene and bar (with Blinking stars and Star density), strands, strand colours | `ui/bar.rs`, `scene/scene.wgsl` | `fn setting_rows`; `Config::stars`, `vs_star` |
+| Theme and Zoom rows (Visual, under Layout) | Theme dropdown (Dark, Light, Follow system) and zoom number for Console | `ui/bar.rs`, `config.rs` | `THEME_ROW`, `NUMBERS[7]`, `fn setting_rows`; `THEMES` |
 | Subheadings in General, Visual, New agents and Hotkeys | Small group names above the first row of each group; hidden while searching | `ui/bar.rs` | `fn subheading`, `fn settings` |
 | Section list on the left | One row per section with its icon | `ui/bar.rs` | `fn rail`, `SETTINGS_TABS`, `SETTINGS_ICONS` |
 | Settings search, full width at the top | Matching rows from every section | `ui/bar.rs` | `fn search_bar`, `fn settings`, `fn setting_words` |
@@ -373,6 +376,7 @@ Nova has no separate help window. Help-like surfaces are cards in 4c: Doctor, Re
 | Draw lists and text items | `ui/mod.rs` | `struct Ui`, `struct Quad`, `Ui::fill`, `Ui::text`, `Ui::text_in`, `Ui::text_areas` |
 | Glass and card surfaces, and the bar's lens | `ui/mod.rs` | `Ui::panel`, `Ui::card`, `Ui::lens`, `Ui::popup` |
 | Theme colours | `ui/mod.rs` | consts `TEXT`, `DIM`, `AMBER`, `RED`, `GLASS`, `BORDER`, `SELECTED`, `HOVER`, `CARET`, `RING` |
+| Light theme colours | `ui/tint.rs`, `ui/ui.wgsl`, `ui/diagram.rs` | consts `PAPER`, `PAPER_TILE`, `PAPER_RAISED`, `SHADE`, `fn fill`, `fn text`; `PAPER_TILE`, `PAPER_POPUP`; `fn theme` |
 | Model and strand colours | `scene/live.rs` | `fn model_color`, `fn model_rgb`, `fn family_rgb` |
 | Status colours | `ui/inspect.rs` | `fn status_color` |
 | Fonts (Inter, Literata, Cascadia Mono, Nova Icons) | `ui/mod.rs`, `assets/fonts/` | `enum Font`, `fn fonts`, `fn icon_font` |

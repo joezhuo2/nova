@@ -1,5 +1,6 @@
 struct Globals {
     viewport: vec4<f32>,   // width, height, scale, flat (1 = Console: no glass)
+    theme: vec4<f32>,      // light (1 = Console on paper)
 };
 
 struct Quad {
@@ -50,6 +51,9 @@ const GLASS_HOT_CHROMA: f32 = 0.4;
 const FLAT_TILE: vec3<f32> = vec3<f32>(0.0194, 0.0194, 0.0176);
 const FLAT_POPUP: vec3<f32> = vec3<f32>(0.0296, 0.0296, 0.0273);
 const FLAT_EDGE: f32 = 0.035;
+const PAPER_TILE: vec3<f32> = vec3<f32>(0.9560, 0.9473, 0.9131);
+const PAPER_POPUP: vec3<f32> = vec3<f32>(1.0, 0.9911, 0.9734);
+const PAPER_EDGE: f32 = 0.16;
 
 fn aces(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -110,6 +114,17 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
     let inside = clamp(0.5 - d, 0.0, 1.0);
     let w = q.params.y;
     let hair = smoothstep(-w - 0.6, -w + 0.6, d) * inside;
+    let light = g.theme.x;
+    if (q.extra.x > 7.5) {
+        let seen = smoothstep(q.extra.y - q.extra.z, q.extra.y, distance(i.pos.xy, q.border.xy));
+        return vec4<f32>(textureSampleLevel(thumbs, samp, i.pos.xy / g.viewport.xy, 0.0).rgb * seen, seen);
+    }
+    if (q.extra.x > 6.5) {
+        let e = abs(i.local) - half + w + r;
+        let far = length(max(e, vec2<f32>(0.0))) + min(max(e.x, e.y), 0.0) - r;
+        let sa = pow(1.0 - smoothstep(-w, w, far), 1.5) * q.color.a * q.params.w;
+        return vec4<f32>(q.color.rgb * sa, sa);
+    }
     if (q.extra.x > 5.5) {
         let f = clamp(i.local / q.rect.zw + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
         var hsv = vec3<f32>(f.x, 1.0, 1.0);
@@ -175,7 +190,7 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
         let flat = g.viewport.w;
         var plain = vec4<f32>(0.0);
         if (card) {
-            plain = vec4<f32>(mix(FLAT_TILE, vec3<f32>(1.0), hair * FLAT_EDGE), 1.0) * inside * q.params.w;
+            plain = vec4<f32>(mix(mix(FLAT_TILE, PAPER_TILE, light), vec3<f32>(1.0 - light), hair * mix(FLAT_EDGE, PAPER_EDGE, light)), 1.0) * inside * q.params.w;
         }
         if (flat >= 1.0) {
             return plain;
@@ -220,7 +235,7 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
     if (q.params.z > 0.5) {
         rgb = mix(calm(i.pos.xy / g.viewport.xy), q.color.rgb, q.color.a);
         if (q.params.z > 1.5) {
-            rgb = mix(rgb, FLAT_POPUP, g.viewport.w);
+            rgb = mix(rgb, mix(FLAT_POPUP, PAPER_POPUP, light), g.viewport.w);
         }
         a = 1.0;
         if (q.border.a < 0.99 && q.params.z < 1.5) {
@@ -228,7 +243,7 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
             rim = 2.5 * mix(mix(1.0, 0.14, smoothstep(0.0, 0.45, u)), 0.6, smoothstep(0.6, 1.0, u));
         }
     }
-    let edge = clamp(d + w + 0.5, 0.0, 1.0) * min(q.border.a * rim, 1.0);
+    let edge = clamp(d + w + 0.5, 0.0, 1.0) * min(q.border.a * mix(rim, 1.0, light), 1.0);
     rgb = mix(rgb, q.border.rgb, edge);
     a = (a + (1.0 - a) * edge) * inside * q.params.w;
     return vec4<f32>(rgb * a, a);

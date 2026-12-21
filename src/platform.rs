@@ -35,6 +35,8 @@ pub enum TrayEvent {
     OpenOnSend,
     BlinkingStars,
     Console,
+    Theme,
+    Zoom,
     StarDensity,
     UsageNumbers,
     UsageLetters,

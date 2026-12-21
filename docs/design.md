@@ -13,6 +13,7 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 | External sessions | Read-only; once idle they can be resumed inside Nova |
 | Background | Near-black space, very small white stars as on the reference |
 | Second layout | Console: the same features on flat warm dark grey (`GROUND`, tiles `FLAT_TILE`, raised parts `RAISED`), session list docked left, chats as panes, one message box above the bar. No scene, glass, bloom or lens; slides, fades and the thinking orb stay. Orbit and Console switch live in `SLOW` with no overshoot |
+| Light Console | Warm paper: ground `#F0EEE6`, cards `#FAF9F5`, menus white, near-black warm ink. Colours are written once, for dark; `ui/tint.rs` maps each one to paper as it is drawn, by turning its lightness over and keeping its hue, then darkens it until text has 4.5:1 and marks 3:1 against the ground. Pictures and swatches are not mapped. Dark goes through no mapping at all. A switch opens the new look as a soft circle from the click in 0.45 s; Orbit has no light look, and the layout morph turns the colours over in its first third |
 | Camera | Full orbit: drag to orbit, scroll to zoom, both eased |
 | Cursor | Pushes nearby strands aside on a soft spring; star field lenses around it |
 | Strand colour | Model, warm to cool by tier; each model's colour can be changed in Settings. Usage history uses the same colours for its bars, ring and shares |

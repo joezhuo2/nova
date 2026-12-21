@@ -4,7 +4,7 @@ use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VkKeyScanW};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -267,6 +267,11 @@ pub fn hand_over(text: &str) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     false
+}
+
+pub fn frame_color(hwnd: HWND, light: bool) {
+    let color = if light { u32::from_le_bytes([201, 197, 184, 0]) } else { DWMWA_COLOR_DEFAULT };
+    unsafe { DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32, &color as *const _ as _, size_of_val(&color) as u32) };
 }
 
 pub fn round_corners(hwnd: HWND) {

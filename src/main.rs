@@ -64,7 +64,7 @@ use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
 #[cfg(windows)]
 use winit::window::Icon;
-use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
+use winit::window::{CursorIcon, ResizeDirection, Theme, Window, WindowId};
 
 const USAGE_EVERY: Duration = Duration::from_secs(60);
 const WOKEN: Duration = Duration::from_secs(10);
@@ -305,6 +305,7 @@ struct State {
     lens: Vec2,
     lens_on: f32,
     text_scale: f32,
+    framed: bool,
     dragging: bool,
     leave_ok: bool,
     press_at: Option<Vec2>,
@@ -1352,7 +1353,7 @@ impl State {
                     _ = self.notify(toast::note("Update found", &format!("Nova v{version} is ready. Install it from the More menu.")));
                 }
             }
-            TrayEvent::FrameRate | TrayEvent::StarDensity | TrayEvent::Quick => {}
+            TrayEvent::FrameRate | TrayEvent::StarDensity | TrayEvent::Theme | TrayEvent::Zoom | TrayEvent::Quick => {}
             TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note("Update failed", "The download did not finish. Try again from the More menu.")),
             TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BendSpace | TrayEvent::BendStrands | TrayEvent::OpenOnSend | TrayEvent::BlinkingStars | TrayEvent::Console | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::QuietHours | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
@@ -3043,7 +3044,7 @@ impl State {
     fn button(&mut self, pressed: bool) {
         let free = !self.over_ui();
         let now = Instant::now();
-        let strip = DRAG_STRIP * self.window.scale_factor() as f32;
+        let strip = if self.shell.console() { DRAG_STRIP * self.ui.scale } else { DRAG_STRIP * self.window.scale_factor() as f32 };
         let caption = free && !self.scripted && self.cursor.is_some_and(|p| p.y < strip && !self.over_nucleus(p) && self.strand_at(p).is_none() && self.shell.label_at(p).is_none());
         if pressed && !std::mem::take(&mut self.ring_press) {
             self.ui.ring = None;
@@ -3304,7 +3305,8 @@ impl State {
         self.update_hover(dt);
         let simulated = Instant::now();
         let (scale, size) = (self.window.scale_factor() as f32, self.renderer.size());
-        self.ui.begin(size, scale * self.text_scale, dt);
+        let zoom = self.shell.zoom_for(size / (scale * self.text_scale));
+        self.ui.begin(size, scale * self.text_scale * zoom, dt);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut tips = Vec::new();
         let store = &self.store;
@@ -3357,6 +3359,10 @@ impl State {
         };
         let action = self.shell.build(&mut self.ui, view);
         self.draw_ring();
+        if self.ui.lit() != self.framed {
+            self.framed = self.ui.lit();
+            platform::frame_color(platform::hwnd(&self.window), self.framed);
+        }
         self.shell.previews.place(&self.ui);
         self.act(action);
         if let Some(folder) = self.shell.want.take() {
@@ -3455,7 +3461,8 @@ impl ApplicationHandler<UserEvent> for App {
         let splash = {
             let scale = el.primary_monitor().map_or(1.0, |m| m.scale_factor() as f32);
             let still = config.reduced_motion.unwrap_or_else(platform::reduced_motion);
-            saved.or(centred).filter(|_| !self.args.hidden).map(|at| splash::Splash::show(at, scale, still))
+            let light = config.layout == "console" && config.light(el.system_theme() == Some(Theme::Light));
+            saved.or(centred).filter(|_| !self.args.hidden).map(|at| splash::Splash::show(at, scale, still, light))
         };
         if let Some([x, y, w, h]) = saved.or(centred) {
             attrs = attrs.with_position(PhysicalPosition::new(x, y)).with_inner_size(PhysicalSize::new(w as u32, h as u32));
@@ -3469,6 +3476,8 @@ impl ApplicationHandler<UserEvent> for App {
         let normal = saved;
         let mut shell = Shell::new(&mut ui, config);
         shell.rules = rules::load();
+        shell.system_light = window.theme() == Some(Theme::Light);
+        shell.lit = shell.config.light(shell.system_light);
         let proxy = self.proxy.clone();
         shell.previews.attach(&window, move || _ = proxy.send_event(UserEvent::Lines));
         if self.args.demo {
@@ -3540,6 +3549,7 @@ impl ApplicationHandler<UserEvent> for App {
             lens: Vec2::ZERO,
             lens_on: 0.0,
             text_scale: 1.0,
+            framed: false,
             dragging: false,
             leave_ok: false,
             press_at: None,
@@ -3668,6 +3678,10 @@ impl ApplicationHandler<UserEvent> for App {
                 s.track_window();
             }
             WindowEvent::Moved(_) => s.track_window(),
+            WindowEvent::ThemeChanged(theme) => {
+                s.shell.system_light = theme == Theme::Light;
+                s.window.request_redraw();
+            }
             WindowEvent::Focused(focused) => {
                 s.focused = focused;
                 if !focused {
