@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.10] - 2026-12-20
+
+- Dictation works with a quiet microphone. Speech no longer had to be loud enough to pass a fixed level, so on many laptop mics nothing was ever written (#302).
+- The keyboard focus mark is a thin blue ring just outside the control, with corners that follow the control's shape, instead of an orange line on its edge. The ring around the message box stays inside the card (#269).
+- Token counts past a thousand billion read as `T`, and durations past an hour read in hours and days, such as `1h02m` and `1d03h` (#301).
+- Console's session list loads past sessions when Nova starts, in either layout, so switching to Console shows them at once. While the first read runs, rows come in as each project is read under a "Loading past sessions…" row. The number beside **Sessions** counts every session in the list and matches its font (#305).
+- Folders in the session list can be dragged to reorder them, and the order is kept. Right-click a folder for New chat here, Open the folder, Copy its path, Fold, Move up and Move down. Folder names use the same blue as tool names, the delete confirmation ends in "…" when it does not fit, and the `+` on a folder opens the new chat without the list blinking (#306).
+- A message sent with `Enter` while the agent works is held until its turn ends. It shows above the message box with **Edit**, which puts it back in the box to change, and **Send now**. `Ctrl+Enter` sends it at once; such a message has no Rewind or Edit and resend until the agent reads it (#307).
+
 ## [0.5.9] - 2026-12-20
 
 - Usage history uses one colour per model everywhere. The ring and the share bars are split into bands in the strand colours of the models behind them, like the bars of the chart (#295).
