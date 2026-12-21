@@ -39,13 +39,8 @@ impl Shell {
 
     pub fn open_memory(&mut self, ui: &mut Ui, folder: Option<PathBuf>, chat: bool, select: bool) {
         let roots = self.memory_roots(folder.as_deref());
-        let fresh = !self.panels.iter().any(|p| p.memory);
         self.focus_on(ui, "", Panel { memory: true, ..Panel::default() });
         let Some(p) = self.panels.last_mut() else { return };
-        // wide enough for the list beside the editor; a resize by the user is kept on reopen
-        if fresh {
-            p.grow.x = ui.px(240.0);
-        }
         (p.folder, p.tab) = (folder, chat as usize);
         let nova = |d: &Path| Some(d.join(instructions::FILE)).filter(|f| roots.as_ref().is_some_and(|r| r.nova.is_some()) && f.is_file());
         p.sub = roots.as_ref().and_then(|r| r.project.as_ref()).filter(|_| select).map(|d| nova(d).unwrap_or_else(|| d.join("CLAUDE.md")).display().to_string());
@@ -225,7 +220,7 @@ impl Shell {
             }
         }
         let (size, small) = (ui.px(13.0), ui.px(12.0));
-        let narrow = area.w < ui.px(560.0);
+        let narrow = area.w < ui.px(540.0);
         let list_w = match (narrow, p.file.is_some()) {
             (true, true) => 0.0,
             (true, false) => area.w,

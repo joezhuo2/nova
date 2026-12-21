@@ -244,7 +244,7 @@ impl Shell {
             let head = s.lines().next().unwrap_or_default().trim_start_matches("## ");
             let version = head.split_whitespace().next().unwrap_or_default().trim_start_matches('v');
             let tag = ["running", "installed"].into_iter().find(|t| head.ends_with(&format!(" · {t}"))).unwrap_or("");
-            RailRow { icon: "", name: format!("v{version}"), tag, key: format!("notes-nav:{i}"), tip: head.to_string() }
+            RailRow { icon: "", name: format!("v{version}"), tag: tag.into(), key: format!("notes-nav:{i}"), tip: head.to_string() }
         }).collect();
         let row = rail_step(ui);
         let y0 = ui.scroll_top(&mut p.tree_scroll, versions, row * stops.len() as f32);

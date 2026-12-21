@@ -87,12 +87,7 @@ impl Shell {
         if let Some(p) = self.panels.last_mut().filter(|p| p.projects && self.open) {
             return (p.closing, self.open) = (true, false);
         }
-        let fresh = !self.panels.iter().any(|p| p.projects);
         self.focus_on(ui, "", Panel { projects: true, ..Panel::default() });
-        // wide enough for the five tabs beside All projects; a resize by the user is kept on reopen
-        if let Some(p) = self.panels.last_mut().filter(|_| fresh) {
-            p.grow.x = ui.px(160.0);
-        }
     }
 
     pub(super) fn new_coordinator(&mut self, v: &View) -> Option<Action> {
@@ -105,7 +100,7 @@ impl Shell {
         };
         let project = folder.and_then(|f| self.config.projects.iter().find(|p| p.folder == f || p.folders.contains(&f)));
         if project.is_none() {
-            (self.notice_ok, self.notice) = (false, Some("A coordinator works in a project: pick a project's folder on the bar, or add one in More > Projects".into()));
+            (self.notice_ok, self.notice) = (false, Some("A coordinator works in a project: pick a project's folder on the bar, or add one in More > Manage > Projects".into()));
         }
         project.map(|p| Action::Coordinate(p.folder.clone()))
     }
@@ -243,7 +238,7 @@ impl Shell {
                 1 => {
                     viewing = p.file.as_ref().is_some_and(|f| pr.pinned.contains(&f.path));
                     if viewing {
-                        let list_w = if view.w < ui.px(560.0) { 0.0 } else { (view.w * 0.36).clamp(ui.px(220.0), ui.px(300.0)) };
+                        let list_w = if view.w < ui.px(540.0) { 0.0 } else { (view.w * 0.36).clamp(ui.px(220.0), ui.px(300.0)) };
                         let gap = if list_w > 0.0 { ui.px(6.0) } else { 0.0 };
                         if self.project_file(ui, p, Rect { x: view.x + list_w + gap, w: view.w - list_w - gap, ..view }, focused) == Some(true) {
                             did = Some(Do::Shut);

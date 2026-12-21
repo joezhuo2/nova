@@ -40,8 +40,8 @@ fn kill_button(ui: &mut Ui, right: f32, r: Rect, view: Rect, red: bool) -> Rect 
 }
 
 impl Shell {
-    pub fn toggle_skills(&mut self, ui: &mut Ui, folder: Option<PathBuf>) {
-        if let Some(p) = self.panels.last_mut().filter(|p| p.skills && self.open) {
+    pub fn toggle_skills(&mut self, ui: &mut Ui, folder: Option<PathBuf>, plugins: bool) {
+        if let Some(p) = self.panels.last_mut().filter(|p| (if plugins { p.plugins } else { p.skills }) && self.open) {
             (p.closing, self.open) = (true, false);
             return;
         }
@@ -51,7 +51,7 @@ impl Shell {
             Some(_) => folder.as_deref().and_then(crate::agents::demo::project_home).or(folder),
             None => folder,
         };
-        self.focus_on(ui, "", Panel { skills: true, ..Panel::default() });
+        self.focus_on(ui, "", Panel { skills: !plugins, plugins, ..Panel::default() });
         if let Some(p) = self.panels.last_mut() {
             p.folder = folder.clone();
         }
@@ -123,16 +123,17 @@ impl Shell {
 
     pub(super) fn skills_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
         let tab_h = ui.px(32.0);
-        let tips = SECTION_TIPS.map(String::from);
+        let own = if p.plugins { 2..SECTIONS.len() } else { 0..2 };
+        let (names, tips) = (&SECTIONS[own.clone()], &SECTION_TIPS.map(String::from)[own.clone()]);
         let free = focused && p.adding.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
-        let step = free.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.section, s, SECTIONS.len()));
+        let step = free.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.section, s, names.len()));
         let pos = p.section_glide.toward(p.section as f32, ui.motion_dt());
-        if let Some(i) = pills(ui, &SECTIONS, p.section, pos, area, "skills-section", &tips).or(step) {
+        if let Some(i) = pills(ui, names, p.section, pos, area, "skills-section", tips).or(step) {
             (p.section, p.tab, p.row, p.adding, p.scroll, p.sub, p.doc, p.extras, p.menu) = (i, 0, None, None, Scroll::default(), None, None, None, None);
             self.show_skill_file(ui, p, None);
         }
         let body = Rect { y: area.y + tab_h, h: (area.h - tab_h).max(0.0), ..area };
-        match p.section {
+        match own.start + p.section {
             0 => self.skills_list(ui, p, body, focused),
             1 => self.browse_list(ui, p, body, focused),
             3 => self.markets_list(ui, p, body, focused),
