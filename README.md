@@ -22,7 +22,7 @@
 > Nova is a native app for managing AI coding agents from Claude, Codex, Gemini, and other providers in one window, with both a visual Orbit scene and a classic Console layout. Orchestrate multi-agent projects with a coordinator and live shared memory, cut token spend with Eco and Feather modes, and handle diffs, live previews, and PRs without touching a terminal.
 
 <p align="center">
-  <img src="assets/demo.webp" alt="Nova demo at 60 frames a second: orbiting the strands, allowing a permission request, a chat's tool calls, files and diff, then the command palette opening Usage history" width="720">
+  <img src="assets/demo.webp" alt="Nova demo at 60 frames a second: hovering a strand, opening a chat's card with its tool calls, the card's menu, allowing a permission request, then zooming back out to the strands" width="720">
 </p>
 
 <p align="center">
