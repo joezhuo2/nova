@@ -1201,12 +1201,12 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
             let name = ui.fit(&s.tool, size, Font::Text, tools);
             ui.text(&name, Vec2::new(x, top), size, YOU, Font::Text, Some(mine));
             let wide = ui.measure(&counts, size, Font::Text) + ui.px(8.0);
-            let shown = ui.fit(&path, size, Font::Text, (room - wide).max(0.0));
+            let file = Path::new(&c.path).file_name().map_or(path.clone(), |f| f.to_string_lossy().into_owned());
+            let shown = ui.fit(&file, size, Font::Text, (room - wide).max(0.0));
             let w = ui.text(&shown, Vec2::new(text_x, top), size, if hot { TEXT } else { DIM }, Font::Text, Some(mine));
             ui.text(&counts, Vec2::new(text_x + w + ui.px(8.0), top), size, DIM, Font::Text, Some(mine));
             let when = if s.at > 0 { format!("{} ago, ", ago(now.saturating_sub(s.at))) } else { String::new() };
-            let cut = if shown == path { String::new() } else { format!("{path}\n") };
-            ui.hint(mine, &format!("{cut}{when}click to open it at line {}", c.line));
+            ui.hint(mine, &format!("{path}\n{when}click to open it at line {}", c.line));
             ui.describe(format!("step:{i}"), accesskit::Role::Button, format!("{} {path} {counts}", s.tool), mine);
             if ui.clicked(mine) {
                 ui.goto = Some((c.path.clone(), c.line));
@@ -1248,6 +1248,11 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
     }
     ui.fill(Rect::new(at.x + ui.px(4.0), at.y, ui.px(1.0), total - ui.px(4.0)).intersect(&view), 0.0, RULE);
     total
+}
+
+/// A message's text as shown: a prompt without the pinned-file mentions Nova put before it.
+pub fn shown_text<'a>(m: &'a crate::agents::Message, pins: &str) -> &'a str {
+    if m.user && !pins.is_empty() { m.text.strip_prefix(pins).unwrap_or(&m.text) } else { &m.text }
 }
 
 struct Stretch {
@@ -1302,16 +1307,17 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         text.hash(&mut h);
         h.finish()
     };
-    if let Some((i, m)) = mark.filter(|m| m.2).and_then(|m| Some((m.0, a.messages.get(m.0)?))).filter(|m| m.1.thinking) {
+    if let Some((i, m)) = mark.filter(|m| m.2).and_then(|m| Some((m.0, a.messages.get(m.0)?))).filter(|m| m.1.thinking || m.1.note) {
         open.insert(key(&m.text));
-        open.remove(&stretch_id(a, (0..i).rev().find(|&k| !a.messages[k].thinking).map_or(0, |k| k + 1)));
+        open.remove(&stretch_id(a, (0..i).rev().find(|&k| !a.messages[k].thinking && !a.messages[k].note).map_or(0, |k| k + 1)));
     }
     let thought = |m: &crate::agents::Message| -> Cow<str> {
         if open.contains(&key(&m.text)) { format!("Thinking\n{}", m.text).into() } else { "Thinking…".into() }
     };
-    let sent: Vec<_> = a.messages.iter().map(|m| if tab == 0 && m.user { ui.attached(&m.text) } else { None }).collect();
+    let pins = ui.pins.clone();
+    let sent: Vec<_> = a.messages.iter().map(|m| if tab == 0 && m.user { ui.attached(shown_text(m, &pins)) } else { None }).collect();
     let rows: Vec<(Cow<str>, [u8; 4])> = match tab {
-        0 => a.messages.iter().zip(&sent).map(|(m, s)| if let Some(s) = s { (Cow::from(s.0.as_str()), YOU) } else if m.thinking { (thought(m), DIM) } else { (Cow::from(m.text.as_str()), if m.user { YOU } else if m.marker { DIM } else { TEXT }) }).collect(),
+        0 => a.messages.iter().zip(&sent).map(|(m, s)| if let Some(s) = s { (Cow::from(s.0.as_str()), YOU) } else if m.thinking { (thought(m), DIM) } else { (Cow::from(shown_text(m, &pins)), if m.user { YOU } else if m.marker { DIM } else { TEXT }) }).collect(),
         1 => a.steps.iter().map(|s| (step_text(s), DIM)).collect(),
         _ => t.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
@@ -1376,7 +1382,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let mut stretches: Vec<Stretch> = Vec::new();
     let (mut end, mut start) = (0.0, 0);
     while tab == 0 && start <= rows.len() {
-        let next = (start..rows.len()).find(|&i| !a.messages[i].thinking).unwrap_or(rows.len());
+        let next = (start..rows.len()).find(|&i| !a.messages[i].thinking && !a.messages[i].note).unwrap_or(rows.len());
         if start > 0 {
             tops[start - 1] = end;
             end += own[start - 1];
@@ -1387,7 +1393,8 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         let inside = |i: usize| i + 1 >= start && i < next;
         let files = steps().filter(|s| s.1.change.is_some()).count();
         let pictures: usize = seen.iter().enumerate().filter(|s| inside(s.0)).map(|s| s.1.len()).sum();
-        let counts = [(next - start, "thought"), (steps().count() - files, "tool call"), (files, "file change"), (pictures, "picture"), (attach.iter().filter(|&&i| inside(i)).count(), "document")];
+        let notes = (start..next).filter(|&i| a.messages[i].note).count();
+        let counts = [(next - start - notes, "thought"), (notes, "hook note"), (steps().count() - files, "tool call"), (files, "file change"), (pictures, "picture"), (attach.iter().filter(|&&i| inside(i)).count(), "document")];
         let folds = counts.iter().map(|c| c.0).sum::<usize>() > 1;
         let (id, top) = (stretch_id(a, start), end);
         let body = top + if folds { (size * LINE).round() + gap } else { 0.0 };
@@ -1453,7 +1460,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     }
     for (i, (text, color)) in rows.iter().enumerate() {
         let (wrap, h, y) = (wrap_at(i), own[i], y + tops[i]);
-        let view = if a.messages.get(i).is_some_and(|m| tab == 0 && m.thinking) { clip(i) } else { whole };
+        let view = if a.messages.get(i).is_some_and(|m| tab == 0 && (m.thinking || m.note)) { clip(i) } else { whole };
         if y + h > view.y && y < view.y + view.h {
             let said = match counts.get(i) {
                 Some((added, removed)) => format!("{added} {removed} {text}{}", files.get(i).and_then(|f| t.whose(a, f)).map_or(String::new(), |by| format!(", {by}"))),
@@ -2062,7 +2069,7 @@ mod tests {
     fn what_happened_between_two_messages_folds_away_while_the_messages_and_a_compaction_stay() {
         let said = |user, thinking, marker, text: &str| AgentEvent::Text(Message { user, thinking, marker, text: text.into(), ..Default::default() });
         let step = |n: usize| AgentEvent::Step(Step { tool: "Bash".into(), arg: format!("run {n}"), id: format!("t{n}"), ..Default::default() });
-        let mut events = vec![said(true, false, false, "go"), said(false, true, false, "hmm"), step(0), step(1), said(false, true, false, "so"), step(2), said(false, false, true, "Compacted"), step(3), said(false, false, false, "done")];
+        let mut events = vec![said(true, false, false, "go"), said(false, true, false, "hmm"), step(0), AgentEvent::Text(Message { text: "**Hook changed** `Bash` before it ran".into(), note: true, ..Default::default() }), step(1), said(false, true, false, "so"), step(2), said(false, false, true, "Compacted"), step(3), said(false, false, false, "done")];
         events.extend((0..30).map(|n| said(false, false, false, &format!("line {n}"))));
         let store = agent(events);
         let a = store.get("a").unwrap();
@@ -2081,15 +2088,15 @@ mod tests {
         let has = |keys: &[(f32, String, String)], k: &str| keys.iter().any(|n| n.1 == k);
         let (all, _, tall) = draw(None, &mut open, None);
         let head = all.iter().find(|n| n.1.starts_with("stretch:")).cloned().unwrap();
-        assert_eq!((head.1.as_str(), head.2.as_str()), ("stretch:1", "Hide 2 thoughts, 3 tool calls"));
+        assert_eq!((head.1.as_str(), head.2.as_str()), ("stretch:1", "Hide 2 thoughts, 1 hook note, 3 tool calls"));
         assert!(has(&all, "row:1") && has(&all, "step:0") && has(&all, "step:2") && has(&all, "step:3"));
         assert_eq!(all.iter().filter(|n| n.1.starts_with("stretch:")).count(), 1, "a single call needs no line of its own");
 
         let (shut, _, short) = draw(Some(Vec2::new(20.0, head.0 + 8.0)), &mut open, None);
-        assert!(short < tall && !has(&shut, "row:1") && !has(&shut, "step:0") && !has(&shut, "step:2"));
-        assert!(has(&shut, "row:0") && has(&shut, "row:3") && has(&shut, "step:3"), "the messages and the compaction stay");
+        assert!(short < tall && !has(&shut, "row:1") && !has(&shut, "row:2") && !has(&shut, "step:0") && !has(&shut, "step:2"), "a hook's note folds with the calls around it");
+        assert!(has(&shut, "row:0") && has(&shut, "row:4") && has(&shut, "step:3"), "the messages and the compaction stay");
         let now = shut.iter().find(|n| n.1 == "stretch:1").unwrap();
-        assert_eq!((now.0, now.2.as_str()), (head.0, "Show 2 thoughts, 3 tool calls"), "the line stays under the pointer");
+        assert_eq!((now.0, now.2.as_str()), (head.0, "Show 2 thoughts, 1 hook note, 3 tool calls"), "the line stays under the pointer");
 
         let (found, ..) = draw(None, &mut open, Some((1, 0, true)));
         assert!(has(&found, "row:1"), "a search match inside opens it again");

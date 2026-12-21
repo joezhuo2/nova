@@ -120,6 +120,7 @@ pub struct Message {
     pub live: bool,
     pub marker: bool,
     pub unread: bool,
+    pub note: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -716,11 +717,17 @@ pub struct Store {
     pub signed_out: bool,
     pub limits: BTreeMap<String, limits::Limits>,
     pub tasks: std::collections::HashMap<String, (PathBuf, bool)>,
+    /// Chats pinned open: they keep their strand whole, past the fade time and the strand limit.
+    pub pinned: Vec<String>,
 }
 
 impl Store {
     pub fn get(&self, id: &str) -> Option<&Agent> {
         self.agents.iter().find(|a| a.id == id)
+    }
+
+    pub fn fade(&self, a: &Agent, now: SystemTime) -> f32 {
+        if self.pinned.contains(&a.id) { 1.0 } else { a.fade(now) }
     }
 
     pub fn touched<'a>(&'a self, a: &'a Agent, threads: &'a [crate::config::Thread]) -> Touched<'a> {
@@ -753,7 +760,8 @@ impl Store {
     }
 
     pub fn expire(&mut self, now: SystemTime) {
-        self.agents.retain(|a| a.ended.is_none() || a.fade(now) > 0.0);
+        let pinned = &self.pinned;
+        self.agents.retain(|a| a.ended.is_none() || a.fade(now) > 0.0 || pinned.contains(&a.id));
         let roots: std::collections::HashSet<&str> = self.agents.iter().filter(|a| a.parent.is_none()).map(|a| a.id.as_str()).collect();
         let keep: Vec<bool> = self.agents.iter().map(|a| a.parent.as_deref().is_none_or(|p| roots.contains(p))).collect();
         let mut keep = keep.into_iter();
@@ -1196,6 +1204,11 @@ mod tests {
         store.expire(now + fade_time() / 2);
         assert_eq!(store.agents.len(), 4);
         store.touch("a");
+        store.pinned = vec!["a".into()];
+        assert_eq!(store.fade(store.get("a").unwrap(), now + fade_time() * 2), 1.0, "a pinned chat does not fade");
+        store.expire(now + fade_time() * 2);
+        assert_eq!(store.agents.len(), 4, "nor does it end");
+        store.pinned.clear();
         store.expire(now + fade_time() * 2);
         let left: Vec<_> = store.agents.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(left, ["b", "c"], "the ended root goes with its subagent, waiting chats stay open");

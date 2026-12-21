@@ -242,9 +242,13 @@ rows stay, and so does the thinking orb.
   the changed files and how much each changed. Click one to open it at its
   latest change.
 - What happened between two messages (thinking, tool calls, file changes,
-  pictures and documents) has one line above it that counts it, with a caret.
-  Click the line to hide or show all of it. Everything starts open, and a
-  compaction line always stays visible.
+  hook notes, pictures and documents) has one line above it that counts it,
+  with a caret. Click the line to hide or show all of it. A hook's note, such
+  as "Hook changed `Bash`", folds with the calls around it instead of ending
+  the line's reach. Everything starts open, and a compaction line always stays
+  visible.
+- A file change row names the file, not its path; rest the cursor on it for
+  the path.
 - While a chat works, the last line of Messages has the thinking orb and says
   what is happening and for how long: starting Claude, sending your prompt,
   running your hooks, waiting for the model, thinking (with its token count),
@@ -425,7 +429,9 @@ rows stay, and so does the thinking orb.
   its stats.
 - Agent messages are drawn from their Markdown: headings, bold, italic, lists,
   tables and inline code. A code block gets its own card with a copy button
-  and coloured syntax. Click a link to open it in the browser.
+  and coloured syntax. Click a link to open it in the browser. Drag across a
+  table's cells to select them, and `Ctrl+C` copies them as tab-separated
+  rows.
 - Replies also show Markdown images inline (click one to enlarge it), Mermaid
   flowcharts and sequence diagrams as pictures with a button for the source,
   and LaTeX maths typeset inline and as display equations, with no browser
@@ -450,7 +456,8 @@ rows stay, and so does the thinking orb.
   others. Drag a chat by its title, and drag its edges to resize it; dragging
   the top or bottom edge of a collapsed chat opens its history. Click a chat
   to type in it, and press `Esc` to close it. Pinned chats open again the next
-  time Nova starts. An unsent draft comes back when
+  time Nova starts, however old they are, and a pinned chat's strand is kept
+  whole past **Finished strands fade after** and **Most strands in the scene**. An unsent draft comes back when
   the chat reopens, also after Nova restarts. Text typed for a new session is
   kept the same way when its box closes.
 - Rest the cursor on the status icon, the pin or the chevron of a chat for a
@@ -900,7 +907,7 @@ forgets the project (with Undo) and never touches its folder.
 | Tab | What it holds |
 |---|---|
 | Instructions | The folder's `CLAUDE.md`, read at the start of every chat there |
-| Pinned files | Files sent as `@path` mentions with the first message of every new chat in the folder. Click one to preview, edit and save it there |
+| Pinned files | Files sent as `@path` mentions with the first message of every new chat in the folder; the chat shows that message without them. Click one to preview, edit and save it there |
 | Memory | Every memory file Claude loads there, to edit, create and delete |
 | Settings | Default model, effort and permission mode, and the project's other folders |
 | Threads | The coordinator, the threads it started, and other chats in the folder |

@@ -36,8 +36,8 @@ fn shown<'a>(store: &'a Store, max: usize, now: SystemTime, hidden: &[String]) -
         match a.parent.as_deref() {
             Some(p) => children.entry(p).or_default().push(&a.id),
             None if hidden.contains(&a.id) && !urgent(a) => {}
-            None if a.fade(now) <= 0.0 && !led.contains(a.id.as_str()) && !urgent(a) => {}
-            None => roots.push((urgent(a), a.fade(now), i, a.id.as_str())),
+            None if store.fade(a, now) <= 0.0 && !led.contains(a.id.as_str()) && !urgent(a) => {}
+            None => roots.push((urgent(a) || store.pinned.contains(&a.id), store.fade(a, now), i, a.id.as_str())),
         }
     }
     roots.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)).then(b.2.cmp(&a.2)));
@@ -132,7 +132,7 @@ impl Scene {
             s.color = model_color(&a.model);
             s.context = a.context_pct() / 100.0;
             s.working = a.status == Status::Working;
-            s.fade = a.fade(now).max(FADE_FLOOR);
+            s.fade = store.fade(a, now).max(FADE_FLOOR);
             s.alert = match a.status {
                 Status::NeedsPermission => Some(token(crate::ui::AMBER)),
                 Status::Error => Some(token(crate::ui::RED)),
@@ -191,6 +191,9 @@ mod tests {
         };
         assert_eq!(sorted(&store, 2), ["c", "child"], "subagents count towards the limit");
         assert_eq!(sorted(&store, 3), ["b", "c", "child"]);
+        store.pinned = vec!["a".into()];
+        assert_eq!(sorted(&store, 1), ["a"], "a pinned chat keeps its strand past the limit");
+        store.pinned.clear();
         store.apply("a", AgentEvent::Status(Status::Error));
         assert_eq!(sorted(&store, 1), ["a"], "an agent in error is never hidden");
         store.apply("b", AgentEvent::Permission(Some(crate::agents::Permission { request_id: "r".into(), tool: "Bash".into(), description: String::new(), input: serde_json::Value::Null, tool_use: String::new(), suggestions: Default::default() })));

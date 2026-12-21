@@ -914,12 +914,19 @@ impl Config {
 
     /// `prompt` after an `@` mention of each file pinned in the project whose folder is `folder`; a slash command goes as it is.
     pub fn with_pins(&self, folder: &Path, prompt: &str) -> String {
-        let Some(p) = self.projects.iter().find(|p| p.folder == folder).filter(|_| !prompt.is_empty() && !prompt.starts_with('/')) else { return prompt.into() };
+        if prompt.is_empty() || prompt.starts_with('/') {
+            return prompt.into();
+        }
+        format!("{}{prompt}", self.pins_said(folder))
+    }
+
+    /// The `@` mentions `with_pins` puts before a prompt in `folder`, so a sent message can be shown without them.
+    pub fn pins_said(&self, folder: &Path) -> String {
         let at = |f: &PathBuf| {
             let name = f.strip_prefix(folder).unwrap_or(f).to_string_lossy().replace('\\', "/");
             if name.contains(char::is_whitespace) { format!("@\"{name}\" ") } else { format!("@{name} ") }
         };
-        format!("{}{prompt}", p.pinned.iter().map(at).collect::<String>())
+        self.projects.iter().find(|p| p.folder == folder).map_or(String::new(), |p| p.pinned.iter().map(at).collect())
     }
 }
 

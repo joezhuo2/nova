@@ -374,7 +374,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
         }
         ("system", "hook_response") if line["hook_event"] == "PreToolUse" && line["output"].as_str().is_some_and(|o| o.contains("\"updatedInput\"")) => {
             let tool = line["hook_name"].as_str().and_then(|n| n.split_once(':')).map_or("a tool", |n| n.1);
-            emit(own, AgentEvent::Text(Message { user: false, text: format!("**Hook changed** `{tool}` before it ran"), thinking: false, id: None, ..Default::default() }));
+            emit(own, AgentEvent::Text(Message { user: false, text: format!("**Hook changed** `{tool}` before it ran"), note: true, ..Default::default() }));
         }
         ("system", "background_tasks_changed") => {
             let tasks = line["tasks"].as_array().into_iter().flatten().map(|t| super::Task {
@@ -620,7 +620,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                     emit(own, AgentEvent::Linked { call: to.into(), url, title: text(&result["title"]) });
                 }
                 if let Some(note) = b["content"].as_str().filter(|_| b["is_error"] == true).and_then(blocked) {
-                    emit(own, AgentEvent::Text(Message { user: false, text: note, thinking: false, id: None, ..Default::default() }));
+                    emit(own, AgentEvent::Text(Message { text: note, note: true, ..Default::default() }));
                 }
                 if b["is_error"] == true {
                     let said = b["content"].as_str().or(b["content"][0]["text"].as_str()).unwrap_or_default();

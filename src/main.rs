@@ -814,6 +814,10 @@ impl State {
             watcher.limit = self.shell.config.max_strands as usize;
             watcher.poll(&mut self.store);
         }
+        self.store.pinned = self.shell.pinned_chats();
+        for id in &self.store.pinned.clone() {
+            self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, id));
+        }
         if self.watch {
             let limits = self.store.limits.clone();
             self.kiro.poll(&mut self.store, self.shell.config.providers.iter().any(|p| p == "kiro"));

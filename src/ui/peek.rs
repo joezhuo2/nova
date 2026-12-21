@@ -53,7 +53,9 @@ impl Shell {
         ui.text_in(&shown, inner, big, TEXT, Font::Title, Some(inner));
         ui.text_in(status, Rect { x: inner.x + inner.w - sw, ..inner }, ui.px(12.0), DIM, Font::Text, Some(inner));
         let view = Rect::new(inner.x, r.y + head, inner.w, body);
+        ui.pins = self.config.pins_said(&a.folder);
         inspect::history(ui, a, &Touched::of(a), 0, self.config.tools_in_messages, v.now, &mut k.scroll, &mut k.open, &mut None, view, 0.0, None);
+        ui.pins.clear();
         ui.access.truncate(first);
         (ui.alpha, ui.input.cursor) = (alpha, cursor);
         ui.describe("peek", Role::Label, format!("Peek at {title}, {status}"), r);

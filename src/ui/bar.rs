@@ -1449,9 +1449,11 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
     }
     ui.find = query.clone();
     let mut found = Vec::new();
+    let pins = ui.pins.clone();
     for (i, m) in a.messages.iter().enumerate().rev().filter(|m| !query.is_empty() && !m.1.marker) {
-        let sent = if m.user { ui.attached(&m.text) } else { None };
-        let n = ui.occurrences(sent.as_ref().map_or(&m.text, |s| &s.0), !m.user && !m.thinking);
+        let text = inspect::shown_text(m, &pins);
+        let sent = if m.user { ui.attached(text) } else { None };
+        let n = ui.occurrences(sent.as_ref().map_or(text, |s| &s.0), !m.user && !m.thinking);
         found.extend((0..n).rev().map(|k| (false, i, k)));
     }
     earlier(p, a, &query);
@@ -1898,6 +1900,10 @@ impl Shell {
 
     pub fn lists_sessions(&self) -> bool {
         self.sessions.open
+    }
+
+    pub fn pinned_chats(&self) -> Vec<String> {
+        self.sessions.pinned_chats()
     }
 
     pub fn hidden_sessions(&self) -> Vec<String> {
@@ -7064,6 +7070,7 @@ impl Shell {
                         (Some(_), None) => crate::agents::demo::folder(&a.folder),
                         (None, None) => Some(a.folder.clone()),
                     };
+                    ui.pins = self.config.pins_said(&a.folder);
                     if p.tab == 0 && p.finding {
                         let bar = Rect { x: view.x + slide * ui.px(28.0), h: ui.px(28.0), ..view };
                         let older;
@@ -7076,6 +7083,7 @@ impl Shell {
                     let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
                     ui.find.clear();
                     ui.folder = None;
+                    ui.pins.clear();
                     p.goto = ui.goto.take();
                     if let Some((path, line, _)) = ui.link.as_deref().filter(|_| cfg!(windows)).and_then(|l| l.strip_prefix(super::markdown::LOCAL)).and_then(super::markdown::file_ref) {
                         ui.preview = Some((path.into(), line));
