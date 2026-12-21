@@ -443,7 +443,7 @@ rows stay, and so does the thinking orb.
   beside Copy. It opens the chat's Terminal tab and types the block's lines
   there, one Enter each, with any leading `$ ` dropped, so the command runs in
   plain sight. It is not shown on other code blocks.
-- A link or image in a reply that points at a video file (`mp4`, `webm`,
+- A path, link or image in a reply that points at a video file (`mp4`, `webm`,
   `mov`, `mkv`, `avi`, `m4v`) is followed by a card: a frame from the video
   when `ffmpeg` is on the PATH, otherwise the file name, with a play mark. A
   click opens the video in the system player.
