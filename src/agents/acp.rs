@@ -148,6 +148,10 @@ pub fn versions(p: &Provider) -> (Option<String>, Option<String>) {
     (have, newest.and_then(|o| newest_in(p, &o)))
 }
 
+pub fn shares_npm(p: &Provider) -> bool {
+    !p.pkg.is_empty()
+}
+
 pub fn checks_itself(p: &Provider) -> bool {
     p.pkg.is_empty() && p.check.is_empty()
 }

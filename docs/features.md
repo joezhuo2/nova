@@ -785,7 +785,16 @@ rows stay, and so does the thinking orb.
   **Update** runs the CLI's own update command hidden (`codex update`,
   `kiro-cli update`, `opencode upgrade` and so on; Gemini is reinstalled from
   npm). Antigravity has no way to ask, so its **Update** is always there.
-  **Check again** looks all of them up again.
+  Providers update at the same time, each with its own progress, result and
+  error on its own row; CLIs that install through npm go one after another
+  (the waiting one says so), and with two or more updates out an **Update all**
+  row starts them. When an update ends Nova reads the version again: the row
+  says "Updated to X", or fails with "Still X after the update; close its
+  running chats and try again" and the last line the CLI printed, and the
+  message stays until the next try. Claude's own **Update** does the same, and
+  sign-in and sign-out wait for it. **Download** says whether it opened a
+  console or a page; the row shows the new version by itself once the CLI is
+  found. **Check again** looks all of them up again.
 - **Memory**, also in the bar's `☰` menu and opened by `/memory`, lists every
   memory file the CLI loads, grouped by level with a line on when each loads:
   the organization's `CLAUDE.md` (read-only), your `~/.claude/CLAUDE.md` and

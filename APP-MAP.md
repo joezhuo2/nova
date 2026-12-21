@@ -242,7 +242,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Background tasks | Shells and agents left running, output | `ui/bar.rs` | `fn tasks_card` |
 | Scheduled prompts | Timers, soonest first | `ui/bar.rs`, `schedule.rs` | `fn schedules_card` |
 | Connectors (MCP) | Active and Browse pills: servers with their tools and logs; add by hand, known servers, registry search; with "Share MCP servers and skills with every CLI" on, a user server row gets a Share or Take back chip and "in N of M CLIs" | `ui/bar.rs`, `ui/share_row.rs`, `agents/share.rs` | `fn connectors_card`, `fn mcp_logs`, `fn tool_switch`, `Shell::share_mcp` |
-| Setup | CLI check, sign-in, paste token; each provider CLI's version row with Update, whose progress and failure show on that provider's own row | `ui/bar.rs`, `setup.rs` | `fn setup_card`; logic in `setup.rs` |
+| Setup | CLI check, sign-in, paste token; each provider CLI's version row with Update (several run at once; npm ones queue, "Waiting"), whose progress, result and failure show on that provider's own row; Update all row when two or more are out | `ui/bar.rs`, `setup.rs` | `fn setup_card`; logic in `setup.rs` |
 | Remotes (WSL, SSH) | Hosts, distros, path | `ui/bar.rs`, `remote.rs` | `fn remotes_card`, `fn load_distros` |
 | Memory | Memory files list and editor; with the NOVA.md switch on, each of User and Project starts with a NOVA.md row (Adopt or Create chip, delete), the CLI files it writes indented under it ("from NOVA.md", "changed outside Nova" with a Take and Overwrite line, "not created" with Create) | `ui/memory_card.rs`, `memory.rs`, `instructions.rs` | `Shell::memory_card` (`Line::Fix`, `fn nova_do`), `fn toggle_memory`; `fn scan`; `FILES`, `fn render`, `fn merge`, `fn regenerate`, `fn adopt`, `fn take` |
 | Skills and plugins | Skills, Browse (public skills from skills.sh and marketplace plugins, with Install), plugins, marketplaces, hooks; with sharing on, a user skill row gets a Share, Replace theirs or Take back chip | `ui/skills_card.rs`, `ui/share_row.rs` | `Shell::skills_card`, `fn browse_list`, `fn skill_search`, `fn toggle_skills`, `fn plugin_job`, `Shell::share_skill` |
@@ -347,7 +347,7 @@ Win32 popup window with the animated composing orb, shown while the main window 
 | What | File | fn/struct |
 |---|---|---|
 | Setup card UI (CLI check, sign in, paste) | `ui/bar.rs` | `fn setup_card`, `fn toggle_setup`, `fn open_setup`, `fn check_cli` |
-| CLI detection, install and login jobs | `setup.rs` | `fn detect`, `fn check`, `fn run`, `fn watch`, `fn paste` |
+| CLI detection, install and login jobs | `setup.rs` | `fn detect`, `fn check`, `fn run`, `fn watch`, `fn paste`, `fn update_cli`, `fn verdict` |
 | Demo of setup for captures | `ui/bar.rs`, `setup.rs` | `fn demo_setup`; `fn demo` in `setup.rs` |
 
 ---
