@@ -11,7 +11,7 @@ const EXAMPLES: [(&str, &str); 4] = [
 ];
 const CHAT_EFFORT: &str = "Chat's choice";
 const BAR_MODE: &str = "Bar's choice";
-const MODE_IDS: [&str; 6] = ["", NO_MODE, WORK_MODES[0].1, WORK_MODES[1].1, WORK_MODES[2].1, WORK_MODES[3].1];
+const MODE_IDS: [&str; 7] = ["", NO_MODE, WORK_MODES[0].1, WORK_MODES[1].1, WORK_MODES[2].1, WORK_MODES[3].1, WORK_MODES[4].1];
 
 #[derive(Clone)]
 enum Do {
