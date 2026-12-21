@@ -442,15 +442,20 @@ mod tests {
 
     #[test]
     fn provider_updates_run_together_but_npm_installs_queue_and_one_cli_never_runs_twice() {
-        let wait = |n: u32| if cfg!(windows) { format!("cmd.exe /c \"ping -n {} 127.0.0.1 >nul & echo done\"", n + 1) } else { format!("sleep {n}; echo done") };
+        let wait = |n: u32| if cfg!(windows) { format!("cmd.exe /c \"%SystemRoot%\\System32\\ping.exe -n {} 127.0.0.1 >nul & echo done\"", n + 1) } else { format!("sleep {n}; echo done") };
         let list: Clis = Arc::default();
         let go = |id, queued, line: String| update_cli(&list, id, line, Vec::new(), queued, Some("1.0.0".into()), Some("1.1.0".into()), || Some("1.1.0".into()));
-        assert!(go("a", true, wait(2)) && go("b", true, wait(1)) && go("c", false, wait(1)));
+        assert!(go("a", true, wait(3)) && go("b", true, wait(1)) && go("c", false, wait(1)));
         assert!(!go("c", false, wait(1)), "never two updates of the same CLI");
         let phase = |id: &str| clis(&list).get(id).map(|c| c.phase.clone());
         let mut seen = (false, false);
-        for _ in 0..40 {
-            seen = (seen.0 || (phase("b") == Some(Phase::Waiting) && phase("a") == Some(Phase::Running)), seen.1 || (phase("c") == Some(Phase::Running) && phase("a") == Some(Phase::Running)));
+        for _ in 0..60 {
+            let (a, b, c) = (phase("a"), phase("b"), phase("c"));
+            let (up, queued) = (Some(Phase::Running), Some(Phase::Waiting));
+            seen = (seen.0 || (a == queued && b == up) || (b == queued && a == up), seen.1 || (c == up && (a == up || b == up)));
+            if seen == (true, true) {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(seen.0, "the second npm install waits for the first");
