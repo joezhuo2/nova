@@ -43,7 +43,7 @@ When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `Task
 - Hover a dot for the step number, its state and its full text. Click it to scroll the messages to where that step went in progress.
 - Dots slide, change colour and fade in and out as the list changes, and always share the same width. When an agent starts a fresh list after finishing one, the finished list squeezes together to leave room for the current one.
 - The small icon at the left end folds the row into itself and brings it back. Reduce motion in Settings jumps instead of animating and stops the breathing.
-- Nova adds one line to every Claude chat's system prompt asking for a plan in `TodoWrite` for any task of more than two steps.
+- **Plan timeline** in Settings > New agents, off by default, makes new Claude chats write a plan: Nova turns on Claude Code's todo tool, which newer models do not get by themselves, and adds a line to the system prompt asking for a plan in `TodoWrite` for any task of more than two steps. An agent that keeps a todo list on its own shows the timeline either way.
 
 ### Console layout
 

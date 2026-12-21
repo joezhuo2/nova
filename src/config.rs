@@ -176,6 +176,7 @@ pub struct Config {
     pub shared_memory: bool,
     pub unified_instructions: bool,
     pub artifacts: bool,
+    pub timeline: bool,
     pub computer: bool,
     pub share: bool,
     pub continue_on_reset: bool,
@@ -310,6 +311,7 @@ impl Default for Config {
             shared_memory: false,
             unified_instructions: false,
             artifacts: false,
+            timeline: false,
             computer: false,
             share: false,
             continue_on_reset: false,
@@ -422,6 +424,7 @@ fn parse(text: &str) -> Config {
     c.shared_memory = flag("shared_memory", false);
     c.unified_instructions = flag("unified_instructions", false);
     c.artifacts = flag("artifacts", false);
+    c.timeline = flag("timeline", false);
     c.computer = flag("computer", false);
     c.share = flag("share_with_clis", false);
     c.continue_on_reset = flag("continue_on_reset", false);
@@ -559,6 +562,7 @@ pub fn render(c: &Config) -> String {
     t.insert("shared_memory".into(), Value::Boolean(c.shared_memory));
     t.insert("unified_instructions".into(), Value::Boolean(c.unified_instructions));
     t.insert("artifacts".into(), Value::Boolean(c.artifacts));
+    t.insert("timeline".into(), Value::Boolean(c.timeline));
     t.insert("computer".into(), Value::Boolean(c.computer));
     t.insert("share_with_clis".into(), Value::Boolean(c.share));
     t.insert("continue_on_reset".into(), Value::Boolean(c.continue_on_reset));
@@ -631,6 +635,7 @@ pub fn render(c: &Config) -> String {
     t.to_string()
 }
 
+const TODO_TOOLS: [(&str, &str); 2] = [("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"), ("CLAUDE_CODE_ENABLE_TASKS", "0")];
 pub const PLAN_LINE: &str = "For any task with more than two steps, start by writing the plan with TodoWrite, then keep it current as you go.";
 
 impl Config {
@@ -735,7 +740,7 @@ impl Config {
                 args.extend([flag.to_string(), n.to_string()]);
             }
         }
-        let said = [PLAN_LINE, self.append_prompt.trim(), &self.modes().text(&self.model)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let said = [if self.timeline { PLAN_LINE } else { "" }, self.append_prompt.trim(), &self.modes().text(&self.model)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
         if !said.is_empty() {
             args.extend(["--append-system-prompt".to_string(), said]);
         }
@@ -848,6 +853,9 @@ impl Config {
     /// env.txt, then the active account's variables, for every agent Nova starts.
     pub fn agent_env(&self) -> Vec<(String, String)> {
         let mut env: Vec<_> = self.artifacts.then(|| ("CLAUDE_CODE_ARTIFACT".to_string(), "1".to_string())).into_iter().collect();
+        if self.timeline {
+            env.extend(TODO_TOOLS.map(|(k, v)| (k.to_string(), v.to_string())));
+        }
         env.extend(launch_env());
         env.extend(crate::accounts::env(self.account.as_deref()));
         env
@@ -1087,11 +1095,11 @@ hidden_models = [\"claude-fable-5-2\"]");
     #[test]
     fn launch_options_become_claude_arguments() {
         let mut c = parse("");
-        assert_eq!(c.launch_args(None), ["--no-chrome", "--append-system-prompt", PLAN_LINE], "Claude in Chrome is off unless the switch is on, whatever /chrome says");
+        assert_eq!(c.launch_args(None), ["--no-chrome"], "Claude in Chrome is off unless the switch is on, whatever /chrome says");
         assert_eq!(c.model_for("claude-sonnet-5-5"), "claude-sonnet-5-5[1m]");
         assert_eq!(c.model_for("claude-fable-5-2"), "claude-fable-5-2");
         assert_eq!(c.model_for("kiro:claude-sonnet-5.5"), "kiro:claude-sonnet-5.5");
-        (c.fast_mode, c.worktree, c.add_dirs, c.chrome, c.persistent) = (true, true, vec![PathBuf::from(r"C:\work")], true, true);
+        (c.fast_mode, c.worktree, c.add_dirs, c.chrome, c.persistent, c.timeline) = (true, true, vec![PathBuf::from(r"C:\work")], true, true, true);
         let c = parse(&render(&c));
         assert!(c.fast_mode && !c.persistent, "one mode at a time, also from an older config");
         assert_eq!(c.launch_args(None), ["--chrome", "--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#, "--append-system-prompt", PLAN_LINE]);
@@ -1108,11 +1116,11 @@ hidden_models = [\"claude-fable-5-2\"]");
         assert_eq!(c.launch_args(None)[3..], ["--append-system-prompt".to_string(), format!("{PLAN_LINE}\n\n{}", c.modes().text(&c.model))]);
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");
         let capped = Config { max_turns: 12, max_budget: 5, append_prompt: " Answer in French. ".into(), ..Config::default() };
-        assert_eq!(parse(&render(&capped)).launch_args(None), ["--no-chrome", "--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", &format!("{PLAN_LINE}\n\nAnswer in French.")]);
+        assert_eq!(parse(&render(&capped)).launch_args(None), ["--no-chrome", "--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", "Answer in French."]);
         let early = Config { compact_early: true, ..Config::default() };
-        assert_eq!(parse(&render(&early)).launch_args(None), ["--no-chrome", "--autocompact", "400k", "--append-system-prompt", PLAN_LINE]);
+        assert_eq!(parse(&render(&early)).launch_args(None), ["--no-chrome", "--autocompact", "400k"]);
         let shown = Config { thinking: true, suggestions: true, ..Config::default() };
-        assert_eq!(parse(&render(&shown)).launch_args(None), ["--no-chrome", "--thinking-display", "summarized", "--append-system-prompt", PLAN_LINE, "--prompt-suggestions", "true"]);
+        assert_eq!(parse(&render(&shown)).launch_args(None), ["--no-chrome", "--thinking-display", "summarized", "--prompt-suggestions", "true"]);
         assert_eq!(env_vars("# note
 FOO=1
  BAR = \"two words\" 
@@ -1161,6 +1169,9 @@ bad line
         (c.catch_up, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset) = (true, true, true, true, true, true);
         assert!(!parse("").artifacts && !Config::default().agent_env().iter().any(|v| v.0 == "CLAUDE_CODE_ARTIFACT"), "Claude Artifacts are off until switched on");
         assert_eq!(c.agent_env()[0], ("CLAUDE_CODE_ARTIFACT".into(), "1".into()));
+        let planned = parse(&render(&Config { timeline: true, ..Config::default() })).agent_env();
+        assert!(TODO_TOOLS.iter().all(|(k, v)| planned.iter().any(|e| e.0 == *k && e.1 == *v)), "newer Claude models get no todo tool unless Nova asks for it");
+        assert!(!Config::default().agent_env().iter().any(|e| TODO_TOOLS[0].0 == e.0), "the timeline is off until switched on");
         assert!(!Config::default().unified_instructions && !parse("").unified_instructions, "one instructions file is off until switched on");
         (c.switch_on_limit, c.provider_order) = (true, vec!["codex".into(), "claude/Work key".into(), "claude".into()]);
         (c.terminal_shell, c.file_editor) = ("cmd".into(), "zed".into());
