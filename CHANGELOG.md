@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Ultracode, a new mode for very large or complex tasks such as audits, migrations across many files, big refactors, research and reviews. The chat plans the work, starts many agents in parallel, has separate agents check their results and merges them, so it uses far more tokens and time; picking it shows a one-line warning. On Claude models it turns on Claude Code's own ultracode for the whole chat. On other providers Nova runs it with its chat tools and shared memory: the agents it starts branch off the chat's strand in their model's colour, and the chat's Workflow view shows the phases (plan, fan out, verify, merge) with each agent's state. An ultracode chat's card has two violet lights running round it while it works, and the Ultracode icon in the mode menu turns the mode off for the open chat. Settings > New agents has **Run size**, the most agents one run uses at once (10 by default), and **Auto ultracode**, off by default, which starts a large-looking task in ultracode and says so (#303).
+
 ## [0.5.11] - 2026-12-21
 
 - A pinned chat stays whole: its strand no longer fades or drops out under **Finished strands fade after** and **Most strands in the scene**, and a chat pinned open when Nova closed opens again next time, however old it is (#308).

@@ -126,7 +126,10 @@ const FIX_CI: &str = "CI is failing on this branch's pull request. Run `gh pr ch
 const COMMIT: &str = "Commit all current changes with a short, clear commit message. Do not push.";
 const NEW_BRANCH: &str = "Create and switch to a new git branch with a short descriptive name for this work, keeping the current changes.";
 const CREATE_PR: &str = "Push this branch and open a pull request with `gh pr create`, with a short title and a summary of the changes.";
-const MODE_ICONS: [&str; 4] = [BOLT, PERSIST, LEAF, super::FEATHER];
+const MODE_ICONS: [&str; 5] = [BOLT, PERSIST, LEAF, super::FEATHER, BRANCH];
+const ULTRA_TIP: &str = "For very large or complex tasks. Uses many agents and far more tokens. Works best in a project's coordinator (Alt+L), which can run the work as threads you can review.";
+pub const ULTRA_WARN: &str = "Ultracode uses many agents and many more tokens";
+pub const AUTO_ULTRA: &str = "This task looks large, so it runs in ultracode: many agents and many more tokens";
 
 pub fn mode_icon(mode: &str) -> &'static str {
     crate::config::WORK_MODES.iter().position(|m| m.1 == mode).map_or("", |i| MODE_ICONS[i])
@@ -228,13 +231,15 @@ const LAUNCH: [(&str, &str); 18] = [
     ("Claude Artifacts", "Claude can publish pages to claude.ai, private to you, and asks first. The tools add about 13K tokens to each chat and need a paid Claude plan. Applies to new and resumed Claude chats"),
     ("Computer use", "New chats get tools to see your main screen and to click, type, press keys and scroll in your apps, and ask before each kind of action. Press Esc twice anywhere to stop them. Rules such as Computer(app:chrome) set what they may touch. Off stops every chat at once. Windows only"),
 ];
-const NUMBERS: [[&str; 2]; 6] = [
+const AUTO_ULTRA_ROW: [&str; 2] = ["Auto ultracode", "A new chat whose task looks large, such as an audit, a migration or a prompt of many pages, starts in ultracode, and a notice says so. Only when no other mode is on"];
+const NUMBERS: [[&str; 2]; 7] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
     ["Most strands in the scene", "Type a number; 0 means no limit"],
     ["Most turns for one message", "New agents stop after this many turns; 0 means no limit"],
     ["Spend cap for each agent", "New agents stop after spending this many dollars; 0 means no cap"],
     ["Added to the system prompt", "Text every new agent gets after Claude Code's own instructions"],
     ["Quiet hours", "Notifications wait during these hours, then arrive as one. Type them like 22-7 or 22:30-07:00; nothing turns them off"],
+    ["Run size", "The most agents an ultracode chat runs at once; 0 leaves only Nova's limit of 20 chats"],
 ];
 fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize; 2], providers: [usize; 4]) -> Option<&'static str> {
     if let Some(h) = HOTKEYS.get(i) {
@@ -266,7 +271,8 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
         None if i == launch + MERGE_ROW + 3 => Some("Unified agents"),
         None if i == launch + LAUNCH.len() => Some("Folders and environment"),
         None if i == limits => Some("Limits and prompt"),
-        None if i == limits + 3 => Some("Machines"),
+        None if i == limits + 3 => Some("Ultracode"),
+        None if i == limits + 5 => Some("Machines"),
         None if i == providers[0] => Some("Providers"),
         None if i == providers[1] => Some("Usage on the bar"),
         None if i == providers[2] => Some("When one runs out"),
@@ -519,6 +525,7 @@ pub enum Action {
     Interrupted(bool),
     Older(String, usize),
     Trim(String),
+    Unmode(String),
 }
 
 pub struct View<'a> {
@@ -6045,16 +6052,28 @@ impl Shell {
             }
         }
         if let Some(mut menu) = self.speed.take() {
+            let ultra = target.filter(|a| self.moded.get(&a.id).is_some_and(|m| m == crate::modes::ULTRACODE)).map(|a| a.id.clone());
             let items = [
                 (MODE_ICONS[0], "Fast mode", "New Claude chats answer sooner on models that have a fast mode, at its higher price.", self.config.fast_mode),
                 (MODE_ICONS[1], "Persistent mode", "New Codex chats keep working on one task for up to 24 hours, on models that offer it: GPT-6.3 Astra with Codex 0.177.3 or newer.", self.config.persistent),
                 (MODE_ICONS[2], "Eco mode", "New chats use fewer tokens through smaller reads, fewer steps and shorter replies. Keeps your effort setting.", self.config.eco),
                 (MODE_ICONS[3], "Feather mode", "New chats save the most tokens by also running at low effort. Good for clear tasks; plans, audits and hard problems can miss more.", self.config.feather),
+                (MODE_ICONS[4], "Ultracode", ULTRA_TIP, self.config.ultracode || ultra.is_some()),
             ];
             match icon_menu(ui, &mut menu, speed, &items) {
+                Some(4) if ultra.is_some() => {
+                    action = ultra.map(Action::Unmode);
+                    if self.config.ultracode {
+                        self.config.set_mode("");
+                        self.config.save();
+                    }
+                }
                 Some(picked) => {
                     self.config.pick_mode(picked);
                     self.config.save();
+                    if self.config.ultracode {
+                        (self.notice_ok, self.notice, menu.closing) = (true, Some(ULTRA_WARN.into()), true);
+                    }
                 }
                 None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, speed)) => menu.closing = true,
                 None => {}
@@ -6103,7 +6122,8 @@ impl Shell {
         }
         if let Some(notice) = self.notice.clone() {
             let fade = 1.0 - ((age - NOTICE_SECS) / NOTICE_FADE).clamp(0.0, 1.0);
-            let (icon, tone) = if self.notice_ok { (inspect::status_icon(crate::agents::Status::Done), super::ADDED) } else { (CROSS, RED) };
+            let warn = [ULTRA_WARN, AUTO_ULTRA].contains(&notice.as_str());
+            let (icon, tone) = if warn { (MAX_WARNING, super::AMBER) } else if self.notice_ok { (inspect::status_icon(crate::agents::Status::Done), super::ADDED) } else { (CROSS, RED) };
             let loading = self.notice_ok && notice.ends_with('…');
             let iw = if loading { ui.px(22.0) } else { ui.measure(icon, size, Font::Icon) + ui.px(8.0) };
             let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
@@ -6383,10 +6403,11 @@ impl Shell {
         let (on, lit) = (picked.map(|i| WORK_MODES[i].1), picked.is_some());
         ui.press_icon("bar:speed", speed, picked.or(last.filter(|_| ran.is_none())).map_or(BOLT, |i| MODE_ICONS[i]), size, if lit { super::YOU } else if self.speed.is_some() { TEXT } else { DIM });
         let tip = match (&ran, on) {
+            (Some(_), Some(crate::modes::ULTRACODE)) => "This chat is in ultracode. Click to turn it off, or to pick a mode for new agents".to_string(),
             (Some(_), Some(on)) => format!("This chat is in {on} mode. Click to pick one for new agents"),
             (Some(_), None) => "This chat is in no mode. Click to pick one for new agents".to_string(),
             (None, Some(on)) => format!("New agents start in {on} mode"),
-            (None, None) => "Fast, persistent, eco or feather mode for new agents: all off".to_string(),
+            (None, None) => "Fast, persistent, eco, feather or ultracode mode for new agents: all off".to_string(),
         };
         if self.speed.is_none() {
             ui.hint(speed, &tip);
@@ -6734,7 +6755,7 @@ impl Shell {
         ui.panel(glass, ui.px(12.0), if (shared || (p.seated && !p.closing)) && docked > 0.0 { seen / p.open_t.max(1e-3) } else { seen });
         ease(&mut p.beam, agent.is_some_and(|a| a.status == crate::agents::Status::Working) as u8 as f32, 6.0, motion);
         if p.beam > 0.01 && ui.flat < 1.0 {
-            ui.beam(glass, ui.px(12.0), p.beam * seen * (1.0 - ui.flat));
+            ui.beam(glass, ui.px(12.0), p.beam * seen * (1.0 - ui.flat), agent.is_some_and(|a| self.moded.get(&a.id).is_some_and(|m| m == crate::modes::ULTRACODE)));
         }
         ui.alpha = seen;
         if in_use && self.berths.len() > 1 {
@@ -8018,7 +8039,7 @@ impl Shell {
         let launch = colors + color_rows.len();
         let dirs = self.config.add_dirs.len();
         let limits = launch + LAUNCH.len() + dirs + 2;
-        let items = limits + 4;
+        let items = limits + 6;
         self.refresh_accounts();
         let known = self.accounts.1.len();
         self.refresh_providers(ui);
@@ -8189,11 +8210,11 @@ impl Shell {
                     self.config.hotkeys.clear();
                     self.config.save();
                 }
-            } else if let Some(which) = [fade_row, fade_row + 1, limits, limits + 1, limits + 2, quiet_row].iter().position(|&x| x == i) {
+            } else if let Some(which) = [fade_row, fade_row + 1, limits, limits + 1, limits + 2, quiet_row, limits + 3].iter().position(|&x| x == i) {
                 let [name, tip] = NUMBERS[which];
                 let c = &self.config;
-                let (n, zero, unit) = [(c.fade_minutes, "Never", " min"), (c.max_strands, "No limit", ""), (c.max_turns, "No limit", " turns"), (c.max_budget, "No cap", " USD"), (0, "None", ""), (0, "Off", "")][which];
-                let (words, hours) = (which >= 4, which == 5);
+                let (n, zero, unit) = [(c.fade_minutes, "Never", " min"), (c.max_strands, "No limit", ""), (c.max_turns, "No limit", " turns"), (c.max_budget, "No cap", " USD"), (0, "None", ""), (0, "Off", ""), (c.run_size, "No limit", " agents")][which];
+                let (words, hours) = (which == 4 || which == 5, which == 5);
                 if ui.hovered(shown) || p.typing == Some(i) {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
@@ -8238,6 +8259,7 @@ impl Shell {
                             2 => self.config.max_turns = n,
                             3 => self.config.max_budget = n,
                             4 => self.config.append_prompt = digits.trim().to_string(),
+                            6 => self.config.run_size = n,
                             _ => {
                                 self.config.quiet_hours = crate::toast::hours(&digits).map(|(a, b)| format!("{:02}:{:02}-{:02}:{:02}", a / 60, a % 60, b / 60, b % 60)).unwrap_or_default();
                                 crate::platform::set_quiet(&self.config.quiet_hours);
@@ -8268,7 +8290,25 @@ impl Shell {
                         ui.set_input(p.input, if words { &said } else { "" });
                     }
                 }
-            } else if i == limits + 3 {
+            } else if i == limits + 4 {
+                let [name, tip] = AUTO_ULTRA_ROW;
+                if ui.hovered(shown) {
+                    ui.fill(shown, ui.px(7.0), HOVER);
+                }
+                ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
+                let (tw, th) = (ui.px(30.0), ui.px(16.0));
+                let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+                if track.within(&view) {
+                    ui.switch(&format!("switch:{name}"), track, self.config.auto_ultracode, super::KEY);
+                }
+                ui.hint(shown, tip);
+                ui.describe(item_key(i, color_rows.len()), Role::CheckBox, name, shown);
+                ui.access[node].value = Some(if self.config.auto_ultracode { "on" } else { "off" }.into());
+                if picked {
+                    self.config.auto_ultracode ^= true;
+                    self.config.save();
+                }
+            } else if i == limits + 5 {
                 if ui.hovered(shown) {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
@@ -8883,7 +8923,9 @@ impl Shell {
                 None if k < LAUNCH.len() + dirs => format!("{}\textra folder", self.config.add_dirs[k - LAUNCH.len()].display()),
                 None if k == LAUNCH.len() + dirs => "Add a folder\tagents can use --add-dir".into(),
                 None if k == LAUNCH.len() + dirs + 1 => "Environment variables\tenv.txt".into(),
-                None if k == LAUNCH.len() + dirs + 5 => "Remotes\tSSH WSL machines distros".into(),
+                None if k == LAUNCH.len() + dirs + 5 => NUMBERS[6].join("\t"),
+                None if k == LAUNCH.len() + dirs + 6 => AUTO_ULTRA_ROW.join("\t"),
+                None if k == LAUNCH.len() + dirs + 7 => "Remotes\tSSH WSL machines distros".into(),
                 None => NUMBERS[k - LAUNCH.len() - dirs].join("\t"),
             },
             None => match i - items {
@@ -10833,19 +10875,53 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "speed");
         settle(&mut ui, &mut shell);
-        for (i, name) in ["Fast", "Persistent", "Eco", "Feather"].into_iter().enumerate() {
-            click(&mut ui, &mut shell, &format!("menu:{i}:{name} mode"));
+        for (i, name) in ["Fast mode", "Persistent mode", "Eco mode", "Feather mode", "Ultracode"].into_iter().enumerate() {
+            click(&mut ui, &mut shell, &format!("menu:{i}:{name}"));
             settle(&mut ui, &mut shell);
             let c = &shell.config;
-            assert_eq!([c.fast_mode, c.persistent, c.eco, c.feather].map(usize::from), std::array::from_fn(|k| (k == i) as usize), "one mode at a time");
+            assert_eq!([c.fast_mode, c.persistent, c.eco, c.feather, c.ultracode].map(usize::from), std::array::from_fn(|k| (k == i) as usize), "one mode at a time");
         }
-        click(&mut ui, &mut shell, "menu:3:Feather mode");
-        assert!(!shell.config.feather, "a second click turns it off");
-        assert_eq!(shell.config.last_mode, "feather", "the bar keeps showing the last mode used");
+        assert!(shell.speed.as_ref().is_none_or(|m| m.closing), "picking ultracode closes the menu so its warning shows");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "speed");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "menu:4:Ultracode");
+        assert!(!shell.config.ultracode, "a second click turns it off");
+        assert_eq!(shell.config.last_mode, "ultracode", "the bar keeps showing the last mode used");
         assert!(shell.wants_keys(), "an open menu gets Escape");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         settle(&mut ui, &mut shell);
         assert!(shell.speed.is_none(), "Escape closes it");
+    }
+
+    #[test]
+    fn ultracode_warns_when_picked_and_an_open_chat_can_turn_it_off() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/w".into(), model: String::new(), mode: String::new() });
+        let at = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            let r = ui.access.iter().find(|a| a.key == key).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            let action = frame_with(ui, shell, Vec::new(), &store, true);
+            ui.input.pressed = false;
+            action
+        };
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+        settle(&mut ui, &mut shell);
+        at(&mut ui, &mut shell, "speed");
+        settle(&mut ui, &mut shell);
+        assert!(ui.access.iter().any(|a| a.key == "menu:4:Ultracode" && a.label.ends_with(ULTRA_TIP)), "its tooltip");
+        at(&mut ui, &mut shell, "menu:4:Ultracode");
+        assert!(shell.config.ultracode && shell.notice.as_deref() == Some(ULTRA_WARN), "one mode, with its warning");
+        shell.moded.insert("a".into(), crate::modes::ULTRACODE.into());
+        shell.open_aimed(&mut ui, "a".into());
+        settle(&mut ui, &mut shell);
+        assert!(ui.access.iter().find(|a| a.key == "speed").is_some_and(|a| a.label.starts_with("This chat is in ultracode")));
+        at(&mut ui, &mut shell, "speed");
+        settle(&mut ui, &mut shell);
+        let action = at(&mut ui, &mut shell, "menu:4:Ultracode");
+        assert!(matches!(action, Some(Action::Unmode(id)) if id == "a") && !shell.config.ultracode, "off for the chat and for new agents");
     }
 
     #[test]

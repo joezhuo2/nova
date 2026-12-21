@@ -11,11 +11,12 @@ for the chats it starts, and a coordinator can pick one for each chat it starts.
 | **Persistent** | Keeps working on one task for up to 24 hours | GPT-6.3 Astra, with Codex 0.177.3 or newer | Not measured |
 | **Eco** | Reads less, takes fewer steps and replies shorter, at your effort setting | Every model | [33% cheaper, quality level](modes/eco.md) |
 | **Feather** | Eco with a lower quality target, at low effort | Every model | [57% cheaper, quality 1 point lower](modes/feather.md) |
+| **Ultracode** | Splits a large task across many agents in parallel and checks their results before merging | Every model | Not measured |
 
 > [!IMPORTANT]
 > One mode is on at a time, and it applies to **new** chats only. A chat keeps the
-> mode it started with, so start a new chat to change it. With no mode on, chats
-> run as usual.
+> mode it started with, so start a new chat to change it; only Ultracode can be
+> turned off in a running chat. With no mode on, chats run as usual.
 
 ## Which one to pick
 
@@ -26,6 +27,7 @@ for the chats it starts, and a coordinator can pick one for each chat it starts.
 | Your usage limit is nearly reached | **Feather**, or **Eco** if the task is hard |
 | You are waiting on every answer and the price does not matter | **Fast** |
 | A large job to leave running, with a clear finish | **Persistent** |
+| An audit, a migration across many files, a big refactor, research or a review | **Ultracode** |
 | A security review, a risky change or a vague request | No mode |
 
 > [!TIP]
@@ -55,6 +57,29 @@ runs each way per mode.
 
 Where a mode was not measured, or the advice below is about something the tasks
 did not cover, it rests on how the mode works.
+
+## Ultracode
+
+For very large or complex tasks. The chat plans the work in parts, starts one
+agent per part in parallel, has separate agents check each result, and combines
+the checked results. Quality and coverage come first.
+
+> [!WARNING]
+> Ultracode uses many agents and far more tokens than a normal chat. It works
+> best in a project's coordinator (`Alt+L`), which can run the work as threads
+> you can review.
+
+- **Claude models** use Claude Code's own ultracode (dynamic workflows): Nova
+  turns it on for the whole session.
+- **Other providers** are run by Nova: the chat gets Nova's chat tools and
+  shared memory, starts `Fan out:` and `Verify:` chats and merges their results.
+- The chat's **Workflow** view shows the phases and each agent's state, and the
+  agents branch off the chat's strand.
+- **Run size** in Settings > New agents caps the agents one run uses at once
+  (default 10). **Auto ultracode** (off by default) starts large-looking tasks
+  in ultracode and says so.
+- With the chat's card open, click the Ultracode icon in the mode menu to turn
+  it off for that chat.
 
 ## Fast
 
