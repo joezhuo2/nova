@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.0] - 2026-12-21
+
+- **Light mode for Console.** Settings > Visual > **Theme** is Dark, Light or Follow system, and `Alt+Shift+T` switches between dark and light. Light is a warm off-white across the whole window, code, diffs, the terminal and diagrams included, and it opens as a circle from where you clicked. Orbit stays dark (#320).
+- **Zoom in Console.** `Ctrl+=` and `Ctrl+-` make everything larger or smaller from 50% to 200%, `Ctrl+0` goes back to 100%, and Settings > Visual > **Zoom** takes a number. A window too small for the zoom you chose shows as much as fits (#321).
+- The More menu is shorter. **Library** (Artifacts, Skills, Plugins, Connectors), **Setup** (Permission rules, Claude Code settings, Installation, Import previous sessions) and **Manage** (Memory, Background tasks, Scheduled prompts, Cloud session, Projects, Workflows) each open as one card with tabs, like Settings. Hotkeys, slash commands, `Ctrl+K` and buttons pinned to the bar open the right tab, and a tab keeps what you typed while you look at another. The new **Artifacts** tab lists the documents your agents made and the pages they published to claude.ai, by chat (#317).
+- Remote control can be on by default. Settings > New agents turns it on for every Claude chat Nova starts or resumes, in all folders, only some, or all but some; subfolders and git worktrees count. A chat's own switch still wins. **Dispatch from phone** moved from the More menu to a switch beside it, which shows its state and folder; `Alt+D` and `Ctrl+K` still work (#316).
+- The **Compact at 40%** switch shows what Claude Code will really do and where that is set, and a click overrides it without changing Claude Code's files. Codex, Grok, Antigravity, opencode, Copilot, Kiro, Gemini and Qwen follow it too. Claude Code's own default on 1M models is already 400K, so the switch can be on without you having set anything (#319).
+- Settings > General has a switch for each kind of notification: permission requests, questions, plans, finished chats, errors, usage alerts, usage limits, Nova updates and the note that Nova is still running. **Notifications** turns them all off at once (#322).
+- Searching saved chats is much faster. Matches already in the index show at once, changed chats are read in parallel after them, large tool results are skipped, the index is built in the background after start, and typing a new query stops the old one (#318).
+- Provider CLIs update at the same time, each with its own progress, result and error on its own row. Updates that install through npm go one after another and the waiting row says so. **Update all** appears when several updates are out (#323).
+- Fixed: an update that changed nothing looked like it worked. Nova reads the version again afterwards and shows "Updated to X", or "Still X after the update" with the last line the CLI printed, until the next try. **Download** says whether it opened a console or a page (#324).
+- Fixed: the plan timeline stayed empty on newer Claude models, which Claude Code gives no todo tool by default. Settings > New agents > **Plan timeline**, off by default, turns the tool on and asks new Claude chats to write a plan (#315).
+- Fixed: choosing an option in a dropdown, such as Model in a project's Settings, opened the dropdown under it instead.
+
 ## [0.5.12] - 2026-12-21
 
 - Dictation writes words again. On many microphones the first moment of sound was near silence, so all later room noise counted as speech and a phrase never ended. Words now type out in the message box while you speak and settle when you pause, and stopping dictation keeps the words still being heard (#302).
