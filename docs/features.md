@@ -155,8 +155,8 @@ rows stay, and so does the thinking orb.
   Other providers compact at the same share of their own window: Codex, Grok
   and Antigravity are told at launch, and opencode, Copilot and Kiro get a
   compact command after a turn that went past it. While Nova only follows
-  Claude Code, a limit you set in Codex's, Grok's or Antigravity's own config
-  wins. Gemini and Qwen get a default that your own setting always beats. Off
+  Claude Code, a limit you set yourself in Codex's or Grok's `config.toml`, or
+  in Grok's or Antigravity's environment variable, wins. Gemini and Qwen get a default that your own setting always beats. Off
   leaves every other provider to its own limit.
 - The mode button on the bar starts new agents in fast, persistent, eco,
   feather or ultracode mode. It shows the icon of the mode that is on, or of the last one you
