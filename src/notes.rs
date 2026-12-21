@@ -40,13 +40,18 @@ pub fn trim(text: &str) -> String {
 
 pub fn sections(text: &str, current: Option<&str>, tag: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut unreleased = false;
     for line in text.lines() {
         if let Some(head) = line.strip_prefix("## ") {
             let head = head.trim().replacen('[', "", 1).replacen(']', "", 1);
             let version = head.split_whitespace().next().unwrap_or_default().trim_start_matches('v');
+            unreleased = version.eq_ignore_ascii_case("unreleased");
+            if unreleased {
+                continue;
+            }
             let mark = if current.is_some_and(|c| c.trim_start_matches('v') == version) { format!(" · {tag}") } else { String::new() };
             out.push(format!("## {head}{mark}\n"));
-        } else if let Some(s) = out.last_mut() {
+        } else if let Some(s) = out.last_mut().filter(|_| !unreleased) {
             s.push_str(line);
             s.push('\n');
         }
@@ -133,6 +138,7 @@ mod tests {
         assert!(trim(&"- a long line\n".repeat(20_000)).len() < KEEP_BYTES, "a file with no headings is still bounded");
         let nova = sections("# Changelog\n\n## [0.3.3] - 2026-12-08\n\n- one\n\n## [0.3.2] - 2026-12-07\n\n- two\n", Some("0.3.3"), "running");
         assert_eq!(nova, ["## 0.3.3 - 2026-12-08 · running\n\n- one\n\n", "## 0.3.2 - 2026-12-07\n\n- two\n"]);
+        assert_eq!(sections("## [Unreleased]\n\n- soon\n\n## [0.3.3] - 2026-12-08\n\n- one\n", None, "running"), ["## 0.3.3 - 2026-12-08\n\n- one\n"]);
         let claude = sections(DEMO, Some("2.1.337"), "installed");
         assert_eq!(claude.len(), 3);
         assert!(claude[2].starts_with("## 2.1.337 · installed\n") && !claude[0].contains("installed"));
