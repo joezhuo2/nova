@@ -1,5 +1,6 @@
 use crate::term::Term;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -18,7 +19,6 @@ pub enum Job {
     SignIn,
     Update,
     SignOut,
-    Cli,
 }
 
 impl Job {
@@ -28,7 +28,6 @@ impl Job {
             Job::SignIn => "claude auth login",
             Job::Update => "claude update",
             Job::SignOut => "claude auth logout",
-            Job::Cli => "",
         }
     }
 
@@ -38,7 +37,6 @@ impl Job {
             Job::SignIn => "Waiting for you to sign in in your browser…",
             Job::Update => "Updating Claude Code…",
             Job::SignOut => "Signing out of Claude…",
-            Job::Cli => "Updating the provider's CLI…",
         }
     }
 }
@@ -60,9 +58,36 @@ pub struct Setup {
     pub failed: Option<(Job, String)>,
     pub code: Option<String>,
     pub signed: bool,
+    pub updated: Option<String>,
 }
 
 pub type Hub = Arc<Mutex<Setup>>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase {
+    Waiting,
+    Running,
+    Done(String),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cli {
+    pub phase: Phase,
+    pub lines: Vec<String>,
+}
+
+pub type Clis = Arc<Mutex<HashMap<&'static str, Cli>>>;
+
+static NPM: Mutex<()> = Mutex::new(());
+
+pub fn clis(clis: &Clis) -> MutexGuard<'_, HashMap<&'static str, Cli>> {
+    clis.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn busy(clis: &Clis, id: &str) -> bool {
+    self::clis(clis).get(id).is_some_and(|c| matches!(c.phase, Phase::Waiting | Phase::Running))
+}
 
 pub fn lock(hub: &Hub) -> MutexGuard<'_, Setup> {
     hub.lock().unwrap_or_else(|e| e.into_inner())
@@ -154,7 +179,88 @@ pub fn check(hub: &Hub, env: Vec<(String, String)>) {
 
 pub fn start(hub: &Hub, job: Job, env: Vec<(String, String)>) {
     let kept = env.clone();
-    run(hub, job, job.line().into(), env, move |hub| detect(hub, &kept));
+    let before = lock(hub).version.clone();
+    run(hub, job, job.line().into(), env, move |hub| {
+        detect(hub, &kept);
+        if job == Job::Update {
+            judge(hub, before.as_deref());
+        }
+    });
+}
+
+fn judge(hub: &Hub, before: Option<&str>) {
+    let mut s = lock(hub);
+    if s.failed.is_some() {
+        return;
+    }
+    match verdict(Some(0), &s.lines, before, s.newest.as_deref(), s.version.as_deref()) {
+        Phase::Failed(e) => s.failed = Some((Job::Update, e)),
+        Phase::Done(said) => s.updated = Some(said),
+        _ => {}
+    }
+}
+
+fn verdict(code: Option<u32>, lines: &[String], before: Option<&str>, newer: Option<&str>, now: Option<&str>) -> Phase {
+    if code != Some(0) {
+        return Phase::Failed(why(lines, code));
+    }
+    let said = lines.iter().rev().find(|l| !l.trim_start().starts_with('+')).map_or(String::new(), |l| format!(" (it said: {l})"));
+    match now {
+        None => Phase::Failed(format!("Could not read its version afterwards{said}")),
+        Some(n) if Some(n) != before => Phase::Done(format!("Updated to {n}")),
+        Some(n) if newer.is_some_and(|w| crate::update::numbers(w) > crate::update::numbers(n)) => Phase::Failed(format!("Still {n} after the update; close its running chats and try again{said}")),
+        Some(n) => Phase::Done(format!("Already on {n}")),
+    }
+}
+
+pub fn note(list: &Clis, id: &'static str, said: String) {
+    clis(list).insert(id, Cli { phase: Phase::Done(said), lines: Vec::new() });
+}
+
+fn put(list: &Clis, id: &'static str, phase: Phase, lines: Option<Vec<String>>) {
+    let mut m = clis(list);
+    let c = m.entry(id).or_insert(Cli { phase: Phase::Running, lines: Vec::new() });
+    c.phase = phase;
+    c.lines = lines.unwrap_or(std::mem::take(&mut c.lines));
+}
+
+pub fn update_cli(list: &Clis, id: &'static str, line: String, env: Vec<(String, String)>, queued: bool, before: Option<String>, newer: Option<String>, look: impl FnOnce() -> Option<String> + Send + 'static) -> bool {
+    if busy(list, id) {
+        return false;
+    }
+    put(list, id, Phase::Running, Some(Vec::new()));
+    let list = list.clone();
+    std::thread::spawn(move || {
+        let ran = {
+            let _gate = queued.then(|| {
+                NPM.try_lock().unwrap_or_else(|e| match e {
+                    std::sync::TryLockError::Poisoned(p) => p.into_inner(),
+                    std::sync::TryLockError::WouldBlock => {
+                        put(&list, id, Phase::Waiting, None);
+                        NPM.lock().unwrap_or_else(|e| e.into_inner())
+                    }
+                })
+            });
+            put(&list, id, Phase::Running, None);
+            exec(&line, &env, |lines| put(&list, id, Phase::Running, Some(lines)))
+        };
+        match ran {
+            Err(e) => put(&list, id, Phase::Failed(e), None),
+            Ok((code, lines)) => put(&list, id, verdict(code, &lines, before.as_deref(), newer.as_deref(), look().as_deref()), Some(lines)),
+        }
+    });
+    true
+}
+
+fn exec(line: &str, env: &[(String, String)], mut seen: impl FnMut(Vec<String>)) -> Result<(Option<u32>, Vec<String>), String> {
+    let t = Term::run(Path::new(""), 1000, 40, line, env).map_err(|e| format!("Could not start it: {e}"))?;
+    let begun = Instant::now();
+    while t.alive() && begun.elapsed() < Duration::from_secs(900) {
+        seen(tail(&t.text()));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    Ok((t.exit_code(), tail(&t.text())))
 }
 
 pub fn run(hub: &Hub, job: Job, line: String, env: Vec<(String, String)>, after: impl FnOnce(&Hub) + Send + 'static) {
@@ -163,12 +269,12 @@ pub fn run(hub: &Hub, job: Job, line: String, env: Vec<(String, String)>, after:
         if s.job.is_some() {
             return;
         }
-        (s.job, s.failed, s.lines, s.url, s.code) = (Some(job), None, Vec::new(), None, None);
+        (s.job, s.failed, s.lines, s.url, s.code, s.updated) = (Some(job), None, Vec::new(), None, None, None);
     }
     let hub = hub.clone();
     std::thread::spawn(move || {
         watch(&hub, job, &line, &env);
-        lock(&hub).checking |= job != Job::Cli;
+        lock(&hub).checking = true;
         after(&hub);
     });
 }
@@ -314,5 +420,54 @@ mod tests {
         assert!(s.job.is_none() && s.failed.is_none() && !s.signed && s.lines.iter().any(|l| l.contains("logged out")), "{s:?}");
         assert!(!watch(&hub, Job::SignOut, if cfg!(windows) { "cmd.exe /c \"echo Not logged in& exit 1\"" } else { "echo Not logged in; exit 1" }, &[]));
         assert_eq!(lock(&hub).failed, Some((Job::SignOut, "Not logged in".into())));
+    }
+
+    #[test]
+    fn an_update_that_changes_nothing_fails_with_the_reason_and_one_that_works_says_so() {
+        let said = vec!["Checking for updates".to_string(), "Already installed".to_string()];
+        let v = |code, before, newer, now| verdict(code, &said, before, newer, now);
+        assert_eq!(v(Some(0), Some("1.0.0"), Some("1.2.0"), Some("1.2.0")), Phase::Done("Updated to 1.2.0".into()));
+        assert_eq!(v(Some(0), Some("1.0.0"), Some("1.2.0"), Some("1.0.0")), Phase::Failed("Still 1.0.0 after the update; close its running chats and try again (it said: Already installed)".into()));
+        assert_eq!(v(Some(0), Some("1.2.0"), None, Some("1.2.0")), Phase::Done("Already on 1.2.0".into()), "nothing newer was known");
+        assert!(matches!(v(Some(0), Some("1.0.0"), None, None), Phase::Failed(e) if e.starts_with("Could not read its version")));
+        assert_eq!(v(Some(1), Some("1.0.0"), None, Some("1.0.0")), Phase::Failed("Already installed".into()));
+        let hub: Hub = Arc::default();
+        *lock(&hub) = Setup { version: Some("2.1.337".into()), newest: Some("2.1.340".into()), lines: said.clone(), ..Setup::default() };
+        judge(&hub, Some("2.1.337"));
+        assert!(lock(&hub).failed.as_ref().is_some_and(|f| f.0 == Job::Update && f.1.starts_with("Still 2.1.337")));
+        lock(&hub).failed = None;
+        judge(&hub, Some("2.1.330"));
+        assert_eq!(lock(&hub).updated.as_deref(), Some("Updated to 2.1.337"));
+    }
+
+    #[test]
+    fn provider_updates_run_together_but_npm_installs_queue_and_one_cli_never_runs_twice() {
+        let wait = |n: u32| if cfg!(windows) { format!("cmd.exe /c \"%SystemRoot%\\System32\\ping.exe -n {} 127.0.0.1 >nul & echo done\"", n + 1) } else { format!("sleep {n}; echo done") };
+        let list: Clis = Arc::default();
+        let go = |id, queued, line: String| update_cli(&list, id, line, Vec::new(), queued, Some("1.0.0".into()), Some("1.1.0".into()), || Some("1.1.0".into()));
+        assert!(go("a", true, wait(3)) && go("b", true, wait(1)) && go("c", false, wait(1)));
+        assert!(!go("c", false, wait(1)), "never two updates of the same CLI");
+        let phase = |id: &str| clis(&list).get(id).map(|c| c.phase.clone());
+        let mut seen = (false, false);
+        for _ in 0..60 {
+            let (a, b, c) = (phase("a"), phase("b"), phase("c"));
+            let (up, queued) = (Some(Phase::Running), Some(Phase::Waiting));
+            seen = (seen.0 || (a == queued && b == up) || (b == queued && a == up), seen.1 || (c == up && (a == up || b == up)));
+            if seen == (true, true) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(seen.0, "the second npm install waits for the first");
+        assert!(seen.1, "a CLI with its own updater runs beside it");
+        for _ in 0..200 {
+            if ["a", "b", "c"].iter().all(|id| matches!(phase(id), Some(Phase::Done(_)))) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(["a", "b", "c"].map(|id| phase(id)), [(); 3].map(|_| Some(Phase::Done("Updated to 1.1.0".into()))));
+        assert!(clis(&list).get("a").unwrap().lines.iter().any(|l| l == "done"));
+        assert!(go("a", true, "no-such-program-nova-test.exe".into()) && !busy(&list, "zzz"));
     }
 }

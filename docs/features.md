@@ -569,6 +569,9 @@ rows stay, and so does the thinking orb.
 - The session list (`Ctrl+B`, or the first row of the `☰` menu) searches and sorts every session. Its search
   also looks inside every transcript: matching lines show under "In
   transcripts", and picking one opens that session with the words marked.
+  Matches in what was already indexed show at once; changed and new transcripts are read
+  after them, a few at a time, and join in order. Nova indexes every transcript in the
+  background after it starts, at low priority, and a newer query stops the older one.
   `F2` renames the selected session and `Delete`, pressed twice, deletes it.
   Its pin, place, size and fold are kept across restarts. It closes when
   you click elsewhere. Pin it to keep it open, and rest the cursor on a
@@ -796,7 +799,16 @@ rows stay, and so does the thinking orb.
   **Update** runs the CLI's own update command hidden (`codex update`,
   `kiro-cli update`, `opencode upgrade` and so on; Gemini is reinstalled from
   npm). Antigravity has no way to ask, so its **Update** is always there.
-  **Check again** looks all of them up again.
+  Providers update at the same time, each with its own progress, result and
+  error on its own row; CLIs that install through npm go one after another
+  (the waiting one says so), and with two or more updates out an **Update all**
+  row starts them. When an update ends Nova reads the version again: the row
+  says "Updated to X", or fails with "Still X after the update; close its
+  running chats and try again" and the last line the CLI printed, and the
+  message stays until the next try. Claude's own **Update** does the same, and
+  sign-in and sign-out wait for it. **Download** says whether it opened a
+  console or a page; the row shows the new version by itself once the CLI is
+  found. **Check again** looks all of them up again.
 - **Memory**, a tab of the **Manage** card, also opened by `/memory`, lists every
   memory file the CLI loads, grouped by level with a line on when each loads:
   the organization's `CLAUDE.md` (read-only), your `~/.claude/CLAUDE.md` and

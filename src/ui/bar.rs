@@ -722,7 +722,7 @@ pub struct Shell {
     clis: (f32, [bool; PROVIDERS.len()]),
     signed: (f32, Arc<Mutex<[bool; PROVIDERS.len()]>>),
     versions: (bool, Arc<Mutex<[(Option<String>, Option<String>); PROVIDERS.len()]>>),
-    updating: Option<&'static str>,
+    pub cli_jobs: crate::setup::Clis,
     removing: Option<(String, f32)>,
     config_dir: Option<PathBuf>,
     prompted: Arc<Mutex<Option<Result<Option<String>, String>>>>,
@@ -1990,7 +1990,7 @@ impl Shell {
             clis: (f32::MIN, [false; PROVIDERS.len()]),
             signed: (f32::MIN, Arc::default()),
             versions: (false, Arc::default()),
-            updating: None,
+            cli_jobs: Default::default(),
             removing: None,
             always: false,
             ran: Arc::default(),
@@ -2839,7 +2839,7 @@ impl Shell {
     }
 
     pub fn check_cli(&mut self) {
-        self.versions.0 = false;
+        (self.versions.0, self.clis.0) = (false, f32::MIN);
         if self.repos.demo.is_none() {
             crate::setup::check(&self.setup, self.config.agent_env());
         }
@@ -4201,7 +4201,14 @@ impl Shell {
 
     fn refresh_providers(&mut self, ui: &Ui) {
         if ui.time - self.clis.0 > RECHECK_SECS {
-            self.clis = (ui.time, PROVIDERS.each_ref().map(|p| crate::agents::acp::find(p.cmd).is_some()));
+            let found = PROVIDERS.each_ref().map(|p| crate::agents::acp::find(p.cmd).is_some());
+            let fresh: [bool; PROVIDERS.len()] = std::array::from_fn(|k| found[k] && !self.clis.1[k]);
+            self.clis = (ui.time, found);
+            (0..PROVIDERS.len()).filter(|&k| fresh[k]).for_each(|k| _ = crate::setup::clis(&self.cli_jobs).remove(PROVIDERS[k].id));
+            if self.versions.0 && fresh.contains(&true) && self.repos.demo.is_none() && !cfg!(test) {
+                let out = self.versions.1.clone();
+                std::thread::spawn(move || look_up_versions(&out, fresh));
+            }
         }
         if ui.time - self.signed.0 > RECHECK_SECS * 4.0 && self.repos.demo.is_none() && !cfg!(test) {
             let (out, installed, home) = (self.signed.1.clone(), self.clis.1, std::env::home_dir());
@@ -4221,12 +4228,15 @@ impl Shell {
 
     fn update_cli(&mut self, id: &str) {
         let Some(k) = PROVIDERS.iter().position(|p| p.id == id) else { return };
-        if crate::setup::lock(&self.setup).job.is_some() {
-            return;
-        }
-        self.updating = Some(PROVIDERS[k].id);
+        let (have, newest) = self.versions.1.lock().unwrap()[k].clone();
+        let newer = newest.filter(|n| have.as_ref().is_some_and(|h| crate::update::numbers(n) > crate::update::numbers(h)));
         let out = self.versions.1.clone();
-        crate::setup::run(&self.setup, crate::setup::Job::Cli, crate::agents::acp::update_line(&PROVIDERS[k]), self.config.agent_env(), move |_| look_up_versions(&out, std::array::from_fn(|i| i == k)));
+        let look = move || {
+            let found = crate::agents::acp::versions(&PROVIDERS[k]);
+            out.lock().unwrap()[k] = found.clone();
+            found.0
+        };
+        crate::setup::update_cli(&self.cli_jobs, PROVIDERS[k].id, crate::agents::acp::update_line(&PROVIDERS[k]), self.config.agent_env(), crate::agents::acp::shares_npm(&PROVIDERS[k]), have, newer, look);
     }
 
     fn setup_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) -> Option<Action> {
@@ -4235,6 +4245,7 @@ impl Shell {
         enum Do {
             Run(Job),
             Update(&'static str),
+            UpdateAll,
             Get(&'static str),
             SignIn(&'static str),
             Check,
@@ -4280,10 +4291,11 @@ impl Shell {
                 Row { key: format!("setup-step:{i}:{state}"), icon: Some((icon, tone)), text: title.to_string(), side, tone: if state == "waiting" { DIM } else { TEXT }, ..Row::default() }
             })
             .collect();
-        let out = |n: usize| s.lines.iter().rev().take(n).rev().enumerate().map(|(k, l)| Row { key: format!("setup-out:{k}"), text: l.clone(), tone: DIM, mono: true, ..Row::default() }).collect::<Vec<_>>();
+        let tail_of = |lines: &[String], n: usize| lines.iter().rev().take(n).rev().enumerate().map(|(k, l)| Row { key: format!("setup-out:{k}"), text: l.clone(), tone: DIM, mono: true, ..Row::default() }).collect::<Vec<_>>();
+        let out = |n: usize| tail_of(&s.lines, n);
         if !s.checked {
             rows.push(Row { icon: Some(("", DIM)), ..line("setup-note", "Checking the Claude CLI…", DIM, None) });
-        } else if let Some(j) = s.job.filter(|j| *j != Job::Cli) {
+        } else if let Some(j) = s.job {
             let open = (j == Job::SignIn && s.url.is_some()).then_some(("Open the page", Do::Open, "Opens the sign-in page, if your browser did not open by itself"));
             rows.push(Row { icon: Some(("", DIM)), ..line("setup-doing", j.doing(), DIM, open) });
             if j == Job::SignIn {
@@ -4292,7 +4304,7 @@ impl Shell {
                 rows.extend(out(6));
             }
         } else {
-            if let Some((j, e)) = s.failed.as_ref().filter(|f| f.0 != Job::Cli) {
+            if let Some((j, e)) = s.failed.as_ref() {
                 rows.push(line("setup-failed", e, RED, Some(("Retry", Do::Run(*j), "Run it again"))));
                 rows.extend(out(3).into_iter().filter(|r| r.text != *e));
             }
@@ -4300,7 +4312,7 @@ impl Shell {
                 rows.push(line("setup-sign-out", "Sign out of Claude on this PC?", TEXT, Some(("Sign out", Do::Run(Job::SignOut), "Runs claude auth logout with no console window; agents cannot run until you sign in again"))));
             }
             match step {
-                _ if s.failed.as_ref().is_some_and(|f| f.0 as usize == step) => {}
+                _ if step < 2 && s.failed.as_ref().is_some_and(|f| f.0 as usize == step) => {}
                 0 if far.is_some() => rows.push(line("setup-install", &format!("Claude Code is not on {} yet", far.as_ref().map_or(String::new(), |f| f.0.name.clone())), TEXT, Some(("Install", Do::Run(Job::Install), "Runs curl -fsSL https://claude.ai/install.sh | bash on the remote, only when you click")))),
                 1 if far.is_some() => rows.push(line("setup-sign-in", "Sign in there: Nova opens the link here and you paste the code back", TEXT, Some(("Sign in", Do::Run(Job::SignIn), "Runs claude auth login on the remote")))),
                 0 => rows.push(line("setup-install", "Install it with Anthropic's script in a hidden PowerShell", TEXT, Some(("Install", Do::Run(Job::Install), "Runs irm https://claude.ai/install.ps1 | iex with no window")))),
@@ -4309,6 +4321,9 @@ impl Shell {
                     let checking = s.checking.then_some("Checking…").unwrap_or_default();
                     let now = s.version.as_deref().map_or(String::new(), |v| format!("Claude Code {v} is installed"));
                     rows.push(Row { side: checking.into(), icon: s.checking.then_some(("", DIM)), ..line("setup-version", &now, TEXT, (!s.checking).then_some(("Check again", Do::Check, "Looks up the installed and the newest versions again, for Claude Code and for the providers below"))) });
+                    if let Some(said) = &s.updated {
+                        rows.push(line("setup-updated", said, super::ADDED, None));
+                    }
                     rows.push(match (s.update(), &s.newest) {
                         (Some(n), _) => line("setup-newest", &format!("Version {n} is out"), TEXT, Some(("Update", Do::Run(Job::Update), "Runs claude update with no window"))),
                         (None, Some(_)) => line("setup-newest", "Up to date", DIM, None),
@@ -4317,35 +4332,54 @@ impl Shell {
                 }
             }
         }
+        let mut all: Vec<&'static str> = Vec::new();
         if far.is_none() {
             self.refresh_providers(ui);
-            let (signed, versions) = (*self.signed.1.lock().unwrap(), self.versions.1.lock().unwrap().clone());
+            let (signed, versions, jobs) = (*self.signed.1.lock().unwrap(), self.versions.1.lock().unwrap().clone(), setup::clis(&self.cli_jobs).clone());
+            let (at, mut ready) = (rows.len(), Vec::new());
             for (k, pr) in PROVIDERS.iter().enumerate().filter(|(_, pr)| self.config.providers.iter().any(|x| x == pr.id)) {
                 let (have, newest) = &versions[k];
                 let newer = newest.as_ref().filter(|n| have.as_ref().is_some_and(|h| crate::update::numbers(n) > crate::update::numbers(h)));
+                let job = jobs.get(pr.id);
                 let update = match (newer, crate::agents::acp::checks_itself(pr)) {
                     (Some(_), _) => Some(("Update", Do::Update(pr.id), "Runs its own update command with no window")),
                     (None, true) if have.is_some() => Some(("Update", Do::Update(pr.id), "Runs its own update command with no window; it looks for a newer version itself")),
                     _ => None,
                 };
+                let download = if pr.install.starts_with("http") { "Opens its download page in your browser; click Check again once it is installed" } else { "Runs its installer in a console window; click Check again once it is installed" };
                 let (state, icon, tone, chip) = match (self.clis.1[k], signed[k]) {
-                    (false, _) => ("not installed", RING, DIM, Some(("Download", Do::Get(pr.id), "Gets its CLI in a console window, or opens its download page"))),
+                    (false, _) => ("not installed", RING, DIM, Some(("Download", Do::Get(pr.id), download))),
                     (true, false) => ("installed", DOT, super::YOU, Some(("Sign in", Do::SignIn(pr.id), "Opens its own sign-in in a console window"))),
                     (true, true) => ("signed in", inspect::status_icon(crate::agents::Status::Done), super::ADDED, update),
                 };
-                let side = [Some(state.to_string()), have.clone().filter(|_| self.clis.1[k]), newer.map(|n| format!("{n} is out"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-                let mine = self.updating == Some(pr.id);
-                if mine && s.job == Some(Job::Cli) {
-                    rows.push(Row { key: format!("setup-provider:{}", pr.id), icon: Some(("", DIM)), text: pr.name.into(), side: "Updating…".into(), tone: TEXT, ..Row::default() });
-                    rows.extend(out(6));
-                    continue;
+                if newer.is_some() && chip.is_some_and(|c| matches!(c.1, Do::Update(_))) && !job.is_some_and(|j| matches!(j.phase, setup::Phase::Waiting | setup::Phase::Running)) {
+                    ready.push(pr.id);
                 }
-                rows.push(Row { key: format!("setup-provider:{}", pr.id), icon: Some((icon, tone)), text: pr.name.into(), side, tone: TEXT, chip, ..Row::default() });
-                if let Some((_, e)) = s.failed.as_ref().filter(|f| mine && f.0 == Job::Cli) {
-                    rows.push(line("setup-failed", &format!("The {} update failed: {e}", pr.name), RED, None));
-                    rows.extend(out(3).into_iter().filter(|r| r.text != *e));
+                let side = [Some(state.to_string()), have.clone().filter(|_| self.clis.1[k]), newer.map(|n| format!("{n} is out"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                let key = format!("setup-provider:{}", pr.id);
+                match job.map(|j| (&j.phase, &j.lines)) {
+                    Some((setup::Phase::Waiting, _)) => rows.push(Row { key, icon: Some(("", DIM)), text: pr.name.into(), side: "Waiting for another update…".into(), tone: TEXT, ..Row::default() }),
+                    Some((setup::Phase::Running, lines)) => {
+                        rows.push(Row { key, icon: Some(("", DIM)), text: pr.name.into(), side: "Updating…".into(), tone: TEXT, ..Row::default() });
+                        rows.extend(tail_of(lines, 6));
+                    }
+                    done => {
+                        rows.push(Row { key, icon: Some((icon, tone)), text: pr.name.into(), side, tone: TEXT, chip, ..Row::default() });
+                        match done {
+                            Some((setup::Phase::Failed(e), lines)) => {
+                                rows.push(line(&format!("setup-failed:{}", pr.id), &format!("The {} update failed: {e}", pr.name), RED, None));
+                                rows.extend(tail_of(lines, 3).into_iter().filter(|r| !e.contains(&r.text)));
+                            }
+                            Some((setup::Phase::Done(said), _)) => rows.push(line(&format!("setup-updated:{}", pr.id), &format!("{}: {said}", pr.name), super::ADDED, None)),
+                            _ => {}
+                        }
+                    }
                 }
             }
+            if ready.len() > 1 {
+                rows.insert(at, line("setup-update-all", &format!("{} updates are out", ready.len()), TEXT, Some(("Update all", Do::UpdateAll, "Updates each of them at the same time; CLIs that install through npm go one after another"))));
+            }
+            all = ready;
         }
         let keyed = focused && p.adding.is_none();
         let usable: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].chip.is_some()).collect();
@@ -4438,6 +4472,7 @@ impl Shell {
             Some(Do::Check) if !demo => self.check_cli(),
             Some(Do::Get(id)) if !demo => return Some(Action::Provider(id)),
             Some(Do::Update(id)) if !demo => self.update_cli(id),
+            Some(Do::UpdateAll) if !demo => all.into_iter().for_each(|id| self.update_cli(id)),
             Some(Do::SignIn(id)) if !demo => return Some(Action::SignIn(id)),
             Some(Do::Open) if !demo => _ = s.url.as_deref().map(crate::platform::browse),
             Some(Do::Paste) if p.adding.is_none() => {
@@ -11656,11 +11691,19 @@ mod tests {
         settle(&mut ui, &mut shell);
         assert_eq!(node(&ui, "setup-provider:codex").as_deref(), Some("Codex, signed in · 0.172.0 · 0.177.4 is out"));
         assert_eq!(node(&ui, "setup-provider:codex-button").as_deref(), Some("Update: Codex"));
-        shell.updating = Some("codex");
-        crate::setup::lock(&shell.setup).job = Some(crate::setup::Job::Cli);
+        let jobs = shell.cli_jobs.clone();
+        let running = |phase: crate::setup::Phase| crate::setup::clis(&jobs).insert("codex", crate::setup::Cli { phase, lines: vec!["added 1 package".into()] });
+        running(crate::setup::Phase::Running);
         settle(&mut ui, &mut shell);
         assert!(node(&ui, "setup-provider:codex").is_some_and(|l| l == "Codex, Updating…") && node(&ui, "setup-version").is_some() && node(&ui, "setup-doing").is_none(), "a provider's update shows on its own row, not as Claude Code's");
-        crate::setup::lock(&shell.setup).job = None;
+        assert!(node(&ui, "setup-out:0").is_some(), "its own output shows under its row");
+        running(crate::setup::Phase::Failed("Still 0.172.0 after the update; close its running chats and try again".into()));
+        settle(&mut ui, &mut shell);
+        assert!(node(&ui, "setup-failed:codex").is_some_and(|l| l.contains("Still 0.172.0")) && node(&ui, "setup-provider:codex-button").is_some(), "a failure stays on its row with the button to try again");
+        running(crate::setup::Phase::Waiting);
+        settle(&mut ui, &mut shell);
+        assert_eq!(node(&ui, "setup-provider:codex").as_deref(), Some("Codex, Waiting for another update…"));
+        crate::setup::clis(&jobs).clear();
         settle(&mut ui, &mut shell);
         shell.repos.demo = demo;
         click(&mut ui, &mut shell, "setup-provider:codex-button");
@@ -11877,6 +11920,14 @@ mod tests {
         click(&mut ui, &mut shell, "menu:2:Medium");
         assert_eq!(shell.config.projects[0].effort, "medium");
         settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "project-default:1");
+        settle(&mut ui, &mut shell);
+        let (row, option) = (ui.access.iter().find(|a| a.key == "project-default:2").map(|a| a.rect).unwrap(), ui.access.iter().find(|a| a.key.starts_with("menu:0:")).map(|a| a.rect).unwrap());
+        assert!(option.overlaps(&row), "the first option lies over the next row");
+        click(&mut ui, &mut shell, "menu:0:Bar's choice");
+        settle(&mut ui, &mut shell);
+        assert_eq!(shell.config.projects[0].effort, "", "the option is picked");
+        assert!(shell.top().menu.as_ref().is_none_or(|m| m.0 != 2), "and the row under it does not open its menu");
         assert!(matches!(click(&mut ui, &mut shell, "project-folder-add-add"), Some(Action::ProjectFolder(f)) if f == api));
         shell.add_project_folder(&api, "web".into());
         shell.add_project_folder(&api, "web".into());

@@ -187,6 +187,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Strip above the box | Queued note, editing-outside note, chips | `ui/bar.rs` | `fn strip` |
 | Slash and `@` completion menu | Command list, file and subagent picks | `ui/bar.rs` | `fn panel` (the `self.complete` menu), `fn matches`, `fn find_files` |
 | Dictation and voice chat | Mic button with the listening orb; the message box shows what voice chat is doing (listening, waiting, reading aloud) | `ui/bar.rs`, `voice.rs` | `fn dictate`, `fn talk`, `enum Talk`; `voice::Dictation`, `voice::Speech` |
+| Transcript search index (Ctrl+K, session list) | Hits from the index first, changed files refreshed on a pool after them; background warm-up | `agents/search.rs` | `fn search`, `fn warm`, `fn start` |
 | In-chat find (Ctrl+F) | Search box over messages, older ones read from the transcript | `ui/bar.rs`, `agents/search.rs` | `fn find_chat`, `fn earlier`, `fn finds`, `search::history` |
 | Progress timeline | Sticky row of dots just above the stats row (Orbit and Console panes alike), one per todo of the agent's list: hollow gray pending, breathing frost blue in progress, solid gray done, red failed, amber waiting; finished lists squeeze together. A hover shows the step in a tooltip, a click scrolls the messages to where it began, the small icon at the left folds the row away and back. Nothing when there are no todos | `ui/timeline.rs`, `ui/bar.rs`, `agents/mod.rs` | `fn draw`, `fn spread`, `fn items`, `fn dot`; `fn panel` (`track`, `Panel::timeline_off`, `Panel::jump`); `Todo::at`, `Agent::old_todos` |
 | Stats row | Context ring and %, tokens, time, PR and CI; in the header instead when the window is under 520 logical px tall | `ui/inspect.rs` | `fn stats`, `fn ci_label`, `fn context_color` |
@@ -247,7 +248,7 @@ Library (Artifacts, Skills, Plugins, Connectors), Setup (Permission rules, Claud
 | Background tasks | Shells and agents left running, output | `ui/bar.rs` | `fn tasks_card` |
 | Scheduled prompts | Timers, soonest first | `ui/bar.rs`, `schedule.rs` | `fn schedules_card` |
 | Connectors (MCP) | Active and Browse pills: servers with their tools and logs; add by hand, known servers, registry search; with "Share MCP servers and skills with every CLI" on, a user server row gets a Share or Take back chip and "in N of M CLIs" | `ui/bar.rs`, `ui/share_row.rs`, `agents/share.rs` | `fn connectors_card`, `fn mcp_logs`, `fn tool_switch`, `Shell::share_mcp` |
-| Installation | CLI check, sign-in, paste token; each provider CLI's version row with Update, whose progress and failure show on that provider's own row | `ui/bar.rs`, `setup.rs` | `fn setup_card`; logic in `setup.rs` |
+| Installation | CLI check, sign-in, paste token; each provider CLI's version row with Update (several run at once; npm ones queue, "Waiting"), whose progress, result and failure show on that provider's own row; Update all row when two or more are out | `ui/bar.rs`, `setup.rs` | `fn setup_card`; logic in `setup.rs` |
 | Remotes (WSL, SSH) | Hosts, distros, path | `ui/bar.rs`, `remote.rs` | `fn remotes_card`, `fn load_distros` |
 | Memory | Memory files list and editor; with the NOVA.md switch on, each of User and Project starts with a NOVA.md row (Adopt or Create chip, delete), the CLI files it writes indented under it ("from NOVA.md", "changed outside Nova" with a Take and Overwrite line, "not created" with Create) | `ui/memory_card.rs`, `memory.rs`, `instructions.rs` | `Shell::memory_card` (`Line::Fix`, `fn nova_do`), `fn toggle_memory`; `fn scan`; `FILES`, `fn render`, `fn merge`, `fn regenerate`, `fn adopt`, `fn take` |
 | Skills, Plugins (two tabs of Library) | Skills: Skills and Browse (public skills from skills.sh and marketplace plugins, with Install); Plugins: Plugins, Marketplaces, Hooks; with sharing on, a user skill row gets a Share, Replace theirs or Take back chip | `ui/skills_card.rs`, `ui/share_row.rs` | `Shell::skills_card`, `fn browse_list`, `fn skill_search`, `fn toggle_skills`, `fn plugin_job`, `Shell::share_skill` |
@@ -352,7 +353,7 @@ Win32 popup window with the animated composing orb, shown while the main window 
 | What | File | fn/struct |
 |---|---|---|
 | Setup card UI (CLI check, sign in, paste) | `ui/bar.rs` | `fn setup_card`, `fn toggle_setup`, `fn open_setup`, `fn check_cli` |
-| CLI detection, install and login jobs | `setup.rs` | `fn detect`, `fn check`, `fn run`, `fn watch`, `fn paste` |
+| CLI detection, install and login jobs | `setup.rs` | `fn detect`, `fn check`, `fn run`, `fn watch`, `fn paste`, `fn update_cli`, `fn verdict` |
 | Demo of setup for captures | `ui/bar.rs`, `setup.rs` | `fn demo_setup`; `fn demo` in `setup.rs` |
 
 ---

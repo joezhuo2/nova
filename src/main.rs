@@ -819,8 +819,12 @@ impl State {
             }
         }
         if self.rooted.is_none_or(|t| t.elapsed() >= ROOTS_EVERY) {
+            let first = self.rooted.is_none();
             self.rooted = Some(Instant::now());
             let roots = accounts::config_roots();
+            if first && !self.demo {
+                agents::search::warm(roots.clone());
+            }
             if self.watch {
                 let skip = self.watchers.first().map(|w| w.skip.clone()).unwrap_or_default();
                 self.watchers.retain(|w| roots.contains(&w.home));
@@ -2579,7 +2583,10 @@ impl State {
         if agents::acp::find(p.cmd).is_none() {
             let started = if p.install.starts_with("http") { platform::open(p.install) } else { platform::console(p.install, p.install.starts_with("irm ")) };
             (self.shell.notice_ok, self.shell.notice) = match started {
-                Ok(_) => (true, Some(format!("Getting {}: turn it on here once it is installed", p.name))),
+                Ok(_) => {
+                    setup::note(&self.shell.cli_jobs, p.id, if p.install.starts_with("http") { "Opened its download page in your browser; click Check again once it is installed".into() } else { "Opened its installer in a console window; click Check again once it finishes".into() });
+                    (true, Some(format!("Getting {}: turn it on here once it is installed", p.name)))
+                }
                 Err(e) => (false, Some(format!("Could not start the download: {e}"))),
             };
             return;
