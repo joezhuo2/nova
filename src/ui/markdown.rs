@@ -69,10 +69,11 @@ impl Style {
         if self.level > 0 { (size * SCALES[self.level as usize]).round() } else { size }
     }
 
-    fn attrs(self, size: f32, tinted: bool) -> Attrs<'static> {
+    fn attrs(self, size: f32, tinted: bool, light: bool) -> Attrs<'static> {
         let mut a = attrs(if self.code { Font::Mono } else { Font::Text });
         if tinted && self.link > 0 {
-            a = a.color(Color::rgba(YOU[0], YOU[1], YOU[2], YOU[3]));
+            let c = if light { super::tint::text(YOU) } else { YOU };
+            a = a.color(Color::rgba(c[0], c[1], c[2], c[3]));
         }
         if self.bold {
             a = a.weight(Weight::BOLD);
@@ -575,7 +576,8 @@ impl Ui {
         // glyph colours do not fade with the card, so a fading card draws its links plain
         let tinted = self.alpha >= 0.99 && runs.iter().any(|r| r.1.link > 0);
         let mut hasher = DefaultHasher::new();
-        (seed, (size * 16.0) as u32, wrap as u32, tinted).hash(&mut hasher);
+        let light = self.lit();
+        (seed, (size * 16.0) as u32, wrap as u32, tinted, light && tinted).hash(&mut hasher);
         maths.iter().for_each(|t| t.key.hash(&mut hasher));
         let key = hasher.finish();
         let slot = if maths.is_empty() { 0.0 } else { self.measure(SLOT, size, Font::Text) / size };
@@ -586,7 +588,7 @@ impl Ui {
             buffer.set_size(Some(wrap), None);
             let mut n = 0;
             let spans = runs.iter().map(|(t, s)| {
-                let a = s.attrs(size, tinted);
+                let a = s.attrs(size, tinted, light);
                 let Some(tex) = maths.get(n).filter(|_| s.math) else { return (t.as_str(), a) };
                 n += 1;
                 let (z, pad) = (s.size(size), tex.meta[1]);
@@ -610,7 +612,8 @@ impl Ui {
             return self.cached(text, size, Font::Mono, wrap);
         }
         let mut hasher = DefaultHasher::new();
-        (text, lang, (size * 16.0) as u32, wrap as u32, "code").hash(&mut hasher);
+        let light = self.lit();
+        (text, lang, (size * 16.0) as u32, wrap as u32, "code", light).hash(&mut hasher);
         let key = hasher.finish();
         let fonts = &mut self.fonts;
         let c = self.cache.entry(key).or_insert_with(|| {
@@ -620,7 +623,7 @@ impl Ui {
             let mut at = 0;
             let runs = syntax::spans(text, lang).into_iter().map(|(end, tone)| {
                 let run = &text[std::mem::replace(&mut at, end)..end];
-                (run, tone.color().map_or(attrs(Font::Mono), |c| attrs(Font::Mono).color(Color::rgba(c[0], c[1], c[2], c[3]))))
+                (run, tone.color().map(|c| if light { super::tint::text(c) } else { c }).map_or(attrs(Font::Mono), |c| attrs(Font::Mono).color(Color::rgba(c[0], c[1], c[2], c[3]))))
             });
             buffer.set_rich_text(runs, &attrs(Font::Mono), Shaping::Advanced, None);
             buffer.shape_until_scroll(fonts, false);
@@ -695,7 +698,7 @@ impl Ui {
     fn lay(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], wrap: f32, draw: Option<Rect>) -> f32 {
         let (doc_key, doc) = self.doc(text);
         let mut hasher = DefaultHasher::new();
-        (doc_key, size.to_bits(), wrap.to_bits(), self.scale.to_bits(), self.alpha >= 0.99, self.media.changed).hash(&mut hasher);
+        (doc_key, size.to_bits(), wrap.to_bits(), self.scale.to_bits(), self.alpha >= 0.99, self.lit(), self.media.changed).hash(&mut hasher);
         let memo = hasher.finish();
         // a remembered height still marks its shaped pieces used, so a row scrolling into view finds them shaped
         if let Some(h) = self.heights.get_mut(&memo).filter(|_| draw.is_none()) {

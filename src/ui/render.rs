@@ -25,6 +25,8 @@ pub struct UiRenderer {
     bind: Option<wgpu::BindGroup>,
     images: std::collections::HashMap<u64, (wgpu::Texture, Option<wgpu::BindGroup>)>,
     spans: Vec<(u32, u64)>,
+    snap: Option<(wgpu::Texture, wgpu::BindGroup)>,
+    wipe: bool,
     count: u32,
     viewport: Viewport,
     atlas: TextAtlas,
@@ -49,7 +51,7 @@ impl UiRenderer {
         let text = TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
         UiRenderer {
             pipe,
-            globals: buffer("ui globals", 16, wgpu::BufferUsages::UNIFORM),
+            globals: buffer("ui globals", 32, wgpu::BufferUsages::UNIFORM),
             quads: quad_buffer(device, QUADS),
             capacity: QUADS,
             backdrop: None,
@@ -71,6 +73,8 @@ impl UiRenderer {
             bind: None,
             images: std::collections::HashMap::new(),
             spans: Vec::new(),
+            snap: None,
+            wipe: false,
             count: 0,
             viewport: Viewport::new(device, &cache),
             atlas,
@@ -104,7 +108,14 @@ impl UiRenderer {
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui, size: Vec2) {
-        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&[size.x, size.y, ui.scale, ui.flat]));
+        ui.lighten();
+        let (w, h) = (size.x as u32, size.y as u32);
+        self.snap = self.snap.take().filter(|s| ui.wipe.is_some() && (s.0.width(), s.0.height()) == (w, h));
+        self.wipe = self.snap.is_some();
+        if let Some((at, reach)) = ui.wipe.filter(|_| self.wipe) {
+            ui.reveal(at, reach);
+        }
+        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&[size.x, size.y, ui.scale, ui.flat, ui.light, 0.0, 0.0, 0.0]));
         for (slot, pixels) in std::mem::take(&mut ui.thumbs.pending) {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo { texture: &self.thumbs, mip_level: 0, origin: wgpu::Origin3d { x: slot as u32 * THUMB, y: 0, z: 0 }, aspect: wgpu::TextureAspect::All },
@@ -141,7 +152,7 @@ impl UiRenderer {
             }
         }
         let quads = &ui.quads[..];
-        self.count = quads.len() as u32;
+        self.count = quads.len() as u32 - self.wipe as u32;
         if !quads.is_empty() {
             queue.write_buffer(&self.quads, 0, bytemuck::cast_slice(quads));
         }
@@ -175,6 +186,29 @@ impl UiRenderer {
         if let Err(e) = self.text.render(&self.atlas, &self.viewport, pass) {
             eprintln!("text render failed: {e}");
         }
+        if let Some((_, bind)) = self.snap.as_ref().filter(|_| self.wipe) {
+            pass.set_pipeline(&self.pipe);
+            pass.set_bind_group(0, bind, &[]);
+            pass.draw(0..6, self.count..self.count + 1);
+        }
         self.atlas.trim();
+    }
+
+    pub fn snapshot(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, (width, height): (u32, u32)) -> Option<wgpu::TextureView> {
+        let (backdrop, sharp) = self.backdrop.as_ref()?;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ui snapshot"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let bind = self.bind_with(device, (backdrop, sharp), &texture);
+        let view = texture.create_view(&Default::default());
+        self.snap = Some((texture, bind));
+        Some(view)
     }
 }

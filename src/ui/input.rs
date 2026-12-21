@@ -27,6 +27,7 @@ pub struct TextInput {
     marked: Option<(Cursor, Cursor)>,
     file: Option<String>,
     font: Font,
+    light: bool,
     undo: Vec<(String, Cursor)>,
     redo: Vec<(String, Cursor)>,
     // what the last edit was, so a typed run undoes as one step: 1 a character, 2 a space, 3 a deletion, 4 anything else
@@ -58,7 +59,7 @@ pub(super) fn pasted() -> Option<String> {
 
 impl TextInput {
     pub fn new(fonts: &mut FontSystem) -> Self {
-        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, count: 0, pre: 0, reg: (String::new(), false), visual: None, marked: None, file: None, font: Font::Text, undo: Vec::new(), redo: Vec::new(), group: 0 }
+        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, count: 0, pre: 0, reg: (String::new(), false), visual: None, marked: None, file: None, font: Font::Text, light: false, undo: Vec::new(), redo: Vec::new(), group: 0 }
     }
 
     pub fn scroll(&self) -> f32 {
@@ -102,7 +103,7 @@ impl TextInput {
                 let mut list = AttrsList::new(&plain);
                 let mut at = 0;
                 for (end, tone) in super::syntax::spans(line.text(), syntax) {
-                    if let Some(c) = tone.color() {
+                    if let Some(c) = tone.color().map(|c| if self.light { super::tint::text(c) } else { c }) {
                         list.add_span(at..end, &plain.clone().color(Color::rgba(c[0], c[1], c[2], c[3])));
                     }
                     at = end;
@@ -630,8 +631,13 @@ impl Ui {
     pub fn field(&mut self, input: usize, rect: Rect, size: f32, caret: bool) {
         let line = (size * super::LINE).round();
         let (shift, ctrl) = (self.input.mods.shift_key(), self.input.mods.control_key());
+        let light = self.lit();
         let inp = &mut self.inputs[input];
+        let turned = std::mem::replace(&mut inp.light, light) != light && inp.file.is_some();
         inp.editor.with_buffer_mut(|b| {
+            if turned {
+                b.lines.iter_mut().for_each(|l| l.reset_shaping());
+            }
             b.set_metrics(Metrics::new(size, line));
             b.set_size(Some(rect.w), None);
         });

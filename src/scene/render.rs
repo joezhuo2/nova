@@ -506,8 +506,14 @@ impl Renderer {
         let t = &self.targets;
         let covered = || wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() });
         if flat {
-            let [r, g, b] = crate::ui::GROUND.map(f64::from);
-            self.ui.draw(&mut pass(&mut enc, &out, wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 })));
+            let [r, g, b] = ui.ground_color().map(f64::from);
+            let ground = || wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 });
+            self.ui.draw(&mut pass(&mut enc, &out, ground()));
+            if ui.snap {
+                if let Some(view) = self.ui.snapshot(&self.device, self.config.format, (self.config.width, self.config.height)) {
+                    self.ui.draw(&mut pass(&mut enc, &view, ground()));
+                }
+            }
             self.queue.submit([enc.finish()]);
             self.queue.present(frame);
             return waited;
