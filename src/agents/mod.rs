@@ -737,11 +737,52 @@ pub struct Store {
     pub tasks: std::collections::HashMap<String, (PathBuf, bool)>,
     /// Chats pinned open: they keep their strand whole, past the fade time and the strand limit.
     pub pinned: Vec<String>,
+    pub leads: std::collections::HashMap<String, String>,
 }
 
 impl Store {
     pub fn get(&self, id: &str) -> Option<&Agent> {
         self.agents.iter().find(|a| a.id == id)
+    }
+
+    pub fn branch_of<'a>(&'a self, a: &'a Agent) -> Option<&'a str> {
+        a.parent.as_deref().or_else(|| self.leads.get(&a.id).map(String::as_str).filter(|l| self.get(l).is_some()))
+    }
+
+    pub fn lead_run(&self, lead: &str) -> Option<Run> {
+        use crate::modes::PHASES;
+        let a = self.get(lead)?;
+        let workers: Vec<&Agent> = self.agents.iter().filter(|w| self.leads.get(&w.id).is_some_and(|l| l == lead)).collect();
+        if workers.is_empty() {
+            return None;
+        }
+        let state = |s: Status| match s {
+            Status::Working => "running",
+            Status::Error => "failed",
+            Status::NeedsPermission => "waiting",
+            _ => "done",
+        };
+        let split = |title: &str| title.split_once(':').and_then(|(p, rest)| Some((*PHASES.iter().find(|x| x.eq_ignore_ascii_case(p.trim()))?, rest.trim().to_string())));
+        let busy = workers.iter().any(|w| w.status == Status::Working);
+        let working = a.status == Status::Working;
+        let me = |phase: &str, state: &str| RunAgent { id: format!("{lead}:{phase}"), label: a.title.clone(), phase: phase.into(), state: state.into(), model: a.model.clone() };
+        let mut agents = vec![me(PHASES[0], "done")];
+        agents.extend(workers.iter().map(|w| {
+            let (phase, label) = split(&w.title).unwrap_or((PHASES[1], w.title.clone()));
+            RunAgent { id: w.id.clone(), label, phase: phase.into(), state: state(w.status).into(), model: w.model.clone() }
+        }));
+        agents.push(me(PHASES[3], if busy { "waiting" } else if working { "running" } else { "done" }));
+        let run = if busy || working { "running" } else if agents.iter().any(|r| r.state == "failed") { "failed" } else { "done" };
+        Some(Run { id: format!("ultracode:{lead}"), name: "Ultracode".into(), state: run.into(), phases: PHASES.map(String::from).into(), agents, ..Run::default() })
+    }
+
+    pub fn lead_runs(&mut self) {
+        let leads: std::collections::HashSet<String> = self.leads.values().cloned().collect();
+        for lead in leads {
+            if let Some(run) = self.lead_run(&lead) {
+                self.agents.iter_mut().filter(|a| a.id == lead).for_each(|a| a.run(run.clone()));
+            }
+        }
     }
 
     pub fn fade(&self, a: &Agent, now: SystemTime) -> f32 {
@@ -938,6 +979,34 @@ mod tests {
 
     pub const SESSION: &str = "11111111-1111-4111-8111-111111111111";
     pub const CHILD: &str = "toolu_01CGkCSyV9ofxZnU4CGXKa91";
+
+    #[test]
+    fn an_ultracode_chat_shows_its_workers_in_four_phases() {
+        let mut store = Store::default();
+        for (id, title, model) in [("lead", "Audit the API", "codex:gpt-6.3"), ("a", "Fan out: auth", "claude-haiku-5-5"), ("b", "fan out : billing", "claude-haiku-5-5"), ("c", "Verify: auth", "claude-opus-5-5"), ("x", "Not a worker", "claude-opus-5-5")] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/w".into(), model: model.into(), mode: "auto".into() });
+            store.apply(id, AgentEvent::Title(title.into()));
+            store.apply(id, AgentEvent::Status(Status::Working));
+        }
+        store.apply("a", AgentEvent::Status(Status::Waiting));
+        assert!(store.lead_run("lead").is_none(), "no workers, no run");
+        store.leads = [("a", "lead"), ("b", "lead"), ("c", "lead")].map(|(w, l)| (w.to_string(), l.to_string())).into();
+        let run = store.lead_run("lead").unwrap();
+        let rows: Vec<(&str, &str, &str)> = run.agents.iter().map(|r| (r.phase.as_str(), r.label.as_str(), r.state.as_str())).collect();
+        assert_eq!(run.phases, crate::modes::PHASES);
+        assert_eq!((run.name.as_str(), run.state.as_str()), ("Ultracode", "running"));
+        assert_eq!(rows, [("Plan", "Audit the API", "done"), ("Fan out", "auth", "done"), ("Fan out", "billing", "running"), ("Verify", "auth", "running"), ("Merge", "Audit the API", "waiting")]);
+        assert_eq!(store.branch_of(store.get("c").unwrap()), Some("lead"));
+        assert_eq!(store.branch_of(store.get("x").unwrap()), None);
+        for id in ["b", "c"] {
+            store.apply(id, AgentEvent::Status(Status::Error));
+        }
+        store.apply("lead", AgentEvent::Status(Status::Waiting));
+        store.lead_runs();
+        store.lead_runs();
+        let lead = store.get("lead").unwrap();
+        assert_eq!((lead.runs.len(), lead.runs[0].state.as_str(), lead.runs[0].agents.len()), (1, "failed", 5), "refreshed in place");
+    }
 
     #[test]
     fn a_coordinators_files_include_those_of_its_subagents_and_threads_with_their_names() {

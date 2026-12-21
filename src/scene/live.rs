@@ -29,11 +29,11 @@ pub fn set_hidden(ids: Vec<String>) {
 /// then the root agents that fade least, newest first on a tie, each followed by its subagents.
 fn shown<'a>(store: &'a Store, max: usize, now: SystemTime, hidden: &[String]) -> HashSet<&'a str> {
     let urgent = |a: &Agent| matches!(a.status, Status::NeedsPermission | Status::Error);
-    let led: HashSet<&str> = store.agents.iter().filter(|a| a.busy()).filter_map(|a| a.parent.as_deref()).collect();
+    let led: HashSet<&str> = store.agents.iter().filter(|a| a.busy()).filter_map(|a| store.branch_of(a)).collect();
     let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut roots = Vec::new();
     for (i, a) in store.agents.iter().enumerate() {
-        match a.parent.as_deref() {
+        match store.branch_of(a) {
             Some(p) => children.entry(p).or_default().push(&a.id),
             None if hidden.contains(&a.id) && !urgent(a) => {}
             None if store.fade(a, now) <= 0.0 && !led.contains(a.id.as_str()) && !urgent(a) => {}
@@ -105,15 +105,16 @@ impl Scene {
         let now = SystemTime::now();
         let kept = shown(store, max, now, &HIDDEN.read().unwrap());
         let agents: HashMap<&str, (usize, &Agent)> = store.agents.iter().enumerate().filter(|(_, a)| kept.contains(a.id.as_str())).map(|(i, a)| (a.id.as_str(), (i, a))).collect();
-        self.strands.retain(|s| s.id.is_empty() || agents.contains_key(s.id.as_str()));
+        self.strands.retain(|s| s.id.is_empty() || (agents.contains_key(s.id.as_str()) && s.branch.as_ref().is_none_or(|b| agents.contains_key(b.0.as_str()))));
         let have: HashSet<&str> = self.strands.iter().map(|s| s.id.as_str()).collect();
         let missing: Vec<&Agent> = store.agents.iter().filter(|a| kept.contains(a.id.as_str()) && !have.contains(a.id.as_str())).collect();
         for a in missing {
             let h = hash_of(a.id.as_str());
             let spread = Rng::new(h).unit_vec();
-            let parent = a.parent.as_ref().and_then(|p| self.strands.iter().find(|s| s.id == *p));
-            let (dir, branch) = match (&a.parent, parent) {
-                (Some(id), Some(p)) => (p.dir + spread.reject_from_normalized(p.dir).normalize_or_zero() * 0.8, Some((id.clone(), agents.get(id.as_str()).map_or(p.length, |pa| length_for(pa.1.context_pct() / 100.0))))),
+            let lead = store.branch_of(a);
+            let parent = lead.and_then(|p| self.strands.iter().find(|s| s.id == p));
+            let (dir, branch) = match (lead, parent) {
+                (Some(id), Some(p)) => (p.dir + spread.reject_from_normalized(p.dir).normalize_or_zero() * 0.8, Some((id.to_string(), agents.get(id).map_or(p.length, |pa| length_for(pa.1.context_pct() / 100.0))))),
                 (Some(_), None) => continue,
                 (None, _) => (folder_dir(&a.folder) + spread * 0.35, None),
             };
@@ -220,6 +221,22 @@ mod tests {
             scene.sync_within(&store, 3);
         }
         assert_eq!(scene.strands.len(), 3, "none draw back in past the limit");
+    }
+
+    #[test]
+    fn an_ultracode_worker_branches_off_its_lead_until_the_lead_goes() {
+        let mut store = Store::default();
+        for (id, model) in [("lead", "claude-opus-4"), ("w", "claude-haiku-4")] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: model.into(), mode: "auto".into() });
+        }
+        store.leads.insert("w".into(), "lead".into());
+        let mut scene = Scene::new(0, false);
+        scene.sync(&store);
+        let w = scene.strands.iter().find(|s| s.id == "w").unwrap();
+        assert_eq!((w.branch.as_ref().map(|b| b.0.as_str()), w.color), (Some("lead"), srgb(0xEAF4FF)), "in its own model's colour");
+        store.agents.retain(|a| a.id != "lead");
+        scene.sync(&store);
+        assert!(scene.strands.iter().find(|s| s.id == "w").is_some_and(|s| s.branch.is_none()), "a root of its own once the lead has gone");
     }
 
     #[test]

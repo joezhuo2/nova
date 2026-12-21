@@ -41,6 +41,8 @@ const KEY: [f32; 4] = [1.0, 1.0, 1.0, 0.03];
 const HAIRLINE: [f32; 4] = [0.32, 0.32, 0.32, 0.0];
 const BEAM_TAIL: [f32; 4] = [0.35, 0.55, 1.0, 0.0];
 const BEAM_SECONDS: f32 = 3.0;
+const ULTRA_GLOW: [u8; 3] = [214, 170, 255];
+const ULTRA_TAIL: [f32; 4] = [0.62, 0.35, 1.0, 0.0];
 const BUBBLE: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
 const CLOSE_HOVER: [f32; 4] = [0.77, 0.17, 0.12, 0.9];
 const CARET: [f32; 4] = [1.0, 0.62, 0.28, 1.0];
@@ -780,10 +782,13 @@ impl Ui {
     }
 
     /// A light running round the border of `rect`, the mark of an open chat whose agent is working.
-    pub fn beam(&mut self, rect: Rect, radius: f32, strength: f32) {
-        let phase = if self.reduced { -1.0 } else { (self.time / BEAM_SECONDS).fract() };
-        let head = [GLOW[0] as f32 / 255.0, GLOW[1] as f32 / 255.0, GLOW[2] as f32 / 255.0, strength];
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: BEAM_TAIL, border: head, params: [radius, self.px(1.5), 0.0, 1.0], extra: [1.0, phase, 0.0, 0.0] });
+    pub fn beam(&mut self, rect: Rect, radius: f32, strength: f32, ultra: bool) {
+        let (glow, tail, lights) = if ultra { (ULTRA_GLOW, ULTRA_TAIL, 2) } else { (GLOW, BEAM_TAIL, 1) };
+        let head = [glow[0] as f32 / 255.0, glow[1] as f32 / 255.0, glow[2] as f32 / 255.0, strength];
+        for k in 0..lights {
+            let phase = if self.reduced { -1.0 } else { (self.time / BEAM_SECONDS + k as f32 / lights as f32).fract() };
+            self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: tail, border: head, params: [radius, self.px(1.5), 0.0, 1.0], extra: [1.0, phase, 0.0, 0.0] });
+        }
     }
 
     pub fn end(&mut self) {

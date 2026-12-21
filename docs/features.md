@@ -15,7 +15,7 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 - **Tip label**: a short title, without the paths of the files attached to
   the first message, and a status: `working`, `waiting`,
   `needs permission`, `done` or `error`. A chat started in a work mode (Fast,
-  Persistent, Eco or Feather) since Nova opened shows that mode's icon after
+  Persistent, Eco, Feather or Ultracode) since Nova opened shows that mode's icon after
   its title. The tip glows amber when the agent
   needs you, and red on an error.
 - **Grouping**: a subagent is a thinner strand branching off its parent. A
@@ -146,8 +146,8 @@ rows stay, and so does the thinking orb.
   Claude Artifacts, Computer use, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.
-- The mode button on the bar starts new agents in fast, persistent, eco or
-  feather mode. It shows the icon of the mode that is on, or of the last one you
+- The mode button on the bar starts new agents in fast, persistent, eco,
+  feather or ultracode mode. It shows the icon of the mode that is on, or of the last one you
   used, or a bolt before you use any. With a chat Nova has run since it opened in
   focus, it shows that chat's mode instead. One mode is on at a time, and a chat
   keeps the mode it started with. [When to use each mode](modes.md) has advice and results.
@@ -161,6 +161,27 @@ rows stay, and so does the thinking orb.
   - **Feather mode** spends less than half: Eco with a lower quality target, at
     low effort. Best for clear tasks; plans, audits and hard problems can miss more
     ([results](modes/feather.md)).
+  - **Ultracode** is for very large or complex tasks, such as audits,
+    migrations across many files, big refactors, research and reviews. The
+    work is split across many agents working in parallel, and their results are
+    checked before they are combined, so it uses far more tokens and time.
+    Picking it shows a one-line warning. Each run is planned, fanned out (one
+    agent per part), verified (separate agents check each result) and merged by
+    the chat. On Claude models Claude Code's own ultracode (its dynamic
+    workflows) does the work; Nova turns it on for the session, so every
+    message in the chat uses it. On other providers Nova runs it: the chat gets
+    Nova's chat tools and shared memory, whatever those switches say, and
+    instructions to start one chat per part titled `Fan out: <part>`, check each
+    with a chat titled `Verify: <part>`, and merge. Those chats branch off the
+    chat's strand in their model's colour, and the chat's **Workflow** view (in
+    **⋯**) lists the four phases with each worker's state and how many are
+    done. Claude's own workflow runs show there too. While an ultracode chat
+    works, two violet lights run round its card. With that chat's card open, the
+    Ultracode icon in the mode menu turns ultracode off for that chat. Settings >
+    New agents > **Run size** (default 10, `run_size` in `config.toml`) is the most
+    agents one run uses at once, and **Auto ultracode** (off by default,
+    `auto_ultracode`) starts a new chat in ultracode when its task looks large,
+    with a notice.
 - **Import previous sessions**, in the bar's `☰` menu, lists older Claude, Codex
   and Kiro sessions, newest first; pick one to read or continue it in Nova.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows

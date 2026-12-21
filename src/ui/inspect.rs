@@ -1804,7 +1804,12 @@ pub fn team(ui: &mut Ui, a: &Agent, agents: &[Agent], now: u64, scroll: &mut Scr
                 }
                 let at = Rect { x: label.x + ui.px(4.0) + fold, w: label.w - ui.px(4.0) - fold, ..label };
                 let lead = mark(ui, run_status(state), at, clip);
-                let count = if empty { state.to_string() } else { plural(members.len(), "agent") };
+                let done = states.iter().filter(|s| **s == "done").count();
+                let count = match (empty, done) {
+                    (true, _) => state.to_string(),
+                    (false, d) if d > 0 && d < members.len() => format!("{d} of {} done", members.len()),
+                    _ => plural(members.len(), "agent"),
+                };
                 let cw = right(ui, &count, at);
                 let name = if title.is_empty() { "Agents" } else { *title };
                 let fitted = ui.fit(name, size, Font::Text, (at.w - lead - cw).max(0.0));

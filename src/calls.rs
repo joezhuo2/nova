@@ -303,7 +303,7 @@ pub fn mode(asked: Option<&str>, caller: &str, default: &str) -> Result<String, 
 }
 
 pub fn work_mode(asked: &str) -> Result<&'static str, String> {
-    let known = crate::config::WORK_MODES.iter().map(|m| m.1).chain([crate::config::NO_MODE]).find(|m| m.eq_ignore_ascii_case(asked));
+    let known = crate::config::WORK_MODES.iter().map(|m| m.1).chain([crate::config::NO_MODE]).filter(|m| *m != crate::modes::ULTRACODE).find(|m| m.eq_ignore_ascii_case(asked));
     known.ok_or_else(|| format!("{asked} is not a Nova mode: use fast, persistent, eco, feather or none"))
 }
 
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(mode(None, "bypassPermissions", "auto").unwrap(), "auto", "an unknown caller mode never lifts the cap");
         assert!(mode(Some("bypassPermissions"), "auto", "auto").is_err());
         assert_eq!((work_mode("Eco"), work_mode("none")), (Ok("eco"), Ok("none")));
-        assert!(work_mode("turbo").is_err());
+        assert!(work_mode("turbo").is_err() && work_mode("ultracode").is_err(), "a called chat cannot run ultracode");
     }
 
     #[test]

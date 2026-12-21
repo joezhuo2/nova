@@ -138,6 +138,9 @@ pub struct Config {
     pub persistent: bool,
     pub eco: bool,
     pub feather: bool,
+    pub ultracode: bool,
+    pub run_size: u32,
+    pub auto_ultracode: bool,
     pub last_mode: String,
     pub bar_pins: Vec<String>,
     pub chrome: bool,
@@ -269,6 +272,9 @@ impl Default for Config {
             persistent: false,
             eco: false,
             feather: false,
+            ultracode: false,
+            run_size: RUN_SIZE,
+            auto_ultracode: false,
             last_mode: String::new(),
             bar_pins: Vec::new(),
             chrome: false,
@@ -318,7 +324,8 @@ impl Default for Config {
 }
 
 pub const COMPACT_AT: u64 = 400_000;
-pub const WORK_MODES: [(&str, &str); 4] = [("Fast", "fast"), ("Persistent", "persistent"), ("Eco", "eco"), ("Feather", "feather")];
+pub const WORK_MODES: [(&str, &str); 5] = [("Fast", "fast"), ("Persistent", "persistent"), ("Eco", "eco"), ("Feather", "feather"), ("Ultracode", crate::modes::ULTRACODE)];
+pub const RUN_SIZE: u32 = 10;
 pub const NO_MODE: &str = "none";
 
 pub const DIR_UNSET: &str = if cfg!(windows) { "APPDATA is not set" } else { "HOME is not set" };
@@ -375,6 +382,8 @@ fn parse(text: &str) -> Config {
     c.window = numbers.and_then(|n| n.try_into().ok());
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
     (c.worktree, c.fast_mode, c.wide_context, c.persistent, c.eco, c.feather) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true), flag("persistent", false), flag("eco", false), flag("feather", false));
+    (c.ultracode, c.auto_ultracode) = (flag("ultracode", false), flag("auto_ultracode", false));
+    c.run_size = t.get("run_size").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(RUN_SIZE);
     let on = c.mode_on().map_or("", |i| WORK_MODES[i].1);
     c.set_mode(on);
     c.last_mode = text_of("last_mode").filter(|m| WORK_MODES.iter().any(|x| x.1 == m)).unwrap_or(on.into());
@@ -519,6 +528,9 @@ pub fn render(c: &Config) -> String {
     t.insert("persistent".into(), Value::Boolean(c.persistent));
     t.insert("eco".into(), Value::Boolean(c.eco));
     t.insert("feather".into(), Value::Boolean(c.feather));
+    t.insert("ultracode".into(), Value::Boolean(c.ultracode));
+    t.insert("auto_ultracode".into(), Value::Boolean(c.auto_ultracode));
+    t.insert("run_size".into(), Value::Integer(c.run_size.into()));
     t.insert("last_mode".into(), Value::String(c.last_mode.clone()));
     t.insert("chrome".into(), Value::Boolean(c.chrome));
     t.insert("wide_context".into(), Value::Boolean(c.wide_context));
@@ -689,7 +701,7 @@ impl Config {
     }
 
     pub fn set_mode(&mut self, id: &str) {
-        let all = [&mut self.fast_mode, &mut self.persistent, &mut self.eco, &mut self.feather];
+        let all = [&mut self.fast_mode, &mut self.persistent, &mut self.eco, &mut self.feather, &mut self.ultracode];
         all.into_iter().zip(WORK_MODES).for_each(|(on, m)| *on = m.1 == id);
     }
 
@@ -698,7 +710,7 @@ impl Config {
     }
 
     pub fn modes(&self) -> crate::modes::Modes {
-        crate::modes::Modes { fast: self.fast_mode, persistent: self.persistent, eco: self.eco, feather: self.feather }
+        crate::modes::Modes { fast: self.fast_mode, persistent: self.persistent, eco: self.eco, feather: self.feather, ultracode: self.ultracode, size: self.run_size }
     }
 
     /// Extra `claude` arguments from the launch options; worktrees only for a fresh session in a git folder.
@@ -708,8 +720,9 @@ impl Config {
             args.extend(["--add-dir".to_string(), dir.to_string_lossy().into_owned()]);
         }
         let own = self.modes().own(&self.model);
-        if self.fast_mode && !own.fast {
-            args.extend(["--settings".to_string(), r#"{"fastMode":true}"#.to_string()]);
+        let settings: serde_json::Map<String, serde_json::Value> = [("fastMode", self.fast_mode && !own.fast), ("ultracode", own.ultracode && crate::modes::claude(&self.model))].into_iter().filter(|s| s.1).map(|s| (s.0.into(), true.into())).collect();
+        if !settings.is_empty() {
+            args.extend(["--settings".to_string(), serde_json::Value::Object(settings).to_string()]);
         }
         if self.compact_early {
             args.extend(["--autocompact".to_string(), format!("{}k", COMPACT_AT / 1000)]);
@@ -1086,6 +1099,11 @@ hidden_models = [\"claude-fable-5-2\"]");
         let pinned = Config { bar_pins: vec!["tasks".into(), "notes".into()], ..Config::default() };
         assert_eq!((parse(&render(&pinned)).bar_pins, parse("").bar_pins), (pinned.bar_pins, Vec::<String>::new()));
         assert_eq!((c.last_mode.as_str(), parse("last_mode = \"eco\"").last_mode, parse("last_mode = \"x\"").last_mode), ("fast", "eco".into(), String::new()));
+        assert_eq!((parse("").run_size, parse("").auto_ultracode), (RUN_SIZE, false));
+        let ultra = parse(&render(&Config { ultracode: true, run_size: 4, auto_ultracode: true, ..Config::default() }));
+        assert_eq!((ultra.mode_on(), ultra.run_size, ultra.auto_ultracode), (Some(4), 4, true));
+        assert_eq!(ultra.launch_args(None)[1..3], ["--settings".to_string(), r#"{"ultracode":true}"#.into()], "Claude Code's own ultracode");
+        assert!(!Config { model: "codex:gpt-6.3".into(), ..ultra.clone() }.launch_args(None).iter().any(|a| a.contains("ultracode\":")), "other providers are run by Nova");
         let c = Config { eco: true, fast_mode: false, ..c };
         assert_eq!(c.launch_args(None)[3..], ["--append-system-prompt".to_string(), format!("{PLAN_LINE}\n\n{}", c.modes().text(&c.model))]);
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");
