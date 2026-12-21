@@ -199,6 +199,23 @@ pub fn locate(src: &str, folder: &std::path::Path) -> String {
     folder.join(path).to_string_lossy().into()
 }
 
+const VIDEO_EXTS: [&str; 6] = ["mp4", "webm", "mov", "mkv", "avi", "m4v"];
+
+pub fn video(src: &str) -> bool {
+    let path = src.split(['?', '#']).next().unwrap_or_default();
+    path.rsplit_once('.').is_some_and(|(_, e)| VIDEO_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+fn frame(target: &str) -> Option<Vec<u8>> {
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-ss", "0.5", "-i", target, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"]);
+    cmd.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    let out = cmd.output().ok()?;
+    (out.status.success() && !out.stdout.is_empty()).then_some(out.stdout)
+}
+
 fn decode(bytes: &[u8]) -> Option<Raster> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
@@ -234,6 +251,22 @@ impl Ui {
             Box::new(move || decode(&fetch(&target)?))
         };
         let look = self.media.look(key, key, self.time, 0.0, web(&target), job);
+        (target, look)
+    }
+
+    pub fn poster(&mut self, src: &str) -> (String, Look) {
+        let target = locate(src, self.folder.as_deref().unwrap_or(std::path::Path::new("")));
+        let mut hasher = DefaultHasher::new();
+        ("poster", &target).hash(&mut hasher);
+        let key = hasher.finish();
+        if web(&target) {
+            return (target, Look::Failed);
+        }
+        let job = || -> Job {
+            let target = target.clone();
+            Box::new(move || decode(&frame(&target)?))
+        };
+        let look = self.media.look(key, key, self.time, 0.0, true, job);
         (target, look)
     }
 
@@ -399,6 +432,12 @@ mod tests {
         assert!(m.dropped.is_empty());
         m.trim(1.0 + KEEP);
         assert_eq!(m.dropped, [1]);
+    }
+
+    #[test]
+    fn a_video_is_told_by_its_extension() {
+        assert!(video("C:\\clips\\a.MP4") && video("out/demo.webm") && video("https://x.com/a.mov?dl=1"));
+        assert!(!video("a.png") && !video("mp4") && !video("notes.mp4.txt"));
     }
 
     #[test]

@@ -438,6 +438,15 @@ rows stay, and so does the thinking orb.
   flowcharts and sequence diagrams as pictures with a button for the source,
   and LaTeX maths typeset inline and as display equations, with no browser
   engine.
+- A shell code block (`bash`, `sh`, `powershell`, `cmd` and the like, or a
+  plain block that starts with `$ ` or a common command) has a Run button
+  beside Copy. It opens the chat's Terminal tab and types the block's lines
+  there, one Enter each, with any leading `$ ` dropped, so the command runs in
+  plain sight. It is not shown on other code blocks.
+- A link or image in a reply that points at a video file (`mp4`, `webm`,
+  `mov`, `mkv`, `avi`, `m4v`) is followed by a card: a frame from the video
+  when `ffmpeg` is on the PATH, otherwise the file name, with a play mark. A
+  click opens the video in the system player.
 - A file path in a reply, such as `src/main.rs:957` or a Markdown link to a
   local file, is a link that opens the file in the chat's Preview tab:
   Markdown as a formatted page, code in colour at that line, and images, PDFs,

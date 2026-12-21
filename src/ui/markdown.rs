@@ -11,6 +11,8 @@ const COPY: &str = "\u{E8C8}";
 const COPIED: &str = "\u{E73E}";
 const SOURCE: &str = "\u{E943}";
 const PICTURE: &str = "\u{E91B}";
+const PLAY: &str = "\u{E76C}";
+const RUN: &str = "\u{E756}";
 const COPIED_SECONDS: f32 = 1.5;
 const RULE: &str = "────────────────";
 const GAP: u8 = 4;
@@ -255,22 +257,45 @@ pub fn link_files((pieces, links): &mut (Vec<Piece>, Vec<String>), mut resolve: 
             *l = found;
         }
     }
-    for piece in pieces {
-        let Piece::Text(runs) = piece else { continue };
-        let mut out = Vec::new();
-        for (text, style) in std::mem::take(runs) {
-            let mut at = 0;
-            for (s, e) in file_refs(&text).into_iter().filter(|_| style.link == 0) {
-                let Some(found) = resolve(&text[s..e]) else { continue };
-                links.push(found);
-                out.extend([(text[at..s].to_string(), style), (text[s..e].to_string(), Style { link: links.len() as u16, ..style })]);
-                at = e;
+    for mut piece in std::mem::take(pieces) {
+        let mut videos: Vec<String> = Vec::new();
+        if let Piece::Text(runs) = &mut piece {
+            let mut out = Vec::new();
+            for (text, style) in std::mem::take(runs) {
+                let mut at = 0;
+                for (s, e) in file_refs(&text).into_iter().filter(|_| style.link == 0) {
+                    let Some(found) = resolve(&text[s..e]) else { continue };
+                    if let Some((path, ..)) = found.strip_prefix(LOCAL).and_then(file_ref).filter(|(p, ..)| media::video(p) && !videos.iter().any(|v| v == p)) {
+                        videos.push(path.into());
+                    }
+                    links.push(found);
+                    out.extend([(text[at..s].to_string(), style), (text[s..e].to_string(), Style { link: links.len() as u16, ..style })]);
+                    at = e;
+                }
+                out.push((text[at..].to_string(), style));
             }
-            out.push((text[at..].to_string(), style));
+            out.retain(|r| !r.0.is_empty());
+            *runs = out;
         }
-        out.retain(|r| !r.0.is_empty());
-        *runs = out;
+        pieces.push(piece);
+        pieces.extend(videos.into_iter().map(|src| Piece::Image { alt: String::new(), src }));
     }
+}
+
+const SHELLS: [&str; 12] = ["bash", "sh", "shell", "zsh", "powershell", "ps1", "pwsh", "cmd", "bat", "console", "terminal", "shellsession"];
+const COMMANDS: [&str; 17] = ["git", "npm", "npx", "pnpm", "yarn", "cargo", "pip", "python", "node", "cd", "docker", "curl", "winget", "make", "dotnet", "go", "sudo"];
+
+fn shell_lines(text: &str) -> Vec<&str> {
+    text.lines().map(|l| l.trim().strip_prefix("$ ").unwrap_or(l.trim())).filter(|l| !l.is_empty()).collect()
+}
+
+fn runnable(lang: &str, text: &str) -> bool {
+    let lines = shell_lines(text);
+    !lines.is_empty() && if lang.is_empty() { text.trim_start().starts_with("$ ") || lines[0].split_whitespace().next().is_some_and(|w| COMMANDS.contains(&w)) } else { SHELLS.iter().any(|s| lang.eq_ignore_ascii_case(s)) }
+}
+
+pub fn shell_input(text: &str) -> String {
+    shell_lines(text).iter().map(|l| format!("{l}\r")).collect()
 }
 
 /// The pieces of a message and the addresses its links point at.
@@ -365,7 +390,14 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
                     style = Style { italic: quotes > 0, ..Style::default() };
                     b.end(1);
                 }
-                TagEnd::Link => style.link = 0,
+                TagEnd::Link => {
+                    let video = b.table.is_none().then(|| b.links.get(usize::from(style.link).wrapping_sub(1))).flatten().filter(|l| media::video(l)).cloned();
+                    style.link = 0;
+                    if let Some(src) = video {
+                        b.flush();
+                        b.out.push(Piece::Image { alt: String::new(), src });
+                    }
+                }
                 // shortcut: an image inside a line of text becomes its own block, lay it out inline if messages mix them
                 TagEnd::Image => {
                     if let Some((src, alt)) = image.take() {
@@ -793,6 +825,16 @@ impl Ui {
                         let tone = if self.hovered(copy) { TEXT } else { DIM };
                         self.morph(&format!("code-copy:{key}"), (COPY, tone), (COPIED, tone), done, copy, small);
                         let swap = Rect { x: copy.x - copy.w - self.px(4.0), ..copy };
+                        if self.runnable && runnable(lang, text) {
+                            if self.button(swap) {
+                                self.run = Some(shell_input(text));
+                            }
+                            self.hint(swap, "Run in the terminal");
+                            self.describe(format!("run:{key}"), accesskit::Role::Button, "Run in the terminal", swap);
+                            let tone = if self.hovered(swap) { TEXT } else { DIM };
+                            let w = self.measure(RUN, small, Font::Icon);
+                            self.text_in(RUN, Rect { x: (swap.x + (swap.w - w) * 0.5).round(), ..swap }, small, tone, Font::Icon, Some(clip));
+                        }
                         if let Some(id) = mermaid.filter(|id| picture.is_some() || self.sources.contains(id)) {
                             let source = self.sources.contains(&id);
                             let label = if source { "Show the diagram" } else { "Show the source" };
@@ -879,6 +921,47 @@ impl Ui {
                             }
                             y += self.px(7.0);
                         }
+                    }
+                }
+                Piece::Image { alt, src } if media::video(src) => {
+                    let (target, look) = self.poster(src);
+                    let name = target.rsplit(['/', '\\']).next().unwrap_or_default();
+                    let poster = match &look {
+                        media::Look::Ready(tex) => Some(*tex),
+                        _ => None,
+                    };
+                    let (w, h) = match poster {
+                        Some(tex) => {
+                            let (w, h) = (tex.meta[0] * self.scale, tex.meta[1] * self.scale);
+                            let fit = (wrap / w).min(self.px(IMAGE_HEIGHT) / h).min(1.0);
+                            ((w * fit).round(), (h * fit).round())
+                        }
+                        None => (wrap.min(self.px(360.0)), self.px(64.0)),
+                    };
+                    let at = Rect::new(pos.x, y, w, h);
+                    y += h;
+                    let Some(clip) = draw else { continue };
+                    let shown = at.intersect(&clip);
+                    let label = if alt.is_empty() { name } else { alt };
+                    let disc = self.px(40.0);
+                    let icon = Rect::new(if poster.is_some() { at.x + (w - disc) * 0.5 } else { at.x + self.px(14.0) }, at.y + (h - disc) * 0.5, disc, disc);
+                    match poster {
+                        Some(tex) => self.texture(&tex, at, clip, [1.0; 4], self.px(6.0)),
+                        None => {
+                            self.fill(shown, self.px(8.0), super::BUBBLE);
+                            let text = Rect::new(icon.x + disc + self.px(12.0), at.y, (at.w - disc - self.px(38.0)).max(1.0), h);
+                            self.text_in(label, text, size, TEXT, Font::Text, Some(shown));
+                        }
+                    }
+                    if icon.within(&clip) {
+                        self.fill(icon, disc * 0.5, [0.0, 0.0, 0.0, if self.hovered(shown) { 0.75 } else { 0.55 }]);
+                        let glyph = self.measure(PLAY, self.px(18.0), Font::Icon);
+                        self.text_in(PLAY, Rect { x: (icon.x + (disc - glyph) * 0.5).round(), ..icon }, self.px(18.0), [255; 4], Font::Icon, Some(clip));
+                    }
+                    self.hint(shown, &format!("Play {label}"));
+                    self.describe(format!("video:{target}"), accesskit::Role::Button, format!("Play video {label}"), shown);
+                    if self.clicked(shown) {
+                        self.link = Some(target);
                     }
                 }
                 Piece::Image { alt, src } => match self.picture(src) {
@@ -971,6 +1054,30 @@ mod tests {
         let (url, file) = if cfg!(windows) { ("file:///D:/pics/x.png", "D:/pics/x.png") } else { ("file:///pics/x.png", "/pics/x.png") };
         assert_eq!(media::locate(url, folder), file);
         assert_eq!(media::locate("https://example.com/a%20b.png", folder), "https://example.com/a%20b.png");
+    }
+
+    #[test]
+    fn only_shell_blocks_can_be_run_and_prompts_are_dropped() {
+        assert!(runnable("bash", "ls") && runnable("PowerShell", "dir") && runnable("ps1", "dir") && runnable("", "$ ls") && runnable("", "cargo test"));
+        assert!(!runnable("rust", "fn main() {}") && !runnable("", "just some words") && !runnable("bash", "  \n"));
+        assert_eq!(shell_input("$ cd app\n\nnpm test\n"), "cd app\rnpm test\r");
+    }
+
+    #[test]
+    fn a_video_path_in_a_reply_gets_a_card_after_its_text() {
+        let mut doc = parse_links("Saved `out/demo.mp4` and out/demo.mp4, plus src/a.rs\n\nDone");
+        link_files(&mut doc, |w| (w.ends_with(".mp4") || w.ends_with(".rs")).then(|| format!("{LOCAL}/work/{w}:0:0")));
+        assert_eq!(doc.0.len(), 2, "one card for the video named twice, none for the source file");
+        assert_eq!(doc.0[1], Piece::Image { alt: String::new(), src: "/work/out/demo.mp4".into() });
+    }
+
+    #[test]
+    fn a_link_to_a_video_is_followed_by_its_own_card() {
+        let (pieces, links) = parse_links("Watch [the demo](out/demo.mp4) now, or [docs](a.html)");
+        assert_eq!(links, ["out/demo.mp4", "a.html"]);
+        assert_eq!(pieces.len(), 3, "the text before and the card, then the rest");
+        assert_eq!(pieces[1], Piece::Image { alt: String::new(), src: "out/demo.mp4".into() });
+        assert_eq!(parse_links("[docs](a.html)").0.len(), 1);
     }
 
     #[test]

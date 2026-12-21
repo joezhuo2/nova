@@ -606,6 +606,7 @@ pub struct Shell {
     claude_page: usize,
     claude_pill: Rubber,
     terms: HashMap<String, Result<crate::term::Term, String>>,
+    runs: HashMap<String, String>,
     pub previews: crate::preview::Previews,
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
@@ -1789,6 +1790,7 @@ impl Shell {
             claude_page: 0,
             claude_pill: Rubber::default(),
             terms: HashMap::new(),
+            runs: HashMap::new(),
             previews: Default::default(),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
@@ -3704,6 +3706,7 @@ impl Shell {
         if restart {
             self.terms.remove(&a.id);
         }
+        let queued = self.runs.remove(&a.id);
         let entry = self.terms.entry(a.id.clone()).or_insert_with(|| if cfg!(test) { Err("no terminal in tests".into()) } else { crate::term::Term::spawn(&a.folder, cols, rows, &self.config.terminal_shell).map_err(|e| e.to_string()) });
         let t = match entry {
             Ok(t) => t,
@@ -3716,6 +3719,9 @@ impl Shell {
         let fits = t.screen.lock().is_ok_and(|s| (s.cols, s.rows) == (cols, rows));
         if !fits {
             t.resize(cols, rows);
+        }
+        if let Some(line) = queued {
+            t.write(line.as_bytes());
         }
         let alive = t.alive();
         let screen = t.screen.clone();
@@ -7083,10 +7089,16 @@ impl Shell {
                         }
                         view = Rect { y: view.y + bar.h + ui.px(6.0), h: (view.h - bar.h - ui.px(6.0)).max(0.0), ..view };
                     }
+                    ui.runnable = true;
                     let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
                     ui.find.clear();
                     ui.folder = None;
                     ui.pins.clear();
+                    ui.runnable = false;
+                    if let Some(line) = ui.run.take() {
+                        p.show(TERMINAL_TAB);
+                        self.runs.insert(a.id.clone(), line);
+                    }
                     p.goto = ui.goto.take();
                     if let Some((path, line, _)) = ui.link.as_deref().filter(|_| cfg!(windows)).and_then(|l| l.strip_prefix(super::markdown::LOCAL)).and_then(super::markdown::file_ref) {
                         ui.preview = Some((path.into(), line));
