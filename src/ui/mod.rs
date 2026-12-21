@@ -380,6 +380,8 @@ pub struct Ui {
     hint_down: bool,
     pub floor: f32,
     menus: Vec<Rect>,
+    open_menus: Vec<Rect>,
+    held: Vec<Rect>,
     docs: HashMap<TextKey, (std::rc::Rc<(Vec<markdown::Piece>, Vec<String>)>, bool)>,
     heights: HashMap<TextKey, (f32, Vec<TextKey>, bool)>,
     /// The address of a link that was clicked, for the shell to open.
@@ -584,6 +586,8 @@ impl Ui {
             hint_down: false,
             floor: 0.0,
             menus: Vec::new(),
+            open_menus: Vec::new(),
+            held: Vec::new(),
             docs: HashMap::new(),
             heights: HashMap::new(),
             link: None,
@@ -642,6 +646,7 @@ impl Ui {
         self.corners.clear();
         (self.scope, self.spare_tab) = (None, false);
         self.menus.clear();
+        self.held = std::mem::take(&mut self.open_menus);
         self.natives.clear();
         (self.origin, self.caret) = (Vec2::ZERO, None);
     }
@@ -845,7 +850,7 @@ impl Ui {
     }
 
     pub fn clicked(&self, rect: Rect) -> bool {
-        self.input.pressed && self.hovered(rect)
+        self.input.pressed && self.hovered(rect) && !self.input.cursor.is_some_and(|p| self.held.iter().any(|m| m.contains(p)))
     }
 
     pub fn key(&mut self, named: NamedKey) -> bool {
@@ -1325,6 +1330,9 @@ impl Ui {
         self.popup(panel, self.px(MENU_ROUND), m.t.min(1.0));
         self.occlude(Rect { y: panel.y - if above { 0.0 } else { gap }, h: panel.h + gap, ..panel });
         self.menus.push(panel);
+        if live {
+            self.open_menus.push(panel);
+        }
 
         let last = items.len().saturating_sub(1);
         let len = items.len();
