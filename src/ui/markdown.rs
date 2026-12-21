@@ -257,21 +257,28 @@ pub fn link_files((pieces, links): &mut (Vec<Piece>, Vec<String>), mut resolve: 
             *l = found;
         }
     }
-    for piece in pieces {
-        let Piece::Text(runs) = piece else { continue };
-        let mut out = Vec::new();
-        for (text, style) in std::mem::take(runs) {
-            let mut at = 0;
-            for (s, e) in file_refs(&text).into_iter().filter(|_| style.link == 0) {
-                let Some(found) = resolve(&text[s..e]) else { continue };
-                links.push(found);
-                out.extend([(text[at..s].to_string(), style), (text[s..e].to_string(), Style { link: links.len() as u16, ..style })]);
-                at = e;
+    for mut piece in std::mem::take(pieces) {
+        let mut videos: Vec<String> = Vec::new();
+        if let Piece::Text(runs) = &mut piece {
+            let mut out = Vec::new();
+            for (text, style) in std::mem::take(runs) {
+                let mut at = 0;
+                for (s, e) in file_refs(&text).into_iter().filter(|_| style.link == 0) {
+                    let Some(found) = resolve(&text[s..e]) else { continue };
+                    if let Some((path, ..)) = found.strip_prefix(LOCAL).and_then(file_ref).filter(|(p, ..)| media::video(p) && !videos.iter().any(|v| v == p)) {
+                        videos.push(path.into());
+                    }
+                    links.push(found);
+                    out.extend([(text[at..s].to_string(), style), (text[s..e].to_string(), Style { link: links.len() as u16, ..style })]);
+                    at = e;
+                }
+                out.push((text[at..].to_string(), style));
             }
-            out.push((text[at..].to_string(), style));
+            out.retain(|r| !r.0.is_empty());
+            *runs = out;
         }
-        out.retain(|r| !r.0.is_empty());
-        *runs = out;
+        pieces.push(piece);
+        pieces.extend(videos.into_iter().map(|src| Piece::Image { alt: String::new(), src }));
     }
 }
 
@@ -1054,6 +1061,14 @@ mod tests {
         assert!(runnable("bash", "ls") && runnable("PowerShell", "dir") && runnable("ps1", "dir") && runnable("", "$ ls") && runnable("", "cargo test"));
         assert!(!runnable("rust", "fn main() {}") && !runnable("", "just some words") && !runnable("bash", "  \n"));
         assert_eq!(shell_input("$ cd app\n\nnpm test\n"), "cd app\rnpm test\r");
+    }
+
+    #[test]
+    fn a_video_path_in_a_reply_gets_a_card_after_its_text() {
+        let mut doc = parse_links("Saved `out/demo.mp4` and out/demo.mp4, plus src/a.rs\n\nDone");
+        link_files(&mut doc, |w| (w.ends_with(".mp4") || w.ends_with(".rs")).then(|| format!("{LOCAL}/work/{w}:0:0")));
+        assert_eq!(doc.0.len(), 2, "one card for the video named twice, none for the source file");
+        assert_eq!(doc.0[1], Piece::Image { alt: String::new(), src: "/work/out/demo.mp4".into() });
     }
 
     #[test]

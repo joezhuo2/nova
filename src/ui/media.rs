@@ -254,7 +254,6 @@ impl Ui {
         (target, look)
     }
 
-    /// A still from a local video, taken with ffmpeg when it is installed, with where the video lives.
     pub fn poster(&mut self, src: &str) -> (String, Look) {
         let target = locate(src, self.folder.as_deref().unwrap_or(std::path::Path::new("")));
         let mut hasher = DefaultHasher::new();
