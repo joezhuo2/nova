@@ -2708,8 +2708,13 @@ impl State {
 
     fn watch_over(&mut self, id: &str, launch: &Launch) {
         self.shell.moded.insert(id.into(), launch.modes.id().into());
-        let early = launch.args.iter().any(|a| a == "--autocompact") && launch.model.as_deref().and_then(agents::acp::provider).is_none();
-        self.store.apply(id, AgentEvent::ContextCap(if early { config::COMPACT_AT } else { 0 }));
+        let model = launch.model.as_deref().unwrap_or_default();
+        let cap = match agents::compact::asked(&launch.args) {
+            _ if agents::acp::provider(model).is_some() => 0,
+            Some(on) => if on { config::COMPACT_AT } else { 0 },
+            None => agents::compact::of(model, Some(&launch.folder), &launch.env).at,
+        };
+        self.store.apply(id, AgentEvent::ContextCap(cap));
         if launch.modes.own(launch.model.as_deref().unwrap_or_default()).persistent {
             self.persisting.insert(id.into(), modes::Watch::new());
         }

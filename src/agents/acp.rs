@@ -316,6 +316,10 @@ struct Session<F, W> {
     under: Option<String>,
     back: Option<Sender<Msg>>,
     mcp: Value,
+    early: u8,
+    armed: bool,
+    squeezes: bool,
+    squeezing: bool,
 }
 
 fn text(v: &Value) -> String {
@@ -361,6 +365,10 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             under: None,
             back: None,
             mcp: json!([]),
+            early: 0,
+            armed: true,
+            squeezes: p.id == "opencode",
+            squeezing: false,
         }
     }
 
@@ -377,7 +385,8 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         let thread = || json!(self.sid);
         let env = |s: &Value| s["env"].as_array().into_iter().flatten().map(|e| (text(&e["name"]), e["value"].clone())).collect::<serde_json::Map<_, _>>();
         let servers = params["mcpServers"].as_array().into_iter().flatten().map(|s| (format!("mcp_servers.{}", text(&s["name"])), json!({"command": s["command"], "args": s["args"], "env": env(s), "tool_timeout_sec": 660})));
-        let config = Some(Value::Object(servers.collect())).filter(|c| c.as_object().is_some_and(|o| !o.is_empty()));
+        let early = (self.early > 0).then(|| ("model_post_turn_compact_threshold_percent".to_string(), self.early.into()));
+        let config = Some(Value::Object(servers.chain(early).collect())).filter(|c| c.as_object().is_some_and(|o| !o.is_empty()));
         let told = Some(self.picked.text(&self.shown())).filter(|t| !t.is_empty());
         match v["method"].as_str() {
             Some("initialize") => vec![json!({"id": id, "method": "initialize", "params": {"clientInfo": params["clientInfo"]}})],
@@ -539,6 +548,21 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         self.call("prompt", "session/prompt", json!({"sessionId": self.sid, "prompt": prompt}));
     }
 
+    fn squeeze(&mut self) -> bool {
+        let full = self.early > 0 && self.size > 0 && self.used * 100 >= self.size * u64::from(self.early);
+        if !(full && self.armed && self.squeezes) {
+            self.armed |= !full;
+            return false;
+        }
+        (self.busy, self.squeezing, self.armed) = (true, true, false);
+        self.line(json!({"type": "system", "subtype": "status", "status": "compacting"}));
+        match self.p.id {
+            "kiro" => self.call("compact", "_kiro/session/compact", json!({"sessionId": self.sid})),
+            _ => self.call("compact", "session/prompt", json!({"sessionId": self.sid, "prompt": [{"type": "text", "text": "/compact"}]})),
+        }
+        true
+    }
+
     fn flush(&mut self) {
         let mut content = Vec::new();
         if !self.thought.trim().is_empty() {
@@ -598,6 +622,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         match (kind, error) {
             ("init", None) => {
                 LOADS.lock().unwrap().get_or_insert_default().insert(self.p.id, r["agentCapabilities"]["loadSession"] == true);
+                self.squeezes |= r["agentCapabilities"]["_meta"]["kiro"]["extensionMethods"].as_array().is_some_and(|m| m.iter().any(|m| m == "_kiro/session/compact"));
                 self.images = self.p.id == "codex" || r["agentCapabilities"]["promptCapabilities"]["image"] == true;
                 match self.resume.take() {
                     Some(sid) => {
@@ -649,6 +674,17 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 let ms = self.turn.elapsed().as_millis() as u64;
                 self.line(json!({"type": "result", "duration_ms": ms, "is_error": error.is_some(), "modelUsage": {(self.shown()): {"contextWindow": self.size}}}));
                 self.busy = false;
+                if error.is_some() || !self.squeeze() {
+                    self.pump();
+                }
+            }
+            ("compact", _) => {
+                (self.busy, self.squeezing) = (false, false);
+                let failed = error.or((r["success"] == false).then(|| r["error"].as_str().unwrap_or("no reason given")));
+                self.line(match failed {
+                    Some(e) => json!({"type": "system", "subtype": "status", "status": null, "compact_result": "failed", "compact_error": e}),
+                    None => json!({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "auto", "pre_tokens": self.used}}),
+                });
                 self.pump();
             }
             ("set", Some(e)) => self.say(format!("**{} did not change it:** {e}", self.p.name)),
@@ -715,6 +751,9 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
     }
 
     fn update(&mut self, u: &Value) {
+        if self.squeezing && !matches!(u["sessionUpdate"].as_str(), Some("usage_update" | "session_info_update" | "available_commands_update")) {
+            return;
+        }
         let kiro = &u["_meta"]["kiro"];
         let task = kiro["agentSubtaskId"].as_str().unwrap_or_default();
         let owner = if kiro["kind"] == "agent-subtask" {
@@ -747,6 +786,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             }
             "session_info_update" if u["title"].is_string() => self.line(json!({"type": "ai-title", "aiTitle": u["title"]})),
             "session_info_update" if self.under.is_none() => self.context(kiro["contextUsage"]["usagePercentage"].as_f64()),
+            "available_commands_update" => self.squeezes |= self.p.id == "copilot" && u["availableCommands"].as_array().is_some_and(|l| l.iter().any(|c| c["name"] == "compact")),
             "usage_update" => (self.used, self.size) = (u["used"].as_u64().unwrap_or(self.used), u["size"].as_u64().unwrap_or(self.size)),
             _ => {}
         }
@@ -792,7 +832,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
 
     fn heard(&mut self, v: &Value) {
         match (v["method"].as_str(), v.get("id")) {
-            (Some("session/update"), _) if self.ready => self.update(&v["params"]["update"]),
+            (Some("session/update"), _) if self.ready || v["params"]["update"]["sessionUpdate"] == "available_commands_update" => self.update(&v["params"]["update"]),
             (Some("_kiro.dev/metadata"), None) => self.context(v["params"]["contextUsagePercentage"].as_f64()),
             (Some("session/request_permission"), Some(rpc)) => self.ask(rpc.clone(), &v["params"]),
             (Some(_), Some(rpc)) => self.write(json!({"jsonrpc": "2.0", "id": rpc, "error": {"code": -32601, "message": "Nova does not offer this"}})),
@@ -848,9 +888,11 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
     }
 }
 
-pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), modes: Modes, resume: Option<&str>, mcp: Value, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
+pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), modes: Modes, resume: Option<&str>, mcp: Value, early: Option<super::compact::Early>, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
     let exe = find(p.cmd).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} is not installed", p.cmd)))?;
-    let mut child = hidden(Command::new(exe).args(p.args).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).spawn()?;
+    let (home, nova) = (std::env::home_dir().unwrap_or_default(), crate::config::dir().unwrap_or_else(std::env::temp_dir));
+    let (env, early) = super::compact::env_for(p.id, early, &home, &nova, &|k| std::env::var(k).ok());
+    let mut child = hidden(Command::new(exe).args(p.args).envs(env).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).spawn()?;
     let (out, stdout) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
     let (tx, rx) = channel();
     let from_agent = tx.clone();
@@ -864,7 +906,7 @@ pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, though
     });
     let resume = resume.and_then(|from| SESSIONS.lock().unwrap().get_or_insert_default().get(from).cloned());
     let mut s = Session::new(p, id, out, emit, folder, model, mode, resume);
-    (s.thoughts, s.back, s.mcp, s.picked) = (thoughts, Some(tx.clone()), mcp, modes);
+    (s.thoughts, s.back, s.mcp, s.picked, s.early) = (thoughts, Some(tx.clone()), mcp, modes, early);
     std::thread::spawn(move || {
         s.start();
         for msg in rx {
@@ -950,6 +992,62 @@ mod tests {
         let said: Vec<(&str, bool)> = a.messages.iter().map(|m| (m.text.as_str(), m.thinking)).collect();
         assert_eq!(said, [("hm", true), ("done", false)]);
         assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Bash", "echo pong")]);
+    }
+
+    #[test]
+    fn a_chat_past_its_early_limit_is_compacted_once_before_the_next_message() {
+        for (model, method) in [("opencode:x", "session/prompt"), ("copilot:x", "session/prompt"), ("kiro:x", "_kiro/session/compact")] {
+            let lines = Mutex::new(Vec::new());
+            let emit = |_: &str, line: Option<Value>| lines.lock().unwrap().extend(line);
+            let mut s = Session::new(provider(model).unwrap().0, "chat", Vec::new(), emit, Path::new("/work"), "", "manual", None);
+            s.early = 40;
+            let sent = |s: &Session<_, Vec<u8>>| String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>();
+            let update = |u: Value| json!({"method": "session/update", "params": {"update": u}});
+            s.start();
+            s.agent(&json!({"id": 1, "result": {"agentCapabilities": {"_meta": {"kiro": {"extensionMethods": ["_kiro/session/compact"]}}}}}));
+            s.agent(&json!({"id": 2, "result": {"sessionId": "S"}}));
+            s.agent(&update(json!({"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "compact"}]})));
+            let turn = |s: &mut Session<_, Vec<u8>>, used: u64| {
+                s.nova(&json!({"type": "user", "message": {"content": "hi"}}));
+                s.agent(&update(json!({"sessionUpdate": "usage_update", "used": used, "size": 1000})));
+                let id = sent(s).last().unwrap()["id"].clone();
+                s.agent(&json!({"id": id, "result": {"stopReason": "end_turn"}}));
+            };
+            turn(&mut s, 399);
+            assert_eq!(sent(&s).len(), 3, "{model}: under 40% nothing is sent");
+            turn(&mut s, 400);
+            let ask = sent(&s).last().cloned().unwrap();
+            assert_eq!(ask["method"], method);
+            assert!(model.starts_with("kiro") || ask["params"]["prompt"][0]["text"] == "/compact");
+            s.nova(&json!({"type": "user", "message": {"content": "next"}}));
+            s.agent(&update(json!({"sessionUpdate": "agent_message_chunk", "content": {"text": "Summary"}})));
+            assert_eq!(sent(&s).last(), Some(&ask), "the next message waits");
+            s.agent(&json!({"id": ask["id"], "result": {"success": true}}));
+            assert_eq!(sent(&s).last().unwrap()["params"]["prompt"][0]["text"], "next");
+            let id = sent(&s).last().unwrap()["id"].clone();
+            s.agent(&json!({"id": id, "result": {"stopReason": "end_turn"}}));
+            assert_eq!(sent(&s).last().unwrap()["id"], id, "{model}: still over, but not asked again until it has been under");
+            turn(&mut s, 100);
+            turn(&mut s, 900);
+            assert_eq!(sent(&s).last().unwrap()["method"], method);
+            let mut store = crate::agents::Store::default();
+            for line in lines.lock().unwrap().iter() {
+                store.apply_live("chat", line);
+            }
+            let said: Vec<String> = store.get("chat").unwrap().messages.iter().map(|m| m.text.clone()).collect();
+            assert!(said.iter().any(|t| t.starts_with("Conversation compacted · auto")) && !said.iter().any(|t| t == "Summary"), "{said:?}");
+        }
+    }
+
+    #[test]
+    fn codex_is_told_when_to_compact_as_its_thread_starts() {
+        let mut s = Session::new(provider("codex:x").unwrap().0, "chat", Vec::new(), |_: &str, _: Option<Value>| {}, Path::new("/work"), "", "manual", None);
+        let config = |s: &mut Session<_, Vec<u8>>, method: &str| s.to_codex(json!({"id": 2, "method": method, "params": {"mcpServers": []}}))[1]["params"]["config"].clone();
+        assert!(config(&mut s, "session/new").is_null());
+        s.early = 40;
+        for method in ["session/new", "session/load"] {
+            assert_eq!(config(&mut s, method), json!({"model_post_turn_compact_threshold_percent": 40}));
+        }
     }
 
     #[test]

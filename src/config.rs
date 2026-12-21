@@ -145,7 +145,7 @@ pub struct Config {
     pub bar_pins: Vec<String>,
     pub chrome: bool,
     pub wide_context: bool,
-    pub compact_early: bool,
+    pub compact_early: Option<bool>,
     pub max_turns: u32,
     pub max_budget: u32,
     pub append_prompt: String,
@@ -279,7 +279,7 @@ impl Default for Config {
             bar_pins: Vec::new(),
             chrome: false,
             wide_context: true,
-            compact_early: false,
+            compact_early: None,
             max_turns: 0,
             max_budget: 0,
             append_prompt: String::new(),
@@ -418,7 +418,11 @@ fn parse(text: &str) -> Config {
     c.terminal_shell = text_of("terminal_shell").unwrap_or_default();
     c.file_editor = text_of("file_editor").unwrap_or(c.file_editor);
     (c.catch_up, c.suggestions, c.calls) = (flag("catch_up", false), flag("suggestions", false), flag("calls", false));
-    c.compact_early = flag("compact_early", false);
+    c.compact_early = match t.get("compact_early") {
+        Some(Value::Boolean(true)) => Some(true),
+        Some(Value::String(s)) if s == "off" => Some(false),
+        _ => None,
+    };
     c.shared_memory = flag("shared_memory", false);
     c.unified_instructions = flag("unified_instructions", false);
     c.artifacts = flag("artifacts", false);
@@ -534,7 +538,9 @@ pub fn render(c: &Config) -> String {
     t.insert("last_mode".into(), Value::String(c.last_mode.clone()));
     t.insert("chrome".into(), Value::Boolean(c.chrome));
     t.insert("wide_context".into(), Value::Boolean(c.wide_context));
-    t.insert("compact_early".into(), Value::Boolean(c.compact_early));
+    if let Some(on) = c.compact_early {
+        t.insert("compact_early".into(), if on { Value::Boolean(true) } else { Value::String("off".into()) });
+    }
     t.insert("max_turns".into(), Value::Integer(c.max_turns.into()));
     t.insert("max_budget".into(), Value::Integer(c.max_budget.into()));
     t.insert("append_prompt".into(), Value::String(c.append_prompt.clone()));
@@ -724,8 +730,8 @@ impl Config {
         if !settings.is_empty() {
             args.extend(["--settings".to_string(), serde_json::Value::Object(settings).to_string()]);
         }
-        if self.compact_early {
-            args.extend(["--autocompact".to_string(), format!("{}k", COMPACT_AT / 1000)]);
+        if let Some(on) = self.compact_early {
+            args.extend(["--autocompact".to_string(), if on { format!("{}k", COMPACT_AT / 1000) } else { "1M".into() }]);
         }
         if self.thinking {
             args.extend(["--thinking-display".to_string(), "summarized".to_string()]);
@@ -850,7 +856,20 @@ impl Config {
         let mut env: Vec<_> = self.artifacts.then(|| ("CLAUDE_CODE_ARTIFACT".to_string(), "1".to_string())).into_iter().collect();
         env.extend(launch_env());
         env.extend(crate::accounts::env(self.account.as_deref()));
+        if self.compact_early.is_some() {
+            env.extend(crate::agents::compact::unset(&env));
+        }
         env
+    }
+
+    pub fn own_compact(&self, folder: Option<&std::path::Path>) -> crate::agents::compact::Own {
+        let model = if crate::agents::acp::provider(&self.model).is_some() { "" } else { &self.model };
+        crate::agents::compact::of(model, folder, &Config { compact_early: None, ..self.clone() }.agent_env())
+    }
+
+    pub fn toggle_compact(&mut self, own: bool) {
+        let on = !self.compact_early.unwrap_or(own);
+        self.compact_early = (on != own).then_some(on);
     }
 
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
@@ -1109,8 +1128,18 @@ hidden_models = [\"claude-fable-5-2\"]");
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");
         let capped = Config { max_turns: 12, max_budget: 5, append_prompt: " Answer in French. ".into(), ..Config::default() };
         assert_eq!(parse(&render(&capped)).launch_args(None), ["--no-chrome", "--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", &format!("{PLAN_LINE}\n\nAnswer in French.")]);
-        let early = Config { compact_early: true, ..Config::default() };
-        assert_eq!(parse(&render(&early)).launch_args(None), ["--no-chrome", "--autocompact", "400k", "--append-system-prompt", PLAN_LINE]);
+        for (chosen, size) in [(true, "400k"), (false, "1M")] {
+            let early = Config { compact_early: Some(chosen), ..Config::default() };
+            assert_eq!(parse(&render(&early)).launch_args(None), ["--no-chrome", "--autocompact", size, "--append-system-prompt", PLAN_LINE]);
+            assert_eq!(parse(&render(&early)), early);
+        }
+        assert_eq!(["true", "false", "\"off\"", "3"].map(|v| parse(&format!("compact_early = {v}")).compact_early), [Some(true), None, Some(false), None], "an old false was only the default");
+        let mut c = Config::default();
+        let said = [true, true, false, false, false].map(|own| {
+            c.toggle_compact(own);
+            c.compact_early
+        });
+        assert_eq!(said, [Some(false), None, Some(true), None, Some(true)], "back to what Claude Code does means following it again");
         let shown = Config { thinking: true, suggestions: true, ..Config::default() };
         assert_eq!(parse(&render(&shown)).launch_args(None), ["--no-chrome", "--thinking-display", "summarized", "--append-system-prompt", PLAN_LINE, "--prompt-suggestions", "true"]);
         assert_eq!(env_vars("# note

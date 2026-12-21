@@ -34,6 +34,10 @@
 - With Settings > New agents > Claude Artifacts on, Claude Code can upload a page
   to claude.ai after you allow it. The page is private to you until you share it.
   The switch is off by default.
+- For the compaction switch in Settings > New agents, Nova reads the
+  auto-compact window from Claude Code's settings files and the compaction
+  limit from Codex's and Grok's `config.toml`. It writes none of them; Gemini
+  and Qwen get a small defaults file of Nova's own in `%APPDATA%/nova`.
 - An image a reply names by a web address is downloaded from that address.
 - A picture a tool sends back to an agent (a screenshot, an image file it
   read) is copied from the session file to `%LOCALAPPDATA%/nova/shots` so the

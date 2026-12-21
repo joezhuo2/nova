@@ -11,9 +11,11 @@ use crate::agents::{Agent, Permission, Source, Status, Store, Touched, Usage, Wi
 use crate::config::{Config, HOTKEYS, WORK_MODES};
 use crate::platform::TrayEvent;
 use crate::agents::acp::PROVIDERS;
+use crate::agents::compact;
 use crate::agents::limits::Limits;
 use crate::agents::search;
 use crate::agents::undo::Fate;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use crate::scene::live::{family_rgb, model_rgb};
 use glam::Vec2;
@@ -228,7 +230,7 @@ const LAUNCH: [(&str, &str); 18] = [
     ("One instructions file for every CLI (NOVA.md)", "Memory shows NOVA.md: one file Nova copies into CLAUDE.md, AGENTS.md, GEMINI.md and every other CLI's own file when you save it. Off leaves those files as they are"),
     ("Share MCP servers and skills with every CLI", "The Connectors and Skills cards get a Share chip that copies a user server or skill into each provider CLI that is on, and takes it back. Off reads and writes nothing; what was shared stays"),
     ("Continue a chat when its usage limit resets", "A chat that stopped on a usage limit is told to carry on about a minute after the limit resets, if it is still open in this run of Nova and has not moved to another provider. Off leaves it waiting for you"),
-    ("Compact at 40% of a 1M context", "Claude Code sums up the older messages once a chat nears 400K tokens, so long chats cost less; it can lose details. Off leaves it to Claude Code, which waits until the context is almost full. Applies to new and resumed Claude chats"),
+    ("Compact at 40% of a 1M context", "Older messages are summed up once a chat is about 40% full (400K tokens in Claude Code), so long chats cost less; it can lose details. Codex, Grok and Antigravity are told at launch, and opencode, Copilot and Kiro get a compact command after a turn. Gemini and Qwen keep a limit you set yourself. Off lets Claude chats fill the whole window and leaves every other CLI to its own limit. Applies to new and resumed chats"),
     ("Claude Artifacts", "Claude can publish pages to claude.ai, private to you, and asks first. The tools add about 13K tokens to each chat and need a paid Claude plan. Applies to new and resumed Claude chats"),
     ("Computer use", "New chats get tools to see your main screen and to click, type, press keys and scroll in your apps, and ask before each kind of action. Press Esc twice anywhere to stop them. Rules such as Computer(app:chrome) set what they may touch. Off stops every chat at once. Windows only"),
 ];
@@ -294,6 +296,7 @@ pub(super) const RAIL_W: f32 = 164.0;
 const CARD_SIZE: [f32; 2] = [576.0, 300.0];
 const PR_SWITCHES: [(&str, &str); 3] = [("Auto-fix CI", "auto_fix"), ("Auto-merge when green", "auto_merge"), ("Auto-send review comments", "auto_comments")];
 const MERGE_ROW: usize = 8;
+const COMPACT_ROW: usize = 15;
 const STEP_ROW: [&str; 2] = ["Current step line shows", "The line above a collapsed chat's stats"];
 const STEP_TEXTS: &Choices = &[("Task in progress, else latest tool", "auto"), ("Latest tool", "tool"), ("Latest file read or edited", "file"), ("Latest words", "text"), ("Latest error", "error"), ("Nothing", "off")];
 const SHELL_ROW: [&str; 2] = ["Terminal shell", "The shell the Terminal tab starts. A terminal already open keeps its shell: type exit, then press Enter for the new one"];
@@ -618,6 +621,7 @@ pub struct Shell {
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
     env_seen: (f32, usize),
+    own_compact: (f32, compact::Own),
     sessions: super::sessions::Sessions,
     pub card: Option<Rect>,
     tip_card: Option<(String, Vec2, f32)>,
@@ -1767,6 +1771,7 @@ impl Shell {
             files: HashMap::new(),
             shelled: Arc::default(),
             env_seen: (f32::MIN, 0),
+            own_compact: (f32::MIN, compact::Own::default()),
             sessions: super::sessions::Sessions::new(ui),
             repos: Default::default(),
             git_menu: None,
@@ -8110,6 +8115,17 @@ impl Shell {
         (self.notice_ok, self.notice, self.accounts.0) = (true, Some(format!("New agents use {shown}")), true);
     }
 
+    fn own_compaction(&mut self, now: f32) -> &compact::Own {
+        if now - self.own_compact.0 > 2.0 {
+            let own = match self.repos.demo {
+                Some(_) => compact::Own { at: crate::config::COMPACT_AT, from: "Set in Claude Code".into() },
+                None => self.config.own_compact(self.config.folder.as_deref()),
+            };
+            self.own_compact = (now, own);
+        }
+        &self.own_compact.1
+    }
+
     fn setting_rows(&mut self, ui: &Ui) -> SettingRows {
         let fade_row = HOTKEYS.len() + 1 + TOGGLES.len();
         let step_row = fade_row + 2;
@@ -8691,15 +8707,27 @@ impl Shell {
                         }
                     }
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
+                    let (mut tip, own) = (Cow::Borrowed(tip), self.own_compaction(ui.time).clone());
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early, c.artifacts, c.computer][k];
+                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+                    if k == COMPACT_ROW {
+                        let said = own.said();
+                        tip = match c.compact_early {
+                            None => format!("{said}, which Nova follows until you click; Claude Code's own files are never changed. {tip}"),
+                            Some(_) => format!("Set in Nova, over Claude Code's own setting ({said}). {tip}"),
+                        }.into();
+                        let from = if c.compact_early.is_some() { "Set in Nova" } else { said.as_str() };
+                        let from = ui.fit(from, small, Font::Text, label.w * 0.5);
+                        let w = ui.measure(&from, small, Font::Text);
+                        ui.text_in(&from, Rect { x: track.x - w - ui.px(10.0), ..label }, small, DIM, Font::Text, Some(view));
+                    }
                     if track.within(&view) {
                         ui.switch(&format!("switch:{name}"), track, on, super::KEY);
                     }
-                    ui.hint(shown, tip);
+                    ui.hint(shown, &tip);
                     ui.describe(item_key(i, color_rows.len()), Role::CheckBox, name, shown);
                     ui.access[node].value = Some(if on { "on" } else { "off" }.into());
                     if picked {
@@ -8719,7 +8747,7 @@ impl Shell {
                             12 => c.unified_instructions ^= true,
                             13 => c.share ^= true,
                             14 => c.continue_on_reset ^= true,
-                            15 => c.compact_early ^= true,
+                            COMPACT_ROW => c.toggle_compact(own.early()),
                             16 => c.artifacts ^= true,
                             _ => c.computer ^= true,
                         }
@@ -11793,7 +11821,10 @@ mod tests {
         ui.set_input(shell.search_input, "compact at");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "launch:15");
-        assert!(shell.config.compact_early && !shell.config.continue_on_reset, "the last launch option flips its own switch");
+        assert!(shell.config.compact_early == Some(false) && !shell.config.continue_on_reset, "it shows what Claude Code does, and a click is Nova's own choice");
+        assert_eq!(ui.access.iter().find(|a| a.key == "launch:15").and_then(|a| a.value.clone()).as_deref(), Some("on"), "drawn before the click");
+        click(&mut ui, &mut shell, "launch:15");
+        assert_eq!(shell.config.compact_early, None, "and back to following Claude Code");
         frame(&mut ui, &mut shell, vec![Key::Text("zzz".into())]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(!ui.access.iter().any(|a| a.key.starts_with("launch:") || a.key.starts_with("hotkey:")), "nothing matches");
