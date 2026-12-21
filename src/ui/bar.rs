@@ -7696,7 +7696,6 @@ impl Shell {
             (ui.alpha, ui.input.cursor) = dimmed;
         }
         let listening = self.dictation.as_ref().is_some_and(|d| d.0 == p.input);
-        let queued = agent.and_then(|a| self.queued.get(&a.id)).map(|q| format!("Held until this turn ends: {}. Backspace edits it", inspect::short(&crate::agents::relay::queued(q, crate::agents::relay::shown, " ").replace('\n', " "), 48)));
         let dropping = focused && blocked.is_none() && self.drop.is_some();
         if dropping {
             let edge = ui.px(4.0);
@@ -7711,7 +7710,7 @@ impl Shell {
         let shows = format!("Message this agent, {} shows its history", self.config.key("fold"));
         let steers = format!("Enter holds it until this turn ends, Ctrl+Enter sends it now, {} stops", self.config.key("stop"));
         let passes = sub.map_or(String::new(), |s| format!("Message {}, the main agent passes it on", crate::agents::relay::name(s)));
-        let hint = queued.as_deref().or(blocked).or(commenting.as_deref()).or(editing).or(suggested.as_deref()).unwrap_or(match agent {
+        let hint = blocked.or(commenting.as_deref()).or(editing).or(suggested.as_deref()).unwrap_or(match agent {
             _ if dropping => "Drop the files to add them to this message",
             Some(_) if sub.is_some() => &passes,
             Some(a) if a.pending_permission.as_ref().is_some_and(|q| q.tool == "ExitPlanMode") => "Feedback for Keep planning, Enter sends it",
@@ -7735,7 +7734,7 @@ impl Shell {
             ui.text(hint, Vec2::new(inner.x + indent, inner.y), size, DIM, Font::Text, Some(inner));
         }
         let access = ui.access.len();
-        ui.describe("prompt", if blocked.is_some() { Role::Label } else { Role::MultilineTextInput }, hint, inner);
+        ui.describe("prompt", if blocked.is_some() { Role::Label } else { Role::MultilineTextInput }, hint, Rect { h: lines as f32 * line, ..inner });
         ui.access[access].value = Some(text);
         match (blocked, focused) {
             (Some(_), true) => ui.input.keys.clear(),

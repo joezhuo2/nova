@@ -1524,12 +1524,14 @@ impl State {
         let Some(at) = self.ui.ring.clone() else { return };
         let stops = self.ui.tab_stops();
         let here = stops.iter().find(|a| a.key == at);
-        let found = here.or_else(|| stops.iter().find(|a| Some(&a.key) == self.ring_back.as_ref())).or(stops.first()).map(|a| (a.key.clone(), a.rect));
+        let found = here.or_else(|| stops.iter().find(|a| Some(&a.key) == self.ring_back.as_ref())).or(stops.first()).map(|a| (a.key.clone(), a.rect, matches!(a.role, accesskit::Role::TextInput | accesskit::Role::MultilineTextInput)));
         if here.is_none() {
             self.ring_back = Some(at);
         }
         self.ui.ring = found.as_ref().map(|f| f.0.clone());
-        if let Some((_, r)) = found {
+        if let Some((_, r, field)) = found {
+            let (dx, dy) = if field { (self.ui.px(6.0), self.ui.px(3.0)) } else { (0.0, 0.0) };
+            let r = ui::Rect::new(r.x - dx, r.y - dy, r.w + dx * 2.0, r.h + dy * 2.0);
             let radius = self.ui.corner(r);
             self.ui.focus(r, radius);
         }
