@@ -142,6 +142,7 @@ pub fn draw(ui: &mut Ui, a: &Agent, row: Rect, open: &mut bool) -> Option<usize>
     let total = all.len();
     let working = a.status == Status::Working;
     let mut centres = Vec::with_capacity(total);
+    let mut before: Option<(f32, f32, usize, Dot)> = None;
     for (i, item) in all.iter().enumerate() {
         let x = ui.count(&format!("{}:x", item.key), xs[i] as f64) as f32;
         let squeeze = finished(&all, item.list, last);
@@ -163,6 +164,14 @@ pub fn draw(ui: &mut Ui, a: &Agent, row: Rect, open: &mut bool) -> Option<usize>
         let c = (left + x.max(0.0), row.y + row.h * 0.5);
         let rect = Rect::new((c.0 - size * 0.5).round(), (c.1 - size * 0.5).round(), size.round(), size.round());
         let colour = [r / 255.0, g / 255.0, b / 255.0, al / 255.0];
+        if let Some((px, ps, _, dot)) = before.filter(|b| b.2 == item.list) {
+            let (from, to, thick) = (px + ps * 0.5 + ui.px(3.0), c.0 - size * 0.5 - ui.px(3.0), ui.px(1.5));
+            let lit = ui.count(&format!("{}:l", item.key), if dot == Dot::Done { 0.42 } else { 0.14 }) as f32;
+            if to > from {
+                ui.fill(Rect::new(from, c.1 - thick * 0.5, to - from, thick), thick * 0.5, [1.0, 1.0, 1.0, lit * enter]);
+            }
+        }
+        before = Some((c.0, size, item.list, item.dot));
         if item.dot == Dot::Active && breathe {
             let halo = size * (1.5 + swell * 0.5);
             ui.fill(Rect::new(c.0 - halo * 0.5, c.1 - halo * 0.5, halo, halo), halo * 0.5, [colour[0], colour[1], colour[2], 0.16 * (1.0 - swell * 0.5)]);
