@@ -839,6 +839,9 @@ impl Ui {
                         widths[c] = widths[c].min((left / (order.len() - n) as f32).floor());
                         left -= widths[c];
                     }
+                    let tops: Vec<f32> = rows.iter().enumerate().scan(y, |t, (r, _)| Some(std::mem::replace(t, *t + row_h + if r == 0 { self.px(7.0) } else { 0.0 }))).collect();
+                    let lefts: Vec<f32> = widths.iter().scan(pos.x, |x, w| Some(std::mem::replace(x, *x + w + space))).collect();
+                    let picked = draw.and_then(|clip| self.table_select(&format!("table:{doc_key}:{i}"), rows, &tops, &lefts, Rect::new(pos.x, y, wrap, tops.last().map_or(0.0, |t| t + row_h) - y).intersect(&clip), space));
                     for (r, row) in rows.iter().enumerate() {
                         if let Some(clip) = draw {
                             let mut x = pos.x;
@@ -849,6 +852,9 @@ impl Ui {
                                 let tone = if r == 0 { DIM } else { color };
                                 let whole = Rect::new(x, y, w, row_h).intersect(&clip);
                                 let cut = extent.x > w + 1.0;
+                                if picked.is_some_and(|(a, b)| (a..=b).contains(&(r, c))) {
+                                    self.fill(Rect::new(x - space * 0.5, y, w + space, row_h).intersect(&clip), 0.0, super::SELECTED);
+                                }
                                 let shown = if cut {
                                     let room = w - self.measure(ELLIPSIS, size, font(r));
                                     let glyphs = self.cache[&key].buffer.layout_runs().flat_map(|l| l.glyphs.iter().map(move |g| (g.x + g.w, l.text[g.start..g.end].trim().is_empty())));
@@ -913,6 +919,31 @@ impl Ui {
             self.heights.insert(memo, (y - pos.y, keys, true));
         }
         y - pos.y
+    }
+
+    /// A drag from one table cell into another selects the cells between them in reading order; Ctrl+C copies them as tab-separated rows.
+    fn table_select(&mut self, key: &str, rows: &[Vec<String>], tops: &[f32], lefts: &[f32], area: Rect, space: f32) -> Option<((usize, usize), (usize, usize))> {
+        let cell = |p: Vec2| (tops.iter().rposition(|t| *t <= p.y).unwrap_or(0), lefts.iter().rposition(|l| *l - space * 0.5 <= p.x).unwrap_or(0));
+        if let Some(p) = self.input.cursor {
+            if self.input.pressed && area.contains(p) {
+                self.grid = Some(super::Grid { key: key.into(), anchor: cell(p), head: cell(p), dragging: true });
+            } else if let Some(g) = self.grid.as_mut().filter(|g| g.dragging && g.key == key) {
+                g.dragging = self.input.down;
+                if g.dragging {
+                    g.head = cell(p);
+                }
+            }
+        }
+        let (a, b) = self.grid.as_ref().filter(|g| g.key == key && g.anchor != g.head).map(|g| (g.anchor.min(g.head), g.anchor.max(g.head)))?;
+        self.selection = None;
+        if let Some(i) = self.input.keys.iter().position(|k| *k == super::Key::Shortcut("Ctrl+C".into())) {
+            self.input.keys.remove(i);
+            let picked = |(r, row): (usize, &Vec<String>)| Some(row.iter().enumerate().filter(|(c, _)| (a..=b).contains(&(r, *c))).map(|(_, t)| t.as_str()).collect::<Vec<_>>()).filter(|c| !c.is_empty()).map(|c| c.join("\t"));
+            if let Some(mut board) = input::clipboard() {
+                let _ = board.set_text(rows.iter().enumerate().filter_map(picked).collect::<Vec<_>>().join("\n"));
+            }
+        }
+        Some((a, b))
     }
 }
 
@@ -1191,6 +1222,22 @@ mod tests {
         assert_eq!(xs.len(), 2, "two columns: {xs:?}");
         assert!(xs[1] > 20.0 + ui.measure("a wide first cell", 13.0, Font::Text), "the second column starts past the widest first cell");
         assert_eq!(ui.quads.len(), 1, "one hairline under the header");
+    }
+
+    #[test]
+    fn a_drag_from_the_first_table_cell_to_the_last_selects_the_whole_table() {
+        let src = "| a | b |\n|---|---|\n| c | d |";
+        let mut ui = Ui::new();
+        let h = ui.markdown_height(src, 13.0, 400.0);
+        for (at, pressed) in [(Vec2::new(22.0, 24.0), true), (Vec2::new(380.0, 20.0 + h - 4.0), false)] {
+            (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(at), pressed, true);
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.markdown(src, Vec2::new(20.0, 20.0), 13.0, TEXT, 400.0, Rect::new(0.0, 0.0, 800.0, 600.0));
+        }
+        let g = ui.grid.as_ref().unwrap();
+        assert_eq!((g.anchor, g.head), ((0, 0), (1, 1)));
+        assert_eq!(ui.quads.len(), 5, "four highlighted cells and the hairline");
+        assert!(ui.selection.is_none(), "the first cell's own text selection gives way");
     }
 
     #[test]
