@@ -101,8 +101,15 @@ pub struct Config {
     pub folder: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
     pub folder_order: Vec<PathBuf>,
+    pub notifications: bool,
     pub alert_permission: bool,
+    pub alert_question: bool,
+    pub alert_plan: bool,
     pub alert_finished: bool,
+    pub alert_failed: bool,
+    pub alert_limit: bool,
+    pub alert_updates: bool,
+    pub alert_running: bool,
     pub alert_subagents: bool,
     pub alert_scripted: bool,
     pub reduced_motion: Option<bool>,
@@ -238,8 +245,15 @@ impl Default for Config {
             folder: None,
             recent: Vec::new(),
             folder_order: Vec::new(),
+            notifications: true,
             alert_permission: true,
+            alert_question: true,
+            alert_plan: true,
             alert_finished: true,
+            alert_failed: true,
+            alert_limit: true,
+            alert_updates: true,
+            alert_running: true,
             alert_subagents: true,
             alert_scripted: true,
             reduced_motion: None,
@@ -368,7 +382,13 @@ fn parse(text: &str) -> Config {
         c.recent = list.iter().filter_map(Value::as_str).map(PathBuf::from).take(RECENT_MAX).collect();
     }
     let flag = |k: &str, default| t.get(k).and_then(Value::as_bool).unwrap_or(default);
-    (c.alert_permission, c.alert_finished, c.maximized) = (flag("alert_permission", true), flag("alert_finished", true), flag("maximized", false));
+    let (asks, ends) = (flag("alert_permission", true), flag("alert_finished", true));
+    c.notifications = flag("notifications", asks || ends);
+    let old = !t.contains_key("notifications") && !asks && !ends;
+    (c.alert_permission, c.alert_question, c.alert_plan) = (asks || old, flag("alert_question", asks || old), flag("alert_plan", asks || old));
+    (c.alert_finished, c.alert_failed) = (ends || old, flag("alert_failed", ends || old));
+    (c.alert_limit, c.alert_updates, c.alert_running) = (flag("alert_limit", true), flag("alert_updates", true), flag("alert_running", true));
+    c.maximized = flag("maximized", false);
     c.reduced_motion = t.get("reduced_motion").and_then(Value::as_bool);
     (c.alert_sound, c.tray_notice) = (flag("alert_sound", true), flag("tray_notice", false));
     // adaptive_frame_rate = false drew at the display's rate, which 240 fps now does on any display up to 240 Hz
@@ -507,8 +527,8 @@ pub fn render(c: &Config) -> String {
     t.insert("remote_folders".into(), Value::Array(c.remote_folders.iter().map(path).collect()));
     t.insert("recent".into(), Value::Array(c.recent.iter().map(path).collect()));
     t.insert("folder_order".into(), Value::Array(c.folder_order.iter().map(path).collect()));
-    t.insert("alert_permission".into(), Value::Boolean(c.alert_permission));
-    t.insert("alert_finished".into(), Value::Boolean(c.alert_finished));
+    let alerts = [("notifications", c.notifications), ("alert_permission", c.alert_permission), ("alert_question", c.alert_question), ("alert_plan", c.alert_plan), ("alert_finished", c.alert_finished), ("alert_failed", c.alert_failed), ("alert_limit", c.alert_limit), ("alert_updates", c.alert_updates), ("alert_running", c.alert_running)];
+    t.extend(alerts.map(|(k, on)| (k.into(), Value::Boolean(on))));
     t.insert("alert_subagents".into(), Value::Boolean(c.alert_subagents));
     t.insert("alert_scripted".into(), Value::Boolean(c.alert_scripted));
     if let Some(on) = c.reduced_motion {
@@ -704,6 +724,23 @@ impl Config {
             Some(_) => _ = self.hotkeys.insert(action.into(), chord.into()),
             None => {}
         }
+    }
+
+    pub fn tells(&self, kind: crate::toast::Kind) -> bool {
+        use crate::toast::Kind::*;
+        let on = match kind {
+            Permission => self.alert_permission,
+            Question => self.alert_question,
+            Plan => self.alert_plan,
+            Finished => self.alert_finished,
+            Failed => self.alert_failed,
+            Usage => self.usage_alerts,
+            Limit => self.alert_limit,
+            Update => self.alert_updates,
+            Running => self.alert_running,
+            Asked => return true,
+        };
+        on && self.notifications
     }
 
     pub fn remote_in(&self, folder: &Path) -> bool {
@@ -1207,6 +1244,25 @@ bad line
         assert_eq!(parse("remote_scope = \"x\"").remote_scope, "all");
         assert_eq!(parse("bar_pins = [\"tasks\", \"dispatch\", \"notes\"]").bar_pins, ["tasks", "notes"], "its More row is gone, so its pin goes too");
         _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn each_kind_of_notification_has_its_switch_under_the_one_for_all() {
+        use crate::toast::Kind::{self, *};
+        let kinds: [Kind; 9] = [Permission, Question, Plan, Finished, Failed, Usage, Limit, Update, Running];
+        let told = |text: &str| parse(text).tells(Asked).then(|| kinds.map(|k| parse(text).tells(k))).unwrap();
+        assert_eq!(told(""), [true; 9]);
+        let keys = ["alert_permission", "alert_question", "alert_plan", "alert_finished", "alert_failed", "usage_alerts", "alert_limit", "alert_updates", "alert_running"];
+        for (i, key) in keys.iter().enumerate() {
+            let c = parse(&format!("notifications = true\nalert_question = true\nalert_plan = true\nalert_failed = true\n{key} = false").replacen(&format!("{key} = true\n"), "", 1));
+            assert_eq!(kinds.map(|k| c.tells(k)), std::array::from_fn(|k| k != i), "{key}");
+            assert_eq!(parse(&render(&c)), c);
+        }
+        assert_eq!(told("notifications = false"), [false; 9], "all of them at once, and only what you asked for by hand still answers");
+        let off = parse("alert_permission = false\nalert_finished = false");
+        assert!(!off.notifications && kinds.iter().all(|k| Config { notifications: true, ..off.clone() }.tells(*k)), "an older config with notifications off stays off, and turning them on brings every kind");
+        assert_eq!(told("alert_permission = false"), [false, false, false, true, true, true, true, true, true], "the old switch covered questions and plans too");
+        assert_eq!(told("alert_finished = false")[3..5], [false, false]);
     }
 
     #[test]

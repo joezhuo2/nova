@@ -221,6 +221,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Subheadings in General, Visual, New agents and Hotkeys | Small group names above the first row of each group; hidden while searching | `ui/bar.rs` | `fn subheading`, `fn settings` |
 | Section list on the left | One row per section with its icon | `ui/bar.rs` | `fn rail`, `SETTINGS_TABS`, `SETTINGS_ICONS` |
 | Settings search, full width at the top | Matching rows from every section | `ui/bar.rs` | `fn search_bar`, `fn settings`, `fn setting_words` |
+| Notifications group (top of General) | The switch for all notifications, then one per kind (dimmed while the first is off), subagents, agents you did not start, alert sound, full screen and quiet hours | `ui/bar.rs`, `toast.rs`, `config.rs` | `TOGGLES`, `fn alert_kind`; `enum Kind`; `Config::tells` |
 | Terminal shell and Editor for file links (General tab dropdowns) | Shells and editors found on this machine; a file link opens at its line in the picked editor | `ui/bar.rs`, `term.rs`, `ui/editor.rs` | `fn settings`; `fn shells`, `fn chosen` in `term.rs`; `fn editors`, `fn args`, `fn open_at` in `ui/editor.rs` |
 | Accounts tab actions | Switch account | `ui/bar.rs` | `fn refresh_accounts`, `fn use_account` |
 | Providers tab | Provider on/off, download | `ui/bar.rs` | `fn refresh_providers`, `fn settings` |
@@ -327,6 +328,7 @@ Not drawn by the UI renderer: OS toasts with Allow, Deny, open actions.
 | Toast button and click parsing (`nova-toast:` links) | `toast.rs` | `fn parse`, `fn uri`, `fn verdict` |
 | Remove and clear toasts | `toast.rs` | `fn remove`, `fn clear`, `fn register` |
 | When a toast fires, taskbar flash | `main.rs` | `fn alert`, `fn notify`, `fn toast`, `fn toasted` |
+| Which kinds of toast show (Notifications group in Settings > General) | `toast.rs`, `config.rs`, `ui/bar.rs` | `enum Kind`, `fn kind`; `Config::tells`; `TOGGLES`, `fn alert_kind` |
 | Update ready toast (Install now) and the install when idle or on quit | `main.rs`, `update.rs` | `fn tray_event` (`Downloaded`), `fn idle_update`, `fn install_update`; `install_when_idle`, `installer_args` |
 | Usage alerts at 60%, 75% and 90% of a usage window (once per step, again after the window resets; an in-app notice while Nova is in front) | `toast.rs`, `main.rs` | `UsageWatch`, `fn usage_windows`, `fn usage`; `fn usage_alerts` |
 | In-app short notice (not a toast) | `ui/bar.rs` | `fn notices` (`self.notice`) |

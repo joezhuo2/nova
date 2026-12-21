@@ -161,16 +161,24 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 26] = [
+const TOGGLES: [(&str, TrayEvent); 34] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
+    ("Permission requests", TrayEvent::AlertPermission),
+    ("Questions", TrayEvent::AlertQuestion),
+    ("Plans ready for review", TrayEvent::AlertPlan),
+    ("Finished chats", TrayEvent::AlertFinished),
+    ("Chats stopped by an error", TrayEvent::AlertFailed),
+    ("Usage alerts at 60%, 75% and 90%", TrayEvent::UsageAlerts),
+    ("Usage limit reached or reset", TrayEvent::AlertLimit),
+    ("Nova updates", TrayEvent::AlertUpdates),
+    ("Nova still running in the tray, the first time you close it", TrayEvent::AlertRunning),
     ("Notifications from subagents", TrayEvent::AlertSubagents),
     ("Notifications from agents you did not start", TrayEvent::AlertScripted),
     ("Alert sound", TrayEvent::AlertSound),
     ("Hold notifications while an app is full screen", TrayEvent::QuietFullscreen),
     ("Quiet hours", TrayEvent::QuietHours),
-    ("Usage alerts at 60%, 75% and 90%", TrayEvent::UsageAlerts),
     ("Hover tooltips", TrayEvent::HoverTips),
     ("Empty scene hint", TrayEvent::EmptyHint),
     ("Cursor trail", TrayEvent::CursorTrail),
@@ -191,15 +199,22 @@ const TOGGLES: [(&str, TrayEvent); 26] = [
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 23] = [
+const TOGGLES: [(&str, TrayEvent); 30] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
+    ("Permission requests", TrayEvent::AlertPermission),
+    ("Questions", TrayEvent::AlertQuestion),
+    ("Plans ready for review", TrayEvent::AlertPlan),
+    ("Finished chats", TrayEvent::AlertFinished),
+    ("Chats stopped by an error", TrayEvent::AlertFailed),
+    ("Usage alerts at 60%, 75% and 90%", TrayEvent::UsageAlerts),
+    ("Usage limit reached or reset", TrayEvent::AlertLimit),
+    ("Nova updates", TrayEvent::AlertUpdates),
     ("Notifications from subagents", TrayEvent::AlertSubagents),
     ("Notifications from agents you did not start", TrayEvent::AlertScripted),
     ("Alert sound", TrayEvent::AlertSound),
     ("Quiet hours", TrayEvent::QuietHours),
-    ("Usage alerts at 60%, 75% and 90%", TrayEvent::UsageAlerts),
     ("Hover tooltips", TrayEvent::HoverTips),
     ("Empty scene hint", TrayEvent::EmptyHint),
     ("Cursor trail", TrayEvent::CursorTrail),
@@ -262,7 +277,7 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
     match i.checked_sub(HOTKEYS.len() + 1).and_then(|t| TOGGLES.get(t)).map(|t| t.1) {
         Some(TrayEvent::ReduceMotion) => Some("Display"),
         Some(TrayEvent::Console) => Some("Layout"),
-        Some(TrayEvent::Notifications) => Some("Alerts"),
+        Some(TrayEvent::Notifications) => Some("Notifications"),
         Some(TrayEvent::HoverTips) => Some("Scene and bar"),
         Some(TrayEvent::AutoUpdate) => Some("App"),
         Some(_) => None,
@@ -285,6 +300,11 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
         None if i == providers[3] => Some("Models"),
         None => None,
     }
+}
+
+fn alert_kind(e: TrayEvent) -> bool {
+    use TrayEvent::*;
+    matches!(e, AlertPermission | AlertQuestion | AlertPlan | AlertFinished | AlertFailed | UsageAlerts | AlertLimit | AlertUpdates | AlertRunning)
 }
 
 const THREAD_DIFFS: usize = 6;
@@ -8059,7 +8079,15 @@ impl Shell {
         let c = &self.config;
         match e {
             TrayEvent::ReduceMotion => ui.reduced,
-            TrayEvent::Notifications => c.alert_permission || c.alert_finished,
+            TrayEvent::Notifications => c.notifications,
+            TrayEvent::AlertPermission => c.alert_permission,
+            TrayEvent::AlertQuestion => c.alert_question,
+            TrayEvent::AlertPlan => c.alert_plan,
+            TrayEvent::AlertFinished => c.alert_finished,
+            TrayEvent::AlertFailed => c.alert_failed,
+            TrayEvent::AlertLimit => c.alert_limit,
+            TrayEvent::AlertUpdates => c.alert_updates,
+            TrayEvent::AlertRunning => c.alert_running,
             TrayEvent::AlertSound => c.alert_sound,
             TrayEvent::HoverTips => c.hover_tips,
             TrayEvent::EmptyHint => c.empty_hint,
@@ -8872,11 +8900,15 @@ impl Shell {
                 if ui.hovered(shown) {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
-                ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
+                let muted = !self.config.notifications && alert_kind(event);
+                ui.text_in(name, label, size, if muted { DIM } else { TEXT }, Font::Text, Some(view));
                 let (tw, th) = (ui.px(30.0), ui.px(16.0));
                 let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
                 if track.within(&view) {
                     ui.switch(&format!("switch:{name}"), track, on, super::KEY);
+                }
+                if muted {
+                    ui.hint(shown, "Notifications are off, so this one does not show either");
                 }
                 ui.describe(item_key(i, color_rows.len()), Role::CheckBox, name, shown);
                 ui.access[node].value = Some(if on { "on" } else { "off" }.into());
@@ -9038,7 +9070,10 @@ impl Shell {
             None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::FrameRate => format!("{} {}", RATE_ROW.join("\t"), crate::config::FRAME_RATES.map(|c| c.0).join(" ")),
             None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::QuietHours => NUMBERS[5].join("\t"),
             None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::StarDensity => format!("{} {}", DENSITY_ROW.join("\t"), crate::config::STAR_DENSITIES.map(|c| c.0).join(" ")),
-            None if i < colors - 5 => TOGGLES[i - HOTKEYS.len() - 1].0.into(),
+            None if i < colors - 5 => match TOGGLES[i - HOTKEYS.len() - 1] {
+                (name, e) if alert_kind(e) && e != TrayEvent::UsageAlerts => format!("Notifications: {name}"),
+                (name, _) => name.into(),
+            },
             None if i < colors - 3 => NUMBERS[i + 5 - colors].join("\t"),
             None if i < colors - 2 => format!("{} {}", STEP_ROW.join("\t"), STEP_TEXTS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
             None if i < colors - 1 => format!("{} {}", SHELL_ROW.join("\t"), crate::term::shells().iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
@@ -9628,6 +9663,8 @@ mod tests {
         shell.toggle_settings(&mut ui);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let quiet = format!("toggle:{}", TOGGLES.iter().position(|t| t.1 == TrayEvent::QuietHours).unwrap());
+        shell.panels.last_mut().unwrap().scroll.target = 250.0;
+        (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, &quiet);
         frame(&mut ui, &mut shell, vec![Key::Text("22-7".into()), Key::Named(NamedKey::Enter)]);
         assert_eq!(shell.config.quiet_hours, "22:00-07:00", "quiet hours are kept as clock times");
@@ -11859,10 +11896,15 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let heads = |ui: &Ui| ui.access.iter().filter_map(|a| a.key.strip_prefix("heading:").map(String::from)).collect::<Vec<_>>();
-        assert_eq!(heads(&ui)[..2], ["Alerts", "App"], "General is grouped under subheadings");
+        assert_eq!(heads(&ui)[0], "Notifications", "General is grouped under subheadings");
         let toggle = ui.access.iter().find(|a| a.key == "toggle:2").expect("General shows the toggles");
         assert_eq!(toggle.value.as_deref(), Some("on"), "notifications start on");
         assert!(matches!(click(&mut ui, &mut shell, "toggle:2"), Some(Action::Tray(TrayEvent::Notifications))));
+        assert!(matches!(click(&mut ui, &mut shell, "toggle:3"), Some(Action::Tray(TrayEvent::AlertPermission))), "each kind has its own switch");
+        assert!(TOGGLES.iter().skip(3).take_while(|t| t.1 != TrayEvent::AlertSubagents).all(|t| alert_kind(t.1)));
+        shell.panels.last_mut().unwrap().scroll.target = 9999.0;
+        (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(heads(&ui).iter().any(|h| h == "Terminal and editor"));
         shell.config.hotkeys.insert("model".into(), "Alt+J".into());
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
@@ -13121,7 +13163,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         shell.toggle_settings(&mut ui);
-        shell.panels.last_mut().unwrap().scroll.target = 420.0;
+        shell.panels.last_mut().unwrap().scroll.target = 9999.0;
         (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let row = ui.access.iter().find(|a| a.key == "shell").expect("the shell row");
         assert_eq!(row.value.as_deref(), crate::term::shells().iter().find(|s| s.1 == crate::term::chosen("")).map(|s| s.0));

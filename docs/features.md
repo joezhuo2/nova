@@ -685,7 +685,14 @@ rows stay, and so does the thinking orb.
   says the agent stopped with Nova, so send a message to carry on.
 - A chat's notifications are removed once you open it, and a permission
   notification is removed when the request is answered in Nova.
-- Turn off **Notifications** in Settings > General to stop them. Nova
+- Turn off **Notifications** in Settings > General, or in the tray menu, to
+  stop them all, or pick below it which kinds show: permission requests,
+  questions, plans ready for review, finished chats, chats stopped by an error,
+  usage alerts at 60%, 75% and 90%, a usage limit reached or reset, Nova
+  updates, and the one-time note that Nova still runs in the tray. A kind you
+  skip shows no notification, does not flash the taskbar and is not in the list
+  that arrives after quiet hours; what Nova says inside its own window stays.
+  A check for updates you ask for yourself always gets its answer. Nova
   registers itself for notifications under
   `HKCU\Software\Classes\AppUserModelId\joezhuo2.Nova` and the `nova-toast:`
   link type; the uninstaller removes both.
@@ -715,9 +722,9 @@ rows stay, and so does the thinking orb.
   - The fade time of finished strands, the most strands in the scene, the
     current step line, and a strand colour for each model.
 - **General**:
-  - **Notifications** shows a toast and flashes the taskbar when an agent
-    needs permission or finishes. **Alert sound** plays the Windows sound
-    with each toast.
+  - **Notifications** is the switch for every toast and taskbar flash, with one
+    switch for each kind under it (see [Alerts](#alerts)). All are on by
+    default. **Alert sound** plays the Windows sound with each toast.
   - **Notifications from subagents** covers a subagent that needs permission.
     **Notifications from agents you did not start** covers `claude -p` and SDK
     runs started by scripts, tests or other agents, and chats that another chat
