@@ -121,7 +121,7 @@ fn squash(text: &str) -> String {
 
 fn model_name(model: &str) -> Result<String, String> {
     match squash(model).replace([' ', ':'], "-").to_lowercase() {
-        m if m.is_empty() => Err("Give your model id, like claude-opus-5-5".into()),
+        m if m.is_empty() => Err("Give your model id, like claude-opus-5-6".into()),
         m if m == HUMAN => Err("human is kept for the user's own entries".into()),
         m => Ok(m),
     }
@@ -340,7 +340,7 @@ pub fn tools() -> Value {
     let text = |what: &str| json!({"type": "string", "description": what});
     let kinds = json!({"type": "string", "enum": KINDS.map(|k| k.0), "description": "goal, decisions, facts (and constraints), failed (tried and failed), tests (to test) or blockers"});
     let sure = json!({"type": "string", "enum": SURE, "description": "How sure you are"});
-    let model = text("Your model id, like claude-opus-5-5");
+    let model = text("Your model id, like claude-opus-5-6");
     json!([
         {
             "name": "context_search",
@@ -430,18 +430,18 @@ pub fn demo(folder: &Path) -> Option<PathBuf> {
     }
     let t = now();
     let seed: [(&str, &str, u64, &str, &str); 7] = [
-        ("goal", "claude-opus-5-5", 5400, "high", "Rate-limit the API per key with a token bucket. Done when tests/limits.rs passes and a refused request gets 429 with Retry-After."),
-        ("decisions", "claude-opus-5-5", 4800, "high", "Bucket per API key in memory; no Redis."),
+        ("goal", "claude-opus-5-6", 5400, "high", "Rate-limit the API per key with a token bucket. Done when tests/limits.rs passes and a refused request gets 429 with Retry-After."),
+        ("decisions", "claude-opus-5-6", 4800, "high", "Bucket per API key in memory; no Redis."),
         ("facts", "claude-haiku-5-5", 4200, "medium", "Middleware order: auth runs before limits, so the key is known."),
         ("facts", "claude-haiku-5-5", 200_000, "low", "Clients read Retry-After in seconds, not a date."),
-        ("failed", "claude-sonnet-5-5", 3000, "high", "A global Mutex around the buckets: p99 rose from 4 ms to 31 ms under load."),
-        ("tests", "claude-opus-5-5", 1800, "medium", "Burst of 100 requests from one key: the 61st gets 429."),
-        ("blockers", "claude-sonnet-5-5", 600, "medium", "Benchmark needs the staging key, which is not in env.txt."),
+        ("failed", "claude-sonnet-5-6", 3000, "high", "A global Mutex around the buckets: p99 rose from 4 ms to 31 ms under load."),
+        ("tests", "claude-opus-5-6", 1800, "medium", "Burst of 100 requests from one key: the 61st gets 429."),
+        ("blockers", "claude-sonnet-5-6", 600, "medium", "Benchmark needs the staging key, which is not in env.txt."),
     ];
     for (kind, model, ago, sure, text) in seed {
         add(&dir, kind, text, sure, model, t - ago).ok()?;
     }
-    retire(&dir, "facts", 2, "the spec allows either; both are parsed", "claude-opus-5-5", t - 100).ok()?;
+    retire(&dir, "facts", 2, "the spec allows either; both are parsed", "claude-opus-5-6", t - 100).ok()?;
     Some(dir)
 }
 

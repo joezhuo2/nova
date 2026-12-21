@@ -398,8 +398,8 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key == "workflow-said" && a.label.contains("Pick a model")), "an example waits for its model and says so");
         click(&mut ui, &mut shell, "workflow-model");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:1:Opus 5.5");
-        assert_eq!(shell.config.workflows[0].model, "claude-opus-5-5");
+        click(&mut ui, &mut shell, "menu:1:Opus 5.6");
+        assert_eq!(shell.config.workflows[0].model, "claude-opus-5-6");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "workflow-mode");
         settle(&mut ui, &mut shell);
@@ -445,11 +445,11 @@ mod tests {
     #[test]
     fn the_prompt_shows_the_rule_it_would_use_and_a_click_or_key_turns_it_off() {
         let mut ui = Ui::new();
-        let rule = Rule { name: "Design".into(), trigger: Trigger::Prefix("/design".into()), model: "claude-opus-5-5".into(), effort: String::new(), mode: String::new() };
+        let rule = Rule { name: "Design".into(), trigger: Trigger::Prefix("/design".into()), model: "claude-opus-5-6".into(), effort: String::new(), mode: String::new() };
         let mut shell = Shell::new(&mut ui, Config { workflows: vec![rule], ..Config::default() });
         shell.open_prompt(&mut ui, "/design a logo");
         settle(&mut ui, &mut shell);
-        assert!(ui.access.iter().any(|a| a.key == "workflow-chip" && a.label.starts_with("Design: Opus 5.5")), "the matched rule shows on the prompt");
+        assert!(ui.access.iter().any(|a| a.key == "workflow-chip" && a.label.starts_with("Design: Opus 5.6")), "the matched rule shows on the prompt");
         click(&mut ui, &mut shell, "workflow-chip");
         settle(&mut ui, &mut shell);
         assert!(!on(&ui, "workflow-chip"), "a click turns it off for this prompt");

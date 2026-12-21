@@ -62,7 +62,7 @@ pub const HOTKEYS: [(&str, &str, &str); 51] = [
     ("stash", "Put the draft aside or bring it back", "Ctrl+Shift+S"),
 ];
 
-pub const CLAUDE_MODELS: [(&str, &str); 4] = [("Fable 5.2", "claude-fable-5-2"), ("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Haiku 5.5", "claude-haiku-5-5")];
+pub const CLAUDE_MODELS: [(&str, &str); 4] = [("Fable 5.2", "claude-fable-5-2"), ("Opus 5.6", "claude-opus-5-6"), ("Sonnet 5.6", "claude-sonnet-5-6"), ("Haiku 5.5", "claude-haiku-5-5")];
 
 /// Whether the plan of the model's own provider can pick `model`: Claude `subscriptionType` or Codex `chatgpt_plan_type`; an unknown plan allows everything.
 pub fn plan_allows(plan: Option<&str>, model: &str) -> bool {
@@ -999,7 +999,7 @@ mod tests {
 
     #[test]
     fn plans_lock_the_models_they_lack_and_unknown_plans_lock_nothing() {
-        let cases = [(Some("pro"), "claude-fable-5-2", false), (Some("max"), "claude-fable-5-2", true), (Some("pro"), "claude-opus-5-5", true), (Some("free"), "codex:gpt-6.3-astra", false), (Some("go"), "codex:gpt-6-luna", true), (Some("pro"), "codex:gpt-6.3-astra", true), (None, "claude-fable-5-2", true)];
+        let cases = [(Some("pro"), "claude-fable-5-2", false), (Some("max"), "claude-fable-5-2", true), (Some("pro"), "claude-opus-5-6", true), (Some("free"), "codex:gpt-6.3-astra", false), (Some("go"), "codex:gpt-6-luna", true), (Some("pro"), "codex:gpt-6.3-astra", true), (None, "claude-fable-5-2", true)];
         for (plan, model, want) in cases {
             assert_eq!(plan_allows(plan, model), want, "{plan:?} {model}");
         }
@@ -1026,33 +1026,33 @@ mod tests {
     #[test]
     fn provider_models_join_the_list() {
         let mut c = Config::default();
-        let found = ["kiro:claude-opus-5.5".to_string(), "kiro:auto".into(), "gemini:auto".into(), "copilot:".into(), "nope:x".into()];
+        let found = ["kiro:claude-opus-5.6".to_string(), "kiro:auto".into(), "gemini:auto".into(), "copilot:".into(), "nope:x".into()];
         assert!(c.add_models(&found) && !c.add_models(&found), "each model joins once");
         assert_eq!(c.model_choices().len(), 4, "a provider that is off adds nothing to the picker");
         c.providers = vec!["kiro".into(), "gemini".into(), "copilot".into()];
         let names: Vec<String> = c.model_choices().into_iter().map(|m| m.0).collect();
-        assert_eq!(names[..4], ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]);
-        assert_eq!(names[4..], ["Opus 5.5 (Kiro)", "Kiro Auto", "Gemini Auto", "Copilot"]);
+        assert_eq!(names[..4], ["Fable 5.2", "Opus 5.6", "Sonnet 5.6", "Haiku 5.5"]);
+        assert_eq!(names[4..], ["Opus 5.6 (Kiro)", "Kiro Auto", "Gemini Auto", "Copilot"]);
         c.move_model("kiro:auto", true, false);
         c.rename_model("kiro:auto", "Kiro picks");
         c.toggle_model("claude-fable-5-2");
         let names: Vec<String> = c.model_choices().into_iter().map(|m| m.0).collect();
-        assert_eq!(names, ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5", "Kiro picks", "Opus 5.5 (Kiro)", "Gemini Auto", "Copilot"]);
-        assert_eq!(c.model, "claude-opus-5-5", "a default that is switched off hands over to the first model left");
+        assert_eq!(names, ["Opus 5.6", "Sonnet 5.6", "Haiku 5.5", "Kiro picks", "Opus 5.6 (Kiro)", "Gemini Auto", "Copilot"]);
+        assert_eq!(c.model, "claude-opus-5-6", "a default that is switched off hands over to the first model left");
         assert_eq!(c.model_rows()[0], ("Fable 5.2".into(), "claude-fable-5-2".into(), false), "a model that is off keeps its row");
         assert_eq!(parse(&render(&c)), c);
         c.toggle_model("kiro:auto");
         assert!(!c.add_models(&found), "a model that is off stays off when its provider lists it again");
         c.move_model("copilot:", true, true);
-        c.move_model("claude-opus-5-5", false, true);
+        c.move_model("claude-opus-5-6", false, true);
         let ids: Vec<String> = c.model_rows().into_iter().map(|m| m.1).collect();
-        assert_eq!((ids[0].as_str(), ids[1].as_str(), ids[7].as_str()), ("copilot:", "claude-fable-5-2", "claude-opus-5-5"), "to the top and to the bottom");
+        assert_eq!((ids[0].as_str(), ids[1].as_str(), ids[7].as_str()), ("copilot:", "claude-fable-5-2", "claude-opus-5-6"), "to the top and to the bottom");
         c.toggle_model("claude-fable-5-2");
         assert_eq!(c.model_choices()[1].1, "claude-fable-5-2", "switched on again, it is back in its place");
         let mut one = Config::default();
         CLAUDE_MODELS.iter().for_each(|m| one.toggle_model(m.1));
         assert_eq!(one.model_choices(), [("Haiku 5.5".to_string(), "claude-haiku-5-5".to_string())], "the last model on stays on");
-        let old = parse("models = [[\"claude-opus-5-5\", \"Opus\"]]
+        let old = parse("models = [[\"claude-opus-5-6\", \"Opus\"]]
 hidden_models = [\"claude-fable-5-2\"]");
         assert_eq!(old.model_rows().iter().filter(|m| m.2).count(), 3, "a model an older version removed comes back switched off");
     }
@@ -1073,9 +1073,9 @@ hidden_models = [\"claude-fable-5-2\"]");
     fn launch_options_become_claude_arguments() {
         let mut c = parse("");
         assert_eq!(c.launch_args(None), ["--no-chrome"], "Claude in Chrome is off unless the switch is on, whatever /chrome says");
-        assert_eq!(c.model_for("claude-sonnet-5-5"), "claude-sonnet-5-5[1m]");
+        assert_eq!(c.model_for("claude-sonnet-5-6"), "claude-sonnet-5-6[1m]");
         assert_eq!(c.model_for("claude-fable-5-2"), "claude-fable-5-2");
-        assert_eq!(c.model_for("kiro:claude-sonnet-5.5"), "kiro:claude-sonnet-5.5");
+        assert_eq!(c.model_for("kiro:claude-sonnet-5.6"), "kiro:claude-sonnet-5.6");
         (c.fast_mode, c.worktree, c.add_dirs, c.chrome, c.persistent) = (true, true, vec![PathBuf::from(r"C:\work")], true, true);
         let c = parse(&render(&c));
         assert!(c.fast_mode && !c.persistent, "one mode at a time, also from an older config");
@@ -1198,13 +1198,13 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         let work = Path::new("Joe's Stuff").join("Taxes 2026");
         let mut c = Config::default();
         c.projects = vec![
-            Project { name: "Taxes 2026".into(), folder: work.clone(), folders: vec![PathBuf::from(r"D:\ref")], pinned: vec![work.join("notes.md"), work.join("receipts").join("march list.txt"), PathBuf::from(r"D:\ref\rates.md")], model: "claude-opus-5-5".into(), effort: String::new(), mode: "plan".into(), paused: true, coordinator: "lead".into(), threads: vec![Thread { id: "t1".into(), title: "Sort \"March\"".into(), resolved: true }] },
+            Project { name: "Taxes 2026".into(), folder: work.clone(), folders: vec![PathBuf::from(r"D:\ref")], pinned: vec![work.join("notes.md"), work.join("receipts").join("march list.txt"), PathBuf::from(r"D:\ref\rates.md")], model: "claude-opus-5-6".into(), effort: String::new(), mode: "plan".into(), paused: true, coordinator: "lead".into(), threads: vec![Thread { id: "t1".into(), title: "Sort \"March\"".into(), resolved: true }] },
             Project { name: "api".into(), folder: PathBuf::from(r"C:\work\api"), ..Project::default() },
         ];
         assert_eq!(parse(&render(&c)), c);
         assert!(parse("[[projects]]\nname = \"no folder\"").projects.is_empty(), "a project without a folder is dropped");
         c.use_project(0);
-        assert_eq!((c.folder.as_ref(), c.model.as_str(), c.effort.as_str(), c.mode.as_str()), (Some(&work), "claude-opus-5-5", "high", "plan"), "an unset default leaves the bar's");
+        assert_eq!((c.folder.as_ref(), c.model.as_str(), c.effort.as_str(), c.mode.as_str()), (Some(&work), "claude-opus-5-6", "high", "plan"), "an unset default leaves the bar's");
         assert_eq!(c.with_pins(&work, "sum it up"), "@notes.md @\"receipts/march list.txt\" @D:/ref/rates.md sum it up");
         assert_eq!(c.with_pins(&work, "/review"), "/review", "a slash command keeps its place");
         assert_eq!(c.with_pins(Path::new(r"C:\work\api"), "hi"), "hi");

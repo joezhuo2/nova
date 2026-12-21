@@ -1897,7 +1897,7 @@ mod tests {
 
     fn agent(events: Vec<AgentEvent>) -> Store {
         let mut store = Store::default();
-        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-6".into(), mode: "auto".into() });
         events.into_iter().for_each(|e| store.apply("a", e));
         store
     }
@@ -2151,7 +2151,7 @@ mod tests {
         let a = store.get("a").unwrap();
         let last = a.messages.back().unwrap().at;
         let parts = |full, calls, later, ci| join(&stat_parts(a, stat_nums(a, &Touched::of(a)), full, calls, last + later, ci));
-        assert_eq!(parts(true, true, 15, None), "0% ctx 0 15s ago 0 Opus 5.5 +3 −1 1");
+        assert_eq!(parts(true, true, 15, None), "0% ctx 0 15s ago 0 Opus 5.6 +3 −1 1");
         assert_eq!(parts(false, true, 200, None), "0% ctx 0 3m ago 0 +3 −1 1");
         assert_eq!(parts(false, false, 7300, Some(crate::agents::git::Ci::Passing)), "0% ctx 0 2h ago passing CI +3 −1 1");
         assert_ne!(ci_label(crate::agents::git::Ci::Failing, true).1, ci_label(crate::agents::git::Ci::Failing, false).1);

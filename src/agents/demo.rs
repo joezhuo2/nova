@@ -35,15 +35,15 @@ type Row =(&'static str, &'static str, &'static str, &'static str, u64, &'static
 
 const AGENTS: [Row; 10] = [
     ("orbit-api", "claude-fable-5-2", "high", "Add rate limiting to the API", 412_000, "Add per-key rate limiting to the public API.", REPLY, State::Working),
-    ("orbit-api", "claude-sonnet-5-5", "medium", "Fix the flaky checkout test", 96_000, "The checkout test fails about one run in five. Find out why.", "The test raced the payment mock. It now waits for the mock to be ready.", State::Waiting),
-    ("orbit-api", "claude-opus-5-5", "high", "Review the auth middleware", 268_000, "Review the auth middleware for missing checks.", "I want to run the test suite before I report.", State::Asking),
-    ("lumen-web", "claude-opus-5-5", "high", "Move the settings page to design tokens", 540_000, "Replace the hard-coded colours on the settings page with tokens.", "Replacing the colours in `settings.css` with the theme tokens now.", State::Working),
+    ("orbit-api", "claude-sonnet-5-6", "medium", "Fix the flaky checkout test", 96_000, "The checkout test fails about one run in five. Find out why.", "The test raced the payment mock. It now waits for the mock to be ready.", State::Waiting),
+    ("orbit-api", "claude-opus-5-6", "high", "Review the auth middleware", 268_000, "Review the auth middleware for missing checks.", "I want to run the test suite before I report.", State::Asking),
+    ("lumen-web", "claude-opus-5-6", "high", "Move the settings page to design tokens", 540_000, "Replace the hard-coded colours on the settings page with tokens.", "Replacing the colours in `settings.css` with the theme tokens now.", State::Working),
     ("lumen-web", "claude-haiku-5-5", "low", "Write the release notes", 38_000, "Write release notes for 2.4 from the merged pull requests.", "The notes are in `CHANGELOG.md` under **2.4.0**.", State::Done),
-    ("lumen-web", "claude-sonnet-5-5", "medium", "Add keyboard shortcuts to the editor", 131_000, "Add shortcuts for bold, italic and link.", "Shortcuts are registered. Writing the tests for them now.", State::Working),
+    ("lumen-web", "claude-sonnet-5-6", "medium", "Add keyboard shortcuts to the editor", 131_000, "Add shortcuts for bold, italic and link.", "Shortcuts are registered. Writing the tests for them now.", State::Working),
     ("tide-cli", "claude-fable-5-2", "high", "Profile the cold start", 655_000, "Find out why the first command takes two seconds.", "Most of the time goes to loading every plugin up front. Measuring a lazy load.", State::Working),
-    ("tide-cli", "claude-sonnet-5-5", "medium", "Refactor the config loader", 74_000, "Split the config loader into parse and validate steps.", "The build failed: `validate` is missing a case for nested tables.", State::Error),
+    ("tide-cli", "claude-sonnet-5-6", "medium", "Refactor the config loader", 74_000, "Split the config loader into parse and validate steps.", "The build failed: `validate` is missing a case for nested tables.", State::Error),
     ("field-notes", "claude-haiku-5-5", "low", "Check the reading list links", 22_000, "Open each link in the reading list and note the dead ones.", "Opening the first link in Chrome.", State::Asking),
-    ("orbit-api", "claude-opus-5-5", "high", "Coordinator: orbit-api", 64_000, "Ship rate limiting this week: the limiter, the flaky test and an auth review.", "Three threads are on it. The limiter is being built, the flaky test is fixed and ready for your review, and the auth review needs you to allow a test run.", State::Waiting),
+    ("orbit-api", "claude-opus-5-6", "high", "Coordinator: orbit-api", 64_000, "Ship rate limiting this week: the limiter, the flaky test and an auth review.", "Three threads are on it. The limiter is being built, the flaky test is fixed and ready for your review, and the auth review needs you to allow a test run.", State::Waiting),
 ];
 
 const TOOLS: [(&str, &str); 6] = [
@@ -120,15 +120,15 @@ pub fn fixture(folder: &std::path::Path, rel: &std::path::Path) -> Option<std::p
 
 const SUBAGENTS: [(usize, &str, &str, &str, Status); 6] = [
     (0, "Survey the existing middleware", "claude-haiku-5-5", "Explore", Status::Done),
-    (0, "Write the bucket tests", "claude-sonnet-5-5", "general-purpose", Status::Working),
+    (0, "Write the bucket tests", "claude-sonnet-5-6", "general-purpose", Status::Working),
     (6, "Time each plugin load", "claude-haiku-5-5", "general-purpose", Status::Working),
     (0, "Check the Retry-After format", "claude-haiku-5-5", "general-purpose", Status::Error),
     (0, "Read the 429 guidance", "claude-haiku-5-5", "Explore", Status::Done),
-    (0, "Benchmark the bucket", "claude-sonnet-5-5", "general-purpose", Status::Working),
+    (0, "Benchmark the bucket", "claude-sonnet-5-6", "general-purpose", Status::Working),
 ];
 
 const TEAM: [(&str, &str, &str, Status); 2] = [
-    ("tokens", "Map the colours to tokens", "claude-sonnet-5-5", Status::Working),
+    ("tokens", "Map the colours to tokens", "claude-sonnet-5-6", Status::Working),
     ("contrast", "Check contrast in both themes", "claude-haiku-5-5", Status::Done),
 ];
 
@@ -144,8 +144,8 @@ const RUN: [(&str, &str, &str, &str); 5] = [
     ("time:plugins", "Measure", "done", "claude-haiku-5-5"),
     ("time:config", "Measure", "done", "claude-haiku-5-5"),
     ("time:network", "Measure", "failed", "claude-haiku-5-5"),
-    ("lazy:plugins", "Try lazy loads", "running", "claude-sonnet-5-5"),
-    ("lazy:themes", "Try lazy loads", "running", "claude-sonnet-5-5"),
+    ("lazy:plugins", "Try lazy loads", "running", "claude-sonnet-5-6"),
+    ("lazy:themes", "Try lazy loads", "running", "claude-sonnet-5-6"),
 ];
 
 const ROOT: &str = if cfg!(windows) { "C:\\dev" } else { "/home/you/dev" };
@@ -309,7 +309,7 @@ pub fn projects() -> Vec<crate::config::Project> {
     let at = |name: &str| std::path::Path::new(ROOT).join(name);
     let thread = |id: &str, title: &str, resolved| crate::config::Thread { id: id.into(), title: title.into(), resolved };
     vec![
-        Project { name: "orbit-api".into(), folder: at("orbit-api"), pinned: vec![at("orbit-api").join("docs").join("architecture.md"), at("orbit-api").join("src").join("limits.rs")], model: "claude-opus-5-5".into(), effort: "high".into(), folders: vec![at("orbit-docs")], coordinator: "demo-9".into(), threads: vec![thread("demo-old", "Write the API docs", true), thread("demo-2", "Review the auth middleware", false), thread("demo-1", "Fix the flaky checkout test", false), thread("demo-0", "Add rate limiting to the API", false)], ..Project::default() },
+        Project { name: "orbit-api".into(), folder: at("orbit-api"), pinned: vec![at("orbit-api").join("docs").join("architecture.md"), at("orbit-api").join("src").join("limits.rs")], model: "claude-opus-5-6".into(), effort: "high".into(), folders: vec![at("orbit-docs")], coordinator: "demo-9".into(), threads: vec![thread("demo-old", "Write the API docs", true), thread("demo-2", "Review the auth middleware", false), thread("demo-1", "Fix the flaky checkout test", false), thread("demo-0", "Add rate limiting to the API", false)], ..Project::default() },
         Project { name: "lumen-web".into(), folder: at("lumen-web"), pinned: vec![at("lumen-web").join("DESIGN.md")], effort: "medium".into(), mode: "acceptEdits".into(), ..Project::default() },
         Project { name: "field-notes".into(), folder: at("field-notes"), ..Project::default() },
     ]

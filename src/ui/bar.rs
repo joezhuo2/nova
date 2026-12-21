@@ -9738,7 +9738,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
-        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-6".into(), mode: "auto".into() });
         shell.open_aimed(&mut ui, "a".into());
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Text("go on".into())], &store, true).is_none());
         let action = frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
@@ -9828,7 +9828,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
-        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-6".into(), mode: "auto".into() });
         shell.open_aimed(&mut ui, "a".into());
         frame_with(&mut ui, &mut shell, vec![], &store, true);
         let open = |shell: &Shell| shell.card_menu.as_ref().is_some_and(|m| !m.2.closing);
@@ -10549,7 +10549,7 @@ mod tests {
     #[test]
     fn the_context_tab_shows_only_for_a_chat_that_started_a_subagent_with_shared_memory_on() {
         let dir = std::env::temp_dir().join(format!("nova-context-tab-{}", std::process::id()));
-        crate::context::add(&dir, "decisions", "Use SQLite", "high", "claude-opus-5-5", crate::context::now()).unwrap();
+        crate::context::add(&dir, "decisions", "Use SQLite", "high", "claude-opus-5-6", crate::context::now()).unwrap();
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config { shared_memory: true, ..Config::default() });
         let mut store = Store::default();
@@ -10586,7 +10586,7 @@ mod tests {
             assert!(frame(&mut ui, &mut shell, vec![Key::Shortcut(key.into())]).is_none());
         }
         let c = &shell.config;
-        assert_eq!((c.model.as_str(), c.effort.as_str(), c.mode.as_str()), ("claude-opus-5-5", "xhigh", "manual"));
+        assert_eq!((c.model.as_str(), c.effort.as_str(), c.mode.as_str()), ("claude-opus-5-6", "xhigh", "manual"));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Alt+F".into())]);
         assert_eq!(shell.config.folder, None, "no recent folders, nothing to cycle");
         shell.config.recent = vec![PathBuf::from("C:\\one"), PathBuf::from("C:\\two")];
@@ -10706,7 +10706,7 @@ mod tests {
         let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
         shell.open_prompt(&mut ui, "hello");
         settle(&mut ui, &mut shell);
-        for (button, row) in [("more", "Permission rules"), ("bar:1", "Opus 5.5"), ("speed", "Eco mode")] {
+        for (button, row) in [("more", "Permission rules"), ("bar:1", "Opus 5.6"), ("speed", "Eco mode")] {
             shell.open_prompt(&mut ui, "hello");
             settle(&mut ui, &mut shell);
             click(&mut ui, &mut shell, button);
@@ -10720,14 +10720,14 @@ mod tests {
             settle(&mut ui, &mut shell);
             assert_eq!(shell.top().rules, button == "more");
         }
-        assert!(shell.config.eco && shell.config.model == "claude-opus-5-5");
+        assert!(shell.config.eco && shell.config.model == "claude-opus-5-6");
         shell.open_prompt(&mut ui, "hello");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "bar:1");
         settle(&mut ui, &mut shell);
         let keys = vec![Key::Named(NamedKey::ArrowDown), Key::Named(NamedKey::Enter)];
         assert!(frame(&mut ui, &mut shell, keys).is_none(), "Enter picks from the menu and does not send the prompt");
-        assert_eq!(shell.config.model, "claude-sonnet-5-5");
+        assert_eq!(shell.config.model, "claude-sonnet-5-6");
     }
 
     #[test]
@@ -10735,7 +10735,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
         let mut store = Store::default();
-        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-opus-5-6".into(), mode: "auto".into() });
         shell.open_aimed(&mut ui, "a".into());
         shell.panels.last_mut().unwrap().expanded = true;
         let press = |ui: &mut Ui, shell: &mut Shell, key: Option<&str>| {
@@ -11277,11 +11277,11 @@ mod tests {
         std::fs::create_dir_all(&api).unwrap();
         std::fs::write(api.join("notes.md"), "# Notes\n").unwrap();
         let mut ui = Ui::new();
-        let project = crate::config::Project { name: "api".into(), folder: api.clone(), pinned: vec![api.join("notes.md")], model: "claude-opus-5-5".into(), mode: "plan".into(), ..Default::default() };
+        let project = crate::config::Project { name: "api".into(), folder: api.clone(), pinned: vec![api.join("notes.md")], model: "claude-opus-5-6".into(), mode: "plan".into(), ..Default::default() };
         let mut shell = Shell::new(&mut ui, Config { projects: vec![project], ..Config::default() });
         let mut store = Store::default();
         for (id, folder) in [("here", api.clone()), ("elsewhere", PathBuf::from("elsewhere"))] {
-            store.apply(id, AgentEvent::Init { source: Source::External, folder, model: "claude-sonnet-5-5".into(), mode: "auto".into() });
+            store.apply(id, AgentEvent::Init { source: Source::External, folder, model: "claude-sonnet-5-6".into(), mode: "auto".into() });
             store.apply(id, AgentEvent::Title(format!("Chat {id}")));
         }
         let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
@@ -11297,7 +11297,7 @@ mod tests {
         click(&mut ui, &mut shell, "project:0");
         settle(&mut ui, &mut shell);
         let c = &shell.config;
-        assert_eq!((c.folder.as_ref(), c.model.as_str(), c.effort.as_str(), c.mode.as_str()), (Some(&api), "claude-opus-5-5", "high", "plan"), "opening a project sets the bar's folder and the defaults it has");
+        assert_eq!((c.folder.as_ref(), c.model.as_str(), c.effort.as_str(), c.mode.as_str()), (Some(&api), "claude-opus-5-6", "high", "plan"), "opening a project sets the bar's folder and the defaults it has");
         assert!(on(&ui, "project-instructions-create"), "a folder with no CLAUDE.md offers to make one");
         click(&mut ui, &mut shell, "project-instructions-create");
         settle(&mut ui, &mut shell);
@@ -11662,22 +11662,22 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let rows = |shell: &Shell| shell.color_rows().into_iter().map(|r| r.1).collect::<Vec<_>>();
-        assert_eq!(rows(&shell), ["Fable 5.2 strands", "Opus 5.5 strands", "Sonnet 5.5 strands", "Haiku 5.5 strands", "Other model strands"]);
+        assert_eq!(rows(&shell), ["Fable 5.2 strands", "Opus 5.6 strands", "Sonnet 5.6 strands", "Haiku 5.5 strands", "Other model strands"]);
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+2".into())]);
         shell.panels.last_mut().unwrap().scroll.target = 9999.0;
         (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(ui.access.iter().any(|a| a.key == "color:0" && a.label.starts_with("Fable 5.2 strands")), "Visual lists them");
-        shell.config.toggle_model("claude-opus-5-5");
+        shell.config.toggle_model("claude-opus-5-6");
         assert_eq!(rows(&shell).len(), 4, "a model that is off has no colour row");
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
         shell.panels.last_mut().unwrap().scroll.target = 9999.0;
         (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let node = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| (a.label.clone(), a.value.clone())).unwrap_or_else(|| panic!("{key} is not on screen"));
-        assert_eq!(node(&ui, "model:claude-opus-5-5").1.as_deref(), Some("off"), "it keeps its row on Providers");
+        assert_eq!(node(&ui, "model:claude-opus-5-6").1.as_deref(), Some("off"), "it keeps its row on Providers");
         assert!(["heading:Models", "heading:Usage on the bar"].iter().all(|k| ui.access.iter().any(|a| a.key == *k)), "Providers has subheadings");
         assert!(ui.access.iter().any(|a| a.label.starts_with("Provider letters on the bar")), "the bar's provider switches moved here from General");
         assert_eq!(node(&ui, "model:claude-fable-5-2").1.as_deref(), Some("on"));
-        assert!(node(&ui, "model-switch:claude-opus-5-5").0.contains("Opus 5.5"));
+        assert!(node(&ui, "model-switch:claude-opus-5-6").0.contains("Opus 5.6"));
         assert!(node(&ui, "model-up:claude-haiku-5-5").0.ends_with("Move up (hold Shift to move it to the top)"));
         ui.input.mods = winit::keyboard::ModifiersState::SHIFT;
         frame(&mut ui, &mut shell, Vec::new());
@@ -11714,7 +11714,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
-        for (id, model) in [("a", "claude-opus-5-5"), ("b", "codex:gpt-6-luna")] {
+        for (id, model) in [("a", "claude-opus-5-6"), ("b", "codex:gpt-6-luna")] {
             store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: model.into(), mode: "auto".into() });
         }
         let keys = || vec![Key::Shortcut("Alt+R".into())];
@@ -11879,7 +11879,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
-        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-6".into(), mode: "auto".into() });
         let keys = || vec![Key::Shortcut("Alt+B".into())];
         assert!(frame_with(&mut ui, &mut shell, keys(), &store, true).is_none() && shell.config.chrome, "no chat is open: new agents get it");
         shell.open_aimed(&mut ui, "a".into());
@@ -11903,7 +11903,7 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config { auto_merge: true, ..Config::default() });
         shell.repos.demo = Some(crate::agents::demo::repo());
         let mut store = Store::default();
-        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-6".into(), mode: "auto".into() });
         let press = |ui: &mut Ui, shell: &mut Shell, key: &str| {
             let r = ui.access.iter().find(|a| a.key.contains(key)).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
             (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
@@ -12983,7 +12983,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
-        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-6".into(), mode: "auto".into() });
         store.apply("a", AgentEvent::Subagent { id: "t1".into(), title: "Echo helper".into(), model: None });
         store.apply("t1", AgentEvent::AgentId("a1".into()));
         shell.open_aimed(&mut ui, "a".into());
@@ -13005,7 +13005,7 @@ mod tests {
         let mut store = Store::default();
         for i in 0..6 {
             let id = format!("a{i}");
-            store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+            store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "claude-opus-5-6".into(), mode: "auto".into() });
             store.apply(&id, AgentEvent::Title(format!("Task {i}")));
             store.apply(&id, AgentEvent::Status(Status::Working));
         }
@@ -13046,7 +13046,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
-        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-opus-5-6".into(), mode: "auto".into() });
         store.apply("a", AgentEvent::Title("Fix the parser".into()));
         (0..40).for_each(|n| store.apply("a", AgentEvent::Text(Message { text: format!("line {n}"), ..Default::default() })));
         let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
@@ -13085,7 +13085,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let mut store = Store::default();
-        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-6".into(), mode: "auto".into() });
         store.apply("a", AgentEvent::Title("Fix the parser".into()));
         store.apply("a", AgentEvent::Text(Message { text: "It drops the semicolon at the end".into(), ..Default::default() }));
         let step = |ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>| {

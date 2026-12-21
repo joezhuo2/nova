@@ -205,8 +205,8 @@ mod tests {
         let c = config(vec![
             rule("Words", Trigger::Keywords("design, ui".into()), "claude-haiku-5-5"),
             rule("Slash", Trigger::Prefix("/design".into()), "codex:gpt-6-luna"),
-            rule("Review", Trigger::Action(Act::Review), "claude-opus-5-5"),
-            rule("Coding", Trigger::Action(Act::NewChat), "claude-sonnet-5-5"),
+            rule("Review", Trigger::Action(Act::Review), "claude-opus-5-6"),
+            rule("Coding", Trigger::Action(Act::NewChat), "claude-sonnet-5-6"),
         ]);
         let named = |act, p: &str| routed(&c, act, p).map(|r| r.name.as_str());
         assert_eq!(named(Act::NewChat, "/design the UI"), Some("Slash"), "a prefix rule beats a keyword rule that comes first");
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn prefixes_and_keywords_match_whole_words_in_any_case_and_the_first_in_the_list_wins() {
-        let c = config(vec![rule("A", Trigger::Keywords("CSS, layout".into()), "claude-haiku-5-5"), rule("B", Trigger::Keywords("css".into()), "claude-opus-5-5"), rule("P", Trigger::Prefix("design:".into()), "codex:gpt-6-luna"), rule("S", Trigger::Prefix("/ship".into()), "codex:gpt-6-luna")]);
+        let c = config(vec![rule("A", Trigger::Keywords("CSS, layout".into()), "claude-haiku-5-5"), rule("B", Trigger::Keywords("css".into()), "claude-opus-5-6"), rule("P", Trigger::Prefix("design:".into()), "codex:gpt-6-luna"), rule("S", Trigger::Prefix("/ship".into()), "codex:gpt-6-luna")]);
         let named = |p: &str| routed(&c, Act::NewChat, p).map(|r| r.name.as_str());
         assert_eq!(named("tidy the css."), Some("A"), "the first rule in the list wins");
         assert_eq!(named("Fix the Layout"), Some("A"), "case does not matter");
@@ -235,7 +235,7 @@ mod tests {
 
     #[test]
     fn a_rule_that_cannot_run_is_skipped_for_the_next_one() {
-        let mut c = config(vec![rule("Empty", Trigger::Keywords("css".into()), ""), rule("Codex", Trigger::Keywords("css".into()), "codex:gpt-6-luna"), rule("Grok", Trigger::Keywords("css".into()), "grok:grok-5"), rule("Opus", Trigger::Keywords("css".into()), "claude-opus-5-5")]);
+        let mut c = config(vec![rule("Empty", Trigger::Keywords("css".into()), ""), rule("Codex", Trigger::Keywords("css".into()), "codex:gpt-6-luna"), rule("Grok", Trigger::Keywords("css".into()), "grok:grok-5"), rule("Opus", Trigger::Keywords("css".into()), "claude-opus-5-6")]);
         assert_eq!(skipped(&c, &c.workflows[0]).as_deref(), Some("Pick a model"));
         assert_eq!(routed(&c, Act::NewChat, "css").map(|r| r.name.as_str()), Some("Codex"));
         c.providers.clear();
@@ -262,6 +262,6 @@ mod tests {
         assert_eq!(apply(fast, Some(&Rule { mode: NO_MODE.into(), ..rules[0].clone() })).mode_on(), None, "None turns the bar's mode off for the chat");
         assert_eq!(apply(Config::default(), Some(&rules[0])).effort, Config::default().effort, "no effort keeps the bar's");
         assert_eq!(prompt_for("codex:gpt-6-luna", "/review"), REVIEW);
-        assert_eq!(prompt_for("claude-opus-5-5", "/review"), "/review");
+        assert_eq!(prompt_for("claude-opus-5-6", "/review"), "/review");
     }
 }
