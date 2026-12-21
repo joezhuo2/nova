@@ -170,6 +170,9 @@ pub struct Config {
     pub usage_letters: bool,
     pub usage_alerts: bool,
     pub dispatch: Option<PathBuf>,
+    pub remote_default: bool,
+    pub remote_scope: String,
+    pub remote_folders: Vec<PathBuf>,
     pub projects_parent: Option<PathBuf>,
     pub projects: Vec<Project>,
     pub calls: bool,
@@ -304,6 +307,9 @@ impl Default for Config {
             usage_letters: true,
             usage_alerts: true,
             dispatch: None,
+            remote_default: false,
+            remote_scope: "all".into(),
+            remote_folders: Vec::new(),
             projects_parent: None,
             projects: Vec::new(),
             calls: false,
@@ -326,6 +332,7 @@ impl Default for Config {
 pub const COMPACT_AT: u64 = 400_000;
 pub const WORK_MODES: [(&str, &str); 5] = [("Fast", "fast"), ("Persistent", "persistent"), ("Eco", "eco"), ("Feather", "feather"), ("Ultracode", crate::modes::ULTRACODE)];
 pub const RUN_SIZE: u32 = 10;
+pub const REMOTE_SCOPES: [(&str, &str); 3] = [("All folders", "all"), ("Only these", "only"), ("All except these", "except")];
 pub const NO_MODE: &str = "none";
 
 pub const DIR_UNSET: &str = if cfg!(windows) { "APPDATA is not set" } else { "HOME is not set" };
@@ -354,6 +361,8 @@ fn parse(text: &str) -> Config {
     c.folder = text_of("folder").map(PathBuf::from);
     c.dispatch = text_of("dispatch").map(PathBuf::from);
     c.projects_parent = text_of("projects_parent").map(PathBuf::from);
+    c.remote_scope = text_of("remote_scope").filter(|s| REMOTE_SCOPES.iter().any(|x| x.1 == s)).unwrap_or(c.remote_scope);
+    c.remote_folders = t.get("remote_folders").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
     c.folder_order = t.get("folder_order").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
     if let Some(list) = t.get("recent").and_then(Value::as_array) {
         c.recent = list.iter().filter_map(Value::as_str).map(PathBuf::from).take(RECENT_MAX).collect();
@@ -402,6 +411,8 @@ fn parse(text: &str) -> Config {
     c.starred = t.get("starred").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.archived = t.get("archived").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.bar_pins = t.get("bar_pins").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    c.bar_pins.retain(|p| p != "dispatch");
+    c.remote_default = flag("remote_default", false);
     c.group_sessions = flag("group_sessions", false);
     c.layout = text_of("layout").filter(|l| l == "console").unwrap_or(c.layout);
     let pair = |m: &Value| Some((m.get(0)?.as_str()?.to_string(), m.get(1)?.as_str()?.to_string()));
@@ -491,6 +502,9 @@ pub fn render(c: &Config) -> String {
     if let Some(f) = &c.dispatch {
         t.insert("dispatch".into(), path(f));
     }
+    t.insert("remote_default".into(), Value::Boolean(c.remote_default));
+    t.insert("remote_scope".into(), Value::String(c.remote_scope.clone()));
+    t.insert("remote_folders".into(), Value::Array(c.remote_folders.iter().map(path).collect()));
     t.insert("recent".into(), Value::Array(c.recent.iter().map(path).collect()));
     t.insert("folder_order".into(), Value::Array(c.folder_order.iter().map(path).collect()));
     t.insert("alert_permission".into(), Value::Boolean(c.alert_permission));
@@ -690,6 +704,16 @@ impl Config {
             Some(_) => _ = self.hotkeys.insert(action.into(), chord.into()),
             None => {}
         }
+    }
+
+    pub fn remote_in(&self, folder: &Path) -> bool {
+        let listed = || self.remote_folders.iter().any(|l| covers(l, folder));
+        self.remote_default
+            && match self.remote_scope.as_str() {
+                "only" => listed(),
+                "except" => !listed(),
+                _ => true,
+            }
     }
 
     pub fn toggle_quiet(&mut self) {
@@ -1013,6 +1037,14 @@ pub fn launch_env() -> Vec<(String, String)> {
     env_path().and_then(|p| std::fs::read_to_string(p).ok()).map_or_else(Vec::new, |t| env_vars(&t))
 }
 
+pub fn covers(listed: &Path, folder: &Path) -> bool {
+    let key = |p: &Path| if cfg!(windows) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p.to_path_buf() };
+    let listed = key(listed);
+    let tree = folder.ancestors().find(|d| d.join(".git").exists()).filter(|d| d.join(".git").is_file());
+    let main = tree.and_then(|d| Some(crate::memory::repo_root(d).join(folder.strip_prefix(d).ok()?)));
+    key(folder).starts_with(&listed) || main.is_some_and(|m| key(&m).starts_with(&listed))
+}
+
 pub fn folder_name(folder: &Path) -> Option<String> {
     let scratch = folder.parent().is_some_and(|p| p.ends_with("nova/scratch"));
     let name = folder.file_name().filter(|_| !scratch).map(|n| n.to_string_lossy().into_owned())?;
@@ -1147,6 +1179,34 @@ FOO=1
  BAR = \"two words\" 
 bad line
 =x"), [("FOO".into(), "1".into()), ("BAR".into(), "two words".into())]);
+    }
+
+    #[test]
+    fn remote_control_starts_by_itself_only_in_the_folders_chosen() {
+        let root = std::env::temp_dir().join(format!("nova-remote-default-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&root);
+        let (api, other, tree) = (root.join("api"), root.join("api-two"), root.join("trees").join("fix"));
+        let link = api.join(".git").join("worktrees").join("fix");
+        for d in [&link, &api.join("src"), &other, &tree.join("src")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", link.display())).unwrap();
+        let places = [api.clone(), api.join("src"), other.clone(), tree.clone(), tree.join("src")];
+        let on = |c: &Config| places.each_ref().map(|p| c.remote_in(p));
+        let mut c = Config { remote_folders: vec![api.clone()], ..Config::default() };
+        assert_eq!(on(&c), [false; 5], "off until switched on");
+        c.remote_default = true;
+        assert_eq!(on(&c), [true; 5]);
+        c.remote_scope = "only".into();
+        assert_eq!(on(&c), [true, true, false, true, true], "subfolders and worktrees count, a folder with a longer name does not");
+        c.remote_scope = "except".into();
+        assert_eq!(on(&c), [false, false, true, false, false]);
+        c.remote_folders = vec![api.join("src")];
+        assert_eq!(on(&c), [true, false, true, true, false], "a worktree's subfolder is the main folder's subfolder");
+        assert_eq!(parse(&render(&c)), c);
+        assert_eq!(parse("remote_scope = \"x\"").remote_scope, "all");
+        assert_eq!(parse("bar_pins = [\"tasks\", \"dispatch\", \"notes\"]").bar_pins, ["tasks", "notes"], "its More row is gone, so its pin goes too");
+        _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

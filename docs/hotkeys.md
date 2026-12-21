@@ -44,7 +44,7 @@ camera to its strand; a message opens at the words you searched for.
 | Stop a working agent | `Ctrl+.` |
 | Stop agents that are using your computer | `Esc` twice, from any app |
 | Export the chat's transcript | `Ctrl+E` |
-| Remote control on or off | `Alt+R` |
+| Remote control on or off for the open chat | `Alt+R` |
 | Dispatch from phone on or off | `Alt+D` |
 | Claude in Chrome on or off (the open chat, else new agents) | `Alt+B` |
 | Dictate into the message box | `Alt+V` |

@@ -26,6 +26,10 @@
 - Dispatch from phone runs `claude remote-control`, so sessions started from
   your phone run on this PC in the bar's folder with the bar's permission
   mode.
+- Remote control on by default (Settings > New agents, off until you turn it
+  on) lets the Claude app and claude.ai/code see and continue each chat it
+  covers. Nova reads the `.git` file of a chat's folder to tell which project
+  a worktree belongs to.
 - With Settings > New agents > Computer use on, a chat can take screenshots of
   your main screen and act in your apps. Each screenshot is sent to that
   chat's model like any image, so whatever is on screen goes with it; the

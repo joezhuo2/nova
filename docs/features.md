@@ -423,10 +423,17 @@ rows stay, and so does the thinking orb.
 - **Remote control** in a chat's ⋯ menu lets you continue the chat from the
   Claude app or claude.ai/code. The link is copied when it turns on. `Alt+R`
   turns it on or off for the open chat.
-- **Dispatch from phone** in the bar's `☰` menu, or `Alt+D`, starts new agents
+  **Remote control on by default** in Settings > New agents turns it on by
+  itself for every Claude chat Nova starts or resumes, in **All folders**,
+  **Only these** or **All except these**; a folder on the list counts with its
+  subfolders and git worktrees. The chat's own switch wins for that chat, also
+  after its process restarts. The link is not copied then, and an account
+  without Remote Control gets one short note, not an error in each chat.
+- **Dispatch from phone** in Settings > New agents, or `Alt+D`, starts new agents
   from your phone: it keeps Claude Remote Control running in the bar's folder,
   so an agent you start there from the Claude app or claude.ai/code shows up
-  in Nova as a strand. The row shows whether it is on and its tooltip has the
+  in Nova as a strand. The row shows whether it is off, starting, on or failed
+  and why, with its folder, and its tooltip has the
   claude.ai link, which is also copied when it first connects. It comes back
   after a restart and starts again by itself if it stops.
 - **Claude in Chrome** lets an agent use Chrome or Edge through the

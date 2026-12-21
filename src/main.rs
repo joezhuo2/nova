@@ -274,6 +274,8 @@ struct State {
     usage_asked: HashMap<&'static str, Instant>,
     usage_due: HashSet<&'static str>,
     asked: HashMap<(String, String), (String, String, String)>,
+    remote_chosen: HashMap<String, bool>,
+    remote_failed: Option<String>,
     early: Vec<(String, String, Value)>,
     restarts: Vec<String>,
     waking: Vec<(String, Action)>,
@@ -588,6 +590,7 @@ impl State {
         self.took_calls(&id, Some(from), token);
         self.store.fork(from, &id);
         self.watch_over(&id, &launch);
+        self.remote_by_default(from, &id);
         self.carry_dirs(&id);
         if !text.is_empty() {
             self.shell.aim_at(from, &id);
@@ -758,6 +761,7 @@ impl State {
         self.took_calls(&id, Some(from), token);
         self.store.fork_at(from, &id, keep);
         self.watch_over(&id, &launch);
+        self.remote_by_default(from, &id);
         self.carry_dirs(&id);
         self.scene.sync(&self.store);
         match resend {
@@ -1747,6 +1751,7 @@ impl State {
         self.store.apply(&id, AgentEvent::Effort(effort));
         self.store.apply(&id, AgentEvent::Chrome(c.chrome));
         self.store.apply(&id, AgentEvent::Title(agents::named(prompt)));
+        self.remote_by_default("", &id);
         if !sent.is_empty() {
             self.said(&id, &sent, uuid);
             self.starting(&id);
@@ -2156,6 +2161,10 @@ impl State {
                             self.store.apply(&agent, AgentEvent::Remote(url));
                         }
                     }
+                    Some((agent, name, _)) if name == "remote_default" => match reply["response"]["session_url"].as_str() {
+                        Some(url) if reply["subtype"] != "error" => self.store.apply(&agent, AgentEvent::Remote(Some(url.into()))),
+                        _ => self.no_remote(reply["error"].as_str().unwrap_or("no reason given")),
+                    },
                     Some((agent, name, before)) if name == "set_model" => {
                         if reply["subtype"] == "error" {
                             let kept = reply["model"].as_str().filter(|m| !m.is_empty()).map_or(before, String::from);
@@ -2199,6 +2208,12 @@ impl State {
             }
             if line["type"] == "command_lifecycle" && line["state"] == "queued" {
                 self.deliver_now(&id, line["command_uuid"].as_str().unwrap_or_default());
+            }
+            if line["subtype"] == "bridge_state" && self.shell.config.remote_default && !self.remote_chosen.contains_key(&id) && self.store.get(&id).is_some_and(|a| a.remote.is_none()) {
+                if line["state"] == "policy_disabled" || line["failure_kind"] == "terminal" {
+                    self.no_remote(line["detail"].as_str().unwrap_or("the connection was refused"));
+                }
+                continue;
             }
             let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
             let was = self.store.get(&id).map(|a| a.status);
@@ -2481,6 +2496,16 @@ impl State {
                 }
                 (self.ui.input.down, self.dragging) = (false, false);
             }
+            Some(Action::AddRemoteFolder) => {
+                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+                    let c = &mut self.shell.config;
+                    if !c.remote_folders.contains(&dir) {
+                        c.remote_folders.push(dir);
+                        c.save();
+                    }
+                }
+                (self.ui.input.down, self.dragging) = (false, false);
+            }
             Some(Action::AddProject) => {
                 if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
                     self.shell.add_project(dir);
@@ -2615,9 +2640,33 @@ impl State {
         let Some(a) = self.store.get(id) else { return };
         let (on, title) = (a.remote.is_none(), a.title.clone());
         match self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.remote(on, &title)) {
-            Some(Ok(request)) => _ = self.asked.insert((id.into(), request), (id.into(), "remote".into(), String::new())),
+            Some(Ok(request)) => {
+                self.remote_chosen.insert(id.into(), on);
+                self.asked.insert((id.into(), request), (id.into(), "remote".into(), String::new()));
+            }
             Some(Err(e)) => (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("Could not ask the agent: {e}"))),
             None => {}
+        }
+    }
+
+    fn remote_by_default(&mut self, from: &str, id: &str) {
+        if let Some(on) = self.remote_chosen.get(from).copied() {
+            self.remote_chosen.insert(id.into(), on);
+        }
+        let Some(a) = self.store.get(id).filter(|a| !self.demo && agents::acp::provider(&a.model).is_none()) else { return };
+        let title = a.title.clone();
+        if !self.remote_chosen.get(id).copied().unwrap_or_else(|| self.shell.config.remote_in(&a.folder)) {
+            return;
+        }
+        if let Some(Ok(request)) = self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.remote(true, &title)) {
+            self.asked.insert((id.into(), request), (id.into(), "remote_default".into(), String::new()));
+        }
+    }
+
+    fn no_remote(&mut self, why: &str) {
+        if self.remote_failed.as_deref() != Some(why) {
+            (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("New chats start without Remote control: {why}")));
+            self.remote_failed = Some(why.into());
         }
     }
 
@@ -2678,6 +2727,7 @@ impl State {
         for event in [AgentEvent::Cloud(None), AgentEvent::Model(model.unwrap_or_default()), AgentEvent::Mode(c.mode), AgentEvent::Effort(effort), AgentEvent::Text(Message { user: false, text, ..Default::default() })] {
             self.store.apply(&id, event);
         }
+        self.remote_by_default(from, &id);
         self.scene.sync(&self.store);
         self.shell.open_aimed(&mut self.ui, id);
     }
@@ -3508,6 +3558,8 @@ impl ApplicationHandler<UserEvent> for App {
             usage_asked: HashMap::new(),
             usage_due: HashSet::new(),
             asked: HashMap::new(),
+            remote_chosen: HashMap::new(),
+            remote_failed: None,
             early: Vec::new(),
             restarts: Vec::new(),
             waking: Vec::new(),
