@@ -93,7 +93,7 @@ pub fn slug(path: &Path) -> String {
     path.to_string_lossy().encode_utf16().map(|u| char::from_u32(u as u32).filter(char::is_ascii_alphanumeric).unwrap_or('-')).collect()
 }
 
-fn repo_root(folder: &Path) -> PathBuf {
+pub fn repo_root(folder: &Path) -> PathBuf {
     for dir in folder.ancestors() {
         let git = dir.join(".git");
         if git.is_dir() {

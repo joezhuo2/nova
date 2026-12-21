@@ -42,12 +42,15 @@ impl Shell {
         if let Some(p) = self.panels.last_mut().filter(|p| p.rules && self.open) {
             return (p.closing, self.open) = (true, false);
         }
-        self.focus_on(ui, "", Panel { rules: true, folder, ..Panel::default() });
+        self.focus_on(ui, "", Panel { rules: true, ..Panel::default() });
+        if let Some(p) = self.panels.last_mut().filter(|p| p.adding.is_none()) {
+            p.folder = folder;
+        }
     }
 
     pub(super) fn rules_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
         let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
-        let mut rows = vec![line("rules-note", "These rules apply to every provider and are checked before a request reaches you", DIM)];
+        let mut rows = vec![line("rules-note", "Checked for every provider before a request reaches you", DIM)];
         let draft_scope = (p.section == 1).then_some(p.folder.as_deref()).flatten();
         rows.push(match p.adding {
             Some(_) => {

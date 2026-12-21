@@ -26,6 +26,10 @@
 - Dispatch from phone runs `claude remote-control`, so sessions started from
   your phone run on this PC in the bar's folder with the bar's permission
   mode.
+- Remote control on by default (Settings > New agents, off until you turn it
+  on) lets the Claude app and claude.ai/code see and continue each chat it
+  covers. Nova reads the `.git` file of a chat's folder to tell which project
+  a worktree belongs to.
 - With Settings > New agents > Computer use on, a chat can take screenshots of
   your main screen and act in your apps. Each screenshot is sent to that
   chat's model like any image, so whatever is on screen goes with it; the
@@ -34,6 +38,10 @@
 - With Settings > New agents > Claude Artifacts on, Claude Code can upload a page
   to claude.ai after you allow it. The page is private to you until you share it.
   The switch is off by default.
+- For the compaction switch in Settings > New agents, Nova reads the
+  auto-compact window from Claude Code's settings files and the compaction
+  limit from Codex's and Grok's `config.toml`. It writes none of them; Gemini
+  and Qwen get a small defaults file of Nova's own in `%APPDATA%/nova`.
 - An image a reply names by a web address is downloaded from that address.
 - A picture a tool sends back to an agent (a screenshot, an image file it
   read) is copied from the session file to `%LOCALAPPDATA%/nova/shots` so the
@@ -50,7 +58,7 @@
   provider you pick, or to the next one in your list when the switch is on.
 - Usage history reads the session files of the other provider CLIs on this
   PC and sends nothing.
-- The Browse tab of Skills and plugins downloads the public skill list from
+- The Browse page of the Library card's Skills tab downloads the public skill list from
   skills.sh when you open it and sends the words you search for there. Install
   runs `npx skills add`, which downloads that skill from GitHub, with its
   telemetry switched off.

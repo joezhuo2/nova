@@ -2,7 +2,8 @@
 
 Every shortcut with a row in Settings > Hotkeys can be changed there.
 
-`Ctrl+K` opens the command palette: one search box over every More menu row,
+`Ctrl+K` opens the command palette: one search box over every More menu row and
+every tab of the Library, Setup and Manage cards,
 the open chat's own menu, every setting, hotkey and session. Type a few
 letters, pick with the arrow keys and press Enter; it runs the same thing the
 menu row, hotkey or setting would. With nothing typed it lists what you ran
@@ -14,7 +15,7 @@ camera to its strand; a message opens at the words you searched for.
 | Action | Input |
 |---|---|
 | Orbit | Drag, or arrow keys |
-| Zoom | Scroll, or `+` and `-` |
+| Zoom the scene (Orbit) | Scroll, or `+` and `-` |
 | Open prompt bar | Click the nucleus, start typing or pasting (`Ctrl+V`), or `/` |
 | Open a strand | Click it, or `Alt+N` to select and Enter |
 | Cycle strands | `Alt+N` and `Alt+Shift+N` |
@@ -33,6 +34,7 @@ camera to its strand; a message opens at the words you searched for.
 | Undo, redo in a text field | `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z` |
 | Undo a removal while its notice shows | `Ctrl+Z`, or **Undo** on the notice |
 | Take the suggested next prompt | `Tab` or `Right` in the empty box |
+| Go to a tab of the Library, Setup or Manage card | `Ctrl+1` to `Ctrl+6` |
 | Search the chat | `Ctrl+F` in the Messages tab |
 | Search Settings or the release notes | `Ctrl+F` in the card |
 | Save the file open in the Files tab | `Ctrl+S` |
@@ -44,12 +46,12 @@ camera to its strand; a message opens at the words you searched for.
 | Stop a working agent | `Ctrl+.` |
 | Stop agents that are using your computer | `Esc` twice, from any app |
 | Export the chat's transcript | `Ctrl+E` |
-| Remote control on or off | `Alt+R` |
+| Remote control on or off for the open chat | `Alt+R` |
 | Dispatch from phone on or off | `Alt+D` |
 | Claude in Chrome on or off (the open chat, else new agents) | `Alt+B` |
 | Dictate into the message box | `Alt+V` |
 | Voice chat with the open chat on or off | `Alt+Shift+V` |
-| Send a prompt to a new cloud session | `Alt+K` |
+| Cloud session tab of the Manage card, or with text in the new-agent prompt, put `/cloud` before it | `Alt+K` |
 | Teleport the open cloud session into a local chat | `Alt+T` |
 | Hand the open chat off to a fresh chat with its summary | `Alt+G` |
 | Use the bar's model, not the workflow rule, for the next chat | `Alt+W` |
@@ -61,6 +63,8 @@ camera to its strand; a message opens at the words you searched for.
 | Next recent folder | `Alt+F` |
 | Hover tooltips on or off | `Alt+H` |
 | Switch between the Orbit and Console layouts | `Alt+Shift+O` |
+| Console in light or dark | `Alt+Shift+T` |
+| Console zoom in, zoom out, back to 100% | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` |
 | Session list | `Ctrl+B` |
 | Rename or delete the selected session in the list | `F2`, `Delete` twice |
 | Background tasks | `Ctrl+J` |

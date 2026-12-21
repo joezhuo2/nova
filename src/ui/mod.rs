@@ -18,6 +18,7 @@ pub mod syntax;
 pub mod history;
 mod draft;
 mod timeline;
+pub mod tint;
 
 use glam::Vec2;
 use glyphon::cosmic_text::{Feature, FeatureTag, FontFeatures, Motion};
@@ -55,6 +56,7 @@ const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
 const POPUP: [f32; 4] = [0.004, 0.004, 0.005, 0.92];
 const POPUP_EDGE: [f32; 4] = [1.0, 1.0, 1.0, 0.03];
 const MENU_ROUND: f32 = 14.0;
+const RAW: f32 = 1.0;
 const CARD_GLASS: f32 = 4.0;
 const SELECTED: [f32; 4] = [0.35, 0.55, 1.0, 0.2];
 const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.016];
@@ -364,6 +366,9 @@ pub struct Ui {
     pub reduced: bool,
     pub contrast: bool,
     pub flat: f32,
+    pub light: f32,
+    pub snap: bool,
+    pub wipe: Option<(Vec2, f32)>,
     pub alpha: f32,
     pub cover: Vec<Rect>,
     pub thumbs: Thumbs,
@@ -380,6 +385,8 @@ pub struct Ui {
     hint_down: bool,
     pub floor: f32,
     menus: Vec<Rect>,
+    open_menus: Vec<Rect>,
+    held: Vec<Rect>,
     docs: HashMap<TextKey, (std::rc::Rc<(Vec<markdown::Piece>, Vec<String>)>, bool)>,
     heights: HashMap<TextKey, (f32, Vec<TextKey>, bool)>,
     /// The address of a link that was clicked, for the shell to open.
@@ -570,6 +577,9 @@ impl Ui {
             reduced: false,
             contrast: false,
             flat: 0.0,
+            light: 0.0,
+            snap: false,
+            wipe: None,
             alpha: 1.0,
             cover: Vec::new(),
             thumbs: Thumbs::default(),
@@ -584,6 +594,8 @@ impl Ui {
             hint_down: false,
             floor: 0.0,
             menus: Vec::new(),
+            open_menus: Vec::new(),
+            held: Vec::new(),
             docs: HashMap::new(),
             heights: HashMap::new(),
             link: None,
@@ -642,6 +654,7 @@ impl Ui {
         self.corners.clear();
         (self.scope, self.spare_tab) = (None, false);
         self.menus.clear();
+        self.held = std::mem::take(&mut self.open_menus);
         self.natives.clear();
         (self.origin, self.caret) = (Vec2::ZERO, None);
     }
@@ -845,7 +858,7 @@ impl Ui {
     }
 
     pub fn clicked(&self, rect: Rect) -> bool {
-        self.input.pressed && self.hovered(rect)
+        self.input.pressed && self.hovered(rect) && !self.input.cursor.is_some_and(|p| self.held.iter().any(|m| m.contains(p)))
     }
 
     pub fn key(&mut self, named: NamedKey) -> bool {
@@ -1072,6 +1085,7 @@ impl Ui {
         let (w, h) = (extent.x + pad.x * 2.0, extent.y + pad.y * 2.0);
         let rect = hint_rect(self.size, anchor, Vec2::new(w, h), self.hint_side, self.px(8.0), pad.y);
         self.occlude(rect);
+        self.shadow(rect, self.px(10.0), shown);
         let border = if self.contrast { [1.0; 4] } else { POPUP_EDGE };
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(POPUP), border, params: [self.px(10.0), self.px(1.0), 2.0, shown], extra: [0.0; 4] });
         let alpha = std::mem::replace(&mut self.alpha, shown);
@@ -1236,6 +1250,7 @@ impl Ui {
     }
 
     pub fn popup(&mut self, rect: Rect, radius: f32, opacity: f32) {
+        self.shadow(rect, radius, opacity);
         let border = if self.contrast { [1.0; 4] } else { POPUP_EDGE };
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(POPUP), border, params: [radius, self.px(1.0), 2.0, opacity], extra: [0.0; 4] });
         self.hits.push(rect);
@@ -1325,6 +1340,9 @@ impl Ui {
         self.popup(panel, self.px(MENU_ROUND), m.t.min(1.0));
         self.occlude(Rect { y: panel.y - if above { 0.0 } else { gap }, h: panel.h + gap, ..panel });
         self.menus.push(panel);
+        if live {
+            self.open_menus.push(panel);
+        }
 
         let last = items.len().saturating_sub(1);
         let len = items.len();

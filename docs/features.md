@@ -43,7 +43,7 @@ When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `Task
 - Hover a dot for the step number, its state and its full text. Click it to scroll the messages to where that step went in progress.
 - Dots slide, change colour and fade in and out as the list changes, and always share the same width. When an agent starts a fresh list after finishing one, the finished list squeezes together to leave room for the current one.
 - The small icon at the left end folds the row into itself and brings it back. Reduce motion in Settings jumps instead of animating and stops the breathing.
-- Nova adds one line to every Claude chat's system prompt asking for a plan in `TodoWrite` for any task of more than two steps.
+- **Plan timeline** in Settings > New agents, off by default, makes new Claude chats write a plan: Nova turns on Claude Code's todo tool, which newer models do not get by themselves, and adds a line to the system prompt asking for a plan in `TodoWrite` for any task of more than two steps. An agent that keeps a todo list on its own shows the timeline either way.
 
 ### Console layout
 
@@ -62,6 +62,19 @@ rows stay, and so does the thinking orb.
   The switch is live: the session list and the open chats slide to their new
   places while the scene fades, and the choice is kept in `config.toml` as
   `layout`.
+- **Theme**: Settings > Visual > Layout > **Theme** is Dark (the default), Light
+  or Follow system, or press `Alt+Shift+T` to switch between dark and light.
+  Light is a warm off-white over the whole Console window: cards, menus,
+  dialogs, code, diffs, the terminal, diagrams and charts. Pictures, the
+  Preview page and strand colour swatches keep their own colours. The new look
+  opens as a circle from the row you clicked, or from the middle of the window
+  for the hotkey and a system change; with reduced motion it switches at once.
+  Orbit is always dark. Kept as `theme` ("dark", "light" or "system").
+- **Zoom**: `Ctrl+=` and `Ctrl+-` make everything in Console larger or smaller
+  in steps of 10%, from 50% to 200%, and `Ctrl+0` goes back to 100%; a short
+  notice says the new size. Settings > Visual > Layout > **Zoom** takes a typed
+  number. A window too small for the zoom you chose shows as much of it as fits
+  and grows back with the window. Orbit is not zoomed. Kept as `zoom`.
 - **Session list**: a card down the left edge, from the top of the window to
   the bottom; the bar sits beside it, or under it when the window is too
   narrow for both. Chats are grouped by project folder, with the folder names
@@ -109,12 +122,11 @@ rows stay, and so does the thinking orb.
   when it closes or the chat starts. With no chat open it is always there.
 - **Bar**: one outlined pill, centred in the space between the session list
   and the right column.
-- **Cards**: Background tasks, Scheduled prompts, Memory, Notes, Usage
-  history, Connectors, Skills and plugins, Permission rules and Workflows open
-  in a column on the right, beside the chats, one at a time; opening another
-  fades it in where the first was. The column runs to the bottom of the window
-  when the bar fits beside it, and ends above the bar when it does not.
-  Settings and the other cards open over a dimmed window.
+- **Cards**: Notes and Usage history open in a column on the right, beside the
+  chats, one at a time; opening another fades it in where the first was. The
+  column runs to the bottom of the window when the bar fits beside it, and ends
+  above the bar when it does not. Settings, Library, Setup, Manage and the
+  other cards open over a dimmed window.
 - **Reading width**: messages keep to a column 760 px wide in the middle of a
   wide pane. Files, diffs, the terminal and the preview use the whole pane.
 
@@ -140,12 +152,24 @@ rows stay, and so does the thinking orb.
   output, and `#` adds a line to the folder's `CLAUDE.md`. `Ctrl+R` searches
   earlier prompts.
 - Settings > New agents sets how agents start: a git worktree per session,
-  the 1M context window on Sonnet, compacting a Claude chat near 400K tokens
-  (40% of a 1M context), Thinking lines, Claude in Chrome,
+  the 1M context window on Sonnet, compacting a chat early, Thinking lines, Claude in Chrome,
   pull request automation defaults and the merge method, next prompt suggestions,
   Claude Artifacts, Computer use, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.
+- **Compact at 40% of a 1M context** (Settings > New agents) shows what will
+  really happen: until you click it, it follows Claude Code's own auto-compact
+  window (its `settings.json`, the folder's, or its environment variables), and
+  the row says where that comes from, such as "Set in Claude Code: 400K". On
+  compacts at 400K tokens; off lets Claude chats fill the whole window. Either
+  way Nova passes the choice as it starts the chat and never edits Claude
+  Code's files.
+  Other providers compact at the same share of their own window: Codex, Grok
+  and Antigravity are told at launch, and opencode, Copilot and Kiro get a
+  compact command after a turn that went past it. While Nova only follows
+  Claude Code, a limit you set yourself in Codex's or Grok's `config.toml`, or
+  in Grok's or Antigravity's environment variable, wins. Gemini and Qwen get a default that your own setting always beats. Off
+  leaves every other provider to its own limit.
 - The mode button on the bar starts new agents in fast, persistent, eco,
   feather or ultracode mode. It shows the icon of the mode that is on, or of the last one you
   used, or a bolt before you use any. With a chat Nova has run since it opened in
@@ -182,7 +206,7 @@ rows stay, and so does the thinking orb.
     agents one run uses at once, and **Auto ultracode** (off by default,
     `auto_ultracode`) starts a new chat in ultracode when its task looks large,
     with a notice.
-- **Import previous sessions**, in the bar's `☰` menu, lists older Claude, Codex
+- **Import previous sessions**, a tab of the **Setup** card, lists older Claude, Codex
   and Kiro sessions, newest first; pick one to read or continue it in Nova.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows
   Credential Manager) and Bedrock and Vertex profiles. New agents use the
@@ -210,7 +234,7 @@ rows stay, and so does the thinking orb.
   messages the caller when a called chat finishes, fails or has waited a minute
   for you; messages that come while the caller is busy are sent together. Chats
   already running keep what they started with.
-- **Workflows**, in the bar's `☰` menu, holds rules that pick the provider,
+- **Workflows**, a tab of the **Manage** card, holds rules that pick the provider,
   model, effort and mode a chat starts with. A rule fires on a Nova action (New chat,
   Review, Security review, Fix CI, Address review comments, Handoff, Scheduled
   prompt), on a prompt prefix such as `/design`, or on keywords in the prompt.
@@ -306,7 +330,7 @@ rows stay, and so does the thinking orb.
   again. What the microphone hears while the agent works or Nova speaks is
   thrown away.
   `Esc`, `Alt+Shift+V` or `Alt+V` ends it.
-- `/cloud PROMPT`, the More menu's **Cloud session** row or `Alt+K` sends a
+- `/cloud PROMPT`, the **Cloud session** tab of the **Manage** card or `Alt+K` sends a
   prompt to a new cloud session on claude.ai/code. It shows in the session
   list with a cloud icon and its link. **Teleport** in its ⋯ menu, or `Alt+T`,
   brings it into a local chat. Nova lists only the cloud sessions it started,
@@ -411,10 +435,17 @@ rows stay, and so does the thinking orb.
 - **Remote control** in a chat's ⋯ menu lets you continue the chat from the
   Claude app or claude.ai/code. The link is copied when it turns on. `Alt+R`
   turns it on or off for the open chat.
-- **Dispatch from phone** in the bar's `☰` menu, or `Alt+D`, starts new agents
+  **Remote control on by default** in Settings > New agents turns it on by
+  itself for every Claude chat Nova starts or resumes, in **All folders**,
+  **Only these** or **All except these**; a folder on the list counts with its
+  subfolders and git worktrees. The chat's own switch wins for that chat, also
+  after its process restarts. The link is not copied then, and an account
+  without Remote Control gets one short note, not an error in each chat.
+- **Dispatch from phone** in Settings > New agents, or `Alt+D`, starts new agents
   from your phone: it keeps Claude Remote Control running in the bar's folder,
   so an agent you start there from the Claude app or claude.ai/code shows up
-  in Nova as a strand. The row shows whether it is on and its tooltip has the
+  in Nova as a strand. The row shows whether it is off, starting, on or failed
+  and why, with its folder, and its tooltip has the
   claude.ai link, which is also copied when it first connects. It comes back
   after a restart and starts again by itself if it stops.
 - **Claude in Chrome** lets an agent use Chrome or Edge through the
@@ -552,12 +583,27 @@ rows stay, and so does the thinking orb.
   guesses your next message after each turn from the second one on, and it
   shows dimmed in the empty message box. `Tab` or `Right` takes it into the
   box; it is never sent by itself. Claude Code spends a few tokens on each guess.
+- The bar's `☰` menu keeps most cards in three groups, each one card with its
+  tabs on the left like Settings. **Library** has Artifacts, Skills, Plugins
+  and Connectors. **Setup** has Permission rules, Claude Code settings,
+  Installation and Import previous sessions. **Manage** has Memory, Background
+  tasks, Scheduled prompts, Cloud session, Projects and Workflows. A row opens
+  its group on the tab you used last; hotkeys, slash commands, `Ctrl+K` and
+  pins open their tab directly. What you typed in a tab stays while you look at
+  another.
+- **Artifacts**, a tab of the **Library** card, lists the documents your agents
+  made and the pages they published to claude.ai, by chat, newest first. Click
+  a chat's title to open it.
 - Any row of the bar's `☰` menu can sit on the bar itself: rest on the row and
   click its pin, or press `P`. Pinned rows show as buttons right of the mode
   button, in the order you pinned them, as many as fit; the menu keeps them all.
+  A tab you pinned before the groups keeps its own button.
 - The session list (`Ctrl+B`, or the first row of the `☰` menu) searches and sorts every session. Its search
   also looks inside every transcript: matching lines show under "In
   transcripts", and picking one opens that session with the words marked.
+  Matches in what was already indexed show at once; changed and new transcripts are read
+  after them, a few at a time, and join in order. Nova indexes every transcript in the
+  background after it starts, at low priority, and a newer query stops the older one.
   `F2` renames the selected session and `Delete`, pressed twice, deletes it.
   Its pin, place, size and fold are kept across restarts. It closes when
   you click elsewhere. Pin it to keep it open, and rest the cursor on a
@@ -590,7 +636,7 @@ rows stay, and so does the thinking orb.
   subagent's id (a subagent that failed to start has none); the row's
   tooltip and the subagent's message box say when it cannot.
 - **Needs you**: when an agent waits for a permission, an answer to a question or a plan approval, a bell with their count appears at the right end of the bar (it gives way first when the bar is narrow). Rest the pointer on it to see which agents and why; click it or press `Alt+U` to open them one after another.
-- **Background tasks** (`Ctrl+J`, or the bar's `☰` menu) lists each agent's
+- **Background tasks** (`Ctrl+J`, a tab of the **Manage** card) lists each agent's
   running tasks, with their live output and a button to stop them.
 - **Scheduled prompts**: `/schedule every 30m PROMPT`, `/schedule 2h PROMPT`
   or `/schedule daily 09:00 PROMPT` starts a new agent with that prompt on a
@@ -632,7 +678,7 @@ rows stay, and so does the thinking orb.
   password** for a remote without keys: Nova asks once per run, keeps the
   password in memory only and never saves it. A refused password is not tried
   again; Nova asks once more and says why.
-- When the remote has no `claude`, or it is signed out, the Setup card for that
+- When the remote has no `claude`, or it is signed out, the Installation tab for that
   remote offers to install it with Anthropic's script
   (`curl -fsSL https://claude.ai/install.sh | bash`, only when you click) and
   to sign in there.
@@ -666,7 +712,14 @@ rows stay, and so does the thinking orb.
   says the agent stopped with Nova, so send a message to carry on.
 - A chat's notifications are removed once you open it, and a permission
   notification is removed when the request is answered in Nova.
-- Turn off **Notifications** in Settings > General to stop them. Nova
+- Turn off **Notifications** in Settings > General, or in the tray menu, to
+  stop them all, or pick below it which kinds show: permission requests,
+  questions, plans ready for review, finished chats, chats stopped by an error,
+  usage alerts at 60%, 75% and 90%, a usage limit reached or reset, Nova
+  updates, and the one-time note that Nova still runs in the tray. A kind you
+  skip shows no notification, does not flash the taskbar and is not in the list
+  that arrives after quiet hours; what Nova says inside its own window stays.
+  A check for updates you ask for yourself always gets its answer. Nova
   registers itself for notifications under
   `HKCU\Software\Classes\AppUserModelId\joezhuo2.Nova` and the `nova-toast:`
   link type; the uninstaller removes both.
@@ -696,9 +749,9 @@ rows stay, and so does the thinking orb.
   - The fade time of finished strands, the most strands in the scene, the
     current step line, and a strand colour for each model.
 - **General**:
-  - **Notifications** shows a toast and flashes the taskbar when an agent
-    needs permission or finishes. **Alert sound** plays the Windows sound
-    with each toast.
+  - **Notifications** is the switch for every toast and taskbar flash, with one
+    switch for each kind under it (see [Alerts](#alerts)). All are on by
+    default. **Alert sound** plays the Windows sound with each toast.
   - **Notifications from subagents** covers a subagent that needs permission.
     **Notifications from agents you did not start** covers `claude -p` and SDK
     runs started by scripts, tests or other agents, and chats that another chat
@@ -724,12 +777,12 @@ rows stay, and so does the thinking orb.
     opened or a request you answered in the meantime is dropped.
 - **Hotkeys**: click a row and press new keys to rebind it. The `[hotkeys]`
   table in `config.toml` can set them too.
-- The bar's `☰` menu opens **Claude Code settings**, which edits
+- **Claude Code settings**, a tab of the **Setup** card, edits
   `settings.json` at user, project and local level. Its pages: **General**
   (model, effort, permission mode, output style, the command sandbox),
   **Permissions** (allow, ask and deny rules), **Environment** (variables) and
   **Subagents** (create and edit them).
-- **Permission rules**, in the bar's `☰` menu, holds Nova's own deny, ask and
+- **Permission rules**, a tab of the **Setup** card, holds Nova's own deny, ask and
   allow rules, checked against every provider's permission requests before one
   reaches you. Deny wins over ask, and ask over allow. A deny answers the
   provider and leaves a line in the chat that names the rule; an allow answers
@@ -742,7 +795,7 @@ rows stay, and so does the thinking orb.
   about, so a provider's own auto mode or allow rules skip these rules: they
   are a convenience, not a sandbox. They are apart from the Claude Code rules
   in `settings.json` and live in `%APPDATA%\nova\rules.toml`.
-- **Connectors**, also in the bar's `☰` menu, lists every MCP server and
+- **Connectors**, a tab of the **Library** card, lists every MCP server and
   claude.ai connector the `claude` CLI knows for the open chat's folder, each
   as connected, needs sign-in, failed or off. Switch one on or off for that
   folder, remove one you added (its scope shows: user, project or local), and
@@ -768,8 +821,8 @@ rows stay, and so does the thinking orb.
   opencode, Kiro, Copilot, Gemini, Qwen, Antigravity), leaving the rest of the
   file as it was, and shows how many CLIs have it. **Take back** removes only
   what Nova added, and never an entry you changed since.
-- **Setup**, also in the bar's `☰` menu (its line there shows the installed
-  CLI version), walks through Install, Sign in and Done. **Install** runs
+- **Installation**, a tab of the **Setup** card (the Setup row in the bar's `☰`
+  menu shows the installed CLI version), walks through Install, Sign in and Done. **Install** runs
   Anthropic's installer (`irm https://claude.ai/install.ps1 | iex`) in a
   hidden PowerShell and shows its last lines; a failure shows the error and
   **Retry**. **Sign in** runs `claude auth login` with no console window: your
@@ -785,8 +838,17 @@ rows stay, and so does the thinking orb.
   **Update** runs the CLI's own update command hidden (`codex update`,
   `kiro-cli update`, `opencode upgrade` and so on; Gemini is reinstalled from
   npm). Antigravity has no way to ask, so its **Update** is always there.
-  **Check again** looks all of them up again.
-- **Memory**, also in the bar's `☰` menu and opened by `/memory`, lists every
+  Providers update at the same time, each with its own progress, result and
+  error on its own row; CLIs that install through npm go one after another
+  (the waiting one says so), and with two or more updates out an **Update all**
+  row starts them. When an update ends Nova reads the version again: the row
+  says "Updated to X", or fails with "Still X after the update; close its
+  running chats and try again" and the last line the CLI printed, and the
+  message stays until the next try. Claude's own **Update** does the same, and
+  sign-in and sign-out wait for it. **Download** says whether it opened a
+  console or a page; the row shows the new version by itself once the CLI is
+  found. **Check again** looks all of them up again.
+- **Memory**, a tab of the **Manage** card, also opened by `/memory`, lists every
   memory file the CLI loads, grouped by level with a line on when each loads:
   the organization's `CLAUDE.md` (read-only), your `~/.claude/CLAUDE.md` and
   `~/.claude/rules`, `CLAUDE.md` files in the folders above the project, the
@@ -811,9 +873,10 @@ rows stay, and so does the thinking orb.
   as that file's text in every file but `CLAUDE.md` and `QWEN.md`, because
   only Claude Code, Gemini and Qwen read imports themselves. A file changed outside Nova is never overwritten: its row offers
   **Take** (bring the change into `NOVA.md`) and **Overwrite**.
-- **Projects**, also in the bar's `☰` menu, keeps folders with their own
+- **Projects**, a tab of the **Manage** card, keeps folders with their own
   instructions, files, defaults and coordinator: see [Projects](#projects).
-- **Skills and plugins**, also in the bar's `☰` menu, has five tabs.
+- **Skills** and **Plugins** are two tabs of the **Library** card. Skills has
+  the pages Skills and Browse; Plugins has Plugins, Marketplaces and Hooks.
   **Skills** lists your skills (`~/.claude/skills`), the project's
   (`.claude/skills` in the bar's folder) and, read-only, the ones installed
   plugins bring, each with the name and description from its `SKILL.md`; a
@@ -842,7 +905,7 @@ rows stay, and so does the thinking orb.
   With **Share MCP servers and skills with every CLI** on, each of your
   skills has a **Share** chip that copies its folder into the skills folder
   the other provider CLIs read, and **Take back** removes the copy.
-- `/logout` asks once more in the Setup card, then runs `claude auth logout`
+- `/logout` asks once more in the Installation tab, then runs `claude auth logout`
   with no console window.
 - `/doctor` opens the **Doctor** card. It checks, off the UI thread, the CLI and
   its version, whether an update is out, the sign-in and its method, whether
@@ -939,7 +1002,7 @@ rows stay, and so does the thinking orb.
 
 ## Projects
 
-**Projects**, in the bar's `☰` menu, lists folders you keep as projects. **Add a
+**Projects**, a tab of the **Manage** card, lists folders you keep as projects. **Add a
 folder as a project** picks an existing folder; **New project** takes a name and
 creates `Documents\Nova\<name>`, and its **Folder** button picks another parent
 folder, which Nova remembers. Opening a project sets the bar's folder and its

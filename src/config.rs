@@ -8,7 +8,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 51] = [
+pub const HOTKEYS: [(&str, &str, &str); 55] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -50,6 +50,10 @@ pub const HOTKEYS: [(&str, &str, &str); 51] = [
     ("needs", "Open the next agent that needs you", "Alt+U"),
     ("tips", "Hover tooltips on or off", "Alt+H"),
     ("layout", "Switch between the Orbit and Console layouts", "Alt+Shift+O"),
+    ("theme", "Switch Console between dark and light", "Alt+Shift+T"),
+    ("zoom_in", "Zoom in (Console)", "Ctrl+="),
+    ("zoom_out", "Zoom out (Console)", "Ctrl+-"),
+    ("zoom_reset", "Zoom back to 100% (Console)", "Ctrl+0"),
     ("show", "Show or hide Nova from anywhere", "Ctrl+Alt+N"),
     ("quick", "Start a chat from anywhere", "Ctrl+Alt+Space"),
     ("auto_fix", "Auto-fix CI on or off", "Alt+Shift+F"),
@@ -88,6 +92,7 @@ pub fn plan_name(plan: &str) -> String {
 }
 
 pub const FRAME_RATES: [(&str, &str); 6] = [("15 fps", "15"), ("30 fps", "30"), ("60 fps", "60"), ("120 fps", "120"), ("240 fps", "240"), ("Adaptive", "adaptive")];
+pub const THEMES: [(&str, &str); 3] = [("Dark", "dark"), ("Light", "light"), ("Follow system", "system")];
 pub const STAR_DENSITIES: [(&str, &str); 3] = [("Low", "low"), ("Medium", "medium"), ("High", "high")];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,8 +106,15 @@ pub struct Config {
     pub folder: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
     pub folder_order: Vec<PathBuf>,
+    pub notifications: bool,
     pub alert_permission: bool,
+    pub alert_question: bool,
+    pub alert_plan: bool,
     pub alert_finished: bool,
+    pub alert_failed: bool,
+    pub alert_limit: bool,
+    pub alert_updates: bool,
+    pub alert_running: bool,
     pub alert_subagents: bool,
     pub alert_scripted: bool,
     pub reduced_motion: Option<bool>,
@@ -145,7 +157,7 @@ pub struct Config {
     pub bar_pins: Vec<String>,
     pub chrome: bool,
     pub wide_context: bool,
-    pub compact_early: bool,
+    pub compact_early: Option<bool>,
     pub max_turns: u32,
     pub max_budget: u32,
     pub append_prompt: String,
@@ -170,12 +182,16 @@ pub struct Config {
     pub usage_letters: bool,
     pub usage_alerts: bool,
     pub dispatch: Option<PathBuf>,
+    pub remote_default: bool,
+    pub remote_scope: String,
+    pub remote_folders: Vec<PathBuf>,
     pub projects_parent: Option<PathBuf>,
     pub projects: Vec<Project>,
     pub calls: bool,
     pub shared_memory: bool,
     pub unified_instructions: bool,
     pub artifacts: bool,
+    pub timeline: bool,
     pub computer: bool,
     pub share: bool,
     pub continue_on_reset: bool,
@@ -183,6 +199,8 @@ pub struct Config {
     pub archived: Vec<String>,
     pub group_sessions: bool,
     pub layout: String,
+    pub theme: String,
+    pub zoom: u32,
     pub first_run: bool,
     pub workflows: Vec<crate::workflows::Rule>,
 }
@@ -235,8 +253,15 @@ impl Default for Config {
             folder: None,
             recent: Vec::new(),
             folder_order: Vec::new(),
+            notifications: true,
             alert_permission: true,
+            alert_question: true,
+            alert_plan: true,
             alert_finished: true,
+            alert_failed: true,
+            alert_limit: true,
+            alert_updates: true,
+            alert_running: true,
             alert_subagents: true,
             alert_scripted: true,
             reduced_motion: None,
@@ -279,7 +304,7 @@ impl Default for Config {
             bar_pins: Vec::new(),
             chrome: false,
             wide_context: true,
-            compact_early: false,
+            compact_early: None,
             max_turns: 0,
             max_budget: 0,
             append_prompt: String::new(),
@@ -304,12 +329,16 @@ impl Default for Config {
             usage_letters: true,
             usage_alerts: true,
             dispatch: None,
+            remote_default: false,
+            remote_scope: "all".into(),
+            remote_folders: Vec::new(),
             projects_parent: None,
             projects: Vec::new(),
             calls: false,
             shared_memory: false,
             unified_instructions: false,
             artifacts: false,
+            timeline: false,
             computer: false,
             share: false,
             continue_on_reset: false,
@@ -317,6 +346,8 @@ impl Default for Config {
             archived: Vec::new(),
             group_sessions: false,
             layout: "orbit".into(),
+            theme: "dark".into(),
+            zoom: 100,
             first_run: false,
             workflows: Vec::new(),
         }
@@ -326,6 +357,7 @@ impl Default for Config {
 pub const COMPACT_AT: u64 = 400_000;
 pub const WORK_MODES: [(&str, &str); 5] = [("Fast", "fast"), ("Persistent", "persistent"), ("Eco", "eco"), ("Feather", "feather"), ("Ultracode", crate::modes::ULTRACODE)];
 pub const RUN_SIZE: u32 = 10;
+pub const REMOTE_SCOPES: [(&str, &str); 3] = [("All folders", "all"), ("Only these", "only"), ("All except these", "except")];
 pub const NO_MODE: &str = "none";
 
 pub const DIR_UNSET: &str = if cfg!(windows) { "APPDATA is not set" } else { "HOME is not set" };
@@ -354,12 +386,20 @@ fn parse(text: &str) -> Config {
     c.folder = text_of("folder").map(PathBuf::from);
     c.dispatch = text_of("dispatch").map(PathBuf::from);
     c.projects_parent = text_of("projects_parent").map(PathBuf::from);
+    c.remote_scope = text_of("remote_scope").filter(|s| REMOTE_SCOPES.iter().any(|x| x.1 == s)).unwrap_or(c.remote_scope);
+    c.remote_folders = t.get("remote_folders").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
     c.folder_order = t.get("folder_order").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
     if let Some(list) = t.get("recent").and_then(Value::as_array) {
         c.recent = list.iter().filter_map(Value::as_str).map(PathBuf::from).take(RECENT_MAX).collect();
     }
     let flag = |k: &str, default| t.get(k).and_then(Value::as_bool).unwrap_or(default);
-    (c.alert_permission, c.alert_finished, c.maximized) = (flag("alert_permission", true), flag("alert_finished", true), flag("maximized", false));
+    let (asks, ends) = (flag("alert_permission", true), flag("alert_finished", true));
+    c.notifications = flag("notifications", asks || ends);
+    let old = !t.contains_key("notifications") && !asks && !ends;
+    (c.alert_permission, c.alert_question, c.alert_plan) = (asks || old, flag("alert_question", asks || old), flag("alert_plan", asks || old));
+    (c.alert_finished, c.alert_failed) = (ends || old, flag("alert_failed", ends || old));
+    (c.alert_limit, c.alert_updates, c.alert_running) = (flag("alert_limit", true), flag("alert_updates", true), flag("alert_running", true));
+    c.maximized = flag("maximized", false);
     c.reduced_motion = t.get("reduced_motion").and_then(Value::as_bool);
     (c.alert_sound, c.tray_notice) = (flag("alert_sound", true), flag("tray_notice", false));
     // adaptive_frame_rate = false drew at the display's rate, which 240 fps now does on any display up to 240 Hz
@@ -402,8 +442,12 @@ fn parse(text: &str) -> Config {
     c.starred = t.get("starred").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.archived = t.get("archived").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.bar_pins = t.get("bar_pins").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    c.bar_pins.retain(|p| p != "dispatch");
+    c.remote_default = flag("remote_default", false);
     c.group_sessions = flag("group_sessions", false);
     c.layout = text_of("layout").filter(|l| l == "console").unwrap_or(c.layout);
+    c.theme = text_of("theme").filter(|l| THEMES.iter().any(|x| x.1 == l)).unwrap_or(c.theme);
+    c.set_zoom(t.get("zoom").and_then(Value::as_integer).unwrap_or(100));
     let pair = |m: &Value| Some((m.get(0)?.as_str()?.to_string(), m.get(1)?.as_str()?.to_string()));
     let models: Vec<(String, String)> = t.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(pair).collect();
     if !models.is_empty() {
@@ -418,10 +462,15 @@ fn parse(text: &str) -> Config {
     c.terminal_shell = text_of("terminal_shell").unwrap_or_default();
     c.file_editor = text_of("file_editor").unwrap_or(c.file_editor);
     (c.catch_up, c.suggestions, c.calls) = (flag("catch_up", false), flag("suggestions", false), flag("calls", false));
-    c.compact_early = flag("compact_early", false);
+    c.compact_early = match t.get("compact_early") {
+        Some(Value::Boolean(true)) => Some(true),
+        Some(Value::String(s)) if s == "off" => Some(false),
+        _ => None,
+    };
     c.shared_memory = flag("shared_memory", false);
     c.unified_instructions = flag("unified_instructions", false);
     c.artifacts = flag("artifacts", false);
+    c.timeline = flag("timeline", false);
     c.computer = flag("computer", false);
     c.share = flag("share_with_clis", false);
     c.continue_on_reset = flag("continue_on_reset", false);
@@ -474,6 +523,8 @@ pub fn render(c: &Config) -> String {
     t.insert("bar_pins".into(), Value::Array(c.bar_pins.iter().cloned().map(Value::String).collect()));
     t.insert("group_sessions".into(), Value::Boolean(c.group_sessions));
     t.insert("layout".into(), Value::String(c.layout.clone()));
+    t.insert("theme".into(), Value::String(c.theme.clone()));
+    t.insert("zoom".into(), Value::Integer(c.zoom.into()));
     let pair = |(id, name): &(String, String)| Value::Array(vec![Value::String(id.clone()), Value::String(name.clone())]);
     t.insert("models".into(), Value::Array(c.models.iter().map(pair).collect()));
     t.insert("effort".into(), Value::String(c.effort.clone()));
@@ -487,10 +538,13 @@ pub fn render(c: &Config) -> String {
     if let Some(f) = &c.dispatch {
         t.insert("dispatch".into(), path(f));
     }
+    t.insert("remote_default".into(), Value::Boolean(c.remote_default));
+    t.insert("remote_scope".into(), Value::String(c.remote_scope.clone()));
+    t.insert("remote_folders".into(), Value::Array(c.remote_folders.iter().map(path).collect()));
     t.insert("recent".into(), Value::Array(c.recent.iter().map(path).collect()));
     t.insert("folder_order".into(), Value::Array(c.folder_order.iter().map(path).collect()));
-    t.insert("alert_permission".into(), Value::Boolean(c.alert_permission));
-    t.insert("alert_finished".into(), Value::Boolean(c.alert_finished));
+    let alerts = [("notifications", c.notifications), ("alert_permission", c.alert_permission), ("alert_question", c.alert_question), ("alert_plan", c.alert_plan), ("alert_finished", c.alert_finished), ("alert_failed", c.alert_failed), ("alert_limit", c.alert_limit), ("alert_updates", c.alert_updates), ("alert_running", c.alert_running)];
+    t.extend(alerts.map(|(k, on)| (k.into(), Value::Boolean(on))));
     t.insert("alert_subagents".into(), Value::Boolean(c.alert_subagents));
     t.insert("alert_scripted".into(), Value::Boolean(c.alert_scripted));
     if let Some(on) = c.reduced_motion {
@@ -534,7 +588,9 @@ pub fn render(c: &Config) -> String {
     t.insert("last_mode".into(), Value::String(c.last_mode.clone()));
     t.insert("chrome".into(), Value::Boolean(c.chrome));
     t.insert("wide_context".into(), Value::Boolean(c.wide_context));
-    t.insert("compact_early".into(), Value::Boolean(c.compact_early));
+    if let Some(on) = c.compact_early {
+        t.insert("compact_early".into(), if on { Value::Boolean(true) } else { Value::String("off".into()) });
+    }
     t.insert("max_turns".into(), Value::Integer(c.max_turns.into()));
     t.insert("max_budget".into(), Value::Integer(c.max_budget.into()));
     t.insert("append_prompt".into(), Value::String(c.append_prompt.clone()));
@@ -559,6 +615,7 @@ pub fn render(c: &Config) -> String {
     t.insert("shared_memory".into(), Value::Boolean(c.shared_memory));
     t.insert("unified_instructions".into(), Value::Boolean(c.unified_instructions));
     t.insert("artifacts".into(), Value::Boolean(c.artifacts));
+    t.insert("timeline".into(), Value::Boolean(c.timeline));
     t.insert("computer".into(), Value::Boolean(c.computer));
     t.insert("share_with_clis".into(), Value::Boolean(c.share));
     t.insert("continue_on_reset".into(), Value::Boolean(c.continue_on_reset));
@@ -631,6 +688,7 @@ pub fn render(c: &Config) -> String {
     t.to_string()
 }
 
+const TODO_TOOLS: [(&str, &str); 2] = [("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"), ("CLAUDE_CODE_ENABLE_TASKS", "0")];
 pub const PLAN_LINE: &str = "For any task with more than two steps, start by writing the plan with TodoWrite, then keep it current as you go.";
 
 impl Config {
@@ -663,6 +721,14 @@ impl Config {
         self.frame_rate.parse::<u32>().ok().filter(|&n| n > 0).map(|n| std::time::Duration::from_secs(1) / n)
     }
 
+    pub fn light(&self, system: bool) -> bool {
+        self.theme == "light" || (self.theme == "system" && system)
+    }
+
+    pub fn set_zoom(&mut self, percent: i64) {
+        self.zoom = (percent.clamp(50, 200) as u32 + 5) / 10 * 10;
+    }
+
     pub fn key(&self, action: &str) -> &str {
         let default = || HOTKEYS.iter().find(|h| h.0 == action).map(|h| h.2).filter(|d| !self.hotkeys.iter().any(|(k, v)| k != action && v == d));
         self.hotkeys.get(action).map(String::as_str).or_else(default).unwrap_or_default()
@@ -684,6 +750,33 @@ impl Config {
             Some(_) => _ = self.hotkeys.insert(action.into(), chord.into()),
             None => {}
         }
+    }
+
+    pub fn tells(&self, kind: crate::toast::Kind) -> bool {
+        use crate::toast::Kind::*;
+        let on = match kind {
+            Permission => self.alert_permission,
+            Question => self.alert_question,
+            Plan => self.alert_plan,
+            Finished => self.alert_finished,
+            Failed => self.alert_failed,
+            Usage => self.usage_alerts,
+            Limit => self.alert_limit,
+            Update => self.alert_updates,
+            Running => self.alert_running,
+            Asked => return true,
+        };
+        on && self.notifications
+    }
+
+    pub fn remote_in(&self, folder: &Path) -> bool {
+        let listed = || self.remote_folders.iter().any(|l| covers(l, folder));
+        self.remote_default
+            && match self.remote_scope.as_str() {
+                "only" => listed(),
+                "except" => !listed(),
+                _ => true,
+            }
     }
 
     pub fn toggle_quiet(&mut self) {
@@ -724,8 +817,8 @@ impl Config {
         if !settings.is_empty() {
             args.extend(["--settings".to_string(), serde_json::Value::Object(settings).to_string()]);
         }
-        if self.compact_early {
-            args.extend(["--autocompact".to_string(), format!("{}k", COMPACT_AT / 1000)]);
+        if let Some(on) = self.compact_early {
+            args.extend(["--autocompact".to_string(), if on { format!("{}k", COMPACT_AT / 1000) } else { "1M".into() }]);
         }
         if self.thinking {
             args.extend(["--thinking-display".to_string(), "summarized".to_string()]);
@@ -735,7 +828,7 @@ impl Config {
                 args.extend([flag.to_string(), n.to_string()]);
             }
         }
-        let said = [PLAN_LINE, self.append_prompt.trim(), &self.modes().text(&self.model)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let said = [if self.timeline { PLAN_LINE } else { "" }, self.append_prompt.trim(), &self.modes().text(&self.model)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
         if !said.is_empty() {
             args.extend(["--append-system-prompt".to_string(), said]);
         }
@@ -848,9 +941,25 @@ impl Config {
     /// env.txt, then the active account's variables, for every agent Nova starts.
     pub fn agent_env(&self) -> Vec<(String, String)> {
         let mut env: Vec<_> = self.artifacts.then(|| ("CLAUDE_CODE_ARTIFACT".to_string(), "1".to_string())).into_iter().collect();
+        if self.timeline {
+            env.extend(TODO_TOOLS.map(|(k, v)| (k.to_string(), v.to_string())));
+        }
         env.extend(launch_env());
         env.extend(crate::accounts::env(self.account.as_deref()));
+        if self.compact_early.is_some() {
+            env.extend(crate::agents::compact::unset(&env));
+        }
         env
+    }
+
+    pub fn own_compact(&self, folder: Option<&std::path::Path>) -> crate::agents::compact::Own {
+        let model = if crate::agents::acp::provider(&self.model).is_some() { "" } else { &self.model };
+        crate::agents::compact::of(model, folder, &Config { compact_early: None, ..self.clone() }.agent_env())
+    }
+
+    pub fn toggle_compact(&mut self, own: bool) {
+        let on = !self.compact_early.unwrap_or(own);
+        self.compact_early = (on != own).then_some(on);
     }
 
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
@@ -994,6 +1103,14 @@ pub fn launch_env() -> Vec<(String, String)> {
     env_path().and_then(|p| std::fs::read_to_string(p).ok()).map_or_else(Vec::new, |t| env_vars(&t))
 }
 
+pub fn covers(listed: &Path, folder: &Path) -> bool {
+    let key = |p: &Path| if cfg!(windows) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p.to_path_buf() };
+    let listed = key(listed);
+    let tree = folder.ancestors().find(|d| d.join(".git").exists()).filter(|d| d.join(".git").is_file());
+    let main = tree.and_then(|d| Some(crate::memory::repo_root(d).join(folder.strip_prefix(d).ok()?)));
+    key(folder).starts_with(&listed) || main.is_some_and(|m| key(&m).starts_with(&listed))
+}
+
 pub fn folder_name(folder: &Path) -> Option<String> {
     let scratch = folder.parent().is_some_and(|p| p.ends_with("nova/scratch"));
     let name = folder.file_name().filter(|_| !scratch).map(|n| n.to_string_lossy().into_owned())?;
@@ -1087,11 +1204,11 @@ hidden_models = [\"claude-fable-5-2\"]");
     #[test]
     fn launch_options_become_claude_arguments() {
         let mut c = parse("");
-        assert_eq!(c.launch_args(None), ["--no-chrome", "--append-system-prompt", PLAN_LINE], "Claude in Chrome is off unless the switch is on, whatever /chrome says");
+        assert_eq!(c.launch_args(None), ["--no-chrome"], "Claude in Chrome is off unless the switch is on, whatever /chrome says");
         assert_eq!(c.model_for("claude-sonnet-5-5"), "claude-sonnet-5-5[1m]");
         assert_eq!(c.model_for("claude-fable-5-2"), "claude-fable-5-2");
         assert_eq!(c.model_for("kiro:claude-sonnet-5.5"), "kiro:claude-sonnet-5.5");
-        (c.fast_mode, c.worktree, c.add_dirs, c.chrome, c.persistent) = (true, true, vec![PathBuf::from(r"C:\work")], true, true);
+        (c.fast_mode, c.worktree, c.add_dirs, c.chrome, c.persistent, c.timeline) = (true, true, vec![PathBuf::from(r"C:\work")], true, true, true);
         let c = parse(&render(&c));
         assert!(c.fast_mode && !c.persistent, "one mode at a time, also from an older config");
         assert_eq!(c.launch_args(None), ["--chrome", "--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#, "--append-system-prompt", PLAN_LINE]);
@@ -1108,16 +1225,73 @@ hidden_models = [\"claude-fable-5-2\"]");
         assert_eq!(c.launch_args(None)[3..], ["--append-system-prompt".to_string(), format!("{PLAN_LINE}\n\n{}", c.modes().text(&c.model))]);
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");
         let capped = Config { max_turns: 12, max_budget: 5, append_prompt: " Answer in French. ".into(), ..Config::default() };
-        assert_eq!(parse(&render(&capped)).launch_args(None), ["--no-chrome", "--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", &format!("{PLAN_LINE}\n\nAnswer in French.")]);
-        let early = Config { compact_early: true, ..Config::default() };
-        assert_eq!(parse(&render(&early)).launch_args(None), ["--no-chrome", "--autocompact", "400k", "--append-system-prompt", PLAN_LINE]);
+        assert_eq!(parse(&render(&capped)).launch_args(None), ["--no-chrome", "--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", "Answer in French."]);
+        for (chosen, size) in [(true, "400k"), (false, "1M")] {
+            let early = Config { compact_early: Some(chosen), ..Config::default() };
+            assert_eq!(parse(&render(&early)).launch_args(None), ["--no-chrome", "--autocompact", size]);
+            assert_eq!(parse(&render(&early)), early);
+        }
+        assert_eq!(["true", "false", "\"off\"", "3"].map(|v| parse(&format!("compact_early = {v}")).compact_early), [Some(true), None, Some(false), None], "an old false was only the default");
+        let mut c = Config::default();
+        let said = [true, true, false, false, false].map(|own| {
+            c.toggle_compact(own);
+            c.compact_early
+        });
+        assert_eq!(said, [Some(false), None, Some(true), None, Some(true)], "back to what Claude Code does means following it again");
         let shown = Config { thinking: true, suggestions: true, ..Config::default() };
-        assert_eq!(parse(&render(&shown)).launch_args(None), ["--no-chrome", "--thinking-display", "summarized", "--append-system-prompt", PLAN_LINE, "--prompt-suggestions", "true"]);
+        assert_eq!(parse(&render(&shown)).launch_args(None), ["--no-chrome", "--thinking-display", "summarized", "--prompt-suggestions", "true"]);
         assert_eq!(env_vars("# note
 FOO=1
  BAR = \"two words\" 
 bad line
 =x"), [("FOO".into(), "1".into()), ("BAR".into(), "two words".into())]);
+    }
+
+    #[test]
+    fn remote_control_starts_by_itself_only_in_the_folders_chosen() {
+        let root = std::env::temp_dir().join(format!("nova-remote-default-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&root);
+        let (api, other, tree) = (root.join("api"), root.join("api-two"), root.join("trees").join("fix"));
+        let link = api.join(".git").join("worktrees").join("fix");
+        for d in [&link, &api.join("src"), &other, &tree.join("src")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", link.display())).unwrap();
+        let places = [api.clone(), api.join("src"), other.clone(), tree.clone(), tree.join("src")];
+        let on = |c: &Config| places.each_ref().map(|p| c.remote_in(p));
+        let mut c = Config { remote_folders: vec![api.clone()], ..Config::default() };
+        assert_eq!(on(&c), [false; 5], "off until switched on");
+        c.remote_default = true;
+        assert_eq!(on(&c), [true; 5]);
+        c.remote_scope = "only".into();
+        assert_eq!(on(&c), [true, true, false, true, true], "subfolders and worktrees count, a folder with a longer name does not");
+        c.remote_scope = "except".into();
+        assert_eq!(on(&c), [false, false, true, false, false]);
+        c.remote_folders = vec![api.join("src")];
+        assert_eq!(on(&c), [true, false, true, true, false], "a worktree's subfolder is the main folder's subfolder");
+        assert_eq!(parse(&render(&c)), c);
+        assert_eq!(parse("remote_scope = \"x\"").remote_scope, "all");
+        assert_eq!(parse("bar_pins = [\"tasks\", \"dispatch\", \"notes\"]").bar_pins, ["tasks", "notes"], "its More row is gone, so its pin goes too");
+        _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn each_kind_of_notification_has_its_switch_under_the_one_for_all() {
+        use crate::toast::Kind::{self, *};
+        let kinds: [Kind; 9] = [Permission, Question, Plan, Finished, Failed, Usage, Limit, Update, Running];
+        let told = |text: &str| parse(text).tells(Asked).then(|| kinds.map(|k| parse(text).tells(k))).unwrap();
+        assert_eq!(told(""), [true; 9]);
+        let keys = ["alert_permission", "alert_question", "alert_plan", "alert_finished", "alert_failed", "usage_alerts", "alert_limit", "alert_updates", "alert_running"];
+        for (i, key) in keys.iter().enumerate() {
+            let c = parse(&format!("notifications = true\nalert_question = true\nalert_plan = true\nalert_failed = true\n{key} = false").replacen(&format!("{key} = true\n"), "", 1));
+            assert_eq!(kinds.map(|k| c.tells(k)), std::array::from_fn(|k| k != i), "{key}");
+            assert_eq!(parse(&render(&c)), c);
+        }
+        assert_eq!(told("notifications = false"), [false; 9], "all of them at once, and only what you asked for by hand still answers");
+        let off = parse("alert_permission = false\nalert_finished = false");
+        assert!(!off.notifications && kinds.iter().all(|k| Config { notifications: true, ..off.clone() }.tells(*k)), "an older config with notifications off stays off, and turning them on brings every kind");
+        assert_eq!(told("alert_permission = false"), [false, false, false, true, true, true, true, true, true], "the old switch covered questions and plans too");
+        assert_eq!(told("alert_finished = false")[3..5], [false, false]);
     }
 
     #[test]
@@ -1142,6 +1316,14 @@ bad line
     }
 
     #[test]
+    fn the_theme_follows_the_setting_and_the_zoom_keeps_to_steps_of_ten() {
+        let of = |theme: &str| parse(&format!("theme = '{theme}'"));
+        assert_eq!(["dark", "light", "system", "beige"].map(|t| [of(t).light(false), of(t).light(true)]), [[false; 2], [true; 2], [false, true], [false; 2]]);
+        assert_eq!(parse("").theme, "dark");
+        assert_eq!(["", "zoom = 10", "zoom = 126", "zoom = 124", "zoom = 9000", "zoom = -4", "zoom = 'big'"].map(|t| parse(t).zoom), [100, 50, 130, 120, 200, 50, 100]);
+    }
+
+    #[test]
     fn round_trips_awkward_paths() {
         let mut c = Config::default();
         c.model = "claude-opus-4".into();
@@ -1152,6 +1334,7 @@ bad line
         (c.diff_split, c.fade_minutes, c.account, c.step_text) = (true, 0, Some("Work key".into()), "error".into());
         (c.empty_hint, c.max_strands, c.cursor_trail, c.chrome) = (false, 12, false, true);
         (c.blinking_stars, c.star_density) = (false, "high".into());
+        (c.theme, c.zoom) = ("system".into(), 130);
         (c.bend_space, c.bend_strands, c.open_on_send) = (false, false, false);
         (c.keep_awake, c.quiet_fullscreen, c.quiet_hours, c.quiet_kept) = (true, true, "22:30-07:00".into(), "23:00-06:00".into());
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
@@ -1161,6 +1344,9 @@ bad line
         (c.catch_up, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset) = (true, true, true, true, true, true);
         assert!(!parse("").artifacts && !Config::default().agent_env().iter().any(|v| v.0 == "CLAUDE_CODE_ARTIFACT"), "Claude Artifacts are off until switched on");
         assert_eq!(c.agent_env()[0], ("CLAUDE_CODE_ARTIFACT".into(), "1".into()));
+        let planned = parse(&render(&Config { timeline: true, ..Config::default() })).agent_env();
+        assert!(TODO_TOOLS.iter().all(|(k, v)| planned.iter().any(|e| e.0 == *k && e.1 == *v)), "newer Claude models get no todo tool unless Nova asks for it");
+        assert!(!Config::default().agent_env().iter().any(|e| TODO_TOOLS[0].0 == e.0), "the timeline is off until switched on");
         assert!(!Config::default().unified_instructions && !parse("").unified_instructions, "one instructions file is off until switched on");
         (c.switch_on_limit, c.provider_order) = (true, vec!["codex".into(), "claude/Work key".into(), "claude".into()]);
         (c.terminal_shell, c.file_editor) = ("cmd".into(), "zed".into());

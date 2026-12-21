@@ -17,6 +17,20 @@ pub enum Alert {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Permission,
+    Question,
+    Plan,
+    Finished,
+    Failed,
+    Usage,
+    Limit,
+    Update,
+    Running,
+    Asked,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Act {
     Show,
@@ -34,6 +48,7 @@ pub enum Verdict {
 
 #[derive(Debug, PartialEq)]
 pub struct Toast {
+    pub kind: Kind,
     pub tag: &'static str,
     pub group: String,
     pub lines: Vec<String>,
@@ -130,6 +145,16 @@ fn arg(input: &serde_json::Value) -> Option<&str> {
     ["command", "file_path", "notebook_path", "url", "query", "pattern", "prompt"].iter().find_map(|k| input[*k].as_str())
 }
 
+pub fn kind(alert: Alert, a: &Agent) -> Kind {
+    match (alert, a.pending_permission.as_ref().map(|p| p.tool.as_str())) {
+        (Alert::Finished, _) => Kind::Finished,
+        (Alert::Failed, _) => Kind::Failed,
+        (_, Some("AskUserQuestion" | "Elicitation")) => Kind::Question,
+        (_, Some("ExitPlanMode")) => Kind::Plan,
+        _ => Kind::Permission,
+    }
+}
+
 pub fn for_agent(store: &Store, a: &Agent, kind: Alert, chat: &str, running: bool, now: u64) -> Toast {
     let title = store.get(chat).map(|c| clean(&c.title, 1, 60)).filter(|t| !t.is_empty()).unwrap_or_else(|| "Nova".into());
     let p = a.pending_permission.as_ref().filter(|_| kind == Alert::Permission);
@@ -160,11 +185,11 @@ pub fn for_agent(store: &Store, a: &Agent, kind: Alert, chat: &str, running: boo
     let detail = detail.filter(|d| !d.is_empty() && *d != what);
     let answer = p.filter(|p| running && answerable(p) && id_ok(chat)).map(|p| (chat.to_string(), p.request_id.clone()));
     let launch = if id_ok(chat) { uri(&Act::Open(chat.into())) } else { uri(&Act::Show) };
-    Toast { tag, group: chat.into(), lines: [Some(title), Some(what), detail].into_iter().flatten().collect(), launch, answer, install: false }
+    Toast { kind: self::kind(kind, a), tag, group: chat.into(), lines: [Some(title), Some(what), detail].into_iter().flatten().collect(), launch, answer, install: false }
 }
 
-pub fn note(title: &str, text: &str) -> Toast {
-    Toast { tag: "note", group: "nova".into(), lines: vec![title.into(), text.into()], launch: uri(&Act::Show), answer: None, install: false }
+pub fn note(kind: Kind, title: &str, text: &str) -> Toast {
+    Toast { kind, tag: "note", group: "nova".into(), lines: vec![title.into(), text.into()], launch: uri(&Act::Show), answer: None, install: false }
 }
 
 pub const USAGE_STEPS: [u8; 3] = [60, 75, 90];
@@ -223,7 +248,7 @@ pub fn usage(provider: &str, label: &str, pct: u8, resets_at: u64, now: u64) -> 
         Some(left) => format!("{window}, resets in {}", crate::ui::bar::remaining(left)),
         None => window,
     };
-    Toast { tag: "usage", group: format!("usage-{provider}-{label}").replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "_"), lines: vec![format!("{provider} usage at {pct}%"), text], launch: uri(&Act::Show), answer: None, install: false }
+    Toast { kind: Kind::Usage, tag: "usage", group: format!("usage-{provider}-{label}").replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "_"), lines: vec![format!("{provider} usage at {pct}%"), text], launch: uri(&Act::Show), answer: None, install: false }
 }
 
 // "22-7" or "22:30-07:00" as minutes of the day
@@ -247,7 +272,7 @@ pub fn digest(mut held: Vec<Toast>) -> Toast {
         return held.remove(0);
     }
     let said: Vec<String> = held.iter().map(|t| t.lines.iter().take(2).map(String::as_str).collect::<Vec<_>>().join(": ")).collect();
-    note(&format!("{} notifications while quiet", held.len()), &crate::ui::inspect::short(&said.join(" \u{B7} "), 240))
+    note(Kind::Asked, &format!("{} notifications while quiet", held.len()), &crate::ui::inspect::short(&said.join(" \u{B7} "), 240))
 }
 
 pub fn xml(t: &Toast, silent: bool) -> String {
@@ -440,12 +465,12 @@ mod tests {
 
     #[test]
     fn held_notifications_arrive_as_one_and_a_single_one_as_itself() {
-        let one = Toast { tag: "permission", group: "c1".into(), lines: vec!["Fix CI".into(), "Needs permission for Bash".into(), "cargo test".into()], launch: uri(&Act::Open("c1".into())), answer: Some(("c1".into(), "r1".into())), install: false };
-        let two = note("Update found", "Nova v9 is ready.");
-        let d = digest(vec![Toast { lines: one.lines.clone(), group: "c1".into(), launch: one.launch.clone(), answer: one.answer.clone(), tag: "permission", install: false }, two]);
+        let one = Toast { kind: Kind::Permission, tag: "permission", group: "c1".into(), lines: vec!["Fix CI".into(), "Needs permission for Bash".into(), "cargo test".into()], launch: uri(&Act::Open("c1".into())), answer: Some(("c1".into(), "r1".into())), install: false };
+        let two = note(Kind::Asked, "Update found", "Nova v9 is ready.");
+        let d = digest(vec![Toast { kind: one.kind, lines: one.lines.clone(), group: "c1".into(), launch: one.launch.clone(), answer: one.answer.clone(), tag: "permission", install: false }, two]);
         assert_eq!((d.tag, d.group.as_str(), d.launch.as_str(), &d.answer), ("note", "nova", "nova-toast:show", &None));
         assert_eq!(d.lines, ["2 notifications while quiet", "Fix CI: Needs permission for Bash \u{B7} Update found: Nova v9 is ready."]);
-        assert_eq!(digest(vec![Toast { lines: one.lines.clone(), group: "c1".into(), launch: one.launch.clone(), answer: one.answer.clone(), tag: "permission", install: false }]), one);
+        assert_eq!(digest(vec![Toast { kind: one.kind, lines: one.lines.clone(), group: "c1".into(), launch: one.launch.clone(), answer: one.answer.clone(), tag: "permission", install: false }]), one);
     }
 
     fn chat(store: &mut Store, id: &str, title: &str) {
@@ -466,9 +491,9 @@ mod tests {
         let act = Act::Answer { chat: "6f3c2a8e-4b1d".into(), request: "a9dbc826-2c85".into(), allow: true };
         assert_eq!(parse(&uri(&act)), Some(act), "what a toast carries parses back");
         assert_eq!(parse(&uri(&Act::Install)), Some(Act::Install));
-        let update = Toast { install: true, ..note("Update ready", "Nova v9 installs when you are away or when you quit.") };
+        let update = Toast { install: true, ..note(Kind::Update, "Update ready", "Nova v9 installs when you are away or when you quit.") };
         assert!(xml(&update, true).contains(r#"<action content="Install now" activationType="protocol" arguments="nova-toast:install"/>"#));
-        assert!(!xml(&note("Update found", "Nova v9 is ready."), true).contains("<actions>"));
+        assert!(!xml(&note(Kind::Asked, "Update found", "Nova v9 is ready."), true).contains("<actions>"));
         let long = format!("nova-toast:open/{}", "a".repeat(101));
         for hostile in ["", "nova-toast:", "nova-toast:run/x", "other:open/x", "nova-toast:open/../x", "nova-toast:open/a b", "nova-toast:allow/c", "nova-toast:allow/c/r/x", "nova-toast:allow//r", "nova-toast:open/x%20y", "nova-toast:open/x\"&calc", "nova-toast:open/é", &long] {
             assert_eq!(parse(hostile), None, "{hostile}");

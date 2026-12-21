@@ -271,7 +271,13 @@ impl Ui {
         let wide = knob + self.px(4.0) * self.transition(&format!("{key}:press"), pressed, FAST);
         let travel = track.w - wide - self.px(4.0);
         let k = Rect::new(track.x + self.px(2.0) + travel * slide, track.y + self.px(2.0), wide, knob);
-        self.fill(k, knob, [1.0, 1.0, 1.0, mix(0.6, 1.0)]);
+        if self.lit() {
+            let g = mix(0.08, 1.0);
+            self.fill(k, knob, [g, g, g, 1.0]);
+            self.raw();
+        } else {
+            self.fill(k, knob, [1.0, 1.0, 1.0, mix(0.6, 1.0)]);
+        }
     }
 
     /// A few white motes shed behind the pointer that drift, twinkle and fade, as in crystal-design stardust.
