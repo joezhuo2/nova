@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.11] - 2026-12-21
+
+- A pinned chat stays whole: its strand no longer fades or drops out under **Finished strands fade after** and **Most strands in the scene**, and a chat pinned open when Nova closed opens again next time, however old it is (#308).
+- The `@` mentions of a project's pinned files, which Nova puts before the first message of a new chat, are no longer shown in that message (#309).
+- The line that folds what happened between two messages reaches past a hook's note, such as "Hook changed `Bash`", so one click hides or shows everything up to the next real message. The note is counted on the line (#310).
+- File change rows in the messages show the file name, such as `Write main.rs +12 −3`, instead of its path; the tooltip still has the path (#311).
+- A whole table, or any run of its cells, can be selected by dragging across it, and `Ctrl+C` copies the cells as tab-separated rows (#312).
+
 ## [0.5.10] - 2026-12-20
 
 - Dictation works with a quiet microphone. Speech no longer had to be loud enough to pass a fixed level, so on many laptop mics nothing was ever written (#302).
