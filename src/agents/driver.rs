@@ -11,6 +11,10 @@ use std::sync::{Arc, Mutex};
 
 const TAIL: usize = 20;
 
+pub fn checkpoints(env: Vec<(String, String)>) -> Vec<(String, String)> {
+    std::iter::once(("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING".to_string(), "1".to_string())).chain(env).collect()
+}
+
 type Tail = Arc<Mutex<VecDeque<String>>>;
 
 pub struct Launch {
@@ -161,7 +165,7 @@ impl Driver {
                 argv.push("--fork-session");
             }
         }
-        let env: Vec<(String, String)> = std::iter::once(("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING".to_string(), "1".to_string())).chain(launch.env.iter().cloned()).collect();
+        let env = checkpoints(launch.env.clone());
         let far = crate::remote::split(&launch.folder).is_some();
         let mut cmd = crate::remote::command(&launch.folder, &argv, &env);
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;

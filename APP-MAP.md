@@ -199,7 +199,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Chat's "..." menu | Three groups with rules between them: the card's views; git, PR and reviews; handoff, remote control, Chrome, export, folders and settings | `ui/bar.rs` | `fn card_menu`, `fn card_items`, `fn card_run`, `fn pr_do` |
 | Handoff picker (the menu's Handoff row or Alt+G) | Where the fresh chat runs: models under provider headings, the chat's own model ticked, plan-locked models dimmed | `ui/handoff_ui.rs`, `main.rs`, `agents/handoff.rs` | `Shell::handoff_menu`, `fn open_handoff`, `fn handoff_rows`; `fn handoff`, `fn carry`, `fn finish_handoff` |
 | Git / PR menu | Commit, push, PR, review | `ui/bar.rs` | `fn git_menu` |
-| Rewind menu | Rewind to before a message | `ui/bar.rs` | `fn rewind_menu`, `fn undo_turn`, `fn turn_plan` |
+| Rewind menu | Rewind to before a message | `ui/bar.rs` | `fn rewind_menu`, `fn undo_turn`, `fn turn_plan`, `fn write_turn`, `fn undone` |
 | Orb on thinking rows | Animated thinking mark | `ui/orb.rs` | `fn orb`, `fn row_orb`, `fn loading` |
 
 ### 4b. Settings card (gear at the left end of the bar)
@@ -286,7 +286,7 @@ Library (Artifacts, Skills, Plugins, Connectors), Setup (Permission rules, Claud
 |---|---|---|---|
 | Whole card (header, search, rows, scroll, resize, back to top) | Layout and click handling | `ui/sessions.rs` | `Sessions::build` |
 | Which rows show, order, subagent nesting | Filter, sort, urgency | `ui/sessions.rs` | `fn rows`, `fn listed`, `enum Row`, `fn urgency` |
-| Other providers' chats after a restart | Listed again from `chats.json` in the app data dir; read-only ones hand off to a new chat | `agents/chats.rs`, `main.rs` | `chats::restore`, `chats::keep`, `fn carry_on` |
+| Other providers' chats after a restart | Listed again from `chats.json` and `chats/<id>.json` in the app data dir; read-only ones hand off to a new chat | `agents/chats.rs`, `main.rs` | `chats::restore`, `chats::keep`, `chats::forget`, `fn take_restored`, `fn carry_on` |
 | Star, archive, group by project | Starred first, archived hidden (also from the scene), folder headers; saved in `config.toml` | `ui/sessions.rs`, `scene/live.rs` | `fn shelved`, `fn grouped`, `fn group_name`, `Sessions::hidden`; `set_hidden` |
 | Group and show-archived toggles | Two icon buttons right of the search field | `ui/sessions.rs` | `Sessions::build` (the `toggles` array) |
 | Multi-select and Delete N bar | Ctrl/Shift click, Ctrl+A, bottom bar that asks once more | `ui/sessions.rs` | `fn pick`, `Sessions::bulk_bar`, `fn confirm_bulk` |

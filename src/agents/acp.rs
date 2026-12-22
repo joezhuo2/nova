@@ -661,6 +661,12 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 }
                 self.pump();
             }
+            ("session", Some(e)) if !self.sid.is_empty() && v["error"]["code"] != -32000 => {
+                SESSIONS.lock().unwrap().get_or_insert_default().remove(&self.id);
+                self.init();
+                self.say(format!("**{0} could not open this chat again:** {e}\n\nSend the message again to carry on in a new chat with a short handoff of this one. If {0} wants you to sign in, run `{1}` in a terminal first.", self.p.name, self.p.cmd));
+                self.failed = true;
+            }
             ("init" | "session", Some(e)) => {
                 self.init();
                 self.say(format!("**{} could not start:** {e}\n\nRun `{}` in a terminal to sign in or finish its setup, then send the message again.", self.p.name, self.p.cmd));
