@@ -3593,7 +3593,7 @@ impl Shell {
         let held = (self.leaving() || self.palette.as_ref().is_some_and(|m| !m.closing)).then(|| (std::mem::take(&mut ui.input.keys), ui.input.cursor.take(), std::mem::take(&mut ui.input.pressed), std::mem::take(&mut ui.input.scroll)));
         let focus = if self.open { self.panels.last().and_then(|p| p.aim.as_deref()) } else { v.hover.map(|h| h.0) }.and_then(|id| v.store.get(id));
         let target = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
-        let ran = target.and_then(|a| self.moded.get(a.parent.as_ref().unwrap_or(&a.id))).cloned();
+        let ran = target.and_then(|a| Some((self.moded.get(a.parent.as_ref().unwrap_or(&a.id))?.clone(), a.model.clone())));
         let target = target.filter(|a| a.parent.is_none() && (v.live)(&a.id));
         let asking = focus.filter(|a| a.pending_permission.is_some()).or_else(|| v.store.agents.iter().find(|a| a.pending_permission.is_some()));
         let typing = self.panels.last().filter(|_| self.open).map(|p| p.file.as_ref().filter(|f| f.focus).map_or(p.input, |f| f.input));
@@ -6596,7 +6596,7 @@ impl Shell {
         action
     }
 
-    fn bar(&mut self, ui: &mut Ui, (usage, limits): (Option<Usage>, &BTreeMap<String, Limits>), now: u64, (target, ran, mute): (Option<&Agent>, Option<String>, bool), signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
+    fn bar(&mut self, ui: &mut Ui, (usage, limits): (Option<Usage>, &BTreeMap<String, Limits>), now: u64, (target, ran, mute): (Option<&Agent>, Option<(String, String)>, bool), signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(ROW_HEAD), ui.px(S8), ui.px(S4));
         let usage = usage.map(|mut u| {
             (u.five_hour.used, u.seven_day.used) = (ui.count("ring:5h", u.five_hour.used), ui.count("ring:7d", u.seven_day.used));
@@ -6813,10 +6813,10 @@ impl Shell {
         let speed = Rect::new(x, bar.y + gap, gear_w, h - gap * 2.0);
         let speed_clicked = ui.round_button(speed, round);
         let ran = ran.filter(|_| self.speed.is_none());
-        let picked = ran.as_ref().map_or_else(|| self.config.mode_on(), |m| WORK_MODES.iter().position(|w| w.1 == m));
+        let picked = ran.as_ref().map_or_else(|| self.config.mode_on(), |m| WORK_MODES.iter().position(|w| w.1 == m.0));
         let last = WORK_MODES.iter().position(|m| m.1 == self.config.last_mode);
         let (on, lit) = (picked.map(|i| WORK_MODES[i].1), picked.is_some());
-        let [_, r, g, b] = crate::scene::live::model_rgb(&self.setting(Pick::Model, target)).to_be_bytes();
+        let [_, r, g, b] = crate::scene::live::model_rgb(&ran.as_ref().map_or_else(|| self.setting(Pick::Model, target), |m| m.1.clone())).to_be_bytes();
         let tone = if lit { [r, g, b, 255] } else if self.speed.is_some() { TEXT } else { DIM };
         ui.press_icon("bar:speed", speed, picked.or(last.filter(|_| ran.is_none())).map_or(BOLT, |i| MODE_ICONS[i]), size, tone);
         let tip = match (&ran, on) {
@@ -11619,10 +11619,10 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config { eco: true, last_mode: "eco".into(), ..Config::default() });
         let mut store = Store::default();
-        for id in ["a", "b", "c"] {
-            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/w".into(), model: String::new(), mode: String::new() });
+        for (id, model) in [("a", "claude-sonnet-5-6"), ("b", ""), ("c", ""), ("d", "claude-opus-5-6")] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/w".into(), model: model.into(), mode: String::new() });
         }
-        shell.moded = [("a", "feather"), ("b", crate::config::NO_MODE)].map(|(id, m)| (id.to_string(), m.to_string())).into();
+        shell.moded = [("a", "feather"), ("b", crate::config::NO_MODE), ("d", "eco")].map(|(id, m)| (id.to_string(), m.to_string())).into();
         let said = |ui: &mut Ui, shell: &mut Shell| {
             frame_with(ui, shell, Vec::new(), &store, false);
             ui.access.iter().find(|a| a.key == "speed").unwrap().label.clone()
@@ -11632,6 +11632,12 @@ mod tests {
             shell.open_aimed(&mut ui, id.into());
             let got = said(&mut ui, &mut shell);
             assert!(got.starts_with(want), "{id}: {got}");
+        }
+        for (id, model) in [("a", "claude-sonnet-5-6"), ("d", "claude-opus-5-6"), ("a", "claude-sonnet-5-6")] {
+            shell.open_aimed(&mut ui, id.into());
+            said(&mut ui, &mut shell);
+            let (r, [_, red, green, blue]) = (ui.access.iter().find(|a| a.key == "speed").unwrap().rect, model_rgb(model).to_be_bytes());
+            assert!(ui.texts.iter().any(|t| r.contains(t.pos) && t.color == [red, green, blue, 255]), "{id} is not running, and its icon still has its model's colour");
         }
     }
 
