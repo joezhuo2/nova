@@ -20,6 +20,7 @@ mod scene;
 mod setup;
 mod memory;
 mod instructions;
+mod local;
 mod modes;
 #[cfg(windows)]
 mod splash;
@@ -456,6 +457,7 @@ impl State {
         ui::editor::set_editor(&c.file_editor);
         scene::live::set_max_strands(c.max_strands);
         scene::live::set_model_colors(&c.strand_colors);
+        local::set_servers(&c.servers);
         ui::bar::set_models(c.model_choices());
         platform::NOTIFY.store(c.notifications, Relaxed);
         platform::set_quiet(&c.quiet_hours);
@@ -588,7 +590,12 @@ impl State {
         let mut launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.shell.config.agent_env(), modes: self.config_of(from).modes() };
         let ultra = launch.modes.ultracode.then(|| launch.model.clone().unwrap_or_default());
         let token = self.call_args(&launch.folder, Some(from), &mut launch.args, ultra.as_deref());
-        let Some((id, _)) = self.start(&launch, "") else { return };
+        let Some((id, _)) = self.start(&launch, "") else {
+            if !text.is_empty() && launch.model.as_deref().is_some_and(local::is) {
+                self.shell.set_draft(&mut self.ui, from.into(), text);
+            }
+            return;
+        };
         self.took_calls(&id, Some(from), token);
         self.store.fork(from, &id);
         self.watch_over(&id, &launch);
@@ -854,7 +861,11 @@ impl State {
             }
             Err(e) => {
                 crash::log(&format!("Could not start {} in {}: {e}", launch.model.as_deref().unwrap_or("claude"), launch.folder.display()));
-                self.shell.notice = Some(format!("Could not start the agent: {e}"));
+                let local = launch.model.as_deref().is_some_and(local::is);
+                (self.shell.notice_ok, self.shell.notice) = (false, Some(if local { e.to_string() } else { format!("Could not start the agent: {e}") }));
+                if local {
+                    local::refresh();
+                }
                 None
             }
         }
@@ -868,6 +879,9 @@ impl State {
             for p in agents::acp::PROVIDERS.iter().filter(|p| self.shell.config.providers.iter().any(|x| x == p.id)) {
                 self.discover(p);
             }
+        }
+        if local::fresh() {
+            self.servers_answered();
         }
         if self.rooted.is_none_or(|t| t.elapsed() >= ROOTS_EVERY) {
             let first = self.rooted.is_none();
@@ -939,6 +953,24 @@ impl State {
         self.alert();
     }
 
+    fn servers_answered(&mut self) {
+        if self.shell.config.sync_local() {
+            self.shell.config.save();
+        }
+        ui::bar::set_models(self.shell.config.model_choices());
+        for d in self.drivers.iter_mut().filter(|d| d.window > 0) {
+            let Some(a) = self.store.agents.iter_mut().find(|a| a.id == d.id) else { continue };
+            let Some(real) = local::told(&a.model).filter(|n| *n != d.window) else { continue };
+            (d.window, a.context_window) = (real, real);
+            match local::too_small(&a.model) {
+                Some(why) => (self.shell.notice_ok, self.shell.notice) = (false, Some(why)),
+                None if self.restarts.contains(&a.id) => {}
+                None => self.restarts.push(a.id.clone()),
+            }
+        }
+        self.restart_idle();
+    }
+
     // sessions on each remote are listed on a thread now and then; a password remote waits until this run already knows its password
     fn list_remotes(&mut self) {
         let hosts = &self.shell.config.remotes;
@@ -965,7 +997,7 @@ impl State {
     // only chats Nova runs itself: never another session, never a resume
     fn refresh_usage(&mut self) {
         for d in &mut self.drivers {
-            let Some(a) = self.store.get(&d.id).filter(|a| a.parent.is_none()) else { continue };
+            let Some(a) = self.store.get(&d.id).filter(|a| a.parent.is_none() && !local::is(&a.model)) else { continue };
             let source = agents::acp::provider(&a.model).map_or("claude", |p| p.0.id);
             let stale = self.usage_asked.get(source).is_none_or(|t| t.elapsed() >= USAGE_EVERY);
             if stale && (a.busy() || self.usage_due.contains(source)) && d.usage().is_ok() {
@@ -1713,12 +1745,25 @@ impl State {
     }
 
     fn change(&mut self, id: &str, what: Pick, value: &str) {
-        let of = |m: &str| agents::acp::provider(m).map(|p| p.0.id);
+        let of = |m: &str| agents::acp::provider(m).map(|p| p.0.id.to_string()).or(local::split(m).map(|l| l.0.to_string()));
         if what == Pick::Model && self.store.get(id).is_some_and(|a| of(&a.model) != of(value)) {
             return (self.shell.notice_ok, self.shell.notice) = (false, Some("A chat keeps its provider: start a new chat to use that model".into()));
         }
         let before = self.store.get(id).map(|a| a.model.clone()).unwrap_or_default();
         let Some(driver) = self.drivers.iter_mut().find(|d| d.id == id) else { return };
+        if what == Pick::Model && local::is(value) {
+            if value != before {
+                local::chose(id, value);
+                self.store.apply(id, AgentEvent::Model(value.into()));
+                self.store.agents.iter_mut().filter(|a| a.id == id).for_each(|a| a.context_window = 0);
+                if !self.restarts.iter().any(|r| r == id) {
+                    self.restarts.push(id.into());
+                }
+                self.restart_idle();
+                self.scene.sync(&self.store);
+            }
+            return;
+        }
         let (sent, event) = match what {
             Pick::Model => {
                 let sent = driver.set_model(value);
@@ -1749,7 +1794,13 @@ impl State {
             c.set_mode(modes::ULTRACODE);
             (self.shell.notice_ok, self.shell.notice) = (true, Some(ui::bar::AUTO_ULTRA.into()));
         }
-        let Some(id) = self.launch_ruled(c, prompt, rule) else { return };
+        let local = local::is(&c.model);
+        let Some(id) = self.launch_ruled(c, prompt, rule) else {
+            if local {
+                self.shell.open_prompt(&mut self.ui, prompt);
+            }
+            return;
+        };
         self.scene.sync(&self.store);
         if self.shell.config.open_on_send {
             self.shell.open_aimed_with(&mut self.ui, id, "");
@@ -2314,6 +2365,7 @@ impl State {
                 self.on_limit(&id);
                 self.persist(&id, &line);
             }
+            let local = self.store.get(&id).is_some_and(|a| local::is(&a.model));
             let source = self.store.get(&id).and_then(|a| agents::acp::provider(&a.model)).map_or("claude", |p| p.0.id);
             let said = line["type"] == "ai-title" || (line["type"] == "assistant" && line["message"]["content"].as_array().is_some_and(|c| c.iter().any(|b| b["type"] == "text")));
             if (turned || said) && source != "claude" && !self.demo {
@@ -2324,7 +2376,10 @@ impl State {
             if turned && source == "claude" && self.drivers.iter().any(|d| d.id == id) {
                 self.ask_context(id.clone());
             }
-            if turned {
+            if local && line["type"] == "result" {
+                local::refresh();
+            }
+            if turned && !local {
                 self.usage_due.insert(source);
                 if self.usage_asked.get(source).is_none_or(|t| t.elapsed() >= USAGE_EVERY) && self.drivers.iter_mut().find(|d| d.id == id).is_some_and(|d| d.usage().is_ok()) {
                     self.usage_asked.insert(source, Instant::now());
@@ -2758,7 +2813,7 @@ impl State {
         if let Some(on) = self.remote_chosen.get(from).copied() {
             self.remote_chosen.insert(id.into(), on);
         }
-        let Some(a) = self.store.get(id).filter(|a| !self.demo && agents::acp::provider(&a.model).is_none()) else { return };
+        let Some(a) = self.store.get(id).filter(|a| !self.demo && local::claude(&a.model)) else { return };
         let title = a.title.clone();
         if !self.remote_chosen.get(id).copied().unwrap_or_else(|| self.shell.config.remote_in(&a.folder)) {
             return;
@@ -2818,7 +2873,7 @@ impl State {
             return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo teleports nothing".into()));
         }
         let c = self.shell.config.clone();
-        let model = Some(c.model_for(&c.model)).filter(|_| agents::acp::provider(&c.model).is_none());
+        let model = Some(c.model_for(&c.model)).filter(|_| local::claude(&c.model));
         let mut args = c.launch_args(None);
         args.extend(["--teleport".to_string(), agents::cloud::id(&url).unwrap_or_default().to_string()]);
         let token = self.call_args(&folder, None, &mut args, c.ultracode.then_some(c.model.as_str()));
@@ -2865,7 +2920,7 @@ impl State {
         self.shell.keep_mode(id, launch.modes.id());
         let model = launch.model.as_deref().unwrap_or_default();
         let cap = match agents::compact::asked(&launch.args) {
-            _ if agents::acp::provider(model).is_some() => 0,
+            _ if !local::claude(model) => 0,
             Some(on) => if on { config::COMPACT_AT } else { 0 },
             None => agents::compact::of(model, Some(&launch.folder), &launch.env).at,
         };
@@ -3103,6 +3158,9 @@ impl State {
                     return notice(&mut self.shell, false, format!("Open a chat with a running agent to use /{name}"));
                 };
                 let root = root_of(&self.store, &id).to_string();
+                if let Some(text) = self.store.get(&id).filter(|_| name == "cost").and_then(|a| local::split(&a.model)).map(|(s, m)| format!("**Cost**\n\nNothing on your Claude account: {m} runs on {s}.")) {
+                    return self.store.apply(&id, AgentEvent::Text(Message { user: false, text, ..Default::default() }));
+                }
                 match self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.ask(request)) {
                     Some(Ok(request_id)) => {
                         self.asked.insert((root, request_id), (id, name.into(), args.into()));
@@ -3783,6 +3841,7 @@ impl ApplicationHandler<UserEvent> for App {
             for p in agents::acp::PROVIDERS.iter().filter(|p| !s.demo && s.shell.config.providers.iter().any(|x| x == p.id)) {
                 s.discover(p);
             }
+            local::refresh();
             s.track_window();
             s.frame(false);
             if self.args.hidden && s.tray.is_some() {

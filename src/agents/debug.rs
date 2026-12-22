@@ -84,6 +84,7 @@ pub fn run(mut args: impl Iterator<Item = String>) {
         }
     }
 
+    crate::local::set_servers(&crate::config::Config::load().servers);
     let model = launch.model.clone().unwrap_or_default();
     let (told, mut watch) = (launch.modes.text(&model), launch.modes.own(&model).persistent.then(Watch::new));
     if !told.is_empty() {

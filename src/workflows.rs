@@ -130,6 +130,9 @@ pub fn skipped(c: &Config, r: &Rule) -> Option<String> {
     if let Some(p) = p.filter(|p| !c.providers.iter().any(|x| x == p.id)) {
         return Some(format!("{} is off in Settings", p.name));
     }
+    if let Some((server, _)) = crate::local::split(&r.model).filter(|l| !crate::local::up(l.0)) {
+        return Some(format!("{server} is not running"));
+    }
     if !c.model_choices().iter().any(|m| m.1 == r.model) {
         return Some(format!("{} is off in Settings", crate::ui::bar::model_label(&r.model)));
     }

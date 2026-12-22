@@ -50,6 +50,9 @@ impl Handoffs {
 pub const CLAUDE: &str = "claude";
 
 pub fn key(model: &str, account: Option<&str>) -> String {
+    if crate::local::is(model) {
+        return crate::local::ID.into();
+    }
     match (provider(model), account.filter(|a| *a != crate::accounts::DEFAULT)) {
         (Some((p, _)), _) => p.id.into(),
         (None, Some(a)) => format!("{CLAUDE}/{a}"),
@@ -69,6 +72,7 @@ pub fn label(key: &str) -> String {
     match account(key) {
         Some(crate::accounts::DEFAULT) => "Claude (subscription)".into(),
         Some(a) => format!("Claude ({a})"),
+        None if key == crate::local::ID => "a local model".into(),
         None => PROVIDERS.iter().find(|p| p.id == key).map_or(key.into(), |p| p.name.into()),
     }
 }
@@ -88,7 +92,7 @@ pub fn next<'a>(ranked: &'a [String], tried: &[String], usable: impl Fn(&str) ->
 pub fn dest(key: &str, from: &str, models: &[&str], default: &str) -> Dest {
     let first = |pick: &dyn Fn(&str) -> bool| [from, default].into_iter().chain(models.iter().copied()).find(|m| pick(m)).map(str::to_string);
     match account(key) {
-        Some(a) => Dest { model: first(&|m| provider(m).is_none()).unwrap_or_else(|| default.into()), account: Some(a.into()) },
+        Some(a) => Dest { model: first(&crate::local::claude).unwrap_or_else(|| default.into()), account: Some(a.into()) },
         None => Dest { model: first(&|m| provider(m).is_some_and(|p| p.0.id == key)).unwrap_or_else(|| format!("{key}:")), account: None },
     }
 }

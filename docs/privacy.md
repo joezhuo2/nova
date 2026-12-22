@@ -7,6 +7,16 @@
   Deleting such a chat in Nova moves its history to the Recycle Bin.
 - Tokens are never logged or sent anywhere but Anthropic, and the session
   `.key` files are never read.
+- A chat on a local model sends its prompts to that server's address only.
+  Nova starts Claude Code for it without your Claude login, API keys and
+  other Anthropic, Bedrock and Vertex variables, and with its optional traffic
+  switched off. Two things still leave the computer: pages the agent
+  fetches, and everything you send to an Ollama model whose name ends in
+  `cloud`, which Ollama runs on its own servers. An http address to another
+  computer is not encrypted. Nova asks each server for its model list; a key
+  you set goes to that server alone and is kept with your API keys, not in
+  `config.toml`. `%APPDATA%/nova/local-chats.json` notes which chats ran on
+  which local model.
 - Settings live in `%APPDATA%/nova/config.toml`.
 - An SSH password you type stays in Nova's memory until Nova quits or the
   server refuses it. It is never written to `config.toml`, logs or notices and
