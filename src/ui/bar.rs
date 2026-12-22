@@ -287,7 +287,9 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
     match i.checked_sub(HOTKEYS.len() + 1).and_then(|t| TOGGLES.get(t)).map(|t| t.1) {
         Some(TrayEvent::ReduceMotion) => Some("Display"),
         Some(TrayEvent::Console) => Some("Layout"),
-        Some(TrayEvent::Notifications) => Some("Notifications"),
+        Some(TrayEvent::AlertPermission) => Some("What to tell you"),
+        Some(TrayEvent::AlertSubagents) => Some("Which agents"),
+        Some(TrayEvent::AlertSound) => Some("Sound and quiet times"),
         Some(TrayEvent::HoverTips) => Some("Scene and bar"),
         Some(TrayEvent::AutoUpdate) => Some("App"),
         Some(_) => None,
@@ -315,6 +317,11 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
 fn alert_kind(e: TrayEvent) -> bool {
     use TrayEvent::*;
     matches!(e, AlertPermission | AlertQuestion | AlertPlan | AlertFinished | AlertFailed | UsageAlerts | AlertLimit | AlertUpdates | AlertRunning)
+}
+
+fn alert_row(e: TrayEvent) -> bool {
+    use TrayEvent::*;
+    alert_kind(e) || matches!(e, Notifications | AlertSubagents | AlertScripted | AlertSound | QuietFullscreen | QuietHours)
 }
 
 const THREAD_DIFFS: usize = 6;
@@ -369,8 +376,8 @@ const TERMINAL: &str = "\u{E756}";
 const TERMINAL_BACK: u8 = 90;
 const TERMINAL_TAB: usize = 4;
 const PREVIEW_TAB: usize = 5;
-const SETTINGS_TABS: [&str; 6] = ["General", "Visual", "New agents", "Hotkeys", "Accounts", "Providers"];
-const SETTINGS_ICONS: [&str; 6] = [GEAR, VIEW, rules_card::ADD, TERMINAL, LOGIN, CLOUD];
+const SETTINGS_TABS: [&str; 7] = ["General", "Visual", "New agents", "Hotkeys", "Accounts", "Providers", "Notifications"];
+const SETTINGS_ICONS: [&str; 7] = [GEAR, VIEW, rules_card::ADD, TERMINAL, LOGIN, CLOUD, NEEDS];
 const LIBRARY: usize = 0;
 const SETUP: usize = 1;
 const MANAGE: usize = 2;
@@ -462,7 +469,7 @@ struct SettingRows {
     ranks: Vec<String>,
     models_at: usize,
     model_rows: Vec<(String, String, bool)>,
-    sections: [Vec<usize>; 6],
+    sections: [Vec<usize>; 7],
 }
 
 #[derive(Clone)]
@@ -8481,9 +8488,10 @@ impl Shell {
         let bar_rows = [TrayEvent::UsageNumbers, TrayEvent::UsageLetters].map(toggle_at);
         let scene = [TrayEvent::Console, TrayEvent::Theme, TrayEvent::Zoom, TrayEvent::ReduceMotion, TrayEvent::FrameRate, TrayEvent::HoverTips, TrayEvent::EmptyHint, TrayEvent::CursorTrail, TrayEvent::BendSpace, TrayEvent::BendStrands, TrayEvent::BlinkingStars, TrayEvent::StarDensity].map(toggle_at);
         let visual: Vec<usize> = scene.into_iter().chain(fade_row..=step_row).chain(colors..launch).collect();
-        let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i) && !visual.contains(i)).collect();
+        let alerts: Vec<usize> = TOGGLES.iter().filter(|t| alert_row(t.1)).map(|t| toggle_at(t.1)).collect();
+        let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i) && !visual.contains(i) && !alerts.contains(i)).collect();
         let providers = (accounts_end..=rings_row).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
-        let sections = [general, visual, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers];
+        let sections = [general, visual, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts];
         SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections }
     }
 
@@ -9977,6 +9985,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         shell.toggle_settings(&mut ui);
+        shell.settings_tab = 6;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let quiet = format!("toggle:{}", TOGGLES.iter().position(|t| t.1 == TrayEvent::QuietHours).unwrap());
         shell.panels.last_mut().unwrap().scroll.target = 250.0;
@@ -12400,7 +12409,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(ui.inputs[shell.search_input].text().is_empty() && !shell.top().closing, "Escape clears the search first");
-        assert!(ui.access.iter().any(|a| a.key == "toggle:2"), "and General is back");
+        assert!(ui.access.iter().any(|a| a.key == "heading:App"), "and General is back");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         assert!(shell.top().closing, "then closes the card");
     }
@@ -12412,15 +12421,21 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let heads = |ui: &Ui| ui.access.iter().filter_map(|a| a.key.strip_prefix("heading:").map(String::from)).collect::<Vec<_>>();
-        assert_eq!(heads(&ui)[0], "Notifications", "General is grouped under subheadings");
-        let toggle = ui.access.iter().find(|a| a.key == "toggle:2").expect("General shows the toggles");
+        assert_eq!(heads(&ui)[0], "App", "General is grouped under subheadings");
+        let alerts: Vec<String> = TOGGLES.iter().enumerate().filter(|t| alert_row(t.1.1)).map(|(i, _)| format!("toggle:{i}")).collect();
+        assert!(!ui.access.iter().any(|a| alerts.contains(&a.key)), "General holds no notification row");
+        assert!(shell.setting_rows(&ui).sections[0].iter().all(|i| TOGGLES.get(i - HOTKEYS.len() - 1).is_none_or(|t| !alert_row(t.1))));
+        shell.panels.last_mut().unwrap().scroll.target = 9999.0;
+        (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(heads(&ui).iter().any(|h| h == "Terminal and editor"));
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+7".into())]);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert_eq!(heads(&ui)[0], "What to tell you", "Ctrl+7 opens Notifications");
+        let toggle = ui.access.iter().find(|a| a.key == "toggle:2").expect("Notifications starts with the switch for all of them");
         assert_eq!(toggle.value.as_deref(), Some("on"), "notifications start on");
         assert!(matches!(click(&mut ui, &mut shell, "toggle:2"), Some(Action::Tray(TrayEvent::Notifications))));
         assert!(matches!(click(&mut ui, &mut shell, "toggle:3"), Some(Action::Tray(TrayEvent::AlertPermission))), "each kind has its own switch");
         assert!(TOGGLES.iter().skip(3).take_while(|t| t.1 != TrayEvent::AlertSubagents).all(|t| alert_kind(t.1)));
-        shell.panels.last_mut().unwrap().scroll.target = 9999.0;
-        (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        assert!(heads(&ui).iter().any(|h| h == "Terminal and editor"));
         shell.config.hotkeys.insert("model".into(), "Alt+J".into());
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));

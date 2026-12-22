@@ -712,7 +712,7 @@ rows stay, and so does the thinking orb.
   says the agent stopped with Nova, so send a message to carry on.
 - A chat's notifications are removed once you open it, and a permission
   notification is removed when the request is answered in Nova.
-- Turn off **Notifications** in Settings > General, or in the tray menu, to
+- Turn off **Notifications** in Settings > Notifications, or in the tray menu, to
   stop them all, or pick below it which kinds show: permission requests,
   questions, plans ready for review, finished chats, chats stopped by an error,
   usage alerts at 60%, 75% and 90%, a usage limit reached or reset, Nova
@@ -749,13 +749,6 @@ rows stay, and so does the thinking orb.
   - The fade time of finished strands, the most strands in the scene, the
     current step line, and a strand colour for each model.
 - **General**:
-  - **Notifications** is the switch for every toast and taskbar flash, with one
-    switch for each kind under it (see [Alerts](#alerts)). All are on by
-    default. **Alert sound** plays the Windows sound with each toast.
-  - **Notifications from subagents** covers a subagent that needs permission.
-    **Notifications from agents you did not start** covers `claude -p` and SDK
-    runs started by scripts, tests or other agents, and chats that another chat
-    started. Both are on by default; a chat you start yourself always notifies.
   - **Auto update** and **Launch at login**, which starts Nova in the tray when
     you sign in to Windows.
   - **Vim keys in the message box**: `Esc` leaves insert mode, and normal
@@ -770,6 +763,14 @@ rows stay, and so does the thinking orb.
   - **Keep the PC awake while agents work** stops the computer from going to
     sleep for as long as an agent is working; the screen can still turn off.
     macOS runs `caffeinate` for it and Linux `systemd-inhibit`.
+- **Notifications**, the last section:
+  - **Notifications** is the switch for every toast and taskbar flash, with one
+    switch for each kind under it (see [Alerts](#alerts)). All are on by
+    default. **Alert sound** plays the Windows sound with each toast.
+  - **Notifications from subagents** covers a subagent that needs permission.
+    **Notifications from agents you did not start** covers `claude -p` and SDK
+    runs started by scripts, tests or other agents, and chats that another chat
+    started. Both are on by default; a chat you start yourself always notifies.
   - **Hold notifications while an app is full screen** (Windows) and **Quiet
     hours**, typed like `22-7` or `22:30-07:00`, hold notifications back.
     When the quiet time ends they arrive as one notification that lists them;
