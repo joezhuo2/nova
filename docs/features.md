@@ -110,7 +110,8 @@ rows stay, and so does the thinking orb.
 - **Chats**: a click on a session opens it as a pane in place of the pane in
   use. Drag a session from the list onto a pane to split the view: the left,
   right, top or bottom edge of the pane makes room for it there, and the middle
-  replaces the chat there. While you drag, an empty outline of a card shows the
+  replaces the chat there. Drag an open pane by its title to move it the same way;
+  dropped on the middle of another pane, the two trade places. While you drag, an empty outline of a card shows the
   place the chat will take and the open panes slide aside for it. The view
   holds up to 3 columns of 2 chats, and says so when a drop would pass that. The cross on a pane closes it. Open panes come back
   the next time Nova starts.

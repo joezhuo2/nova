@@ -648,6 +648,7 @@ pub struct Shell {
     widths: [f32; 2],
     shares: Vec<(f32, Vec<f32>)>,
     sash: Option<((u8, usize, usize), Vec2, [f32; 2])>,
+    lift: Option<(String, Vec2)>,
     usage_at: &'static str,
     usage_card: Option<(Rect, String, Vec2, f32)>,
     usage_quiet: bool,
@@ -887,6 +888,7 @@ const GRID: [usize; 2] = [3, 2];
 struct Berth {
     cell: Rect,
     slot: Option<Rect>,
+    rest: f32,
 }
 
 fn place(grid: &mut Vec<Vec<String>>, id: String) -> Option<String> {
@@ -901,10 +903,13 @@ fn place(grid: &mut Vec<Vec<String>>, id: String) -> Option<String> {
     Some(std::mem::replace(grid.last_mut()?.last_mut()?, id))
 }
 
-fn moved(grid: &[Vec<String>], id: &str, target: &str, z: Vec2) -> Result<Vec<Vec<String>>, String> {
-    let mut grid: Vec<Vec<String>> = grid.iter().map(|col| col.iter().filter(|x| *x != id).cloned().collect()).filter(|col: &Vec<String>| !col.is_empty()).collect();
+fn moved(open: &[Vec<String>], id: &str, target: &str, z: Vec2) -> Result<Vec<Vec<String>>, String> {
+    let mut grid: Vec<Vec<String>> = open.iter().map(|col| col.iter().filter(|x| *x != id).cloned().collect()).filter(|col: &Vec<String>| !col.is_empty()).collect();
     let (ci, ri) = grid.iter().enumerate().find_map(|(ci, col)| Some((ci, col.iter().position(|x| x == target)?))).ok_or(String::new())?;
-    if z == Vec2::ZERO {
+    if z == Vec2::ZERO && open.iter().flatten().any(|x| x == id) {
+        let swap = |x: &String| if x == id { target.into() } else if x == target { id.into() } else { x.clone() };
+        return Ok(open.iter().map(|col| col.iter().map(swap).collect()).collect());
+    } else if z == Vec2::ZERO {
         grid[ci][ri] = id.into();
     } else if z.x != 0.0 && grid.len() >= GRID[0] {
         return Err(format!("Split view holds {} columns", GRID[0]));
@@ -943,6 +948,7 @@ struct Panel {
     berth: Option<Berth>,
     seat: Option<Rect>,
     seated: bool,
+    text_w: f32,
     low: Rect,
     settings: bool,
     input: usize,
@@ -1946,6 +1952,7 @@ impl Shell {
             widths: [SIDEBAR, COLUMN],
             shares: Vec::new(),
             sash: None,
+            lift: None,
             usage_at: "claude",
             usage_card: None,
             usage_quiet: false,
@@ -2325,6 +2332,14 @@ impl Shell {
         }
         self.berths.clear();
         (self.aimed, self.ghost) = (None, None);
+        if let Some((id, from)) = self.lift.clone() {
+            if !ui.input.down {
+                self.lift = None;
+                self.sessions.dropped = self.sessions.drag.take();
+            } else if ui.input.cursor.is_some_and(|c| c.distance(from) > ui.px(8.0)) {
+                self.sessions.drag = Some(id);
+            }
+        }
         let held = self.sessions.drag.clone().or_else(|| self.sessions.dropped.clone());
         self.shift = if held.is_some() { 0.5 } else { (self.shift - ui.dt).max(0.0) };
         (self.column, self.main, self.sessions.dock, self.span) = (None, None, None, ui.size.x);
@@ -2347,6 +2362,10 @@ impl Shell {
         let swap = self.panels.iter().any(|p| p.side() && p.closing) && self.panels.iter().any(|p| p.side() && !p.closing);
         let column = if swap { 1.0 } else { self.panels.iter().filter(|p| p.side()).map(|p| p.open_t).fold(0.0, f32::max) };
         let mut sashes = Vec::new();
+        let mut rest = ui.size.x - edge * 2.0 - if self.sessions.open { (side.w + gap).round() } else { 0.0 };
+        if self.panels.iter().any(|p| p.side() && !p.closing) {
+            rest -= (ui.px(self.widths[1]).min(rest * 0.6).max(ui.px(300.0)).round() + gap).round();
+        }
         if self.sessions.shown >= 1.0 {
             sashes.push(((0, 0, 0), Rect::new(side.x + side.w - ui.px(3.0), side.y, gap + ui.px(6.0), side.h), [self.widths[0], 0.0]));
         }
@@ -2382,7 +2401,7 @@ impl Shell {
         let across = area.w - gap * cols.len().saturating_sub(1) as f32;
         let sum: f32 = self.shares.iter().map(|s| s.0).sum();
         let grip = ui.px(3.0);
-        let lay = |cols: &[Vec<String>], shares: &[(f32, Vec<f32>)]| {
+        let lay = |area: Rect, cols: &[Vec<String>], shares: &[(f32, Vec<f32>)]| {
             let (mut cells, mut sashes) = (Vec::new(), Vec::new());
             let across = area.w - gap * cols.len().saturating_sub(1) as f32;
             let sum: f32 = shares.iter().map(|s| s.0).sum();
@@ -2408,11 +2427,12 @@ impl Shell {
             }
             (cells, sashes)
         };
-        let (cells, between) = lay(&cols, &self.shares);
+        let (cells, between) = lay(area, &cols, &self.shares);
+        let still = lay(Rect { w: rest, ..area }, &cols, &self.shares).0;
         sashes.extend(between);
-        for (id, cell) in cells {
+        for ((id, cell), (_, goal)) in cells.into_iter().zip(still) {
             let slot = (self.pane.as_deref() == Some(id.as_str())).then_some(slot);
-            self.berths.insert(id, Berth { cell, slot });
+            self.berths.insert(id, Berth { cell, slot, rest: goal.w });
         }
         if let Some((id, c)) = held.zip(ui.input.cursor).filter(|_| console) {
             let over = self.berths.iter().find(|(k, b)| b.cell.contains(c) && **k != id).map(|(k, b)| (k.clone(), b.cell, zone_at(b.cell, c)));
@@ -2423,12 +2443,12 @@ impl Shell {
             if let Some(Ok(grid)) = self.aimed.as_ref().map(|(target, z)| moved(&cols, &id, target, *z)) {
                 let even: Vec<(f32, Vec<f32>)> = grid.iter().map(|c| (1.0, vec![1.0; c.len()])).collect();
                 let same = self.shares.len() == grid.len() && self.shares.iter().zip(&grid).all(|(s, c)| s.1.len() == c.len());
-                for (k, cell) in lay(&grid, if same { &self.shares } else { &even }).0 {
+                for (k, cell) in lay(area, &grid, if same { &self.shares } else { &even }).0 {
                     if k == id {
                         self.ghost = Some(cell);
                     }
                     if let Some(b) = self.berths.get_mut(&k) {
-                        b.cell = cell;
+                        (b.cell, b.rest) = (cell, cell.w);
                     }
                 }
             }
@@ -2528,7 +2548,7 @@ impl Shell {
                 return;
             }
         }
-        if let Some(p) = self.panels.iter_mut().find(|p| z == Vec2::ZERO && p.aim.as_deref() == Some(target.as_str())) {
+        if let Some(p) = self.panels.iter_mut().find(|p| z == Vec2::ZERO && p.aim.as_deref() == Some(target.as_str()) && !self.grid.iter().flatten().any(|x| *x == target)) {
             p.closing = true;
         }
         if !self.panels.iter().any(|p| !p.closing && p.aim.as_deref() == Some(id.as_str())) {
@@ -7038,7 +7058,7 @@ impl Shell {
         let motion = ui.motion_dt();
         let found = match &p.aim {
             Some(id) if !p.card() => self.berths.get(id).copied(),
-            None if p.side() => self.column.map(|cell| Berth { cell, slot: None }),
+            None if p.side() => self.column.map(|cell| Berth { cell, slot: None, rest: cell.w }),
             _ => None,
         };
         if found.is_some() || !p.closing {
@@ -7119,6 +7139,7 @@ impl Shell {
             match (p.grab, ui.input.cursor) {
                 (Some(grab), Some(c)) if ui.input.down => p.offset = c - grab,
                 (None, Some(c)) if ui.input.pressed && p.resize.is_none() && grip.contains(c) && !p.ring.contains(c) && zoom == 0.0 && dock == 0.0 => p.grab = Some(c - p.offset),
+                (None, Some(c)) if ui.input.pressed && grip.contains(c) && !p.ring.contains(c) && zoom == 0.0 && dock == 1.0 && !p.closing && self.veil < 0.5 && self.berths.len() > 1 => self.lift = p.aim.clone().map(|id| (id, c)),
                 (Some(_), _) if !ui.input.down => p.grab = None,
                 _ => {}
             }
@@ -7136,9 +7157,21 @@ impl Shell {
             Some(c) => (Rect::new(c.x + g, c.y + g, c.w - g * 2.0, c.h - g * 2.0 + lower).toward(&full, zoom), dock.max(zoom), dock * (1.0 - zoom)),
             None => (full, zoom, 0.0),
         };
+        let goal = match (&self.zoom, berth) {
+            (Some(z), _) if zoom > 0.0 && !z.leaving => ui.size.x - ui.px(24.0) - g * 2.0,
+            (_, Some(b)) if self.console() => b.rest - g * 2.0,
+            _ => w,
+        };
         let extra = (if docked > 0.0 { (full.h - height).max(-history) } else { (full.h - height).max(0.0) } * zoom).round();
         let (history, above, height) = (history + extra, above + extra, height + extra);
         let w = (w + (full.w - w) * zoom).round();
+        p.text_w = if self.sash.is_some() {
+            (w / ui.px(S24 * 2.0)).floor() * ui.px(S24 * 2.0)
+        } else if (goal - w).abs() < 1.0 || p.text_w == 0.0 {
+            w
+        } else {
+            p.text_w.min(goal)
+        };
         let at = (at + (Vec2::new(full.x, full.y) - at) * zoom).round();
         let shared = berth.is_some_and(|b| self.panels.iter().any(|q| q.berth.is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y)));
         p.seated |= shared && docked > 0.0;
@@ -7519,7 +7552,9 @@ impl Shell {
                         view = Rect { y: view.y + bar.h + ui.px(S8), h: (view.h - bar.h - ui.px(S8)).max(0.0), ..view };
                     }
                     ui.runnable = true;
+                    ui.text_room = (view.w - (w - p.text_w).max(0.0)).max(0.0);
                     let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
+                    ui.text_room = f32::INFINITY;
                     ui.find.clear();
                     ui.folder = None;
                     ui.pins.clear();
@@ -13515,6 +13550,7 @@ mod tests {
         assert_eq!(moved(&two, "c", "a", Vec2::Y).unwrap(), [vec!["a", "c"], vec!["b"]]);
         assert_eq!(moved(&two, "b", "a", Vec2::NEG_X).unwrap(), [["b"], ["a"]], "an open chat moves instead of doubling");
         assert_eq!(moved(&two, "c", "b", Vec2::ZERO).unwrap(), [["a"], ["c"]]);
+        assert_eq!(moved(&two, "a", "b", Vec2::ZERO).unwrap(), [["b"], ["a"]], "an open chat dropped on the middle of another trades places with it");
         assert!(moved(&grid, "x", "c0", Vec2::X).is_err() && moved(&grid, "x", "c0", Vec2::Y).is_err(), "a full grid takes no more");
     }
 
@@ -13738,6 +13774,59 @@ mod tests {
         let plate = ui.quads.iter().rposition(|q| q.params[2] == 2.0 && q.rect[1] < said.y && q.rect[0] < said.x).expect("a plate behind the notice");
         let tile = ui.quads.iter().rposition(|q| q.rect[2] > 300.0 && q.rect[3] > 200.0).unwrap();
         assert!(plate > tile && said.y + said.h <= shell.field.unwrap().0.y, "the notice sits on its own plate over the panes and above the bar");
+    }
+
+    #[test]
+    fn a_pane_moves_by_its_title_and_fills_the_window_without_the_list_while_its_text_wraps_once() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        for id in ["a", "b"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+            store.apply(id, AgentEvent::Text(crate::agents::Message { text: "Words that wrap. ".repeat(60), ..Default::default() }));
+        }
+        shell.open_aimed(&mut ui, "a".into());
+        let mut step = |shell: &mut Shell, at: Option<Vec2>, pressed: bool, down: bool| {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+            (ui.input.cursor, ui.input.pressed, ui.input.down) = (at, pressed, down);
+            shell.build(&mut ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+            ui.end();
+        };
+        (0..60).for_each(|_| step(&mut shell, None, false, false));
+        shell.sessions.dropped = Some("b".into());
+        let c = shell.berths["a"].cell;
+        step(&mut shell, Some(Vec2::new(c.x + c.w - 20.0, c.y + c.h * 0.5)), false, false);
+        (0..60).for_each(|_| step(&mut shell, None, false, false));
+        assert_eq!(shell.grid, [["a"], ["b"]]);
+        let title = |shell: &Shell, id: &str| shell.panels.iter().find(|p| p.aim.as_deref() == Some(id)).map(|p| Vec2::new(p.handle.x + 10.0, p.handle.y + p.handle.h * 0.5)).unwrap();
+        let from = title(&shell, "a");
+        step(&mut shell, Some(from), true, true);
+        step(&mut shell, Some(from + 2.0), false, true);
+        assert!(shell.sessions.drag.is_none(), "a press that barely moves drags nothing");
+        step(&mut shell, Some(from + 2.0), false, false);
+        assert_eq!(shell.grid, [["a"], ["b"]]);
+        for (zone, want) in [(0.95, [["b"], ["a"]]), (0.5, [["a"], ["b"]])] {
+            let (from, over) = (title(&shell, "a"), shell.berths["b"].cell);
+            let to = Vec2::new(over.x + over.w * if want[0] == ["b"] { zone } else { 1.0 - zone }, over.y + over.h * 0.5);
+            step(&mut shell, Some(from), true, true);
+            (0..30).for_each(|_| step(&mut shell, Some(to), false, true));
+            assert!(shell.ghost.is_some(), "the slot it will take is outlined");
+            step(&mut shell, Some(to), false, false);
+            (0..60).for_each(|_| step(&mut shell, None, false, false));
+            assert!(shell.grid == want && shell.berths.len() == 2, "{:?}", shell.grid);
+        }
+        for open in [false, true] {
+            shell.sessions.open = open;
+            let mut widths: Vec<f32> = Vec::new();
+            for _ in 0..40 {
+                step(&mut shell, None, false, false);
+                widths.push(shell.panels.iter().find(|p| p.aim.as_deref() == Some("a")).unwrap().text_w);
+            }
+            widths.dedup();
+            assert!(widths.len() <= 2, "the text wraps again once, not on every frame: {widths:?}");
+            let (a, b) = (shell.berths["a"].cell, shell.berths["b"].cell);
+            assert_eq!((a.x, b.x + b.w), (if open { 12.0 + SIDEBAR + 8.0 } else { 12.0 }, 1268.0), "the panes take the room the list leaves");
+        }
     }
 
     #[test]
