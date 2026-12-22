@@ -1,7 +1,7 @@
 use super::bar::{effort_label, model_label, remaining, CLOCK, REPAIR};
 use super::markdown;
 use super::anim::{bezier, EASE, FAST};
-use super::{ADDED, AMBER, BUBBLE, DIM, FOLDER, Font, HOVER, KEY, LABEL, LINE, RED, REMOVED, Rect, Scroll, TEXT, Ui, YOU};
+use super::{ADD_BG, ADD_ON, ADDED, AMBER, DEL_BG, DEL_ON, DIM, FAINT, FLOAT, Font, HAIR, HOVER, KEY, LINE, MINE, NOTE, RED, REMOVED, Rect, Scroll, TEXT, Ui, veil, ROUND, ROUND_CARD, ROW_LIST, S12, S16, S24, S32, S4, S8};
 use crate::agents::diff::Hunk;
 use crate::agents::{Agent, Permission, Status, Step, Touched};
 use glam::Vec2;
@@ -26,13 +26,8 @@ const FOLDER_GLYPH: &str = "\u{E8B7}";
 const COMMENT: &str = "\u{E90A}";
 const CHEVRON: &str = "\u{E76C}";
 const RUN_SHOWN: usize = 3;
-const READING: f32 = 760.0;
+pub const READING: f32 = 760.0;
 const EMPTY: [&str; 3] = ["No messages yet", "No tool calls yet", "No files changed"];
-const ADD_BG: [f32; 4] = [0.35, 0.55, 1.0, 0.05];
-const DEL_BG: [f32; 4] = [1.0, 0.55, 0.35, 0.05];
-const ADD_ON: [f32; 4] = [0.35, 0.55, 1.0, 0.26];
-const DEL_ON: [f32; 4] = [1.0, 0.45, 0.35, 0.26];
-pub const NOTE: [f32; 4] = [1.0, 0.72, 0.3, 0.12];
 const ALLOW_ICON: &str = "\u{E73E}";
 const DENY_ICON: &str = "\u{E711}";
 const ALWAYS_ICON: &str = "\u{E930}";
@@ -74,11 +69,9 @@ const TODOS: usize = 8;
 const COPY: &str = "\u{E8C8}";
 const REWIND: &str = "\u{E7A7}";
 pub(super) const EDIT: &str = "\u{E70F}";
-const RULE: [f32; 4] = [1.0, 1.0, 1.0, 0.08];
 const CHEVRON_UP: &str = "\u{E70E}";
 const CHEVRON_DOWN: &str = "\u{E70D}";
 const COPIED_SECS: f32 = 1.5;
-const CHIP: [f32; 4] = [0.045, 0.045, 0.05, 0.96];
 const PENDING: &str = "\u{EA3A}";
 
 pub fn status_icon(status: Status) -> &'static str {
@@ -154,7 +147,7 @@ const HALO: [(f32, f32); 3] = [(4.5, 16.0), (3.0, 30.0), (1.5, 90.0)];
 
 fn halo(ui: &mut Ui, text: &str, at: Vec2, size: f32, alpha: f32, font: Font, lean: bool) {
     for (reach, a) in &HALO[if lean { 2 } else { 0 }..] {
-        let (d, shade) = (ui.px(*reach), [0, 0, 0, (a * alpha) as u8]);
+        let (d, shade) = (ui.px(*reach), [super::HALO[0], super::HALO[1], super::HALO[2], (a * alpha) as u8]);
         for k in (0..8).step_by(if lean { 2 } else { 1 }) {
             let turn = k as f32 * std::f32::consts::FRAC_PI_4;
             ui.text(text, at + Vec2::new(turn.cos(), turn.sin()) * d, size, shade, font, None);
@@ -224,13 +217,13 @@ pub fn labels(ui: &mut Ui, tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<
         let k = (0.3 + 0.7 * t.fade.clamp(0.0, 1.0)) * ui.transition(&key, true, super::anim::BASE);
         let faded = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * k) as u8];
         halo(ui, &title, Vec2::new(rect.x, rect.y), size, k, Font::Title, lean);
-        ui.text(&title, Vec2::new(rect.x, rect.y), size, faded(if ui.hovered(rect) { TEXT } else { LABEL }), Font::Title, None);
+        ui.text(&title, Vec2::new(rect.x, rect.y), size, faded(if ui.hovered(rect) { TEXT } else { DIM }), Font::Title, None);
         if !t.mode.is_empty() {
             let at = Vec2::new(rect.x + tw - ui.measure(t.mode, size, Font::Icon), rect.y);
             if !lean {
                 halo(ui, t.mode, at, size, k, Font::Icon, lean);
             }
-            ui.text_in(t.mode, Rect { x: at.x, ..rect }, size, faded(LABEL), Font::Icon, None);
+            ui.text_in(t.mode, Rect { x: at.x, ..rect }, size, faded(DIM), Font::Icon, None);
         }
         if working {
             let alpha = std::mem::replace(&mut ui.alpha, k);
@@ -266,11 +259,11 @@ pub fn labels(ui: &mut Ui, tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<
         let rect = Rect::new((pos.x - w * 0.5).round(), pos.y - small * 0.6, w + chip, (small * LINE).round());
         if !placed.hits(&rect) {
             halo(ui, &name, Vec2::new(rect.x, rect.y), small, 0.5, Font::Tag, lean);
-            ui.text(&name, Vec2::new(rect.x, rect.y), small, FOLDER, Font::Tag, None);
+            ui.text(&name, Vec2::new(rect.x, rect.y), small, FAINT, Font::Tag, None);
             if let Some(m) = more {
                 let at = Vec2::new(rect.x + w + gap, rect.y);
                 halo(ui, &m, at, small, 0.5, Font::Tag, lean);
-                ui.text(&m, at, small, LABEL, Font::Tag, None);
+                ui.text(&m, at, small, DIM, Font::Tag, None);
             }
         }
     }
@@ -282,12 +275,12 @@ fn pressable(ui: &mut Ui, rect: Rect, color: [f32; 4], press: Option<f32>) -> bo
     if let Some(t) = press {
         let grow = ui.px(7.0) * t;
         let halo = Rect::new(rect.x - grow, rect.y - grow, rect.w + grow * 2.0, rect.h + grow * 2.0);
-        ui.fill(halo, ui.px(7.0) + grow, [color[0], color[1], color[2], color[3] * (1.0 - t)]);
+        ui.fill(halo, ui.px(7.0) + grow, veil(color, color[3] * (1.0 - t)));
     }
     let shrink = rect.h * 0.06 * bump;
     let body = Rect::new(rect.x + shrink, rect.y + shrink, rect.w - shrink * 2.0, rect.h - shrink * 2.0);
     let alpha = color[3] * if press.is_some() { 1.7 + bump } else if ui.hovered(rect) { 1.7 } else { 1.0 };
-    ui.fill(body, ui.px(7.0), [color[0], color[1], color[2], alpha]);
+    ui.fill(body, ui.px(ROUND), veil(color, alpha));
     press.is_none() && ui.clicked(rect)
 }
 
@@ -397,8 +390,8 @@ fn middle(text: &str, max: usize) -> String {
     text.chars().take(keep / 2).chain(['…']).chain(text.chars().skip(n - (keep - keep / 2))).collect()
 }
 
-pub fn level(pct: f32, [blue, orange, red]: [f32; 3], base: [u8; 4]) -> [u8; 4] {
-    [(red, RED), (orange, REMOVED), (blue, ADDED)].into_iter().find(|t| pct > t.0).map_or(base, |t| t.1)
+pub fn level(pct: f32, [some, high, full]: [f32; 3], base: [u8; 4]) -> [u8; 4] {
+    [(full, RED), (high, AMBER), (some, TEXT)].into_iter().find(|t| pct > t.0).map_or(base, |t| t.1)
 }
 
 pub fn context_color(pct: f32, base: [u8; 4]) -> [u8; 4] {
@@ -497,7 +490,7 @@ pub fn ci_label(ci: crate::agents::git::Ci, asking: bool) -> Part {
     (text.into(), if asking { DIM } else { tone })
 }
 
-pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>, open: [bool; 2]) -> (f32, [Rect; 2]) {
+pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>, open: [bool; 2], left: Option<(u64, u64)>, spare: f32) -> (f32, [Rect; 2]) {
     let size = ui.px(12.0);
     let trouble = match (&a.retry, a.limited_until) {
         (_, Some(u64::MAX)) => Some(("Reached the spend cap".to_string(), RED)),
@@ -512,19 +505,25 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
     for (i, n) in nums.iter_mut().enumerate() {
         *n = ui.count(&format!("stat:{}:{i}", a.id), goal[i]);
     }
-    let build = |nums: [f64; 6], full: bool, calls: bool| {
+    let estimate = left.map(|(secs, at)| (format!("~{} left", remaining(secs)), format!("Updated {} ago", ago(now.saturating_sub(at)))));
+    let beside = |parts: &[Part]| parts.iter().position(|p| p.0.starts_with(CLOCK)).or_else(|| parts.iter().position(|p| p.0.starts_with(METER)).map(|i| i + 1)).map_or(0, |i| i + 1);
+    let build = |nums: [f64; 6], full: bool, calls: bool, timed: bool| {
         let mut parts = stat_parts(a, nums, full, calls, now, ci);
+        if let Some((said, _)) = estimate.as_ref().filter(|_| timed) {
+            parts.insert(beside(&parts), (said.clone(), DIM));
+        }
         parts.splice(0..0, trouble.clone());
         parts.splice(0..0, crate::remote::name(&a.folder).map(|n| (format!("on {n}"), TEXT)));
         parts
     };
     let (mut full, mut calls) = (true, true);
     for narrower in [(false, true), (false, false)] {
-        if spaced_width(ui, &build(goal, full, calls), size, STAT_GAP) > row.w {
+        if spaced_width(ui, &build(goal, full, calls, false), size, STAT_GAP) > row.w {
             (full, calls) = narrower;
         }
     }
-    let mut parts = build(nums, full, calls);
+    let timed = estimate.is_some() && spaced_width(ui, &build(goal, full, calls, true), size, STAT_GAP) + spare <= row.w;
+    let mut parts = build(nums, full, calls, timed);
     let at = parts.iter().position(|p| p.0.starts_with(METER)).unwrap_or(0);
     let space = ui.measure("a a", size, Font::Text) - ui.measure("aa", size, Font::Text);
     let x = row.x + if at > 0 { spaced_width(ui, &parts[..at], size, STAT_GAP) + space * STAT_GAP } else { 0.0 };
@@ -543,11 +542,17 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
     parts[first..].iter_mut().for_each(|p| p.1 = bright(p.1, lit));
     let wide = ui.measure(CLOCK, size * 0.92, Font::Icon);
     if ring.w > wide {
-        ui.arc(Vec2::new(x + wide * 0.5, row.y + row.h * 0.5), wide * 0.5, ui.px(2.0), nums[0] as f32 / 100.0, linear(tone), [1.0, 1.0, 1.0, 0.1]);
+        ui.arc(Vec2::new(x + wide * 0.5, row.y + row.h * 0.5), wide * 0.5, ui.px(2.0), nums[0] as f32 / 100.0, linear(tone), super::RING_TRACK);
     }
-    ui.describe("stats", accesskit::Role::Label, join(&build(goal, full, calls)), row);
+    ui.describe("stats", accesskit::Role::Label, join(&build(goal, full, calls, timed)), row);
+    if let Some((said, when)) = estimate.as_ref().filter(|_| timed) {
+        let i = beside(&parts);
+        let at = Rect { x: row.x + spaced_width(ui, &parts[..i], size, STAT_GAP) + space * STAT_GAP, w: spaced_width(ui, &parts[i..=i], size, STAT_GAP), ..row };
+        ui.hint(at, when);
+        ui.describe("time-left", accesskit::Role::Label, format!("{said}. {when}"), at);
+    }
     spaced(ui, &parts, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row, STAT_GAP);
-    (spaced_width(ui, &build(goal, full, calls), size, STAT_GAP), [ring, changes])
+    (spaced_width(ui, &build(goal, full, calls, timed), size, STAT_GAP), [ring, changes])
 }
 
 fn state_parts(a: &Agent, tone: [u8; 4], pct: f32, tokens: u64) -> Vec<Part> {
@@ -594,7 +599,7 @@ pub fn card(ui: &mut Ui, a: &Agent, t: &Touched, subagents: usize, anchor: Vec2,
         split.push((rows.len() - 1, work));
     }
     let body = rows.len();
-    rows.extend(a.messages.iter().rev().find(|m| !m.thinking).map(|m| if m.user { (short(m.text.trim(), 64), YOU) } else { (short(markdown::plain(&m.text).trim(), 64), DIM) }));
+    rows.extend(a.messages.iter().rev().find(|m| !m.thinking).map(|m| if m.user { (short(m.text.trim(), 64), TEXT) } else { (short(markdown::plain(&m.text).trim(), 64), DIM) }));
 
     let first_todo = rows.len();
     let shown = a.todos.len().min(TODOS);
@@ -615,7 +620,7 @@ pub fn card(ui: &mut Ui, a: &Agent, t: &Touched, subagents: usize, anchor: Vec2,
     let w = widest.clamp(ui.px(if ask > 0.0 { 320.0 } else { 220.0 }), ui.px(400.0)) + pad * 2.0;
     let h = (0..rows.len()).map(height).sum::<f32>() + pad * 2.0 + ask;
     let rect = Rect::new(anchor.x.min(ui.size.x - w - margin).max(margin), anchor.y.min(ui.size.y - ui.px(58.0) - h - margin).max(ui.px(32.0) + margin), w, h);
-    ui.panel(rect, ui.px(9.0), ui.alpha);
+    ui.panel(rect, ui.px(ROUND_CARD), ui.alpha);
     let inner = Rect::new(rect.x + pad, rect.y, w - pad * 2.0, h);
     let mut top = rect.y + pad;
     for (i, (text, color)) in rows.iter().enumerate() {
@@ -626,7 +631,7 @@ pub fn card(ui: &mut Ui, a: &Agent, t: &Touched, subagents: usize, anchor: Vec2,
             segments(ui, parts, Vec2::new(inner.x, y), s, inner);
         } else if let Some(t) = i.checked_sub(first_todo).and_then(|k| a.todos[..shown].get(k)) {
             let (icon, tone) = match t.status.as_str() {
-                "completed" => (status_icon(Status::Done), ADDED),
+                "completed" => (status_icon(Status::Done), TEXT),
                 "in_progress" => (status_icon(Status::Working), TEXT),
                 _ => (PENDING, DIM),
             };
@@ -644,7 +649,7 @@ pub fn card(ui: &mut Ui, a: &Agent, t: &Touched, subagents: usize, anchor: Vec2,
         }
         ui.describe(format!("card:{i}"), accesskit::Role::Label, text.clone(), Rect::new(inner.x, y, inner.w, (s * LINE).round()));
     }
-    let asked = Rect::new(inner.x, rect.y + h - pad - ask + ui.px(6.0), inner.w, ask - ui.px(6.0));
+    let asked = Rect::new(inner.x, rect.y + h - pad - ask + ui.px(S8), inner.w, ask - ui.px(S8));
     (rect, a.pending_permission.as_ref().and_then(|p| permission(ui, p, asked, pressed, keys, always)))
 }
 
@@ -788,9 +793,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
     let (folder, accepted, split, notes) = (d.folder, d.accepted, d.split, d.notes);
     let size = ui.px(12.0);
     let lh = (size * LINE).round() + ui.px(2.0);
-    let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
-    ui.fill(card, ui.px(8.0), BUBBLE);
-    let view = Rect::new(card.x + pad.x, card.y + pad.y, card.w - pad.x * 2.0, (card.h - pad.y * 2.0).max(0.0));
+    let view = Rect { x: card.x, w: card.w, ..ui.well(card) };
     let split = split && view.w >= ui.measure("M", size, Font::Mono) * 100.0;
     if d.files.is_empty() {
         match d.empty.ends_with('…') {
@@ -953,12 +956,12 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                 let Some(on) = accepted.map(|a| a.get(*k).copied().unwrap_or(true)) else { continue };
                 let mut right = r.x + r.w;
                 for (label, value) in [("Reject", false), ("Accept", true)] {
-                    let w = ui.measure(label, size, Font::Text) + ui.px(14.0);
+                    let w = ui.measure(label, size, Font::Text) + ui.px(S16);
                     let b = Rect::new(right - w, r.y + ui.px(1.0), w, lh - ui.px(2.0)).intersect(&view);
                     right -= w + ui.px(4.0);
                     let chosen = on == value;
-                    ui.fill(b, ui.px(5.0), if !chosen { HOVER } else if value { ADD_ON } else { DEL_ON });
-                    ui.text_in(label, Rect { x: b.x + ui.px(7.0), ..b }, size, if chosen { TEXT } else { DIM }, Font::Text, Some(view));
+                    ui.fill(b, ui.px(ROUND), if !chosen { HOVER } else if value { ADD_ON } else { DEL_ON });
+                    ui.text_in(label, Rect { x: b.x + ui.px(S8), ..b }, size, if chosen { TEXT } else { DIM }, Font::Text, Some(view));
                     let node = ui.access.len();
                     ui.describe(format!("hunk:{k}:{}", label.to_lowercase()), accesskit::Role::Button, format!("{label} change {}", k + 1), b);
                     ui.access[node].value = chosen.then(|| "selected".into());
@@ -985,7 +988,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                         let n = text.replace('\t', "    ").chars().count();
                         let (c0, c1) = (if i == from.0 { from.1.min(n) } else { 0 }, if i == to.0 { to.1.min(n) } else { n });
                         if c1 > c0 {
-                            ui.fill(Rect::new(text_x(j) + c0 as f32 * cw, r.y, (c1 - c0) as f32 * cw, lh).intersect(&clip), 0.0, super::SELECTED);
+                            ui.fill(Rect::new(text_x(j) + c0 as f32 * cw, r.y, (c1 - c0) as f32 * cw, lh).intersect(&clip), 0.0, super::MARKED);
                         }
                     }
                     let num = Rect { w: number + gap * 0.5, ..cell }.intersect(&clip);
@@ -1035,21 +1038,19 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                 ui.fill(clip, ui.px(4.0), NOTE);
                 let at = Rect { x: r.x + number + gap, ..r };
                 ui.text_in(COMMENT, at, size, AMBER, Font::Icon, Some(clip));
-                ui.text_in(text, Rect { x: at.x + ui.px(20.0), ..r }, size, TEXT, Font::Text, Some(clip));
+                ui.text_in(text, Rect { x: at.x + ui.px(S24), ..r }, size, TEXT, Font::Text, Some(clip));
                 ui.describe(format!("note:{i}"), accesskit::Role::Comment, text.clone(), clip);
             }
         }
     }
     ui.alpha = solid;
+    ui.soften(view, scroll.pos, scroll.content - view.h - scroll.pos);
     picked
 }
 
 pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], whose: &dyn Fn(&str) -> Option<String>, folder: &Path, selected: Option<&str>, scroll: &mut Scroll, card: Rect) -> Option<Option<String>> {
-    let (size, pad) = (ui.px(12.5), ui.px(8.0));
-    let tall = (size * LINE).round() + ui.px(6.0);
-    let lh = tall.max(ui.px(28.0));
-    ui.fill(card, ui.px(8.0), BUBBLE);
-    let view = Rect::new(card.x + pad, card.y + pad, card.w - pad * 2.0, (card.h - pad * 2.0).max(0.0));
+    let (size, pad, lh) = (ui.px(12.5), ui.px(S8), ui.px(ROW_LIST));
+    let view = ui.well(card);
     let mut paths: Vec<&str> = files.iter().map(|f| f.0).collect();
     paths.dedup();
     let mut rows: Vec<(Option<&str>, String, f32, bool)> = vec![(None, format!("All files ({})", paths.len()), 0.0, false)];
@@ -1060,7 +1061,7 @@ pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], whose: &dyn Fn(&str) ->
         if !dir.is_empty() && last.as_ref() != Some(&dir) {
             rows.push((None, dir.clone(), 0.0, true));
         }
-        let indent = if dir.is_empty() { 0.0 } else { ui.px(14.0) };
+        let indent = if dir.is_empty() { 0.0 } else { ui.px(S24) };
         last = Some(dir);
         rows.push((Some(path), rel.file_name().map_or(path.to_string(), |n| n.to_string_lossy().into_owned()), indent, false));
     }
@@ -1073,15 +1074,15 @@ pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], whose: &dyn Fn(&str) ->
         if shown.h < 1.0 {
             continue;
         }
-        let at = Rect { x: r.x + ui.px(6.0) + indent, w: r.w - ui.px(12.0) - indent, ..r };
+        let at = Rect { x: r.x + pad + indent, w: r.w - pad * 2.0 - indent, ..r };
         if *dir {
             ui.text_in(FOLDER_GLYPH, at, size, DIM, Font::Icon, Some(shown));
-            ui.text_in(label, Rect { x: at.x + ui.px(20.0), ..at }, size, DIM, Font::Text, Some(shown));
+            ui.text_in(label, Rect { x: at.x + ui.px(S24), ..at }, size, DIM, Font::Text, Some(shown));
             continue;
         }
         let chosen = *path == selected;
         if chosen || ui.hovered(shown) {
-            ui.fill(Rect { y: r.y + ((lh - tall) * 0.5).round(), h: tall, ..r }.intersect(&view), ui.px(6.0), HOVER);
+            ui.fill(shown, ui.px(ROUND), if chosen { super::SELECTED } else { HOVER });
         }
         let by = path.and_then(whose);
         let room = if by.is_some() { ui.px(18.0) } else { 0.0 };
@@ -1097,6 +1098,7 @@ pub fn file_tree(ui: &mut Ui, files: &[(&str, &[Hunk])], whose: &dyn Fn(&str) ->
             picked = Some(path.map(String::from));
         }
     }
+    ui.soften(view, scroll.pos, scroll.content - view.h - scroll.pos);
     picked
 }
 
@@ -1131,8 +1133,8 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
     let line = (size * LINE).round();
     let row = line + ui.px(4.0);
     let tools = steps.iter().map(|s| ui.measure(&s.1.tool, size, Font::Text)).fold(0.0, f32::max).min(at.w * 0.3);
-    let x = at.x + ui.px(14.0);
-    let text_x = x + tools + ui.px(10.0);
+    let x = at.x + ui.px(S16);
+    let text_x = x + tools + ui.px(S12);
     let room = (at.x + at.w - text_x).max(1.0);
     let full = (at.x + at.w - x).max(1.0);
     let cut: Vec<bool> = steps.iter().map(|s| ui.measure(&s.1.tool, size, Font::Text) > tools + 0.5).collect();
@@ -1164,7 +1166,7 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
         let shown = open.contains(&id);
         let label = format!("{older} earlier {}{}", if steps[0].1.change.is_some() { "file change" } else { "tool call" }, if older == 1 { "" } else { "s" });
         let lw = ui.measure(&label, size, Font::Text);
-        let button = ui.reach(Rect::new(x, at.y, lw + ui.px(20.0), line)).intersect(&view);
+        let button = ui.reach(Rect::new(x, at.y, lw + ui.px(S24), line)).intersect(&view);
         let tone = if ui.hovered(button) { TEXT } else { DIM };
         ui.text(&label, Vec2::new(x, at.y), size, tone, Font::Text, Some(view));
         let chevron = Rect::new(x + lw + gap, at.y, ui.px(14.0), line);
@@ -1195,11 +1197,11 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
             let (path, counts) = (Path::new(&c.path).strip_prefix(folder).map_or(c.path.clone(), |p| p.display().to_string()), counts(c.stat));
             let hot = ui.hovered(mine);
             if hot {
-                let left = x - ui.px(5.0);
-                ui.fill(Rect { x: left, w: mine.x + mine.w - left, ..mine }, ui.px(6.0), HOVER);
+                let left = x - ui.px(S4);
+                ui.fill(Rect { x: left, w: mine.x + mine.w - left, ..mine }, ui.px(ROUND), HOVER);
             }
             let name = ui.fit(&s.tool, size, Font::Text, tools);
-            ui.text(&name, Vec2::new(x, top), size, YOU, Font::Text, Some(mine));
+            ui.text(&name, Vec2::new(x, top), size, TEXT, Font::Text, Some(mine));
             let wide = ui.measure(&counts, size, Font::Text) + ui.px(8.0);
             let file = Path::new(&c.path).file_name().map_or(path.clone(), |f| f.to_string_lossy().into_owned());
             let shown = ui.fit(&file, size, Font::Text, (room - wide).max(0.0));
@@ -1218,13 +1220,13 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
         let can = fitted != *text || !s.detail.is_empty() || cut[n];
         let hit = if wide { Rect { w: text_x - view.x, h: mine.h.min(row), ..mine } } else { mine };
         if can && ui.hovered(hit) {
-            let left = x - ui.px(5.0);
-            ui.fill(Rect { x: left, w: hit.x + hit.w - left, ..hit }, ui.px(6.0), HOVER);
+            let left = x - ui.px(S4);
+            ui.fill(Rect { x: left, w: hit.x + hit.w - left, ..hit }, ui.px(ROUND), HOVER);
         }
         if folds[key] > 0.0 {
-            let name = if cut[n] { ui.wrapped(&s.tool, Vec2::new(x, top), size, YOU, Font::Text, full, Some(mine)).y } else { 0.0 };
+            let name = if cut[n] { ui.wrapped(&s.tool, Vec2::new(x, top), size, TEXT, Font::Text, full, Some(mine)).y } else { 0.0 };
             if !cut[n] {
-                ui.text(&s.tool, Vec2::new(x, top), size, YOU, Font::Text, Some(mine));
+                ui.text(&s.tool, Vec2::new(x, top), size, TEXT, Font::Text, Some(mine));
             }
             let end = name + if cut[n] && text.is_empty() { 0.0 } else { ui.selectable(&text, Vec2::new(text_x, top + name), size, DIM, Font::Text, room, Some(mine)).y };
             if !s.detail.is_empty() {
@@ -1232,7 +1234,7 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
             }
         } else {
             let name = if cut[n] { ui.fit(&s.tool, size, Font::Text, tools) } else { s.tool.clone() };
-            ui.text(&name, Vec2::new(x, top), size, YOU, Font::Text, Some(mine));
+            ui.text(&name, Vec2::new(x, top), size, TEXT, Font::Text, Some(mine));
             ui.text(&fitted, Vec2::new(text_x, top), size, DIM, Font::Text, Some(mine));
         }
         let when = (s.at > 0).then(|| format!("{} ago", ago(now.saturating_sub(s.at))));
@@ -1246,7 +1248,7 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
             open.insert(*key);
         }
     }
-    ui.fill(Rect::new(at.x + ui.px(4.0), at.y, ui.px(1.0), total - ui.px(4.0)).intersect(&view), 0.0, RULE);
+    ui.fill(Rect::new(at.x + ui.px(4.0), at.y, ui.px(1.0), total - ui.px(4.0)).intersect(&view), 0.0, HAIR);
     total
 }
 
@@ -1272,7 +1274,7 @@ fn stretch_head(ui: &mut Ui, s: &Stretch, k: usize, open: &mut HashSet<u64>, at:
         return;
     }
     let (size, shown) = (ui.px(13.0), !open.contains(&s.id));
-    let label = ui.fit(&s.said, size, Font::Text, (at.w - ui.px(18.0)).max(1.0));
+    let label = ui.fit(&s.said, size, Font::Text, (at.w - ui.px(S16)).max(1.0));
     let chevron = Rect { x: at.x + ui.measure(&label, size, Font::Text) + ui.px(4.0), w: ui.px(14.0), ..at };
     let button = ui.reach(Rect { w: chevron.x + chevron.w - at.x, ..at }).intersect(&view);
     let tone = if ui.hovered(button) { TEXT } else { DIM };
@@ -1294,13 +1296,12 @@ fn stretch_head(ui: &mut Ui, s: &Stretch, k: usize, open: &mut HashSet<u64>, at:
 /// Draws a history tab; returns a user message picked to rewind to (or, when the flag is set, to edit) with its button, or on the Files tab a file clicked to open with its row.
 pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, now: u64, scroll: &mut Scroll, open: &mut HashSet<u64>, copied: &mut Option<(u64, f32)>, card: Rect, shift: f32, mark: Option<(usize, usize, bool)>) -> Option<(String, Rect, bool)> {
     let size = ui.px(13.0);
-    let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
-    ui.fill(card, ui.px(8.0), BUBBLE);
-    let view = Rect::new(card.x + pad.x, card.y + pad.y, card.w - pad.x * 2.0, (card.h - pad.y * 2.0).max(0.0));
+    let (body, card) = (card, ui.well(card));
+    let view = Rect { x: body.x, w: body.w, ..card };
     let narrow = if tab == 0 { ((view.w - ui.px(READING)).max(0.0) * ui.flat).round() } else { 0.0 };
     let view = Rect { x: view.x + (narrow * 0.5).round(), w: view.w - narrow, ..view };
-    let gap = ui.px(if tab == 0 { 10.0 } else { 4.0 });
-    let ui_pad = ui.px(34.0);
+    let (gap, turn) = (ui.px(S8), ui.px(S24 + S4 - S8));
+    let ui_pad = ui.px(S32);
     let shown = |path: &str| Path::new(path).strip_prefix(&a.folder).map_or(path.to_string(), |p| p.display().to_string());
     let key = |text: &str| {
         let mut h = DefaultHasher::new();
@@ -1317,7 +1318,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let pins = ui.pins.clone();
     let sent: Vec<_> = a.messages.iter().map(|m| if tab == 0 && m.user { ui.attached(shown_text(m, &pins)) } else { None }).collect();
     let rows: Vec<(Cow<str>, [u8; 4])> = match tab {
-        0 => a.messages.iter().zip(&sent).map(|(m, s)| if let Some(s) = s { (Cow::from(s.0.as_str()), YOU) } else if m.thinking { (thought(m), DIM) } else { (Cow::from(shown_text(m, &pins)), if m.user { YOU } else if m.marker { DIM } else { TEXT }) }).collect(),
+        0 => a.messages.iter().zip(&sent).map(|(m, s)| if let Some(s) = s { (Cow::from(s.0.as_str()), TEXT) } else if m.thinking { (thought(m), DIM) } else { (Cow::from(shown_text(m, &pins)), if m.marker { DIM } else { TEXT }) }).collect(),
         1 => a.steps.iter().map(|s| (step_text(s), DIM)).collect(),
         _ => t.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
@@ -1356,12 +1357,13 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let tail = ((size * LINE).round() + gap) * busy;
     let unread = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.unread);
     let rewindable = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.user && m.id.is_some() && !m.unread);
-    let (wrap, chip_w) = (view.w - indent - if tab == 0 { ui.px(34.0) } else { 0.0 }, ui.px(32.0));
+    let (wrap, chip_w) = (view.w - indent - if tab == 0 { ui_pad } else { 0.0 }, ui.px(S32));
     let wrap_at = |i: usize| wrap - if rewindable(i) { chip_w * 2.0 } else { 0.0 };
     let across = |i: usize| (((wrap_at(i) + tile_gap) / (tile + tile_gap)) as usize).max(1);
     let words = |ui: &mut Ui, i: usize, text: &str| if text.is_empty() && sent.get(i).is_some_and(|s| s.is_some()) { 0.0 } else { ui.wrapped_height(text, size, wrap_at(i)) + tile_gap };
     let tiles = |ui: &mut Ui, i: usize, text: &str| sent.get(i).and_then(|s| s.as_ref()).map(|s| words(ui, i, text) + s.1.len().div_ceil(across(i)) as f32 * (tile + tile_gap) - tile_gap);
-    let rich = |color: [u8; 4]| tab == 0 && color == TEXT;
+    let mine = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.user && !m.thinking);
+    let rich = |i: usize, color: [u8; 4]| tab == 0 && color == TEXT && !mine(i);
     let detail = |i: usize| a.steps.get(i).filter(|s| tab == 1 && !s.detail.is_empty()).map(|s| s.detail.as_str());
     let folds: Vec<f32> = if tab == 0 { a.messages.iter().map(|m| if m.thinking { ui.collapse(&format!("thinking-fold:{}", key(&m.text)), open.contains(&key(&m.text))) } else { 0.0 }).collect() } else { Vec::new() };
     let own: Vec<f32> = rows
@@ -1370,7 +1372,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         .map(|(i, (text, color))| {
             (match a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
                 Some(m) => ui.wrapped_height("Thinking", size, 0.0) + ui.wrapped_height(&m.text, size, wrap_at(i)) * folds[i],
-                None if rich(*color) => ui.markdown_height(text, size, wrap_at(i)),
+                None if rich(i, *color) => ui.markdown_height(text, size, wrap_at(i)),
                 None => match tiles(ui, i, text) {
                     Some(h) => h,
                     None => ui.wrapped_height(text, size, wrap_at(i)) + detail(i).map_or(0.0, |d| gap + ui.markdown_height(d, size, wrap_at(i))),
@@ -1384,8 +1386,10 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     while tab == 0 && start <= rows.len() {
         let next = (start..rows.len()).find(|&i| !a.messages[i].thinking && !a.messages[i].note).unwrap_or(rows.len());
         if start > 0 {
+            let (sent, follows) = (mine(start - 1), start > 1 && mine(start - 2));
+            end += if sent && !follows && end > 0.0 { turn } else { 0.0 };
             tops[start - 1] = end;
-            end += own[start - 1];
+            end += own[start - 1] + if sent { ui.px(S4) } else { 0.0 };
         }
         let lead = if start > 0 { extra(start - 1) } else { before };
         let natural = lead + (start..next).map(|i| own[i] + extra(i)).sum::<f32>();
@@ -1427,6 +1431,15 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         scroll.pos = (scroll.pos + s.h - last).max(0.0);
         scroll.target = (scroll.target + s.h - last).max(0.0);
         ui.hold = (s.h != last).then_some((s.id, s.h));
+        scroll.anchor = None;
+    }
+    let (list, past) = (hash_of(("rows", &a.id, tab)), if tab == 0 { a.past.len() } else { 0 });
+    let below = |i: usize| total - made - tops[i] - view.h;
+    if let Some((_, k, was)) = scroll.anchor.take().filter(|k| k.0 == list && scroll.target > 0.5) {
+        if let Some(i) = k.checked_sub(past).filter(|&i| i < tops.len()) {
+            let by = below(i) - was;
+            (scroll.pos, scroll.target) = ((scroll.pos + by).max(0.0), (scroll.target + by).max(0.0));
+        }
     }
     if mark.is_some_and(|m| m.2) {
         ui.find_seek = ui.time;
@@ -1440,6 +1453,9 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     if wheel != ui.input.scroll {
         ui.hold = None;
     }
+    let first = tops.iter().position(|t| y + made + t >= view.y).filter(|&i| y + made + tops[i] < view.y + view.h);
+    let first = first.or_else(|| tops.iter().rposition(|t| y + made + t < view.y));
+    scroll.anchor = first.map(|i| (list, past + i, below(i)));
     let x = view.x + shift;
     let card_w = (view.w - shift.max(0.0)).min(ui.px(520.0)).max(0.0);
     if made > 0.0 {
@@ -1465,16 +1481,18 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
             let said = match counts.get(i) {
                 Some((added, removed)) => format!("{added} {removed} {text}{}", files.get(i).and_then(|f| t.whose(a, f)).map_or(String::new(), |by| format!(", {by}"))),
                 None if unread(i) => format!("You, not read yet: {text}"),
-                None if *color == YOU => format!("You: {text}"),
+                None if mine(i) => format!("You: {text}"),
                 None if tab == 1 => format!("{} {text}", a.steps[i].tool),
                 None => text.to_string(),
             };
-            let row = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
+            let row = match tab {
+                2 => Rect::new(view.x - gap, y - ui.px(S4), view.w + gap * 2.0, h).intersect(&card),
+                _ => Rect::new(view.x, y, view.w, h - gap).intersect(&view),
+            };
             ui.describe(format!("row:{i}"), if tab == 2 { accesskit::Role::Button } else { accesskit::Role::ListItem }, said, row);
             if let Some(path) = files.get(i) {
                 if ui.hovered(row) {
-                    let lift = ui.px(4.0);
-                    ui.fill(Rect::new(view.x - lift, y - lift * 0.5, view.w + lift * 2.0, h - gap + lift).intersect(&card), ui.px(6.0), HOVER);
+                    ui.fill(row, ui.px(ROUND), HOVER);
                 }
                 if ui.clicked(row) {
                     rewind = Some((path.to_string(), row, false));
@@ -1497,7 +1515,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 ui.text(added, Vec2::new(x, y), size, DIM, Font::Text, Some(view));
                 ui.text(removed, Vec2::new(x + plus + space, y), size, DIM, Font::Text, Some(view));
                 if let Some(by) = files.get(i).and_then(|f| t.whose(a, f)) {
-                    shared_mark(ui, Rect::new(x + indent - ui.px(20.0), y, ui.px(14.0), line), view);
+                    shared_mark(ui, Rect::new(x + indent - ui.px(S24), y, ui.px(14.0), line), view);
                     ui.hint(row, &by);
                 }
             }
@@ -1530,14 +1548,21 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
             } else if a.messages.get(i).is_some_and(|m| tab == 0 && m.marker) {
                 let (w, space) = (ui.measure(text, size, Font::Text).min(view.w), ui.px(10.0));
                 let (left, mid) = (view.x + ((view.w - w) * 0.5).round(), (y + (size * LINE * 0.5).round()).round());
-                ui.fill(Rect::new(view.x, mid, (left - space - view.x).max(0.0), ui.px(1.0)).intersect(&view), 0.0, RULE);
-                ui.fill(Rect::new(left + w + space, mid, (view.x + view.w - left - w - space).max(0.0), ui.px(1.0)).intersect(&view), 0.0, RULE);
+                ui.fill(Rect::new(view.x, mid, (left - space - view.x).max(0.0), ui.px(1.0)).intersect(&view), 0.0, HAIR);
+                ui.fill(Rect::new(left + w + space, mid, (view.x + view.w - left - w - space).max(0.0), ui.px(1.0)).intersect(&view), 0.0, HAIR);
                 ui.text(text, Vec2::new(left, y), size, DIM, Font::Text, Some(view));
-            } else if rich(*color) {
+            } else if rich(i, *color) {
                 ui.markdown(text, Vec2::new(x + indent, y), size, *color, wrap, view);
             } else {
                 let tone = if unread(i) { DIM } else { *color };
-                let line = ui.selectable(text, Vec2::new(x + indent, y), size, tone, Font::Text, wrap, Some(view)).y;
+                let said = ui.selectable(text, Vec2::new(x + indent, y), size, tone, Font::Text, wrap, Some(view));
+                let line = said.y;
+                if mine(i) {
+                    let (side, lift) = (ui.px(8.0), ui.px(4.0));
+                    let tiled = sent.get(i).and_then(|s| s.as_ref()).map_or(0.0, |s| s.1.len().min(across(i)) as f32 * (tile + tile_gap) - tile_gap);
+                    let room = Rect { x: view.x - side, w: view.w + side * 2.0, ..view };
+                    ui.fill(Rect::new(x - side, y - lift, said.x.max(tiled) + side * 2.0, h - gap + lift * 2.0).intersect(&room), ui.px(ROUND), MINE);
+                }
                 if let Some(s) = sent.get(i).and_then(|s| s.as_ref()) {
                     let (top, n) = (y + words(ui, i, text), across(i));
                     for k in 0..s.1.len() {
@@ -1553,7 +1578,8 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
             if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.live && !m.marker) {
                 let k = key(&m.text);
                 let chip = Vec2::new(ui.px(28.0), ui.px(24.0));
-                let top = (row.y + ui.px(2.0)).min(view.y + view.h - chip.y).max(view.y);
+                let edge = if total > view.h { ui.px(S8) } else { 0.0 };
+                let top = (row.y + ui.px(2.0)).min(view.y + view.h - chip.y - edge).max(view.y + edge);
                 let copy = Rect::new(view.x + view.w - chip.x, top, chip.x, chip.y);
                 let back = Rect { x: copy.x - chip.x - ui.px(4.0), ..copy };
                 let edit = Rect { x: back.x - chip.x - ui.px(4.0), ..back };
@@ -1562,11 +1588,11 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 if shown {
                     let alpha = ui.alpha;
                     ui.alpha *= fade;
-                    ui.fill(copy, ui.px(6.0), CHIP);
+                    ui.fill(copy, ui.px(ROUND), FLOAT);
                     if ui.hovered(copy) {
-                        ui.fill(copy, ui.px(6.0), KEY);
+                        ui.fill(copy, ui.px(ROUND), KEY);
                     }
-                    ui.morph(&format!("copy-icon:{k}"), (COPY, TEXT), (status_icon(Status::Done), ADDED), since.is_some(), copy, ui.px(13.0));
+                    ui.morph(&format!("copy-icon:{k}"), (COPY, TEXT), (status_icon(Status::Done), TEXT), since.is_some(), copy, ui.px(13.0));
                     ui.alpha = alpha;
                     ui.hint(copy, if since.is_some() { "Copied" } else { "Copy message" });
                     ui.describe(format!("copy:{i}"), accesskit::Role::Button, "Copy message", copy);
@@ -1574,7 +1600,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 if shown && rewindable(i) {
                     let alpha = ui.alpha;
                     ui.alpha *= fade;
-                    ui.fill(back, ui.px(6.0), if ui.hovered(back) { KEY } else { CHIP });
+                    ui.fill(back, ui.px(ROUND), if ui.hovered(back) { KEY } else { FLOAT });
                     let w = ui.measure(REWIND, ui.px(13.0), Font::Icon);
                     ui.text_in(REWIND, Rect { x: (back.x + (back.w - w) * 0.5).round(), ..back }, ui.px(13.0), TEXT, Font::Icon, None);
                     ui.alpha = alpha;
@@ -1585,7 +1611,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                     }
                     let alpha = ui.alpha;
                     ui.alpha *= fade;
-                    ui.fill(edit, ui.px(6.0), if ui.hovered(edit) { KEY } else { CHIP });
+                    ui.fill(edit, ui.px(ROUND), if ui.hovered(edit) { KEY } else { FLOAT });
                     let w = ui.measure(EDIT, ui.px(13.0), Font::Icon);
                     ui.text_in(EDIT, Rect { x: (edit.x + (edit.w - w) * 0.5).round(), ..edit }, ui.px(13.0), TEXT, Font::Icon, None);
                     ui.alpha = alpha;
@@ -1603,7 +1629,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 }
             }
             if let Some(s) = a.steps.get(i).filter(|_| tab == 1) {
-                ui.text(&s.tool, Vec2::new(x, y), size, YOU, Font::Text, Some(Rect::new(x, y, tools, h).intersect(&view)));
+                ui.text(&s.tool, Vec2::new(x, y), size, TEXT, Font::Text, Some(Rect::new(x, y, tools, h).intersect(&view)));
             }
         }
         if let Some(s) = begins(i + 1) {
@@ -1626,7 +1652,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                     let more = Rect::new(x + whole as f32 * (tile + tile_gap), top, tile, tile);
                     let shown = more.intersect(&view);
                     let said = format!("+{} more", pics.len() - whole);
-                    ui.fill(shown, ui.px(8.0), if ui.hovered(shown) { HOVER } else { KEY });
+                    ui.fill(shown, ui.px(ROUND), if ui.hovered(shown) { HOVER } else { KEY });
                     let w = ui.measure(&said, size, Font::Text);
                     ui.text_in(&said, Rect { x: more.x + (more.w - w) * 0.5, ..more }, size, TEXT, Font::Text, Some(shown));
                     ui.hint(shown, "Click to see the rest");
@@ -1658,6 +1684,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         (Some((_, top)), None) => scroll.target = (total - view.h - top + ui.px(8.0)).max(0.0),
         _ => {}
     }
+    ui.soften(view, total - view.h - scroll.pos, scroll.pos);
     rewind
 }
 
@@ -1709,9 +1736,7 @@ const TEAM_HEADS: [&str; 2] = ["Teammates", "Messages"];
 
 pub fn team(ui: &mut Ui, a: &Agent, agents: &[Agent], now: u64, scroll: &mut Scroll, shut: &mut HashSet<u64>, card: Rect, shift: f32) -> Option<String> {
     let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(28.0));
-    let pad = Vec2::new(ui.px(10.0), ui.px(8.0));
-    ui.fill(card, ui.px(8.0), BUBBLE);
-    let view = Rect::new(card.x + pad.x, card.y + pad.y, card.w - pad.x * 2.0, (card.h - pad.y * 2.0).max(0.0));
+    let view = ui.well(card);
     let key = |i: usize, title: &str| {
         let mut h = DefaultHasher::new();
         format!("phase:{i}:{title}").hash(&mut h);
@@ -1756,10 +1781,10 @@ pub fn team(ui: &mut Ui, a: &Agent, agents: &[Agent], now: u64, scroll: &mut Scr
     }
     folds.resize(lines.len(), 1.0);
     let (tops, tall) = super::bar::fold_tops(&folds, row);
-    let (inset, gap, who_h) = (ui.px(4.0), ui.px(8.0), (small * LINE).round());
+    let (inset, gap, who_h) = (ui.px(S8), ui.px(S8), (small * LINE).round());
     let wrap = view.w - inset * 2.0;
     let heights: Vec<f32> = a.mail.iter().map(|m| who_h + ui.wrapped_height(&m.text, size, wrap) + gap).collect();
-    let y0 = ui.scroll_top(scroll, view, tall + heights.iter().sum::<f32>() + ui.px(6.0));
+    let y0 = ui.scroll_top(scroll, view, tall + heights.iter().sum::<f32>() + ui.px(S8));
     let x = view.x + shift;
     let (solid, mut picked) = (ui.alpha, None);
     for (n, &line) in lines.iter().enumerate() {
@@ -1774,7 +1799,7 @@ pub fn team(ui: &mut Ui, a: &Agent, agents: &[Agent], now: u64, scroll: &mut Scr
         let right = |ui: &mut Ui, text: &str, room: Rect| {
             let w = ui.measure(text, small, Font::Text);
             ui.text_in(text, Rect { x: room.x + room.w - w, ..room }, small, DIM, Font::Text, Some(clip));
-            if w > 0.0 { w + ui.px(10.0) } else { 0.0 }
+            if w > 0.0 { w + ui.px(S12) } else { 0.0 }
         };
         match line {
             TeamLine::Run(i) => {
@@ -1796,7 +1821,7 @@ pub fn team(ui: &mut Ui, a: &Agent, agents: &[Agent], now: u64, scroll: &mut Scr
                 let (open, empty) = (!shut.contains(&key(i, title)), members.is_empty());
                 let hover = ui.hovered(shown) && !empty;
                 if hover {
-                    ui.fill(shown, ui.px(7.0), HOVER);
+                    ui.fill(shown, ui.px(ROUND), HOVER);
                 }
                 let fold = ui.px(18.0);
                 if !empty {
@@ -1845,7 +1870,7 @@ pub fn team(ui: &mut Ui, a: &Agent, agents: &[Agent], now: u64, scroll: &mut Scr
             TeamLine::Mate(c) => {
                 let m = mates[c];
                 if ui.hovered(shown) {
-                    ui.fill(shown, ui.px(7.0), HOVER);
+                    ui.fill(shown, ui.px(ROUND), HOVER);
                 }
                 let lead = mark(ui, m.status, label, clip);
                 let model = model_label(&m.model);
@@ -1875,6 +1900,7 @@ pub fn team(ui: &mut Ui, a: &Agent, agents: &[Agent], now: u64, scroll: &mut Scr
         }
         y += h;
     }
+    ui.soften(view, scroll.pos, scroll.content - view.h - scroll.pos);
     picked
 }
 
@@ -1940,7 +1966,7 @@ mod tests {
         let rows: Vec<&str> = ui.access.iter().filter(|n| n.key.starts_with("row:")).map(|n| n.label.as_str()).collect();
         assert_eq!(rows, ["You: Fix this", "You: ", "You: Fix this"], "no path in the words");
         let line = ui.wrapped_height("Fix this", 13.0, 300.0);
-        assert_eq!(scroll.content, line * 2.0 + 8.0 + 96.0 * 2.0 + 10.0 * 2.0, "an image alone takes no line of text");
+        assert_eq!(scroll.content, line * 2.0 + 8.0 + 96.0 * 2.0 + 8.0 * 2.0 + 4.0 * 3.0, "an image alone takes no line of text");
         let spot = ui.access.iter().find(|n| n.key.starts_with("attached:")).unwrap().rect;
         ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(spot.x + 5.0, spot.y + 5.0)), true);
@@ -2000,10 +2026,26 @@ mod tests {
         let store = agent(vec![AgentEvent::Status(Status::Working), AgentEvent::Retry { attempt: 1, max: 10, at: 105, error: "server_error".into() }]);
         let said = |now| {
             let mut ui = ui_at(Vec2::ZERO, false);
-            stats(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), Rect::new(0.0, 0.0, 900.0, 20.0), now, None, [false; 2]);
+            stats(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), Rect::new(0.0, 0.0, 900.0, 20.0), now, None, [false; 2], None, 0.0);
             ui.access.iter().find(|n| n.key == "stats").unwrap().label.clone()
         };
         assert!(said(100).starts_with("API error, retry 1 of 10 in 5s"));
+        let timed = |w: f32, left: Option<(u64, u64)>, spare: f32| {
+            let mut ui = ui_at(Vec2::ZERO, false);
+            let a = store.get("a").unwrap();
+            let used = stats(&mut ui, a, &Touched::of(a), Rect::new(0.0, 0.0, w, 20.0), 5000, None, [false; 2], left, spare).0;
+            let label = |key: &str| ui.access.iter().find(|n| n.key == key).map(|n| (n.label.clone(), n.rect));
+            (used, label("stats").unwrap().0, label("time-left"))
+        };
+        let (plain, line, none) = timed(900.0, None, 0.0);
+        let (wide, with, shown) = timed(900.0, Some((1500, 4820)), 0.0);
+        let (tip, at) = shown.unwrap();
+        assert!(none.is_none() && with.contains("~25m left") && wide > plain);
+        assert_eq!(tip, "~25m left. Updated 3m ago");
+        assert!(at.x > 0.0 && at.x + at.w < wide);
+        for (w, spare) in [(plain.ceil(), 0.0), (wide - 1.0, 0.0), (wide + 10.0, 60.0)] {
+            assert_eq!(timed(w, Some((1500, 4820)), spare).1, line, "at {w} the estimate gives way and the rest stays as it was");
+        }
         assert!(!said(105).contains("retry") && !said(160).contains("retry"), "once the retry is sent the agent is just working");
     }
 
@@ -2108,6 +2150,31 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_scrolled_up_stays_put_while_the_agent_writes_and_one_at_the_end_follows() {
+        let said = |text: &str| AgentEvent::Text(Message { text: text.into(), ..Default::default() });
+        let mut store = agent((0..40).map(|n| said(&format!("line {n}"))).collect());
+        let view = Rect::new(0.0, 0.0, 500.0, 300.0);
+        let (mut ui, mut open) = (ui_at(Vec2::ZERO, false), HashSet::new());
+        let mut draw = |store: &Store, scroll: &mut Scroll| {
+            for _ in 0..60 {
+                ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+                history(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), 0, true, NOW, scroll, &mut open, &mut None, view, 0.0, None);
+            }
+            ui.access.iter().filter(|n| n.key.starts_with("row:") && n.rect.h > 10.0).map(|n| (n.label.clone(), n.rect.y.round())).collect::<Vec<_>>()
+        };
+        let (mut up, mut end) = (Scroll { pos: 400.0, target: 400.0, ..Default::default() }, Scroll::default());
+        let (before, _) = (draw(&store, &mut up), draw(&store, &mut end));
+        store.apply("a", AgentEvent::Status(Status::Working));
+        for n in 0..5 {
+            store.apply("a", AgentEvent::Step(Step { tool: "Bash".into(), arg: format!("run {n}"), id: format!("t{n}"), ..Default::default() }));
+            store.apply("a", said(&format!("new {n}\n\nwith more lines")));
+            assert_eq!(draw(&store, &mut up), before, "the rows being read do not move");
+        }
+        assert!(up.pos > 400.0 && end.pos == 0.0);
+        assert!(draw(&store, &mut end).iter().any(|r| r.0.starts_with("new 4")), "at the end the newest message shows");
+    }
+
+    #[test]
     fn card_stays_inside_the_window_and_asks_only_when_pending() {
         let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}), tool_use: String::new(), suggestions: Default::default() };
         let store = agent(vec![AgentEvent::Step(Step { tool: "Read".into(), arg: "main.rs".into(), ..Default::default() })]);
@@ -2152,7 +2219,7 @@ mod tests {
         let thought = AgentEvent::Text(Message { user: false, text: "hmm".into(), thinking: true, id: None, ..Default::default() });
         let store = agent(vec![said(true, "hi"), said(false, "hello"), thought, AgentEvent::File { path: "C:\\work\\src\\a.rs".into(), added: 3, removed: 1, hunks: Vec::new() }]);
         let view = Rect::new(0.0, 0.0, 400.0, 200.0);
-        assert_eq!([40.0, 41.0, 61.0, 81.0].map(|pct| context_color(pct, DIM)), [DIM, ADDED, REMOVED, RED]);
+        assert_eq!([40.0, 41.0, 61.0, 81.0].map(|pct| context_color(pct, DIM)), [DIM, TEXT, AMBER, RED]);
         let a = store.get("a").unwrap();
         let last = a.messages.back().unwrap().at;
         let parts = |full, calls, later, ci| join(&stat_parts(a, stat_nums(a, &Touched::of(a)), full, calls, last + later, ci));
@@ -2171,11 +2238,11 @@ mod tests {
         assert_eq!((counting.count("n", 200.0), counting.counting()), (200.0, false));
         assert_eq!((ago(59).as_str(), ago(60).as_str(), ago(86_399).as_str(), ago(200_000).as_str()), ("59s", "1m", "23h", "2d"));
         let mut open = HashSet::new();
-        for (tab, drawn, filled) in [(0, 9, 2), (1, 2, 1), (2, 3, 1)] {
+        for (tab, drawn, filled) in [(0, 9, 3), (1, 2, 1), (2, 3, 1)] {
             let (before, quads) = (ui.texts.len(), ui.quads.len());
             history(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), tab, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
             assert_eq!(ui.texts.len() - before, drawn, "tab {tab}");
-            assert_eq!(ui.quads.len() - quads, filled, "one inner card for the whole section, and the line beside the file change");
+            assert_eq!(ui.quads.len() - quads, filled, "one inner card for the whole section, the line beside the file change and the tint behind what you said");
         }
     }
 
@@ -2223,7 +2290,7 @@ mod tests {
         store.apply("a", AgentEvent::Read(vec!["u1".into()]));
         store.apply("a", AgentEvent::Doing("Thinking".into()));
         let ui = draw(&store);
-        assert_eq!(said(&ui), Some(YOU), "once the model has the prompt it is drawn as usual");
+        assert_eq!(said(&ui), Some(TEXT), "once the model has the prompt it is drawn as usual");
         assert!(node(&ui, "activity").unwrap().0.starts_with("Thinking · "));
         store.apply("a", AgentEvent::Status(Status::Waiting));
         assert_eq!(store.get("a").unwrap().doing, "", "the turn's end clears it");
@@ -2302,7 +2369,7 @@ mod tests {
         let (none, plain) = draw(0, None);
         assert!(keys(&none, "attached:").is_empty());
         let (four, tall) = draw(4, None);
-        assert_eq!((keys(&four, "attached:").len(), keys(&four, "shots-more:").len(), tall), (4, 0, plain + 96.0 + 10.0 + 17.0 + 10.0), "up to four show whole, in one row under the message and the line that hides them");
+        assert_eq!((keys(&four, "attached:").len(), keys(&four, "shots-more:").len(), tall), (4, 0, plain + 96.0 + 8.0 + 17.0 + 8.0), "up to four show whole, in one row under the message and the line that hides them");
         let (five, _) = draw(5, None);
         let (tiles, more) = (keys(&five, "attached:"), keys(&five, "shots-more:"));
         assert_eq!((tiles.len(), more.len()), (3, 1));

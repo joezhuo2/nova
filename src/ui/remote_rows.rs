@@ -99,7 +99,7 @@ impl Shell {
         let At { i, label, r, shown, view, busy, picked, anchored } = at;
         let (size, small, node) = (ui.px(14.0), ui.px(12.0), ui.access.len());
         if ui.hovered(shown) {
-            ui.fill(shown, ui.px(7.0), HOVER);
+            ui.fill(shown, ui.px(ROUND), HOVER);
         }
         match row {
             Row::Default | Row::Dispatch => {
@@ -119,7 +119,7 @@ impl Shell {
                 if !said.is_empty() {
                     let fitted = ui.fit(&said, small, Font::Text, (label.w - w - tw - ui.px(30.0)).max(0.0));
                     let sw = ui.measure(&fitted, small, Font::Text);
-                    ui.text_in(&fitted, Rect { x: track.x - sw - ui.px(10.0), ..label }, small, if said.starts_with("Failed") { RED } else { DIM }, Font::Text, Some(view));
+                    ui.text_in(&fitted, Rect { x: track.x - sw - ui.px(S12), ..label }, small, if said.starts_with("Failed") { RED } else { DIM }, Font::Text, Some(view));
                 }
                 ui.hint(shown, &tip);
                 ui.describe(if row == Row::Default { "remote-default" } else { "dispatch" }, Role::CheckBox, if said.is_empty() { name.to_string() } else { format!("{name}, {said}") }, shown);

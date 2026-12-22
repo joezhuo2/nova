@@ -42,10 +42,10 @@ impl Shell {
         let mut action = None;
         for (key, to) in self.continue_on(store, a, now).into_iter().take(2).rev() {
             let (name, label) = (handoff::label(&key), format!("Continue on {}", handoff::label(&key)));
-            let w = ui.measure(&label, size, Font::Text) + ui.px(20.0);
+            let w = ui.measure(&label, size, Font::Text) + ui.px(S24);
             let r = Rect::new(right - w, y + ((ask - h) * 0.5).round(), w, h);
-            ui.fill(r, ui.px(7.0), if ui.hovered(r) { FROST } else { super::super::KEY });
-            ui.text_in(&label, Rect { x: r.x + ui.px(10.0), ..r }, size, TEXT, Font::Text, Some(r));
+            ui.fill(r, ui.px(ROUND), if ui.hovered(r) { KEY_HOVER } else { super::super::KEY });
+            ui.text_in(&label, Rect { x: r.x + ui.px(S12), ..r }, size, TEXT, Font::Text, Some(r));
             let tip = format!("Starts a new chat on {name} in this folder with this chat's last messages");
             ui.hint(r, &tip);
             ui.describe(format!("limit-continue:{key}"), Role::Button, format!("{label}. {tip}"), r);
@@ -61,7 +61,7 @@ impl Shell {
         let (size, small, row) = (ui.px(14.0), ui.px(12.0), r.h);
         let shown = r.intersect(&view);
         if ui.hovered(shown) {
-            ui.fill(shown, ui.px(7.0), HOVER);
+            ui.fill(shown, ui.px(ROUND), HOVER);
         }
         let Some(key) = k.checked_sub(1).and_then(|k| ranks.get(k)) else {
             let on = self.config.switch_on_limit;
@@ -159,7 +159,7 @@ impl Shell {
 
     pub fn can_answer(&self, store: &Store, a: &Agent, now: u64) -> bool {
         let signed = match provider(&a.model) {
-            None => !store.signed_out,
+            None => !store.signed_out || crate::local::is(&a.model),
             Some((p, _)) => self.signed_in(p.id),
         };
         signed && !a.limited_until.is_some_and(|u| u > now)
@@ -168,8 +168,8 @@ impl Shell {
     fn handoff_rows(&self, store: &Store, a: &Agent) -> (Vec<String>, Vec<String>, Vec<usize>, String) {
         let own = if a.model.is_empty() { &self.config.model } else { &a.model };
         let own = own.trim_end_matches("[1m]").to_string();
-        let name = |id: &str| provider(id).map_or("Claude", |p| p.0.name);
-        let shown = |id: &str| name(id) == name(&own) || provider(id).map_or(!store.signed_out, |p| self.signed_in(p.0.id));
+        let name = |id: &str| if crate::local::is(id) { super::local_rows::HEAD } else { provider(id).map_or("Claude", |p| p.0.name) };
+        let shown = |id: &str| name(id) == name(&own) || crate::local::is(id) || provider(id).map_or(!store.signed_out, |p| self.signed_in(p.0.id));
         let mut list: Vec<(String, String)> = models().iter().filter(|m| shown(m.1)).map(|m| (m.0.to_string(), m.1.to_string())).collect();
         if !list.iter().any(|m| m.1 == own) {
             list.insert(0, (model_label(&own), own.clone()));
@@ -210,7 +210,7 @@ impl Shell {
         menu.sel = ids.iter().position(|m| *m == sel).unwrap_or(menu.sel);
         let size = ui.px(13.0);
         let widest = items.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or_default(), size, Font::Text)).fold(0.0, f32::max);
-        let width = widest.clamp(ui.px(120.0), ui.px(320.0)) + ui.px(34.0);
+        let width = widest.clamp(ui.px(120.0), ui.px(320.0)) + ui.px(S32);
         let picked = ui.menu(&mut menu, anchor, false, width, &items);
         if let Some(m) = ids.get(menu.sel).filter(|m| !m.is_empty()) {
             sel.clone_from(m);

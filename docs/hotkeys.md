@@ -35,6 +35,7 @@ camera to its strand; a message opens at the words you searched for.
 | Undo a removal while its notice shows | `Ctrl+Z`, or **Undo** on the notice |
 | Take the suggested next prompt | `Tab` or `Right` in the empty box |
 | Go to a tab of the Library, Setup or Manage card | `Ctrl+1` to `Ctrl+6` |
+| Go to a section of Settings (General, Visual, New agents, Hotkeys, Accounts, Providers, Notifications) | `Ctrl+1` to `Ctrl+7` |
 | Search the chat | `Ctrl+F` in the Messages tab |
 | Search Settings or the release notes | `Ctrl+F` in the card |
 | Save the file open in the Files tab | `Ctrl+S` |

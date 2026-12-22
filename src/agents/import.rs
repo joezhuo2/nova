@@ -199,13 +199,14 @@ pub fn every(claude_roots: Vec<PathBuf>, providers: Vec<String>) -> Growing {
 
 pub(super) fn codex_replay(path: &Path) -> Vec<AgentEvent> {
     let lines = fs::File::open(path).into_iter().flat_map(|f| BufReader::new(f).lines().map_while(Result::ok));
+    let at = |v: &Value| v["timestamp"].as_str().and_then(super::parse::instant).unwrap_or(0);
     let said = |v: Value| {
         let p = &v["payload"];
         let user = p["role"] == "user";
         let keep = v["type"] == "response_item" && p["type"] == "message" && (user || p["role"] == "assistant");
         let text: String = p["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
         let text = text.trim();
-        (keep && !text.is_empty() && !(user && (text.starts_with('<') || text.starts_with("# AGENTS.md")))).then(|| AgentEvent::Text(Message { user, text: text.into(), ..Default::default() }))
+        (keep && !text.is_empty() && !(user && (text.starts_with('<') || text.starts_with("# AGENTS.md")))).then(|| AgentEvent::Text(Message { user, text: text.into(), at: at(&v), ..Default::default() }))
     };
     lines.filter_map(|l| serde_json::from_str(&l).ok()).filter_map(said).collect()
 }
@@ -213,7 +214,7 @@ pub(super) fn codex_replay(path: &Path) -> Vec<AgentEvent> {
 /// Puts a chat Nova kept, or a saved Codex or Kiro session, in the store as a finished chat; Claude sessions go through the watcher instead.
 pub fn load(store: &mut Store, old: &Old) {
     if let Some(c) = super::chats::get(&old.id) {
-        return super::chats::put(store, &c);
+        return super::chats::put(store, &c, super::chats::events(&c));
     }
     let events = match old.provider {
         "codex" => codex_replay(&old.path),
@@ -254,7 +255,7 @@ mod tests {
             r#"{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"text":"You are Codex"}]}}"#,
             r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"<environment_context>x"}]}}"#,
             r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"Add a test"}]}}"#,
-            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"Done."}]}}"#,
+            r#"{"timestamp":"2026-01-01T00:00:09.500Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"Done."}]}}"#,
         ];
         fs::write(&rollout, lines.join("\n")).unwrap();
         let mut found = claude(&home);
@@ -267,6 +268,7 @@ mod tests {
         let a = store.get("T1").unwrap();
         _ = fs::remove_dir_all(&home);
         assert_eq!(a.messages.iter().map(|m| (m.user, m.text.as_str())).collect::<Vec<_>>(), [(true, "Add a test"), (false, "Done.")]);
+        assert_eq!(a.messages.back().unwrap().at, 1_767_225_609, "a message keeps the time it was said");
         assert_eq!((a.title.as_str(), a.status, a.model.as_str()), ("Add a test", Status::Done, "codex:gpt-6-luna"));
     }
 }

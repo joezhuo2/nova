@@ -18,7 +18,10 @@ pub mod syntax;
 pub mod history;
 mod draft;
 mod timeline;
+mod theme;
 pub mod tint;
+
+pub use theme::*;
 
 use glam::Vec2;
 use glyphon::cosmic_text::{Feature, FeatureTag, FontFeatures, Motion};
@@ -28,44 +31,13 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use winit::keyboard::{ModifiersState, NamedKey};
 
-pub const TEXT: [u8; 4] = [236, 238, 244, 255];
-pub const DIM: [u8; 4] = [236, 238, 244, 160];
-const FAINT: [u8; 4] = [236, 238, 244, 110];
-pub const AMBER: [u8; 4] = [255, 184, 77, 255];
-pub const RED: [u8; 4] = [255, 110, 98, 255];
-const LABEL: [u8; 4] = [236, 238, 244, 200];
-const YOU: [u8; 4] = [170, 210, 255, 255];
-const ADDED: [u8; 4] = [170, 210, 255, 255];
-const REMOVED: [u8; 4] = [255, 200, 160, 255];
-const GLOW: [u8; 3] = [170, 210, 255];
-const KEY: [f32; 4] = [1.0, 1.0, 1.0, 0.03];
-const HAIRLINE: [f32; 4] = [0.32, 0.32, 0.32, 0.0];
-const BEAM_TAIL: [f32; 4] = [0.35, 0.55, 1.0, 0.0];
 const BEAM_SECONDS: f32 = 3.0;
-const ULTRA_GLOW: [u8; 3] = [214, 170, 255];
-const ULTRA_TAIL: [f32; 4] = [0.62, 0.35, 1.0, 0.0];
-const BUBBLE: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
-const CLOSE_HOVER: [f32; 4] = [0.77, 0.17, 0.12, 0.9];
-const CARET: [f32; 4] = [1.0, 0.62, 0.28, 1.0];
-const FOLDER: [u8; 4] = [236, 238, 244, 130];
-const GLASS: [f32; 4] = [0.004, 0.004, 0.005, 0.62];
-pub const GROUND: [f32; 3] = [0.0137, 0.0130, 0.0123];
-pub const RAISED: [f32; 3] = [0.0296, 0.0296, 0.0273];
-pub const TILE: [f32; 3] = [0.0194, 0.0194, 0.0176];
-const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
-const POPUP: [f32; 4] = [0.004, 0.004, 0.005, 0.92];
-const POPUP_EDGE: [f32; 4] = [1.0, 1.0, 1.0, 0.03];
-const MENU_ROUND: f32 = 14.0;
 const RAW: f32 = 1.0;
 const CARD_GLASS: f32 = 4.0;
-const SELECTED: [f32; 4] = [0.35, 0.55, 1.0, 0.2];
-const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.016];
-const RING: [f32; 4] = [1.0, 0.72, 0.45, 0.85];
-const FOCUS: [f32; 4] = [0.67, 0.82, 1.0, 0.7];
-const DROP: [f32; 4] = [0.67, 0.82, 1.0, 0.8];
 const HINT_DELAY: f32 = 0.45;
 /// How long after a tooltip hides the next one shows at once, without its delay and fade.
 const HINT_WARM: f32 = 0.5;
+const FADE_STEPS: usize = 8;
 const SCROLL_RATE: f32 = 5.0;
 pub const LINE: f32 = 1.3;
 pub const CAPTION: f32 = 32.0;
@@ -85,6 +57,7 @@ const FONTS: [&[u8]; 4] = [
 pub enum Font {
     Text,
     Label,
+    Strong,
     Tag,
     Title,
     Icon,
@@ -93,13 +66,14 @@ pub enum Font {
 
 pub fn attrs(font: Font) -> Attrs<'static> {
     let a = Attrs::new().family(Family::Name(match font {
-        Font::Text | Font::Label | Font::Tag => "Inter",
+        Font::Text | Font::Label | Font::Strong | Font::Tag => "Inter",
         Font::Title => "Literata",
         Font::Icon => ICON_FONT.get().copied().unwrap_or(ICON_FONTS[0]),
         Font::Mono => MONO_FONT.get().copied().unwrap_or(MONO_FONTS[0]),
     }));
     match font {
         Font::Label => a.weight(Weight::MEDIUM),
+        Font::Strong => a.weight(Weight::SEMIBOLD),
         Font::Tag => a.weight(Weight::MEDIUM).letter_spacing(0.08),
         _ => a,
     }
@@ -110,7 +84,7 @@ fn runs(text: &str, font: Font) -> Vec<(&str, Attrs<'static>)> {
     if font == Font::Icon && text == FEATHER {
         return vec![(text, plain.family(Family::Name(ICON_FONTS[2])))];
     }
-    if !matches!(font, Font::Text | Font::Label) {
+    if !matches!(font, Font::Text | Font::Label | Font::Strong) {
         return vec![(text, plain)];
     }
     let tabular = plain.clone().font_features(FontFeatures { features: vec![Feature { tag: FeatureTag::new(b"tnum"), value: 1 }] });
@@ -320,6 +294,7 @@ pub struct Scroll {
     pos: f32,
     target: f32,
     content: f32,
+    anchor: Option<(u64, usize, f32)>,
 }
 
 #[derive(Default)]
@@ -771,7 +746,7 @@ impl Ui {
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [0.0; 4], border: RING, params: [radius, self.px(1.5), 0.0, self.alpha], extra: [0.0; 4] });
     }
 
-    /// The keyboard focus mark: a thin frost ring just outside `rect`, its corners following the control's own.
+    /// The keyboard focus mark: a thin orange ring just outside `rect`, its corners following the control's own.
     pub fn focus(&mut self, rect: Rect, radius: f32) {
         let (gap, color) = (self.px(2.0), if self.contrast { [1.0; 4] } else { FOCUS });
         let r = Rect::new(rect.x - gap, rect.y - gap, rect.w + gap * 2.0, rect.h + gap * 2.0);
@@ -779,7 +754,7 @@ impl Ui {
     }
 
     pub fn corner(&self, rect: Rect) -> f32 {
-        self.corners.iter().rev().find(|c| c.0 == rect).map_or(self.px(7.0), |c| c.1)
+        self.corners.iter().rev().find(|c| c.0 == rect).map_or(self.px(ROUND), |c| c.1)
     }
 
     /// The field of a colour picker: saturation across and value down for `hue`, or every hue across with none.
@@ -789,15 +764,15 @@ impl Ui {
 
     /// The handle on a `spectrum`: white inside a dark edge, so it shows on any colour.
     pub fn knob(&mut self, centre: Vec2) {
-        for (r, width, border) in [(self.px(7.0), self.px(3.0), [0.0, 0.0, 0.0, 0.5]), (self.px(6.0), self.px(1.5), [1.0; 4])] {
+        for (r, width, border) in [(self.px(7.0), self.px(3.0), KNOB_EDGE), (self.px(6.0), self.px(1.5), KNOB)] {
             self.quads.push(Quad { rect: [centre.x - r, centre.y - r, r * 2.0, r * 2.0], color: [0.0; 4], border, params: [r, width, 0.0, self.alpha], extra: [0.0; 4] });
         }
     }
 
     /// A light running round the border of `rect`, the mark of an open chat whose agent is working.
-    pub fn beam(&mut self, rect: Rect, radius: f32, strength: f32, ultra: bool) {
-        let (glow, tail, lights) = if ultra { (ULTRA_GLOW, ULTRA_TAIL, 2) } else { (GLOW, BEAM_TAIL, 1) };
-        let head = [glow[0] as f32 / 255.0, glow[1] as f32 / 255.0, glow[2] as f32 / 255.0, strength];
+    pub fn beam(&mut self, rect: Rect, radius: f32, strength: f32, model: [f32; 4], ultra: bool) {
+        let (glow, tail, lights) = if ultra { (ULTRA_GLOW, ULTRA_TAIL, 2) } else { (model.map(|c| c + (1.0 - c) * 0.35), veil(model, 0.0), 1) };
+        let head = veil(glow, strength);
         for k in 0..lights {
             let phase = if self.reduced { -1.0 } else { (self.time / BEAM_SECONDS + k as f32 / lights as f32).fract() };
             self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: tail, border: head, params: [radius, self.px(1.5), 0.0, 1.0], extra: [1.0, phase, 0.0, 0.0] });
@@ -822,6 +797,7 @@ impl Ui {
 
     fn faded(&self, c: [u8; 4]) -> [u8; 4] {
         let a = if self.contrast { 255.0 } else { c[3] as f32 };
+        let c = if self.contrast && [DIM, FAINT].iter().any(|t| t[..3] == c[..3]) { TEXT } else { c };
         [c[0], c[1], c[2], (a * self.alpha) as u8]
     }
 
@@ -837,7 +813,7 @@ impl Ui {
     }
 
     fn solid(&self, c: [f32; 4]) -> [f32; 4] {
-        if self.contrast { [0.0, 0.0, 0.0, 1.0] } else { c }
+        if self.contrast { SCRIM } else { c }
     }
 
     pub fn px(&self, logical: f32) -> f32 {
@@ -853,7 +829,7 @@ impl Ui {
     }
 
     pub fn reach(&self, rect: Rect) -> Rect {
-        let h = rect.h.max(self.px(28.0));
+        let h = rect.h.max(self.px(ROW_LIST));
         Rect { y: rect.y - ((h - rect.h) * 0.5).round(), h, ..rect }
     }
 
@@ -968,7 +944,7 @@ impl Ui {
                 for (s, e) in find_spans(line.text(), &self.find) {
                     let now = self.find_now == Some(self.find_seen);
                     self.find_seen += 1;
-                    let tone = [1.0, 0.72, 0.3, if now { 0.45 } else { 0.08 }];
+                    let tone = if now { FOUND_NOW } else { FOUND };
                     for run in runs.iter().filter(|r| r.line_i == i) {
                         for (x, w) in run.highlight(Cursor::new(i, s), Cursor::new(i, e)) {
                             let full = Rect::new(pos.x + x, pos.y + run.line_top, w, run.line_height);
@@ -1015,7 +991,7 @@ impl Ui {
                 for (x, w) in run.highlight(a, b) {
                     let r = Rect::new(pos.x + x, pos.y + run.line_top, w, run.line_height).intersect(&clip);
                     if r.w > 0.0 && r.h > 0.0 && run.line_i >= a.line && run.line_i <= b.line {
-                        self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], color: SELECTED, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0], extra: [0.0; 4] });
+                        self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], color: MARKED, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0], extra: [0.0; 4] });
                     }
                 }
             }
@@ -1071,7 +1047,7 @@ impl Ui {
             return;
         }
         self.hint_warm = self.time;
-        let (size, pad) = (self.px(12.0), Vec2::new(self.px(9.0), self.px(5.0)));
+        let (size, pad) = (self.px(12.0), Vec2::new(self.px(S8), self.px(S4)));
         let table = text.contains('\t');
         // a tooltip beside its row wraps to the wider side's room, so it does not fall back to covering the rows above
         let beside = (self.size.x - anchor.x - anchor.w).max(anchor.x) - self.px(12.0) - pad.x * 2.0;
@@ -1085,9 +1061,9 @@ impl Ui {
         let (w, h) = (extent.x + pad.x * 2.0, extent.y + pad.y * 2.0);
         let rect = hint_rect(self.size, anchor, Vec2::new(w, h), self.hint_side, self.px(8.0), pad.y);
         self.occlude(rect);
-        self.shadow(rect, self.px(10.0), shown);
+        self.shadow(rect, self.px(ROUND_TIP), shown);
         let border = if self.contrast { [1.0; 4] } else { POPUP_EDGE };
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(POPUP), border, params: [self.px(10.0), self.px(1.0), 2.0, shown], extra: [0.0; 4] });
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: self.solid(POPUP), border, params: [self.px(ROUND_TIP), self.px(1.0), 2.0, shown], extra: [0.0; 4] });
         let alpha = std::mem::replace(&mut self.alpha, shown);
         let at = Vec2::new(rect.x + pad.x, rect.y + pad.y);
         if table {
@@ -1099,7 +1075,7 @@ impl Ui {
     }
 
     pub fn columns(&mut self, text: &str, at: Option<Vec2>, size: f32, clip: Option<Rect>) -> Vec2 {
-        let (gap, line, lead) = (self.px(14.0), (size * LINE).round(), self.px(5.0));
+        let (gap, line, lead) = (self.px(S16), (size * LINE).round(), self.px(S4));
         let rows: Vec<Vec<(&str, &str, f32)>> = text
             .lines()
             .map(|l| {
@@ -1157,8 +1133,8 @@ impl Ui {
     /// A dashed outline, the mark of a place that takes a dropped file.
     pub fn dashed(&mut self, rect: Rect) {
         let dashes = ((rect.w + rect.h) * 2.0 / self.px(12.0)).round().max(4.0);
-        let params = [self.px(8.0), self.px(1.5).max(1.0), 0.0, self.alpha];
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [DROP[0], DROP[1], DROP[2], 0.07], border: DROP, params, extra: [5.0, dashes, 0.0, 0.0] });
+        let params = [self.px(ROUND), self.px(1.5).max(1.0), 0.0, self.alpha];
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: veil(DROP, 0.07), border: DROP, params, extra: [5.0, dashes, 0.0, 0.0] });
     }
 
     /// Top of a list of `content` height inside `view`: wheel input eased, newest rows kept at the bottom.
@@ -1182,14 +1158,62 @@ impl Ui {
         self.origin.y
     }
 
+    pub fn bleed(&self, body: Rect) -> Rect {
+        Rect { x: body.x - self.px(S8), w: body.w + self.px(S16), ..body }
+    }
+
+    pub fn well(&mut self, body: Rect) -> Rect {
+        let (list, inset) = (self.bleed(body), self.px(S8));
+        self.fill(self.bleed(list), self.px(ROUND_CARD) - inset, BUBBLE);
+        Rect { y: list.y + inset, h: (list.h - inset * 2.0).max(0.0), ..list }
+    }
+
     pub fn scroll_cue(&mut self, pos: f32, content: f32, view: Rect) {
         let over = content - view.h;
         if over < 1.0 || view.h < 1.0 {
             return;
         }
+        self.soften(view, pos, over - pos);
         let h = (view.h * view.h / content).max(self.px(24.0)).min(view.h);
         let y = view.y + (view.h - h) * (pos / over).clamp(0.0, 1.0);
-        self.fill(Rect::new(view.x + view.w + self.px(2.0), y, self.px(3.0), h), self.px(1.5), [1.0, 1.0, 1.0, 0.1]);
+        self.fill(Rect::new(view.x + view.w + self.px(2.0), y, self.px(3.0), h), self.px(1.5), SCROLL_CUE);
+    }
+
+    pub fn soften(&mut self, view: Rect, above: f32, below: f32) {
+        let band = self.px(S16).min(view.h * 0.5);
+        let [above, below] = [above, below].map(|left| (left / band.max(1.0)).clamp(0.0, 1.0));
+        if self.contrast || above + below <= 0.0 {
+            return;
+        }
+        let step = band / FADE_STEPS as f32;
+        let mut slices = vec![(Rect { y: view.y + band, h: view.h - band * 2.0, ..view }, 1.0)];
+        for k in 0..FADE_STEPS {
+            let gone = 1.0 - (k as f32 + 0.5) / FADE_STEPS as f32;
+            let from = (k as f32 * step).round();
+            let h = ((k + 1) as f32 * step).round() - from;
+            slices.push((Rect { y: view.y + from, h, ..view }, 1.0 - above * gone));
+            slices.push((Rect { y: view.y + view.h - from - h, h, ..view }, 1.0 - below * gone));
+        }
+        for t in std::mem::take(&mut self.texts) {
+            let tall = match t.src {
+                Src::Label(key) => self.cache.get(&key).map_or(0.0, |c| c.size.y),
+                Src::Input(_) => 0.0,
+            };
+            let ink = Rect { y: t.pos.y, h: tall, ..t.clip }.intersect(&t.clip);
+            let near = ink.h > 0.0 && ink.overlaps(&view) && (ink.y < view.y + band || ink.y + ink.h > view.y + view.h - band);
+            if !near {
+                self.texts.push(t);
+                continue;
+            }
+            self.texts.extend(ink.minus(&view).into_iter().map(|clip| TextItem { clip, ..t }));
+            for (slice, k) in &slices {
+                let clip = ink.intersect(slice);
+                if clip.w > 0.0 && clip.h > 0.0 {
+                    let [r, g, b, a] = t.color;
+                    self.texts.push(TextItem { clip, color: [r, g, b, (a as f32 * k) as u8], ..t });
+                }
+            }
+        }
     }
 
     pub fn fit(&mut self, text: &str, size: f32, font: Font, room: f32) -> String {
@@ -1257,7 +1281,7 @@ impl Ui {
     }
 
     pub fn button(&mut self, rect: Rect) -> bool {
-        self.round_button(rect, self.px(7.0))
+        self.round_button(rect, self.px(ROUND))
     }
 
     pub fn round_button(&mut self, rect: Rect, radius: f32) -> bool {
@@ -1268,7 +1292,7 @@ impl Ui {
             let pressed = hovered && self.input.down;
             let inset = if pressed { self.px(1.0) } else { 0.0 };
             let r = Rect::new(rect.x + inset, rect.y + inset, rect.w - inset * 2.0, rect.h - inset * 2.0);
-            self.fill(r, radius - inset, [HOVER[0], HOVER[1], HOVER[2], HOVER[3] * t * if pressed { 2.0 } else { 1.0 }]);
+            self.fill(r, radius - inset, veil(HOVER, HOVER[3] * t * if pressed { 2.0 } else { 1.0 }));
         }
         self.clicked(rect)
     }
@@ -1278,7 +1302,7 @@ impl Ui {
     }
 
     fn menu_rows(&self, anchor: Rect) -> (usize, usize) {
-        let (row, gap, pad) = (self.px(30.0), self.px(8.0), self.px(6.0));
+        let (row, gap, pad) = (self.px(ROW_LIST), self.px(S8), self.px(S8));
         let rows = |room: f32| ((room - gap - pad * 3.0) / row).max(0.0) as usize;
         (rows(anchor.y - self.px(CAPTION)), rows(self.bottom() - anchor.y - anchor.h))
     }
@@ -1294,13 +1318,13 @@ impl Ui {
         let (count, small, high) = (if n > 9 { "9+".to_string() } else { n.to_string() }, self.px(9.5), self.px(13.0));
         let digits = self.measure(&count, small, Font::Label);
         let badge = Rect::new(at.x, at.y, self.count_badge_width(n), high);
-        self.fill(badge, high * 0.5, [0.8, 0.8, 0.8, 1.0]);
-        self.text_in(&count, Rect { x: (badge.x + (badge.w - digits) * 0.5).round(), ..badge }, small, [13, 11, 12, 255], Font::Label, None);
+        self.fill(badge, high * 0.5, BADGE);
+        self.text_in(&count, Rect { x: (badge.x + (badge.w - digits) * 0.5).round(), ..badge }, small, BADGE_TEXT, Font::Label, None);
     }
 
     pub fn menu(&mut self, m: &mut Menu, anchor: Rect, above: bool, width: f32, items: &[String]) -> Option<usize> {
-        let (row, pad, size) = (self.px(30.0), self.px(6.0), self.px(13.0));
-        let heights: Vec<f32> = items.iter().map(|i| if *i == RULE { self.px(11.0) } else { row }).collect();
+        let (row, pad, size) = (self.px(ROW_LIST), self.px(S8), self.px(13.0));
+        let heights: Vec<f32> = items.iter().map(|i| if *i == RULE { self.px(S16) } else { row }).collect();
         let tops: Vec<f32> = heights.iter().scan(0.0, |y, h| Some(std::mem::replace(y, *y + h))).collect();
         let content: f32 = heights.iter().sum();
         let rules = items.iter().filter(|i| **i == RULE).count();
@@ -1316,14 +1340,14 @@ impl Ui {
         }
         let pin_w = if m.pins.is_empty() { 0.0 } else { self.px(24.0) };
         need += pin_w;
-        let width = width.max((col.min(self.px(320.0)) + need + self.px(20.0) + pad * 2.0).min(self.px(560.0))).min(self.size.x - pad * 2.0);
+        let width = width.max((col.min(self.px(320.0)) + need + self.px(S16) + pad * 2.0).min(self.px(560.0))).min(self.size.x - pad * 2.0);
         let col = col.min(width * 0.6);
         let (gap, want) = (self.px(8.0), real.min(if m.rows > 0 { m.rows } else { MENU_ROWS }));
         let (up, down) = self.menu_rows(anchor);
         let (near, far) = if above { (up, down) } else { (down, up) };
         let above = if near < want.min(MENU_FLOOR) && far > near { !above } else { above };
         let shown = want.min(if above { up } else { down }.max(MENU_FLOOR));
-        let view = (shown as f32 * row + (rules * shown) as f32 / real as f32 * self.px(11.0)).min(content);
+        let view = (shown as f32 * row + (rules * shown) as f32 / real as f32 * self.px(S16)).min(content);
         let full = view + pad * 2.0;
         let live = !m.closing;
         m.t = (m.t + self.motion_dt() / if live { anim::BASE } else { -anim::FAST }).clamp(0.0, 1.0);
@@ -1337,7 +1361,7 @@ impl Ui {
         if h < 2.0 {
             return None;
         }
-        self.popup(panel, self.px(MENU_ROUND), m.t.min(1.0));
+        self.popup(panel, self.px(ROUND_CARD), m.t.min(1.0));
         self.occlude(Rect { y: panel.y - if above { 0.0 } else { gap }, h: panel.h + gap, ..panel });
         self.menus.push(panel);
         if live {
@@ -1380,7 +1404,7 @@ impl Ui {
             let lit = m.glide(tops[m.sel], over.is_some(), self.motion_dt());
             let pill = Rect { y: top + pad + lit - m.scroll, ..spot(m.sel, 0.0) }.intersect(&list);
             if pill.h > 0.0 {
-                self.fill(pill, self.px(MENU_ROUND) - pad, HOVER);
+                self.fill(pill, self.px(ROUND_CARD) - pad, HOVER);
             }
         }
         let alpha = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * m.t.min(1.0)) as u8];
@@ -1391,14 +1415,14 @@ impl Ui {
                 continue;
             }
             if *item == RULE {
-                let line = Rect::new(r.x + self.px(10.0), (r.y + r.h * 0.5).round(), r.w - self.px(20.0), self.px(1.0).max(1.0));
+                let line = Rect::new(r.x + self.px(S8), (r.y + r.h * 0.5).round(), r.w - self.px(S16), self.px(1.0).max(1.0));
                 if line.intersect(&list).h > 0.0 {
-                    self.fill(line, 0.0, [1.0, 1.0, 1.0, 0.1 * m.t.min(1.0)]);
+                    self.fill(line, 0.0, veil(HAIR, HAIR[3] * m.t.min(1.0)));
                 }
                 continue;
             }
             if let Some(name) = item.strip_prefix(HEAD) {
-                self.text_in(name, Rect { x: r.x + self.px(10.0), y: r.y + self.px(6.0), h: r.h - self.px(6.0), ..r }, self.px(11.0), alpha(DIM), Font::Tag, Some(visible));
+                self.text_in(name, Rect { x: r.x + self.px(S8), y: r.y + self.px(S8), h: r.h - self.px(S8), ..r }, self.px(11.0), alpha(DIM), Font::Tag, Some(visible));
                 if live {
                     self.describe(format!("heading:{name}"), accesskit::Role::Label, name, visible);
                 }
@@ -1433,9 +1457,9 @@ impl Ui {
                 self.describe(format!("menu:{i}:{name}"), accesskit::Role::MenuItem, said, visible);
             }
             if !key.is_empty() {
-                self.text_in(key, Rect { x: r.x + r.w - self.px(10.0) - kw + self.px(12.0), ..r }, size, alpha(if i == m.sel { DIM } else { FAINT }), Font::Text, Some(visible));
+                self.text_in(key, Rect { x: r.x + r.w - self.px(S8) - kw + self.px(12.0), ..r }, size, alpha(if i == m.sel { DIM } else { FAINT }), Font::Text, Some(visible));
             }
-            let mut label = Rect { x: r.x + self.px(10.0), ..r };
+            let mut label = Rect { x: r.x + self.px(S8), ..r };
             if let Some(lead) = lead {
                 if lead == orb::ORB {
                     self.row_orb(label, Some(visible));
@@ -1449,7 +1473,7 @@ impl Ui {
                 self.hint_beside(visible, item.split_once('\t').map_or("", |i| i.1));
             }
             let mark: f32 = icons.iter().map(|icon| self.measure(icon, size, Font::Icon) + self.px(8.0)).sum();
-            let fitted = self.fit(name, size, code(name), if about.is_empty() { r.w - self.px(20.0) - kw - pin_w } else { col } - mark);
+            let fitted = self.fit(name, size, code(name), if about.is_empty() { r.w - self.px(S16) - kw - pin_w } else { col } - mark);
             if live && fitted != name {
                 self.hint(visible, name);
             }
@@ -1461,7 +1485,7 @@ impl Ui {
                 let w = self.count_badge_width(n);
                 let faded = self.alpha;
                 self.alpha *= m.t.min(1.0);
-                self.count_badge(n, Vec2::new(r.x + r.w - self.px(10.0) - pin_w - w, (r.y + (r.h - self.px(13.0)) * 0.5).round()));
+                self.count_badge(n, Vec2::new(r.x + r.w - self.px(S8) - pin_w - w, (r.y + (r.h - self.px(13.0)) * 0.5).round()));
                 self.alpha = faded;
             }
             if let Some((on, at)) = pin.filter(|p| p.0 || i == m.sel) {
@@ -1479,7 +1503,7 @@ impl Ui {
             }
             if !about.is_empty() {
                 let x = end.max(label.x + col) + self.px(12.0);
-                let shown = self.fit(about, size, Font::Text, r.x + r.w - self.px(10.0) - kw - x);
+                let shown = self.fit(about, size, Font::Text, r.x + r.w - self.px(S8) - kw - x);
                 self.text_in(&shown, Rect { x, ..r }, size, alpha(if i == m.sel { DIM } else { FAINT }), Font::Text, Some(visible));
                 if live && shown != about {
                     self.hint(visible, about);
@@ -1800,6 +1824,23 @@ mod tests {
         assert!(size.x > x[3] && size.y > 40.0);
         ui.dashed(Rect::new(0.0, 0.0, 120.0, 60.0));
         assert!(ui.quads.last().is_some_and(|q| q.extra[0] == 5.0 && q.extra[1] >= 4.0 && q.params[0] > 0.0), "a dashed outline is one rounded quad the shader dashes");
+    }
+
+    #[test]
+    fn a_scrolled_list_fades_only_at_the_edge_that_hides_more() {
+        let mut ui = Ui::new();
+        let view = Rect::new(0.0, 0.0, 200.0, 100.0);
+        let mut faint = |above: f32, below: f32| {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.1);
+            for y in [0.0, 42.0, 84.0] {
+                ui.text("a row", Vec2::new(0.0, y), 12.0, TEXT, Font::Text, Some(view));
+            }
+            ui.soften(view, above, below);
+            [0.0, 42.0, 84.0].map(|y| ui.texts.iter().filter(|t| t.pos.y == y).any(|t| t.color[3] < TEXT[3]))
+        };
+        assert_eq!(faint(0.0, 0.0), [false, false, false], "a list that fits");
+        assert_eq!(faint(0.0, 50.0), [false, false, true], "more below");
+        assert_eq!(faint(50.0, 0.0), [true, false, false], "scrolled to its end");
     }
 
     #[test]

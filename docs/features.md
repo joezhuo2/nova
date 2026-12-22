@@ -39,11 +39,21 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 
 When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `TaskUpdate`), the chat shows it as a row of dots just above the stats row, in Orbit and Console alike, and it stays put while the messages scroll. A chat with no todos shows nothing.
 
-- Pending is a hollow gray dot, in progress is a frost blue dot that breathes while the chat works, done is a solid gray dot. A step that is in progress shows amber while the chat waits for a permission or an answer, and red when the turn ended in an error; Claude only reports pending, in progress and done, so these two come from the chat.
+- Pending is a hollow gray dot, in progress is a white dot that breathes while the chat works, done is a solid gray dot. A step that is in progress shows amber while the chat waits for a permission or an answer, and red when the turn ended in an error; Claude only reports pending, in progress and done, so these two come from the chat.
 - Hover a dot for the step number, its state and its full text. Click it to scroll the messages to where that step went in progress.
 - Dots slide, change colour and fade in and out as the list changes, and always share the same width. When an agent starts a fresh list after finishing one, the finished list squeezes together to leave room for the current one.
 - The small icon at the left end folds the row into itself and brings it back. Reduce motion in Settings jumps instead of animating and stops the breathing.
 - **Plan timeline** in Settings > New agents, off by default, makes new Claude chats write a plan: Nova turns on Claude Code's todo tool, which newer models do not get by themselves, and adds a line to the system prompt asking for a plan in `TodoWrite` for any task of more than two steps. An agent that keeps a todo list on its own shows the timeline either way.
+
+### Time estimates
+
+**Time estimates** in Settings > New agents, off by default, lets an agent say how much working time it still needs for everything you asked. The chat shows it on its stats row, right after the time of the last message, like `~25m left`; rest the cursor on it to see when it was last updated.
+
+- Nova gives the chat a `time_left` tool and adds a line to its prompt that asks for an estimate at the start of a longer task and when the picture changes. A quick answer gets none, and the tool never asks for permission unless one of your permission rules says so.
+- The number is the agent's own working time, with the subagents it runs itself. A chat that started other chats shows one total: its own estimate plus the latest one of each of those chats that still works.
+- An estimate goes away when the turn ends or the chat stops. A coordinator that waits for its chats shows what those still need.
+- It works in chats started or resumed while the switch is on, with every provider, but not in folders on another machine.
+- On a narrow card the estimate is the first thing left out, so it never moves anything else off the row.
 
 ### Console layout
 
@@ -78,7 +88,7 @@ rows stay, and so does the thinking orb.
 - **Session list**: a card down the left edge, from the top of the window to
   the bottom; the bar sits beside it, or under it when the window is too
   narrow for both. Chats are grouped by project folder, with the folder names
-  in the same blue as tool names and the chats indented under them,
+  in semibold and the chats indented under them,
   and a click on a folder's row folds it. Drag a folder's row up or down to
   reorder the folders (the order is saved), or right-click it for **New chat
   here**, **Open the folder**, **Copy its path**, **Fold it**, **Move up** and
@@ -115,7 +125,7 @@ rows stay, and so does the thinking orb.
   into the message box, the microphone moving to its right end. More lines and
   attachments make it taller, upward. A click anywhere else, or `Esc`, closes
   it again and brings the bar back. Each pane keeps its own stats row along
-  its bottom edge. Click a pane to use it; with several open, it has a frost
+  its bottom edge. Click a pane to use it; with several open, it has a
   blue outline.
 - **New chat**: the prompt takes the whole main area, in the middle under
   "What are we building?". Open panes are hidden while it is up and come back
@@ -128,7 +138,7 @@ rows stay, and so does the thinking orb.
   above the bar when it does not. Settings, Library, Setup, Manage and the
   other cards open over a dimmed window.
 - **Reading width**: messages keep to a column 760 px wide in the middle of a
-  wide pane. Files, diffs, the terminal and the preview use the whole pane.
+  wide pane, and the message box lines up with it. Files, diffs, the terminal and the preview use the whole pane.
 
 ## Launch agents
 
@@ -172,8 +182,8 @@ rows stay, and so does the thinking orb.
   leaves every other provider to its own limit.
 - The mode button on the bar starts new agents in fast, persistent, eco,
   feather or ultracode mode. It shows the icon of the mode that is on, or of the last one you
-  used, or a bolt before you use any. With a chat Nova has run since it opened in
-  focus, it shows that chat's mode instead. One mode is on at a time, and a chat
+  used, or a bolt before you use any. With a chat Nova has run in
+  focus, it shows that chat's mode instead, also after a restart. One mode is on at a time, and a chat
   keeps the mode it started with. [When to use each mode](modes.md) has advice and results.
   - **Fast mode** is the provider's own: quicker answers at a higher price, on
     Claude and Codex models that have it.
@@ -219,6 +229,36 @@ rows stay, and so does the thinking orb.
   listing leaves the list. Hold `Shift` on a move button to send a model to the top or the bottom.
   A provider whose CLI is missing has a Download button, and Settings >
   Accounts has a sign-in row for each provider CLI that is installed.
+- **Local models** run on your own computer through Claude Code, with no Claude
+  account and no cost. With Ollama running at its usual address, each model
+  it has is in the model list as `name (Ollama)`; there is nothing to set up.
+  Settings > Providers > **Local models** shows whether each server runs and
+  how many models it has, and takes others: click **Add a server by its
+  address…** and type an http or https address, with a name before it if you
+  like. The server must speak the Anthropic Messages API. The ports most use:
+
+  | Server | Address | Note |
+  |---|---|---|
+  | Ollama | `http://localhost:11434` | Built in |
+  | LM Studio | `http://localhost:1234` | 0.4.1 or newer |
+  | llama.cpp server | `http://localhost:9931` | Or the port you started it on |
+  | vLLM | `http://localhost:8000` | Start it with `--enable-auto-tool-choice`, `--tool-call-parser` and a `--served-model-name` without a slash |
+  | LiteLLM proxy | `http://localhost:4000` | |
+
+  Click an added server to set the key it asks for (kept in Windows Credential
+  Manager, the macOS Keychain or the Linux keyring) and × to remove it with
+  its models and key. The list is read again when you open Settings or the
+  model picker; a server that is off leaves the picker until it runs.
+  - Claude Code needs a large context: give the model 64K tokens or more. In
+    Ollama that is the context length in its settings, or
+    `OLLAMA_CONTEXT_LENGTH=64000`. Nova uses the size the server reports, else
+    64K, and refuses a model that reports less than 16K.
+  - The whole chat uses the picked model, subagents included. Changing the
+    model restarts the chat's session once it is idle, and a chat stays on its server.
+  - A chat that would start in Auto starts in Manual, because Auto would make
+    the local model judge its own actions. You can still switch in the chat.
+  - Remote control and usage limits do not apply, and Usage history counts
+    these chats under Local models. Chats in SSH and WSL folders cannot use them.
 - Settings > New agents > Chats can call other chats (off by default) lets the
   agent in a new chat call a chat on any other account, provider or model:
   a Claude chat on your subscription can ask an API-key account, Codex or
@@ -268,9 +308,15 @@ rows stay, and so does the thinking orb.
 
 > [!NOTE]
 > Effort, `/context`, rewind and Remote control work with Claude only, usage
-> rings with Claude, Codex and Kiro, and another provider's chats are not
-> listed again after Nova restarts. Grok chats have no plan mode, because its
+> rings with Claude, Codex and Kiro. Grok chats have no plan mode, because its
 > CLI offers no modes to other apps.
+
+- **After a restart** another provider's chats are listed again with their
+  title, folder, model, time and whole history (the newest 300), also when Nova
+  was killed in the middle of a turn. Send a message to carry on: the provider
+  opens the chat again if it can, otherwise a new chat starts from a short
+  handoff. Rename and Delete work on them too; a deleted chat goes to the
+  Recycle Bin.
 
 ## Inspect and talk
 
@@ -309,11 +355,12 @@ rows stay, and so does the thinking orb.
   running your hooks, waiting for the model, thinking (with its token count),
   writing, or running a tool. Other providers' chats and sessions Nova only
   watches say "Working".
-- A prompt you sent is dimmed until the model has it, then takes its usual
-  colour. One sent while the agent is busy stays dim until the agent picks it
+- What you sent sits on a faint grey tint. It is dimmed until the model has it,
+  then takes its usual colour. One sent while the agent is busy stays dim until the agent picks it
   up, which is after its current tool call.
 - Scroll up to read back to a chat's first message; older messages load as you
-  get near them.
+  get near them. What you are reading stays in place while the agent writes; at the
+  end of the chat, the newest message stays in view.
 - A reply appears as Claude writes it. Rest the cursor on a message to see how
   long ago it was sent, and to copy it. A tool call shows how long
   ago it ran.
@@ -350,7 +397,9 @@ rows stay, and so does the thinking orb.
   changes** in the same menu puts back only the files that turn changed and
   leaves the chat as it is: it lists the files, a second click confirms, a
   file the turn created goes to the Recycle Bin, and **Redo this turn's file
-  changes** brings them back while Nova stays open.
+  changes** brings them back while Nova stays open. All of it works in a chat
+  on an SSH or WSL machine too, where a created file goes to that machine's
+  trash.
 - **Handoff**: the row in a chat's ⋯ menu, or `Alt+G`, opens a list of every
   signed-in provider and model with the chat's own model picked, so `Enter`
   keeps it. Nova then asks the chat for a summary and starts a fresh chat from
@@ -369,8 +418,11 @@ rows stay, and so does the thinking orb.
   once, without a restart (`~` is your home folder, relative paths count from
   the chat's folder, and no path opens a folder picker). Add a folder, or remove one, from the
   chat's ⋯ menu. A chat keeps its folders when it is resumed, forked or
-  rewound, and after Nova restarts. Not for remote chats.
-- **Diff tab**: every edit as a unified or side-by-side diff with coloured
+  rewound, and after Nova restarts. A chat on an SSH or WSL machine takes
+  folders of that machine only: type the path, and Nova checks there that the
+  folder exists.
+- **Diff tab**: every edit as a unified or side-by-side diff, added lines in green
+  and removed ones in rose, with coloured
   syntax, for the session, the working tree, a branch or a commit. A pending edit opens there with
   Accept and Reject on each hunk, and Allow sends only the accepted ones.
   Click a line to comment on it, then send the comments to the agent.
@@ -394,20 +446,31 @@ rows stay, and so does the thinking orb.
   itself the first time, taking the newest `localhost` address the Terminal
   tab, a background task or a tool call printed, and you can type any
   address. Back, reload and open-in-browser sit beside the address. The agent
-  gets three tools for it: `preview_navigate` opens or reloads a page and
-  waits for it to load, `preview_screenshot` returns a picture of the page,
-  and `preview_console` returns the page's console messages, failed requests
-  and uncaught exceptions since the last read, so it can check its own work.
+  gets six tools for it, so it can check its own work: `preview_navigate`
+  opens or reloads a page and waits for it to load, `preview_screenshot`
+  returns a picture of the page, and `preview_console` returns the page's
+  console messages, failed requests and uncaught exceptions since the last
+  read. `preview_read` returns the page's text and its links, buttons and
+  fields, each with a short ref; `preview_click` clicks one of them like a
+  mouse would, and `preview_fill` sets a text field, select, checkbox, radio
+  button or editable text and can submit the form. Password values are never
+  returned, and frames from other sites are out of reach. The tools reach only
+  the chat's own Preview tab, never Nova itself. They ask like any other tool,
+  and deny rules hold for them: `mcp__nova__preview_click`, or a `Read` rule
+  for a file on this PC opened in the preview.
   The page hides while a menu, tooltip or another card is over it.
 - **File cards**: a Word document, spreadsheet, slide deck, PDF or web page
   the agent makes shows as a card under the message that made it and at the
-  top of the Files tab, with its type and size. **Preview** opens it in the
+  top of the Files tab, with its type and size. A click on the card, or
+  **Preview**, opens it in the
   Preview tab: PDFs and web pages as they are, and Office files as a plain
   page of their text, tables and slides (no scripts run, the first 2,000 rows
   of a sheet). **Open** starts the app Windows uses for that file and **Show
   in folder** selects it in Explorer. A web page in the Files list has a
   Source / Rendered choice. A page or Claude Doc a chat publishes to claude.ai
-  gets a card too, and **Open** shows it in your browser, where you are signed in.
+  gets a card too; it opens in your browser, where you are signed in. The
+  card's tooltip says where a click opens it: an Office file over 200 MB, and
+  every file on macOS and Linux, opens in its own app.
 - A chat's ⋯ menu has git (branch, pull request and CI status; commit, new
   branch, open a PR; send failing CI to the agent), the terminal, Claude
   settings and transcript export to Markdown in Downloads.
@@ -493,7 +556,7 @@ rows stay, and so does the thinking orb.
   its stats.
 - Agent messages are drawn from their Markdown: headings, bold, italic, lists,
   tables and inline code. A code block gets its own card with a copy button
-  and coloured syntax. Click a link to open it in the browser. Drag across a
+  and coloured syntax. Links are underlined: click one to open it in the browser. Drag across a
   table's cells to select them, and `Ctrl+C` copies them as tab-separated
   rows.
 - Replies also show Markdown images inline (click one to enlarge it), Mermaid
@@ -593,7 +656,8 @@ rows stay, and so does the thinking orb.
   another.
 - **Artifacts**, a tab of the **Library** card, lists the documents your agents
   made and the pages they published to claude.ai, by chat, newest first. Click
-  a chat's title to open it.
+  a document to open it in its chat's Preview tab, or a chat's title to open
+  the chat. Published pages open in your browser.
 - Any row of the bar's `☰` menu can sit on the bar itself: rest on the row and
   click its pin, or press `P`. Pinned rows show as buttons right of the mode
   button, in the order you pinned them, as many as fit; the menu keeps them all.
@@ -690,12 +754,11 @@ rows stay, and so does the thinking orb.
   message once it is up, so the window never waits on WSL.
 
 > [!NOTE]
-> On a remote, `--add-dir` folders and the worktree option are left out, Claude
+> On a remote, extra folders of another machine and the worktree option are left out, Claude
 > in Chrome is off (it drives this PC's browser), and only `CLAUDE_CODE_*`
 > environment variables go along. Images reach a WSL agent through `/mnt/c`,
 > but not an SSH one. `#` lines and Show in Explorer work for WSL folders only,
-> through `\\wsl.localhost`. Rewind needs the transcript on this PC, so it does
-> not work for remote sessions, and other providers' CLIs run on this PC only.
+> through `\\wsl.localhost`. Other providers' CLIs run on this PC only.
 
 ## Alerts
 
@@ -712,7 +775,7 @@ rows stay, and so does the thinking orb.
   says the agent stopped with Nova, so send a message to carry on.
 - A chat's notifications are removed once you open it, and a permission
   notification is removed when the request is answered in Nova.
-- Turn off **Notifications** in Settings > General, or in the tray menu, to
+- Turn off **Notifications** in Settings > Notifications, or in the tray menu, to
   stop them all, or pick below it which kinds show: permission requests,
   questions, plans ready for review, finished chats, chats stopped by an error,
   usage alerts at 60%, 75% and 90%, a usage limit reached or reset, Nova
@@ -749,13 +812,6 @@ rows stay, and so does the thinking orb.
   - The fade time of finished strands, the most strands in the scene, the
     current step line, and a strand colour for each model.
 - **General**:
-  - **Notifications** is the switch for every toast and taskbar flash, with one
-    switch for each kind under it (see [Alerts](#alerts)). All are on by
-    default. **Alert sound** plays the Windows sound with each toast.
-  - **Notifications from subagents** covers a subagent that needs permission.
-    **Notifications from agents you did not start** covers `claude -p` and SDK
-    runs started by scripts, tests or other agents, and chats that another chat
-    started. Both are on by default; a chat you start yourself always notifies.
   - **Auto update** and **Launch at login**, which starts Nova in the tray when
     you sign in to Windows.
   - **Vim keys in the message box**: `Esc` leaves insert mode, and normal
@@ -770,6 +826,14 @@ rows stay, and so does the thinking orb.
   - **Keep the PC awake while agents work** stops the computer from going to
     sleep for as long as an agent is working; the screen can still turn off.
     macOS runs `caffeinate` for it and Linux `systemd-inhibit`.
+- **Notifications**, the last section:
+  - **Notifications** is the switch for every toast and taskbar flash, with one
+    switch for each kind under it (see [Alerts](#alerts)). All are on by
+    default. **Alert sound** plays the Windows sound with each toast.
+  - **Notifications from subagents** covers a subagent that needs permission.
+    **Notifications from agents you did not start** covers `claude -p` and SDK
+    runs started by scripts, tests or other agents, and chats that another chat
+    started. Both are on by default; a chat you start yourself always notifies.
   - **Hold notifications while an app is full screen** (Windows) and **Quiet
     hours**, typed like `22-7` or `22:30-07:00`, hold notifications back.
     When the quiet time ends they arrive as one notification that lists them;
@@ -936,7 +1000,7 @@ rows stay, and so does the thinking orb.
 ## Usage and tray
 
 - The bottom bar shows usage as two rings, the 5-hour window inside and the
-  week outside. Each turns yellow past 60%, pale orange past 75% and red past
+  week outside. Each turns yellow past 60%, amber past 75% and red past
   90%. Rest the pointer on a provider's rings for its limits with their time to
   reset, Fable usage and credits; a click keeps that panel open, and a click on
   another provider's rings switches it to theirs.

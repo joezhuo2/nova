@@ -1,5 +1,6 @@
+use crate::remote;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -16,8 +17,9 @@ pub enum Fate {
 }
 
 impl Fate {
-    pub fn said(self) -> &'static str {
+    pub fn said(self, far: bool) -> &'static str {
         match self {
+            Fate::Recycle if far => "this turn made it: moves to the trash there",
             Fate::Back => "goes back to how it was before this turn",
             Fate::Recycle => "this turn made it: moves to the Recycle Bin",
             Fate::Changed => "changed since this turn: left as it is",
@@ -41,10 +43,31 @@ pub struct Plan {
     pub turns: Vec<String>,
 }
 
+impl Plan {
+    pub fn far(&self) -> bool {
+        self.items.iter().any(|i| far(&i.path))
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Saved(Vec<(PathBuf, Option<Vec<u8>>, Option<Vec<u8>>)>);
 
+fn far(path: &Path) -> bool {
+    remote::split(path).is_some()
+}
+
+fn fetch(paths: &[PathBuf]) -> io::Result<HashMap<PathBuf, (Vec<u8>, u64)>> {
+    if paths.first().is_some_and(|p| far(p)) {
+        return remote::files(paths);
+    }
+    let stamp = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    Ok(paths.iter().filter_map(|p| Some((p.clone(), (fs::read(p).ok()?, stamp(p))))).collect())
+}
+
 pub fn plan(roots: &[PathBuf], session: &str, turn: &str, folder: &Path) -> Option<Plan> {
+    if let Some((r, _)) = remote::split(folder) {
+        return plan_in(&remote::turn(folder, session, turn).ok()?, &r.path(&format!("~/.claude/file-history/{session}")), turn, folder).filter(|p| !p.items.is_empty());
+    }
     let (root, transcript) = roots.iter().find_map(|r| Some((r, super::export::find_in(r, session)?)))?;
     plan_in(&fs::read_to_string(transcript).ok()?, &root.join("file-history").join(session), turn, folder).filter(|p| !p.items.is_empty())
 }
@@ -63,7 +86,11 @@ pub fn plan_in(text: &str, history: &Path, turn: &str, folder: &Path) -> Option<
     let start = lines.iter().position(|v| snapshot(v) && v["messageId"] == turn)?;
     let end = lines.iter().skip(start).position(|v| snapshot(v) && v["messageId"] != turn && v["isSnapshotUpdate"] != true).map_or(lines.len(), |i| start + i);
     // a tool call may spell a Windows path with forward slashes, but Claude Code names the backup after the path with backslashes
+    let away = far(folder);
     let full = |k: &str| {
+        if away {
+            return remote::locate(folder, k).filter(|_| !k.contains('\\')).unwrap_or_else(|| k.into());
+        }
         let k = if cfg!(windows) { k.replace('/', "\\") } else { k.to_string() };
         if Path::new(&k).is_absolute() { PathBuf::from(k) } else { folder.join(k) }
     };
@@ -88,15 +115,24 @@ pub fn plan_in(text: &str, history: &Path, turn: &str, folder: &Path) -> Option<
     turns.extend(during.iter().filter(|v| v["type"] == "user" && super::parse::typed(&v["message"]["content"]).is_some()).filter_map(|v| v["uuid"].as_str().map(String::from)));
     let time = |v: &Value| v["timestamp"].as_str().or(v["snapshot"]["timestamp"].as_str()).and_then(super::parse::instant);
     let (ended, next) = (during.iter().filter_map(time).max().unwrap_or(0) + 2, lines.get(end).and_then(time).unwrap_or(u64::MAX));
-    let read = |name: &str| fs::read(history.join(name)).ok();
+    let first = |path: &Path| history.join(format!("{}@v1", backup(path)));
+    let copies = [&before, &after].into_iter().flat_map(|m| paths.iter().filter_map(|p| Some(history.join(m.get(p)?.as_ref()?))));
+    let mut wanted: Vec<PathBuf> = copies.chain(paths.iter().flat_map(|p| [p.clone(), first(p)])).filter(|p| far(p) == away).collect();
+    wanted.sort();
+    wanted.dedup();
+    let files = fetch(&wanted).ok()?;
+    let read = |at: &Path| files.get(at).map(|f| f.0.clone());
     let items = paths
         .into_iter()
         .filter_map(|path| {
-            let now = fs::read(&path).ok();
+            if far(&path) != away {
+                return Some(Item { path, fate: Fate::Lost, ..Item::default() });
+            }
+            let now = read(&path);
             let then = match before.get(&path) {
-                Some(Some(name)) => read(name).map(Some),
+                Some(Some(name)) => read(&history.join(name)).map(Some),
                 Some(None) => Some(None),
-                None => match read(&format!("{}@v1", backup(&path))) {
+                None => match read(&first(&path)) {
                     Some(b) => Some(Some(b)),
                     // a missing copy alone proves nothing: Claude Code leaves some edited files without one
                     None => made.get(&path).copied().unwrap_or(false).then_some(None),
@@ -106,9 +142,9 @@ pub fn plan_in(text: &str, history: &Path, turn: &str, folder: &Path) -> Option<
             if then == now {
                 return None;
             }
-            let stamp = fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            let stamp = files.get(&path).map_or(0, |f| f.1);
             let later = match after.get(&path) {
-                Some(Some(name)) => read(name).map(Some),
+                Some(Some(name)) => read(&history.join(name)).map(Some),
                 Some(None) => Some(None),
                 None => None,
             };
@@ -129,12 +165,15 @@ pub fn plan_in(text: &str, history: &Path, turn: &str, folder: &Path) -> Option<
 
 pub fn apply(plan: &Plan) -> (Saved, Vec<PathBuf>, String) {
     let (mut saved, mut done, mut tally) = (Vec::new(), Vec::new(), [0; 6]);
+    let ours: Vec<PathBuf> = plan.items.iter().filter(|i| matches!(i.fate, Fate::Back | Fate::Recycle)).map(|i| i.path.clone()).collect();
+    let files = fetch(&ours);
     for i in &plan.items {
-        let fate = match i.fate {
-            Fate::Back | Fate::Recycle if fs::read(&i.path).ok() != i.now => Fate::Changed,
-            f => f,
+        let fate = match (i.fate, &files) {
+            (Fate::Back | Fate::Recycle, Ok(f)) if f.get(&i.path).map(|f| &f.0) != i.now.as_ref() => Fate::Changed,
+            (f, _) => f,
         };
         let did = match fate {
+            Fate::Back | Fate::Recycle if files.is_err() => Err(io::Error::other("not reached")),
             Fate::Back => write(&i.path, i.before.as_deref().unwrap_or_default()),
             Fate::Recycle => remove(&i.path),
             _ => {
@@ -151,20 +190,21 @@ pub fn apply(plan: &Plan) -> (Saved, Vec<PathBuf>, String) {
             Err(_) => tally[5] += 1,
         }
     }
-    (Saved(saved), done, summary(&tally))
+    (Saved(saved), done, summary(&tally, plan.far()))
 }
 
 pub fn pretend(plan: &Plan) -> (Vec<PathBuf>, String) {
     let mut tally = [0; 6];
     plan.items.iter().for_each(|i| tally[i.fate as usize] += 1);
-    (plan.items.iter().filter(|i| matches!(i.fate, Fate::Back | Fate::Recycle)).map(|i| i.path.clone()).collect(), summary(&tally))
+    (plan.items.iter().filter(|i| matches!(i.fate, Fate::Back | Fate::Recycle)).map(|i| i.path.clone()).collect(), summary(&tally, plan.far()))
 }
 
 pub fn put_back(saved: &Saved) -> (Vec<PathBuf>, String) {
     let (mut done, mut kept) = (Vec::new(), 0);
+    let files = fetch(&saved.0.iter().map(|s| s.0.clone()).collect::<Vec<_>>());
     for (path, had, left) in &saved.0 {
         let did = match had {
-            _ if fs::read(path).ok() != *left => Err(io::Error::other("changed since the undo")),
+            _ if files.as_ref().map_or(true, |f| f.get(path).map(|f| &f.0) != left.as_ref()) => Err(io::Error::other("changed since the undo")),
             Some(b) => write(path, b),
             None => remove(path),
         };
@@ -186,13 +226,13 @@ fn files(n: usize) -> String {
     format!("{n} file{}", if n == 1 { "" } else { "s" })
 }
 
-fn summary(t: &[usize; 6]) -> String {
+fn summary(t: &[usize; 6], far: bool) -> String {
     let mut did = Vec::new();
     if t[0] > 0 {
         did.push(format!("put back {}", files(t[0])));
     }
     if t[1] > 0 {
-        did.push(format!("moved {} to the Recycle Bin", files(t[1])));
+        did.push(format!("moved {} to the {}", files(t[1]), if far { "trash there" } else { "Recycle Bin" }));
     }
     let left: Vec<String> = [(2, "changed since this turn"), (3, "binary"), (4, "with no copy from before"), (5, "that could not be written")].iter().filter(|(k, _)| t[*k] > 0).map(|(k, why)| format!("{} {why}", t[*k])).collect();
     let mut said = if did.is_empty() { "Undid no files".to_string() } else { did.join(" and ") };
@@ -209,6 +249,9 @@ fn binary(b: &[u8]) -> bool {
 }
 
 fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if far(path) {
+        return remote::put(path, bytes);
+    }
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -230,6 +273,7 @@ fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 fn remove(path: &Path) -> io::Result<()> {
     match cfg!(test) {
+        _ if far(path) => remote::trash(path),
         true => fs::remove_file(path),
         false if crate::platform::recycle(path) => Ok(()),
         false => Err(io::Error::other("could not move it to the Recycle Bin")),
@@ -243,7 +287,7 @@ fn backup(path: &Path) -> String {
         0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
         0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
     ];
-    let data = path.to_string_lossy().into_owned().into_bytes();
+    let data = remote::split(path).map_or_else(|| path.to_string_lossy().into_owned(), |s| s.1).into_bytes();
     let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
     let mut msg = data.clone();
     msg.push(0x80);
@@ -332,6 +376,7 @@ mod tests {
     #[test]
     fn backups_are_named_by_the_sha256_of_the_full_path() {
         assert_eq!(backup(Path::new("abc")), "ba7816bf8f01cfea");
+        assert_eq!(backup(Path::new("wsl://Ubuntu/tmp/a b.txt")), "459bf27a3c2d4508", "a remote file by its path on that machine");
         assert_eq!(backup(Path::new(r"C:\Users\Joe\Documents\MultiAI\apps\web\src\lib\fixtures.ts")), "b83f8175270e1272");
     }
 

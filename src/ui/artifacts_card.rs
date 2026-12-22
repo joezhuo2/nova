@@ -1,6 +1,6 @@
 use super::*;
 use crate::artifacts::Card;
-use crate::ui::{BUBBLE, artifacts};
+use crate::ui::artifacts;
 
 const NONE: &str = "Nothing here yet. Word, Excel, PowerPoint, PDF and HTML files your agents make, and pages they publish to claude.ai, show up here";
 
@@ -20,9 +20,7 @@ impl Shell {
 
     pub(super) fn artifacts_card(&mut self, ui: &mut Ui, store: &Store, p: &mut Panel, area: Rect) {
         let (size, small) = (ui.px(13.0), ui.px(12.0));
-        ui.fill(area, ui.px(8.0), BUBBLE);
-        let pad = ui.px(8.0);
-        let view = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
+        let view = ui.well(area);
         if ui.time - self.made.0 > 2.0 {
             let mut all: Vec<Made> = store
                 .agents
@@ -39,6 +37,7 @@ impl Shell {
             all.sort_by_key(|m| std::cmp::Reverse(m.cards[0].at));
             self.made = (ui.time, all);
         }
+        self.made.1.retain(|m| store.get(&m.id).is_some());
         if self.made.1.is_empty() {
             let inset = ui.px(8.0);
             let h = ui.wrapped_height(NONE, size, view.w - inset * 2.0) + inset * 2.0;
@@ -47,7 +46,7 @@ impl Shell {
             p.scroll.content = h;
             return;
         }
-        let (head, card, gap) = (ui.px(30.0), artifacts::height(ui), ui.px(6.0));
+        let (head, card, gap) = (ui.px(ROW), artifacts::height(ui), ui.px(S8));
         let tall: f32 = self.made.1.iter().map(|m| head + m.cards.len() as f32 * (card + gap)).sum();
         let mut y = ui.scroll_top(&mut p.scroll, view, tall);
         for m in &self.made.1 {
@@ -56,9 +55,9 @@ impl Shell {
             let shown = r.intersect(&view);
             if shown.h >= 1.0 {
                 if ui.hovered(shown) {
-                    ui.fill(shown, ui.px(7.0), HOVER);
+                    ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                let label = Rect { x: r.x + pad, w: r.w - pad * 2.0, ..r };
+                let label = Rect { x: r.x + ui.px(S8), w: r.w - ui.px(S16), ..r };
                 let title = ui.fit(&m.title, small, Font::Text, label.w);
                 ui.text_in(&title, label, small, DIM, Font::Text, Some(view));
                 ui.hint(shown, &format!("{}\nOpens the chat that made these", m.title));

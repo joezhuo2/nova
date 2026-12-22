@@ -29,7 +29,7 @@ pub fn parse(text: &str) -> Vec<Outcome> {
 }
 
 pub fn of(model: &str, kind: &str, result: &str, at: u64) -> Outcome {
-    let provider = crate::agents::acp::provider(model).map_or("claude", |p| p.0.id);
+    let provider = if crate::local::is(model) { crate::local::ID } else { crate::agents::acp::provider(model).map_or("claude", |p| p.0.id) };
     Outcome { at, provider: provider.into(), model: model.into(), kind: kind.into(), result: result.into() }
 }
 

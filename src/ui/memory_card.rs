@@ -1,7 +1,7 @@
 use super::*;
 use crate::instructions::{self, Level, Made};
 use crate::memory::{self, Entry, Kind};
-use crate::ui::{AMBER, BUBBLE, FAINT};
+use crate::ui::{AMBER, FAINT};
 
 pub(super) const NOTES: &str = "\u{E70B}";
 const DELETE: &str = "\u{E74D}";
@@ -220,7 +220,7 @@ impl Shell {
             }
         }
         let (size, small) = (ui.px(13.0), ui.px(12.0));
-        let narrow = area.w < ui.px(540.0);
+        let narrow = area.w < ui.px(500.0);
         let list_w = match (narrow, p.file.is_some()) {
             (true, true) => 0.0,
             (true, false) => area.w,
@@ -229,10 +229,8 @@ impl Shell {
         let mut did = None;
         if list_w > 0.0 {
             let list = Rect { w: list_w, ..area };
-            ui.fill(list, ui.px(8.0), BUBBLE);
-            let pad = ui.px(6.0);
-            let view = Rect::new(list.x + pad, list.y + pad, list.w - pad * 2.0, (list.h - pad * 2.0).max(0.0));
-            let heights: Vec<f32> = lines.iter().map(|l| ui.px(match l { Line::Head(_) => 34.0, Line::About(_) => 24.0, _ => 28.0 })).collect();
+            let view = ui.well(list);
+            let heights: Vec<f32> = lines.iter().map(|l| ui.px(match l { Line::Head(_) => ROW, Line::About(_) => S24, _ => ROW_LIST })).collect();
             let keyed = focused && p.adding.is_none() && !p.file.as_ref().is_some_and(|f| f.focus && !f.locked);
             let usable: Vec<usize> = (0..lines.len()).filter(|&i| matches!(lines[i], Line::New(_) | Line::Fix(..)) || entry(lines[i]).is_some()).collect();
             let step_by = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
@@ -275,20 +273,20 @@ impl Shell {
                         ui.loading("Looking for memory files…", label, small, DIM, Some(view));
                         ui.describe("memory-loading", Role::Label, "Looking for memory files…", shown);
                     }
-                    Line::Head(g) => said(ui, format!("memory-head:{g}"), gs[g].title, Rect { y: r.y + ui.px(5.0), ..label }, TEXT, Font::Title, Role::Heading),
+                    Line::Head(g) => said(ui, format!("memory-head:{g}"), gs[g].title, Rect { y: r.y + ui.px(S4), ..label }, TEXT, Font::Title, Role::Heading),
                     Line::About(g) => said(ui, format!("memory-about:{g}"), gs[g].about, Rect { y: r.y - ui.px(2.0), ..label }, FAINT, Font::Text, Role::Label),
                     Line::File(g, f) => {
                         let e = &gs[g].files[f];
                         if p.file.as_ref().is_some_and(|v| v.path == e.path) {
-                            ui.fill(shown, ui.px(7.0), FROST);
+                            ui.fill(shown, ui.px(ROUND), SELECTED);
                         } else if ui.hovered(shown) || lit {
-                            ui.fill(shown, ui.px(7.0), HOVER);
+                            ui.fill(shown, ui.px(ROUND), HOVER);
                         }
                         let asked = format!("memory:{}", e.path.display());
                         let confirm = self.removing.as_ref().is_some_and(|(n, t)| *n == asked && ui.time - t < CONFIRM_SECS);
                         let nova = matches!(e.kind, Kind::Nova(_));
                         if e.exists && (e.kind == Kind::Note || nova) {
-                            let k = Rect::new(right - ui.px(26.0), r.y + ui.px(3.0), ui.px(26.0), h - ui.px(6.0));
+                            let k = Rect::new(right - ui.px(26.0), r.y + ui.px(2.0), ui.px(26.0), h - ui.px(S4));
                             right = k.x - ui.px(4.0);
                             ui.button(k);
                             let w = ui.measure(DELETE, small, Font::Icon);
@@ -310,7 +308,7 @@ impl Shell {
                         let live = !chips.is_empty();
                         for (k, (word, act, tip)) in chips.into_iter().enumerate() {
                             let c = word_chip(ui, word, right, r, view);
-                            right = c.x - ui.px(6.0);
+                            right = c.x - ui.px(S8);
                             ui.hint_row(c, shown, tip);
                             ui.describe(format!("memory-{}:{g}:{f}", word.to_lowercase()), Role::Button, format!("{word} {} in {}", e.name, gs[g].title), c);
                             if ui.clicked(c) || (picked && k == 0) {
@@ -358,12 +356,12 @@ impl Shell {
                     Line::Fix(g, f) => {
                         let e = &gs[g].files[f];
                         if ui.hovered(shown) || lit {
-                            ui.fill(shown, ui.px(7.0), HOVER);
+                            ui.fill(shown, ui.px(ROUND), HOVER);
                         }
                         let chips = [("Take", Do::Take(e.path.clone()), "Puts its text into NOVA.md, as a part only its CLIs get where it differs"), ("Overwrite", Do::Write(e.path.clone()), "Writes it again from NOVA.md; the edits made outside Nova are lost")];
                         for (k, (word, act, tip)) in chips.into_iter().enumerate() {
                             let c = word_chip(ui, word, right, r, view);
-                            right = c.x - ui.px(6.0);
+                            right = c.x - ui.px(S8);
                             ui.hint_row(c, shown, tip);
                             ui.describe(format!("memory-{}:{g}:{f}", word.to_lowercase()), Role::Button, format!("{word} {} in {}", e.name, gs[g].title), c);
                             if ui.clicked(c) || (picked && k == 0) {
@@ -373,7 +371,7 @@ impl Shell {
                     }
                     Line::New(g) => {
                         if ui.hovered(shown) || lit || p.adding == Some(g) {
-                            ui.fill(shown, ui.px(7.0), HOVER);
+                            ui.fill(shown, ui.px(ROUND), HOVER);
                         }
                         if p.adding == Some(g) {
                             connector_field(ui, p.input, (label, r, view), focused, "A file name, like testing", ("memory-name", "The new file's name, Enter creates it, Esc cancels"));
@@ -414,7 +412,7 @@ impl Shell {
             Some(d) => self.nova_do(ui, p, d),
             None => {}
         }
-        let gap = if list_w > 0.0 { ui.px(6.0) } else { 0.0 };
+        let gap = if list_w > 0.0 { ui.px(S8 + S32) } else { 0.0 };
         let side = Rect { x: area.x + list_w + gap, w: area.w - list_w - gap, ..area };
         if side.w < ui.px(40.0) {
             return;
@@ -426,9 +424,9 @@ impl Shell {
                 f.draw(ui, side, &title, focused, self.config.key("save"), self.config.vim, demo)
             }
             None => {
-                ui.fill(side, ui.px(8.0), BUBBLE);
+                let well = ui.well(side);
                 let text = "Pick a file on the left to read or edit it here";
-                let at = Rect::new(side.x + ui.px(14.0), side.y + ui.px(8.0), side.w - ui.px(28.0), ui.px(28.0));
+                let at = Rect { x: side.x, w: side.w, h: ui.px(ROW_LIST), ..well };
                 let fitted = ui.fit(text, size, Font::Text, at.w);
                 ui.text_in(&fitted, at, size, DIM, Font::Text, Some(side));
                 ui.describe("memory-pick", Role::Label, text, at);

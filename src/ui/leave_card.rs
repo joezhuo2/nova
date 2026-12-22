@@ -43,13 +43,13 @@ impl Shell {
             names.push(format!("and {} more", busy.len() - SHOWN));
         }
 
-        let (pad, size, row, gap) = (ui.px(20.0), ui.px(13.0), ui.px(24.0), ui.px(8.0));
+        let (pad, size, row, gap) = (ui.px(S24), ui.px(13.0), ui.px(ROW_LIST), ui.px(S8));
         let w = (ui.size.x - ui.px(24.0)).min(ui.px(400.0));
         let list = if names.is_empty() { 0.0 } else { names.len() as f32 * row + gap * 2.0 };
-        let h = pad * 2.0 + ui.px(24.0) + ui.px(22.0) + list + gap * 2.0 + ui.px(30.0);
+        let h = pad * 2.0 + ui.px(24.0) + ui.px(S24) + list + gap * 2.0 + ui.px(ROW);
         let r = Rect::new(((ui.size.x - w) * 0.5).round(), ((ui.size.y - h) * 0.5 - (1.0 - e) * ui.px(8.0)).round(), w, h);
         let alpha = ui.alpha;
-        ui.panel(r, ui.px(11.0), e);
+        ui.panel(r, ui.px(ROUND_CARD), e);
         ui.occlude(r);
         ui.hits.push(Rect::new(0.0, 0.0, ui.size.x, ui.size.y));
         ui.alpha *= e;
@@ -58,14 +58,14 @@ impl Shell {
         ui.text_in(&title, inner, ui.px(16.0), TEXT, Font::Text, Some(r));
         ui.describe("leave:title", Role::Label, format!("{title}. {about}"), inner);
         ui.text_in(about, Rect { y: inner.y + inner.h, h: ui.px(22.0), ..inner }, size, DIM, Font::Text, Some(r));
-        let mut y = inner.y + inner.h + ui.px(22.0) + gap;
+        let mut y = inner.y + inner.h + ui.px(S24) + gap;
         for (i, name) in names.iter().enumerate() {
             let line = Rect { y, h: row, ..inner };
             ui.text_in(name, line, size, if i < SHOWN { TEXT } else { DIM }, Font::Text, Some(line));
             ui.describe(format!("leave:agent:{i}"), Role::Label, name.clone(), line);
             y += row;
         }
-        let bottom = r.y + r.h - pad - ui.px(30.0);
+        let bottom = r.y + r.h - pad - ui.px(ROW);
         let (go, sure) = super::super::ask::button(ui, r.x + r.w - pad, bottom, &yes, true, "leave:yes");
         let (_, not) = super::super::ask::button(ui, go.x - gap, bottom, "Not now", false, "leave:no");
         ui.alpha = alpha;

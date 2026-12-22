@@ -1,14 +1,11 @@
 use super::bar::{PIN, PINNED};
-use super::{Font, Rect, Ui, GLOW};
+use super::{DIM, Font, MOTE, OFF_EDGE, ON, ON_MARK, Rect, TEXT, Ui, veil, blend};
 use glam::Vec2;
 
 pub const EASE: [f32; 4] = [0.2, 0.8, 0.2, 1.0];
 pub const FAST: f32 = 0.12;
 pub const BASE: f32 = 0.2;
 pub const SLOW: f32 = 0.32;
-const ACCENT: [f32; 4] = [GLOW[0] as f32 / 255.0, GLOW[1] as f32 / 255.0, GLOW[2] as f32 / 255.0, 1.0];
-const LINE: [f32; 4] = [1.0, 1.0, 1.0, 0.2];
-const MARK: [u8; 4] = [10, 11, 14, 255];
 const CHECK: &str = "\u{E73E}";
 const MOTES: usize = 60;
 const MOTE_LIFE: f32 = 1.0;
@@ -220,8 +217,8 @@ impl Ui {
 
     pub fn pin(&mut self, key: &str, pinned: bool, at: Rect, size: f32) {
         let t = self.transition(&format!("{key}:tone"), pinned, FAST);
-        let tone = std::array::from_fn(|i| (super::DIM[i] as f32 + (super::YOU[i] as f32 - super::DIM[i] as f32) * t).round() as u8);
-        self.morph(key, (PIN, [0; 4]), (PINNED, super::YOU), pinned, at, size);
+        let tone = blend(DIM, TEXT, t);
+        self.morph(key, (PIN, [0; 4]), (PINNED, TEXT), pinned, at, size);
         let w = self.measure(PIN, size, Font::Icon);
         self.text_in(PIN, Rect { x: (at.x + (at.w - w) * 0.5).round(), ..at }, size, tone, Font::Icon, None);
     }
@@ -237,7 +234,7 @@ impl Ui {
         self.text_in(icon, Rect { x: rect.x + (rect.w - w) * 0.5, ..rect }, size, color, Font::Icon, None);
     }
 
-    /// A box whose frost fill grows out from the middle and whose tick wipes in after it.
+    /// A box whose white fill grows out from the middle and whose tick wipes in after it.
     pub fn checkbox(&mut self, key: &str, rect: Rect, on: bool, round: bool) {
         let t = self.transition(key, on, SLOW) * SLOW;
         let fill = bezier(EASE, (t / BASE).min(1.0));
@@ -245,26 +242,26 @@ impl Ui {
         let squeeze = self.squeeze(key, rect);
         let r = grow(rect, squeeze);
         let radius = if round { r.w } else { self.px(6.0) * squeeze };
-        let edge = if on || self.hovered(rect) { ACCENT } else { LINE };
+        let edge = if on || self.hovered(rect) { ON } else { OFF_EDGE };
         self.quads.push(super::Quad { rect: [r.x, r.y, r.w, r.h], color: [0.0; 4], border: edge, params: [radius, self.px(1.5), 0.0, self.alpha], extra: [0.0; 4] });
         if fill > 0.001 {
             let f = grow(r, fill);
-            self.fill(f, if round { f.w } else { radius * fill }, ACCENT);
+            self.fill(f, if round { f.w } else { radius * fill }, ON);
         }
         if tick > 0.0 {
             let size = r.h * 0.7;
             let w = self.measure(CHECK, size, Font::Icon);
             let x = (r.x + (r.w - w) * 0.5).round();
-            self.text_in(CHECK, Rect { x, ..r }, size, MARK, Font::Icon, Some(Rect { x, w: w * tick, ..r }));
+            self.text_in(CHECK, Rect { x, ..r }, size, ON_MARK, Font::Icon, Some(Rect { x, w: w * tick, ..r }));
         }
     }
 
-    /// A pill switch whose knob slides across as the track takes on the frost colour.
+    /// A pill switch whose knob slides across as the track turns white.
     pub fn switch(&mut self, key: &str, track: Rect, on: bool, off: [f32; 4]) {
         let p = self.transition(key, on, BASE);
         let slide = bezier(EASE, p);
         let mix = |a: f32, b: f32| a + (b - a) * bezier(EASE, p);
-        let color = std::array::from_fn(|i| mix(off[i], [ACCENT[0], ACCENT[1], ACCENT[2], 0.9][i]));
+        let color = std::array::from_fn(|i| mix(off[i], ON[i]));
         self.fill(track, track.h, color);
         let pressed = self.input.down && self.hovered(track);
         let knob = track.h - self.px(4.0);
@@ -276,7 +273,8 @@ impl Ui {
             self.fill(k, knob, [g, g, g, 1.0]);
             self.raw();
         } else {
-            self.fill(k, knob, [1.0, 1.0, 1.0, mix(0.6, 1.0)]);
+            let g = mix(1.0, 0.01);
+            self.fill(k, knob, [g, g, g, mix(0.6, 1.0)]);
         }
     }
 
@@ -311,7 +309,7 @@ impl Ui {
             let m = &self.motes[i];
             let a = (1.0 - m.age) * (0.65 + 0.35 * (m.phase + m.age * 18.0).sin());
             let (pos, d) = (m.pos, m.size * 2.0);
-            self.fill(Rect::new(pos.x - m.size, pos.y - m.size, d, d), d, [1.0, 1.0, 1.0, a * 0.9]);
+            self.fill(Rect::new(pos.x - m.size, pos.y - m.size, d, d), d, veil(MOTE, a * 0.9));
         }
     }
 }

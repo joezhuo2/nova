@@ -313,7 +313,11 @@ fn tail(path: &Path, w: &mut Worker) -> Vec<AgentEvent> {
     while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) && line.ends_with(b"\n") {
         w.offset += line.len() as u64;
         if let Ok(v) = serde_json::from_slice::<Value>(&line) {
-            out.extend(read(&v, w));
+            let when = v["timestamp"].as_str().and_then(super::parse::instant).unwrap_or(0);
+            out.extend(read(&v, w).into_iter().map(|e| match e {
+                AgentEvent::Text(m) => AgentEvent::Text(Message { at: when, ..m }),
+                e => e,
+            }));
         }
         line.clear();
     }

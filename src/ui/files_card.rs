@@ -1,5 +1,4 @@
 use super::*;
-use crate::ui::MENU_ROUND;
 
 const ROWS: f32 = 6.0;
 const DWELL: f32 = 0.12;
@@ -45,7 +44,7 @@ impl Shell {
             return;
         }
         let Some(p) = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(a.id.as_str()) && !p.closing) else { return };
-        let (row, edge, pad, gap, size) = (ui.px(28.0), ui.px(6.0), ui.px(10.0), ui.px(8.0), ui.px(13.0));
+        let (row, edge, pad, gap, size) = (ui.px(ROW_LIST), ui.px(S8), ui.px(S8), ui.px(S8), ui.px(13.0));
         let reach = Rect { y: c.menu.rect.y - gap, h: c.menu.rect.h + gap * 2.0, ..c.menu.rect };
         let near = ui.input.cursor.is_some_and(|p| c.anchor.contains(p) || (c.menu.t > 0.0 && reach.contains(p)));
         c.away = if near { 0.0 } else { c.away + ui.dt };
@@ -74,7 +73,7 @@ impl Shell {
         let x = (c.anchor.x - edge - pad).min(ui.size.x - w - edge).max(edge);
         let r = Rect::new(x.round(), top.round(), w, h);
         c.menu.rect = r;
-        ui.popup(r, ui.px(MENU_ROUND), e);
+        ui.popup(r, ui.px(ROUND_CARD), e);
         ui.occlude(r);
         let alpha = ui.alpha;
         ui.alpha *= e;
@@ -89,7 +88,7 @@ impl Shell {
             }
             let hot = live && ui.hovered(shown);
             if hot {
-                ui.fill(shown, ui.px(MENU_ROUND) - edge, HOVER);
+                ui.fill(shown, ui.px(ROUND_CARD) - edge, HOVER);
             }
             let wide = ui.measure(counts, size, Font::Text);
             let name = ui.fit(name, size, Font::Text, (view.w - pad * 2.0 - wide - gap - mark).max(0.0));

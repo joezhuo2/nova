@@ -1,4 +1,4 @@
-use super::{AMBER, BUBBLE, DIM, Font, HOVER, LINE, Rect, TEXT, Ui};
+use super::{AMBER, DIM, Font, HOVER, LINE, Rect, TEXT, Ui, ROUND, ROW_LIST, S12, S24, S8};
 use crate::agents::{Agent, Touched};
 use crate::preview::{Go, NEEDS_WINDOWS, Previews, RUNTIME, address};
 use accesskit::Role;
@@ -8,7 +8,6 @@ use winit::keyboard::NamedKey;
 const BACK: &str = "\u{E76B}";
 const RELOAD: &str = "\u{E72C}";
 const OPEN: &str = "\u{E8A7}";
-const LINK: [u8; 4] = [170, 210, 255, 255];
 
 pub(super) fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: bool) -> bool {
     let size = ui.px(13.0);
@@ -21,7 +20,7 @@ pub(super) fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: 
 }
 
 pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, view: Rect, focused: bool, found: Option<String>, notice: &mut Option<(bool, String)>) -> Option<String> {
-    let (size, row, gap) = (ui.px(12.5), ui.px(28.0), ui.px(6.0));
+    let (size, row, gap) = (ui.px(12.5), ui.px(ROW_LIST), ui.px(S8));
     if let Some(url) = found.filter(|_| !previews.page(&a.id).started) {
         previews.go(&a.id, Go::Url(url));
     }
@@ -59,7 +58,7 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
     }
     let page = previews.page(&a.id);
     let edits = page.file.clone().filter(|f| !crate::artifacts::native(f) && !crate::artifacts::office(f)).map(|f| (f, page.line));
-    let tip = edits.as_ref().map_or("Open in browser".into(), |(f, line)| super::editor::open_hint(&f.file_name().unwrap_or_default().to_string_lossy(), *line));
+    let tip = edits.as_ref().map_or(if url.starts_with("file:") { "Open in its own app" } else { "Open in browser" }.into(), |(f, line)| super::editor::open_hint(&f.file_name().unwrap_or_default().to_string_lossy(), *line));
     if icon(ui, open, OPEN, &tip, "preview-open", !url.is_empty()) {
         if let Some((f, line)) = edits {
             let super::editor::Event::Notice(ok, said) = super::editor::open_at(&format!("{}:{line}:0", f.display())) else { return back_to };
@@ -72,8 +71,8 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
     }
     let field = Rect::new(x, head.y, (end - gap - x).max(0.0), row);
     let line = (size * LINE).round();
-    let text = Rect::new(field.x + ui.px(10.0), field.y + ((row - line) * 0.5).round(), (field.w - ui.px(20.0)).max(0.0), line);
-    ui.fill(field, ui.px(7.0), HOVER);
+    let text = Rect::new(field.x + ui.px(S12), field.y + ((row - line) * 0.5).round(), (field.w - ui.px(S24)).max(0.0), line);
+    ui.fill(field, ui.px(ROUND), HOVER);
     let page = previews.page(&a.id);
     page.editing &= focused;
     if page.editing {
@@ -111,15 +110,15 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
         previews.go(&a.id, to);
     }
 
-    ui.fill(body, ui.px(8.0), BUBBLE);
-    let inner = Rect::new(body.x + ui.px(12.0), body.y + ui.px(10.0), (body.w - ui.px(24.0)).max(0.0), (body.h - ui.px(20.0)).max(0.0));
+    let inner = Rect { x: body.x, w: body.w, ..ui.well(body) };
     let s = state.borrow();
     if !cfg!(windows) {
         ui.wrapped(&format!("{NEEDS_WINDOWS}. Open the page in your browser with the button above."), Vec2::new(inner.x, inner.y), size, DIM, Font::Text, inner.w, Some(inner));
     } else if let Some(e) = &s.broken {
         ui.wrapped(e, Vec2::new(inner.x, inner.y), size, AMBER, Font::Text, inner.w, Some(inner));
         let link = Rect::new(inner.x, inner.y + line * 1.5, ui.measure("Get the WebView2 runtime", size, Font::Text), line);
-        ui.text_in("Get the WebView2 runtime", link, size, LINK, Font::Text, Some(inner));
+        ui.text_in("Get the WebView2 runtime", link, size, TEXT, Font::Text, Some(inner));
+        ui.fill(Rect::new(link.x, link.y + link.h - ui.px(1.0), link.w, ui.px(1.0)).intersect(&inner), 0.0, super::LINK_LINE);
         ui.describe("preview-runtime", Role::Link, "Get the WebView2 runtime", link);
         if ui.clicked(link) {
             crate::platform::browse(RUNTIME);

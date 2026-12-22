@@ -1,6 +1,5 @@
 use super::*;
 use crate::rules::{Rule, Verdict};
-use crate::ui::BUBBLE;
 
 const NEW: usize = usize::MAX;
 const GROUPS: [&str; 3] = ["Deny", "Ask", "Allow"];
@@ -49,7 +48,7 @@ impl Shell {
     }
 
     pub(super) fn rules_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
-        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
+        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(ROW));
         let mut rows = vec![line("rules-note", "Checked for every provider before a request reaches you", DIM)];
         let draft_scope = (p.section == 1).then_some(p.folder.as_deref()).flatten();
         rows.push(match p.adding {
@@ -80,9 +79,7 @@ impl Shell {
             }
         }
         let mut did = None;
-        ui.fill(area, ui.px(8.0), BUBBLE);
-        let pad = ui.px(8.0);
-        let list = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
+        let list = ui.well(area);
         let keyed = focused && p.adding.is_none();
         let usable: Vec<usize> = (0..rows.len()).filter(|&i| !rows[i].chips.is_empty()).collect();
         let step_by = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
@@ -109,7 +106,7 @@ impl Shell {
             }
             let lit = focused && p.row == Some(i);
             if !r.chips.is_empty() && (ui.hovered(shown) || lit) && !r.field {
-                ui.fill(shown, ui.px(7.0), HOVER);
+                ui.fill(shown, ui.px(ROUND), HOVER);
             }
             let inset = ui.px(8.0);
             let label = Rect { x: at.x + inset, w: at.w - inset * 2.0, ..at };
@@ -129,7 +126,7 @@ impl Shell {
                     Some(icon) => icon_chip(ui, &key, icon, right, at, list),
                     None => word_chip(ui, word, right, at, list),
                 };
-                right = c.x - ui.px(6.0);
+                right = c.x - ui.px(S8);
                 match icon {
                     Some(_) => ui.hint(c.intersect(&list), &format!("{word}\n{tip}")),
                     None => ui.hint_row(c, shown, tip),
@@ -147,7 +144,7 @@ impl Shell {
                 let side = ui.fit(&r.side, small, Font::Text, (right - label.x) * 0.45);
                 let sw = ui.measure(&side, small, Font::Text);
                 ui.text_in(&side, Rect { x: right - sw, w: sw, ..label }, small, DIM, Font::Text, Some(list));
-                right -= sw + ui.px(10.0);
+                right -= sw + ui.px(S12);
             }
             let text = Rect { w: (right - label.x).max(0.0), ..label };
             let fitted = ui.fit(&r.text, size, Font::Text, text.w);

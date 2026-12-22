@@ -1,7 +1,6 @@
 use super::*;
 use crate::agents::git::Pr;
 use crate::config::{Project, Thread};
-use crate::ui::BUBBLE;
 
 pub(super) const PROJECTS: &str = "\u{E838}";
 const TABS: [&str; 5] = ["Instructions", "Pinned files", "Memory", "Settings", "Threads"];
@@ -117,7 +116,10 @@ impl Shell {
 
     pub fn add_project_folder(&mut self, folder: &Path, dir: PathBuf) {
         let Some(p) = self.config.projects.iter_mut().find(|p| p.folder == folder) else { return };
-        let said = if p.folder == dir || p.folders.contains(&dir) {
+        let machine = |f: &Path| crate::remote::split(f).map(|s| s.0);
+        let said = if machine(folder) != machine(&dir) {
+            (false, format!("{} is not on the machine {} runs on", dir.display(), p.name))
+        } else if p.folder == dir || p.folders.contains(&dir) {
             (false, format!("{} is already in {}", dir.display(), p.name))
         } else {
             p.folders.push(dir.clone());
@@ -193,7 +195,7 @@ impl Shell {
     }
 
     pub(super) fn projects_card(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, area: Rect, focused: bool) -> Option<Action> {
-        let (size, small, row, tab_h) = (ui.px(13.0), ui.px(12.0), ui.px(32.0), ui.px(34.0));
+        let (size, small, row, tab_h) = (ui.px(13.0), ui.px(12.0), ui.px(ROW), ui.px(ROW_LIST + S8));
         let demo = self.repos.demo.is_some();
         let open = p.folder.as_ref().and_then(|f| self.config.projects.iter().position(|x| x.folder == *f));
         if open.is_none() && p.folder.take().is_some() {
@@ -218,7 +220,7 @@ impl Shell {
                 }
                 (p.tab, p.row, p.scroll, p.menu, p.adding) = (t, None, Scroll::default(), None, None);
             }
-            let back = word_chip(ui, "All projects", area.x + area.w, Rect { y: area.y - ui.px(5.0), h: ui.px(36.0), ..area }, area);
+            let back = word_chip(ui, "All projects", area.x + area.w, Rect { y: area.y - ui.px(S4), h: ui.px(36.0), ..area }, area);
             ui.hint(back, &format!("Back to the list (Esc). This project is {}", pr.folder.display()));
             ui.describe("project-back", Role::Button, "All projects", back);
             if ui.clicked(back) {
@@ -244,8 +246,8 @@ impl Shell {
                 1 => {
                     viewing = p.file.as_ref().is_some_and(|f| pr.pinned.contains(&f.path));
                     if viewing {
-                        let list_w = if view.w < ui.px(540.0) { 0.0 } else { (view.w * 0.36).clamp(ui.px(220.0), ui.px(300.0)) };
-                        let gap = if list_w > 0.0 { ui.px(6.0) } else { 0.0 };
+                        let list_w = if view.w < ui.px(500.0) { 0.0 } else { (view.w * 0.36).clamp(ui.px(220.0), ui.px(300.0)) };
+                        let gap = if list_w > 0.0 { ui.px(S8 + S32) } else { 0.0 };
                         if self.project_file(ui, p, Rect { x: view.x + list_w + gap, w: view.w - list_w - gap, ..view }, focused) == Some(true) {
                             did = Some(Do::Shut);
                         }
@@ -311,9 +313,7 @@ impl Shell {
         }
         let mut anchor_of = None;
         if !rows.is_empty() && view.w > 0.0 {
-            ui.fill(view, ui.px(8.0), BUBBLE);
-            let pad = ui.px(8.0);
-            let list = Rect::new(view.x + pad, view.y + pad, view.w - pad * 2.0, (view.h - pad * 2.0).max(0.0));
+            let list = ui.well(view);
             let keyed = focused && p.adding.is_none() && p.menu.is_none() && !reading;
             let usable: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].click.is_some() || !rows[i].chips.is_empty()).collect();
             let step_by = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
@@ -340,7 +340,7 @@ impl Shell {
                 }
                 let (live, lit) = (r.click.is_some() || !r.chips.is_empty(), focused && p.row == Some(i));
                 if r.on || (live && (ui.hovered(shown) || lit)) {
-                    ui.fill(shown, ui.px(7.0), if r.on { FROST } else { HOVER });
+                    ui.fill(shown, ui.px(ROUND), if r.on { SELECTED } else { HOVER });
                 }
                 let inset = ui.px(8.0);
                 let label = Rect { x: at.x + inset, w: at.w - inset * 2.0, ..at };
@@ -351,7 +351,7 @@ impl Shell {
                         Some(icon) => icon_chip(ui, &key, icon, right, at, list),
                         None => word_chip(ui, word, right, at, list),
                     };
-                    right = c.x - ui.px(6.0);
+                    right = c.x - ui.px(S8);
                     match icon(act) {
                         Some(_) => ui.hint(c.intersect(&list), &format!("{word}\n{tip}")),
                         None => ui.hint_row(c, shown, tip),
@@ -377,7 +377,7 @@ impl Shell {
                     let side = ui.fit(&r.side, small, Font::Text, (right - label.x) * 0.55);
                     let sw = ui.measure(&side, small, Font::Text);
                     ui.text_in(&side, Rect { x: right - sw, w: sw, ..label }, small, DIM, Font::Text, Some(list));
-                    right -= sw + ui.px(10.0);
+                    right -= sw + ui.px(S12);
                 }
                 let text = Rect { w: (right - label.x).max(0.0), ..label };
                 let fitted = ui.fit(&r.text, size, Font::Text, text.w);
@@ -487,7 +487,7 @@ impl Shell {
             let list = [models(), EFFORTS, MODES][c];
             let items: Vec<String> = std::iter::once(UNSET.to_string()).chain(list.iter().map(|m| m.0.to_string())).collect();
             let widest = items.iter().map(|t| ui.measure(t, size, Font::Text)).fold(0.0, f32::max);
-            match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
+            match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(S32), &items) {
                 Some(k) => {
                     menu.closing = true;
                     let pr = &mut self.config.projects[i];
@@ -498,7 +498,7 @@ impl Shell {
                     } = if k == 0 { String::new() } else { list[k - 1].1.to_string() };
                     self.config.save();
                 }
-                None if !menu.closing && (!focused || ui.key(NamedKey::Escape) || strayed(ui, &menu, Rect::new(view.x, anchor.y - ui.px(5.0), view.w, row))) => menu.closing = true,
+                None if !menu.closing && (!focused || ui.key(NamedKey::Escape) || strayed(ui, &menu, Rect::new(view.x, anchor.y - ui.px(S4), view.w, row))) => menu.closing = true,
                 None => {}
             }
             if !menu.done() {

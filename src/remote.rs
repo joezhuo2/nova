@@ -21,6 +21,15 @@ const SAVE: &str = r#"t="$1.nova-save.$$"
 cat > "$t" && n=$(wc -c < "$t") && { [ $n -eq "$2" ] || { echo 'the file did not arrive whole, so it was left as it was' >&2; false; }; } && cat -- "$t" > "$1"
 s=$?; rm -f -- "$t"; exit $s"#;
 const PARENT: &str = r#"for f in ~/.claude/projects/*/"$1".jsonl; do [ -f "$f" ] && exec grep -F -- "$2" "$f"; done; exit 3"#;
+const TURN: &str = r#"for f in ~/.claude/projects/*/"$1".jsonl; do [ -f "$f" ] && exec awk -v t="$2" '!s && index($0, t) && index($0, "file-history-snapshot") { s = 1 } s { print } s && !index($0, t) && index($0, "\"file-history-snapshot\"") && index($0, "\"isSnapshotUpdate\":false") { exit }' "$f"; done; exit 3"#;
+const FILES: &str = r#"while IFS= read -r f; do
+  case $f in '~/'*) f="$HOME/${f#'~/'}";; esac
+  if [ -f "$f" ] && n=$(wc -c < "$f"); then n=$((n)); printf '%s %s\n' "$n" "$(stat -c %Y -- "$f" 2>/dev/null || stat -f %m -- "$f")"; head -c "$n" < "$f"; else echo '- 0'; fi
+done"#;
+const PARENTS: &str = r#"mkdir -p -- "$(dirname -- "$1")""#;
+const TRASH: &str = r#"d="${XDG_DATA_HOME:-$HOME/.local/share}/Trash"; n="$(basename -- "$1").nova-$$"
+mkdir -p -- "$d/files" "$d/info" && printf '[Trash Info]\nPath=%s\nDeletionDate=%s\n' "$1" "$(date +%Y-%m-%dT%H:%M:%S)" > "$d/info/$n.trashinfo" && mv -- "$1" "$d/files/$n""#;
+const FOLDER: &str = r#"unset CDPATH; case $1 in '~') cd;; '~/'*) cd -- "$HOME/${1#'~/'}";; *) cd -- "$1";; esac && pwd"#;
 const REFUSED: &str = "Permission denied (";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -177,18 +186,20 @@ pub fn seen(folder: &Path, file: &Path) -> Option<PathBuf> {
     }
 }
 
-// --add-dir names Windows folders and Claude in Chrome talks to this PC's browser, so neither goes to a remote claude
+// an extra folder goes only to a claude on its own machine, and Claude in Chrome talks to this PC's browser, so it never goes to a remote one
 pub fn trim_args(folder: &Path, args: &[String]) -> Vec<String> {
-    if split(folder).is_none() {
-        return args.to_vec();
-    }
+    let here = split(folder).map(|s| s.0);
     let mut out = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--add-dir" => _ = it.next(),
-            "--chrome" => out.push("--no-chrome".into()),
-            "--worktree" => {}
+            "--add-dir" => match (it.next(), &here) {
+                (Some(d), None) if split(Path::new(d)).is_none() => out.extend([a.clone(), d.clone()]),
+                (Some(d), Some(h)) => out.extend(split(Path::new(d)).filter(|s| s.0 == *h).map(|s| [a.clone(), s.1]).into_iter().flatten()),
+                _ => {}
+            },
+            "--chrome" if here.is_some() => out.push("--no-chrome".into()),
+            "--worktree" if here.is_some() => {}
             _ => out.push(a.clone()),
         }
     }
@@ -391,6 +402,68 @@ pub fn parent(folder: &Path, session: &str, at: &str) -> io::Result<Option<Strin
         Some(0 | 1) => Ok(crate::agents::export::parent_in(&String::from_utf8_lossy(&out.stdout), at)),
         Some(3) => Err(io::Error::other("This session has no transcript to rewind")),
         _ => Err(failed(&out)),
+    }
+}
+
+pub fn turn(folder: &Path, session: &str, at: &str) -> io::Result<String> {
+    let out = output(folder, &["sh", "-c", TURN, "sh", session, at], None)?;
+    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(failed(&out)) }
+}
+
+type Files = HashMap<PathBuf, (Vec<u8>, u64)>;
+
+fn parse_files(paths: &[PathBuf], mut raw: &[u8]) -> Option<Files> {
+    let mut files = Files::new();
+    for p in paths {
+        let end = raw.iter().position(|b| *b == b'\n')?;
+        let (len, stamp) = std::str::from_utf8(&raw[..end]).ok()?.split_once(' ')?;
+        raw = &raw[end + 1..];
+        if len != "-" {
+            let (body, rest) = raw.split_at_checked(len.parse().ok()?)?;
+            files.insert(p.clone(), (body.to_vec(), stamp.trim().parse().unwrap_or(0)));
+            raw = rest;
+        }
+    }
+    raw.is_empty().then_some(files)
+}
+
+pub fn files(paths: &[PathBuf]) -> io::Result<Files> {
+    let Some((r, _)) = paths.first().and_then(|p| split(p)) else { return Ok(Files::new()) };
+    let list: String = paths.iter().filter_map(|p| split(p)).map(|s| s.1 + "\n").collect();
+    let out = output(&r.path("~"), &["sh", "-c", FILES], Some(list.as_bytes()))?;
+    if !out.status.success() {
+        return Err(failed(&out));
+    }
+    parse_files(paths, &out.stdout).ok_or_else(|| io::Error::other("the files changed while they were read"))
+}
+
+fn on_file(script: &str, path: &Path) -> io::Result<()> {
+    let (r, f) = split(path).ok_or_else(|| io::Error::other("not a remote file"))?;
+    let out = output(&r.path("~"), &["sh", "-c", script, "sh", &f], None)?;
+    if out.status.success() { Ok(()) } else { Err(failed(&out)) }
+}
+
+pub fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    on_file(PARENTS, path)?;
+    write(path, bytes)
+}
+
+pub fn trash(path: &Path) -> io::Result<()> {
+    on_file(TRASH, path)
+}
+
+pub fn folder(chat: &Path, wanted: &str) -> Result<PathBuf, String> {
+    let (Some(h), Some((r, _))) = (host(chat), split(chat)) else { return Err("This chat runs on this computer".into()) };
+    let out = output(chat, &["sh", "-c", FOLDER, "sh", wanted], None).map_err(|e| format!("Could not reach {}: {e}", h.name))?;
+    if out.status.code() == Some(255) {
+        return Err(format!("Could not reach {}: {}", h.name, failed(&out)));
+    }
+    let said = String::from_utf8_lossy(&out.stdout);
+    let at = said.lines().last().unwrap_or_default();
+    match split(&r.path(at)) {
+        _ if !out.status.success() => Err(format!("{wanted} is not a folder on {}", h.name)),
+        Some((_, f)) if f == at && at.starts_with('/') => Ok(r.path(at)),
+        _ => Err(format!("Nova cannot use {wanted} on {}: its path has characters Nova does not send", h.name)),
     }
 }
 
@@ -724,6 +797,13 @@ mod tests {
         let args = ["--chrome", "--add-dir", "C:\\work", "--settings", r#"{"fastMode":true}"#, "--worktree"].map(String::from);
         assert_eq!(trim_args(&ssh.path("/srv"), &args), ["--no-chrome", "--settings", r#"{"fastMode":true}"#], "local folders and the local browser stay local");
         assert_eq!(trim_args(Path::new("C:\\work"), &args), args);
+        let dirs: Vec<String> = [ssh.path("/srv/it's $(id)"), wsl.path("/home/joe"), "C:\\work".into()].iter().flat_map(|d| ["--add-dir".to_string(), d.to_string_lossy().into_owned()]).collect();
+        let sent = trim_args(&ssh.path("/srv"), &dirs);
+        assert_eq!(sent, ["--add-dir", "/srv/it's $(id)"], "an extra folder goes only to a chat on its own machine");
+        let line = script(Some("/srv"), Some(&sent.iter().map(String::as_str).collect::<Vec<_>>()), &[]);
+        assert_eq!(words(line.split_once("&& exec ").unwrap().1), Some(sent), "and as one quoted word");
+        assert_eq!(trim_args(&wsl.path("/x"), &dirs), ["--add-dir", "/home/joe"]);
+        assert_eq!(trim_args(Path::new("C:\\else"), &dirs), ["--add-dir", "C:\\work"], "a chat on this computer gets no remote folder");
         assert_eq!(local(&wsl.path("/home/joe/a.rs")), Some(PathBuf::from(r"\\wsl.localhost\Ubuntu-24.04\home\joe\a.rs")), "WSL files open through the distro's share");
         assert_eq!(local(&ssh.path("/srv/a.rs")), None, "SSH files have no local path");
         assert_eq!(local(Path::new("C:\\a.rs")), Some(PathBuf::from("C:\\a.rs")));
@@ -847,6 +927,16 @@ mod tests {
         assert_eq!(crate::agents::export::parent_in(&String::from_utf8_lossy(&found.stdout), "b").as_deref(), Some("a"));
         assert_eq!(run(PARENT, &["22222222-2222-4222-8222-222222222222", "b"], b"").status.code(), Some(3), "no transcript there");
         _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_of_a_remote_come_back_byte_for_byte_in_one_answer() {
+        let r = Remote::Wsl { distro: "Ubuntu".into() };
+        let paths = ["/a", "/gone", "/b"].map(|f| r.path(f));
+        let raw = b"5 100\n\0\n- 0- 0\n3 7\nend";
+        let got = parse_files(&paths, raw).unwrap();
+        assert_eq!((got.get(&paths[0]), got.get(&paths[1]), got.get(&paths[2])), (Some(&(b"\0\n- 0".to_vec(), 100)), None, Some(&(b"end".to_vec(), 7))));
+        assert!(parse_files(&paths, &raw[..raw.len() - 1]).is_none() && parse_files(&paths[..2], raw).is_none(), "a short or long answer is refused whole");
     }
 
     #[test]

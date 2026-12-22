@@ -1,6 +1,5 @@
 use super::*;
 use crate::agents::import::{self, Old};
-use crate::ui::BUBBLE;
 
 const CHUNK: usize = 4;
 
@@ -24,10 +23,8 @@ impl Shell {
     }
 
     pub(super) fn imports_card(&mut self, ui: &mut Ui, store: &Store, p: &mut Panel, area: Rect, focused: bool) -> Option<Action> {
-        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
-        ui.fill(area, ui.px(8.0), BUBBLE);
-        let pad = ui.px(8.0);
-        let view = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
+        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(ROW));
+        let view = ui.well(area);
         let list: Option<Vec<Old>> = self.import.as_ref().and_then(|f| f.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.iter().filter(|o| store.get(&o.id).is_none()).cloned().collect()));
         let top = Rect { h: row, ..view };
         let (queued, total) = (self.importing.0.len(), self.importing.1);
@@ -40,9 +37,9 @@ impl Shell {
         let mut right = top.x + top.w;
         let mut action = None;
         if let Some(l) = list.as_ref().filter(|l| !l.is_empty() && queued == 0) {
-            let c = Rect::new(right - ui.px(30.0), top.y + ui.px(5.0), ui.px(30.0), row - ui.px(10.0));
+            let c = Rect::new(right - ui.px(30.0), top.y + ui.px(S4), ui.px(30.0), row - ui.px(S8));
             right = c.x - ui.px(8.0);
-            ui.fill(c, ui.px(6.0), if ui.hovered(c) { FROST } else { crate::ui::KEY });
+            ui.fill(c, ui.px(ROUND), if ui.hovered(c) { KEY_HOVER } else { crate::ui::KEY });
             let icon = ui.px(13.0) * ui.squeeze("import-all", c);
             let iw = ui.measure(EXPORT, icon, Font::Icon);
             ui.text_in(EXPORT, Rect { x: c.x + (c.w - iw) * 0.5, ..c }, icon, TEXT, Font::Icon, Some(view));
@@ -82,7 +79,7 @@ impl Shell {
                 continue;
             }
             if ui.hovered(shown) || (focused && p.row == Some(i)) {
-                ui.fill(shown, ui.px(7.0), HOVER);
+                ui.fill(shown, ui.px(ROUND), HOVER);
             }
             let who = match o.provider {
                 "codex" => "Codex",
@@ -96,7 +93,7 @@ impl Shell {
             let side_fit = ui.fit(&side, small, Font::Text, label.w * 0.45);
             let sw = ui.measure(&side_fit, small, Font::Text);
             ui.text_in(&side_fit, Rect { x: label.x + label.w - sw, w: sw, ..label }, small, DIM, Font::Text, Some(body));
-            let name = Rect { w: (label.w - sw - ui.px(10.0)).max(0.0), ..label };
+            let name = Rect { w: (label.w - sw - ui.px(S12)).max(0.0), ..label };
             let fitted = ui.fit(&title, size, Font::Text, name.w);
             ui.text_in(&fitted, name, size, TEXT, Font::Text, Some(body));
             ui.hint(shown, &format!("{title}\n{side}\nClick to open it in Nova"));

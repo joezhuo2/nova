@@ -1,12 +1,10 @@
-use super::{AMBER, DIM, RED, Rect, TEXT, Ui};
+use super::{AMBER, DIM, FAINT, RED, Rect, TEXT, Ui};
 use crate::agents::{Agent, Status};
 use accesskit::Role;
 
 const DOT: f32 = 9.0;
 const MAX_TRACK: f32 = 380.0;
 const MAX_PITCH: f32 = 44.0;
-const FROST_DOT: [u8; 4] = [150, 196, 255, 255];
-const GRAY: [u8; 4] = [236, 238, 244, 120];
 const BREATH: f32 = 3.4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,8 +85,8 @@ pub fn height(ui: &Ui) -> f32 {
 
 fn tone(d: Dot) -> [u8; 4] {
     match d {
-        Dot::Pending | Dot::Done => GRAY,
-        Dot::Active => FROST_DOT,
+        Dot::Pending | Dot::Done => FAINT,
+        Dot::Active => TEXT,
         Dot::Failed => RED,
         Dot::Waiting => AMBER,
     }
@@ -117,7 +115,7 @@ pub fn draw(ui: &mut Ui, a: &Agent, row: Rect, open: &mut bool) -> Option<usize>
     let ink = if hot { TEXT } else { DIM };
     let mid = icon.y + icon.h * 0.5;
     let step = ui.px(5.0);
-    ui.fill(Rect::new(icon.x + icon.w * 0.5 - step - shut * 0.5, mid - shut * 0.25, step * 2.0 + shut, shut * 0.5), 0.0, [1.0, 1.0, 1.0, if hot { 0.5 } else { 0.28 }]);
+    ui.fill(Rect::new(icon.x + icon.w * 0.5 - step - shut * 0.5, mid - shut * 0.25, step * 2.0 + shut, shut * 0.5), 0.0, super::veil(super::STEP_LINE, if hot { 0.5 } else { 0.28 }));
     for k in 0..3 {
         let c = icon.x + icon.w * 0.5 + (k as f32 - 1.0) * step;
         let s = if k == 1 { shut * 1.8 } else { shut * 1.4 };
@@ -147,7 +145,7 @@ pub fn draw(ui: &mut Ui, a: &Agent, row: Rect, open: &mut bool) -> Option<usize>
         let x = ui.count(&format!("{}:x", item.key), xs[i] as f64) as f32;
         let squeeze = finished(&all, item.list, last);
         let scale = ui.count(&format!("{}:s", item.key), if squeeze { 0.72 } else { 1.0 }) as f32;
-        let [r, g, b, al] = tone(item.dot).map(|c| c as f64);
+        let [r, g, b, al] = super::inspect::linear(tone(item.dot)).map(|c| c as f64);
         let (r, g, b, al) = (
             ui.count(&format!("{}:r", item.key), r) as f32,
             ui.count(&format!("{}:g", item.key), g) as f32,
@@ -168,7 +166,7 @@ pub fn draw(ui: &mut Ui, a: &Agent, row: Rect, open: &mut bool) -> Option<usize>
             let (from, to, thick) = (px + ps * 0.5 + ui.px(3.0), c.0 - size * 0.5 - ui.px(3.0), ui.px(1.5));
             let lit = ui.count(&format!("{}:l", item.key), if dot == Dot::Done { 0.42 } else { 0.14 }) as f32;
             if to > from {
-                ui.fill(Rect::new(from, c.1 - thick * 0.5, to - from, thick), thick * 0.5, [1.0, 1.0, 1.0, lit * enter]);
+                ui.fill(Rect::new(from, c.1 - thick * 0.5, to - from, thick), thick * 0.5, super::veil(super::STEP_LINE, lit * enter));
             }
         }
         before = Some((c.0, size, item.list, item.dot));

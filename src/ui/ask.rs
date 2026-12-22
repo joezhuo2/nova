@@ -1,11 +1,10 @@
-use super::{DIM, Font, KEY, LINE, Rect, Scroll, TEXT, Ui};
+use super::{ACTION_FILL, DIM, Font, KEY, LINE, Rect, Scroll, TEXT, Ui, ROUND, ROW, S12, S16, S8};
 use crate::agents::Permission;
 use accesskit::Role;
 use glam::Vec2;
 use serde_json::{Map, Value, json};
 use winit::keyboard::NamedKey;
 
-const PICKED: [f32; 4] = [0.35, 0.55, 1.0, 0.26];
 
 #[derive(Default)]
 pub struct Asked {
@@ -90,22 +89,22 @@ pub fn answers(p: &Permission, a: &Asked) -> Option<Value> {
 }
 
 pub fn height(ui: &mut Ui, p: &Permission, a: &Asked, w: f32, most: f32) -> f32 {
-    let (size, row, buttons) = (ui.px(13.0), ui.px(30.0), ui.px(40.0));
+    let (size, row, buttons) = (ui.px(13.0), ui.px(ROW), ui.px(ROW + S8));
     let body = match questions(p).get(a.page) {
         Some(q) => {
             let options = q["options"].as_array().map_or(0, Vec::len);
             (size * LINE).round() + ui.wrapped_height(q["question"].as_str().unwrap_or_default(), ui.px(14.0), w) + ui.px(8.0) + (options + 1) as f32 * row
         }
-        None => ui.markdown_height(p.input["plan"].as_str().unwrap_or_default(), size, w - ui.px(20.0)) + ui.px(16.0),
+        None => ui.markdown_height(p.input["plan"].as_str().unwrap_or_default(), size, w) + ui.px(S16),
     };
     (body + buttons).min(most).max(ui.px(120.0)).round()
 }
 
 pub(super) fn button(ui: &mut Ui, right: f32, y: f32, label: &str, primary: bool, key: &str) -> (Rect, bool) {
-    let (size, h) = (ui.px(13.0), ui.px(30.0));
+    let (size, h) = (ui.px(13.0), ui.px(ROW));
     let w = ui.measure(label, size, Font::Text) + ui.px(24.0);
     let r = Rect::new((right - w).round(), y, w, h);
-    ui.fill(r, ui.px(7.0), if primary { PICKED } else { KEY });
+    ui.fill(r, ui.px(ROUND), if primary { ACTION_FILL } else { KEY });
     let clicked = ui.button(r);
     ui.text_in(label, Rect { x: r.x + ui.px(12.0), ..r }, size, TEXT, Font::Text, None);
     ui.describe(key.to_string(), Role::Button, label, r);
@@ -113,14 +112,13 @@ pub(super) fn button(ui: &mut Ui, right: f32, y: f32, label: &str, primary: bool
 }
 
 pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, input: usize, focused: bool) -> Option<Step> {
-    let (size, row, gap) = (ui.px(13.0), ui.px(30.0), ui.px(8.0));
-    let bottom = area.y + area.h - ui.px(32.0);
+    let (size, row, gap) = (ui.px(13.0), ui.px(ROW), ui.px(S8));
+    let bottom = area.y + area.h - ui.px(ROW);
     let mut step = None;
     let qs = questions(p);
     let Some(q) = qs.get(a.page) else {
         let view = Rect::new(area.x, area.y, area.w, (bottom - area.y - gap).max(0.0));
-        ui.fill(view, ui.px(8.0), super::BUBBLE);
-        let inner = Rect::new(view.x + ui.px(10.0), view.y + ui.px(8.0), view.w - ui.px(20.0), (view.h - ui.px(16.0)).max(0.0));
+        let inner = Rect { x: view.x, w: view.w, ..ui.well(view) };
         let plan = p.input["plan"].as_str().unwrap_or_default();
         let content = ui.markdown_height(plan, size, inner.w);
         let y = ui.scroll_top(&mut a.scroll, inner, content);
@@ -162,7 +160,7 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, input: usize
         let r = full.intersect(&view);
         y += row;
         let mark = Rect::new(r.x + ui.px(4.0), full.y + ((row - ui.px(18.0)) * 0.5).round(), ui.px(18.0), ui.px(18.0));
-        let lx = mark.x + mark.w + ui.px(10.0);
+        let lx = mark.x + mark.w + ui.px(S12);
         let field = Rect::new(lx, full.y + ((row - line) * 0.5).round(), (r.x + r.w - lx - ui.px(8.0)).max(0.0), line).intersect(&r);
         let picked = a.picks[a.page].contains(&k);
         if ui.button(r) && !(k == other && picked && ui.hovered(field)) {
@@ -200,9 +198,9 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, input: usize
             let room = (r.x + r.w - lx - ui.px(8.0)).max(0.0);
             let name = ui.fit(&label, size, Font::Text, room);
             let lw = ui.text_in(&name, Rect { x: lx, ..full }, size, TEXT, Font::Text, Some(r));
-            let rest = room - lw - ui.px(10.0);
+            let rest = room - lw - ui.px(S12);
             let said = if name == label && rest > 0.0 { ui.fit(about, size, Font::Text, rest) } else { String::new() };
-            ui.text_in(&said, Rect { x: lx + lw + ui.px(10.0), ..full }, size, DIM, Font::Text, Some(r));
+            ui.text_in(&said, Rect { x: lx + lw + ui.px(S12), ..full }, size, DIM, Font::Text, Some(r));
             if said != about {
                 ui.hint(r, &if about.is_empty() { label.clone() } else { format!("{label}: {about}") });
             }

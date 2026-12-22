@@ -1,5 +1,5 @@
-use super::bar::{shortcut, word_chip, FROST};
-use super::{Font, Key, Rect, Ui, AMBER, BUBBLE, DIM, FAINT, RED, TEXT};
+use super::bar::{shortcut, tab_mark, word_chip};
+use super::{ACTION_FILL, Font, Key, Rect, Ui, AMBER, DIM, FAINT, RED, TEXT, ROUND, ROW_LIST, S12, S16, S4, S8};
 use accesskit::Role;
 use glam::Vec2;
 use crate::remote::Meta;
@@ -219,9 +219,9 @@ impl FileView {
                 Err(_) => saved = Some(Event::Notice(false, format!("Could not save {}: the save stopped", self.name()))),
             }
         }
-        let (size, row, pad) = (ui.px(12.5), ui.px(28.0), ui.px(8.0));
-        ui.fill(area, ui.px(8.0), BUBBLE);
-        let head = Rect::new(area.x + pad, area.y + ui.px(4.0), area.w - pad * 2.0, row);
+        let (size, row, pad) = (ui.px(12.5), ui.px(ROW_LIST), ui.px(S8));
+        _ = ui.well(area);
+        let head = Rect::new(area.x, area.y + ui.px(S4), area.w, row);
         let text = matches!(self.body, Body::Text { .. });
         let mut event = saved;
         let mut right = head.x + head.w;
@@ -229,7 +229,7 @@ impl FileView {
             let r = Rect::new(right - row, head.y, row, row);
             right -= row + ui.px(2.0);
             if lit == Some(true) {
-                ui.fill(r, ui.px(7.0), FROST);
+                ui.fill(r, ui.px(ROUND), ACTION_FILL);
             }
             let clicked = ui.button(r) && lit != Some(false);
             let w = ui.measure(icon, size, Font::Icon);
@@ -253,9 +253,9 @@ impl FileView {
             let (w, h) = (ui.px(28.0), ui.px(22.0));
             let track = Rect::new(right - w * 2.0 - ui.px(4.0), head.y + ((row - h) * 0.5).round(), w * 2.0, h);
             right = track.x - ui.px(2.0);
-            ui.fill(track, ui.px(7.0), super::HOVER);
+            ui.fill(track, ui.px(ROUND), super::HOVER);
             let pos = self.pill.toward(self.source as u8 as f32, ui.motion_dt());
-            ui.fill(Rect { x: track.x + w * pos[0], w: w * (1.0 + pos[1] - pos[0]), ..track }, ui.px(6.0), FROST);
+            tab_mark(ui, Rect { x: track.x + w * pos[0], w: w * (1.0 + pos[1] - pos[0]), ..track }, track);
             for (i, (icon, key, tip)) in [(VIEW, "file-view:preview", "Preview"), (CODE, "file-view:source", "Source: the Markdown text, to edit it")].into_iter().enumerate() {
                 let r = Rect { x: track.x + w * i as f32, w, ..track };
                 let on = self.source == (i == 1);
@@ -272,7 +272,7 @@ impl FileView {
         let label = Rect { w: (right - head.x - pad).max(0.0), ..head };
         if self.asking {
             let over = word_chip(ui, "Overwrite", label.x + label.w, head, head);
-            let back = word_chip(ui, "Reload", over.x - ui.px(6.0), head, head);
+            let back = word_chip(ui, "Reload", over.x - ui.px(S8), head, head);
             let said = "Changed on disk since it was opened";
             let room = Rect { w: (back.x - label.x - pad).max(0.0), ..label };
             let shown = ui.fit(said, size, Font::Text, room.w);
@@ -302,7 +302,7 @@ impl FileView {
             event = self.save(ui, false).or(event);
         }
         let top = head.y + row + ui.px(4.0);
-        let body = Rect::new(area.x + pad, top, area.w - pad * 2.0, (area.y + area.h - top - pad).max(0.0));
+        let body = Rect::new(area.x - pad, top, area.w + pad * 2.0, (area.y + area.h - top - pad).max(0.0));
         let said = match &self.body {
             Body::Text { .. } => None,
             Body::Loading => Some("Loading…".to_string()),
@@ -312,13 +312,13 @@ impl FileView {
             Body::Failed(e) => Some(format!("Could not open this file: {e}")),
         };
         if let Some(said) = said {
-            let at = Vec2::new(body.x + ui.px(4.0), body.y + ui.px(4.0));
+            let at = Vec2::new(area.x, body.y + ui.px(S4));
             if self.body == Body::Loading {
-                ui.loading(&said, Rect::new(at.x, at.y, body.w - ui.px(8.0), (size * super::LINE).round()), size, DIM, Some(body));
+                ui.loading(&said, Rect::new(at.x, at.y, area.w, (size * super::LINE).round()), size, DIM, Some(body));
                 ui.describe("file-said", Role::Label, said, body);
                 return event;
             }
-            let h = ui.wrapped(&said, at, size, if matches!(self.body, Body::Failed(_)) { RED } else { DIM }, Font::Text, body.w - ui.px(8.0), Some(body)).y;
+            let h = ui.wrapped(&said, at, size, if matches!(self.body, Body::Failed(_)) { RED } else { DIM }, Font::Text, area.w, Some(body)).y;
             ui.describe("file-said", Role::Label, said, Rect { h, ..body }.intersect(&body));
             return event;
         }
@@ -338,8 +338,8 @@ impl FileView {
             return event;
         }
         let lines = ui.inputs[self.input].buffer().lines.len();
-        let gutter = ui.measure(&"0".repeat(lines.to_string().len().max(3)), size, Font::Mono) + ui.px(14.0);
-        let field = Rect { x: body.x + gutter, w: (body.w - gutter - ui.px(6.0)).max(0.0), ..body };
+        let gutter = ui.measure(&"0".repeat(lines.to_string().len().max(3)), size, Font::Mono) + ui.px(S16);
+        let field = Rect { x: body.x + gutter, w: (body.w - gutter - ui.px(S8)).max(0.0), ..body };
         if let Some(c) = ui.input.cursor.filter(|_| ui.input.pressed && !fresh) {
             self.focus = field.contains(c) || (self.focus && area.contains(c));
         }
@@ -393,7 +393,7 @@ impl FileView {
             }
             let n = (i + 1).to_string();
             let w = ui.measure(&n, size, Font::Mono);
-            ui.text(&n, Vec2::new(field.x - ui.px(10.0) - w, y), size, FAINT, Font::Mono, Some(body));
+            ui.text(&n, Vec2::new(field.x - ui.px(S12) - w, y), size, FAINT, Font::Mono, Some(body));
         }
         let node = ui.access.len();
         ui.describe("file-text", Role::MultilineTextInput, format!("{title}, {}", super::inspect::plural(lines, "line")), field);
