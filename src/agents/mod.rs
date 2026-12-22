@@ -264,6 +264,7 @@ pub enum AgentEvent {
     Linked { call: String, url: String, title: String },
     Shot { call: String, path: PathBuf },
     Scripted(bool),
+    MadeBy(String),
     Ruled { tool_use: String, rule: String },
     Doing(String),
     Read(Vec<String>),
@@ -320,6 +321,7 @@ pub struct Agent {
     /// Pictures tools sent back, each with the count of messages said before its call.
     pub shots: Vec<(usize, PathBuf)>,
     pub scripted: bool,
+    pub made_by: Option<String>,
     ruled: Vec<(String, String)>,
     pub lean: bool,
     pub doing: String,
@@ -408,6 +410,7 @@ impl Agent {
             made: Vec::new(),
             shots: Vec::new(),
             scripted: false,
+            made_by: None,
             ruled: Vec::new(),
             lean: false,
             doing: String::new(),
@@ -598,6 +601,7 @@ impl Agent {
                 }
             }
             AgentEvent::Scripted(on) => self.scripted = on,
+            AgentEvent::MadeBy(id) => self.made_by = Some(id),
             AgentEvent::Ruled { tool_use, rule } if !tool_use.is_empty() => match self.steps.iter_mut().rev().find(|s| s.id == tool_use) {
                 Some(s) => s.rule = rule,
                 None => {

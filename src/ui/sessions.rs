@@ -1,5 +1,6 @@
 use super::bar::{Action, CARD_GLASS, CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, edge_at, model_label, shortcut};
 use super::inspect::{ago, duration, mark, plural, status_word};
+use super::nest::{self, Nest, TEMP, Tree};
 use super::{DIM, Font, HOVER, KEY, LINE, Menu, RED, Rect, SELECTED, Scroll, TEXT, Ui, ROUND, ROUND_CARD, ROW, ROW_HEAD, ROW_LIST, S12, S16, S24, S32, S4, S8};
 use crate::agents::import::{self, Old};
 use crate::agents::search::{self, Found, Hit};
@@ -31,7 +32,7 @@ const UNSTAR: &str = "\u{2606}";
 // past this many subagents under one session the older ones fold into a "+N more" row
 const SUBS: usize = 4;
 const CHAT_SIZES: usize = 100;
-const TEMP: &str = "Temporary folders";
+const MADE: usize = 500;
 const RESCAN: f32 = 60.0;
 
 pub struct Sessions {
@@ -76,7 +77,8 @@ pub struct Sessions {
     group_press: Option<(PathBuf, Vec2)>,
     group_drag: Option<PathBuf>,
     group_menu: Option<(PathBuf, Rect, Menu)>,
-    olds: Arc<Vec<(PathBuf, Vec<Old>)>>,
+    olds: Arc<Vec<Old>>,
+    nest: (u64, Arc<Nest>),
     scan: Option<import::Growing>,
     scanned: Option<f32>,
     loaded: bool,
@@ -110,6 +112,7 @@ pub enum Row<'a> {
     Label(&'a str, bool),
     Found(&'a Hit),
     Group(&'a Path, usize, bool),
+    Folder(&'a nest::Seat, usize, bool),
     Old(&'a Old),
 }
 
@@ -145,19 +148,29 @@ pub fn shelved<'a>(mut list: Vec<&'a Agent>, starred: &[String], hidden: &[Strin
     list
 }
 
-pub fn grouped<'a>(store: &'a Store, list: &[&'a Agent], rest: &[(&'a Path, Vec<&'a Old>)], query: &str, unfolded: &[String], collapsed: &[PathBuf], cap: Option<usize>, order: &[PathBuf]) -> Vec<Row<'a>> {
+pub fn grouped<'a>(store: &'a Store, list: &[&'a Agent], rest: &[(&'a Path, Vec<&'a Old>)], tree: &Tree<'a>, query: &str, unfolded: &[String], collapsed: &[PathBuf], cap: Option<usize>, order: &[PathBuf]) -> Vec<Row<'a>> {
     let mut folders: Vec<&Path> = Vec::new();
     for a in list {
-        if !folders.contains(&a.home.as_path()) {
-            folders.push(&a.home);
+        if !folders.contains(&tree.place(a)) {
+            folders.push(tree.place(a));
         }
     }
     let more: Vec<&Path> = rest.iter().map(|g| g.0).filter(|f| !folders.contains(f)).collect();
     folders.extend(more);
-    folders.sort_by_key(|f| order.iter().position(|o| o == f).unwrap_or(usize::MAX));
+    folders.sort_by_key(|f| (*f == Path::new(TEMP), order.iter().position(|o| o == f).unwrap_or(usize::MAX)));
+    let kids = |out: &mut Vec<Row<'a>>, id: &str| {
+        for f in tree.kids.get(id).into_iter().flatten() {
+            let open = !query.trim().is_empty() || unfolded.contains(&f.seat.key);
+            out.push(Row::Folder(f.seat, f.chats.len() + f.olds.len(), !open));
+            if open {
+                out.extend(rows(store, &f.chats, query, unfolded, cap.is_some()));
+                out.extend(f.olds.iter().map(|o| Row::Old(o)));
+            }
+        }
+    };
     let mut out = Vec::new();
     for f in folders {
-        let group: Vec<&Agent> = list.iter().copied().filter(|a| a.home == f).collect();
+        let group: Vec<&Agent> = list.iter().copied().filter(|a| tree.place(a) == f).collect();
         let old = rest.iter().find(|g| g.0 == f).map_or(&[][..], |g| &g.1[..]);
         let total = group.len() + old.len();
         let shut = collapsed.iter().any(|c| c == f);
@@ -166,28 +179,19 @@ pub fn grouped<'a>(store: &'a Store, list: &[&'a Agent], rest: &[(&'a Path, Vec<
             let key = f.to_str().unwrap_or_default();
             let n = cap.filter(|_| query.trim().is_empty() && !unfolded.iter().any(|u| u == key)).map_or(total, |n| n.min(total));
             let ours = n.min(group.len());
-            out.extend(rows(store, &group[..ours], query, unfolded, cap.is_some()));
-            out.extend(old[..n - ours].iter().map(|o| Row::Old(o)));
+            for a in &group[..ours] {
+                out.extend(rows(store, &[*a], query, unfolded, cap.is_some()));
+                kids(&mut out, &a.id);
+            }
+            for o in &old[..n - ours] {
+                out.push(Row::Old(o));
+                kids(&mut out, &o.id);
+            }
             if n < total {
                 out.push(Row::More(key, total - n));
             }
         }
     }
-    out
-}
-
-fn by_folder(all: Vec<Old>) -> Vec<(PathBuf, Vec<Old>)> {
-    let mut at: HashMap<PathBuf, usize> = HashMap::new();
-    let mut out: Vec<(PathBuf, Vec<Old>)> = Vec::new();
-    for o in all {
-        let f = if crate::usage::temporary(&o.home.to_string_lossy()) { PathBuf::from(TEMP) } else { o.home.clone() };
-        let i = *at.entry(f.clone()).or_insert_with(|| {
-            out.push((f, Vec::new()));
-            out.len() - 1
-        });
-        out[i].1.push(o);
-    }
-    out.sort_by_key(|g| g.0 == Path::new(TEMP));
     out
 }
 
@@ -333,6 +337,7 @@ impl Sessions {
             drag: None,
             dropped: None,
             olds: Arc::default(),
+            nest: Default::default(),
             scan: None,
             scanned: None,
             loaded: false,
@@ -445,6 +450,35 @@ impl Sessions {
         shelved(listed(store, "", self.sort, SystemTime::now()), &config.starred, &self.hidden(config))
     }
 
+    fn settle(&mut self, store: &Store, config: &Config) {
+        let sign = nest::sign(store, &self.olds, config);
+        if self.nest.0 == sign {
+            return;
+        }
+        let mut made: Vec<(String, String)> = serde_json::from_value(self.cards["made"].clone()).unwrap_or_default();
+        let mut used: Vec<PathBuf> = serde_json::from_value(self.cards["used"].clone()).unwrap_or_default();
+        let before = (made.clone(), used.clone());
+        for (id, by) in &store.called {
+            match made.iter_mut().find(|m| m.0 == *id) {
+                Some(m) => m.1 = by.clone(),
+                None => made.push((id.clone(), by.clone())),
+            }
+        }
+        made.drain(..made.len().saturating_sub(MADE));
+        let known: HashMap<String, String> = made.iter().cloned().collect();
+        for f in nest::started(store, &known) {
+            if !used.iter().any(|u| u == f) {
+                used.push(f.into());
+            }
+        }
+        used.drain(..used.len().saturating_sub(MADE));
+        self.nest = (sign, Arc::new(nest::nest(store, &self.olds, config, &known, &used)));
+        if before != (made.clone(), used.clone()) && !crate::config::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
+            (self.cards["made"], self.cards["used"]) = (json!(made), json!(used));
+            save_cards(&self.cards);
+        }
+    }
+
     pub fn escape(&mut self, ui: &mut Ui) {
         if self.renaming.take().is_some() || self.messaging.take().is_some() {
         } else if !self.picked.is_empty() {
@@ -484,7 +518,7 @@ impl Sessions {
         if let Some(scan) = self.scan.clone() {
             let mut got = scan.lock().unwrap_or_else(|e| e.into_inner());
             let ready = got.1 || !self.loaded;
-            if let Some(all) = got.0.take_if(|_| ready).map(by_folder).filter(|all| *all != *self.olds) {
+            if let Some(all) = got.0.take_if(|_| ready).filter(|all| *all != *self.olds) {
                 self.olds = Arc::new(all);
             }
             if got.1 {
@@ -499,28 +533,35 @@ impl Sessions {
         let query = ui.inputs[self.input].text();
         let now = SystemTime::now();
         let hidden = self.hidden(config);
-        let list = shelved(listed(store, &query, self.sort, now), &config.starred, &hidden);
+        let mut list = shelved(listed(store, &query, self.sort, now), &config.starred, &hidden);
         self.picked.retain(|p| list.iter().any(|a| a.id == *p));
         if self.picked.is_empty() {
             self.bulk = None;
         }
-        let olds = self.olds.clone();
+        let nested = docked || config.group_sessions;
+        if nested {
+            self.settle(store, config);
+        }
+        let olds = self.nest.1.clone();
         let known: HashSet<&str> = store.agents.iter().map(|a| a.id.as_str()).chain(hidden.iter().map(String::as_str)).collect();
         let q = query.trim().to_lowercase();
         let wanted = |o: &Old, f: &Path| !known.contains(o.id.as_str()) && (q.is_empty() || o.title.to_lowercase().contains(&q) || group_name(config, f).to_lowercase().contains(&q));
-        let rest: Vec<(&Path, Vec<&Old>)> = olds.iter().filter(|_| docked).map(|(f, all)| (f.as_path(), all.iter().filter(|o| wanted(o, f)).collect::<Vec<_>>())).filter(|g| !g.1.is_empty()).collect();
+        let mut rest: Vec<(&Path, Vec<&Old>)> = olds.groups.iter().filter(|_| docked).map(|(f, all)| (f.as_path(), all.iter().filter(|o| wanted(o, f)).collect::<Vec<_>>())).filter(|g| !g.1.is_empty()).collect();
+        let kin: Vec<&Old> = olds.kin.iter().filter(|o| docked && wanted(o, &o.home)).collect();
         let (mut hits, done) = self.found.as_ref().map_or((Vec::new(), true), |f| {
             let f = f.lock().unwrap_or_else(|e| e.into_inner());
             (self.kept.iter().chain(&f.hits).cloned().collect::<Vec<_>>(), f.done)
         });
         if !hits.is_empty() {
-            let mut seen: std::collections::HashSet<String> = list.iter().map(|a| a.id.clone()).chain(hidden.iter().cloned()).chain(rest.iter().flat_map(|g| &g.1).map(|o| o.id.clone())).collect();
+            let mut seen: std::collections::HashSet<String> = list.iter().map(|a| a.id.clone()).chain(hidden.iter().cloned()).chain(rest.iter().flat_map(|g| &g.1).chain(&kin).map(|o| o.id.clone())).collect();
             hits.retain(|h| seen.insert(h.id.clone()));
         }
         let smooth = |t: f32| super::anim::bezier(super::anim::EASE, t);
-        let nested = docked || config.group_sessions;
+        let count = list.len() + rest.iter().map(|g| g.1.len()).sum::<usize>() + kin.len();
+        let none = list.is_empty();
+        let tree = if nested { nest::arrange(&olds, &mut list, &mut rest, kin) } else { Tree::default() };
         let (mut folds, mut shut): (HashMap<&Path, f32>, Vec<PathBuf>) = (HashMap::new(), Vec::new());
-        for f in list.iter().filter(|_| nested).map(|a| a.home.as_path()).chain(rest.iter().map(|g| g.0)) {
+        for f in list.iter().filter(|_| nested).map(|a| tree.place(a)).chain(rest.iter().map(|g| g.0)) {
             if !folds.contains_key(f) {
                 let closed = self.collapsed.iter().any(|c| c == f);
                 let t = ui.transition(&format!("fold:{}", f.display()), !closed, super::anim::BASE);
@@ -530,7 +571,7 @@ impl Sessions {
                 folds.insert(f, smooth(t));
             }
         }
-        let mut items = if nested { grouped(store, &list, &rest, &query, &self.unfolded, &shut, docked.then_some(DOCK_ROWS), &config.folder_order) } else { rows(store, &list, &query, &self.unfolded, false) };
+        let mut items = if nested { grouped(store, &list, &rest, &tree, &query, &self.unfolded, &shut, docked.then_some(DOCK_ROWS), &config.folder_order) } else { rows(store, &list, &query, &self.unfolded, false) };
         if docked && !self.loaded && !roots.is_empty() && !cfg!(test) {
             items.push(Row::Label("Loading past sessions…", true));
         }
@@ -538,7 +579,7 @@ impl Sessions {
             let label = match (done, hits.is_empty()) {
                 (false, _) => "Searching transcripts…",
                 (true, false) => "In transcripts",
-                (true, true) if list.is_empty() => "No sessions or transcripts match",
+                (true, true) if none => "No sessions or transcripts match",
                 _ => "No other matches in transcripts",
             };
             items.push(Row::Label(label, !done));
@@ -598,7 +639,7 @@ impl Sessions {
         let head = Rect { h: ui.px(ROW_HEAD), ..inner };
         ui.text_in("Sessions", head, size, TEXT, Font::Title, Some(inner));
         let title_w = ui.measure("Sessions", size, Font::Title);
-        let total = ui.count("sessions:count", (list.len() + rest.iter().map(|g| g.1.len()).sum::<usize>()) as f64).round() as usize;
+        let total = ui.count("sessions:count", count as f64).round() as usize;
         ui.text_in(&total.to_string(), Rect { x: head.x + title_w + ui.px(8.0), ..head }, size, DIM, Font::Title, Some(inner));
         let label = SORTS[self.sort];
         let cw = ui.measure(label, small, Font::Text) + ui.px(16.0);
@@ -722,6 +763,7 @@ impl Sessions {
                     Some(Row::Found(h)) => self.find = Some((h.id.clone(), self.asked.clone())),
                     Some(Row::Old(o)) => self.import = Some((*o).clone()),
                     Some(Row::Group(f, ..)) => flip_path(&mut self.collapsed, f),
+                    Some(Row::Folder(s, ..)) => flip(&mut self.unfolded, &s.key),
                     Some(Row::Label(..)) | None => {}
                 }
             }
@@ -750,10 +792,32 @@ impl Sessions {
         let row_alpha = ui.alpha;
         let side = ui.px(28.0);
         let mut grow = Vec::with_capacity(items.len());
+        let mut deep = vec![false; items.len()];
+        let (mut left, mut opening, mut host) = (0, 1.0, 1.0);
         let (mut fold, mut nth, mut sub, mut more, mut chat, mut spread, mut under) = (1.0, 0, 0, 1.0, 1.0, 1.0, "");
-        for item in items.iter_mut() {
+        for (i, item) in items.iter_mut().enumerate() {
             let mut lit = |key: &str, on: bool| smooth(ui.transition(&format!("unfold:{key}"), on, super::anim::BASE));
+            deep[i] = match item {
+                Row::Session(_) | Row::Old(_) if left > 0 => {
+                    left -= 1;
+                    true
+                }
+                Row::Sub(_) => i > 0 && deep[i - 1],
+                Row::More(key, _) => *key == under && i > 0 && deep[i - 1],
+                _ => false,
+            };
             grow.push(match item {
+                Row::Folder(s, n, shut) => {
+                    opening = lit(&s.key, !*shut);
+                    left = if *shut { 0 } else { *n };
+                    host
+                }
+                Row::Session(Agent { id, .. }) | Row::Old(Old { id, .. }) if deep[i] => {
+                    (sub, under) = (0, id.as_str());
+                    spread = if self.unfolded.contains(id) { lit(id, true) } else { 1.0 };
+                    chat = host * opening;
+                    chat
+                }
                 Row::Group(f, _, closed) => {
                     *closed = self.collapsed.iter().any(|c| c == *f);
                     let key = f.to_str().unwrap_or_default();
@@ -765,11 +829,13 @@ impl Sessions {
                     (nth, sub, under) = (nth + 1, 0, a.id.as_str());
                     spread = if self.unfolded.contains(&a.id) { lit(&a.id, true) } else { 1.0 };
                     chat = fold * if docked && nth > DOCK_ROWS { more } else { 1.0 };
+                    host = chat;
                     chat
                 }
                 Row::Old(_) => {
                     (nth, sub, under) = (nth + 1, 0, "");
                     chat = fold * if nth > DOCK_ROWS { more } else { 1.0 };
+                    host = chat;
                     chat
                 }
                 Row::Sub(_) => {
@@ -806,7 +872,7 @@ impl Sessions {
             if (hot || (self.searching && i == self.sel)) && !matches!(entry, Row::Label(..)) {
                 ui.fill(shown, ui.px(ROUND), HOVER);
             }
-            let dent = if nested && matches!(entry, Row::Session(_) | Row::Sub(_) | Row::More(..) | Row::Old(_)) { ui.px(S16) } else { 0.0 };
+            let dent = if nested && matches!(entry, Row::Session(_) | Row::Sub(_) | Row::More(..) | Row::Old(_) | Row::Folder(..)) { ui.px(S16) + if deep[i] { ui.px(S24) } else { 0.0 } } else { 0.0 };
             let line = Rect { x: r.x + ui.px(8.0) + dent, w: r.w - ui.px(16.0) - dent, ..r };
             let picked = ui.clicked(shown) && !on_back && self.pull == Vec2::ZERO;
             let a = match *entry {
@@ -879,6 +945,23 @@ impl Sessions {
                     ui.describe(format!("{}:{p}", if subs { "subagents-more" } else { "group-more" }), Role::Button, if subs { format!("Show {}", plural(n, "more subagent")) } else { format!("Show {}", plural(n, "more session")) }, shown);
                     if picked {
                         self.unfolded.push(p.to_string());
+                    }
+                    continue;
+                }
+                Row::Folder(s, n, shut) => {
+                    let line = Rect { x: line.x + ui.px(S24), w: line.w - ui.px(S24), ..line };
+                    ui.text_in(if shut { CHEVRON_RIGHT } else { CHEVRON_DOWN }, line, small, DIM, Font::Icon, Some(view));
+                    let title = Rect { x: line.x + ui.px(S24), w: line.w - ui.px(S24), ..line };
+                    let said = ui.fit(&format!("{} · {}", s.name, plural(n, "chat")), small, Font::Text, title.w);
+                    ui.text_in(&said, title, small, DIM, Font::Text, Some(title.intersect(&view)));
+                    if !on_back {
+                        ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{}\nChats the agents of this session ran in a folder of their own", s.name));
+                    }
+                    let node = ui.access.len();
+                    ui.describe(format!("folder:{}", s.key), Role::Button, format!("{}, {} this session's agents started. Click to {} them", s.name, plural(n, "chat"), if shut { "show" } else { "fold" }), shown);
+                    ui.access[node].value = Some(if shut { "collapsed" } else { "expanded" }.into());
+                    if picked {
+                        flip(&mut self.unfolded, &s.key);
                     }
                     continue;
                 }
@@ -1076,7 +1159,7 @@ impl Sessions {
                 }
             }
         }
-        let folders: Vec<&Path> = items.iter().filter_map(|r| if let Row::Group(f, ..) = r { Some(*f) } else { None }).collect();
+        let folders: Vec<&Path> = items.iter().filter_map(|r| if let Row::Group(f, ..) = r { Some(*f).filter(|f| *f != Path::new(TEMP)) } else { None }).collect();
         if let Some((f, from)) = self.group_press.clone() {
             if ui.input.down && cursor.is_some_and(|c| c.distance(from) > ui.px(8.0)) {
                 self.group_drag = Some(f.clone());
@@ -1150,7 +1233,7 @@ impl Sessions {
             self.searching = false;
         }
         if let Some(Did::Delete(ids)) = &self.did {
-            Arc::make_mut(&mut self.olds).iter_mut().for_each(|g| g.1.retain(|o| !ids.contains(&o.id)));
+            Arc::make_mut(&mut self.olds).retain(|o| !ids.contains(&o.id));
         }
         if self.searching() {
             ui.scope(first, false);
@@ -1328,7 +1411,7 @@ mod tests {
     }
 
     fn shape(rows: &[Row]) -> Vec<String> {
-        rows.iter().map(|r| match r { Row::Session(a) => a.id.clone(), Row::Sub(s) => format!("  {}:{}", s.id, s.status.label()), Row::More(p, n) => format!("  {p}+{n}"), Row::Label(said, _) => said.to_string(), Row::Found(h) => format!("~{}", h.id), Row::Old(o) => format!("old:{}", o.id), Row::Group(f, n, shut) => format!("[{}] {n}{}", f.display(), if *shut { " shut" } else { "" }) }).collect()
+        rows.iter().map(|r| match r { Row::Session(a) => a.id.clone(), Row::Sub(s) => format!("  {}:{}", s.id, s.status.label()), Row::More(p, n) => format!("  {p}+{n}"), Row::Label(said, _) => said.to_string(), Row::Found(h) => format!("~{}", h.id), Row::Old(o) => format!("old:{}", o.id), Row::Folder(s, n, shut) => format!("  ({}) {n}{}", s.name, if *shut { " shut" } else { "" }), Row::Group(f, n, shut) => format!("[{}] {n}{}", f.display(), if *shut { " shut" } else { "" }) }).collect()
     }
 
     #[test]
@@ -1348,13 +1431,17 @@ mod tests {
         let nova = "work/nova";
         let store = folders(&[("a", nova), ("b", nova), ("c", nova)]);
         let list = listed(&store, "", 2, SystemTime::now());
-        assert_eq!(shape(&grouped(&store, &list, &[], "", &[], &[], Some(2), &[])), [format!("[{nova}] 3"), "a".into(), "b".into(), format!("  {nova}+1")]);
-        assert_eq!(shape(&grouped(&store, &list, &[], "", &[nova.into()], &[], Some(2), &[])).len(), 4, "Show more lists the whole group");
-        assert_eq!(shape(&grouped(&store, &list, &[], "c", &[], &[], Some(2), &[])).len(), 4, "a search is never cut short");
+        assert_eq!(shape(&grouped(&store, &list, &[], &Tree::default(), "", &[], &[], Some(2), &[])), [format!("[{nova}] 3"), "a".into(), "b".into(), format!("  {nova}+1")]);
+        assert_eq!(shape(&grouped(&store, &list, &[], &Tree::default(), "", &[nova.into()], &[], Some(2), &[])).len(), 4, "Show more lists the whole group");
+        assert_eq!(shape(&grouped(&store, &list, &[], &Tree::default(), "c", &[], &[], Some(2), &[])).len(), 4, "a search is never cut short");
+    }
+
+    fn grouped_olds(olds: Vec<Old>) -> Vec<(PathBuf, Vec<Old>)> {
+        nest::nest(&Store::default(), &olds, &Config::default(), &HashMap::new(), &[]).groups
     }
 
     fn old(id: &str, folder: &str) -> Old {
-        Old { id: id.into(), provider: "claude", title: id.to_uppercase(), folder: folder.into(), home: crate::config::home_of(Path::new(folder)), model: String::new(), when: SystemTime::now(), path: PathBuf::new() }
+        Old { id: id.into(), provider: "claude", title: id.to_uppercase(), folder: folder.into(), home: crate::config::home_of(Path::new(folder)), by: None, hand: true, model: String::new(), when: SystemTime::now(), path: PathBuf::new() }
     }
 
     #[test]
@@ -1362,11 +1449,11 @@ mod tests {
         let (nova, halo) = ("work/nova", "work/halo");
         let store = folders(&[("a", nova)]);
         let list = listed(&store, "", 2, SystemTime::now());
-        let all = by_folder(vec![old("x", nova), old("t", "/tmp/probe"), old("y", halo), old("z", nova), old("u", "/tmp/other")]);
+        let all = grouped_olds(vec![old("x", nova), old("t", "/tmp/probe"), old("y", halo), old("z", nova), old("u", "/tmp/other")]);
         assert_eq!(all.iter().map(|g| (g.0.to_str().unwrap(), g.1.len())).collect::<Vec<_>>(), [(nova, 2), (halo, 1), (TEMP, 2)]);
         let rest: Vec<(&Path, Vec<&Old>)> = all.iter().map(|g| (g.0.as_path(), g.1.iter().collect())).collect();
         let want = [format!("[{nova}] 3"), "a".into(), "old:x".into(), format!("  {nova}+1"), format!("[{halo}] 1"), "old:y".into(), format!("[{TEMP}] 2"), "old:t".into(), "old:u".into()];
-        assert_eq!(shape(&grouped(&store, &list, &rest, "", &[], &[], Some(2), &[])), want);
+        assert_eq!(shape(&grouped(&store, &list, &rest, &Tree::default(), "", &[], &[], Some(2), &[])), want);
     }
 
     #[test]
@@ -1394,7 +1481,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut s = Sessions::new(&mut ui);
         s.toggle(&mut ui);
-        (s.dock, s.olds) = (Some(Rect::new(12.0, 40.0, 300.0, 700.0)), Arc::new(by_folder(vec![old("a", "work/nova"), old("x", "work/nova")])));
+        (s.dock, s.olds) = (Some(Rect::new(12.0, 40.0, 300.0, 700.0)), Arc::new(vec![old("a", "work/nova"), old("x", "work/nova")]));
         let mut config = Config::default();
         config.layout = "console".into();
         let mut frame = |s: &mut Sessions, at: Option<&str>| {
@@ -1413,6 +1500,35 @@ mod tests {
         s.did = Some(Did::Delete(vec!["x".into()]));
         frame(&mut s, None);
         assert!(!frame(&mut s, None).iter().any(|r| r.0 == "old:x"), "a deleted session does not come back as an old row");
+    }
+
+    #[test]
+    fn the_folders_of_a_sessions_agents_fold_under_it() {
+        let store = folders(&[("a", "work/nova")]);
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.toggle(&mut ui);
+        let made = |id: &str, folder: &str, by: Option<&str>| Old { by: by.map(String::from), hand: false, ..old(id, folder) };
+        s.dock = Some(Rect::new(12.0, 40.0, 300.0, 700.0));
+        s.olds = Arc::new(vec![made("x", "pub/1/work", Some("a")), made("y", "pub/2/work", Some("a")), made("z", "pub/3/work", None)]);
+        let mut config = Config::default();
+        config.layout = "console".into();
+        let mut frame = |s: &mut Sessions, at: Option<&str>| {
+            let centre = at.and_then(|key| ui.access.iter().find(|a| a.key == key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
+            (ui.input.cursor, ui.input.pressed) = (centre.or(Some(Vec2::ZERO)), centre.is_some());
+            s.build(&mut ui, &store, &[], &mut config, &[]);
+            ui.access.iter().filter(|a| ["session:", "old:", "folder:", "group:"].iter().any(|k| a.key.starts_with(k))).map(|a| (a.key.clone(), a.rect.x)).collect::<Vec<_>>()
+        };
+        let keys = |rows: &[(String, f32)]| rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>();
+        let shut = frame(&mut s, None);
+        let temp = format!("group:{TEMP}");
+        assert_eq!(keys(&shut), ["group:work/nova", "session:a", "folder:a/work", temp.as_str(), "old:z"]);
+        frame(&mut s, Some("folder:a/work"));
+        frame(&mut s, None);
+        assert_eq!(keys(&frame(&mut s, None)), ["group:work/nova", "session:a", "folder:a/work", "old:x", "old:y", temp.as_str(), "old:z"]);
+        frame(&mut s, Some("folder:a/work"));
+        assert_eq!(keys(&frame(&mut s, None)), keys(&shut), "a second click folds it again");
     }
 
     #[test]
@@ -1687,9 +1803,9 @@ mod tests {
         assert_eq!(ids(&store, &["c"], &[]), ["c", "a", "b", "d"], "a starred session comes first");
         assert_eq!(ids(&store, &[], &["a"]), ["b", "c", "d"], "an archived one is left out");
         let list = shelved(listed(&store, "", 2, now), &["d".into()], &[]);
-        assert_eq!(shape(&grouped(&store, &list, &[], "", &[], &[], None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2"), "a".into(), "c".into()], "groups in the order of their first session, the star first within its group");
-        assert_eq!(shape(&grouped(&store, &list, &[], "", &[], &[PathBuf::from(nova)], None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2 shut")], "a folded group keeps only its header");
-        assert_eq!(shape(&grouped(&store, &list, &[], "", &[], &[], None, &[PathBuf::from(nova)]))[0], format!("[{nova}] 2"), "a folder dragged to the top stays there");
+        assert_eq!(shape(&grouped(&store, &list, &[], &Tree::default(), "", &[], &[], None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2"), "a".into(), "c".into()], "groups in the order of their first session, the star first within its group");
+        assert_eq!(shape(&grouped(&store, &list, &[], &Tree::default(), "", &[], &[PathBuf::from(nova)], None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2 shut")], "a folded group keeps only its header");
+        assert_eq!(shape(&grouped(&store, &list, &[], &Tree::default(), "", &[], &[], None, &[PathBuf::from(nova)]))[0], format!("[{nova}] 2"), "a folder dragged to the top stays there");
         store.apply("b", AgentEvent::Status(Status::NeedsPermission));
         assert_eq!(ids(&store, &["c"], &[]), ["b", "c", "a", "d"], "a permission request still leads the star");
         store.apply("a", AgentEvent::Status(Status::Error));
@@ -1703,10 +1819,10 @@ mod tests {
         store.apply("a", AgentEvent::Init { source: Source::External, folder: tree.into(), model: String::new(), mode: "auto".into() });
         let list = listed(&store, "", 3, SystemTime::now());
         assert_eq!(list.iter().map(|a| folder(a)).collect::<Vec<_>>(), ["nova", "nova", "nova", "tickr"], "sorted by the project's name");
-        let all = by_folder(vec![old("x", tree), old("y", nova)]);
+        let all = grouped_olds(vec![old("x", tree), old("y", nova)]);
         assert_eq!(all.iter().map(|g| (g.0.as_path(), g.1.len())).collect::<Vec<_>>(), [(Path::new(nova), 2)]);
         let rest: Vec<(&Path, Vec<&Old>)> = all.iter().map(|g| (g.0.as_path(), g.1.iter().collect())).collect();
-        assert_eq!(shape(&grouped(&store, &list, &rest, "", &[], &[], None, &[])).iter().filter(|r| r.starts_with('[')).collect::<Vec<_>>(), ["[work/nova] 5", "[work/tickr] 1"]);
+        assert_eq!(shape(&grouped(&store, &list, &rest, &Tree::default(), "", &[], &[], None, &[])).iter().filter(|r| r.starts_with('[')).collect::<Vec<_>>(), ["[work/nova] 5", "[work/tickr] 1"]);
     }
 
     #[test]

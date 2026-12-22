@@ -415,10 +415,15 @@ pub fn label(day: i64, step: &str) -> String {
     if step == "month" { format!("{} {y}", MONTHS[m - 1]) } else { format!("{} {d}", MONTHS[m - 1]) }
 }
 
+pub fn placed(folder: &str) -> bool {
+    let f = folder.replace('\\', "/").to_lowercase() + "/";
+    ["/tmp/", "/private/tmp/", "/var/folders/"].iter().any(|t| f.starts_with(t)) || ["/appdata/local/temp/", "/nova/scratch/", "/scratch-workspaces/"].iter().any(|t| f.contains(t))
+}
+
 pub fn temporary(folder: &str) -> bool {
     let f = folder.replace('\\', "/").to_lowercase();
     let marked = f.split('/').any(|p| p.starts_with("scratch-") || p.starts_with("agent-") || p == "scratchpad");
-    marked || f.starts_with("/tmp/") || ["/appdata/local/temp/", "/nova/scratch/", "/.claude/worktrees"].iter().any(|t| format!("{f}/").contains(t))
+    marked || placed(folder) || f.contains("/.claude/worktrees")
 }
 
 fn from_chats(f: &Transcript) -> bool {

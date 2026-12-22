@@ -99,8 +99,13 @@ rows stay, and so does the thinking orb.
   chats, then **Show N more**. The list holds every saved session, not only
   the ones in the scene: **Finished strands fade after** and **Most strands in
   scene** do not apply to it. A session that is no longer in the scene shows
-  how long ago it was last used and opens on a click; sessions from temporary
-  and scratch folders share one **Temporary folders** group at the end. Nova
+  how long ago it was last used and opens on a click. Only folders you use get
+  a group: ones you picked or added in Nova, and ones where you started a
+  session yourself. A session that an agent started in a folder of its own, such
+  as a test or temporary folder, sits under the session that started it, in a
+  row with the folder's name and its count of chats that a click unfolds. When
+  Nova cannot tell which session started it, it goes in one **Temporary
+  folders** group at the end, with the chats from temporary and scratch folders. Nova
   reads each session's folder and first message once and keeps them while it
   runs: the first read starts when Nova starts, in either layout, and rows
   come in as each project is read, under a **Loading past sessions…** row

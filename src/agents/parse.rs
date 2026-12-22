@@ -318,6 +318,11 @@ fn elicitation(r: &Value) -> Value {
     json!({ "questions": questions })
 }
 
+pub fn maker(line: &Value) -> Option<&str> {
+    let from = line["sessions"].as_array().filter(|_| line["type"] == "derived-from")?;
+    from.iter().find(|s| s["via"] == "subprocess")?["id"].as_str()
+}
+
 pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
     let own = line["parent_tool_use_id"].as_str().unwrap_or(id);
     let mut out = Vec::new();
@@ -575,7 +580,12 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             emit(own, AgentEvent::Status(if m["stop_reason"] == "end_turn" { Status::Waiting } else { Status::Working }));
         }
         ("attachment", _) => from_afar(line).into_iter().for_each(|m| emit(own, AgentEvent::Text(m))),
-        ("derived-from", _) if line["sessions"].as_array().into_iter().flatten().any(|s| s["via"] == "subprocess") => emit(own, AgentEvent::Scripted(true)),
+        ("derived-from", _) => {
+            if let Some(by) = maker(line) {
+                emit(own, AgentEvent::Scripted(true));
+                emit(own, AgentEvent::MadeBy(by.into()));
+            }
+        }
         ("user", _) => {
             let content = &line["message"]["content"];
             if line["promptSource"] == "typed" {

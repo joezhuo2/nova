@@ -11500,7 +11500,7 @@ mod tests {
         assert!(shell.top().imports && said(&ui) == "No older sessions to import", "with no transcripts the card says so");
         assert!(!ui.access.iter().any(|a| a.key == "import-all"), "nothing to import, no Import all");
 
-        let old = |i: usize| crate::agents::import::Old { id: format!("old-{i}"), provider: "codex", title: format!("Session {i}"), folder: "C:\\work".into(), home: "C:\\work".into(), model: String::new(), when: std::time::SystemTime::now(), path: PathBuf::new() };
+        let old = |i: usize| crate::agents::import::Old { id: format!("old-{i}"), provider: "codex", title: format!("Session {i}"), folder: "C:\\work".into(), home: "C:\\work".into(), by: None, hand: true, model: String::new(), when: std::time::SystemTime::now(), path: PathBuf::new() };
         shell.import = Some(Arc::new(Mutex::new(Some((0..10).map(old).collect()))));
         settle(&mut ui, &mut shell);
         assert_eq!(said(&ui), "10 older sessions");

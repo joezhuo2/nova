@@ -18,6 +18,8 @@ pub struct Old {
     pub title: String,
     pub folder: PathBuf,
     pub home: PathBuf,
+    pub by: Option<String>,
+    pub hand: bool,
     pub model: String,
     pub when: SystemTime,
     pub path: PathBuf,
@@ -81,8 +83,10 @@ fn claude_project(dir: &Path) -> Vec<Old> {
     let files = fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path());
     let one = |path: &Path, when| {
         let id = path.file_name()?.to_str()?.strip_suffix(".jsonl").filter(|n| !n.starts_with("agent-"))?.to_string();
-        let (mut folder, mut title) = (None, None);
+        let (mut folder, mut title, mut by, mut sdk) = (None, None, None, None);
         for v in head(path) {
+            by = by.or(super::parse::maker(&v).map(String::from));
+            sdk = sdk.or(v["entrypoint"].as_str().map(|e| e.starts_with("sdk")));
             folder = folder.or(v["cwd"].as_str().map(PathBuf::from));
             if title.is_none() && v["type"] == "user" && v["isMeta"] != true {
                 title = said(&v["message"]["content"]);
@@ -91,7 +95,7 @@ fn claude_project(dir: &Path) -> Vec<Old> {
                 break;
             }
         }
-        Some(Old { id, provider: "claude", title: title.unwrap_or_default(), home: home_of(folder.as_deref()?), folder: folder?, model: String::new(), when, path: path.into() })
+        Some(Old { id, provider: "claude", title: title.unwrap_or_default(), home: home_of(folder.as_deref()?), folder: folder?, hand: by.is_none() && sdk != Some(true), by, model: String::new(), when, path: path.into() })
     };
     files.filter_map(|f| kept(f, one)).collect()
 }
@@ -111,11 +115,11 @@ fn codex(home: &Path) -> Vec<Old> {
     let mut files = Vec::new();
     rollouts(&home.join("sessions"), &mut files);
     let one = |path: &Path, when| {
-        let (mut id, mut folder, mut title, mut model) = (None, None, None, String::new());
+        let (mut id, mut folder, mut title, mut model, mut hand) = (None, None, None, String::new(), true);
         for v in head(path) {
             let p = &v["payload"];
             match v["type"].as_str() {
-                Some("session_meta") => (id, folder) = (p["id"].as_str().map(String::from), p["cwd"].as_str().map(PathBuf::from)),
+                Some("session_meta") => (id, folder, hand) = (p["id"].as_str().map(String::from), p["cwd"].as_str().map(PathBuf::from), p["source"] != "exec"),
                 Some("turn_context") if model.is_empty() => model = p["model"].as_str().unwrap_or_default().to_string(),
                 Some("response_item") if title.is_none() && p["type"] == "message" && p["role"] == "user" => title = said(&p["content"]),
                 _ => {}
@@ -124,14 +128,14 @@ fn codex(home: &Path) -> Vec<Old> {
                 break;
             }
         }
-        Some(Old { id: id?, provider: "codex", title: title.unwrap_or_default(), home: home_of(folder.as_deref()?), folder: folder?, model: format!("codex:{model}"), when, path: path.into() })
+        Some(Old { id: id?, provider: "codex", title: title.unwrap_or_default(), home: home_of(folder.as_deref()?), folder: folder?, by: None, hand, model: format!("codex:{model}"), when, path: path.into() })
     };
     files.into_iter().filter_map(|f| kept(f, one)).collect()
 }
 
 fn kiro(home: &Path) -> Vec<Old> {
     let one = |(id, title, folder, model, dir): (String, String, PathBuf, String, PathBuf)| {
-        Some(Old { id, provider: "kiro", title, home: home_of(&folder), folder, model, when: modified(&dir.join("messages.jsonl")).or(modified(&dir))?, path: dir })
+        Some(Old { id, provider: "kiro", title, home: home_of(&folder), folder, by: None, hand: true, model, when: modified(&dir.join("messages.jsonl")).or(modified(&dir))?, path: dir })
     };
     super::kiro::saved(home).into_iter().filter_map(one).collect()
 }
@@ -153,7 +157,7 @@ fn finish(mut all: Vec<Old>, providers: &[String]) -> Vec<Old> {
     let ours = |c: super::chats::Chat| {
         let p = super::acp::provider(&c.model).filter(|p| providers.iter().any(|x| x == p.0.id))?.0;
         let when = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(c.when);
-        Some(Old { id: c.id, provider: p.id, title: c.title, home: home_of(&c.folder), folder: c.folder, model: c.model, when, path: c.history.unwrap_or_default() })
+        Some(Old { id: c.id, provider: p.id, title: c.title, home: home_of(&c.folder), folder: c.folder, by: None, hand: true, model: c.model, when, path: c.history.unwrap_or_default() })
     };
     all.extend(kept.into_iter().filter_map(ours));
     all.sort_by(|a, b| b.when.cmp(&a.when));

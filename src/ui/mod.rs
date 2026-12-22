@@ -12,6 +12,7 @@ mod artifacts;
 mod preview_tab;
 pub mod media;
 pub mod render;
+mod nest;
 mod sessions;
 pub use sessions::deleted as deleted_notice;
 pub mod syntax;
