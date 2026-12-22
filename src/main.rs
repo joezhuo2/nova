@@ -334,7 +334,6 @@ struct State {
     ring_back: Option<String>,
     ring_press: bool,
     calls: Option<calls::Server>,
-    called: HashMap<String, String>,
     joining: Option<Join>,
     reports: Vec<calls::Report>,
     owed: HashSet<String>,
@@ -619,7 +618,7 @@ impl State {
         let name = agents::acp::provider(&a.model).map_or("Claude", |p| p.0.name);
         let (prompt, title) = (agents::handoff::carried(&a.title, name, &said, text), a.title.clone());
         let config = self.handoff_config(a, to);
-        self.rejoin(id, self.called.contains_key(id));
+        self.rejoin(id, self.store.called.contains_key(id));
         let new = self.launch_as(config, &prompt, true);
         self.joining = None;
         let new = new?;
@@ -1024,7 +1023,7 @@ impl State {
         for (id, kind) in fired.into_iter().filter(|f| !told.contains(&f.0)) {
             let chat = root_of(&self.store, &id);
             let root = self.store.get(chat).filter(|_| !(self.focused && !self.hidden));
-            let Some((a, _)) = self.store.get(&id).zip(root).filter(|(a, root)| wants(c, kind, a, root, self.called.contains_key(chat))) else { continue };
+            let Some((a, _)) = self.store.get(&id).zip(root).filter(|(a, root)| wants(c, kind, a, root, self.store.called.contains_key(chat))) else { continue };
             ready.push(toast::for_agent(&self.store, a, kind, chat, self.drivers.iter().any(|d| d.id == chat), now));
             self.toasted.insert(chat.to_string());
         }
@@ -1047,7 +1046,7 @@ impl State {
         let mut told = HashSet::new();
         for (id, kind) in fired {
             let (chat, asks) = (root_of(&self.store, id).to_string(), *kind == Alert::Permission);
-            let Some(caller) = self.called.get(&chat).cloned() else { continue };
+            let Some(caller) = self.store.called.get(&chat).cloned() else { continue };
             let project = self.shell.config.project_of(&chat);
             let resolved = project.is_some_and(|p| p.threads.iter().any(|t| t.id == chat && t.resolved));
             if project.is_none() && !self.owed.contains(&chat) {
@@ -1110,13 +1109,13 @@ impl State {
             return;
         }
         self.hear(from);
-        if let Some(caller) = self.called.get(from).cloned() {
-            self.called.insert(to.into(), caller);
+        if let Some(caller) = self.store.called.get(from).cloned() {
+            self.store.called.insert(to.into(), caller);
         }
         if let Some(mode) = self.shell.moded.get(from).filter(|_| !self.shell.moded.contains_key(to)).cloned() {
             self.shell.keep_mode(to, &mode);
         }
-        self.called.values_mut().filter(|c| *c == from).for_each(|c| *c = to.into());
+        self.store.called.values_mut().filter(|c| *c == from).for_each(|c| *c = to.into());
         if let Some(lead) = self.store.leads.get(from).cloned() {
             self.store.leads.insert(to.into(), lead);
         }
@@ -1836,7 +1835,7 @@ impl State {
         }
         let called = join.called;
         let role = join.role.or_else(|| from.and_then(|f| self.role(f)));
-        let calls = (self.shell.config.calls || role.is_some() || ultra.is_some_and(|m| !modes::claude(m))) && !self.demo && !from.is_some_and(|f| self.called.contains_key(f)) && !called;
+        let calls = (self.shell.config.calls || role.is_some() || ultra.is_some_and(|m| !modes::claude(m))) && !self.demo && !from.is_some_and(|f| self.store.called.contains_key(f)) && !called;
         if self.calls.is_none() {
             let proxy = Mutex::new(self.proxy.clone());
             match calls::Server::start(move || _ = proxy.lock().map(|p| p.send_event(UserEvent::Lines))) {
@@ -1853,7 +1852,11 @@ impl State {
         let task = context::pick(on, known, folder, from);
         let s = self.calls.as_ref()?;
         let token = s.token();
-        args.extend(s.args(&token, calls, self.shell.config.computer && cfg!(windows) && !self.demo, task.as_deref(), role.as_deref()));
+        let timed = self.shell.config.estimates;
+        args.extend(s.args(&token, calls, self.shell.config.computer && cfg!(windows) && !self.demo, timed, task.as_deref(), role.as_deref()));
+        if timed {
+            calls::tell_time(args);
+        }
         if task.is_some() {
             context::hooks(args);
         }
@@ -1862,7 +1865,7 @@ impl State {
 
     fn rejoin(&mut self, id: &str, called: bool) -> bool {
         let task = self.project_memory(id).or_else(|| self.store.task(id).cloned().filter(|_| self.shell.config.shared_memory || self.ultra(id)));
-        let tools = task.is_some();
+        let tools = task.is_some() || self.shell.config.estimates;
         self.joining = Some(Join { task, called, role: self.role(id).filter(|_| !called) });
         tools
     }
@@ -1908,7 +1911,7 @@ impl State {
 
     fn call(&mut self, c: calls::Call) {
         let chat = c.args["chat"].as_str().unwrap_or_default().to_string();
-        let mine = self.called.get(&chat).is_some_and(|by| *by == c.caller);
+        let mine = self.store.called.get(&chat).is_some_and(|by| *by == c.caller);
         let sends = matches!(c.tool.as_str(), "start_chat" | "send_message");
         if mine && (sends || c.tool == "read_reply") && self.store.get(&chat).is_none() {
             self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, &chat));
@@ -1918,6 +1921,7 @@ impl State {
             t if t.starts_with(computer::PREFIX) => return self.steer(c),
             _ if sends && self.shell.config.paused(&c.caller) => Err("The user paused this project: stop here until they resume it".into()),
             "list_targets" => Ok(self.targets(&c.caller)),
+            calls::TIME => calls::estimate(&mut self.store, &c.caller, &c.args, context::now()),
             "start_chat" => self.call_start(&c.caller, &c.args),
             "send_message" | "read_reply" | "resolve_chat" if !mine => Err(format!("{chat} is not a chat you started: use an id start_chat gave you")),
             "resolve_chat" => {
@@ -2003,7 +2007,7 @@ impl State {
         let title = given("title").map_or_else(|| format!("From {}: {text}", ui::inspect::short(&a.title, 24)), |t| agents::relay::clean(t, agents::relay::NAME));
         let title: String = title.chars().take(60).collect();
         self.store.apply(&id, AgentEvent::Title(title.clone()));
-        self.called.insert(id.clone(), caller.into());
+        self.store.called.insert(id.clone(), caller.into());
         if self.ultra(caller) {
             self.store.leads.insert(id.clone(), caller.into());
             self.store.lead_runs();
@@ -2020,7 +2024,7 @@ impl State {
     }
 
     fn pretend(&mut self, c: Config, prompt: &str) -> String {
-        let id = (self.called.len() + 1..).map(|n| format!("demo-call-{n}")).find(|id| self.store.get(id).is_none()).unwrap_or_default();
+        let id = (self.store.called.len() + 1..).map(|n| format!("demo-call-{n}")).find(|id| self.store.get(id).is_none()).unwrap_or_default();
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: c.folder.unwrap_or_default(), model: c.model, mode: c.mode });
         self.said(&id, prompt, None);
         let text = "The demo starts nothing, so this chat is pretend.".to_string();
@@ -2035,7 +2039,7 @@ impl State {
     }
 
     fn open_calls(&self, caller: &str) -> usize {
-        self.called.iter().filter(|(id, by)| *by == caller && self.store.get(id).is_some_and(|a| a.ended.is_none())).count()
+        self.store.called.iter().filter(|(id, by)| *by == caller && self.store.get(id).is_some_and(|a| a.ended.is_none())).count()
     }
 
     fn targets(&self, caller: &str) -> String {
@@ -2047,7 +2051,7 @@ impl State {
         folders.extend(self.folders().iter().filter(|f| **f != own.0).map(|f| format!("- {}", f.display())));
         folders.dedup();
         let thread = |id: &str| c.projects.iter().flat_map(|p| &p.threads).find(|t| t.id == id);
-        let chats: Vec<String> = self.called.iter().filter(|(_, by)| *by == caller).filter_map(|(id, _)| match (self.store.get(id), thread(id)) {
+        let chats: Vec<String> = self.store.called.iter().filter(|(_, by)| *by == caller).filter_map(|(id, _)| match (self.store.get(id), thread(id)) {
             (_, Some(t)) if t.resolved => Some(format!("- {id}: {} (resolved)", t.title)),
             (Some(a), _) => Some(format!("- {id}: {} ({})", a.title, a.status.label())),
             (None, t) => t.map(|t| format!("- {id}: {} (idle)", t.title)),
@@ -2473,7 +2477,7 @@ impl State {
                 let text = "**Nova closed while this chat was working.** The session is running again: send a message to carry on.".to_string();
                 self.store.apply(&c.id, AgentEvent::Text(Message { user: false, text, thinking: false, id: None, ..Default::default() }));
                 resumed += 1;
-                if let Some(caller) = self.called.get(&c.id).cloned().filter(|_| self.shell.config.project_of(&c.id).is_some()) {
+                if let Some(caller) = self.store.called.get(&c.id).cloned().filter(|_| self.shell.config.project_of(&c.id).is_some()) {
                     self.reports.push(calls::Report { caller, chat: c.id.clone(), asks: false, stopped: true, at: Instant::now() });
                 }
             }
@@ -2952,7 +2956,7 @@ impl State {
         match agents::handoff::continuation(&title, line, said) {
             Ok(text) => {
                 let config = self.handoff_config(&c, to.clone());
-                let called = self.called.contains_key(id);
+                let called = self.store.called.contains_key(id);
                 let tools = self.rejoin(id, called) || !called;
                 let new = self.launch_as(config, &text, tools);
                 self.joining = None;
@@ -3292,7 +3296,7 @@ impl State {
                 m.set(ModifiersState::ALT, held("alt"));
                 self.ui.input.mods = m;
             }
-            "call" if !self.shell.config.calls && !arg.starts_with("preview_") && !arg.starts_with(computer::PREFIX) => eprintln!("call\tthe switch is off"),
+            "call" if !self.shell.config.calls && !arg.starts_with(calls::TIME) && !arg.starts_with("preview_") && !arg.starts_with(computer::PREFIX) => eprintln!("call\tthe switch is off"),
             "call" => {
                 let caller = self.selected.clone().or_else(|| self.store.agents.iter().find(|a| a.parent.is_none()).map(|a| a.id.clone())).unwrap_or_default();
                 let (tool, args) = arg.split_once(' ').unwrap_or((arg, "{}"));
@@ -3735,7 +3739,6 @@ impl ApplicationHandler<UserEvent> for App {
             resets: Vec::new(),
             persisting: HashMap::new(),
             unmoded: HashSet::new(),
-            called: HashMap::new(),
             waits: Vec::new(),
             steered: HashMap::new(),
             tracked: !self.args.demo && Args::plain(),
@@ -3762,7 +3765,7 @@ impl ApplicationHandler<UserEvent> for App {
                     _ => {}
                 }
             }
-            s.called = s.shell.config.projects.iter().filter(|p| !p.coordinator.is_empty()).flat_map(|p| p.threads.iter().map(|t| (t.id.clone(), p.coordinator.clone()))).collect();
+            s.store.called = s.shell.config.projects.iter().filter(|p| !p.coordinator.is_empty()).flat_map(|p| p.threads.iter().map(|t| (t.id.clone(), p.coordinator.clone()))).collect();
             s.refresh_cli();
             s.run_schedules(s.shell.config.catch_up);
             if let Some(folder) = s.shell.config.dispatch.clone().filter(|_| s.schedules || s.demo) {

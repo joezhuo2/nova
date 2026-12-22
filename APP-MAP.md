@@ -146,7 +146,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 |----------------------------------------------------------|
 | [ask or permission card: Allow / Deny / Always]          |
 | [progress timeline: one dot per todo]                    |
-| [stats row: context %, tokens, duration, CI, +x -y, files]|
+| [stats row: context %, tokens, age, ~time left, CI, +x -y]|
 | [held: text  Edit  Send now] [chips: pasted text, images]|
 | > message box ...................................  [mic]  |
 +----------------------------------------------------------+
@@ -192,7 +192,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Transcript search index (Ctrl+K, session list) | Hits from the index first, changed files refreshed on a pool after them; background warm-up | `agents/search.rs` | `fn search`, `fn warm`, `fn start` |
 | In-chat find (Ctrl+F) | Search box over messages, older ones read from the transcript | `ui/bar.rs`, `agents/search.rs` | `fn find_chat`, `fn earlier`, `fn finds`, `search::history` |
 | Progress timeline | Sticky row of dots just above the stats row (Orbit and Console panes alike), one per todo of the agent's list: hollow gray pending, breathing frost blue in progress, solid gray done, red failed, amber waiting; finished lists squeeze together. A hover shows the step in a tooltip, a click scrolls the messages to where it began, the small icon at the left folds the row away and back. Nothing when there are no todos | `ui/timeline.rs`, `ui/bar.rs`, `agents/mod.rs` | `fn draw`, `fn spread`, `fn items`, `fn dot`; `fn panel` (`track`, `Panel::timeline_off`, `Panel::jump`); `Todo::at`, `Agent::old_todos` |
-| Stats row | Context ring and %, tokens, time, PR and CI; in the header instead when the window is under 520 logical px tall | `ui/inspect.rs` | `fn stats`, `fn ci_label`, `fn context_color` |
+| Stats row | Context ring and %, tokens, time since the last message, the agent's time estimate ("~25m left", tooltip "Updated 3m ago"; only with Time estimates on, left out when the row is narrow), PR and CI; in the header instead when the window is under 520 logical px tall | `ui/inspect.rs` | `fn stats`, `fn ci_label`, `fn context_color`; `Store::left` in `agents/mod.rs` |
 | Context popup (click the ring in the stats row) | Ring split by category, a row for each part with its tokens, and what is left | `ui/context_card.rs` | `fn context_ring`, `fn context_card` |
 | Error strip (failed chat) | Cause, Retry last message, Show log (opens the error log at the chat's entry, else reveals the transcript), in the permission row's slot; after a usage limit or the spend cap, up to two "Continue on <provider>" chips from the ranking in Settings > Providers | `ui/bar.rs`, `crash.rs`, `ui/handoff_ui.rs` | `fn panel` (the `failed` closure), `crash::find`; `Shell::limit_chips`, `Shell::continue_on` |
 | Collapsed-chat step line | Todo or last tool call | `ui/bar.rs` | `fn current_step`, `fn step` |
@@ -214,6 +214,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Hotkeys     |                                 |
 | Accounts    |                                 |
 | Providers   |                                 |
+| Notifications |                               |
 +-----------------------------------------------+
 ```
 
@@ -222,10 +223,10 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | All tabs and rows | Switches, dropdowns, numbers, hotkey rebinding | `ui/bar.rs` | `fn settings`, `SETTINGS_TABS` |
 | Visual tab | Display, scene and bar (with Blinking stars and Star density), strands, strand colours | `ui/bar.rs`, `scene/scene.wgsl` | `fn setting_rows`; `Config::stars`, `vs_star` |
 | Theme and Zoom rows (Visual, under Layout) | Theme dropdown (Dark, Light, Follow system) and zoom number for Console | `ui/bar.rs`, `config.rs` | `THEME_ROW`, `NUMBERS[7]`, `fn setting_rows`; `THEMES` |
-| Subheadings in General, Visual, New agents and Hotkeys | Small group names above the first row of each group; hidden while searching | `ui/bar.rs` | `fn subheading`, `fn settings` |
+| Subheadings in General, Visual, New agents, Hotkeys, Providers and Notifications | Small group names above the first row of each group; hidden while searching | `ui/bar.rs` | `fn subheading`, `fn settings` |
 | Section list on the left | One row per section with its icon | `ui/bar.rs` | `fn rail`, `SETTINGS_TABS`, `SETTINGS_ICONS` |
 | Settings search, full width at the top | Matching rows from every section | `ui/bar.rs` | `fn search_bar`, `fn settings`, `fn setting_words` |
-| Notifications group (top of General) | The switch for all notifications, then one per kind (dimmed while the first is off), subagents, agents you did not start, alert sound, full screen and quiet hours | `ui/bar.rs`, `toast.rs`, `config.rs` | `TOGGLES`, `fn alert_kind`; `enum Kind`; `Config::tells` |
+| Notifications tab (last section, Ctrl+7) | The switch for all notifications, then one per kind (dimmed while the first is off), subagents, agents you did not start, alert sound, full screen and quiet hours | `ui/bar.rs`, `toast.rs`, `config.rs` | `TOGGLES`, `fn alert_row`, `fn alert_kind`; `enum Kind`; `Config::tells` |
 | Terminal shell and Editor for file links (General tab dropdowns) | Shells and editors found on this machine; a file link opens at its line in the picked editor | `ui/bar.rs`, `term.rs`, `ui/editor.rs` | `fn settings`; `fn shells`, `fn chosen` in `term.rs`; `fn editors`, `fn args`, `fn open_at` in `ui/editor.rs` |
 | Accounts tab actions | Switch account | `ui/bar.rs` | `fn refresh_accounts`, `fn use_account` |
 | Providers tab | Provider on/off, download | `ui/bar.rs` | `fn refresh_providers`, `fn settings` |
@@ -237,6 +238,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Compact at 40% of a 1M context (New agents switch) | Shows what Claude Code will do, with where that comes from in dim text by the switch, until a click makes it Nova's own choice; other CLIs follow the same share | `ui/bar.rs`, `agents/compact.rs`, `agents/acp.rs` | `COMPACT_ROW`, `fn own_compaction`; `fn own`, `fn early`, `fn env_for`; `fn squeeze` |
 | Remote control rows (last group of New agents) | Remote control on by default (switch), then while on the folders dropdown (All folders, Only these, All except these) with the folder list and "Add a folder to this list…"; Dispatch from phone (switch with its state and folder in dim text) | `ui/remote_rows.rs`, `config.rs`, `main.rs`, `dispatch.rs` | `fn remote_rows`, `fn remote_row`, `fn dispatch_words`; `fn remote_in`, `fn covers`; `fn remote_by_default`; `fn toggle_dispatch` in `ui/bar.rs` |
 | Chats can call other chats (New agents switch) | Tools a chat uses to start, read and resolve other chats; the called chat's `From <caller>:` title; the `Report from Nova:` message a caller gets when one finishes, fails or needs the user | `ui/bar.rs`, `calls.rs`, `main.rs` | `LAUNCH`; `Server`, `fn mcp`, `fn role`, `fn reports`; `fn call`, `fn call_start`, `fn report`, `fn deliver` |
+| Time estimates (New agents switch, off by default) | Gives new and resumed chats the `time_left` tool and shows its number on the stats row | `ui/bar.rs`, `calls.rs`, `main.rs` | `LAUNCH`; `fn estimate`, `fn tell_time`, `fn only_time`; `fn call_args`; `Store::left` |
 | One instructions file for every CLI (New agents switch, off by default) | Turns on the NOVA.md rows in the Memory card and the project Memory tab | `ui/bar.rs`, `instructions.rs` | `LAUNCH`; `config.unified_instructions` |
 | Continue a chat when its usage limit resets (New agents switch, off by default) | A chat that stopped on a usage limit is sent a carry-on message about a minute after the reset; no region of its own beyond a toast | `ui/bar.rs`, `main.rs`, `agents/handoff.rs` | `LAUNCH`; `fn await_reset`, `fn continue_reset`; `reset`, `RESET` |
 
@@ -337,7 +339,7 @@ Not drawn by the UI renderer: OS toasts with Allow, Deny, open actions.
 | Toast button and click parsing (`nova-toast:` links) | `toast.rs` | `fn parse`, `fn uri`, `fn verdict` |
 | Remove and clear toasts | `toast.rs` | `fn remove`, `fn clear`, `fn register` |
 | When a toast fires, taskbar flash | `main.rs` | `fn alert`, `fn notify`, `fn toast`, `fn toasted` |
-| Which kinds of toast show (Notifications group in Settings > General) | `toast.rs`, `config.rs`, `ui/bar.rs` | `enum Kind`, `fn kind`; `Config::tells`; `TOGGLES`, `fn alert_kind` |
+| Which kinds of toast show (Settings > Notifications) | `toast.rs`, `config.rs`, `ui/bar.rs` | `enum Kind`, `fn kind`; `Config::tells`; `TOGGLES`, `fn alert_kind` |
 | Update ready toast (Install now) and the install when idle or on quit | `main.rs`, `update.rs` | `fn tray_event` (`Downloaded`), `fn idle_update`, `fn install_update`; `install_when_idle`, `installer_args` |
 | Usage alerts at 60%, 75% and 90% of a usage window (once per step, again after the window resets; an in-app notice while Nova is in front) | `toast.rs`, `main.rs` | `UsageWatch`, `fn usage_windows`, `fn usage`; `fn usage_alerts` |
 | In-app short notice (not a toast) | `ui/bar.rs` | `fn notices` (`self.notice`) |

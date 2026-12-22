@@ -45,6 +45,16 @@ When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `Task
 - The small icon at the left end folds the row into itself and brings it back. Reduce motion in Settings jumps instead of animating and stops the breathing.
 - **Plan timeline** in Settings > New agents, off by default, makes new Claude chats write a plan: Nova turns on Claude Code's todo tool, which newer models do not get by themselves, and adds a line to the system prompt asking for a plan in `TodoWrite` for any task of more than two steps. An agent that keeps a todo list on its own shows the timeline either way.
 
+### Time estimates
+
+**Time estimates** in Settings > New agents, off by default, lets an agent say how much working time it still needs for everything you asked. The chat shows it on its stats row, right after the time of the last message, like `~25m left`; rest the cursor on it to see when it was last updated.
+
+- Nova gives the chat a `time_left` tool and adds a line to its prompt that asks for an estimate at the start of a longer task and when the picture changes. A quick answer gets none, and the tool never asks for permission unless one of your permission rules says so.
+- The number is the agent's own working time, with the subagents it runs itself. A chat that started other chats shows one total: its own estimate plus the latest one of each of those chats that still works.
+- An estimate goes away when the turn ends or the chat stops. A coordinator that waits for its chats shows what those still need.
+- It works in chats started or resumed while the switch is on, with every provider, but not in folders on another machine.
+- On a narrow card the estimate is the first thing left out, so it never moves anything else off the row.
+
 ### Console layout
 
 Nova has two layouts with the same features. **Orbit** is the space scene
@@ -722,7 +732,7 @@ rows stay, and so does the thinking orb.
   says the agent stopped with Nova, so send a message to carry on.
 - A chat's notifications are removed once you open it, and a permission
   notification is removed when the request is answered in Nova.
-- Turn off **Notifications** in Settings > General, or in the tray menu, to
+- Turn off **Notifications** in Settings > Notifications, or in the tray menu, to
   stop them all, or pick below it which kinds show: permission requests,
   questions, plans ready for review, finished chats, chats stopped by an error,
   usage alerts at 60%, 75% and 90%, a usage limit reached or reset, Nova
@@ -759,13 +769,6 @@ rows stay, and so does the thinking orb.
   - The fade time of finished strands, the most strands in the scene, the
     current step line, and a strand colour for each model.
 - **General**:
-  - **Notifications** is the switch for every toast and taskbar flash, with one
-    switch for each kind under it (see [Alerts](#alerts)). All are on by
-    default. **Alert sound** plays the Windows sound with each toast.
-  - **Notifications from subagents** covers a subagent that needs permission.
-    **Notifications from agents you did not start** covers `claude -p` and SDK
-    runs started by scripts, tests or other agents, and chats that another chat
-    started. Both are on by default; a chat you start yourself always notifies.
   - **Auto update** and **Launch at login**, which starts Nova in the tray when
     you sign in to Windows.
   - **Vim keys in the message box**: `Esc` leaves insert mode, and normal
@@ -780,6 +783,14 @@ rows stay, and so does the thinking orb.
   - **Keep the PC awake while agents work** stops the computer from going to
     sleep for as long as an agent is working; the screen can still turn off.
     macOS runs `caffeinate` for it and Linux `systemd-inhibit`.
+- **Notifications**, the last section:
+  - **Notifications** is the switch for every toast and taskbar flash, with one
+    switch for each kind under it (see [Alerts](#alerts)). All are on by
+    default. **Alert sound** plays the Windows sound with each toast.
+  - **Notifications from subagents** covers a subagent that needs permission.
+    **Notifications from agents you did not start** covers `claude -p` and SDK
+    runs started by scripts, tests or other agents, and chats that another chat
+    started. Both are on by default; a chat you start yourself always notifies.
   - **Hold notifications while an app is full screen** (Windows) and **Quiet
     hours**, typed like `22-7` or `22:30-07:00`, hold notifications back.
     When the quiet time ends they arrive as one notification that lists them;

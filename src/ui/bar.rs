@@ -239,7 +239,7 @@ const TOGGLES: [(&str, TrayEvent); 32] = [
     ("Theme", TrayEvent::Theme),
     ("Zoom", TrayEvent::Zoom),
 ];
-const LAUNCH: [(&str, &str); 19] = [
+const LAUNCH: [(&str, &str); 20] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
@@ -259,6 +259,7 @@ const LAUNCH: [(&str, &str); 19] = [
     ("Claude Artifacts", "Claude can publish pages to claude.ai, private to you, and asks first. The tools add about 13K tokens to each chat and need a paid Claude plan. Applies to new and resumed Claude chats"),
     ("Computer use", "New chats get tools to see your main screen and to click, type, press keys and scroll in your apps, and ask before each kind of action. Press Esc twice anywhere to stop them. Rules such as Computer(app:chrome) set what they may touch. Off stops every chat at once. Windows only"),
     ("Plan timeline", "New Claude chats write a plan for any task of more than two steps and keep it current, and the chat shows it as a row of dots above its stats. Off leaves it to the agent; one that keeps a todo list on its own still shows it"),
+    ("Time estimates", "The agent now and then says how much working time it still needs, and the chat shows it after the time of its last message, like ~25m left. A chat that started others adds what they still need. Applies to new and resumed chats"),
 ];
 const AUTO_ULTRA_ROW: [&str; 2] = ["Auto ultracode", "A new chat whose task looks large, such as an audit, a migration or a prompt of many pages, starts in ultracode, and a notice says so. Only when no other mode is on"];
 const NUMBERS: [[&str; 2]; 8] = [
@@ -287,7 +288,9 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
     match i.checked_sub(HOTKEYS.len() + 1).and_then(|t| TOGGLES.get(t)).map(|t| t.1) {
         Some(TrayEvent::ReduceMotion) => Some("Display"),
         Some(TrayEvent::Console) => Some("Layout"),
-        Some(TrayEvent::Notifications) => Some("Notifications"),
+        Some(TrayEvent::AlertPermission) => Some("What to tell you"),
+        Some(TrayEvent::AlertSubagents) => Some("Which agents"),
+        Some(TrayEvent::AlertSound) => Some("Sound and quiet times"),
         Some(TrayEvent::HoverTips) => Some("Scene and bar"),
         Some(TrayEvent::AutoUpdate) => Some("App"),
         Some(_) => None,
@@ -315,6 +318,11 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
 fn alert_kind(e: TrayEvent) -> bool {
     use TrayEvent::*;
     matches!(e, AlertPermission | AlertQuestion | AlertPlan | AlertFinished | AlertFailed | UsageAlerts | AlertLimit | AlertUpdates | AlertRunning)
+}
+
+fn alert_row(e: TrayEvent) -> bool {
+    use TrayEvent::*;
+    alert_kind(e) || matches!(e, Notifications | AlertSubagents | AlertScripted | AlertSound | QuietFullscreen | QuietHours)
 }
 
 const THREAD_DIFFS: usize = 6;
@@ -369,8 +377,8 @@ const TERMINAL: &str = "\u{E756}";
 const TERMINAL_BACK: u8 = 90;
 const TERMINAL_TAB: usize = 4;
 const PREVIEW_TAB: usize = 5;
-const SETTINGS_TABS: [&str; 6] = ["General", "Visual", "New agents", "Hotkeys", "Accounts", "Providers"];
-const SETTINGS_ICONS: [&str; 6] = [GEAR, VIEW, rules_card::ADD, TERMINAL, LOGIN, CLOUD];
+const SETTINGS_TABS: [&str; 7] = ["General", "Visual", "New agents", "Hotkeys", "Accounts", "Providers", "Notifications"];
+const SETTINGS_ICONS: [&str; 7] = [GEAR, VIEW, rules_card::ADD, TERMINAL, LOGIN, CLOUD, NEEDS];
 const LIBRARY: usize = 0;
 const SETUP: usize = 1;
 const MANAGE: usize = 2;
@@ -462,7 +470,7 @@ struct SettingRows {
     ranks: Vec<String>,
     models_at: usize,
     model_rows: Vec<(String, String, bool)>,
-    sections: [Vec<usize>; 6],
+    sections: [Vec<usize>; 7],
 }
 
 #[derive(Clone)]
@@ -7238,7 +7246,7 @@ impl Shell {
             if folded {
                 let at = title.x + ui.measure(&shown, big, Font::Title) + ui.px(14.0);
                 let room = Rect { x: at, w: (title.x + title.w - at).max(0.0), ..row };
-                let (_, [ring, changes]) = inspect::stats(ui, a, &touched, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)]);
+                let (_, [ring, changes]) = inspect::stats(ui, a, &touched, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)], v.store.left(&a.id), 0.0);
                 p.ring = ring;
                 action = self.context_ring(ui, a, ring).or(action);
                 self.changed_files(ui, a, &touched, changes);
@@ -7661,14 +7669,6 @@ impl Shell {
                 }
                 row.w -= cw + ui.px(8.0);
             }
-            let used = if folded {
-                0.0
-            } else {
-                let (w, [ring, changes]) = inspect::stats(ui, a, &touched, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)]);
-                action = self.context_ring(ui, a, ring).or(action);
-                self.changed_files(ui, a, &touched, changes);
-                w + ui.px(18.0)
-            };
             let input = || {
                 let transcript = self.transcript_paths.get(&a.id, Duration::MAX, || None).flatten();
                 let folder = a.folder.display().to_string();
@@ -7680,7 +7680,16 @@ impl Shell {
                 })
             };
             let known = self.transcripts.get(&a.id).is_some_and(|t| t.0);
-            if let Some(line) = known.then(|| self.statuslines.line(&a.id, input)).flatten().filter(|_| !folded && chip.is_none() && row.w - used > ui.px(60.0)) {
+            let line = known.then(|| self.statuslines.line(&a.id, input)).flatten().filter(|_| !folded && chip.is_none());
+            let used = if folded {
+                0.0
+            } else {
+                let (w, [ring, changes]) = inspect::stats(ui, a, &touched, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)], v.store.left(&a.id), if line.is_some() { ui.px(78.0) } else { 0.0 });
+                action = self.context_ring(ui, a, ring).or(action);
+                self.changed_files(ui, a, &touched, changes);
+                w + ui.px(18.0)
+            };
+            if let Some(line) = line.filter(|_| row.w - used > ui.px(60.0)) {
                 let size = ui.px(12.0);
                 let (room, mut shown) = (row.w - used, line.clone());
                 while ui.measure(&shown, size, Font::Text) > room && shown.pop().is_some() {
@@ -8536,9 +8545,10 @@ impl Shell {
         let bar_rows = [TrayEvent::UsageNumbers, TrayEvent::UsageLetters].map(toggle_at);
         let scene = [TrayEvent::Console, TrayEvent::Theme, TrayEvent::Zoom, TrayEvent::ReduceMotion, TrayEvent::FrameRate, TrayEvent::HoverTips, TrayEvent::EmptyHint, TrayEvent::CursorTrail, TrayEvent::BendSpace, TrayEvent::BendStrands, TrayEvent::BlinkingStars, TrayEvent::StarDensity].map(toggle_at);
         let visual: Vec<usize> = scene.into_iter().chain(fade_row..=step_row).chain(colors..launch).collect();
-        let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i) && !visual.contains(i)).collect();
+        let alerts: Vec<usize> = TOGGLES.iter().filter(|t| alert_row(t.1)).map(|t| toggle_at(t.1)).collect();
+        let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i) && !visual.contains(i) && !alerts.contains(i)).collect();
         let providers = (accounts_end..=rings_row).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
-        let sections = [general, visual, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers];
+        let sections = [general, visual, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts];
         SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections }
     }
 
@@ -9104,7 +9114,7 @@ impl Shell {
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let (mut tip, own) = (Cow::Borrowed(tip), self.own_compaction(ui.time).clone());
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer, c.timeline][k];
+                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer, c.timeline, c.estimates][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -9145,7 +9155,8 @@ impl Shell {
                             COMPACT_ROW => c.toggle_compact(own.early()),
                             16 => c.artifacts ^= true,
                             17 => c.computer ^= true,
-                            _ => c.timeline ^= true,
+                            18 => c.timeline ^= true,
+                            _ => c.estimates ^= true,
                         }
                         c.save();
                     }
@@ -10032,6 +10043,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         shell.toggle_settings(&mut ui);
+        shell.settings_tab = 6;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let quiet = format!("toggle:{}", TOGGLES.iter().position(|t| t.1 == TrayEvent::QuietHours).unwrap());
         shell.panels.last_mut().unwrap().scroll.target = 250.0;
@@ -12441,7 +12453,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:11", "launch:19"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:11", "launch:20"], "rows from New agents then Hotkeys, by label or tip, any case");
         ui.set_input(shell.search_input, "compact at");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "launch:15");
@@ -12455,7 +12467,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         frame(&mut ui, &mut shell, Vec::new());
         assert!(ui.inputs[shell.search_input].text().is_empty() && !shell.top().closing, "Escape clears the search first");
-        assert!(ui.access.iter().any(|a| a.key == "toggle:2"), "and General is back");
+        assert!(ui.access.iter().any(|a| a.key == "heading:App"), "and General is back");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         assert!(shell.top().closing, "then closes the card");
     }
@@ -12467,15 +12479,21 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let heads = |ui: &Ui| ui.access.iter().filter_map(|a| a.key.strip_prefix("heading:").map(String::from)).collect::<Vec<_>>();
-        assert_eq!(heads(&ui)[0], "Notifications", "General is grouped under subheadings");
-        let toggle = ui.access.iter().find(|a| a.key == "toggle:2").expect("General shows the toggles");
+        assert_eq!(heads(&ui)[0], "App", "General is grouped under subheadings");
+        let alerts: Vec<String> = TOGGLES.iter().enumerate().filter(|t| alert_row(t.1.1)).map(|(i, _)| format!("toggle:{i}")).collect();
+        assert!(!ui.access.iter().any(|a| alerts.contains(&a.key)), "General holds no notification row");
+        assert!(shell.setting_rows(&ui).sections[0].iter().all(|i| TOGGLES.get(i - HOTKEYS.len() - 1).is_none_or(|t| !alert_row(t.1))));
+        shell.panels.last_mut().unwrap().scroll.target = 9999.0;
+        (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(heads(&ui).iter().any(|h| h == "Terminal and editor"));
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+7".into())]);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert_eq!(heads(&ui)[0], "What to tell you", "Ctrl+7 opens Notifications");
+        let toggle = ui.access.iter().find(|a| a.key == "toggle:2").expect("Notifications starts with the switch for all of them");
         assert_eq!(toggle.value.as_deref(), Some("on"), "notifications start on");
         assert!(matches!(click(&mut ui, &mut shell, "toggle:2"), Some(Action::Tray(TrayEvent::Notifications))));
         assert!(matches!(click(&mut ui, &mut shell, "toggle:3"), Some(Action::Tray(TrayEvent::AlertPermission))), "each kind has its own switch");
         assert!(TOGGLES.iter().skip(3).take_while(|t| t.1 != TrayEvent::AlertSubagents).all(|t| alert_kind(t.1)));
-        shell.panels.last_mut().unwrap().scroll.target = 9999.0;
-        (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        assert!(heads(&ui).iter().any(|h| h == "Terminal and editor"));
         shell.config.hotkeys.insert("model".into(), "Alt+J".into());
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
@@ -12511,7 +12529,8 @@ mod tests {
         shell.panels.last_mut().unwrap().scroll.target = 400.0;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(!shell.config.timeline && click(&mut ui, &mut shell, "launch:18").is_none() && shell.config.timeline, "the plan timeline, off until switched on");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:19"), Some(Action::AddDir)));
+        assert!(!shell.config.estimates && click(&mut ui, &mut shell, "launch:19").is_none() && shell.config.estimates, "time estimates, off until switched on");
+        assert!(matches!(click(&mut ui, &mut shell, "launch:20"), Some(Action::AddDir)));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+5 opens Accounts with the default first");

@@ -497,7 +497,7 @@ pub fn ci_label(ci: crate::agents::git::Ci, asking: bool) -> Part {
     (text.into(), if asking { DIM } else { tone })
 }
 
-pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>, open: [bool; 2]) -> (f32, [Rect; 2]) {
+pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>, open: [bool; 2], left: Option<(u64, u64)>, spare: f32) -> (f32, [Rect; 2]) {
     let size = ui.px(12.0);
     let trouble = match (&a.retry, a.limited_until) {
         (_, Some(u64::MAX)) => Some(("Reached the spend cap".to_string(), RED)),
@@ -512,19 +512,25 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
     for (i, n) in nums.iter_mut().enumerate() {
         *n = ui.count(&format!("stat:{}:{i}", a.id), goal[i]);
     }
-    let build = |nums: [f64; 6], full: bool, calls: bool| {
+    let estimate = left.map(|(secs, at)| (format!("~{} left", remaining(secs)), format!("Updated {} ago", ago(now.saturating_sub(at)))));
+    let beside = |parts: &[Part]| parts.iter().position(|p| p.0.starts_with(CLOCK)).or_else(|| parts.iter().position(|p| p.0.starts_with(METER)).map(|i| i + 1)).map_or(0, |i| i + 1);
+    let build = |nums: [f64; 6], full: bool, calls: bool, timed: bool| {
         let mut parts = stat_parts(a, nums, full, calls, now, ci);
+        if let Some((said, _)) = estimate.as_ref().filter(|_| timed) {
+            parts.insert(beside(&parts), (said.clone(), DIM));
+        }
         parts.splice(0..0, trouble.clone());
         parts.splice(0..0, crate::remote::name(&a.folder).map(|n| (format!("on {n}"), TEXT)));
         parts
     };
     let (mut full, mut calls) = (true, true);
     for narrower in [(false, true), (false, false)] {
-        if spaced_width(ui, &build(goal, full, calls), size, STAT_GAP) > row.w {
+        if spaced_width(ui, &build(goal, full, calls, false), size, STAT_GAP) > row.w {
             (full, calls) = narrower;
         }
     }
-    let mut parts = build(nums, full, calls);
+    let timed = estimate.is_some() && spaced_width(ui, &build(goal, full, calls, true), size, STAT_GAP) + spare <= row.w;
+    let mut parts = build(nums, full, calls, timed);
     let at = parts.iter().position(|p| p.0.starts_with(METER)).unwrap_or(0);
     let space = ui.measure("a a", size, Font::Text) - ui.measure("aa", size, Font::Text);
     let x = row.x + if at > 0 { spaced_width(ui, &parts[..at], size, STAT_GAP) + space * STAT_GAP } else { 0.0 };
@@ -545,9 +551,15 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
     if ring.w > wide {
         ui.arc(Vec2::new(x + wide * 0.5, row.y + row.h * 0.5), wide * 0.5, ui.px(2.0), nums[0] as f32 / 100.0, linear(tone), [1.0, 1.0, 1.0, 0.1]);
     }
-    ui.describe("stats", accesskit::Role::Label, join(&build(goal, full, calls)), row);
+    ui.describe("stats", accesskit::Role::Label, join(&build(goal, full, calls, timed)), row);
+    if let Some((said, when)) = estimate.as_ref().filter(|_| timed) {
+        let i = beside(&parts);
+        let at = Rect { x: row.x + spaced_width(ui, &parts[..i], size, STAT_GAP) + space * STAT_GAP, w: spaced_width(ui, &parts[i..=i], size, STAT_GAP), ..row };
+        ui.hint(at, when);
+        ui.describe("time-left", accesskit::Role::Label, format!("{said}. {when}"), at);
+    }
     spaced(ui, &parts, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row, STAT_GAP);
-    (spaced_width(ui, &build(goal, full, calls), size, STAT_GAP), [ring, changes])
+    (spaced_width(ui, &build(goal, full, calls, timed), size, STAT_GAP), [ring, changes])
 }
 
 fn state_parts(a: &Agent, tone: [u8; 4], pct: f32, tokens: u64) -> Vec<Part> {
@@ -2012,10 +2024,26 @@ mod tests {
         let store = agent(vec![AgentEvent::Status(Status::Working), AgentEvent::Retry { attempt: 1, max: 10, at: 105, error: "server_error".into() }]);
         let said = |now| {
             let mut ui = ui_at(Vec2::ZERO, false);
-            stats(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), Rect::new(0.0, 0.0, 900.0, 20.0), now, None, [false; 2]);
+            stats(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), Rect::new(0.0, 0.0, 900.0, 20.0), now, None, [false; 2], None, 0.0);
             ui.access.iter().find(|n| n.key == "stats").unwrap().label.clone()
         };
         assert!(said(100).starts_with("API error, retry 1 of 10 in 5s"));
+        let timed = |w: f32, left: Option<(u64, u64)>, spare: f32| {
+            let mut ui = ui_at(Vec2::ZERO, false);
+            let a = store.get("a").unwrap();
+            let used = stats(&mut ui, a, &Touched::of(a), Rect::new(0.0, 0.0, w, 20.0), 5000, None, [false; 2], left, spare).0;
+            let label = |key: &str| ui.access.iter().find(|n| n.key == key).map(|n| (n.label.clone(), n.rect));
+            (used, label("stats").unwrap().0, label("time-left"))
+        };
+        let (plain, line, none) = timed(900.0, None, 0.0);
+        let (wide, with, shown) = timed(900.0, Some((1500, 4820)), 0.0);
+        let (tip, at) = shown.unwrap();
+        assert!(none.is_none() && with.contains("~25m left") && wide > plain);
+        assert_eq!(tip, "~25m left. Updated 3m ago");
+        assert!(at.x > 0.0 && at.x + at.w < wide);
+        for (w, spare) in [(plain.ceil(), 0.0), (wide - 1.0, 0.0), (wide + 10.0, 60.0)] {
+            assert_eq!(timed(w, Some((1500, 4820)), spare).1, line, "at {w} the estimate gives way and the rest stays as it was");
+        }
         assert!(!said(105).contains("retry") && !said(160).contains("retry"), "once the retry is sent the agent is just working");
     }
 

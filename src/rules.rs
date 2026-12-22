@@ -713,7 +713,7 @@ pub fn screen(rules: &[Rule], asked: &Value, folder: &Path) -> Screen {
             Screen::Deny(r.pattern.clone(), what)
         }
         Some((Verdict::Allow, r)) => Screen::Allow(r.pattern.clone()),
-        None if asked["nova_auto"] == true => Screen::Pass,
+        None if asked["nova_auto"] == true || crate::calls::only_time(asked) => Screen::Pass,
         _ => Screen::Show(req.filter(|_| acp.is_some() && asked["permission_suggestions"].is_null()).and_then(|r| suggest(&r, folder)).map(|p| offer(&p))),
     }
 }
@@ -867,6 +867,9 @@ mod tests {
         assert_eq!(mcp(&[rule(Verdict::Allow, "mcp__github__get_*")], "mcp__github__delete_repo"), None);
         assert_eq!(mcp(&[rule(Verdict::Allow, "mcp__*")], "mcp__github__x"), None, "an allow cannot glob the server");
         assert_eq!(mcp(&[rule(Verdict::Deny, "mcp__*")], "mcp__github__x"), Some(Verdict::Deny));
+        let time = |rules: &[Rule]| screen(rules, &json!({"tool_name": "mcp__nova__time_left", "input": {"minutes": 5}}), &folder);
+        assert!(matches!(time(&[]), Screen::Pass), "a time estimate never asks");
+        assert!(matches!(time(&[rule(Verdict::Deny, "mcp__nova__*")]), Screen::Deny(..)) && matches!(time(&[rule(Verdict::Ask, "mcp__nova__*")]), Screen::Show(_)), "unless a rule says otherwise");
         assert_eq!(mcp(&[rule(Verdict::Allow, "Bash")], "AskUserQuestion"), None, "an unknown tool matches nothing");
     }
 

@@ -192,6 +192,7 @@ pub struct Config {
     pub unified_instructions: bool,
     pub artifacts: bool,
     pub timeline: bool,
+    pub estimates: bool,
     pub computer: bool,
     pub share: bool,
     pub continue_on_reset: bool,
@@ -339,6 +340,7 @@ impl Default for Config {
             unified_instructions: false,
             artifacts: false,
             timeline: false,
+            estimates: false,
             computer: false,
             share: false,
             continue_on_reset: false,
@@ -471,6 +473,7 @@ fn parse(text: &str) -> Config {
     c.unified_instructions = flag("unified_instructions", false);
     c.artifacts = flag("artifacts", false);
     c.timeline = flag("timeline", false);
+    c.estimates = flag("estimates", false);
     c.computer = flag("computer", false);
     c.share = flag("share_with_clis", false);
     c.continue_on_reset = flag("continue_on_reset", false);
@@ -616,6 +619,7 @@ pub fn render(c: &Config) -> String {
     t.insert("unified_instructions".into(), Value::Boolean(c.unified_instructions));
     t.insert("artifacts".into(), Value::Boolean(c.artifacts));
     t.insert("timeline".into(), Value::Boolean(c.timeline));
+    t.insert("estimates".into(), Value::Boolean(c.estimates));
     t.insert("computer".into(), Value::Boolean(c.computer));
     t.insert("share_with_clis".into(), Value::Boolean(c.share));
     t.insert("continue_on_reset".into(), Value::Boolean(c.continue_on_reset));
@@ -1347,6 +1351,7 @@ bad line
         let planned = parse(&render(&Config { timeline: true, ..Config::default() })).agent_env();
         assert!(TODO_TOOLS.iter().all(|(k, v)| planned.iter().any(|e| e.0 == *k && e.1 == *v)), "newer Claude models get no todo tool unless Nova asks for it");
         assert!(!Config::default().agent_env().iter().any(|e| TODO_TOOLS[0].0 == e.0), "the timeline is off until switched on");
+        assert!(!Config::default().estimates && !parse("").estimates && parse(&render(&Config { estimates: true, ..Config::default() })).estimates, "time estimates are off until switched on");
         assert!(!Config::default().unified_instructions && !parse("").unified_instructions, "one instructions file is off until switched on");
         (c.switch_on_limit, c.provider_order) = (true, vec!["codex".into(), "claude/Work key".into(), "claude".into()]);
         (c.terminal_shell, c.file_editor) = ("cmd".into(), "zed".into());

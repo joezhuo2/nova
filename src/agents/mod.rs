@@ -320,6 +320,7 @@ pub struct Agent {
     ruled: Vec<(String, String)>,
     pub lean: bool,
     pub doing: String,
+    pub left: Option<(u64, u64)>,
 }
 
 fn path_at(text: &str) -> Option<(&str, &str)> {
@@ -405,6 +406,7 @@ impl Agent {
             ruled: Vec::new(),
             lean: false,
             doing: String::new(),
+            left: None,
         }
     }
 
@@ -497,6 +499,7 @@ impl Agent {
                 self.suggestion = None;
             } else if status != Status::NeedsPermission {
                 self.doing.clear();
+                self.left = None;
                 self.messages.iter_mut().for_each(|m| m.unread = false);
             }
             self.status = status;
@@ -739,11 +742,17 @@ pub struct Store {
     /// Chats pinned open: they keep their strand whole, past the fade time and the strand limit.
     pub pinned: Vec<String>,
     pub leads: std::collections::HashMap<String, String>,
+    pub called: std::collections::HashMap<String, String>,
 }
 
 impl Store {
     pub fn get(&self, id: &str) -> Option<&Agent> {
         self.agents.iter().find(|a| a.id == id)
+    }
+
+    pub fn left(&self, id: &str) -> Option<(u64, u64)> {
+        let counted = |a: &&Agent| a.busy() && (a.id == id || self.called.get(&a.id).is_some_and(|by| by == id));
+        self.agents.iter().filter(counted).filter_map(|a| a.left).reduce(|(sum, last), (secs, at)| (sum + secs, last.max(at)))
     }
 
     pub fn branch_of<'a>(&'a self, a: &'a Agent) -> Option<&'a str> {
@@ -832,19 +841,19 @@ impl Store {
     pub fn fork(&mut self, from: &str, to: &str) {
         if from == to {
             if let Some(a) = self.agents.iter_mut().find(|a| a.id == from) {
-                (a.source, a.status, a.since, a.ended, a.pending_permission) = (Source::Spawned, Status::Waiting, SystemTime::now(), None, None);
+                (a.source, a.status, a.since, a.ended, a.pending_permission, a.left) = (Source::Spawned, Status::Waiting, SystemTime::now(), None, None, None);
             }
             return;
         }
         let Some(mut a) = self.get(from).cloned() else { return };
-        (a.id, a.source, a.status, a.since, a.ended, a.pending_permission) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None);
+        (a.id, a.source, a.status, a.since, a.ended, a.pending_permission, a.left) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None, None);
         self.agents.push(a);
     }
 
     /// A fork from before message `keep`: what came after it is gone from the copy.
     pub fn fork_at(&mut self, from: &str, to: &str, keep: usize) {
         let Some(mut a) = self.get(from).cloned() else { return };
-        (a.id, a.source, a.status, a.since, a.ended, a.pending_permission) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None);
+        (a.id, a.source, a.status, a.since, a.ended, a.pending_permission, a.left) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None, None);
         a.messages.truncate(keep);
         (a.steps, a.diffs, a.files, a.todos, a.old_todos, a.tasks, a.steps_total) = Default::default();
         a.shots.clear();
