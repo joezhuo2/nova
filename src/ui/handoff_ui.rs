@@ -4,6 +4,31 @@ use crate::agents::handoff::{self, Dest};
 
 const LIMIT_ROW: [&str; 2] = ["Continue on another provider when one runs out", "When a chat stops on a usage limit or the spend cap, Nova starts a new chat on the first provider below that is on, signed in and has usage left, with the chat's last messages"];
 
+pub(super) struct Fix {
+    pub(super) label: String,
+    pub(super) key: String,
+    pub(super) tip: String,
+    pub(super) to: Option<Dest>,
+}
+
+pub(super) fn fix_spots(ui: &mut Ui, fixes: &[Fix], room: f32) -> (Rect, Vec<Rect>, f32) {
+    let (size, h, gap, row, head) = (ui.px(13.0), ui.px(ROW_LIST), ui.px(S8), ui.px(48.0), ui.px(ROW_HEAD));
+    let widths: Vec<f32> = fixes.iter().map(|f| (ui.measure(&f.label, size, Font::Text) + ui.px(S24)).ceil().min(room)).collect();
+    let left = room - widths.iter().map(|w| w + gap).sum::<f32>();
+    let edge = ((row - h) * 0.5).round();
+    let beside = left >= ui.px(120.0);
+    let (mut x, mut y) = if beside { (left + gap, edge) } else { (0.0, head) };
+    let mut spots = Vec::new();
+    for w in widths {
+        if x > 0.0 && x + w > room + 1.0 {
+            (x, y) = (0.0, y + h + gap);
+        }
+        spots.push(Rect::new(x, y, w, h));
+        x += w + gap;
+    }
+    (Rect::new(0.0, 0.0, if beside { left } else { room }, if beside { row } else { head }), spots, y + h + edge)
+}
+
 impl Shell {
     pub(super) fn ranking(&self) -> Vec<String> {
         let accounts: Vec<String> = self.accounts.1.iter().map(|a| a.name.clone()).collect();
@@ -33,28 +58,21 @@ impl Shell {
         handoff::next(&ranked, &tried, |k| self.usable(store, k, now)).map(|k| (k.clone(), handoff::dest(k, &a.model, &ids, &self.config.model))).collect()
     }
 
-    pub(super) fn limit_chips(&mut self, ui: &mut Ui, store: &Store, a: &Agent, now: u64, mut right: f32, y: f32, ask: f32) -> (f32, Option<Action>) {
-        if !a.limited_until.is_some_and(|u| u > now) {
-            return (right, None);
-        }
-        self.refresh_providers(ui);
-        let (size, h, gap) = (ui.px(13.0), ui.px(28.0), ui.px(8.0));
-        let mut action = None;
-        for (key, to) in self.continue_on(store, a, now).into_iter().take(2).rev() {
-            let (name, label) = (handoff::label(&key), format!("Continue on {}", handoff::label(&key)));
-            let w = ui.measure(&label, size, Font::Text) + ui.px(S24);
-            let r = Rect::new(right - w, y + ((ask - h) * 0.5).round(), w, h);
-            ui.fill(r, ui.px(ROUND), if ui.hovered(r) { KEY_HOVER } else { super::super::KEY });
-            ui.text_in(&label, Rect { x: r.x + ui.px(S12), ..r }, size, TEXT, Font::Text, Some(r));
-            let tip = format!("Starts a new chat on {name} in this folder with this chat's last messages");
-            ui.hint(r, &tip);
-            ui.describe(format!("limit-continue:{key}"), Role::Button, format!("{label}. {tip}"), r);
-            if ui.clicked(r) {
-                action = self.hand_to(&a.id, Some(to));
+    pub(super) fn fixes(&mut self, ui: &Ui, store: &Store, a: &Agent, now: u64) -> Vec<Fix> {
+        let mut all = Vec::new();
+        if a.limited_until.is_some_and(|u| u > now) {
+            self.refresh_providers(ui);
+            for (key, to) in self.continue_on(store, a, now).into_iter().take(2) {
+                let name = handoff::label(&key);
+                let tip = format!("Starts a new chat on {name} in this folder with this chat's last messages");
+                all.push(Fix { label: format!("Continue on {name}"), key: format!("limit-continue:{key}"), tip, to: Some(to) });
             }
-            right = r.x - gap;
         }
-        (right, action)
+        if a.messages.iter().any(|m| m.user && !m.thinking) {
+            all.push(Fix { label: "Retry last message".into(), key: "error-retry".into(), tip: "Sends your last message again".into(), to: None });
+        }
+        all.push(Fix { label: "Show log".into(), key: "error-log".into(), tip: "Opens Nova's error log at this chat's error, or shows its transcript when the log has none".into(), to: None });
+        all
     }
 
     pub(super) fn limit_row(&mut self, ui: &mut Ui, k: usize, ranks: &[String], label: Rect, r: Rect, view: Rect, hit: bool, picked: bool) {

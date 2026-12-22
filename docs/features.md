@@ -301,7 +301,7 @@ rows stay, and so does the thinking orb.
   and tells it to carry on. Settings > Providers > **Continue on another
   provider when one runs out** (off by default) does that by itself, in the
   order of the list under the switch. Only Claude tells Nova that a limit was
-  reached.
+  reached. In a narrow chat the row's buttons wrap onto more lines.
 - Settings > New agents > **Continue a chat when its usage limit resets** (off
   by default) tells a chat that stopped on a usage limit to carry on about a
   minute after the limit resets, if it is still open in this run of Nova and

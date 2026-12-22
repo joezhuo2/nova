@@ -7135,11 +7135,14 @@ impl Shell {
             self.asked = Asked { request, ..Asked::default() };
             ui.set_input(self.other_input, "");
         }
+        let failed = |a: &Agent| a.status == crate::agents::Status::Error && a.pending_permission.is_none() && blocked.is_none();
+        let fixes = agent.filter(|a| failed(a)).map_or(Vec::new(), |a| self.fixes(ui, v.store, a, v.now));
+        let across = if r.w > 0.0 { r.w - g * 2.0 } else { w } - pad * 2.0;
         let ask = match card {
+            _ if !fixes.is_empty() => handoff_ui::fix_spots(ui, &fixes, across).2,
             Some(q) => ask::height(ui, q, &self.asked, w - pad * 2.0, list) + ui.px(8.0),
             None => agent.and_then(|a| a.pending_permission.as_ref()).map_or(ask, |p| inspect::ask_height(ui, p, ask)),
         };
-        let failed = |a: &Agent| a.status == crate::agents::Status::Error && a.pending_permission.is_none() && blocked.is_none();
         let body = if p.card() { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() || failed(a) { ask } else { 0.0 }) };
         let here = p.aim.clone().unwrap_or_default();
         let chips = if p.card() { Vec::new() } else { draft::chips(&ui.inputs[p.input].text(), &p.pastes) };
@@ -7181,7 +7184,7 @@ impl Shell {
             (_, Some(b)) if self.console() => b.rest - g * 2.0,
             _ => w,
         };
-        let extra = (if docked > 0.0 { (full.h - height).max(-history) } else { (full.h - height).max(0.0) } * zoom).round();
+        let extra = (if docked > 0.0 { (full.h - height).max(-history) } else { (full.h - height).min(0.0).max(-history) + (full.h - height).max(0.0) * zoom }).round();
         let (history, above, height) = (history + extra, above + extra, height + extra);
         let w = (w + (full.w - w) * zoom).round();
         p.text_w = if self.sash.is_some() {
@@ -7630,38 +7633,34 @@ impl Shell {
                 let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask), self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")], &mut self.always);
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             } else if failed(a) {
-                let (size, h, gap) = (ui.px(13.0), ui.px(28.0), ui.px(8.0));
-                let again = a.messages.iter().rev().find(|m| m.user && !m.thinking).map(|m| m.text.clone());
-                let mut right = x + inner_w;
+                let size = ui.px(13.0);
                 let said = a.error.clone().unwrap_or_else(|| "The last turn ended with an error".into()).split_whitespace().collect::<Vec<_>>().join(" ");
-                for (label, key, tip) in [("Show log", "error-log", "Opens Nova's error log at this chat's error, or shows its transcript when the log has none"), ("Retry last message", "error-retry", "Sends your last message again")] {
-                    if key == "error-retry" && again.is_none() {
+                let (line, spots, _) = handoff_ui::fix_spots(ui, &fixes, inner_w);
+                for (f, r) in fixes.into_iter().zip(spots) {
+                    let r = Rect { x: x + r.x, y: y + r.y, ..r };
+                    ui.fill(r, ui.px(ROUND), if ui.hovered(r) { KEY_HOVER } else { super::KEY });
+                    let shown = ui.fit(&f.label, size, Font::Text, r.w - ui.px(S24) + 1.0);
+                    ui.text_in(&shown, Rect { x: r.x + ui.px(S12), ..r }, size, TEXT, Font::Text, Some(r));
+                    ui.hint(r, &if shown == f.label { f.tip.clone() } else { format!("{}\n{}", f.label, f.tip) });
+                    ui.describe(f.key.clone(), Role::Button, format!("{}. {}", f.label, f.tip), r);
+                    if !ui.clicked(r) {
                         continue;
                     }
-                    let w = ui.measure(label, size, Font::Text) + ui.px(S24);
-                    let r = Rect::new(right - w, y + ((ask - h) * 0.5).round(), w, h);
-                    ui.fill(r, ui.px(ROUND), if ui.hovered(r) { KEY_HOVER } else { super::KEY });
-                    ui.text_in(label, Rect { x: r.x + ui.px(S12), ..r }, size, TEXT, Font::Text, Some(r));
-                    ui.hint(r, tip);
-                    ui.describe(key, Role::Button, label, r);
-                    if ui.clicked(r) {
-                        if key == "error-retry" {
-                            action = again.clone().map(|t| Action::Send(a.id.clone(), t));
-                        } else if let Some((path, line)) = crate::crash::find(&a.id).filter(|_| self.repos.demo.is_none()) {
-                            if let editor::Event::Notice(ok, said) = editor::open_at(&format!("{}:{line}", path.display())) {
-                                (self.notice_ok, self.notice) = (ok, Some(said));
-                            }
-                        } else if let Some(path) = self.transcript_paths.get(&a.id, Duration::MAX, || None).flatten() {
-                            _ = crate::platform::reveal(&path);
-                        } else {
-                            (self.notice_ok, self.notice) = (false, Some("There is no log for this chat yet".into()));
+                    if let Some(to) = f.to {
+                        action = self.hand_to(&a.id, Some(to));
+                    } else if f.key == "error-retry" {
+                        action = a.messages.iter().rev().find(|m| m.user && !m.thinking).map(|m| Action::Send(a.id.clone(), m.text.clone()));
+                    } else if let Some((path, line)) = crate::crash::find(&a.id).filter(|_| self.repos.demo.is_none()) {
+                        if let editor::Event::Notice(ok, said) = editor::open_at(&format!("{}:{line}", path.display())) {
+                            (self.notice_ok, self.notice) = (ok, Some(said));
                         }
+                    } else if let Some(path) = self.transcript_paths.get(&a.id, Duration::MAX, || None).flatten() {
+                        _ = crate::platform::reveal(&path);
+                    } else {
+                        (self.notice_ok, self.notice) = (false, Some("There is no log for this chat yet".into()));
                     }
-                    right = r.x - gap;
                 }
-                let (left, chip) = self.limit_chips(ui, v.store, a, v.now, right, y, ask);
-                (right, action) = (left, chip.or(action));
-                let line = Rect::new(x, y, (right - x).max(0.0), ask);
+                let line = Rect { x, y, ..line };
                 let shown = ui.fit(&said, size, Font::Text, line.w);
                 ui.text_in(&shown, line, size, TEXT, Font::Text, Some(line));
                 if shown != said {
@@ -12878,6 +12877,39 @@ mod tests {
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
         let action = frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         assert!(matches!(action, Some(Action::Handoff(id, Some(to))) if id == "a" && to.model.starts_with("codex:")), "the chip hands the chat to Codex");
+    }
+
+    #[test]
+    fn the_buttons_after_a_usage_limit_wrap_inside_the_card_at_any_width_and_zoom() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-fable-5-2".into(), mode: String::new() });
+        for i in 0..40 {
+            store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: "A line of the chat".into(), ..Default::default() }));
+        }
+        for e in [AgentEvent::Limited(Some(99)), AgentEvent::Failed("API error: you have reached your usage limit".into()), AgentEvent::TurnEnd { duration_ms: 0, windows: Vec::new(), error: true }] {
+            store.apply("a", e);
+        }
+        for (layout, w, h, scale) in [("orbit", 1280.0, 800.0, 1.0), ("orbit", 420.0, 700.0, 1.0), ("orbit", 1280.0, 1200.0, 2.0), ("console", 1280.0, 800.0, 1.0), ("console", 640.0, 800.0, 1.0), ("console", 900.0, 1400.0, 2.0)] {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { layout: layout.into(), providers: vec!["codex".into(), "antigravity".into()], ..Config::default() });
+            *shell.signed.1.lock().unwrap() = [true; PROVIDERS.len()];
+            shell.open_aimed(&mut ui, "a".into());
+            shell.panels.last_mut().unwrap().expanded = true;
+            for _ in 0..120 {
+                ui.begin(Vec2::new(w, h), scale, 0.016);
+                shell.build(&mut ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            }
+            let at = |key: &str| ui.access.iter().filter(|a| a.key.starts_with(key)).map(|a| a.rect).collect::<Vec<_>>();
+            let (card, buttons) = (shell.top().rect, [at("limit-continue:"), at("error-retry"), at("error-log")].concat());
+            assert_eq!(buttons.len(), 4, "{layout} {w} {scale}");
+            let floor = [at("context-ring"), at("prompt").into_iter().filter(|_| layout == "orbit").collect()].concat().iter().map(|r| r.y).fold(card.y + card.h, f32::min);
+            assert!(card.y >= 0.0 && card.y + card.h <= h, "{layout} {w} {scale}: {card:?}");
+            for (i, r) in buttons.iter().enumerate() {
+                assert!(r.x >= card.x && r.x + r.w <= card.x + card.w && r.y >= card.y && r.y + r.h <= floor, "{layout} {w} {scale}: {r:?} in {card:?} above {floor}");
+                assert!(buttons[..i].iter().chain(&at("error").into_iter().filter(|e| e.w > r.w && !buttons.contains(e)).collect::<Vec<_>>()).all(|b| !b.overlaps(r)), "{layout} {w} {scale}: {r:?} overlaps in {buttons:?}");
+            }
+        }
     }
 
     #[test]
