@@ -66,7 +66,7 @@ Linux needs.
 | **[Modes](docs/modes.md)** | Fast for quicker answers, Persistent for long jobs, and Eco and Feather to spend less: 33% and 57% cheaper in tests |
 | **[Chats](docs/features.md#inspect-and-talk)** | Messages back to the first one, tool calls, files, diffs with comments, a terminal and a live web preview |
 | **[Projects](docs/features.md#projects)** | Folders with their own instructions, files and defaults, and a [coordinator](docs/features.md#coordinator-and-threads) that splits work into threads and keeps you updated |
-| **[Providers](docs/features.md#launch-agents)** | Codex, opencode, Kiro, GitHub Copilot, Gemini, Qwen, Antigravity and Grok beside Claude, with several accounts and handoff between them |
+| **[Providers](docs/features.md#launch-agents)** | Codex, opencode, Kiro, GitHub Copilot, Gemini, Qwen, Antigravity and Grok beside Claude, local models through Ollama or your own server, several accounts and handoff between them |
 | **[Pull requests](docs/features.md#inspect-and-talk)** | Auto-fix CI, auto-merge when green and review comments sent to the agent |
 | **[Away from the desk](docs/features.md#inspect-and-talk)** | Remote control, dispatch from your phone, cloud sessions and [scheduled prompts](docs/features.md#settings) |
 | **[Voice](docs/features.md#inspect-and-talk)** | Dictation and hands-free voice chat, transcribed on your PC |

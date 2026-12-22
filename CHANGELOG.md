@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.1] - 2026-12-21
+
+- **Local models.** Chat with a model on your own computer through Claude Code. Ollama works with no setup; add LM Studio, llama.cpp, vLLM or LiteLLM in Settings > Providers > **Local models** (#304).
+- Agents can read, click and fill the page in their chat's Preview tab. Password values are never returned, and frames from other sites are out of reach (#326).
+- Click a document in the Library, or its card in a chat, to open it in Nova. claude.ai pages still open in your browser (#331).
+- Settings has a **Notifications** section with every notification switch, alert sound and quiet hours, moved out of General (#336).
+- Settings > New agents > **Time estimates**, off by default: agents say how much working time they still need, and a coordinator's number includes the chats it started (#325).
+- Rewind, undoing a turn's file changes and extra folders work in SSH and WSL chats. Restoring files in a local chat no longer fails with "File rewinding is not enabled" (#329).
+- Colours have fixed jobs: orange marks what to act on (caret, focus ring, send, primary button, active tab), blue marks where you are (selected row, pane in use, drop target), and the rest is neutral (#299).
+- Even spacing. Gaps, row heights and corners follow one scale in Orbit and Console: titles, tabs, text and the message box share a left edge, turns stand further apart, settings switches sit near their labels, and words fade at the edge of a list that hides more (#300).
+- Fixed: chats with other providers were gone after a restart. They are listed again with their whole history, also after a crash, and carry on when you send a message (#328).
+- Fixed: the text you were reading moved while the agent wrote. Scrolled up, it stays in place; at the end, the newest message stays in view (#330).
+- Fixed: the mode button on the bottom bar showed no mode, or the mode of another chat. It shows the mode the open chat really runs in, also after a hand-off or a restart, and its icon has the colour of the chat's model.
+
 ## [0.6.0] - 2026-12-21
 
 - **Light mode for Console.** Settings > Visual > **Theme** is Dark, Light or Follow system, and `Alt+Shift+T` switches between dark and light. Light is a warm off-white across the whole window, code, diffs, the terminal and diagrams included, and it opens as a circle from where you clicked. Orbit stays dark (#320).
