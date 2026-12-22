@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.3] - 2026-12-21
+
+- Move the open chats in Console: drag a pane by its title to an edge of another pane, or to the middle of it to trade places. An outline shows where it will land (#339).
+- Fixed: with the session list hidden in Console, the panes left an empty strip on the left. They fill the whole width (#340).
+- Fixed: about once a minute the Console session list counted its sessions down and up again. It checks in the background and changes only when it finds something new (#341).
+- Fixed: hiding or showing the session list or a side card, dragging a pane and resizing panes stuttered in long chats. Text wraps once for the new width instead of on every frame (#342).
+
 ## [0.6.2] - 2026-12-21
 
 - Fixed: in a chat that is not running, the mode icon on the bottom bar had the colour of the model for new agents. It has the colour of the open chat's own model.
