@@ -12969,7 +12969,7 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config { chrome: true, ..Config::default() });
         shell.repos.demo = Some(crate::agents::demo::repo());
         let mut store = Store::default();
-        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
         store.apply("a", AgentEvent::Step(crate::agents::Step { tool: "mcp__claude-in-chrome__navigate".into(), id: "t".into(), ..Default::default() }));
         store.apply("a", AgentEvent::Browser { call: "t".into(), said: "Browser extension is not connected.".into(), failed: true, at: 1 });
         let a = store.get("a").unwrap();
