@@ -1,6 +1,6 @@
-use super::bar::{Action, CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, edge_at, model_label, shortcut};
+use super::bar::{Action, CARD_GLASS, CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, edge_at, model_label, shortcut};
 use super::inspect::{ago, duration, mark, plural, status_word};
-use super::{DIM, Font, HOVER, KEY, LINE, Menu, RED, Rect, SELECTED, Scroll, TEXT, Ui};
+use super::{DIM, Font, HOVER, KEY, LINE, Menu, RED, Rect, SELECTED, Scroll, TEXT, Ui, ROUND, ROUND_CARD, ROW, ROW_HEAD, ROW_LIST, S12, S16, S24, S32, S4, S8};
 use crate::agents::import::{self, Old};
 use crate::agents::search::{self, Found, Hit};
 use crate::agents::{Agent, Status, Store, relay};
@@ -460,7 +460,8 @@ impl Sessions {
     pub fn build(&mut self, ui: &mut Ui, store: &Store, panels: &[Rect], config: &mut Config, roots: &[PathBuf]) -> Option<String> {
         let pin_key = config.key("pin").to_string();
         let pin_key = pin_key.as_str();
-        let (size, small, pad, row) = (ui.px(14.0), ui.px(12.0), ui.px(20.0), ui.px(30.0));
+        let (size, small, pad, row) = (ui.px(14.0), ui.px(12.0), ui.px(S16), ui.px(ROW_LIST));
+        let (head_h, tall, glass) = (ui.px(ROW_HEAD), ui.px(ROW), ui.px(CARD_GLASS).round());
         let margin = ui.px(12.0);
         let asked = ui.inputs[self.input].text().trim().to_lowercase();
         if asked != self.asked {
@@ -542,12 +543,14 @@ impl Sessions {
             items.extend(hits.iter().map(Row::Found));
         }
         let width = ui.px(316.0).min(ui.size.x * 0.4);
-        let fits = pad * 2.0 + row * 2.0 + ui.px(12.0) + (items.len().max(1) + usize::from(!self.picked.is_empty())) as f32 * row;
+        let bar = if self.picked.is_empty() { 0.0 } else { tall + ui.px(S4) };
+        let frame = glass + head_h + tall + ui.px(S8) + pad;
+        let fits = frame + items.len().max(1) as f32 * row + bar;
         let cursor = ui.input.cursor;
         if cursor.is_some_and(|c| panels.iter().any(|r| r.contains(c))) || !self.open {
             ui.input.cursor = None;
         }
-        let (head_h, least, most) = (pad * 2.0 + row, Vec2::new(ui.px(276.0), pad * 2.0 + row * 3.0 + ui.px(12.0)), Vec2::new(ui.size.x - margin * 2.0, ui.size.y - ui.px(110.0)));
+        let (head_h, least, most) = (head_h + glass * 2.0, Vec2::new(ui.px(276.0), frame + row), Vec2::new(ui.size.x - margin * 2.0, ui.size.y - ui.px(110.0)));
         let near = ui.input.cursor.zip(last).filter(|(c, r)| self.grab.is_none() && !docked && r.contains(*c)).map_or(Vec2::ZERO, |(c, r)| edge_at(ui, r, c));
         match (self.resize, ui.input.cursor, last) {
             (Some((dir, from, start, offset)), Some(c), _) if ui.input.down => {
@@ -587,17 +590,17 @@ impl Sessions {
         (self.rect, self.shown) = (Some(rect), e);
         let (alpha, first) = (ui.alpha, ui.access.len());
         ui.alpha *= e;
-        ui.panel(rect, ui.px(12.0), e);
-        let inner = Rect::new(rect.x + pad, rect.y + pad, rect.w - pad * 2.0, rect.h - pad * 2.0);
+        ui.panel(rect, ui.px(ROUND_CARD), e);
+        let inner = Rect::new(rect.x + pad, rect.y + glass, rect.w - pad * 2.0, rect.h - glass - pad);
 
-        let head = Rect { h: row, ..inner };
+        let head = Rect { h: ui.px(ROW_HEAD), ..inner };
         ui.text_in("Sessions", head, size, TEXT, Font::Title, Some(inner));
         let title_w = ui.measure("Sessions", size, Font::Title);
         let total = ui.count("sessions:count", (list.len() + rest.iter().map(|g| g.1.len()).sum::<usize>()) as f64).round() as usize;
         ui.text_in(&total.to_string(), Rect { x: head.x + title_w + ui.px(8.0), ..head }, size, DIM, Font::Title, Some(inner));
         let label = SORTS[self.sort];
         let cw = ui.measure(label, small, Font::Text) + ui.px(16.0);
-        let chevron = Rect::new(head.x + head.w - ui.px(26.0), head.y + ui.px(2.0), ui.px(28.0), row - ui.px(4.0));
+        let chevron = Rect::new(head.x + head.w - ui.px(26.0), head.y + ui.px(S8), ui.px(28.0), head.h - ui.px(S16));
         let pin = Rect { x: chevron.x - ui.px(30.0), ..chevron };
         if !docked {
             if ui.button(chevron) {
@@ -617,8 +620,8 @@ impl Sessions {
             ui.describe("sessions-pin", Role::Button, format!("{verb} the session list so a click elsewhere keeps it open, {pin_key}"), pin);
             ui.access[node].value = self.pinned.then(|| "pinned".into());
         }
-        let chip = Rect::new(if docked { head.x + head.w } else { pin.x - ui.px(6.0) } - cw, head.y + ui.px(4.0), cw, row - ui.px(8.0));
-        ui.fill(chip, ui.px(6.0), KEY);
+        let chip = Rect::new(if docked { head.x + head.w } else { pin.x - ui.px(S8) } - cw, head.y + ui.px(S8), cw, head.h - ui.px(S16));
+        ui.fill(chip, ui.px(ROUND), KEY);
         ui.button(chip);
         if ui.clicked(ui.reach(chip)) {
             self.sort = (self.sort + 1) % SORTS.len();
@@ -628,15 +631,15 @@ impl Sessions {
         ui.describe("sessions-sort", Role::Button, format!("Sorted by {label}"), ui.reach(chip));
         self.handle = Rect::new(rect.x, rect.y, chip.x - rect.x, head_h);
 
-        let field = Rect::new(inner.x, head.y + row + ui.px(4.0), inner.w - (row + ui.px(4.0)) * if docked { 1.0 } else { 2.0 }, row);
-        if folded || field.y + row + pad > rect.y + rect.h {
+        let field = Rect::new(inner.x, head.y + head.h, inner.w - (tall + ui.px(S4)) * if docked { 1.0 } else { 2.0 }, tall);
+        if folded || field.y + tall + pad > rect.y + rect.h {
             self.searching &= !folded;
             (ui.alpha, ui.input.cursor) = (alpha, cursor);
             return None;
         }
         ui.alpha *= fold;
-        let group = Rect::new(field.x + field.w + ui.px(4.0), field.y, row, row);
-        let shelf = if docked { group } else { Rect { x: group.x + row + ui.px(4.0), ..group } };
+        let group = Rect::new(field.x + field.w + ui.px(S4), field.y, tall, tall);
+        let shelf = if docked { group } else { Rect { x: group.x + tall + ui.px(S4), ..group } };
         let archived = store.agents.iter().filter(|a| config.archived.contains(&a.id)).count();
         let toggles = [
             (group, FOLDER, config.group_sessions || docked, "sessions-group", "Group by project".to_string(), "Group the sessions under their project folders".to_string()),
@@ -659,11 +662,11 @@ impl Sessions {
             ui.describe(key, Role::Button, said, at);
             ui.access[node].value = Some(if on { "on" } else { "off" }.into());
         }
-        ui.fill(field, ui.px(7.0), if self.searching { HOVER } else { KEY });
+        ui.fill(field, ui.px(ROUND), if self.searching { HOVER } else { KEY });
         let icon_w = ui.measure(SEARCH, small, Font::Icon) + ui.px(8.0);
         ui.text_in(SEARCH, Rect { x: field.x + ui.px(8.0), ..field }, small, DIM, Font::Icon, Some(field));
-        let clear = Rect::new(field.x + field.w - row + ui.px(4.0), field.y, row - ui.px(4.0), row);
-        let text = Rect::new(field.x + ui.px(8.0) + icon_w, field.y + ((row - (size * LINE).round()) * 0.5).round(), field.w - icon_w - ui.px(8.0) - row, (size * LINE).round());
+        let clear = Rect::new(field.x + field.w - tall, field.y, tall, tall);
+        let text = Rect::new(field.x + ui.px(8.0) + icon_w, field.y + ((tall - (size * LINE).round()) * 0.5).round(), field.w - icon_w - ui.px(S8) - tall, (size * LINE).round());
         if !query.is_empty() {
             if ui.button(clear) {
                 ui.set_input(self.input, "");
@@ -725,7 +728,7 @@ impl Sessions {
             ui.input_text(self.input, text);
         }
         if query.is_empty() {
-            let ghost = ui.fit("Search sessions and transcripts", size, Font::Text, text.w + row - ui.caret_room() - ui.px(8.0));
+            let ghost = ui.fit("Search sessions and transcripts", size, Font::Text, text.w + tall - ui.caret_room() - ui.px(8.0));
             ui.text_in(&ghost, Rect { x: text.x + ui.caret_room(), ..text }, size, DIM, Font::Text, Some(field));
         }
         let access = ui.access.len();
@@ -739,8 +742,8 @@ impl Sessions {
             self.sel += 1;
         }
 
-        let bar = if self.picked.is_empty() { 0.0 } else { row + ui.px(4.0) };
-        let view = Rect::new(inner.x - ui.px(4.0), field.y + row + ui.px(8.0), inner.w + ui.px(8.0), inner.y + inner.h - field.y - row - ui.px(8.0) - bar);
+        let top = field.y + tall + ui.px(S8);
+        let view = Rect::new(inner.x - ui.px(S8), top, inner.w + ui.px(S16), inner.y + inner.h - top - bar);
         let (ctrl, shift) = (ui.input.mods.control_key(), ui.input.mods.shift_key());
         let row_alpha = ui.alpha;
         let side = ui.px(28.0);
@@ -779,7 +782,7 @@ impl Sessions {
             });
         }
         let rows = grow.iter().sum::<f32>() * row;
-        let mut y = ui.scroll_top(&mut self.scroll, view, if rows > view.h { rows + side + ui.px(6.0) } else { rows });
+        let mut y = ui.scroll_top(&mut self.scroll, view, if rows > view.h { rows + side + ui.px(S8) } else { rows });
         let back = BackToTop::new(ui, &self.scroll, view, "sessions-top");
         let on_back = back.hovered(ui);
         if items.is_empty() {
@@ -796,18 +799,18 @@ impl Sessions {
             let hot = ui.hovered(shown) && !on_back;
             let chosen = matches!(entry, Row::Session(a) if self.picked.contains(&a.id));
             if chosen {
-                ui.fill(shown, ui.px(7.0), SELECTED);
+                ui.fill(shown, ui.px(ROUND), SELECTED);
             }
             if (hot || (self.searching && i == self.sel)) && !matches!(entry, Row::Label(..)) {
-                ui.fill(shown, ui.px(7.0), HOVER);
+                ui.fill(shown, ui.px(ROUND), HOVER);
             }
-            let dent = if nested && matches!(entry, Row::Session(_) | Row::Sub(_) | Row::More(..) | Row::Old(_)) { ui.px(14.0) } else { 0.0 };
+            let dent = if nested && matches!(entry, Row::Session(_) | Row::Sub(_) | Row::More(..) | Row::Old(_)) { ui.px(S16) } else { 0.0 };
             let line = Rect { x: r.x + ui.px(8.0) + dent, w: r.w - ui.px(16.0) - dent, ..r };
             let picked = ui.clicked(shown) && !on_back && self.pull == Vec2::ZERO;
             let a = match *entry {
                 Row::Session(a) => a,
                 Row::Sub(s) => {
-                    let line = Rect { x: line.x + ui.px(20.0), w: line.w - ui.px(20.0), ..line };
+                    let line = Rect { x: line.x + ui.px(S24), w: line.w - ui.px(S24), ..line };
                     mark(ui, s.status, line, view);
                     let titled = relay::clean(&s.title, relay::NAME);
                     let name = if titled.is_empty() { "Subagent" } else { titled.as_str() };
@@ -817,9 +820,9 @@ impl Sessions {
                     let took = if took > 0 { duration(took) } else { String::new() };
                     let (writable, writing, to) = (relay::able(store, s), self.messaging.as_deref() == Some(s.id.as_str()), relay::name(s));
                     let offer = hot && writable.is_ok() && !writing;
-                    let send = Rect::new(line.x + line.w - ui.px(22.0), r.y, ui.px(26.0), row).intersect(&view);
+                    let send = Rect::new(line.x + line.w - ui.px(S24), r.y, ui.px(26.0), row).intersect(&view);
                     let pw = if offer { send.w - ui.px(4.0) } else { ui.measure(&took, small, Font::Text).min(line.w * 0.3) };
-                    let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(30.0) - pw, ..line };
+                    let title = Rect { x: line.x + ui.px(S24), w: line.w - ui.px(S32) - pw, ..line };
                     if writing {
                         if self.searching || (ui.input.pressed && !ui.hovered(shown)) {
                             self.messaging = None;
@@ -827,8 +830,8 @@ impl Sessions {
                             (self.relay, self.messaging) = (Some((s.id.clone(), ui.inputs[self.name].text())), None);
                         }
                         let h = (size * LINE).round();
-                        let field = Rect { w: line.w - ui.px(22.0), ..title };
-                        ui.fill(Rect::new(field.x - ui.px(8.0), r.y + ui.px(3.0), field.w + ui.px(8.0), row - ui.px(6.0)).intersect(&view), ui.px(6.0), KEY);
+                        let field = Rect { w: line.w - ui.px(S24), ..title };
+                        ui.fill(Rect::new(field.x - ui.px(8.0), r.y + ui.px(2.0), field.w + ui.px(S8), row - ui.px(S4)).intersect(&view), ui.px(ROUND), KEY);
                         ui.input_field(self.name, Rect::new(field.x, r.y + ((row - h) * 0.5).round(), field.w, h), size);
                         if ui.inputs[self.name].text().is_empty() {
                             let ghost = ui.fit(&format!("Message {to}"), size, Font::Text, field.w);
@@ -870,7 +873,7 @@ impl Sessions {
                 Row::More(p, n) => {
                     let (subs, first) = (store.get(p).is_some(), !matches!(i.checked_sub(1).and_then(|k| items.get(k)), Some(Row::Sub(_))));
                     let said = if !subs { format!("Show {n} more") } else if first { format!("Show {}", plural(n, "subagent")) } else { format!("+{n} more") };
-                    ui.text_in(&said, Rect { x: line.x + ui.px(if subs { 42.0 } else { 22.0 }), ..line }, small, DIM, Font::Text, Some(view));
+                    ui.text_in(&said, Rect { x: line.x + ui.px(if subs { S24 * 2.0 } else { S24 }), ..line }, small, DIM, Font::Text, Some(view));
                     ui.describe(format!("{}:{p}", if subs { "subagents-more" } else { "group-more" }), Role::Button, if subs { format!("Show {}", plural(n, "more subagent")) } else { format!("Show {}", plural(n, "more session")) }, shown);
                     if picked {
                         self.unfolded.push(p.to_string());
@@ -892,7 +895,7 @@ impl Sessions {
                     let adds = docked && f != Path::new(TEMP);
                     let add = Rect { x: r.x + r.w - side, w: if adds { side } else { 0.0 }, ..r };
                     let end = if adds { add.x - ui.px(4.0) } else { line.x + line.w };
-                    let title = Rect { x: line.x + ui.px(22.0), w: end - line.x - ui.px(30.0) - cw, ..line };
+                    let title = Rect { x: line.x + ui.px(S24), w: end - line.x - ui.px(S32) - cw, ..line };
                     let fitted = ui.fit(&name, small, Font::Strong, title.w);
                     ui.text_in(&fitted, title, small, TEXT, Font::Strong, Some(title.intersect(&view)));
                     ui.text_in(&count, Rect { x: end - cw, w: cw, ..line }, small, DIM, Font::Text, Some(view));
@@ -923,7 +926,7 @@ impl Sessions {
                     let name = if o.title.is_empty() { "Untitled session" } else { o.title.as_str() };
                     let age = ago(now.duration_since(o.when).unwrap_or_default().as_secs());
                     let pw = ui.measure(&age, small, Font::Text);
-                    let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(34.0) - pw, ..line };
+                    let title = Rect { x: line.x + ui.px(S24), w: line.w - ui.px(S24 + S12) - pw, ..line };
                     let fitted = ui.fit(name, size, Font::Text, title.w);
                     ui.text_in(&fitted, title, size, TEXT, Font::Text, Some(title.intersect(&view)));
                     let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
@@ -942,7 +945,7 @@ impl Sessions {
                     let name = if name.is_empty() { "Untitled session" } else { name };
                     ui.text_in(MESSAGE, line, small, DIM, Font::Icon, Some(view));
                     let pw = ui.measure(name, small, Font::Text).min(line.w * 0.3);
-                    let said = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(34.0) - pw, ..line };
+                    let said = Rect { x: line.x + ui.px(S24), w: line.w - ui.px(S24 + S12) - pw, ..line };
                     let fitted = ui.fit(&h.line, size, Font::Text, said.w);
                     ui.text_in(&fitted, said, size, TEXT, Font::Text, Some(said.intersect(&view)));
                     let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
@@ -980,7 +983,7 @@ impl Sessions {
             let star = Rect { x: shelve.x - tool, ..erase };
             let place = if docked { place.strip_suffix(folder(a).as_str()).unwrap_or(&place).trim_end().to_string() } else { place };
             let pw = if tools { tool * 4.0 - ui.px(12.0) } else if editing { 0.0 } else { ui.measure(&place, small, Font::Text).min(line.w * 0.4) };
-            let title = Rect { x: line.x + ui.px(22.0), w: line.w - ui.px(34.0) - pw, ..line };
+            let title = Rect { x: line.x + ui.px(S24), w: line.w - ui.px(S24 + S12) - pw, ..line };
             if editing {
                 if self.searching || (ui.input.pressed && !ui.hovered(shown)) {
                     self.renaming = None;
@@ -1135,9 +1138,9 @@ impl Sessions {
         }
         ui.alpha = row_alpha;
         if !self.picked.is_empty() {
-            self.bulk_bar(ui, Rect::new(inner.x, view.y + view.h + ui.px(4.0), inner.w, row));
+            self.bulk_bar(ui, Rect::new(inner.x, view.y + view.h + ui.px(S4), inner.w, tall));
         }
-        ui.scroll_cue(self.scroll.pos, self.scroll.content, Rect { w: view.w - ui.px(2.0), ..view });
+        ui.scroll_cue(self.scroll.pos, self.scroll.content, view);
         back.draw(ui, &mut self.scroll);
         ui.alpha = alpha;
         ui.input.cursor = cursor;
@@ -1167,7 +1170,7 @@ impl Sessions {
         let label = format!("Delete {n}");
         let dw = ui.measure(&label, small, Font::Text) + ui.px(16.0);
         let clear = Rect::new(at.x + at.w - at.h, at.y, at.h, at.h);
-        let delete = Rect::new(clear.x - ui.px(4.0) - dw, at.y + ui.px(3.0), dw, at.h - ui.px(6.0));
+        let delete = Rect::new(clear.x - ui.px(4.0) - dw, at.y + ui.px(S4), dw, at.h - ui.px(S8));
         let said = match confirm {
             Some((_, true)) => "Press again".to_string(),
             Some(_) => "Click again".to_string(),
@@ -1175,8 +1178,8 @@ impl Sessions {
         };
         let left = Rect { w: delete.x - at.x - ui.px(4.0), ..at };
         let fitted = ui.fit(&said, size, Font::Text, left.w);
-        ui.text_in(&fitted, Rect { x: at.x + ui.px(4.0), ..left }, size, if confirm.is_some() { RED } else { DIM }, Font::Text, Some(left));
-        ui.fill(delete, ui.px(6.0), KEY);
+        ui.text_in(&fitted, left, size, if confirm.is_some() { RED } else { DIM }, Font::Text, Some(left));
+        ui.fill(delete, ui.px(ROUND), KEY);
         if ui.button(delete) {
             self.confirm_bulk(ui.time, false);
         }
@@ -1209,7 +1212,7 @@ fn flip_path(list: &mut Vec<PathBuf>, path: &Path) {
     }
 }
 
-/// The round button in the bottom right of a scrolled list that takes it back to the top; the list leaves `ui.px(34.0)` free below its end for it.
+/// The round button in the bottom right of a scrolled list that takes it back to the top; the list leaves `ui.px(36.0)` free below its end for it.
 pub(super) struct BackToTop {
     key: &'static str,
     rect: Rect,
@@ -1220,7 +1223,7 @@ impl BackToTop {
     pub(super) fn new(ui: &mut Ui, scroll: &Scroll, view: Rect, key: &'static str) -> Self {
         let side = ui.px(28.0);
         let lifted = ui.transition(key, scroll.pos > 1.0 && view.h > side + ui.px(12.0), super::anim::FAST);
-        BackToTop { key, rect: Rect::new(view.x + view.w - side - ui.px(6.0), view.y + view.h - side - ui.px(6.0), side, side), lifted }
+        BackToTop { key, rect: Rect::new(view.x + view.w - side - ui.px(S8), view.y + view.h - side - ui.px(S8), side, side), lifted }
     }
 
     pub(super) fn hovered(&self, ui: &Ui) -> bool {
@@ -1608,7 +1611,7 @@ mod tests {
         assert!(listed);
         frame(&mut s, fold, true, true);
         let (folded, fold, _, listed) = frame(&mut s, Vec2::ZERO, false, false);
-        assert_eq!((folded.h, folded.w, listed), (70.0, grown.w, false), "folded, only the header is left");
+        assert_eq!((folded.h, folded.w, listed), (60.0, grown.w, false), "folded, only the header is left");
         frame(&mut s, fold, true, true);
         let (open, _, _, listed) = frame(&mut s, Vec2::ZERO, false, false);
         assert_eq!((open.h, listed), (grown.h, true), "and it unfolds to the size it had");

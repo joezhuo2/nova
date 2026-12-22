@@ -10,6 +10,20 @@ pub const TEXT: [u8; 4] = [236, 238, 244, 255];
 pub const DIM: [u8; 4] = [196, 198, 204, 255];
 pub const FAINT: [u8; 4] = [165, 167, 173, 255];
 
+pub const S4: f32 = 4.0;
+pub const S8: f32 = 8.0;
+pub const S12: f32 = 12.0;
+pub const S16: f32 = 16.0;
+pub const S24: f32 = 24.0;
+pub const S32: f32 = 32.0;
+pub const ROW_LIST: f32 = 28.0;
+pub const ROW: f32 = 32.0;
+pub const ROW_HEAD: f32 = 40.0;
+pub const ROUND_CARD: f32 = 14.0;
+pub const ROUND_TIP: f32 = 10.0;
+pub const ROUND: f32 = 7.0;
+pub const CONTENT_W: f32 = 480.0;
+
 const ACTION: [f32; 4] = [1.0, 0.195, 0.0103, 1.0];
 pub const ACTION_FILL: [f32; 4] = [0.36, 0.075, 0.01, 1.0];
 pub const CARET: [f32; 4] = ACTION;

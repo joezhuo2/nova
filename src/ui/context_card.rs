@@ -1,6 +1,6 @@
 use super::*;
 use crate::scene::srgb;
-use crate::ui::{CONTEXT_OTHER, CONTEXT_PARTS, HAIRLINE, MENU_ROUND, TRACK, UNUSED};
+use crate::ui::{CONTEXT_OTHER, CONTEXT_PARTS, HAIRLINE, TRACK, UNUSED};
 
 pub(super) struct ContextCard {
     pub(super) id: String,
@@ -60,8 +60,8 @@ impl Shell {
             Some(Ok(_)) => "",
         };
 
-        let (pad, edge, gap, size, small) = (ui.px(14.0), ui.px(6.0), ui.px(8.0), ui.px(13.0), ui.px(12.0));
-        let (dial, lead, rule) = (ui.px(52.0), ui.px(10.0), ui.px(9.0));
+        let (pad, edge, gap, size, small) = (ui.px(S16), ui.px(S8), ui.px(S8), ui.px(13.0), ui.px(12.0));
+        let (dial, lead, rule) = (ui.px(52.0), ui.px(S12), ui.px(S8));
         let w = ui.px(320.0).min(ui.size.x - pad * 2.0);
         let above = c.anchor.y + c.anchor.h * 0.5 > ui.size.y * 0.5;
         let room = if above { c.anchor.y - ui.px(super::super::CAPTION) } else { ui.size.y - c.anchor.y - c.anchor.h } - gap * 2.0;
@@ -69,7 +69,7 @@ impl Shell {
         let (row, want) = match usage {
             Some(u) => {
                 let n = u.parts.len() as f32 + 1.0;
-                let row = ((room - still - rule) / n).clamp(ui.px(18.0), ui.px(28.0)).floor();
+                let row = ((room - still - rule) / n).clamp(ui.px(18.0), ui.px(ROW_LIST)).floor();
                 (row, still + rule + row * n - edge)
             }
             None => (0.0, still + ui.wrapped_height(note, small, w - pad * 2.0)),
@@ -82,7 +82,7 @@ impl Shell {
         let x = (c.anchor.x - pad).min(ui.size.x - w - edge).max(edge);
         let r = Rect::new(x.round(), top.round(), w, h);
         c.menu.rect = r;
-        ui.popup(r, ui.px(MENU_ROUND), e);
+        ui.popup(r, ui.px(ROUND_CARD), e);
         ui.occlude(r);
         let alpha = ui.alpha;
         ui.alpha *= e;
@@ -103,7 +103,7 @@ impl Shell {
         let glide = c.menu.glide(c.menu.sel as f32 * row, lit > 0.0, ui.motion_dt());
         if lit > 0.0 && c.menu.sel < parts.len() {
             let [cr, cg, cb, ca] = HOVER;
-            ui.fill(Rect { y: first + glide, ..spot(0) }.intersect(&r), ui.px(MENU_ROUND) - edge, [cr, cg, cb, ca * lit]);
+            ui.fill(Rect { y: first + glide, ..spot(0) }.intersect(&r), ui.px(ROUND_CARD) - edge, [cr, cg, cb, ca * lit]);
         }
 
         let centre = Vec2::new(r.x + pad + dial * 0.5, r.y + pad + dial * 0.5);
@@ -122,7 +122,7 @@ impl Shell {
         let said = format!("{:.0}%", pct * 100.0);
         let said_w = ui.measure(&said, size, Font::Label);
         ui.text_in(&said, Rect::new(centre.x - said_w * 0.5, r.y + pad, said_w, dial), size, TEXT, Font::Label, Some(r));
-        let text_x = r.x + pad + dial + ui.px(14.0);
+        let text_x = r.x + pad + dial + ui.px(S16);
         let line = Rect::new(text_x, centre.y - ui.px(20.0), r.x + w - pad - text_x, ui.px(20.0));
         ui.text_in("Context", line, ui.px(14.0), TEXT, Font::Title, Some(r));
         let total = format!("{} of {} tokens", inspect::compact(used), inspect::compact(max));
