@@ -2661,7 +2661,7 @@ impl State {
                     self.drivers.retain(|d| d.id != id);
                     self.persisting.remove(&id);
                 }
-                let far = self.store.get(&id).filter(|a| !self.demo && a.cloud.is_none() && agents::acp::provider(&a.model).is_some()).map(agents::chats::live);
+                let far = self.store.get(&id).filter(|a| !self.demo && a.cloud.is_none() && agents::acp::provider(&a.model).is_some()).map(|a| agents::chats::live(a).or_else(|| agents::chats::get(&a.id)));
                 (id, how, far)
             })
             .collect();
