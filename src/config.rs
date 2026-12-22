@@ -171,6 +171,7 @@ pub struct Config {
     pub catch_up: bool,
     pub schedules: Vec<Schedule>,
     pub remotes: Vec<Host>,
+    pub servers: Vec<crate::local::Server>,
     pub auto_fix: bool,
     pub auto_merge: bool,
     pub auto_comments: bool,
@@ -318,6 +319,7 @@ impl Default for Config {
             catch_up: false,
             schedules: Vec::new(),
             remotes: Vec::new(),
+            servers: Vec::new(),
             auto_fix: false,
             auto_merge: false,
             auto_comments: false,
@@ -489,6 +491,10 @@ fn parse(text: &str) -> Config {
         Some(Host { name: text("name")?.chars().filter(|c| !c.is_control()).take(40).collect(), remote: kind, folder: text("folder").filter(|f| crate::remote::valid_folder(f)).unwrap_or("~").into(), password: r.get("password").and_then(Value::as_bool).unwrap_or(false) })
     };
     c.remotes = t.get("remotes").and_then(Value::as_array).into_iter().flatten().filter_map(remote).collect();
+    let server = |s: &Value| crate::local::typed(&format!("{} {}", s.get("name")?.as_str()?, s.get("url")?.as_str()?)).ok();
+    for s in t.get("servers").and_then(Value::as_array).into_iter().flatten().filter_map(server) {
+        _ = c.add_server(s);
+    }
     let project = |p: &Value| {
         let text = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
         let paths = |k: &str| p.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
@@ -653,6 +659,10 @@ pub fn render(c: &Config) -> String {
         row.insert("password".into(), Value::Boolean(h.password));
         Value::Table(row)
     };
+    if !c.servers.is_empty() {
+        let table = |s: &crate::local::Server| Value::Table([("name", &s.name), ("url", &s.url)].into_iter().map(|(k, v)| (k.to_string(), Value::String(v.clone()))).collect());
+        t.insert("servers".into(), Value::Array(c.servers.iter().map(table).collect()));
+    }
     if !c.remotes.is_empty() {
         t.insert("remotes".into(), Value::Array(c.remotes.iter().map(remote).collect()));
     }
@@ -843,7 +853,7 @@ impl Config {
 
     pub fn model_rows(&self) -> Vec<(String, String, bool)> {
         let of = |id: &str| crate::agents::acp::provider(id).map(|p| p.0);
-        let shown: Vec<&(String, String)> = self.models.iter().filter(|m| of(&m.0).is_none_or(|p| self.providers.iter().any(|x| x == p.id))).collect();
+        let shown: Vec<&(String, String)> = self.models.iter().filter(|m| of(&m.0).is_none_or(|p| self.providers.iter().any(|x| x == p.id)) && crate::local::split(&m.0).is_none_or(|l| crate::local::up(l.0))).collect();
         let label = |(id, name): &&(String, String)| {
             let shared = shown.iter().any(|o| o.1.eq_ignore_ascii_case(name) && of(&o.0).map(|p| p.id) != of(id).map(|p| p.id));
             let on = !self.hidden_models.contains(id);
@@ -884,6 +894,27 @@ impl Config {
             }
         }
         self.models.len() != before
+    }
+
+    pub fn add_server(&mut self, s: crate::local::Server) -> Result<(), String> {
+        if self.servers.iter().any(|o| o.name.eq_ignore_ascii_case(&s.name)) {
+            return Err(format!("There already is a server named {}: type another name before the address", s.name));
+        }
+        self.servers.push(s);
+        Ok(())
+    }
+
+    pub fn sync_local(&mut self) -> bool {
+        let (servers, live) = (crate::local::all(&self.servers), crate::local::listed());
+        let before = self.models.clone();
+        self.models.retain(|(id, _)| crate::local::split(id).is_none_or(|(s, _)| servers.iter().any(|o| o.name == s) && (live.contains(id) || !crate::local::up(s))));
+        for id in live {
+            if !self.models.iter().any(|m| m.0 == id) {
+                let name = crate::local::label(&id).unwrap_or_default();
+                self.models.push((id, name));
+            }
+        }
+        self.models != before
     }
 
     pub fn drop_models(&mut self, live: &[String]) -> bool {
@@ -953,7 +984,7 @@ impl Config {
     }
 
     pub fn own_compact(&self, folder: Option<&std::path::Path>) -> crate::agents::compact::Own {
-        let model = if crate::agents::acp::provider(&self.model).is_some() { "" } else { &self.model };
+        let model = if crate::local::claude(&self.model) { &self.model } else { "" };
         crate::agents::compact::of(model, folder, &Config { compact_early: None, ..self.clone() }.agent_env())
     }
 
@@ -1128,6 +1159,26 @@ pub fn scratch_dir() -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_servers_are_kept_and_their_models_follow_what_they_serve() {
+        use crate::local::{Found, Server, pretend};
+        let mut c = parse("[[servers]]\nname = 'Sync box'\nurl = 'http://box:1234/v1/'\n[[servers]]\nname = 'bad'\nurl = 'file:///x'\n[[servers]]\nname = 'sync BOX'\nurl = 'http://b'");
+        assert_eq!(c.servers, [Server { name: "Sync box".into(), url: "http://box:1234".into() }], "no other scheme, no name twice");
+        assert_eq!(parse(&render(&c)), c);
+        let shown = |c: &Config| c.model_choices().into_iter().filter(|m| m.1.contains("Sync box")).map(|m| m.0).collect::<Vec<_>>();
+        pretend("Sync box", "http://box:1234", Found::Up(vec![("a".into(), None), ("b".into(), None)]));
+        assert!(c.sync_local() && !c.sync_local());
+        assert_eq!(shown(&c), ["a (Sync box)", "b (Sync box)"]);
+        c.model = "local:Sync box/b".into();
+        pretend("Sync box", "http://box:1234", Found::Up(vec![("a".into(), None)]));
+        assert!(c.sync_local());
+        assert_eq!((shown(&c).len(), c.model.as_str()), (1, "local:Sync box/b"), "the next prompt must not move to Anthropic by itself");
+        pretend("Sync box", "http://box:1234", Found::Down("Not running".into()));
+        assert!(!c.sync_local() && shown(&c).is_empty(), "a server that is off leaves the picker but keeps its place");
+        c.servers.clear();
+        assert!(c.sync_local() && !c.models.iter().any(|m| m.0.contains("Sync box")));
+    }
 
     #[test]
     fn plans_lock_the_models_they_lack_and_unknown_plans_lock_nothing() {

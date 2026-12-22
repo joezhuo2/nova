@@ -46,6 +46,7 @@ fn explain(error: &str) -> Option<&'static str> {
         "account_on_hold" => "**The account is on hold.** Check claude.ai for the reason.",
         "billing_error" => "**There is a billing problem on the account.** Check the billing settings on claude.ai.",
         "cloud_credential_error" => "**Could not load cloud credentials.** Sign in to AWS or Google Cloud again on this machine.",
+        "local_server" => "**The local model server did not answer this turn.** Its own message is in this chat; a key it asks for is set in Settings, under Providers.",
         "model_not_found" => "**This model is not available to the account.** Pick another model from the bar.",
         _ => return None,
     })

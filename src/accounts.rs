@@ -124,7 +124,7 @@ pub fn has_key(target: &str, name: &str) -> bool {
 
 /// The OS asks for a name and the key, which goes to the OS's own key store; blocks, so call it off the UI thread.
 pub fn prompt_api_key() -> Result<Option<String>, String> {
-    let Some((name, key)) = keys::ask()? else { return Ok(None) };
+    let Some((name, key)) = keys::ask("API key", "User name names this account. Paste your Anthropic API key as the password")? else { return Ok(None) };
     if key.is_empty() {
         return Err("No key was given".into());
     }
@@ -135,6 +135,25 @@ pub fn prompt_api_key() -> Result<Option<String>, String> {
         _ = std::fs::remove_file(path);
         Err(format!("Could not save the key in {STORE}"))
     }
+}
+
+pub fn stored(target: &str, name: &str) -> Option<String> {
+    keys::read(target, name)
+}
+
+pub fn forget(target: &str, name: &str) {
+    keys::delete(target, name);
+}
+
+pub fn ask_for(target: &str, name: &str) -> Result<Option<String>, String> {
+    let Some((_, key)) = keys::ask(name, &format!("Paste the key {name} asks for as the password; leave it empty to send none"))? else { return Ok(None) };
+    let key: String = key.chars().filter(|c| !c.is_control()).collect();
+    match key.is_empty() {
+        true => keys::delete(target, name),
+        false if keys::write(target, name, &key) => {}
+        false => return Err(format!("Could not save the key in {STORE}")),
+    }
+    Ok(Some(name.into()))
 }
 
 #[cfg(windows)]
@@ -183,12 +202,12 @@ mod keys {
         ok
     }
 
-    pub fn ask() -> Result<Option<(String, String)>, String> {
-        let (caption, message) = (wide("Nova: add an API key"), wide("User name names this account. Paste your Anthropic API key as the password; it is kept in Windows Credential Manager."));
+    pub fn ask(name: &str, about: &str) -> Result<Option<(String, String)>, String> {
+        let (caption, message) = (wide("Nova: add an API key"), wide(&format!("{about}; it is kept in {}.", super::STORE)));
         let info = CREDUI_INFOW { cbSize: size_of::<CREDUI_INFOW>() as u32, hwndParent: null_mut(), pszMessageText: message.as_ptr(), pszCaptionText: caption.as_ptr(), hbmBanner: null_mut() };
         let target = wide("Nova API key");
         let (mut user, mut pass) = (vec![0u16; 514], vec![0u16; 1281]);
-        user[..7].copy_from_slice(&"API key".encode_utf16().collect::<Vec<_>>());
+        user.iter_mut().zip(name.encode_utf16().take(256)).for_each(|(to, c)| *to = c);
         let mut save = 0;
         let flags = CREDUI_FLAGS_GENERIC_CREDENTIALS | CREDUI_FLAGS_ALWAYS_SHOW_UI | CREDUI_FLAGS_DO_NOT_PERSIST;
         let err = unsafe { CredUIPromptForCredentialsW(&info, target.as_ptr(), null(), 0, user.as_mut_ptr(), user.len() as u32, pass.as_mut_ptr(), pass.len() as u32, &mut save, flags) };
@@ -252,14 +271,14 @@ mod keys {
         key.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '\''))
     }
 
-    pub fn ask() -> Result<Option<(String, String)>, String> {
+    pub fn ask(name: &str, about: &str) -> Result<Option<(String, String)>, String> {
         let out = if cfg!(target_os = "macos") {
-            let name = format!("set n to text returned of (display dialog \"Name this account\" default answer \"API key\" with title \"{TITLE}\")");
-            let key = format!("set k to text returned of (display dialog \"Paste your Anthropic API key. It is kept in the macOS Keychain.\" default answer \"\" with hidden answer with title \"{TITLE}\")");
+            let name = format!("set n to text returned of (display dialog \"Name\" default answer \"{name}\" with title \"{TITLE}\")");
+            let key = format!("set k to text returned of (display dialog \"{about}. It is kept in the macOS Keychain.\" default answer \"\" with hidden answer with title \"{TITLE}\")");
             Command::new("osascript").args(["-e", &name, "-e", &key, "-e", "return n & linefeed & k"]).output()
         } else {
-            let text = "Name the account and paste your Anthropic API key; it is kept in the system keyring";
-            Command::new("zenity").args(["--forms", "--title", TITLE, "--text", text, "--add-entry", "Name", "--add-password", "API key"]).output()
+            let text = format!("{about}; it is kept in the system keyring");
+            Command::new("zenity").args(["--forms", "--title", TITLE, "--text", &text, "--add-entry", "Name", "--add-password", "API key"]).output()
         };
         let out = out.map_err(|_| MISSING.to_string())?;
         if !out.status.success() {

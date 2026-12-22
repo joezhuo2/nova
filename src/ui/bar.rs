@@ -48,6 +48,8 @@ mod context_tab;
 mod workflows_card;
 #[path = "share_row.rs"]
 mod share_row;
+#[path = "local_rows.rs"]
+mod local_rows;
 #[path = "remote_rows.rs"]
 mod remote_rows;
 #[path = "handoff_ui.rs"]
@@ -85,6 +87,7 @@ pub fn set_plan(claude: Option<String>, codex: Option<String>) -> bool {
 pub fn locked(model: &str) -> Option<String> {
     let kept = PLAN.read().unwrap();
     let (plan, whose) = match crate::agents::acp::provider(model) {
+        None if crate::local::is(model) => return None,
         None => (kept.0.as_deref()?, "Claude"),
         Some((p, _)) if p.id == "codex" => (kept.1.as_deref()?, "ChatGPT"),
         Some(_) => return None,
@@ -271,7 +274,7 @@ const NUMBERS: [[&str; 2]; 8] = [
     ["Run size", "The most agents an ultracode chat runs at once; 0 leaves only Nova's limit of 20 chats"],
     ["Zoom", "The size of everything in the Console layout, from 50 to 200 percent. Orbit keeps its own size"],
 ];
-fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize; 2], providers: [usize; 4]) -> Option<&'static str> {
+fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize; 2], providers: [usize; 5]) -> Option<&'static str> {
     if let Some(h) = HOTKEYS.get(i) {
         return match h.0 {
             "allow" => Some("Chat"),
@@ -308,6 +311,7 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
         None if i == providers[1] => Some("Usage on the bar"),
         None if i == providers[2] => Some("When one runs out"),
         None if i == providers[3] => Some("Models"),
+        None if i == providers[4] => Some(local_rows::HEAD),
         None => None,
     }
 }
@@ -461,6 +465,7 @@ struct SettingRows {
     switch_row: usize,
     ranks: Vec<String>,
     models_at: usize,
+    servers_at: usize,
     model_rows: Vec<(String, String, bool)>,
     sections: [Vec<usize>; 6],
 }
@@ -1166,6 +1171,9 @@ fn shrink(a: f32, b: f32, over: f32) -> f32 {
 pub fn model_label(id: &str) -> String {
     // a model the plan hides still has its name on an old chat
     let named = |id: &str| if models().iter().any(|c| c.1 == id) { label(models(), id) } else { label(CLAUDE_MODELS, id) };
+    if let Some(own) = crate::local::label(id).filter(|_| !models().iter().any(|c| c.1 == id)) {
+        return own;
+    }
     match id.strip_suffix("[1m]") {
         Some(base) => format!("{} 1M", named(base)),
         None => named(id),
@@ -2844,6 +2852,7 @@ impl Shell {
             (p.closing, self.open) = (true, false);
         } else {
             self.row = None;
+            crate::local::refresh();
             ui.set_input(self.search_input, "");
             self.focus_on(ui, "", Panel { settings: true, ..Panel::default() });
         }
@@ -3542,7 +3551,7 @@ impl Shell {
         if let (true, Some(a)) = (shortcut(ui, self.config.key("stop")), focus.filter(|a| stoppable(&v, a))) {
             action = Some(Action::Stop(a.id.clone()));
         }
-        if let (true, Some(a)) = (shortcut(ui, self.config.key("remote")), target.filter(|a| crate::agents::acp::provider(&a.model).is_none())) {
+        if let (true, Some(a)) = (shortcut(ui, self.config.key("remote")), target.filter(|a| crate::local::claude(&a.model))) {
             action = Some(Action::Remote(a.id.clone()));
         }
         if let (true, Some(a)) = (shortcut(ui, self.config.key("teleport")), focus.filter(|a| a.cloud.is_some())) {
@@ -5584,7 +5593,7 @@ impl Shell {
         if a.parent.is_none() && a.cloud.is_none() && ((v.live)(&id) || self.repos.demo.is_some()) {
             chat.push((format!("{HANDOFF} Handoff\tSummarise this chat and carry on in a fresh chat in {place} with that summary, on this model or another provider's · {}", self.config.key("handoff")), "handoff"));
         }
-        if (v.live)(&id) && crate::agents::acp::provider(&a.model).is_none() {
+        if (v.live)(&id) && crate::local::claude(&a.model) {
             match &a.remote {
                 Some(url) => {
                     chat.push((format!("{PLUG} Copy remote link\tCopies {url}"), "link"));
@@ -6123,7 +6132,7 @@ impl Shell {
         let asking = v.store.agents.iter().any(|a| a.pending_permission.is_some());
         let mut group = "";
         for (i, &(id, name, _)) in HOTKEYS.iter().enumerate() {
-            group = subheading(i, 0, 0, [0; 2], [usize::MAX; 4]).unwrap_or(group);
+            group = subheading(i, 0, 0, [0; 2], [usize::MAX; 5]).unwrap_or(group);
             if matches!(id, "show" | "palette" | "peek") || taken.contains(&id) {
                 continue;
             }
@@ -6320,6 +6329,9 @@ impl Shell {
                 Pick::Folder => 0,
                 what => what.choices().iter().position(|m| m.1 == self.setting(what, target)).unwrap_or(0),
             };
+            if pick == Pick::Model {
+                crate::local::refresh();
+            }
             self.pick = Some((pick, stops[f].1, Menu { sel: index, ..Menu::default() }));
         }
         None
@@ -6724,7 +6736,12 @@ impl Shell {
             if !fixed && ui.round_button(seg, round) {
                 match &mut self.pick {
                     Some(p) if p.0 == kind => p.2.closing = !p.2.closing,
-                    _ => self.pick = Some((kind, seg, Menu { sel: index, ..Menu::default() })),
+                    _ => {
+                        if kind == Pick::Model {
+                            crate::local::refresh();
+                        }
+                        self.pick = Some((kind, seg, Menu { sel: index, ..Menu::default() }));
+                    }
                 }
             }
             let hotkey = match kind {
@@ -8478,13 +8495,15 @@ impl Shell {
         let rings_row = accounts_end + PROVIDERS.len();
         let (switch_row, ranks) = (rings_row + 1, self.ranking());
         let (models_at, model_rows) = (switch_row + 1 + ranks.len(), self.config.model_rows());
+        let servers_at = models_at + model_rows.len();
+        let servers = servers_at..=servers_at + crate::local::all(&self.config.servers).len();
         let bar_rows = [TrayEvent::UsageNumbers, TrayEvent::UsageLetters].map(toggle_at);
         let scene = [TrayEvent::Console, TrayEvent::Theme, TrayEvent::Zoom, TrayEvent::ReduceMotion, TrayEvent::FrameRate, TrayEvent::HoverTips, TrayEvent::EmptyHint, TrayEvent::CursorTrail, TrayEvent::BendSpace, TrayEvent::BendStrands, TrayEvent::BlinkingStars, TrayEvent::StarDensity].map(toggle_at);
         let visual: Vec<usize> = scene.into_iter().chain(fade_row..=step_row).chain(colors..launch).collect();
         let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i) && !visual.contains(i)).collect();
-        let providers = (accounts_end..=rings_row).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
+        let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, visual, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers];
-        SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections }
+        SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
@@ -8492,7 +8511,7 @@ impl Shell {
         let field = Rect::new(view.x + inset, view.y, view.w - inset * 2.0, ui.px(32.0));
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
-        let SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, model_rows, sections } = self.setting_rows(ui);
+        let SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -8501,15 +8520,16 @@ impl Shell {
                 let name = ui.inputs[p.input].text();
                 p.adding = None;
                 ui.set_input(p.input, "");
-                match crate::accounts::create(crate::accounts::KINDS[j], &name) {
-                    Ok((name, path)) => {
+                match crate::accounts::KINDS.get(j).map(|kind| crate::accounts::create(kind, &name)) {
+                    None => self.add_server(&name),
+                    Some(Ok((name, path))) => {
                         self.use_account(Some(name));
                         if j == 0 {
                             return Some(Action::Slash(None, "login".into(), String::new()));
                         }
                         _ = crate::platform::open(&path);
                     }
-                    Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
+                    Some(Err(e)) => (self.notice_ok, self.notice) = (false, Some(e)),
                 }
             }
         }
@@ -8563,7 +8583,7 @@ impl Shell {
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
         let head_h = ui.px(28.0);
-        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits], [accounts_end, rings_row, switch_row, models_at]).filter(|_| !searching)).collect();
+        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits], [accounts_end, rings_row, switch_row, models_at, servers_at]).filter(|_| !searching)).collect();
         let mut tall = 0.0;
         let tops: Vec<f32> = heads.iter().map(|h| (tall += h.map_or(0.0, |_| head_h) + row, tall - row).1).collect();
         let top_of = |k: usize| tops[k];
@@ -8806,6 +8826,8 @@ impl Shell {
                 }
             } else if (switch_row..models_at).contains(&i) {
                 self.limit_row(ui, i - switch_row, &ranks, label, r, view, hit, picked);
+            } else if i >= servers_at {
+                self.local_row(ui, p, i - servers_at, (i, label, r, shown, view), (focused, hit, picked));
             } else if i >= models_at {
                 let renaming = p.typing == Some(i);
                 if ui.hovered(shown) || renaming {
@@ -9419,7 +9441,7 @@ impl Shell {
                         (None, None) => self.limit_words(),
                         (None, Some(k)) => match ranks.get(k) {
                             Some(key) => format!("Continue on {}\tprovider order when one runs out", crate::agents::handoff::label(key)),
-                            None => models.get(k - ranks.len()).map_or(String::new(), |m| format!("{}\tmodel", m.0)),
+                            None => models.get(k - ranks.len()).map_or_else(|| local_rows::words(&crate::local::all(&self.config.servers), k - ranks.len() - models.len()), |m| format!("{}\tmodel", m.0)),
                         },
                     }
                 }
@@ -12643,6 +12665,24 @@ mod tests {
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
         let action = frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         assert!(matches!(action, Some(Action::Handoff(id, Some(to))) if id == "a" && to.model.starts_with("codex:")), "the chip hands the chat to Codex");
+    }
+
+    #[test]
+    fn providers_settings_lists_ollama_and_takes_other_servers_by_web_address_only() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("local model server".into())]);
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(ui.access.iter().any(|a| a.key == "server:Ollama"));
+        click(&mut ui, &mut shell, "server-add");
+        frame(&mut ui, &mut shell, vec![Key::Text("file:///x".into())]);
+        frame(&mut ui, &mut shell, Vec::new());
+        assert!(ui.access.iter().any(|a| a.key == "account-field" && a.value.as_deref() == Some("file:///x")));
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(shell.config.servers.is_empty() && shell.notice.as_deref().is_some_and(|n| n.contains("http or https")));
+        assert_eq!((model_label("local:Ollama/qwen3.5:9b"), locked("local:Ollama/qwen3.5:9b")), ("qwen3.5:9b (Ollama)".into(), None));
     }
 
     #[test]

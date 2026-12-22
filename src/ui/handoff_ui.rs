@@ -159,7 +159,7 @@ impl Shell {
 
     pub fn can_answer(&self, store: &Store, a: &Agent, now: u64) -> bool {
         let signed = match provider(&a.model) {
-            None => !store.signed_out,
+            None => !store.signed_out || crate::local::is(&a.model),
             Some((p, _)) => self.signed_in(p.id),
         };
         signed && !a.limited_until.is_some_and(|u| u > now)
@@ -168,8 +168,8 @@ impl Shell {
     fn handoff_rows(&self, store: &Store, a: &Agent) -> (Vec<String>, Vec<String>, Vec<usize>, String) {
         let own = if a.model.is_empty() { &self.config.model } else { &a.model };
         let own = own.trim_end_matches("[1m]").to_string();
-        let name = |id: &str| provider(id).map_or("Claude", |p| p.0.name);
-        let shown = |id: &str| name(id) == name(&own) || provider(id).map_or(!store.signed_out, |p| self.signed_in(p.0.id));
+        let name = |id: &str| if crate::local::is(id) { super::local_rows::HEAD } else { provider(id).map_or("Claude", |p| p.0.name) };
+        let shown = |id: &str| name(id) == name(&own) || crate::local::is(id) || provider(id).map_or(!store.signed_out, |p| self.signed_in(p.0.id));
         let mut list: Vec<(String, String)> = models().iter().filter(|m| shown(m.1)).map(|m| (m.0.to_string(), m.1.to_string())).collect();
         if !list.iter().any(|m| m.1 == own) {
             list.insert(0, (model_label(&own), own.clone()));

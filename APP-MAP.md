@@ -229,6 +229,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Terminal shell and Editor for file links (General tab dropdowns) | Shells and editors found on this machine; a file link opens at its line in the picked editor | `ui/bar.rs`, `term.rs`, `ui/editor.rs` | `fn settings`; `fn shells`, `fn chosen` in `term.rs`; `fn editors`, `fn args`, `fn open_at` in `ui/editor.rs` |
 | Accounts tab actions | Switch account | `ui/bar.rs` | `fn refresh_accounts`, `fn use_account` |
 | Providers tab | Provider on/off, download | `ui/bar.rs` | `fn refresh_providers`, `fn settings` |
+| Local models (Providers tab, after the providers) | One row per local model server (Ollama always, then added ones) with its model count or why it is not there; a click sets its key, × removes it; the last row takes an address | `ui/local_rows.rs`, `local.rs`, `main.rs` | `Shell::local_row`, `Shell::add_server`; `refresh`, `ready`; `fn servers_answered` |
 | When one runs out (Providers tab) | "Continue on another provider when one runs out" switch and the ranked provider and account list with move buttons; the switch-over itself runs in `main.rs` | `ui/handoff_ui.rs`, `main.rs`, `agents/handoff.rs` | `Shell::limit_row`, `fn setting_rows`; `fn on_limit`, `fn took_over`; `ranked`, `next`, `dest` |
 | Colour picker popup | Hue, saturation, value square | `ui/bar.rs` | `fn color_picker` |
 | Switch and checkbox widgets | Animated toggles | `ui/anim.rs` | `fn switch`, `fn checkbox` |

@@ -219,6 +219,36 @@ rows stay, and so does the thinking orb.
   listing leaves the list. Hold `Shift` on a move button to send a model to the top or the bottom.
   A provider whose CLI is missing has a Download button, and Settings >
   Accounts has a sign-in row for each provider CLI that is installed.
+- **Local models** run on your own computer through Claude Code, with no Claude
+  account and no cost. With Ollama running at its usual address, each model
+  it has is in the model list as `name (Ollama)`; there is nothing to set up.
+  Settings > Providers > **Local models** shows whether each server runs and
+  how many models it has, and takes others: click **Add a server by its
+  address…** and type an http or https address, with a name before it if you
+  like. The server must speak the Anthropic Messages API. The ports most use:
+
+  | Server | Address | Note |
+  |---|---|---|
+  | Ollama | `http://localhost:11434` | Built in |
+  | LM Studio | `http://localhost:1234` | 0.4.1 or newer |
+  | llama.cpp server | `http://localhost:9931` | Or the port you started it on |
+  | vLLM | `http://localhost:8000` | Start it with `--enable-auto-tool-choice`, `--tool-call-parser` and a `--served-model-name` without a slash |
+  | LiteLLM proxy | `http://localhost:4000` | |
+
+  Click an added server to set the key it asks for (kept in Windows Credential
+  Manager, the macOS Keychain or the Linux keyring) and × to remove it with
+  its models and key. The list is read again when you open Settings or the
+  model picker; a server that is off leaves the picker until it runs.
+  - Claude Code needs a large context: give the model 64K tokens or more. In
+    Ollama that is the context length in its settings, or
+    `OLLAMA_CONTEXT_LENGTH=64000`. Nova uses the size the server reports, else
+    64K, and refuses a model that reports less than 16K.
+  - The whole chat uses the picked model, subagents included. Changing the
+    model restarts the chat's session once it is idle, and a chat stays on its server.
+  - A chat that would start in Auto starts in Manual, because Auto would make
+    the local model judge its own actions. You can still switch in the chat.
+  - Remote control and usage limits do not apply, and Usage history counts
+    these chats under Local models. Chats in SSH and WSL folders cannot use them.
 - Settings > New agents > Chats can call other chats (off by default) lets the
   agent in a new chat call a chat on any other account, provider or model:
   a Claude chat on your subscription can ask an API-key account, Codex or

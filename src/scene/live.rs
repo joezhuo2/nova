@@ -70,7 +70,7 @@ pub fn set_model_colors(chosen: &BTreeMap<String, u32>) {
 }
 
 fn family(model: &str) -> (&'static str, u32) {
-    *FAMILIES[..4].iter().find(|f| model.contains(f.0)).unwrap_or(&FAMILIES[4])
+    *FAMILIES[..4].iter().find(|f| model.contains(f.0) && !crate::local::is(model)).unwrap_or(&FAMILIES[4])
 }
 
 pub fn family_rgb(model: &str) -> u32 {
@@ -163,6 +163,7 @@ mod tests {
         set_model_colors(&BTreeMap::from([("haiku".to_string(), 0x7FE3C4), ("claude-haiku-5-5".to_string(), 0xB69CFF), ("other".to_string(), 0xFF8FC7)]));
         assert_eq!((model_color("claude-haiku-4"), model_rgb("Claude-Haiku-5-5")), (srgb(0x7FE3C4), 0xB69CFF), "a model's own colour comes before its family's");
         assert_eq!((model_rgb("claude-haiku-5-5[1m]"), model_rgb("codex:gpt-6-luna"), family_rgb("kiro:claude-opus-5.5")), (0xB69CFF, 0xFF8FC7, 0xFF8A3C));
+        assert_eq!(family_rgb("local:Ollama/opus-distill"), 0x8A8F98, "a model of your own is no Claude model, whatever its name");
         set_model_colors(&BTreeMap::new());
         assert_eq!(model_color("claude-haiku-4"), srgb(0xEAF4FF), "and goes back to the default");
     }

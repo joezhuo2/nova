@@ -204,10 +204,20 @@ fn stamp(path: &Path) -> Option<(u64, u64)> {
     Some((size + extra.0, modified.max(extra.1)))
 }
 
+fn local(path: &Path, session: bool, mut t: Transcript) -> Transcript {
+    let chat = if session { path.file_stem() } else { path.parent().and_then(Path::parent).and_then(Path::file_name) };
+    let own = chat.and_then(|c| crate::local::chat(&c.to_string_lossy()));
+    if let Some((server, _)) = own.as_deref().and_then(crate::local::split) {
+        t.provider = crate::local::ID.into();
+        t.replies.iter_mut().for_each(|r| r.model = crate::local::id(server, &r.model));
+    }
+    t
+}
+
 fn read(path: &Path, kind: Kind) -> Vec<Transcript> {
     let file = || std::fs::File::open(path).ok().map(std::io::BufReader::new);
     match kind {
-        Kind::Claude(session) => file().map(|r| parse(r, session)).into_iter().collect(),
+        Kind::Claude(session) => file().map(|r| local(path, session, parse(r, session))).into_iter().collect(),
         Kind::Codex => file().map(|r| parse_codex(r, &path.display().to_string())).into_iter().collect(),
         other => providers::read(path, other),
     }
@@ -366,6 +376,7 @@ impl Provider {
     pub fn name(&self) -> &str {
         match self.id.as_str() {
             "claude" => "Claude",
+            crate::local::ID => "Local models",
             id => crate::agents::acp::PROVIDERS.iter().find(|p| p.id == id).map_or(id, |p| p.name),
         }
     }
