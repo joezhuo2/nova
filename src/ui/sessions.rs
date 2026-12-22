@@ -78,6 +78,7 @@ pub struct Sessions {
     group_press: Option<(PathBuf, Vec2)>,
     group_drag: Option<PathBuf>,
     group_menu: Option<(PathBuf, Rect, Menu)>,
+    pub menu: Option<(String, Rect)>,
     olds: Arc<Vec<Old>>,
     nest: (u64, Arc<Nest>),
     scan: Option<import::Growing>,
@@ -346,6 +347,7 @@ impl Sessions {
             group_press: None,
             group_drag: None,
             group_menu: None,
+            menu: None,
             import: None,
             cards: json!({}),
         }
@@ -1130,6 +1132,10 @@ impl Sessions {
             } else {
                 let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
                 ui.text_in(&place, at, small, DIM, Font::Text, Some(at.intersect(&view)));
+            }
+            if ui.input.secondary && hot {
+                let at = ui.input.cursor.unwrap_or(Vec2::new(shown.x, shown.y));
+                self.menu = Some((a.id.clone(), Rect::new(at.x, at.y, 1.0, 1.0)));
             }
             let on_tool = tools && [star, shelve, edit, erase].iter().any(|t| ui.hovered(*t));
             let state = if a.cloud.is_some() { "Cloud session".into() } else { status_word(a.status) };

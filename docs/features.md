@@ -1161,6 +1161,13 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   coordinator a message to carry on; it can reopen its threads itself.
 - **New**, or `Alt+L` again, starts a fresh coordinator that takes over the threads. The old chat
   stays in the session list.
+- **Make coordinator**, in a chat's ⋯ menu, on a right click of its row in the
+  session list and in `Ctrl+K`, turns a Claude chat you already have into the
+  coordinator. It keeps its messages and restarts in place once its turn and
+  background tasks end. It uses the project that holds its folder, or makes one
+  named after the folder, and takes over the threads of an earlier coordinator
+  as **New** does. A chat you did not name is titled after the project. Threads,
+  subagents, cloud sessions and chats over SSH or WSL do not offer it.
 
 ### Pause
 

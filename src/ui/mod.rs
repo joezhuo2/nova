@@ -315,6 +315,7 @@ pub struct Menu {
     pub right: bool,
     /// Rows show their name only and the description as a tooltip beside the row.
     pub tips: bool,
+    pub free: bool,
     /// A count pill at the right end of one row, as (row, count), so a count on the menu's button says where it comes from.
     pub badge: Option<(usize, usize)>,
     pub locked: Vec<usize>,

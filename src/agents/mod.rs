@@ -227,6 +227,7 @@ pub enum AgentEvent {
     Mode(String),
     Effort(String),
     Title(String),
+    Named,
     Status(Status),
     Message { id: String, context: u64, output: u64 },
     Step(Step),
@@ -282,6 +283,7 @@ pub struct Agent {
     pub mode: String,
     pub status: Status,
     pub title: String,
+    pub named: bool,
     pub asked: String,
     pub context_tokens: u64,
     pub context_window: u64,
@@ -372,6 +374,7 @@ impl Agent {
             mode: String::new(),
             status: Status::Waiting,
             title: String::new(),
+            named: false,
             asked: String::new(),
             context_tokens: 0,
             context_window: 0,
@@ -550,6 +553,7 @@ impl Agent {
             AgentEvent::Mode(m) => self.mode = m,
             AgentEvent::Effort(e) => self.effort = Some(e),
             AgentEvent::Title(t) => self.title = t,
+            AgentEvent::Named => self.named = !self.title.is_empty(),
             AgentEvent::Status(s) => self.set_status(s),
             AgentEvent::Message { id, context, output } => {
                 self.context_tokens = context;

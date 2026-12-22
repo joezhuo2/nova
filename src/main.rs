@@ -1194,7 +1194,7 @@ impl State {
         c.use_project(i);
         c.worktree = false;
         if let Some((p, _)) = agents::acp::provider(&c.model) {
-            return (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("A coordinator runs on Claude, not {}: pick a Claude model on the project's Settings tab", p.name)));
+            return (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{}: pick a Claude model on the project's Settings tab", ui::bar::projects::not_claude(p.name))));
         }
         let p = &self.shell.config.projects[i];
         let (name, old) = (p.name.clone(), p.coordinator.clone());
@@ -1206,11 +1206,55 @@ impl State {
         if !old.is_empty() {
             self.relink(&old, &id);
         }
-        let p = &mut self.shell.config.projects[i];
-        (p.coordinator, p.paused) = (id.clone(), false);
+        self.shell.config.lead(i, &id);
         self.shell.config.save();
         self.scene.sync(&self.store);
         self.shell.open_aimed(&mut self.ui, id);
+    }
+
+    fn promote(&mut self, id: &str) {
+        if self.demo {
+            return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo starts no coordinator".into()));
+        }
+        let Some(a) = self.store.get(id).filter(|a| self.shell.can_lead(&self.store, a)).cloned() else { return };
+        if !a.folder.is_dir() {
+            return (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{} was not found, so this chat cannot run there", a.folder.display())));
+        }
+        let running = self.drivers.iter().any(|d| d.id == id);
+        if !running && a.busy() {
+            return (self.shell.notice_ok, self.shell.notice) = (false, Some("This chat is working in another app: make it a coordinator once its turn ends".into()));
+        }
+        let home = config::home_of(&a.folder);
+        let at = |c: &Config| c.project_at(&a.folder).or_else(|| c.project_at(&home));
+        let made = at(&self.shell.config).is_none();
+        if made {
+            self.shell.add_project(home.clone());
+        }
+        let Some(i) = at(&self.shell.config) else { return };
+        let (name, old) = (self.shell.config.projects[i].name.clone(), self.shell.config.projects[i].coordinator.clone());
+        let was = (!old.is_empty()).then(|| self.store.get(&old).map_or("the old coordinator".to_string(), |o| format!("\"{}\"", ui::inspect::short(&o.title, 40))));
+        if !old.is_empty() {
+            self.relink(&old, id);
+        }
+        self.shell.config.lead(i, id);
+        for t in self.store.agents.iter().filter(|t| self.store.called.get(&t.id).is_some_and(|by| by == id)) {
+            if self.shell.config.project_of(&t.id).is_none() {
+                self.shell.config.projects[i].add_thread(&t.id, &t.title);
+            }
+        }
+        self.shell.config.save();
+        if !a.named {
+            self.store.apply(id, AgentEvent::Title(format!("Coordinator: {name}").chars().take(60).collect()));
+        }
+        let wait = running && (a.busy() || !a.tasks.is_empty());
+        if !running {
+            self.resume(id, "");
+        } else if !self.restarts.iter().any(|r| r == id) {
+            self.restarts.push(id.into());
+        }
+        self.restart_idle();
+        self.scene.sync(&self.store);
+        (self.shell.notice_ok, self.shell.notice) = (true, Some(ui::bar::projects::promoted(&name, was.as_deref(), made, wait)));
     }
 
     fn pause(&mut self, folder: &std::path::Path) {
@@ -2694,6 +2738,7 @@ impl State {
                 (self.ui.input.down, self.dragging) = (false, false);
             }
             Some(Action::Coordinate(folder)) => self.coordinate(&folder),
+            Some(Action::Promote(id)) => self.promote(&id),
             Some(Action::Pause(folder)) => self.pause(&folder),
             Some(Action::Resolve(id, on)) => self.resolve(&id, on),
             Some(Action::ProjectParent) => {
@@ -3220,6 +3265,7 @@ impl State {
     fn renamed(&mut self, id: &str, name: String, done: Result<(), String>) {
         if done.is_ok() {
             self.store.apply(id, AgentEvent::Title(name.clone()));
+            self.store.apply(id, AgentEvent::Named);
             if let Some(t) = self.shell.config.thread(id) {
                 t.title = name.clone();
                 self.shell.config.save();

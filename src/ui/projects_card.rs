@@ -81,7 +81,22 @@ fn line(key: impl Into<String>, text: impl Into<String>, tone: [u8; 4]) -> Row {
     Row { key: key.into(), text: text.into(), tone, ..Row::default() }
 }
 
+pub fn not_claude(provider: &str) -> String {
+    format!("A coordinator runs on Claude, not {provider}")
+}
+
+pub fn promoted(project: &str, was: Option<&str>, made: bool, wait: bool) -> String {
+    let (first, what) = if made { (format!("Made the project {project} for this chat's folder. "), "it") } else { (String::new(), project) };
+    let when = if wait { "once this turn and its background tasks end" } else { "now" };
+    let took = was.map_or(String::new(), |w| format!(", and takes over the threads of {w}, which stays in the session list"));
+    format!("{first}This chat coordinates {what} {when}{took}")
+}
+
 impl Shell {
+    pub fn can_lead(&self, store: &Store, a: &Agent) -> bool {
+        a.parent.is_none() && a.cloud.is_none() && !a.folder.as_os_str().is_empty() && crate::remote::split(&a.folder).is_none() && !store.called.contains_key(&a.id) && self.config.project_of(&a.id).is_none()
+    }
+
     pub fn toggle_projects(&mut self, ui: &mut Ui) {
         if let Some(p) = self.panels.last_mut().filter(|p| p.projects && self.open) {
             return (p.closing, self.open) = (true, false);
@@ -512,6 +527,12 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn making_a_chat_a_coordinator_says_what_changes_and_when() {
+        assert_eq!(promoted("api", None, true, false), "Made the project api for this chat's folder. This chat coordinates it now");
+        assert_eq!(promoted("api", Some("\"Lead\""), false, true), "This chat coordinates api once this turn and its background tasks end, and takes over the threads of \"Lead\", which stays in the session list");
+    }
 
     #[test]
     fn a_thread_lands_in_the_group_that_says_what_it_needs() {

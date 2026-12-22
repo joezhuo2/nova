@@ -35,7 +35,7 @@ mod help;
 #[path = "import_card.rs"]
 mod import_card;
 #[path = "projects_card.rs"]
-mod projects;
+pub mod projects;
 #[path = "context_card.rs"]
 mod context_card;
 #[path = "files_card.rs"]
@@ -584,6 +584,7 @@ pub enum Action {
     ProjectParent,
     ProjectFolder(PathBuf),
     Coordinate(PathBuf),
+    Promote(String),
     Pause(PathBuf),
     Resolve(String, bool),
     PinFile(PathBuf),
@@ -4033,6 +4034,9 @@ impl Shell {
             }
             self.sessions.searching |= self.sessions.open && !listed;
         }
+        if let Some((id, at)) = self.sessions.menu.take() {
+            self.card_menu = Some((id, at, Menu { tips: true, free: true, rows: 14, ..Menu::default() }));
+        }
         if let Some(folder) = self.sessions.fresh.take() {
             self.config.set_folder(Some(folder).filter(|f| !f.as_os_str().is_empty()));
             self.config.save();
@@ -4052,7 +4056,7 @@ impl Shell {
         }
         let owner =self.panels.last().filter(|p| self.open && !p.closing).and_then(|p| p.aim.clone());
         let files = self.files_card.take();
-        self.card_menus().into_iter().filter(|m| Some(m.0) != owner.as_deref()).for_each(|m| m.1.closing = true);
+        self.card_menus().into_iter().filter(|m| Some(m.0) != owner.as_deref() && !m.1.free).for_each(|m| m.1.closing = true);
         self.files_card = files;
         let prompted = self.prompted.lock().unwrap().take();
         match prompted {
@@ -5703,7 +5707,8 @@ impl Shell {
         let place = crate::config::folder_name(&a.home).unwrap_or("this folder".into());
         let mut items: Vec<(String, &str)> = Vec::new();
         let names = inspect::tabs(a, context);
-        for (i, name) in names.iter().enumerate().filter(|(i, _)| *i > 0 && !(*i == 1 && self.config.tools_in_messages)) {
+        let shown = self.panels.iter().any(|p| p.aim.as_deref() == Some(id.as_str()));
+        for (i, name) in names.iter().enumerate().filter(|(i, _)| shown && *i > 0 && !(*i == 1 && self.config.tools_in_messages)) {
             let key = TAB_KEYS.get(i).filter(|_| i < inspect::TABS.len() + context as usize);
             let (icon, about) = match (i, key) {
                 (1, _) => (REPAIR, "Every tool call of this chat"),
@@ -5777,6 +5782,10 @@ impl Shell {
             }
             chat.push((format!("{GLOBE} Claude in Chrome: {state}\tLets Claude use your Chrome browser. {turn}; the chat's session restarts · {key}"), "chrome"));
         }
+        if self.can_lead(v.store, a) {
+            let about = crate::agents::acp::provider(&a.model).map_or("Splits what you ask into threads and keeps you updated. This chat keeps its messages; its session restarts".into(), |p| projects::not_claude(p.0.name));
+            chat.push((format!("{} Make coordinator\t{about}", projects::PROJECTS), "coordinator"));
+        }
         chat.push((format!("{CODE} Claude Code settings\tPermissions, hooks, plugins and environment variables in settings.json for {place}"), "claude"));
         if self.transcripts.get(&id).is_some_and(|t| t.0) {
             chat.push((format!("{EXPORT} Export transcript\tSaves the whole chat as Markdown in Downloads · {}", self.config.key("export")), "export"));
@@ -5786,7 +5795,9 @@ impl Shell {
             chat.extend(a.dirs.iter().map(|d| (format!("{REMOVE} Remove {}\tAn extra folder of this chat: {}", crate::config::folder_name(d).unwrap_or_default(), d.display()), "dir")));
         }
         for part in [git, chat].into_iter().filter(|p| !p.is_empty()) {
-            items.push((super::RULE.to_string(), ""));
+            if !items.is_empty() {
+                items.push((super::RULE.to_string(), ""));
+            }
             items.extend(part);
         }
         items
@@ -5816,6 +5827,10 @@ impl Shell {
             "chrome" => action = Some(Action::Chrome(id.clone())),
             "connect" if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some("The demo opens nothing".into())),
             "connect" => crate::platform::browse_chrome("https://claude.ai/chrome"),
+            "coordinator" => match crate::agents::acp::provider(&a.model) {
+                Some(p) => (self.notice_ok, self.notice) = (false, Some(projects::not_claude(p.0.name))),
+                None => action = Some(Action::Promote(id.clone())),
+            },
             "add-dir" => action = Some(Action::Slash(Some(id.clone()), "add-dir".into(), String::new())),
             "dir" => {
                 let gone = i - items.iter().position(|x| x.1 == "dir").unwrap_or(i);
@@ -14385,6 +14400,42 @@ mod tests {
         assert_eq!(press(&mut shell, &mut ui), Some("/work/api".into()));
         shell.open_aimed(&mut ui, "a".into());
         assert_eq!(press(&mut shell, &mut ui), Some("/work/web".into()), "the open chat's project wins over the bar's folder");
+    }
+
+    #[test]
+    fn a_plain_claude_chat_can_be_made_a_coordinator_from_its_menu_and_its_row() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { projects: vec![crate::config::Project { folder: "/work".into(), coordinator: "lead".into(), ..Default::default() }], ..Config::default() });
+        shell.config.projects[0].add_thread("thread", "Job");
+        let mut store = Store::default();
+        for (id, model) in [("a", "claude-opus-5-5"), ("lead", "claude-opus-5-5"), ("thread", "claude-opus-5-5"), ("called", "claude-opus-5-5"), ("codex", "codex:gpt-6.3")] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: model.into(), mode: "auto".into() });
+            store.apply(id, AgentEvent::Title(format!("Chat {id}")));
+        }
+        store.apply("a", AgentEvent::Subagent { id: "sub".into(), title: "Helper".into(), model: None });
+        store.called.insert("called".into(), "a".into());
+        let offered: Vec<&str> = store.agents.iter().filter(|a| shell.can_lead(&store, a)).map(|a| a.id.as_str()).collect();
+        assert_eq!(offered, ["a", "codex"]);
+        let at = Rect::new(300.0, 100.0, 1.0, 1.0);
+        let run = |ui: &mut Ui, shell: &mut Shell, id: &str| {
+            shell.card_menu = Some((id.into(), at, Menu { free: true, ..Menu::default() }));
+            (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+            let r = ui.access.iter().find(|a| a.key.starts_with("menu:") && a.label.contains("Make coordinator")).map(|a| a.rect).expect("the menu offers it");
+            assert!(!ui.access.iter().any(|a| a.key.starts_with("menu:") && a.label.contains("Diff")), "a chat that is not open has no views to switch");
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            let action = frame_with(ui, shell, Vec::new(), &store, true);
+            ui.input.pressed = false;
+            action
+        };
+        assert!(matches!(run(&mut ui, &mut shell, "a"), Some(Action::Promote(id)) if id == "a"));
+        assert!(run(&mut ui, &mut shell, "codex").is_none() && !shell.notice_ok && shell.notice.as_deref().is_some_and(|n| n.contains("runs on Claude")), "another provider says why");
+        shell.card_menu = None;
+        shell.sessions.toggle(&mut ui);
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let row = ui.access.iter().find(|a| a.key == "session:a").map(|a| a.rect).expect("the chat has a row");
+        (ui.input.cursor, ui.input.secondary) = (Some(Vec2::new(row.x + 20.0, row.y + row.h * 0.5)), true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(shell.card_menu.as_ref().is_some_and(|m| m.0 == "a"), "a right click on a row opens the chat's menu");
     }
 
     #[test]
