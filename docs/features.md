@@ -120,13 +120,19 @@ rows stay, and so does the thinking orb.
   number beside **Sessions** counts every session in the list. Subagents stay folded
   under their chat as **Show N subagents** until you click that row. Rows slide
   open and shut when a folder, **Show N more** or **Show N subagents** is
-  clicked. The `+` at the right end of a folder row starts a new chat in that folder. `Ctrl+B` or
+  clicked. The `+` at the right end of a folder row starts a new chat in that folder;
+  drag it onto the panes to choose where the chat goes. `Ctrl+B` or
   the button at the left of the caption strip hides and shows the whole list.
 - **Chats**: a click on a session opens it as a pane in place of the pane in
   use. Drag a session from the list onto a pane to split the view: the left,
   right, top or bottom edge of the pane makes room for it there, and the middle
   replaces the chat there. Drag an open pane by its title to move it the same way;
-  dropped on the middle of another pane, the two trade places. While you drag, an empty outline of a card shows the
+  dropped on the middle of another pane, the two trade places. Drag the `+` of a
+  folder row the same way for an empty new-chat pane beside the open chats: the
+  message box and the bar's folder, model, effort and mode apply to it while it is
+  the pane in use, and sending turns it into the chat in the same place. `Esc` or
+  its cross removes it. There is one such pane at a time; a second drop moves it.
+  While you drag, an empty outline of a card shows the
   place the chat will take and the open panes slide aside for it. The view
   holds up to 3 columns of 2 chats, and says so when a drop would pass that. The cross on a pane closes it. Open panes come back
   the next time Nova starts.

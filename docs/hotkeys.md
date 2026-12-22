@@ -42,6 +42,7 @@ camera to its strand; a message opens at the words you searched for.
 | Close that file | `Esc` while its text has the keyboard |
 | Pin or unpin the chat | `Ctrl+P` |
 | Close the chat | `Esc`, or click outside it unless it is pinned |
+| Remove an empty new-chat pane (Console) | `Esc` |
 | Allow a permission | `Ctrl+Y` while one is asked |
 | Deny a permission | `Ctrl+N` |
 | Stop a working agent | `Ctrl+.` |

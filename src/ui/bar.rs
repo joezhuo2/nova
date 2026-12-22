@@ -883,6 +883,7 @@ struct Extras {
 const SIDEBAR: f32 = 288.0;
 const COLUMN: f32 = 480.0;
 const GRID: [usize; 2] = [3, 2];
+pub(super) const FRESH: &str = "new-chat";
 
 #[derive(Clone, Copy)]
 struct Berth {
@@ -944,6 +945,7 @@ struct Group {
 #[derive(Default)]
 struct Panel {
     aim: Option<String>,
+    slotted: bool,
     dock_t: f32,
     berth: Option<Berth>,
     seat: Option<Rect>,
@@ -1049,6 +1051,10 @@ struct Zoom {
 impl Panel {
     fn fresh(&self) -> bool {
         self.aim.is_none() && !self.card()
+    }
+
+    fn spot(&self) -> Option<&str> {
+        self.aim.as_deref().or((self.slotted && self.fresh() && !self.sent).then_some(FRESH))
     }
 
     fn show(&mut self, tab: usize) {
@@ -2279,7 +2285,7 @@ impl Shell {
 
     fn dismiss(&mut self) {
         let console = self.console();
-        self.panels.iter_mut().for_each(|p| p.closing |= !p.pinned && !(console && (p.aim.is_some() || p.side())));
+        self.panels.iter_mut().for_each(|p| p.closing |= !p.pinned && !(console && (p.spot().is_some() || p.side())));
     }
 
     fn settle(&mut self, ui: &mut Ui, store: &Store) {
@@ -2290,8 +2296,14 @@ impl Shell {
             self.grid_wait = 30.0;
         }
         self.grid_wait -= ui.dt;
-        let chats = |s: &Shell| -> Vec<String> { s.panels.iter().filter(|p| !p.closing && !p.card()).filter_map(|p| p.aim.clone()).collect() };
+        let chats = |s: &Shell| -> Vec<String> { s.panels.iter().filter(|p| !p.closing && !p.card()).filter_map(|p| p.spot().map(String::from)).collect() };
         let open = chats(self);
+        if self.panels.iter().any(|p| p.slotted && p.sent) {
+            let made = open.iter().find(|id| *id != FRESH && !self.grid.iter().flatten().any(|x| x == *id));
+            if let Some((seat, id)) = self.grid.iter_mut().flatten().find(|x| *x == FRESH).zip(made) {
+                *seat = id.clone();
+            }
+        }
         for id in std::mem::take(&mut self.restore) {
             if open.contains(&id) {
             } else if store.get(&id).is_some() {
@@ -2311,13 +2323,14 @@ impl Shell {
                 Some((c, r)) => Some(std::mem::replace(&mut self.grid[c][r], id.clone())),
                 None => place(&mut self.grid, id.clone()),
             };
-            if let Some(p) = out.and_then(|gone| self.panels.iter_mut().find(|p| p.aim.as_deref() == Some(gone.as_str()))) {
+            if let Some(p) = out.and_then(|gone| self.panels.iter_mut().find(|p| p.spot() == Some(gone.as_str()))) {
                 p.closing = true;
             }
         }
         let ids: Vec<String> = self.grid.iter().flatten().cloned().collect();
-        self.pane = self.panels.iter().rev().filter(|p| !p.closing && !p.card()).filter_map(|p| p.aim.clone()).find(|id| ids.contains(id));
-        self.sessions.keep_grid(&self.grid);
+        self.pane = self.panels.iter().rev().filter(|p| !p.closing && !p.card()).filter_map(|p| p.spot().map(String::from)).find(|id| ids.contains(id));
+        let chats: Vec<Vec<String>> = self.grid.iter().map(|c| c.iter().filter(|id| *id != FRESH).cloned().collect()).filter(|c: &Vec<String>| !c.is_empty()).collect();
+        self.sessions.keep_grid(&chats);
         if self.console_t >= 1.0 && self.restore.is_empty() && !self.config.first_run && self.panels.iter().all(|p| p.closing) {
             self.open_prompt(ui, "");
         }
@@ -2352,6 +2365,7 @@ impl Shell {
         if console != self.was_console {
             self.was_console = console;
             (self.adopt, self.sessions.open) = (console, console || self.sessions.pinned);
+            self.panels.iter_mut().for_each(|p| p.slotted &= console);
         }
         if !console && self.console_t <= 0.0 {
             return;
@@ -2391,7 +2405,7 @@ impl Shell {
         if console {
             self.settle(ui, store);
         }
-        let open: Vec<&str> = self.panels.iter().filter(|p| !p.closing && !p.card()).filter_map(|p| p.aim.as_deref()).collect();
+        let open: Vec<&str> = self.panels.iter().filter(|p| !p.closing && !p.card()).filter_map(|p| p.spot()).collect();
         let cols: Vec<Vec<String>> = self.grid.iter().map(|c| c.iter().filter(|id| open.contains(&id.as_str())).cloned().collect::<Vec<_>>()).filter(|c| !c.is_empty()).collect();
         if cols.is_empty() || self.pane.is_none() {
             self.low_h = 0.0;
@@ -2510,6 +2524,7 @@ impl Shell {
 
     fn split(&mut self, ui: &mut Ui, store: &Store) {
         let dropped = self.sessions.dropped.take();
+        let folder = dropped.as_ref().and_then(|_| self.sessions.plus.take());
         let (Some(id), Some(c)) = (self.sessions.drag.clone().or(dropped.clone()), ui.input.cursor) else {
             self.ghost_at = Rect::default();
             return;
@@ -2517,8 +2532,12 @@ impl Shell {
         if !self.console() {
             return;
         }
-        let title = store.get(&id).map_or("", |a| a.title.as_str());
-        let title = ui.fit(if title.is_empty() { "Untitled session" } else { title }, ui.px(12.0), Font::Text, ui.px(220.0));
+        let title = match store.get(&id) {
+            Some(a) => a.title.clone(),
+            None if id == FRESH => self.sessions.plus.as_ref().or(folder.as_ref()).and_then(|f| crate::config::folder_name(f)).map_or("New chat".into(), |f| format!("New chat in {f}")),
+            None => String::new(),
+        };
+        let title = ui.fit(if title.is_empty() { "Untitled session" } else { &title }, ui.px(12.0), Font::Text, ui.px(220.0));
         let wide = ui.measure(&title, ui.px(12.0), Font::Text) + ui.px(S16);
         let chip = Rect::new((c.x + ui.px(S16)).min(ui.size.x - wide - ui.px(8.0)), c.y + ui.px(S12), wide, ui.px(ROW_LIST));
         let hit = self.aimed.clone().or_else(|| self.berths.iter().find(|(k, b)| b.cell.contains(c) && **k != id).map(|(k, b)| (k.clone(), zone_at(b.cell, c))));
@@ -2539,7 +2558,9 @@ impl Shell {
             return;
         }
         let Some((target, z)) = hit else {
-            if empty.is_some() {
+            if empty.is_some() && id == FRESH {
+                self.sessions.fresh = folder;
+            } else if empty.is_some() {
                 self.open_aimed(ui, id);
             }
             return;
@@ -2553,10 +2574,18 @@ impl Shell {
                 return;
             }
         }
-        if let Some(p) = self.panels.iter_mut().find(|p| z == Vec2::ZERO && p.aim.as_deref() == Some(target.as_str()) && !self.grid.iter().flatten().any(|x| *x == target)) {
+        if let Some(p) = self.panels.iter_mut().find(|p| z == Vec2::ZERO && p.spot() == Some(target.as_str()) && !self.grid.iter().flatten().any(|x| *x == target)) {
             p.closing = true;
         }
-        if !self.panels.iter().any(|p| !p.closing && p.aim.as_deref() == Some(id.as_str())) {
+        if id == FRESH {
+            if let Some(f) = folder {
+                self.config.set_folder(Some(f).filter(|f| !f.as_os_str().is_empty()));
+                self.config.save();
+            }
+            self.open_prompt(ui, "");
+            self.panels.last_mut().expect("the prompt just opened").slotted = true;
+            (self.compose, self.veil) = (true, 0.0);
+        } else if !self.panels.iter().any(|p| !p.closing && p.aim.as_deref() == Some(id.as_str())) {
             self.open_aimed(ui, id);
         }
     }
@@ -3832,7 +3861,7 @@ impl Shell {
         }
         let over = self.sessions.rect.filter(|_| self.sessions_top);
         let alone = self.zoomed().then(|| self.panels.len().saturating_sub(1));
-        self.veil = self.panels.iter().filter(|p| p.aim.is_none() && !p.card()).map(|p| p.open_t).fold(0.0, f32::max) * ui.flat;
+        self.veil = self.panels.iter().filter(|p| p.fresh() && !p.slotted).map(|p| p.open_t).fold(0.0, f32::max) * ui.flat;
         for i in 0..self.panels.len() {
             if alone.is_some_and(|k| k != i) {
                 continue;
@@ -6773,10 +6802,10 @@ impl Shell {
             let spot = Rect::new(bar.x + bar.w - tail, bar.y + gap, gear_w, h - gap * 2.0);
             let faded = ui.alpha;
             ui.alpha *= tail_t;
-            let draft = self.panels.iter().any(|p| p.aim.is_some() && p.aim == self.pane && !(ui.inputs[p.input].text().is_empty() && p.images.is_empty()));
+            let draft = self.panels.iter().any(|p| p.spot().is_some() && p.spot() == self.pane.as_deref() && !(ui.inputs[p.input].text().is_empty() && p.images.is_empty()));
             if ui.round_button(spot, spot.h * 0.5) && pane {
                 self.compose = true;
-                if let Some(i) = self.panels.iter().position(|p| p.aim.is_some() && p.aim == self.pane) {
+                if let Some(i) = self.panels.iter().position(|p| p.spot().is_some() && p.spot() == self.pane.as_deref()) {
                     let top = self.panels.remove(i);
                     self.panels.push(top);
                     self.open = true;
@@ -7069,7 +7098,7 @@ impl Shell {
         }
         let fitted = fit(p.grow);
         let (w, list) = (fitted.x, fitted.y);
-        let greets = self.main.filter(|_| agent.is_none() && !p.card() && ui.flat > 0.0);
+        let greets = self.main.filter(|_| agent.is_none() && !p.card() && !p.slotted && ui.flat > 0.0);
         let w = greets.filter(|_| ui.flat >= 1.0).map_or(w, |m| w.min(m.w - ui.px(48.0)));
         let unable = agent.filter(|a| a.parent.is_some()).and_then(|a| crate::agents::relay::able(v.store, a).err());
         let blocked = unable.as_deref().or(agent.and_then(|a| a.cloud.as_ref().map(|_| "A cloud session: teleport it from ⋯ to chat here")));
@@ -7078,7 +7107,7 @@ impl Shell {
         let resumes = blocked.is_none() && sub.is_none() && !waits && agent.is_some_and(|a| !(v.live)(&a.id));
         let lines = if blocked.is_some() { 1 } else { ui.inputs[p.input].lines().min(PROMPT_LINES) };
         let motion = ui.motion_dt();
-        let found = match &p.aim {
+        let found = match p.spot() {
             Some(id) if !p.card() => self.berths.get(id).copied(),
             None if p.side() => self.column.map(|cell| Berth { cell, slot: None, rest: cell.w }),
             _ => None,
@@ -7093,7 +7122,7 @@ impl Shell {
         let field = self.field.filter(|_| berth.is_some_and(|b| b.slot.is_some()));
         let dip = if field.is_some() { ui.px(4.0) * dock } else { 0.0 };
         let heir = berth.filter(|_| p.closing && self.console()).and_then(|b| {
-            let takes = |q: &&Panel| !q.closing && if p.side() { q.side() } else { q.aim.as_ref().and_then(|id| self.berths.get(id)).is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y) };
+            let takes = |q: &&Panel| !q.closing && if p.side() { q.side() } else { q.spot().and_then(|id| self.berths.get(id)).is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y) };
             self.panels.iter().find(takes).map(|q| q.open_t)
         });
         match heir {
@@ -7156,7 +7185,7 @@ impl Shell {
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), (base_y - above).min(floor - height).max(if p.card() { top } else { f32::MIN }));
         let home = greets.map_or(home, |m| Vec2::new((home.x + (m.x + (m.w - w) * 0.5 - home.x) * ui.flat).round(), home.y));
         let mut at = home;
-        if agent.is_some() || p.card() {
+        if agent.is_some() || p.card() || p.slotted {
             if let Some((dir, _, _, base)) = p.resize {
                 p.offset = base + Vec2::new(dir.x * 0.5, dir.y.max(0.0)) * Vec2::new(w, height);
             }
@@ -7164,7 +7193,7 @@ impl Shell {
             match (p.grab, ui.input.cursor) {
                 (Some(grab), Some(c)) if ui.input.down => p.offset = c - grab,
                 (None, Some(c)) if ui.input.pressed && p.resize.is_none() && grip.contains(c) && !p.ring.contains(c) && zoom == 0.0 && dock == 0.0 => p.grab = Some(c - p.offset),
-                (None, Some(c)) if ui.input.pressed && grip.contains(c) && !p.ring.contains(c) && zoom == 0.0 && dock == 1.0 && !p.closing && self.veil < 0.5 && self.berths.len() > 1 => self.lift = p.aim.clone().map(|id| (id, c)),
+                (None, Some(c)) if ui.input.pressed && grip.contains(c) && !p.ring.contains(c) && zoom == 0.0 && dock == 1.0 && !p.closing && self.veil < 0.5 && self.berths.len() > 1 => self.lift = p.spot().map(|id| (id.into(), c)),
                 (Some(_), _) if !ui.input.down => p.grab = None,
                 _ => {}
             }
@@ -7173,7 +7202,7 @@ impl Shell {
             p.offset = at - home;
         }
         let full = Rect::new(ui.px(12.0) + g, top, ui.size.x - ui.px(24.0) - g * 2.0, floor - top);
-        let lower = if agent.is_some() { height - above + thumbs } else { 0.0 };
+        let lower = if agent.is_some() || p.slotted { height - above + thumbs } else { 0.0 };
         p.seat = berth.map(|b| match p.seat {
             Some(s) if self.shift > 0.0 => s.toward(&b.cell, 1.0 - (-18.0 * motion).exp()),
             _ => b.cell,
@@ -7238,12 +7267,14 @@ impl Shell {
             ui.outline(glass, ui.px(ROUND_CARD), tone);
             ui.outline(Rect::new(glass.x + one, glass.y + one, glass.w - one * 2.0, glass.h - one * 2.0), ui.px(ROUND_CARD) - one, tone);
         }
+        let (said, big) = ("What are we building?", ui.px(24.0));
+        let wide = if greets.is_some() || p.slotted { ui.measure(said, big, Font::Title) } else { 0.0 };
         if greets.is_some() {
-            let (said, big) = ("What are we building?", ui.px(24.0));
-            let wide = ui.measure(said, big, Font::Title);
             let alpha = std::mem::replace(&mut ui.alpha, p.open_t * ui.flat);
             ui.text(said, Vec2::new((rect.x + (rect.w - wide) * 0.5).round(), rect.y - ui.px(72.0)), big, TEXT, Font::Title, None);
             ui.alpha = alpha;
+        } else if p.slotted && docked > 0.0 && wide <= rect.w - pad * 2.0 && outer.h > head * 4.0 {
+            ui.text(said, Vec2::new((rect.x + (rect.w - wide) * 0.5).round(), (outer.y + (outer.h - big * LINE) * 0.5).round()), big, TEXT, Font::Title, None);
         }
         if in_use && field.is_none() {
             let [r, g, b] = super::RAISED;
@@ -7858,12 +7889,19 @@ impl Shell {
             return action;
         } else {
             let row = Rect::new(x, rect.y, inner_w, head);
+            let end = if p.slotted && p.dock_t >= 1.0 { self.header_buttons(ui, p, row, focused, "chat", "new-chat-close").x - ui.px(S8) } else { x + inner_w };
+            let row = Rect { w: end - x, ..row };
+            p.handle = row;
             let (target, mut settings) = new_agent(&self.config);
             let left = self.rule_chip(ui, p, row, focused, &mut settings);
             let sw = ui.measure(&settings, small, Font::Text);
-            let title = Rect { w: inner_w - sw - ui.px(12.0) - left, ..row };
-            ui.text_in(&target, title, ui.px(14.0), TEXT, Font::Title, Some(title));
-            ui.text_in(&settings, Rect { x: x + inner_w - sw, ..row }, small, DIM, Font::Text, None);
+            let fits = !p.slotted || ui.measure(&target, ui.px(14.0), Font::Title) + ui.px(12.0) + sw + left <= row.w;
+            let title = Rect { w: (row.w - left - if fits { sw + ui.px(12.0) } else { 0.0 }).max(0.0), ..row };
+            let shown = ui.fit(&target, ui.px(14.0), Font::Title, title.w);
+            ui.text_in(&shown, title, ui.px(14.0), TEXT, Font::Title, Some(title));
+            if fits {
+                ui.text_in(&settings, Rect { x: end - sw, ..row }, small, DIM, Font::Text, None);
+            }
             ui.describe("target", Role::Label, format!("{target}, {settings}"), row);
         }
 
@@ -8079,9 +8117,9 @@ impl Shell {
                 p.comment_on = None;
             } else if zoom > 0.0 && self.zoom.as_ref().is_some_and(|z| !z.leaving) && ui.key(NamedKey::Escape) {
                 self.toggle_zoom();
-            } else if field.is_some() && self.compose && ui.key(NamedKey::Escape) {
+            } else if field.is_some() && self.compose && !(p.slotted && text.is_empty() && p.images.is_empty()) && ui.key(NamedKey::Escape) {
                 self.compose = false;
-            } else if dock < 1.0 && ui.key(NamedKey::Escape) {
+            } else if (dock < 1.0 || p.slotted) && ui.key(NamedKey::Escape) {
                 (p.closing, self.open) = (true, false);
             } else if blocked.is_none() && !ui.input.mods.shift_key() && p.images.iter().any(|f| crate::remote::seen(&folder, f).is_none()) && ui.key(NamedKey::Enter) {
                 (self.notice_ok, self.notice) = (false, Some("Images on this PC cannot reach an SSH machine: remove them, or copy them there and give the path".into()));
@@ -14039,6 +14077,56 @@ mod tests {
             let (a, b) = (shell.berths["a"].cell, shell.berths["b"].cell);
             assert_eq!((a.x, b.x + b.w), (if open { 12.0 + SIDEBAR + 8.0 } else { 12.0 }, 1268.0), "the panes take the room the list leaves");
         }
+    }
+
+    #[test]
+    fn a_dragged_plus_places_a_new_chat_pane_that_becomes_the_chat_in_its_slot() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        let init = || AgentEvent::Init { source: Source::Spawned, folder: "/work/api".into(), model: "m".into(), mode: "manual".into() };
+        store.apply("a", init());
+        shell.open_aimed(&mut ui, "a".into());
+        let step = |ui: &mut Ui, shell: &mut Shell, store: &Store, keys: Vec<Key>, at: Option<Vec2>, pressed: bool, down: bool| {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+            (ui.input.cursor, ui.input.pressed, ui.input.down, ui.input.keys) = (at, pressed, down, keys);
+            let action = shell.build(ui, View { store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+            ui.end();
+            action
+        };
+        let rest = |ui: &mut Ui, shell: &mut Shell, store: &Store| (0..60).for_each(|_| drop(step(ui, shell, store, Vec::new(), None, false, false)));
+        let drag = |ui: &mut Ui, shell: &mut Shell, store: &Store, x: f32| {
+            let add = ui.access.iter().find(|n| n.key == "group-new:/work/api").map(|n| n.rect).unwrap();
+            let cell = shell.berths["a"].cell;
+            let to = Some(Vec2::new(cell.x + cell.w * x, cell.y + cell.h * 0.5));
+            step(ui, shell, store, Vec::new(), Some(Vec2::new(add.x + 6.0, add.y + 6.0)), true, true);
+            (0..30).for_each(|_| drop(step(ui, shell, store, Vec::new(), to, false, true)));
+            assert!(shell.ghost.is_some() && shell.veil == 0.0, "the open chat stays and the slot is outlined");
+            (0..2).for_each(|_| drop(step(ui, shell, store, Vec::new(), to, false, false)));
+            rest(ui, shell, store);
+        };
+        rest(&mut ui, &mut shell, &store);
+        drag(&mut ui, &mut shell, &store, 0.95);
+        let empty = |shell: &Shell| shell.panels.iter().filter(|p| p.spot() == Some(FRESH) && !p.closing).count();
+        assert_eq!((shell.grid.clone(), empty(&shell)), (vec![vec!["a".to_string()], vec![FRESH.to_string()]], 1));
+        assert!(shell.veil == 0.0 && shell.compose && shell.top().slotted && shell.config.folder.as_deref() == Some(Path::new("/work/api")));
+        assert!(ui.access.iter().any(|n| n.key == "new-chat-close") && shell.sessions.grid() == [["a"]], "an empty pane is not kept for the next start");
+        drag(&mut ui, &mut shell, &store, 0.05);
+        assert_eq!((shell.grid.clone(), empty(&shell)), (vec![vec![FRESH.to_string()], vec!["a".to_string()]], 1), "a second drop moves the one empty pane");
+        let cell = shell.berths[FRESH].cell;
+        step(&mut ui, &mut shell, &store, vec![Key::Text("build it".into())], None, false, false);
+        let sent = step(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::Enter)], None, false, false);
+        assert!(matches!(sent, Some(Action::Launch(p)) if p == "build it"));
+        store.apply("b", init());
+        shell.open_aimed_with(&mut ui, "b".into(), "");
+        rest(&mut ui, &mut shell, &store);
+        let now = shell.berths["b"].cell;
+        assert!(shell.grid == [["b"], ["a"]] && (now.x, now.w) == (cell.x, cell.w), "the chat takes the slot: {:?}", shell.grid);
+        drag(&mut ui, &mut shell, &store, 0.95);
+        assert_eq!(shell.grid.len(), 3);
+        step(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::Escape)], None, false, false);
+        rest(&mut ui, &mut shell, &store);
+        assert!(shell.grid == [["b"], ["a"]] && empty(&shell) == 0, "Esc gives the room back: {:?}", shell.grid);
     }
 
     #[test]
