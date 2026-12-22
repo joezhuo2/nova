@@ -41,6 +41,33 @@ fn glyph(kind: &str) -> &'static str {
     }
 }
 
+pub(super) fn press(c: &Card) -> Option<(usize, &'static str)> {
+    match c.size {
+        _ if c.kind == ONLINE => Some((3, "Opens in your browser, where you are signed in to claude.ai")),
+        Some(s) if crate::artifacts::shows(&c.path, s) => Some((0, "Opens in Nova, in the chat's Preview tab")),
+        Some(_) if cfg!(windows) => Some((1, "Opens in its own app: it is too big to show in Nova")),
+        Some(_) => Some((1, "Opens in its own app: Nova's preview needs Windows")),
+        None => None,
+    }
+}
+
+pub(super) fn about(c: &Card) -> (String, [u8; 4]) {
+    match c.size {
+        Some(s) => (format!("{} · {}", c.kind.to_uppercase(), crate::artifacts::size(s)), DIM),
+        None if c.kind == ONLINE => ("Page on claude.ai".into(), DIM),
+        None => ("Missing: the file is no longer there".into(), AMBER),
+    }
+}
+
+pub(super) fn run(ui: &mut Ui, c: &Card, what: usize) {
+    match what {
+        0 => ui.preview = Some((c.path.clone(), 0)),
+        1 => _ = crate::platform::open(&c.path),
+        3 => crate::platform::browse(&c.path.to_string_lossy()),
+        _ => _ = crate::platform::reveal(&c.path),
+    }
+}
+
 pub(super) fn card(ui: &mut Ui, c: &Card, r: Rect, clip: Rect, key: &str) {
     let (size, small, pad) = (ui.px(13.0), ui.px(11.5), ui.px(S12));
     let shown = r.intersect(&clip);
@@ -49,13 +76,7 @@ pub(super) fn card(ui: &mut Ui, c: &Card, r: Rect, clip: Rect, key: &str) {
     }
     let online = c.kind == ONLINE;
     let inside = c.size.is_some_and(|s| crate::artifacts::shows(&c.path, s));
-    let press = match c.size {
-        _ if online => Some((3, "Opens in your browser, where you are signed in to claude.ai")),
-        Some(_) if inside => Some((0, "Opens in Nova, in the chat's Preview tab")),
-        Some(_) if cfg!(windows) => Some((1, "Opens in its own app: it is too big to show in Nova")),
-        Some(_) => Some((1, "Opens in its own app: Nova's preview needs Windows")),
-        None => None,
-    };
+    let press = press(c);
     ui.fill(shown, ui.px(ROUND), HOVER);
     if press.is_some() && ui.hovered(shown) {
         ui.fill(shown, ui.px(ROUND), HOVER);
@@ -79,11 +100,7 @@ pub(super) fn card(ui: &mut Ui, c: &Card, r: Rect, clip: Rect, key: &str) {
     let top = r.y + ((r.h - line - (small * LINE).round()) * 0.5).round();
     let name = ui.fit(&c.name, size, Font::Text, text_w);
     ui.text_in(&name, Rect::new(text_x, top, text_w, line), size, TEXT, Font::Text, Some(shown));
-    let (about, tone) = match c.size {
-        Some(s) => (format!("{} · {}", c.kind.to_uppercase(), crate::artifacts::size(s)), DIM),
-        None if online => ("Page on claude.ai".into(), DIM),
-        None => ("Missing: the file is no longer there".into(), AMBER),
-    };
+    let (about, tone) = about(c);
     ui.text_in(&about, Rect::new(text_x, top + line, text_w, (small * LINE).round()), small, tone, Font::Text, Some(shown));
     match press {
         Some((_, tip)) => {
@@ -99,12 +116,8 @@ pub(super) fn card(ui: &mut Ui, c: &Card, r: Rect, clip: Rect, key: &str) {
             hit = Some(*what);
         }
     }
-    match hit {
-        Some(0) => ui.preview = Some((c.path.clone(), 0)),
-        Some(1) => _ = crate::platform::open(&c.path),
-        Some(3) => crate::platform::browse(&c.path.to_string_lossy()),
-        Some(_) => _ = crate::platform::reveal(&c.path),
-        None => {}
+    if let Some(what) = hit {
+        run(ui, c, what);
     }
 }
 

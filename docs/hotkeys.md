@@ -38,6 +38,7 @@ camera to its strand; a message opens at the words you searched for.
 | Go to a section of Settings (General, Visual, New agents, Hotkeys, Accounts, Providers, Notifications) | `Ctrl+1` to `Ctrl+7` |
 | Search the chat | `Ctrl+F` in the Messages tab |
 | Search Settings or the release notes | `Ctrl+F` in the card |
+| Search the Library card; again switches between all tabs and the open one | `Ctrl+F` in the card |
 | Save the file open in the Files tab | `Ctrl+S` |
 | Close that file | `Esc` while its text has the keyboard |
 | Pin or unpin the chat | `Ctrl+P` |

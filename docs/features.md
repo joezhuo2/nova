@@ -688,6 +688,15 @@ rows stay, and so does the thinking orb.
   its group on the tab you used last; hotkeys, slash commands, `Ctrl+K` and
   pins open their tab directly. What you typed in a tab stays while you look at
   another.
+- The search box at the top of the **Library** card (`Ctrl+F`) matches names and
+  descriptions. The switch beside it says where it looks: **All** four tabs, or
+  only the open one; `Ctrl+F` again flips it. Results are grouped by tab with a
+  count, and lists that are still loading join when they arrive. Click a tab's
+  name to go there with the same words. A document opens, a plugin turns on or
+  off, **Install** and **Add** work from the row, and a skill, marketplace, hook
+  or server opens in its own list. The last rows search skills.sh or the MCP
+  registry for the words, and only a click on them sends anything. `Esc` clears
+  the box.
 - **Artifacts**, a tab of the **Library** card, lists the documents your agents
   made and the pages they published to claude.ai, by chat, newest first. Click
   a document to open it in its chat's Preview tab, or a chat's title to open
@@ -984,8 +993,9 @@ rows stay, and so does the thinking orb.
   hyphens), writes `<name>/SKILL.md` with a starter body in the scope its chip
   shows (User or Project) and opens it. **Delete this skill** asks once more,
   then moves the whole folder to the Recycle Bin. **Browse** opens on the most
-  installed public skills on [skills.sh](https://skills.sh); its search row
-  finds skills there and plugins in your marketplaces. **Install** on a skill
+  installed public skills on [skills.sh](https://skills.sh); type in the card's
+  search box and pick **Search skills.sh** to find skills there and plugins in
+  your marketplaces. **Install** on a skill
   copies it into your skills folder with `npx skills add` (needs Node.js), and
   on a plugin runs `claude plugin install` for you. A skill you already have
   says Installed. Read a public skill before you use it: it runs with the

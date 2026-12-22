@@ -5,9 +5,9 @@ use crate::ui::artifacts;
 const NONE: &str = "Nothing here yet. Word, Excel, PowerPoint, PDF and HTML files your agents make, and pages they publish to claude.ai, show up here";
 
 pub(super) struct Made {
-    id: String,
-    title: String,
-    cards: Vec<Card>,
+    pub id: String,
+    pub title: String,
+    pub cards: Vec<Card>,
 }
 
 impl Shell {
@@ -18,9 +18,7 @@ impl Shell {
         self.focus_on(ui, "", Panel { artifacts: true, ..Panel::default() });
     }
 
-    pub(super) fn artifacts_card(&mut self, ui: &mut Ui, store: &Store, p: &mut Panel, area: Rect) {
-        let (size, small) = (ui.px(13.0), ui.px(12.0));
-        let view = ui.well(area);
+    pub(super) fn read_made(&mut self, ui: &mut Ui, store: &Store) {
         if ui.time - self.made.0 > 2.0 {
             let mut all: Vec<Made> = store
                 .agents
@@ -38,6 +36,12 @@ impl Shell {
             self.made = (ui.time, all);
         }
         self.made.1.retain(|m| store.get(&m.id).is_some());
+    }
+
+    pub(super) fn artifacts_card(&mut self, ui: &mut Ui, store: &Store, p: &mut Panel, area: Rect) {
+        let (size, small) = (ui.px(13.0), ui.px(12.0));
+        let view = ui.well(area);
+        self.read_made(ui, store);
         if self.made.1.is_empty() {
             let inset = ui.px(8.0);
             let h = ui.wrapped_height(NONE, size, view.w - inset * 2.0) + inset * 2.0;

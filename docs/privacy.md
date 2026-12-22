@@ -75,7 +75,8 @@
 - Usage history reads the session files of the other provider CLIs on this
   PC and sends nothing.
 - The Browse page of the Library card's Skills tab downloads the public skill list from
-  skills.sh when you open it and sends the words you search for there. Install
+  skills.sh when you open it. The card's search box looks only at lists on this PC; the words go to
+  skills.sh or the MCP registry only when you pick the row that searches there. Install
   runs `npx skills add`, which downloads that skill from GitHub, with its
   telemetry switched off.
 - Release notes download Claude Code's public changelog and send nothing about

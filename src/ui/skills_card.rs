@@ -15,11 +15,11 @@ const ADDING: &str = "+";
 
 #[derive(Default)]
 pub(super) struct Hub {
-    markets: Option<Result<Vec<sk::Market>, String>>,
-    busy: HashMap<String, String>,
-    failed: HashMap<String, String>,
+    pub markets: Option<Result<Vec<sk::Market>, String>>,
+    pub busy: HashMap<String, String>,
+    pub failed: HashMap<String, String>,
     /// The skill folders last read off the UI thread, with the folders they were read from.
-    scan: Option<(Vec<PathBuf>, Vec<sk::Skill>, Vec<Install>)>,
+    pub scan: Option<(Vec<PathBuf>, Vec<sk::Skill>, Vec<Install>)>,
     scanning: bool,
     public: Option<Result<Vec<sk::Public>, String>>,
     searching: bool,
@@ -27,7 +27,7 @@ pub(super) struct Hub {
     hits: Vec<(String, String)>,
 }
 
-fn lock(hub: &Mutex<Hub>) -> std::sync::MutexGuard<'_, Hub> {
+pub(super) fn lock(hub: &Mutex<Hub>) -> std::sync::MutexGuard<'_, Hub> {
     hub.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -45,17 +45,37 @@ impl Shell {
             (p.closing, self.open) = (true, false);
             return;
         }
-        // shortcut: a remote folder shows only this computer's skills, plugins and hooks, until the card goes through crate::remote
-        let folder = folder.filter(|f| crate::remote::split(f).is_none());
-        let folder = match &self.repos.demo {
-            Some(_) => folder.as_deref().and_then(crate::agents::demo::project_home).or(folder),
-            None => folder,
-        };
+        let folder = self.skills_folder(folder);
         self.focus_on(ui, "", Panel { skills: !plugins, plugins, ..Panel::default() });
         if let Some(p) = self.panels.last_mut() {
             p.folder = folder.clone();
         }
         self.plugin_job(folder, None, |_, _| Ok(String::new()));
+    }
+
+    pub(super) fn skills_folder(&self, folder: Option<PathBuf>) -> Option<PathBuf> {
+        // shortcut: a remote folder shows only this computer's skills, plugins and hooks, until the card goes through crate::remote
+        let folder = folder.filter(|f| crate::remote::split(f).is_none());
+        match &self.repos.demo {
+            Some(_) => folder.as_deref().and_then(crate::agents::demo::project_home).or(folder),
+            None => folder,
+        }
+    }
+
+    pub(super) fn scan_skills(&self, dirs: &[PathBuf], user: &Option<PathBuf>) {
+        if std::mem::replace(&mut lock(&self.skills).scanning, true) {
+            return;
+        }
+        let (hub, dirs, user) = (self.skills.clone(), dirs.to_vec(), user.clone());
+        // reading every skill folder can take longer than a frame, so it is done off the UI thread
+        let scan = move || {
+            let installs = sk::installed(user.as_deref());
+            let mut skills: Vec<sk::Skill> = dirs.iter().zip(["user", "project"]).flat_map(|(d, s)| sk::list(d, s)).collect();
+            skills.extend(sk::plugin_skills(&installs));
+            let mut h = lock(&hub);
+            (h.scan, h.scanning) = (Some((dirs, skills, installs)), false);
+        };
+        if cfg!(test) { scan() } else { _ = std::thread::spawn(scan) }
     }
 
     // The demo keeps its skills, plugins and settings under the private APPDATA.
@@ -66,7 +86,7 @@ impl Shell {
         self.repos.demo.as_ref().and_then(|_| crate::agents::demo::claude_home()).or_else(|| self.config_dir.clone())
     }
 
-    fn plugin_job(&mut self, folder: Option<PathBuf>, task: Option<(String, &'static str)>, job: impl FnOnce(&[(String, String)], &Mutex<Hub>) -> Result<String, String> + Send + 'static) {
+    pub(super) fn plugin_job(&mut self, folder: Option<PathBuf>, task: Option<(String, &'static str)>, job: impl FnOnce(&[(String, String)], &Mutex<Hub>) -> Result<String, String> + Send + 'static) {
         if cfg!(test) {
             return lock(&self.skills).markets = Some(Ok(Vec::new()));
         }
@@ -98,7 +118,7 @@ impl Shell {
         });
     }
 
-    fn plugin_cli(&mut self, name: &str, args: Result<Vec<String>, String>, doing: &'static str, said: String, folder: Option<PathBuf>) {
+    pub(super) fn plugin_cli(&mut self, name: &str, args: Result<Vec<String>, String>, doing: &'static str, said: String, folder: Option<PathBuf>) {
         let args = match args {
             Ok(a) => a,
             Err(e) => return (self.notice_ok, self.notice) = (false, Some(e)),
@@ -107,7 +127,7 @@ impl Shell {
         self.plugin_job(folder, Some((name.into(), doing)), move |env, _| crate::agents::slash::cli(&args, here.as_deref(), env).map(|_| said));
     }
 
-    fn show_skill_file(&mut self, ui: &mut Ui, p: &mut Panel, path: Option<PathBuf>) {
+    pub(super) fn show_skill_file(&mut self, ui: &mut Ui, p: &mut Panel, path: Option<PathBuf>) {
         if let Some(f) = p.file.take() {
             if f.edited { p.kept.push(f) } else { self.spare.push(f.input) }
         }
@@ -166,17 +186,8 @@ impl Shell {
         p.tab = p.tab.min(dirs.len() - 1);
         let key = PathBuf::from("skills");
         let stale = p.extras.as_ref().is_none_or(|e| e.0 != key || ui.time - e.1 > 2.0 || e.1 < self.ran_at);
-        if stale && !std::mem::replace(&mut lock(&self.skills).scanning, true) {
-            let (hub, dirs, user) = (self.skills.clone(), dirs.clone(), user.clone());
-            // reading every skill folder can take longer than a frame, so it is done off the UI thread
-            let scan = move || {
-                let installs = sk::installed(user.as_deref());
-                let mut skills: Vec<sk::Skill> = dirs.iter().zip(["user", "project"]).flat_map(|(d, s)| sk::list(d, s)).collect();
-                skills.extend(sk::plugin_skills(&installs));
-                let mut h = lock(&hub);
-                (h.scan, h.scanning) = (Some((dirs, skills, installs)), false);
-            };
-            if cfg!(test) { scan() } else { _ = std::thread::spawn(scan) }
+        if stale {
+            self.scan_skills(&dirs, &user);
         }
         if let Some((_, skills, installs)) = lock(&self.skills).scan.take_if(|s| s.0 == dirs) {
             p.extras = Some((key.clone(), ui.time, Extras { skills, installs, ..Extras::default() }));
@@ -227,6 +238,10 @@ impl Shell {
         if !plugged.is_empty() {
             lines.push(Line::Head(2));
             lines.extend(plugged.into_iter().map(Line::Skill));
+        }
+        if std::mem::take(&mut p.reveal) {
+            p.row = lines.iter().position(|l| matches!(l, Line::Skill(n) if opened(&all[*n])));
+            p.scroll.target = p.row.map_or(0.0, |i| i as f32 * row);
         }
         let usable = |l: &Line| match l {
             Line::Skill(i) => !all[*i].scope.contains('@'),
@@ -528,15 +543,6 @@ impl Shell {
             }
         }
         let activate = keyed && ui.key(NamedKey::Enter);
-        if p.adding.is_some() && focused {
-            if ui.key(NamedKey::Escape) {
-                p.adding = None;
-            } else if ui.key(NamedKey::Enter) {
-                let text = ui.inputs[p.input].text().trim().to_string();
-                self.skill_search(&text);
-                (p.search, p.adding, p.scroll, p.row) = (text, None, Scroll::default(), Some(0));
-            }
-        }
         let y0 = ui.scroll_top(&mut p.scroll, view, lines.len() as f32 * row + ui.px(S8));
         for (i, &line) in lines.iter().enumerate() {
             let r = Rect::new(view.x, y0 + i as f32 * row, view.w, row);
@@ -546,30 +552,20 @@ impl Shell {
             }
             let inset = ui.px(8.0);
             let label = Rect { x: r.x + inset, w: r.w - inset * 2.0, ..r };
-            let typing = line == Line::Search && p.adding.is_some();
-            let picked = usable(&line) && !typing && (ui.clicked(shown) || (activate && p.row == Some(i)));
-            if usable(&line) && (typing || ui.hovered(shown) || (focused && p.row == Some(i))) {
+            let picked = usable(&line) && (ui.clicked(shown) || (activate && p.row == Some(i)));
+            if usable(&line) && (ui.hovered(shown) || (focused && p.row == Some(i))) {
                 ui.fill(shown, ui.px(ROUND), HOVER);
             }
             let entry = match line {
                 Line::Search => {
-                    if typing {
-                        connector_field(ui, p.input, (label, r, view), focused, "Type, then Enter searches skills.sh and your marketplaces", ("skill-search-field", "Search for a skill or plugin, Enter searches, Esc cancels"));
-                        if ui.input.pressed && !ui.hovered(shown) {
-                            p.adding = None;
-                        }
-                    } else {
-                        let said = if p.search.is_empty() { "Search skills and plugins…".to_string() } else { format!("Results for “{}”", p.search) };
-                        ui.text_in(FIND, label, small, DIM, Font::Icon, Some(view));
-                        let fitted = ui.fit(&said, size, Font::Text, label.w - ui.px(S24));
-                        ui.text_in(&fitted, Rect { x: label.x + ui.px(S24), w: label.w - ui.px(S24), ..label }, size, TEXT, Font::Text, Some(view));
-                        ui.hint(shown, "Searches the public skills.sh directory and the plugins in your marketplaces. The words you type are sent to skills.sh");
-                        ui.describe("skill-search", Role::Button, said, shown);
-                        if picked {
-                            (p.adding, p.row) = (Some(0), Some(i));
-                            let query = p.search.clone();
-                            ui.set_input_in(p.input, &query, Font::Text);
-                        }
+                    let said = if p.search.is_empty() { "Search skills.sh…".to_string() } else { format!("Results for “{}”", p.search) };
+                    ui.text_in(FIND, label, small, DIM, Font::Icon, Some(view));
+                    let fitted = ui.fit(&said, size, Font::Text, label.w - ui.px(S24));
+                    ui.text_in(&fitted, Rect { x: label.x + ui.px(S24), w: label.w - ui.px(S24), ..label }, size, TEXT, Font::Text, Some(view));
+                    ui.hint(shown, "Type in the box above, then pick Search skills.sh. The words are sent to skills.sh");
+                    ui.describe("skill-search", Role::Button, said, shown);
+                    if picked {
+                        self.library_ask(ui, &p.search);
                     }
                     None
                 }
@@ -686,6 +682,11 @@ impl Shell {
             }
         }
         lines.push(Line::Add);
+        if p.reveal {
+            p.row = lines.iter().position(|l| matches!(l, Line::Market(n) if p.sub.as_deref() == Some(list[*n].name.as_str())));
+            p.scroll.target = p.row.map_or(0.0, |i| i as f32 * row);
+            p.reveal = markets.is_none();
+        }
         let usable = |l: &Line| !matches!(l, Line::Note);
         let keyed = focused && p.adding.is_none();
         let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };

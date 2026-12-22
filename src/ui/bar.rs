@@ -60,6 +60,8 @@ mod rules_card;
 mod leave_card;
 #[path = "artifacts_card.rs"]
 mod artifacts_card;
+#[path = "library_card.rs"]
+mod library_card;
 #[path = "cloud_card.rs"]
 mod cloud_card;
 
@@ -678,6 +680,7 @@ pub struct Shell {
     group_at: [usize; GROUPS.len()],
     turn_to: Option<&'static str>,
     made: (f32, Vec<artifacts_card::Made>),
+    library: library_card::Library,
     reveal: Option<(String, Option<PathBuf>)>,
     /// Every Claude config folder, where transcripts are looked up.
     pub roots: Vec<PathBuf>,
@@ -1883,6 +1886,26 @@ pub(super) fn word_chip(ui: &mut Ui, word: &str, right: f32, r: Rect, view: Rect
     key
 }
 
+fn known_id(k: usize) -> String {
+    KNOWN[k].0.to_lowercase().replace(' ', "-")
+}
+
+fn has_known(list: &[crate::agents::settings::Server], k: usize) -> bool {
+    list.iter().any(|s| s.target.trim_end_matches('/') == KNOWN[k].2 || s.name == known_id(k) || s.name == format!("claude.ai {}", KNOWN[k].0))
+}
+
+fn known_word(k: usize) -> &'static str {
+    match KNOWN[k].4 {
+        Some(CLAUDE_CONNECTORS) => "Open claude.ai",
+        Some(_) => "Guide",
+        None => "Add",
+    }
+}
+
+fn known_tip(k: usize) -> String {
+    KNOWN[k].4.map_or("Adds it for every folder; sign in once it is listed under Active".into(), |page| format!("Opens {page}"))
+}
+
 fn connector_field(ui: &mut Ui, input: usize, (area, r, view): (Rect, Rect, Rect), focused: bool, ghost: &str, (key, what): (&str, &str)) {
     let size = ui.px(13.0);
     let h = (size * LINE).round();
@@ -1990,6 +2013,7 @@ impl Shell {
             group_at: [0; GROUPS.len()],
             turn_to: None,
             made: (f32::MIN, Vec::new()),
+            library: library_card::Library::new(ui.new_input()),
             reveal: None,
             roots: Vec::new(),
             settings_tab: 0,
@@ -2268,6 +2292,7 @@ impl Shell {
                 Some(p) if p.settings && p.adding.is_some() => "account-field".into(),
                 Some(p) if p.settings && p.typing.is_some() => "number-field".into(),
                 Some(p) if p.settings && p.finding => "settings-search".into(),
+                Some(p) if self.library.typing && p.group().is_some_and(|g| g.0 == library_card::LIBRARY) => "library-search".into(),
                 Some(p) if p.notes && p.finding => "notes-search".into(),
                 Some(p) if p.settings => item_key(self.row.unwrap_or(0), self.color_rows().len()),
                 Some(p) if p.claude && p.adding.is_some() => "claude-field".into(),
@@ -2731,6 +2756,10 @@ impl Shell {
                 self.panels.push(Panel { closing: false, from, ..top });
             }
             None => {
+                if group.is_some_and(|g| g.0 == library_card::LIBRARY) {
+                    self.library = library_card::Library::new(self.library.input);
+                    ui.set_input(self.library.input, "");
+                }
                 let new = self.seat(ui, text, new);
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
                 let grow = if new.sized() { let [w, h] = if new.history { CARD_SIZE } else { WIDE_CARD }; Vec2::new(ui.px(w - 640.0), ui.px(h - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
@@ -2793,7 +2822,9 @@ impl Shell {
         let widest = tabs.iter().map(|t| ui.measure(t.2, ui.px(13.0), Font::Text)).fold(0.0, f32::max) + ui.px(S24 + S32);
         let side = Rect { w: widest.max(ui.px(RAIL_W)).min(area.w * 0.4).round(), ..area };
         let pill = p.rail.toward(at as f32, ui.motion_dt());
-        let mut to = rail(ui, &rows, at, pill, side.y, side).filter(|_| p.menu.is_none());
+        let sought = g == library_card::LIBRARY && !self.library_query(ui).is_empty();
+        let mut to = rail(ui, &rows, if sought && !self.library.here { usize::MAX } else { at }, pill, side.y, side).filter(|_| p.menu.is_none());
+        self.library.here |= sought && to.is_some();
         for (i, key) in TAB_KEYS.iter().take(tabs.len()).enumerate() {
             if focused && shortcut(ui, self.config.key(key)) {
                 to = Some(i);
@@ -2960,6 +2991,10 @@ impl Shell {
         if let Some(p) = self.panels.last_mut() {
             p.folder = folder.clone();
         }
+        self.load_connectors(folder);
+    }
+
+    fn load_connectors(&mut self, folder: Option<PathBuf>) {
         let demo = self.repos.demo.is_some();
         {
             let mut c = self.connectors.lock().unwrap_or_else(|e| e.into_inner());
@@ -3354,6 +3389,33 @@ impl Shell {
             self.git_diffs.forget(&(folder.to_path_buf(), p.diff_source.clone()));
             (p.texts, p.unfolded) = Default::default();
         }
+    }
+
+    fn get_known(&mut self, k: usize, folder: Option<PathBuf>) {
+        let (name, _, url, extra, page) = KNOWN[k];
+        match page {
+            Some(page) if self.repos.demo.is_none() => crate::platform::browse(page),
+            Some(_) => {}
+            None => {
+                let id = known_id(k);
+                let mut args: Vec<String> = ["mcp", "add", "--scope", "user", "--transport", "http"].iter().chain(extra).map(|a| a.to_string()).collect();
+                args.extend([id.clone(), url.to_string()]);
+                self.mcp_cli(&id, args, "Adding…", format!("Added {name}: sign in to it under Active"), folder);
+            }
+        }
+    }
+
+    fn keep_settings(&mut self, path: &Path, before: Option<Value>, v: &Value) -> bool {
+        let saved = if self.repos.demo.is_some() { Ok(()) } else { crate::agents::settings::save(path, v) };
+        match &saved {
+            Ok(()) => {
+                let said = format!("Saved {}", path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
+                (self.notice_ok, self.notice, self.notice_at.0) = (true, Some(said.clone()), String::new());
+                self.undo = before.map(|b| (said, Undo::Settings(path.to_path_buf(), b)));
+            }
+            Err(e) => (self.notice_ok, self.notice) = (false, Some(e.clone())),
+        }
+        saved.is_ok()
     }
 
     fn registry_search(&mut self, query: &str) {
@@ -3839,7 +3901,14 @@ impl Shell {
             ui.access.truncate(self.bar_mark);
         }
         if let Some(id) = self.turn_to.take() {
+            self.library.here |= !self.library_query(ui).is_empty();
             action = self.turn_tab(ui, &v, id).or(action);
+            if let Some(to) = self.library.jump.take()
+                && let Some(mut p) = self.panels.pop_if(|p| p.kind() == id)
+            {
+                self.library_land(ui, &mut p, to);
+                self.panels.push(p);
+            }
         }
         if let Some((id, path)) = self.reveal.take().filter(|r| v.store.get(&r.0).is_some()) {
             self.open_aimed(ui, id.clone());
@@ -5106,8 +5175,6 @@ impl Shell {
             Some(Ok(v)) if v.is_empty() => Some(("No MCP servers yet".to_string(), DIM)),
             _ => None,
         };
-        let local = |k: usize| KNOWN[k].0.to_lowercase().replace(' ', "-");
-        let has = |k: usize| list.iter().any(|s| s.target.trim_end_matches('/') == KNOWN[k].2 || s.name == local(k) || s.name == format!("claude.ai {}", KNOWN[k].0));
         let results: Vec<cs::Found> = found.as_ref().and_then(|f| f.as_ref().ok()).cloned().unwrap_or_default();
         let searched = match &found {
             _ if searching => Some(("Searching the registry…".to_string(), DIM)),
@@ -5132,7 +5199,7 @@ impl Shell {
         }
         if p.section == 1 {
             lines.extend([Line::Head(0), Line::Hand, Line::Head(1)]);
-            lines.extend((0..KNOWN.len()).filter(|&k| !has(k)).map(Line::Known));
+            lines.extend((0..KNOWN.len()).filter(|&k| !has_known(&list, k)).map(Line::Known));
             lines.push(Line::Search);
             lines.extend(searched.iter().map(|_| Line::Searched));
             lines.extend((0..results.len()).flat_map(|i| [Line::Found(i), Line::Url(i)]));
@@ -5162,32 +5229,29 @@ impl Shell {
         let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
         let activate = keyed && (space || ui.key(NamedKey::Enter));
         let delete = keyed && ui.key(NamedKey::Delete);
-        if let Some(code) = p.adding.filter(|_| focused) {
+        if p.adding.is_some() && focused {
             if ui.key(NamedKey::Escape) {
                 p.adding = None;
             } else if ui.key(NamedKey::Enter) {
                 let text = ui.inputs[p.input].text().trim().to_string();
-                match code {
+                match cs::mcp_add(&text, scope) {
                     _ if text.is_empty() => p.adding = None,
-                    1 => {
-                        self.registry_search(&text);
-                        (p.search, p.adding) = (text, None);
-                        p.reveal = true;
+                    Ok(args) => {
+                        let name = args[args.iter().position(|a| a == "--").map_or(args.len() - 2, |at| at - 1)].clone();
+                        self.mcp_cli(&name, args, "Adding…", format!("Added {name}: new chats start it"), p.folder.clone());
+                        p.adding = None;
+                        ui.set_input(p.input, "");
                     }
-                    _ => match cs::mcp_add(&text, scope) {
-                        Ok(args) => {
-                            let name = args[args.iter().position(|a| a == "--").map_or(args.len() - 2, |at| at - 1)].clone();
-                            self.mcp_cli(&name, args, "Adding…", format!("Added {name}: new chats start it"), p.folder.clone());
-                            p.adding = None;
-                            ui.set_input(p.input, "");
-                        }
-                        Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
-                    },
+                    Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
                 }
             }
         }
         folds.resize(lines.len(), 1.0);
-        if p.reveal {
+        if p.reveal && p.section == 0 {
+            p.row = lines.iter().position(|l| matches!(l, Line::Server(n) if opened == Some(*n)));
+            p.scroll.target = p.row.map_or(0.0, |i| i as f32 * row);
+            p.reveal = servers.is_none();
+        } else if p.reveal {
             p.scroll.target = lines.iter().position(|l| *l == Line::Search).map_or(0.0, |k| k as f32 * row);
             p.reveal = searching || (searched.is_none() && results.is_empty());
         }
@@ -5204,11 +5268,7 @@ impl Shell {
             }
             let inset = ui.px(8.0);
             let label = Rect { x: r.x + inset, w: r.w - inset * 2.0, ..r };
-            let typing = match line {
-                Line::Hand => p.adding == Some(0),
-                Line::Search => p.adding == Some(1),
-                _ => false,
-            };
+            let typing = line == Line::Hand && p.adding.is_some();
             let picked = activate && p.row == Some(i);
             if usable(&line) && (typing || ui.hovered(shown) || (focused && p.row == Some(i))) {
                 ui.fill(shown, ui.px(ROUND), HOVER);
@@ -5368,14 +5428,10 @@ impl Shell {
                     }
                 }
                 Line::Known(k) => {
-                    let (name, about, url, extra, page) = KNOWN[k];
-                    let id = local(k);
+                    let (name, about, url, ..) = KNOWN[k];
+                    let id = known_id(k);
                     let doing = busy.get(&id).copied();
-                    let word = match page {
-                        Some(CLAUDE_CONNECTORS) => "Open claude.ai",
-                        Some(_) => "Guide",
-                        None => "Add",
-                    };
+                    let word = known_word(k);
                     let mut right = label.x + label.w;
                     let chip = match doing {
                         Some(d) => {
@@ -5392,44 +5448,22 @@ impl Shell {
                     ui.hint(Rect { w: (right - shown.x).max(0.0), ..shown }, &format!("{about}. {url}"));
                     ui.describe(format!("mcp-known:{id}"), Role::Label, format!("{name}, {about}"), shown);
                     if let Some(c) = chip {
-                        let tip = match page {
-                            Some(page) => format!("Opens {page}"),
-                            None => "Adds it for every folder; sign in once it is listed above".to_string(),
-                        };
-                        ui.hint(c, &tip);
+                        ui.hint(c, &known_tip(k));
                         ui.describe(format!("mcp-get:{id}"), Role::Button, format!("{word}: {name}"), c);
                         if ui.clicked(c) || picked {
-                            match page {
-                                Some(page) if !demo => crate::platform::browse(&page),
-                                Some(_) => {}
-                                None => {
-                                    let mut args: Vec<String> = ["mcp", "add", "--scope", "user", "--transport", "http"].iter().chain(extra).map(|a| a.to_string()).collect();
-                                    args.extend([id.clone(), url.to_string()]);
-                                    self.mcp_cli(&id, args, "Adding…", format!("Added {name}: sign in to it above"), p.folder.clone());
-                                }
-                            }
+                            self.get_known(k, p.folder.clone());
                         }
                     }
                 }
                 Line::Search => {
-                    if typing {
-                        let what = "Search the MCP registry, Enter searches, Esc cancels";
-                        connector_field(ui, p.input, (label, r, view), focused, "Type, then Enter searches registry.modelcontextprotocol.io", ("mcp-search-field", what));
-                        if ui.input.pressed && !ui.hovered(shown) {
-                            p.adding = None;
-                        }
-                    } else {
-                        let said = if p.search.is_empty() { "Search the registry…".to_string() } else { format!("Registry results for “{}”", p.search) };
-                        ui.text_in(FIND, label, small, DIM, Font::Icon, Some(view));
-                        let fitted = ui.fit(&said, size, Font::Text, label.w - ui.px(S24));
-                        ui.text_in(&fitted, Rect { x: label.x + ui.px(S24), w: label.w - ui.px(S24), ..label }, size, TEXT, Font::Text, Some(view));
-                        ui.hint(shown, "Servers from the public MCP registry. Nova adds only remote https servers that need no key");
-                        ui.describe("mcp-search", Role::Button, said, shown);
-                        if ui.clicked(shown) || picked {
-                            (p.adding, p.row) = (Some(1), Some(i));
-                            let query = p.search.clone();
-                            ui.set_input_in(p.input, &query, Font::Text);
-                        }
+                    let said = if p.search.is_empty() { "Search the registry…".to_string() } else { format!("Registry results for “{}”", p.search) };
+                    ui.text_in(FIND, label, small, DIM, Font::Icon, Some(view));
+                    let fitted = ui.fit(&said, size, Font::Text, label.w - ui.px(S24));
+                    ui.text_in(&fitted, Rect { x: label.x + ui.px(S24), w: label.w - ui.px(S24), ..label }, size, TEXT, Font::Text, Some(view));
+                    ui.hint(shown, "Type in the box above, then pick Search the MCP registry. Nova adds only remote https servers that need no key");
+                    ui.describe("mcp-search", Role::Button, said, shown);
+                    if ui.clicked(shown) || picked {
+                        self.library_ask(ui, &p.search);
                     }
                 }
                 Line::Found(n) => {
@@ -7819,11 +7853,24 @@ impl Shell {
             ui.describe(key, Role::Label, name, title);
             p.handle = Rect { w: pin.x - x, ..row };
             let mut area = Rect::new(x, row.y + head, inner_w, history - ui.px(S8));
+            let shelf = group.filter(|g| g.0 == library_card::LIBRARY && history > 1.0).map(|g| g.1);
+            let field = shelf.map(|at| {
+                let (field, rest) = self.library_bar(ui, p, at, area, focused);
+                area = rest;
+                field
+            });
+            let sought = shelf.filter(|_| !self.library_query(ui).is_empty());
             if let Some(at) = group.filter(|_| history > 1.0) {
+                let alpha = ui.alpha;
+                ui.alpha *= if sought.is_some() && !self.library.here { 0.5 } else { 1.0 };
                 area = self.group_rail(ui, p, at, area, v.store.agents.iter().map(|a| a.tasks.len()).sum(), focused);
+                ui.alpha = alpha;
             }
             let free = focused && p.adding.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
-            if history > 1.0 && p.artifacts {
+            let (whole, focused) = (focused, focused && (sought.is_some() || shelf.is_none() || !self.library.typing));
+            if let Some(at) = sought {
+                self.library_results(ui, v, p, at, area, focused);
+            } else if history > 1.0 && p.artifacts {
                 self.artifacts_card(ui, v.store, p, area);
             } else if history > 1.0 && p.cloud {
                 action = self.cloud_card(ui, p, area, focused);
@@ -7866,8 +7913,16 @@ impl Shell {
                 let tabs = GROUPS[g].tabs;
                 self.turn_to = self.tab_step(ui).map(|s| tabs[cycle(at, s, tabs.len())].0).or(self.turn_to);
             }
-            if focused && ui.key(NamedKey::Escape) {
+            if whole && ui.key(NamedKey::Escape) {
                 (p.closing, self.open) = (true, false);
+            }
+            if let Some((field, at)) = field.zip(shelf) {
+                let name = GROUPS[library_card::LIBRARY].tabs[at].2;
+                let (ghost, tip) = match self.library.here {
+                    true => (format!("Search {name}"), format!("Searches only {name} (Ctrl+F). Press Ctrl+F again for the whole library")),
+                    false => ("Search the library".to_string(), format!("Searches Artifacts, Skills, Plugins and Connectors (Ctrl+F). Press Ctrl+F again for only {name}")),
+                };
+                search_bar(ui, self.library.input, field, whole && self.library.typing, &ghost, &tip, "library");
             }
             ui.alpha = 1.0;
             return action;
@@ -10132,14 +10187,8 @@ impl Shell {
         }
         if let Some(v) = doc.filter(|_| changed) {
             let before = p.doc.as_ref().and_then(|d| d.1.clone().ok());
-            match if demo { Ok(()) } else { cs::save(&path, &v) } {
-                Ok(()) => {
-                    let said = format!("Saved {}", path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
-                    (self.notice_ok, self.notice, self.notice_at.0) = (true, Some(said.clone()), String::new());
-                    self.undo = before.map(|b| (said, Undo::Settings(path.clone(), b)));
-                    p.doc = Some((path, Ok(v), ui.time));
-                }
-                Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
+            if self.keep_settings(&path, before, &v) {
+                p.doc = Some((path, Ok(v), ui.time));
             }
         }
     }
@@ -11781,6 +11830,55 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn the_library_search_covers_every_section_or_only_the_open_tab() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.repos.demo = Some(crate::agents::demo::repo());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: "auto".into() });
+        store.agents[0].made = vec![crate::artifacts::Made { path: "/work/Docs plan.pdf".into(), ..Default::default() }].into();
+        shell.toggle_artifacts(&mut ui);
+        let run = |ui: &mut Ui, shell: &mut Shell, key: Key| {
+            frame_with(ui, shell, vec![key], &store, true);
+            (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+        };
+        let press = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            let r = ui.access.iter().find(|a| a.key == key).unwrap_or_else(|| panic!("{key} is not on screen")).rect;
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            frame_with(ui, shell, Vec::new(), &store, true);
+            (ui.input.cursor, ui.input.pressed) = (None, false);
+            (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+        };
+        let on = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        let heads = |ui: &Ui| ui.access.iter().filter(|a| a.key.starts_with("library-head:")).map(|a| a.label.clone()).collect::<Vec<_>>();
+        run(&mut ui, &mut shell, Key::Shortcut("Ctrl+F".into()));
+        run(&mut ui, &mut shell, Key::Text("DOCS".into()));
+        skills::lock(&shell.skills).markets = None;
+        run(&mut ui, &mut shell, Key::Named(NamedKey::Tab));
+        assert_eq!(heads(&ui), ["Artifacts, 1 result", "Plugins, 0 results", "Connectors, 1 result"]);
+        assert!(on(&ui, "library-note:plugins") && on(&ui, "library:connectors:docs"), "a list that is still loading says so");
+        skills::lock(&shell.skills).markets = Some(Ok(vec![crate::agents::skills::Market { name: "m".into(), source: "o/r".into(), plugins: vec![("scribe".into(), "Writes docs".into())] }]));
+        run(&mut ui, &mut shell, Key::Named(NamedKey::Tab));
+        assert!(heads(&ui).contains(&"Plugins, 1 result".into()) && on(&ui, "library:plugins:scribe@m"), "it joins the results when it arrives, matched by its description: {:?}", heads(&ui));
+        press(&mut ui, &mut shell, "library-head:connectors");
+        assert_eq!((shell.top().connectors, heads(&ui)), (true, vec!["Connectors, 1 result".to_string()]), "a heading goes to its tab with the same words");
+        press(&mut ui, &mut shell, "library-scope:All");
+        assert_eq!(heads(&ui).len(), 3);
+        press(&mut ui, &mut shell, "group-tab:connectors");
+        assert_eq!(heads(&ui).len(), 1, "so does a click on the tab, the open one too");
+        run(&mut ui, &mut shell, Key::Named(NamedKey::ArrowDown));
+        run(&mut ui, &mut shell, Key::Named(NamedKey::Enter));
+        assert!(shell.library_query(&ui).is_empty() && shell.connectors.lock().unwrap().open.as_deref() == Some("docs") && on(&ui, "mcp:docs"), "Enter opens the server in its own list");
+        run(&mut ui, &mut shell, Key::Shortcut("Ctrl+F".into()));
+        run(&mut ui, &mut shell, Key::Text("zzzz".into()));
+        assert!(on(&ui, "library-none") && heads(&ui).is_empty());
+        run(&mut ui, &mut shell, Key::Named(NamedKey::Escape));
+        assert!(shell.library_query(&ui).is_empty() && shell.top().connectors && !shell.top().closing, "Esc clears the words first");
+        run(&mut ui, &mut shell, Key::Named(NamedKey::Escape));
+        assert!(!shell.prompt_open(), "then closes the card");
+    }
+
+    #[test]
     fn a_document_in_the_library_opens_in_its_chats_preview_tab() {
         let doc = std::env::temp_dir().join(format!("nova-library-{}.docx", std::process::id()));
         std::fs::write(&doc, "x").unwrap();
@@ -12137,9 +12235,10 @@ mod tests {
         assert!(node(&ui, "mcp-get:notion").is_some() && node(&ui, "mcp-get:gmail").is_none() && node(&ui, "mcp:linear").is_none(), "browse skips what is already there");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)])));
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
-        assert_eq!(shell.top().adding, Some(1), "the arrows end on the search row and Enter opens it");
+        assert!(shell.library.typing && shell.library.here, "the arrows end on the search row and Enter goes to the card's search box");
         frame(&mut ui, &mut shell, vec![Key::Text("notion".into())]);
-        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "library-online:connectors");
         settle(&mut ui, &mut shell);
         assert!(node(&ui, "mcp-searched").is_some_and(|n| n.0 == "The demo searches nothing"), "the demo never asks the registry");
     }
@@ -13627,7 +13726,8 @@ mod tests {
         assert!(on(&ui, "browse-head:Most installed on skills.sh") && on(&ui, "browse-install:skill:anthropics/skills/pdf") && on(&ui, "browse:skill:vercel-labs/skills/find-skills"), "Browse opens on the most installed public skills");
         click(&mut ui, &mut shell, "skill-search");
         frame(&mut ui, &mut shell, vec![Key::Text("docx".into())]);
-        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "library-online:skills");
         settle(&mut ui, &mut shell);
         assert!(on(&ui, "browse-head:Skills on skills.sh") && on(&ui, "browse-install:skill:anthropics/skills/docx") && !on(&ui, "browse:skill:anthropics/skills/pdf"), "a search lists only what matches");
         std::fs::create_dir_all(home.join("skills").join("docx")).unwrap();
