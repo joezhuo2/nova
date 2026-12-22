@@ -394,10 +394,18 @@ rows stay, and so does the thinking orb.
   itself the first time, taking the newest `localhost` address the Terminal
   tab, a background task or a tool call printed, and you can type any
   address. Back, reload and open-in-browser sit beside the address. The agent
-  gets three tools for it: `preview_navigate` opens or reloads a page and
-  waits for it to load, `preview_screenshot` returns a picture of the page,
-  and `preview_console` returns the page's console messages, failed requests
-  and uncaught exceptions since the last read, so it can check its own work.
+  gets six tools for it, so it can check its own work: `preview_navigate`
+  opens or reloads a page and waits for it to load, `preview_screenshot`
+  returns a picture of the page, and `preview_console` returns the page's
+  console messages, failed requests and uncaught exceptions since the last
+  read. `preview_read` returns the page's text and its links, buttons and
+  fields, each with a short ref; `preview_click` clicks one of them like a
+  mouse would, and `preview_fill` sets a text field, select, checkbox, radio
+  button or editable text and can submit the form. Password values are never
+  returned, and frames from other sites are out of reach. The tools reach only
+  the chat's own Preview tab, never Nova itself. They ask like any other tool,
+  and deny rules hold for them: `mcp__nova__preview_click`, or a `Read` rule
+  for a file on this PC opened in the preview.
   The page hides while a menu, tooltip or another card is over it.
 - **File cards**: a Word document, spreadsheet, slide deck, PDF or web page
   the agent makes shows as a card under the message that made it and at the

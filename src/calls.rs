@@ -130,6 +130,9 @@ fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, (String, bool)>>, tx:
         now["wait_seconds"] = 0.into();
         said = ask(now, 15);
     }
+    if tool.starts_with("preview_") && said.as_ref().is_err_and(|e| e.starts_with("Nova did not answer")) {
+        said = Err("The page did not answer in time: it may still be loading, busy or showing a dialog, or the preview was closed. What you asked may still have happened: look with preview_screenshot".into());
+    }
     _ = writeln!(&stream, "{}", match said {
         Ok(text) => json!({"text": text}),
         Err(e) => json!({"error": e}),
@@ -450,10 +453,10 @@ mod tests {
             let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), calls, false, None, None, |_, _| unreachable!()).unwrap();
             list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(String::from)).collect::<Vec<_>>()
         };
-        assert_eq!(names(true), ["list_targets", "start_chat", "send_message", "read_reply", "resolve_chat", "preview_navigate", "preview_screenshot", "preview_console"]);
-        assert_eq!(names(false), ["preview_navigate", "preview_screenshot", "preview_console"], "a chat without calls gets only its preview");
+        assert_eq!(names(true), ["list_targets", "start_chat", "send_message", "read_reply", "resolve_chat", "preview_navigate", "preview_screenshot", "preview_console", "preview_read", "preview_click", "preview_fill"]);
+        assert_eq!(names(false), ["preview_navigate", "preview_screenshot", "preview_console", "preview_read", "preview_click", "preview_fill"], "a chat without calls gets only its preview");
         let desk = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), false, true, None, None, |_, _| unreachable!()).unwrap();
-        assert_eq!(desk["result"]["tools"].as_array().unwrap().len(), 3 + crate::computer::ACTIONS.len(), "computer use adds its tools only when it is switched on");
+        assert_eq!(desk["result"]["tools"].as_array().unwrap().len(), 6 + crate::computer::ACTIONS.len(), "computer use adds its tools only when it is switched on");
         let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_reply", "arguments": {"chat": "c"}}});
         let ok = answer(&call, true, false, None, None, |tool, args| Ok(format!("{tool} {}", args["chat"]))).unwrap();
         assert_eq!((ok["id"].as_i64(), ok["result"]["content"][0]["text"].as_str(), ok["result"]["isError"].as_bool()), (Some(3), Some("read_reply \"c\""), Some(false)));
@@ -505,7 +508,7 @@ mod tests {
         assert!(guide.contains("context_read goal") && !pushed["result"]["instructions"].as_str().unwrap().contains("context_read goal"), "only Claude chats have the hooks that show entries");
         let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), false, false, Some(&dir), None, |_, _| unreachable!()).unwrap();
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        assert_eq!(names[3..], ["context_search", "context_read", "context_add", "context_retire"]);
+        assert_eq!(names[6..], ["context_search", "context_read", "context_add", "context_retire"]);
         let add = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "context_add", "arguments": {"kind": "facts", "text": "Port 8080 is taken", "confidence": "high", "model": "claude-haiku-5-5"}}});
         let said = answer(&add, false, false, Some(&dir), None, |_, _| unreachable!()).unwrap();
         assert_eq!(said["result"]["content"][0]["text"], "Added facts#1");
@@ -539,6 +542,12 @@ mod tests {
         assert_eq!((call.caller.as_str(), call.tool.as_str(), call.args["chat"].as_str()), ("caller", "read_reply", Some("c")));
         call.reply.send(Ok("done".into())).unwrap();
         assert_eq!(asked.join().unwrap().unwrap(), "done");
+        let read = std::thread::spawn({
+            let (port, token) = (s.port, token.clone());
+            move || forward(port, &token, "preview_read", &json!({}))
+        });
+        drop(s.calls.recv_timeout(Duration::from_secs(5)).unwrap().reply);
+        assert!(read.join().unwrap().unwrap_err().starts_with("The page did not answer"), "a preview that closes ends the call");
         s.keep(|c| c != "caller");
         assert!(s.idle() && forward(s.port, &token, "list_targets", &json!({})).is_err());
         assert!(forward(s.port, "guess", "list_targets", &json!({})).is_err());

@@ -1840,15 +1840,19 @@ impl State {
         }
     }
 
-    fn steer(&mut self, c: calls::Call) {
+    fn denied(&self, c: &calls::Call) -> Option<String> {
         let folder = self.store.get(&c.caller).map(|a| a.folder.clone()).unwrap_or_default();
         let asked = serde_json::json!({"tool_name": format!("mcp__{}__{}", calls::NAME, c.tool), "input": c.args, "nova_app": computer::app(&c.tool, &c.args)});
-        let refused = match rules::screen(&self.shell.rules, &asked, &folder) {
-            _ if !self.shell.config.computer => Some("Computer use is switched off in Nova: the user turns it on in Settings, under New agents".to_string()),
+        let read = self.shell.previews.reads(&c.caller, &c.tool, &c.args).map(|path| serde_json::json!({"tool_name": "Read", "input": {"file_path": path}}));
+        [Some(asked), read].into_iter().flatten().find_map(|asked| match rules::screen(&self.shell.rules, &asked, &folder) {
             rules::Screen::Deny(rule, _) => Some(format!("Denied by the Nova rule {rule}.")),
             _ => None,
-        };
-        if let Some(why) = refused {
+        })
+    }
+
+    fn steer(&mut self, c: calls::Call) {
+        let off = (!self.shell.config.computer).then(|| "Computer use is switched off in Nova: the user turns it on in Settings, under New agents".to_string());
+        if let Some(why) = off.or_else(|| self.denied(&c)) {
             _ = c.reply.send(Err(why));
             return;
         }
@@ -1864,7 +1868,10 @@ impl State {
             self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, &chat));
         }
         let said = match c.tool.as_str() {
-            t if t.starts_with("preview_") => return self.shell.previews.call(&c.caller, t, &c.args, c.reply),
+            t if t.starts_with("preview_") => match self.denied(&c) {
+                Some(why) => Err(why),
+                None => return self.shell.previews.call(&c.caller, t, &c.args, c.reply),
+            },
             t if t.starts_with(computer::PREFIX) => return self.steer(c),
             _ if sends && self.shell.config.paused(&c.caller) => Err("The user paused this project: stop here until they resume it".into()),
             "list_targets" => Ok(self.targets(&c.caller)),
