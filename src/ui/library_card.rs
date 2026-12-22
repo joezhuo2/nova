@@ -73,7 +73,11 @@ enum Line {
 
 fn found(hits: impl Iterator<Item = Hit>, q: &str) -> Vec<Hit> {
     let has = |s: &str| s.to_lowercase().contains(q);
-    let mut hits: Vec<Hit> = hits.filter(|h| has(&h.name) || has(&h.about)).collect();
+    let about = |h: &Hit| match &h.act {
+        Act::Server(state) => has(&h.about[state.len()..]),
+        _ => has(&h.about),
+    };
+    let mut hits: Vec<Hit> = hits.filter(|h| has(&h.name) || about(h)).collect();
     hits.sort_by_key(|h| !has(&h.name));
     hits
 }
@@ -496,5 +500,17 @@ impl Shell {
             self.library.here = true;
             self.turn_to = (s != at).then_some(tabs[s].0).or(self.turn_to);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connector_is_found_by_its_name_or_address_and_not_by_its_state() {
+        let server = |name: &str, target: &str| Hit { name: name.into(), about: format!("connected · {target}"), act: Act::Server("connected".into()) };
+        let names = |q: &str| found([server("docs", "npx docs-server"), server("context7", "npx c7")].into_iter(), q).into_iter().map(|h| h.name).collect::<Vec<_>>();
+        assert_eq!((names("co"), names("server")), (vec!["context7".to_string()], vec!["docs".to_string()]));
     }
 }
