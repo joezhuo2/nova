@@ -1427,6 +1427,15 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         scroll.pos = (scroll.pos + s.h - last).max(0.0);
         scroll.target = (scroll.target + s.h - last).max(0.0);
         ui.hold = (s.h != last).then_some((s.id, s.h));
+        scroll.anchor = None;
+    }
+    let (list, past) = (hash_of(("rows", &a.id, tab)), if tab == 0 { a.past.len() } else { 0 });
+    let below = |i: usize| total - made - tops[i] - view.h;
+    if let Some((_, k, was)) = scroll.anchor.take().filter(|k| k.0 == list && scroll.target > 0.5) {
+        if let Some(i) = k.checked_sub(past).filter(|&i| i < tops.len()) {
+            let by = below(i) - was;
+            (scroll.pos, scroll.target) = ((scroll.pos + by).max(0.0), (scroll.target + by).max(0.0));
+        }
     }
     if mark.is_some_and(|m| m.2) {
         ui.find_seek = ui.time;
@@ -1440,6 +1449,9 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     if wheel != ui.input.scroll {
         ui.hold = None;
     }
+    let first = tops.iter().position(|t| y + made + t >= view.y).filter(|&i| y + made + tops[i] < view.y + view.h);
+    let first = first.or_else(|| tops.iter().rposition(|t| y + made + t < view.y));
+    scroll.anchor = first.map(|i| (list, past + i, below(i)));
     let x = view.x + shift;
     let card_w = (view.w - shift.max(0.0)).min(ui.px(520.0)).max(0.0);
     if made > 0.0 {
@@ -2105,6 +2117,31 @@ mod tests {
 
         let (found, ..) = draw(None, &mut open, Some((1, 0, true)));
         assert!(has(&found, "row:1"), "a search match inside opens it again");
+    }
+
+    #[test]
+    fn a_reader_scrolled_up_stays_put_while_the_agent_writes_and_one_at_the_end_follows() {
+        let said = |text: &str| AgentEvent::Text(Message { text: text.into(), ..Default::default() });
+        let mut store = agent((0..40).map(|n| said(&format!("line {n}"))).collect());
+        let view = Rect::new(0.0, 0.0, 500.0, 300.0);
+        let (mut ui, mut open) = (ui_at(Vec2::ZERO, false), HashSet::new());
+        let mut draw = |store: &Store, scroll: &mut Scroll| {
+            for _ in 0..60 {
+                ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+                history(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), 0, true, NOW, scroll, &mut open, &mut None, view, 0.0, None);
+            }
+            ui.access.iter().filter(|n| n.key.starts_with("row:") && n.rect.h > 10.0).map(|n| (n.label.clone(), n.rect.y.round())).collect::<Vec<_>>()
+        };
+        let (mut up, mut end) = (Scroll { pos: 400.0, target: 400.0, ..Default::default() }, Scroll::default());
+        let (before, _) = (draw(&store, &mut up), draw(&store, &mut end));
+        store.apply("a", AgentEvent::Status(Status::Working));
+        for n in 0..5 {
+            store.apply("a", AgentEvent::Step(Step { tool: "Bash".into(), arg: format!("run {n}"), id: format!("t{n}"), ..Default::default() }));
+            store.apply("a", said(&format!("new {n}\n\nwith more lines")));
+            assert_eq!(draw(&store, &mut up), before, "the rows being read do not move");
+        }
+        assert!(up.pos > 400.0 && end.pos == 0.0);
+        assert!(draw(&store, &mut end).iter().any(|r| r.0.starts_with("new 4")), "at the end the newest message shows");
     }
 
     #[test]
