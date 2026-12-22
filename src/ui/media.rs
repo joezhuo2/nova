@@ -297,7 +297,7 @@ impl Ui {
         }
         let all = Rect::new(0.0, 0.0, self.size.x, self.size.y);
         let alpha = std::mem::replace(&mut self.alpha, t);
-        self.fill(all, 0.0, [0.0, 0.0, 0.0, 0.8]);
+        self.fill(all, 0.0, super::veil(super::SCRIM, 0.8));
         self.texts.iter_mut().for_each(|x| x.color[3] = (x.color[3] as f32 * (1.0 - 0.8 * t)) as u8);
         self.hits.push(all);
         let (size, edge, row, side) = (self.px(13.0), self.px(64.0), self.px(28.0), self.px(36.0));

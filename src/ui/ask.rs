@@ -1,11 +1,10 @@
-use super::{DIM, Font, KEY, LINE, Rect, Scroll, TEXT, Ui};
+use super::{ACTION_FILL, DIM, Font, KEY, LINE, Rect, Scroll, TEXT, Ui};
 use crate::agents::Permission;
 use accesskit::Role;
 use glam::Vec2;
 use serde_json::{Map, Value, json};
 use winit::keyboard::NamedKey;
 
-const PICKED: [f32; 4] = [0.35, 0.55, 1.0, 0.26];
 
 #[derive(Default)]
 pub struct Asked {
@@ -105,7 +104,7 @@ pub(super) fn button(ui: &mut Ui, right: f32, y: f32, label: &str, primary: bool
     let (size, h) = (ui.px(13.0), ui.px(30.0));
     let w = ui.measure(label, size, Font::Text) + ui.px(24.0);
     let r = Rect::new((right - w).round(), y, w, h);
-    ui.fill(r, ui.px(7.0), if primary { PICKED } else { KEY });
+    ui.fill(r, ui.px(7.0), if primary { ACTION_FILL } else { KEY });
     let clicked = ui.button(r);
     ui.text_in(label, Rect { x: r.x + ui.px(12.0), ..r }, size, TEXT, Font::Text, None);
     ui.describe(key.to_string(), Role::Button, label, r);

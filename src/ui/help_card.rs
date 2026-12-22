@@ -99,7 +99,7 @@ impl Shell {
         let mut rows = vec![Row { chip: !d.running, icon: (d.running && d.checks.is_empty()).then_some(("", DIM)), ..row("doctor-status".into(), &status, "", TEXT) }];
         for (i, c) in d.checks.iter().enumerate() {
             let icon = match c.mark {
-                Mark::Pass => (inspect::status_icon(crate::agents::Status::Done), crate::ui::ADDED),
+                Mark::Pass => (inspect::status_icon(crate::agents::Status::Done), TEXT),
                 Mark::Warn => (MAX_WARNING, crate::ui::AMBER),
                 Mark::Fail => (inspect::status_icon(crate::agents::Status::Error), RED),
             };

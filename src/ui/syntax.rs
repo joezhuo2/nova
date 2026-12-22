@@ -11,10 +11,10 @@ impl Tone {
     pub fn color(self) -> Option<[u8; 4]> {
         match self {
             Tone::Plain => None,
-            Tone::Comment => Some([236, 238, 244, 110]),
-            Tone::Quoted => Some([176, 224, 168, 255]),
-            Tone::Number => Some([255, 200, 160, 255]),
-            Tone::Keyword => Some([196, 170, 255, 255]),
+            Tone::Comment => Some(super::FAINT),
+            Tone::Quoted => Some(super::CODE_QUOTED),
+            Tone::Number => Some(super::CODE_NUMBER),
+            Tone::Keyword => Some(super::CODE_KEYWORD),
         }
     }
 }

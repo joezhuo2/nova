@@ -340,7 +340,7 @@ impl Shell {
                 }
                 let (live, lit) = (r.click.is_some() || !r.chips.is_empty(), focused && p.row == Some(i));
                 if r.on || (live && (ui.hovered(shown) || lit)) {
-                    ui.fill(shown, ui.px(7.0), if r.on { FROST } else { HOVER });
+                    ui.fill(shown, ui.px(7.0), if r.on { SELECTED } else { HOVER });
                 }
                 let inset = ui.px(8.0);
                 let label = Rect { x: at.x + inset, w: at.w - inset * 2.0, ..at };

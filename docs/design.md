@@ -48,8 +48,24 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 - **Subagent**: forks from the parent at the parent's length at spawn time, thinner, in its own model colour.
 - **Folder clusters**: each folder owns a stable direction on the sphere; its strands leave within a cone around it, with a faint letter-spaced folder label.
 - **Fade**: when an agent ends or waits for a message its strand loses brightness over 10 minutes, then is removed. Interacting with it resets the fade. Settings > Visual sets the minutes (0 means never) and the most strands the scene shows.
-- **Motion**: every spring is critically damped (no overshoot). Scroll input sets a target; the shown value eases toward it. The same easing drives camera zoom and list scrolling. Interface tweens use three durations on one ease-out curve: 120 ms for hovers, presses and fades, 200 ms for menus, tabs and small moves, 320 ms for folds and panels. Reduce motion in Settings turns the tweens off. The progress timeline's dots slide over `COUNT` when steps come and go, fade between their colours, and the working step breathes (a 3.4 s swell of its size and halo); reduced motion jumps them and stops the breathing. Its colours: pending hollow gray `#ECEEF4` at 47%, done the same gray filled, in progress frost blue `#96C4FF`, failed `RED`, waiting `AMBER`. A navbar's pill reaches for the new tab first and lets go of the old one a moment later. The highlight in a menu glides after the pointer and jumps for the arrow keys.
+- **Motion**: every spring is critically damped (no overshoot). Scroll input sets a target; the shown value eases toward it. The same easing drives camera zoom and list scrolling. Interface tweens use three durations on one ease-out curve: 120 ms for hovers, presses and fades, 200 ms for menus, tabs and small moves, 320 ms for folds and panels. Reduce motion in Settings turns the tweens off. The progress timeline's dots slide over `COUNT` when steps come and go, fade between their colours, and the working step breathes (a 3.4 s swell of its size and halo); reduced motion jumps them and stops the breathing. Its colours: pending hollow `FAINT`, done the same grey filled, in progress `TEXT`, failed `RED`, waiting `AMBER`. A navbar's pill reaches for the new tab first and lets go of the old one a moment later. The highlight in a menu glides after the pointer and jumps for the arrow keys.
 - **Type**: Inter for text, in medium for labels; Literata for titles, the closest open fonts to the Claude app's sans and serif; Cascadia Mono for code and file paths. Both bundled fonts ship with the app, and so do the icons: Nova Icons, a subset of Microsoft's Fluent UI System Icons (MIT) mapped onto the Segoe codepoints, which draws wherever the Segoe icon fonts are missing. Markdown prose reads at 1.5 leading, interface rows at 1.3.
+
+## Colour roles
+
+Every interface colour is named by its role in `ui/theme.rs`, so a role changes in one place; a test fails on a colour literal anywhere else in `src/ui`.
+
+| Role | Colour | Used for, and nothing else |
+|---|---|---|
+| Act here | Nova orange `#FF7A1A` (`ACTION`), darker behind words (`ACTION_FILL`) | Caret, focus ring, send, the primary button, the mark under the active tab |
+| Where you are | Blue (`HERE`) | Selected row or choice, pane in use, drop target |
+| Text | Three solid tones: `TEXT` `#ECEEF4`, `DIM` `#C4C6CC`, `FAINT` `#A5A7AD` | Primary, secondary, faint. Never made by lowering opacity, so words stay clear over a bright strand; opacity is only for fades and disabled rows |
+| On | White with a dark knob or tick (`ON`) | Switches and check boxes |
+| Neutral washes | White at a low opacity (`KEY`, `HOVER`, `KEY_HOVER`, `MARKED`, `MINE`) | Buttons, hovers, selected text, the tint behind what you sent |
+| Diff | Green `ADDED` and rose `REMOVED`, with their fills | Only inside a diff |
+| Status | `AMBER` `#FFC857` waits for you or warns, `RED` failed, `CAUTION` a limit filling up | Always beside an icon, a word or a number |
+
+Colours that are data keep their own names: model and strand colours, the light round a working card (the strand's model colour, violet in Ultracode), the context parts and code syntax. Done, on and running are neutral and told apart by their icon. Links are underlined, not coloured.
 
 ## Interface
 
@@ -83,7 +99,7 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 
 - Opens on strand click, aimed at that agent. The header has the title, the folder, stop, pin and a chevron that folds the card.
 - Tabs: Messages (with each message's tool calls under it, or in their own Tool calls tab when the setting is off), Files, Diff, Terminal, and Team or Workflow once the agent has subagents. Lists scroll with easing.
-- While the agent works, a light runs round the card's faint outline and fades out behind itself. In an Ultracode chat two violet lights run round it, half a turn apart.
+- While the agent works, a light in its strand's model colour runs round the card's faint outline and fades out behind itself. In an Ultracode chat two violet lights run round it, half a turn apart.
 - The card is only as tall as its messages need, up to its usual size.
 - A permission request sits above the message box with the rule it would add and three plain icon buttons, named by their tooltips: Allow once, Always allow, Deny. Questions and plans are cards in the same place.
 - A failed chat shows a strip with the cause, Retry last message and Show log.
@@ -92,7 +108,7 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 
 **Hover card** (glass, beside the cursor): title, model, effort, folder and status, then only what has been reported: context %, tokens, time, files changed with lines added and removed, the tasks in progress or the latest steps, number of subagents. A pending permission request appears here too, with the same three buttons.
 
-**Keyboard**: `/` opens the prompt bar, Escape closes. Tab and Shift+Tab move focus through the bar and the open card; the focused control gets a thin frost ring 2 px outside it, with corners that follow its own. `Alt+N` and `Alt+Shift+N` select the next and previous agent, Enter opens the selected one, `Alt+Z` shows or hides the open card's history, `Alt+U` goes to the next agent that needs you. Arrow keys orbit, `+` and `-` zoom. Settings > Hotkeys lists every key in groups and can change each.
+**Keyboard**: `/` opens the prompt bar, Escape closes. Tab and Shift+Tab move focus through the bar and the open card; the focused control gets a thin orange ring 2 px outside it, with corners that follow its own. `Alt+N` and `Alt+Shift+N` select the next and previous agent, Enter opens the selected one, `Alt+Z` shows or hides the open card's history, `Alt+U` goes to the next agent that needs you. Arrow keys orbit, `+` and `-` zoom. Settings > Hotkeys lists every key in groups and can change each.
 
 **Window**: frameless and resizable, small custom minimise, maximise and close controls, top strip drags the window. Close hides to the tray. Quit asks first if agents are running.
 

@@ -1,10 +1,6 @@
 use super::*;
 use crate::scene::srgb;
-use crate::ui::{HAIRLINE, MENU_ROUND};
-
-const COLORS: [u32; 8] = [0x338ced, 0xe76624, 0x00a888, 0xd28e05, 0xe24d8b, 0x0aac23, 0x9887ef, 0xeb6263];
-const UNUSED: [f32; 4] = [1.0, 1.0, 1.0, 0.12];
-const TRACK: [f32; 4] = [1.0, 1.0, 1.0, 0.05];
+use crate::ui::{CONTEXT_OTHER, CONTEXT_PARTS, HAIRLINE, MENU_ROUND, TRACK, UNUSED};
 
 pub(super) struct ContextCard {
     pub(super) id: String,
@@ -15,7 +11,7 @@ pub(super) struct ContextCard {
 }
 
 fn color(slot: Option<usize>) -> [f32; 4] {
-    slot.map_or(UNUSED, |s| COLORS.get(s).map_or([0.4, 0.4, 0.4, 1.0], |&c| srgb(c).extend(1.0).to_array()))
+    slot.map_or(UNUSED, |s| CONTEXT_PARTS.get(s).map_or(CONTEXT_OTHER, |&c| srgb(c).extend(1.0).to_array()))
 }
 
 impl Shell {
@@ -162,7 +158,7 @@ impl Shell {
             }
             let last = Rect { y: first + parts.len() as f32 * row + rule, ..spot(0) };
             if inside(&Rect { h: row - edge, ..last }) {
-                ui.fill(Rect::new(r.x + pad, last.y - (rule * 0.5).round(), w - pad * 2.0, ui.px(1.0).max(1.0)), 0.0, [HAIRLINE[0], HAIRLINE[1], HAIRLINE[2], 0.08]);
+                ui.fill(Rect::new(r.x + pad, last.y - (rule * 0.5).round(), w - pad * 2.0, ui.px(1.0).max(1.0)), 0.0, veil(HAIRLINE, 0.08));
                 let n = inspect::count(u.free);
                 let n_w = ui.measure(&n, small, Font::Text);
                 let left = if u.max < max { "Left before it compacts" } else { "Available" };

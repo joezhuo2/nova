@@ -3,7 +3,7 @@ use super::ask::{self, Asked, Step};
 use super::draft::{self, Draft, Outside};
 use super::editor::{self, FileView};
 use super::inspect::{self, Tip};
-use super::{CLOSE_HOVER, DIM, Font, HOVER, Key, LINE, Menu, RED, Rect, Scroll, TEXT, Ui, ease};
+use super::{ACTION_FILL, CLOSE_HOVER, DIM, Font, HOVER, KEY_HOVER, Key, LINE, Menu, PALETTE, RED, Rect, SELECTED, Scroll, TEXT, Ui, veil, blend, ease};
 use accesskit::Role;
 use crate::agents::diff::{self, Hunk};
 use crate::agents::git::{self, Cache, Ci, DiffSource, Files, Refs};
@@ -158,7 +158,6 @@ const TURNED: usize = 16;
 const FILES: usize = 20_000;
 const MENU_FILES: usize = 40;
 const SHELL_CHARS: usize = 8_000;
-pub(super) const FROST: [f32; 4] = [0.5, 0.72, 1.0, 0.17];
 const FIND: &str = "\u{E721}";
 const REFS_EVERY: Duration = Duration::from_secs(30);
 const MAX_WARNING: &str = "\u{E7BA}";
@@ -409,16 +408,6 @@ const ACCOUNT_ADDS: [(&str, &str); 4] = [
     ("Add a Vertex profile…", "Opens its file to set the region and project"),
 ];
 const CHECK: &str = "\u{E73E}";
-const PALETTE: [(&str, u32); 8] = [
-    ("Gold", 0xFFD36B),
-    ("Orange", 0xFF8A3C),
-    ("Sky", 0x9CC4FF),
-    ("Frost", 0xEAF4FF),
-    ("Slate", 0x8A8F98),
-    ("Mint", 0x7FE3C4),
-    ("Violet", 0xB69CFF),
-    ("Pink", 0xFF8FC7),
-];
 pub(super) const CONFIRM_SECS: f32 = 4.0;
 
 /// The open colour picker of one strand colour row in Settings.
@@ -1185,7 +1174,6 @@ pub fn remaining(secs: u64) -> String {
     }
 }
 
-const YELLOW: [u8; 4] = [255, 221, 112, 255];
 const REFRESH: &str = "\u{E72C}";
 const BRANCH: &str = "\u{F003}";
 const BOLT: &str = "\u{E945}";
@@ -1220,10 +1208,10 @@ fn spoken(lines: &str) -> String {
     lines.replace('\t', " ").replace(REFRESH, "resets in ").replace('\n', ", ")
 }
 
-/// Frost blue, then yellow past 60%, pale orange past 75% and red past 90%.
+/// Neutral, then yellow past 60%, amber past 75% and red past 90%.
 fn usage_color(used: f64) -> [u8; 4] {
     let pct = (used * 100.0).round();
-    [(90.0, RED), (75.0, super::REMOVED), (60.0, YELLOW)].into_iter().find(|t| pct > t.0).map_or(super::ADDED, |t| t.1)
+    [(90.0, RED), (75.0, super::AMBER), (60.0, super::CAUTION)].into_iter().find(|t| pct > t.0).map_or(DIM, |t| t.1)
 }
 
 /// One line per limit, its cells split by tabs: 5h, 7d, then Fable and usage credits when the account has them.
@@ -1285,7 +1273,7 @@ fn usage_rings(ui: &mut Ui, (id, name, windows, tip): &RingSet, (first, mark, cy
     let centre = Vec2::new(at.x + mark + (at.w - mark - shown) * 0.5, at.y + at.h * 0.5);
     let (outer, thick) = (ui.px(11.0) * squeeze, ui.px(2.5).max(2.0) * squeeze);
     for (k, w) in windows.iter().enumerate() {
-        ui.arc(centre, outer - k as f32 * (thick + ui.px(2.0) * squeeze), thick, w.used as f32, usage_color(w.used), [1.0, 1.0, 1.0, 0.1]);
+        ui.arc(centre, outer - k as f32 * (thick + ui.px(2.0) * squeeze), thick, w.used as f32, inspect::linear(usage_color(w.used)), super::RING_TRACK);
     }
     if let Some((text, color, w)) = number {
         let size = ui.px(12.0);
@@ -1421,7 +1409,7 @@ fn icon_menu(ui: &mut Ui, m: &mut Menu, anchor: Rect, items: &[(&str, &str, &str
                 picked = Some(i);
             }
         }
-        let color = if on { super::YOU } else if i == m.sel { TEXT } else { DIM };
+        let color = if on || i == m.sel { TEXT } else { DIM };
         let mark = ui.measure(icon, size, Font::Icon);
         ui.text_in(icon, Rect { x: (r.x + (cell - mark) * 0.5).round(), ..r }, size, [color[0], color[1], color[2], (color[3] as f32 * m.t) as u8], Font::Icon, Some(seen));
         if live {
@@ -1701,7 +1689,7 @@ pub(super) fn pills_in(ui: &mut Ui, names: &[&str], at: usize, pos: [f32; 2], vi
     let track = Rect::new(view.x, view.y, tx - view.x - ui.px(2.0), h);
     ui.fill(track.intersect(&clip), ui.px(8.0), HOVER);
     if at < names.len() {
-        ui.fill(stretched(&spans, pos).intersect(&clip), ui.px(7.0), FROST);
+        tab_mark(ui, stretched(&spans, pos), clip);
     }
     let mut picked = None;
     for (i, (span, name)) in spans.into_iter().zip(names).enumerate() {
@@ -1713,9 +1701,15 @@ pub(super) fn pills_in(ui: &mut Ui, names: &[&str], at: usize, pos: [f32; 2], vi
         let node = ui.access.len();
         ui.describe(format!("{key}:{name}"), Role::Tab, tips[i].clone(), hit);
         ui.access[node].value = (i == at).then(|| "selected".into());
-        ui.text_in(name, Rect { x: span.x + pad / 2.0, ..span }, size, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(clip));
+        ui.text_in(name, Rect { x: span.x + pad / 2.0, ..span }, size, blend(DIM, TEXT, near), Font::Text, Some(clip));
     }
     picked
+}
+
+pub(super) fn tab_mark(ui: &mut Ui, tab: Rect, clip: Rect) {
+    ui.fill(tab.intersect(&clip), ui.px(7.0), super::TAB);
+    let (inset, thick) = (ui.px(8.0).min(tab.w * 0.25), ui.px(2.0));
+    ui.fill(Rect::new(tab.x + inset, tab.y + tab.h - thick, (tab.w - inset * 2.0).max(0.0), thick).intersect(&clip), thick * 0.5, super::TAB_MARK);
 }
 
 pub(super) struct RailRow {
@@ -1734,7 +1728,7 @@ pub(super) fn rail(ui: &mut Ui, rows: &[RailRow], at: usize, [l, r]: [f32; 2], t
     let (step, h, size, small, pad) = (rail_step(ui), ui.px(30.0), ui.px(13.0), ui.px(11.0), ui.px(10.0));
     if at < rows.len() {
         let pill = Rect::new(view.x, top + l * step, view.w, (r - l) * step + h);
-        ui.fill(pill.intersect(&view), ui.px(7.0), FROST);
+        ui.fill(pill.intersect(&view), ui.px(7.0), SELECTED);
     }
     let mut picked = None;
     for (i, row) in rows.iter().enumerate() {
@@ -1750,7 +1744,7 @@ pub(super) fn rail(ui: &mut Ui, rows: &[RailRow], at: usize, [l, r]: [f32; 2], t
             picked = Some(i);
         }
         let near = if at < rows.len() { covered([l, r], i) } else { 0.0 };
-        let color = [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8];
+        let color = blend(DIM, TEXT, near);
         let mut x = span.x + pad;
         if !row.icon.is_empty() {
             ui.text_in(row.icon, Rect { x, ..span }, size, color, Font::Icon, Some(view));
@@ -1842,7 +1836,7 @@ fn choice_chip(ui: &mut Ui, value: &str, label: Rect, r: Rect, view: Rect) -> Re
 fn icon_chip(ui: &mut Ui, key: &str, icon: &str, right: f32, r: Rect, view: Rect) -> Rect {
     let w = ui.px(30.0);
     let chip = Rect::new(right - w, r.y + ui.px(5.0), w, r.h - ui.px(10.0));
-    ui.fill(chip.intersect(&view), ui.px(6.0), if ui.hovered(chip) { FROST } else { super::KEY });
+    ui.fill(chip.intersect(&view), ui.px(6.0), if ui.hovered(chip) { KEY_HOVER } else { super::KEY });
     let size = ui.px(13.0) * ui.squeeze(key, chip);
     let iw = ui.measure(icon, size, Font::Icon);
     ui.text_in(icon, Rect { x: chip.x + (w - iw) * 0.5, ..chip }, size, TEXT, Font::Icon, Some(view));
@@ -1853,7 +1847,7 @@ pub(super) fn word_chip(ui: &mut Ui, word: &str, right: f32, r: Rect, view: Rect
     let small = ui.px(12.0);
     let w = ui.measure(word, small, Font::Text) + ui.px(18.0);
     let key = Rect::new(right - w, r.y + ui.px(5.0), w, r.h - ui.px(10.0));
-    ui.fill(key.intersect(&view), ui.px(6.0), if ui.hovered(key) { FROST } else { super::KEY });
+    ui.fill(key.intersect(&view), ui.px(6.0), if ui.hovered(key) { KEY_HOVER } else { super::KEY });
     ui.text_in(word, Rect { x: key.x + ui.px(9.0), ..key }, small, TEXT, Font::Text, Some(view));
     key
 }
@@ -2458,7 +2452,7 @@ impl Shell {
             let upright = key.0 != 3;
             self.resize = if upright { Vec2::X } else { Vec2::Y };
             let line = if upright { Rect::new((r.x + r.w * 0.5 - unit).round(), r.y + ui.px(10.0), unit * 2.0, r.h - ui.px(20.0)) } else { Rect::new(r.x + ui.px(10.0), (r.y + r.h * 0.5 - unit).round(), r.w - ui.px(20.0), unit * 2.0) };
-            ui.fill(line, unit, [0.4, 0.62, 1.0, if held.is_some() { 0.9 } else { 0.45 }]);
+            ui.fill(line, unit, if held.is_some() { super::SASH_HELD } else { super::SASH });
         }
     }
 
@@ -2482,7 +2476,7 @@ impl Shell {
                 self.ghost_at = if self.ghost_at.w == 0.0 { to } else { self.ghost_at.toward(&to, 1.0 - (-18.0 * ui.motion_dt()).exp()) };
                 let [r, g, b] = super::RAISED;
                 ui.fill(self.ghost_at, ui.px(12.0), [r, g, b, 0.6]);
-                ui.outline(self.ghost_at, ui.px(12.0), [FROST[0], FROST[1], FROST[2], 0.5]);
+                ui.outline(self.ghost_at, ui.px(12.0), super::DROP);
             }
             None => self.ghost_at = Rect::default(),
         }
@@ -2523,7 +2517,7 @@ impl Shell {
         let mut done = ui.key(NamedKey::Enter);
         ui.input.keys.clear();
         let all = Rect::new(0.0, 0.0, ui.size.x, ui.size.y);
-        ui.fill(all, 0.0, [0.0, 0.0, 0.0, 0.5]);
+        ui.fill(all, 0.0, veil(super::SCRIM, 0.5));
         let (w, h, pad) = (ui.px(640.0).min(ui.size.x - ui.px(24.0)), ui.px(392.0), ui.px(28.0));
         let card = Rect::new(((ui.size.x - w) * 0.5).round(), ((ui.size.y - h) * 0.5).round(), w, h);
         ui.popup(card, ui.px(14.0), 1.0);
@@ -2542,51 +2536,50 @@ impl Shell {
             let dot = |ui: &mut Ui, x: f32, y: f32, r: f32, c: [f32; 4]| ui.fill(Rect::new(t.x + t.w * x - r, t.y + t.h * y - r, r * 2.0, r * 2.0), r, c);
             let bar = |ui: &mut Ui, x: f32, y: f32, w: f32, h: f32, c: [f32; 4]| ui.fill(Rect::new((t.x + t.w * x).round(), (t.y + t.h * y).round(), (t.w * w).round(), (t.h * h).round()), (t.h * h * 0.5).min(ui.px(5.0)), c);
             if i == 0 {
-                ui.fill(t, ui.px(10.0), [0.001, 0.001, 0.003, 1.0]);
+                ui.fill(t, ui.px(10.0), super::ORBIT_SKY);
                 for k in 0..22 {
                     let (x, y) = ((k as f32 * 0.6180).fract(), (k as f32 * 0.3819 + 0.11).fract());
-                    dot(ui, 0.04 + x * 0.92, 0.06 + y * 0.8, ui.px(0.8), [1.0, 1.0, 1.0, 0.35]);
+                    dot(ui, 0.04 + x * 0.92, 0.06 + y * 0.8, ui.px(0.8), super::ORBIT_STAR);
                 }
-                let tints = [[1.0, 0.72, 0.25], [1.0, 0.45, 0.18], [0.55, 0.75, 1.0], [0.85, 0.92, 1.0], [1.0, 0.72, 0.25]];
-                for (k, [r, g, b]) in tints.into_iter().enumerate() {
+                for (k, tint) in super::ORBIT_STRANDS.into_iter().enumerate() {
                     let turn = k as f32 * 1.3 + 0.4;
                     let reach = 0.2 + (k % 3) as f32 * 0.07;
                     for s in 1..=16 {
                         let f = s as f32 / 16.0;
                         let a = turn + f * 0.5;
-                        dot(ui, 0.5 + a.cos() * reach * f * t.h / t.w, 0.44 + a.sin() * reach * f, ui.px(if s == 16 { 2.2 } else { 1.0 }), [r, g, b, 0.25 + 0.75 * f]);
+                        dot(ui, 0.5 + a.cos() * reach * f * t.h / t.w, 0.44 + a.sin() * reach * f, ui.px(if s == 16 { 2.2 } else { 1.0 }), veil(tint, 0.25 + 0.75 * f));
                     }
                 }
-                dot(ui, 0.5, 0.44, ui.px(11.0), [1.0, 0.7, 0.3, 0.12]);
-                dot(ui, 0.5, 0.44, ui.px(4.5), [1.0, 0.86, 0.62, 1.0]);
-                bar(ui, 0.3, 0.86, 0.4, 0.07, [1.0, 1.0, 1.0, 0.07]);
+                dot(ui, 0.5, 0.44, ui.px(11.0), super::ORBIT_GLOW);
+                dot(ui, 0.5, 0.44, ui.px(4.5), super::ORBIT_CORE);
+                bar(ui, 0.3, 0.86, 0.4, 0.07, veil(super::SKETCH, 0.07));
             } else {
                 let [r, g, b] = super::GROUND;
                 ui.fill(t, ui.px(10.0), [r, g, b, 1.0]);
                 let [r, g, b] = super::RAISED;
                 for (k, wide) in [0.16, 0.2, 0.13, 0.18, 0.15, 0.2, 0.12].into_iter().enumerate() {
-                    bar(ui, 0.05, 0.1 + k as f32 * 0.085, wide, 0.035, [1.0, 1.0, 1.0, if k % 3 == 0 { 0.07 } else { 0.16 }]);
+                    bar(ui, 0.05, 0.1 + k as f32 * 0.085, wide, 0.035, veil(super::SKETCH, if k % 3 == 0 { 0.07 } else { 0.16 }));
                 }
                 bar(ui, 0.31, 0.07, 0.64, 0.6, [r, g, b, 1.0]);
                 for (k, wide) in [0.4, 0.52, 0.3, 0.46].into_iter().enumerate() {
-                    bar(ui, 0.36, 0.15 + k as f32 * 0.1, wide, 0.035, [1.0, 1.0, 1.0, 0.14]);
+                    bar(ui, 0.36, 0.15 + k as f32 * 0.1, wide, 0.035, veil(super::SKETCH, 0.14));
                 }
                 bar(ui, 0.31, 0.72, 0.64, 0.1, [r * 1.6, g * 1.6, b * 1.6, 1.0]);
-                bar(ui, 0.3, 0.88, 0.4, 0.06, [1.0, 1.0, 1.0, 0.07]);
+                bar(ui, 0.3, 0.88, 0.4, 0.06, veil(super::SKETCH, 0.07));
             }
             let on = self.choice == i;
             let edge = Rect::new(t.x - ui.px(3.0), t.y - ui.px(3.0), t.w + ui.px(6.0), t.h + ui.px(6.0));
             if on {
-                ui.outline(edge, ui.px(13.0), [0.4, 0.62, 1.0, 1.0]);
+                ui.outline(edge, ui.px(13.0), super::RING);
             } else if ui.hovered(reach) {
-                ui.outline(edge, ui.px(13.0), [1.0, 1.0, 1.0, 0.12]);
+                ui.outline(edge, ui.px(13.0), super::EDGE_HOVER);
             }
             let y = t.y + t.h + ui.px(12.0);
             let named = ui.text(name, Vec2::new(t.x, y), ui.px(14.0), TEXT, Font::Text, None);
             if i == 0 {
                 let chip = Rect::new(t.x + named + ui.px(8.0), y - ui.px(1.0), ui.measure("Recommended", ui.px(11.0), Font::Text) + ui.px(14.0), ui.px(20.0));
-                ui.fill(chip, ui.px(10.0), super::SELECTED);
-                ui.text_in("Recommended", Rect { x: chip.x + ui.px(7.0), ..chip }, ui.px(11.0), super::YOU, Font::Text, None);
+                ui.fill(chip, ui.px(10.0), super::KEY);
+                ui.text_in("Recommended", Rect { x: chip.x + ui.px(7.0), ..chip }, ui.px(11.0), DIM, Font::Text, None);
             }
             ui.text(about, Vec2::new(t.x, y + ui.px(22.0)), small, DIM, Font::Text, Some(card));
             ui.describe(format!("layout:{}", LAYOUTS[i].0), Role::Button, format!("{name} layout{}: {about}{}", if i == 0 { ", recommended" } else { "" }, if on { ", selected" } else { "" }), reach);
@@ -2594,7 +2587,7 @@ impl Shell {
         let label = format!("Continue with {}", LAYOUTS[self.choice].1);
         let bw = ui.measure(&label, ui.px(13.0), Font::Text) + ui.px(28.0);
         let button = Rect::new(card.x + card.w - pad - bw, card.y + card.h - ui.px(22.0) - ui.px(32.0), bw, ui.px(32.0));
-        ui.fill(button, ui.px(8.0), super::SELECTED);
+        ui.fill(button, ui.px(8.0), ACTION_FILL);
         done |= ui.button(button);
         ui.text_in(&label, Rect { x: button.x + ui.px(14.0), ..button }, ui.px(13.0), TEXT, Font::Text, None);
         ui.text_in("Arrow keys choose, Enter continues", Rect { x: card.x + pad, ..button }, small, DIM, Font::Text, None);
@@ -3789,7 +3782,7 @@ impl Shell {
                 std::mem::swap(&mut self.other_input, other);
             }
             if ui.flat > 0.0 && p.card() && !p.side() {
-                ui.fill(Rect::new(0.0, 0.0, ui.size.x, ui.size.y), 0.0, [0.0, 0.0, 0.0, 0.4 * (1.0 - 0.45 * ui.light) * p.open_t * ui.flat]);
+                ui.fill(Rect::new(0.0, 0.0, ui.size.x, ui.size.y), 0.0, veil(super::SCRIM, 0.4 * (1.0 - 0.45 * ui.light) * p.open_t * ui.flat));
                 ui.raw();
             }
             action = self.panel(ui, &v, &mut p, focused).or(action);
@@ -4130,14 +4123,14 @@ impl Shell {
             if let Some((from, to)) = sel.filter(|(f, t)| (f.0..=t.0).contains(&i)) {
                 let (c0, c1) = (if i == from.0 { from.1 } else { 0 }, if i == to.0 { to.1 } else { line.len() });
                 if c1 > c0 {
-                    ui.fill(Rect::new(x0 + c0 as f32 * cw, y, (c1 - c0) as f32 * cw, lh).intersect(&view), 0.0, super::SELECTED);
+                    ui.fill(Rect::new(x0 + c0 as f32 * cw, y, (c1 - c0) as f32 * cw, lh).intersect(&view), 0.0, super::MARKED);
                 }
             }
             let mut start = 0;
             while start < line.len() {
                 let (inverse, bg, color) = look(&line[start]);
                 let end = line[start..].iter().position(|c| look(c) != (inverse, bg, color)).map_or(line.len(), |n| start + n);
-                let back = if inverse { Some(super::SELECTED) } else { bg.map(|[r, g, b]| inspect::linear([r, g, b, TERMINAL_BACK]).map(|c| c as f32 / 255.0)) };
+                let back = if inverse { Some(super::MARKED) } else { bg.map(|[r, g, b]| inspect::linear([r, g, b, TERMINAL_BACK]).map(|c| c as f32 / 255.0)) };
                 if let Some(back) = back {
                     ui.fill(Rect::new(x0 + start as f32 * cw, y, (end - start) as f32 * cw, lh).intersect(&view), 0.0, back);
                 }
@@ -4397,10 +4390,10 @@ impl Shell {
             .map(|(i, title)| {
                 let (icon, tone, state) = match () {
                     _ if !s.checked => (RING, DIM, "waiting"),
-                    _ if s.job.is_some_and(|j| j as usize == i) => (inspect::status_icon(crate::agents::Status::Working), super::YOU, "running"),
+                    _ if s.job.is_some_and(|j| j as usize == i) => (inspect::status_icon(crate::agents::Status::Working), TEXT, "running"),
                     _ if s.failed.as_ref().is_some_and(|f| f.0 as usize == i) => (inspect::status_icon(crate::agents::Status::Error), RED, "failed"),
-                    _ if i < step || step == 2 => (inspect::status_icon(crate::agents::Status::Done), super::ADDED, "done"),
-                    _ if i == step => (DOT, super::YOU, "current"),
+                    _ if i < step || step == 2 => (inspect::status_icon(crate::agents::Status::Done), TEXT, "done"),
+                    _ if i == step => (DOT, TEXT, "current"),
                     _ => (RING, DIM, "waiting"),
                 };
                 let side = [s.version.as_ref().map(|v| format!("Claude CLI {v}")), s.account.clone().filter(|_| s.signed_in), None][i].clone().unwrap_or_default();
@@ -4438,7 +4431,7 @@ impl Shell {
                     let now = s.version.as_deref().map_or(String::new(), |v| format!("Claude Code {v} is installed"));
                     rows.push(Row { side: checking.into(), icon: s.checking.then_some(("", DIM)), ..line("setup-version", &now, TEXT, (!s.checking).then_some(("Check again", Do::Check, "Looks up the installed and the newest versions again, for Claude Code and for the providers below"))) });
                     if let Some(said) = &s.updated {
-                        rows.push(line("setup-updated", said, super::ADDED, None));
+                        rows.push(line("setup-updated", said, TEXT, None));
                     }
                     rows.push(match (s.update(), &s.newest) {
                         (Some(n), _) => line("setup-newest", &format!("Version {n} is out"), TEXT, Some(("Update", Do::Run(Job::Update), "Runs claude update with no window"))),
@@ -4465,8 +4458,8 @@ impl Shell {
                 let download = if pr.install.starts_with("http") { "Opens its download page in your browser; click Check again once it is installed" } else { "Runs its installer in a console window; click Check again once it is installed" };
                 let (state, icon, tone, chip) = match (self.clis.1[k], signed[k]) {
                     (false, _) => ("not installed", RING, DIM, Some(("Download", Do::Get(pr.id), download))),
-                    (true, false) => ("installed", DOT, super::YOU, Some(("Sign in", Do::SignIn(pr.id), "Opens its own sign-in in a console window"))),
-                    (true, true) => ("signed in", inspect::status_icon(crate::agents::Status::Done), super::ADDED, update),
+                    (true, false) => ("installed", DOT, TEXT, Some(("Sign in", Do::SignIn(pr.id), "Opens its own sign-in in a console window"))),
+                    (true, true) => ("signed in", inspect::status_icon(crate::agents::Status::Done), TEXT, update),
                 };
                 if newer.is_some() && chip.is_some_and(|c| matches!(c.1, Do::Update(_))) && !job.is_some_and(|j| matches!(j.phase, setup::Phase::Waiting | setup::Phase::Running)) {
                     ready.push(pr.id);
@@ -4486,7 +4479,7 @@ impl Shell {
                                 rows.push(line(&format!("setup-failed:{}", pr.id), &format!("The {} update failed: {e}", pr.name), RED, None));
                                 rows.extend(tail_of(lines, 3).into_iter().filter(|r| !e.contains(&r.text)));
                             }
-                            Some((setup::Phase::Done(said), _)) => rows.push(line(&format!("setup-updated:{}", pr.id), &format!("{}: {said}", pr.name), super::ADDED, None)),
+                            Some((setup::Phase::Done(said), _)) => rows.push(line(&format!("setup-updated:{}", pr.id), &format!("{}: {said}", pr.name), TEXT, None)),
                             _ => {}
                         }
                     }
@@ -5476,7 +5469,7 @@ impl Shell {
             self.connectors.lock().unwrap_or_else(|e| e.into_inner()).logs = None;
         }
         let body = Rect { y: view.y + row + ui.px(4.0), h: (view.h - row - ui.px(4.0)).max(0.0), ..view };
-        ui.fill(body, ui.px(7.0), [0.0, 0.0, 0.0, 0.18]);
+        ui.fill(body, ui.px(7.0), super::WELL);
         let inner = Rect::new(body.x + ui.px(8.0), body.y + ui.px(6.0), body.w - ui.px(16.0), (body.h - ui.px(12.0)).max(0.0));
         let lines: Vec<(bool, String)> = match &log {
             None => vec![(false, "Reading…".into())],
@@ -6473,7 +6466,7 @@ impl Shell {
         if let Some(notice) = self.notice.clone() {
             let fade = 1.0 - ((age - NOTICE_SECS) / NOTICE_FADE).clamp(0.0, 1.0);
             let warn = [ULTRA_WARN, AUTO_ULTRA].contains(&notice.as_str());
-            let (icon, tone) = if warn { (MAX_WARNING, super::AMBER) } else if self.notice_ok { (inspect::status_icon(crate::agents::Status::Done), super::ADDED) } else { (CROSS, RED) };
+            let (icon, tone) = if warn { (MAX_WARNING, super::AMBER) } else if self.notice_ok { (inspect::status_icon(crate::agents::Status::Done), TEXT) } else { (CROSS, RED) };
             let loading = self.notice_ok && notice.ends_with('…');
             let iw = if loading { ui.px(22.0) } else { ui.measure(icon, size, Font::Icon) + ui.px(8.0) };
             let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
@@ -6499,8 +6492,9 @@ impl Shell {
             if undo {
                 let r = Rect::new(at.x + w + ui.px(4.0), at.y - ui.px(2.0), uw, at.h + ui.px(4.0));
                 ui.hits.push(r);
+                ui.fill(r, ui.px(7.0), veil(super::KEY, super::KEY[3] * fade));
                 let clicked = ui.button(r);
-                ui.text_in("Undo", Rect { x: r.x + ui.px(8.0), ..r }, size, a(super::YOU), Font::Label, None);
+                ui.text_in("Undo", Rect { x: r.x + ui.px(8.0), ..r }, size, a(TEXT), Font::Label, None);
                 ui.describe("undo", Role::Button, format!("Undo: {notice}, Ctrl+Z"), r);
                 ui.hint(r, "Undo (Ctrl+Z)");
                 if clicked {
@@ -6526,7 +6520,7 @@ impl Shell {
                 let r = Rect::new(x, at.y - ui.px(2.0), bw, at.h + ui.px(4.0));
                 ui.hits.push(r);
                 let clicked = ui.button(r);
-                ui.text_in(label, Rect { x: r.x + ui.px(8.0), ..r }, size, if key == "resume-chats" { super::YOU } else { DIM }, Font::Label, None);
+                ui.text_in(label, Rect { x: r.x + ui.px(8.0), ..r }, size, if key == "resume-chats" { TEXT } else { DIM }, Font::Label, None);
                 let tip = if key == "resume-chats" { format!("Start the interrupted chats again where they were ({keys})") } else { format!("Leave them stopped ({keys})") };
                 ui.describe(key, Role::Button, format!("{label}: {tip}"), r);
                 ui.hint(r, &tip);
@@ -6660,7 +6654,7 @@ impl Shell {
         if ui.flat > 0.0 {
             let [r, g, b] = super::TILE;
             ui.fill(shape, h * 0.5, [r, g, b, ui.flat]);
-            ui.outline(shape, h * 0.5, [0.09, 0.09, 0.085, ui.flat]);
+            ui.outline(shape, h * 0.5, veil(super::PILL_EDGE, ui.flat));
         }
         let mut action = None;
         self.bar_mark = ui.access.len();
@@ -6751,7 +6745,7 @@ impl Shell {
         let picked = ran.as_ref().map_or_else(|| self.config.mode_on(), |m| WORK_MODES.iter().position(|w| w.1 == m));
         let last = WORK_MODES.iter().position(|m| m.1 == self.config.last_mode);
         let (on, lit) = (picked.map(|i| WORK_MODES[i].1), picked.is_some());
-        ui.press_icon("bar:speed", speed, picked.or(last.filter(|_| ran.is_none())).map_or(BOLT, |i| MODE_ICONS[i]), size, if lit { super::YOU } else if self.speed.is_some() { TEXT } else { DIM });
+        ui.press_icon("bar:speed", speed, picked.or(last.filter(|_| ran.is_none())).map_or(BOLT, |i| MODE_ICONS[i]), size, if lit || self.speed.is_some() { TEXT } else { DIM });
         let tip = match (&ran, on) {
             (Some(_), Some(crate::modes::ULTRACODE)) => "This chat is in ultracode. Click to turn it off, or to pick a mode for new agents".to_string(),
             (Some(_), Some(on)) => format!("This chat is in {on} mode. Click to pick one for new agents"),
@@ -6904,7 +6898,7 @@ impl Shell {
         let Some((version, downloading)) = update.filter(|_| fits(at)) else { return action };
         let clicked = !downloading && ui.round_button(at, round);
         let squeeze = if downloading { 1.0 } else { ui.squeeze("bar:update", at) };
-        ui.morph("update", (EXPORT, super::YOU), (inspect::status_icon(crate::agents::Status::Working), DIM), downloading, at, size * squeeze);
+        ui.morph("update", (EXPORT, TEXT), (inspect::status_icon(crate::agents::Status::Working), DIM), downloading, at, size * squeeze);
         let tip = if downloading { format!("Downloading Nova v{version}…") } else { format!("Install Nova v{version}") };
         ui.hint(at, &tip);
         ui.describe("update", Role::Button, tip, at);
@@ -7105,11 +7099,11 @@ impl Shell {
         ui.panel(glass, ui.px(12.0), if (shared || (p.seated && !p.closing)) && docked > 0.0 { seen / p.open_t.max(1e-3) } else { seen });
         ease(&mut p.beam, agent.is_some_and(|a| a.status == crate::agents::Status::Working) as u8 as f32, 6.0, motion);
         if p.beam > 0.01 && ui.flat < 1.0 {
-            ui.beam(glass, ui.px(12.0), p.beam * seen * (1.0 - ui.flat), agent.is_some_and(|a| self.moded.get(&a.id).is_some_and(|m| m == crate::modes::ULTRACODE)));
+            ui.beam(glass, ui.px(12.0), p.beam * seen * (1.0 - ui.flat), agent.map_or(super::SKETCH, |a| crate::scene::live::model_color(&a.model).extend(1.0).to_array()), agent.is_some_and(|a| self.moded.get(&a.id).is_some_and(|m| m == crate::modes::ULTRACODE)));
         }
         ui.alpha = seen;
         if in_use && self.berths.len() > 1 {
-            let (one, tone) = (ui.px(1.0), [FROST[0], FROST[1], FROST[2], 0.9 * docked * seen]);
+            let (one, tone) = (ui.px(1.0), veil(super::IN_USE, super::IN_USE[3] * docked * seen));
             ui.outline(glass, ui.px(12.0), tone);
             ui.outline(Rect::new(glass.x + one, glass.y + one, glass.w - one * 2.0, glass.h - one * 2.0), ui.px(11.0), tone);
         }
@@ -7252,7 +7246,7 @@ impl Shell {
                     }
                     let track = Rect::new(x, y, tx - x - ui.px(2.0), tabs - ui.px(6.0));
                     ui.fill(track.intersect(&area), ui.px(8.0), HOVER);
-                    ui.fill(stretched(&spans, p.tab_pos).intersect(&area), ui.px(7.0), FROST);
+                    tab_mark(ui, stretched(&spans, p.tab_pos), area);
                     for (at, (span, &i)) in spans.into_iter().zip(&order).enumerate() {
                         let name = names[i];
                         let r = span.intersect(&area);
@@ -7266,7 +7260,7 @@ impl Shell {
                         ui.describe(format!("tab:{i}"), Role::Tab, said, hit);
                         ui.access[node].value = (i == p.tab).then(|| "selected".into());
                         let shown = if fit < 1.0 { ui.fit(name, small, Font::Text, span.w - pad * fit) } else { name.to_string() };
-                        ui.text_in(&shown, Rect { x: span.x + (pad * fit * 0.5).round(), ..r }, small, [TEXT[0], TEXT[1], TEXT[2], DIM[3] + ((TEXT[3] - DIM[3]) as f32 * near) as u8], Font::Text, Some(area));
+                        ui.text_in(&shown, Rect { x: span.x + (pad * fit * 0.5).round(), ..r }, small, blend(DIM, TEXT, near), Font::Text, Some(area));
                         if shown != name {
                             ui.hint(hit, name);
                         }
@@ -7290,7 +7284,7 @@ impl Shell {
                         let label = format!("Send {}", inspect::plural(notes.len(), "comment"));
                         let sw = ui.measure(&label, small, Font::Text) + ui.px(20.0);
                         let send = Rect::new(x + inner_w - sw, y, sw, tabs - ui.px(6.0)).intersect(&area);
-                        ui.fill(send, ui.px(7.0), FROST);
+                        ui.fill(send, ui.px(7.0), ACTION_FILL);
                         ui.text_in(&label, Rect { x: send.x + ui.px(10.0), ..send }, small, TEXT, Font::Text, Some(area));
                         ui.hint(send, "Send the comments to the agent as feedback");
                         ui.describe("send-comments", Role::Button, label.clone(), send);
@@ -7519,7 +7513,7 @@ impl Shell {
                     }
                     let w = ui.measure(label, size, Font::Text) + ui.px(20.0);
                     let r = Rect::new(right - w, y + ((ask - h) * 0.5).round(), w, h);
-                    ui.fill(r, ui.px(7.0), if ui.hovered(r) { FROST } else { super::KEY });
+                    ui.fill(r, ui.px(7.0), if ui.hovered(r) { KEY_HOVER } else { super::KEY });
                     ui.text_in(label, Rect { x: r.x + ui.px(10.0), ..r }, size, TEXT, Font::Text, Some(r));
                     ui.hint(r, tip);
                     ui.describe(key, Role::Button, label, r);
@@ -7577,7 +7571,7 @@ impl Shell {
                 let size = ui.px(12.0);
                 let cw = (ui.measure(c, size, Font::Text) + ui.px(16.0)).min(inner_w * 0.6);
                 let r = Rect { x: row.x + row.w - cw, w: cw, ..row };
-                ui.fill(r, ui.px(7.0), inspect::NOTE);
+                ui.fill(r, ui.px(7.0), super::NOTE);
                 let shown = ui.fit(c, size, Font::Text, cw - ui.px(16.0));
                 ui.text_in(&shown, Rect { x: r.x + ui.px(8.0), ..r }, size, TEXT, Font::Text, Some(r));
                 ui.describe("commenting", Role::Label, format!("{c}, Enter adds it, Esc cancels"), r);
@@ -7588,13 +7582,13 @@ impl Shell {
                 let bw = ui.measure("Cancel", size, Font::Text) + ui.px(16.0);
                 let cw = (ui.measure(label, size, Font::Text) + ui.px(12.0) + bw).min(inner_w * 0.7);
                 let r = Rect { x: row.x + row.w - cw, w: cw, ..row };
-                ui.fill(r, ui.px(7.0), inspect::NOTE);
+                ui.fill(r, ui.px(7.0), super::NOTE);
                 let shown = ui.fit(label, size, Font::Text, cw - bw - ui.px(8.0));
                 ui.text_in(&shown, Rect { x: r.x + ui.px(8.0), ..r }, size, TEXT, Font::Text, Some(r));
                 ui.describe("editing", Role::Label, format!("{label}, Enter resends it, Esc cancels"), r);
                 let cancel = Rect { x: r.x + r.w - bw, w: bw, ..r };
                 if ui.hovered(cancel) {
-                    ui.fill(cancel, ui.px(7.0), FROST);
+                    ui.fill(cancel, ui.px(7.0), KEY_HOVER);
                 }
                 ui.text_in("Cancel", Rect { x: cancel.x + ui.px(8.0), ..cancel }, size, TEXT, Font::Text, Some(r));
                 ui.describe("edit-cancel", Role::Button, "Cancel editing and bring back the draft", cancel);
@@ -7788,7 +7782,7 @@ impl Shell {
                 let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
                 if ui.hovered(r) && r.w >= ui.px(24.0) {
                     let dot = Rect::new(r.x + r.w - ui.px(20.0), r.y + ui.px(4.0), ui.px(16.0), ui.px(16.0));
-                    ui.fill(dot, ui.px(8.0), [0.0, 0.0, 0.0, 0.7]);
+                    ui.fill(dot, ui.px(8.0), veil(super::SCRIM, 0.7));
                     let w = ui.measure(CROSS, ui.px(8.0), Font::Icon);
                     ui.text_in(CROSS, Rect { x: dot.x + (dot.w - w) * 0.5, ..dot }, ui.px(8.0), TEXT, Font::Icon, None);
                 }
@@ -8257,8 +8251,11 @@ impl Shell {
             for (word, about) in buttons {
                 let b = Rect { x: bx, w: ui.measure(word, small, Font::Label) + ui.px(16.0), ..row };
                 bx += b.w + ui.px(2.0);
+                if word == "Send now" {
+                    ui.fill(b, ui.px(6.0), ACTION_FILL);
+                }
                 let hit = ui.button(b);
-                ui.text_in(word, Rect { x: b.x + ui.px(8.0), ..b }, small, super::YOU, Font::Label, None);
+                ui.text_in(word, Rect { x: b.x + ui.px(8.0), ..b }, small, TEXT, Font::Label, None);
                 ui.hint(b, about);
                 ui.describe(format!("held:{word}"), Role::Button, about, b);
                 if hit && word == "Edit" {
@@ -8291,7 +8288,7 @@ impl Shell {
                 if ui.button(r) {
                     done = Some(finish);
                 }
-                ui.text_in(word, Rect { x: r.x + ui.px(8.0), ..r }, small, super::YOU, Font::Label, None);
+                ui.text_in(word, Rect { x: r.x + ui.px(8.0), ..r }, small, TEXT, Font::Label, None);
                 ui.describe(format!("outside:{word}"), Role::Button, about, r);
             }
             if let Some(finish) = done {
@@ -8612,15 +8609,14 @@ impl Shell {
                     ui.fill(shown, ui.px(7.0), HOVER);
                 }
                 if let Some(f) = self.flash.filter(|f| f.0 == id) {
-                    let lit = super::SELECTED;
-                    ui.fill(shown, ui.px(7.0), [lit[0], lit[1], lit[2], lit[3] * f.1]);
+                    ui.fill(shown, ui.px(7.0), veil(super::MARKED, super::MARKED[3] * f.1));
                 }
                 ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                 let cap = if capturing { "Press keys" } else { chord.as_str() };
                 let cw = ui.measure(cap, small, Font::Text) + ui.px(16.0);
                 let key = Rect::new(label.x + label.w - cw, r.y + ui.px(5.0), cw, row - ui.px(10.0));
                 ui.fill(key.intersect(&view), ui.px(6.0), super::KEY);
-                ui.text_in(cap, Rect { x: key.x + ui.px(8.0), ..key }, small, if capturing { super::YOU } else { TEXT }, Font::Text, Some(view));
+                ui.text_in(cap, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
                 if !capturing {
                     ui.hint(shown, "Click, then press the new keys");
                 }
@@ -8934,7 +8930,7 @@ impl Shell {
                     } else {
                         let w = ui.text_in(&a.name, label, size, TEXT, Font::Text, Some(view));
                         if active {
-                            ui.text_in(CHECK, Rect { x: label.x + w + ui.px(8.0), ..label }, small, super::YOU, Font::Icon, Some(view));
+                            ui.text_in(CHECK, Rect { x: label.x + w + ui.px(8.0), ..label }, small, TEXT, Font::Icon, Some(view));
                         }
                         let right = label.x + label.w - if removable { ui.px(30.0) } else { 0.0 };
                         let login = active && (a.kind == "Subscription" || a.kind == crate::accounts::KINDS[0]);
@@ -10737,7 +10733,7 @@ mod tests {
         let w = Window { used: 0.349, resets_at: 1000 + 8100 };
         assert_eq!(usage_text("5h", Some(w), 1000), "5h\t35%\t\u{E72C}2h15m");
         assert_eq!(usage_text("7d", None, 0), "7d\t–");
-        assert_eq!([0.6, 0.61, 0.76, 0.91].map(usage_color), [super::super::ADDED, YELLOW, super::super::REMOVED, RED]);
+        assert_eq!([0.6, 0.61, 0.76, 0.91].map(usage_color), [DIM, super::super::CAUTION, super::super::AMBER, RED]);
         let credits = crate::agents::Credits { used: 12.4, limit: Some(50.0), usd: true };
         let u = Usage { five_hour: w, seven_day: Window { used: 0.62, resets_at: 0 }, fable: None, credits: Some(credits) };
         let lines = usage_lines(Some(u), 1000);
@@ -13585,7 +13581,7 @@ mod tests {
         let rows: Vec<Rect> = ui.access.iter().filter(|n| n.key.starts_with("stats")).map(|n| n.rect).collect();
         let inside = |row: &Rect, id: &str| pane(&shell, id).intersect(row) == *row;
         assert!(rows.len() == 2 && rows.iter().any(|r| inside(r, "a")) && rows.iter().any(|r| inside(r, "b")), "each pane holds its own stats row: {rows:?}");
-        assert!(ui.quads.iter().any(|q| q.border[..3] == FROST[..3] && q.rect[0] == pane(&shell, "b").x), "the pane in use has a frost blue outline");
+        assert!(ui.quads.iter().any(|q| q.border[..3] == super::super::IN_USE[..3] && q.rect[0] == pane(&shell, "b").x), "the pane in use has a blue outline");
         shell.notice = Some("A column holds 2 chats".into());
         run(&mut ui, &mut shell, None);
         let said = ui.access.iter().find(|n| n.key == "notice").expect("the notice").rect;

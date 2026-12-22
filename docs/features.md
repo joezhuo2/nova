@@ -39,7 +39,7 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 
 When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `TaskUpdate`), the chat shows it as a row of dots just above the stats row, in Orbit and Console alike, and it stays put while the messages scroll. A chat with no todos shows nothing.
 
-- Pending is a hollow gray dot, in progress is a frost blue dot that breathes while the chat works, done is a solid gray dot. A step that is in progress shows amber while the chat waits for a permission or an answer, and red when the turn ended in an error; Claude only reports pending, in progress and done, so these two come from the chat.
+- Pending is a hollow gray dot, in progress is a white dot that breathes while the chat works, done is a solid gray dot. A step that is in progress shows amber while the chat waits for a permission or an answer, and red when the turn ended in an error; Claude only reports pending, in progress and done, so these two come from the chat.
 - Hover a dot for the step number, its state and its full text. Click it to scroll the messages to where that step went in progress.
 - Dots slide, change colour and fade in and out as the list changes, and always share the same width. When an agent starts a fresh list after finishing one, the finished list squeezes together to leave room for the current one.
 - The small icon at the left end folds the row into itself and brings it back. Reduce motion in Settings jumps instead of animating and stops the breathing.
@@ -78,7 +78,7 @@ rows stay, and so does the thinking orb.
 - **Session list**: a card down the left edge, from the top of the window to
   the bottom; the bar sits beside it, or under it when the window is too
   narrow for both. Chats are grouped by project folder, with the folder names
-  in the same blue as tool names and the chats indented under them,
+  in semibold and the chats indented under them,
   and a click on a folder's row folds it. Drag a folder's row up or down to
   reorder the folders (the order is saved), or right-click it for **New chat
   here**, **Open the folder**, **Copy its path**, **Fold it**, **Move up** and
@@ -115,7 +115,7 @@ rows stay, and so does the thinking orb.
   into the message box, the microphone moving to its right end. More lines and
   attachments make it taller, upward. A click anywhere else, or `Esc`, closes
   it again and brings the bar back. Each pane keeps its own stats row along
-  its bottom edge. Click a pane to use it; with several open, it has a frost
+  its bottom edge. Click a pane to use it; with several open, it has a
   blue outline.
 - **New chat**: the prompt takes the whole main area, in the middle under
   "What are we building?". Open panes are hidden while it is up and come back
@@ -309,8 +309,8 @@ rows stay, and so does the thinking orb.
   running your hooks, waiting for the model, thinking (with its token count),
   writing, or running a tool. Other providers' chats and sessions Nova only
   watches say "Working".
-- A prompt you sent is dimmed until the model has it, then takes its usual
-  colour. One sent while the agent is busy stays dim until the agent picks it
+- What you sent sits on a faint grey tint. It is dimmed until the model has it,
+  then takes its usual colour. One sent while the agent is busy stays dim until the agent picks it
   up, which is after its current tool call.
 - Scroll up to read back to a chat's first message; older messages load as you
   get near them.
@@ -370,8 +370,8 @@ rows stay, and so does the thinking orb.
   the chat's folder, and no path opens a folder picker). Add a folder, or remove one, from the
   chat's ⋯ menu. A chat keeps its folders when it is resumed, forked or
   rewound, and after Nova restarts. Not for remote chats.
-- **Diff tab**: every edit as a unified or side-by-side diff with coloured
-  syntax, for the session, the working tree, a branch or a commit. A pending edit opens there with
+- **Diff tab**: every edit as a unified or side-by-side diff, added lines
+  in green and removed ones in rose, with coloured syntax, for the session, the working tree, a branch or a commit. A pending edit opens there with
   Accept and Reject on each hunk, and Allow sends only the accepted ones.
   Click a line to comment on it, then send the comments to the agent.
 - A chat's Files, Diff, changed files list and line counts include what its
@@ -493,7 +493,7 @@ rows stay, and so does the thinking orb.
   its stats.
 - Agent messages are drawn from their Markdown: headings, bold, italic, lists,
   tables and inline code. A code block gets its own card with a copy button
-  and coloured syntax. Click a link to open it in the browser. Drag across a
+  and coloured syntax. Links are underlined: click one to open it in the browser. Drag across a
   table's cells to select them, and `Ctrl+C` copies them as tab-separated
   rows.
 - Replies also show Markdown images inline (click one to enlarge it), Mermaid
@@ -936,7 +936,7 @@ rows stay, and so does the thinking orb.
 ## Usage and tray
 
 - The bottom bar shows usage as two rings, the 5-hour window inside and the
-  week outside. Each turns yellow past 60%, pale orange past 75% and red past
+  week outside. Each turns yellow past 60%, amber past 75% and red past
   90%. Rest the pointer on a provider's rings for its limits with their time to
   reset, Fable usage and credits; a click keeps that panel open, and a click on
   another provider's rings switches it to theirs.

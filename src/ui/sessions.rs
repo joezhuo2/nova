@@ -1,6 +1,6 @@
 use super::bar::{Action, CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, edge_at, model_label, shortcut};
 use super::inspect::{ago, duration, mark, plural, status_word};
-use super::{DIM, Font, HOVER, KEY, LINE, Menu, RED, Rect, SELECTED, Scroll, TEXT, Ui, YOU};
+use super::{DIM, Font, HOVER, KEY, LINE, Menu, RED, Rect, SELECTED, Scroll, TEXT, Ui};
 use crate::agents::import::{self, Old};
 use crate::agents::search::{self, Found, Hit};
 use crate::agents::{Agent, Status, Store, relay};
@@ -639,7 +639,7 @@ impl Sessions {
                 }
             }
             let w = ui.measure(icon, small, Font::Icon);
-            ui.text_in(icon, Rect { x: (at.x + (at.w - w) * 0.5).round(), ..at }, small, if on { YOU } else { DIM }, Font::Icon, Some(inner));
+            ui.text_in(icon, Rect { x: (at.x + (at.w - w) * 0.5).round(), ..at }, small, if on { TEXT } else { DIM }, Font::Icon, Some(inner));
             ui.hint(at, &tip);
             let node = ui.access.len();
             ui.describe(key, Role::Button, said, at);
@@ -879,8 +879,8 @@ impl Sessions {
                     let add = Rect { x: r.x + r.w - side, w: if adds { side } else { 0.0 }, ..r };
                     let end = if adds { add.x - ui.px(4.0) } else { line.x + line.w };
                     let title = Rect { x: line.x + ui.px(22.0), w: end - line.x - ui.px(30.0) - cw, ..line };
-                    let fitted = ui.fit(&name, small, Font::Label, title.w);
-                    ui.text_in(&fitted, title, small, YOU, Font::Label, Some(title.intersect(&view)));
+                    let fitted = ui.fit(&name, small, Font::Strong, title.w);
+                    ui.text_in(&fitted, title, small, TEXT, Font::Strong, Some(title.intersect(&view)));
                     ui.text_in(&count, Rect { x: end - cw, w: cw, ..line }, small, DIM, Font::Text, Some(view));
                     let adding = adds && ui.hovered(add.intersect(&view));
                     let node = ui.access.len();
@@ -1066,7 +1066,7 @@ impl Sessions {
             let before = |t: usize| heads.get(t).map(|h| h.0.as_path()).or_else(|| heads.last().and_then(|l| folders.iter().skip_while(|g| **g != l.0).nth(1).copied()));
             if let (Some(_), Some(t)) = (&self.group_drag, slot) {
                 let y = heads.get(t).map_or_else(|| heads.last().map_or(view.y, |l| l.1.y + l.1.h), |h| h.1.y);
-                ui.fill(Rect::new(view.x + ui.px(8.0), y - ui.px(1.0), view.w - ui.px(16.0), ui.px(2.0)), ui.px(1.0), [YOU[0] as f32 / 255.0, YOU[1] as f32 / 255.0, YOU[2] as f32 / 255.0, 0.9]);
+                ui.fill(Rect::new(view.x + ui.px(8.0), y - ui.px(1.0), view.w - ui.px(16.0), ui.px(2.0)), ui.px(1.0), super::DROP);
             }
             if !ui.input.down && !ui.input.pressed {
                 self.group_press = None;
