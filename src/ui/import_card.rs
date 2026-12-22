@@ -42,7 +42,7 @@ impl Shell {
         if let Some(l) = list.as_ref().filter(|l| !l.is_empty() && queued == 0) {
             let c = Rect::new(right - ui.px(30.0), top.y + ui.px(5.0), ui.px(30.0), row - ui.px(10.0));
             right = c.x - ui.px(8.0);
-            ui.fill(c, ui.px(6.0), if ui.hovered(c) { FROST } else { crate::ui::KEY });
+            ui.fill(c, ui.px(6.0), if ui.hovered(c) { KEY_HOVER } else { crate::ui::KEY });
             let icon = ui.px(13.0) * ui.squeeze("import-all", c);
             let iw = ui.measure(EXPORT, icon, Font::Icon);
             ui.text_in(EXPORT, Rect { x: c.x + (c.w - iw) * 0.5, ..c }, icon, TEXT, Font::Icon, Some(view));

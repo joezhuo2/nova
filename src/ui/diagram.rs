@@ -17,9 +17,9 @@ fn theme(light: bool) -> Theme {
     // Segoe UI is what the renderer's own text measuring finds on Windows, so labels fit their boxes
     t.font_family = "Segoe UI, sans-serif".into();
     let [text, fill, edge, line, faint, second, back, note, note_edge] = if light {
-        ["#2b2a27", "#ffffff", "#8f8b80", "#6b675e", "#c4bfb2", "#f0eee6", "#f5f3ec", "#fbf0d0", "#a88a3a"]
+        super::DIAGRAM_LIGHT
     } else {
-        ["#eceef4", "#1b1d23", "#5d6678", "#a3acbd", "#3d4452", "#22252c", "#16181d", "#2b2618", "#8a7440"]
+        super::DIAGRAM_DARK
     };
     for (field, value) in [
         (&mut t.background, "none"),

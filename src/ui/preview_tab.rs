@@ -8,7 +8,6 @@ use winit::keyboard::NamedKey;
 const BACK: &str = "\u{E76B}";
 const RELOAD: &str = "\u{E72C}";
 const OPEN: &str = "\u{E8A7}";
-const LINK: [u8; 4] = [170, 210, 255, 255];
 
 pub(super) fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: bool) -> bool {
     let size = ui.px(13.0);
@@ -119,7 +118,8 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
     } else if let Some(e) = &s.broken {
         ui.wrapped(e, Vec2::new(inner.x, inner.y), size, AMBER, Font::Text, inner.w, Some(inner));
         let link = Rect::new(inner.x, inner.y + line * 1.5, ui.measure("Get the WebView2 runtime", size, Font::Text), line);
-        ui.text_in("Get the WebView2 runtime", link, size, LINK, Font::Text, Some(inner));
+        ui.text_in("Get the WebView2 runtime", link, size, TEXT, Font::Text, Some(inner));
+        ui.fill(Rect::new(link.x, link.y + link.h - ui.px(1.0), link.w, ui.px(1.0)).intersect(&inner), 0.0, super::LINK_LINE);
         ui.describe("preview-runtime", Role::Link, "Get the WebView2 runtime", link);
         if ui.clicked(link) {
             crate::platform::browse(RUNTIME);

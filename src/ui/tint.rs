@@ -4,7 +4,7 @@ pub const PAPER: [f32; 3] = [0.8714, 0.8550, 0.7913];
 const PAPER_TILE: [f32; 3] = [0.9560, 0.9473, 0.9131];
 const PAPER_RAISED: [f32; 3] = [1.0, 0.9911, 0.9734];
 const SHADE: [f32; 3] = [0.8148, 0.7913, 0.7157];
-const NEUTRAL: [(f32, f32); 7] = [(0.0, 0.985), (0.3, 0.95), (0.45, 0.82), (0.6, 0.58), (0.8, 0.42), (0.95, 0.25), (1.0, 0.2)];
+const NEUTRAL: [(f32, f32); 7] = [(0.0, 0.985), (0.3, 0.95), (0.45, 0.82), (0.6, 0.58), (0.8, 0.375), (0.95, 0.25), (1.0, 0.2)];
 const VIVID: [(f32, f32); 7] = [(0.0, 0.97), (0.3, 0.88), (0.45, 0.7), (0.6, 0.56), (0.7, 0.53), (0.85, 0.52), (1.0, 0.5)];
 const WARM: [f32; 2] = [-0.0006, 0.0065];
 const BODY: f32 = 4.6;
@@ -202,7 +202,7 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ADDED, AMBER, DIM, FAINT, FOLDER, LABEL, RED, REMOVED, TEXT, YOU, syntax::Tone};
+    use super::super::{ADDED, AMBER, CAUTION, DIM, FAINT, RED, REMOVED, TEXT, syntax::Tone};
     use super::*;
 
     fn seen(c: [u8; 4], ground: [f32; 3]) -> f32 {
@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn every_text_colour_reads_on_every_light_ground() {
-        let named = [TEXT, DIM, FAINT, LABEL, FOLDER, AMBER, RED, YOU, ADDED, REMOVED, [255, 221, 112, 255], [150, 196, 255, 255]];
+        let named = [TEXT, DIM, FAINT, AMBER, CAUTION, RED, ADDED, REMOVED];
         let code = [Tone::Comment, Tone::Quoted, Tone::Number, Tone::Keyword].into_iter().filter_map(Tone::color);
         let ansi = crate::term::PALETTE.iter().map(|c| [c[0], c[1], c[2], 255]);
         let models = [0xFFD36Bu32, 0xFF8A3C, 0x9CC4FF, 0xEAF4FF, 0x8A8F98, 0x7FE3C4, 0xB69CFF, 0xFF8FC7].map(|c| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]);

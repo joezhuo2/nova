@@ -1,4 +1,4 @@
-use super::{Cached, DIM, Font, LINE, Rect, Src, TEXT, TextKey, Ui, YOU, attrs, diagram, extent, input, math, media, syntax};
+use super::{Cached, DIM, Font, LINE, Rect, Src, TEXT, TextKey, Ui, attrs, diagram, extent, input, math, media, syntax};
 use glam::Vec2;
 use glyphon::{Attrs, Buffer, Color, Metrics, Shaping, Weight};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -21,6 +21,7 @@ const PARAGRAPHS: usize = 2000;
 const SCALES: [f32; 5] = [1.0, 1.08, 1.2, 1.38, 0.45];
 const IMAGE_HEIGHT: f32 = 360.0;
 const SLOT: &str = "\u{FFFC}";
+const LINK: usize = usize::MAX;
 const ELLIPSIS: &str = "…";
 const SUPER: (&str, &str) = ("0123456789+-=()nixyabcdefghjklmoprstuvwzT", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱˣʸᵃᵇᶜᵈᵉᶠᵍʰʲᵏˡᵐᵒᵖʳˢᵗᵘᵛʷᶻᵀ");
 const SUB: (&str, &str) = ("0123456789+-=()aehijklmnoprstuvx", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ");
@@ -69,11 +70,10 @@ impl Style {
         if self.level > 0 { (size * SCALES[self.level as usize]).round() } else { size }
     }
 
-    fn attrs(self, size: f32, tinted: bool, light: bool) -> Attrs<'static> {
+    fn attrs(self, size: f32) -> Attrs<'static> {
         let mut a = attrs(if self.code { Font::Mono } else { Font::Text });
-        if tinted && self.link > 0 {
-            let c = if light { super::tint::text(YOU) } else { YOU };
-            a = a.color(Color::rgba(c[0], c[1], c[2], c[3]));
+        if self.link > 0 {
+            a = a.metadata(LINK);
         }
         if self.bold {
             a = a.weight(Weight::BOLD);
@@ -573,11 +573,8 @@ impl Ui {
 
     /// Each math run is one invisible `SLOT` as wide as its picture in `maths`, tagged with its place, and a line tall enough for it.
     fn rich(&mut self, seed: (TextKey, usize), runs: &[(String, Style)], maths: &[media::Tex], size: f32, wrap: f32) -> (TextKey, Vec2) {
-        // glyph colours do not fade with the card, so a fading card draws its links plain
-        let tinted = self.alpha >= 0.99 && runs.iter().any(|r| r.1.link > 0);
         let mut hasher = DefaultHasher::new();
-        let light = self.lit();
-        (seed, (size * 16.0) as u32, wrap as u32, tinted, light && tinted).hash(&mut hasher);
+        (seed, (size * 16.0) as u32, wrap as u32).hash(&mut hasher);
         maths.iter().for_each(|t| t.key.hash(&mut hasher));
         let key = hasher.finish();
         let slot = if maths.is_empty() { 0.0 } else { self.measure(SLOT, size, Font::Text) / size };
@@ -588,7 +585,7 @@ impl Ui {
             buffer.set_size(Some(wrap), None);
             let mut n = 0;
             let spans = runs.iter().map(|(t, s)| {
-                let a = s.attrs(size, tinted, light);
+                let a = s.attrs(size);
                 let Some(tex) = maths.get(n).filter(|_| s.math) else { return (t.as_str(), a) };
                 n += 1;
                 let (z, pad) = (s.size(size), tex.meta[1]);
@@ -638,6 +635,23 @@ impl Ui {
         let key = self.code(text, lang, size, 0.0).0;
         let color = self.faded(color);
         self.push_text(Src::Label(key), Vec2::new(row.x, row.y + (row.h - (size * LINE).round()) * 0.5), clip, color);
+    }
+
+    fn underline(&mut self, key: TextKey, pos: Vec2, clip: Rect) {
+        let (drop, thick) = (self.px(2.0), self.px(1.0).max(1.0));
+        let lines: Vec<Rect> = self.cache[&key]
+            .buffer
+            .layout_runs()
+            .flat_map(|r| r.glyphs.chunk_by(|a, b| (a.metadata == LINK) == (b.metadata == LINK)).filter(|g| g[0].metadata == LINK).map(move |g| (g, r.line_y)))
+            .map(|(g, base)| {
+                let last = &g[g.len() - 1];
+                Rect::new(pos.x + g[0].x, (pos.y + base + drop).round(), last.x + last.w - g[0].x, thick).intersect(&clip)
+            })
+            .filter(|r| r.w > 0.0 && r.h > 0.0)
+            .collect();
+        for line in lines {
+            self.fill(line, 0.0, super::LINK_LINE);
+        }
     }
 
     fn link_at(&self, key: TextKey, pos: Vec2, runs: &[(String, Style)]) -> Option<(u16, Rect)> {
@@ -756,8 +770,9 @@ impl Ui {
                                     self.link = Some(url.clone());
                                 }
                             }
+                            self.underline(key, Vec2::new(pos.x, y), clip);
                             self.select(key, extent, Vec2::new(pos.x, y), color, clip);
-                            let slots: Vec<(usize, f32, f32)> = self.cache[&key].buffer.layout_runs().flat_map(|r| r.glyphs.iter().filter(|g| g.metadata > 0).map(move |g| (g.metadata - 1, g.x, r.line_y))).collect();
+                            let slots: Vec<(usize, f32, f32)> = self.cache[&key].buffer.layout_runs().flat_map(|r| r.glyphs.iter().filter(|g| (1..LINK).contains(&g.metadata)).map(move |g| (g.metadata - 1, g.x, r.line_y))).collect();
                             for (n, x, base) in slots {
                                 let tex = maths[n];
                                 let at = Rect::new((pos.x + x - tex.meta[1]).round(), (y + base - tex.meta[0]).round(), tex.w as f32, tex.h as f32);
@@ -898,7 +913,7 @@ impl Ui {
                                 let whole = Rect::new(x, y, w, row_h).intersect(&clip);
                                 let cut = extent.x > w + 1.0;
                                 if picked.is_some_and(|(a, b)| (a..=b).contains(&(r, c))) {
-                                    self.fill(Rect::new(x - space * 0.5, y, w + space, row_h).intersect(&clip), 0.0, super::SELECTED);
+                                    self.fill(Rect::new(x - space * 0.5, y, w + space, row_h).intersect(&clip), 0.0, super::MARKED);
                                 }
                                 let shown = if cut {
                                     let room = w - self.measure(ELLIPSIS, size, font(r));
@@ -957,7 +972,7 @@ impl Ui {
                         }
                     }
                     if icon.within(&clip) {
-                        self.fill(icon, disc * 0.5, [0.0, 0.0, 0.0, if self.hovered(shown) { 0.75 } else { 0.55 }]);
+                        self.fill(icon, disc * 0.5, super::veil(super::SCRIM, if self.hovered(shown) { 0.75 } else { 0.55 }));
                         let glyph = self.measure(PLAY, self.px(18.0), Font::Icon);
                         self.text_in(PLAY, Rect { x: (icon.x + (disc - glyph) * 0.5).round(), ..icon }, self.px(18.0), [255; 4], Font::Icon, Some(clip));
                     }
@@ -1223,7 +1238,7 @@ mod tests {
         ui.sources.insert(diagram_id("mermaid", "flowchart LR\n  A[bucket] --> B").unwrap());
         ui.found.1.clear();
         assert_eq!(ui.occurrences(drawn, true), 1, "its source does");
-        let marks = |ui: &Ui| ui.quads.iter().filter(|q| q.color[..3] == [1.0, 0.72, 0.3]).map(|q| (q.rect[1], q.color[3])).collect::<Vec<_>>();
+        let marks = |ui: &Ui| ui.quads.iter().filter(|q| q.color[..3] == super::super::FOUND[..3]).map(|q| (q.rect[1], q.color[3])).collect::<Vec<_>>();
         ui.find_now = Some(2);
         ui.markdown(src, Vec2::new(20.0, 20.0), 13.0, TEXT, 400.0, Rect::new(0.0, 0.0, 800.0, 600.0));
         let all = marks(&ui);

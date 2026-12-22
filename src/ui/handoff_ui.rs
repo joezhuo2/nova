@@ -44,7 +44,7 @@ impl Shell {
             let (name, label) = (handoff::label(&key), format!("Continue on {}", handoff::label(&key)));
             let w = ui.measure(&label, size, Font::Text) + ui.px(20.0);
             let r = Rect::new(right - w, y + ((ask - h) * 0.5).round(), w, h);
-            ui.fill(r, ui.px(7.0), if ui.hovered(r) { FROST } else { super::super::KEY });
+            ui.fill(r, ui.px(7.0), if ui.hovered(r) { KEY_HOVER } else { super::super::KEY });
             ui.text_in(&label, Rect { x: r.x + ui.px(10.0), ..r }, size, TEXT, Font::Text, Some(r));
             let tip = format!("Starts a new chat on {name} in this folder with this chat's last messages");
             ui.hint(r, &tip);

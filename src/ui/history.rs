@@ -24,7 +24,6 @@ pub struct Card {
 }
 
 const TOP: usize = 5;
-const UNKNOWN: u32 = 0x6f6f6f;
 
 struct Part {
     name: String,
@@ -42,7 +41,7 @@ fn colours(by: &Models) -> Vec<(u32, f32)> {
             None => all.push((rgb, share)),
         }
     }
-    if all.is_empty() { vec![(UNKNOWN, 1.0)] } else { all }
+    if all.is_empty() { vec![(super::UNKNOWN_MODEL, 1.0)] } else { all }
 }
 
 fn blend(parts: &[(u64, &[(u32, f32)])]) -> Vec<(u32, f32)> {
@@ -216,7 +215,7 @@ impl Card {
         };
         if focused && self.row && running.is_none() {
             let w = ui.measure(&word, small, Font::Text) + ui.px(18.0);
-            ui.fill(Rect::new(view.x + view.w - w, top.y + ui.px(5.0), w, row - ui.px(10.0)), ui.px(6.0), super::bar::FROST);
+            ui.fill(Rect::new(view.x + view.w - w, top.y + ui.px(5.0), w, row - ui.px(10.0)), ui.px(6.0), super::KEY_HOVER);
         }
         let c = super::bar::word_chip(ui, &word, view.x + view.w, top, top);
         if running.is_some() {
@@ -290,7 +289,7 @@ impl Card {
         let gap = if n > 40.0 { ui.px(1.0) } else { ui.px(2.0) };
         let grown = (1.0 - (self.switches as f64 - ui.count("usage:grow", self.switches as f64))).clamp(0.0, 1.0) as f32;
         let bw = ((chart.w - gap * (n - 1.0)) / n).max(1.0);
-        ui.fill(Rect::new(chart.x, chart.y + chart.h - ui.px(1.0), chart.w, ui.px(1.0)).intersect(&view), 0.0, [1.0, 1.0, 1.0, 0.08]);
+        ui.fill(Rect::new(chart.x, chart.y + chart.h - ui.px(1.0), chart.w, ui.px(1.0)).intersect(&view), 0.0, super::HAIR);
         for (i, b) in s.buckets.iter().enumerate() {
             let col = Rect::new(chart.x + i as f32 * (bw + gap), chart.y, bw, chart.h);
             let shown = col.intersect(&view);
@@ -298,7 +297,7 @@ impl Card {
                 continue;
             }
             if ui.hovered(shown) {
-                ui.fill(shown, ui.px(3.0), [1.0, 1.0, 1.0, 0.05]);
+                ui.fill(shown, ui.px(3.0), super::TRACK);
             }
             let rise = ((grown - 0.3 * i as f32 / n) / 0.7).clamp(0.0, 1.0);
             let mut base = chart.y + chart.h;
@@ -447,7 +446,7 @@ impl Card {
                 if pbar_r > pbar_x {
                     let track = Rect::new(pbar_x, r.y + ((prow - ui.px(6.0)) * 0.5).round(), pbar_r - pbar_x, ui.px(6.0));
                     if track.within(&view) {
-                        ui.fill(track, ui.px(3.0), [1.0, 1.0, 1.0, 0.06]);
+                        ui.fill(track, ui.px(3.0), super::TRACK);
                         share_bar(ui, Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, &p.by);
                     }
                 }
@@ -519,7 +518,7 @@ impl Card {
                 if bar_r > bar_x {
                     let track = Rect::new(bar_x, r.y + ((prow - ui.px(6.0)) * 0.5).round(), bar_r - bar_x, ui.px(6.0));
                     if track.within(&view) {
-                        ui.fill(track, ui.px(3.0), [1.0, 1.0, 1.0, 0.06]);
+                        ui.fill(track, ui.px(3.0), super::TRACK);
                         share_bar(ui, Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, &p.by);
                     }
                 }

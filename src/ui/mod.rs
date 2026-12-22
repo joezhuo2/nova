@@ -18,7 +18,10 @@ pub mod syntax;
 pub mod history;
 mod draft;
 mod timeline;
+mod theme;
 pub mod tint;
+
+pub use theme::*;
 
 use glam::Vec2;
 use glyphon::cosmic_text::{Feature, FeatureTag, FontFeatures, Motion};
@@ -28,41 +31,10 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use winit::keyboard::{ModifiersState, NamedKey};
 
-pub const TEXT: [u8; 4] = [236, 238, 244, 255];
-pub const DIM: [u8; 4] = [236, 238, 244, 160];
-const FAINT: [u8; 4] = [236, 238, 244, 110];
-pub const AMBER: [u8; 4] = [255, 184, 77, 255];
-pub const RED: [u8; 4] = [255, 110, 98, 255];
-const LABEL: [u8; 4] = [236, 238, 244, 200];
-const YOU: [u8; 4] = [170, 210, 255, 255];
-const ADDED: [u8; 4] = [170, 210, 255, 255];
-const REMOVED: [u8; 4] = [255, 200, 160, 255];
-const GLOW: [u8; 3] = [170, 210, 255];
-const KEY: [f32; 4] = [1.0, 1.0, 1.0, 0.03];
-const HAIRLINE: [f32; 4] = [0.32, 0.32, 0.32, 0.0];
-const BEAM_TAIL: [f32; 4] = [0.35, 0.55, 1.0, 0.0];
 const BEAM_SECONDS: f32 = 3.0;
-const ULTRA_GLOW: [u8; 3] = [214, 170, 255];
-const ULTRA_TAIL: [f32; 4] = [0.62, 0.35, 1.0, 0.0];
-const BUBBLE: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
-const CLOSE_HOVER: [f32; 4] = [0.77, 0.17, 0.12, 0.9];
-const CARET: [f32; 4] = [1.0, 0.62, 0.28, 1.0];
-const FOLDER: [u8; 4] = [236, 238, 244, 130];
-const GLASS: [f32; 4] = [0.004, 0.004, 0.005, 0.62];
-pub const GROUND: [f32; 3] = [0.0137, 0.0130, 0.0123];
-pub const RAISED: [f32; 3] = [0.0296, 0.0296, 0.0273];
-pub const TILE: [f32; 3] = [0.0194, 0.0194, 0.0176];
-const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
-const POPUP: [f32; 4] = [0.004, 0.004, 0.005, 0.92];
-const POPUP_EDGE: [f32; 4] = [1.0, 1.0, 1.0, 0.03];
 const MENU_ROUND: f32 = 14.0;
 const RAW: f32 = 1.0;
 const CARD_GLASS: f32 = 4.0;
-const SELECTED: [f32; 4] = [0.35, 0.55, 1.0, 0.2];
-const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.016];
-const RING: [f32; 4] = [1.0, 0.72, 0.45, 0.85];
-const FOCUS: [f32; 4] = [0.67, 0.82, 1.0, 0.7];
-const DROP: [f32; 4] = [0.67, 0.82, 1.0, 0.8];
 const HINT_DELAY: f32 = 0.45;
 /// How long after a tooltip hides the next one shows at once, without its delay and fade.
 const HINT_WARM: f32 = 0.5;
@@ -85,6 +57,7 @@ const FONTS: [&[u8]; 4] = [
 pub enum Font {
     Text,
     Label,
+    Strong,
     Tag,
     Title,
     Icon,
@@ -93,13 +66,14 @@ pub enum Font {
 
 pub fn attrs(font: Font) -> Attrs<'static> {
     let a = Attrs::new().family(Family::Name(match font {
-        Font::Text | Font::Label | Font::Tag => "Inter",
+        Font::Text | Font::Label | Font::Strong | Font::Tag => "Inter",
         Font::Title => "Literata",
         Font::Icon => ICON_FONT.get().copied().unwrap_or(ICON_FONTS[0]),
         Font::Mono => MONO_FONT.get().copied().unwrap_or(MONO_FONTS[0]),
     }));
     match font {
         Font::Label => a.weight(Weight::MEDIUM),
+        Font::Strong => a.weight(Weight::SEMIBOLD),
         Font::Tag => a.weight(Weight::MEDIUM).letter_spacing(0.08),
         _ => a,
     }
@@ -110,7 +84,7 @@ fn runs(text: &str, font: Font) -> Vec<(&str, Attrs<'static>)> {
     if font == Font::Icon && text == FEATHER {
         return vec![(text, plain.family(Family::Name(ICON_FONTS[2])))];
     }
-    if !matches!(font, Font::Text | Font::Label) {
+    if !matches!(font, Font::Text | Font::Label | Font::Strong) {
         return vec![(text, plain)];
     }
     let tabular = plain.clone().font_features(FontFeatures { features: vec![Feature { tag: FeatureTag::new(b"tnum"), value: 1 }] });
@@ -772,7 +746,7 @@ impl Ui {
         self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [0.0; 4], border: RING, params: [radius, self.px(1.5), 0.0, self.alpha], extra: [0.0; 4] });
     }
 
-    /// The keyboard focus mark: a thin frost ring just outside `rect`, its corners following the control's own.
+    /// The keyboard focus mark: a thin orange ring just outside `rect`, its corners following the control's own.
     pub fn focus(&mut self, rect: Rect, radius: f32) {
         let (gap, color) = (self.px(2.0), if self.contrast { [1.0; 4] } else { FOCUS });
         let r = Rect::new(rect.x - gap, rect.y - gap, rect.w + gap * 2.0, rect.h + gap * 2.0);
@@ -790,15 +764,15 @@ impl Ui {
 
     /// The handle on a `spectrum`: white inside a dark edge, so it shows on any colour.
     pub fn knob(&mut self, centre: Vec2) {
-        for (r, width, border) in [(self.px(7.0), self.px(3.0), [0.0, 0.0, 0.0, 0.5]), (self.px(6.0), self.px(1.5), [1.0; 4])] {
+        for (r, width, border) in [(self.px(7.0), self.px(3.0), KNOB_EDGE), (self.px(6.0), self.px(1.5), KNOB)] {
             self.quads.push(Quad { rect: [centre.x - r, centre.y - r, r * 2.0, r * 2.0], color: [0.0; 4], border, params: [r, width, 0.0, self.alpha], extra: [0.0; 4] });
         }
     }
 
     /// A light running round the border of `rect`, the mark of an open chat whose agent is working.
-    pub fn beam(&mut self, rect: Rect, radius: f32, strength: f32, ultra: bool) {
-        let (glow, tail, lights) = if ultra { (ULTRA_GLOW, ULTRA_TAIL, 2) } else { (GLOW, BEAM_TAIL, 1) };
-        let head = [glow[0] as f32 / 255.0, glow[1] as f32 / 255.0, glow[2] as f32 / 255.0, strength];
+    pub fn beam(&mut self, rect: Rect, radius: f32, strength: f32, model: [f32; 4], ultra: bool) {
+        let (glow, tail, lights) = if ultra { (ULTRA_GLOW, ULTRA_TAIL, 2) } else { (model.map(|c| c + (1.0 - c) * 0.35), veil(model, 0.0), 1) };
+        let head = veil(glow, strength);
         for k in 0..lights {
             let phase = if self.reduced { -1.0 } else { (self.time / BEAM_SECONDS + k as f32 / lights as f32).fract() };
             self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: tail, border: head, params: [radius, self.px(1.5), 0.0, 1.0], extra: [1.0, phase, 0.0, 0.0] });
@@ -823,6 +797,7 @@ impl Ui {
 
     fn faded(&self, c: [u8; 4]) -> [u8; 4] {
         let a = if self.contrast { 255.0 } else { c[3] as f32 };
+        let c = if self.contrast && [DIM, FAINT].iter().any(|t| t[..3] == c[..3]) { TEXT } else { c };
         [c[0], c[1], c[2], (a * self.alpha) as u8]
     }
 
@@ -838,7 +813,7 @@ impl Ui {
     }
 
     fn solid(&self, c: [f32; 4]) -> [f32; 4] {
-        if self.contrast { [0.0, 0.0, 0.0, 1.0] } else { c }
+        if self.contrast { SCRIM } else { c }
     }
 
     pub fn px(&self, logical: f32) -> f32 {
@@ -969,7 +944,7 @@ impl Ui {
                 for (s, e) in find_spans(line.text(), &self.find) {
                     let now = self.find_now == Some(self.find_seen);
                     self.find_seen += 1;
-                    let tone = [1.0, 0.72, 0.3, if now { 0.45 } else { 0.08 }];
+                    let tone = if now { FOUND_NOW } else { FOUND };
                     for run in runs.iter().filter(|r| r.line_i == i) {
                         for (x, w) in run.highlight(Cursor::new(i, s), Cursor::new(i, e)) {
                             let full = Rect::new(pos.x + x, pos.y + run.line_top, w, run.line_height);
@@ -1016,7 +991,7 @@ impl Ui {
                 for (x, w) in run.highlight(a, b) {
                     let r = Rect::new(pos.x + x, pos.y + run.line_top, w, run.line_height).intersect(&clip);
                     if r.w > 0.0 && r.h > 0.0 && run.line_i >= a.line && run.line_i <= b.line {
-                        self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], color: SELECTED, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0], extra: [0.0; 4] });
+                        self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], color: MARKED, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0], extra: [0.0; 4] });
                     }
                 }
             }
@@ -1159,7 +1134,7 @@ impl Ui {
     pub fn dashed(&mut self, rect: Rect) {
         let dashes = ((rect.w + rect.h) * 2.0 / self.px(12.0)).round().max(4.0);
         let params = [self.px(8.0), self.px(1.5).max(1.0), 0.0, self.alpha];
-        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: [DROP[0], DROP[1], DROP[2], 0.07], border: DROP, params, extra: [5.0, dashes, 0.0, 0.0] });
+        self.quads.push(Quad { rect: [rect.x, rect.y, rect.w, rect.h], color: veil(DROP, 0.07), border: DROP, params, extra: [5.0, dashes, 0.0, 0.0] });
     }
 
     /// Top of a list of `content` height inside `view`: wheel input eased, newest rows kept at the bottom.
@@ -1190,7 +1165,7 @@ impl Ui {
         }
         let h = (view.h * view.h / content).max(self.px(24.0)).min(view.h);
         let y = view.y + (view.h - h) * (pos / over).clamp(0.0, 1.0);
-        self.fill(Rect::new(view.x + view.w + self.px(2.0), y, self.px(3.0), h), self.px(1.5), [1.0, 1.0, 1.0, 0.1]);
+        self.fill(Rect::new(view.x + view.w + self.px(2.0), y, self.px(3.0), h), self.px(1.5), SCROLL_CUE);
     }
 
     pub fn fit(&mut self, text: &str, size: f32, font: Font, room: f32) -> String {
@@ -1269,7 +1244,7 @@ impl Ui {
             let pressed = hovered && self.input.down;
             let inset = if pressed { self.px(1.0) } else { 0.0 };
             let r = Rect::new(rect.x + inset, rect.y + inset, rect.w - inset * 2.0, rect.h - inset * 2.0);
-            self.fill(r, radius - inset, [HOVER[0], HOVER[1], HOVER[2], HOVER[3] * t * if pressed { 2.0 } else { 1.0 }]);
+            self.fill(r, radius - inset, veil(HOVER, HOVER[3] * t * if pressed { 2.0 } else { 1.0 }));
         }
         self.clicked(rect)
     }
@@ -1295,8 +1270,8 @@ impl Ui {
         let (count, small, high) = (if n > 9 { "9+".to_string() } else { n.to_string() }, self.px(9.5), self.px(13.0));
         let digits = self.measure(&count, small, Font::Label);
         let badge = Rect::new(at.x, at.y, self.count_badge_width(n), high);
-        self.fill(badge, high * 0.5, [0.8, 0.8, 0.8, 1.0]);
-        self.text_in(&count, Rect { x: (badge.x + (badge.w - digits) * 0.5).round(), ..badge }, small, [13, 11, 12, 255], Font::Label, None);
+        self.fill(badge, high * 0.5, BADGE);
+        self.text_in(&count, Rect { x: (badge.x + (badge.w - digits) * 0.5).round(), ..badge }, small, BADGE_TEXT, Font::Label, None);
     }
 
     pub fn menu(&mut self, m: &mut Menu, anchor: Rect, above: bool, width: f32, items: &[String]) -> Option<usize> {
@@ -1394,7 +1369,7 @@ impl Ui {
             if *item == RULE {
                 let line = Rect::new(r.x + self.px(10.0), (r.y + r.h * 0.5).round(), r.w - self.px(20.0), self.px(1.0).max(1.0));
                 if line.intersect(&list).h > 0.0 {
-                    self.fill(line, 0.0, [1.0, 1.0, 1.0, 0.1 * m.t.min(1.0)]);
+                    self.fill(line, 0.0, veil(HAIR, HAIR[3] * m.t.min(1.0)));
                 }
                 continue;
             }

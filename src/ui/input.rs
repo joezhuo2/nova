@@ -9,7 +9,6 @@ const BLINK_SECONDS: f32 = 0.53;
 const SHAPE_BUDGET: usize = 300;
 const UNDO_STEPS: usize = 200;
 const COUNT_MAX: usize = 9999;
-const CHIP: [f32; 4] = [1.0, 1.0, 1.0, 0.09];
 
 pub struct TextInput {
     editor: Editor<'static>,
@@ -684,12 +683,12 @@ impl Ui {
         };
         if let Some((start, end)) = inp.editor.selection_bounds() {
             for run in inp.buffer().layout_runs().filter(|r| (start.line..=end.line).contains(&r.line_i)) {
-                self.quads.extend(run.highlight(start, end).filter_map(|(x, w)| quad(x, run.line_top, w, super::SELECTED)));
+                self.quads.extend(run.highlight(start, end).filter_map(|(x, w)| quad(x, run.line_top, w, super::MARKED)));
             }
         }
         for run in inp.buffer().layout_runs() {
             for (s, e) in super::draft::tokens(run.text) {
-                self.quads.extend(run.highlight(Cursor::new(run.line_i, s), Cursor::new(run.line_i, e)).filter_map(|(x, w)| quad(x, run.line_top, w, CHIP)));
+                self.quads.extend(run.highlight(Cursor::new(run.line_i, s), Cursor::new(run.line_i, e)).filter_map(|(x, w)| quad(x, run.line_top, w, super::TOKEN)));
             }
         }
         if let Some((from, to)) = inp.marked {
@@ -702,7 +701,7 @@ impl Ui {
         let block = inp.vim && inp.normal;
         if let Some((x, y)) = inp.editor.cursor_position().filter(|_| caret) {
             self.caret = Some(Rect::new(rect.x + x as f32, rect.y + y as f32 - scroll, 1.0, line));
-            let (w, color) = if block { ((size * 0.55).round(), [super::CARET[0], super::CARET[1], super::CARET[2], 0.45]) } else { (self.caret_w(), super::CARET) };
+            let (w, color) = if block { ((size * 0.55).round(), super::veil(super::CARET, 0.45)) } else { (self.caret_w(), super::CARET) };
             if block || self.caret_lit() {
                 self.quads.extend(quad(x as f32, y as f32, w, color));
             }
@@ -929,7 +928,7 @@ mod tests {
         ui.input.keys = vec![Key::Named(NamedKey::Backspace)];
         ui.input_field(input, Rect::new(0.0, 0.0, 300.0, 80.0), 14.0);
         assert_eq!(ui.inputs[input].text(), "fix ");
-        assert!(ui.quads.iter().all(|q| q.color != CHIP), "no chip is left to shade");
+        assert!(ui.quads.iter().all(|q| q.color != crate::ui::TOKEN), "no chip is left to shade");
     }
 
     #[test]
@@ -951,7 +950,7 @@ mod tests {
         assert_eq!(press(&mut ui, NamedKey::ArrowUp), (0, 0), "Up on the first line goes to its start");
         ui.input.mods = winit::keyboard::ModifiersState::SHIFT;
         press(&mut ui, NamedKey::ArrowRight);
-        let shaded = ui.quads.iter().filter(|q| q.color == crate::ui::SELECTED).count();
+        let shaded = ui.quads.iter().filter(|q| q.color == crate::ui::MARKED).count();
         assert_eq!(shaded, 1, "one selected character shades one line, not the lines after it");
     }
 }

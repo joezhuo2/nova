@@ -280,7 +280,7 @@ impl Shell {
                     Line::File(g, f) => {
                         let e = &gs[g].files[f];
                         if p.file.as_ref().is_some_and(|v| v.path == e.path) {
-                            ui.fill(shown, ui.px(7.0), FROST);
+                            ui.fill(shown, ui.px(7.0), SELECTED);
                         } else if ui.hovered(shown) || lit {
                             ui.fill(shown, ui.px(7.0), HOVER);
                         }

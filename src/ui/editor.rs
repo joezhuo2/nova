@@ -1,5 +1,5 @@
-use super::bar::{shortcut, word_chip, FROST};
-use super::{Font, Key, Rect, Ui, AMBER, BUBBLE, DIM, FAINT, RED, TEXT};
+use super::bar::{shortcut, tab_mark, word_chip};
+use super::{ACTION_FILL, Font, Key, Rect, Ui, AMBER, BUBBLE, DIM, FAINT, RED, TEXT};
 use accesskit::Role;
 use glam::Vec2;
 use crate::remote::Meta;
@@ -229,7 +229,7 @@ impl FileView {
             let r = Rect::new(right - row, head.y, row, row);
             right -= row + ui.px(2.0);
             if lit == Some(true) {
-                ui.fill(r, ui.px(7.0), FROST);
+                ui.fill(r, ui.px(7.0), ACTION_FILL);
             }
             let clicked = ui.button(r) && lit != Some(false);
             let w = ui.measure(icon, size, Font::Icon);
@@ -255,7 +255,7 @@ impl FileView {
             right = track.x - ui.px(2.0);
             ui.fill(track, ui.px(7.0), super::HOVER);
             let pos = self.pill.toward(self.source as u8 as f32, ui.motion_dt());
-            ui.fill(Rect { x: track.x + w * pos[0], w: w * (1.0 + pos[1] - pos[0]), ..track }, ui.px(6.0), FROST);
+            tab_mark(ui, Rect { x: track.x + w * pos[0], w: w * (1.0 + pos[1] - pos[0]), ..track }, track);
             for (i, (icon, key, tip)) in [(VIEW, "file-view:preview", "Preview"), (CODE, "file-view:source", "Source: the Markdown text, to edit it")].into_iter().enumerate() {
                 let r = Rect { x: track.x + w * i as f32, w, ..track };
                 let on = self.source == (i == 1);

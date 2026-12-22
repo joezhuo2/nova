@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::{BUBBLE, KEY};
+use crate::ui::{ACTION_FILL, BUBBLE, KEY};
 
 const LINES: usize = 8;
 
@@ -33,6 +33,7 @@ impl Shell {
         ui.access[node].value = Some(typed.clone());
         let row = Rect::new(view.x, field.y + field.h + pad, view.w, ui.px(32.0));
         let chip = word_chip(ui, "Send", row.x + row.w, row, view);
+        ui.fill(chip, ui.px(6.0), ACTION_FILL);
         ui.hint(chip, "Starts the cloud session (Enter)");
         ui.describe("cloud-send", Role::Button, "Send", chip);
         let place = self.config.folder.as_deref().and_then(crate::config::folder_name).map_or("Starts in a scratch folder: pick a folder on the bar to change it".to_string(), |n| format!("Starts from {n}, the bar's folder"));
