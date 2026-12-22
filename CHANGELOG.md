@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.2] - 2026-12-21
+
+- Fixed: in a chat that is not running, the mode icon on the bottom bar had the colour of the model for new agents. It has the colour of the open chat's own model.
+
 ## [0.6.1] - 2026-12-21
 
 - **Local models.** Chat with a model on your own computer through Claude Code. Ollama works with no setup; add LM Studio, llama.cpp, vLLM or LiteLLM in Settings > Providers > **Local models** (#304).
