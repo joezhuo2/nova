@@ -1299,7 +1299,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let (body, card) = (card, ui.well(card));
     let view = Rect { x: body.x, w: body.w, ..card };
     let narrow = if tab == 0 { ((view.w - ui.px(READING)).max(0.0) * ui.flat).round() } else { 0.0 };
-    let view = Rect { x: view.x + (narrow * 0.5).round(), w: view.w - narrow, ..view };
+    let view = Rect { x: view.x + (narrow * 0.5).round(), w: (view.w - narrow).min(ui.text_room), ..view };
     let (gap, turn) = (ui.px(S8), ui.px(S24 + S4 - S8));
     let ui_pad = ui.px(S32);
     let shown = |path: &str| Path::new(path).strip_prefix(&a.folder).map_or(path.to_string(), |p| p.display().to_string());

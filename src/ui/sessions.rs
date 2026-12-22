@@ -483,13 +483,15 @@ impl Sessions {
         }
         if let Some(scan) = self.scan.clone() {
             let mut got = scan.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(all) = got.0.take() {
-                self.olds = Arc::new(by_folder(all));
+            let ready = got.1 || !self.loaded;
+            if let Some(all) = got.0.take_if(|_| ready).map(by_folder).filter(|all| *all != *self.olds) {
+                self.olds = Arc::new(all);
             }
             if got.1 {
                 (self.scan, self.loaded) = (None, true);
             }
         }
+        self.shown = e;
         if e <= 0.0 {
             self.searching = false;
             return None;
@@ -587,7 +589,7 @@ impl Sessions {
         self.offset = at - home;
         let rect = Rect::new(at.x - (1.0 - e) * ui.px(24.0), at.y, w, h);
         let rect = self.dock.map_or(rect, |d| rect.toward(&Rect { x: d.x - (1.0 - e) * (d.w + d.x), ..d }, ui.flat));
-        (self.rect, self.shown) = (Some(rect), e);
+        self.rect = Some(rect);
         let (alpha, first) = (ui.alpha, ui.access.len());
         ui.alpha *= e;
         ui.panel(rect, ui.px(ROUND_CARD), e);
@@ -1365,6 +1367,25 @@ mod tests {
         let rest: Vec<(&Path, Vec<&Old>)> = all.iter().map(|g| (g.0.as_path(), g.1.iter().collect())).collect();
         let want = [format!("[{nova}] 3"), "a".into(), "old:x".into(), format!("  {nova}+1"), format!("[{halo}] 1"), "old:y".into(), format!("[{TEMP}] 2"), "old:t".into(), "old:u".into()];
         assert_eq!(shape(&grouped(&store, &list, &rest, "", &[], &[], Some(2), &[])), want);
+    }
+
+    #[test]
+    fn a_later_scan_leaves_the_list_alone_until_it_ends_with_something_new() {
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        let mut scan = |s: &mut Sessions, all: Vec<Old>, done: bool| {
+            s.scan = Some(Arc::new(std::sync::Mutex::new((Some(all), done))));
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+            s.build(&mut ui, &Store::default(), &[], &mut Config::default(), &[]);
+            s.olds.clone()
+        };
+        assert_eq!(scan(&mut s, vec![old("x", "/work/api")], false).len(), 1, "the first scan shows what it has so far");
+        let full = vec![old("x", "/work/api"), old("y", "/work/web")];
+        let first = scan(&mut s, full.clone(), true);
+        assert!(s.loaded && first.len() == 2);
+        assert!(Arc::ptr_eq(&scan(&mut s, vec![old("x", "/work/api")], false), &first), "a later scan that is still reading changes nothing");
+        assert!(Arc::ptr_eq(&scan(&mut s, full, true), &first), "nor does one that found the same sessions");
+        assert_eq!(scan(&mut s, vec![old("x", "/work/api")], true).len(), 1);
     }
 
     #[test]
