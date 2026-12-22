@@ -451,6 +451,9 @@ impl Agent {
     }
 
     pub fn window(&self) -> u64 {
+        if crate::local::is(&self.model) {
+            return if self.context_window > 0 { self.context_window } else { crate::local::window(&self.model) };
+        }
         let wide = self.context_tokens > 200_000 || ["fable", "mythos", "opus", "sonnet-5", "haiku-5", "[1m]"].iter().any(|m| self.model.contains(m));
         let window = self.context_window.max(if wide { 1_000_000 } else { 200_000 });
         if self.context_cap > 0 { window.min(self.context_cap) } else { window }
@@ -648,7 +651,7 @@ impl Agent {
                 self.messages.iter_mut().for_each(|m| m.live = false);
                 self.retry = None;
                 self.duration_ms += duration_ms;
-                if let Some((_, w)) = windows.iter().find(|(m, _)| *m == self.model) {
+                if let Some((_, w)) = windows.iter().find(|(m, _)| *m == self.model || crate::local::split(&self.model).is_some_and(|l| l.1 == m)) {
                     self.context_window = *w;
                 }
                 self.pending_permission = None;
@@ -886,8 +889,27 @@ impl Store {
         }
     }
 
-    pub fn apply(&mut self, id: &str, event: AgentEvent) {
+    fn local(&self, id: &str) -> Option<String> {
+        crate::local::chat(id).or_else(|| crate::local::chat(self.get(id)?.parent.as_deref()?))
+    }
+
+    fn at_home(&self, id: &str, event: AgentEvent) -> AgentEvent {
+        let named = matches!(&event, AgentEvent::Model(m) | AgentEvent::Init { model: m, .. } if !m.is_empty() && !crate::local::is(m));
+        if !named && !matches!(event, AgentEvent::Subagent { model: Some(_), .. } | AgentEvent::Limited(Some(_))) {
+            return event;
+        }
+        let Some(own) = self.local(id) else { return event };
         match event {
+            AgentEvent::Model(_) => AgentEvent::Model(own),
+            AgentEvent::Init { source, folder, mode, .. } => AgentEvent::Init { source, folder, model: own, mode },
+            AgentEvent::Subagent { id, title, .. } => AgentEvent::Subagent { id, title, model: None },
+            AgentEvent::Limited(_) => AgentEvent::Limited(None),
+            other => other,
+        }
+    }
+
+    pub fn apply(&mut self, id: &str, event: AgentEvent) {
+        match self.at_home(id, event) {
             AgentEvent::Usage(u) => self.usage = Some(u),
             AgentEvent::Windows(five_hour, seven_day) => {
                 let old = self.usage;
@@ -956,9 +978,10 @@ impl Store {
 
     /// A line from a running agent; only these say whether Claude is signed in now, an old transcript's error does not.
     pub fn apply_live(&mut self, id: &str, line: &Value) {
-        if line["type"] == "assistant" && ["authentication_failed", "oauth_org_not_allowed"].iter().any(|e| line["error"] == *e) {
+        let claude = self.local(id).is_none();
+        if claude && line["type"] == "assistant" && ["authentication_failed", "oauth_org_not_allowed"].iter().any(|e| line["error"] == *e) {
             self.signed_out = true;
-        } else if line["type"] == "result" && line["is_error"] != true {
+        } else if claude && line["type"] == "result" && line["is_error"] != true {
             self.signed_out = false;
         }
         self.apply_line(id, line);
@@ -977,7 +1000,11 @@ impl Store {
     }
 
     pub fn apply_line(&mut self, id: &str, line: &Value) {
-        for (to, event) in parse::parse(line, id) {
+        let mut own = None;
+        if line["type"] == "assistant" && line["error"].is_string() && self.local(id).is_some() {
+            own.insert(line.clone())["error"] = "local_server".into();
+        }
+        for (to, event) in parse::parse(own.as_ref().unwrap_or(line), id) {
             self.apply(&to, event);
         }
     }
@@ -989,6 +1016,23 @@ mod tests {
 
     pub const SESSION: &str = "11111111-1111-4111-8111-111111111111";
     pub const CHILD: &str = "toolu_01CGkCSyV9ofxZnU4CGXKa91";
+
+    #[test]
+    fn a_chat_on_a_local_model_keeps_its_name_and_has_no_account_limits() {
+        let mut store = Store::default();
+        crate::local::chose("local-1", "local:Box/opus-mini");
+        store.apply("local-1", AgentEvent::Init { source: Source::Spawned, folder: "w".into(), model: "opus-mini".into(), mode: "manual".into() });
+        store.apply("local-1", AgentEvent::Subagent { id: "local-kid".into(), title: "t".into(), model: Some("haiku".into()) });
+        store.apply("local-kid", AgentEvent::Model("opus-mini".into()));
+        assert_eq!(store.agents.iter().map(|a| a.model.as_str()).collect::<Vec<_>>(), ["local:Box/opus-mini"; 2], "whatever the CLI calls it");
+        assert_eq!(store.get("local-1").unwrap().window(), 64_000, "until the server tells, never a Claude window");
+        store.apply("local-1", AgentEvent::TurnEnd { duration_ms: 1, windows: vec![("opus-mini".into(), 32_768)], error: false });
+        store.apply("local-1", AgentEvent::Limited(Some(u64::MAX)));
+        assert_eq!((store.get("local-1").unwrap().window(), store.get("local-1").unwrap().limited_until), (32_768, None));
+        store.apply_live("local-1", &serde_json::json!({"type": "assistant", "error": "authentication_failed", "message": {"content": []}}));
+        let said = store.get("local-1").unwrap().messages.back().unwrap().text.clone();
+        assert!(!store.signed_out && said.contains("local model server"), "a key the server refuses is not a Claude sign-in: {said}");
+    }
 
     #[test]
     fn an_ultracode_chat_shows_its_workers_in_four_phases() {

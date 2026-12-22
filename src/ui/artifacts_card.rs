@@ -37,6 +37,7 @@ impl Shell {
             all.sort_by_key(|m| std::cmp::Reverse(m.cards[0].at));
             self.made = (ui.time, all);
         }
+        self.made.1.retain(|m| store.get(&m.id).is_some());
         if self.made.1.is_empty() {
             let inset = ui.px(8.0);
             let h = ui.wrapped_height(NONE, size, view.w - inset * 2.0) + inset * 2.0;

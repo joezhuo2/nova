@@ -58,7 +58,7 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
     }
     let page = previews.page(&a.id);
     let edits = page.file.clone().filter(|f| !crate::artifacts::native(f) && !crate::artifacts::office(f)).map(|f| (f, page.line));
-    let tip = edits.as_ref().map_or("Open in browser".into(), |(f, line)| super::editor::open_hint(&f.file_name().unwrap_or_default().to_string_lossy(), *line));
+    let tip = edits.as_ref().map_or(if url.starts_with("file:") { "Open in its own app" } else { "Open in browser" }.into(), |(f, line)| super::editor::open_hint(&f.file_name().unwrap_or_default().to_string_lossy(), *line));
     if icon(ui, open, OPEN, &tip, "preview-open", !url.is_empty()) {
         if let Some((f, line)) = edits {
             let super::editor::Event::Notice(ok, said) = super::editor::open_at(&format!("{}:{line}:0", f.display())) else { return back_to };

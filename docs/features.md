@@ -229,6 +229,36 @@ rows stay, and so does the thinking orb.
   listing leaves the list. Hold `Shift` on a move button to send a model to the top or the bottom.
   A provider whose CLI is missing has a Download button, and Settings >
   Accounts has a sign-in row for each provider CLI that is installed.
+- **Local models** run on your own computer through Claude Code, with no Claude
+  account and no cost. With Ollama running at its usual address, each model
+  it has is in the model list as `name (Ollama)`; there is nothing to set up.
+  Settings > Providers > **Local models** shows whether each server runs and
+  how many models it has, and takes others: click **Add a server by its
+  address…** and type an http or https address, with a name before it if you
+  like. The server must speak the Anthropic Messages API. The ports most use:
+
+  | Server | Address | Note |
+  |---|---|---|
+  | Ollama | `http://localhost:11434` | Built in |
+  | LM Studio | `http://localhost:1234` | 0.4.1 or newer |
+  | llama.cpp server | `http://localhost:9931` | Or the port you started it on |
+  | vLLM | `http://localhost:8000` | Start it with `--enable-auto-tool-choice`, `--tool-call-parser` and a `--served-model-name` without a slash |
+  | LiteLLM proxy | `http://localhost:4000` | |
+
+  Click an added server to set the key it asks for (kept in Windows Credential
+  Manager, the macOS Keychain or the Linux keyring) and × to remove it with
+  its models and key. The list is read again when you open Settings or the
+  model picker; a server that is off leaves the picker until it runs.
+  - Claude Code needs a large context: give the model 64K tokens or more. In
+    Ollama that is the context length in its settings, or
+    `OLLAMA_CONTEXT_LENGTH=64000`. Nova uses the size the server reports, else
+    64K, and refuses a model that reports less than 16K.
+  - The whole chat uses the picked model, subagents included. Changing the
+    model restarts the chat's session once it is idle, and a chat stays on its server.
+  - A chat that would start in Auto starts in Manual, because Auto would make
+    the local model judge its own actions. You can still switch in the chat.
+  - Remote control and usage limits do not apply, and Usage history counts
+    these chats under Local models. Chats in SSH and WSL folders cannot use them.
 - Settings > New agents > Chats can call other chats (off by default) lets the
   agent in a new chat call a chat on any other account, provider or model:
   a Claude chat on your subscription can ask an API-key account, Codex or
@@ -416,20 +446,31 @@ rows stay, and so does the thinking orb.
   itself the first time, taking the newest `localhost` address the Terminal
   tab, a background task or a tool call printed, and you can type any
   address. Back, reload and open-in-browser sit beside the address. The agent
-  gets three tools for it: `preview_navigate` opens or reloads a page and
-  waits for it to load, `preview_screenshot` returns a picture of the page,
-  and `preview_console` returns the page's console messages, failed requests
-  and uncaught exceptions since the last read, so it can check its own work.
+  gets six tools for it, so it can check its own work: `preview_navigate`
+  opens or reloads a page and waits for it to load, `preview_screenshot`
+  returns a picture of the page, and `preview_console` returns the page's
+  console messages, failed requests and uncaught exceptions since the last
+  read. `preview_read` returns the page's text and its links, buttons and
+  fields, each with a short ref; `preview_click` clicks one of them like a
+  mouse would, and `preview_fill` sets a text field, select, checkbox, radio
+  button or editable text and can submit the form. Password values are never
+  returned, and frames from other sites are out of reach. The tools reach only
+  the chat's own Preview tab, never Nova itself. They ask like any other tool,
+  and deny rules hold for them: `mcp__nova__preview_click`, or a `Read` rule
+  for a file on this PC opened in the preview.
   The page hides while a menu, tooltip or another card is over it.
 - **File cards**: a Word document, spreadsheet, slide deck, PDF or web page
   the agent makes shows as a card under the message that made it and at the
-  top of the Files tab, with its type and size. **Preview** opens it in the
+  top of the Files tab, with its type and size. A click on the card, or
+  **Preview**, opens it in the
   Preview tab: PDFs and web pages as they are, and Office files as a plain
   page of their text, tables and slides (no scripts run, the first 2,000 rows
   of a sheet). **Open** starts the app Windows uses for that file and **Show
   in folder** selects it in Explorer. A web page in the Files list has a
   Source / Rendered choice. A page or Claude Doc a chat publishes to claude.ai
-  gets a card too, and **Open** shows it in your browser, where you are signed in.
+  gets a card too; it opens in your browser, where you are signed in. The
+  card's tooltip says where a click opens it: an Office file over 200 MB, and
+  every file on macOS and Linux, opens in its own app.
 - A chat's ⋯ menu has git (branch, pull request and CI status; commit, new
   branch, open a PR; send failing CI to the agent), the terminal, Claude
   settings and transcript export to Markdown in Downloads.
@@ -615,7 +656,8 @@ rows stay, and so does the thinking orb.
   another.
 - **Artifacts**, a tab of the **Library** card, lists the documents your agents
   made and the pages they published to claude.ai, by chat, newest first. Click
-  a chat's title to open it.
+  a document to open it in its chat's Preview tab, or a chat's title to open
+  the chat. Published pages open in your browser.
 - Any row of the bar's `☰` menu can sit on the bar itself: rest on the row and
   click its pin, or press `P`. Pinned rows show as buttons right of the mode
   button, in the order you pinned them, as many as fit; the menu keeps them all.

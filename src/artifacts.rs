@@ -67,6 +67,10 @@ pub fn office(path: &Path) -> bool {
     path.to_str().and_then(kind).is_some_and(|k| matches!(k, "docx" | "xlsx" | "pptx"))
 }
 
+pub fn shows(path: &Path, size: u64) -> bool {
+    cfg!(windows) && (native(path) || size <= MAX_FILE)
+}
+
 pub fn mentioned(command: &str) -> Vec<String> {
     let lower = command.to_ascii_lowercase();
     let b = command.as_bytes();
@@ -641,5 +645,7 @@ mod tests {
         assert_eq!(file_url(Path::new("C:\\Work\\é.html")), "file:///C:/Work/%C3%A9.html");
         assert_eq!(kind("x/Report.PDF"), Some("pdf"));
         assert_eq!(kind("x/notes.md"), None);
+        let shown = |name: &str, size: u64| shows(Path::new(name), size);
+        assert_eq!([shown("a.docx", 9), shown("a.pdf", MAX_FILE + 1), shown("a.docx", MAX_FILE + 1)], [cfg!(windows), cfg!(windows), false], "a file Nova cannot show opens in its own app");
     }
 }

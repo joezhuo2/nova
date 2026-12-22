@@ -30,6 +30,7 @@ pub struct Launch {
 }
 
 pub struct Driver {
+    pub window: u64,
     pub id: String,
     child: Child,
     stdin: Option<Sender<Value>>,
@@ -144,20 +145,26 @@ impl Driver {
             let early = super::compact::early(&launch.args, &launch.folder, &launch.env);
             let (mut child, acp) = acp::spawn(p, &id, &launch.folder, (model, mode, thoughts), launch.modes, launch.resume.as_deref(), mcp, early, on_line)?;
             let (stderr, _) = keep_tail(child.stderr.take(), None);
-            return Ok(Driver { id, child, stdin: None, acp: Some(acp), requests: 0, sent: Vec::new(), stderr });
+            return Ok(Driver { id, child, stdin: None, acp: Some(acp), requests: 0, sent: Vec::new(), stderr, window: 0 });
         }
+        let local = launch.model.as_deref().and_then(|m| crate::local::ready(m, &launch.folder, &launch.env)).transpose()?;
+        let model = local.as_ref().map(|l| l.0.clone()).or_else(|| launch.model.clone());
+        let mode = launch.mode.clone().map(|m| if local.is_some() && m == "auto" { "manual".into() } else { m });
         let mut argv: Vec<&str> = vec!["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--include-partial-messages"];
         argv.extend(["--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
         if in_place.is_none() {
             argv.extend(["--session-id", &id]);
         }
-        for (flag, value) in [("--model", &launch.model), ("--effort", &launch.effort), ("--permission-mode", &launch.mode)] {
+        for (flag, value) in [("--model", &model), ("--effort", &launch.effort), ("--permission-mode", &mode)] {
             if let Some(value) = value {
                 argv.extend([flag, value]);
             }
         }
         let mut args = crate::remote::trim_args(&launch.folder, &launch.args);
         let servers = crate::calls::take_servers(&mut args);
+        if local.is_some() {
+            crate::local::args(&mut args);
+        }
         argv.extend(args.iter().map(String::as_str));
         if let Some(from) = &launch.resume {
             argv.extend(["--resume", from]);
@@ -165,9 +172,12 @@ impl Driver {
                 argv.push("--fork-session");
             }
         }
-        let env = checkpoints(launch.env.clone());
+        let env = checkpoints(local.as_ref().map_or(&launch.env, |l| &l.1).clone());
         let far = crate::remote::split(&launch.folder).is_some();
         let mut cmd = crate::remote::command(&launch.folder, &argv, &env);
+        if local.is_some() {
+            crate::local::clear(&mut cmd, &env);
+        }
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let stdout = child.stdout.take().expect("piped stdout");
         let mut pipe = child.stdin.take().expect("piped stdin");
@@ -188,8 +198,12 @@ impl Driver {
             }
             on_line(&reader_id, None);
         });
-        let mut driver = Driver { id, child, stdin: Some(stdin), acp: None, requests: 0, sent: Vec::new(), stderr };
+        let mut driver = Driver { id, child, stdin: Some(stdin), acp: None, requests: 0, sent: Vec::new(), stderr, window: 0 };
         driver.control(json!({"subtype": "initialize"}))?;
+        if let Some(model) = launch.model.as_deref().filter(|_| local.is_some()) {
+            crate::local::chose(&driver.id, model);
+            driver.window = crate::local::window(model);
+        }
         if let Some(servers) = servers {
             driver.control(json!({"subtype": "mcp_set_servers", "servers": servers}))?;
         }
