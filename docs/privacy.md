@@ -1,7 +1,10 @@
 # Privacy
 
-- Nova keeps no session data of its own. On launch it rebuilds strands from
+- Nova keeps no copy of Claude's sessions. On launch it rebuilds strands from
   Claude's transcripts.
+- Chats with other providers are kept on this PC, in `chats.json` and the
+  `chats` folder in `%APPDATA%/nova`, so they are listed again after a restart.
+  Deleting such a chat in Nova moves its history to the Recycle Bin.
 - Tokens are never logged or sent anywhere but Anthropic, and the session
   `.key` files are never read.
 - Settings live in `%APPDATA%/nova/config.toml`.

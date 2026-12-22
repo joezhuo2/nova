@@ -348,6 +348,7 @@ struct State {
     interrupted: Vec<crash::Chat>,
     resuming: Option<(Vec<crash::Chat>, Instant)>,
 }
+    restoring: Option<std::sync::mpsc::Receiver<(agents::chats::Chat, Vec<AgentEvent>)>>,
 
 #[derive(Default)]
 struct Join {
@@ -567,7 +568,7 @@ impl State {
 
     fn resume(&mut self, from: &str, text: &str) {
         self.whole(from);
-        if let Some(c) = self.store.get(from).filter(|a| agents::acp::provider(&a.model).is_some()).and_then(|_| agents::chats::get(from)).filter(|c| !c.resumable) {
+        if let Some(c) = self.store.get(from).filter(|a| agents::acp::provider(&a.model).is_some()).and_then(|_| agents::chats::get(from)).filter(|c| !c.resumable || agents::acp::session(from).is_none()) {
             return self.carry_on(&c, text);
         }
         let Some(a) = self.store.get(from).filter(|a| a.parent.is_none() && !(a.source == Source::External && a.busy())) else { return };
@@ -862,6 +863,7 @@ impl State {
         if self.demo {
             agents::demo::tick(&mut self.store);
         }
+        self.take_restored();
         self.run_schedules(true);
         self.continue_reset();
         self.restart_idle();
@@ -1272,6 +1274,9 @@ impl State {
         let hertz = w.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60.0, |m| m as f64 / 1000.0);
         self.display_frame = Duration::from_secs_f64(0.9 / hertz.max(30.0));
         if w.is_maximized() || w.is_minimized() == Some(true) || !w.is_visible().unwrap_or(true) {
+        if let Some(c) = agents::chats::get(&chat).filter(|_| !self.demo && self.store.get(&chat).is_none()) {
+            agents::chats::put(&mut self.store, &c, agents::chats::events(&c));
+        }
             return;
         }
         if let Ok(p) = w.outer_position() {
@@ -2098,6 +2103,7 @@ impl State {
                 let c = &mut self.shell.config;
                 let (stars, shelved) = (c.starred.len(), c.archived.len());
                 c.starred.retain(|s| !gone.contains(&s.as_str()));
+        self.take_restored();
                 c.archived.retain(|s| !gone.contains(&s.as_str()));
                 if c.forget(&gone) | ((stars, shelved) != (c.starred.len(), c.archived.len())) {
                     c.save();
@@ -2260,7 +2266,8 @@ impl State {
                 self.persist(&id, &line);
             }
             let source = self.store.get(&id).and_then(|a| agents::acp::provider(&a.model)).map_or("claude", |p| p.0.id);
-            if turned && source != "claude" && !self.demo {
+            let said = line["type"] == "ai-title" || (line["type"] == "assistant" && line["message"]["content"].as_array().is_some_and(|c| c.iter().any(|b| b["type"] == "text")));
+            if (turned || said) && source != "claude" && !self.demo {
                 if let Some(c) = self.store.get(&id).filter(|a| a.parent.is_none()).and_then(agents::chats::live) {
                     agents::chats::keep(c);
                 }
@@ -2419,11 +2426,26 @@ impl State {
         }
         let folder = match action {
             Action::Launch(_) => self.shell.config.folder.clone(),
+    fn take_restored(&mut self) {
+        while let Some(got) = self.restoring.as_ref().map(|rx| rx.try_recv()) {
+            match got {
+                Ok((c, events)) if self.store.get(&c.id).is_none() => agents::chats::put(&mut self.store, &c, events),
+                Ok(_) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.restoring = None,
+            }
+        }
+    }
+
             Action::Send(id, _) | Action::Work(id, ..) if !self.drivers.iter().any(|d| d.id == *id) => self.store.get(id).map(|a| a.folder.clone()),
             Action::Coordinate(folder) => Some(folder.clone()),
             _ => None,
         }?;
         remote::distro_of(&folder).filter(|d| self.woken.get(d).is_none_or(|t| t.elapsed() > WOKEN))
+            if !claude && self.restoring.is_some() {
+                left.push(c);
+                continue;
+            }
     }
 
     fn wake_for(&mut self, distro: String, action: Action) {
@@ -2499,7 +2521,10 @@ impl State {
                 for old in olds {
                     match old.provider {
                         "claude" => self.watchers.iter_mut().for_each(|w| w.want_at(&mut self.store, &old.id, &old.path)),
-                        _ => agents::import::load(&mut self.store, &old),
+                        _ => {
+                            agents::import::load(&mut self.store, &old);
+                            self.store.touch(&old.id);
+                        }
                     }
                 }
             }
@@ -2576,7 +2601,7 @@ impl State {
     }
 
     fn delete(&mut self, ids: Vec<String>) {
-        let jobs: Vec<(String, Result<bool, &'static str>)> = ids
+        let jobs: Vec<(String, Result<bool, &'static str>, Option<Option<agents::chats::Chat>>)> = ids
             .into_iter()
             .map(|id| {
                 let busy = self.store.get(&id).is_some_and(|a| a.busy());
@@ -2585,14 +2610,15 @@ impl State {
                     self.drivers.retain(|d| d.id != id);
                     self.persisting.remove(&id);
                 }
-                (id, how)
+                let far = self.store.get(&id).filter(|a| !self.demo && a.cloud.is_none() && agents::acp::provider(&a.model).is_some()).map(agents::chats::live);
+                (id, how, far)
             })
             .collect();
         let (tx, proxy, roots) = (self.lines.0.clone(), self.proxy.clone(), self.shell.roots.clone());
         std::thread::spawn(move || {
             let done: Vec<serde_json::Value> = jobs
                 .into_iter()
-                .map(|(id, how)| {
+                .map(|(id, how, far)| {
                     let removed = match how {
                         Ok(true) => Ok(()),
                         Ok(false) => recycle_session(&roots, &id),
@@ -2646,6 +2672,7 @@ impl State {
         let on = c.providers.iter().any(|x| x == id);
         self.apply_settings();
         if on {
+                        Ok(false) if far.is_some() => far.flatten().map_or(Ok(()), |c| agents::chats::forget(&c)),
             self.discover(p);
         }
     }
@@ -3085,6 +3112,13 @@ impl State {
     fn pointer(&mut self, p: Option<Vec2>) {
         if let (true, Some(last), Some(p)) = (self.dragging, self.cursor, p) {
             let d = p - last;
+        if !name.is_empty() && self.store.get(id).is_some_and(|a| agents::acp::provider(&a.model).is_some()) {
+            self.renamed(id, name, Ok(()));
+            if let Some(c) = self.store.get(id).filter(|a| !self.demo && a.parent.is_none()).and_then(agents::chats::live) {
+                agents::chats::keep(c);
+            }
+            return;
+        }
             self.scene.camera.orbit(d.x, d.y);
         }
         (self.cursor, self.ui.input.cursor, self.ui.input.moved) = (p, p, true);
@@ -3688,7 +3722,12 @@ impl ApplicationHandler<UserEvent> for App {
             }
             s.apply_settings();
             if !s.demo {
-                agents::chats::restore(&mut s.store);
+                let ((tx, rx), proxy) = (channel(), s.proxy.clone());
+                agents::chats::restore(s.shell.pinned_chats(), move |c, events| {
+                    _ = tx.send((c, events));
+                    _ = proxy.send_event(UserEvent::Lines);
+                });
+                s.restoring = Some(rx);
             }
             for p in agents::acp::PROVIDERS.iter().filter(|p| !s.demo && s.shell.config.providers.iter().any(|x| x == p.id)) {
                 s.discover(p);
@@ -3708,6 +3747,7 @@ impl ApplicationHandler<UserEvent> for App {
             if let Some(uri) = self.args.toast.take() {
                 s.toasted(&uri, true);
             }
+            restoring: None,
         }
         #[cfg(windows)]
         drop(splash);

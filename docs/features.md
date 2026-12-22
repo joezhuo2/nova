@@ -268,9 +268,15 @@ rows stay, and so does the thinking orb.
 
 > [!NOTE]
 > Effort, `/context`, rewind and Remote control work with Claude only, usage
-> rings with Claude, Codex and Kiro, and another provider's chats are not
-> listed again after Nova restarts. Grok chats have no plan mode, because its
+> rings with Claude, Codex and Kiro. Grok chats have no plan mode, because its
 > CLI offers no modes to other apps.
+
+- **After a restart** another provider's chats are listed again with their
+  title, folder, model, time and whole history (the newest 300), also when Nova
+  was killed in the middle of a turn. Send a message to carry on: the provider
+  opens the chat again if it can, otherwise a new chat starts from a short
+  handoff. Rename and Delete work on them too; a deleted chat goes to the
+  Recycle Bin.
 
 ## Inspect and talk
 
