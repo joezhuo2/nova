@@ -402,7 +402,7 @@ impl State {
     }
 
     fn update_hover(&mut self, dt: f32) {
-        if self.dragging || self.shell.wants_keys() {
+        if self.dragging || self.shell.blocks_hover() {
             self.hover = None;
             return;
         }
@@ -416,7 +416,7 @@ impl State {
                 self.hover_out = 0.0;
             }
             None if on_card => self.hover_out = 0.0,
-            None if self.selected.is_some() => {
+            None if self.selected.is_some() && !self.shell.wants_keys() => {
                 let id = self.selected.clone().unwrap_or_default();
                 let tip = self.scene.strands.iter().find(|s| s.id == id).and_then(|s| self.scene.camera.project(s.pts[POINTS - 1], self.renderer.size()));
                 match tip {

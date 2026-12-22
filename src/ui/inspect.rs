@@ -620,7 +620,12 @@ pub fn card(ui: &mut Ui, a: &Agent, t: &Touched, subagents: usize, anchor: Vec2,
     let w = widest.clamp(ui.px(if ask > 0.0 { 320.0 } else { 220.0 }), ui.px(400.0)) + pad * 2.0;
     let h = (0..rows.len()).map(height).sum::<f32>() + pad * 2.0 + ask;
     let rect = Rect::new(anchor.x.min(ui.size.x - w - margin).max(margin), anchor.y.min(ui.size.y - ui.px(58.0) - h - margin).max(ui.px(32.0) + margin), w, h);
-    ui.panel(rect, ui.px(ROUND_CARD), ui.alpha);
+    if std::mem::take(&mut ui.cover).iter().any(|r| r.overlaps(&rect)) {
+        ui.popup(rect, ui.px(ROUND_CARD), ui.alpha);
+        ui.occlude(rect);
+    } else {
+        ui.panel(rect, ui.px(ROUND_CARD), ui.alpha);
+    }
     let inner = Rect::new(rect.x + pad, rect.y, w - pad * 2.0, h);
     let mut top = rect.y + pad;
     for (i, (text, color)) in rows.iter().enumerate() {

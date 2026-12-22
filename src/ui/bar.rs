@@ -2116,7 +2116,11 @@ impl Shell {
     }
 
     pub fn wants_keys(&self) -> bool {
-        self.config.first_run || self.leaving() || self.open || self.usage_open || self.sessions.searching() || self.focus.is_some() || self.bar_menu().is_some()
+        self.open || self.sessions.searching() || self.focus.is_some() || self.blocks_hover()
+    }
+
+    pub fn blocks_hover(&self) -> bool {
+        self.config.first_run || self.leaving() || self.usage_open || self.bar_menu().is_some()
             || [self.more.as_ref(), self.speed.as_ref(), self.palette.as_ref()].into_iter().flatten().any(|m| !m.closing)
     }
 
@@ -3525,7 +3529,8 @@ impl Shell {
         let pinned: Vec<&str> = self.panels.iter().filter(|p| p.pinned && !p.closing).filter_map(|p| p.aim.as_deref()).chain(wait.iter().map(String::as_str)).collect();
         self.sessions.keep_pinned(&pinned);
         self.reopen = Some((wait, left - ui.dt));
-        (self.card, self.resize) = (None, Vec2::ZERO);
+        let tip = self.card.take();
+        self.resize = Vec2::ZERO;
         let kept = self.keep_for_menu(ui);
         // the card under an open card menu would take the wheel before the menu is drawn
         let wheel = self.card_menus().iter().any(|m| ui.input.cursor.is_some_and(|c| m.1.rect.contains(c))).then(|| std::mem::take(&mut ui.input.scroll));
@@ -3570,7 +3575,7 @@ impl Shell {
         self.spare.extend(gone.iter().flat_map(Panel::all).flat_map(|p| [p.input].into_iter().chain(p.file.iter().chain(&p.kept).map(|f| f.input))));
         self.panels = keep;
         self.keep_drafts(ui);
-        if let Some(c) = ui.input.cursor.filter(|_| ui.input.pressed) {
+        if let Some(c) = ui.input.cursor.filter(|c| ui.input.pressed && !tip.is_some_and(|t| t.contains(*c))) {
             let under = self.panels.iter().any(|p| !p.closing && p.rect.contains(c));
             if self.sessions.rect.is_some_and(|r| r.contains(c)) && (self.sessions_top || !under) {
                 self.sessions_top = true;
@@ -3820,32 +3825,6 @@ impl Shell {
             p.2.closing = true;
         }
         self.sessions_top |= self.sessions.open && !listed;
-        let live = v.hover.filter(|_| !self.open && self.config.hover_tips && self.peeking().is_none()).and_then(|(id, at)| Some((v.store.get(id)?, at)));
-        match (live, &mut self.tip_card) {
-            (Some((a, at)), Some(c)) => (c.0, c.1) = (a.id.clone(), at),
-            (Some((a, at)), None) => self.tip_card = Some((a.id.clone(), at, 0.0)),
-            _ => {}
-        }
-        if let Some((id, anchor, t)) = self.tip_card.take() {
-            let t = (t + ui.motion_dt() / if live.is_some() { FAST } else { -FAST }).clamp(0.0, 1.0);
-            if let Some(a) = v.store.get(&id).filter(|_| t > 0.0) {
-                let subagents = v.store.agents.iter().filter(|s| s.parent.as_deref() == Some(a.id.as_str())).count();
-                let (cursor, first) = (ui.input.cursor, ui.access.len());
-                if live.is_none() {
-                    ui.input.cursor = None;
-                }
-                ui.alpha = t;
-                let (rect, answer) = inspect::card(ui, a, &v.store.touched(a, self.config.threads_of(&a.id)), subagents, anchor, self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")], &mut self.always);
-                (ui.alpha, ui.input.cursor) = (1.0, cursor);
-                if live.is_some() {
-                    self.card = Some(rect);
-                    self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
-                } else {
-                    ui.access.truncate(first);
-                }
-                self.tip_card = Some((id, anchor, t));
-            }
-        }
         let menu_keys = self.handoff_keys(ui);
         if self.config.switch_on_limit {
             self.refresh_providers(ui);
@@ -3861,7 +3840,7 @@ impl Shell {
             let focused = self.open && i + 1 == self.panels.len() && !(over.is_some() && self.sessions.searching());
             let popup = self.context_card.as_ref().filter(|c| !c.menu.closing).map(|c| c.menu.rect);
             let files = self.files_card.as_ref().filter(|c| !c.menu.closing).map(|c| c.menu.rect);
-            ui.cover = self.panels[i + 1..].iter().map(|q| q.rect).chain(over).chain(popup).chain(files).collect();
+            ui.cover = self.panels[i + 1..].iter().map(|q| q.rect).chain(over).chain(popup).chain(files).chain(tip).collect();
             let cursor = ui.input.cursor;
             let veiled = self.veil > 0.5 && p.aim.is_some() && !p.card();
             if p.closing || veiled || cursor.is_some_and(|c| ui.cover.iter().any(|r| r.contains(c))) {
@@ -3895,6 +3874,35 @@ impl Shell {
                 ui.access[first..].iter_mut().for_each(|a| a.key = format!("{}@{aim}", a.key));
             }
             self.panels[i] = p;
+        }
+        let shown = |id: &str| self.panels.iter().any(|p| !p.closing && p.aim.as_deref() == Some(id));
+        let live = v.hover.filter(|h| !shown(h.0) && self.config.hover_tips && self.peeking().is_none()).and_then(|(id, at)| Some((v.store.get(id)?, at)));
+        match (live, &mut self.tip_card) {
+            (Some((a, at)), Some(c)) => (c.0, c.1) = (a.id.clone(), at),
+            (Some((a, at)), None) => self.tip_card = Some((a.id.clone(), at, 0.0)),
+            _ => {}
+        }
+        if let Some((id, anchor, t)) = self.tip_card.take() {
+            let t = (t + ui.motion_dt() / if live.is_some() { FAST } else { -FAST }).clamp(0.0, 1.0);
+            if let Some(a) = v.store.get(&id).filter(|_| t > 0.0) {
+                let subagents = v.store.agents.iter().filter(|s| s.parent.as_deref() == Some(a.id.as_str())).count();
+                let (cursor, first) = (ui.input.cursor, ui.access.len());
+                let over = self.sessions.rect.filter(|_| self.sessions_top);
+                if live.is_none() || cursor.is_some_and(|c| over.is_some_and(|r| r.contains(c))) {
+                    ui.input.cursor = None;
+                }
+                ui.alpha = t;
+                ui.cover = self.panels.iter().map(|p| p.rect).collect();
+                let (rect, answer) = inspect::card(ui, a, &v.store.touched(a, self.config.threads_of(&a.id)), subagents, anchor, self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")], &mut self.always);
+                (ui.alpha, ui.input.cursor) = (1.0, cursor);
+                if live.is_some() {
+                    self.card = Some(rect);
+                    self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
+                } else {
+                    ui.access.truncate(first);
+                }
+                self.tip_card = Some((id, anchor, t));
+            }
         }
         ui.cover.clear();
         action = self.notices(ui).or(action);
@@ -3934,7 +3942,9 @@ impl Shell {
             None => {}
         }
         let owner =self.panels.last().filter(|p| self.open && !p.closing).and_then(|p| p.aim.clone());
+        let files = self.files_card.take();
         self.card_menus().into_iter().filter(|m| Some(m.0) != owner.as_deref()).for_each(|m| m.1.closing = true);
+        self.files_card = files;
         let prompted = self.prompted.lock().unwrap().take();
         match prompted {
             Some(Ok(Some(name))) => self.use_account(Some(name)),
@@ -11220,6 +11230,56 @@ mod tests {
             assert!(shell.top().tab == 0 && shell.top().file.is_none(), "closing it goes back to the messages");
         }
         _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hover_info_shows_on_every_visible_card_whatever_has_the_focus() {
+        let mut store = Store::default();
+        for id in ["a", "b"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: "manual".into() });
+        }
+        store.apply("a", AgentEvent::File { path: "/work/a.rs".into(), added: 1, removed: 0, hunks: Vec::new() });
+        let run = |ui: &mut Ui, shell: &mut Shell, at: Option<Vec2>, strand: Option<&str>| (0..60).for_each(|_| {
+            ui.begin(Vec2::new(1800.0, 900.0), 1.0, 0.016);
+            (ui.input.cursor, ui.input.moved) = (at, true);
+            let hover = strand.map(|id| (id, Vec2::new(20.0, 100.0)));
+            shell.build(ui, View { store: &store, now: 0, hover, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+            ui.end();
+        });
+        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        let spot = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key.split('@').next() == Some(key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5)).unwrap_or_else(|| panic!("{key} is not on screen"));
+
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        shell.open_aimed(&mut ui, "a".into());
+        run(&mut ui, &mut shell, None, None);
+        shell.toggle_history(&mut ui);
+        run(&mut ui, &mut shell, None, None);
+        assert!(shell.open && shell.top().history && has(&ui, "changed-files@a"), "the usage history has the focus beside the chat");
+        let files = spot(&ui, "changed-files");
+        run(&mut ui, &mut shell, Some(files), None);
+        assert!(has(&ui, "changed-file:0") && shell.top().history, "the chat's file list shows without taking the focus");
+        let more = spot(&ui, "card-more");
+        run(&mut ui, &mut shell, Some(more), None);
+        assert!(!has(&ui, "changed-file:0") && ui.hint_from.is_some(), "it goes when the pointer leaves, and tooltips work there too");
+
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.open_aimed(&mut ui, "a".into());
+        run(&mut ui, &mut shell, None, Some("b"));
+        assert!(has(&ui, "card:0"), "another strand shows its hover card while a chat is open");
+        run(&mut ui, &mut shell, None, Some("a"));
+        assert!(!has(&ui, "card:0"), "the open chat's own strand does not repeat it");
+        shell.config.hover_tips = false;
+        run(&mut ui, &mut shell, None, Some("b"));
+        assert!(!has(&ui, "card:0"), "Hover tooltips off hides it");
+        let files = spot(&ui, "changed-files");
+        run(&mut ui, &mut shell, Some(files), None);
+        assert!(has(&ui, "changed-file:0"));
+        shell.toggle_settings(&mut ui);
+        run(&mut ui, &mut shell, None, None);
+        run(&mut ui, &mut shell, Some(files), None);
+        assert!(shell.top().rect.contains(files) && !has(&ui, "changed-file:0"), "a card on top covers the control under it");
     }
 
     #[test]

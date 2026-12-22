@@ -323,6 +323,9 @@ rows stay, and so does the thinking orb.
 
 - Hover a strand for its card: model, effort, folder, status, context, tokens,
   duration, files changed with lines added and removed, and the latest message.
+  It works while a card is open too, except for the strand of an open chat.
+- Hover information (tooltips, the changed files list) shows for whatever is
+  under the pointer; its card does not need the focus.
 - Hold `Space` on a hovered or selected strand to peek at its chat. The wheel
   scrolls it, and letting go closes it. The key can be changed in Settings >
   Hotkeys.
