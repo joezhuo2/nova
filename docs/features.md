@@ -409,13 +409,16 @@ rows stay, and so does the thinking orb.
   The page hides while a menu, tooltip or another card is over it.
 - **File cards**: a Word document, spreadsheet, slide deck, PDF or web page
   the agent makes shows as a card under the message that made it and at the
-  top of the Files tab, with its type and size. **Preview** opens it in the
+  top of the Files tab, with its type and size. A click on the card, or
+  **Preview**, opens it in the
   Preview tab: PDFs and web pages as they are, and Office files as a plain
   page of their text, tables and slides (no scripts run, the first 2,000 rows
   of a sheet). **Open** starts the app Windows uses for that file and **Show
   in folder** selects it in Explorer. A web page in the Files list has a
   Source / Rendered choice. A page or Claude Doc a chat publishes to claude.ai
-  gets a card too, and **Open** shows it in your browser, where you are signed in.
+  gets a card too; it opens in your browser, where you are signed in. The
+  card's tooltip says where a click opens it: an Office file over 200 MB, and
+  every file on macOS and Linux, opens in its own app.
 - A chat's ⋯ menu has git (branch, pull request and CI status; commit, new
   branch, open a PR; send failing CI to the agent), the terminal, Claude
   settings and transcript export to Markdown in Downloads.
@@ -601,7 +604,8 @@ rows stay, and so does the thinking orb.
   another.
 - **Artifacts**, a tab of the **Library** card, lists the documents your agents
   made and the pages they published to claude.ai, by chat, newest first. Click
-  a chat's title to open it.
+  a document to open it in its chat's Preview tab, or a chat's title to open
+  the chat. Published pages open in your browser.
 - Any row of the bar's `☰` menu can sit on the bar itself: rest on the row and
   click its pin, or press `P`. Pinned rows show as buttons right of the mode
   button, in the order you pinned them, as many as fit; the menu keeps them all.

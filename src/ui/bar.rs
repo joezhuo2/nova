@@ -3718,7 +3718,7 @@ impl Shell {
         if let Some(id) = self.turn_to.take() {
             action = self.turn_tab(ui, &v, id).or(action);
         }
-        if let Some((id, path)) = self.reveal.take() {
+        if let Some((id, path)) = self.reveal.take().filter(|r| v.store.get(&r.0).is_some()) {
             self.open_aimed(ui, id.clone());
             if let (Some(path), Some(p)) = (path, self.panels.last_mut()) {
                 p.show(PREVIEW_TAB);
@@ -11497,6 +11497,40 @@ mod tests {
         ui.input.pressed = false;
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         assert_eq!(shell.showing(), Some("old"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_document_in_the_library_opens_in_its_chats_preview_tab() {
+        let doc = std::env::temp_dir().join(format!("nova-library-{}.docx", std::process::id()));
+        std::fs::write(&doc, "x").unwrap();
+        for layout in ["orbit", "console"] {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { layout: layout.into(), ..Config::default() });
+            let mut store = Store::default();
+            for (id, path) in [("a", doc.display().to_string()), ("gone", "/work/lost.pdf".into())] {
+                store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: "auto".into() });
+                store.agents.iter_mut().find(|a| a.id == id).unwrap().made = vec![crate::artifacts::Made { path, ..Default::default() }].into();
+            }
+            shell.toggle_artifacts(&mut ui);
+            (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+            let press = |ui: &mut Ui, shell: &mut Shell, store: &Store, key: &str| {
+                let r = ui.access.iter().find(|a| a.key == key).unwrap().rect;
+                (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + 20.0, r.y + r.h * 0.5)), true);
+                frame_with(ui, shell, Vec::new(), store, true);
+                ui.input.pressed = false;
+                frame_with(ui, shell, Vec::new(), store, true);
+            };
+            press(&mut ui, &mut shell, &store, "made:gone:0:card");
+            assert!(shell.top().artifacts, "a missing file opens nothing");
+            store.agents.retain(|a| a.id != "gone");
+            frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+            assert!(!ui.access.iter().any(|a| a.key.starts_with("made:gone")), "a chat that is gone takes its cards along");
+            press(&mut ui, &mut shell, &store, "made:a:0:card");
+            let file = shell.previews.page("a").file.clone();
+            assert_eq!((shell.showing(), shell.top().tab, file.as_deref()), (Some("a"), PREVIEW_TAB, Some(doc.as_path())), "{layout}");
+        }
+        _ = std::fs::remove_file(&doc);
     }
 
     #[test]
