@@ -283,6 +283,7 @@ struct State {
     rewound: Option<Receiver<Result<(), String>>>,
     looked: Option<Receiver<(String, String, bool, Option<String>, Result<Option<String>, String>)>>,
     renamed: (Sender<(String, String, Result<(), String>)>, Receiver<(String, String, Result<(), String>)>),
+    found_dirs: (Sender<(Option<String>, Result<PathBuf, String>)>, Receiver<(Option<String>, Result<PathBuf, String>)>),
     exported: (Sender<std::io::Result<PathBuf>>, Receiver<std::io::Result<PathBuf>>),
     listed: ((Sender<Vec<agents::Agent>>, Receiver<Vec<agents::Agent>>), Option<Instant>),
     resend: Option<(String, String)>,
@@ -347,8 +348,8 @@ struct State {
     running: Vec<crash::Chat>,
     interrupted: Vec<crash::Chat>,
     resuming: Option<(Vec<crash::Chat>, Instant)>,
-}
     restoring: Option<std::sync::mpsc::Receiver<(agents::chats::Chat, Vec<AgentEvent>)>>,
+}
 
 #[derive(Default)]
 struct Join {
@@ -643,8 +644,8 @@ impl State {
     fn set_dirs(&mut self, id: &str, dirs: Vec<PathBuf>) {
         let Some(a) = self.store.agents.iter().find(|a| a.id == id) else { return };
         let said = match (dirs.iter().find(|d| !a.dirs.contains(d)), a.dirs.iter().find(|d| !dirs.contains(d))) {
-            (Some(d), _) => format!("Added {}", d.display()),
-            (_, Some(d)) => format!("Removed {}", d.display()),
+            (Some(d), _) => format!("Added {}", agents::dirs::shown(d)),
+            (_, Some(d)) => format!("Removed {}", agents::dirs::shown(d)),
             _ => return,
         };
         let before = a.dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>().join("
@@ -656,6 +657,47 @@ impl State {
         };
         self.keep_dirs(id, dirs);
         (self.shell.notice_ok, self.shell.notice) = (true, Some(if live { said } else { format!("{said} for when this chat runs again") }));
+    }
+
+    fn add_dir(&mut self, id: Option<&str>, dir: PathBuf) {
+        let shown = agents::dirs::shown(&dir);
+        let Some(id) = id else {
+            let place = remote::name(&dir).map_or(String::new(), |n| format!(" on {n}"));
+            if !self.shell.config.add_dirs.contains(&dir) {
+                self.shell.config.add_dirs.push(dir);
+                self.shell.config.save();
+            }
+            return (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("New agents{place} can use {shown}")));
+        };
+        let Some(mut dirs) = self.store.get(id).map(|a| a.dirs.clone()) else { return };
+        if dirs.contains(&dir) {
+            return (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("This chat already has {shown}")));
+        }
+        dirs.push(dir);
+        self.set_dirs(id, dirs);
+    }
+
+    fn find_dir(&mut self, id: Option<String>, folder: PathBuf, args: &str) {
+        let name = remote::name(&folder).unwrap_or_default();
+        let (ok, said) = match agents::dirs::resolve_far(args, &folder) {
+            _ if args.is_empty() => {
+                if let Some(id) = &id {
+                    self.shell.suggest(&mut self.ui, id, "/add-dir ");
+                }
+                (true, format!("Type the folder on {name} after /add-dir, such as /add-dir ~/code"))
+            }
+            _ if self.demo => (true, format!("The demo looks for nothing on {name}")),
+            Err(e) => (false, e),
+            Ok(wanted) => {
+                let (tx, proxy, said) = (self.found_dirs.0.clone(), self.proxy.clone(), format!("Looking for {wanted} on {name}…"));
+                std::thread::spawn(move || {
+                    _ = tx.send((id, remote::folder(&folder, &wanted)));
+                    _ = proxy.send_event(UserEvent::Lines);
+                });
+                (true, said)
+            }
+        };
+        (self.shell.notice_ok, self.shell.notice) = (ok, Some(said));
     }
 
     fn keep_dirs(&mut self, id: &str, dirs: Vec<PathBuf>) {
@@ -715,6 +757,9 @@ impl State {
     fn rewind(&mut self, from: &str, at: &str, restore: bool, resend: Option<String>, found: Option<Option<String>>) {
         self.whole(from);
         let Some(a) = self.store.get(from).cloned() else { return };
+        if let Some(name) = remote::name(&a.folder).filter(|_| self.demo) {
+            return (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("The demo starts nothing on {name}")));
+        }
         let Some(keep) = a.messages.iter().position(|m| m.id.as_deref() == Some(at)) else { return };
         if restore && a.busy() {
             return (self.shell.notice_ok, self.shell.notice) = (false, Some("Stop the agent before restoring files".into()));
@@ -738,7 +783,7 @@ impl State {
             }
         };
         if restore {
-            let mut cmd = remote::command(&a.folder, &["claude", "-p", "--resume", from, "--rewind-files", at], &env);
+            let mut cmd = remote::command(&a.folder, &["claude", "-p", "--resume", from, "--rewind-files", at], &agents::driver::checkpoints(env.clone()));
             let ((tx, rx), folder) = (channel(), a.folder.clone());
             self.rewound = Some(rx);
             std::thread::spawn(move || {
@@ -818,6 +863,7 @@ impl State {
 
     fn poll(&mut self) {
         self.polled = Some(Instant::now());
+        self.take_restored();
         if !self.demo && self.models_at.elapsed() >= MODELS_EVERY {
             self.models_at = Instant::now();
             for p in agents::acp::PROVIDERS.iter().filter(|p| self.shell.config.providers.iter().any(|x| x == p.id)) {
@@ -863,7 +909,6 @@ impl State {
         if self.demo {
             agents::demo::tick(&mut self.store);
         }
-        self.take_restored();
         self.run_schedules(true);
         self.continue_reset();
         self.restart_idle();
@@ -1229,6 +1274,9 @@ impl State {
     // a chat Nova was started for shows up once the watcher has read its transcript
     fn open_chat(&mut self, chat: String, since: Instant, note: Option<&'static str>) {
         self.whole(&chat);
+        if let Some(c) = agents::chats::get(&chat).filter(|_| !self.demo && self.store.get(&chat).is_none()) {
+            agents::chats::put(&mut self.store, &c, agents::chats::events(&c));
+        }
         if self.store.get(&chat).is_some() {
             if let Some(note) = note {
                 self.store.apply(&chat, AgentEvent::Text(Message { user: false, text: format!("**{note}.**"), thinking: false, id: None, ..Default::default() }));
@@ -1274,9 +1322,6 @@ impl State {
         let hertz = w.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60.0, |m| m as f64 / 1000.0);
         self.display_frame = Duration::from_secs_f64(0.9 / hertz.max(30.0));
         if w.is_maximized() || w.is_minimized() == Some(true) || !w.is_visible().unwrap_or(true) {
-        if let Some(c) = agents::chats::get(&chat).filter(|_| !self.demo && self.store.get(&chat).is_none()) {
-            agents::chats::put(&mut self.store, &c, agents::chats::events(&c));
-        }
             return;
         }
         if let Ok(p) = w.outer_position() {
@@ -2058,6 +2103,7 @@ impl State {
     }
 
     fn pump(&mut self) {
+        self.take_restored();
         let (before, limits) = (self.store.usage, self.store.limits.clone());
         while let Ok((id, line)) = self.lines.1.try_recv() {
             if let Some(folder) = self.probes.remove(&id) {
@@ -2103,7 +2149,6 @@ impl State {
                 let c = &mut self.shell.config;
                 let (stars, shelved) = (c.starred.len(), c.archived.len());
                 c.starred.retain(|s| !gone.contains(&s.as_str()));
-        self.take_restored();
                 c.archived.retain(|s| !gone.contains(&s.as_str()));
                 if c.forget(&gone) | ((stars, shelved) != (c.starred.len(), c.archived.len())) {
                     c.save();
@@ -2314,6 +2359,12 @@ impl State {
         while let Ok((id, name, done)) = self.renamed.1.try_recv() {
             self.renamed(&id, name, done);
         }
+        while let Ok((id, found)) = self.found_dirs.1.try_recv() {
+            match found {
+                Ok(dir) => self.add_dir(id.as_deref(), dir),
+                Err(e) => (self.shell.notice_ok, self.shell.notice) = (false, Some(e)),
+            }
+        }
         while let Ok(saved) = self.exported.1.try_recv() {
             (self.shell.notice_ok, self.shell.notice) = (saved.is_ok(), Some(saved.map_or_else(|e| format!("Could not export: {e}"), |path| format!("Saved the transcript to {}", path.display()))));
         }
@@ -2375,11 +2426,26 @@ impl State {
         }
     }
 
+    fn take_restored(&mut self) {
+        while let Some(got) = self.restoring.as_ref().map(|rx| rx.try_recv()) {
+            match got {
+                Ok((c, events)) if self.store.get(&c.id).is_none() => agents::chats::put(&mut self.store, &c, events),
+                Ok(_) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.restoring = None,
+            }
+        }
+    }
+
     fn resume_interrupted(&mut self) {
         let Some((chats, since)) = self.resuming.take() else { return };
         let (mut left, mut resumed) = (Vec::new(), 0);
         for c in chats {
             let claude = agents::acp::provider(&c.model).is_none();
+            if !claude && self.restoring.is_some() {
+                left.push(c);
+                continue;
+            }
             if claude && self.store.get(&c.id).is_none() && since.elapsed() < OPEN_WAIT {
                 self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, &c.id));
                 left.push(c);
@@ -2426,26 +2492,11 @@ impl State {
         }
         let folder = match action {
             Action::Launch(_) => self.shell.config.folder.clone(),
-    fn take_restored(&mut self) {
-        while let Some(got) = self.restoring.as_ref().map(|rx| rx.try_recv()) {
-            match got {
-                Ok((c, events)) if self.store.get(&c.id).is_none() => agents::chats::put(&mut self.store, &c, events),
-                Ok(_) => {}
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.restoring = None,
-            }
-        }
-    }
-
             Action::Send(id, _) | Action::Work(id, ..) if !self.drivers.iter().any(|d| d.id == *id) => self.store.get(id).map(|a| a.folder.clone()),
             Action::Coordinate(folder) => Some(folder.clone()),
             _ => None,
         }?;
         remote::distro_of(&folder).filter(|d| self.woken.get(d).is_none_or(|t| t.elapsed() > WOKEN))
-            if !claude && self.restoring.is_some() {
-                left.push(c);
-                continue;
-            }
     }
 
     fn wake_for(&mut self, distro: String, action: Action) {
@@ -2621,6 +2672,7 @@ impl State {
                 .map(|(id, how, far)| {
                     let removed = match how {
                         Ok(true) => Ok(()),
+                        Ok(false) if far.is_some() => far.flatten().map_or(Ok(()), |c| agents::chats::forget(&c)),
                         Ok(false) => recycle_session(&roots, &id),
                         Err(e) => Err(e),
                     };
@@ -2672,7 +2724,6 @@ impl State {
         let on = c.providers.iter().any(|x| x == id);
         self.apply_settings();
         if on {
-                        Ok(false) if far.is_some() => far.flatten().map_or(Ok(()), |c| agents::chats::forget(&c)),
             self.discover(p);
         }
     }
@@ -2969,10 +3020,12 @@ impl State {
             }
             "add-dir" if a.is_some() => {
                 let id = root_of(&self.store, agent.as_deref().unwrap_or_default()).to_string();
-                let Some((folder, mut dirs, model)) = self.store.get(&id).map(|a| (a.folder.clone(), a.dirs.clone(), a.model.clone())) else { return };
-                // shortcut: extra folders are local paths, so remote chats get none; resolve them on the remote machine if asked
-                if agents::acp::provider(&model).is_some() || remote::split(&folder).is_some() {
-                    return notice(&mut self.shell, false, "Only Claude chats on this computer take extra folders".into());
+                let Some((folder, model)) = self.store.get(&id).map(|a| (a.folder.clone(), a.model.clone())) else { return };
+                if agents::acp::provider(&model).is_some() {
+                    return notice(&mut self.shell, false, "Only Claude chats take extra folders".into());
+                }
+                if remote::split(&folder).is_some() {
+                    return self.find_dir(Some(id), folder, args);
                 }
                 let picked = match args {
                     "" => rfd::FileDialog::new().set_parent(&*self.window).set_directory(&folder).pick_folder().ok_or_else(String::new),
@@ -2980,26 +3033,19 @@ impl State {
                 };
                 (self.ui.input.down, self.dragging) = (false, false);
                 match picked {
-                    Ok(dir) if dirs.contains(&dir) => notice(&mut self.shell, true, format!("This chat already has {}", dir.display())),
-                    Ok(dir) => {
-                        dirs.push(dir);
-                        self.set_dirs(&id, dirs);
-                    }
+                    Ok(dir) => self.add_dir(Some(&id), dir),
                     Err(e) if e.is_empty() => {}
                     Err(e) => notice(&mut self.shell, false, e),
                 }
             }
+            "add-dir" if remote::split(&folder).is_some() => self.find_dir(None, folder, args),
             "add-dir" if args.is_empty() => self.act(Some(Action::AddDir)),
             "add-dir" => {
                 let dir = PathBuf::from(args.trim_matches('"'));
                 if !dir.is_dir() {
                     return notice(&mut self.shell, false, format!("{} is not a folder", dir.display()));
                 }
-                if !self.shell.config.add_dirs.contains(&dir) {
-                    self.shell.config.add_dirs.push(dir.clone());
-                    self.shell.config.save();
-                }
-                notice(&mut self.shell, true, format!("New agents can use {}", dir.display()));
+                self.add_dir(None, dir);
             }
             "rename" => match agent {
                 Some(id) => self.rename(&id, args),
@@ -3066,6 +3112,13 @@ impl State {
 
     fn rename(&mut self, id: &str, name: &str) {
         let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
+        if !name.is_empty() && self.store.get(id).is_some_and(|a| agents::acp::provider(&a.model).is_some()) {
+            self.renamed(id, name, Ok(()));
+            if let Some(c) = self.store.get(id).filter(|a| !self.demo && a.parent.is_none()).and_then(agents::chats::live) {
+                agents::chats::keep(c);
+            }
+            return;
+        }
         let live = self.drivers.iter_mut().find(|d| d.id == id && !name.is_empty()).map(|d| d.ask(serde_json::json!({"subtype": "rename_session", "title": name})).map(|_| ()));
         let done = match live {
             _ if name.is_empty() => Err("Type the new name after /rename".to_string()),
@@ -3112,13 +3165,6 @@ impl State {
     fn pointer(&mut self, p: Option<Vec2>) {
         if let (true, Some(last), Some(p)) = (self.dragging, self.cursor, p) {
             let d = p - last;
-        if !name.is_empty() && self.store.get(id).is_some_and(|a| agents::acp::provider(&a.model).is_some()) {
-            self.renamed(id, name, Ok(()));
-            if let Some(c) = self.store.get(id).filter(|a| !self.demo && a.parent.is_none()).and_then(agents::chats::live) {
-                agents::chats::keep(c);
-            }
-            return;
-        }
             self.scene.camera.orbit(d.x, d.y);
         }
         (self.cursor, self.ui.input.cursor, self.ui.input.moved) = (p, p, true);
@@ -3633,6 +3679,7 @@ impl ApplicationHandler<UserEvent> for App {
             looked: None,
             renamed: channel(),
             exported: channel(),
+            found_dirs: channel(),
             listed: (channel(), None),
             resend: None,
             dirs: if self.args.demo { Default::default() } else { agents::dirs::load() },
@@ -3695,6 +3742,7 @@ impl ApplicationHandler<UserEvent> for App {
             running: Vec::new(),
             interrupted: Vec::new(),
             resuming: None,
+            restoring: None,
         });
         if let Some(s) = &mut self.state {
             if Args::plain() {
@@ -3747,7 +3795,6 @@ impl ApplicationHandler<UserEvent> for App {
             if let Some(uri) = self.args.toast.take() {
                 s.toasted(&uri, true);
             }
-            restoring: None,
         }
         #[cfg(windows)]
         drop(splash);

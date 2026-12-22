@@ -356,7 +356,9 @@ rows stay, and so does the thinking orb.
   changes** in the same menu puts back only the files that turn changed and
   leaves the chat as it is: it lists the files, a second click confirms, a
   file the turn created goes to the Recycle Bin, and **Redo this turn's file
-  changes** brings them back while Nova stays open.
+  changes** brings them back while Nova stays open. All of it works in a chat
+  on an SSH or WSL machine too, where a created file goes to that machine's
+  trash.
 - **Handoff**: the row in a chat's ⋯ menu, or `Alt+G`, opens a list of every
   signed-in provider and model with the chat's own model picked, so `Enter`
   keeps it. Nova then asks the chat for a summary and starts a fresh chat from
@@ -375,7 +377,9 @@ rows stay, and so does the thinking orb.
   once, without a restart (`~` is your home folder, relative paths count from
   the chat's folder, and no path opens a folder picker). Add a folder, or remove one, from the
   chat's ⋯ menu. A chat keeps its folders when it is resumed, forked or
-  rewound, and after Nova restarts. Not for remote chats.
+  rewound, and after Nova restarts. A chat on an SSH or WSL machine takes
+  folders of that machine only: type the path, and Nova checks there that the
+  folder exists.
 - **Diff tab**: every edit as a unified or side-by-side diff with coloured
   syntax, for the session, the working tree, a branch or a commit. A pending edit opens there with
   Accept and Reject on each hunk, and Allow sends only the accepted ones.
@@ -696,12 +700,11 @@ rows stay, and so does the thinking orb.
   message once it is up, so the window never waits on WSL.
 
 > [!NOTE]
-> On a remote, `--add-dir` folders and the worktree option are left out, Claude
+> On a remote, extra folders of another machine and the worktree option are left out, Claude
 > in Chrome is off (it drives this PC's browser), and only `CLAUDE_CODE_*`
 > environment variables go along. Images reach a WSL agent through `/mnt/c`,
 > but not an SSH one. `#` lines and Show in Explorer work for WSL folders only,
-> through `\\wsl.localhost`. Rewind needs the transcript on this PC, so it does
-> not work for remote sessions, and other providers' CLIs run on this PC only.
+> through `\\wsl.localhost`. Other providers' CLIs run on this PC only.
 
 ## Alerts
 

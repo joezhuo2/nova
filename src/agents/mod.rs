@@ -867,7 +867,7 @@ impl Store {
 
     pub fn undo_turn(&mut self, id: &str, turns: &[String], paths: &[PathBuf], back: bool) {
         let Some(a) = self.agents.iter_mut().find(|a| a.id == id) else { return };
-        for d in a.diffs.iter_mut().filter(|d| d.undone == back && turns.contains(&d.turn) && paths.iter().any(|p| std::path::Path::new(&d.path) == p)) {
+        for d in a.diffs.iter_mut().filter(|d| d.undone == back && turns.contains(&d.turn) && paths.iter().any(|p| std::path::Path::new(&d.path) == p || crate::remote::split(p).is_some_and(|s| s.1 == d.path))) {
             d.undone = !back;
             let f = a.files.entry(d.path.clone()).or_default();
             (f.added, f.removed) = if back { (f.added + d.stat.added, f.removed + d.stat.removed) } else { (f.added.saturating_sub(d.stat.added), f.removed.saturating_sub(d.stat.removed)) };

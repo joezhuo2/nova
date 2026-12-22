@@ -117,7 +117,10 @@ impl Shell {
 
     pub fn add_project_folder(&mut self, folder: &Path, dir: PathBuf) {
         let Some(p) = self.config.projects.iter_mut().find(|p| p.folder == folder) else { return };
-        let said = if p.folder == dir || p.folders.contains(&dir) {
+        let machine = |f: &Path| crate::remote::split(f).map(|s| s.0);
+        let said = if machine(folder) != machine(&dir) {
+            (false, format!("{} is not on the machine {} runs on", dir.display(), p.name))
+        } else if p.folder == dir || p.folders.contains(&dir) {
             (false, format!("{} is already in {}", dir.display(), p.name))
         } else {
             p.folders.push(dir.clone());

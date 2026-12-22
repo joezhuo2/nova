@@ -616,6 +616,8 @@ pub struct View<'a> {
     pub nucleus: Option<(Vec2, f32)>,
 }
 
+type Undone = (crate::agents::undo::Saved, Vec<PathBuf>, String);
+
 pub struct Shell {
     pub config: Config,
     pub commands: HashMap<PathBuf, Vec<(String, String)>>,
@@ -789,6 +791,7 @@ pub struct Shell {
     memory_at: f32,
     transcript_paths: Cache<String, Option<PathBuf>>,
     planning: Option<(String, String, std::sync::mpsc::Receiver<Option<crate::agents::undo::Plan>>)>,
+    undoing: Option<(String, PathBuf, Vec<String>, bool, std::sync::mpsc::Receiver<Undone>)>,
     pub pilot: crate::pr::Pilot,
     skills: Arc<Mutex<skills::Hub>>,
     share: Arc<Mutex<share_row::Hub>>,
@@ -2072,6 +2075,7 @@ impl Shell {
             memory_at: 0.0,
             transcript_paths: Cache::default(),
             planning: None,
+            undoing: None,
             pilot: crate::pr::Pilot::default(),
             skills: Arc::default(),
             share: Arc::default(),
@@ -3223,14 +3227,55 @@ impl Shell {
     }
 
     fn redo_turn(&mut self, key: &str) -> Option<Action> {
+        if self.undoing.is_some() {
+            return self.still_undoing();
+        }
         let (_, id, folder, turns, saved, paths) = self.turned.remove(self.turned.iter().position(|t| t.0 == key)?);
-        let (paths, said) = match self.repos.demo {
-            Some(_) => (paths.clone(), crate::agents::undo::back_said(paths.len(), 0)),
-            None => crate::agents::undo::put_back(&saved),
+        self.undo = None;
+        if self.repos.demo.is_some() {
+            let said = crate::agents::undo::back_said(paths.len(), 0);
+            return Some(self.undone(id, folder, turns, true, (saved, paths, said)));
+        }
+        self.write_turn(id, folder, turns, true, move || {
+            let (done, said) = crate::agents::undo::put_back(&saved);
+            (saved, done, said)
+        })
+    }
+
+    fn still_undoing(&mut self) -> Option<Action> {
+        (self.notice_ok, self.notice) = (false, Some("Still writing the last turn's files".into()));
+        None
+    }
+
+    fn write_turn(&mut self, id: String, folder: PathBuf, turns: Vec<String>, back: bool, write: impl FnOnce() -> Undone + Send + 'static) -> Option<Action> {
+        let Some(name) = crate::remote::name(&folder) else {
+            let done = write();
+            return Some(self.undone(id, folder, turns, back, done));
         };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || _ = tx.send(write()));
+        self.undoing = Some((id, folder, turns, back, rx));
+        (self.notice_ok, self.notice) = (true, Some(format!("Writing this turn's files on {name}…")));
+        None
+    }
+
+    fn undo_done(&mut self) -> Option<Action> {
+        let done = self.undoing.as_ref()?.4.try_recv().ok()?;
+        let (id, folder, turns, back, _) = self.undoing.take()?;
+        Some(self.undone(id, folder, turns, back, done))
+    }
+
+    fn undone(&mut self, id: String, folder: PathBuf, turns: Vec<String>, back: bool, (saved, done, said): Undone) -> Action {
         self.disk_changed(&id, &folder);
-        (self.notice_ok, self.notice, self.notice_at.0, self.undo) = (!paths.is_empty(), Some(said), String::new(), None);
-        Some(Action::Undone(id, turns, paths, true))
+        (self.notice_ok, self.notice, self.notice_at.0) = (!done.is_empty(), Some(said.clone()), String::new());
+        if !back && !done.is_empty() {
+            let key = format!("{id}:{}", turns[0]);
+            self.turned.retain(|t| t.0 != key);
+            self.turned.push((key.clone(), id.clone(), folder, turns.clone(), saved, done.clone()));
+            self.turned.drain(..self.turned.len().saturating_sub(TURNED));
+            self.undo = Some((said, Undo::Turn(key)));
+        }
+        Action::Undone(id, turns, done, back)
     }
 
     fn disk_changed(&mut self, id: &str, folder: &Path) {
@@ -3340,6 +3385,12 @@ impl Shell {
         match self.panels.iter().find(|p| p.aim.as_ref() == Some(&id)) {
             Some(p) => ui.set_input(p.input, text),
             None => _ = self.drafts.insert(id, Draft { text: text.into(), ..Draft::default() }),
+        }
+    }
+
+    pub fn suggest(&mut self, ui: &mut Ui, id: &str, text: &str) {
+        if let Some(p) = self.panels.iter().find(|p| p.aim.as_deref() == Some(id)).filter(|p| ui.inputs[p.input].text().trim().is_empty()) {
+            ui.set_input(p.input, text);
         }
     }
 
@@ -3864,6 +3915,9 @@ impl Shell {
         ui.input.keys.extend(menu_keys);
         action = self.handoff_menu(ui, &v).or(action);
         action = self.rewind_menu(ui, &v).or(action);
+        if action.is_none() {
+            action = self.undo_done();
+        }
         self.diff_menu(ui, &v);
         self.context_card(ui, &v);
         self.files_card(ui, &v);
@@ -5602,7 +5656,7 @@ impl Shell {
         if self.transcripts.get(&id).is_some_and(|t| t.0) {
             chat.push((format!("{EXPORT} Export transcript\tSaves the whole chat as Markdown in Downloads · {}", self.config.key("export")), "export"));
         }
-        if a.parent.is_none() && crate::agents::acp::provider(&a.model).is_none() && crate::remote::split(&a.folder).is_none() {
+        if a.parent.is_none() && crate::agents::acp::provider(&a.model).is_none() {
             chat.push((format!("{NEW_FOLDER} Add a folder\tLet this chat read and edit another folder too · /add-dir"), "add-dir"));
             chat.extend(a.dirs.iter().map(|d| (format!("{REMOVE} Remove {}\tAn extra folder of this chat: {}", crate::config::folder_name(d).unwrap_or_default(), d.display()), "dir")));
         }
@@ -5750,7 +5804,7 @@ impl Shell {
         let confirm = plan.is_some() && self.removing.as_ref().is_some_and(|r| r.0 == asked);
         let folder = v.store.get(&id).map_or(PathBuf::new(), |a| a.folder.clone());
         if let Some(p) = &plan {
-            let counts = [(&[Fate::Back][..], "put back"), (&[Fate::Recycle], "to the Recycle Bin"), (&[Fate::Changed, Fate::Binary, Fate::Lost], "left as they are")];
+            let counts = [(&[Fate::Back][..], "put back"), (&[Fate::Recycle], if p.far() { "to the trash there" } else { "to the Recycle Bin" }), (&[Fate::Changed, Fate::Binary, Fate::Lost], "left as they are")];
             let counts: Vec<String> = counts.iter().map(|(f, said)| (p.items.iter().filter(|i| f.contains(&i.fate)).count(), said)).filter(|c| c.0 > 0).map(|(n, said)| format!("{n} {said}")).collect();
             items.push(match confirm {
                 false => "Undo this turn's file changes\tPut back only this turn's files; the chat stays as it is".into(),
@@ -5759,7 +5813,7 @@ impl Shell {
             if confirm {
                 items.extend(p.items.iter().map(|i| {
                     let shown = i.path.strip_prefix(&folder).unwrap_or(&i.path).display().to_string();
-                    format!("{shown}{}\t{}", if i.fate == Fate::Changed { format!(" {MAX_WARNING}") } else { String::new() }, i.fate.said())
+                    format!("{shown}{}\t{}", if i.fate == Fate::Changed { format!(" {MAX_WARNING}") } else { String::new() }, i.fate.said(p.far()))
                 }));
             }
         }
@@ -5773,7 +5827,7 @@ impl Shell {
             Some(2) if plan.is_some() && !confirm => self.removing = Some((asked.clone(), ui.time)),
             Some(2) if confirm => {
                 menu.closing = true;
-                action = plan.as_ref().map(|p| self.undo_turn(&id, folder, p));
+                action = plan.as_ref().and_then(|p| self.undo_turn(&id, folder, p));
             }
             Some(i) if i >= 2 => {}
             Some(i) => {
@@ -5798,29 +5852,22 @@ impl Shell {
         action
     }
 
-    fn undo_turn(&mut self, id: &str, folder: PathBuf, p: &crate::agents::undo::Plan) -> Action {
-        let (saved, (done, said)) = match self.repos.demo {
-            Some(_) => (Default::default(), crate::agents::undo::pretend(p)),
-            None => {
-                let (saved, done, said) = crate::agents::undo::apply(p);
-                (saved, (done, said))
-            }
-        };
-        self.disk_changed(id, &folder);
-        (self.notice_ok, self.notice, self.notice_at.0) = (!done.is_empty(), Some(said.clone()), String::new());
-        if !done.is_empty() {
-            let key = format!("{id}:{}", p.turns[0]);
-            self.turned.retain(|t| t.0 != key);
-            self.turned.push((key.clone(), id.into(), folder, p.turns.clone(), saved, done.clone()));
-            self.turned.drain(..self.turned.len().saturating_sub(TURNED));
-            self.undo = Some((said, Undo::Turn(key)));
+    fn undo_turn(&mut self, id: &str, folder: PathBuf, p: &crate::agents::undo::Plan) -> Option<Action> {
+        if self.undoing.is_some() {
+            return self.still_undoing();
         }
-        Action::Undone(id.into(), p.turns.clone(), done, false)
+        if self.repos.demo.is_some() {
+            let (done, said) = crate::agents::undo::pretend(p);
+            return Some(self.undone(id.into(), folder, p.turns.clone(), false, (Default::default(), done, said)));
+        }
+        let plan = p.clone();
+        self.write_turn(id.into(), folder, p.turns.clone(), false, move || crate::agents::undo::apply(&plan))
     }
 
     fn turn_plan(&mut self, a: &Agent, at: &str) -> Option<crate::agents::undo::Plan> {
         let last = a.messages.iter().rev().find(|m| m.user && m.id.is_some()).and_then(|m| m.id.as_deref());
-        if crate::remote::split(&a.folder).is_some() || crate::agents::acp::provider(&a.model).is_some() || (a.busy() && last == Some(at)) {
+        let locked = crate::remote::host(&a.folder).is_some_and(|h| h.password && !crate::remote::has_password(h.remote.target()));
+        if locked || crate::agents::acp::provider(&a.model).is_some() || (a.busy() && last == Some(at)) {
             return None;
         }
         match self.repos.demo {
@@ -13043,9 +13090,6 @@ mod tests {
         run(&mut ui, &mut shell, &store, Vec::new());
         assert!(!offered(&mut ui, &mut shell, &store, 2), "not in another provider's chat");
         store.apply("sess", AgentEvent::Model("m".into()));
-        let mut far = store.get("sess").unwrap().clone();
-        far.folder = "ssh://box/work".into();
-        assert!(shell.turn_plan(&far, "u1").is_none(), "not in a remote folder");
         assert!(open(&mut ui, &mut shell, &store, 2), "a finished turn that changed a file offers it");
         press(&mut ui, &mut shell, &store, "menu:2:Undo this turn");
         assert!(ui.access.iter().any(|n| n.key == "menu:3:edited.txt"), "the first click lists the files");
