@@ -250,6 +250,7 @@ pub enum AgentEvent {
     Remote(Option<String>),
     Cloud(Option<String>),
     Chrome(bool),
+    Browser { call: String, said: String, failed: bool, at: u64 },
     ContextCap(u64),
     ContextMax(u64),
     Kind(String),
@@ -304,6 +305,7 @@ pub struct Agent {
     pub remote: Option<String>,
     pub cloud: Option<String>,
     pub chrome: Option<bool>,
+    pub chrome_away: bool,
     pub dirs: Vec<PathBuf>,
     last_message: String,
     pub kind: String,
@@ -391,6 +393,7 @@ impl Agent {
             remote: None,
             cloud: None,
             chrome: None,
+            chrome_away: false,
             dirs: Vec::new(),
             last_message: String::new(),
             kind: String::new(),
@@ -632,7 +635,20 @@ impl Agent {
             AgentEvent::Limited(until) => self.limited_until = until,
             AgentEvent::Remote(url) => self.remote = url,
             AgentEvent::Cloud(url) => self.cloud = url,
-            AgentEvent::Chrome(on) => self.chrome = Some(on),
+            AgentEvent::Chrome(on) => {
+                self.chrome_away &= self.chrome == Some(on);
+                self.chrome = Some(on);
+            }
+            AgentEvent::Browser { call, said, failed, at } => {
+                let Some(tool) = self.steps.iter().rev().find(|s| s.id == call).and_then(|s| s.tool.strip_prefix("mcp__claude-in-chrome__")) else { return };
+                let away = parse::browser_away(tool, &said);
+                if away.is_some() || !failed {
+                    if let Some(text) = away.filter(|_| !self.chrome_away) {
+                        self.say(Message { text: text.into(), at, ..Default::default() });
+                    }
+                    self.chrome_away = away.is_some();
+                }
+            }
             AgentEvent::ContextCap(cap) => self.context_cap = cap,
             AgentEvent::ContextMax(max) => {
                 self.context_window = self.context_window.max(max);

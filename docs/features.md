@@ -521,7 +521,12 @@ rows stay, and so does the thinking orb.
   on with its messages, and a line in the chat says so. When an agent asks to
   act on a website, the card shows the site with Allow once, Always allow this
   site (saved as `ClaudeInChromeDomain(site)` in the folder's
-  `.claude/settings.local.json`) and Deny.
+  `.claude/settings.local.json`) and Deny. When a browser tool answers that no
+  browser is connected, the chat says so once, with what to check, and its ⋯
+  menu shows "on, not connected" and **Connect Chrome**, which opens
+  `claude.ai/chrome` in Chrome. The extension must be on in the Chrome profile
+  you have open, and signed in to the same claude.ai account and organization as
+  Claude Code.
 - **Computer use** (Settings > New agents, off by default, Windows only) gives
   new chats on any provider tools to see your main screen and to click, move,
   drag, scroll, type and press keys in your apps. A chat has the tools from

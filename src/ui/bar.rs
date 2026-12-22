@@ -5675,7 +5675,14 @@ impl Shell {
         }
         if ((v.live)(&id) || self.repos.demo.is_some()) && crate::agents::acp::provider(&a.model).is_none() {
             let (on, key) = (a.chrome.unwrap_or(self.config.chrome), self.config.key("chrome"));
-            let (state, turn) = if on { ("on", "Turn it off") } else { ("off", "Turn it on") };
+            let (state, turn) = match (on, a.chrome_away) {
+                (true, true) => ("on, not connected", "Turn it off"),
+                (true, false) => ("on", "Turn it off"),
+                _ => ("off", "Turn it on"),
+            };
+            if on && a.chrome_away {
+                chat.push((format!("{PLUG} Connect Chrome\tOpens claude.ai/chrome in Chrome. The extension must be on in that profile and signed in to the same claude.ai account as Claude Code"), "connect"));
+            }
             chat.push((format!("{GLOBE} Claude in Chrome: {state}\tLets Claude use your Chrome browser. {turn}; the chat's session restarts · {key}"), "chrome"));
         }
         chat.push((format!("{CODE} Claude Code settings\tPermissions, hooks, plugins and environment variables in settings.json for {place}"), "claude"));
@@ -5715,6 +5722,8 @@ impl Shell {
             "claude" => self.claude_for = Some(a.folder.clone()),
             "remote" => action = Some(Action::Remote(id.clone())),
             "chrome" => action = Some(Action::Chrome(id.clone())),
+            "connect" if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some("The demo opens nothing".into())),
+            "connect" => crate::platform::browse_chrome("https://claude.ai/chrome"),
             "add-dir" => action = Some(Action::Slash(Some(id.clone()), "add-dir".into(), String::new())),
             "dir" => {
                 let gone = i - items.iter().position(|x| x.1 == "dir").unwrap_or(i);
@@ -12952,6 +12961,24 @@ mod tests {
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         press(&mut ui, &mut shell, "card-more");
         assert!(matches!(press(&mut ui, &mut shell, "Claude in Chrome: on"), Some(Action::Chrome(id)) if id == "a"), "the menu says its state and flips it");
+    }
+
+    #[test]
+    fn a_chat_that_found_no_browser_says_so_in_its_menu_and_offers_to_connect() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { chrome: true, ..Config::default() });
+        shell.repos.demo = Some(crate::agents::demo::repo());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Step(crate::agents::Step { tool: "mcp__claude-in-chrome__navigate".into(), id: "t".into(), ..Default::default() }));
+        store.apply("a", AgentEvent::Browser { call: "t".into(), said: "Browser extension is not connected.".into(), failed: true, at: 1 });
+        let a = store.get("a").unwrap();
+        let view = View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None };
+        let items = shell.card_items(&view, a, false);
+        assert!(items.iter().any(|i| i.0.contains("Claude in Chrome: on, not connected")));
+        let i = items.iter().position(|i| i.0.contains("Connect Chrome")).expect("one action to fix it");
+        shell.card_run(&mut ui, a, Rect::default(), &items, i);
+        assert_eq!(shell.notice.as_deref(), Some("The demo opens nothing"));
     }
 
     #[test]
