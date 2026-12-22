@@ -737,8 +737,8 @@ impl Ui {
                                         let near = near.map_or(path.into(), |p| p.display().to_string());
                                         match (cfg!(windows), line) {
                                             (false, _) => super::editor::open_hint(&near, line),
-                                            (true, 0) => format!("Open {near} in the Preview tab"),
-                                            (true, _) => format!("Open {near} at line {line} in the Preview tab"),
+                                            (true, 0) => format!("Open {near} in the preview"),
+                                            (true, _) => format!("Open {near} at line {line} in the preview"),
                                         }
                                     }
                                     None if opens => format!("Open {url}"),

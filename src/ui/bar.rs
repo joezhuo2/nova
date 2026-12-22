@@ -382,6 +382,9 @@ const TERMINAL: &str = "\u{E756}";
 const TERMINAL_BACK: u8 = 90;
 const TERMINAL_TAB: usize = 4;
 const PREVIEW_TAB: usize = 5;
+const SIDE_LEAST: f32 = 260.0;
+const SIDE_GAP: f32 = 40.0;
+const SIDE_ROOM: [f32; 2] = [560.0, 160.0];
 const SETTINGS_TABS: [&str; 7] = ["General", "Visual", "New agents", "Hotkeys", "Accounts", "Providers", "Notifications"];
 const SETTINGS_ICONS: [&str; 7] = [GEAR, VIEW, rules_card::ADD, TERMINAL, LOGIN, CLOUD, NEEDS];
 const LIBRARY: usize = 0;
@@ -651,6 +654,8 @@ pub struct Shell {
     shares: Vec<(f32, Vec<f32>)>,
     sash: Option<((u8, usize, usize), Vec2, [f32; 2])>,
     lift: Option<(String, Vec2)>,
+    divide: Option<(String, f32, f32)>,
+    lane: Option<[f32; 2]>,
     usage_at: &'static str,
     usage_card: Option<(Rect, String, Vec2, f32)>,
     usage_quiet: bool,
@@ -954,6 +959,8 @@ struct Panel {
     seat: Option<Rect>,
     seated: bool,
     text_w: f32,
+    aside_t: f32,
+    turned: bool,
     low: Rect,
     send: Rect,
     settings: bool,
@@ -1061,7 +1068,14 @@ impl Panel {
     }
 
     fn show(&mut self, tab: usize) {
-        (self.expanded, self.tab, self.scroll, self.back) = (true, tab, Scroll::default(), None);
+        (self.expanded, self.turned, self.tab, self.scroll, self.back) = (true, true, tab, Scroll::default(), None);
+    }
+
+    fn flip_preview(&mut self, previews: &mut crate::preview::Previews) {
+        let Some(id) = &self.aim else { return };
+        let open = !(self.expanded && previews.shows(id));
+        previews.page(id).open = open;
+        self.expanded |= open;
     }
 
     fn draft_key(&self) -> Option<String> {
@@ -1983,6 +1997,8 @@ impl Shell {
             shares: Vec::new(),
             sash: None,
             lift: None,
+            divide: None,
+            lane: None,
             usage_at: "claude",
             usage_card: None,
             usage_quiet: false,
@@ -2375,6 +2391,11 @@ impl Shell {
         }
         self.berths.clear();
         (self.aimed, self.ghost) = (None, None);
+        let lane = self.lane.take();
+        if self.divide.is_some() && !ui.input.down {
+            self.divide = None;
+            self.config.save();
+        }
         if let Some((id, from)) = self.lift.clone() {
             if !ui.input.down {
                 self.lift = None;
@@ -2395,7 +2416,7 @@ impl Shell {
         if !console && self.console_t <= 0.0 {
             return;
         }
-        let (gap, edge, top, bottom, unit) = (ui.px(8.0), ui.px(12.0), ui.px(super::CAPTION), ui.size.y - ui.px(64.0), ui.px(1.0));
+        let (gap, edge, top, bottom) = (ui.px(8.0), ui.px(12.0), ui.px(super::CAPTION), ui.size.y - ui.px(64.0));
         let side = Rect::new(edge, top, ui.px(self.widths[0]).min(ui.size.x * 0.45).max(ui.px(200.0)).round(), ui.size.y - top - edge);
         let left = ((side.w + gap) * self.sessions.shown).round();
         let beside = ui.size.x - edge * 2.0 - left >= self.bar_total;
@@ -2439,8 +2460,9 @@ impl Shell {
             self.shares = cols.iter().map(|c| (1.0, vec![1.0; c.len()])).collect();
         }
         let low = self.low_h;
-        let wide = main.w.min(ui.px(inspect::READING + (S24 - CARD_GLASS) * 2.0));
-        let slot = Rect::new((main.x + (main.w - wide) * 0.5).round(), main.y + main.h - low, wide, low);
+        let [lane_x, lane_w] = lane.unwrap_or([main.x, main.w]);
+        let wide = lane_w.min(ui.px(inspect::READING + (S24 - CARD_GLASS) * 2.0));
+        let slot = Rect::new((lane_x + (lane_w - wide) * 0.5).round(), main.y + main.h - low, wide, low);
         let area = Rect { h: main.h - low - gap, ..main };
         let across = area.w - gap * cols.len().saturating_sub(1) as f32;
         let sum: f32 = self.shares.iter().map(|s| s.0).sum();
@@ -2540,11 +2562,38 @@ impl Shell {
             }
         }
         if let Some((key, r, _)) = sashes.iter().find(|s| held.map_or(s.1.contains(at), |h| h == s.0)) {
-            let upright = key.0 != 3;
-            self.resize = if upright { Vec2::X } else { Vec2::Y };
-            let line = if upright { Rect::new((r.x + r.w * 0.5 - unit).round(), r.y + ui.px(S12), unit * 2.0, r.h - ui.px(S24)) } else { Rect::new(r.x + ui.px(S12), (r.y + r.h * 0.5 - unit).round(), r.w - ui.px(S24), unit * 2.0) };
-            ui.fill(line, unit, if held.is_some() { super::SASH_HELD } else { super::SASH });
+            self.sash_line(ui, *r, key.0 != 3, held.is_some());
         }
+    }
+
+    fn sash_line(&mut self, ui: &mut Ui, r: Rect, upright: bool, held: bool) {
+        let unit = ui.px(1.0);
+        self.resize = if upright { Vec2::X } else { Vec2::Y };
+        let line = if upright { Rect::new((r.x + r.w * 0.5 - unit).round(), r.y + ui.px(S12), unit * 2.0, r.h - ui.px(S24)) } else { Rect::new(r.x + ui.px(S12), (r.y + r.h * 0.5 - unit).round(), r.w - ui.px(S24), unit * 2.0) };
+        ui.fill(line, unit, if held { super::SASH_HELD } else { super::SASH });
+    }
+
+    fn aside(&mut self, ui: &mut Ui, p: &mut Panel, a: &Agent, touched: &Touched, view: Rect, focused: bool) -> Option<Action> {
+        let mut action = None;
+        let fresh = !self.previews.page(&a.id).started;
+        let term = self.terms.get(&a.id).and_then(|t| t.as_ref().ok()).filter(|_| fresh).and_then(|t| t.screen.lock().ok().map(|s| s.lines.iter().map(|l| l.iter().map(|c| c.ch).collect::<String>()).collect::<Vec<_>>().join("\n")));
+        let shells: Vec<&crate::agents::Task> = a.tasks.iter().filter(|t| t.kind.contains("bash") || t.kind.contains("shell")).collect();
+        let found = term.as_deref().and_then(crate::preview::dev_url).or_else(|| shells.iter().rev().find_map(|t| self.task_output.get(&t.id).and_then(|o| crate::preview::dev_url(o)))).or_else(|| a.served.clone()).filter(|_| fresh);
+        let page = self.previews.page(&a.id);
+        if found.is_none() && fresh && !shells.is_empty() && ui.time - page.asked > 2.0 {
+            page.asked = ui.time;
+            action = Some(Action::TaskOutput(a.id.clone(), shells[(ui.time as usize / 2) % shells.len()].id.clone()));
+        }
+        let (mut said, close) = (None, format!("Close the preview ({})", self.config.key("preview")));
+        let source = super::preview_tab::tab(ui, &mut self.previews, a, touched, view, focused, found, &close, &mut said);
+        if let Some((ok, text)) = said {
+            (self.notice_ok, self.notice) = (ok, Some(text));
+        }
+        if let Some(path) = source {
+            p.show(2);
+            self.show_file(ui, p, &a.folder, Some(path));
+        }
+        action
     }
 
     fn split(&mut self, ui: &mut Ui, store: &Store) {
@@ -3913,7 +3962,7 @@ impl Shell {
         if let Some((id, path)) = self.reveal.take().filter(|r| v.store.get(&r.0).is_some()) {
             self.open_aimed(ui, id.clone());
             if let (Some(path), Some(p)) = (path, self.panels.last_mut()) {
-                p.show(PREVIEW_TAB);
+                p.expanded = true;
                 self.previews.open_file(&id, &path, 0);
             }
         }
@@ -5692,7 +5741,7 @@ impl Shell {
                 (2, _) => (FOLDER_ICON, "The files this chat changed, to read and edit"),
                 (3, _) => (inspect::EDIT, "What changed: this session's edits, branches or a commit"),
                 (TERMINAL_TAB, _) => (TERMINAL, "A shell in the chat's folder"),
-                (PREVIEW_TAB, _) => (GLOBE, "A live page inside the chat"),
+                (PREVIEW_TAB, _) => (GLOBE, "A live page beside the messages"),
                 (_, Some(_)) => (memory_card::NOTES, "The task's shared memory files"),
                 _ => (CHATS, "The agents this chat works with"),
             };
@@ -5789,6 +5838,10 @@ impl Shell {
                 ui.input.pressed = false;
             }
             "open" => ui.link = a.cloud.clone(),
+            "preview" => {
+                let own = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(id.as_str()));
+                own.into_iter().for_each(|p| p.flip_preview(&mut self.previews));
+            }
             view if view == "team" || TAB_KEYS.contains(&view) => {
                 let tab = TAB_KEYS.iter().position(|k| *k == view).unwrap_or(inspect::TEAM_TAB + items.iter().any(|x| x.1 == "context") as usize);
                 self.panels.iter_mut().rev().filter(|p| p.aim.as_deref() == Some(id.as_str())).take(1).for_each(|p| p.show(tab));
@@ -6811,8 +6864,9 @@ impl Shell {
         ui.floor = bar.y;
         let tall = self.field_h.max(h);
         let goal = self.main.filter(|_| seat || tail_t > 0.0).map(|m| {
-            let wide = m.w.min(ui.px(inspect::READING + (S24 - CARD_GLASS) * 2.0));
-            Rect::new((m.x + (m.w - wide) * 0.5).round(), bar.y + h - tall, wide, tall)
+            let [x, w] = self.lane.unwrap_or([m.x, m.w]);
+            let wide = w.min(ui.px(inspect::READING + (S24 - CARD_GLASS) * 2.0));
+            Rect::new((x + (w - wide) * 0.5).round(), bar.y + h - tall, wide, tall)
         });
         let shape = goal.map_or(bar, |to| {
             let r = bar.toward(&to, k);
@@ -7093,10 +7147,16 @@ impl Shell {
         let g = ui.px(CARD_GLASS).round();
         let (top, floor) = (ui.px(super::CAPTION + 12.0) + g, ui.size.y - ui.px(88.0) - g);
         let most = Vec2::new(ui.size.x - ui.px(48.0), if p.card() { floor - top - ui.px(52.0) } else { ui.size.y - ui.px(270.0) }).max(plain);
-        let fit = move |grow: Vec2| {
-            let s = (plain + grow).max(least).min(most);
+        let motion = ui.motion_dt();
+        let shown = agent.is_some_and(|a| self.previews.shows(&a.id)) && p.expanded;
+        p.aside_t = if p.open_t == 0.0 { shown as u8 as f32 } else { (p.aside_t + (if shown { motion } else { -motion }) / SLOW).clamp(0.0, 1.0) };
+        let side_room = Vec2::from(SIDE_ROOM.map(|r| ui.px(r)));
+        let room = side_room * bezier(EASE, p.aside_t);
+        let fit_in = move |grow: Vec2, room: Vec2| {
+            let s = (plain + grow + room).max(least).min(most);
             Vec2::new((s.x * 0.5).round() * 2.0, s.y.round())
         };
+        let fit = move |grow: Vec2| fit_in(grow, room);
         let (head, tabs, ask) = (ui.px(ROW_HEAD), ui.px(ROW_LIST + S8), ui.px(48.0));
         let tab_row = if p.aim.is_some() && self.console() { tabs } else { 0.0 };
         let r = p.rect;
@@ -7121,7 +7181,7 @@ impl Shell {
             (None, Some(c)) if ui.input.pressed && near != Vec2::ZERO => {
                 let held = fit(p.grow);
                 let list = if !p.expanded { -tab_row } else if p.grow.y == 0.0 || p.card() { p.list_h.max(least.y) } else { held.y };
-                let from = Vec2::new(held.x - plain.x, if near.y == 0.0 { p.grow.y } else { list - plain.y });
+                let from = Vec2::new(held.x - plain.x - room.x, if near.y == 0.0 { p.grow.y } else { list - plain.y - room.y });
                 p.resize = Some((near, c, from, p.offset - Vec2::new(near.x * 0.5, near.y.max(0.0)) * Vec2::new(r.w - g * 2.0, r.h - g * 2.0)));
             }
             _ => {}
@@ -7140,7 +7200,6 @@ impl Shell {
         let waits = agent.is_some_and(|a| a.parent.is_none() && !(v.live)(&a.id) && a.source == Source::External && a.busy());
         let resumes = blocked.is_none() && sub.is_none() && !waits && agent.is_some_and(|a| !(v.live)(&a.id));
         let lines = if blocked.is_some() { 1 } else { ui.inputs[p.input].lines().min(PROMPT_LINES) };
-        let motion = ui.motion_dt();
         let found = match p.spot() {
             Some(id) if !p.card() => self.berths.get(id).copied(),
             None if p.side() => self.column.map(|cell| Berth { cell, slot: None, rest: cell.w }),
@@ -7168,7 +7227,27 @@ impl Shell {
         if merged && p.tab == 1 {
             p.tab = 0;
         }
-        let place = |tab: usize| tab - (merged && tab > 1) as usize;
+        let place = |tab: usize| tab - (merged && tab > 1) as usize - (tab > PREVIEW_TAB) as usize;
+        let goal = match (&self.zoom, berth) {
+            (Some(z), _) if zoom > 0.0 && !z.leaving => ui.size.x - ui.px(24.0) - g * 2.0,
+            (_, Some(b)) if self.console() => b.rest - g * 2.0,
+            _ if agent.is_some() => fit_in(p.grow, if shown { side_room } else { Vec2::ZERO }).x,
+            _ => w,
+        };
+        let (side_gap, side_least, share) = (ui.px(SIDE_GAP), ui.px(SIDE_LEAST), self.config.preview_share);
+        let solo = goal - pad * 2.0 < side_least * 2.0 + side_gap;
+        let split = if solo { 0.0 } else { bezier(EASE, p.aside_t) };
+        let page_w = |w: f32| {
+            let both = w - pad * 2.0 - side_gap;
+            (both * share).min(both - side_least).max(side_least).round()
+        };
+        let chat_w = |w: f32, split: f32| w - pad * 2.0 - ((page_w(w) + side_gap) * split).round();
+        if let Some(a) = agent.filter(|a| self.previews.pages.get(&a.id).is_some_and(|g| g.offered)) {
+            let page = self.previews.page(&a.id);
+            page.offered = false;
+            page.open |= !solo && p.expanded;
+        }
+        let solo = solo && shown;
         p.tab_pos = p.tab_glide.toward(place(p.tab) as f32, motion);
         let task = agent.and_then(|a| v.store.orchestrated(&a.id)).filter(|_| self.config.shared_memory).cloned();
         let on_task = task.is_some() && p.tab == inspect::CONTEXT_TAB;
@@ -7179,7 +7258,7 @@ impl Shell {
             list
         } else if p.card() {
             if p.scroll.content > 0.0 { (p.scroll.content + ui.px(S24)).min(list) } else if p.list_h > 1.0 { p.list_h } else { list }
-        } else if agent.is_some() && p.grow.y == 0.0 && p.fit_h > 0.0 && p.tab != PREVIEW_TAB && !on_task {
+        } else if agent.is_some() && p.grow.y == 0.0 && p.fit_h > 0.0 && !shown && !on_task {
             p.fit_h.max(least.y).min(list)
         } else {
             list
@@ -7192,7 +7271,7 @@ impl Shell {
         let history = ((tab_row + p.list_h) * bezier(EASE, p.expand_t)).round();
         let folded = agent.is_some() && ui.size.y < ui.px(520.0) && p.comment_on.is_none() && p.editing.is_none();
         let stats = if agent.is_some() && !folded { ui.px(24.0) } else { 0.0 };
-        let track = agent.filter(|a| p.tab == 0 && !folded && !p.card() && !super::timeline::items(a).is_empty()).map_or(0.0, |a| (super::timeline::height(ui) * ui.collapse(&format!("timeline-row:{}", a.id), true)).round());
+        let track = agent.filter(|a| p.tab == 0 && !solo && !folded && !p.card() && !super::timeline::items(a).is_empty()).map_or(0.0, |a| (super::timeline::height(ui) * ui.collapse(&format!("timeline-row:{}", a.id), true)).round());
         let doing = agent.and_then(|a| if self.handoff.as_deref() == Some(a.id.as_str()) { Some("Writing the handoff summary…".to_string()) } else { current_step(a, &self.config.step_text) });
         let now = if doing.is_some() { (ui.px(24.0) * (1.0 - bezier(EASE, p.expand_t))).round() } else { 0.0 };
         let card = agent.and_then(|a| a.pending_permission.as_ref()).filter(|q| ask::is_card(q));
@@ -7203,10 +7282,10 @@ impl Shell {
         }
         let failed = |a: &Agent| a.status == crate::agents::Status::Error && a.pending_permission.is_none() && blocked.is_none();
         let fixes = agent.filter(|a| failed(a)).map_or(Vec::new(), |a| self.fixes(ui, v.store, a, v.now));
-        let across = if r.w > 0.0 { r.w - g * 2.0 } else { w } - pad * 2.0;
+        let across = chat_w(if r.w > 0.0 { r.w - g * 2.0 } else { w }, split);
         let ask = match card {
             _ if !fixes.is_empty() => handoff_ui::fix_spots(ui, &fixes, across).2,
-            Some(q) => ask::height(ui, q, &self.asked, w - pad * 2.0, list) + ui.px(8.0),
+            Some(q) => ask::height(ui, q, &self.asked, if shown && !solo { chat_w(goal, 1.0) } else { w - pad * 2.0 }, list) + ui.px(8.0),
             None => agent.and_then(|a| a.pending_permission.as_ref()).map_or(ask, |p| inspect::ask_height(ui, p, ask)),
         };
         let body = if p.card() { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() || failed(a) { ask } else { 0.0 }) };
@@ -7245,20 +7324,16 @@ impl Shell {
             Some(c) => (Rect::new(c.x + g, c.y + g, c.w - g * 2.0, c.h - g * 2.0 + lower).toward(&full, zoom), dock.max(zoom), dock * (1.0 - zoom)),
             None => (full, zoom, 0.0),
         };
-        let goal = match (&self.zoom, berth) {
-            (Some(z), _) if zoom > 0.0 && !z.leaving => ui.size.x - ui.px(24.0) - g * 2.0,
-            (_, Some(b)) if self.console() => b.rest - g * 2.0,
-            _ => w,
-        };
         let extra = (if docked > 0.0 { (full.h - height).max(-history) } else { (full.h - height).min(0.0).max(-history) + (full.h - height).max(0.0) * zoom }).round();
         let (history, above, height) = (history + extra, above + extra, height + extra);
         let w = (w + (full.w - w) * zoom).round();
-        p.text_w = if self.sash.is_some() {
-            (w / ui.px(S24 * 2.0)).floor() * ui.px(S24 * 2.0)
-        } else if (goal - w).abs() < 1.0 || p.text_w == 0.0 {
-            w
+        let (col, col_goal) = (chat_w(w, split), chat_w(goal, (shown && !solo) as u8 as f32));
+        p.text_w = if self.sash.is_some() || self.divide.is_some() {
+            (col / ui.px(S24 * 2.0)).floor() * ui.px(S24 * 2.0)
+        } else if (col_goal - col).abs() < 1.0 || p.text_w == 0.0 {
+            col
         } else {
-            p.text_w.min(goal)
+            p.text_w.min(col_goal)
         };
         let at = (at + (Vec2::new(full.x, full.y) - at) * zoom).round();
         let shared = berth.is_some_and(|b| self.panels.iter().any(|q| q.berth.is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y)));
@@ -7270,9 +7345,9 @@ impl Shell {
         p.rect = outer;
         let typed = height - above;
         let (input_y, lx, lw) = match berth.filter(|_| docked > 0.0).map(|b| b.slot.map(|s| field.map_or(s, |f| f.0))) {
-            Some(Some(s)) => (rect.y + above + (s.y + s.h - typed - rect.y - above) * docked, rect.x + pad + (s.x - rect.x) * docked, rect.w - pad * 2.0 + (s.w - rect.w) * docked),
-            Some(None) => (rect.y + above + (ui.size.y + ui.px(80.0) - rect.y - above) * docked, rect.x + pad, rect.w - pad * 2.0),
-            None => (rect.y + above, rect.x + pad, rect.w - pad * 2.0),
+            Some(Some(s)) => (rect.y + above + (s.y + s.h - typed - rect.y - above) * docked, rect.x + pad + (s.x - rect.x) * docked, col + (s.w - pad * 2.0 - col) * docked),
+            Some(None) => (rect.y + above + (ui.size.y + ui.px(80.0) - rect.y - above) * docked, rect.x + pad, col),
+            None => (rect.y + above, rect.x + pad, col),
         };
         let (input_y, lx, lw) = (input_y.round(), lx.round(), lw.round());
         let brow = rect.y + above - thumbs - stats;
@@ -7349,6 +7424,19 @@ impl Shell {
             }
             ui.describe("card-more", Role::Button, tip, more);
             let mut right = more.x - ui.px(S12);
+            if cfg!(windows) {
+                let globe = Rect { x: more.x - ui.px(32.0), ..more };
+                if ui.button(globe) {
+                    p.flip_preview(&mut self.previews);
+                }
+                ui.press_icon(&format!("preview:{}", a.id), globe, GLOBE, small, if shown { TEXT } else { DIM });
+                let tip = format!("{} the preview ({})", if shown { "Close" } else { "Open" }, self.config.key("preview"));
+                ui.hint(globe, &tip);
+                let node = ui.access.len();
+                ui.describe("card-preview", Role::Button, tip, globe);
+                ui.access[node].value = shown.then(|| "open".into());
+                right = globe.x - ui.px(S12);
+            }
             let repo = self.repos.get(&a.folder);
             if stoppable(v, a) {
                 let (stop, clicked) = inspect::icon_button(ui, right, row, STOP_ICON, None);
@@ -7393,10 +7481,13 @@ impl Shell {
             let keyed = inspect::TABS.len() + task.is_some() as usize;
             for (i, hotkey) in TAB_KEYS.iter().take(keyed).enumerate() {
                 if focused && shortcut(ui, self.config.key(hotkey)) {
-                    p.show(if merged && i == 1 { 0 } else { i });
+                    match i {
+                        PREVIEW_TAB => p.flip_preview(&mut self.previews),
+                        _ => p.show(if merged && i == 1 { 0 } else { i }),
+                    }
                 }
             }
-            let order: Vec<usize> = (0..names.len()).filter(|i| !(merged && *i == 1)).collect();
+            let order: Vec<usize> = (0..names.len()).filter(|i| !(merged && *i == 1) && *i != PREVIEW_TAB).collect();
             if let Some(step) = focused.then(|| self.tab_step(ui)).flatten() {
                 p.show(order[cycle(place(p.tab), step, order.len())]);
             }
@@ -7421,12 +7512,42 @@ impl Shell {
                     }
                 }
             }
+            if std::mem::take(&mut p.turned) && solo {
+                self.previews.page(&a.id).open = false;
+            }
+            let solo = solo && self.previews.shows(&a.id);
             let mut y = row.y + head;
+            if split > 0.0 {
+                let left = x + col + side_gap;
+                let side = Rect::new(left, y, (x + inner_w - left).max(0.0), (outer.y + outer.h - ui.px(S8) - y).max(0.0));
+                let sash = Rect::new(left - side_gap * 0.5 - ui.px(7.0), side.y, ui.px(14.0), side.h);
+                if let Some(c) = ui.input.cursor.filter(|_| split >= 1.0 && p.resize.is_none() && p.grab.is_none()) {
+                    if ui.clicked(sash) {
+                        self.divide = Some((a.id.clone(), c.x, side.w));
+                        ui.input.pressed = false;
+                    }
+                    let held = self.divide.as_ref().filter(|d| d.0 == a.id).map(|d| d.2 + d.1 - c.x);
+                    if let Some(w) = held {
+                        let both = inner_w - side_gap;
+                        self.config.preview_share = w.min(both - side_least).max(side_least) / both;
+                    }
+                    if held.is_some() || (self.divide.is_none() && ui.hovered(sash)) {
+                        self.sash_line(ui, sash, true, held.is_some());
+                    }
+                }
+                ui.alpha = seen * (split * 2.0 - 1.0).clamp(0.0, 1.0);
+                action = self.aside(ui, p, a, &touched, side, focused).or(action);
+                ui.alpha = seen;
+                if docked > 0.0 && self.berths.len() == 1 {
+                    self.lane = Some([rect.x, col + pad * 2.0]);
+                }
+            }
+            let inner_w = col;
             if history > 1.0 {
                 let area = Rect::new(x, y, inner_w, history);
                 let nav = match self.console() {
                     true => tabs,
-                    false => (tabs * bezier(EASE, ui.transition(&format!("card-back:{}", a.id), p.tab != 0, BASE))).round(),
+                    false => (tabs * bezier(EASE, ui.transition(&format!("card-back:{}", a.id), p.tab != 0 || solo, BASE))).round(),
                 };
                 if self.console() {
                     let mut spans = vec![Rect::default(); order.len()];
@@ -7442,19 +7563,21 @@ impl Shell {
                     }
                     let track = Rect::new(x, y, tx - x - ui.px(2.0), tabs - ui.px(S8));
                     ui.fill(track.intersect(&area), ui.px(ROUND), HOVER);
-                    tab_mark(ui, stretched(&spans, p.tab_pos), area);
+                    if !solo {
+                        tab_mark(ui, stretched(&spans, p.tab_pos), area);
+                    }
                     for (at, (span, &i)) in spans.into_iter().zip(&order).enumerate() {
                         let name = names[i];
                         let r = span.intersect(&area);
                         let hit = Rect { h: span.h.max(ui.px(ROW_LIST)), ..span }.intersect(&area);
-                        let near = covered(p.tab_pos, at);
-                        if ui.clicked(hit) && i != p.tab {
-                            (p.tab, p.scroll) = (i, Scroll::default());
+                        let near = if solo { 0.0 } else { covered(p.tab_pos, at) };
+                        if ui.clicked(hit) && (solo || i != p.tab) {
+                            (p.tab, p.scroll, p.turned) = (i, Scroll::default(), true);
                         }
                         let node = ui.access.len();
                         let said = TAB_KEYS.get(i).filter(|_| i < keyed).map_or(name.to_string(), |k| format!("{name}, {}", self.config.key(k)));
                         ui.describe(format!("tab:{i}"), Role::Tab, said, hit);
-                        ui.access[node].value = (i == p.tab).then(|| "selected".into());
+                        ui.access[node].value = (i == p.tab && !solo).then(|| "selected".into());
                         let shown = if fit < 1.0 { ui.fit(name, small, Font::Text, span.w - pad * fit) } else { name.to_string() };
                         ui.text_in(&shown, Rect { x: span.x + (pad * fit * 0.5).round(), ..r }, small, blend(DIM, TEXT, near), Font::Text, Some(area));
                         if shown != name {
@@ -7462,7 +7585,7 @@ impl Shell {
                         }
                     }
                 } else if nav > 0.0 {
-                    let (name, shown) = (names[p.tab], ui.alpha);
+                    let (name, shown) = (names[if solo { PREVIEW_TAB } else { p.tab }], ui.alpha);
                     ui.alpha *= nav / tabs;
                     let back = Rect::new(x - ui.px(S8), y, ui.px(S32 + S8) + ui.measure(name, small, Font::Text), tabs - ui.px(S8)).intersect(&Rect { x: x - ui.px(S8), h: nav, ..area });
                     if ui.button(back) {
@@ -7475,7 +7598,7 @@ impl Shell {
                     ui.describe("tab:0", Role::Button, format!("{name}. {tip}"), back);
                     ui.alpha = shown;
                 }
-                if p.tab == 3 {
+                if p.tab == 3 && !solo {
                     if let Some(notes) = self.notes.get(&a.id).filter(|n| !n.is_empty()) {
                         let label = format!("Send {}", inspect::plural(notes.len(), "comment"));
                         let sw = ui.measure(&label, small, Font::Text) + ui.px(S24);
@@ -7496,8 +7619,10 @@ impl Shell {
                 let view = Rect::new(x, y + nav, inner_w, (history - nav - ui.px(S8)).max(0.0));
                 p.tab_glide.toward(place(p.tab) as f32, 0.0);
                 let slide = p.tab_glide.left();
-                ui.alpha = seen * (1.0 - slide.abs().min(1.0));
-                if p.tab == 3 {
+                ui.alpha = seen * if solo { bezier(EASE, p.aside_t) } else { 1.0 - slide.abs().min(1.0) };
+                if solo {
+                    action = self.aside(ui, p, a, &touched, view, focused).or(action);
+                } else if p.tab == 3 {
                     let reviewing = self.review.as_ref().is_some_and(|r| a.pending_permission.as_ref().is_some_and(|q| q.request_id == r.request));
                     let source = p.diff_source.clone();
                     let (mut view, mut git) = (view, None);
@@ -7591,25 +7716,6 @@ impl Shell {
                     }
                 } else if p.tab == TERMINAL_TAB {
                     self.terminal(ui, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, &mut p.scroll);
-                } else if p.tab == PREVIEW_TAB {
-                    let fresh = !self.previews.page(&a.id).started;
-                    let term = self.terms.get(&a.id).and_then(|t| t.as_ref().ok()).filter(|_| fresh).and_then(|t| t.screen.lock().ok().map(|s| s.lines.iter().map(|l| l.iter().map(|c| c.ch).collect::<String>()).collect::<Vec<_>>().join("\n")));
-                    let shells: Vec<&crate::agents::Task> = a.tasks.iter().filter(|t| t.kind.contains("bash") || t.kind.contains("shell")).collect();
-                    let found = term.as_deref().and_then(crate::preview::dev_url).or_else(|| shells.iter().rev().find_map(|t| self.task_output.get(&t.id).and_then(|o| crate::preview::dev_url(o)))).or_else(|| a.served.clone()).filter(|_| fresh);
-                    let page = self.previews.page(&a.id);
-                    if found.is_none() && fresh && action.is_none() && !shells.is_empty() && ui.time - page.asked > 2.0 {
-                        page.asked = ui.time;
-                        action = Some(Action::TaskOutput(a.id.clone(), shells[(ui.time as usize / 2) % shells.len()].id.clone()));
-                    }
-                    let mut said = None;
-                    let source = super::preview_tab::tab(ui, &mut self.previews, a, &touched, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, found, &mut said);
-                    if let Some((ok, text)) = said {
-                        (self.notice_ok, self.notice) = (ok, Some(text));
-                    }
-                    if let Some(path) = source {
-                        p.tab = 2;
-                        self.show_file(ui, p, &a.folder, Some(path));
-                    }
                 } else if let Some(dir) = task.as_deref().filter(|_| on_task) {
                     self.context_tab(ui, p, dir, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused);
                 } else if p.tab == inspect::TEAM_TAB + task.is_some() as usize {
@@ -7642,8 +7748,8 @@ impl Shell {
                         view = Rect { y: view.y + bar.h + ui.px(S8), h: (view.h - bar.h - ui.px(S8)).max(0.0), ..view };
                     }
                     ui.runnable = true;
-                    ui.text_room = (view.w - (w - p.text_w).max(0.0)).max(0.0);
-                    if self.sash.is_some() || self.sessions.drag.is_some() {
+                    ui.text_room = (view.w - (col - p.text_w).max(0.0)).max(0.0);
+                    if self.sash.is_some() || self.divide.is_some() || self.sessions.drag.is_some() {
                         ui.laid = ui.lay_budget;
                     }
                     let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
@@ -7684,7 +7790,6 @@ impl Shell {
                     }
                 }
                 if let Some((path, line)) = ui.preview.take() {
-                    p.tab = PREVIEW_TAB;
                     self.previews.open_file(&a.id, &path, line);
                 }
                 ui.alpha = seen;
@@ -7962,7 +8067,7 @@ impl Shell {
 
         let (x, inner_w) = (lx, lw);
         let low = Rect::new(lx - pad, crown, lw + pad * 2.0, input_y + typed - crown);
-        let (rect, outer) = if docked > 0.0 { (low, low) } else { (rect, outer) };
+        let (rect, outer) = if docked > 0.0 { (low, low) } else { (Rect { w: col + pad * 2.0, ..rect }, Rect { w: col + pad * 2.0 + g * 2.0, ..outer }) };
         let held = ui.input.cursor;
         if field.is_some() {
             ui.alpha = seen * fade;
@@ -11202,7 +11307,7 @@ mod tests {
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + 10.0, r.y + 8.0)), true);
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         ui.input.pressed = false;
-        assert!(shell.top().tab == PREVIEW_TAB && ui.link.is_none(), "it does not go to the editor");
+        assert!(shell.previews.shows("a") && shell.top().tab == 0 && ui.link.is_none(), "it opens beside the messages, not in the editor");
         let page = shell.previews.page("a");
         assert_eq!((page.file.clone(), page.line), (Some(dir.join("src").join("a.rs")), 2));
         _ = std::fs::remove_dir_all(&dir);
@@ -11298,7 +11403,7 @@ mod tests {
         assert_eq!(tab.value.as_deref(), Some("selected"));
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Shift+Tab".into())], &store, true);
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Shift+Tab".into())], &store, true);
-        assert_eq!(shell.top().tab, inspect::TABS.len() - 1, "previous tab wraps round");
+        assert_eq!(shell.top().tab, TERMINAL_TAB, "previous tab wraps round");
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Tab".into())], &store, true);
         assert_eq!(shell.top().tab, 0, "next tab wraps round");
     }
@@ -11320,7 +11425,7 @@ mod tests {
         };
         wait(&mut ui, &mut shell);
         assert!(!ui.access.iter().any(|a| a.key.starts_with("tab:")), "the messages show with no tab row");
-        for (view, tab) in [("Files", 2), ("Diff", 3), ("Terminal", TERMINAL_TAB), ("Preview", PREVIEW_TAB)] {
+        for (view, tab) in [("Files", 2), ("Diff", 3), ("Terminal", TERMINAL_TAB)] {
             press(&mut ui, &mut shell, "card-more");
             press(&mut ui, &mut shell, view);
             assert_eq!(shell.top().tab, tab, "{view}");
@@ -11441,7 +11546,7 @@ mod tests {
             ui.end();
         }
         let tabs: Vec<Rect> = ui.access.iter().filter(|a| a.key.starts_with("tab:")).map(|a| a.rect).collect();
-        assert_eq!(tabs.len(), inspect::TABS.len());
+        assert_eq!(tabs.len(), inspect::TABS.len() - 1, "the preview is not a tab");
         assert!(tabs.iter().all(|t| t.w > 0.0 && t.x >= 0.0 && t.x + t.w <= 420.0), "{tabs:?}");
         assert!(tabs.windows(2).all(|w| w[0].x + w[0].w <= w[1].x + 8.0), "{tabs:?}");
     }
@@ -11906,7 +12011,7 @@ mod tests {
             assert!(!ui.access.iter().any(|a| a.key.starts_with("made:gone")), "a chat that is gone takes its cards along");
             press(&mut ui, &mut shell, &store, "made:a:0:card");
             let file = shell.previews.page("a").file.clone();
-            assert_eq!((shell.showing(), shell.top().tab, file.as_deref()), (Some("a"), PREVIEW_TAB, Some(doc.as_path())), "{layout}");
+            assert_eq!((shell.showing(), shell.previews.shows("a"), file.as_deref()), (Some("a"), true, Some(doc.as_path())), "{layout}");
         }
         _ = std::fs::remove_file(&doc);
     }
@@ -14227,6 +14332,66 @@ mod tests {
         step(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::Escape)], None, false, false);
         rest(&mut ui, &mut shell, &store);
         assert!(shell.grid == [["b"], ["a"]] && empty(&shell) == 0, "Esc gives the room back: {:?}", shell.grid);
+    }
+
+    #[test]
+    fn the_preview_opens_beside_the_messages_and_its_divider_drags_while_the_text_wraps_once() {
+        for layout in ["orbit", "console"] {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { layout: layout.into(), ..Config::default() });
+            let mut store = Store::default();
+            store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+            store.apply("a", AgentEvent::Text(Message { text: "Words that wrap. ".repeat(60), ..Default::default() }));
+            shell.open_aimed(&mut ui, "a".into());
+            shell.panels.last_mut().unwrap().expanded = true;
+            shell.previews.page("a").started = true;
+            let step = |ui: &mut Ui, shell: &mut Shell, wide: f32, key: &str, at: Option<Vec2>, down: bool| {
+                ui.begin(Vec2::new(wide, 800.0), 1.0, 0.016);
+                ui.input.keys = if key.is_empty() { Vec::new() } else { vec![Key::Shortcut(key.into())] };
+                (ui.input.cursor, ui.input.pressed, ui.input.down) = (at, at.is_some() && down && !ui.input.down, down);
+                shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            };
+            let at = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key.split('@').next() == Some(key)).map(|a| a.rect);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, 1280.0, "", None, false));
+            let before = shell.top().rect.w;
+            let mut widths = Vec::new();
+            for i in 0..60 {
+                step(&mut ui, &mut shell, 1280.0, if i == 0 { "Ctrl+6" } else { "" }, None, false);
+                widths.push(shell.top().text_w);
+            }
+            widths.dedup();
+            assert!(widths.len() <= 3, "{layout}: {widths:?}");
+            let (row, page, card) = (at(&ui, "row:0").expect("the messages stay"), at(&ui, "preview-address").unwrap(), shell.top().rect);
+            assert!(row.x + row.w < page.x && page.x + page.w < card.x + card.w, "{layout}: {row:?} {page:?} {card:?}");
+            assert!((layout == "orbit") == (card.w > before), "an Orbit card grows, a pane keeps its place");
+            let left = at(&ui, "preview-close").unwrap();
+            let sash = Vec2::new(shell.top().rect.x + ui.px(CARD_GLASS).round() + ui.px(S24) + shell.top().text_w + 20.0 - ui.px(CARD_GLASS).round(), left.y + 100.0);
+            let share = shell.config.preview_share;
+            step(&mut ui, &mut shell, 1280.0, "", Some(sash), false);
+            assert_eq!(shell.resize, Vec2::X, "{layout}: the divider shows the resize cursor");
+            step(&mut ui, &mut shell, 1280.0, "", Some(sash), true);
+            step(&mut ui, &mut shell, 1280.0, "", Some(sash - Vec2::new(100.0, 0.0)), true);
+            assert!(shell.config.preview_share > share && shell.divide.is_some(), "{layout}");
+            step(&mut ui, &mut shell, 1280.0, "", Some(sash - Vec2::new(2000.0, 0.0)), true);
+            step(&mut ui, &mut shell, 1280.0, "", None, false);
+            step(&mut ui, &mut shell, 1280.0, "", None, false);
+            assert!(shell.divide.is_none() && (shell.top().text_w - SIDE_LEAST).abs() < 1.5, "{layout}: the messages keep their least width: {}", shell.top().text_w);
+            step(&mut ui, &mut shell, 1280.0, "Ctrl+4", None, false);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, 1280.0, "", None, false));
+            assert!(shell.top().tab == 3 && at(&ui, "preview-address").is_some(), "{layout}: another view opens beside the page");
+            step(&mut ui, &mut shell, 1280.0, "Ctrl+1", None, false);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, 560.0, "", None, false));
+            assert!(at(&ui, "preview-address").is_some() && at(&ui, "row:0").is_none(), "{layout}: a narrow card shows the page alone");
+            step(&mut ui, &mut shell, 560.0, "Ctrl+1", None, false);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, 560.0, "", None, false));
+            assert!(at(&ui, "preview-address").is_none() && at(&ui, "row:0").is_some(), "{layout}: and goes back to the messages");
+            step(&mut ui, &mut shell, 560.0, "Ctrl+6", None, false);
+            step(&mut ui, &mut shell, 560.0, "", None, false);
+            assert!(shell.previews.shows("a"));
+            step(&mut ui, &mut shell, 560.0, "Ctrl+6", None, false);
+            assert!(!shell.previews.shows("a"), "{layout}: the same key closes it");
+        }
     }
 
     #[test]

@@ -22,18 +22,18 @@
   server refuses it. It is never written to `config.toml`, logs or notices and
   never put on a command line; `ssh` gets it from Nova over a local
   connection that only answers with a per-run token.
-- Each chat Nova starts on this PC gets Nova's own tools: the Preview tab's
+- Each chat Nova starts on this PC gets Nova's own tools: the preview's
   six, and the chat-to-chat ones while Chats can call other chats is on or the
   chat is a project's coordinator.
   They reach Nova over a connection on this PC only (127.0.0.1) with a token
   for that chat alone, which ends when the chat does. A chat started with the
   switch off can only use the preview tools.
-- The Preview tab is an Edge WebView2 with its own profile in
+- The preview is an Edge WebView2 with its own profile in
   `%APPDATA%\nova\webview`, separate from your browser. A screenshot the agent
   takes is saved in your temp folder and sent to the model like any image.
   A page an agent reads there is sent to the model as text, without password
   values. An agent acts with your sign-in on a site you signed in to in the
-  Preview tab.
+  preview.
 - Dictation and voice chat turn speech into text with a Whisper model that
   runs on this PC; no audio leaves it. The model is downloaded once from
   huggingface.co. The microphone is open only while the mic button shows the

@@ -8,6 +8,7 @@ use winit::keyboard::NamedKey;
 const BACK: &str = "\u{E76B}";
 const RELOAD: &str = "\u{E72C}";
 const OPEN: &str = "\u{E8A7}";
+const CLOSE: &str = "\u{E711}";
 
 pub(super) fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: bool) -> bool {
     let size = ui.px(13.0);
@@ -19,7 +20,7 @@ pub(super) fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: 
     hit
 }
 
-pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, view: Rect, focused: bool, found: Option<String>, notice: &mut Option<(bool, String)>) -> Option<String> {
+pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, view: Rect, focused: bool, found: Option<String>, close: &str, notice: &mut Option<(bool, String)>) -> Option<String> {
     let (size, row, gap) = (ui.px(12.5), ui.px(ROW_LIST), ui.px(S8));
     if let Some(url) = found.filter(|_| !previews.page(&a.id).started) {
         previews.go(&a.id, Go::Url(url));
@@ -45,7 +46,11 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
         }
         x += row + gap;
     }
-    let open = Rect::new(head.x + head.w - row, head.y, row, row);
+    let shut = Rect::new(head.x + head.w - row, head.y, row, row);
+    if icon(ui, shut, CLOSE, close, "preview-close", true) {
+        previews.page(&a.id).open = false;
+    }
+    let open = Rect { x: shut.x - row - ui.px(2.0), ..shut };
     let source = previews.page(&a.id).file.as_ref().and_then(|f| f.to_str()).filter(|f| matches!(crate::artifacts::kind(f), Some("html" | "htm")) && t.files.contains_key(*f)).map(String::from);
     let mut end = open.x;
     let mut back_to = None;
@@ -92,7 +97,10 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
     }
     if !page.editing {
         match url.is_empty() {
-            true => ui.text_in("Type an address, such as localhost:5173", text, size, DIM, Font::Text, Some(field)),
+            true => {
+                let shown = ui.fit("Type an address, such as localhost:5173", size, Font::Text, text.w);
+                ui.text_in(&shown, text, size, DIM, Font::Text, Some(field))
+            }
             false => {
                 let shown = ui.fit(&url, size, Font::Text, text.w);
                 ui.text_in(&shown, text, size, TEXT, Font::Text, Some(field))

@@ -66,6 +66,8 @@ pub enum Go {
 
 #[derive(Default)]
 pub struct Page {
+    pub open: bool,
+    pub offered: bool,
     pub input: Option<usize>,
     pub editing: bool,
     pub started: bool,
@@ -97,9 +99,14 @@ impl Previews {
         self.pages.entry(id.into()).or_default()
     }
 
+    pub fn shows(&self, id: &str) -> bool {
+        self.pages.get(id).is_some_and(|p| p.open)
+    }
+
     pub fn open_file(&mut self, id: &str, path: &Path, line: u32) {
         let url = crate::artifacts::file_url(path);
         let page = self.page(id);
+        page.open = true;
         if let Some(f) = page.file.take().filter(|f| f != path) {
             page.trail.push((f, page.line));
         }
@@ -220,6 +227,8 @@ impl Previews {
                     (_, Some(u)) => Go::Url(u),
                     (a, None) => return answer(reply, Err(format!("{a} is not a web address: use http, https or file"))),
                 };
+                let page = self.page(caller);
+                page.offered |= !page.started;
                 state.borrow_mut().waiting.push((reply, String::new()));
                 self.go(caller, to);
             }
@@ -266,7 +275,7 @@ pub fn tools() -> Value {
     serde_json::json!([
         {
             "name": "preview_navigate",
-            "description": "Open a page in your chat's live preview in Nova (an embedded Edge browser the user can see in the chat's Preview tab), or reload the open page when url is left out. Waits until the page has loaded.",
+            "description": "Open a page in your chat's live preview in Nova (an embedded Edge browser the user can see beside the chat's messages), or reload the open page when url is left out. Waits until the page has loaded.",
             "inputSchema": {"type": "object", "properties": {"url": {"type": "string", "description": "Address to open, such as http://localhost:5173; leave out to reload"}}}
         },
         {
