@@ -1901,6 +1901,8 @@ fn look_up_versions(out: &Mutex<[(Option<String>, Option<String>); PROVIDERS.len
 
 impl Shell {
     pub fn new(ui: &mut Ui, config: Config) -> Self {
+        let sessions = super::sessions::Sessions::new(ui);
+        let moded = sessions.modes();
         let (accounts, config_dir) = (crate::accounts::list(), claude_dir(&config));
         let console_t = (config.layout == "console") as u8 as f32;
         let lit = config.light(false);
@@ -1943,7 +1945,7 @@ impl Shell {
             shelled: Arc::default(),
             env_seen: (f32::MIN, 0),
             own_compact: (f32::MIN, compact::Own::default()),
-            sessions: super::sessions::Sessions::new(ui),
+            sessions,
             repos: Default::default(),
             git_menu: None,
             handoff_menu: None,
@@ -1967,7 +1969,7 @@ impl Shell {
             settings_tab: 0,
             notes: inspect::load_notes(),
             task_output: HashMap::new(),
-            moded: HashMap::new(),
+            moded,
             context_use: HashMap::new(),
             context_card: None,
             files_card: None,
@@ -2096,6 +2098,12 @@ impl Shell {
     pub fn wants_keys(&self) -> bool {
         self.config.first_run || self.leaving() || self.open || self.usage_open || self.sessions.searching() || self.focus.is_some() || self.bar_menu().is_some()
             || [self.more.as_ref(), self.speed.as_ref(), self.palette.as_ref()].into_iter().flatten().any(|m| !m.closing)
+    }
+
+    pub fn keep_mode(&mut self, id: &str, mode: &str) {
+        if self.moded.insert(id.into(), mode.into()).as_deref() != Some(mode) {
+            self.sessions.keep_mode(id, mode);
+        }
     }
 
     pub fn lists_sessions(&self) -> bool {
@@ -11513,7 +11521,7 @@ mod tests {
             ui.access.iter().find(|a| a.key == "speed").unwrap().label.clone()
         };
         assert_eq!(said(&mut ui, &mut shell), "New agents start in eco mode");
-        for (id, want) in [("a", "This chat is in feather mode"), ("b", "This chat is in no mode"), ("c", "New agents start in eco mode")] {
+        for (id, want) in [("a", "This chat is in feather mode"), ("b", "This chat is in no mode"), ("a", "This chat is in feather mode"), ("c", "New agents start in eco mode")] {
             shell.open_aimed(&mut ui, id.into());
             let got = said(&mut ui, &mut shell);
             assert!(got.starts_with(want), "{id}: {got}");

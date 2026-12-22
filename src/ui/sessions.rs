@@ -345,6 +345,20 @@ impl Sessions {
         .restored(load_cards())
     }
 
+    pub fn modes(&self) -> std::collections::HashMap<String, String> {
+        let text = |v: &Value| v.as_str().map(String::from);
+        self.cards["modes"].as_array().into_iter().flatten().filter_map(|m| Some((text(&m[0])?, text(&m[1])?))).collect()
+    }
+
+    pub fn keep_mode(&mut self, id: &str, mode: &str) {
+        let mut list = self.cards["modes"].as_array().cloned().unwrap_or_default();
+        list.retain(|m| m[0] != id);
+        list.push(json!([id, mode]));
+        let over = list.len().saturating_sub(1000);
+        self.cards["modes"] = list.split_off(over).into();
+        save_cards(&self.cards);
+    }
+
     fn restored(mut self, cards: Value) -> Self {
         let v = &cards["sessions"];
         self.offset = pair(&v["offset"]).unwrap_or_default().max(Vec2::ZERO);
@@ -1257,6 +1271,9 @@ mod tests {
         assert!(r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= 1280.0 && r.y + r.h <= 800.0, "{r:?}");
         let bad = Sessions::new(&mut ui).restored(json!({"sessions": {"offset": "x", "size": [1], "pinned": 3}}));
         assert!(bad.offset == Vec2::ZERO && bad.size == Vec2::ZERO && !bad.pinned && !bad.open);
+        [("a", "eco"), ("b", "none"), ("a", "feather")].iter().for_each(|(id, m)| back.keep_mode(id, m));
+        let kept = Sessions::new(&mut ui).restored(back.cards.clone()).modes();
+        assert_eq!((kept.len(), kept["a"].as_str(), kept["b"].as_str()), (2, "feather", "none"), "each chat's last mode comes back after a restart");
         back.keep_chat_size("a", Vec2::new(40.0, -20.0));
         back.keep_chat_size("a", Vec2::new(80.0, 10.0));
         assert_eq!((back.chat_size("a"), back.chat_size("b")), (Vec2::new(80.0, 10.0), Vec2::ZERO));

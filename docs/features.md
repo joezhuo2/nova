@@ -172,8 +172,8 @@ rows stay, and so does the thinking orb.
   leaves every other provider to its own limit.
 - The mode button on the bar starts new agents in fast, persistent, eco,
   feather or ultracode mode. It shows the icon of the mode that is on, or of the last one you
-  used, or a bolt before you use any. With a chat Nova has run since it opened in
-  focus, it shows that chat's mode instead. One mode is on at a time, and a chat
+  used, or a bolt before you use any. With a chat Nova has run in
+  focus, it shows that chat's mode instead, also after a restart. One mode is on at a time, and a chat
   keeps the mode it started with. [When to use each mode](modes.md) has advice and results.
   - **Fast mode** is the provider's own: quicker answers at a higher price, on
     Claude and Codex models that have it.
@@ -313,7 +313,8 @@ rows stay, and so does the thinking orb.
   colour. One sent while the agent is busy stays dim until the agent picks it
   up, which is after its current tool call.
 - Scroll up to read back to a chat's first message; older messages load as you
-  get near them.
+  get near them. What you are reading stays in place while the agent writes; at the
+  end of the chat, the newest message stays in view.
 - A reply appears as Claude writes it. Rest the cursor on a message to see how
   long ago it was sent, and to copy it. A tool call shows how long
   ago it ran.

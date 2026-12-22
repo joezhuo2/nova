@@ -545,7 +545,7 @@ impl State {
         if !self.ultra(id) {
             return;
         }
-        self.shell.moded.insert(id.into(), config::NO_MODE.into());
+        self.shell.keep_mode(id, config::NO_MODE);
         let claude = self.store.get(id).is_none_or(|a| modes::claude(&a.model));
         if let Some(d) = self.drivers.iter_mut().find(|d| d.id == id) {
             match claude {
@@ -1066,8 +1066,8 @@ impl State {
         if let Some(caller) = self.called.get(from).cloned() {
             self.called.insert(to.into(), caller);
         }
-        if let Some(mode) = self.shell.moded.get(from).cloned() {
-            self.shell.moded.insert(to.into(), mode);
+        if let Some(mode) = self.shell.moded.get(from).filter(|_| !self.shell.moded.contains_key(to)).cloned() {
+            self.shell.keep_mode(to, &mode);
         }
         self.called.values_mut().filter(|c| *c == from).for_each(|c| *c = to.into());
         if let Some(lead) = self.store.leads.get(from).cloned() {
@@ -2780,7 +2780,7 @@ impl State {
     }
 
     fn watch_over(&mut self, id: &str, launch: &Launch) {
-        self.shell.moded.insert(id.into(), launch.modes.id().into());
+        self.shell.keep_mode(id, launch.modes.id());
         let model = launch.model.as_deref().unwrap_or_default();
         let cap = match agents::compact::asked(&launch.args) {
             _ if agents::acp::provider(model).is_some() => 0,
