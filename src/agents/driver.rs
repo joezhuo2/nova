@@ -26,6 +26,7 @@ pub struct Launch {
 }
 
 pub struct Driver {
+    pub window: u64,
     pub id: String,
     child: Child,
     stdin: Option<Sender<Value>>,
@@ -140,7 +141,7 @@ impl Driver {
             let early = super::compact::early(&launch.args, &launch.folder, &launch.env);
             let (mut child, acp) = acp::spawn(p, &id, &launch.folder, (model, mode, thoughts), launch.modes, launch.resume.as_deref(), mcp, early, on_line)?;
             let (stderr, _) = keep_tail(child.stderr.take(), None);
-            return Ok(Driver { id, child, stdin: None, acp: Some(acp), requests: 0, sent: Vec::new(), stderr });
+            return Ok(Driver { id, child, stdin: None, acp: Some(acp), requests: 0, sent: Vec::new(), stderr, window: 0 });
         }
         let local = launch.model.as_deref().and_then(|m| crate::local::ready(m, &launch.folder, &launch.env)).transpose()?;
         let model = local.as_ref().map(|l| l.0.clone()).or_else(|| launch.model.clone());
@@ -193,10 +194,11 @@ impl Driver {
             }
             on_line(&reader_id, None);
         });
-        let mut driver = Driver { id, child, stdin: Some(stdin), acp: None, requests: 0, sent: Vec::new(), stderr };
+        let mut driver = Driver { id, child, stdin: Some(stdin), acp: None, requests: 0, sent: Vec::new(), stderr, window: 0 };
         driver.control(json!({"subtype": "initialize"}))?;
         if let Some(model) = launch.model.as_deref().filter(|_| local.is_some()) {
             crate::local::chose(&driver.id, model);
+            driver.window = crate::local::window(model);
         }
         if let Some(servers) = servers {
             driver.control(json!({"subtype": "mcp_set_servers", "servers": servers}))?;

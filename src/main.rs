@@ -912,9 +912,10 @@ impl State {
             self.shell.config.save();
         }
         ui::bar::set_models(self.shell.config.model_choices());
-        for a in self.store.agents.iter_mut().filter(|a| a.context_window > 0 && self.drivers.iter().any(|d| d.id == a.id)) {
-            let Some(real) = local::told(&a.model).filter(|n| *n != a.context_window) else { continue };
-            a.context_window = real;
+        for d in self.drivers.iter_mut().filter(|d| d.window > 0) {
+            let Some(a) = self.store.agents.iter_mut().find(|a| a.id == d.id) else { continue };
+            let Some(real) = local::told(&a.model).filter(|n| *n != d.window) else { continue };
+            (d.window, a.context_window) = (real, real);
             match local::too_small(&a.model) {
                 Some(why) => (self.shell.notice_ok, self.shell.notice) = (false, Some(why)),
                 None if self.restarts.contains(&a.id) => {}
