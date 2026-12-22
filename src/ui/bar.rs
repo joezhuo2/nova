@@ -1282,7 +1282,7 @@ fn needing(store: &Store) -> Vec<(String, String)> {
                 (Status::NeedsPermission, None) => "permission".to_string(),
                 _ => return None,
             };
-            let title = if a.title.is_empty() { crate::config::folder_name(&a.folder).unwrap_or_default() } else { a.title.clone() };
+            let title = if a.title.is_empty() { crate::config::folder_name(&a.home).unwrap_or_default() } else { a.title.clone() };
             Some((a.id.clone(), format!("{title}: {why}")))
         })
         .collect()
@@ -5619,7 +5619,7 @@ impl Shell {
 
     fn card_items(&mut self, v: &View, a: &Agent, context: bool) -> Vec<(String, &'static str)> {
         let id = a.id.clone();
-        let place = crate::config::folder_name(&a.folder).unwrap_or("this folder".into());
+        let place = crate::config::folder_name(&a.home).unwrap_or("this folder".into());
         let mut items: Vec<(String, &str)> = Vec::new();
         let names = inspect::tabs(a, context);
         for (i, name) in names.iter().enumerate().filter(|(i, _)| *i > 0 && !(*i == 1 && self.config.tools_in_messages)) {
@@ -6210,7 +6210,7 @@ impl Shell {
         }
         for a in self.sessions.list(v.store, &self.config) {
             let title = if a.title.is_empty() { "Untitled agent" } else { a.title.as_str() };
-            let text = format!("{} {title}\t{} · {}", inspect::status_icon(a.status), crate::config::folder_name(&a.folder).unwrap_or_default(), a.status.label());
+            let text = format!("{} {title}\t{} · {}", inspect::status_icon(a.status), crate::config::folder_name(&a.home).unwrap_or_default(), a.status.label());
             all.push(("Sessions", Command { text, key: String::new(), id: format!("chat:{}", a.id), run: Some(Run::Chat(a.id.clone())), off: false }));
         }
         let asking = v.store.agents.iter().any(|a| a.pending_permission.is_some());
@@ -6656,7 +6656,7 @@ impl Shell {
         if !drawn.iter().any(|s| s.0 == self.usage_at) {
             self.usage_at = drawn[0].0;
         }
-        let folder = target.map(|a| Some(a.folder.clone())).unwrap_or(self.config.folder.clone());
+        let folder = target.map(|a| Some(a.home.clone())).unwrap_or(self.config.folder.clone());
         let folder = folder.as_deref().and_then(crate::config::folder_name);
         let current = |what: Pick| {
             let id = self.setting(what, target);
@@ -7566,7 +7566,7 @@ impl Shell {
                         (Some(_), None) => crate::agents::demo::folder(&a.folder),
                         (None, None) => Some(a.folder.clone()),
                     };
-                    ui.pins = self.config.pins_said(&a.folder);
+                    ui.pins = self.config.pins_said(&a.home);
                     if p.tab == 0 && p.finding {
                         let bar = Rect { x: view.x + slide * ui.px(28.0), h: ui.px(28.0), ..view };
                         let older;
@@ -11500,7 +11500,7 @@ mod tests {
         assert!(shell.top().imports && said(&ui) == "No older sessions to import", "with no transcripts the card says so");
         assert!(!ui.access.iter().any(|a| a.key == "import-all"), "nothing to import, no Import all");
 
-        let old = |i: usize| crate::agents::import::Old { id: format!("old-{i}"), provider: "codex", title: format!("Session {i}"), folder: "C:\\work".into(), model: String::new(), when: std::time::SystemTime::now(), path: PathBuf::new() };
+        let old = |i: usize| crate::agents::import::Old { id: format!("old-{i}"), provider: "codex", title: format!("Session {i}"), folder: "C:\\work".into(), home: "C:\\work".into(), model: String::new(), when: std::time::SystemTime::now(), path: PathBuf::new() };
         shell.import = Some(Arc::new(Mutex::new(Some((0..10).map(old).collect()))));
         settle(&mut ui, &mut shell);
         assert_eq!(said(&ui), "10 older sessions");

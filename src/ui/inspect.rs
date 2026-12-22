@@ -575,7 +575,7 @@ fn state_parts(a: &Agent, tone: [u8; 4], pct: f32, tokens: u64) -> Vec<Part> {
 
 pub fn card(ui: &mut Ui, a: &Agent, t: &Touched, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>, keys: [&str; 2], always: &mut bool) -> (Rect, Option<bool>) {
     let (title, size, small, pad, margin) = (ui.px(15.0), ui.px(13.0), ui.px(12.0), ui.px(20.0), ui.px(12.0));
-    let folder = crate::config::folder_name(&a.folder).unwrap_or("none".into());
+    let folder = crate::config::folder_name(&a.home).unwrap_or("none".into());
     let effort = a.effort.as_deref().map_or(String::new(), |e| format!(" · {}", effort_label(e)));
     let (tone, pct) = (status_color(a.status), ui.count(&format!("card:{}:ctx", a.id), a.context_pct() as f64) as f32);
     let tokens = ui.count(&format!("card:{}:tokens", a.id), a.tokens as f64).round() as u64;

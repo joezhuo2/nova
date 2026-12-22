@@ -89,7 +89,10 @@ rows stay, and so does the thinking orb.
   the bottom; the bar sits beside it, or under it when the window is too
   narrow for both. Chats are grouped by project folder, with the folder names
   in semibold and the chats indented under them,
-  and a click on a folder's row folds it. Drag a folder's row up or down to
+  and a click on a folder's row folds it. A chat stays under the folder it
+  started in when its agent moves to a git worktree or another folder, and a
+  session started in a worktree is listed under the main repository's folder.
+  Its tooltip shows the folder it works in now. Drag a folder's row up or down to
   reorder the folders (the order is saved), or right-click it for **New chat
   here**, **Open the folder**, **Copy its path**, **Fold it**, **Move up** and
   **Move down**. Each folder lists its 5 newest main
@@ -407,7 +410,9 @@ rows stay, and so does the thinking orb.
 - **Handoff**: the row in a chat's ⋯ menu, or `Alt+G`, opens a list of every
   signed-in provider and model with the chat's own model picked, so `Enter`
   keeps it. Nova then asks the chat for a summary and starts a fresh chat from
-  it on that model, in the same folder with the same effort and mode. Use it
+  it on that model, in the same folder with the same effort and mode. A chat
+  that worked in a git worktree carries on in that worktree, and the new chat
+  stays in the same folder group. Use it
   when a chat is near its context limit or to move the work to another
   provider. The chat has to be running in Nova, so send a reopened chat a
   message first; `Esc` or Stop cancels it.

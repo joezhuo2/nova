@@ -148,8 +148,8 @@ pub fn shelved<'a>(mut list: Vec<&'a Agent>, starred: &[String], hidden: &[Strin
 pub fn grouped<'a>(store: &'a Store, list: &[&'a Agent], rest: &[(&'a Path, Vec<&'a Old>)], query: &str, unfolded: &[String], collapsed: &[PathBuf], cap: Option<usize>, order: &[PathBuf]) -> Vec<Row<'a>> {
     let mut folders: Vec<&Path> = Vec::new();
     for a in list {
-        if !folders.contains(&a.folder.as_path()) {
-            folders.push(&a.folder);
+        if !folders.contains(&a.home.as_path()) {
+            folders.push(&a.home);
         }
     }
     let more: Vec<&Path> = rest.iter().map(|g| g.0).filter(|f| !folders.contains(f)).collect();
@@ -157,7 +157,7 @@ pub fn grouped<'a>(store: &'a Store, list: &[&'a Agent], rest: &[(&'a Path, Vec<
     folders.sort_by_key(|f| order.iter().position(|o| o == f).unwrap_or(usize::MAX));
     let mut out = Vec::new();
     for f in folders {
-        let group: Vec<&Agent> = list.iter().copied().filter(|a| a.folder == f).collect();
+        let group: Vec<&Agent> = list.iter().copied().filter(|a| a.home == f).collect();
         let old = rest.iter().find(|g| g.0 == f).map_or(&[][..], |g| &g.1[..]);
         let total = group.len() + old.len();
         let shut = collapsed.iter().any(|c| c == f);
@@ -180,7 +180,7 @@ fn by_folder(all: Vec<Old>) -> Vec<(PathBuf, Vec<Old>)> {
     let mut at: HashMap<PathBuf, usize> = HashMap::new();
     let mut out: Vec<(PathBuf, Vec<Old>)> = Vec::new();
     for o in all {
-        let f = if crate::usage::temporary(&o.folder.to_string_lossy()) { PathBuf::from(TEMP) } else { o.folder.clone() };
+        let f = if crate::usage::temporary(&o.home.to_string_lossy()) { PathBuf::from(TEMP) } else { o.home.clone() };
         let i = *at.entry(f.clone()).or_insert_with(|| {
             out.push((f, Vec::new()));
             out.len() - 1
@@ -259,7 +259,7 @@ fn pair(v: &Value) -> Option<Vec2> {
 }
 
 fn folder(a: &Agent) -> String {
-    crate::config::folder_name(&a.folder).unwrap_or_default()
+    crate::config::folder_name(&a.home).unwrap_or_default()
 }
 
 fn urgency(s: Status) -> u8 {
@@ -520,7 +520,7 @@ impl Sessions {
         let smooth = |t: f32| super::anim::bezier(super::anim::EASE, t);
         let nested = docked || config.group_sessions;
         let (mut folds, mut shut): (HashMap<&Path, f32>, Vec<PathBuf>) = (HashMap::new(), Vec::new());
-        for f in list.iter().filter(|_| nested).map(|a| a.folder.as_path()).chain(rest.iter().map(|g| g.0)) {
+        for f in list.iter().filter(|_| nested).map(|a| a.home.as_path()).chain(rest.iter().map(|g| g.0)) {
             if !folds.contains_key(f) {
                 let closed = self.collapsed.iter().any(|c| c == f);
                 let t = ui.transition(&format!("fold:{}", f.display()), !closed, super::anim::BASE);
@@ -1354,7 +1354,7 @@ mod tests {
     }
 
     fn old(id: &str, folder: &str) -> Old {
-        Old { id: id.into(), provider: "claude", title: id.to_uppercase(), folder: folder.into(), model: String::new(), when: SystemTime::now(), path: PathBuf::new() }
+        Old { id: id.into(), provider: "claude", title: id.to_uppercase(), folder: folder.into(), home: crate::config::home_of(Path::new(folder)), model: String::new(), when: SystemTime::now(), path: PathBuf::new() }
     }
 
     #[test]
@@ -1694,6 +1694,19 @@ mod tests {
         assert_eq!(ids(&store, &["c"], &[]), ["b", "c", "a", "d"], "a permission request still leads the star");
         store.apply("a", AgentEvent::Status(Status::Error));
         assert_eq!(ids(&store, &[], &["a", "b"]), ["a", "b", "c", "d"], "archived sessions that need permission or failed stay in the list");
+    }
+
+    #[test]
+    fn a_chat_that_moved_into_a_worktree_keeps_its_group_and_its_place() {
+        let (nova, tree) = ("work/nova", "work/nova/.claude/worktrees/zz-fix");
+        let mut store = folders(&[("a", nova), ("b", nova), ("c", "work/tickr"), ("d", tree)]);
+        store.apply("a", AgentEvent::Init { source: Source::External, folder: tree.into(), model: String::new(), mode: "auto".into() });
+        let list = listed(&store, "", 3, SystemTime::now());
+        assert_eq!(list.iter().map(|a| folder(a)).collect::<Vec<_>>(), ["nova", "nova", "nova", "tickr"], "sorted by the project's name");
+        let all = by_folder(vec![old("x", tree), old("y", nova)]);
+        assert_eq!(all.iter().map(|g| (g.0.as_path(), g.1.len())).collect::<Vec<_>>(), [(Path::new(nova), 2)]);
+        let rest: Vec<(&Path, Vec<&Old>)> = all.iter().map(|g| (g.0.as_path(), g.1.iter().collect())).collect();
+        assert_eq!(shape(&grouped(&store, &list, &rest, "", &[], &[], None, &[])).iter().filter(|r| r.starts_with('[')).collect::<Vec<_>>(), ["[work/nova] 5", "[work/tickr] 1"]);
     }
 
     #[test]

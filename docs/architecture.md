@@ -33,7 +33,7 @@ src/
 
 ## Agents
 
-**State model.** `Agent { id, parent, source: Spawned | External, folder, model, effort, mode, status, title, context_pct, tokens, started, ended, files: {path, added, removed}, steps: ring buffer, pending_permission }`. Every input, live stream or transcript file, becomes the same `AgentEvent`, so the scene and UI never care where an agent came from.
+**State model.** `Agent { id, parent, source: Spawned | External, folder (where it works now), home (the folder it is listed under), model, effort, mode, status, title, context_pct, tokens, started, ended, files: {path, added, removed}, steps: ring buffer, pending_permission }`. Every input, live stream or transcript file, becomes the same `AgentEvent`, so the scene and UI never care where an agent came from.
 
 **Spawned agents.** Each is a `claude` child process in the chosen folder:
 

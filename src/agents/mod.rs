@@ -275,6 +275,7 @@ pub struct Agent {
     pub parent: Option<String>,
     pub source: Source,
     pub folder: PathBuf,
+    pub home: PathBuf,
     pub model: String,
     pub effort: Option<String>,
     pub mode: String,
@@ -362,6 +363,7 @@ impl Agent {
             id: id.into(),
             parent: parent.map(Into::into),
             source,
+            home: crate::config::home_of(&folder),
             folder,
             model: String::new(),
             effort: None,
@@ -424,6 +426,10 @@ impl Agent {
 
     fn heavy(&self) -> bool {
         !self.lean || !self.past.is_empty() || self.steps.len() > 8
+    }
+
+    pub fn here(&self) -> PathBuf {
+        if self.folder.is_dir() || crate::remote::split(&self.folder).is_some() { self.folder.clone() } else { self.home.clone() }
     }
 
     pub fn known_as(&self) -> &str {
@@ -856,6 +862,12 @@ impl Store {
         self.agents.retain(|_| keep.next().unwrap_or(true));
     }
 
+    pub fn house(&mut self, from: &str, to: &str) {
+        if let Some(home) = self.get(from).map(|a| a.home.clone()) {
+            self.agents.iter_mut().filter(|a| a.id == to).for_each(|a| a.home = home.clone());
+        }
+    }
+
     /// Carries `from` on as a Nova session under `to`, in place when they are the same session.
     pub fn fork(&mut self, from: &str, to: &str) {
         if from == to {
@@ -941,6 +953,10 @@ impl Store {
                     Some((r, _)) if crate::remote::split(&folder).is_none() => r.path(&folder.to_string_lossy()),
                     _ => folder,
                 };
+                let spelt = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+                if crate::remote::split(&a.home).is_some_and(|s| s.1.starts_with('~')) || spelt(&a.home) == spelt(&a.folder) {
+                    a.home = crate::config::home_of(&a.folder);
+                }
                 if !model.is_empty() {
                     a.model = model;
                 }
@@ -954,6 +970,7 @@ impl Store {
                     return;
                 }
                 let mut a = Agent::new(&child, Some(id), parent.source, parent.folder.clone());
+                a.home = parent.home.clone();
                 a.model = model.unwrap_or_else(|| parent.model.clone());
                 a.mode = parent.mode.clone();
                 a.title = title;
@@ -1032,6 +1049,31 @@ mod tests {
 
     pub const SESSION: &str = "11111111-1111-4111-8111-111111111111";
     pub const CHILD: &str = "toolu_01CGkCSyV9ofxZnU4CGXKa91";
+
+    #[test]
+    fn a_chat_stays_listed_where_it_started_when_it_moves_or_hands_off() {
+        let api = std::env::temp_dir().join("nova-stays").join("api");
+        let tree = api.join(".claude").join("worktrees").join("fix");
+        let init = |folder: &PathBuf| AgentEvent::Init { source: Source::Spawned, folder: folder.clone(), model: "m".into(), mode: "auto".into() };
+        let at = |s: &Store, id: &str| s.get(id).map(|a| (a.folder.clone(), a.home.clone())).unwrap();
+        let mut store = Store::default();
+        for moved in [&api, &tree, &api.join("target")] {
+            store.apply("a", init(moved));
+            assert_eq!(at(&store, "a"), (moved.clone(), api.clone()));
+        }
+        store.apply("a", init(&tree));
+        store.apply("a", AgentEvent::Subagent { id: "sub".into(), title: "t".into(), model: None });
+        store.fork("a", "b");
+        assert_eq!([at(&store, "sub"), at(&store, "b")], [(tree.clone(), api.clone()), (tree.clone(), api.clone())]);
+        let other = api.with_file_name("other");
+        store.apply("c", init(&other));
+        store.house("a", "c");
+        store.apply("c", init(&other));
+        assert_eq!(at(&store, "c"), (other, api.clone()), "a handoff is listed with the chat it came from");
+        store.apply("d", init(&tree));
+        assert_eq!(at(&store, "d"), (tree, api.clone()), "a session that starts in a worktree");
+        assert_eq!(store.get("d").unwrap().here(), api, "a chat whose worktree is gone resumes in the main folder");
+    }
 
     #[test]
     fn a_chat_on_a_local_model_keeps_its_name_and_has_no_account_limits() {

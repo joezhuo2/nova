@@ -116,7 +116,7 @@ impl Scene {
             let (dir, branch) = match (lead, parent) {
                 (Some(id), Some(p)) => (p.dir + spread.reject_from_normalized(p.dir).normalize_or_zero() * 0.8, Some((id.to_string(), agents.get(id).map_or(p.length, |pa| length_for(pa.1.context_pct() / 100.0))))),
                 (Some(_), None) => continue,
-                (None, _) => (folder_dir(&a.folder) + spread * 0.35, None),
+                (None, _) => (folder_dir(&a.home) + spread * 0.35, None),
             };
             let mut s = Strand::new(dir, (h % 10_000) as f32 / 100.0, model_color(&a.model), 0.0);
             s.id = a.id.clone();

@@ -94,7 +94,7 @@ impl Shell {
         let chat = top.and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
         let folder = match (top.filter(|p| p.projects).and_then(|p| p.folder.clone()), chat) {
             (Some(f), _) => Some(f),
-            (None, Some(a)) => Some(self.config.project_of(&a.id).map_or(a.folder.clone(), |p| p.folder.clone())),
+            (None, Some(a)) => Some(self.config.project_of(&a.id).map_or(a.home.clone(), |p| p.folder.clone())),
             (None, None) => self.config.folder.clone(),
         };
         let project = folder.and_then(|f| self.config.projects.iter().find(|p| p.folder == f || p.folders.contains(&f)));
@@ -159,7 +159,7 @@ impl Shell {
             rows.push(line(format!("project-group:{name}"), format!("{name} ({})", list.len()), DIM));
             rows.extend(list);
         }
-        let chats: Vec<&Agent> = crate::ui::sessions::listed(v.store, "", 0, std::time::SystemTime::now()).into_iter().filter(|a| a.folder == pr.folder && !pr.has(&a.id)).collect();
+        let chats: Vec<&Agent> = crate::ui::sessions::listed(v.store, "", 0, std::time::SystemTime::now()).into_iter().filter(|a| a.home == pr.folder && !pr.has(&a.id)).collect();
         if !chats.is_empty() {
             rows.push(line("project-chats", format!("Other chats ({})", chats.len()), DIM));
         }

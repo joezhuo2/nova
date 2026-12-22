@@ -1141,9 +1141,40 @@ pub fn launch_env() -> Vec<(String, String)> {
 pub fn covers(listed: &Path, folder: &Path) -> bool {
     let key = |p: &Path| if cfg!(windows) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p.to_path_buf() };
     let listed = key(listed);
-    let tree = folder.ancestors().find(|d| d.join(".git").exists()).filter(|d| d.join(".git").is_file());
-    let main = tree.and_then(|d| Some(crate::memory::repo_root(d).join(folder.strip_prefix(d).ok()?)));
-    key(folder).starts_with(&listed) || main.is_some_and(|m| key(&m).starts_with(&listed))
+    key(folder).starts_with(&listed) || key(&home_of(folder)).starts_with(&listed)
+}
+
+fn linked(folder: &Path) -> Option<(PathBuf, PathBuf)> {
+    let checked = || {
+        let tree = folder.ancestors().filter(|_| folder.is_absolute()).find(|d| d.join(".git").exists()).filter(|d| d.join(".git").is_file())?;
+        let main = crate::memory::repo_root(tree).components().fold(PathBuf::new(), |mut p, c| {
+            if c == std::path::Component::ParentDir {
+                p.pop();
+            } else {
+                p.push(c);
+            }
+            p
+        });
+        (main != tree && main.join(".git").exists()).then(|| (tree.to_path_buf(), main))
+    };
+    let named = || {
+        let trees = folder.ancestors().filter(|d| d.ends_with(".claude/worktrees")).last()?;
+        let tree = trees.join(folder.strip_prefix(trees).ok()?.components().next()?);
+        Some((tree, trees.parent()?.parent()?.to_path_buf()))
+    };
+    checked().or_else(named)
+}
+
+pub fn home_of(folder: &Path) -> PathBuf {
+    let Some((tree, main)) = linked(folder) else { return folder.into() };
+    let inner = folder.strip_prefix(&tree).ok().filter(|r| !r.as_os_str().is_empty()).map(|r| main.join(r));
+    inner.filter(|d| d.is_dir()).unwrap_or(main)
+}
+
+pub fn carried_to(folder: &Path, home: &Path) -> PathBuf {
+    let Some((tree, main)) = linked(folder).filter(|l| l.0.is_dir() || crate::remote::split(folder).is_some()) else { return home.into() };
+    let inner = home.strip_prefix(&main).ok().filter(|r| !r.as_os_str().is_empty()).map(|r| tree.join(r));
+    inner.filter(|d| d.is_dir()).unwrap_or(tree)
 }
 
 pub fn folder_name(folder: &Path) -> Option<String> {
@@ -1300,6 +1331,31 @@ FOO=1
  BAR = \"two words\" 
 bad line
 =x"), [("FOO".into(), "1".into()), ("BAR".into(), "two words".into())]);
+    }
+
+    #[test]
+    fn a_worktree_is_listed_under_its_main_folder_and_a_handoff_stays_in_it() {
+        let root = std::env::temp_dir().join(format!("nova-home-of-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&root);
+        let api = root.join("api");
+        let (near, far, gone) = (api.join(".claude").join("worktrees").join("fix"), root.join("trees").join("far"), api.join(".claude").join("worktrees").join("gone"));
+        for d in [&api.join("src"), &api.join("target"), &near.join("src"), &near.join("new"), &far] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        for (tree, link) in [(&near, "../../../.git/worktrees/fix".to_string()), (&far, api.join(".git").join("worktrees").join("far").display().to_string())] {
+            std::fs::create_dir_all(api.join(".git").join("worktrees").join(tree.file_name().unwrap())).unwrap();
+            std::fs::write(tree.join(".git"), format!("gitdir: {link}\n")).unwrap();
+        }
+        assert_eq!([&near, &far, &gone, &near.join("new"), &api].map(|f| home_of(f)), [(); 5].map(|_| api.clone()), "a removed worktree and a folder only the worktree has count as the main folder");
+        assert_eq!(home_of(&near).as_os_str(), api.as_os_str());
+        assert_eq!([home_of(&near.join("src")), home_of(&api.join("src")), home_of(&root)], [api.join("src"), api.join("src"), root.clone()]);
+        assert_eq!(home_of(Path::new("ssh://joe@dev/srv/api/.claude/worktrees/fix")), Path::new("ssh://joe@dev/srv/api"));
+
+        assert_eq!(carried_to(&near.join("src"), &api), near, "the new chat works at the top of the worktree");
+        assert_eq!(carried_to(&near, &api.join("src")), near.join("src"));
+        assert_eq!(carried_to(&far, &root), far);
+        assert_eq!([carried_to(&gone, &api), carried_to(&api.join("target"), &api)], [api.clone(), api.clone()], "a removed worktree or a cd elsewhere goes back to the chat's folder");
+        _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

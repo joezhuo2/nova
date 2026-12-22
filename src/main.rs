@@ -574,7 +574,7 @@ impl State {
 
     fn args_for(&self, a: &agents::Agent) -> Vec<String> {
         let c = &self.config_of(&a.id);
-        Config { model: a.model.clone(), chrome: a.chrome.unwrap_or(c.chrome), add_dirs: c.dirs_for(&a.folder), ..c.clone() }.launch_args(None)
+        Config { model: a.model.clone(), chrome: a.chrome.unwrap_or(c.chrome), add_dirs: c.dirs_for(&a.home), ..c.clone() }.launch_args(None)
     }
 
     fn resume(&mut self, from: &str, text: &str) {
@@ -596,7 +596,7 @@ impl State {
         }
         let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
         let fork = a.source == Source::External && a.ended.is_none();
-        let mut launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.shell.config.agent_env(), modes: self.config_of(from).modes() };
+        let mut launch = Launch { folder: a.here(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.shell.config.agent_env(), modes: self.config_of(from).modes() };
         let ultra = launch.modes.ultracode.then(|| launch.model.clone().unwrap_or_default());
         let token = self.call_args(&launch.folder, Some(from), &mut launch.args, ultra.as_deref());
         let Some((id, _)) = self.start(&launch, "") else {
@@ -817,8 +817,9 @@ impl State {
         args.extend(parent.iter().flat_map(|p| ["--resume-session-at".to_string(), p.clone()]));
         let resume = parent.as_ref().map(|_| from.to_string());
         let ultra = self.ultra(from).then_some(a.model.as_str());
-        let token = self.call_args(&a.folder, Some(from), &mut args, ultra);
-        let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env, modes: self.config_of(from).modes() };
+        let folder = a.here();
+        let token = self.call_args(&folder, Some(from), &mut args, ultra);
+        let launch = Launch { folder, model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env, modes: self.config_of(from).modes() };
         let Some((id, _)) = self.start(&launch, "") else { return };
         self.took_calls(&id, Some(from), token);
         self.store.fork_at(from, &id, keep);
@@ -986,6 +987,7 @@ impl State {
         for a in self.store.agents.iter_mut().filter(|a| a.folder.to_str().is_some_and(|f| f.starts_with('/'))) {
             if let Some(f) = remote::adopt(&a.folder, hosts) {
                 a.folder = f;
+                a.home = remote::adopt(&a.home, hosts).map_or_else(|| config::home_of(&a.folder), |h| config::home_of(&h));
             }
         }
         if self.watch && self.listed.1.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
@@ -1150,6 +1152,7 @@ impl State {
             return;
         }
         self.hear(from);
+        self.store.house(from, to);
         if let Some(caller) = self.store.called.get(from).cloned() {
             self.store.called.insert(to.into(), caller);
         }
@@ -1828,7 +1831,7 @@ impl State {
         let Some(a) = self.store.get(id).cloned() else { return };
         let Some(r) = workflows::routed(&self.shell.config, act, text).filter(|r| r.model != a.model.trim_end_matches("[1m]") && !self.shell.config.paused(id)).cloned() else { return self.send(id, text) };
         let c = &self.shell.config;
-        let config = Config { folder: Some(a.folder.clone()), effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: if a.mode.is_empty() { c.mode.clone() } else { a.mode.clone() }, ..c.clone() };
+        let config = Config { folder: Some(config::carried_to(&a.folder, &a.home)), worktree: false, effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: if a.mode.is_empty() { c.mode.clone() } else { a.mode.clone() }, ..c.clone() };
         let prompt = workflows::prompt_for(&r.model, text);
         let new = match self.demo {
             true => Some(self.pretend(workflows::apply(config, Some(&r)), &prompt)),
@@ -1867,9 +1870,10 @@ impl State {
                 return None;
             }
         };
-        let dirs = c.dirs_for(&folder);
+        let home = config::home_of(&folder);
+        let dirs = c.dirs_for(&home);
         let c = Config { add_dirs: dirs, ..c };
-        let (mut args, sent) = (c.launch_args(Some(&folder)), c.with_pins(&folder, prompt));
+        let (mut args, sent) = (c.launch_args(Some(&folder)), c.with_pins(&home, prompt));
         let token = if tools { self.call_args(&folder, None, &mut args, c.ultracode.then_some(c.model.as_str())) } else { None };
         let effort = c.modes().effort(&c.model, &c.effort);
         let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes() };
@@ -3015,7 +3019,7 @@ impl State {
             Some(d) => (d.model, d.account.or_else(|| c.account.clone())),
             None => (given(&a.model, &c.model), c.account.clone()),
         };
-        Config { folder: Some(a.folder.clone()), model, account, effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: given(&a.mode, &c.mode), chrome: a.chrome.unwrap_or(c.chrome), ..c.clone() }
+        Config { folder: Some(config::carried_to(&a.folder, &a.home)), worktree: false, model, account, effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: given(&a.mode, &c.mode), chrome: a.chrome.unwrap_or(c.chrome), ..c.clone() }
     }
 
     fn finish_handoff(&mut self, id: &str, line: &Value) {
@@ -3089,7 +3093,7 @@ impl State {
             },
             "cloud" => self.cloud(folder, args),
             "clear" => {
-                self.shell.config.set_folder(Some(folder));
+                self.shell.config.set_folder(Some(a.map_or(folder, |a| config::carried_to(&a.folder, &a.home))));
                 self.shell.config.save();
                 self.shell.open_prompt(&mut self.ui, "");
             }
@@ -3549,11 +3553,11 @@ impl State {
         for s in &self.scene.strands {
             let Some(a) = agent_of(s) else { continue };
             drawn += 1;
-            if s.branch.is_none() && seen.insert(a.folder.as_os_str()) {
-                if !self.places.contains_key(a.folder.as_os_str()) {
-                    self.places.insert(a.folder.as_os_str().into(), (config::folder_name(&a.folder).unwrap_or("no folder".into()), folder_dir(&a.folder)));
+            if s.branch.is_none() && seen.insert(a.home.as_os_str()) {
+                if !self.places.contains_key(a.home.as_os_str()) {
+                    self.places.insert(a.home.as_os_str().into(), (config::folder_name(&a.home).unwrap_or("no folder".into()), folder_dir(&a.home)));
                 }
-                let (name, dir) = self.places[a.folder.as_os_str()].clone();
+                let (name, dir) = self.places[a.home.as_os_str()].clone();
                 let reach = longest.iter().find(|s| s.1.dot(dir) > 0.8).map_or(0.0, |s| s.0) + FOLDER_LABEL_GAP;
                 if let Some((pos, _)) = project(dir * reach) {
                     folders.push((pos, name));
@@ -3569,7 +3573,7 @@ impl State {
             if pos.x < -400.0 * scale || pos.x > size.x + r || pos.y < -r || pos.y > size.y + r {
                 continue;
             }
-            tips.push(Tip { id: &a.id, pos, depth, fade: s.fade, title: &a.title, mode: self.shell.moded.get(&a.id).map_or("", |m| ui::bar::mode_icon(m)), status: a.status, selected: self.selected.as_ref() == Some(&a.id), sub: s.branch.is_some(), hover: self.hover.as_ref().is_some_and(|h| h.0 == a.id), folder: &a.folder });
+            tips.push(Tip { id: &a.id, pos, depth, fade: s.fade, title: &a.title, mode: self.shell.moded.get(&a.id).map_or("", |m| ui::bar::mode_icon(m)), status: a.status, selected: self.selected.as_ref() == Some(&a.id), sub: s.branch.is_some(), hover: self.hover.as_ref().is_some_and(|h| h.0 == a.id), folder: &a.home });
         }
         let hidden = self.store.agents.len().saturating_sub(drawn) + self.watchers.iter().map(|w| w.waiting).sum::<usize>();
         if hidden > 0 {
