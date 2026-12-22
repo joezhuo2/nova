@@ -63,7 +63,7 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 | sashes | The gaps beside the session list, between panes and beside the side column drag to resize; a pale line shows in the gap under the cursor | `ui/bar.rs` | `fn dock` (`sashes`, `Shell::sash`, `widths`, `shares`) |
 | K outline | Blue outline on the pane the message box writes to, when more than one is open | `ui/bar.rs` | `fn panel` (`ui.outline`) |
 | K stats | Each pane's stats row, the last row inside the pane | `ui/bar.rs`, `ui/inspect.rs` | `fn panel` (`brow`), `fn stats` |
-| L | Message box of the pane in use, inside the bar: a pencil icon and a microphone button at the bar's right end while closed; open, the bar's other items fade out and the pill widens into the field, growing upward for more lines and attachments. A subagent's pane writes through its main agent | `ui/bar.rs` | `fn bar` (`compose`, `tail`, `shape`, `Shell::field`), `fn panel` (`field`, `crown`, `fade`, `hidden`, `sub`), `fn dock` (closes it on a press elsewhere), `Shell::low_h`, `field_h` |
+| L | Message box of the pane in use, inside the bar: a pencil icon and a microphone button at the bar's right end while closed; open, the bar's other items fade out and the pill widens into the field with the microphone and an orange send button at its right end, growing upward for more lines and attachments. A subagent's pane writes through its main agent | `ui/bar.rs` | `fn bar` (`compose`, `tail`, `shape`, `Shell::field`), `fn panel` (`field`, `crown`, `fade`, `hidden`, `sub`), `fn dock` (closes it on a press elsewhere), `Shell::low_h`, `field_h` |
 | M | Right column for the cards that work beside a chat; it reaches the bottom of the window when the bar fits between it and the session list, and ends above the bar otherwise. One card fades into the next in a column that stays | `ui/bar.rs` | `Panel::side`, `fn dock` (`self.column`, `drop`, `swap`) |
 | I | The bar as one outlined pill, centred in the space between the session list and the right column | `ui/bar.rs` | `fn bar` (`ui.outline`, `Shell::span`, `bar_total`) |
 | dialogs | The other cards float over a dimmed window | `ui/bar.rs` | `Shell::build` (the fill before `self.panel`) |
@@ -149,7 +149,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | [progress timeline: one dot per todo]                    |
 | [stats row: context %, tokens, age, ~time left, CI, +x -y]|
 | [held: text  Edit  Send now] [chips: pasted text, images]|
-| > message box ...................................  [mic]  |
+| > message box ............................  [mic]  [send] |
 +----------------------------------------------------------+
 ```
 
@@ -184,7 +184,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Team / Workflow tab | Subagent runs and mail; an ultracode chat's "Ultracode" run with the phases Plan, Fan out, Verify and Merge, each worker's state, and "n of m done" on a phase in progress | `ui/inspect.rs`, `agents/mod.rs` | `fn team`; `Store::lead_run`, `Store::lead_runs` |
 | Question and plan cards | Ask-user questions, plan approval | `ui/ask.rs` | `fn card`, `fn height`, `fn is_card` |
 | Permission row (Allow, Always, Deny, as icon buttons with tooltips) | Under the body in a chat; a request a Nova permission rule decides never shows it: an allow marks its tool row "allowed by the Nova rule ...", a deny leaves a "Denied by the Nova rule ..." line in Messages; Always allow also saves a Nova rule for the folder | `ui/inspect.rs`, `main.rs`, `rules.rs` | `fn permission`, `fn history`; `fn pump`, `fn ruled`, `fn respond`; `rules::screen`, `rules::keep` |
-| Message box | Text input with caret, selection, vim keys; in a subagent's card it sends through the main agent | `ui/input.rs`, `ui/bar.rs`, `agents/relay.rs` | `fn input_field`, `fn field`, `struct TextInput`; `fn panel` (`sub`, `unable`); `relay::send`, `relay::able` |
+| Message box | Text input with caret, selection, vim keys, then the microphone and an orange send button that does what Enter does, dim while there is nothing to send; in a subagent's card it sends through the main agent | `ui/input.rs`, `ui/bar.rs`, `agents/relay.rs` | `fn input_field`, `fn field`, `struct TextInput`; `fn panel` (`sub`, `unable`, `send`, `Panel::send`); `relay::send`, `relay::able` |
 | Folded paste and draft chips | `[pasted N lines]` chips | `ui/draft.rs` | `fn chips`, `fn fold`, `fn unfold` |
 | Workflow rule chip (new-agent prompt header, left of effort and mode) | The rule that would pick the model, "Design: Opus 5.5"; click or Alt+W uses the bar's model for this prompt | `ui/workflows_card.rs`, `ui/bar.rs` | `Shell::rule_chip`, called from `fn panel` (the new-agent header) |
 | Strip above the box | Queued note, editing-outside note, chips | `ui/bar.rs` | `fn strip` |

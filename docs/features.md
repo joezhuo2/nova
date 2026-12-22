@@ -625,6 +625,8 @@ rows stay, and so does the thinking orb.
   and shows as a thumbnail above the message box. More thumbnails than fit
   stay in one row inside the card: the mouse wheel, or a sideways swipe on a
   touchpad, over the row scrolls it, and a new image scrolls it to the end.
+- The orange button at the right end of every message box sends, exactly as
+  `Enter` does. It is dim while there is nothing to send.
 - In the message box, `Shift+Enter` starts a new line and continues a `- ` or
   `* ` list. Text you are composing with an input method shows underlined at
   the caret. Settings > General can turn on Vim keys there. `Up` in an empty box brings back your last prompt, also after a

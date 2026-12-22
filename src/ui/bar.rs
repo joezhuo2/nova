@@ -950,6 +950,7 @@ struct Panel {
     seated: bool,
     text_w: f32,
     low: Rect,
+    send: Rect,
     settings: bool,
     input: usize,
     closing: bool,
@@ -7021,6 +7022,8 @@ impl Shell {
         let (size, small, pad) = (ui.px(13.0), ui.px(13.0), ui.px(S24) - ui.px(CARD_GLASS).round());
         let line = (size * LINE).round();
         let agent = p.aim.as_deref().and_then(|id| v.store.get(id));
+        let send = std::mem::take(&mut p.send);
+        let mut sending = focused && send.w > 0.0 && ui.clicked(send);
         let base_y = (ui.size.y * 0.58).round();
         let plain = Vec2::new(ui.px(640.0).min(ui.size.x - ui.px(48.0)), ui.px(240.0).min(base_y - ui.px(150.0)).max(0.0));
         let least = plain.min(Vec2::new(ui.px(360.0), ui.px(80.0)));
@@ -7621,7 +7624,8 @@ impl Shell {
             }
             if let Some(q) = a.pending_permission.as_ref().filter(|q| ask::is_card(q)) {
                 let typed = ui.inputs[p.input].text();
-                let enter = focused && q.tool == "ExitPlanMode" && !typed.trim().is_empty() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter);
+                let enter = focused && q.tool == "ExitPlanMode" && !typed.trim().is_empty() && !ui.input.mods.shift_key() && (sending || ui.key(NamedKey::Enter));
+                sending &= !enter;
                 let mut step = ask::card(ui, q, &mut self.asked, Rect::new(x, y, inner_w, ask - ui.px(8.0)), self.other_input, focused);
                 if enter && step.is_none() {
                     step = Some(Step::Keep);
@@ -7935,6 +7939,9 @@ impl Shell {
             let keyed = typing && ui.input.keys.iter().any(|k| matches!(k, Key::Text(_) | Key::Preedit(_)) || *k == Key::Shortcut("Ctrl+V".into()));
             self.compose |= keyed || self.dictation.iter().chain(&self.ending).any(|d| d.0 == p.input) || (focused && self.drop.is_some()) || p.editing.is_some() || p.comment_on.is_some();
         }
+        if sending && !asking {
+            ui.input.keys.push(Key::Named(NamedKey::Enter));
+        }
         if typing {
             let paste = ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+V".into()));
             if let Some((k, (kept, found))) = paste.and_then(|k| Some((k, take_images(&super::input::pasted()?)))) {
@@ -8165,14 +8172,37 @@ impl Shell {
         }
         let text = ui.inputs[p.input].text();
         let mic = if blocked.is_none() { ui.px(S32) } else { 0.0 };
-        let inner = Rect::new(x, input_y + pad - dip, inner_w - mic, PROMPT_LINES as f32 * line);
+        let tail = (mic * fade).round();
+        let inner = Rect::new(x, input_y + pad - dip, inner_w - mic - tail, PROMPT_LINES as f32 * line);
         let dictate_key = self.config.key("dictate").to_string();
+        if blocked.is_none() && !hidden {
+            let b = Rect::new(x + inner_w - ui.px(24.0), inner.y + ((line - ui.px(24.0)) * 0.5).round(), ui.px(24.0), ui.px(24.0));
+            let ready = !text.trim().is_empty() || (!p.images.is_empty() && p.comment_on.is_none());
+            ui.fill(b, ui.px(ROUND), if ready { ACTION_FILL } else { super::KEY });
+            if ready {
+                ui.button(b);
+                p.send = b;
+            }
+            let w = ui.measure(super::sessions::MESSAGE, small, Font::Icon);
+            ui.text_in(super::sessions::MESSAGE, Rect { x: (b.x + (b.w - w) * 0.5).round(), ..b }, small, if ready { TEXT } else { super::FAINT }, Font::Icon, None);
+            let tip = match agent {
+                _ if p.comment_on.is_some() => "Add the comment (Enter)",
+                _ if p.editing.is_some() => "Resend (Enter)",
+                Some(_) if waits => "Send when it is idle (Enter)",
+                Some(a) if a.busy() && sub.is_none() => "Send when this turn ends (Enter), or now (Ctrl+Enter)",
+                _ => "Send (Enter)",
+            };
+            ui.hint(b, tip);
+            let node = ui.access.len();
+            ui.describe("send", Role::Button, tip, b);
+            ui.access[node].value = (!ready).then(|| "nothing to send".into());
+        }
         if blocked.is_none() {
             let dimmed = (ui.alpha, ui.input.cursor);
             if field.is_some() {
                 (ui.alpha, ui.input.cursor) = (seen, held);
             }
-            let b = Rect::new(x + inner_w - mic + ui.px(S8), inner.y + ((line - ui.px(24.0)) * 0.5).round(), mic - ui.px(S8), ui.px(24.0));
+            let b = Rect::new(x + inner_w - tail - mic + ui.px(S8), inner.y + ((line - ui.px(24.0)) * 0.5).round(), mic - ui.px(S8), ui.px(24.0));
             if ui.button(b) {
                 self.dictate(p.input, hint(agent, &text));
             }
@@ -13784,12 +13814,47 @@ mod tests {
         run(&mut ui, &mut shell, Vec::new());
         let (wide, mic) = (shell.field.unwrap().0, at(&ui, "dictate").unwrap());
         assert!(shell.compose && at(&ui, "bar:0").is_none() && at(&ui, "compose").is_none() && wide.w > bar.w + 100.0, "a click opens it over the whole bar");
-        assert!(mic.x + mic.w < wide.x + wide.w && mic.x > wide.x + wide.w - 60.0, "and the microphone rides its right end");
+        assert!(mic.x + mic.w < wide.x + wide.w && mic.x > wide.x + wide.w - 90.0, "and the microphone rides its right end");
+        let send = at(&ui, "send").unwrap();
+        assert!(send.x >= mic.x + mic.w && send.x + send.w < wide.x + wide.w, "with the send button after it: {mic:?} {send:?} {wide:?}");
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(700.0, 300.0)), true);
         run(&mut ui, &mut shell, Vec::new());
         assert!(!shell.compose && at(&ui, "bar:0").is_some(), "a click elsewhere closes it");
         run(&mut ui, &mut shell, vec![Key::Text("h".into())]);
         assert!(shell.compose && ui.inputs[shell.panels.last().unwrap().input].text() == "h", "and typing opens it again with the key kept");
+    }
+
+    #[test]
+    fn the_send_button_does_what_enter_does_in_every_message_box() {
+        for layout in ["orbit", "console"] {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { layout: layout.into(), ..Config::default() });
+            let mut store = Store::default();
+            store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+            store.apply("a", AgentEvent::Status(crate::agents::Status::Waiting));
+            let run = |ui: &mut Ui, shell: &mut Shell, store: &Store, keys: Vec<Key>| (0..40).map(|i| frame_with(ui, shell, if i == 0 { keys.clone() } else { Vec::new() }, store, true)).fold(None, Option::or);
+            let press = |ui: &mut Ui, shell: &mut Shell, store: &Store| {
+                let r = ui.access.iter().find(|a| a.key == "send").expect("the box has a send button").rect;
+                (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+                run(ui, shell, store, Vec::new())
+            };
+            let state = |ui: &Ui| ui.access.iter().find(|a| a.key == "send").map(|a| (a.label.clone(), a.value.is_some()));
+            shell.open_aimed(&mut ui, "a".into());
+            run(&mut ui, &mut shell, &store, vec![Key::Text("x".into())]);
+            run(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::Backspace)]);
+            assert_eq!(state(&ui), Some(("Send (Enter)".into(), true)), "{layout}: nothing to send yet");
+            assert!(press(&mut ui, &mut shell, &store).is_none() && shell.prompt_open(), "{layout}: so a click does nothing");
+            run(&mut ui, &mut shell, &store, vec![Key::Text("fix it".into())]);
+            assert!(matches!(press(&mut ui, &mut shell, &store), Some(Action::Send(id, text)) if id == "a" && text == "fix it"), "{layout}");
+            assert!(ui.inputs[shell.top().input].text().is_empty() && shell.open, "{layout}: the box is empty and keeps the focus");
+            store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
+            run(&mut ui, &mut shell, &store, vec![Key::Text("then this".into())]);
+            assert!(state(&ui).unwrap().0.starts_with("Send when this turn ends"), "{layout}");
+            assert!(press(&mut ui, &mut shell, &store).is_none() && shell.has_queued("a"), "{layout}: a busy chat holds it, as Enter does");
+            shell.open_prompt(&mut ui, "");
+            run(&mut ui, &mut shell, &store, vec![Key::Text("a new one".into())]);
+            assert!(matches!(press(&mut ui, &mut shell, &store), Some(Action::Launch(text)) if text == "a new one"), "{layout}");
+        }
     }
 
     #[test]
