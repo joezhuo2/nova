@@ -1,4 +1,4 @@
-use super::{AMBER, BUBBLE, DIM, Font, HOVER, LINE, Rect, TEXT, Ui};
+use super::{AMBER, DIM, Font, HOVER, LINE, Rect, TEXT, Ui, ROUND, ROW_LIST, S12, S24, S8};
 use crate::agents::{Agent, Touched};
 use crate::preview::{Go, NEEDS_WINDOWS, Previews, RUNTIME, address};
 use accesskit::Role;
@@ -20,7 +20,7 @@ pub(super) fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: 
 }
 
 pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, view: Rect, focused: bool, found: Option<String>, notice: &mut Option<(bool, String)>) -> Option<String> {
-    let (size, row, gap) = (ui.px(12.5), ui.px(28.0), ui.px(6.0));
+    let (size, row, gap) = (ui.px(12.5), ui.px(ROW_LIST), ui.px(S8));
     if let Some(url) = found.filter(|_| !previews.page(&a.id).started) {
         previews.go(&a.id, Go::Url(url));
     }
@@ -71,8 +71,8 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
     }
     let field = Rect::new(x, head.y, (end - gap - x).max(0.0), row);
     let line = (size * LINE).round();
-    let text = Rect::new(field.x + ui.px(10.0), field.y + ((row - line) * 0.5).round(), (field.w - ui.px(20.0)).max(0.0), line);
-    ui.fill(field, ui.px(7.0), HOVER);
+    let text = Rect::new(field.x + ui.px(S12), field.y + ((row - line) * 0.5).round(), (field.w - ui.px(S24)).max(0.0), line);
+    ui.fill(field, ui.px(ROUND), HOVER);
     let page = previews.page(&a.id);
     page.editing &= focused;
     if page.editing {
@@ -110,8 +110,7 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
         previews.go(&a.id, to);
     }
 
-    ui.fill(body, ui.px(8.0), BUBBLE);
-    let inner = Rect::new(body.x + ui.px(12.0), body.y + ui.px(10.0), (body.w - ui.px(24.0)).max(0.0), (body.h - ui.px(20.0)).max(0.0));
+    let inner = Rect { x: body.x, w: body.w, ..ui.well(body) };
     let s = state.borrow();
     if !cfg!(windows) {
         ui.wrapped(&format!("{NEEDS_WINDOWS}. Open the page in your browser with the button above."), Vec2::new(inner.x, inner.y), size, DIM, Font::Text, inner.w, Some(inner));

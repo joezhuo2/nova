@@ -1,5 +1,5 @@
 use super::inspect::{count, duration, plural};
-use super::{Font, Rect, Scroll, Ui, DIM, RED, TEXT};
+use super::{Font, Rect, Scroll, Ui, DIM, RED, TEXT, ROUND, ROW, S12, S16, S4, S8};
 use crate::usage::{self, Models, Range, Summary, Tokens, RANGES};
 use accesskit::Role;
 use glam::Vec2;
@@ -148,10 +148,8 @@ fn split(t: &Tokens) -> String {
 
 impl Card {
     pub fn draw(&mut self, ui: &mut Ui, scroll: &mut Scroll, area: Rect, focused: bool) -> Option<Event> {
-        let (size, small, row, line, prow, ch) = (ui.px(13.0), ui.px(12.0), ui.px(32.0), ui.px(22.0), ui.px(28.0), ui.px(120.0));
-        ui.fill(area, ui.px(8.0), super::BUBBLE);
-        let pad = ui.px(8.0);
-        let view = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
+        let (size, small, row, line, prow, ch) = (ui.px(13.0), ui.px(12.0), ui.px(ROW), ui.px(22.0), ui.px(28.0), ui.px(120.0));
+        let view = Rect { x: area.x, w: area.w, ..ui.well(area) };
         let (files, said, version, scanning, running, report) = {
             let h = usage::lock(&self.hub);
             (h.files.clone(), h.outcomes.clone(), h.version, h.scanning, h.insights.map(|t| t.elapsed().as_millis() as u64), h.report.clone())
@@ -178,25 +176,25 @@ impl Card {
         };
         let (mut event, mut pick) = (None, None);
         let waiting = files.is_empty();
-        let explain_h = ui.wrapped_height(EXPLAIN, small, view.w) + ui.px(6.0);
+        let explain_h = ui.wrapped_height(EXPLAIN, small, view.w) + ui.px(S8);
         let dot = ui.px(8.0);
         let mut legend = Vec::new();
         let (mut lx, mut ly) = (0.0, 0.0);
         for m in &s.models {
             let label = name(m);
-            let w = dot + ui.px(5.0) + ui.measure(&label, small, Font::Text);
+            let w = dot + ui.px(S4) + ui.measure(&label, small, Font::Text);
             if lx > 0.0 && lx + w > view.w {
                 (lx, ly) = (0.0, ly + line);
             }
             legend.push((m.as_str(), label, lx, ly));
-            lx += w + ui.px(14.0);
+            lx += w + ui.px(S16);
         }
         let legend_h = ly + line;
         let (sub, block) = (ui.px(18.0), prow + ui.px(12.0));
-        let by_provider = line + s.providers.len() as f32 * block + ui.px(10.0);
+        let by_provider = line + s.providers.len() as f32 * block + ui.px(S12);
         let table = if self.by_project { line + s.projects.len() as f32 * prow } else { by_provider };
         let donut_h = ui.px(132.0);
-        let body = if waiting { line } else { line + ch + ui.px(18.0) + legend_h + explain_h + ui.px(4.0) + row + donut_h + table };
+        let body = if waiting { line } else { line + ch + ui.px(S16) + legend_h + explain_h + ui.px(4.0) + row + donut_h + table };
         let content = if report.is_some() { row } else { 0.0 } + body;
         // the range tabs and the report button stay put above the list
         let top = Rect::new(view.x, view.y, view.w, row);
@@ -214,8 +212,8 @@ impl Card {
             None => "Create insights report".to_string(),
         };
         if focused && self.row && running.is_none() {
-            let w = ui.measure(&word, small, Font::Text) + ui.px(18.0);
-            ui.fill(Rect::new(view.x + view.w - w, top.y + ui.px(5.0), w, row - ui.px(10.0)), ui.px(6.0), super::KEY_HOVER);
+            let w = ui.measure(&word, small, Font::Text) + ui.px(S16);
+            ui.fill(Rect::new(view.x + view.w - w, top.y + ui.px(S4), w, row - ui.px(S8)), ui.px(ROUND), super::KEY_HOVER);
         }
         let c = super::bar::word_chip(ui, &word, view.x + view.w, top, top);
         if running.is_some() {
@@ -232,7 +230,7 @@ impl Card {
         if let Some(r) = &report {
             let at = Rect::new(view.x, y, view.w, row);
             y += row;
-            let label = Rect { x: at.x + ui.px(8.0), w: at.w - ui.px(16.0), ..at };
+            let label = at;
             let (text, tone, chip) = match r {
                 Ok(_) => ("The insights report opened in your browser".to_string(), DIM, Some("Open again")),
                 Err(e) => (format!("The insights report failed: {e}"), RED, None),
@@ -265,7 +263,7 @@ impl Card {
         let goal = [s.sessions as u64, s.messages as u64, s.tokens.counted(), s.tokens.read, scanning.map_or(0, |d| d.0 as u64)];
         let now_at = [roll(ui, "sessions", goal[0]), roll(ui, "messages", goal[1]), roll(ui, "tokens", goal[2]), roll(ui, "read", goal[3]), roll(ui, "done", goal[4])];
         let (totals, spoken) = (said(now_at), said(goal));
-        let at = Rect::new(view.x + ui.px(8.0), y, view.w - ui.px(16.0), line);
+        let at = Rect::new(view.x, y, view.w, line);
         y += line;
         let lead = if scanning.is_some() { ui.row_orb(at, Some(view)) } else { 0.0 };
         let fitted = ui.fit(&totals, size, Font::Text, at.w - lead);
@@ -275,7 +273,7 @@ impl Card {
             ui.hint(at.intersect(&view), &spoken);
         }
         if waiting {
-            ui.scroll_cue(scroll.pos, scroll.content, view);
+            ui.scroll_cue(scroll.pos, scroll.content, ui.bleed(view));
             scroll.content += row;
             self.switches += u64::from(pick.is_some_and(|p| p != range));
             (self.range, self.shown) = (pick.unwrap_or(range), Some((range, version, day, s)));
@@ -347,7 +345,7 @@ impl Card {
             if d.within(&view) {
                 ui.fill(d, dot, tint(m, 1.0));
             }
-            ui.text_in(label, Rect { x: at.x + dot + ui.px(5.0), ..at }, small, DIM, Font::Text, Some(view));
+            ui.text_in(label, Rect { x: at.x + dot + ui.px(S4), ..at }, small, DIM, Font::Text, Some(view));
         }
         ui.describe("usage-legend", Role::Label, format!("Colours by model: {}", legend.iter().map(|l| l.1.as_str()).collect::<Vec<_>>().join(", ")), area.intersect(&view));
         ui.wrapped(EXPLAIN, Vec2::new(view.x, y), small, DIM, Font::Text, view.w, Some(view));
@@ -412,7 +410,6 @@ impl Card {
         let listed: Vec<String> = parts.iter().zip(&shares).map(|(p, s)| format!("{} {:.0}%", p.name, s * 100.0)).collect();
         ui.describe("usage-donut", Role::Image, format!("Share of {unit} by {}: {}", if by_project { "project" } else { "provider" }, if listed.is_empty() { "none".to_string() } else { listed.join(", ") }), band.intersect(&view));
 
-        let inset = ui.px(8.0);
         let right = |ui: &mut Ui, text: &str, r: f32, at: Rect, tone: [u8; 4]| {
             let w = ui.measure(text, small, Font::Text);
             ui.text_in(text, Rect { x: r - w, w, ..at }, small, tone, Font::Text, Some(view));
@@ -420,29 +417,29 @@ impl Card {
         if !by_project {
             let head = Rect::new(view.x, y, view.w, line);
             y += line;
-            let tok_r = view.x + view.w - inset;
+            let tok_r = view.x + view.w;
             let (msg_r, ses_r, share_r) = (tok_r - ui.px(84.0), tok_r - ui.px(148.0), tok_r - ui.px(208.0));
             let pname_w = (view.w * 0.2).max(ui.px(80.0));
-            let (pbar_x, pbar_r) = (view.x + inset + pname_w + ui.px(10.0), share_r - ui.px(44.0));
-            ui.text_in("Provider", Rect { x: view.x + inset, ..head }, small, DIM, Font::Text, Some(view));
+            let (pbar_x, pbar_r) = (view.x + pname_w + ui.px(10.0), share_r - ui.px(44.0));
+            ui.text_in("Provider", head, small, DIM, Font::Text, Some(view));
             for (word, r) in [("Share", share_r), ("Sessions", ses_r), ("Messages", msg_r), ("Tokens", tok_r)] {
                 right(ui, word, r, head, DIM);
             }
             let all = s.sessions.max(1) as f32;
             for (i, p) in s.providers.iter().enumerate() {
                 let r = Rect::new(view.x, y, view.w, prow);
-                let below = Rect::new(view.x + inset, y + prow - ui.px(6.0), view.w - inset * 2.0, sub);
+                let below = Rect::new(view.x, y + prow - ui.px(6.0), view.w, sub);
                 y += block;
                 let shown = Rect { h: block, ..r }.intersect(&view);
                 if shown.h < 1.0 {
                     continue;
                 }
                 if ui.hovered(shown) {
-                    ui.fill(shown, ui.px(7.0), super::HOVER);
+                    ui.fill(ui.bleed(shown), ui.px(ROUND), super::HOVER);
                 }
                 let share = p.sessions as f32 / all;
                 let fitted = ui.fit(p.name(), size, Font::Text, pname_w);
-                ui.text_in(&fitted, Rect { x: view.x + inset, w: pname_w, ..r }, size, TEXT, Font::Text, Some(view));
+                ui.text_in(&fitted, Rect { w: pname_w, ..r }, size, TEXT, Font::Text, Some(view));
                 if pbar_r > pbar_x {
                     let track = Rect::new(pbar_x, r.y + ((prow - ui.px(6.0)) * 0.5).round(), pbar_r - pbar_x, ui.px(6.0));
                     if track.within(&view) {
@@ -472,10 +469,10 @@ impl Card {
         } else {
             let head = Rect::new(view.x, y, view.w, line);
             y += line;
-            let (tokens_r, sessions_r) = (view.x + view.w - inset, view.x + view.w - inset - ui.px(76.0));
+            let (tokens_r, sessions_r) = (view.x + view.w, view.x + view.w - ui.px(76.0));
             let name_w = (view.w * 0.34).max(ui.px(90.0));
-            let (bar_x, bar_r) = (view.x + inset + name_w + ui.px(10.0), sessions_r - ui.px(64.0));
-            ui.text_in("Project", Rect { x: view.x + inset, ..head }, small, DIM, Font::Text, Some(view));
+            let (bar_x, bar_r) = (view.x + name_w + ui.px(10.0), sessions_r - ui.px(64.0));
+            ui.text_in("Project", head, small, DIM, Font::Text, Some(view));
             for (word, r, sessions) in [("Sessions", sessions_r, true), ("Tokens", tokens_r, false)] {
                 let on = self.by_sessions == sessions;
                 let (w, caret) = (ui.measure(word, small, Font::Text), ui.px(14.0));
@@ -509,10 +506,10 @@ impl Card {
                     continue;
                 }
                 if ui.hovered(shown) {
-                    ui.fill(shown, ui.px(7.0), super::HOVER);
+                    ui.fill(ui.bleed(shown), ui.px(ROUND), super::HOVER);
                 }
                 let share = p.tokens.counted() as f32 / total;
-                let name = Rect { x: view.x + inset, w: name_w, ..r };
+                let name = Rect { w: name_w, ..r };
                 let fitted = ui.fit(&p.name, size, Font::Text, name_w);
                 ui.text_in(&fitted, name, size, TEXT, Font::Text, Some(view));
                 if bar_r > bar_x {
@@ -530,7 +527,7 @@ impl Card {
                 ui.describe(format!("usage-project:{i}"), Role::Label, format!("{}: {}, {} tokens, {:.0}% of the total", p.name, plural(p.sessions, "session"), count(p.tokens.counted()), share * 100.0), shown);
             }
         }
-        ui.scroll_cue(scroll.pos, scroll.content, view);
+        ui.scroll_cue(scroll.pos, scroll.content, ui.bleed(view));
         scroll.content += row;
         self.switches += u64::from(pick.is_some_and(|p| p != range));
         self.turns += u64::from(pick.is_some_and(|p| p != range));

@@ -1,4 +1,4 @@
-use super::{Cached, DIM, Font, LINE, Rect, Src, TEXT, TextKey, Ui, attrs, diagram, extent, input, math, media, syntax};
+use super::{Cached, DIM, Font, LINE, Rect, Src, TEXT, TextKey, Ui, attrs, diagram, extent, input, math, media, syntax, ROUND, ROW_LIST, S12, S16, S8};
 use glam::Vec2;
 use glyphon::{Attrs, Buffer, Color, Metrics, Shaping, Weight};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -721,7 +721,7 @@ impl Ui {
             return h.0;
         }
         let mut keys = Vec::new();
-        let (small, pad, head, gap) = (self.px(12.0), self.px(10.0), self.px(26.0), self.px(8.0));
+        let (small, pad, head, gap) = (self.px(12.0), self.px(S12), self.px(ROW_LIST), self.px(S8));
         let mut y = pos.y;
         for (i, piece) in doc.0.iter().enumerate() {
             y += if i > 0 { gap } else { 0.0 };
@@ -826,7 +826,7 @@ impl Ui {
                         }
                         continue;
                     };
-                    self.fill(card.intersect(&clip), self.px(7.0), super::BUBBLE);
+                    self.fill(card.intersect(&clip), self.px(ROUND), super::BUBBLE);
                     self.text_in(lang, Rect::new(card.x + pad, card.y, card.w, head), self.px(11.0), DIM, Font::Text, Some(clip));
                     let top = (card.y + self.px(3.0)).max(clip.y + self.px(3.0)).min(card.y + card.h - head + self.px(3.0));
                     let copy = Rect::new(card.x + card.w - self.px(30.0), top, self.px(26.0), head - self.px(6.0));
@@ -880,7 +880,7 @@ impl Ui {
                     }
                 }
                 Piece::Table(rows) => {
-                    let (row_h, space) = ((size * PROSE).round(), self.px(18.0));
+                    let (row_h, space) = ((size * PROSE).round(), self.px(S16));
                     let font = |r: usize| if r == 0 { Font::Label } else { Font::Text };
                     let mut widths: Vec<f32> = Vec::new();
                     for (r, row) in rows.iter().enumerate() {
@@ -962,11 +962,11 @@ impl Ui {
                     let shown = at.intersect(&clip);
                     let label = if alt.is_empty() { name } else { alt };
                     let disc = self.px(40.0);
-                    let icon = Rect::new(if poster.is_some() { at.x + (w - disc) * 0.5 } else { at.x + self.px(14.0) }, at.y + (h - disc) * 0.5, disc, disc);
+                    let icon = Rect::new(if poster.is_some() { at.x + (w - disc) * 0.5 } else { at.x + self.px(S16) }, at.y + (h - disc) * 0.5, disc, disc);
                     match poster {
-                        Some(tex) => self.texture(&tex, at, clip, [1.0; 4], self.px(6.0)),
+                        Some(tex) => self.texture(&tex, at, clip, [1.0; 4], self.px(ROUND)),
                         None => {
-                            self.fill(shown, self.px(8.0), super::BUBBLE);
+                            self.fill(shown, self.px(ROUND), super::BUBBLE);
                             let text = Rect::new(icon.x + disc + self.px(12.0), at.y, (at.w - disc - self.px(38.0)).max(1.0), h);
                             self.text_in(label, text, size, TEXT, Font::Text, Some(shown));
                         }
@@ -989,7 +989,7 @@ impl Ui {
                         let at = Rect::new(pos.x, y, (w * fit).round(), (h * fit).round());
                         y += at.h;
                         let Some(clip) = draw else { continue };
-                        self.texture(&tex, at, clip, [1.0; 4], self.px(6.0));
+                        self.texture(&tex, at, clip, [1.0; 4], self.px(ROUND));
                         let shown = at.intersect(&clip);
                         let name = if alt.is_empty() { target.rsplit(['/', '\\']).next().unwrap_or_default() } else { alt };
                         self.hint(shown, name);

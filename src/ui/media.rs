@@ -1,4 +1,4 @@
-use super::{Quad, Rect, Ui};
+use super::{Quad, Rect, Ui, ROUND, S12, S16};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -314,11 +314,11 @@ impl Ui {
                 let (w, h) = ((w * fit * grow).round(), (h * fit * grow).round());
                 frame = Rect::new((room.x + (room.w - w) * 0.5).round(), (room.y + (room.h - h) * 0.5).round(), w, h);
                 self.occlude(frame);
-                self.texture(&tex, frame, all, [1.0; 4], self.px(8.0));
+                self.texture(&tex, frame, all, [1.0; 4], self.px(ROUND));
             }
             look => {
                 self.occlude(frame);
-                self.fill(frame, self.px(8.0), super::KEY);
+                self.fill(frame, self.px(ROUND), super::KEY);
                 let said = if look == Look::Pending { "Loading the picture…" } else { "This picture could not be read" };
                 let w = self.measure(said, size, Font::Text);
                 self.text_in(said, Rect { x: frame.x + (frame.w - w) * 0.5, ..frame }, size, super::DIM, Font::Text, None);
@@ -327,12 +327,12 @@ impl Ui {
         self.describe("viewer", accesskit::Role::Image, format!("{name}, picture {} of {n}. Esc closes", v.at + 1), frame);
         let label = if n > 1 { format!("{name}   {} of {n}", v.at + 1) } else { name };
         let (lw, ow) = (self.measure(&label, size, Font::Text), self.measure("Open", size, Font::Label) + self.px(20.0));
-        let line = Rect::new(((self.size.x - lw - ow - self.px(12.0)) * 0.5).round(), frame.y + frame.h + self.px(10.0), lw + ow + self.px(12.0), row);
+        let line = Rect::new(((self.size.x - lw - ow - self.px(12.0)) * 0.5).round(), frame.y + frame.h + self.px(S12), lw + ow + self.px(12.0), row);
         self.occlude(line);
         self.text_in(&label, line, size, super::TEXT, Font::Text, None);
         let open = Rect { x: line.x + lw + self.px(12.0), w: ow, ..line };
-        self.fill(open, self.px(7.0), if self.hovered(open) { super::HOVER } else { super::KEY });
-        self.text_in("Open", Rect { x: open.x + self.px(10.0), ..open }, size, super::TEXT, Font::Label, None);
+        self.fill(open, self.px(ROUND), if self.hovered(open) { super::HOVER } else { super::KEY });
+        self.text_in("Open", Rect { x: open.x + self.px(S12), ..open }, size, super::TEXT, Font::Label, None);
         self.hint(open, "Open it in its own app");
         self.describe("viewer-open", accesskit::Role::Button, "Open the picture in its own app", open);
         let mut used = self.hovered(frame) || self.hovered(open);
@@ -340,7 +340,7 @@ impl Ui {
             (self.link, v.closing) = (Some(target), true);
         }
         let mut step = step;
-        for (key, icon, tip, x, by) in [("viewer-back", "\u{E76B}", "Picture before (Left)", self.px(14.0), n - 1), ("viewer-next", "\u{E76C}", "Next picture (Right)", self.size.x - side - self.px(14.0), 1)].into_iter().filter(|_| n > 1) {
+        for (key, icon, tip, x, by) in [("viewer-back", "\u{E76B}", "Picture before (Left)", self.px(14.0), n - 1), ("viewer-next", "\u{E76C}", "Next picture (Right)", self.size.x - side - self.px(S16), 1)].into_iter().filter(|_| n > 1) {
             let b = Rect::new(x, ((self.size.y - side) * 0.5).round(), side, side);
             self.occlude(b);
             self.fill(b, side * 0.5, if self.hovered(b) { super::HOVER } else { super::KEY });
@@ -373,10 +373,10 @@ impl Ui {
                 let (w, h) = (tex.w as f32, tex.h as f32);
                 let k = (rect.w / w).max(rect.h / h);
                 let full = Rect::new(rect.x + (rect.w - w * k) * 0.5, rect.y + (rect.h - h * k) * 0.5, w * k, h * k);
-                self.texture(&tex, full, shown, [1.0; 4], self.px(8.0));
+                self.texture(&tex, full, shown, [1.0; 4], self.px(ROUND));
             }
             _ => {
-                self.fill(shown, self.px(8.0), super::KEY);
+                self.fill(shown, self.px(ROUND), super::KEY);
                 let size = self.px(16.0);
                 let w = self.measure(super::bar::IMAGE, size, super::Font::Icon);
                 self.text_in(super::bar::IMAGE, Rect { x: rect.x + (rect.w - w) * 0.5, ..rect }, size, super::DIM, super::Font::Icon, Some(shown));

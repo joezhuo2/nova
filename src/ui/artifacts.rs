@@ -1,4 +1,4 @@
-use super::{AMBER, DIM, Font, HOVER, LINE, Rect, TEXT, Ui};
+use super::{AMBER, DIM, Font, HOVER, LINE, Rect, TEXT, Ui, ROUND, S12, S24};
 use crate::agents::Agent;
 use crate::artifacts::{Card, ONLINE};
 use accesskit::Role;
@@ -48,7 +48,7 @@ pub(super) fn card(ui: &mut Ui, c: &Card, r: Rect, clip: Rect, key: &str) {
         return;
     }
     let online = c.kind == ONLINE;
-    ui.fill(shown, ui.px(8.0), HOVER);
+    ui.fill(shown, ui.px(ROUND), HOVER);
     let icon = Rect::new(r.x + pad, r.y, ui.px(22.0), r.h);
     let w = ui.measure(glyph(c.kind), ui.px(18.0), Font::Icon);
     let line = (size * LINE).round();
@@ -63,7 +63,7 @@ pub(super) fn card(ui: &mut Ui, c: &Card, r: Rect, clip: Rect, key: &str) {
     };
     let b = ui.px(28.0);
     let right = r.x + r.w - pad - buttons.len() as f32 * (b + ui.px(2.0));
-    let text_x = icon.x + icon.w + ui.px(10.0);
+    let text_x = icon.x + icon.w + ui.px(S12);
     let text_w = (right - text_x - ui.px(8.0)).max(0.0);
     let top = r.y + ((r.h - line - (small * LINE).round()) * 0.5).round();
     let name = ui.fit(&c.name, size, Font::Text, text_w);
@@ -96,14 +96,14 @@ pub(super) fn choice(ui: &mut Ui, r: Rect, rendered: bool, key: &str) -> Option<
     let mut x = r.x;
     let mut picked = None;
     for (label, is) in [("Source", false), ("Rendered", true)] {
-        let w = ui.measure(label, size, Font::Text) + ui.px(20.0);
+        let w = ui.measure(label, size, Font::Text) + ui.px(S24);
         let at = Rect::new(x, r.y, w, r.h);
         x += w + ui.px(4.0);
         if is == rendered {
-            ui.fill(at, ui.px(7.0), HOVER);
+            ui.fill(at, ui.px(ROUND), HOVER);
         }
         let line = (size * LINE).round();
-        ui.text_in(label, Rect::new(at.x + ui.px(10.0), at.y + ((at.h - line) * 0.5).round(), w, line), size, if is == rendered { TEXT } else { DIM }, Font::Text, None);
+        ui.text_in(label, Rect::new(at.x + ui.px(S12), at.y + ((at.h - line) * 0.5).round(), w, line), size, if is == rendered { TEXT } else { DIM }, Font::Text, None);
         let node = ui.access.len();
         ui.describe(format!("{key}:{label}"), Role::Tab, label, at);
         ui.access[node].value = (is == rendered).then(|| "selected".into());

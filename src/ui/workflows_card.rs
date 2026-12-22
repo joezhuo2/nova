@@ -1,6 +1,5 @@
 use super::*;
 use crate::config::{NO_MODE, WORK_MODES};
-use crate::ui::BUBBLE;
 use crate::workflows::{self as wf, Act, Rule, Trigger};
 
 const EXAMPLES: [(&str, &str); 4] = [
@@ -98,7 +97,7 @@ impl Shell {
     }
 
     pub(super) fn workflows_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
-        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
+        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(ROW));
         self.refresh_providers(ui);
         if p.rule.is_some_and(|i| i >= self.config.workflows.len()) {
             (p.rule, p.adding, p.menu) = (None, None, None);
@@ -165,9 +164,7 @@ impl Shell {
                 rows.push(line("workflows-note", "First match wins: a Nova action's rule, then prefixes, then keywords", DIM));
             }
         }
-        ui.fill(area, ui.px(8.0), BUBBLE);
-        let pad = ui.px(8.0);
-        let list = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
+        let list = ui.well(area);
         let keyed = focused && p.adding.is_none() && p.menu.is_none();
         let usable: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].click.is_some() || !rows[i].chips.is_empty()).collect();
         let step_by = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
@@ -197,14 +194,14 @@ impl Shell {
             }
             let (live, lit) = (r.click.is_some() || !r.chips.is_empty(), focused && p.row == Some(i));
             if live && (ui.hovered(shown) || lit) {
-                ui.fill(shown, ui.px(7.0), HOVER);
+                ui.fill(shown, ui.px(ROUND), HOVER);
             }
             let inset = ui.px(8.0);
             let label = Rect { x: at.x + inset, w: at.w - inset * 2.0, ..at };
             let mut right = label.x + label.w;
             for (k, (word, act, tip)) in r.chips.iter().enumerate().rev() {
                 let c = word_chip(ui, word, right, at, list);
-                right = c.x - ui.px(6.0);
+                right = c.x - ui.px(S8);
                 ui.hint_row(c, shown, tip);
                 ui.describe(format!("{}-{}", r.key, word.to_lowercase().replace(' ', "-")), Role::Button, format!("{word}: {}", r.text), c);
                 if (ui.clicked(c) && !under) || (activate && lit && k == 0 && r.click.is_none()) {
@@ -234,7 +231,7 @@ impl Shell {
                 if side != r.side {
                     ui.hint_row(Rect { x: right - sw, w: sw, ..shown }, shown, &r.side);
                 }
-                right -= sw + ui.px(10.0);
+                right -= sw + ui.px(S12);
             }
             let text = Rect { w: (right - label.x).max(0.0), ..label };
             let fitted = ui.fit(&r.text, size, Font::Text, text.w);
@@ -325,7 +322,7 @@ impl Shell {
             };
         }
         let widest = items.iter().map(|t| ui.measure(t.split('\t').next().unwrap_or_default(), size, Font::Text)).fold(0.0, f32::max);
-        match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(34.0), &items) {
+        match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(S32), &items) {
             Some(k) => {
                 menu.closing = true;
                 let r = &mut self.config.workflows[i];
@@ -345,7 +342,7 @@ impl Shell {
                 }
                 self.config.save();
             }
-            None if !menu.closing && (!focused || ui.key(NamedKey::Escape) || strayed(ui, &menu, Rect::new(area.x, anchor.y - ui.px(5.0), area.w, row))) => menu.closing = true,
+            None if !menu.closing && (!focused || ui.key(NamedKey::Escape) || strayed(ui, &menu, Rect::new(area.x, anchor.y - ui.px(S4), area.w, row))) => menu.closing = true,
             None => {}
         }
         if !menu.done() {

@@ -86,9 +86,7 @@ impl Shell {
         }
         let row = |key: String, name: &str, said: &str, tone: [u8; 4]| Row { key, icon: None, name: name.into(), said: said.into(), tone, thin: false, mono: false, chip: false };
         let (size, small, tall, lh) = (ui.px(13.0), ui.px(12.0), ui.px(32.0), ui.px(18.0));
-        ui.fill(area, ui.px(8.0), crate::ui::BUBBLE);
-        let pad = ui.px(8.0);
-        let view = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (area.h - pad * 2.0).max(0.0));
+        let view = ui.well(area);
         let d = doctor::lock(&self.doctor).clone();
         let count = |m: Mark| d.checks.iter().filter(|c| c.mark == m).count();
         let status = match () {
@@ -119,7 +117,7 @@ impl Shell {
             None => {}
         }
         let widest = ui.measure("claude doctor", size, Font::Text);
-        let column = d.checks.iter().map(|c| ui.measure(&c.name, size, Font::Text)).fold(widest, f32::max) + ui.px(42.0);
+        let column = d.checks.iter().map(|c| ui.measure(&c.name, size, Font::Text)).fold(widest, f32::max) + ui.px(S24 + S16);
         if focused {
             scroll_keys(ui, &mut p.scroll, view);
         }
@@ -148,7 +146,7 @@ impl Shell {
                 Some((icon, tone)) => _ = ui.text_in(icon, Rect { x, ..at }, small, tone, Font::Icon, Some(view)),
                 None => {}
             }
-            let indent = if r.icon.is_some() || r.thin { x + ui.px(22.0) } else { x };
+            let indent = if r.icon.is_some() || r.thin { x + ui.px(S24) } else { x };
             let name_w = if r.said.is_empty() { right - indent } else if r.name.is_empty() { 0.0 } else { column - (indent - x) };
             ui.text_in(&r.name, Rect { x: indent, w: name_w.max(0.0), ..at }, size, r.tone, Font::Text, Some(view));
             let said = Rect { x: indent + name_w, w: (right - indent - name_w).max(0.0), ..at };
@@ -168,7 +166,7 @@ impl Shell {
     }
 
     pub(super) fn notes_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
-        let (size, tab_h, tall) = (ui.px(13.0), ui.px(34.0), ui.px(32.0));
+        let (size, tab_h, tall) = (ui.px(13.0), ui.px(ROW_LIST + S8), ui.px(ROW));
         let before = ui.inputs[p.input].text();
         let field = Rect { h: tall, ..area };
         if (focused && shortcut(ui, "Ctrl+F")) || ui.clicked(field) {
@@ -180,18 +178,17 @@ impl Shell {
                 false => ui.set_input(p.input, ""),
             }
         }
-        let top = tall + ui.px(10.0);
+        let top = tall + ui.px(S12);
         let under = Rect { y: area.y + top, h: (area.h - top).max(0.0), ..area };
         let side = Rect { w: ui.px(RAIL_W), ..under };
-        let body = Rect { x: side.x + side.w + ui.px(10.0), w: under.w - side.w - ui.px(10.0), ..under };
+        let body = Rect { x: side.x + side.w + ui.px(S24), w: under.w - side.w - ui.px(S24), ..under };
         let tips = ["Nova's changelog, built into this version".to_string(), "Claude Code's release notes from its GitHub repository".to_string()];
         let step = focused.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.tab, s, TABS.len()));
         if let Some(i) = pills(ui, &TABS, p.tab, p.tab_pos, side, "notes-tab", &tips).or(step) {
             (p.tab, p.section, p.scroll, p.tree_scroll) = (i, 0, Scroll::default(), Scroll::default());
         }
         let versions = Rect { y: side.y + tab_h, h: (side.h - tab_h).max(0.0), ..side };
-        ui.fill(body, ui.px(8.0), crate::ui::BUBBLE);
-        let view = Rect::new(body.x + ui.px(14.0), body.y + ui.px(10.0), body.w - ui.px(28.0), (body.h - ui.px(20.0)).max(0.0));
+        let view = Rect { x: body.x, w: body.w, ..ui.well(body) };
         let demo = self.repos.demo.is_some();
         if p.tab == 1 && demo {
             let mut n = notes::lock(&self.release);
@@ -235,7 +232,7 @@ impl Shell {
         let query = typed.trim().to_lowercase();
         let secs: Vec<(usize, &String)> = p.texts[&key].iter().enumerate().filter(|(_, s)| query.is_empty() || s.to_lowercase().contains(&query)).collect();
         let none = secs.is_empty() && !query.is_empty() && note.is_none_or(|n| n.0 == "notes-stale");
-        let gap = ui.px(18.0);
+        let gap = ui.px(S24);
         let heights: Vec<f32> = secs.iter().map(|(_, s)| ui.markdown_height(s, size, view.w)).collect();
         let mut end = note.map_or(0.0, |_| tall);
         let tops: Vec<f32> = heights.iter().map(|h| (end, end += h + gap).0).collect();

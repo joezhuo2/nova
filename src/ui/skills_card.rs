@@ -122,7 +122,7 @@ impl Shell {
     }
 
     pub(super) fn skills_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
-        let tab_h = ui.px(32.0);
+        let tab_h = ui.px(ROW_LIST + S8);
         let own = if p.plugins { 2..SECTIONS.len() } else { 0..2 };
         let (names, tips) = (&SECTIONS[own.clone()], &SECTION_TIPS.map(String::from)[own.clone()]);
         let free = focused && p.adding.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
@@ -135,8 +135,8 @@ impl Shell {
         let body = Rect { y: area.y + tab_h, h: (area.h - tab_h).max(0.0), ..area };
         match own.start + p.section {
             0 => self.skills_list(ui, p, body, focused),
-            1 => self.browse_list(ui, p, body, focused),
-            3 => self.markets_list(ui, p, body, focused),
+            1 => self.browse_list(ui, p, ui.bleed(body), focused),
+            3 => self.markets_list(ui, p, ui.bleed(body), focused),
             s => self.claude_card(ui, p, body, focused, Some(if s == 2 { 5 } else { 4 })),
         }
         p.scroll.content += tab_h;
@@ -154,7 +154,7 @@ impl Shell {
         }
         const HEADS: [&str; 3] = ["Your skills", "Project skills", "From plugins, read-only"];
         const EMPTY: [&str; 2] = ["No skills of your own yet", "No skills in this project yet"];
-        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
+        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(ROW));
         let demo = self.repos.demo.is_some();
         self.refresh_accounts();
         let user = self.skills_root();
@@ -194,6 +194,7 @@ impl Shell {
             p.scroll.content = ui.px(4000.0);
             return;
         }
+        let view = ui.bleed(view);
         let Some(all) = p.extras.as_ref().filter(|e| e.0 == key).map(|e| e.2.skills.clone()) else {
             let at = Rect::new(view.x + ui.px(8.0), view.y, view.w - ui.px(16.0), row);
             ui.loading("Reading your skills…", at, size, DIM, Some(view));
@@ -270,7 +271,7 @@ impl Shell {
         let mut remove = None;
         folds.resize(lines.len(), 1.0);
         let (tops, tall) = fold_tops(&folds, row);
-        let y0 = ui.scroll_top(&mut p.scroll, view, tall + ui.px(6.0));
+        let y0 = ui.scroll_top(&mut p.scroll, view, tall + ui.px(S8));
         let solid = ui.alpha;
         for (i, &line) in lines.iter().enumerate() {
             let r = Rect::new(view.x, y0 + tops[i].0, view.w, row);
@@ -286,7 +287,7 @@ impl Shell {
             let typing = line == Line::Create && p.adding.is_some();
             let picked = usable(&line) && !typing && (ui.clicked(shown) || (activate && p.row == Some(i)));
             if usable(&line) && (typing || ui.hovered(shown) || (focused && p.row == Some(i))) {
-                ui.fill(shown, ui.px(7.0), HOVER);
+                ui.fill(shown, ui.px(ROUND), HOVER);
             }
             match line {
                 Line::Head(h) => {
@@ -323,14 +324,14 @@ impl Shell {
                             share_row::Act::Replace => "Replace theirs",
                             share_row::Act::TakeBack => "Take back",
                         };
-                        let c = word_chip(ui, word, label.x + label.w - mw - ui.px(10.0), r, view);
+                        let c = word_chip(ui, word, label.x + label.w - mw - ui.px(S12), r, view);
                         mw = label.x + label.w - c.x;
                         (c, a)
                     });
                     let on_chip = share.as_ref().is_some_and(|(c, _)| ui.hovered(*c));
                     let text = Rect { w: (label.w - mw - ui.px(12.0)).max(0.0), ..label };
                     let name = ui.fit(&s.name, size, Font::Text, text.w * 0.45);
-                    let nw = ui.text_in(&name, text, size, TEXT, Font::Text, Some(view)) + ui.px(10.0);
+                    let nw = ui.text_in(&name, text, size, TEXT, Font::Text, Some(view)) + ui.px(S12);
                     let (rest, tone) = s.error.as_ref().map_or((s.description.clone(), DIM), |e| (e.clone(), RED));
                     let rest = match shared {
                         Some(_) if sharing => format!("sharing… · {rest}"),
@@ -422,7 +423,7 @@ impl Shell {
                 }
             }
             if focused && p.row == Some(i) {
-                ui.focus(shown, ui.px(7.0));
+                ui.focus(shown, ui.px(ROUND));
             }
         }
         ui.alpha = solid;
@@ -477,7 +478,7 @@ impl Shell {
             Plugin(usize),
             Skill(usize),
         }
-        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
+        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(ROW));
         self.refresh_accounts();
         let user = self.skills_root();
         let key = PathBuf::from("browse");
@@ -536,7 +537,7 @@ impl Shell {
                 (p.search, p.adding, p.scroll, p.row) = (text, None, Scroll::default(), Some(0));
             }
         }
-        let y0 = ui.scroll_top(&mut p.scroll, view, lines.len() as f32 * row + ui.px(6.0));
+        let y0 = ui.scroll_top(&mut p.scroll, view, lines.len() as f32 * row + ui.px(S8));
         for (i, &line) in lines.iter().enumerate() {
             let r = Rect::new(view.x, y0 + i as f32 * row, view.w, row);
             let shown = r.intersect(&view);
@@ -548,7 +549,7 @@ impl Shell {
             let typing = line == Line::Search && p.adding.is_some();
             let picked = usable(&line) && !typing && (ui.clicked(shown) || (activate && p.row == Some(i)));
             if usable(&line) && (typing || ui.hovered(shown) || (focused && p.row == Some(i))) {
-                ui.fill(shown, ui.px(7.0), HOVER);
+                ui.fill(shown, ui.px(ROUND), HOVER);
             }
             let entry = match line {
                 Line::Search => {
@@ -560,8 +561,8 @@ impl Shell {
                     } else {
                         let said = if p.search.is_empty() { "Search skills and plugins…".to_string() } else { format!("Results for “{}”", p.search) };
                         ui.text_in(FIND, label, small, DIM, Font::Icon, Some(view));
-                        let fitted = ui.fit(&said, size, Font::Text, label.w - ui.px(22.0));
-                        ui.text_in(&fitted, Rect { x: label.x + ui.px(22.0), w: label.w - ui.px(22.0), ..label }, size, TEXT, Font::Text, Some(view));
+                        let fitted = ui.fit(&said, size, Font::Text, label.w - ui.px(S24));
+                        ui.text_in(&fitted, Rect { x: label.x + ui.px(S24), w: label.w - ui.px(S24), ..label }, size, TEXT, Font::Text, Some(view));
                         ui.hint(shown, "Searches the public skills.sh directory and the plugins in your marketplaces. The words you type are sent to skills.sh");
                         ui.describe("skill-search", Role::Button, said, shown);
                         if picked {
@@ -620,7 +621,7 @@ impl Shell {
                 let text = Rect { w: (right - label.x).max(0.0), ..label };
                 let (rest, tone) = failed.get(&id).map_or((about, DIM), |e| (e.clone(), RED));
                 let shown_name = ui.fit(&name, size, Font::Text, text.w * 0.45);
-                let nw = ui.text_in(&shown_name, text, size, TEXT, Font::Text, Some(view)) + ui.px(10.0);
+                let nw = ui.text_in(&shown_name, text, size, TEXT, Font::Text, Some(view)) + ui.px(S12);
                 let fitted = ui.fit(&rest, small, Font::Text, (text.w - nw).max(0.0));
                 ui.text_in(&fitted, Rect { x: text.x + nw, w: (text.w - nw).max(0.0), ..text }, small, tone, Font::Text, Some(view));
                 ui.hint(Rect { w: (right - shown.x).max(0.0), ..shown }, &if tone == RED { rest.clone() } else { tip });
@@ -640,7 +641,7 @@ impl Shell {
                 }
             }
             if focused && p.row == Some(i) {
-                ui.focus(shown, ui.px(7.0));
+                ui.focus(shown, ui.px(ROUND));
             }
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
@@ -654,7 +655,7 @@ impl Shell {
             Plugin(usize, usize),
             Add,
         }
-        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
+        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(ROW));
         self.refresh_accounts();
         let user = self.skills_root();
         let key = PathBuf::from("markets");
@@ -721,7 +722,7 @@ impl Shell {
         }
         folds.resize(lines.len(), 1.0);
         let (tops, tall) = fold_tops(&folds, row);
-        let y0 = ui.scroll_top(&mut p.scroll, view, tall + ui.px(6.0));
+        let y0 = ui.scroll_top(&mut p.scroll, view, tall + ui.px(S8));
         let solid = ui.alpha;
         for (i, &line) in lines.iter().enumerate() {
             let r = Rect::new(view.x, y0 + tops[i].0, view.w, row);
@@ -737,7 +738,7 @@ impl Shell {
             let typing = line == Line::Add && p.adding.is_some();
             let picked = usable(&line) && !typing && (ui.clicked(shown) || (activate && p.row == Some(i)));
             if usable(&line) && (typing || ui.hovered(shown) || (focused && p.row == Some(i))) {
-                ui.fill(shown, ui.px(7.0), HOVER);
+                ui.fill(shown, ui.px(ROUND), HOVER);
             }
             let side = |ui: &mut Ui, said: &str, right: f32| {
                 let w = ui.measure(said, small, Font::Text);
@@ -767,7 +768,7 @@ impl Shell {
                         Some(doing) => right = ui.loading_before(doing, right, label, small, DIM, Some(view)) - ui.px(8.0),
                         None => {
                             let k = kill_button(ui, right, r, view, confirm);
-                            let u = word_chip(ui, "Update", k.x - ui.px(6.0), r, view);
+                            let u = word_chip(ui, "Update", k.x - ui.px(S8), r, view);
                             right = u.x - ui.px(8.0);
                             chips = Some((k, u));
                         }
@@ -782,7 +783,7 @@ impl Shell {
                         ui.text_in(&ask, text, size, RED, Font::Text, Some(view));
                     } else {
                         let name = ui.fit(&m.name, size, Font::Text, text.w * 0.5);
-                        let nw = ui.text_in(&name, text, size, TEXT, Font::Text, Some(view)) + ui.px(10.0);
+                        let nw = ui.text_in(&name, text, size, TEXT, Font::Text, Some(view)) + ui.px(S12);
                         let fitted = ui.fit(&rest, small, Font::Text, (text.w - nw).max(0.0));
                         ui.text_in(&fitted, Rect { x: text.x + nw, w: (text.w - nw).max(0.0), ..text }, small, tone, Font::Text, Some(view));
                     }
@@ -832,7 +833,7 @@ impl Shell {
                     let text = Rect { w: (right - nested.x).max(0.0), ..nested };
                     let (rest, tone) = failed.get(&id).map_or((about.clone(), DIM), |e| (e.clone(), RED));
                     let shown_name = ui.fit(name, size, Font::Text, text.w * 0.45);
-                    let nw = ui.text_in(&shown_name, text, size, TEXT, Font::Text, Some(view)) + ui.px(10.0);
+                    let nw = ui.text_in(&shown_name, text, size, TEXT, Font::Text, Some(view)) + ui.px(S12);
                     let fitted = ui.fit(&rest, small, Font::Text, (text.w - nw).max(0.0));
                     ui.text_in(&fitted, Rect { x: text.x + nw, w: (text.w - nw).max(0.0), ..text }, small, tone, Font::Text, Some(view));
                     ui.hint(Rect { w: (right - shown.x).max(0.0), ..shown }, &if rest.is_empty() { id.clone() } else { format!("{id}. {rest}") });
@@ -874,7 +875,7 @@ impl Shell {
                 }
             }
             if focused && p.row == Some(i) {
-                ui.focus(shown, ui.px(7.0));
+                ui.focus(shown, ui.px(ROUND));
             }
         }
         ui.alpha = solid;
