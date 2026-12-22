@@ -239,7 +239,7 @@ const TOGGLES: [(&str, TrayEvent); 32] = [
     ("Theme", TrayEvent::Theme),
     ("Zoom", TrayEvent::Zoom),
 ];
-const LAUNCH: [(&str, &str); 19] = [
+const LAUNCH: [(&str, &str); 20] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
@@ -259,6 +259,7 @@ const LAUNCH: [(&str, &str); 19] = [
     ("Claude Artifacts", "Claude can publish pages to claude.ai, private to you, and asks first. The tools add about 13K tokens to each chat and need a paid Claude plan. Applies to new and resumed Claude chats"),
     ("Computer use", "New chats get tools to see your main screen and to click, type, press keys and scroll in your apps, and ask before each kind of action. Press Esc twice anywhere to stop them. Rules such as Computer(app:chrome) set what they may touch. Off stops every chat at once. Windows only"),
     ("Plan timeline", "New Claude chats write a plan for any task of more than two steps and keep it current, and the chat shows it as a row of dots above its stats. Off leaves it to the agent; one that keeps a todo list on its own still shows it"),
+    ("Time estimates", "The agent now and then says how much working time it still needs, and the chat shows it after the time of its last message, like ~25m left. A chat that started others adds what they still need. Applies to new and resumed chats"),
 ];
 const AUTO_ULTRA_ROW: [&str; 2] = ["Auto ultracode", "A new chat whose task looks large, such as an audit, a migration or a prompt of many pages, starts in ultracode, and a notice says so. Only when no other mode is on"];
 const NUMBERS: [[&str; 2]; 8] = [
@@ -7190,7 +7191,7 @@ impl Shell {
             if folded {
                 let at = title.x + ui.measure(&shown, big, Font::Title) + ui.px(14.0);
                 let room = Rect { x: at, w: (title.x + title.w - at).max(0.0), ..row };
-                let (_, [ring, changes]) = inspect::stats(ui, a, &touched, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)]);
+                let (_, [ring, changes]) = inspect::stats(ui, a, &touched, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)], v.store.left(&a.id), 0.0);
                 p.ring = ring;
                 action = self.context_ring(ui, a, ring).or(action);
                 self.changed_files(ui, a, &touched, changes);
@@ -7613,14 +7614,6 @@ impl Shell {
                 }
                 row.w -= cw + ui.px(8.0);
             }
-            let used = if folded {
-                0.0
-            } else {
-                let (w, [ring, changes]) = inspect::stats(ui, a, &touched, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)]);
-                action = self.context_ring(ui, a, ring).or(action);
-                self.changed_files(ui, a, &touched, changes);
-                w + ui.px(18.0)
-            };
             let input = || {
                 let transcript = self.transcript_paths.get(&a.id, Duration::MAX, || None).flatten();
                 let folder = a.folder.display().to_string();
@@ -7632,7 +7625,16 @@ impl Shell {
                 })
             };
             let known = self.transcripts.get(&a.id).is_some_and(|t| t.0);
-            if let Some(line) = known.then(|| self.statuslines.line(&a.id, input)).flatten().filter(|_| !folded && chip.is_none() && row.w - used > ui.px(60.0)) {
+            let line = known.then(|| self.statuslines.line(&a.id, input)).flatten().filter(|_| !folded && chip.is_none());
+            let used = if folded {
+                0.0
+            } else {
+                let (w, [ring, changes]) = inspect::stats(ui, a, &touched, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)], v.store.left(&a.id), if line.is_some() { ui.px(78.0) } else { 0.0 });
+                action = self.context_ring(ui, a, ring).or(action);
+                self.changed_files(ui, a, &touched, changes);
+                w + ui.px(18.0)
+            };
+            if let Some(line) = line.filter(|_| row.w - used > ui.px(60.0)) {
                 let size = ui.px(12.0);
                 let (room, mut shown) = (row.w - used, line.clone());
                 while ui.measure(&shown, size, Font::Text) > room && shown.pop().is_some() {
@@ -9057,7 +9059,7 @@ impl Shell {
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let (mut tip, own) = (Cow::Borrowed(tip), self.own_compaction(ui.time).clone());
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer, c.timeline][k];
+                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer, c.timeline, c.estimates][k];
                     ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let (tw, th) = (ui.px(30.0), ui.px(16.0));
                     let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
@@ -9098,7 +9100,8 @@ impl Shell {
                             COMPACT_ROW => c.toggle_compact(own.early()),
                             16 => c.artifacts ^= true,
                             17 => c.computer ^= true,
-                            _ => c.timeline ^= true,
+                            18 => c.timeline ^= true,
+                            _ => c.estimates ^= true,
                         }
                         c.save();
                     }
@@ -12395,7 +12398,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:11", "launch:19"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:11", "launch:20"], "rows from New agents then Hotkeys, by label or tip, any case");
         ui.set_input(shell.search_input, "compact at");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "launch:15");
@@ -12471,7 +12474,8 @@ mod tests {
         shell.panels.last_mut().unwrap().scroll.target = 400.0;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(!shell.config.timeline && click(&mut ui, &mut shell, "launch:18").is_none() && shell.config.timeline, "the plan timeline, off until switched on");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:19"), Some(Action::AddDir)));
+        assert!(!shell.config.estimates && click(&mut ui, &mut shell, "launch:19").is_none() && shell.config.estimates, "time estimates, off until switched on");
+        assert!(matches!(click(&mut ui, &mut shell, "launch:20"), Some(Action::AddDir)));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+5 opens Accounts with the default first");

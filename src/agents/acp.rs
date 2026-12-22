@@ -391,7 +391,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         let servers = params["mcpServers"].as_array().into_iter().flatten().map(|s| (format!("mcp_servers.{}", text(&s["name"])), json!({"command": s["command"], "args": s["args"], "env": env(s), "tool_timeout_sec": 660})));
         let early = (self.early > 0).then(|| ("model_post_turn_compact_threshold_percent".to_string(), self.early.into()));
         let config = Some(Value::Object(servers.chain(early).collect())).filter(|c| c.as_object().is_some_and(|o| !o.is_empty()));
-        let told = Some(self.picked.text(&self.shown())).filter(|t| !t.is_empty());
+        let told = Some(self.told()).filter(|t| !t.is_empty());
         match v["method"].as_str() {
             Some("initialize") => vec![json!({"id": id, "method": "initialize", "params": {"clientInfo": params["clientInfo"]}})],
             Some("session/new") => {
@@ -525,6 +525,11 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         format!("{}:{}", self.p.id, self.model)
     }
 
+    fn told(&self) -> String {
+        let time = if crate::calls::timed(&self.mcp) { crate::calls::TIME_LINE } else { "" };
+        [time, &self.picked.text(&self.shown())].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n")
+    }
+
     fn init(&self) {
         self.line(json!({"type": "system", "subtype": "init", "cwd": self.folder, "model": self.shown(), "permissionMode": self.mode}));
     }
@@ -543,7 +548,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         let mut prompt = vec![json!({"type": "text", "text": content.as_str().or(content[0]["text"].as_str()).unwrap_or_default()})];
         let images = content.as_array().into_iter().flatten().filter(|b| self.images && b["type"] == "image");
         prompt.extend(images.map(|b| json!({"type": "image", "mimeType": b["source"]["media_type"], "data": b["source"]["data"]})));
-        let told = self.picked.text(&self.shown());
+        let told = self.told();
         if self.turns == 0 && self.p.id != "codex" && !told.is_empty() {
             prompt.insert(0, json!({"type": "text", "text": told}));
         }
@@ -1192,6 +1197,10 @@ mod tests {
         let out = String::from_utf8_lossy(&s.out).into_owned();
         let said: Vec<usize> = out.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v["params"]["prompt"].as_array().map(Vec::len)).collect();
         assert_eq!(said, [2, 1]);
+        s.picked = Modes::default();
+        assert_eq!(s.told(), "");
+        s.mcp = json!([{"name": "nova", "env": [{"name": "NOVA_CALLS", "value": "1 t preview estimates"}]}]);
+        assert_eq!(s.told(), crate::calls::TIME_LINE, "a chat with the time tool is told to use it");
     }
 
     #[test]

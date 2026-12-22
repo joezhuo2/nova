@@ -45,6 +45,16 @@ When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `Task
 - The small icon at the left end folds the row into itself and brings it back. Reduce motion in Settings jumps instead of animating and stops the breathing.
 - **Plan timeline** in Settings > New agents, off by default, makes new Claude chats write a plan: Nova turns on Claude Code's todo tool, which newer models do not get by themselves, and adds a line to the system prompt asking for a plan in `TodoWrite` for any task of more than two steps. An agent that keeps a todo list on its own shows the timeline either way.
 
+### Time estimates
+
+**Time estimates** in Settings > New agents, off by default, lets an agent say how much working time it still needs for everything you asked. The chat shows it on its stats row, right after the time of the last message, like `~25m left`; rest the cursor on it to see when it was last updated.
+
+- Nova gives the chat a `time_left` tool and adds a line to its prompt that asks for an estimate at the start of a longer task and when the picture changes. A quick answer gets none, and the tool never asks for permission unless one of your permission rules says so.
+- The number is the agent's own working time, with the subagents it runs itself. A chat that started other chats shows one total: its own estimate plus the latest one of each of those chats that still works.
+- An estimate goes away when the turn ends or the chat stops. A coordinator that waits for its chats shows what those still need.
+- It works in chats started or resumed while the switch is on, with every provider, but not in folders on another machine.
+- On a narrow card the estimate is the first thing left out, so it never moves anything else off the row.
+
 ### Console layout
 
 Nova has two layouts with the same features. **Orbit** is the space scene
