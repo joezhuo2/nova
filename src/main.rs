@@ -246,6 +246,15 @@ struct Stats {
     frames: u32,
     work: Duration,
     parts: [Duration; 4],
+    each: Vec<[f32; 2]>,
+}
+
+impl Stats {
+    fn spread(&mut self, k: usize) -> String {
+        self.each.sort_unstable_by(|a, b| a[k].total_cmp(&b[k]));
+        let at = |share: f32| self.each.get((self.each.len() as f32 * share) as usize).or(self.each.last()).map_or(0.0, |e| e[k]);
+        format!("p95 {:.2}, worst {:.2}", at(0.95), at(1.0))
+    }
 }
 
 type Line = (String, Option<Value>);
@@ -3408,6 +3417,7 @@ impl State {
                 }
             }
             "blur" => self.focused = false,
+            "stats" => self.print_stats(arg),
             "toast" => self.toasted(arg, true),
             "hoverfile" => self.dropping = true,
             "leavefile" => {
@@ -3485,7 +3495,8 @@ impl State {
 
     fn frame(&mut self, report: bool) {
         let start = Instant::now();
-        let dt = (start - self.last_frame).as_secs_f32().min(0.1);
+        let gap = (start - self.last_frame).as_secs_f32();
+        let dt = gap.min(0.1);
         self.last_frame = start;
         if let Some(cap) = self.shell.config.frame_cap() {
             // frames start on a vsync after their due time, so pacing from due times rather than from the last frame keeps the average at the cap
@@ -3631,20 +3642,27 @@ impl State {
             return;
         }
         let s = &mut self.stats;
-        let since = *s.since.get_or_insert(start);
+        s.since.get_or_insert(start);
         s.frames += 1;
-        s.work += start.elapsed().saturating_sub(waited);
+        let work = start.elapsed().saturating_sub(waited);
+        s.work += work;
+        s.each.push([work.as_secs_f32() * 1000.0, gap * 1000.0]);
         for (part, spent) in s.parts.iter_mut().zip([polled - start, simulated - polled, built - simulated, built.elapsed().saturating_sub(waited)]) {
             *part += spent;
         }
-        let elapsed = start.duration_since(since);
-        if elapsed >= Duration::from_secs(1) {
-            let fps = s.frames as f64 / elapsed.as_secs_f64();
-            let ms = s.work.as_secs_f64() * 1000.0 / s.frames as f64;
-            let [poll, scene, ui, render] = s.parts.map(|p| p.as_secs_f64() * 1000.0 / s.frames as f64);
-            println!("fps {fps:.1}  cpu/frame {ms:.2} ms (poll {poll:.2}, scene {scene:.2}, ui {ui:.2}, render {render:.2})  strands {}  agents {}", self.scene.strands.len(), self.store.agents.len());
-            *s = Stats { since: Some(start), ..Default::default() };
+        if !self.script.iter().any(|s| s.starts_with("stats:")) && self.stats.since.is_some_and(|s| start - s >= Duration::from_secs(1)) {
+            self.print_stats("");
         }
+    }
+
+    fn print_stats(&mut self, name: &str) {
+        let mut s = std::mem::take(&mut self.stats);
+        let (Some(since), frames) = (s.since, s.frames as f64) else { return };
+        let fps = frames / since.elapsed().as_secs_f64();
+        let ms = s.work.as_secs_f64() * 1000.0 / frames;
+        let [poll, scene, ui, render] = s.parts.map(|p| p.as_secs_f64() * 1000.0 / frames);
+        let (work, gaps) = (s.spread(0), s.spread(1));
+        println!("{name}{}fps {fps:.1}  cpu/frame {ms:.2} ms ({work}; poll {poll:.2}, scene {scene:.2}, ui {ui:.2}, render {render:.2})  gap ms ({gaps})  strands {}  agents {}", if name.is_empty() { "" } else { "  " }, self.scene.strands.len(), self.store.agents.len());
     }
 }
 
@@ -3998,7 +4016,7 @@ impl ApplicationHandler<UserEvent> for App {
         let now = Instant::now();
         let close = s.scene.camera.home_ratio() < CLOSE_UP && !s.scene.reduced;
         let active = now - s.last_input < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping || close;
-        let next = match (s.shell.config.frame_cap(), active, (s.scene.animating() && !s.shell.covers_scene()) || s.ui.counting() || s.ui.breathing) {
+        let next = match (s.shell.config.frame_cap(), active, (s.scene.animating() && !s.shell.covers_scene()) || s.ui.counting() || s.ui.breathing || s.ui.unsettled) {
             (Some(_), ..) => s.due,
             (None, true, _) => s.last_frame + s.display_frame,
             (None, false, true) => s.last_frame + if s.focused && s.scene.strands.len() < CROWD { ANIMATED_FRAME.max(s.display_frame) } else { BACKGROUND_ANIMATED },

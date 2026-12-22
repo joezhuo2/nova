@@ -1365,26 +1365,33 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let (wrap, chip_w) = (view.w - indent - if tab == 0 { ui_pad } else { 0.0 }, ui.px(S32));
     let wrap_at = |i: usize| wrap - if rewindable(i) { chip_w * 2.0 } else { 0.0 };
     let across = |i: usize| (((wrap_at(i) + tile_gap) / (tile + tile_gap)) as usize).max(1);
-    let words = |ui: &mut Ui, i: usize, text: &str| if text.is_empty() && sent.get(i).is_some_and(|s| s.is_some()) { 0.0 } else { ui.wrapped_height(text, size, wrap_at(i)) + tile_gap };
-    let tiles = |ui: &mut Ui, i: usize, text: &str| sent.get(i).and_then(|s| s.as_ref()).map(|s| words(ui, i, text) + s.1.len().div_ceil(across(i)) as f32 * (tile + tile_gap) - tile_gap);
+    let words = |ui: &mut Ui, i: usize, text: &str, near: bool| if text.is_empty() && sent.get(i).is_some_and(|s| s.is_some()) { 0.0 } else { ui.tall(text, size, wrap_at(i), false, near) + tile_gap };
+    let tiles = |ui: &mut Ui, i: usize, text: &str, near: bool| sent.get(i).and_then(|s| s.as_ref()).map(|s| words(ui, i, text, near) + s.1.len().div_ceil(across(i)) as f32 * (tile + tile_gap) - tile_gap);
     let mine = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.user && !m.thinking);
     let rich = |i: usize, color: [u8; 4]| tab == 0 && color == TEXT && !mine(i);
     let detail = |i: usize| a.steps.get(i).filter(|s| tab == 1 && !s.detail.is_empty()).map(|s| s.detail.as_str());
     let folds: Vec<f32> = if tab == 0 { a.messages.iter().map(|m| if m.thinking { ui.collapse(&format!("thinking-fold:{}", key(&m.text)), open.contains(&key(&m.text))) } else { 0.0 }).collect() } else { Vec::new() };
-    let own: Vec<f32> = rows
-        .iter()
-        .enumerate()
-        .map(|(i, (text, color))| {
-            (match a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
-                Some(m) => ui.wrapped_height("Thinking", size, 0.0) + ui.wrapped_height(&m.text, size, wrap_at(i)) * folds[i],
-                None if rich(i, *color) => ui.markdown_height(text, size, wrap_at(i)),
-                None => match tiles(ui, i, text) {
+    let mut own = vec![0.0; rows.len()];
+    let (list, past) = (hash_of(("rows", &a.id, tab)), if tab == 0 { a.past.len() } else { 0 });
+    let at = scroll.anchor.filter(|k| k.0 == list).and_then(|k| k.1.checked_sub(past)).or(mark.map(|m| m.0)).map_or(rows.len(), |i| i.min(rows.len()));
+    let order: [Box<dyn Iterator<Item = usize>>; 2] = [Box::new(at..rows.len()), Box::new((0..at).rev())];
+    for order in order {
+        let mut room = view.h;
+        for i in order {
+            let ((text, color), wrap, near) = (&rows[i], wrap_at(i), room > 0.0);
+            own[i] = gap + match a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
+                Some(m) => ui.wrapped_height("Thinking", size, 0.0) + if folds[i] > 0.0 { ui.tall(&m.text, size, wrap, false, near) * folds[i] } else { 0.0 },
+                None if rich(i, *color) => ui.tall(text, size, wrap, true, near),
+                None => match tiles(ui, i, text, near) {
                     Some(h) => h,
-                    None => ui.wrapped_height(text, size, wrap_at(i)) + detail(i).map_or(0.0, |d| gap + ui.markdown_height(d, size, wrap_at(i))),
+                    None => ui.tall(text, size, wrap, false, near) + detail(i).map_or(0.0, |d| gap + ui.tall(d, size, wrap, true, near)),
                 },
-            }) + gap
-        })
-        .collect();
+            };
+            if tab > 0 || !a.messages[i].thinking && !a.messages[i].note {
+                room -= own[i];
+            }
+        }
+    }
     let (mut tops, mut extras, mut at_stretch) = (vec![0.0; rows.len()], vec![0.0; rows.len()], vec![None; rows.len() + 1]);
     let mut stretches: Vec<Stretch> = Vec::new();
     let (mut end, mut start) = (0.0, 0);
@@ -1438,7 +1445,6 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         ui.hold = (s.h != last).then_some((s.id, s.h));
         scroll.anchor = None;
     }
-    let (list, past) = (hash_of(("rows", &a.id, tab)), if tab == 0 { a.past.len() } else { 0 });
     let below = |i: usize| total - made - tops[i] - view.h;
     if let Some((_, k, was)) = scroll.anchor.take().filter(|k| k.0 == list && scroll.target > 0.5) {
         if let Some(i) = k.checked_sub(past).filter(|&i| i < tops.len()) {
@@ -1569,7 +1575,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                     ui.fill(Rect::new(x - side, y - lift, said.x.max(tiled) + side * 2.0, h - gap + lift * 2.0).intersect(&room), ui.px(ROUND), MINE);
                 }
                 if let Some(s) = sent.get(i).and_then(|s| s.as_ref()) {
-                    let (top, n) = (y + words(ui, i, text), across(i));
+                    let (top, n) = (y + words(ui, i, text, true), across(i));
                     for k in 0..s.1.len() {
                         let spot = Vec2::new((k % n) as f32, (k / n) as f32) * (tile + tile_gap);
                         ui.tile(&s.1, k, Rect::new(x + indent + spot.x, top + spot.y, tile, tile), view);

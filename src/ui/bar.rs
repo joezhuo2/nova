@@ -7578,6 +7578,9 @@ impl Shell {
                     }
                     ui.runnable = true;
                     ui.text_room = (view.w - (w - p.text_w).max(0.0)).max(0.0);
+                    if self.sash.is_some() || self.sessions.drag.is_some() {
+                        ui.laid = ui.lay_budget;
+                    }
                     let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
                     ui.text_room = f32::INFINITY;
                     ui.find.clear();
@@ -10760,6 +10763,31 @@ mod tests {
         let a = store.get("s").unwrap();
         assert_eq!((a.messages.len(), a.past.len()), (crate::agents::MESSAGES, 401 - crate::agents::MESSAGES), "back at the end the older part is let go");
         assert!(a.past.iter().chain(&a.messages).take(4).map(|m| m.text.as_str()).eq(["line 0", "line 1", "line 2", "line 3"]), "in order");
+    }
+
+    #[test]
+    fn rows_off_screen_wait_for_a_spare_moment_and_never_move_the_ones_in_view() {
+        let rows = |budget: std::time::Duration, widths: &[f32]| {
+            let (mut ui, mut shell, mut store) = long_chat();
+            for i in 0..80 {
+                store.apply("s", AgentEvent::Text(Message { text: format!("Reply {i}. {}", "Words that wrap onto more lines. ".repeat(4 + i % 9)), ..Default::default() }));
+            }
+            ui.lay_budget = budget;
+            for w in widths {
+                for _ in 0..90 {
+                    ui.begin(Vec2::new(*w, 800.0), 1.0, 0.016);
+                    shell.build(&mut ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                    ui.end();
+                }
+            }
+            let seen: Vec<_> = ui.access.iter().filter(|n| n.key.starts_with("row:")).map(|n| (n.key.clone(), n.rect.y, n.rect.h)).collect();
+            (seen, ui.unsettled)
+        };
+        let widths = [1280.0, 700.0, 1000.0];
+        let (whole, settled) = (rows(std::time::Duration::MAX, &widths), rows(std::time::Duration::MAX, &widths[2..]));
+        let hurried = rows(std::time::Duration::ZERO, &widths);
+        assert!(whole.0.len() > 1 && !whole.1 && hurried.1, "only the hurried chat still has rows to wrap");
+        assert!(whole.0 == hurried.0 && whole.0 == settled.0, "{:?} {:?} {:?}", whole.0, hurried.0, settled.0);
     }
 
     #[test]

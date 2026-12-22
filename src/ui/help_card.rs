@@ -233,8 +233,13 @@ impl Shell {
         let secs: Vec<(usize, &String)> = p.texts[&key].iter().enumerate().filter(|(_, s)| query.is_empty() || s.to_lowercase().contains(&query)).collect();
         let none = secs.is_empty() && !query.is_empty() && note.is_none_or(|n| n.0 == "notes-stale");
         let gap = ui.px(S24);
-        let heights: Vec<f32> = secs.iter().map(|(_, s)| ui.markdown_height(s, size, view.w)).collect();
         let mut end = note.map_or(0.0, |_| tall);
+        let reach = p.scroll.pos.max(p.scroll.target) + view.h;
+        let heights: Vec<f32> = secs.iter().scan(end, |at, (_, s)| {
+            let h = ui.tall(s, size, view.w, true, *at < reach);
+            *at += h + gap;
+            Some(h)
+        }).collect();
         let tops: Vec<f32> = heights.iter().map(|h| (end, end += h + gap).0).collect();
         let total = tops.last().zip(heights.last()).map_or(end.max(tall), |(t, h)| if secs.len() > 1 { t + h.max(view.h) } else { t + h });
         let stops: Vec<RailRow> = secs.iter().map(|(i, s)| {
