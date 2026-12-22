@@ -67,6 +67,21 @@ Every interface colour is named by its role in `ui/theme.rs`, so a role changes 
 
 Colours that are data keep their own names: model and strand colours, the light round a working card (the strand's model colour, violet in Ultracode), the context parts and code syntax. Done, on and running are neutral and told apart by their icon. Links are underlined, not coloured.
 
+## Spacing and shape
+
+Sizes have names beside the colours in `ui/theme.rs`. They apply in both layouts.
+
+| Part | Sizes | Used for |
+|---|---|---|
+| Gaps, padding, insets | `S4` `S8` `S12` `S16` `S24` `S32` | 4 to 8 inside a group, 24 between groups; nothing between these steps. Strokes, icons, type and nudges of 1 to 3 px are not on the scale |
+| Row heights | `ROW_LIST` 28, `ROW` 32, `ROW_HEAD` 40 | Menus and lists; settings rows, fields and buttons; headers and the bar |
+| Corners | `ROUND_CARD` 14, `ROUND_TIP` 10, `ROUND` 7 | Cards and popups; tooltips and notices; buttons and rows. A shape inside another takes the outer corner minus the padding between them |
+
+- **One left edge**: title, tabs, body and message box of a card start 24 px in from its edge. A tinted list reaches out past that line (`Ui::well`), and so does the light on a row (`Ui::bleed`), so the words inside still start on it.
+- **Turns**: 24 px between one turn and the next, 8 inside it. Tool calls and changed files are 28 px rows, set in under the message they belong to.
+- **Settings**: a row lights up under the pointer, and the column stops at 480 px (`CONTENT_W`), so a switch sits near its label.
+- **Scrolling lists**: words fade over the last 16 px at an edge that hides more (`Ui::soften`), instead of being sliced. High contrast keeps them solid.
+
 ## Interface
 
 **Bottom glass bar** (a clear pill with round ends that bends the strands and stars behind it, most at the rim and hardly at all in the middle; over empty space only a faint outline shows, and the rim glows only where light is behind it; solid black in high contrast; cards are the same glass, bending only in the blank border around their content and never behind text or icons, with a dark, slightly see-through middle that keeps the colour behind it):

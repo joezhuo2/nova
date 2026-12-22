@@ -138,7 +138,7 @@ rows stay, and so does the thinking orb.
   above the bar when it does not. Settings, Library, Setup, Manage and the
   other cards open over a dimmed window.
 - **Reading width**: messages keep to a column 760 px wide in the middle of a
-  wide pane. Files, diffs, the terminal and the preview use the whole pane.
+  wide pane, and the message box lines up with it. Files, diffs, the terminal and the preview use the whole pane.
 
 ## Launch agents
 
