@@ -600,7 +600,7 @@ mod tests {
         fs::write(subagents.join("agent-a1.meta.json"), include_str!("fixtures/subagent.meta.json")).unwrap();
         let (mut store, mut watcher) = (Store::default(), Watcher::new(home.clone()));
         watcher.poll(&mut store);
-        let shape = |store: &Store| store.agents.iter().map(|a| (a.id.clone(), a.status, a.messages.clone(), a.steps.len(), a.diffs.len(), a.files.clone(), a.lean)).collect::<Vec<_>>();
+        let shape = |store: &Store| store.agents.iter().map(|a| (a.id.clone(), a.status, a.messages.iter().map(|m| crate::agents::Message { at: 0, ..m.clone() }).collect::<Vec<_>>(), a.steps.len(), a.diffs.len(), a.files.clone(), a.lean)).collect::<Vec<_>>();
         let full = shape(&store);
         assert!(full.len() == 2 && full[0].3 > 1);
         let (ended, reply) = (store.get(SESSION).unwrap().ended, crate::calls::reply(store.get(SESSION).unwrap()));
