@@ -420,11 +420,15 @@ const GROUPS: [Group; 3] = [
     },
 ];
 const CLAUDE_PAGES: [&str; 4] = ["General", "Permissions", "Environment", "Subagents"];
-const ACCOUNT_ADDS: [(&str, &str); 4] = [
+const PLAN_PAGE: &str = "https://claude.ai/settings/billing";
+const CODEX_PLAN_PAGE: &str = "https://chatgpt.com/pricing";
+const CHANGE_PLAN: &str = "Change Claude plan…";
+const ACCOUNT_ADDS: [(&str, &str); 5] = [
     ("Add a Claude login…", "A separate Claude sign-in with its own folder; the sign-in opens next"),
     ("Add an API key…", if cfg!(windows) { "Windows asks for the key and keeps it in Credential Manager" } else if cfg!(target_os = "macos") { "macOS asks for the key and keeps it in the Keychain" } else { "zenity asks for the key and secret-tool keeps it in the system keyring" }),
     ("Add a Bedrock profile…", "Opens its file to set the AWS region and profile"),
     ("Add a Vertex profile…", "Opens its file to set the region and project"),
+    (CHANGE_PLAN, "Opens your plan and billing page on claude.ai in your browser"),
 ];
 const CHECK: &str = "\u{E73E}";
 pub(super) const CONFIRM_SECS: f32 = 4.0;
@@ -743,6 +747,8 @@ pub struct Shell {
     grid: Vec<Vec<String>>,
     grid_loaded: bool,
     restore: Vec<String>,
+    away: Vec<(String, bool)>,
+    sown: f32,
     grid_wait: f32,
     adopt: bool,
     pane: Option<String>,
@@ -792,7 +798,8 @@ pub struct Shell {
     prompted: Arc<Mutex<Option<Result<Option<String>, String>>>>,
     connectors: Arc<Mutex<Connectors>>,
     pub setup: crate::setup::Hub,
-    pub dispatch: crate::dispatch::Hub,
+    pub dispatch: Vec<crate::dispatch::Hub>,
+    serving: Option<Vec<PathBuf>>,
     setup_auto: bool,
     remote_for: Option<usize>,
     remote_draft: Option<(Option<usize>, crate::remote::Host)>,
@@ -896,6 +903,7 @@ const SIDEBAR: f32 = 288.0;
 const COLUMN: f32 = 480.0;
 const GRID: [usize; 2] = [3, 2];
 pub(super) const FRESH: &str = "new-chat";
+const SOWN: f32 = 30.0;
 
 #[derive(Clone, Copy)]
 struct Berth {
@@ -2085,6 +2093,8 @@ impl Shell {
             grid: Vec::new(),
             grid_loaded: false,
             restore: Vec::new(),
+            away: Vec::new(),
+            sown: 0.0,
             grid_wait: 0.0,
             adopt: false,
             pane: None,
@@ -2140,7 +2150,8 @@ impl Shell {
             prompted: Arc::default(),
             connectors: Arc::default(),
             setup: Arc::default(),
-            dispatch: Arc::default(),
+            dispatch: Vec::new(),
+            serving: None,
             setup_auto: true,
             remote_for: None,
             remote_draft: None,
@@ -2339,7 +2350,10 @@ impl Shell {
 
     fn dismiss(&mut self) {
         let console = self.console();
-        self.panels.iter_mut().for_each(|p| p.closing |= !p.pinned && !(console && (p.spot().is_some() || p.side())));
+        for p in self.panels.iter_mut().filter(|p| !p.closing && !p.pinned && !(console && (p.spot().is_some() || p.side()))) {
+            p.closing = true;
+            self.away.extend(p.aim.clone().filter(|id| self.grid.iter().flatten().any(|x| x == id)).map(|id| (id, false)));
+        }
     }
 
     fn settle(&mut self, ui: &mut Ui, store: &Store) {
@@ -2352,10 +2366,14 @@ impl Shell {
         self.grid_wait -= ui.dt;
         let chats = |s: &Shell| -> Vec<String> { s.panels.iter().filter(|p| !p.closing && !p.card()).filter_map(|p| p.spot().map(String::from)).collect() };
         let open = chats(self);
-        if self.panels.iter().any(|p| p.slotted && p.sent) {
-            let made = open.iter().find(|id| *id != FRESH && !self.grid.iter().flatten().any(|x| x == *id));
+        self.sown -= ui.dt;
+        if self.panels.iter().any(|p| p.slotted && p.sent && p.closing) && self.grid.iter().flatten().any(|x| x == FRESH) {
+            self.sown = SOWN;
+        }
+        if self.sown > 0.0 && !open.iter().any(|id| id == FRESH) {
+            let made = open.iter().find(|id| !self.grid.iter().flatten().any(|x| x == *id));
             if let Some((seat, id)) = self.grid.iter_mut().flatten().find(|x| *x == FRESH).zip(made) {
-                *seat = id.clone();
+                (*seat, self.sown) = (id.clone(), 0.0);
             }
         }
         for id in std::mem::take(&mut self.restore) {
@@ -2367,7 +2385,8 @@ impl Shell {
             }
         }
         let (open, waiting) = (chats(self), self.restore.clone());
-        self.grid.iter_mut().for_each(|c| c.retain(|id| open.contains(id) || waiting.contains(id)));
+        let sown = self.sown > 0.0;
+        self.grid.iter_mut().for_each(|c| c.retain(|id| open.contains(id) || waiting.contains(id) || (sown && id == FRESH)));
         self.grid.retain(|c| !c.is_empty());
         let known: Vec<String> = self.grid.iter().flatten().cloned().collect();
         let adopt = std::mem::take(&mut self.adopt);
@@ -2379,6 +2398,7 @@ impl Shell {
             };
             if let Some(p) = out.and_then(|gone| self.panels.iter_mut().find(|p| p.spot() == Some(gone.as_str()))) {
                 p.closing = true;
+                self.away.extend(p.aim.clone().filter(|_| p.pinned).map(|id| (id, true)));
             }
         }
         let ids: Vec<String> = self.grid.iter().flatten().cloned().collect();
@@ -2424,6 +2444,14 @@ impl Shell {
             self.was_console = console;
             (self.adopt, self.sessions.open) = (console, console || self.sessions.pinned);
             self.panels.iter_mut().for_each(|p| p.slotted &= console);
+            let away = std::mem::take(&mut self.away);
+            if console {
+                self.restore.extend(away.into_iter().map(|a| a.0));
+                self.grid_wait = 30.0;
+            } else {
+                let back = away.into_iter().filter(|a| a.1).map(|a| a.0);
+                self.reopen = Some((self.reopen.take().map_or(Vec::new(), |r| r.0).into_iter().chain(back).collect(), 30.0));
+            }
         }
         if !console && self.console_t <= 0.0 {
             return;
@@ -2463,7 +2491,7 @@ impl Shell {
         if console {
             self.settle(ui, store);
         }
-        let open: Vec<&str> = self.panels.iter().filter(|p| !p.closing && !p.card()).filter_map(|p| p.spot()).collect();
+        let open: Vec<&str> = self.panels.iter().filter(|p| !p.closing && !p.card()).filter_map(|p| p.spot()).chain((self.sown > 0.0).then_some(FRESH)).collect();
         let cols: Vec<Vec<String>> = self.grid.iter().map(|c| c.iter().filter(|id| open.contains(&id.as_str())).cloned().collect::<Vec<_>>()).filter(|c| !c.is_empty()).collect();
         if cols.is_empty() || self.pane.is_none() {
             self.low_h = 0.0;
@@ -2799,6 +2827,7 @@ impl Shell {
     fn focus_on(&mut self, ui: &mut Ui, text: &str, new: Panel) {
         let from = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.clone().or(p.from.clone()));
         self.dismiss();
+        self.away.retain(|a| new.aim.as_ref() != Some(&a.0));
         if new.side() {
             self.panels.iter_mut().filter(|p| p.side()).for_each(|p| p.closing = true);
         }
@@ -3123,21 +3152,62 @@ impl Shell {
     pub fn toggle_dispatch(&mut self) {
         let say = |s: &mut Shell, ok: bool, text: String| (s.notice_ok, s.notice) = (ok, Some(text));
         if self.config.dispatch.take().is_some() {
-            crate::dispatch::stop(&self.dispatch);
+            self.stop_phone();
             self.config.save();
             return say(self, true, "Dispatch from phone is off".into());
         }
-        match self.config.folder.clone() {
-            Some(f) if crate::remote::split(&f).is_some() => say(self, false, "Dispatch from phone runs in a folder on this computer, not over SSH or WSL".into()),
+        let listed = || self.projects().into_iter().next().filter(|_| self.config.dispatch_all);
+        match self.config.folder.clone().or_else(listed) {
+            Some(f) if !self.config.dispatch_all && crate::remote::split(&f).is_some() => say(self, false, "Dispatch from phone runs in a folder on this computer, not over SSH or WSL".into()),
+            None => say(self, false, "Choose a folder on the bar first: agents you start from your phone run there".into()),
             Some(f) => {
-                let name = crate::config::folder_name(&f).unwrap_or_default();
-                crate::dispatch::start(&self.dispatch, f.clone(), &self.config.mode, self.config.agent_env(), self.repos.demo.is_some(), true);
                 self.config.dispatch = Some(f);
                 self.config.save();
+                self.serve_phone(true);
+                let name = match self.config.dispatch_all {
+                    true => inspect::plural(self.dispatch.len(), "project"),
+                    false => self.config.dispatch.as_deref().and_then(crate::config::folder_name).unwrap_or_default(),
+                };
                 say(self, true, format!("Starting Dispatch from phone in {name}…"));
             }
-            None => say(self, false, "Choose a folder on the bar first: agents you start from your phone run there".into()),
         }
+    }
+
+    fn stop_phone(&mut self) {
+        self.dispatch.drain(..).for_each(|d| crate::dispatch::stop(&d));
+        self.serving = None;
+    }
+
+    pub fn serve_phone(&mut self, loud: bool) {
+        self.stop_phone();
+        let Some(folder) = self.config.dispatch.clone() else { return };
+        if self.config.dispatch_all {
+            self.serving = Some(Vec::new());
+            return self.serve_projects();
+        }
+        self.serve_in(folder, loud);
+    }
+
+    fn serve_in(&mut self, folder: PathBuf, loud: bool) {
+        let hub = crate::dispatch::Hub::default();
+        crate::dispatch::start(&hub, folder, &self.config.mode, self.config.agent_env(), self.repos.demo.is_some(), loud);
+        self.dispatch.push(hub);
+    }
+
+    fn serve_projects(&mut self) {
+        let Some(seen) = &self.serving else { return };
+        let wanted = self.projects();
+        if *seen == wanted {
+            return;
+        }
+        let here = self.repos.demo.is_some() || cfg!(test);
+        for f in wanted.iter().filter(|f| crate::remote::split(f).is_none() && (here || f.is_dir())) {
+            let running = self.dispatch.iter().any(|d| crate::dispatch::lock(d).folder.as_ref() == Some(f));
+            if !running && self.dispatch.len() < remote_rows::MOST_SERVED {
+                self.serve_in(f.clone(), false);
+            }
+        }
+        self.serving = Some(wanted);
     }
 
     pub fn setup_job(&mut self, job: crate::setup::Job) {
@@ -3601,6 +3671,13 @@ impl Shell {
 
     pub fn aim_at(&mut self, from: &str, to: &str) {
         self.panels.iter_mut().filter(|p| p.aim.as_deref() == Some(from)).for_each(|p| p.aim = Some(to.into()));
+        self.grid.iter_mut().flatten().chain(&mut self.restore).filter(|id| *id == from).for_each(|id| *id = to.into());
+    }
+
+    pub fn unsown(&mut self) {
+        self.sown = 0.0;
+        self.grid.iter_mut().for_each(|c| c.retain(|id| id != FRESH));
+        self.grid.retain(|c| !c.is_empty());
     }
 
     pub fn follow(&mut self, ui: &mut Ui, from: &str, to: &str) {
@@ -3690,7 +3767,7 @@ impl Shell {
                 wait.push(id);
             }
         }
-        let pinned: Vec<&str> = self.panels.iter().filter(|p| p.pinned && !p.closing).filter_map(|p| p.aim.as_deref()).chain(wait.iter().map(String::as_str)).collect();
+        let pinned: Vec<&str> = self.panels.iter().filter(|p| p.pinned && !p.closing).filter_map(|p| p.aim.as_deref()).chain(wait.iter().chain(self.away.iter().filter(|a| a.1).map(|a| &a.0)).map(String::as_str)).collect();
         self.sessions.keep_pinned(&pinned);
         self.reopen = Some((wait, left - ui.dt));
         let tip = self.card.take();
@@ -3710,10 +3787,11 @@ impl Shell {
                 (None, true) => {}
             }
         }
-        let news = {
-            let mut d = crate::dispatch::lock(&self.dispatch);
+        self.serve_projects();
+        let news = self.dispatch.iter().find_map(|d| {
+            let mut d = crate::dispatch::lock(d);
             d.news.take().map(|n| (n, d.url.clone().filter(|_| d.up())))
-        };
+        });
         if let Some(((ok, text), url)) = news {
             if let Some(url) = url.filter(|_| ok && self.repos.demo.is_none()) {
                 Ui::copy(url);
@@ -4584,6 +4662,7 @@ impl Shell {
             Check,
             Open,
             Paste,
+            Plan(&'static str),
         }
         #[derive(Default)]
         struct Row {
@@ -4654,6 +4733,11 @@ impl Shell {
                     rows.push(Row { side: checking.into(), icon: s.checking.then_some(("", DIM)), ..line("setup-version", &now, TEXT, (!s.checking).then_some(("Check again", Do::Check, "Looks up the installed and the newest versions again, for Claude Code and for the providers below"))) });
                     if let Some(said) = &s.updated {
                         rows.push(line("setup-updated", said, TEXT, None));
+                    }
+                    let plan = s.plan.as_deref().map_or("Claude plan not known".into(), |x| format!("Claude plan: {}", crate::config::plan_name(x)));
+                    rows.push(line("setup-plan", &plan, TEXT, Some(("Change plan", Do::Plan(PLAN_PAGE), "Opens your plan and billing page on claude.ai in your browser"))));
+                    if let Some(x) = s.codex_plan.as_deref().filter(|_| self.config.providers.iter().any(|x| x == "codex")) {
+                        rows.push(line("setup-codex-plan", &format!("Codex plan: {}", crate::config::plan_name(x)), TEXT, Some(("Change plan", Do::Plan(CODEX_PLAN_PAGE), "Opens ChatGPT's plans in your browser"))));
                     }
                     rows.push(match (s.update(), &s.newest) {
                         (Some(n), _) => line("setup-newest", &format!("Version {n} is out"), TEXT, Some(("Update", Do::Run(Job::Update), "Runs claude update with no window"))),
@@ -4805,6 +4889,7 @@ impl Shell {
             Some(Do::Update(id)) if !demo => self.update_cli(id),
             Some(Do::UpdateAll) if !demo => all.into_iter().for_each(|id| self.update_cli(id)),
             Some(Do::SignIn(id)) if !demo => return Some(Action::SignIn(id)),
+            Some(Do::Plan(url)) => self.plan_page(url),
             Some(Do::Open) if !demo => _ = s.url.as_deref().map(crate::platform::browse),
             Some(Do::Paste) if p.adding.is_none() => {
                 p.adding = Some(0);
@@ -8805,6 +8890,14 @@ impl Shell {
         }
     }
 
+    fn plan_page(&mut self, url: &str) {
+        if self.repos.demo.is_some() {
+            (self.notice_ok, self.notice) = (true, Some("The demo changes nothing".into()));
+        } else {
+            crate::platform::browse(url);
+        }
+    }
+
     fn use_account(&mut self, name: Option<String>) {
         let name = name.filter(|n| n != crate::accounts::DEFAULT);
         let shown = name.clone().unwrap_or(crate::accounts::DEFAULT.into());
@@ -9365,7 +9458,9 @@ impl Shell {
                         ui.text_in(text, label, size, TEXT, Font::Text, Some(view));
                         ui.hint(shown, tip);
                         ui.describe(item_key(i, color_rows.len()), Role::Button, text.trim_end_matches('…'), shown);
-                        if picked && j == 1 {
+                        if picked && text == CHANGE_PLAN {
+                            self.plan_page(PLAN_PAGE);
+                        } else if picked && j == 1 {
                             let out = self.prompted.clone();
                             std::thread::spawn(move || *out.lock().unwrap() = Some(crate::accounts::prompt_api_key()));
                         } else if picked {
@@ -9625,7 +9720,7 @@ impl Shell {
                 if let Some(k) = picked {
                     action = self.remote_choose(which, k).or(action);
                 }
-                if !menu.done() && (picked.is_none() || which == remote_rows::Row::Scope) {
+                if !menu.done() && (picked.is_none() || matches!(which, remote_rows::Row::Scope | remote_rows::Row::Reach)) {
                     p.menu = Some((c, anchor, menu));
                 }
             }
@@ -12473,6 +12568,10 @@ mod tests {
         assert!(shell.top().setup && ui.access.iter().any(|a| a.key == "group-tab:setup" && a.value.as_deref() == Some("selected")), "it was the tab shown last");
         assert!(shell.top().setup && node(&ui, "setup-step:2:done").is_some());
         assert!(node(&ui, "setup-newest-button").is_some_and(|l| l == "Update: Version 2.1.340 is out"));
+        assert!(node(&ui, "setup-plan").is_some_and(|l| l.starts_with("Claude plan")));
+        shell.notice = None;
+        click(&mut ui, &mut shell, "setup-plan-button");
+        assert_eq!(shell.notice.as_deref(), Some("The demo changes nothing"), "the demo opens no page");
         assert!(!ui.access.iter().any(|a| a.key.starts_with("setup-provider:")), "a provider that is off has no row");
         shell.config.providers = vec!["codex".into(), "kiro".into()];
         shell.clis = (f32::MAX, std::array::from_fn(|k| PROVIDERS[k].id != "kiro"));
@@ -13328,15 +13427,33 @@ mod tests {
         assert_eq!(node(&ui), ("Dispatch from phone, On in api".into(), "on".into()));
         assert!(shell.dispatch_words().1.contains("env_01DEMO run in api"));
         {
-            let mut d = crate::dispatch::lock(&shell.dispatch);
+            let mut d = crate::dispatch::lock(&shell.dispatch[0]);
             (d.status, d.failed) = ("Down".into(), Some("the Claude CLI was not found.".into()));
         }
         settle(&mut ui, &mut shell);
         assert_eq!(node(&ui).0, "Dispatch from phone, Failed in api: the Claude CLI was not found");
-        crate::dispatch::lock(&shell.dispatch).failed = None;
+        crate::dispatch::lock(&shell.dispatch[0]).failed = None;
         assert_eq!(shell.dispatch_words().0, "Starting in api");
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Alt+D".into())]);
-        assert!(shell.config.dispatch.is_none() && crate::dispatch::lock(&shell.dispatch).state() == "off");
+        assert!(shell.config.dispatch.is_none() && shell.dispatch.is_empty());
+
+        shell.config.recent = vec![api.clone(), "wsl://Ubuntu/home/joe".into(), Path::new("work").join("web")];
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Alt+D".into())]);
+        shell.remote_choose(remote_rows::Row::Reach, 1);
+        settle(&mut ui, &mut shell);
+        assert!(shell.config.dispatch_all && shell.dispatch.len() == 2, "every project on this computer gets a server");
+        assert_eq!(node(&ui).0, "Dispatch from phone, On in 2 projects");
+        shell.config.recent.push(Path::new("work").join("new"));
+        crate::dispatch::lock(&shell.dispatch[1]).failed = Some("Workspace not trusted.".into());
+        crate::dispatch::lock(&shell.dispatch[1]).status = "Stopped".into();
+        settle(&mut ui, &mut shell);
+        assert_eq!(node(&ui).0, "Dispatch from phone, On in 2 of 3 projects", "a new project joins, and one that fails is counted out");
+        assert!(shell.dispatch_words().1.contains("web: Workspace not trusted"));
+        shell.remote_choose(remote_rows::Row::Reach, 0);
+        settle(&mut ui, &mut shell);
+        assert_eq!(node(&ui).0, "Dispatch from phone, On in api");
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Alt+D".into())]);
+        assert!(shell.config.dispatch.is_none() && shell.dispatch.is_empty());
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         settle(&mut ui, &mut shell);
@@ -14405,11 +14522,19 @@ mod tests {
         step(&mut ui, &mut shell, &store, vec![Key::Text("build it".into())], None, false, false);
         let sent = step(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::Enter)], None, false, false);
         assert!(matches!(sent, Some(Action::Launch(p)) if p == "build it"));
+        rest(&mut ui, &mut shell, &store);
+        assert_eq!(shell.berths[FRESH].cell.x, cell.x, "the slot waits for a chat that starts slowly");
         store.apply("b", init());
         shell.open_aimed_with(&mut ui, "b".into(), "");
         rest(&mut ui, &mut shell, &store);
         let now = shell.berths["b"].cell;
         assert!(shell.grid == [["b"], ["a"]] && (now.x, now.w) == (cell.x, cell.w), "the chat takes the slot: {:?}", shell.grid);
+        store.apply("b2", init());
+        shell.aim_at("b", "b2");
+        rest(&mut ui, &mut shell, &store);
+        assert_eq!(shell.grid, [["b2"], ["a"]], "a new session of the chat keeps the slot");
+        shell.aim_at("b2", "b");
+        rest(&mut ui, &mut shell, &store);
         drag(&mut ui, &mut shell, &store, 0.95);
         assert_eq!(shell.grid.len(), 3);
         step(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::Escape)], None, false, false);
@@ -14858,6 +14983,55 @@ mod tests {
         assert!(shell.panels.is_empty());
         shell.open_aimed(&mut ui, "a".into());
         assert_eq!(ui.inputs[shell.top().input].text(), "half a thought");
+    }
+
+    #[test]
+    fn panes_and_pins_outlast_a_switch_to_the_other_layout_and_back() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        let ids = ["a", "b", "c", "d", "e", "f", "g"];
+        for id in ids {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: "manual".into() });
+        }
+        let rest = |ui: &mut Ui, shell: &mut Shell| (0..90).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+        let turn = |ui: &mut Ui, shell: &mut Shell, to: &str| {
+            shell.config.layout = to.into();
+            rest(ui, shell);
+        };
+        let sorted = |shell: &Shell| {
+            let mut all = shell.aims();
+            all.sort();
+            all
+        };
+        shell.grid_loaded = true;
+        for id in ["a", "b"] {
+            shell.open_aimed(&mut ui, id.into());
+            shell.pane = None;
+            rest(&mut ui, &mut shell);
+        }
+        assert_eq!(shell.grid, [["a"], ["b"]]);
+        turn(&mut ui, &mut shell, "orbit");
+        shell.dismiss();
+        rest(&mut ui, &mut shell);
+        assert!(shell.aims().is_empty(), "a click on the scene closes the cards there");
+        turn(&mut ui, &mut shell, "console");
+        assert_eq!((shell.grid.clone(), sorted(&shell)), (vec![vec!["a".to_string()], vec!["b".to_string()]], vec!["a".to_string(), "b".to_string()]), "the panes are back in their places");
+        turn(&mut ui, &mut shell, "orbit");
+        shell.panels.iter_mut().find(|p| p.aim.as_deref() == Some("a")).unwrap().closing = true;
+        turn(&mut ui, &mut shell, "console");
+        assert_eq!(shell.grid, [["b"]], "a chat closed by hand stays closed");
+
+        turn(&mut ui, &mut shell, "orbit");
+        for id in ids {
+            shell.open_aimed(&mut ui, id.into());
+            shell.panels.last_mut().unwrap().pinned = true;
+        }
+        rest(&mut ui, &mut shell);
+        turn(&mut ui, &mut shell, "console");
+        assert_eq!((shell.grid.iter().flatten().count(), shell.sessions.pinned_chats().len()), (6, 7), "a full grid holds six, and all stay pinned");
+        turn(&mut ui, &mut shell, "orbit");
+        assert!(sorted(&shell) == ids && shell.panels.iter().all(|p| p.pinned), "{:?}", sorted(&shell));
     }
 
     #[test]

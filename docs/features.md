@@ -243,6 +243,8 @@ rows stay, and so does the thinking orb.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows
   Credential Manager) and Bedrock and Vertex profiles. New agents use the
   account you pick. A sign-in button shows on the bar when you are signed out.
+  The account in use shows its Claude plan, and **Change Claude plan** opens
+  the plan and billing page in your browser.
 - Settings > Providers turns on Codex, opencode, Kiro, GitHub Copilot, Gemini,
   Qwen, Antigravity (Google's `agy` CLI, with its effort levels as separate
   models) and Grok (xAI's `grok` CLI). Each runs through its own CLI and
@@ -573,7 +575,11 @@ rows stay, and so does the thinking orb.
   in Nova as a strand. The row shows whether it is off, starting, on or failed
   and why, with its folder, and its tooltip has the
   claude.ai link, which is also copied when it first connects. It comes back
-  after a restart and starts again by itself if it stops.
+  after a restart and starts again by itself if it stops. **Dispatch into**
+  below it chooses This folder or All projects: then every project and recent
+  folder on this computer, up to 8, can be picked in the Claude app. Each one
+  keeps a hidden Claude running, about 150 MB of memory. A folder Claude Code
+  does not trust yet has to be opened once in a terminal with `claude`.
 - **Claude in Chrome** lets an agent use Chrome or Edge through the
   [Claude in Chrome extension](https://code.claude.com/docs/en/chrome) (a
   claude.ai sign-in is needed). Turn it on for new agents under Settings > New
@@ -1005,6 +1011,8 @@ rows stay, and so does the thinking orb.
   browser opens, and if the page shows a code, paste it into the card.
   `/login` and the bar's sign-in button open the same step. Done shows the
   installed and the newest version; **Update** runs `claude update` hidden.
+  It also shows your Claude plan (and your Codex plan, when Codex is on), and
+  **Change plan** opens the plan page in your browser.
   Nova never updates the CLI by itself. Starting an agent while the CLI is
   missing opens the card.
   Each other provider that is on in Settings > Providers has a row under

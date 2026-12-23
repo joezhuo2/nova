@@ -6,6 +6,9 @@ const SCOPE: [&str; 2] = ["Chats in", "Which folders turn Remote control on by t
 const ADD: &str = "Add a folder to this list…";
 const PICK: &str = "Choose another folder…";
 const DISPATCH: &str = "Dispatch from phone";
+const REACH: [&str; 2] = ["Dispatch into", "Where agents you start from your phone can run. All projects keeps one hidden Claude running for each of your projects and recent folders on this computer, up to 8, each about 150 MB of memory"];
+const REACHES: [&str; 2] = ["This folder", "All projects"];
+pub(super) const MOST_SERVED: usize = 8;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Row {
@@ -14,6 +17,7 @@ pub(super) enum Row {
     Folder(usize),
     Add,
     Dispatch,
+    Reach,
 }
 
 pub(super) struct At<'a> {
@@ -32,7 +36,7 @@ impl Shell {
         let c = &self.config;
         let listed = c.remote_default && c.remote_scope != "all";
         let folders = (0..c.remote_folders.len()).map(Row::Folder).chain([Row::Add]).filter(|_| listed);
-        [Row::Default].into_iter().chain(c.remote_default.then_some(Row::Scope)).chain(folders).chain([Row::Dispatch]).collect()
+        [Row::Default].into_iter().chain(c.remote_default.then_some(Row::Scope)).chain(folders).chain([Row::Dispatch]).chain(c.dispatch.is_some().then_some(Row::Reach)).collect()
     }
 
     pub(super) fn remote_words(&self, row: Row) -> String {
@@ -42,13 +46,29 @@ impl Shell {
             Row::Folder(k) => format!("{}\tRemote control folder", self.config.remote_folders[k].display()),
             Row::Add => "Remote control: add a folder to the list\tproject".into(),
             Row::Dispatch => format!("{DISPATCH}\t{}", self.dispatch_words().1),
+            Row::Reach => format!("{}\t{} {}", REACH[0], REACH[1], REACHES.join(" ")),
         }
     }
 
     pub(super) fn dispatch_words(&self) -> (String, String) {
-        let d = crate::dispatch::lock(&self.dispatch).clone();
+        let all: Vec<_> = self.dispatch.iter().map(|d| crate::dispatch::lock(d).clone()).collect();
         let place = |f: Option<&Path>| f.and_then(crate::config::folder_name).unwrap_or("the bar's folder".into());
-        let (here, key) = (place(d.folder.as_deref()), self.config.key("dispatch"));
+        let key = self.config.key("dispatch");
+        let keyed = |about: String| if key.is_empty() { about } else { format!("{about} · {key}") };
+        if self.config.dispatch_all && self.config.dispatch.is_some() {
+            let (up, running) = (all.iter().filter(|d| d.up()).count(), all.iter().map(|d| d.running).sum::<u32>());
+            let told: Vec<String> = all.iter().filter(|d| !d.up()).map(|d| format!("{}: {}", place(d.folder.as_deref()), d.failed.as_deref().unwrap_or("starting"))).collect();
+            let of = if up < all.len() { format!("{up} of ") } else { String::new() };
+            let state = match all.len() {
+                0 => "No project on this computer yet".into(),
+                n => format!("{} in {of}{}", if up == 0 { "Starting" } else { "On" }, inspect::plural(n, "project")),
+            };
+            let busy = if running > 0 { format!(", {running} running") } else { String::new() };
+            let about = format!("Start an agent in any of your projects from the Claude app or claude.ai/code; it shows up here{busy}");
+            return (state, keyed([vec![about], told].concat().join("\n")));
+        }
+        let d = all.into_iter().next().unwrap_or_default();
+        let here = place(d.folder.as_deref());
         let (state, about) = match d.state() {
             "off" => ("Off".into(), format!("Start new agents in {} from the Claude app or claude.ai/code while Nova runs; they show up here", place(self.config.folder.as_deref()))),
             "on" => {
@@ -61,14 +81,18 @@ impl Shell {
             }
             _ => (format!("Starting in {here}"), format!("Connecting to claude.ai for {here}")),
         };
-        (state, if key.is_empty() { about } else { format!("{about} · {key}") })
+        (state, keyed(about))
     }
 
     pub(super) fn remote_offers(&self) -> Vec<PathBuf> {
+        self.projects().into_iter().filter(|f| !self.config.remote_folders.contains(f)).collect()
+    }
+
+    pub(super) fn projects(&self) -> Vec<PathBuf> {
         let c = &self.config;
         let mut out: Vec<PathBuf> = Vec::new();
         for f in c.projects.iter().flat_map(|p| std::iter::once(&p.folder).chain(&p.folders)).chain(&c.recent) {
-            if !out.contains(f) && !c.remote_folders.contains(f) {
+            if !out.contains(f) && !f.as_os_str().is_empty() {
                 out.push(f.clone());
             }
         }
@@ -78,6 +102,7 @@ impl Shell {
     pub(super) fn remote_choices(&self, row: Row) -> Option<Vec<String>> {
         match row {
             Row::Scope => Some(REMOTE_SCOPES.map(|s| s.0.to_string()).to_vec()),
+            Row::Reach => Some(REACHES.map(String::from).to_vec()),
             Row::Add => Some(self.remote_offers().iter().map(|f| format!("{}\t{}", crate::config::folder_name(f).unwrap_or_else(|| f.display().to_string()), f.display())).chain([PICK.to_string()]).collect()),
             _ => None,
         }
@@ -86,6 +111,13 @@ impl Shell {
     pub(super) fn remote_choose(&mut self, row: Row, k: usize) -> Option<Action> {
         match row {
             Row::Scope => self.config.remote_scope = REMOTE_SCOPES[k].1.into(),
+            Row::Reach if (k == 1) == self.config.dispatch_all => return None,
+            Row::Reach => {
+                self.config.dispatch_all = k == 1;
+                let here = |f: &PathBuf| k == 1 || crate::remote::split(f).is_none();
+                self.config.dispatch = self.config.folder.clone().filter(here).or(self.config.dispatch.take().filter(here));
+                self.serve_phone(false);
+            }
             _ => match self.remote_offers().get(k) {
                 Some(f) => self.config.remote_folders.push(f.clone()),
                 None => return Some(Action::AddRemoteFolder),
@@ -131,15 +163,18 @@ impl Shell {
                     self.toggle_dispatch();
                 }
             }
-            Row::Scope => {
-                let k = REMOTE_SCOPES.iter().position(|s| s.1 == self.config.remote_scope).unwrap_or(0);
-                ui.text_in(SCOPE[0], label, size, TEXT, Font::Text, Some(view));
-                let anchor = choice_chip(ui, REMOTE_SCOPES[k].0, label, r, view);
+            Row::Scope | Row::Reach => {
+                let (k, words, names, id) = match row {
+                    Row::Reach => (self.config.dispatch_all as usize, REACH, REACHES.to_vec(), "dispatch-reach"),
+                    _ => (REMOTE_SCOPES.iter().position(|s| s.1 == self.config.remote_scope).unwrap_or(0), SCOPE, REMOTE_SCOPES.map(|s| s.0).to_vec(), "remote-scope"),
+                };
+                ui.text_in(words[0], label, size, TEXT, Font::Text, Some(view));
+                let anchor = choice_chip(ui, names[k], label, r, view);
                 if !busy {
-                    ui.hint(shown, SCOPE[1]);
+                    ui.hint(shown, words[1]);
                 }
-                ui.describe("remote-scope", Role::ComboBox, SCOPE[1], shown);
-                ui.access[node].value = Some(REMOTE_SCOPES[k].0.into());
+                ui.describe(id, Role::ComboBox, words[1], shown);
+                ui.access[node].value = Some(names[k].into());
                 Self::remote_menu(p, i, anchor, k, picked && !busy, anchored);
             }
             Row::Folder(k) => {

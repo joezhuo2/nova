@@ -185,6 +185,7 @@ pub struct Config {
     pub usage_letters: bool,
     pub usage_alerts: bool,
     pub dispatch: Option<PathBuf>,
+    pub dispatch_all: bool,
     pub remote_default: bool,
     pub remote_scope: String,
     pub remote_folders: Vec<PathBuf>,
@@ -336,6 +337,7 @@ impl Default for Config {
             usage_letters: true,
             usage_alerts: true,
             dispatch: None,
+            dispatch_all: false,
             remote_default: false,
             remote_scope: "all".into(),
             remote_folders: Vec::new(),
@@ -393,6 +395,7 @@ fn parse(text: &str) -> Config {
     c.mode = text_of("mode").unwrap_or(c.mode);
     c.folder = text_of("folder").map(PathBuf::from);
     c.dispatch = text_of("dispatch").map(PathBuf::from);
+    c.dispatch_all = t.get("dispatch_all").and_then(Value::as_bool).unwrap_or(false);
     c.projects_parent = text_of("projects_parent").map(PathBuf::from);
     c.remote_scope = text_of("remote_scope").filter(|s| REMOTE_SCOPES.iter().any(|x| x.1 == s)).unwrap_or(c.remote_scope);
     c.remote_folders = t.get("remote_folders").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
@@ -555,6 +558,7 @@ pub fn render(c: &Config) -> String {
     if let Some(f) = &c.dispatch {
         t.insert("dispatch".into(), path(f));
     }
+    t.insert("dispatch_all".into(), Value::Boolean(c.dispatch_all));
     t.insert("remote_default".into(), Value::Boolean(c.remote_default));
     t.insert("remote_scope".into(), Value::String(c.remote_scope.clone()));
     t.insert("remote_folders".into(), Value::Array(c.remote_folders.iter().map(path).collect()));
@@ -1544,7 +1548,7 @@ bad line
             Host { name: "Dev box".into(), remote: Remote::Ssh { target: "joe@dev.example.com".into(), port: Some(2222) }, folder: "/home/joe/it's here".into(), password: true },
             Host { name: "Ubuntu".into(), remote: Remote::Wsl { distro: "Ubuntu-24.04".into() }, folder: "~".into(), password: false },
         ];
-        c.dispatch = c.folder.clone();
+        (c.dispatch, c.dispatch_all) = (c.folder.clone(), true);
         c.projects_parent = c.folder.clone();
         c.set_folder(Some(c.remotes[0].remote.path("/home/joe/api")));
         assert_eq!(parse(&render(&c)), c);

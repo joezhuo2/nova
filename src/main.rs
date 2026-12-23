@@ -1890,11 +1890,12 @@ impl State {
             if local {
                 self.shell.open_prompt(&mut self.ui, prompt);
             }
-            return;
+            return self.shell.unsown();
         };
         self.scene.sync(&self.store);
-        if self.shell.config.open_on_send {
-            self.shell.open_aimed_with(&mut self.ui, id, "");
+        match self.shell.config.open_on_send {
+            true => self.shell.open_aimed_with(&mut self.ui, id, ""),
+            false => self.shell.unsown(),
         }
     }
 
@@ -3952,8 +3953,8 @@ impl ApplicationHandler<UserEvent> for App {
             s.store.called = s.shell.config.projects.iter().filter(|p| !p.coordinator.is_empty()).flat_map(|p| p.threads.iter().map(|t| (t.id.clone(), p.coordinator.clone()))).collect();
             s.refresh_cli();
             s.run_schedules(s.shell.config.catch_up);
-            if let Some(folder) = s.shell.config.dispatch.clone().filter(|_| s.schedules || s.demo) {
-                dispatch::start(&s.shell.dispatch, folder, &s.shell.config.mode, s.shell.config.agent_env(), s.demo, false);
+            if s.schedules || s.demo {
+                s.shell.serve_phone(false);
             }
             s.apply_settings();
             if !s.demo {
