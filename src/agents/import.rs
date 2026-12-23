@@ -135,7 +135,8 @@ fn codex(home: &Path) -> Vec<Old> {
 
 fn kiro(home: &Path) -> Vec<Old> {
     let one = |(id, title, folder, model, dir): (String, String, PathBuf, String, PathBuf)| {
-        Some(Old { id, provider: "kiro", title, home: home_of(&folder), folder, by: None, hand: true, model, when: modified(&dir.join("messages.jsonl")).or(modified(&dir))?, path: dir })
+        let lease = fs::read_to_string(home.join("session-leases").join(dir.file_name()?).with_extension("lease"));
+        Some(Old { id, provider: "kiro", title, home: home_of(&folder), folder, by: None, hand: !lease.is_ok_and(|l| l.contains("(non-interactive)")), model, when: modified(&dir.join("messages.jsonl")).or(modified(&dir))?, path: dir })
     };
     super::kiro::saved(home).into_iter().filter_map(one).collect()
 }
@@ -276,5 +277,24 @@ mod tests {
         assert_eq!(a.messages.iter().map(|m| (m.user, m.text.as_str())).collect::<Vec<_>>(), [(true, "Add a test"), (false, "Done.")]);
         assert_eq!(a.messages.back().unwrap().at, 1_767_225_609, "a message keeps the time it was said");
         assert_eq!((a.title.as_str(), a.status, a.model.as_str()), ("Add a test", Status::Done, "codex:gpt-6-luna"));
+    }
+
+    #[test]
+    fn a_scripted_kiro_run_is_not_a_chat_the_user_started() {
+        let home = std::env::temp_dir().join(format!("nova-import-kiro-{}", std::process::id()));
+        _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("session-leases")).unwrap();
+        for (id, client) in [("sess_a", Some("Kiro CLI (non-interactive)")), ("sess_b", Some("Nova")), ("sess_c", None)] {
+            let dir = home.join("sessions").join("x").join(id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("session.json"), format!(r#"{{"id":"{id}","title":"T","workspacePaths":["/w"]}}"#)).unwrap();
+            if let Some(c) = client {
+                fs::write(home.join("session-leases").join(format!("{id}.lease")), format!(r#"{{"clientName":"{c}"}}"#)).unwrap();
+            }
+        }
+        let mut found: Vec<_> = kiro(&home).into_iter().map(|o| (o.id, o.hand)).collect();
+        found.sort();
+        _ = fs::remove_dir_all(&home);
+        assert_eq!(found, [("sess_a".into(), false), ("sess_b".into(), true), ("sess_c".into(), true)]);
     }
 }
