@@ -31,11 +31,9 @@ impl Shell {
     }
 
     pub(super) fn read_made(&mut self, ui: &mut Ui, store: &Store) {
-        if ui.time - self.made.0 > 2.0 {
-            let mut all: Vec<Made> = store
-                .agents
-                .iter()
-                .filter(|a| !a.made.is_empty())
+        let makers = || store.agents.iter().filter(|a| !a.made.is_empty());
+        if ui.time - self.made.0 > 2.0 && ui.cards_known(&makers().collect::<Vec<_>>()) {
+            let mut all: Vec<Made> = makers()
                 .map(|a| {
                     let mut cards = ui.cards(a);
                     cards.sort_by_key(|c| std::cmp::Reverse(c.at));
@@ -47,7 +45,8 @@ impl Shell {
             all.sort_by_key(|m| std::cmp::Reverse(m.cards[0].at));
             self.made = (ui.time, all);
         }
-        self.made.1.retain(|m| store.get(&m.id).is_some());
+        let here: std::collections::HashSet<&str> = store.agents.iter().map(|a| a.id.as_str()).collect();
+        self.made.1.retain(|m| here.contains(m.id.as_str()));
     }
 
     pub(super) fn artifacts_card(&mut self, ui: &mut Ui, store: &Store, p: &mut Panel, area: Rect) {
@@ -55,10 +54,11 @@ impl Shell {
         let view = ui.well(area);
         self.read_made(ui, store);
         if self.made.1.is_empty() {
+            let none = if self.made.0 == f32::MIN { "Looking for documents…" } else { NONE };
             let inset = ui.px(8.0);
-            let h = ui.wrapped_height(NONE, size, view.w - inset * 2.0) + inset * 2.0;
-            ui.wrapped(NONE, Vec2::new(view.x + inset, view.y + inset), size, DIM, Font::Text, view.w - inset * 2.0, Some(view));
-            ui.describe("artifacts-none", Role::Label, NONE, Rect { h, ..view }.intersect(&view));
+            let h = ui.wrapped_height(none, size, view.w - inset * 2.0) + inset * 2.0;
+            ui.wrapped(none, Vec2::new(view.x + inset, view.y + inset), size, DIM, Font::Text, view.w - inset * 2.0, Some(view));
+            ui.describe("artifacts-none", Role::Label, none, Rect { h, ..view }.intersect(&view));
             p.scroll.content = h;
             return;
         }

@@ -416,7 +416,8 @@ pub struct Ui {
     pub drafts: draft_card::Drafts,
     pub preview: Option<(std::path::PathBuf, u32)>,
     pub goto: Option<(String, u32)>,
-    stats: HashMap<std::path::PathBuf, (Option<(u64, u64)>, f32)>,
+    stats: HashMap<std::path::PathBuf, (artifacts::Stat, f32)>,
+    stating: Option<std::sync::mpsc::Receiver<Vec<(std::path::PathBuf, artifacts::Stat)>>>,
     copied: Option<(TextKey, f32)>,
     typed_at: f32,
     selection: Option<Selection>,
@@ -641,6 +642,7 @@ impl Ui {
             preview: None,
             goto: None,
             stats: HashMap::new(),
+            stating: None,
             copied: None,
             typed_at: 0.0,
             selection: None,
@@ -1969,7 +1971,8 @@ mod tests {
         assert_eq!(frame(&mut ui, Vec2::new(110.0, 110.0)), (0, 1), "not at once");
         let shown = (0..6).map(|_| frame(&mut ui, Vec2::new(110.0, 110.0))).last().unwrap();
         assert!(shown.0 == 1 && shown.1 > 2, "a card, its text, and the label under it cut around the card: {shown:?}");
-        assert_eq!(frame(&mut ui, Vec2::new(300.0, 300.0)), (0, 1), "gone when the cursor leaves");
+        frame(&mut ui, Vec2::new(300.0, 300.0));
+        assert_eq!(frame(&mut ui, Vec2::new(300.0, 300.0)), (0, 1), "gone soon after the cursor leaves");
         assert_eq!(frame(&mut ui, Vec2::new(210.0, 110.0)).0, 1, "a neighbour's hint shows at once while the last one is warm");
         (0..6).for_each(|_| _ = frame(&mut ui, Vec2::new(300.0, 300.0)));
         assert_eq!(frame(&mut ui, Vec2::new(110.0, 110.0)), (0, 1), "and waits again once it has cooled");

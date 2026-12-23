@@ -2,6 +2,8 @@ use super::{AMBER, DIM, Font, HOVER, LINE, Rect, TEXT, Ui, ROUND, S12, S24, S8};
 use crate::agents::Agent;
 use crate::artifacts::{Card, ONLINE};
 use accesskit::Role;
+use std::path::PathBuf;
+use std::sync::mpsc::{TryRecvError, channel};
 
 const LOG: &str = "\u{E8A5}";
 const CHART: &str = "\u{E9D2}";
@@ -12,18 +14,73 @@ const OPEN: &str = "\u{E8A7}";
 const EXPLORE: &str = "\u{E838}";
 const GLOBE: &str = "\u{E774}";
 
+const FEW: usize = 16;
+const FRESH: f32 = 2.0;
+
+pub(super) type Stat = Option<(u64, u64)>;
+
 impl Ui {
-    pub(super) fn cards(&mut self, a: &Agent) -> Vec<Card> {
-        let now = self.time;
-        let stats = &mut self.stats;
-        crate::artifacts::cards(a, |p| {
-            if let Some(s) = stats.get(p).filter(|s| now - s.1 < 2.0) {
-                return s.0;
+    fn restat(&mut self, paths: Vec<PathBuf>) {
+        let look = |paths: Vec<PathBuf>| {
+            let one = |p: PathBuf| {
+                let s = crate::artifacts::stat(&p);
+                (p, s)
+            };
+            paths.into_iter().map(one).collect::<Vec<_>>()
+        };
+        if let Some(rx) = &self.stating {
+            match rx.try_recv() {
+                Ok(all) => self.stats.extend(all.into_iter().map(|(p, s)| (p, (s, self.time)))),
+                Err(TryRecvError::Empty) => return self.unsettled = true,
+                Err(TryRecvError::Disconnected) => {}
             }
-            let s = crate::artifacts::stat(p);
-            stats.insert(p.to_path_buf(), (s, now));
-            s
-        })
+            self.stating = None;
+        } else if paths.len() > FEW {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || tx.send(look(paths)));
+            (self.stating, self.unsettled) = (Some(rx), true);
+        } else {
+            self.stats.extend(look(paths).into_iter().map(|(p, s)| (p, (s, self.time))));
+        }
+    }
+
+    pub(super) fn cards_known(&mut self, agents: &[&Agent]) -> bool {
+        let (mut new, mut old) = (Vec::new(), Vec::new());
+        for a in agents {
+            crate::artifacts::cards(a, |p| {
+                match self.stats.get(p) {
+                    None => new.push(p.to_path_buf()),
+                    Some(s) if self.time - s.1 >= FRESH => old.push(p.to_path_buf()),
+                    Some(_) => {}
+                }
+                None
+            });
+        }
+        let known = new.len() <= FEW;
+        new.append(&mut old);
+        if !new.is_empty() {
+            self.restat(new);
+        }
+        known
+    }
+
+    pub(super) fn cards(&mut self, a: &Agent) -> Vec<Card> {
+        let (now, mut old) = (self.time, Vec::new());
+        let cards = |stats: &mut std::collections::HashMap<PathBuf, (Stat, f32)>, old: &mut Vec<PathBuf>| {
+            crate::artifacts::cards(a, |p| {
+                let s = *stats.entry(p.to_path_buf()).or_insert_with(|| (crate::artifacts::stat(p), now));
+                if now - s.1 >= FRESH {
+                    old.push(p.to_path_buf());
+                }
+                s.0
+            })
+        };
+        let all = cards(&mut self.stats, &mut old);
+        if old.is_empty() {
+            return all;
+        }
+        self.restat(old);
+        cards(&mut self.stats, &mut Vec::new())
     }
 }
 

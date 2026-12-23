@@ -1,4 +1,4 @@
-use crate::agents::import::{Old, owner};
+use crate::agents::import::{Old, home, owner};
 use crate::agents::{Agent, Source, Store};
 use crate::config::{Config, folder_name, home_of, in_wsl};
 use std::collections::{HashMap, HashSet};
@@ -95,7 +95,7 @@ pub fn sign(store: &Store, olds: &[Old], config: &Config) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     (olds.as_ptr() as usize, olds.len(), &config.folder, &config.recent).hash(&mut h);
     config.projects.iter().for_each(|p| (&p.folder, &p.folders).hash(&mut h));
-    roots(store).for_each(|a| (&a.id, &a.home, &a.made_by, a.scripted, a.source == Source::Spawned, store.called.get(&a.id)).hash(&mut h));
+    roots(store).for_each(|a| (&a.id, a.home.as_os_str(), &a.made_by, a.scripted, a.source == Source::Spawned, store.called.get(&a.id)).hash(&mut h));
     h.finish()
 }
 
@@ -121,8 +121,8 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
         let hand = a.source == Source::Spawned || (!a.scripted && old.is_none_or(|o| o.hand));
         all.insert(&a.id, One { home: &a.home, by, hand });
     }
-    let projects: HashSet<PathBuf> = config.projects.iter().flat_map(|p| std::iter::once(&p.folder).chain(&p.folders)).map(|f| home_of(f)).collect();
-    let chosen: HashSet<PathBuf> = config.folder.iter().chain(&config.recent).map(|f| home_of(f)).chain(used.iter().cloned()).collect();
+    let projects: HashSet<PathBuf> = config.projects.iter().flat_map(|p| std::iter::once(&p.folder).chain(&p.folders)).map(|f| home(f)).collect();
+    let chosen: HashSet<PathBuf> = config.folder.iter().chain(&config.recent).map(|f| home(f)).chain(used.iter().cloned()).collect();
     let homes: HashSet<&Path> = all.values().map(|o| o.home).collect();
     let beside = |f: &Path| {
         let name = f.file_name()?.to_str()?;
