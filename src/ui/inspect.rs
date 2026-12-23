@@ -363,6 +363,7 @@ fn standing(p: &Permission) -> Option<String> {
     let list = |key: &str, name: &dyn Fn(&serde_json::Value) -> String| first[key].as_array().into_iter().flatten().map(name).collect::<Vec<_>>().join(", ");
     let rule = |r: &serde_json::Value| match (r["toolName"].as_str().unwrap_or_default(), r["ruleContent"].as_str()) {
         (crate::agents::SITE_RULE, Some(site)) => site.to_string(),
+        (crate::rules::PAGE, Some(site)) => format!("reading {site}"),
         (tool, Some(content)) => format!("{tool}({content})"),
         (tool, None) => tool.to_string(),
     };
@@ -458,13 +459,15 @@ fn shared_mark(ui: &mut Ui, at: Rect, clip: Rect) {
     ui.text_in(SHARED, at, ui.px(12.0), DIM, Font::Icon, Some(clip));
 }
 
+const TOOL_ROWS: usize = 12;
+
 fn stat_nums(a: &Agent, t: &Touched) -> [f64; 6] {
     let (added, removed) = t.files.values().fold((0, 0), |(x, y), f| (x + f.added, y + f.removed));
     [a.context_pct() as f64, a.tokens as f64, a.steps_total as f64, added as f64, removed as f64, t.files.len() as f64]
 }
 
 fn stat_parts(a: &Agent, [pct, tokens, steps, added, removed, files]: [f64; 6], full: bool, calls: bool, now: u64, ci: Option<crate::agents::git::Ci>) -> Vec<Part> {
-    let mut parts = vec![(format!("{METER}{pct:.0}% ctx"), context_color(pct as f32, DIM)), (compact(tokens.round() as u64), DIM)];
+    let mut parts = vec![(format!("{METER}{pct:.0}%"), context_color(pct as f32, DIM)), (compact(tokens.round() as u64), DIM)];
     if let Some(m) = a.messages.back() {
         parts.push((format!("{CLOCK}{} ago", ago(now.saturating_sub(m.at))), DIM));
     }
@@ -478,6 +481,16 @@ fn stat_parts(a: &Agent, [pct, tokens, steps, added, removed, files]: [f64; 6], 
     }
     parts.extend([(format!("+{added:.0}"), DIM), (format!("−{removed:.0}"), DIM), (format!("{FILE}{files:.0}"), DIM)]);
     parts
+}
+
+fn tool_table(a: &Agent) -> String {
+    let mut each: Vec<(&String, u32)> = a.tools.iter().filter(|t| *t.1 > 0).map(|(k, n)| (k, *n)).collect();
+    each.sort_by_key(|t| std::cmp::Reverse(t.1));
+    let name = |t: &str| t.strip_prefix("mcp__").and_then(|t| t.split_once("__")).map_or(t.to_string(), |(server, tool)| format!("{tool} ({server})"));
+    let mut rows: Vec<String> = each.iter().take(TOOL_ROWS).map(|(t, n)| format!("{}\t{n}", name(t))).collect();
+    let rest: u32 = each.iter().skip(TOOL_ROWS).map(|t| t.1).sum();
+    rows.extend((rest > 0).then(|| format!("Other tools\t{rest}")));
+    rows.join("\n")
 }
 
 pub fn ci_label(ci: crate::agents::git::Ci, asking: bool) -> Part {
@@ -545,9 +558,14 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
         ui.arc(Vec2::new(x + wide * 0.5, row.y + row.h * 0.5), wide * 0.5, ui.px(2.0), nums[0] as f32 / 100.0, linear(tone), super::RING_TRACK);
     }
     ui.describe("stats", accesskit::Role::Label, join(&build(goal, full, calls, timed)), row);
+    let place = |ui: &mut Ui, i: usize| Rect { x: row.x + spaced_width(ui, &parts[..i], size, STAT_GAP) + space * STAT_GAP, w: spaced_width(ui, &parts[i..=i], size, STAT_GAP), ..row };
+    if let Some(i) = parts.iter().position(|p| p.0.starts_with(REPAIR)).filter(|_| a.steps_total > 0) {
+        let (at, table) = (place(ui, i), tool_table(a));
+        ui.hint(at, &table);
+        ui.describe("tool-counts", accesskit::Role::Label, format!("Tool calls: {}", table.replace('\t', " ").replace('\n', ", ")), at);
+    }
     if let Some((said, when)) = estimate.as_ref().filter(|_| timed) {
-        let i = beside(&parts);
-        let at = Rect { x: row.x + spaced_width(ui, &parts[..i], size, STAT_GAP) + space * STAT_GAP, w: spaced_width(ui, &parts[i..=i], size, STAT_GAP), ..row };
+        let at = place(ui, beside(&parts));
         ui.hint(at, when);
         ui.describe("time-left", accesskit::Role::Label, format!("{said}. {when}"), at);
     }
@@ -1390,7 +1408,8 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         for i in order {
             let ((text, color), wrap, near) = (&rows[i], wrap_at(i), room > 0.0);
             ui.place = place(i);
-            own[i] = gap + match a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
+            own[i] = gap + match a.messages.get(i).filter(|m| tab == 0 && (m.thinking || m.draft)) {
+                Some(m) if m.draft => super::draft_card::height(ui, &a.id, &m.text, wrap),
                 Some(m) => ui.wrapped_height("Thinking", size, 0.0) + if folds[i] > 0.0 { ui.tall(&m.text, size, wrap, false, near) * folds[i] } else { 0.0 },
                 None if rich(i, *color) => ui.tall(text, size, wrap, true, near),
                 None => match tiles(ui, i, text, near) {
@@ -1568,6 +1587,8 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 if ui.clicked(button) && !open.remove(&k) {
                     open.insert(k);
                 }
+            } else if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && m.draft) {
+                super::draft_card::card(ui, &a.id, &m.text, Vec2::new(x, y), wrap, view, i);
             } else if a.messages.get(i).is_some_and(|m| tab == 0 && m.marker) {
                 let (w, space) = (ui.measure(text, size, Font::Text).min(view.w), ui.px(10.0));
                 let (left, mid) = (view.x + ((view.w - w) * 0.5).round(), (y + (size * LINE * 0.5).round()).round());
@@ -1598,7 +1619,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 }
             }
             let since = copied.filter(|c| a.messages.get(i).is_some_and(|m| c.0 == key(&m.text))).map(|c| ui.time - c.1).filter(|t| *t < COPIED_SECS);
-            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.live && !m.marker) {
+            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.live && !m.marker && !m.draft) {
                 let k = key(&m.text);
                 let chip = Vec2::new(ui.px(28.0), ui.px(24.0));
                 let edge = if total > view.h { ui.px(S8) } else { 0.0 };
@@ -2045,6 +2066,20 @@ mod tests {
     }
 
     #[test]
+    fn the_tool_count_says_how_often_each_tool_ran() {
+        let calls = |tool: &str, n: usize| (0..n).map(|_| AgentEvent::Step(crate::agents::Step { tool: tool.into(), ..Default::default() })).collect::<Vec<_>>();
+        let store = agent([calls("Read", 1), calls("Bash", 3), calls("mcp__nova__time_left", 2)].concat());
+        let a = store.get("a").unwrap();
+        assert_eq!(tool_table(a), "Bash\t3\ntime_left (nova)\t2\nRead\t1");
+        let mut ui = ui_at(Vec2::ZERO, false);
+        stats(&mut ui, a, &Touched::of(a), Rect::new(0.0, 0.0, 900.0, 20.0), 0, None, [false; 2], None, 0.0);
+        assert_eq!(ui.access.iter().find(|n| n.key == "tool-counts").unwrap().label, "Tool calls: Bash 3, time_left (nova) 2, Read 1");
+        let many = agent((0..15).flat_map(|i| calls(&format!("T{i:02}"), 1)).collect());
+        let table = tool_table(many.get("a").unwrap());
+        assert!(table.lines().count() == 13 && table.ends_with("Other tools\t3"), "{table}");
+    }
+
+    #[test]
     fn a_retry_shows_only_while_it_counts_down() {
         let store = agent(vec![AgentEvent::Status(Status::Working), AgentEvent::Retry { attempt: 1, max: 10, at: 105, error: "server_error".into() }]);
         let said = |now| {
@@ -2246,9 +2281,9 @@ mod tests {
         let a = store.get("a").unwrap();
         let last = a.messages.back().unwrap().at;
         let parts = |full, calls, later, ci| join(&stat_parts(a, stat_nums(a, &Touched::of(a)), full, calls, last + later, ci));
-        assert_eq!(parts(true, true, 15, None), "0% ctx 0 15s ago 0 Opus 5.5 +3 −1 1");
-        assert_eq!(parts(false, true, 200, None), "0% ctx 0 3m ago 0 +3 −1 1");
-        assert_eq!(parts(false, false, 7300, Some(crate::agents::git::Ci::Passing)), "0% ctx 0 2h ago passing CI +3 −1 1");
+        assert_eq!(parts(true, true, 15, None), "0% 0 15s ago 0 Opus 5.5 +3 −1 1");
+        assert_eq!(parts(false, true, 200, None), "0% 0 3m ago 0 +3 −1 1");
+        assert_eq!(parts(false, false, 7300, Some(crate::agents::git::Ci::Passing)), "0% 0 2h ago passing CI +3 −1 1");
         assert_ne!(ci_label(crate::agents::git::Ci::Failing, true).1, ci_label(crate::agents::git::Ci::Failing, false).1);
         assert_ne!(ci_label(crate::agents::git::Ci::Failing, false).1, RED);
         assert_eq!(join(&state_parts(a, DIM, 0.0, 0)), a.status.label(), "values nothing has reported yet are left out");

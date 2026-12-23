@@ -11,6 +11,8 @@ use winit::window::Window;
 const FIRST_STRANDS: usize = 64;
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const BLOOM_LEVELS: u32 = 6;
+const SMALL: (u32, u32) = (8, 8);
+const REPAINT: Duration = Duration::from_secs(1);
 const BLOOM_HEIGHT: u32 = 1200;
 const ADD: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
@@ -87,6 +89,9 @@ pub struct Renderer {
     held: Vec<(u32, u32)>,
     scratch_strands: Vec<StrandGpu>,
     ui: UiRenderer,
+    backed: (u32, u32),
+    shown: Option<(u64, Instant)>,
+    same: u32,
 }
 
 pub fn pipeline(
@@ -281,7 +286,7 @@ impl Renderer {
             ..Default::default()
         });
 
-        let targets = Self::targets(&device, &config, &post_bgl, &composite, &sampler);
+        let targets = Self::targets(&device, &wgpu::SurfaceConfiguration { width: SMALL.0, height: SMALL.1, ..config.clone() }, &post_bgl, &composite, &sampler);
         let mut ui = UiRenderer::new(&device, &queue, config.format);
         ui.set_backdrop(&device, targets.backdrop(), &targets.hdr);
         Renderer {
@@ -311,6 +316,9 @@ impl Renderer {
             held: Vec::new(),
             scratch_strands: Vec::new(),
             ui,
+            backed: SMALL,
+            shown: None,
+            same: 0,
         }
     }
 
@@ -391,8 +399,11 @@ impl Renderer {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
-        self.targets = Self::targets(&self.device, &self.config, &self.post_bgl, &self.composite, &self.sampler);
-        self.ui.set_backdrop(&self.device, self.targets.backdrop(), &self.targets.hdr);
+        self.shown = None;
+    }
+
+    pub fn calm(&self) -> bool {
+        self.same > 4
     }
 
     pub fn size(&self) -> Vec2 {
@@ -441,6 +452,20 @@ impl Renderer {
     /// Returns the time spent waiting for the swap chain, so callers can report CPU work alone.
     pub fn render(&mut self, scene: &Scene, ui: &mut Ui, scale: f32, lens: (Vec2, f32), show: bool, flat: bool) -> Duration {
         let size = self.size();
+        let look = if flat { ui.signature() } else { None };
+        let same = look.is_some() && self.shown.is_some_and(|s| Some(s.0) == look);
+        self.same = if same { self.same + 1 } else { 0 };
+        if same && self.shown.is_some_and(|s| s.1.elapsed() < REPAINT) {
+            return Duration::ZERO;
+        }
+        self.shown = None;
+        let backed = if flat { SMALL } else { (self.config.width, self.config.height) };
+        if self.backed != backed {
+            self.backed = backed;
+            let config = wgpu::SurfaceConfiguration { width: backed.0, height: backed.1, ..self.config.clone() };
+            self.targets = Self::targets(&self.device, &config, &self.post_bgl, &self.composite, &self.sampler);
+            self.ui.set_backdrop(&self.device, self.targets.backdrop(), &self.targets.hdr);
+        }
         let vp = scene.camera.view_proj(size.x / size.y);
         let view = scene.camera.view();
         let (right, up) = (view.row(0).truncate(), view.row(1).truncate());
@@ -516,6 +541,7 @@ impl Renderer {
             }
             self.queue.submit([enc.finish()]);
             self.queue.present(frame);
+            self.shown = look.map(|l| (l, Instant::now()));
             return waited;
         }
         {

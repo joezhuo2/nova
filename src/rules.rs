@@ -79,6 +79,7 @@ enum Pattern<'a> {
     Fetch(&'a str),
     Mcp(&'a str),
     Computer(&'a str),
+    Page(&'a str),
 }
 
 fn pattern(text: &str) -> Result<Pattern<'_>, String> {
@@ -112,10 +113,13 @@ fn pattern(text: &str) -> Result<Pattern<'_>, String> {
         },
         ("Computer", None | Some("*")) => Ok(Pattern::Whole("Computer")),
         ("Computer", Some(s)) if crate::computer::ACTIONS.contains(&s) || s.strip_prefix("app:").is_some_and(|a| !a.trim().is_empty() && !a.contains(['/', '\\', ' '])) => Ok(Pattern::Computer(s)),
+        ("Preview", None | Some("*")) => Ok(Pattern::Page("*")),
+        ("Preview", Some(s)) if !s.is_empty() && !s.contains(['/', '\\', ' ', '@']) => Ok(Pattern::Page(s)),
+        ("Preview", _) => Err("Write a preview rule as Preview(example.com)".into()),
         ("Computer", _) => Err(format!("Write a computer use rule as Computer({}) or Computer(app:notepad)", crate::computer::ACTIONS.join("|"))),
         ("Write" | "MultiEdit" | "NotebookEdit", _) => Err("Use Edit(…): Edit rules cover every file change".into()),
         ("Glob" | "Grep", _) => Err("Use Read(…): Read rules cover searches too".into()),
-        _ => Err(format!("Nova rules cover Bash, Edit, Read, WebFetch, Computer and mcp__ tools, not {tool}")),
+        _ => Err(format!("Nova rules cover Bash, Edit, Read, WebFetch, Preview, Computer and mcp__ tools, not {tool}")),
     }
 }
 
@@ -135,6 +139,7 @@ enum Item {
     Fetch(String),
     Mcp(String),
     Computer { tool: String, app: Option<String> },
+    Page(String),
 }
 
 #[derive(Debug)]
@@ -237,7 +242,7 @@ fn norm(path: &Path) -> Option<String> {
     rooted.then(|| if cfg!(windows) { joined.to_lowercase() } else { joined })
 }
 
-fn host(url: &str) -> Option<String> {
+pub fn host(url: &str) -> Option<String> {
     let rest = url.trim().split_once("://")?.1;
     let authority = rest.split(['/', '\\', '?', '#']).next()?;
     let at = authority.rsplit('@').next()?;
@@ -612,7 +617,7 @@ fn hits(p: &Pattern, item: &Item, folder: &Path, loose: bool) -> bool {
             };
             if loose { forms.iter().any(on) } else { forms.iter().all(on) }
         }
-        (Pattern::Fetch(rule), Item::Fetch(host)) => domain(rule, host),
+        (Pattern::Fetch(rule), Item::Fetch(host)) | (Pattern::Page(rule), Item::Page(host)) => domain(rule, host),
         (Pattern::Mcp(rule), Item::Mcp(name) | Item::Computer { tool: name, .. }) if rule.contains('*') => glob(rule, name, false),
         (Pattern::Mcp(rule), Item::Mcp(name) | Item::Computer { tool: name, .. }) => name == rule || name.starts_with(&format!("{rule}__")),
         (Pattern::Whole("Computer"), Item::Computer { .. }) => true,
@@ -654,6 +659,13 @@ pub fn decide<'a>(rules: &'a [Rule], req: &Request, folder: &Path) -> Option<(Ve
     first.map(|r| (Verdict::Allow, r))
 }
 
+pub const PAGE: &str = "Preview";
+
+pub fn page(rules: &[Rule], site: &str, folder: &Path) -> Option<(Verdict, String)> {
+    let req = Request { items: vec![Item::Page(site.into())], clean: true };
+    decide(rules, &req, folder).map(|(v, r)| (v, r.pattern.clone()))
+}
+
 fn suggest(req: &Request, folder: &Path) -> Option<String> {
     let [item] = req.items.as_slice() else { return None };
     if !req.clean {
@@ -678,6 +690,7 @@ fn suggest(req: &Request, folder: &Path) -> Option<String> {
             }
         }
         Item::Fetch(host) => Some(format!("WebFetch(domain:{host})")),
+        Item::Page(site) => Some(format!("{PAGE}({site})")),
         Item::Mcp(name) | Item::Computer { tool: name, .. } => Some(name.clone()),
     }
 }
@@ -713,7 +726,7 @@ pub fn screen(rules: &[Rule], asked: &Value, folder: &Path) -> Screen {
             Screen::Deny(r.pattern.clone(), what)
         }
         Some((Verdict::Allow, r)) => Screen::Allow(r.pattern.clone()),
-        None if asked["nova_auto"] == true || crate::calls::only_time(asked) => Screen::Pass,
+        None if asked["nova_auto"] == true || crate::calls::harmless(asked) => Screen::Pass,
         _ => Screen::Show(req.filter(|_| acp.is_some() && asked["permission_suggestions"].is_null()).and_then(|r| suggest(&r, folder)).map(|p| offer(&p))),
     }
 }
@@ -941,5 +954,18 @@ mod tests {
         let shown = json!({"tool_name": "Bash", "input": {"command": "ls"}, "nova_acp": {"raw": {"command": "ls"}}});
         assert!(matches!(screen(&[], &shown, &folder), Screen::Show(Some(_))), "a provider without suggestions gets one");
         assert!(matches!(screen(&[rule(Verdict::Deny, "Bash(ls)")], &auto, &folder), Screen::Deny(..)), "auto mode still denies");
+    }
+
+    #[test]
+    fn a_preview_rule_names_a_site_and_always_allow_keeps_it_everywhere() {
+        let folder = dir();
+        let site = |rules: &[Rule], s: &str| page(rules, s, &folder).map(|v| v.0);
+        let mut rules = vec![rule(Verdict::Deny, "Preview(*.bank.com)")];
+        let answer = json!({"behavior": "allow", "updatedPermissions": [{"type": "addRules", "rules": [{"toolName": PAGE, "ruleContent": "x.com"}], "behavior": "allow", "destination": "userSettings"}]});
+        assert!(keep(&mut rules, &answer, &folder) && rules[1] == rule(Verdict::Allow, "Preview(x.com)"));
+        assert_eq!([site(&rules, "x.com"), site(&rules, "my.bank.com"), site(&rules, "api.x.com"), site(&rules, "x.com.evil.com")], [Some(Verdict::Allow), Some(Verdict::Deny), None, None]);
+        assert!(check("Preview(example.com:8443)", Verdict::Allow).is_ok() && check("Preview", Verdict::Ask).is_ok());
+        assert!(check("Preview(https://x.com/a)", Verdict::Allow).is_err() && check("Preview()", Verdict::Allow).is_err());
+        assert_eq!(run(&[rule(Verdict::Allow, "Preview")], "ls"), None, "it covers pages only");
     }
 }

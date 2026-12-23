@@ -1,6 +1,6 @@
-use super::{AMBER, DIM, Font, HOVER, LINE, Rect, TEXT, Ui, ROUND, ROW_LIST, S12, S24, S8};
+use super::{AMBER, DIM, Font, HOVER, IN_USE, LINE, Rect, SELECTED, TAB, TEXT, Ui, ROUND, ROW_LIST, S12, S24, S8};
 use crate::agents::{Agent, Touched};
-use crate::preview::{Go, NEEDS_WINDOWS, Previews, RUNTIME, address};
+use crate::preview::{Go, MOST_TABS, NEEDS_WINDOWS, Page, Previews, RUNTIME, address};
 use accesskit::Role;
 use glam::Vec2;
 use winit::keyboard::NamedKey;
@@ -8,6 +8,75 @@ use winit::keyboard::NamedKey;
 const BACK: &str = "\u{E76B}";
 const RELOAD: &str = "\u{E72C}";
 const OPEN: &str = "\u{E8A7}";
+const CLOSE: &str = "\u{E711}";
+const ADD: &str = "\u{E710}";
+const SHARE: &str = "\u{E890}";
+
+fn strip(ui: &mut Ui, page: &mut Page, row: Rect) {
+    let (size, gap, inset) = (ui.px(12.0), ui.px(2.0), ui.px(S8));
+    let (shown, shared) = (page.tab().id, page.shared);
+    let share = Rect { x: row.x + row.w - row.h, w: row.h, ..row };
+    let on = shared == Some(shown);
+    if on {
+        ui.fill(share, ui.px(ROUND), SELECTED);
+    }
+    let tab = page.tab();
+    let (can, tip) = match (tab.agent, on) {
+        (true, _) => (false, "The agent works in this tab"),
+        (_, true) => (true, "The agent can read this tab: click to stop sharing"),
+        _ => (!tab.url().is_empty(), "Share this tab with the agent: it can read the page, not click or type in it"),
+    };
+    if icon(ui, share, SHARE, tip, "preview-share", can) {
+        page.share();
+    }
+    let n = page.tabs.len();
+    let w = ((share.x - inset - row.h - row.x) / n as f32 - gap).clamp(0.0, ui.px(168.0)).floor();
+    let (mut go, mut shut) = (None, None);
+    for (i, tab) in page.tabs.iter().enumerate() {
+        let r = Rect { x: row.x + i as f32 * (w + gap), w, ..row };
+        let (now, name) = (tab.id == shown, tab.name());
+        if now || ui.hovered(r) {
+            ui.fill(r, ui.px(ROUND), if now { TAB } else { HOVER });
+        }
+        let mut x = r.x + inset;
+        if tab.agent || shared == Some(tab.id) {
+            let dot = ui.px(6.0);
+            ui.fill(Rect::new(x, (r.y + (r.h - dot) * 0.5).round(), dot, dot), dot * 0.5, IN_USE);
+            x += dot + ui.px(6.0);
+        }
+        let cross = Rect { x: r.x + r.w - ui.px(20.0), w: ui.px(20.0), ..r };
+        let closes = w > ui.px(64.0) && (now || ui.hovered(r));
+        let end = if closes { cross.x } else { r.x + r.w - ui.px(4.0) };
+        let label = Rect { x, w: (end - x).max(0.0), ..r };
+        let said = if tab.agent { format!("Agent · {name}") } else { name.clone() };
+        let said = ui.fit(&said, size, Font::Text, label.w);
+        ui.text_in(&said, label, size, if now { TEXT } else { DIM }, Font::Text, Some(label));
+        let about = match (tab.agent, shared == Some(tab.id)) {
+            (true, _) => format!("{name}\nThe agent works in this tab"),
+            (_, true) => format!("{name}\nShared with the agent"),
+            _ => name,
+        };
+        ui.hint(r, &about);
+        ui.describe(format!("preview-tab:{}", tab.id), Role::Tab, about.replace('\n', ". "), r);
+        if closes && icon(ui, cross, CLOSE, "Close this tab", &format!("preview-tab-close:{}", tab.id), true) {
+            shut = Some(tab.id);
+        } else if ui.clicked(r) {
+            go = Some(i);
+        }
+    }
+    let add = Rect { x: row.x + n as f32 * (w + gap), w: row.h, ..row };
+    let full = n >= MOST_TABS;
+    if icon(ui, add, ADD, if full { "Close a tab first: a chat has room for 8" } else { "New tab" }, "preview-tab-new", !full) {
+        page.at = n - 1;
+        page.add().editing = true;
+        ui.input.pressed = false;
+    }
+    if let Some(i) = go.filter(|_| shut.is_none()) {
+        page.tab().editing = false;
+        page.at = i;
+    }
+    shut.into_iter().for_each(|id| page.close(id));
+}
 
 pub(super) fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: bool) -> bool {
     let size = ui.px(13.0);
@@ -19,13 +88,25 @@ pub(super) fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: 
     hit
 }
 
-pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, view: Rect, focused: bool, found: Option<String>, notice: &mut Option<(bool, String)>) -> Option<String> {
+pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, view: Rect, focused: bool, found: Option<String>, close: &str, notice: &mut Option<(bool, String)>) -> Option<String> {
     let (size, row, gap) = (ui.px(12.5), ui.px(ROW_LIST), ui.px(S8));
-    if let Some(url) = found.filter(|_| !previews.page(&a.id).started) {
+    let started = previews.page(&a.id).started;
+    if let Some(url) = found.filter(|_| !started) {
         previews.go(&a.id, Go::Url(url));
     }
-    let page = previews.page(&a.id);
-    let input = *page.input.get_or_insert_with(|| ui.new_input());
+    let mut view = view;
+    if cfg!(windows) {
+        strip(ui, previews.page(&a.id), Rect { h: row, ..view });
+        let used = row + ui.px(super::S4);
+        view = Rect { y: view.y + used, h: (view.h - used).max(0.0), ..view };
+    }
+    previews.rouse(&a.id);
+    let page = previews.page(&a.id).tab();
+    let input = *page.input.get_or_insert_with(|| {
+        let input = ui.new_input();
+        ui.set_input(input, "");
+        input
+    });
     let state = page.state.clone();
     let (url, back) = {
         let s = state.borrow();
@@ -45,8 +126,12 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
         }
         x += row + gap;
     }
-    let open = Rect::new(head.x + head.w - row, head.y, row, row);
-    let source = previews.page(&a.id).file.as_ref().and_then(|f| f.to_str()).filter(|f| matches!(crate::artifacts::kind(f), Some("html" | "htm")) && t.files.contains_key(*f)).map(String::from);
+    let shut = Rect::new(head.x + head.w - row, head.y, row, row);
+    if icon(ui, shut, CLOSE, close, "preview-close", true) {
+        previews.page(&a.id).open = false;
+    }
+    let open = Rect { x: shut.x - row - ui.px(2.0), ..shut };
+    let source = previews.page(&a.id).tab().file.as_ref().and_then(|f| f.to_str()).filter(|f| matches!(crate::artifacts::kind(f), Some("html" | "htm")) && t.files.contains_key(*f)).map(String::from);
     let mut end = open.x;
     let mut back_to = None;
     if let Some(path) = source {
@@ -56,7 +141,7 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
             back_to = Some(path);
         }
     }
-    let page = previews.page(&a.id);
+    let page = previews.page(&a.id).tab();
     let edits = page.file.clone().filter(|f| !crate::artifacts::native(f) && !crate::artifacts::office(f)).map(|f| (f, page.line));
     let tip = edits.as_ref().map_or(if url.starts_with("file:") { "Open in its own app" } else { "Open in browser" }.into(), |(f, line)| super::editor::open_hint(&f.file_name().unwrap_or_default().to_string_lossy(), *line));
     if icon(ui, open, OPEN, &tip, "preview-open", !url.is_empty()) {
@@ -73,7 +158,7 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
     let line = (size * LINE).round();
     let text = Rect::new(field.x + ui.px(S12), field.y + ((row - line) * 0.5).round(), (field.w - ui.px(S24)).max(0.0), line);
     ui.fill(field, ui.px(ROUND), HOVER);
-    let page = previews.page(&a.id);
+    let page = previews.page(&a.id).tab();
     page.editing &= focused;
     if page.editing {
         if ui.key(NamedKey::Enter) {
@@ -92,7 +177,10 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
     }
     if !page.editing {
         match url.is_empty() {
-            true => ui.text_in("Type an address, such as localhost:5173", text, size, DIM, Font::Text, Some(field)),
+            true => {
+                let shown = ui.fit("Type an address, such as localhost:5173", size, Font::Text, text.w);
+                ui.text_in(&shown, text, size, DIM, Font::Text, Some(field))
+            }
             false => {
                 let shown = ui.fit(&url, size, Font::Text, text.w);
                 ui.text_in(&shown, text, size, TEXT, Font::Text, Some(field))
@@ -124,7 +212,7 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
             crate::platform::browse(RUNTIME);
         }
     } else if s.url.is_empty() {
-        let note = s.error.clone().unwrap_or_else(|| "No dev server found in this chat yet. Type an address above and press Enter.".into());
+        let note = s.error.clone().unwrap_or_else(|| if started { "Type an address above and press Enter." } else { "No dev server found in this chat yet. Type an address above and press Enter." }.into());
         ui.wrapped(&note, Vec2::new(inner.x, inner.y), size, DIM, Font::Text, inner.w, Some(inner));
     } else {
         let what = if s.title.is_empty() { s.url.clone() } else { s.title.clone() };
@@ -136,7 +224,8 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
                 ui.text_in(&shown, Rect { h: line, ..inner }, size, DIM, Font::Text, Some(inner));
             }
         }
-        ui.native(&a.id, body);
+        drop(s);
+        ui.native(&previews.page(&a.id).tab().key(), body);
     }
     back_to
 }

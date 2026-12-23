@@ -4,6 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 const KEEP: f32 = 60.0;
+const FRAME_PIXELS: i64 = 1 << 20;
 const FADE: f32 = super::anim::FAST;
 
 pub struct Raster {
@@ -70,6 +71,7 @@ pub struct Media {
     pub uploads: Vec<(u64, Raster)>,
     pub dropped: Vec<u64>,
     pub changed: u64,
+    pub looks: u64,
     attached: HashMap<u64, Option<std::rc::Rc<Attached>>>,
     /// The interface's fonts, shared with the diagram renderer.
     pub fonts: Option<std::sync::Arc<glyphon::fontdb::Database>>,
@@ -77,7 +79,7 @@ pub struct Media {
 
 impl Default for Media {
     fn default() -> Self {
-        Media { entries: HashMap::new(), latest: HashMap::new(), jobs: None, done: channel(), uploads: Vec::new(), dropped: Vec::new(), changed: 0, attached: HashMap::new(), fonts: None }
+        Media { entries: HashMap::new(), latest: HashMap::new(), jobs: None, done: channel(), uploads: Vec::new(), dropped: Vec::new(), changed: 0, looks: 0, attached: HashMap::new(), fonts: None }
     }
 }
 
@@ -93,6 +95,7 @@ impl Media {
     /// The picture for `key`, starting `job` once it has been asked for `settle` seconds; `alone` runs it on its own
     /// thread so a slow download does not hold up the rest. While it is made, the last picture of the same `family` stands in.
     pub fn look(&mut self, key: u64, family: u64, time: f32, settle: f32, alone: bool, job: impl FnOnce() -> Job) -> Look {
+        self.looks += 1;
         let e = self.entries.entry(key).or_insert(Entry { state: State::Waiting(time), used: time, family });
         e.used = time;
         if matches!(e.state, State::Waiting(t) if time - t >= settle) {
@@ -134,7 +137,10 @@ impl Media {
     }
 
     pub fn poll(&mut self, time: f32) {
-        while let Ok((key, raster)) = self.done.1.try_recv() {
+        let mut room = FRAME_PIXELS;
+        while room > 0 {
+            let Ok((key, raster)) = self.done.1.try_recv() else { break };
+            room -= raster.as_ref().map_or(0, |r| (r.w * r.h) as i64);
             let Some(e) = self.entries.get_mut(&key) else { continue };
             self.changed += 1;
             e.state = match raster {
@@ -148,6 +154,17 @@ impl Media {
                 None => State::Failed,
             };
         }
+    }
+
+    fn only(&mut self, family: u64, key: u64) {
+        let dropped = &mut self.dropped;
+        self.entries.retain(|k, e| {
+            let keep = e.family != family || *k == key || !matches!(e.state, State::Ready(..));
+            if !keep {
+                dropped.push(*k);
+            }
+            keep
+        });
     }
 
     pub fn trim(&mut self, time: f32) {
@@ -252,6 +269,21 @@ impl Ui {
         };
         let look = self.media.look(key, key, self.time, 0.0, web(&target), job);
         (target, look)
+    }
+
+    pub fn held(&mut self, owner: &str, (key, data): &(u64, std::sync::Arc<str>)) -> Look {
+        let mut hasher = DefaultHasher::new();
+        ("held", owner).hash(&mut hasher);
+        let family = hasher.finish();
+        let job = || -> Job {
+            let data = data.clone();
+            Box::new(move || decode(&crate::agents::acp::unbase64(&data)))
+        };
+        let look = self.media.look(*key, family, self.time, 0.0, false, job);
+        if matches!(look, Look::Ready(tex) if tex.key == *key) {
+            self.media.only(family, *key);
+        }
+        look
     }
 
     pub fn poster(&mut self, src: &str) -> (String, Look) {
@@ -432,6 +464,36 @@ mod tests {
         assert!(m.dropped.is_empty());
         m.trim(1.0 + KEEP);
         assert_eq!(m.dropped, [1]);
+    }
+
+    #[test]
+    fn big_pictures_reach_the_gpu_one_a_frame() {
+        let mut m = Media::default();
+        for key in 0..3 {
+            _ = m.done.0.send((key, Some(Raster { w: 2048, h: 1024, pixels: Vec::new(), meta: [0.0; 2] })));
+            m.entries.insert(key, Entry { state: State::Pending, used: 0.0, family: key });
+        }
+        for frame in 1..=3 {
+            m.poll(0.0);
+            assert_eq!(m.uploads.len(), frame);
+        }
+    }
+
+    #[test]
+    fn only_the_newest_picture_of_a_family_is_kept() {
+        let mut m = Media::default();
+        for (key, family) in [(1, 1), (2, 1), (3, 2)] {
+            m.look(key, family, 0.0, 0.0, false, dot);
+        }
+        for _ in 0..200 {
+            m.poll(0.0);
+            if m.changed == 3 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        m.only(1, 2);
+        assert_eq!((m.dropped.as_slice(), m.entries.len()), ([1].as_slice(), 2));
     }
 
     #[test]

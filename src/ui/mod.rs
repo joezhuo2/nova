@@ -10,6 +10,7 @@ pub mod markdown;
 mod math;
 mod artifacts;
 mod preview_tab;
+pub mod chrome_view;
 pub mod media;
 pub mod render;
 mod nest;
@@ -19,6 +20,7 @@ pub use sessions::deleted as deleted_notice;
 pub mod syntax;
 pub mod history;
 mod draft;
+mod draft_card;
 mod timeline;
 mod term_view;
 mod theme;
@@ -40,6 +42,7 @@ const CARD_GLASS: f32 = 4.0;
 const HINT_DELAY: f32 = 0.45;
 /// How long after a tooltip hides the next one shows at once, without its delay and fade.
 const HINT_WARM: f32 = 0.5;
+const HINT_FADE: f32 = 0.12;
 const FADE_STEPS: usize = 8;
 const FREED: usize = 16;
 const FREE_BUDGET: std::time::Duration = std::time::Duration::from_millis(1);
@@ -269,6 +272,7 @@ struct Tall {
     keys: Vec<TextKey>,
     doc: Option<TextKey>,
     used: bool,
+    pictured: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -368,6 +372,8 @@ pub struct Ui {
     hint: Option<(Rect, String)>,
     hint_side: bool,
     hint_from: Option<(Rect, f32)>,
+    hint_last: Option<(Rect, String, bool)>,
+    hint_lit: f32,
     hint_warm: f32,
     hint_quiet: Option<Rect>,
     hint_down: bool,
@@ -389,6 +395,7 @@ pub struct Ui {
     pub typing: Option<u64>,
     pub place: u64,
     pub runnable: bool,
+    pub inside: bool,
     pub text_room: f32,
     /// The picture a click enlarged, shown over everything.
     pub viewer: Option<media::Viewer>,
@@ -407,9 +414,11 @@ pub struct Ui {
     /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
     pub caret: Option<Rect>,
     pub natives: Vec<(String, Rect, usize, f32)>,
+    pub drafts: draft_card::Drafts,
     pub preview: Option<(std::path::PathBuf, u32)>,
     pub goto: Option<(String, u32)>,
-    stats: HashMap<std::path::PathBuf, (Option<(u64, u64)>, f32)>,
+    stats: HashMap<std::path::PathBuf, (artifacts::Stat, f32)>,
+    stating: Option<std::sync::mpsc::Receiver<Vec<(std::path::PathBuf, artifacts::Stat)>>>,
     copied: Option<(TextKey, f32)>,
     typed_at: f32,
     selection: Option<Selection>,
@@ -592,6 +601,8 @@ impl Ui {
             hint: None,
             hint_side: false,
             hint_from: None,
+            hint_last: None,
+            hint_lit: 0.0,
             hint_warm: f32::NEG_INFINITY,
             hint_quiet: None,
             hint_down: false,
@@ -612,6 +623,7 @@ impl Ui {
             typing: None,
             place: 0,
             runnable: false,
+            inside: false,
             text_room: f32::INFINITY,
             viewer: None,
             folder: None,
@@ -627,9 +639,11 @@ impl Ui {
             found: (String::new(), HashMap::new()),
             caret: None,
             natives: Vec::new(),
+            drafts: Default::default(),
             preview: None,
             goto: None,
             stats: HashMap::new(),
+            stating: None,
             copied: None,
             typed_at: 0.0,
             selection: None,
@@ -975,9 +989,9 @@ impl Ui {
     pub fn tall(&mut self, text: &str, size: f32, wrap: f32, rich: bool, near: bool) -> f32 {
         let text_key = hash_of((text, rich, &self.folder, size.to_bits(), self.scale.to_bits()));
         let marks = if rich { self.run_marks() } else { Vec::new() };
-        let memo = hash_of((text_key, wrap.to_bits(), self.lit(), self.media.changed, marks));
-        if let Some(h) = self.remembered(memo) {
-            return h;
+        let memo = hash_of((text_key, wrap.to_bits(), self.lit(), marks));
+        if self.heights.get(&memo).is_some_and(|t| t.pictured.is_none_or(|at| at == self.media.changed)) {
+            return self.remembered(memo).unwrap_or_default();
         }
         if !near && self.laid >= self.lay_budget {
             self.unsettled = true;
@@ -985,6 +999,7 @@ impl Ui {
             return old.unwrap_or_else(|| text.lines().map(|l| (l.len() as f32 * size * 0.5 / wrap.max(size)).ceil().max(1.0)).sum::<f32>() * (size * LINE).round());
         }
         let start = std::time::Instant::now();
+        let looks = self.media.looks;
         let (h, keys, doc) = if rich {
             self.lay(text, Vec2::ZERO, size, TEXT, wrap, None)
         } else {
@@ -992,7 +1007,7 @@ impl Ui {
             (extent.y, vec![key], None)
         };
         self.laid = self.laid.saturating_add(start.elapsed());
-        self.heights.insert(memo, Tall { h, keys, doc, used: true });
+        self.heights.insert(memo, Tall { h, keys, doc, used: true, pictured: (self.media.looks != looks).then_some(self.media.changed) });
         self.last.insert(text_key, memo);
         h
     }
@@ -1128,29 +1143,40 @@ impl Ui {
         let in_menu = |r: &Rect| self.menus.is_empty() || self.menus.iter().any(|m| m.contains(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)));
         let Some((anchor, text)) = pending.filter(|h| !self.input.down && quiet.is_none() && in_menu(&h.0)) else {
             self.hint_from = None;
+            self.hint_lit = if self.reduced || self.input.down { 0.0 } else { self.hint_lit - self.dt / HINT_FADE };
+            if let Some((anchor, text, side)) = self.hint_last.take_if(|_| self.hint_lit <= 0.0).is_none().then(|| self.hint_last.clone()).flatten() {
+                self.tip(anchor, &text, side, self.hint_lit);
+                self.unsettled = true;
+            }
             return;
         };
         let fresh = if self.time - self.hint_warm < HINT_WARM { self.time - HINT_DELAY - 1.0 } else { self.time };
         let from = self.hint_from.filter(|h| h.0 == anchor).map_or(fresh, |h| h.1);
         self.hint_from = Some((anchor, from));
-        let shown = if self.reduced { 1.0 } else { ((self.time - from - HINT_DELAY) / 0.12).min(1.0) };
         if self.time - from < HINT_DELAY {
+            (self.hint_last, self.unsettled) = (None, true);
             return;
         }
+        self.hint_lit = if self.reduced { 1.0 } else { ((self.time - from - HINT_DELAY) / HINT_FADE).min(1.0) };
         self.hint_warm = self.time;
+        self.tip(anchor, &text, self.hint_side, self.hint_lit);
+        self.hint_last = Some((anchor, text, self.hint_side));
+    }
+
+    fn tip(&mut self, anchor: Rect, text: &str, side: bool, shown: f32) {
         let (size, pad) = (self.px(12.0), Vec2::new(self.px(S8), self.px(S4)));
         let table = text.contains('\t');
         // a tooltip beside its row wraps to the wider side's room, so it does not fall back to covering the rows above
         let beside = (self.size.x - anchor.x - anchor.w).max(anchor.x) - self.px(12.0) - pad.x * 2.0;
-        let most = match self.hint_side {
+        let most = match side {
             true if beside >= self.px(120.0) => self.px(380.0).min(beside),
             true => (anchor.w - self.px(16.0) - pad.x * 2.0).max(self.px(120.0)),
             false => self.px(380.0),
         };
-        let wrap = if !table && self.measure(&text, size, Font::Text) > most { most } else { 0.0 };
-        let extent = if table { self.columns(&text, None, size, None) } else { self.cached(&text, size, Font::Text, wrap).1 };
+        let wrap = if !table && self.measure(text, size, Font::Text) > most { most } else { 0.0 };
+        let extent = if table { self.columns(text, None, size, None) } else { self.cached(text, size, Font::Text, wrap).1 };
         let (w, h) = (extent.x + pad.x * 2.0, extent.y + pad.y * 2.0);
-        let rect = hint_rect(self.size, anchor, Vec2::new(w, h), self.hint_side, self.px(8.0), pad.y);
+        let rect = hint_rect(self.size, anchor, Vec2::new(w, h), side, self.px(8.0), pad.y);
         self.occlude(rect);
         self.shadow(rect, self.px(ROUND_TIP), shown);
         let border = if self.contrast { [1.0; 4] } else { POPUP_EDGE };
@@ -1158,9 +1184,9 @@ impl Ui {
         let alpha = std::mem::replace(&mut self.alpha, shown);
         let at = Vec2::new(rect.x + pad.x, rect.y + pad.y);
         if table {
-            self.columns(&text, Some(at), size, None);
+            self.columns(text, Some(at), size, None);
         } else {
-            self.wrapped(&text, at, size, TEXT, Font::Text, wrap, None);
+            self.wrapped(text, at, size, TEXT, Font::Text, wrap, None);
         }
         self.alpha = alpha;
     }
@@ -1611,6 +1637,30 @@ impl Ui {
         picked
     }
 
+    pub fn signature(&self) -> Option<u64> {
+        if self.snap || self.wipe.is_some() || !self.media.uploads.is_empty() || !self.media.dropped.is_empty() || !self.thumbs.pending.is_empty() {
+            return None;
+        }
+        let mut h = DefaultHasher::new();
+        [self.size.x, self.size.y, self.scale, self.flat, self.light].map(f32::to_bits).hash(&mut h);
+        h.write(bytemuck::cast_slice(&self.quads));
+        self.textured.hash(&mut h);
+        for t in &self.texts {
+            [t.pos.x, t.pos.y, t.clip.x, t.clip.y, t.clip.w, t.clip.h].map(f32::to_bits).hash(&mut h);
+            t.color.hash(&mut h);
+            match t.src {
+                Src::Label(key) => key.hash(&mut h),
+                Src::Input(i) => {
+                    let b = self.inputs[i].buffer();
+                    let (s, (w, tall)) = (b.scroll(), b.size());
+                    (i, s.line, s.vertical.to_bits(), s.horizontal.to_bits(), w.map(f32::to_bits), tall.map(f32::to_bits)).hash(&mut h);
+                    b.lines.iter().for_each(|l| l.text().hash(&mut h));
+                }
+            }
+        }
+        Some(h.finish())
+    }
+
     pub fn text_areas(&mut self) -> (&mut FontSystem, &mut SwashCache, Vec<TextArea<'_>>) {
         let Ui { fonts, swash, texts, cache, inputs, .. } = self;
         let areas = texts
@@ -1639,6 +1689,25 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_that_looks_the_same_has_the_same_signature() {
+        let mut ui = Ui::new();
+        let mut look = |text: &str, x: f32, light: f32| {
+            ui.begin(Vec2::new(400.0, 300.0), 1.0, 0.016);
+            ui.light = light;
+            ui.fill(Rect::new(x, 10.0, 40.0, 20.0), 4.0, HOVER);
+            ui.text(text, Vec2::new(20.0, 40.0), 13.0, TEXT, Font::Text, None);
+            let look = ui.signature().unwrap();
+            ui.end();
+            look
+        };
+        let first = look("7s ago", 10.0, 0.0);
+        assert_eq!(first, look("7s ago", 10.0, 0.0));
+        assert!([look("8s ago", 10.0, 0.0), look("7s ago", 11.0, 0.0), look("7s ago", 10.0, 1.0)].iter().all(|l| *l != first));
+        ui.wipe = Some((Vec2::ZERO, 1.0));
+        assert_eq!(ui.signature(), None, "a frame with more to it than quads and text is always drawn");
+    }
 
     #[test]
     fn a_row_tip_sits_beside_its_row_and_clear_of_the_rows_around_it() {
@@ -1904,7 +1973,8 @@ mod tests {
         assert_eq!(frame(&mut ui, Vec2::new(110.0, 110.0)), (0, 1), "not at once");
         let shown = (0..6).map(|_| frame(&mut ui, Vec2::new(110.0, 110.0))).last().unwrap();
         assert!(shown.0 == 1 && shown.1 > 2, "a card, its text, and the label under it cut around the card: {shown:?}");
-        assert_eq!(frame(&mut ui, Vec2::new(300.0, 300.0)), (0, 1), "gone when the cursor leaves");
+        frame(&mut ui, Vec2::new(300.0, 300.0));
+        assert_eq!(frame(&mut ui, Vec2::new(300.0, 300.0)), (0, 1), "gone soon after the cursor leaves");
         assert_eq!(frame(&mut ui, Vec2::new(210.0, 110.0)).0, 1, "a neighbour's hint shows at once while the last one is warm");
         (0..6).for_each(|_| _ = frame(&mut ui, Vec2::new(300.0, 300.0)));
         assert_eq!(frame(&mut ui, Vec2::new(110.0, 110.0)), (0, 1), "and waits again once it has cooled");

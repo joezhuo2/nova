@@ -23,6 +23,7 @@ use windows_sys::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, IsIconic, IsWindowVisible, SW_RESTORE, ShowWindowAsync};
 use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, FindWindowExW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, IMAGE_ICON, LR_SHARED, LoadImageW, FindWindowW, GetForegroundWindow, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
@@ -67,6 +68,28 @@ pub fn browse_chrome(url: &str) {
     let done = unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("chrome.exe").as_ptr(), wide(url).as_ptr(), null(), 1) };
     if done as isize <= 32 {
         browse(url);
+    }
+}
+
+pub fn raise_chrome(title: &str) -> bool {
+    unsafe extern "system" fn each(hwnd: HWND, list: LPARAM) -> i32 {
+        let mut buf = [0u16; 512];
+        unsafe {
+            let n = if IsWindowVisible(hwnd) != 0 { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) } else { 0 };
+            if let Some(app) = crate::computer::os::name(hwnd).filter(|_| n > 0) {
+                (*(list as *mut Vec<(HWND, String, String)>)).push((hwnd, app, String::from_utf16_lossy(&buf[..n as usize])));
+            }
+        }
+        1
+    }
+    let mut found: Vec<(HWND, String, String)> = Vec::new();
+    unsafe { EnumWindows(Some(each), &mut found as *mut _ as LPARAM) };
+    let Some(i) = super::browser_window(found.iter().map(|w| (w.1.as_str(), w.2.as_str())), title) else { return false };
+    unsafe {
+        if IsIconic(found[i].0) != 0 {
+            ShowWindowAsync(found[i].0, SW_RESTORE);
+        }
+        SetForegroundWindow(found[i].0) != 0
     }
 }
 

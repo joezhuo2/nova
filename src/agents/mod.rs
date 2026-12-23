@@ -1,5 +1,6 @@
 pub mod acp;
 pub mod chats;
+pub mod chrome;
 pub mod compact;
 pub mod attach;
 pub mod cloud;
@@ -122,6 +123,7 @@ pub struct Message {
     pub marker: bool,
     pub unread: bool,
     pub note: bool,
+    pub draft: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -193,7 +195,7 @@ impl Permission {
 
     pub fn site(&self) -> Option<&str> {
         let rules = self.suggestions.as_array()?.iter().flat_map(|s| s["rules"].as_array().into_iter().flatten());
-        rules.filter(|r| r["toolName"] == SITE_RULE).find_map(|r| r["ruleContent"].as_str()).filter(|s| !s.is_empty())
+        rules.filter(|r| r["toolName"] == SITE_RULE || r["toolName"] == crate::rules::PAGE).find_map(|r| r["ruleContent"].as_str()).filter(|s| !s.is_empty())
     }
 }
 
@@ -252,6 +254,8 @@ pub enum AgentEvent {
     Cloud(Option<String>),
     Chrome(bool),
     Browser { call: String, said: String, failed: bool, at: u64 },
+    Browsing { doing: String, at: u64 },
+    Browsed { call: String, page: Option<(String, String)>, shot: Option<std::sync::Arc<str>>, at: u64 },
     ContextCap(u64),
     ContextMax(u64),
     Kind(String),
@@ -297,6 +301,7 @@ pub struct Agent {
     pub steps: VecDeque<Step>,
     pub diffs: VecDeque<Diff>,
     pub steps_total: u32,
+    pub tools: BTreeMap<String, u32>,
     pub messages: VecDeque<Message>,
     pub past: Vec<Message>,
     pub todos: Vec<Todo>,
@@ -310,6 +315,7 @@ pub struct Agent {
     pub cloud: Option<String>,
     pub chrome: Option<bool>,
     pub chrome_away: bool,
+    pub web: Option<chrome::Web>,
     pub dirs: Vec<PathBuf>,
     last_message: String,
     pub kind: String,
@@ -388,6 +394,7 @@ impl Agent {
             steps: VecDeque::new(),
             diffs: VecDeque::new(),
             steps_total: 0,
+            tools: BTreeMap::new(),
             messages: VecDeque::new(),
             past: Vec::new(),
             todos: Vec::new(),
@@ -401,6 +408,7 @@ impl Agent {
             cloud: None,
             chrome: None,
             chrome_away: false,
+            web: None,
             dirs: Vec::new(),
             last_message: String::new(),
             kind: String::new(),
@@ -427,7 +435,7 @@ impl Agent {
         let kept = std::mem::take(&mut self.messages).into_iter().enumerate().filter(|(i, m)| *i == last || (*i >= asked && !m.thinking));
         self.messages = kept.map(|(_, m)| m).collect::<Vec<_>>().into_boxed_slice().into_vec().into();
         self.steps = self.steps.pop_back().into_iter().collect::<Vec<_>>().into();
-        (self.past, self.diffs, self.shots, self.lean) = (Vec::new(), VecDeque::new(), Vec::new(), true);
+        (self.past, self.diffs, self.shots, self.web, self.lean) = (Vec::new(), VecDeque::new(), Vec::new(), None, true);
     }
 
     fn heavy(&self) -> bool {
@@ -573,12 +581,18 @@ impl Agent {
                     s.rule = self.ruled.swap_remove(k).1;
                 }
                 s.after = self.past.len() + self.messages.len();
+                *self.tools.entry(s.tool.clone()).or_default() += 1;
                 self.steps.push_back(s);
                 self.steps_total += 1;
             }
             AgentEvent::Detail { arg, detail } => {
                 if let Some(s) = self.steps.iter_mut().rev().find(|s| s.tool == "Read" && s.arg == arg && s.detail.is_empty()) {
                     s.detail = detail;
+                }
+            }
+            AgentEvent::Text(m) if m.draft => {
+                if !self.messages.iter().rev().take_while(|o| !o.user).any(|o| o.draft && o.text == m.text) {
+                    self.say(m);
                 }
             }
             AgentEvent::Text(m) => {
@@ -648,6 +662,7 @@ impl Agent {
                     None => {
                         self.apply(AgentEvent::Step(Step { tool: "Edit".into(), arg: path.clone(), change, ..Default::default() }));
                         self.steps_total -= 1;
+                        self.tools.entry("Edit".into()).and_modify(|n| *n -= 1);
                     }
                 }
                 let mut left = DIFF_LINES;
@@ -675,7 +690,7 @@ impl Agent {
                 self.chrome = Some(on);
             }
             AgentEvent::Browser { call, said, failed, at } => {
-                let Some(tool) = self.steps.iter().rev().find(|s| s.id == call).and_then(|s| s.tool.strip_prefix("mcp__claude-in-chrome__")) else { return };
+                let Some(tool) = self.steps.iter().rev().find(|s| s.id == call).and_then(|s| s.tool.strip_prefix(chrome::TOOLS)) else { return };
                 let away = parse::browser_away(tool, &said);
                 if away.is_some() || !failed {
                     if let Some(text) = away.filter(|_| !self.chrome_away) {
@@ -746,7 +761,7 @@ impl Agent {
                 self.pending_permission = None;
                 self.set_status(if busy { Status::Error } else { Status::Done });
             }
-            AgentEvent::Init { .. } | AgentEvent::Subagent { .. } | AgentEvent::Usage(_) | AgentEvent::Windows(..) | AgentEvent::Mail(_) => {}
+            AgentEvent::Init { .. } | AgentEvent::Subagent { .. } | AgentEvent::Usage(_) | AgentEvent::Windows(..) | AgentEvent::Mail(_) | AgentEvent::Browsing { .. } | AgentEvent::Browsed { .. } => {}
         }
     }
 }
@@ -915,8 +930,9 @@ impl Store {
         let Some(mut a) = self.get(from).cloned() else { return };
         (a.id, a.source, a.status, a.since, a.ended, a.pending_permission, a.left) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None, None);
         a.messages.truncate(keep);
-        (a.steps, a.diffs, a.files, a.todos, a.old_todos, a.tasks, a.steps_total) = Default::default();
+        (a.steps, a.diffs, a.files, a.todos, a.old_todos, a.tasks, a.steps_total, a.tools) = Default::default();
         a.shots.clear();
+        a.web = None;
         self.agents.push(a);
     }
 
@@ -1030,12 +1046,44 @@ impl Store {
                     r.mail.push_back(m);
                 }
             }
+            AgentEvent::Browsing { doing, at } => self.browse(id, at, |w| (w.doing, w.by) = (doing, id.into())),
+            AgentEvent::Browsed { call, page, shot, at } => {
+                if self.get(id).is_some_and(|a| a.steps.iter().rev().any(|s| s.id == call && s.tool.starts_with(chrome::TOOLS))) {
+                    self.browse(id, at, |w| {
+                        if let Some(p) = page {
+                            (w.title, w.host) = p;
+                        }
+                        if let Some(data) = shot {
+                            use std::hash::{Hash, Hasher};
+                            let mut key = std::hash::DefaultHasher::new();
+                            (id, &data).hash(&mut key);
+                            w.shot = Some((key.finish(), data));
+                        }
+                    });
+                }
+            }
             other => {
                 if let Some(a) = self.agents.iter_mut().find(|a| a.id == id) {
                     a.apply(other);
                 }
             }
         }
+    }
+
+    fn browse(&mut self, id: &str, at: u64, set: impl FnOnce(&mut chrome::Web)) {
+        let root = crate::root_of(self, id).to_string();
+        let Some(a) = self.agents.iter_mut().find(|a| a.id == root) else { return };
+        let at = if at == 0 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()) } else { at };
+        let web = a.web.get_or_insert_default();
+        if at >= web.at {
+            web.at = at;
+            set(web);
+        }
+    }
+
+    pub fn browsing(&self, a: &Agent) -> bool {
+        let by = a.web.as_ref().and_then(|w| self.get(&w.by));
+        by.is_some_and(|b| b.busy() && b.steps.back().is_some_and(|s| s.tool.starts_with(chrome::TOOLS)))
     }
 
     /// A line from a running agent; only these say whether Claude is signed in now, an old transcript's error does not.
@@ -1188,6 +1236,7 @@ mod tests {
         let got: Vec<_> = a.steps.iter().map(|s| (s.tool.as_str(), s.change.as_ref().map(|c| (c.path.as_str(), c.stat.added, c.line)))).collect();
         assert_eq!(got, [("Edit", Some(("C:\\work\\a.rs", 1, 5))), ("Read", None), ("Edit", Some(("C:\\work\\b.rs", 1, 5)))]);
         assert_eq!(a.steps_total, 2, "a change no call reported is not counted as a call");
+        assert_eq!(a.tools, [("Edit".to_string(), 1), ("Read".to_string(), 1)].into(), "nor under its tool");
     }
 
     #[test]

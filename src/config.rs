@@ -27,7 +27,7 @@ pub const HOTKEYS: [(&str, &str, &str); 55] = [
     ("files", "Files tab", "Ctrl+3"),
     ("diff", "Diff tab", "Ctrl+4"),
     ("terminal", "Terminal tab", "Ctrl+5"),
-    ("preview", "Preview tab", "Ctrl+6"),
+    ("preview", "Open or close the preview", "Ctrl+6"),
     ("context", "Context tab", "Ctrl+7"),
     ("next_tab", "Next tab", "Ctrl+Tab"),
     ("prev_tab", "Previous tab", "Ctrl+Shift+Tab"),
@@ -133,6 +133,8 @@ pub struct Config {
     pub bend_space: bool,
     pub bend_strands: bool,
     pub open_on_send: bool,
+    pub links_in_preview: bool,
+    pub preview_share: f32,
     pub blinking_stars: bool,
     pub star_density: String,
     pub keep_awake: bool,
@@ -183,6 +185,7 @@ pub struct Config {
     pub usage_letters: bool,
     pub usage_alerts: bool,
     pub dispatch: Option<PathBuf>,
+    pub dispatch_all: bool,
     pub remote_default: bool,
     pub remote_scope: String,
     pub remote_folders: Vec<PathBuf>,
@@ -282,6 +285,8 @@ impl Default for Config {
             bend_space: true,
             bend_strands: true,
             open_on_send: true,
+            links_in_preview: true,
+            preview_share: 0.5,
             blinking_stars: true,
             star_density: "medium".into(),
             keep_awake: false,
@@ -332,6 +337,7 @@ impl Default for Config {
             usage_letters: true,
             usage_alerts: true,
             dispatch: None,
+            dispatch_all: false,
             remote_default: false,
             remote_scope: "all".into(),
             remote_folders: Vec::new(),
@@ -389,6 +395,7 @@ fn parse(text: &str) -> Config {
     c.mode = text_of("mode").unwrap_or(c.mode);
     c.folder = text_of("folder").map(PathBuf::from);
     c.dispatch = text_of("dispatch").map(PathBuf::from);
+    c.dispatch_all = t.get("dispatch_all").and_then(Value::as_bool).unwrap_or(false);
     c.projects_parent = text_of("projects_parent").map(PathBuf::from);
     c.remote_scope = text_of("remote_scope").filter(|s| REMOTE_SCOPES.iter().any(|x| x.1 == s)).unwrap_or(c.remote_scope);
     c.remote_folders = t.get("remote_folders").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
@@ -451,6 +458,8 @@ fn parse(text: &str) -> Config {
     c.group_sessions = flag("group_sessions", false);
     c.layout = text_of("layout").filter(|l| l == "console").unwrap_or(c.layout);
     c.theme = text_of("theme").filter(|l| THEMES.iter().any(|x| x.1 == l)).unwrap_or(c.theme);
+    c.links_in_preview = flag("links_in_preview", true);
+    c.preview_share = t.get("preview_share").and_then(Value::as_float).map_or(0.5, |s| s.clamp(0.1, 0.9) as f32);
     c.set_zoom(t.get("zoom").and_then(Value::as_integer).unwrap_or(100));
     let pair = |m: &Value| Some((m.get(0)?.as_str()?.to_string(), m.get(1)?.as_str()?.to_string()));
     let models: Vec<(String, String)> = t.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(pair).collect();
@@ -533,6 +542,8 @@ pub fn render(c: &Config) -> String {
     t.insert("group_sessions".into(), Value::Boolean(c.group_sessions));
     t.insert("layout".into(), Value::String(c.layout.clone()));
     t.insert("theme".into(), Value::String(c.theme.clone()));
+    t.insert("links_in_preview".into(), Value::Boolean(c.links_in_preview));
+    t.insert("preview_share".into(), Value::Float((f64::from(c.preview_share) * 1000.0).round() / 1000.0));
     t.insert("zoom".into(), Value::Integer(c.zoom.into()));
     let pair = |(id, name): &(String, String)| Value::Array(vec![Value::String(id.clone()), Value::String(name.clone())]);
     t.insert("models".into(), Value::Array(c.models.iter().map(pair).collect()));
@@ -547,6 +558,7 @@ pub fn render(c: &Config) -> String {
     if let Some(f) = &c.dispatch {
         t.insert("dispatch".into(), path(f));
     }
+    t.insert("dispatch_all".into(), Value::Boolean(c.dispatch_all));
     t.insert("remote_default".into(), Value::Boolean(c.remote_default));
     t.insert("remote_scope".into(), Value::String(c.remote_scope.clone()));
     t.insert("remote_folders".into(), Value::Array(c.remote_folders.iter().map(path).collect()));
@@ -1211,7 +1223,8 @@ pub fn owner_of(home: &Path) -> Option<PathBuf> {
     let removed = || {
         let gone = dirs.iter().take_while(|d| !d.exists()).last()?;
         let name = gone.file_name()?.to_str()?;
-        name.rmatch_indices('-').map(|(i, _)| gone.with_file_name(&name[..i])).find(|d| d.join(".git").exists())
+        let known = name.rmatch_indices('-').map(|(i, _)| gone.with_file_name(&name[..i])).find(|d| d.join(".git").exists());
+        known.or_else(|| name.split_once("-wt-").filter(|n| !n.0.is_empty()).map(|n| gone.with_file_name(n.0)))
     };
     below().or_else(removed)
 }
@@ -1388,6 +1401,7 @@ bad line
         let of = |f: &str| owner_of(&root.join(f)).map(|o| o.strip_prefix(&root).unwrap().to_str().unwrap().to_string());
         let (api, web) = (Some("api".to_string()), Some("api-web".to_string()));
         assert_eq!(["api-fix", "api-wt/mail", "api-web-fix"].map(of), [api.clone(), api.clone(), web], "the longest name wins");
+        assert_eq!(of("ghost-wt-ui").as_deref(), Some("ghost"), "a worktree by its name, though the repo is gone too");
         assert_eq!(["api/target/check/work", "api/.nova/x", "api/node_modules"].map(of), [(); 3].map(|_| api.clone()));
         assert_eq!(["api", "api/src", "api/gone", "api-web", "api-notes", "plain", "plain-old", "plain/target/x", "other"].map(of), [(); 9].map(|_| None));
         _ = std::fs::remove_dir_all(&root);
@@ -1513,7 +1527,7 @@ bad line
         (c.diff_split, c.fade_minutes, c.account, c.step_text) = (true, 0, Some("Work key".into()), "error".into());
         (c.empty_hint, c.max_strands, c.cursor_trail, c.chrome) = (false, 12, false, true);
         (c.blinking_stars, c.star_density) = (false, "high".into());
-        (c.theme, c.zoom) = ("system".into(), 130);
+        (c.theme, c.zoom, c.preview_share, c.links_in_preview) = ("system".into(), 130, 0.625, false);
         (c.bend_space, c.bend_strands, c.open_on_send) = (false, false, false);
         (c.keep_awake, c.quiet_fullscreen, c.quiet_hours, c.quiet_kept) = (true, true, "22:30-07:00".into(), "23:00-06:00".into());
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
@@ -1534,7 +1548,7 @@ bad line
             Host { name: "Dev box".into(), remote: Remote::Ssh { target: "joe@dev.example.com".into(), port: Some(2222) }, folder: "/home/joe/it's here".into(), password: true },
             Host { name: "Ubuntu".into(), remote: Remote::Wsl { distro: "Ubuntu-24.04".into() }, folder: "~".into(), password: false },
         ];
-        c.dispatch = c.folder.clone();
+        (c.dispatch, c.dispatch_all) = (c.folder.clone(), true);
         c.projects_parent = c.folder.clone();
         c.set_folder(Some(c.remotes[0].remote.path("/home/joe/api")));
         assert_eq!(parse(&render(&c)), c);

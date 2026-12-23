@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 const MOST: usize = 300;
 const HEAD_LINES: usize = 200;
@@ -31,6 +31,17 @@ pub type Growing = Arc<Mutex<(Option<Vec<Old>>, bool)>>;
 type Heads = HashMap<PathBuf, (SystemTime, Option<Old>)>;
 
 static HEADS: LazyLock<Mutex<Heads>> = LazyLock::new(Mutex::default);
+
+static HOMES: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> = LazyLock::new(Mutex::default);
+
+pub fn home(folder: &Path) -> PathBuf {
+    let known = HOMES.lock().unwrap_or_else(|e| e.into_inner()).get(folder).cloned();
+    known.unwrap_or_else(|| {
+        let found = home_of(folder);
+        HOMES.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.into(), found.clone());
+        found
+    })
+}
 
 static OWNERS: LazyLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> = LazyLock::new(Mutex::default);
 
@@ -204,10 +215,15 @@ pub fn every(claude_roots: Vec<PathBuf>, providers: Vec<String>) -> Growing {
     let out = found.clone();
     std::thread::spawn(move || {
         let mut got: Vec<Old> = Vec::new();
+        let mut told = Instant::now();
         for dir in claude_roots.iter().flat_map(|r| projects(r)) {
             let new = claude_project(&dir);
             new.iter().for_each(|o| _ = owner(&o.home));
             got.extend(new);
+            if told.elapsed() < Duration::from_millis(400) {
+                continue;
+            }
+            told = Instant::now();
             let mut sofar = got.clone();
             sofar.sort_by(|a, b| b.when.cmp(&a.when));
             out.lock().unwrap_or_else(|e| e.into_inner()).0 = Some(sofar);

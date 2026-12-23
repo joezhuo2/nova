@@ -149,7 +149,8 @@ fn fail(hub: &Hub, run: u64, why: String) -> bool {
     if d.run == run {
         d.status = "Stopped".into();
         if d.failed.as_ref() != Some(&why) {
-            d.news = Some((false, format!("Dispatch stopped: {}", why.split(". ").next().unwrap_or_default().trim_end_matches('.'))));
+            let place = d.folder.as_deref().and_then(crate::config::folder_name).unwrap_or_default();
+            d.news = Some((false, format!("Dispatch stopped in {place}: {}", why.split(". ").next().unwrap_or_default().trim_end_matches('.'))));
         }
         d.failed = Some(why);
     }
@@ -238,13 +239,13 @@ mod tests {
     fn the_switch_flips_without_a_real_claude_in_tests_and_the_state_follows() {
         let hub: Hub = Arc::default();
         assert_eq!(lock(&hub).state(), "off");
-        start(&hub, PathBuf::from(r"C:\work\api"), "manual", Vec::new(), false, true);
+        start(&hub, Path::new("work").join("api"), "manual", Vec::new(), false, true);
         let d = lock(&hub).clone();
-        assert_eq!((d.state(), d.folder.as_deref()), ("on", Some(Path::new(r"C:\work\api"))));
+        assert_eq!((d.state(), d.folder.as_deref()), ("on", Some(Path::new("work").join("api").as_path())));
         assert!(d.news.is_some_and(|n| n.0));
         fail(&hub, d.run, why("Error: Workspace not trusted. Please run `claude` in C:\\work first.", Some(1)));
         let mut f = lock(&hub).clone();
-        assert_eq!((f.state(), f.news.take()), ("failed", Some((false, "Dispatch stopped: Workspace not trusted".to_string()))), "the notice keeps the first sentence");
+        assert_eq!((f.state(), f.news.take()), ("failed", Some((false, "Dispatch stopped in api: Workspace not trusted".to_string()))), "the notice keeps the first sentence");
         lock(&hub).news = None;
         fail(&hub, d.run, why("Error: Workspace not trusted. Please run `claude` in C:\\work first.", Some(1)));
         assert!(lock(&hub).news.is_none(), "the same failure on a retry says nothing new");
