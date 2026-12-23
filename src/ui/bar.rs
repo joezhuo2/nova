@@ -2392,7 +2392,6 @@ impl Shell {
         }
         self.berths.clear();
         (self.aimed, self.ghost) = (None, None);
-        let lane = self.lane.take();
         if self.divide.is_some() && !ui.input.down {
             self.divide = None;
             self.config.save();
@@ -2461,7 +2460,7 @@ impl Shell {
             self.shares = cols.iter().map(|c| (1.0, vec![1.0; c.len()])).collect();
         }
         let low = self.low_h;
-        let [lane_x, lane_w] = lane.unwrap_or([main.x, main.w]);
+        let [lane_x, lane_w] = self.lane.unwrap_or([main.x, main.w]);
         let wide = lane_w.min(ui.px(inspect::READING + (S24 - CARD_GLASS) * 2.0));
         let slot = Rect::new((lane_x + (lane_w - wide) * 0.5).round(), main.y + main.h - low, wide, low);
         let area = Rect { h: main.h - low - gap, ..main };
@@ -3946,6 +3945,7 @@ impl Shell {
         let (alpha, cursor) = (ui.alpha, ui.input.cursor);
         let mute = self.pane.as_deref().and_then(|id| v.store.get(id)).is_some_and(|a| a.cloud.is_some() || (a.parent.is_some() && crate::agents::relay::able(v.store, a).is_err()));
         action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, (target, ran, mute), v.store.signed_out, tasks, &needs).or(action);
+        self.lane = None;
         (ui.alpha, ui.input.cursor) = (alpha, cursor);
         if self.field.is_some_and(|f| f.2 > 0.5) {
             ui.access.truncate(self.bar_mark);
@@ -14373,6 +14373,9 @@ mod tests {
             let (row, page, card) = (at(&ui, "row:0").expect("the messages stay"), at(&ui, "preview-address").unwrap(), shell.top().rect);
             assert!(row.x + row.w < page.x && page.x + page.w < card.x + card.w, "{layout}: {row:?} {page:?} {card:?}");
             assert!((layout == "orbit") == (card.w > before), "an Orbit card grows, a pane keeps its place");
+            if let Some((_, to, _)) = shell.field {
+                assert!(to.x >= card.x && to.x + to.w < page.x, "the message box sits under the messages: {to:?}");
+            }
             let left = at(&ui, "preview-close").unwrap();
             let sash = Vec2::new(shell.top().rect.x + ui.px(CARD_GLASS).round() + ui.px(S24) + shell.top().text_w + 20.0 - ui.px(CARD_GLASS).round(), left.y + 100.0);
             let share = shell.config.preview_share;
