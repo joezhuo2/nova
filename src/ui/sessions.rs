@@ -123,12 +123,24 @@ fn matches(a: &Agent, q: &str) -> bool {
     q.is_empty() || [a.title.clone(), folder(a), model_label(&a.model), a.kind.clone(), cloud.into()].iter().any(|s| s.to_lowercase().contains(q))
 }
 
-pub fn rows<'a>(store: &'a Store, list: &[&'a Agent], query: &str, unfolded: &[String], fold: bool) -> Vec<Row<'a>> {
+type Subs<'a> = HashMap<&'a str, Vec<&'a Agent>>;
+
+fn subs(store: &Store) -> Subs<'_> {
+    let mut out = Subs::new();
+    for s in store.agents.iter().rev() {
+        if let Some(p) = &s.parent {
+            out.entry(p).or_default().push(s);
+        }
+    }
+    out
+}
+
+pub fn rows<'a>(subs: &Subs<'a>, list: &[&'a Agent], query: &str, unfolded: &[String], fold: bool) -> Vec<Row<'a>> {
     let q = query.trim().to_lowercase();
     let mut out = Vec::new();
     for &a in list {
         out.push(Row::Session(a));
-        let mut subs: Vec<&Agent> = store.agents.iter().rev().filter(|s| s.parent.as_deref() == Some(a.id.as_str())).collect();
+        let mut subs = subs.get(a.id.as_str()).cloned().unwrap_or_default();
         if !matches(a, &q) {
             subs.retain(|s| matches(s, &q));
         }
@@ -150,30 +162,29 @@ pub fn shelved<'a>(mut list: Vec<&'a Agent>, starred: &[String], hidden: &[Strin
     list
 }
 
-pub fn grouped<'a>(store: &'a Store, list: &[&'a Agent], rest: &[(&'a Path, Vec<&'a Old>)], tree: &Tree<'a>, query: &str, unfolded: &[String], collapsed: &[PathBuf], cap: Option<usize>, order: &[PathBuf]) -> Vec<Row<'a>> {
-    let mut folders: Vec<&Path> = Vec::new();
-    for a in list {
-        if !folders.contains(&tree.place(a)) {
-            folders.push(tree.place(a));
-        }
+pub fn grouped<'a>(subs: &Subs<'a>, list: &[&'a Agent], rest: &[(&'a Path, Vec<&'a Old>)], tree: &Tree<'a>, query: &str, unfolded: &[String], collapsed: &[PathBuf], cap: Option<usize>, order: &[PathBuf]) -> Vec<Row<'a>> {
+    let (mut folders, mut chats): (Vec<&Path>, HashMap<&Path, Vec<&Agent>>) = Default::default();
+    for (f, a) in list.iter().map(|a| (tree.place(a), Some(*a))).chain(rest.iter().map(|g| (g.0, None))) {
+        chats.entry(f).or_insert_with(|| {
+            folders.push(f);
+            Vec::new()
+        }).extend(a);
     }
-    let more: Vec<&Path> = rest.iter().map(|g| g.0).filter(|f| !folders.contains(f)).collect();
-    folders.extend(more);
+    let olds: HashMap<&Path, &[&Old]> = rest.iter().map(|g| (g.0, &g.1[..])).collect();
     folders.sort_by_key(|f| (*f == Path::new(TEMP), order.iter().position(|o| o == f).unwrap_or(usize::MAX)));
     let kids = |out: &mut Vec<Row<'a>>, id: &str| {
         for f in tree.kids.get(id).into_iter().flatten() {
             let open = !query.trim().is_empty() || unfolded.contains(&f.seat.key);
             out.push(Row::Folder(f.seat, f.chats.len() + f.olds.len(), !open));
             if open {
-                out.extend(rows(store, &f.chats, query, unfolded, cap.is_some()));
+                out.extend(rows(subs, &f.chats, query, unfolded, cap.is_some()));
                 out.extend(f.olds.iter().map(|o| Row::Old(o)));
             }
         }
     };
     let mut out = Vec::new();
     for f in folders {
-        let group: Vec<&Agent> = list.iter().copied().filter(|a| tree.place(a) == f).collect();
-        let old = rest.iter().find(|g| g.0 == f).map_or(&[][..], |g| &g.1[..]);
+        let (group, old) = (&chats[f], olds.get(f).copied().unwrap_or_default());
         let total = group.len() + old.len();
         let shut = collapsed.iter().any(|c| c == f);
         out.push(Row::Group(f, total, shut));
@@ -182,7 +193,7 @@ pub fn grouped<'a>(store: &'a Store, list: &[&'a Agent], rest: &[(&'a Path, Vec<
             let n = cap.filter(|_| query.trim().is_empty() && !unfolded.iter().any(|u| u == key)).map_or(total, |n| n.min(total));
             let ours = n.min(group.len());
             for a in &group[..ours] {
-                out.extend(rows(store, &[*a], query, unfolded, cap.is_some()));
+                out.extend(rows(subs, &[*a], query, unfolded, cap.is_some()));
                 kids(&mut out, &a.id);
             }
             for o in &old[..n - ours] {
@@ -281,11 +292,12 @@ fn urgency(s: Status) -> u8 {
 /// Root sessions that match `query` in their title, folder or model, in the order `sort` names.
 pub fn listed<'a>(store: &'a Store, query: &str, sort: usize, now: SystemTime) -> Vec<&'a Agent> {
     let q = query.trim().to_lowercase();
+    let above: HashSet<&str> = store.agents.iter().filter(|s| !q.is_empty() && matches(s, &q)).filter_map(|s| s.parent.as_deref()).collect();
     let mut list: Vec<&Agent> = store
         .agents
         .iter()
         .filter(|a| a.parent.is_none())
-        .filter(|a| matches(a, &q) || store.agents.iter().any(|s| s.parent.as_deref() == Some(a.id.as_str()) && matches(s, &q)))
+        .filter(|a| matches(a, &q) || above.contains(a.id.as_str()))
         .collect();
     let recent = |a: &Agent| std::cmp::Reverse((a.ended.unwrap_or(now), a.started));
     match SORTS[sort] {
@@ -549,9 +561,10 @@ impl Sessions {
         let olds = self.nest.1.clone();
         let known: HashSet<&str> = store.agents.iter().map(|a| a.id.as_str()).chain(hidden.iter().map(String::as_str)).collect();
         let q = query.trim().to_lowercase();
-        let wanted = |o: &Old, f: &Path| !known.contains(o.id.as_str()) && (q.is_empty() || o.title.to_lowercase().contains(&q) || group_name(config, f).to_lowercase().contains(&q));
-        let mut rest: Vec<(&Path, Vec<&Old>)> = olds.groups.iter().filter(|_| docked).map(|(f, all)| (f.as_path(), all.iter().filter(|o| wanted(o, f)).collect::<Vec<_>>())).filter(|g| !g.1.is_empty()).collect();
-        let kin: Vec<&Old> = olds.kin.iter().filter(|o| docked && wanted(o, &o.home)).collect();
+        let named = |f: &Path| q.is_empty() || group_name(config, f).to_lowercase().contains(&q);
+        let wanted = |o: &Old, named: bool| !known.contains(o.id.as_str()) && (named || o.title.to_lowercase().contains(&q));
+        let mut rest: Vec<(&Path, Vec<&Old>)> = olds.groups.iter().filter(|_| docked).map(|(f, all)| (f.as_path(), named(f), all)).map(|(f, named, all)| (f, all.iter().filter(|o| wanted(o, named)).collect::<Vec<_>>())).filter(|g| !g.1.is_empty()).collect();
+        let kin: Vec<&Old> = olds.kin.iter().filter(|o| docked && wanted(o, named(&o.home))).collect();
         let (mut hits, done) = self.found.as_ref().map_or((Vec::new(), true), |f| {
             let f = f.lock().unwrap_or_else(|e| e.into_inner());
             (self.kept.iter().chain(&f.hits).cloned().collect::<Vec<_>>(), f.done)
@@ -575,7 +588,8 @@ impl Sessions {
                 folds.insert(f, smooth(t));
             }
         }
-        let mut items = if nested { grouped(store, &list, &rest, &tree, &query, &self.unfolded, &shut, docked.then_some(DOCK_ROWS), &config.folder_order) } else { rows(store, &list, &query, &self.unfolded, false) };
+        let subs = subs(store);
+        let mut items = if nested { grouped(&subs, &list, &rest, &tree, &query, &self.unfolded, &shut, docked.then_some(DOCK_ROWS), &config.folder_order) } else { rows(&subs, &list, &query, &self.unfolded, false) };
         if docked && !self.loaded && !roots.is_empty() && !cfg!(test) {
             items.push(Row::Label("Loading past sessions…", true));
         }
@@ -1427,12 +1441,12 @@ mod tests {
     fn subagents_sit_under_their_session_running_first_and_fold_past_a_handful() {
         let store = family();
         let list = |q: &str| listed(&store, q, 2, SystemTime::now());
-        assert_eq!(shape(&rows(&store, &list(""), "", &[], false)), ["b", "a", "  s4:working", "  s1:working", "  s5:done", "  a+3"], "newest first within each state");
-        let all = shape(&rows(&store, &list(""), "", &["a".into()], false));
+        assert_eq!(shape(&rows(&subs(&store), &list(""), "", &[], false)), ["b", "a", "  s4:working", "  s1:working", "  s5:done", "  a+3"], "newest first within each state");
+        let all = shape(&rows(&subs(&store), &list(""), "", &["a".into()], false));
         assert_eq!(all[2..].to_vec(), ["  s4:working", "  s1:working", "  s5:done", "  s3:done", "  s2:error", "  s0:done"], "unfolded, every subagent shows");
         assert_eq!(list("").len(), 2, "the header still counts sessions");
-        assert_eq!(shape(&rows(&store, &list(""), "", &[], true)), ["b", "a", "  a+6"], "docked, subagents stay folded under their chat");
-        assert_eq!(shape(&rows(&store, &list(""), "", &["a".into()], true)).len(), 8, "until the row is opened");
+        assert_eq!(shape(&rows(&subs(&store), &list(""), "", &[], true)), ["b", "a", "  a+6"], "docked, subagents stay folded under their chat");
+        assert_eq!(shape(&rows(&subs(&store), &list(""), "", &["a".into()], true)).len(), 8, "until the row is opened");
     }
 
     #[test]
@@ -1440,9 +1454,9 @@ mod tests {
         let nova = "work/nova";
         let store = folders(&[("a", nova), ("b", nova), ("c", nova)]);
         let list = listed(&store, "", 2, SystemTime::now());
-        assert_eq!(shape(&grouped(&store, &list, &[], &Tree::default(), "", &[], &[], Some(2), &[])), [format!("[{nova}] 3"), "a".into(), "b".into(), format!("  {nova}+1")]);
-        assert_eq!(shape(&grouped(&store, &list, &[], &Tree::default(), "", &[nova.into()], &[], Some(2), &[])).len(), 4, "Show more lists the whole group");
-        assert_eq!(shape(&grouped(&store, &list, &[], &Tree::default(), "c", &[], &[], Some(2), &[])).len(), 4, "a search is never cut short");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &[], Some(2), &[])), [format!("[{nova}] 3"), "a".into(), "b".into(), format!("  {nova}+1")]);
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[nova.into()], &[], Some(2), &[])).len(), 4, "Show more lists the whole group");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "c", &[], &[], Some(2), &[])).len(), 4, "a search is never cut short");
     }
 
     fn grouped_olds(olds: Vec<Old>) -> Vec<(PathBuf, Vec<Old>)> {
@@ -1462,7 +1476,7 @@ mod tests {
         assert_eq!(all.iter().map(|g| (g.0.to_str().unwrap(), g.1.len())).collect::<Vec<_>>(), [(nova, 2), (halo, 1), (TEMP, 2)]);
         let rest: Vec<(&Path, Vec<&Old>)> = all.iter().map(|g| (g.0.as_path(), g.1.iter().collect())).collect();
         let want = [format!("[{nova}] 3"), "a".into(), "old:x".into(), format!("  {nova}+1"), format!("[{halo}] 1"), "old:y".into(), format!("[{TEMP}] 2"), "old:t".into(), "old:u".into()];
-        assert_eq!(shape(&grouped(&store, &list, &rest, &Tree::default(), "", &[], &[], Some(2), &[])), want);
+        assert_eq!(shape(&grouped(&subs(&store), &list, &rest, &Tree::default(), "", &[], &[], Some(2), &[])), want);
     }
 
     #[test]
@@ -1543,7 +1557,7 @@ mod tests {
     #[test]
     fn a_search_keeps_a_session_with_its_subagents_and_a_matching_subagent_with_its_session() {
         let store = family();
-        let found = |q: &str| shape(&rows(&store, &listed(&store, q, 2, SystemTime::now()), q, &[], false));
+        let found = |q: &str| shape(&rows(&subs(&store), &listed(&store, q, 2, SystemTime::now()), q, &[], false));
         assert_eq!(found("helper 2"), ["a", "  s2:error"], "a subagent match brings its session and only that subagent");
         assert_eq!(found("explore"), ["a", "  s2:error"], "the agent type is searched too");
         assert_eq!(found("fix the"), ["a", "  s4:working", "  s1:working", "  s5:done", "  a+3"], "a session match keeps its subagents");
@@ -1812,9 +1826,9 @@ mod tests {
         assert_eq!(ids(&store, &["c"], &[]), ["c", "a", "b", "d"], "a starred session comes first");
         assert_eq!(ids(&store, &[], &["a"]), ["b", "c", "d"], "an archived one is left out");
         let list = shelved(listed(&store, "", 2, now), &["d".into()], &[]);
-        assert_eq!(shape(&grouped(&store, &list, &[], &Tree::default(), "", &[], &[], None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2"), "a".into(), "c".into()], "groups in the order of their first session, the star first within its group");
-        assert_eq!(shape(&grouped(&store, &list, &[], &Tree::default(), "", &[], &[PathBuf::from(nova)], None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2 shut")], "a folded group keeps only its header");
-        assert_eq!(shape(&grouped(&store, &list, &[], &Tree::default(), "", &[], &[], None, &[PathBuf::from(nova)]))[0], format!("[{nova}] 2"), "a folder dragged to the top stays there");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &[], None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2"), "a".into(), "c".into()], "groups in the order of their first session, the star first within its group");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &[PathBuf::from(nova)], None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2 shut")], "a folded group keeps only its header");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &[], None, &[PathBuf::from(nova)]))[0], format!("[{nova}] 2"), "a folder dragged to the top stays there");
         store.apply("b", AgentEvent::Status(Status::NeedsPermission));
         assert_eq!(ids(&store, &["c"], &[]), ["b", "c", "a", "d"], "a permission request still leads the star");
         store.apply("a", AgentEvent::Status(Status::Error));
@@ -1831,7 +1845,7 @@ mod tests {
         let all = grouped_olds(vec![old("x", tree), old("y", nova)]);
         assert_eq!(all.iter().map(|g| (g.0.as_path(), g.1.len())).collect::<Vec<_>>(), [(Path::new(nova), 2)]);
         let rest: Vec<(&Path, Vec<&Old>)> = all.iter().map(|g| (g.0.as_path(), g.1.iter().collect())).collect();
-        assert_eq!(shape(&grouped(&store, &list, &rest, &Tree::default(), "", &[], &[], None, &[])).iter().filter(|r| r.starts_with('[')).collect::<Vec<_>>(), ["[work/nova] 5", "[work/tickr] 1"]);
+        assert_eq!(shape(&grouped(&subs(&store), &list, &rest, &Tree::default(), "", &[], &[], None, &[])).iter().filter(|r| r.starts_with('[')).collect::<Vec<_>>(), ["[work/nova] 5", "[work/tickr] 1"]);
     }
 
     #[test]
