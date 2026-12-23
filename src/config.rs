@@ -8,7 +8,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 55] = [
+pub const HOTKEYS: [(&str, &str, &str); 58] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -54,6 +54,9 @@ pub const HOTKEYS: [(&str, &str, &str); 55] = [
     ("zoom_in", "Zoom in (Console)", "Ctrl+="),
     ("zoom_out", "Zoom out (Console)", "Ctrl+-"),
     ("zoom_reset", "Zoom back to 100% (Console)", "Ctrl+0"),
+    ("back", "Previous chat you had open (Console)", "Ctrl+Left"),
+    ("forward", "Next chat you had open (Console)", "Ctrl+Right"),
+    ("reopen", "Reopen the chat you closed last (Console)", "Ctrl+Shift+T"),
     ("show", "Show or hide Nova from anywhere", "Ctrl+Alt+N"),
     ("quick", "Start a chat from anywhere", "Ctrl+Alt+Space"),
     ("auto_fix", "Auto-fix CI on or off", "Alt+Shift+F"),

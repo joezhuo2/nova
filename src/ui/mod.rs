@@ -416,6 +416,8 @@ pub struct Ui {
     found: (String, HashMap<TextKey, usize>),
     /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
     pub caret: Option<Rect>,
+    writing: bool,
+    pub wrote: bool,
     pub natives: Vec<(String, Rect, usize, f32)>,
     pub embeds: Vec<Embed>,
     pub slots: Vec<Slot>,
@@ -643,6 +645,8 @@ impl Ui {
             hold: None,
             found: (String::new(), HashMap::new()),
             caret: None,
+            writing: false,
+            wrote: false,
             natives: Vec::new(),
             embeds: Vec::new(),
             slots: Vec::new(),
@@ -692,6 +696,7 @@ impl Ui {
         self.natives.clear();
         self.embeds.clear();
         (self.origin, self.caret) = (Vec2::ZERO, None);
+        self.wrote = std::mem::take(&mut self.writing);
     }
 
     /// Shift with the arrows, Home or End moves the end of a selection made in a label (Ctrl by words); typing hands the keys back to the text field.

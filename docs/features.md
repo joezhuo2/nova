@@ -123,6 +123,12 @@ rows stay, and so does the thinking orb.
   clicked. The `+` at the right end of a folder row starts a new chat in that folder;
   drag it onto the panes to choose where the chat goes. `Ctrl+B` or
   the button at the left of the caption strip hides and shows the whole list.
+- **Back, forward and reopen**: three buttons beside the session list button.
+  The first two (`Ctrl+←` and `Ctrl+→`) go to the chat you had open before and
+  after this one, up to 50 back; the third (`Ctrl+Shift+T`) reopens the chat you
+  closed last, beside the open ones, up to 20 back. A button with nowhere to go
+  is dim. While the text box has text, the arrow keys move by word there. Both
+  lists start empty with each start of Nova. Change the keys in Settings > Hotkeys.
 - **Chats**: a click on a session opens it as a pane in place of the pane in
   use. Drag a session from the list onto a pane to split the view: the left,
   right, top or bottom edge of the pane makes room for it there, and the middle
