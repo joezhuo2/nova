@@ -1,3 +1,4 @@
+use super::library_card::{Traits, sorted};
 use super::*;
 use crate::agents::skills::{self as sk, Install};
 
@@ -215,10 +216,12 @@ impl Shell {
         };
         let sub = p.sub.clone();
         let opened = |s: &sk::Skill| sub.as_deref() == Some(s.dir.to_string_lossy().as_ref());
+        let traits: Vec<Traits> = all.iter().map(|s| Traits { name: s.name.clone(), n: s.edited, ..Traits::default() }).collect();
+        let order = sorted(self.library.by(1, 0), &traits);
         let (mut lines, mut folds) = (Vec::new(), Vec::new());
         for (s, scope) in ["user", "project"].iter().enumerate().take(dirs.len()) {
             lines.push(Line::Head(s));
-            let mine: Vec<usize> = (0..all.len()).filter(|&i| all[i].scope == *scope).collect();
+            let mine: Vec<usize> = order.iter().copied().filter(|&i| all[i].scope == *scope).collect();
             if mine.is_empty() {
                 lines.push(Line::Empty(s));
             }
@@ -234,7 +237,7 @@ impl Shell {
             }
         }
         lines.push(Line::Create);
-        let plugged: Vec<usize> = (0..all.len()).filter(|&i| all[i].scope.contains('@')).collect();
+        let plugged: Vec<usize> = order.into_iter().filter(|&i| all[i].scope.contains('@')).collect();
         if !plugged.is_empty() {
             lines.push(Line::Head(2));
             lines.extend(plugged.into_iter().map(Line::Skill));
@@ -517,15 +520,17 @@ impl Shell {
             Some(Ok(v)) if v.is_empty() && hits.is_empty() => Some((format!("Nothing found for “{}”", p.search), DIM)),
             _ => None,
         };
+        let by = self.library.by(1, 1);
+        let order = |names: Vec<String>| sorted(by, &names.into_iter().map(|name| Traits { name, ..Traits::default() }).collect::<Vec<_>>());
         let mut lines = vec![Line::Search];
         lines.extend(note.iter().map(|_| Line::Note));
         if !hits.is_empty() {
             lines.push(Line::Head("Plugins in your marketplaces"));
-            lines.extend((0..hits.len()).map(Line::Plugin));
+            lines.extend(order(hits.iter().map(|h| h.0.clone()).collect()).into_iter().map(Line::Plugin));
         }
         if !list.is_empty() && !searching {
             lines.push(Line::Head(if p.search.chars().count() < 2 { "Most installed on skills.sh" } else { "Skills on skills.sh" }));
-            lines.extend((0..list.len()).map(Line::Skill));
+            lines.extend(order(list.iter().map(|s| s.name.clone()).collect()).into_iter().map(Line::Skill));
         }
         let usable = |l: &Line| !matches!(l, Line::Note | Line::Head(_));
         let keyed = focused && p.adding.is_none();
@@ -672,7 +677,9 @@ impl Shell {
         };
         let mut lines: Vec<Line> = note.iter().map(|_| Line::Note).collect();
         let mut folds = Vec::new();
-        for (n, m) in list.iter().enumerate() {
+        let traits: Vec<Traits> = list.iter().map(|m| Traits { name: m.name.clone(), n: m.plugins.len() as u64, ..Traits::default() }).collect();
+        for n in sorted(self.library.by(2, 1), &traits) {
+            let m = &list[n];
             lines.push(Line::Market(n));
             folds.resize(lines.len(), 1.0);
             let e = ui.collapse(&format!("fold:market:{}", m.name), p.sub.as_deref() == Some(m.name.as_str()));

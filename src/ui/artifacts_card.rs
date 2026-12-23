@@ -1,3 +1,4 @@
+use super::library_card::{Traits, sorted};
 use super::*;
 use crate::artifacts::Card;
 use crate::ui::artifacts;
@@ -8,6 +9,17 @@ pub(super) struct Made {
     pub id: String,
     pub title: String,
     pub cards: Vec<Card>,
+}
+
+fn word(kind: &str) -> String {
+    match kind {
+        "docx" => "Word".into(),
+        "xlsx" => "Excel".into(),
+        "pptx" => "PowerPoint".into(),
+        "html" | "htm" => "HTML".into(),
+        "pdf" => "PDF".into(),
+        _ => "Pages on claude.ai".into(),
+    }
 }
 
 impl Shell {
@@ -51,13 +63,30 @@ impl Shell {
             return;
         }
         let (head, card, gap) = (ui.px(ROW), artifacts::height(ui), ui.px(S8));
-        let tall: f32 = self.made.1.iter().map(|m| head + m.cards.len() as f32 * (card + gap)).sum();
+        let by = self.library.by(library_card::LIBRARY, 0);
+        let mut all: Vec<(&Made, usize)> = self.made.1.iter().flat_map(|m| (0..m.cards.len()).map(move |k| (m, k))).collect();
+        if by != "Newest" {
+            let traits: Vec<Traits> = all.iter().map(|(m, k)| Traits { name: m.cards[*k].name.clone(), kind: word(m.cards[*k].kind), ..Traits::default() }).collect();
+            all = sorted(by, &traits).into_iter().map(|i| all[i]).collect();
+        }
+        let groups: Vec<&[(&Made, usize)]> = all.chunk_by(|a, b| match by {
+            "Newest" => a.0.id == b.0.id,
+            "Type" => word(a.0.cards[a.1].kind) == word(b.0.cards[b.1].kind),
+            _ => true,
+        }).collect();
+        let titled = if by == "Name" { 0.0 } else { head };
+        let tall = groups.len() as f32 * titled + all.len() as f32 * (card + gap);
         let mut y = ui.scroll_top(&mut p.scroll, view, tall);
-        for m in &self.made.1 {
-            let r = Rect::new(view.x, y, view.w, head);
-            y += head;
+        for group in groups {
+            let r = Rect::new(view.x, y, view.w, titled);
+            y += titled;
+            let m = group[0].0;
             let shown = r.intersect(&view);
-            if shown.h >= 1.0 {
+            if shown.h >= 1.0 && by == "Type" {
+                let kind = word(m.cards[group[0].1].kind);
+                ui.text_in(&kind, Rect { x: r.x + ui.px(S8), w: r.w - ui.px(S16), ..r }, small, DIM, Font::Text, Some(view));
+                ui.describe(format!("artifacts-type:{kind}"), Role::Heading, kind.clone(), shown);
+            } else if shown.h >= 1.0 {
                 if ui.hovered(shown) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
@@ -70,7 +99,8 @@ impl Shell {
                     self.reveal = Some((m.id.clone(), None));
                 }
             }
-            for (k, c) in m.cards.iter().enumerate() {
+            for &(m, k) in group {
+                let c = &m.cards[k];
                 artifacts::card(ui, c, Rect::new(view.x, y, view.w, card), view, &format!("made:{}:{k}", m.id));
                 y += card + gap;
                 if let Some((path, _)) = ui.preview.take() {

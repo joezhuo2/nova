@@ -881,6 +881,7 @@ struct Extras {
     installs: Vec<crate::agents::skills::Install>,
     skills: Vec<crate::agents::skills::Skill>,
     have: Vec<String>,
+    under: Vec<Value>,
 }
 
 const SIDEBAR: f32 = 288.0;
@@ -1875,6 +1876,15 @@ fn icon_chip(ui: &mut Ui, key: &str, icon: &str, right: f32, r: Rect, view: Rect
     let iw = ui.measure(icon, size, Font::Icon);
     ui.text_in(icon, Rect { x: chip.x + (w - iw) * 0.5, ..chip }, size, TEXT, Font::Icon, Some(view));
     chip
+}
+
+fn plugin_on(own: &Value, under: &[Value], id: &str) -> bool {
+    under.iter().chain([own]).rev().find_map(|v| v["enabledPlugins"][id].as_bool()).unwrap_or(false)
+}
+
+pub(super) fn switch_track(ui: &Ui, right: f32, r: Rect) -> Rect {
+    let (w, h) = (ui.px(30.0), ui.px(16.0));
+    Rect::new(right - w, r.y + ((r.h - h) * 0.5).round(), w, h)
 }
 
 pub(super) fn word_chip(ui: &mut Ui, word: &str, right: f32, r: Rect, view: Rect) -> Rect {
@@ -5187,7 +5197,13 @@ impl Shell {
         let scope = SCOPES[p.tab];
         let mut lines: Vec<Line> = note.iter().filter(|_| p.section == 0).map(|_| Line::Note).collect();
         let mut folds = Vec::new();
-        for n in (0..list.len()).filter(|_| p.section == 0) {
+        let hold = ui.hovered(view) || p.row.is_some();
+        let traits = list.iter().map(|s| {
+            let n = self.library.hold(format!("mcp:{}", s.name), library_card::standing(&s.state), hold);
+            library_card::Traits { name: s.name.clone(), on: Some(n != library_card::OFF), n, ..Default::default() }
+        });
+        let traits: Vec<library_card::Traits> = traits.collect();
+        for n in library_card::sorted(self.library.by(3, 0), &traits).into_iter().filter(|_| p.section == 0) {
             lines.push(Line::Server(n));
             folds.resize(lines.len(), 1.0);
             if folding[n] > 0.0 {
@@ -5199,7 +5215,8 @@ impl Shell {
         }
         if p.section == 1 {
             lines.extend([Line::Head(0), Line::Hand, Line::Head(1)]);
-            lines.extend((0..KNOWN.len()).filter(|&k| !has_known(&list, k)).map(Line::Known));
+            let traits = KNOWN.map(|k| library_card::Traits { name: k.0.into(), ..Default::default() });
+            lines.extend(library_card::sorted(self.library.by(3, 1), &traits).into_iter().filter(|&k| !has_known(&list, k)).map(Line::Known));
             lines.push(Line::Search);
             lines.extend(searched.iter().map(|_| Line::Searched));
             lines.extend((0..results.len()).flat_map(|i| [Line::Found(i), Line::Url(i)]));
@@ -5300,9 +5317,9 @@ impl Shell {
                     let kill = s.added().then(|| Rect::new(right, r.y + ui.px(4.0), ui.px(26.0), row - ui.px(8.0)));
                     let mut right = right;
                     let track = (doing.is_none() && !s.state.starts_with("waiting")).then(|| {
-                        let (tw, th) = (ui.px(30.0), ui.px(16.0));
-                        right -= tw + ui.px(S12);
-                        Rect::new(right, r.y + ((row - th) * 0.5).round(), tw, th)
+                        let t = switch_track(ui, right - ui.px(S12), r);
+                        right = t.x;
+                        t
                     });
                     let shared = shares.as_ref().filter(|_| s.scope == "user").and_then(|(v, _)| v.mcp.get(&s.name)).filter(|v| !v.is_empty());
                     let sharing = shares.as_ref().is_some_and(|(_, d)| d.contains(&format!("mcp:{}", s.name)));
@@ -5328,6 +5345,7 @@ impl Shell {
                         (_, Some(e)) => (e.clone(), RED),
                         _ if s.state == "needs sign-in" => (format!("{}{place}", s.state), super::AMBER),
                         _ if s.state.starts_with("failed") => (format!("{}{place}", s.state), RED),
+                        _ if !on => (place.trim_start_matches(" · ").to_string(), DIM),
                         _ => (format!("{}{place}", s.state), DIM),
                     };
                     if confirm {
@@ -9787,7 +9805,7 @@ impl Shell {
         if p.extras.as_ref().is_none_or(|e| e.0 != path || ((ui.time - e.1 > 2.0 || e.1 < self.ran_at) && !demo)) {
             let (folder, user) = (p.folder.as_deref(), user.as_deref());
             let agents = agents_dir.as_ref().map_or(Vec::new(), |d| cs::subagents(d));
-            let extras = Extras { styles: cs::output_styles(folder, user), plugins: cs::plugins(user), agents, installs: crate::agents::skills::installed(user), skills: Vec::new(), have: Vec::new() };
+            let extras = Extras { styles: cs::output_styles(folder, user), plugins: cs::plugins(user), agents, installs: crate::agents::skills::installed(user), under: paths[..p.tab].iter().map(|f| cs::load(f).unwrap_or_default()).collect(), ..Extras::default() };
             p.extras = Some((path.clone(), ui.time, extras));
         }
         let ex = p.extras.as_ref().map(|e| e.2.clone()).unwrap_or_default();
@@ -9845,7 +9863,19 @@ impl Shell {
                 if only.is_none() {
                     lines.push(Line::Head(k));
                 }
-                for j in 0..items.len() {
+                let hold = ui.hovered(wide) || p.row.is_some();
+                let traits = items.iter().map(|id| {
+                    let on = k == 5 && doc.as_ref().is_some_and(|v| plugin_on(v, &ex.under, id));
+                    let on = k == 5 && self.library.hold(format!("plugin:{}:{id}", p.tab), on as u64, hold) == 1;
+                    library_card::Traits { name: id.clone(), on: Some(on), ..Default::default() }
+                });
+                let traits: Vec<library_card::Traits> = traits.collect();
+                let by = match k {
+                    4 => self.library.by(2, 2),
+                    5 => self.library.by(2, 0),
+                    _ => "",
+                };
+                for j in library_card::sorted(by, &traits) {
                     lines.push(Line::Item(k, j));
                     folds.resize(lines.len(), 1.0);
                     let e = if k == 6 { ui.collapse(&format!("fold:agent:{}", ex.agents[j].name), p.sub.as_deref() == Some(ex.agents[j].name.as_str())) } else { 0.0 };
@@ -10020,47 +10050,54 @@ impl Shell {
                     let font = if k <= 4 { Font::Mono } else { Font::Text };
                     let state = doc.as_ref().filter(|_| k == 5).and_then(|v| v["enabledPlugins"][entry.as_str()].as_bool());
                     let open = k == 6 && p.sub.as_deref() == Some(ex.agents[j].name.as_str());
-                    let (mark, mark_font) = match (k, state) {
-                        (5, Some(true)) => ("On", Font::Text),
-                        (5, Some(false)) => ("Off", Font::Text),
-                        (5, None) => ("Not set", Font::Text),
-                        (6, _) => (if open { CHEVRON_UP } else { CHEVRON_DOWN }, Font::Icon),
+                    let on = k == 5 && doc.as_ref().is_some_and(|v| plugin_on(v, &ex.under, entry));
+                    let above = ex.under.iter().rposition(|v| v["enabledPlugins"][entry.as_str()].is_boolean());
+                    let (mark, mark_font) = match k {
+                        6 => (if open { CHEVRON_UP } else { CHEVRON_DOWN }, Font::Icon),
                         _ => (CROSS, Font::Icon),
                     };
-                    let mw = ui.measure(mark, small, mark_font);
+                    let track = (k == 5).then(|| switch_track(ui, label.x + label.w, r));
+                    let mw = track.map_or_else(|| ui.measure(mark, small, mark_font), |t| t.w);
                     let (room, over) = if k == 5 { self.plugin_chips(ui, entry, &ex.installs, Rect { w: label.w - mw - ui.px(S12), ..label }, r, view, p.folder.clone()) } else { (label.w - mw - ui.px(12.0), false) };
                     let picked = picked && !over;
                     let fitted = ui.fit(&text, size, font, room);
                     let tip = match k {
-                        5 => "Click to turn it on, off or back to not set in this scope",
-                        6 => "Click to edit",
-                        _ => "Click to remove",
+                        5 => {
+                            let verb = if on { "off" } else { "on" };
+                            match (state, above) {
+                                (None, Some(l)) => format!("Not set here, so the {} setting counts. Click to turn it {verb} in this scope", LEVELS[l]),
+                                (None, None) => "Not set yet. Click to turn it on in this scope".into(),
+                                _ => format!("Click to turn it {verb} in this scope"),
+                            }
+                        }
+                        6 => "Click to edit".into(),
+                        _ => "Click to remove".into(),
                     };
                     if confirm {
                         let ask = ui.fit(&format!("Click again to remove {name}"), size, Font::Text, label.w - ui.px(24.0));
                         ui.text_in(&ask, label, size, RED, Font::Text, Some(view));
                     } else {
                         ui.text_in(&fitted, label, size, TEXT, font, Some(view));
-                        ui.hint(shown, &if fitted == text { tip.into() } else { format!("{text}. {tip}") });
+                        ui.hint(shown, &if fitted == text { tip } else { format!("{text}. {tip}") });
                     }
-                    let tone = if confirm { RED } else if state == Some(true) { TEXT } else { DIM };
-                    ui.text_in(mark, Rect { x: label.x + label.w - mw, ..label }, small, tone, mark_font, Some(view));
+                    match track {
+                        Some(t) if t.within(&view) => ui.switch(&format!("switch:plugin:{}:{entry}", p.tab), t, on, super::KEY),
+                        Some(_) => {}
+                        None => _ = ui.text_in(mark, Rect { x: label.x + label.w - mw, ..label }, small, if confirm { RED } else { DIM }, mark_font, Some(view)),
+                    }
                     let said = match k {
                         3 => format!("Remove variable {text}"),
                         5 => format!("Plugin {text}"),
                         6 => format!("Subagent {text}"),
                         _ => format!("Remove {} {text}", HEADS[k]),
                     };
-                    ui.describe(key, Role::Button, said, shown);
-                    ui.access[node].value = if confirm { Some("press again to remove".into()) } else { (k == 5).then(|| mark.to_string()) };
+                    ui.describe(key, if k == 5 { Role::CheckBox } else { Role::Button }, said, shown);
+                    let node = ui.access.len() - 1;
+                    ui.access[node].value = if confirm { Some("press again to remove".into()) } else { (k == 5).then(|| if on { "on" } else { "off" }.to_string()) };
                     match (k, doc.as_mut().filter(|_| picked)) {
                         (5, Some(v)) => {
-                            let next = match (state, p.tab) {
-                                (Some(true), _) => Some(false),
-                                (Some(false), 1..) => None,
-                                _ => Some(true),
-                            };
-                            cs::set(v, &["enabledPlugins", entry.as_str()], next.map(Value::Bool));
+                            let same = above.is_some_and(|l| ex.under[l]["enabledPlugins"][entry.as_str()] == !on);
+                            cs::set(v, &["enabledPlugins", entry.as_str()], (!same).then_some(Value::Bool(!on)));
                             changed = true;
                         }
                         (6, Some(_)) => p.sub = if open { None } else { Some(ex.agents[j].name.clone()) },
@@ -11820,6 +11857,19 @@ mod tests {
         let rows: Vec<&str> = ui.access.iter().filter(|a| a.key.starts_with("artifacts-chat:")).map(|a| a.key.as_str()).collect();
         assert_eq!(rows, ["artifacts-chat:new", "artifacts-chat:old"], "newest first");
         assert!(ui.access.iter().any(|a| a.key == "made:new:0:card" && a.label.starts_with("Page new")));
+        store.agents.iter_mut().find(|a| a.id == "old").unwrap().made = vec![crate::artifacts::Made { path: "/work/Alpha.pdf".into(), at: 1, ..Default::default() }].into();
+        ui.time += 3.0;
+        let next = |ui: &mut Ui, shell: &mut Shell| {
+            let r = ui.access.iter().find(|a| a.key == "library-sort").unwrap().rect;
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            frame_with(ui, shell, Vec::new(), &store, true);
+            ui.input.pressed = false;
+            (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+            ui.access.iter().filter(|a| a.key.starts_with("artifacts-") || a.key.ends_with(":card")).map(|a| a.key.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(next(&mut ui, &mut shell), ["made:old:0:card", "made:new:0:card"], "by name in one list, without the chats");
+        assert_eq!(next(&mut ui, &mut shell), ["artifacts-type:PDF", "made:old:0:card", "artifacts-type:Pages on claude.ai", "made:new:0:card"], "by type under a heading each");
+        next(&mut ui, &mut shell);
         let r = ui.access.iter().find(|a| a.key == "artifacts-chat:old").unwrap().rect;
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + 20.0, r.y + r.h * 0.5)), true);
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
@@ -13694,7 +13744,7 @@ mod tests {
         std::fs::create_dir_all(home.join("skills").join("old")).unwrap();
         std::fs::create_dir_all(home.join("plugins")).unwrap();
         std::fs::write(home.join("skills").join("old").join("SKILL.md"), "---\nname: old\ndescription: An old skill\n---\n").unwrap();
-        std::fs::write(home.join("plugins").join("installed_plugins.json"), r#"{"version": 2, "plugins": {"hello@m": [{"scope": "user", "installPath": "C:\\nowhere"}]}}"#).unwrap();
+        std::fs::write(home.join("plugins").join("installed_plugins.json"), r#"{"version": 2, "plugins": {"abc@m": [{"scope": "user", "installPath": "C:\\nowhere"}], "hello@m": [{"scope": "user", "installPath": "C:\\nowhere"}]}}"#).unwrap();
         std::fs::write(home.join("settings.json"), r#"{"enabledPlugins": {"hello@m": true}}"#).unwrap();
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
@@ -13737,6 +13787,23 @@ mod tests {
         click(&mut ui, &mut shell, "group-tab:plugins");
         settle(&mut ui, &mut shell);
         assert!(on(&ui, "plugin-update:hello@m") && on(&ui, "plugin-uninstall:hello@m") && on(&ui, "plugins-update-all"));
+        let rows = |ui: &Ui| ui.access.iter().filter(|n| n.label.starts_with("Plugin ")).map(|n| (n.label.clone(), n.value.clone().unwrap_or_default())).collect::<Vec<_>>();
+        let (off, lit) = (("Plugin abc@m".to_string(), "off".to_string()), ("Plugin hello@m".to_string(), "on".to_string()));
+        assert_eq!(rows(&ui), [off.clone(), lit.clone()], "in the order they were added, each with a switch");
+        click(&mut ui, &mut shell, "library-sort");
+        click(&mut ui, &mut shell, "library-sort");
+        settle(&mut ui, &mut shell);
+        assert_eq!(rows(&ui), [lit, off], "the ones that are on come first");
+        let r = ui.access.iter().find(|n| n.label == "Plugin abc@m").unwrap().rect;
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + 20.0, r.y + r.h * 0.5)), true);
+        frame(&mut ui, &mut shell, Vec::new());
+        ui.input.pressed = false;
+        frame(&mut ui, &mut shell, Vec::new());
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(home.join("settings.json")).unwrap()).unwrap();
+        assert_eq!((&saved["enabledPlugins"]["abc@m"], rows(&ui)[0].0.as_str()), (&Value::Bool(true), "Plugin hello@m"), "a switched row waits under the pointer");
+        ui.input.cursor = None;
+        settle(&mut ui, &mut shell);
+        assert_eq!(rows(&ui)[0].0, "Plugin abc@m", "then takes its place");
         click(&mut ui, &mut shell, "skills-section:Hooks");
         settle(&mut ui, &mut shell);
         let r = ui.access.iter().find(|n| n.label == "Add a hook").map(|n| n.rect).expect("the hooks editor is in this card");
@@ -13749,6 +13816,13 @@ mod tests {
         _ = std::fs::remove_dir_all(&home);
         assert_eq!(saved["hooks"], serde_json::json!({"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}));
         assert_eq!(saved["enabledPlugins"]["hello@m"], true, "other keys are kept");
+    }
+
+    #[test]
+    fn a_plugin_follows_the_scope_below_until_its_own_scope_sets_it() {
+        let v = |on: Option<bool>| on.map_or(serde_json::json!({}), |on| serde_json::json!({"enabledPlugins": {"p": on}}));
+        let on = |own, under: &[Option<bool>]| plugin_on(&v(own), &under.iter().map(|u| v(*u)).collect::<Vec<_>>(), "p");
+        assert_eq!([on(None, &[]), on(None, &[Some(true)]), on(Some(false), &[Some(true)]), on(None, &[Some(true), Some(false)]), on(None, &[Some(true), None])], [false, true, false, false, true]);
     }
 
     #[test]

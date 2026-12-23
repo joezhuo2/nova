@@ -697,6 +697,13 @@ rows stay, and so does the thinking orb.
   or server opens in its own list. The last rows search skills.sh or the MCP
   registry for the words, and only a click on them sends anything. `Esc` clears
   the box.
+- The button right of the **Library** search box shows the order of the open
+  list; click it for the next one. Artifacts sort by newest, name or type;
+  Skills by source, name or last edit; Plugins by when they were added, name or
+  the ones that are on first; Connectors as listed, by name, on first or by
+  status with the ones that need you on top. Browse, Marketplaces and Hooks have
+  their own orders. A row you switch stays in place until the pointer leaves the
+  list. The orders last until Nova closes.
 - **Artifacts**, a tab of the **Library** card, lists the documents your agents
   made and the pages they published to claude.ai, by chat, newest first. Click
   a document to open it in its chat's Preview tab, or a chat's title to open
@@ -999,8 +1006,10 @@ rows stay, and so does the thinking orb.
   copies it into your skills folder with `npx skills add` (needs Node.js), and
   on a plugin runs `claude plugin install` for you. A skill you already have
   says Installed. Read a public skill before you use it: it runs with the
-  agent's permissions. **Plugins** switches each
-  plugin on, off or back to not set at user, project or local level, searches
+  agent's permissions. **Plugins** has a switch
+  for each plugin at user, project or local level: a plugin that is not set at a
+  level shows what the level below says, and switching it back to that removes
+  the setting again. It searches
   the marketplaces to install one, and has **Update** and **Uninstall** (asks
   once more) on each installed plugin and **Update all plugins**; they run
   `claude plugin` hidden and show progress and errors on the row.

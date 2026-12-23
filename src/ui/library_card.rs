@@ -7,6 +7,48 @@ use crate::ui::artifacts;
 
 pub(super) const LIBRARY: usize = 0;
 const FIRST: usize = 6;
+const SORTS: [&[&[&str]]; 4] = [
+    &[&["Newest", "Name", "Type"]],
+    &[&["Source", "Name", "Edited"], &["Popular", "Name"]],
+    &[&["Added", "Name", "On first"], &["Added", "Name", "Most plugins"], &["Added", "Event"]],
+    &[&["Listed", "Name", "On first", "Status"], &["Suggested", "Name"]],
+];
+pub(super) const OFF: u64 = 4;
+
+#[derive(Default)]
+pub(super) struct Traits {
+    pub name: String,
+    pub on: Option<bool>,
+    pub kind: String,
+    pub n: u64,
+}
+
+pub(super) fn sorted(by: &str, items: &[Traits]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_cached_key(|&i| {
+        let t = &items[i];
+        let name = t.name.to_lowercase();
+        match by {
+            "Name" | "Event" => (0, String::new(), name),
+            "On first" => (t.on.map_or(2, |on| !on as u64), String::new(), name),
+            "Newest" | "Edited" | "Most plugins" => (u64::MAX - t.n, String::new(), name),
+            "Status" => (t.n, String::new(), name),
+            "Type" => (0, t.kind.clone(), name),
+            _ => (0, String::new(), String::new()),
+        }
+    });
+    order
+}
+
+pub(super) fn standing(state: &str) -> u64 {
+    match state {
+        "off" => OFF,
+        "connected" => 3,
+        s if s.starts_with("waiting") => 2,
+        "needs sign-in" => 1,
+        _ => 0,
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Library {
@@ -25,11 +67,25 @@ pub(super) struct Library {
     have: Vec<String>,
     files: Vec<Value>,
     hits: [Vec<Hit>; 4],
+    sort: [[usize; 3]; 4],
+    held: HashMap<String, u64>,
 }
 
 impl Library {
     pub fn new(input: usize) -> Library {
         Library { input, ..Library::default() }
+    }
+
+    pub fn by(&self, tab: usize, page: usize) -> &'static str {
+        SORTS[tab][page][self.sort[tab][page]]
+    }
+
+    pub fn hold(&mut self, key: String, now: u64, hold: bool) -> u64 {
+        if hold {
+            return *self.held.entry(key).or_insert(now);
+        }
+        self.held.insert(key, now);
+        now
     }
 }
 
@@ -51,8 +107,8 @@ struct Hit {
 #[derive(Clone)]
 enum Act {
     Page(String, Card),
-    Skill(PathBuf),
-    Bundled(String),
+    Skill(PathBuf, u64),
+    Bundled(String, u64),
     Plugin(Option<bool>),
     Market,
     Get(String),
@@ -71,13 +127,30 @@ enum Line {
     Online(usize),
 }
 
-fn found(hits: impl Iterator<Item = Hit>, q: &str) -> Vec<Hit> {
+fn found(hits: impl Iterator<Item = Hit>, q: &str, by: &str, mut hold: impl FnMut(&str, u64) -> u64) -> Vec<Hit> {
     let has = |s: &str| s.to_lowercase().contains(q);
     let about = |h: &Hit| match &h.act {
-        Act::Server(state) => has(&h.about[state.len()..]),
+        Act::Server(state) if state != "off" => has(&h.about[state.len()..]),
         _ => has(&h.about),
     };
-    let mut hits: Vec<Hit> = hits.filter(|h| has(&h.name) || about(h)).collect();
+    let hits: Vec<Hit> = hits.filter(|h| has(&h.name) || about(h)).collect();
+    let traits: Vec<Traits> = hits
+        .iter()
+        .map(|h| {
+            let (on, kind, n) = match &h.act {
+                Act::Page(_, c) => (None, c.kind.to_string(), c.at),
+                Act::Skill(_, at) | Act::Bundled(_, at) => (None, String::new(), *at),
+                Act::Plugin(on) => (Some(hold(&h.name, (*on == Some(true)) as u64) == 1), String::new(), 0),
+                Act::Server(state) => {
+                    let n = hold(&h.name, standing(state));
+                    (Some(n != OFF), String::new(), n)
+                }
+                _ => (None, String::new(), OFF + 1),
+            };
+            Traits { name: h.name.clone(), on, kind, n }
+        })
+        .collect();
+    let mut hits: Vec<Hit> = sorted(by, &traits).into_iter().map(|i| hits[i].clone()).collect();
     hits.sort_by_key(|h| !has(&h.name));
     hits
 }
@@ -87,11 +160,14 @@ impl Shell {
         ui.inputs[self.library.input].text().trim().to_lowercase()
     }
 
-    pub(super) fn library_bar(&mut self, ui: &mut Ui, p: &Panel, at: usize, area: Rect, focused: bool) -> (Rect, Rect) {
+    pub(super) fn library_bar(&mut self, ui: &mut Ui, p: &mut Panel, at: usize, area: Rect, focused: bool) -> (Rect, Rect) {
         let name = GROUPS[LIBRARY].tabs[at].2;
         let names = ["All", name];
         let wide = names.iter().map(|n| ui.measure(n, ui.px(13.0), Font::Text) + ui.px(S24)).sum::<f32>() + ui.px(2.0);
-        let field = Rect { w: (area.w - wide - ui.px(S12)).max(0.0), h: ui.px(ROW), ..area };
+        let small = ui.px(12.0);
+        let label_w = SORTS[at].iter().copied().flatten().map(|s| ui.measure(s, small, Font::Text)).fold(0.0, f32::max);
+        let chip_w = (label_w + ui.px(S16)).ceil();
+        let field = Rect { w: (area.w - wide - chip_w - ui.px(S12) * 2.0).max(0.0), h: ui.px(ROW), ..area };
         let free = p.adding.is_none() && p.menu.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
         if ui.input.pressed {
             self.library.typing = ui.hovered(field);
@@ -109,10 +185,25 @@ impl Shell {
         let here = self.library.here as usize;
         let pos = self.library.glide.toward(here as f32, ui.motion_dt());
         let tips = ["Search Artifacts, Skills, Plugins and Connectors at once".to_string(), format!("Search only {name}. Ctrl+F in the box switches too")];
-        let scope = Rect { x: area.x + area.w - wide, y: area.y + ((field.h - ui.px(ROW_LIST)) * 0.5).round(), w: wide, h: ui.px(ROW_LIST) };
+        let scope = Rect { x: area.x + area.w - wide - chip_w - ui.px(S12), y: area.y + ((field.h - ui.px(ROW_LIST)) * 0.5).round(), w: wide, h: ui.px(ROW_LIST) };
         if let Some(i) = pills(ui, &names, here, pos, scope, "library-scope", &tips) {
             (self.library.here, self.library.typing) = (i == 1, true);
         }
+        let page = if empty { p.section.min(SORTS[at].len() - 1) } else { 0 };
+        let chip = Rect { x: area.x + area.w - chip_w, w: chip_w, ..scope };
+        ui.fill(chip, ui.px(ROUND), super::super::KEY);
+        ui.button(chip);
+        if ui.clicked(chip) {
+            let sort = &mut self.library.sort[at][page];
+            *sort = (*sort + 1) % SORTS[at][page].len();
+            (self.library.row, p.row, self.library.scroll.target, p.scroll.target) = (None, None, 0.0, 0.0);
+            self.library.held.clear();
+        }
+        let by = self.library.by(at, page);
+        let w = ui.measure(by, small, Font::Text);
+        ui.text_in(by, Rect { x: chip.x + ((chip.w - w) * 0.5).round(), ..chip }, small, TEXT, Font::Text, Some(chip));
+        ui.hint(chip, &format!("The order of {name}. Click to change it"));
+        ui.describe("library-sort", Role::Button, format!("{name} sorted by {by}"), chip);
         let top = field.h + ui.px(S12);
         (field, Rect { y: area.y + top, h: (area.h - top).max(0.0), ..area })
     }
@@ -124,7 +215,10 @@ impl Shell {
         if skills && own.is_none() { self.skills_folder(folder) } else { folder }
     }
 
-    fn library_load(&mut self, ui: &mut Ui, v: &View, p: &Panel, q: &str) {
+    fn library_load(&mut self, ui: &mut Ui, v: &View, p: &Panel, q: &str, hold: bool) {
+        let by = [0, 1, 2, 3].map(|tab| self.library.by(tab, 0));
+        let by = |tab: usize| if self.library.sort[tab][0] == 0 { "" } else { by[tab] };
+        let by = [0, 1, 2, 3].map(by);
         let (folder, shelf) = (self.library_folder(v, p, false), self.library_folder(v, p, true));
         if !std::mem::replace(&mut self.library.asked, true) {
             if !p.all().any(|q| q.skills || q.plugins) && lock(&self.skills).markets.is_none() {
@@ -145,12 +239,12 @@ impl Shell {
         }
         self.read_made(ui, v.store);
         let pages = self.made.1.iter().flat_map(|m| m.cards.iter().map(|c| Hit { name: c.name.clone(), about: format!("{} · {}", artifacts::about(c).0, m.title), act: Act::Page(m.id.clone(), c.clone()) }));
-        let pages = found(pages, q);
+        let pages = found(pages, q, by[0], |_, n| n);
         let skills = self.library.skills.iter().flat_map(|s| &s.1).map(|s| {
-            let act = s.scope.split_once('@').map_or_else(|| Act::Skill(s.dir.clone()), |(plugin, _)| Act::Bundled(plugin.into()));
+            let act = s.scope.split_once('@').map_or_else(|| Act::Skill(s.dir.clone(), s.edited), |(plugin, _)| Act::Bundled(plugin.into(), s.edited));
             Hit { name: s.name.clone(), about: s.error.clone().unwrap_or(s.description.clone()), act }
         });
-        let skills = found(skills, q);
+        let skills = found(skills, q, by[1], |_, n| n);
         let (busy, markets) = {
             let h = lock(&self.skills);
             (h.busy.len(), h.markets.clone())
@@ -168,11 +262,11 @@ impl Shell {
         plugins.extend(markets.iter().map(|m| Hit { name: m.name.clone(), about: format!("Marketplace · {} · {}", m.source, inspect::plural(m.plugins.len(), "plugin")), act: Act::Market }));
         plugins.extend(markets.iter().flat_map(|m| m.plugins.iter().map(move |(name, about)| (format!("{name}@{}", m.name), name, about))).filter(|x| !have.contains(&x.0)).map(|(id, name, about)| Hit { name: name.clone(), about: about.clone(), act: Act::Get(id) }));
         plugins.extend(files.iter().enumerate().flat_map(|(l, v)| cs::entries(v, 4).into_iter().map(move |h| Hit { name: h, about: format!("Hook · {} settings", LEVELS[l]), act: Act::Hook(l) })));
-        let plugins = found(plugins.into_iter(), q);
+        let plugins = found(plugins.into_iter(), q, by[2], |id, n| self.library.hold(format!("plugin:0:{id}"), n, hold));
         let servers = self.connectors.lock().unwrap_or_else(|e| e.into_inner()).servers.clone().and_then(Result::ok).unwrap_or_default();
         let known = (0..KNOWN.len()).filter(|&k| !has_known(&servers, k)).map(|k| Hit { name: KNOWN[k].0.into(), about: KNOWN[k].1.into(), act: Act::Known(k) });
-        let mine = servers.iter().map(|s| Hit { name: s.name.clone(), about: format!("{} · {}", s.state, s.target), act: Act::Server(s.state.clone()) });
-        let connectors = found(mine.chain(known), q);
+        let mine = servers.iter().map(|s| Hit { name: s.name.clone(), about: if s.state == "off" { s.target.clone() } else { format!("{} · {}", s.state, s.target) }, act: Act::Server(s.state.clone()) });
+        let connectors = found(mine.chain(known), q, by[3], |name, n| self.library.hold(format!("mcp:{name}"), n, hold));
         self.library.hits = [pages, skills, plugins, connectors];
     }
 
@@ -247,7 +341,8 @@ impl Shell {
         if self.library.seen != seen {
             (self.library.seen, self.library.row, self.library.scroll) = (seen, None, Scroll::default());
         }
-        self.library_load(ui, v, p, &q);
+        let hold = ui.hovered(view) || self.library.row.is_some();
+        self.library_load(ui, v, p, &q, hold);
         let tabs = GROUPS[LIBRARY].tabs;
         let (hits, notes) = (self.library.hits.clone(), [0, 1, 2, 3].map(|s| self.library_note(s)));
         let mut lines = Vec::new();
@@ -273,7 +368,7 @@ impl Shell {
         let usable = |l: &Line| match l {
             Line::Hit(s, k) => match &hits[*s][*k].act {
                 Act::Page(_, c) => artifacts::press(c).is_some(),
-                Act::Bundled(_) => false,
+                Act::Bundled(..) => false,
                 _ => true,
             },
             Line::More(_) | Line::Online(_) => true,
@@ -395,29 +490,28 @@ impl Shell {
                             let c = word_chip(ui, word, right, r, view);
                             (chip, right) = (Some(c), c.x);
                         }
-                        (_, _, Act::Server(state)) if !state.starts_with("waiting") => {
-                            let (tw, th) = (ui.px(30.0), ui.px(16.0));
-                            right -= tw;
-                            let t = Rect::new(right, r.y + ((row - th) * 0.5).round(), tw, th);
+                        (_, _, Act::Server(_) | Act::Plugin(_)) if !matches!(&hit.act, Act::Server(state) if state.starts_with("waiting")) => {
+                            let (key, on) = match &hit.act {
+                                Act::Server(state) => ("library-mcp", state != "off"),
+                                act => ("library-plugin", matches!(act, Act::Plugin(Some(true)))),
+                            };
+                            let t = switch_track(ui, right, r);
+                            right = t.x;
                             if t.within(&view) {
-                                ui.switch(&format!("switch:library-mcp:{}", hit.name), t, state != "off", super::super::KEY);
+                                ui.switch(&format!("switch:{key}:{}", hit.name), t, on, super::super::KEY);
                             }
                             track = Some(Rect::new(t.x - ui.px(4.0), r.y, t.w + ui.px(8.0), row).intersect(&view));
                         }
                         (_, _, Act::Page(..)) => {}
                         (_, _, act) => {
                             let (mark, font) = match act {
-                                Act::Plugin(Some(true)) => ("On", Font::Text),
-                                Act::Plugin(Some(false)) => ("Off", Font::Text),
-                                Act::Plugin(None) => ("Not set", Font::Text),
-                                Act::Bundled(plugin) => (plugin.as_str(), Font::Text),
+                                Act::Bundled(plugin, _) => (plugin.as_str(), Font::Text),
                                 _ => (CHEVRON_RIGHT, Font::Icon),
                             };
-                            let tone = if matches!(act, Act::Plugin(Some(true))) { TEXT } else { DIM };
                             let at = if font == Font::Icon { ui.px(10.0) } else { small };
                             let mark = ui.fit(mark, at, font, label.w * 0.3);
                             right -= ui.measure(&mark, at, font);
-                            ui.text_in(&mark, Rect { x: right, ..label }, at, tone, font, Some(view));
+                            ui.text_in(&mark, Rect { x: right, ..label }, at, DIM, font, Some(view));
                         }
                     }
                     let text = Rect { w: (right - label.x - ui.px(S12)).max(0.0), ..label };
@@ -430,8 +524,9 @@ impl Shell {
                     ui.text_in(&fitted, Rect { x: text.x + nw, w: (text.w - nw).max(0.0), ..text }, small, tone, Font::Text, Some(view));
                     let tip = match &hit.act {
                         Act::Page(_, c) => artifacts::press(c).map_or("Missing: the file is no longer there", |p| p.1).to_string(),
-                        Act::Skill(_) => "Opens it in Skills with its files".into(),
-                        Act::Bundled(plugin) => format!("Comes with the plugin {plugin}, so it is not edited here"),
+                        Act::Skill(..) => "Opens it in Skills with its files".into(),
+                        Act::Bundled(plugin, _) => format!("Comes with the plugin {plugin}, so it is not edited here"),
+                        Act::Plugin(None) => "Not set yet. Click to turn it on in your user settings".into(),
                         Act::Plugin(_) => "Click to turn it on or off in your user settings".into(),
                         Act::Market => "Opens it in Marketplaces with its plugins".into(),
                         Act::Get(id) => format!("{id}. Install adds it for you in every folder; new chats load it"),
@@ -443,7 +538,7 @@ impl Shell {
                     ui.describe(format!("library:{}:{id}", tabs[s].0), if usable(&line) { Role::Button } else { Role::Label }, format!("{}, {rest}. {tip}", hit.name), shown);
                     let node = ui.access.len() - 1;
                     ui.access[node].value = match &hit.act {
-                        Act::Plugin(on) => Some(on.map_or("not set", |on| if on { "on" } else { "off" }).into()),
+                        Act::Plugin(on) => Some(if *on == Some(true) { "on" } else { "off" }.into()),
                         _ => None,
                     };
                     let flip = track.is_some_and(|t| ui.clicked(t));
@@ -481,7 +576,7 @@ impl Shell {
                                     self.reveal = Some((chat.clone(), Some(path)));
                                 }
                             }
-                            Act::Skill(dir) => self.library_go(ui, p, 1, open(0, dir.to_string_lossy().into_owned())),
+                            Act::Skill(dir, _) => self.library_go(ui, p, 1, open(0, dir.to_string_lossy().into_owned())),
                             Act::Market => self.library_go(ui, p, 2, open(1, hit.name.clone())),
                             Act::Hook(level) => self.library_go(ui, p, 2, Jump { section: 2, level: *level, ..Jump::default() }),
                             Act::Server(_) => self.library_go(ui, p, 3, open(0, hit.name.clone())),
@@ -510,7 +605,21 @@ mod tests {
     #[test]
     fn a_connector_is_found_by_its_name_or_address_and_not_by_its_state() {
         let server = |name: &str, target: &str| Hit { name: name.into(), about: format!("connected · {target}"), act: Act::Server("connected".into()) };
-        let names = |q: &str| found([server("docs", "npx docs-server"), server("context7", "npx c7")].into_iter(), q).into_iter().map(|h| h.name).collect::<Vec<_>>();
+        let names = |q: &str| found([server("docs", "npx docs-server"), server("context7", "npx c7")].into_iter(), q, "", |_, n| n).into_iter().map(|h| h.name).collect::<Vec<_>>();
         assert_eq!((names("co"), names("server")), (vec!["context7".to_string()], vec!["docs".to_string()]));
+    }
+
+    #[test]
+    fn a_library_list_sorts_by_name_state_age_or_type_and_else_keeps_its_order() {
+        let row = |name: &str, on, kind: &str, n| Traits { name: name.into(), on, kind: kind.into(), n };
+        let items = [row("Beta", Some(false), "pdf", 1), row("alpha", None, "xlsx", 3), row("gamma", Some(true), "docx", 2)];
+        let got = ["Listed", "Name", "On first", "Newest", "Status", "Type"].map(|by| sorted(by, &items));
+        assert_eq!(got, [vec![0, 1, 2], vec![1, 0, 2], vec![2, 0, 1], vec![1, 2, 0], vec![0, 2, 1], vec![2, 0, 1]]);
+    }
+
+    #[test]
+    fn a_switched_row_stays_in_place_until_the_pointer_leaves_the_list() {
+        let mut l = Library::default();
+        assert_eq!([(1, false), (0, true), (0, false)].map(|(on, hold)| l.hold("plugin:0:a".into(), on, hold)), [1, 1, 0]);
     }
 }
