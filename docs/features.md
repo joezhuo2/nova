@@ -604,6 +604,19 @@ rows stay, and so does the thinking orb.
   no preview is open. Closed, it stays closed for that chat until `Ctrl+6` or
   the globe opens it. It is view only: a click on the picture brings your
   Chrome (or Edge) window to the front on Windows and macOS.
+- **Interactive pages from MCP servers** (MCP Apps, Windows, Claude chats): a
+  tool that comes with a page (a form, a chart, a map) shows it in the
+  messages, under the tool call, once the tool has finished. The page follows
+  Nova's light or dark look and asks for its own height, up to 600 px. It runs
+  in a sandbox: it reaches only the sites its server declares, and none of your
+  files, sign-ins or the rest of Nova. It can call only tools of the same
+  server that allow pages, and each call goes through the chat's permission
+  mode and rules; a card that comes from a page says so. A link you click in it
+  opens the way links in a chat do, and a message it suggests lands in the
+  message box unsent. Folding the messages, a menu or a card over the page hides
+  it. Pages far off screen are closed and load again when you scroll back, so
+  what you typed in one can be lost. A chat reopened after a restart shows the
+  tool's text, as macOS and Linux do.
 - **Computer use** (Settings > New agents, off by default, Windows only) gives
   new chats on any provider tools to see your main screen and to click, move,
   drag, scroll, type and press keys in your apps. A chat has the tools from
