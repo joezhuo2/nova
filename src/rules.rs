@@ -237,7 +237,7 @@ fn norm(path: &Path) -> Option<String> {
     rooted.then(|| if cfg!(windows) { joined.to_lowercase() } else { joined })
 }
 
-fn host(url: &str) -> Option<String> {
+pub fn host(url: &str) -> Option<String> {
     let rest = url.trim().split_once("://")?.1;
     let authority = rest.split(['/', '\\', '?', '#']).next()?;
     let at = authority.rsplit('@').next()?;
