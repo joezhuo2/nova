@@ -133,6 +133,7 @@ pub struct Config {
     pub bend_space: bool,
     pub bend_strands: bool,
     pub open_on_send: bool,
+    pub links_in_preview: bool,
     pub preview_share: f32,
     pub blinking_stars: bool,
     pub star_density: String,
@@ -283,6 +284,7 @@ impl Default for Config {
             bend_space: true,
             bend_strands: true,
             open_on_send: true,
+            links_in_preview: true,
             preview_share: 0.5,
             blinking_stars: true,
             star_density: "medium".into(),
@@ -453,6 +455,7 @@ fn parse(text: &str) -> Config {
     c.group_sessions = flag("group_sessions", false);
     c.layout = text_of("layout").filter(|l| l == "console").unwrap_or(c.layout);
     c.theme = text_of("theme").filter(|l| THEMES.iter().any(|x| x.1 == l)).unwrap_or(c.theme);
+    c.links_in_preview = flag("links_in_preview", true);
     c.preview_share = t.get("preview_share").and_then(Value::as_float).map_or(0.5, |s| s.clamp(0.1, 0.9) as f32);
     c.set_zoom(t.get("zoom").and_then(Value::as_integer).unwrap_or(100));
     let pair = |m: &Value| Some((m.get(0)?.as_str()?.to_string(), m.get(1)?.as_str()?.to_string()));
@@ -536,6 +539,7 @@ pub fn render(c: &Config) -> String {
     t.insert("group_sessions".into(), Value::Boolean(c.group_sessions));
     t.insert("layout".into(), Value::String(c.layout.clone()));
     t.insert("theme".into(), Value::String(c.theme.clone()));
+    t.insert("links_in_preview".into(), Value::Boolean(c.links_in_preview));
     t.insert("preview_share".into(), Value::Float((f64::from(c.preview_share) * 1000.0).round() / 1000.0));
     t.insert("zoom".into(), Value::Integer(c.zoom.into()));
     let pair = |(id, name): &(String, String)| Value::Array(vec![Value::String(id.clone()), Value::String(name.clone())]);
@@ -1508,7 +1512,7 @@ bad line
         (c.diff_split, c.fade_minutes, c.account, c.step_text) = (true, 0, Some("Work key".into()), "error".into());
         (c.empty_hint, c.max_strands, c.cursor_trail, c.chrome) = (false, 12, false, true);
         (c.blinking_stars, c.star_density) = (false, "high".into());
-        (c.theme, c.zoom, c.preview_share) = ("system".into(), 130, 0.625);
+        (c.theme, c.zoom, c.preview_share, c.links_in_preview) = ("system".into(), 130, 0.625, false);
         (c.bend_space, c.bend_strands, c.open_on_send) = (false, false, false);
         (c.keep_awake, c.quiet_fullscreen, c.quiet_hours, c.quiet_kept) = (true, true, "22:30-07:00".into(), "23:00-06:00".into());
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());

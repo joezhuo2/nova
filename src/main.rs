@@ -1459,7 +1459,7 @@ impl State {
             }
             TrayEvent::FrameRate | TrayEvent::StarDensity | TrayEvent::Theme | TrayEvent::Zoom | TrayEvent::Quick => {}
             TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note(toast::Kind::Asked, "Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BendSpace | TrayEvent::BendStrands | TrayEvent::OpenOnSend | TrayEvent::BlinkingStars | TrayEvent::Console | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::AlertPermission | TrayEvent::AlertQuestion | TrayEvent::AlertPlan | TrayEvent::AlertFinished | TrayEvent::AlertFailed | TrayEvent::AlertLimit | TrayEvent::AlertUpdates | TrayEvent::AlertRunning | TrayEvent::QuietHours | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BendSpace | TrayEvent::BendStrands | TrayEvent::OpenOnSend | TrayEvent::LinksInPreview | TrayEvent::BlinkingStars | TrayEvent::Console | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::AlertPermission | TrayEvent::AlertQuestion | TrayEvent::AlertPlan | TrayEvent::AlertFinished | TrayEvent::AlertFailed | TrayEvent::AlertLimit | TrayEvent::AlertUpdates | TrayEvent::AlertRunning | TrayEvent::QuietHours | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
@@ -1478,6 +1478,7 @@ impl State {
                     TrayEvent::BendSpace => c.bend_space ^= true,
                     TrayEvent::BendStrands => c.bend_strands ^= true,
                     TrayEvent::OpenOnSend => c.open_on_send ^= true,
+                    TrayEvent::LinksInPreview => c.links_in_preview ^= true,
                     TrayEvent::BlinkingStars => c.blinking_stars ^= true,
                     TrayEvent::Console => c.layout = if c.layout == "console" { "orbit" } else { "console" }.into(),
                     TrayEvent::UsageNumbers => c.usage_numbers ^= true,

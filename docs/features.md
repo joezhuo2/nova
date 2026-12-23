@@ -618,6 +618,11 @@ rows stay, and so does the thinking orb.
   file in your editor, at the line when `VISUAL` or `EDITOR` names VS Code,
   Cursor, Windsurf or VSCodium. On macOS and Linux, which have no preview,
   the link opens your editor directly.
+- A web link in a chat opens in that chat's preview, beside the messages
+  (Windows). `Ctrl` and a click opens your browser instead. claude.ai,
+  claude.com and sign-in pages always open in your browser, and so do links
+  outside a chat. Settings > General > **Open web links in Nova's preview**
+  turns this off.
 - `Ctrl+F` in the Messages tab searches the chat and marks every match. The
   counter counts matches, `Enter` steps to the match before and `Shift+Enter`
   to the one after.

@@ -741,7 +741,8 @@ impl Ui {
                                             (true, _) => format!("Open {near} at line {line} in the preview"),
                                         }
                                     }
-                                    None if opens => format!("Open {url}"),
+                                    None if opens && self.inside && !self.input.mods.control_key() && crate::preview::takes(url) => format!("Open in the preview, Ctrl+click for your browser: {url}"),
+                                    None if opens => format!("Open in your browser: {url}"),
                                     None => url.clone(),
                                 };
                                 self.hint(at, &said);
@@ -1038,6 +1039,24 @@ mod tests {
             Piece::Image { alt, src } => format!("![{alt}]({src})"),
             Piece::Math(tex) => latex(&tex),
         }).collect()
+    }
+
+    #[test]
+    fn a_web_link_says_where_a_click_opens_it() {
+        let tip = |url: &str, inside: bool, ctrl: bool| {
+            let mut ui = Ui::new();
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.input.cursor = Some(Vec2::new(10.0, 8.0));
+            ui.inside = inside;
+            ui.input.mods = if ctrl { winit::keyboard::ModifiersState::CONTROL } else { Default::default() };
+            ui.markdown(url, Vec2::ZERO, 13.0, TEXT, 700.0, Rect::new(0.0, 0.0, 700.0, 500.0));
+            ui.hint.take().expect("a link has a tooltip").1
+        };
+        let (site, own) = ("https://example.com/a", "https://claude.ai/code");
+        assert_eq!(tip(site, true, false), format!("Open in the preview, Ctrl+click for your browser: {site}"));
+        for (url, inside, ctrl) in [(site, true, true), (site, false, false), (own, true, false)] {
+            assert_eq!(tip(url, inside, ctrl), format!("Open in your browser: {url}"));
+        }
     }
 
     #[test]

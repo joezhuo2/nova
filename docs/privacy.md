@@ -29,7 +29,9 @@
   for that chat alone, which ends when the chat does. A chat started with the
   switch off can only use the preview tools.
 - The preview is an Edge WebView2 with its own profile in
-  `%APPDATA%\nova\webview`, separate from your browser. A screenshot the agent
+  `%APPDATA%\nova\webview`, separate from your browser. A web link you click in a
+  chat loads there unless you turn that off in Settings; claude.ai, claude.com
+  and sign-in links open in your browser. A screenshot the agent
   takes is saved in your temp folder and sent to the model like any image.
   A page an agent reads there is sent to the model as text, without password
   values. An agent acts with your sign-in on a site you signed in to in the

@@ -33,6 +33,8 @@ pub enum TrayEvent {
     BendSpace,
     BendStrands,
     OpenOnSend,
+    #[cfg_attr(unix, allow(dead_code))]
+    LinksInPreview,
     BlinkingStars,
     Console,
     Theme,

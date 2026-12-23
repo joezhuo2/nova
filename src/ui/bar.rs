@@ -169,7 +169,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 36] = [
+const TOGGLES: [(&str, TrayEvent); 37] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -202,6 +202,7 @@ const TOGGLES: [(&str, TrayEvent); 36] = [
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
     ("Open a new chat's card when you send it", TrayEvent::OpenOnSend),
+    ("Open web links in Nova's preview", TrayEvent::LinksInPreview),
     ("Keep the PC awake while agents work", TrayEvent::KeepAwake),
     ("Console layout", TrayEvent::Console),
     ("Theme", TrayEvent::Theme),
@@ -7620,6 +7621,7 @@ impl Shell {
                 p.tab_glide.toward(place(p.tab) as f32, 0.0);
                 let slide = p.tab_glide.left();
                 ui.alpha = seen * if solo { bezier(EASE, p.aside_t) } else { 1.0 - slide.abs().min(1.0) };
+                ui.inside = cfg!(windows) && self.config.links_in_preview;
                 if solo {
                     action = self.aside(ui, p, a, &touched, view, focused).or(action);
                 } else if p.tab == 3 {
@@ -7788,6 +7790,11 @@ impl Shell {
                         }
                         None => {}
                     }
+                }
+                let (inside, held) = (std::mem::take(&mut ui.inside), ui.input.mods.control_key());
+                if let Some(url) = ui.link.take_if(|l| inside && !held && crate::preview::takes(l)) {
+                    self.previews.page(&a.id).open = true;
+                    self.previews.go(&a.id, crate::preview::Go::Url(url));
                 }
                 if let Some((path, line)) = ui.preview.take() {
                     self.previews.open_file(&a.id, &path, line);
@@ -8753,6 +8760,7 @@ impl Shell {
             TrayEvent::BendSpace => c.bend_space,
             TrayEvent::BendStrands => c.bend_strands,
             TrayEvent::OpenOnSend => c.open_on_send,
+            TrayEvent::LinksInPreview => c.links_in_preview,
             TrayEvent::BlinkingStars => c.blinking_stars,
             TrayEvent::Console => c.layout == "console",
             TrayEvent::Theme => c.theme == "light",
@@ -14392,6 +14400,32 @@ mod tests {
             step(&mut ui, &mut shell, 560.0, "Ctrl+6", None, false);
             assert!(!shell.previews.shows("a"), "{layout}: the same key closes it");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_web_link_in_a_message_opens_in_the_preview_and_ctrl_or_the_switch_leaves_it_to_the_browser() {
+        let click = |url: &str, ctrl: bool, inside: bool| {
+            let mut store = Store::default();
+            store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "auto".into() });
+            store.apply("a", AgentEvent::Text(Message { text: url.into(), ..Default::default() }));
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { links_in_preview: inside, ..Config::default() });
+            shell.open_aimed(&mut ui, "a".into());
+            shell.panels.last_mut().unwrap().expanded = true;
+            (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+            let r = ui.access.iter().find(|a| a.key == "row:0").unwrap().rect;
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + 10.0, r.y + 8.0)), true);
+            ui.input.mods = if ctrl { winit::keyboard::ModifiersState::CONTROL } else { Default::default() };
+            frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+            let url = shell.previews.page("a").state.borrow().url.clone();
+            (ui.link.take(), shell.previews.shows("a").then_some(url))
+        };
+        let (site, own) = ("https://example.com/a", "https://claude.ai/code");
+        assert_eq!(click(site, false, true), (None, Some(site.into())));
+        assert_eq!(click(site, true, true), (Some(site.into()), None), "Ctrl+click opens the browser");
+        assert_eq!(click(site, false, false), (Some(site.into()), None), "the switch is off");
+        assert_eq!(click(own, false, true), (Some(own.into()), None), "nobody signs in to claude.ai in the preview");
     }
 
     #[test]

@@ -382,6 +382,7 @@ pub struct Ui {
     pub link: Option<String>,
     pub run: Option<String>,
     pub runnable: bool,
+    pub inside: bool,
     pub text_room: f32,
     /// The picture a click enlarged, shown over everything.
     pub viewer: Option<media::Viewer>,
@@ -601,6 +602,7 @@ impl Ui {
             link: None,
             run: None,
             runnable: false,
+            inside: false,
             text_room: f32::INFINITY,
             viewer: None,
             folder: None,
