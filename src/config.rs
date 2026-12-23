@@ -1407,6 +1407,8 @@ bad line
         assert_eq!(carried_to(&near, &api.join("src")), near.join("src"));
         assert_eq!(carried_to(&far, &root), far);
         if cfg!(windows) {
+            let long = api.canonicalize().unwrap();
+            let api = PathBuf::from(long.to_string_lossy().trim_start_matches(r"\\?\"));
             let odd = PathBuf::from(api.join("src").to_string_lossy().to_uppercase());
             assert_eq!([home_of(&odd), home_of(&odd.join("Gone"))], [api.join("src"), api.join("src").join("Gone")], "one folder in two spellings is one folder");
             assert_eq!(home_of(Path::new("//wsl.localhost/None/Srv")), Path::new("//wsl.localhost/None/Srv"));
