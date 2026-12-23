@@ -407,6 +407,9 @@ rows stay, and so does the thinking orb.
 - Rest the cursor on the `+x −y` or the file count in a chat's bottom line for
   the changed files and how much each changed. Click one to open it at its
   latest change.
+- A message of yours longer than 11 lines shows its first 8 lines with **Show
+  more** under them; a click shows all of it, **Show less** folds it again, and a
+  search match inside opens it.
 - What happened between two messages (thinking, tool calls, file changes,
   hook notes, pictures and documents) has one line above it that counts it,
   with a caret. Click the line to hide or show all of it. A hook's note, such
@@ -667,7 +670,8 @@ rows stay, and so does the thinking orb.
   in a sandbox: it reaches only the sites its server declares, and none of your
   files, sign-ins or the rest of Nova. It can call only tools of the same
   server that allow pages, and each call goes through the chat's permission
-  mode and rules; a card that comes from a page says so. A link you click in it
+  mode and rules; a card that comes from a page says so. If one of your
+  `PreToolUse` hooks fails, the page's call is not run. A link you click in it
   opens the way links in a chat do, and a message it suggests lands in the
   message box unsent. Folding the messages, a menu or a card over the page hides
   it. Pages far off screen are closed and load again when you scroll back, so
