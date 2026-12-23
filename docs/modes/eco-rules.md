@@ -59,9 +59,9 @@ One request with 26 independent parts, 2 runs per row. Every run scored 99% or m
 
 Runs with more subagents cost more, and the one with 26 was the fastest. One agent alone cost the least on average and was the slowest.
 
-## A new Eco text
+## The new Eco text
 
-The new text is Eco with one rule changed: "Make each change in one edit, then prove it works with the one check command the task or the project gives you, or one focused check of your own if there is none. Do not invent other checks." Nova does not use it yet.
+These results led to a new text for Eco, with one rule changed: "Make each change in one edit, then prove it works with the one check command the task or the project gives you, or one focused check of your own if there is none. Do not invent other checks." Nova uses it from the version after 0.6.5. "Eco as shipped" on this page is the text before that. Feather keeps the old rule, since the new one was not tested there.
 
 | Test, 12 tasks each | Eco as shipped | New text |
 |---|---|---|

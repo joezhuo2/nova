@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Eco mode proves a change with the one check command your task or project names, and invents no others. In tests that made it about 5% cheaper than before when a command was named, and the same otherwise ([results](docs/modes/eco-rules.md)).
+
 ## [0.6.5] - 2026-12-22
 
 - Make a Claude chat you already have its project's coordinator: from its ⋯ menu, a right click in the session list, or `Ctrl+K`. It keeps its messages and takes over the threads of an earlier coordinator (#346).

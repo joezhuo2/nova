@@ -37,8 +37,9 @@ it cost **33% less** and finished **42% sooner**, and quality stayed level
   reviewing a change, planning a migration and explaining a large codebase. Each
   run started from a fresh copy of the task's files.
 - Every run used Claude Code at high effort, with no plugins or personal
-  settings. The only difference was Eco mode's instructions, the same text Nova
-  adds to a new chat.
+  settings. The only difference was Eco mode's instructions, the text Nova added to
+  a new chat up to version 0.6.5. One rule has
+  [changed since](eco-rules.md#the-new-eco-text).
 - Code was scored by hidden tests the agent never saw. Audits, reviews, plans and
   explanations were scored against a checklist by Opus 5.5, which was not told
   which answer came from which mode.

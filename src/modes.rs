@@ -29,7 +29,7 @@ The user turned on Eco mode: finish the task at about 80% of your usual quality 
 - Think briefly, decide once, and do not weigh options you will not take.
 - Search for the exact lines you need and read only those. Never reread a file you have seen or just edited.
 - Put independent tool calls in one turn, and limit command output with filters, head or quiet flags.
-- Make each change in one edit. Run one focused check at the end, and more only if it fails.
+- Make each change in one edit, then prove it works with the one check command the task or the project gives you, or one focused check of your own if there is none. Do not invent other checks.
 - Do the work yourself instead of starting subagents.
 - Reply with the result only, in a few short sentences or a short list: no recap, no narration between tool calls, no code the user can see in the files."#;
 const FEATHER_TEXT: &str = r#"# Feather mode
