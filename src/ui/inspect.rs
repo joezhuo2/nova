@@ -363,6 +363,7 @@ fn standing(p: &Permission) -> Option<String> {
     let list = |key: &str, name: &dyn Fn(&serde_json::Value) -> String| first[key].as_array().into_iter().flatten().map(name).collect::<Vec<_>>().join(", ");
     let rule = |r: &serde_json::Value| match (r["toolName"].as_str().unwrap_or_default(), r["ruleContent"].as_str()) {
         (crate::agents::SITE_RULE, Some(site)) => site.to_string(),
+        (crate::rules::PAGE, Some(site)) => format!("reading {site}"),
         (tool, Some(content)) => format!("{tool}({content})"),
         (tool, None) => tool.to_string(),
     };
@@ -1407,7 +1408,8 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         for i in order {
             let ((text, color), wrap, near) = (&rows[i], wrap_at(i), room > 0.0);
             ui.place = place(i);
-            own[i] = gap + match a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
+            own[i] = gap + match a.messages.get(i).filter(|m| tab == 0 && (m.thinking || m.draft)) {
+                Some(m) if m.draft => super::draft_card::height(ui, &a.id, &m.text, wrap),
                 Some(m) => ui.wrapped_height("Thinking", size, 0.0) + if folds[i] > 0.0 { ui.tall(&m.text, size, wrap, false, near) * folds[i] } else { 0.0 },
                 None if rich(i, *color) => ui.tall(text, size, wrap, true, near),
                 None => match tiles(ui, i, text, near) {
@@ -1585,6 +1587,8 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 if ui.clicked(button) && !open.remove(&k) {
                     open.insert(k);
                 }
+            } else if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && m.draft) {
+                super::draft_card::card(ui, &a.id, &m.text, Vec2::new(x, y), wrap, view, i);
             } else if a.messages.get(i).is_some_and(|m| tab == 0 && m.marker) {
                 let (w, space) = (ui.measure(text, size, Font::Text).min(view.w), ui.px(10.0));
                 let (left, mid) = (view.x + ((view.w - w) * 0.5).round(), (y + (size * LINE * 0.5).round()).round());
@@ -1615,7 +1619,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 }
             }
             let since = copied.filter(|c| a.messages.get(i).is_some_and(|m| c.0 == key(&m.text))).map(|c| ui.time - c.1).filter(|t| *t < COPIED_SECS);
-            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.live && !m.marker) {
+            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.live && !m.marker && !m.draft) {
                 let k = key(&m.text);
                 let chip = Vec2::new(ui.px(28.0), ui.px(24.0));
                 let edge = if total > view.h { ui.px(S8) } else { 0.0 };

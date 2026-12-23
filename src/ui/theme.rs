@@ -34,6 +34,8 @@ const HERE: [f32; 4] = [0.35, 0.55, 1.0, 1.0];
 pub const SELECTED: [f32; 4] = veil(HERE, 0.2);
 pub const RING: [f32; 4] = veil(HERE, 0.85);
 pub const IN_USE: [f32; 4] = veil(HERE, 0.9);
+#[cfg(windows)]
+pub const PAGE_RING: &str = "rgb(59 130 246)";
 pub const DROP: [f32; 4] = veil(HERE, 0.8);
 
 pub const AMBER: [u8; 4] = [255, 200, 87, 255];

@@ -123,6 +123,7 @@ pub struct Message {
     pub marker: bool,
     pub unread: bool,
     pub note: bool,
+    pub draft: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -194,7 +195,7 @@ impl Permission {
 
     pub fn site(&self) -> Option<&str> {
         let rules = self.suggestions.as_array()?.iter().flat_map(|s| s["rules"].as_array().into_iter().flatten());
-        rules.filter(|r| r["toolName"] == SITE_RULE).find_map(|r| r["ruleContent"].as_str()).filter(|s| !s.is_empty())
+        rules.filter(|r| r["toolName"] == SITE_RULE || r["toolName"] == crate::rules::PAGE).find_map(|r| r["ruleContent"].as_str()).filter(|s| !s.is_empty())
     }
 }
 
@@ -587,6 +588,11 @@ impl Agent {
             AgentEvent::Detail { arg, detail } => {
                 if let Some(s) = self.steps.iter_mut().rev().find(|s| s.tool == "Read" && s.arg == arg && s.detail.is_empty()) {
                     s.detail = detail;
+                }
+            }
+            AgentEvent::Text(m) if m.draft => {
+                if !self.messages.iter().rev().take_while(|o| !o.user).any(|o| o.draft && o.text == m.text) {
+                    self.say(m);
                 }
             }
             AgentEvent::Text(m) => {

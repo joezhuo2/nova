@@ -480,8 +480,16 @@ rows stay, and so does the thinking orb.
   when the card has room for both. It opens the chat's dev server by
   itself the first time, taking the newest `localhost` address the Terminal
   tab, a command run in the messages, a background task or a tool call printed, and you can type any
-  address. Back, reload and open-in-browser sit beside the address. The agent
-  gets six tools for it, so it can check its own work: `preview_navigate`
+  address. Back, reload and open-in-browser sit beside the address. Each
+  chat has its own tabs, up to 8, in the row above: a link that opens a new
+  window becomes a tab, and so does a sign-in popup, which closes itself
+  again. A tab you leave is paused, and only the last three stay in memory:
+  an older one loads again when you return, without its back history or text
+  you had typed. Sign-ins last over a restart of Nova.
+  The agent works in a tab of its own, marked with a dot and "Agent". It never
+  switches your tab or takes your cursor, and a ring on the page shows what it
+  clicks or fills. It gets
+  six tools for it, so it can check its own work: `preview_navigate`
   opens or reloads a page and waits for it to load, `preview_screenshot`
   returns a picture of the page, and `preview_console` returns the page's
   console messages, failed requests and uncaught exceptions since the last
@@ -490,10 +498,30 @@ rows stay, and so does the thinking orb.
   mouse would, and `preview_fill` sets a text field, select, checkbox, radio
   button or editable text and can submit the form. Password values are never
   returned, and frames from other sites are out of reach. The tools reach only
-  the chat's own preview, never Nova itself. They ask like any other tool,
-  and deny rules hold for them: `mcp__nova__preview_click`, or a `Read` rule
-  for a file on this PC opened in the preview.
+  the agent's own tab, never your tabs or Nova itself. The eye button shares
+  the tab you look at: the agent can then read it, not click or type in it,
+  until you press the button again or close the tab. They ask like any other
+  tool, and deny rules hold for them: `mcp__nova__preview_click`, or a `Read`
+  rule for a file on this PC opened in the preview.
   The page hides while a menu, tooltip or another card is over it.
+- **Websites in the preview**: Nova itself asks before an agent uses a page
+  that is not a local address or a file, whatever the chat's permission mode.
+  Reading a site asks the first time in a chat. **Always allow** saves the
+  rule `Preview(example.com)`, which **Permission rules** shows and removes,
+  and a deny rule there closes a site to agents. Every click and every typed
+  text asks each time and cannot be always allowed, because Nova cannot tell
+  a like or a post from a harmless click. Only a plain link to the same site
+  and a button that just unfolds something go ahead. No answer within about
+  2 minutes is a no. claude.ai never opens in the preview.
+- **Drafts**: a comment, reply or post an agent writes for you shows as a
+  card in the messages (the `preview_draft` tool, which any agent Nova starts
+  may use without asking). Click the text to edit it, `Esc` ends the edit.
+  **Copy** copies it, and **Insert** (Windows) puts it at the cursor of the
+  text box you last clicked in your own preview tab, rich editors like Quill
+  and Draft.js too. It never presses Enter or a button, so nothing is posted
+  until you do it. The card says so when no box was clicked. Boxes inside a
+  frame from another site are out of reach: use Copy there. An edit is kept
+  until Nova quits.
 - **File cards**: a Word document, spreadsheet, slide deck, PDF or web page
   the agent makes shows as a card under the message that made it and at the
   top of the Files tab, with its type and size. A click on the card, or
@@ -936,7 +964,7 @@ rows stay, and so does the thinking orb.
   provider and leaves a line in the chat that names the rule; an allow answers
   at once and marks the tool row. A pattern is written like Claude Code's:
   `Bash(cargo test:*)`, `Edit(src/**)`, `Read(~/.ssh/**)`,
-  `WebFetch(domain:example.com)`, `Computer(app:notepad)` or `mcp__github__*`, and a rule counts
+  `WebFetch(domain:example.com)`, `Preview(example.com)`, `Computer(app:notepad)` or `mcp__github__*`, and a rule counts
   everywhere or in one folder. A command made of several parts is allowed
   only when every part matches an allow rule. **Always allow** on a request
   also saves a Nova rule for that folder. Nova only sees what a provider asks

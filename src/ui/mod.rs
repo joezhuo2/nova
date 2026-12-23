@@ -20,6 +20,7 @@ pub use sessions::deleted as deleted_notice;
 pub mod syntax;
 pub mod history;
 mod draft;
+mod draft_card;
 mod timeline;
 mod term_view;
 mod theme;
@@ -409,6 +410,7 @@ pub struct Ui {
     /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
     pub caret: Option<Rect>,
     pub natives: Vec<(String, Rect, usize, f32)>,
+    pub drafts: draft_card::Drafts,
     pub preview: Option<(std::path::PathBuf, u32)>,
     pub goto: Option<(String, u32)>,
     stats: HashMap<std::path::PathBuf, (Option<(u64, u64)>, f32)>,
@@ -630,6 +632,7 @@ impl Ui {
             found: (String::new(), HashMap::new()),
             caret: None,
             natives: Vec::new(),
+            drafts: Default::default(),
             preview: None,
             goto: None,
             stats: HashMap::new(),

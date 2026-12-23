@@ -18,6 +18,7 @@ mod quick;
 mod schedule;
 mod scene;
 mod setup;
+mod sites;
 mod memory;
 mod instructions;
 mod local;
@@ -289,6 +290,7 @@ struct State {
     remote_chosen: HashMap<String, bool>,
     remote_failed: Option<String>,
     early: Vec<(String, String, Value)>,
+    idle_asks: HashSet<String>,
     restarts: Vec<String>,
     waking: Vec<(String, Action)>,
     woken: HashMap<String, Instant>,
@@ -949,7 +951,7 @@ impl State {
         self.store.expire(SystemTime::now());
         let store = &self.store;
         self.drivers.retain(|d| store.get(&d.id).is_some());
-        self.shell.previews.keep(|id| store.get(id).is_some());
+        self.shell.previews.keep(|id| store.get(id).map(Agent::busy));
         if let Some(s) = &self.calls {
             s.keep(|caller| self.drivers.iter().any(|d| d.id == caller));
         }
@@ -1771,6 +1773,11 @@ impl State {
         if rules::keep(&mut self.shell.rules, &response, &folder) {
             rules::save(&self.shell.rules);
         }
+        if permission.request_id.starts_with(preview::ASK) {
+            self.close_ask(id);
+            self.shell.previews.decided(&permission.request_id, response["behavior"] == "allow", &self.shell.rules, &folder);
+            return self.ask_sites();
+        }
         let mode = response["updatedPermissions"][0]["mode"].as_str().map(str::to_string);
         match self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.respond(&permission.request_id, response)) {
             Some(Ok(())) => {
@@ -1786,6 +1793,31 @@ impl State {
                 self.scene.sync(&self.store);
             }
             None => {}
+        }
+    }
+
+    fn close_ask(&mut self, id: &str) {
+        self.store.apply(id, AgentEvent::Permission(None));
+        if self.idle_asks.remove(id) {
+            self.store.apply(id, AgentEvent::Status(Status::Waiting));
+        }
+        self.scene.sync(&self.store);
+    }
+
+    fn ask_sites(&mut self) {
+        let store = &self.store;
+        let cards = self.shell.previews.cards(|id| store.get(id).map(|a| a.pending_permission.as_ref().map(|p| p.request_id.clone())));
+        for (chat, card) in cards {
+            let Some(card) = card else {
+                self.close_ask(&chat);
+                continue;
+            };
+            match self.store.get(&chat).is_some_and(Agent::busy) {
+                true => self.idle_asks.remove(&chat),
+                false => self.idle_asks.insert(chat.clone()),
+            };
+            self.store.apply(&chat, AgentEvent::Permission(Some(card)));
+            self.scene.sync(&self.store);
         }
     }
 
@@ -2032,9 +2064,20 @@ impl State {
             self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, &chat));
         }
         let said = match c.tool.as_str() {
-            t if t.starts_with("preview_") => match self.denied(&c) {
+            preview::DRAFT => match self.denied(&c) {
                 Some(why) => Err(why),
-                None => return self.shell.previews.call(&c.caller, t, &c.args, c.reply),
+                None => preview::draft(&c.args).map(|text| {
+                    self.store.apply(&c.caller, AgentEvent::Text(Message { text, draft: true, ..Default::default() }));
+                    "The user sees the draft as a card with Copy and Insert. Nothing was posted: they do that themselves".into()
+                }),
+            },
+            _ if c.tool.starts_with("preview_") => match self.denied(&c) {
+                Some(why) => Err(why),
+                None => {
+                    let folder = self.store.get(&c.caller).map(|a| a.folder.clone()).unwrap_or_default();
+                    self.shell.previews.call(c, &self.shell.rules, &folder);
+                    return self.ask_sites();
+                }
             },
             t if t.starts_with(computer::PREFIX) => return self.steer(c),
             _ if sends && self.shell.config.paused(&c.caller) => Err("The user paused this project: stop here until they resume it".into()),
@@ -2458,6 +2501,7 @@ impl State {
             self.call(c);
         }
         self.shell.previews.tick();
+        self.ask_sites();
         let (store, mut read) = (&self.store, Vec::new());
         self.waits.retain(|(id, reply)| match store.get(id) {
             Some(a) if a.status == Status::Working => true,
@@ -3431,7 +3475,7 @@ impl State {
                 let caller = self.selected.clone().or_else(|| self.store.agents.iter().find(|a| a.parent.is_none()).map(|a| a.id.clone())).unwrap_or_default();
                 let (tool, args) = arg.split_once(' ').unwrap_or((arg, "{}"));
                 let (reply, said) = channel();
-                self.call(calls::Call { caller, tool: tool.into(), args: serde_json::from_str(args).unwrap_or_default(), reply });
+                self.call(calls::Call { caller, tool: tool.into(), args: serde_json::from_str(args).unwrap_or_default(), reply, gate: Default::default() });
                 let (tool, later) = (tool.to_string(), tool.starts_with("preview_") || tool.starts_with(computer::PREFIX));
                 let print = move || eprintln!("call\t{tool}\t{}", if later { said.recv_timeout(Duration::from_secs(30)).ok() } else { said.try_recv().ok() }.map_or_else(|| "waiting".into(), |r| r.unwrap_or_else(|e| e)).replace('\n', " | "));
                 if later {
@@ -3815,6 +3859,7 @@ impl ApplicationHandler<UserEvent> for App {
             remote_chosen: HashMap::new(),
             remote_failed: None,
             early: Vec::new(),
+            idle_asks: HashSet::new(),
             restarts: Vec::new(),
             waking: Vec::new(),
             woken: HashMap::new(),

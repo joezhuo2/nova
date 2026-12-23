@@ -7755,6 +7755,7 @@ impl Shell {
                     if self.sash.is_some() || self.divide.is_some() || self.sessions.drag.is_some() {
                         ui.laid = ui.lay_budget;
                     }
+                    ui.drafts.live = focused && !p.finding;
                     let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
                     ui.text_room = f32::INFINITY;
                     ui.find.clear();
@@ -7791,13 +7792,18 @@ impl Shell {
                 }
                 let (inside, held) = (std::mem::take(&mut ui.inside), ui.input.mods.control_key());
                 if let Some(url) = ui.link.take_if(|l| inside && !held && crate::preview::takes(l)) {
-                    let page = self.previews.page(&a.id);
-                    (page.open, page.chrome.on) = (true, Some(false));
-                    self.previews.go(&a.id, crate::preview::Go::Url(url));
+                    self.previews.open_url(&a.id, url);
+                    self.previews.page(&a.id).chrome.on = Some(false);
                 }
                 if let Some((path, line)) = ui.preview.take() {
                     self.previews.open_file(&a.id, &path, line);
                     self.previews.page(&a.id).chrome.on = Some(false);
+                }
+                if let Some(text) = ui.drafts.insert.take() {
+                    self.previews.insert(&a.id, text);
+                }
+                if let Some(told) = self.previews.inserted.borrow_mut().take() {
+                    ui.drafts.told = Some((told, ui.time));
                 }
                 ui.alpha = seen;
                 y += history;
@@ -8142,7 +8148,7 @@ impl Shell {
             action = self.strip(ui, p, Rect::new(x, input_y - strip + ui.px(3.0), inner_w, ui.px(24.0)), &chips, &here).or(action);
         }
         let asking = agent.is_some_and(|a| self.rewind_menu.as_ref().is_some_and(|m| m.0 == a.id && m.4.is_some() && !m.3.closing));
-        let typing = focused && blocked.is_none() && !asking && !p.finding && !p.file.as_ref().is_some_and(|f| f.focus) && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion")));
+        let typing = focused && !ui.drafting() && blocked.is_none() && !asking && !p.finding && !p.file.as_ref().is_some_and(|f| f.focus) && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion")));
         if field.is_some() {
             let keyed = typing && ui.input.keys.iter().any(|k| matches!(k, Key::Text(_) | Key::Preedit(_)) || *k == Key::Shortcut("Ctrl+V".into()));
             self.compose |= keyed || self.dictation.iter().chain(&self.ending).any(|d| d.0 == p.input) || (focused && self.drop.is_some()) || p.editing.is_some() || p.comment_on.is_some();
@@ -11336,7 +11342,7 @@ mod tests {
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         ui.input.pressed = false;
         assert!(shell.previews.shows("a") && shell.top().tab == 0 && ui.link.is_none(), "it opens beside the messages, not in the editor");
-        let page = shell.previews.page("a");
+        let page = shell.previews.page("a").tab();
         assert_eq!((page.file.clone(), page.line), (Some(dir.join("src").join("a.rs")), 2));
         _ = std::fs::remove_dir_all(&dir);
     }
@@ -11537,6 +11543,11 @@ mod tests {
         run(&mut ui, &mut shell, Some(files), None);
         assert!(has(&ui, "changed-file:0") && shell.top().history, "the chat's file list shows without taking the focus");
         let more = spot(&ui, "card-more");
+        ui.begin(Vec2::new(1800.0, 900.0), 1.0, 0.016);
+        (ui.input.cursor, ui.input.moved) = (Some(more), true);
+        shell.build(&mut ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+        ui.end();
+        assert!(!shell.files_open("a"), "it starts to go in the frame the pointer leaves");
         run(&mut ui, &mut shell, Some(more), None);
         assert!(!has(&ui, "changed-file:0") && ui.hint_from.is_some(), "it goes when the pointer leaves, and tooltips work there too");
 
@@ -12051,7 +12062,7 @@ mod tests {
             frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
             assert!(!ui.access.iter().any(|a| a.key.starts_with("made:gone")), "a chat that is gone takes its cards along");
             press(&mut ui, &mut shell, &store, "made:a:0:card");
-            let file = shell.previews.page("a").file.clone();
+            let file = shell.previews.page("a").tab().file.clone();
             assert_eq!((shell.showing(), shell.previews.shows("a"), file.as_deref()), (Some("a"), true, Some(doc.as_path())), "{layout}");
         }
         _ = std::fs::remove_file(&doc);
@@ -14539,6 +14550,80 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_draft_shows_once_as_a_card_that_edits_in_place_and_inserts_the_edited_text() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+        let draft = || AgentEvent::Text(crate::agents::Message { text: "Nice work".into(), draft: true, ..Default::default() });
+        store.apply("a", draft());
+        store.apply("a", draft());
+        assert_eq!(store.get("a").unwrap().messages.len(), 1, "the tool call and the transcript name the same draft");
+        shell.open_aimed(&mut ui, "a".into());
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let press = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            let r = ui.access.iter().find(|a| a.key.split('@').next() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect;
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w - 2.0, r.y + r.h - 2.0)), true);
+            frame_with(ui, shell, Vec::new(), &store, true);
+            ui.input.pressed = false;
+        };
+        press(&mut ui, &mut shell, "draft-text:0");
+        frame_with(&mut ui, &mut shell, vec![Key::Text(", Ada".into()), Key::Named(NamedKey::Enter), Key::Text("Joe".into())], &store, true);
+        assert!(ui.inputs[shell.top().input].text().is_empty() && ui.drafting(), "the message box stays empty");
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
+        assert!(!ui.drafting() && !shell.top().closing, "Escape only ends the edit");
+        frame_with(&mut ui, &mut shell, vec![Key::Text("hi".into())], &store, true);
+        assert_eq!(ui.inputs[shell.top().input].text(), "hi", "then typing goes to the message box again");
+        #[cfg(windows)]
+        {
+            let page = shell.previews.page("a");
+            page.open = true;
+            page.tab().state.borrow_mut().url = "http://localhost:1/".into();
+            (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+            press(&mut ui, &mut shell, "draft-insert:0");
+            assert_eq!(shell.previews.page("a").tab().queued_text(), Some("Nice work, Ada\nJoe".into()));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_preview_tab_takes_the_typing_and_the_strip_switches_closes_and_shares() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        shell.panels.last_mut().unwrap().expanded = true;
+        let page = shell.previews.page("a");
+        (page.open, page.started) = (true, true);
+        page.tab().state.borrow_mut().url = "https://example.com/first".into();
+        let first = page.tab().id;
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let press = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            let r = ui.access.iter().find(|a| a.key.split('@').next() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect;
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            frame_with(ui, shell, Vec::new(), &store, true);
+            ui.input.pressed = false;
+            frame_with(ui, shell, Vec::new(), &store, true);
+        };
+        press(&mut ui, &mut shell, "preview-share");
+        assert_eq!(shell.previews.page("a").shared, Some(first));
+        press(&mut ui, &mut shell, "preview-tab-new");
+        frame_with(&mut ui, &mut shell, vec![Key::Text("localhost:1".into())], &store, true);
+        let prompt = ui.inputs[shell.top().input].text();
+        let page = shell.previews.page("a");
+        assert!(page.tabs.len() == 2 && page.tab().editing && prompt.is_empty(), "{prompt:?}");
+        let (second, input) = (page.tab().id, page.tab().input.unwrap());
+        assert_eq!(ui.inputs[input].text(), "localhost:1");
+        press(&mut ui, &mut shell, &format!("preview-tab:{first}"));
+        assert_eq!((shell.previews.page("a").tab().id, shell.previews.page("a").shared), (first, Some(first)));
+        press(&mut ui, &mut shell, "preview-share");
+        press(&mut ui, &mut shell, &format!("preview-tab-close:{first}"));
+        let page = shell.previews.page("a");
+        assert_eq!((page.tab().id, page.tabs.len(), page.shared), (second, 1, None));
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_web_link_in_a_message_opens_in_the_preview_and_ctrl_or_the_switch_leaves_it_to_the_browser() {
@@ -14555,7 +14640,7 @@ mod tests {
             (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + 10.0, r.y + 8.0)), true);
             ui.input.mods = if ctrl { winit::keyboard::ModifiersState::CONTROL } else { Default::default() };
             frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
-            let url = shell.previews.page("a").state.borrow().url.clone();
+            let url = shell.previews.page("a").tab().url();
             (ui.link.take(), shell.previews.shows("a").then_some(url))
         };
         let (site, own) = ("https://example.com/a", "https://claude.ai/code");
