@@ -6385,7 +6385,10 @@ impl Shell {
                     ui.fill(r, 0.0, HOVER);
                 }
                 let iw = ui.measure(icon, big, Font::Icon);
-                ui.text_in(icon, Rect { x: (r.x + (w - iw) * 0.5).round(), ..r }, big, if hovered { TEXT } else if can { DIM } else { super::FAINT }, Font::Icon, None);
+                let alpha = ui.alpha;
+                ui.alpha *= if can { 1.0 } else { 0.4 };
+                ui.text_in(icon, Rect { x: (r.x + (w - iw) * 0.5).round(), ..r }, big, if hovered { TEXT } else { DIM }, Font::Icon, None);
+                ui.alpha = alpha;
                 let key = self.config.key(id);
                 let said = if key.is_empty() { name.to_string() } else { format!("{name} · {key}") };
                 ui.hint(r, &said);
