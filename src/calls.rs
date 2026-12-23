@@ -710,6 +710,7 @@ mod tests {
         gate.store(ASKING, Ordering::SeqCst);
         assert!(settle(&rx, &gate, step).is_none() && gate.load(Ordering::SeqCst) == GONE, "a later yes finds the call gone");
         gate.store(ASKING, Ordering::SeqCst);
+        let step = Duration::from_millis(200);
         std::thread::scope(|s| {
             s.spawn(|| {
                 std::thread::sleep(step * 3);

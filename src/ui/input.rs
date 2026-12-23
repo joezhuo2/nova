@@ -72,7 +72,7 @@ impl TextInput {
     pub fn set_file(&mut self, text: &str, syntax: &str, keep: bool) {
         let at = self.editor.cursor();
         self.editor.with_buffer_mut(|b| b.set_text(text, &attrs(Font::Mono), Shaping::Advanced, None));
-        (self.file, self.font) = (Some(syntax.into()), Font::Mono);
+        (self.file, self.font, self.marked) = (Some(syntax.into()), Font::Mono, None);
         if !keep {
             self.forget();
         }
@@ -149,7 +149,7 @@ impl TextInput {
 
     pub fn set_text(&mut self, fonts: &mut FontSystem, text: &str, font: Font) {
         self.editor.with_buffer_mut(|b| b.set_text(text, &attrs(font), Shaping::Advanced, None));
-        (self.file, self.font, self.visual) = (None, font, None);
+        (self.file, self.font, self.visual, self.marked) = (None, font, None, None);
         self.forget();
         let b = self.buffer();
         let end = Cursor::new(b.lines.len().saturating_sub(1), b.lines.last().map_or(0, |l| l.text().len()));
@@ -474,11 +474,15 @@ impl TextInput {
             Key::Shortcut(c) if c == "Ctrl+X" || c == "Ctrl+V" => 4,
             _ => 0,
         };
-        if let (Key::Text(_), false) = (key, normal) {
+        let edits = kind >= 3 && !matches!(key, Key::Text(_));
+        if (matches!(key, Key::Text(_)) && !normal) || (edits && self.editor.selection() == Selection::None) {
             self.unmark();
         }
         let before = (kind != 0 && (kind != self.group || kind == 4) && !(self.group == 2 && kind == 1)).then(|| self.snapshot());
         self.act(fonts, key, shift, ctrl);
+        if edits {
+            self.marked = None;
+        }
         match before {
             Some(b) if b.0 != self.text() => {
                 self.remember(b);
@@ -764,6 +768,30 @@ mod tests {
         press(&mut ui, Vec::new());
         let (now, target) = (ui.inputs[input].scroll, ui.inputs[input].target);
         assert!(target < now && now < before, "the wheel eases the field instead of jumping: {target} {now} {before}");
+    }
+
+    #[test]
+    fn text_replaced_or_edited_while_words_are_still_being_heard_never_breaks() {
+        let mut ui = Ui::new();
+        let input = ui.new_input();
+        let press = |ui: &mut Ui, keys: Vec<Key>| {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.input.keys = keys;
+            ui.input_field(input, Rect::new(0.0, 0.0, 300.0, 60.0), 14.0);
+            ui.inputs[input].text()
+        };
+        let live = || vec![Key::Text("fix ".into()), Key::Preedit("the parser".into())];
+        press(&mut ui, live());
+        ui.set_input(input, "é");
+        assert_eq!(press(&mut ui, vec![Key::Text("!".into())]), "é!", "words of the old text do not reach into the new one");
+        for (key, left) in [(NamedKey::Backspace, "fixnow"), (NamedKey::Delete, "fix now"), (NamedKey::Enter, "fix \nnow")] {
+            ui.set_input(input, "");
+            press(&mut ui, live());
+            assert_eq!(press(&mut ui, vec![Key::Named(key), Key::Text("now".into())]), left, "{key:?} edits the typed text, and the heard words come after it");
+        }
+        ui.set_input(input, "");
+        press(&mut ui, live());
+        assert_eq!(press(&mut ui, vec![Key::Shortcut("Ctrl+A".into()), Key::Named(NamedKey::Delete), Key::Text("new".into())]), "new");
     }
 
     #[test]
