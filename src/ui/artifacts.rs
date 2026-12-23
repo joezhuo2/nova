@@ -44,7 +44,7 @@ fn glyph(kind: &str) -> &'static str {
 pub(super) fn press(c: &Card) -> Option<(usize, &'static str)> {
     match c.size {
         _ if c.kind == ONLINE => Some((3, "Opens in your browser, where you are signed in to claude.ai")),
-        Some(s) if crate::artifacts::shows(&c.path, s) => Some((0, "Opens in Nova, in the chat's Preview tab")),
+        Some(s) if crate::artifacts::shows(&c.path, s) => Some((0, "Opens in Nova, in the chat's preview")),
         Some(_) if cfg!(windows) => Some((1, "Opens in its own app: it is too big to show in Nova")),
         Some(_) => Some((1, "Opens in its own app: Nova's preview needs Windows")),
         None => None,

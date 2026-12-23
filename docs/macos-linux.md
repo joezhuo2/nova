@@ -21,7 +21,7 @@ What is different there:
   (macOS) or `gio trash` (Linux); without them the delete fails and the file
   stays.
 - The terminal tab runs your `$SHELL` in a pseudo-terminal. Dictation, voice
-  chat and the Preview tab are Windows only.
+  chat and the preview are Windows only.
 - Updates are found as on Windows; installing one opens its release page.
 - Shortcuts use Ctrl on macOS too.
 - Children of Nova end when it quits, not when it crashes or is killed.

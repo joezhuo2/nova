@@ -22,18 +22,20 @@
   server refuses it. It is never written to `config.toml`, logs or notices and
   never put on a command line; `ssh` gets it from Nova over a local
   connection that only answers with a per-run token.
-- Each chat Nova starts on this PC gets Nova's own tools: the Preview tab's
+- Each chat Nova starts on this PC gets Nova's own tools: the preview's
   six, and the chat-to-chat ones while Chats can call other chats is on or the
   chat is a project's coordinator.
   They reach Nova over a connection on this PC only (127.0.0.1) with a token
   for that chat alone, which ends when the chat does. A chat started with the
   switch off can only use the preview tools.
-- The Preview tab is an Edge WebView2 with its own profile in
-  `%APPDATA%\nova\webview`, separate from your browser. A screenshot the agent
+- The preview is an Edge WebView2 with its own profile in
+  `%APPDATA%\nova\webview`, separate from your browser. A web link you click in a
+  chat loads there unless you turn that off in Settings; claude.ai, claude.com
+  and sign-in links open in your browser. A screenshot the agent
   takes is saved in your temp folder and sent to the model like any image.
   A page an agent reads there is sent to the model as text, without password
   values. An agent acts with your sign-in on a site you signed in to in the
-  Preview tab.
+  preview.
 - Dictation and voice chat turn speech into text with a Whisper model that
   runs on this PC; no audio leaves it. The model is downloaded once from
   huggingface.co. The microphone is open only while the mic button shows the
@@ -62,6 +64,10 @@
 - A picture a tool sends back to an agent (a screenshot, an image file it
   read) is copied from the session file to `%LOCALAPPDATA%/nova/shots` so the
   chat can show it. Copies older than 30 days are deleted when Nova starts.
+- The Chrome view shows the newest of those pictures from a Claude in Chrome
+  call and keeps it in memory only, until the chat is closed or rests. Nova
+  never captures the Chrome window itself and never sends it input; a click on
+  the picture reads the titles of your open windows to find Chrome.
 - A cloud session runs on Anthropic's servers: Claude Code uploads the
   folder's repository to start it, as `claude --cloud` does in a terminal.
 - Diff tab comments and card sizes are saved in `%APPDATA%/nova`.

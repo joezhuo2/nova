@@ -49,6 +49,10 @@ pub fn browse_chrome(url: &str) {
     _ = detach(Command::new("sh").args(["-c", script, url]));
 }
 
+pub fn raise_chrome(_: &str) -> bool {
+    cfg!(target_os = "macos") && quiet(Command::new("open").args(["-a", "Google Chrome"]))
+}
+
 pub fn open(path: impl AsRef<std::ffi::OsStr>) -> io::Result<()> {
     detach(Command::new(opener()).arg(path))
 }

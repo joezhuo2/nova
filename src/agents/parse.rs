@@ -540,6 +540,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 let (name, input) = (b["name"].as_str().unwrap_or_default(), &b["input"]);
                 let detail = if name == "NotebookEdit" { super::notebook::edit(input) } else { String::new() };
                 emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input), detail, id: text(&b["id"]), ..Default::default() }));
+                if let Some(tool) = name.strip_prefix(super::chrome::TOOLS) {
+                    emit(own, AgentEvent::Browsing { doing: super::chrome::doing(tool, input), at: 0 });
+                }
                 let made = match (name, input["file_path"].as_str(), input["command"].as_str()) {
                     ("Write" | "Edit" | "MultiEdit", Some(path), _) => crate::artifacts::kind(path).map_or_else(Vec::new, |_| vec![(path.to_string(), false)]),
                     ("Bash" | "PowerShell", _, Some(command)) => crate::artifacts::mentioned(command).into_iter().map(|p| (p, true)).collect(),
@@ -637,6 +640,12 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 }
                 if !to.is_empty() {
                     emit(own, AgentEvent::Browser { call: to.into(), said: said.chars().take(200).collect(), failed: b["is_error"] == true, at: 0 });
+                    let parts = b["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+                    let page = parts.iter().rev().find_map(|c| super::chrome::page(c["text"].as_str()?));
+                    let shot = parts.iter().rev().filter(|c| c["type"] == "image").find_map(|c| c["source"]["data"].as_str().map(Into::into));
+                    if page.is_some() || shot.is_some() {
+                        emit(own, AgentEvent::Browsed { call: to.into(), page, shot, at: 0 });
+                    }
                 }
                 if let Some(url) = crate::preview::dev_url(&said).filter(|_| b["type"] == "tool_result") {
                     emit(own, AgentEvent::Served(url));
@@ -673,7 +682,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             AgentEvent::Step(s) => s.at = at,
             AgentEvent::Mail(m) => m.at = at,
             AgentEvent::Made(m) => m.at = at,
-            AgentEvent::Browser { at: a, .. } => *a = at,
+            AgentEvent::Browser { at: a, .. } | AgentEvent::Browsing { at: a, .. } | AgentEvent::Browsed { at: a, .. } => *a = at,
             _ => {}
         }
     }

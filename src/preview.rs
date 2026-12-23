@@ -66,6 +66,9 @@ pub enum Go {
 
 #[derive(Default)]
 pub struct Page {
+    pub open: bool,
+    pub offered: bool,
+    pub chrome: crate::ui::chrome_view::Side,
     pub input: Option<usize>,
     pub editing: bool,
     pub started: bool,
@@ -97,9 +100,14 @@ impl Previews {
         self.pages.entry(id.into()).or_default()
     }
 
+    pub fn shows(&self, id: &str) -> bool {
+        self.pages.get(id).is_some_and(|p| p.open)
+    }
+
     pub fn open_file(&mut self, id: &str, path: &Path, line: u32) {
         let url = crate::artifacts::file_url(path);
         let page = self.page(id);
+        page.open = true;
         if let Some(f) = page.file.take().filter(|f| f != path) {
             page.trail.push((f, page.line));
         }
@@ -220,6 +228,8 @@ impl Previews {
                     (_, Some(u)) => Go::Url(u),
                     (a, None) => return answer(reply, Err(format!("{a} is not a web address: use http, https or file"))),
                 };
+                let page = self.page(caller);
+                page.offered |= !page.started;
                 state.borrow_mut().waiting.push((reply, String::new()));
                 self.go(caller, to);
             }
@@ -266,7 +276,7 @@ pub fn tools() -> Value {
     serde_json::json!([
         {
             "name": "preview_navigate",
-            "description": "Open a page in your chat's live preview in Nova (an embedded Edge browser the user can see in the chat's Preview tab), or reload the open page when url is left out. Waits until the page has loaded.",
+            "description": "Open a page in your chat's live preview in Nova (an embedded Edge browser the user can see beside the chat's messages), or reload the open page when url is left out. Waits until the page has loaded.",
             "inputSchema": {"type": "object", "properties": {"url": {"type": "string", "description": "Address to open, such as http://localhost:5173; leave out to reload"}}}
         },
         {
@@ -299,6 +309,19 @@ pub fn tools() -> Value {
             }, "required": ["value"]}
         }
     ])
+}
+
+pub fn takes(url: &str) -> bool {
+    let url = url.to_ascii_lowercase();
+    let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else { return false };
+    let (site, path) = rest.split_at(rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len()));
+    let host = site.rsplit('@').next().unwrap_or_default().split(':').next().unwrap_or_default().trim_end_matches('.');
+    let claude = ["claude.ai", "claude.com", "console.anthropic.com"].iter().any(|d| host.strip_suffix(d).is_some_and(|h| h.is_empty() || h.ends_with('.')));
+    let door = ["accounts", "auth", "login", "oauth", "signin", "sso"].contains(&host.split('.').next().unwrap_or_default());
+    let step = path.split(['/', '\\', '?', '#', '&']).any(|p| {
+        ["authorize", "login", "logon", "oauth", "oauth2", "saml", "sign-in", "sign_in", "signin", "sso"].contains(&p) || ["client_id=", "redirect_uri=", "response_type="].iter().any(|q| p.starts_with(q))
+    });
+    !(claude || door || step)
 }
 
 pub fn address(typed: &str) -> Option<String> {
@@ -901,6 +924,16 @@ mod tests {
         assert_eq!(address("data:text/html,hi"), None);
         assert_eq!(address("two words"), None);
         assert_eq!(address(""), None);
+    }
+
+    #[test]
+    fn web_links_open_inside_but_claude_and_sign_in_pages_do_not() {
+        for url in ["https://example.com", "http://localhost:5173/app", "https://notclaude.ai/x", "https://github.com/a/b/pull/3", "https://docs.rs/wgpu?search=login", "https://claude.ai.example.com/"] {
+            assert!(takes(url), "{url}");
+        }
+        for url in ["https://claude.ai/code", "https://platform.CLAUDE.com/oauth", "https://user@claude.ai:443", "https://claude.ai\\@example.com", "https://accounts.google.com/o", "https://github.com/login/device", "https://x.dev/start?client_id=1&scope=a", "https://login.live.com", "file:///a", "mailto:a@b.c"] {
+            assert!(!takes(url), "{url}");
+        }
     }
 
     #[test]

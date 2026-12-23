@@ -150,6 +150,17 @@ impl Media {
         }
     }
 
+    fn only(&mut self, family: u64, key: u64) {
+        let dropped = &mut self.dropped;
+        self.entries.retain(|k, e| {
+            let keep = e.family != family || *k == key || !matches!(e.state, State::Ready(..));
+            if !keep {
+                dropped.push(*k);
+            }
+            keep
+        });
+    }
+
     pub fn trim(&mut self, time: f32) {
         let dropped = &mut self.dropped;
         self.entries.retain(|key, e| {
@@ -252,6 +263,21 @@ impl Ui {
         };
         let look = self.media.look(key, key, self.time, 0.0, web(&target), job);
         (target, look)
+    }
+
+    pub fn held(&mut self, owner: &str, (key, data): &(u64, std::sync::Arc<str>)) -> Look {
+        let mut hasher = DefaultHasher::new();
+        ("held", owner).hash(&mut hasher);
+        let family = hasher.finish();
+        let job = || -> Job {
+            let data = data.clone();
+            Box::new(move || decode(&crate::agents::acp::unbase64(&data)))
+        };
+        let look = self.media.look(*key, family, self.time, 0.0, false, job);
+        if matches!(look, Look::Ready(tex) if tex.key == *key) {
+            self.media.only(family, *key);
+        }
+        look
     }
 
     pub fn poster(&mut self, src: &str) -> (String, Look) {
@@ -432,6 +458,23 @@ mod tests {
         assert!(m.dropped.is_empty());
         m.trim(1.0 + KEEP);
         assert_eq!(m.dropped, [1]);
+    }
+
+    #[test]
+    fn only_the_newest_picture_of_a_family_is_kept() {
+        let mut m = Media::default();
+        for (key, family) in [(1, 1), (2, 1), (3, 2)] {
+            m.look(key, family, 0.0, 0.0, false, dot);
+        }
+        for _ in 0..200 {
+            m.poll(0.0);
+            if m.changed == 3 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        m.only(1, 2);
+        assert_eq!((m.dropped.as_slice(), m.entries.len()), ([1].as_slice(), 2));
     }
 
     #[test]

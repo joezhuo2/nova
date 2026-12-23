@@ -10,6 +10,7 @@ pub mod markdown;
 mod math;
 mod artifacts;
 mod preview_tab;
+pub mod chrome_view;
 pub mod media;
 pub mod render;
 mod nest;
@@ -389,6 +390,7 @@ pub struct Ui {
     pub typing: Option<u64>,
     pub place: u64,
     pub runnable: bool,
+    pub inside: bool,
     pub text_room: f32,
     /// The picture a click enlarged, shown over everything.
     pub viewer: Option<media::Viewer>,
@@ -612,6 +614,7 @@ impl Ui {
             typing: None,
             place: 0,
             runnable: false,
+            inside: false,
             text_room: f32::INFINITY,
             viewer: None,
             folder: None,

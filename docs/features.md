@@ -160,7 +160,7 @@ rows stay, and so does the thinking orb.
   above the bar when it does not. Settings, Library, Setup, Manage and the
   other cards open over a dimmed window.
 - **Reading width**: messages keep to a column 760 px wide in the middle of a
-  wide pane, and the message box lines up with it. Files, diffs, the terminal and the preview use the whole pane.
+  wide pane, and the message box lines up with it. Files, diffs and the terminal use the whole pane. While a single chat has its preview open, the message box sits under the messages.
 
 ## Launch agents
 
@@ -355,7 +355,7 @@ rows stay, and so does the thinking orb.
   so the same kind of request is not asked again.
 - An MCP server that asks for input gets a form card in the chat, or a link to
   open, each with Decline.
-- Click a strand to send that agent a message. Files, Diff, Terminal, Preview
+- Click a strand to send that agent a message. Files, Diff, Terminal
   and Context open from the chat's ⋯ menu, and the arrow beside the view's name
   goes back to the messages; in the Console layout they are tabs. Tool calls show under the message they
   followed: the last three, with the earlier ones behind a click. Click a cut
@@ -470,8 +470,14 @@ rows stay, and so does the thinking orb.
   coloured commands as you type them, and the colours your programs print. A
   command moved here from a message covers the shell until it ends; `Enter`
   then goes back to the shell.
-- **Preview tab** (`Ctrl+6`, Windows): a live browser inside the chat, the
-  Edge WebView2 that ships with Windows. It opens the chat's dev server by
+- **Preview** (`Ctrl+6` or the globe in the chat's header, Windows): a live
+  browser beside the chat's messages, the Edge WebView2 that ships with
+  Windows. Drag the divider to share the width; Nova remembers it for every
+  chat. An Orbit card grows to fit both, and a card too narrow for both shows
+  the page alone until you close it or pick another view. Files, Diff and
+  Terminal can stay open beside the page. The same key, the globe or the
+  cross closes it. The first page an agent opens shows the preview by itself
+  when the card has room for both. It opens the chat's dev server by
   itself the first time, taking the newest `localhost` address the Terminal
   tab, a command run in the messages, a background task or a tool call printed, and you can type any
   address. Back, reload and open-in-browser sit beside the address. The agent
@@ -484,7 +490,7 @@ rows stay, and so does the thinking orb.
   mouse would, and `preview_fill` sets a text field, select, checkbox, radio
   button or editable text and can submit the form. Password values are never
   returned, and frames from other sites are out of reach. The tools reach only
-  the chat's own Preview tab, never Nova itself. They ask like any other tool,
+  the chat's own preview, never Nova itself. They ask like any other tool,
   and deny rules hold for them: `mcp__nova__preview_click`, or a `Read` rule
   for a file on this PC opened in the preview.
   The page hides while a menu, tooltip or another card is over it.
@@ -492,7 +498,7 @@ rows stay, and so does the thinking orb.
   the agent makes shows as a card under the message that made it and at the
   top of the Files tab, with its type and size. A click on the card, or
   **Preview**, opens it in the
-  Preview tab: PDFs and web pages as they are, and Office files as a plain
+  preview beside the messages: PDFs and web pages as they are, and Office files as a plain
   page of their text, tables and slides (no scripts run, the first 2,000 rows
   of a sheet). **Open** starts the app Windows uses for that file and **Show
   in folder** selects it in Explorer. A web page in the Files list has a
@@ -555,6 +561,15 @@ rows stay, and so does the thinking orb.
   `claude.ai/chrome` in Chrome. The extension must be on in the Chrome profile
   you have open, and signed in to the same claude.ai account and organization as
   Claude Code.
+- **Chrome view**: when an agent uses Claude in Chrome, the area beside the
+  messages gets a **Preview / Chrome** switch. The Chrome side shows the site,
+  what the agent is doing (Clicking, Typing, Reading the page), a Stop button
+  and the newest picture the browser tools sent back; there is no picture until
+  the agent takes a screenshot. Subagents count for their chat. It opens by
+  itself the first time a chat uses Chrome, when the card has room for both and
+  no preview is open. Closed, it stays closed for that chat until `Ctrl+6` or
+  the globe opens it. It is view only: a click on the picture brings your
+  Chrome (or Edge) window to the front on Windows and macOS.
 - **Computer use** (Settings > New agents, off by default, Windows only) gives
   new chats on any provider tools to see your main screen and to click, move,
   drag, scroll, type and press keys in your apps. A chat has the tools from
@@ -617,13 +632,18 @@ rows stay, and so does the thinking orb.
   when `ffmpeg` is on the PATH, otherwise the file name, with a play mark. A
   click opens the video in the system player.
 - A file path in a reply, such as `src/main.rs:957` or a Markdown link to a
-  local file, is a link that opens the file in the chat's Preview tab:
+  local file, is a link that opens the file in the chat's preview:
   Markdown as a formatted page, code in colour at that line, and images, PDFs,
   web pages and Office files too. Links from one Markdown file to another work
   there as well. The open button beside the address opens the
   file in your editor, at the line when `VISUAL` or `EDITOR` names VS Code,
-  Cursor, Windsurf or VSCodium. On macOS and Linux, which have no Preview tab,
+  Cursor, Windsurf or VSCodium. On macOS and Linux, which have no preview,
   the link opens your editor directly.
+- A web link in a chat opens in that chat's preview, beside the messages
+  (Windows). `Ctrl` and a click opens your browser instead. claude.ai,
+  claude.com and sign-in pages always open in your browser, and so do links
+  outside a chat. Settings > General > **Open web links in Nova's preview**
+  turns this off.
 - `Ctrl+F` in the Messages tab searches the chat and marks every match. The
   counter counts matches, `Enter` steps to the match before and `Shift+Enter`
   to the one after.
@@ -718,7 +738,7 @@ rows stay, and so does the thinking orb.
   list. The orders last until Nova closes.
 - **Artifacts**, a tab of the **Library** card, lists the documents your agents
   made and the pages they published to claude.ai, by chat, newest first. Click
-  a document to open it in its chat's Preview tab, or a chat's title to open
+  a document to open it in its chat's preview, or a chat's title to open
   the chat. Published pages open in your browser.
 - Any row of the bar's `☰` menu can sit on the bar itself: rest on the row and
   click its pin, or press `P`. Pinned rows show as buttons right of the mode
