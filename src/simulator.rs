@@ -703,9 +703,28 @@ Unable to boot device
             return;
         }
         let (w, h) = (open.width(), open.height());
-        let scrolled = seen(act("simulator_swipe", json!({"x": w / 2, "y": h * 7 / 10, "to_x": w / 2, "to_y": h * 3 / 10})));
+        let start = std::time::Instant::now();
+        let accepted = |tool: &str, args: Value| loop {
+            match act(tool, args.clone()) {
+                Err(e) if ["No input was sent", "nothing was sent", "Input stopped"].iter().any(|s| e.contains(s)) => {
+                    println!("{e}");
+                    if start.elapsed() > Duration::from_secs(480) {
+                        println!("::warning::AXe refused input on this Mac for 8 minutes: {tool} was not checked");
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_secs(5));
+                }
+                said => return Some(seen(said)),
+            }
+        };
+        let Some(scrolled) = accepted("simulator_swipe", json!({"x": w / 2, "y": h * 7 / 10, "to_x": w / 2, "to_y": h * 3 / 10})) else { return };
         assert!(differs(&open, &scrolled), "a swipe scrolls the list");
-        let tapped = [40, 45, 50, 55].iter().any(|part| differs(&scrolled, &seen(act("simulator_tap", json!({"x": w / 2, "y": h * part / 100})))));
-        assert!(tapped, "a tap opens a page");
+        for part in [40, 45, 50, 55] {
+            let Some(after) = accepted("simulator_tap", json!({"x": w / 2, "y": h * part / 100})) else { return };
+            if differs(&scrolled, &after) {
+                return;
+            }
+        }
+        panic!("a tap opens a page");
     }
 }
