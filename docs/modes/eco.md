@@ -5,7 +5,8 @@ effort setting stays as it is. Across 63 runs in Eco mode and 63 without it,
 it cost **33% less** and finished **42% sooner**, and quality stayed level
 (97.3% without, 98.1% with).
 
-[When to use it](../modes.md), and when not to.
+[When to use it](../modes.md), and when not to. A later test shows
+[which of its rules saves the most](eco-rules.md).
 
 ## By model
 
@@ -36,8 +37,9 @@ it cost **33% less** and finished **42% sooner**, and quality stayed level
   reviewing a change, planning a migration and explaining a large codebase. Each
   run started from a fresh copy of the task's files.
 - Every run used Claude Code at high effort, with no plugins or personal
-  settings. The only difference was Eco mode's instructions, the same text Nova
-  adds to a new chat.
+  settings. The only difference was Eco mode's instructions, the text Nova added to
+  a new chat up to version 0.6.5. One rule has
+  [changed since](eco-rules.md#the-new-eco-text).
 - Code was scored by hidden tests the agent never saw. Audits, reviews, plans and
   explanations were scored against a checklist by Opus 5.5, which was not told
   which answer came from which mode.
@@ -56,3 +58,6 @@ it cost **33% less** and finished **42% sooner**, and quality stayed level
   mode.
 - Codex, Kiro, opencode and Antigravity were only checked to run in Eco mode, not
   measured.
+- These runs worked inside the user's home folder, where Claude Code loads the
+  personal `CLAUDE.md` even with user settings off. Runs with and without the
+  mode probably both had it.

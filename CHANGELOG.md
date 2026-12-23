@@ -10,6 +10,7 @@
 - Dispatch from phone can cover all your projects: Settings > New agents > **Dispatch into** > All projects, for up to 8 folders (#360).
 - See your Claude and Codex plan under Setup > Installation. **Change plan** opens the plan page in your browser, also from Settings > Accounts (#364).
 - Hover the number of tools in a chat's stats line for a count of each tool. The context figure no longer says "ctx".
+- Eco mode proves a change with the one check command your task or project names, and invents no others. In tests that made it about 5% cheaper than before when a command was named, and the same otherwise ([results](docs/modes/eco-rules.md)).
 - Lower use while nothing happens: Nova looks for new sessions less often, draws less in Orbit, and gives memory back when it is in the tray.
 - Fixed: long chats and the session list got slow with many saved sessions, and Nova froze for up to 3 seconds when it met a long chat from a terminal (#363).
 - Fixed: opening the Library, searching it and changing its tabs could freeze the app while it looked at every document your agents made.

@@ -213,7 +213,7 @@ rows stay, and so does the thinking orb.
     hours, on models whose Codex catalog offers it.
   - **Eco mode** spends about a third less for the same quality, on every model
     of every provider: smaller reads, fewer steps and shorter replies. Your
-    effort setting stays ([results](modes/eco.md)).
+    effort setting stays ([results](modes/eco.md), [rule by rule](modes/eco-rules.md)).
   - **Feather mode** spends less than half: Eco with a lower quality target, at
     low effort. Best for clear tasks; plans, audits and hard problems can miss more
     ([results](modes/feather.md)).

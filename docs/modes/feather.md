@@ -58,3 +58,6 @@ without it; nearly all of that loss was on Haiku 5.5.
   Feather mode.
 - Codex was only checked to run in Feather mode, not measured. Other providers
   were not tried.
+- These runs worked inside the user's home folder, where Claude Code loads the
+  personal `CLAUDE.md` even with user settings off. Runs with and without the
+  mode probably both had it.

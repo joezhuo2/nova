@@ -140,7 +140,8 @@ Tells the agent to save on how it works, not on what you asked for:
 
 - It searches for the lines it needs instead of reading whole files.
 - It groups tool calls and keeps command output short.
-- It runs one focused check at the end, and more only if that fails.
+- It proves a change with the one check command your task or project names, or
+  one focused check of its own, and does not invent others.
 - It does the work itself instead of starting subagents.
 - It replies with the result only, in a few sentences.
 
@@ -166,7 +167,7 @@ Your effort setting stays as it is.
 > checks its work less, and there one missed problem can cost more than the mode
 > saves.
 
-[How Eco was measured](modes/eco.md)
+[How Eco was measured](modes/eco.md), and [what each of its rules saves](modes/eco-rules.md)
 
 ## Feather
 
