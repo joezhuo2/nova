@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.6.6] - 2026-12-23
+
+- The preview opens beside the messages instead of over them. Drag the divider to share the room; `Ctrl+6` or the globe opens and closes it (#354).
+- Web links in a chat open in Nova's preview. `Ctrl`+click opens your browser, and claude.ai and sign-in pages always open there. A setting turns this off (#359).
+- The preview has tabs, and the agent works in its own. Nova asks before an agent reads a new website, and before it clicks or types there. You can share your tab for reading (#356).
+- A draft an agent writes for you shows as a card you can edit, copy, or insert into the text box you last clicked in the preview. It is never sent for you (#357).
+- When an agent uses Claude in Chrome, a Chrome view opens beside the messages with the site, the current action, the latest screenshot and a Stop button. Click the picture to bring Chrome to the front (#355).
+- Dispatch from phone can cover all your projects: Settings > New agents > **Dispatch into** > All projects, for up to 8 folders (#360).
+- See your Claude and Codex plan under Setup > Installation. **Change plan** opens the plan page in your browser, also from Settings > Accounts (#364).
+- Hover the number of tools in a chat's stats line for a count of each tool. The context figure no longer says "ctx".
+- Lower use while nothing happens: Nova looks for new sessions less often, draws less in Orbit, and gives memory back when it is in the tray.
+- Fixed: long chats and the session list got slow with many saved sessions, and Nova froze for up to 3 seconds when it met a long chat from a terminal (#363).
+- Fixed: opening the Library, searching it and changing its tabs could freeze the app while it looked at every document your agents made.
+- Fixed: switching between Orbit and Console closed panes you had clicked away from, and unpinned some. They come back as they were.
+- Fixed: a new chat dropped on the Console panes could move to another place after its first message. It keeps its place.
+- Fixed: hover cards and tooltips stayed for a second or two after the pointer left. They hide at once.
+- Fixed: the dictation button was gone while a message box held a draft.
+- Fixed: more folders of removed worktrees are listed under their repository.
+
 ## [0.6.5] - 2026-12-22
 
 - Make a Claude chat you already have its project's coordinator: from its ⋯ menu, a right click in the session list, or `Ctrl+K`. It keeps its messages and takes over the threads of an earlier coordinator (#346).
