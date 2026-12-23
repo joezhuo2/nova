@@ -184,7 +184,7 @@ mod os {
 }
 
 #[cfg(windows)]
-mod os {
+pub mod os {
     use super::{QUIET, TWICE, fit, keys, now};
     use image::ImageEncoder;
     use serde_json::Value;
@@ -229,7 +229,7 @@ mod os {
         pid
     }
 
-    fn name(hwnd: HWND) -> Option<String> {
+    pub fn name(hwnd: HWND) -> Option<String> {
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
         let ok = unsafe {

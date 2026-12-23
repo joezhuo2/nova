@@ -24,7 +24,7 @@ camera to its strand; a message opens at the words you searched for.
 | Pin the selected row of the More menu to the bar, or unpin it | `P` |
 | Move through a card's controls | `Tab` and `Shift+Tab` (or `F6` first); `Enter` or `Space` presses, `Esc` leaves |
 | Expand the card | Chevron, or `Alt+Z` |
-| Messages, Tool calls, Files, Diff, Terminal, Preview (opens or closes), Context (`Ctrl+2` opens Messages while it holds the tool calls) | `Ctrl+1` to `Ctrl+7` |
+| Messages, Tool calls, Files, Diff, Terminal, Preview or Chrome view (opens or closes), Context (`Ctrl+2` opens Messages while it holds the tool calls) | `Ctrl+1` to `Ctrl+7` |
 | Next or previous tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
 | Send | `Enter` |
 | Send to a working agent at once instead of holding it until its turn ends | `Ctrl+Enter` |

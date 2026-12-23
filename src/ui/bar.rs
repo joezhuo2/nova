@@ -1,5 +1,6 @@
 use super::anim::{bezier, covered, stretched, Glide, Rubber, BASE, EASE, FAST, SLOW};
 use super::ask::{self, Asked, Step};
+use super::chrome_view;
 use super::draft::{self, Draft, Outside};
 use super::editor::{self, FileView};
 use super::inspect::{self, Tip};
@@ -153,7 +154,7 @@ const LEAF: &str = "\u{E8BE}";
 const NEEDS: &str = "\u{EA8F}";
 const FEEDBACK: &str = "\u{ED15}";
 pub(super) const CROSS: &str = "\u{E711}";
-const STOP_ICON: &str = "\u{E71A}";
+pub(super) const STOP_ICON: &str = "\u{E71A}";
 const RECHECK_SECS: f32 = 3.0;
 const NOTICE_SECS: f32 = 3.0;
 const NOTICE_FADE: f32 = 0.4;
@@ -1947,7 +1948,7 @@ fn counts_tasks(id: &str) -> bool {
     id == "tasks" || id == GROUPS[MANAGE].id
 }
 
-fn stoppable(v: &View, a: &Agent) -> bool {
+pub(super) fn stoppable(v: &View, a: &Agent) -> bool {
     let mut root = a;
     while let Some(p) = root.parent.as_deref().and_then(|p| v.store.get(p)) {
         root = p;
@@ -2573,7 +2574,10 @@ impl Shell {
         ui.fill(line, unit, if held { super::SASH_HELD } else { super::SASH });
     }
 
-    fn aside(&mut self, ui: &mut Ui, p: &mut Panel, a: &Agent, touched: &Touched, view: Rect, focused: bool) -> Option<Action> {
+    fn aside(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, a: &Agent, touched: &Touched, mut view: Rect, focused: bool) -> Option<Action> {
+        if let Some(web) = a.web.as_ref().filter(|_| chrome_view::switch(ui, self.previews.page(&a.id), &mut view)) {
+            return self.chrome_side(ui, v, a, web, view);
+        }
         let mut action = None;
         let fresh = !self.previews.page(&a.id).started;
         let term = self.terms.get(&a.id).and_then(|t| t.as_ref().ok()).filter(|_| fresh).and_then(|t| t.screen.lock().ok().map(|s| s.lines.iter().map(|l| l.iter().map(|c| c.ch).collect::<String>()).collect::<Vec<_>>().join("\n")));
@@ -3965,6 +3969,7 @@ impl Shell {
             if let (Some(path), Some(p)) = (path, self.panels.last_mut()) {
                 p.expanded = true;
                 self.previews.open_file(&id, &path, 0);
+                self.previews.page(&id).chrome.on = Some(false);
             }
         }
         if std::mem::take(&mut self.importing.2) {
@@ -7246,7 +7251,13 @@ impl Shell {
         if let Some(a) = agent.filter(|a| self.previews.pages.get(&a.id).is_some_and(|g| g.offered)) {
             let page = self.previews.page(&a.id);
             page.offered = false;
+            if !page.open {
+                page.chrome.on = Some(false);
+            }
             page.open |= !solo && p.expanded;
+        }
+        if let Some(a) = agent.filter(|a| v.store.browsing(a)) {
+            chrome_view::offer(self.previews.page(&a.id), !solo && p.expanded);
         }
         let solo = solo && shown;
         p.tab_pos = p.tab_glide.toward(place(p.tab) as f32, motion);
@@ -7425,7 +7436,7 @@ impl Shell {
             }
             ui.describe("card-more", Role::Button, tip, more);
             let mut right = more.x - ui.px(S12);
-            if cfg!(windows) {
+            if cfg!(windows) || a.web.is_some() {
                 let globe = Rect { x: more.x - ui.px(32.0), ..more };
                 if ui.button(globe) {
                     p.flip_preview(&mut self.previews);
@@ -7537,7 +7548,7 @@ impl Shell {
                     }
                 }
                 ui.alpha = seen * (split * 2.0 - 1.0).clamp(0.0, 1.0);
-                action = self.aside(ui, p, a, &touched, side, focused).or(action);
+                action = self.aside(ui, v, p, a, &touched, side, focused).or(action);
                 ui.alpha = seen;
                 if docked > 0.0 && self.berths.len() == 1 {
                     self.lane = Some([rect.x, col + pad * 2.0]);
@@ -7586,7 +7597,8 @@ impl Shell {
                         }
                     }
                 } else if nav > 0.0 {
-                    let (name, shown) = (names[if solo { PREVIEW_TAB } else { p.tab }], ui.alpha);
+                    let chrome = solo && a.web.is_some() && chrome_view::shown(self.previews.page(&a.id));
+                    let (name, shown) = (if chrome { "Chrome" } else { names[if solo { PREVIEW_TAB } else { p.tab }] }, ui.alpha);
                     ui.alpha *= nav / tabs;
                     let back = Rect::new(x - ui.px(S8), y, ui.px(S32 + S8) + ui.measure(name, small, Font::Text), tabs - ui.px(S8)).intersect(&Rect { x: x - ui.px(S8), h: nav, ..area });
                     if ui.button(back) {
@@ -7623,7 +7635,7 @@ impl Shell {
                 ui.alpha = seen * if solo { bezier(EASE, p.aside_t) } else { 1.0 - slide.abs().min(1.0) };
                 ui.inside = cfg!(windows) && self.config.links_in_preview;
                 if solo {
-                    action = self.aside(ui, p, a, &touched, view, focused).or(action);
+                    action = self.aside(ui, v, p, a, &touched, view, focused).or(action);
                 } else if p.tab == 3 {
                     let reviewing = self.review.as_ref().is_some_and(|r| a.pending_permission.as_ref().is_some_and(|q| q.request_id == r.request));
                     let source = p.diff_source.clone();
@@ -7793,11 +7805,13 @@ impl Shell {
                 }
                 let (inside, held) = (std::mem::take(&mut ui.inside), ui.input.mods.control_key());
                 if let Some(url) = ui.link.take_if(|l| inside && !held && crate::preview::takes(l)) {
-                    self.previews.page(&a.id).open = true;
+                    let page = self.previews.page(&a.id);
+                    (page.open, page.chrome.on) = (true, Some(false));
                     self.previews.go(&a.id, crate::preview::Go::Url(url));
                 }
                 if let Some((path, line)) = ui.preview.take() {
                     self.previews.open_file(&a.id, &path, line);
+                    self.previews.page(&a.id).chrome.on = Some(false);
                 }
                 ui.alpha = seen;
                 y += history;
@@ -14402,6 +14416,73 @@ mod tests {
             assert!(shell.previews.shows("a"));
             step(&mut ui, &mut shell, 560.0, "Ctrl+6", None, false);
             assert!(!shell.previews.shows("a"), "{layout}: the same key closes it");
+        }
+    }
+
+    #[test]
+    fn the_chrome_view_opens_on_first_use_and_stays_closed_once_closed() {
+        for layout in ["orbit", "console"] {
+            let line = |store: &mut Store, v: Value| store.apply_line("a", &v);
+            let act = |store: &mut Store, id: &str| {
+                line(store, serde_json::json!({"type": "assistant", "message": {"id": id, "content": [{"type": "tool_use", "id": id, "name": "mcp__claude-in-chrome__computer", "input": {"action": "left_click"}}]}}));
+                line(store, serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": "Tab Context:\n- Executed on tabId: 1\n  tabId 1: \"Shop\" (\"https://shop.example/\")"}]}]}}));
+            };
+            let step = |ui: &mut Ui, shell: &mut Shell, store: &Store, wide: f32, key: &str, press: &str| {
+                let spot = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key.split('@').next() == Some(key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
+                let at = (!press.is_empty()).then(|| spot(ui, press).unwrap_or_else(|| panic!("{layout}: {press} is not on screen")));
+                let mut done = None;
+                for i in 0..60 {
+                    ui.begin(Vec2::new(wide, 800.0), 1.0, 0.016);
+                    ui.input.keys = if i == 0 && !key.is_empty() { vec![Key::Shortcut(key.into())] } else { Vec::new() };
+                    (ui.input.cursor, ui.input.pressed) = (at, at.is_some() && i == 0);
+                    done = done.or(shell.build(ui, View { store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None }));
+                    ui.end();
+                }
+                done
+            };
+            let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key.split('@').next() == Some(key));
+            let start = |store: &Store| {
+                let mut ui = Ui::new();
+                let mut shell = Shell::new(&mut ui, Config { layout: layout.into(), ..Config::default() });
+                shell.open_aimed(&mut ui, "a".into());
+                shell.panels.last_mut().unwrap().expanded = true;
+                step(&mut ui, &mut shell, store, 1280.0, "", "");
+                (ui, shell)
+            };
+            let mut store = Store::default();
+            store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+            store.apply("a", AgentEvent::Text(Message { text: "Hello".into(), ..Default::default() }));
+            let (mut ui, mut shell) = start(&store);
+            step(&mut ui, &mut shell, &store, 1280.0, "Ctrl+6", "");
+            assert!(has(&ui, "preview-address") && !has(&ui, "aside:Chrome"), "{layout}: no switch before Chrome was used");
+            step(&mut ui, &mut shell, &store, 1280.0, "Ctrl+6", "");
+
+            act(&mut store, "t1");
+            step(&mut ui, &mut shell, &store, 1280.0, "", "");
+            assert!(shell.previews.shows("a") && has(&ui, "chrome-site") && has(&ui, "row:0"), "{layout}: it opens beside the messages by itself");
+            assert!(ui.access.iter().any(|a| a.key.starts_with("chrome-doing") && a.label == "Clicking \u{b7} shop.example"), "{layout}");
+            assert!(matches!(step(&mut ui, &mut shell, &store, 1280.0, "", "chrome-stop"), Some(Action::Stop(id)) if id == "a"), "{layout}");
+            step(&mut ui, &mut shell, &store, 1280.0, "", "aside:Preview");
+            assert!(has(&ui, "preview-address") && !has(&ui, "chrome-site"), "{layout}: the switch");
+            step(&mut ui, &mut shell, &store, 1280.0, "", "aside:Chrome");
+            step(&mut ui, &mut shell, &store, 1280.0, "", "chrome-close");
+            act(&mut store, "t2");
+            step(&mut ui, &mut shell, &store, 1280.0, "", "");
+            assert!(!shell.previews.shows("a"), "{layout}: closed, it stays closed");
+            step(&mut ui, &mut shell, &store, 1280.0, "", "card-preview");
+            assert!(has(&ui, "chrome-site"), "{layout}: the globe opens it again");
+
+            store.apply("a", AgentEvent::Status(Status::Waiting));
+            let (_, shell) = start(&store);
+            assert!(!shell.previews.shows("a"), "{layout}: an old chat that used Chrome does not open it");
+
+            store.apply("a", AgentEvent::Status(Status::Working));
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { layout: layout.into(), ..Config::default() });
+            shell.open_aimed(&mut ui, "a".into());
+            shell.panels.last_mut().unwrap().expanded = true;
+            step(&mut ui, &mut shell, &store, 560.0, "", "");
+            assert!(!shell.previews.shows("a") && has(&ui, "row:0"), "{layout}: no room for both");
         }
     }
 

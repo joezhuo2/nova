@@ -68,6 +68,7 @@ pub enum Go {
 pub struct Page {
     pub open: bool,
     pub offered: bool,
+    pub chrome: crate::ui::chrome_view::Side,
     pub input: Option<usize>,
     pub editing: bool,
     pub started: bool,

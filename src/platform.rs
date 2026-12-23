@@ -66,6 +66,13 @@ pub enum TrayEvent {
     Downloaded { ok: bool, manual: bool },
 }
 
+#[cfg(any(windows, test))]
+fn browser_window<'a>(windows: impl Iterator<Item = (&'a str, &'a str)> + Clone, title: &str) -> Option<usize> {
+    let of = |app: &str| windows.clone().position(|w| w.0 == app);
+    let on_page = windows.clone().position(|w| ["chrome", "msedge"].contains(&w.0) && !title.is_empty() && w.1.starts_with(title));
+    on_page.or_else(|| of("chrome")).or_else(|| of("msedge"))
+}
+
 pub const SHOW_HOTKEY: i32 = 1;
 pub const QUICK_HOTKEY: i32 = 2;
 
@@ -93,4 +100,18 @@ pub fn set_quiet(hours: &str) {
 
 pub fn handed() -> Vec<String> {
     HANDED.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_window_on_the_page_comes_first_then_chrome_then_edge() {
+        let pick = |list: &[(&str, &str)], title: &str| super::browser_window(list.iter().copied(), title);
+        let open = [("code", "Shop"), ("msedge", "Mail - Microsoft Edge"), ("chrome", "News - Google Chrome"), ("chrome", "Shop - Google Chrome")];
+        assert_eq!(pick(&open, "Shop"), Some(3));
+        assert_eq!(pick(&open, "Gone"), Some(2));
+        assert_eq!(pick(&open, ""), Some(2));
+        assert_eq!(pick(&open[..2], "Shop"), Some(1));
+        assert_eq!(pick(&open[..1], "Shop"), None);
+    }
 }

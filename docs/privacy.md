@@ -64,6 +64,10 @@
 - A picture a tool sends back to an agent (a screenshot, an image file it
   read) is copied from the session file to `%LOCALAPPDATA%/nova/shots` so the
   chat can show it. Copies older than 30 days are deleted when Nova starts.
+- The Chrome view shows the newest of those pictures from a Claude in Chrome
+  call and keeps it in memory only, until the chat is closed or rests. Nova
+  never captures the Chrome window itself and never sends it input; a click on
+  the picture reads the titles of your open windows to find Chrome.
 - A cloud session runs on Anthropic's servers: Claude Code uploads the
   folder's repository to start it, as `claude --cloud` does in a terminal.
 - Diff tab comments and card sizes are saved in `%APPDATA%/nova`.

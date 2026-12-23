@@ -559,6 +559,15 @@ rows stay, and so does the thinking orb.
   `claude.ai/chrome` in Chrome. The extension must be on in the Chrome profile
   you have open, and signed in to the same claude.ai account and organization as
   Claude Code.
+- **Chrome view**: when an agent uses Claude in Chrome, the area beside the
+  messages gets a **Preview / Chrome** switch. The Chrome side shows the site,
+  what the agent is doing (Clicking, Typing, Reading the page), a Stop button
+  and the newest picture the browser tools sent back; there is no picture until
+  the agent takes a screenshot. Subagents count for their chat. It opens by
+  itself the first time a chat uses Chrome, when the card has room for both and
+  no preview is open. Closed, it stays closed for that chat until `Ctrl+6` or
+  the globe opens it. It is view only: a click on the picture brings your
+  Chrome (or Edge) window to the front on Windows and macOS.
 - **Computer use** (Settings > New agents, off by default, Windows only) gives
   new chats on any provider tools to see your main screen and to click, move,
   drag, scroll, type and press keys in your apps. A chat has the tools from
