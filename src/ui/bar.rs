@@ -4834,7 +4834,7 @@ impl Shell {
                 let icon = match word {
                     "Sign in" => LOGIN,
                     "Check again" | "Retry" => REFRESH,
-                    "Open the page" => GLOBE,
+                    "Open the page" | "Change plan" => GLOBE,
                     "Paste" => inspect::EDIT,
                     "Send" => CHECK,
                     "Sign out" => CROSS,

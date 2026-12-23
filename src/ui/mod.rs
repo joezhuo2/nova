@@ -272,6 +272,7 @@ struct Tall {
     keys: Vec<TextKey>,
     doc: Option<TextKey>,
     used: bool,
+    pictured: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -988,9 +989,9 @@ impl Ui {
     pub fn tall(&mut self, text: &str, size: f32, wrap: f32, rich: bool, near: bool) -> f32 {
         let text_key = hash_of((text, rich, &self.folder, size.to_bits(), self.scale.to_bits()));
         let marks = if rich { self.run_marks() } else { Vec::new() };
-        let memo = hash_of((text_key, wrap.to_bits(), self.lit(), self.media.changed, marks));
-        if let Some(h) = self.remembered(memo) {
-            return h;
+        let memo = hash_of((text_key, wrap.to_bits(), self.lit(), marks));
+        if self.heights.get(&memo).is_some_and(|t| t.pictured.is_none_or(|at| at == self.media.changed)) {
+            return self.remembered(memo).unwrap_or_default();
         }
         if !near && self.laid >= self.lay_budget {
             self.unsettled = true;
@@ -998,6 +999,7 @@ impl Ui {
             return old.unwrap_or_else(|| text.lines().map(|l| (l.len() as f32 * size * 0.5 / wrap.max(size)).ceil().max(1.0)).sum::<f32>() * (size * LINE).round());
         }
         let start = std::time::Instant::now();
+        let looks = self.media.looks;
         let (h, keys, doc) = if rich {
             self.lay(text, Vec2::ZERO, size, TEXT, wrap, None)
         } else {
@@ -1005,7 +1007,7 @@ impl Ui {
             (extent.y, vec![key], None)
         };
         self.laid = self.laid.saturating_add(start.elapsed());
-        self.heights.insert(memo, Tall { h, keys, doc, used: true });
+        self.heights.insert(memo, Tall { h, keys, doc, used: true, pictured: (self.media.looks != looks).then_some(self.media.changed) });
         self.last.insert(text_key, memo);
         h
     }

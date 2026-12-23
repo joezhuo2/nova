@@ -4,6 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 const KEEP: f32 = 60.0;
+const FRAME_PIXELS: i64 = 1 << 20;
 const FADE: f32 = super::anim::FAST;
 
 pub struct Raster {
@@ -70,6 +71,7 @@ pub struct Media {
     pub uploads: Vec<(u64, Raster)>,
     pub dropped: Vec<u64>,
     pub changed: u64,
+    pub looks: u64,
     attached: HashMap<u64, Option<std::rc::Rc<Attached>>>,
     /// The interface's fonts, shared with the diagram renderer.
     pub fonts: Option<std::sync::Arc<glyphon::fontdb::Database>>,
@@ -77,7 +79,7 @@ pub struct Media {
 
 impl Default for Media {
     fn default() -> Self {
-        Media { entries: HashMap::new(), latest: HashMap::new(), jobs: None, done: channel(), uploads: Vec::new(), dropped: Vec::new(), changed: 0, attached: HashMap::new(), fonts: None }
+        Media { entries: HashMap::new(), latest: HashMap::new(), jobs: None, done: channel(), uploads: Vec::new(), dropped: Vec::new(), changed: 0, looks: 0, attached: HashMap::new(), fonts: None }
     }
 }
 
@@ -93,6 +95,7 @@ impl Media {
     /// The picture for `key`, starting `job` once it has been asked for `settle` seconds; `alone` runs it on its own
     /// thread so a slow download does not hold up the rest. While it is made, the last picture of the same `family` stands in.
     pub fn look(&mut self, key: u64, family: u64, time: f32, settle: f32, alone: bool, job: impl FnOnce() -> Job) -> Look {
+        self.looks += 1;
         let e = self.entries.entry(key).or_insert(Entry { state: State::Waiting(time), used: time, family });
         e.used = time;
         if matches!(e.state, State::Waiting(t) if time - t >= settle) {
@@ -134,7 +137,10 @@ impl Media {
     }
 
     pub fn poll(&mut self, time: f32) {
-        while let Ok((key, raster)) = self.done.1.try_recv() {
+        let mut room = FRAME_PIXELS;
+        while room > 0 {
+            let Ok((key, raster)) = self.done.1.try_recv() else { break };
+            room -= raster.as_ref().map_or(0, |r| (r.w * r.h) as i64);
             let Some(e) = self.entries.get_mut(&key) else { continue };
             self.changed += 1;
             e.state = match raster {
@@ -458,6 +464,19 @@ mod tests {
         assert!(m.dropped.is_empty());
         m.trim(1.0 + KEEP);
         assert_eq!(m.dropped, [1]);
+    }
+
+    #[test]
+    fn big_pictures_reach_the_gpu_one_a_frame() {
+        let mut m = Media::default();
+        for key in 0..3 {
+            _ = m.done.0.send((key, Some(Raster { w: 2048, h: 1024, pixels: Vec::new(), meta: [0.0; 2] })));
+            m.entries.insert(key, Entry { state: State::Pending, used: 0.0, family: key });
+        }
+        for frame in 1..=3 {
+            m.poll(0.0);
+            assert_eq!(m.uploads.len(), frame);
+        }
     }
 
     #[test]
