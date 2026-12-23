@@ -1219,7 +1219,8 @@ pub fn owner_of(home: &Path) -> Option<PathBuf> {
     let removed = || {
         let gone = dirs.iter().take_while(|d| !d.exists()).last()?;
         let name = gone.file_name()?.to_str()?;
-        name.rmatch_indices('-').map(|(i, _)| gone.with_file_name(&name[..i])).find(|d| d.join(".git").exists())
+        let known = name.rmatch_indices('-').map(|(i, _)| gone.with_file_name(&name[..i])).find(|d| d.join(".git").exists());
+        known.or_else(|| name.split_once("-wt-").filter(|n| !n.0.is_empty()).map(|n| gone.with_file_name(n.0)))
     };
     below().or_else(removed)
 }
@@ -1396,6 +1397,7 @@ bad line
         let of = |f: &str| owner_of(&root.join(f)).map(|o| o.strip_prefix(&root).unwrap().to_str().unwrap().to_string());
         let (api, web) = (Some("api".to_string()), Some("api-web".to_string()));
         assert_eq!(["api-fix", "api-wt/mail", "api-web-fix"].map(of), [api.clone(), api.clone(), web], "the longest name wins");
+        assert_eq!(of("ghost-wt-ui").as_deref(), Some("ghost"), "a worktree by its name, though the repo is gone too");
         assert_eq!(["api/target/check/work", "api/.nova/x", "api/node_modules"].map(of), [(); 3].map(|_| api.clone()));
         assert_eq!(["api", "api/src", "api/gone", "api-web", "api-notes", "plain", "plain-old", "plain/target/x", "other"].map(of), [(); 9].map(|_| None));
         _ = std::fs::remove_dir_all(&root);
