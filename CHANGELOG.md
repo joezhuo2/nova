@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.8] - 2026-12-23
+
+- Fixed: **Make coordinator** froze the app on a chat with a long history. Nova now reads the chat in the background, says so, and makes it the coordinator when that is done (#370).
+- Fixed: the copy button flickered over a message that appears more than once in a chat, such as "Hook changed" (#371).
+
 ## [0.6.7] - 2026-12-23
 
 - **Images and video.** The model list has an **Images and video** group: pick one, describe what you want, and the picture or clip shows in the chat; the next message changes the last picture. It uses your own plans (Codex, Grok, Antigravity) with no API key, or your own computer through ComfyUI or any server with `/v1/images/generations`. Agents get `make_image` and `make_video`, which ask first, and pictures Codex makes in its chats show there too (#332).
