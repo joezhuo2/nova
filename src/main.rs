@@ -295,6 +295,7 @@ struct State {
     early: Vec<(String, String, Value)>,
     idle_asks: HashSet<String>,
     restarts: Vec<String>,
+    promoting: Vec<String>,
     waking: Vec<(String, Action)>,
     woken: HashMap<String, Instant>,
     rewound: Option<Receiver<Result<(), String>>>,
@@ -923,6 +924,9 @@ impl State {
             watcher.limit = self.shell.config.max_strands as usize;
             watcher.poll(&mut self.store);
         }
+        let (wait, read): (Vec<_>, Vec<_>) = std::mem::take(&mut self.promoting).into_iter().partition(|id| self.watchers.iter().any(|w| w.reading(id)));
+        self.promoting = wait;
+        read.iter().for_each(|id| self.lead_with(id));
         self.store.pinned = self.shell.pinned_chats();
         for id in &self.store.pinned.clone() {
             self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, id));
@@ -1225,6 +1229,20 @@ impl State {
         if self.demo {
             return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo starts no coordinator".into()));
         }
+        if self.store.get(id).is_none_or(|a| !self.shell.can_lead(&self.store, a)) {
+            return;
+        }
+        self.watchers.iter_mut().for_each(|w| w.whole(&mut self.store, id, false));
+        if !self.watchers.iter().any(|w| w.reading(id)) {
+            return self.lead_with(id);
+        }
+        if !self.promoting.iter().any(|p| p == id) {
+            self.promoting.push(id.into());
+        }
+        (self.shell.notice_ok, self.shell.notice) = (true, Some("Reading this long chat, then it becomes the coordinator".into()));
+    }
+
+    fn lead_with(&mut self, id: &str) {
         let Some(a) = self.store.get(id).filter(|a| self.shell.can_lead(&self.store, a)).cloned() else { return };
         if !a.folder.is_dir() {
             return (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{} was not found, so this chat cannot run there", a.folder.display())));
@@ -3955,6 +3973,7 @@ impl ApplicationHandler<UserEvent> for App {
             early: Vec::new(),
             idle_asks: HashSet::new(),
             restarts: Vec::new(),
+            promoting: Vec::new(),
             waking: Vec::new(),
             woken: HashMap::new(),
             rewound: None,

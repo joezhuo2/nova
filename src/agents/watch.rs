@@ -68,6 +68,11 @@ fn alive(_pid: u32) -> bool {
 
 const SHORT: u64 = 2 << 20;
 
+fn weight(path: &Path) -> u64 {
+    let subagents = fs::read_dir(path.with_extension("").join("subagents")).into_iter().flatten().flatten();
+    fs::metadata(path).map_or(0, |m| m.len()) + subagents.filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum::<u64>()
+}
+
 fn first_ask(a: &Agent) -> String {
     a.asked.clone()
 }
@@ -257,7 +262,7 @@ impl Watcher {
         }
         let Some(path) = self.transcript(&id).filter(|p| now || !self.loading.contains(p)) else { return };
         match &self.loader {
-            Some((want, _)) if !now && fs::metadata(&path).is_ok_and(|m| m.len() > SHORT) => {
+            Some((want, _)) if !now && weight(&path) > SHORT => {
                 if want.send((path.clone(), true)).is_ok() {
                     self.loading.insert(path);
                 }
@@ -268,6 +273,10 @@ impl Watcher {
                 }
             }
         }
+    }
+
+    pub fn reading(&self, id: &str) -> bool {
+        self.loading.iter().any(|p| p.file_stem().is_some_and(|s| s == id))
     }
 
     fn restore(&mut self, store: &mut Store, (agents, tails): Loaded) {
@@ -652,6 +661,32 @@ mod tests {
         assert_eq!((shape(&store), store.get(SESSION).unwrap().ended), (full.clone(), ended), "opening a subagent brings the whole session back as it was");
         watcher.poll(&mut store);
         assert_eq!(shape(&store), full, "and nothing is read twice");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_long_session_is_read_by_the_loader_even_when_only_its_subagents_are_long() {
+        let home = std::env::temp_dir().join(format!("nova-watch-long-{}", std::process::id()));
+        let project = home.join("projects").join("work");
+        let subagents = project.join(SESSION).join("subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        let path = project.join(format!("{SESSION}.jsonl"));
+        fs::write(&path, include_str!("fixtures/transcript.jsonl")).unwrap();
+        fs::write(subagents.join("agent-a1.jsonl"), format!("{}\n{}", include_str!("fixtures/subagent.jsonl").trim_end(), "\n".repeat(SHORT as usize))).unwrap();
+        fs::write(subagents.join("agent-a1.meta.json"), include_str!("fixtures/subagent.meta.json")).unwrap();
+        let (mut store, mut watcher) = (Store::default(), Watcher::new(home.clone()));
+        watcher.poll(&mut store);
+        watcher.rest(&mut store);
+        let ((want, wanted), (done, loaded)) = (channel(), channel());
+        watcher.loader = Some((want, loaded));
+
+        watcher.whole(&mut store, SESSION, false);
+        watcher.whole(&mut store, SESSION, false);
+        assert!(watcher.reading(SESSION) && store.get(SESSION).unwrap().lean, "nothing is read on the caller's thread");
+        assert_eq!(wanted.try_iter().collect::<Vec<_>>(), [(path.clone(), true)], "asked for once");
+        done.send((path.clone(), load(&path))).unwrap();
+        watcher.poll(&mut store);
+        assert!(!watcher.reading(SESSION) && !store.get(SESSION).unwrap().lean);
         fs::remove_dir_all(&home).unwrap();
     }
 
