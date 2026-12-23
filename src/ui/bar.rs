@@ -11973,7 +11973,6 @@ mod tests {
         assert_eq!(shell.showing(), Some("old"));
     }
 
-    #[cfg(windows)]
     #[test]
     fn the_library_search_covers_every_section_or_only_the_open_tab() {
         let mut ui = Ui::new();
@@ -12023,6 +12022,7 @@ mod tests {
         assert!(!shell.prompt_open(), "then closes the card");
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_document_in_the_library_opens_in_its_chats_preview_tab() {
         let doc = std::env::temp_dir().join(format!("nova-library-{}.docx", std::process::id()));
