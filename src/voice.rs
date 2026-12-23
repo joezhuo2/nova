@@ -21,8 +21,12 @@ const MODEL: (&str, u64) = ("ggml-base.en.bin", 147_964_211);
 const RATE: usize = 16_000;
 const FRAME: usize = RATE / 50;
 const LEAD: usize = 15;
+const FIRST_LEAD: usize = 100;
 const PAUSE: usize = 40;
 const SPOKEN: usize = 8;
+const CLEAR: f32 = 0.02;
+#[cfg(windows)]
+const FRESH: usize = RATE * 2 / 5;
 const SETTLE: usize = 25;
 const LONGEST: usize = RATE * 25;
 #[cfg(windows)]
@@ -130,17 +134,21 @@ fn run(_: &AtomicBool, _: &AtomicBool, _: &Mutex<String>, _: &Sender<Heard>) -> 
 
 #[cfg(windows)]
 fn run(stop: &AtomicBool, paused: &AtomicBool, hint: &Mutex<String>, tx: &Sender<Heard>) -> Result<(), String> {
-    let model = model(tx)?;
+    listen(&model(tx)?, mic, stop, paused, hint, tx)
+}
+
+#[cfg(windows)]
+fn listen(model: &std::path::Path, mic: impl FnOnce(&Sender<Result<Vec<f32>, String>>) + Send + 'static, stop: &AtomicBool, paused: &AtomicBool, hint: &Mutex<String>, tx: &Sender<Heard>) -> Result<(), String> {
     whisper_rs::install_logging_hooks();
-    let broken = |_| format!("Nova could not load the speech model {}: delete it to download it again", model.display());
-    let whisper = whisper_rs::WhisperContext::new_with_params(&model, Default::default()).map_err(broken)?;
-    let mut state = whisper.create_state().map_err(broken)?;
     let (sound, heard) = channel();
     std::thread::spawn(move || mic(&sound));
+    let broken = |_| format!("Nova could not load the speech model {}: delete it to download it again", model.display());
+    let whisper = whisper_rs::WhisperContext::new_with_params(model, Default::default()).map_err(broken)?;
+    let mut state = whisper.create_state().map_err(broken)?;
     let (mut cut, mut shown) = (Cut::default(), 0);
     loop {
         let quit = stop.load(Ordering::Relaxed);
-        let samples = match quit {
+        let mut samples = match quit {
             true => Vec::new(),
             false => match heard.recv_timeout(Duration::from_millis(100)) {
                 Ok(got) => got?,
@@ -148,6 +156,9 @@ fn run(stop: &AtomicBool, paused: &AtomicBool, hint: &Mutex<String>, tx: &Sender
                 Err(_) => return Err(NO_MIC.into()),
             },
         };
+        for more in heard.try_iter() {
+            samples.extend(more?);
+        }
         if paused.load(Ordering::Relaxed) && !quit {
             (cut, shown) = (Cut::default(), 0);
             continue;
@@ -157,16 +168,16 @@ fn run(stop: &AtomicBool, paused: &AtomicBool, hint: &Mutex<String>, tx: &Sender
         let hint = hint.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for clip in said {
             shown = 0;
-            if tx.send(Heard::Text(transcribe(&mut state, &clip, &hint))).is_err() {
+            if tx.send(Heard::Text(transcribe(&mut state, &clip, &hint, true))).is_err() {
                 return Ok(());
             }
         }
         if quit {
             return Ok(());
         }
-        if let Some(now) = cut.live().filter(|now| now.len() >= RATE && now.len() >= shown + RATE / 2) {
+        if let Some(now) = cut.live().filter(|now| cut.voiced >= SPOKEN * 2 && now.len() >= shown + FRESH) {
             shown = now.len();
-            if tx.send(Heard::Partial(transcribe(&mut state, now, &hint))).is_err() {
+            if tx.send(Heard::Partial(transcribe(&mut state, now, &hint, false))).is_err() {
                 return Ok(());
             }
         }
@@ -245,7 +256,7 @@ fn capture(sound: &Sender<Result<Vec<f32>, String>>) -> Result<(), &'static str>
 }
 
 #[cfg(windows)]
-fn transcribe(state: &mut whisper_rs::WhisperState, audio: &[f32], hint: &str) -> String {
+fn transcribe(state: &mut whisper_rs::WhisperState, audio: &[f32], hint: &str, last: bool) -> String {
     let mut p = whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy { best_of: 1 });
     p.set_language(Some("en"));
     p.set_n_threads(std::thread::available_parallelism().map_or(4, |n| n.get().min(8)) as i32);
@@ -254,6 +265,9 @@ fn transcribe(state: &mut whisper_rs::WhisperState, audio: &[f32], hint: &str) -
     p.set_print_progress(false);
     p.set_print_timestamps(false);
     p.set_suppress_nst(true);
+    if !last {
+        p.set_temperature_inc(0.0);
+    }
     let hint = hint.replace('\0', "");
     if !hint.is_empty() {
         p.set_initial_prompt(&hint);
@@ -341,6 +355,7 @@ struct Cut {
     floor: f32,
     level: f32,
     frames: usize,
+    cuts: usize,
 }
 
 impl Cut {
@@ -356,7 +371,7 @@ impl Cut {
             if self.frames > SETTLE {
                 self.floor = if self.level < self.floor || self.floor == 0.0 { self.level } else { self.floor + (self.level - self.floor) * 0.0005 };
             }
-            let loud = self.floor > 0.0 && level > (self.floor * 3.0).max(0.001);
+            let loud = (self.floor > 0.0 && level > (self.floor * 3.0).max(0.001)) || (self.cuts == 0 && level > CLEAR);
             self.speech.extend_from_slice(&frame);
             if loud {
                 (self.voiced, self.quiet) = (self.voiced + 1, 0);
@@ -364,10 +379,11 @@ impl Cut {
                 self.quiet += 1;
             }
             if self.voiced == 0 {
-                let over = self.speech.len().saturating_sub(LEAD * FRAME);
+                let over = self.speech.len().saturating_sub(if self.cuts == 0 { FIRST_LEAD } else { LEAD } * FRAME);
                 self.speech.drain(..over);
             } else if self.quiet >= PAUSE || self.speech.len() >= LONGEST {
                 let said = std::mem::take(&mut self.speech);
+                self.cuts += 1;
                 if self.voiced >= SPOKEN {
                     done.push(said);
                 }
@@ -467,8 +483,26 @@ mod tests {
         let said: Vec<Vec<f32>> = audio.chunks(480).flat_map(|c| cut.push(c)).collect();
         assert_eq!(said.len(), 1, "one sentence, the click is too short and the last one has not paused yet");
         let secs = said[0].len() as f32 / RATE as f32;
-        assert!((1.9..2.2).contains(&secs), "lead-in, the speech and the pause: {secs}");
+        assert!((2.6..3.0).contains(&secs), "all that came before the first words, the speech and the pause: {secs}");
         assert_eq!(hiss(0.5).chunks(480).flat_map(|c| cut.push(c)).count(), 1, "the pause after the last one ends it");
+    }
+
+    #[test]
+    fn speech_that_starts_with_the_microphone_is_heard_at_once_and_whole() {
+        let tone = |secs: f32, amp: f32| (0..(secs * RATE as f32) as usize).map(|i| amp * (i as f32 * 0.07).sin()).collect::<Vec<f32>>();
+        let mut cut = Cut::default();
+        assert!(tone(0.2, 0.1).chunks(480).flat_map(|c| cut.push(c)).count() == 0 && cut.live().is_some());
+        let mut rest = tone(1.0, 0.1);
+        rest.extend(tone(1.0, 0.0004));
+        let said: Vec<Vec<f32>> = rest.chunks(480).flat_map(|c| cut.push(c)).collect();
+        assert!(said.len() == 1 && said[0].len() >= RATE * 19 / 10, "it ends at the pause and keeps its first words");
+        let mut cut = Cut::default();
+        tone(0.8, 0.01).chunks(480).for_each(|c| drop(cut.push(c)));
+        let mut late = tone(0.3, 0.0004);
+        late.extend(tone(0.4, 0.01));
+        late.extend(tone(1.0, 0.0004));
+        let said: Vec<Vec<f32>> = late.chunks(480).flat_map(|c| cut.push(c)).collect();
+        assert!(said.len() == 1 && said[0].len() >= RATE * 22 / 10, "softer speech is known after its first gap, and still kept from the start");
     }
 
     #[test]
@@ -533,19 +567,63 @@ mod tests {
         let wavs = std::fs::read_dir(std::env::var("NOVA_WHISPER_WAVS").unwrap()).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect::<Vec<_>>();
         for model in std::fs::read_dir(std::env::var("NOVA_WHISPER_MODELS").unwrap()).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "bin")) {
             whisper_rs::install_logging_hooks();
+            let at = std::time::Instant::now();
             let whisper = whisper_rs::WhisperContext::new_with_params(&model, Default::default()).unwrap();
             let mut state = whisper.create_state().unwrap();
+            eprintln!("loaded in {} ms", at.elapsed().as_millis());
             for wav in &wavs {
                 let bytes = std::fs::read(wav).unwrap();
                 let data = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
                 let audio: Vec<f32> = bytes[data..].chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0).collect();
+                for half in [1, 2, 3, 4, 6, 8, 10] {
+                    let at = std::time::Instant::now();
+                    let text = transcribe(&mut state, &audio[..audio.len().min(half * RATE / 2)], "src/agents/watch.rs, WatchEvent, cargo", half < 10);
+                    eprintln!("{} ms of speech | {} ms | {text}", half * 500, at.elapsed().as_millis());
+                }
                 let mut cut = Cut::default();
                 let mut said: Vec<Vec<f32>> = audio.chunks(480).flat_map(|c| cut.push(c)).collect();
                 said.extend(cut.push(&vec![0.0; RATE]));
                 for (hint, label) in [("", "no hint"), ("src/agents/watch.rs, WatchEvent, cargo", "hint")] {
                     let at = std::time::Instant::now();
-                    let text: Vec<String> = said.iter().map(|s| transcribe(&mut state, s, hint)).collect();
+                    let text: Vec<String> = said.iter().map(|s| transcribe(&mut state, s, hint, true)).collect();
                     eprintln!("{} | {} | {label} | {} ms | {} cuts | {}", model.file_name().unwrap().display(), wav.file_name().unwrap().display(), at.elapsed().as_millis(), said.len(), text.join(" / "));
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs NOVA_WHISPER_MODELS and NOVA_WHISPER_WAVS, and plays each file into dictation in real time"]
+    fn words_show_soon_after_they_are_spoken() {
+        let list = |var: &str, ext: &str| std::fs::read_dir(std::env::var(var).unwrap()).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == ext)).collect::<Vec<_>>();
+        for wav in list("NOVA_WHISPER_WAVS", "wav") {
+            let bytes = std::fs::read(&wav).unwrap();
+            let data = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+            let mut audio: Vec<f32> = bytes[data..].chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0).collect();
+            audio.resize(audio.len() + RATE * 2, 0.0);
+            let play = move |sound: &Sender<Result<Vec<f32>, String>>| {
+                let start = std::time::Instant::now();
+                for (i, c) in audio.chunks(FRAME).enumerate() {
+                    std::thread::sleep(Duration::from_millis(20 * i as u64).saturating_sub(start.elapsed()));
+                    let noisy = c.iter().enumerate().map(|(k, s)| s + ((i * FRAME + k) as f32 * 0.7).sin() * 0.0008).collect();
+                    if sound.send(Ok(noisy)).is_err() {
+                        return;
+                    }
+                }
+            };
+            let (tx, rx) = channel();
+            let (at, name) = (std::time::Instant::now(), wav.file_name().unwrap().to_string_lossy().into_owned());
+            let model = list("NOVA_WHISPER_MODELS", "bin").remove(0);
+            std::thread::spawn(move || listen(&model, play, &AtomicBool::new(false), &AtomicBool::new(false), &Mutex::new("src/agents/watch.rs, WatchEvent, cargo".into()), &tx));
+            while let Ok(h) = rx.recv() {
+                match h {
+                    Heard::Partial(t) => eprintln!("{name} | {} ms | {t}", at.elapsed().as_millis()),
+                    Heard::Text(t) => {
+                        eprintln!("{name} | {} ms | done: {t}", at.elapsed().as_millis());
+                        break;
+                    }
+                    _ => {}
                 }
             }
         }

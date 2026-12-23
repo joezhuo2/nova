@@ -17,7 +17,9 @@
 - Fixed: switching between Orbit and Console closed panes you had clicked away from, and unpinned some. They come back as they were.
 - Fixed: a new chat dropped on the Console panes could move to another place after its first message. It keeps its place.
 - Fixed: hover cards and tooltips stayed for a second or two after the pointer left. They hide at once.
-- Fixed: the dictation button was gone while a message box held a draft.
+- Dictated words show about a second sooner, and the first words after you click the microphone are no longer lost.
+- Fixed: Nova crashed when you closed a chat or clicked away while it was still writing down your words.
+- Fixed: the dictation button was gone, or sat too high in the bar, while a message box held a draft.
 - Fixed: more folders of removed worktrees are listed under their repository.
 
 ## [0.6.5] - 2026-12-22

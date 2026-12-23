@@ -2821,6 +2821,8 @@ impl Shell {
 
     fn seat(&mut self, ui: &mut Ui, text: &str, new: Panel) -> Panel {
         let input = self.spare.pop().unwrap_or_else(|| ui.new_input());
+        self.dictation.take_if(|d| d.0 == input);
+        self.ending.retain(|d| d.0 != input);
         let draft = new.draft_key().and_then(|id| self.drafts.remove(&id)).filter(|_| text.is_empty()).unwrap_or_default();
         ui.set_input(input, if text.is_empty() { &draft.text } else { text });
         Panel { input, pastes: draft.pastes, images: draft.images, ..new }
@@ -12362,6 +12364,40 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_closed_while_dictating_keeps_its_words_and_leaves_the_next_chat_alone() {
+        use crate::voice::{Dictation, Heard};
+        for listening in [true, false] {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config::default());
+            let mut store = Store::default();
+            for id in ["a", "b"] {
+                store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "auto".into() });
+            }
+            shell.open_aimed(&mut ui, "a".into());
+            let step = |ui: &mut Ui, shell: &mut Shell| drop(frame_with(ui, shell, Vec::new(), &store, true));
+            step(&mut ui, &mut shell);
+            ui.reduced = true;
+            let (tx, d) = Dictation::fake();
+            let input = shell.top().input;
+            shell.dictation = Some((input, d));
+            tx.send(Heard::Partial("some words".into())).unwrap();
+            step(&mut ui, &mut shell);
+            assert_eq!(ui.inputs[input].text(), "some words");
+            if !listening {
+                shell.stop_dictation();
+            }
+            shell.spare.push(input);
+            shell.panels.clear();
+            shell.open_aimed(&mut ui, "b".into());
+            assert_eq!(shell.top().input, input, "the next chat takes over the text field");
+            _ = tx.send(Heard::Text("some words more".into()));
+            step(&mut ui, &mut shell);
+            step(&mut ui, &mut shell);
+            assert_eq!(ui.inputs[input].text(), "", "nothing is typed into the other chat");
+        }
+    }
+
+    #[test]
     fn dictated_text_lands_at_the_caret_and_esc_stops_listening_without_closing_the_chat() {
         use crate::voice::{Dictation, Heard};
         let mut ui = Ui::new();
@@ -14309,6 +14345,17 @@ mod tests {
         run(&mut ui, &mut shell, Vec::new());
         let (bar, mic) = (shell.field.unwrap().0, at(&ui, "dictate").unwrap());
         assert!(!shell.compose && mic.y > bar.y && mic.y + mic.h < bar.y + bar.h, "a draft of many lines leaves the microphone in the closed bar: {mic:?} {bar:?}");
+        let input = shell.panels.last().unwrap().input;
+        for (draft, images) in [("", 0), ("one line", 0), ("one\ntwo", 0), ("one\ntwo\nthree", 0), ("one line", 1), ("one\ntwo", 2)] {
+            ui.set_input(input, draft);
+            shell.panels.last_mut().unwrap().images = (0..images).map(|k| format!("shot{k}.png").into()).collect();
+            run(&mut ui, &mut shell, Vec::new());
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(700.0, 100.0)), true);
+            run(&mut ui, &mut shell, Vec::new());
+            let (Some(mic), Some(icon)) = (at(&ui, "dictate"), at(&ui, "compose")) else { panic!("{draft:?} with {images} images opened the box: {}", shell.compose) };
+            let middle = |r: Rect| r.y + r.h * 0.5;
+            assert!(!shell.compose && (middle(mic) - middle(icon)).abs() <= 1.0, "{draft:?} with {images} images: the microphone is level with the pencil: {mic:?} {icon:?}");
+        }
     }
 
     #[test]
