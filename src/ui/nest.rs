@@ -19,8 +19,8 @@ pub struct Nest {
     pub groups: Vec<(PathBuf, Vec<Old>)>,
     pub kin: Vec<Old>,
     pub under: HashMap<String, Seat>,
-    pub loose: HashSet<String>,
-    pub moved: HashMap<PathBuf, PathBuf>,
+    homes: HashMap<String, PathBuf>,
+    hosts: HashSet<String>,
 }
 
 pub struct Folder<'a> {
@@ -31,15 +31,15 @@ pub struct Folder<'a> {
 
 #[derive(Default)]
 pub struct Tree<'a> {
-    pub loose: HashSet<&'a str>,
-    pub moved: Option<&'a HashMap<PathBuf, PathBuf>>,
+    lost: HashSet<&'a str>,
+    homes: Option<&'a HashMap<String, PathBuf>>,
     pub kids: HashMap<&'a str, Vec<Folder<'a>>>,
     at: HashMap<&'a str, usize>,
 }
 
 impl<'a> Tree<'a> {
     pub fn place(&self, a: &'a Agent) -> &'a Path {
-        if self.loose.contains(a.id.as_str()) { Path::new(TEMP) } else { self.moved.and_then(|m| m.get(&a.home)).unwrap_or(&a.home) }
+        if self.lost.contains(a.id.as_str()) { Path::new(TEMP) } else { self.homes.and_then(|m| m.get(&a.id)).unwrap_or(&a.home) }
     }
 
     fn folder(&mut self, seat: &'a Seat) -> &mut Folder<'a> {
@@ -53,9 +53,8 @@ impl<'a> Tree<'a> {
 }
 
 pub fn arrange<'a>(nest: &'a Nest, list: &mut Vec<&'a Agent>, rest: &mut Vec<(&'a Path, Vec<&'a Old>)>, kin: Vec<&'a Old>) -> Tree<'a> {
-    let mut tree = Tree { loose: nest.loose.iter().map(String::as_str).collect(), moved: Some(&nest.moved), ..Tree::default() };
-    let hosts: HashSet<&str> = nest.under.values().map(|s| s.parent.as_str()).collect();
-    let shown: HashSet<&str> = list.iter().map(|a| a.id.as_str()).chain(rest.iter().flat_map(|g| &g.1).map(|o| o.id.as_str())).filter(|id| hosts.contains(id)).collect();
+    let mut tree = Tree { homes: Some(&nest.homes), ..Tree::default() };
+    let shown: HashSet<&str> = list.iter().map(|a| a.id.as_str()).chain(rest.iter().flat_map(|g| &g.1).map(|o| o.id.as_str())).filter(|id| nest.hosts.contains(*id)).collect();
     let seat = |id: &str| nest.under.get(id).filter(|s| shown.contains(s.parent.as_str()));
     list.retain(|&a| match (seat(&a.id), nest.under.contains_key(&a.id)) {
         (Some(s), _) => {
@@ -64,7 +63,7 @@ pub fn arrange<'a>(nest: &'a Nest, list: &mut Vec<&'a Agent>, rest: &mut Vec<(&'
         }
         (None, lost) => {
             if lost {
-                tree.loose.insert(&a.id);
+                tree.lost.insert(&a.id);
             }
             true
         }
@@ -164,7 +163,7 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
                 _ = out.under.insert(id.to_string(), Seat { parent: p.into(), key: format!("{p}/{name}"), name });
             }
             None if top(&row(o.home)) => {}
-            None => _ = out.loose.insert(id.to_string()),
+            None => _ = out.homes.insert(id.to_string(), TEMP.into()),
         }
     }
     let mut at: HashMap<&Path, usize> = HashMap::new();
@@ -173,7 +172,7 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
             out.kin.push(o.clone());
             continue;
         }
-        let f = if out.loose.contains(&o.id) { Path::new(TEMP) } else { moved.get(&o.home).unwrap_or(&o.home) };
+        let f = if out.homes.contains_key(&o.id) { Path::new(TEMP) } else { moved.get(&o.home).unwrap_or(&o.home) };
         let i = *at.entry(f).or_insert_with(|| {
             out.groups.push((f.into(), Vec::new()));
             out.groups.len() - 1
@@ -181,7 +180,12 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
         out.groups[i].1.push(o.clone());
     }
     out.groups.sort_by_key(|g| g.0 == Path::new(TEMP));
-    out.moved = moved;
+    out.hosts = out.under.values().map(|s| s.parent.clone()).collect();
+    for (id, o) in &all {
+        if let Some(to) = moved.get(o.home).filter(|_| !out.homes.contains_key(*id)) {
+            out.homes.insert(id.to_string(), to.clone());
+        }
+    }
     out
 }
 

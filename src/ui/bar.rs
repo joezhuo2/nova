@@ -499,10 +499,10 @@ struct Command {
 
 fn rank(name: &str, about: &str, q: &str) -> Option<u8> {
     let (name, q) = (name.to_lowercase(), q.trim().to_lowercase());
-    let starts: Vec<usize> = name.char_indices().filter(|&(i, _)| !name[..i].ends_with(char::is_alphanumeric)).map(|(i, _)| i).collect();
     if name.starts_with(&q) {
         return Some(0);
     }
+    let starts: Vec<usize> = name.char_indices().filter(|&(i, _)| !name[..i].ends_with(char::is_alphanumeric)).map(|(i, _)| i).collect();
     if starts.iter().any(|&i| name[i..].starts_with(&q)) {
         return Some(1);
     }
@@ -6401,9 +6401,17 @@ impl Shell {
             let key = hotkey(id);
             all.push(("More", Command { text: trim(text, &key), id: format!("more:{id}"), key, run: Some(Run::More(id)), off: false }));
         }
-        for a in self.sessions.list(v.store, &self.config) {
+        for (n, a) in self.sessions.list(v.store, &self.config).into_iter().enumerate() {
             let title = if a.title.is_empty() { "Untitled agent" } else { a.title.as_str() };
-            let text = format!("{} {title}\t{} · {}", inspect::status_icon(a.status), crate::config::folder_name(&a.home).unwrap_or_default(), a.status.label());
+            let about = format!("{} · {}", crate::config::folder_name(&a.home).unwrap_or_default(), a.status.label());
+            let shown = match query.trim().is_empty() {
+                true => n < PALETTE_SESSIONS || self.palette_recent.iter().any(|r| r.strip_prefix("chat:") == Some(&a.id)),
+                false => rank(title, &about, query).is_some(),
+            };
+            if !shown {
+                continue;
+            }
+            let text = format!("{} {title}\t{about}", inspect::status_icon(a.status));
             all.push(("Sessions", Command { text, key: String::new(), id: format!("chat:{}", a.id), run: Some(Run::Chat(a.id.clone())), off: false }));
         }
         let asking = v.store.agents.iter().any(|a| a.pending_permission.is_some());

@@ -9,6 +9,7 @@ use crate::config::Config;
 use accesskit::Role;
 use glam::Vec2;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
@@ -156,21 +157,22 @@ pub fn rows<'a>(subs: &Subs<'a>, list: &[&'a Agent], query: &str, unfolded: &[St
 
 pub fn shelved<'a>(mut list: Vec<&'a Agent>, starred: &[String], hidden: &[String]) -> Vec<&'a Agent> {
     let urgent = |a: &Agent| matches!(a.status, Status::NeedsPermission | Status::Error);
-    list.retain(|a| !hidden.contains(&a.id) || urgent(a));
-    list.sort_by_key(|a| !starred.contains(&a.id));
+    let [starred, hidden] = [starred, hidden].map(|l| l.iter().map(String::as_str).collect::<HashSet<_>>());
+    list.retain(|a| !hidden.contains(a.id.as_str()) || urgent(a));
+    list.sort_by_key(|a| !starred.contains(a.id.as_str()));
     list.sort_by_key(|a| !urgent(a));
     list
 }
 
 pub fn grouped<'a>(subs: &Subs<'a>, list: &[&'a Agent], rest: &[(&'a Path, Vec<&'a Old>)], tree: &Tree<'a>, query: &str, unfolded: &[String], collapsed: &HashSet<&Path>, cap: Option<usize>, order: &[PathBuf]) -> Vec<Row<'a>> {
-    let (mut folders, mut chats): (Vec<&Path>, HashMap<&Path, Vec<&Agent>>) = Default::default();
+    let (mut folders, mut chats): (Vec<&Path>, HashMap<&OsStr, Vec<&Agent>>) = Default::default();
     for (f, a) in list.iter().map(|a| (tree.place(a), Some(*a))).chain(rest.iter().map(|g| (g.0, None))) {
-        chats.entry(f).or_insert_with(|| {
+        chats.entry(f.as_os_str()).or_insert_with(|| {
             folders.push(f);
             Vec::new()
         }).extend(a);
     }
-    let olds: HashMap<&Path, &[&Old]> = rest.iter().map(|g| (g.0, &g.1[..])).collect();
+    let olds: HashMap<&OsStr, &[&Old]> = rest.iter().map(|g| (g.0.as_os_str(), &g.1[..])).collect();
     folders.sort_by_key(|f| (*f == Path::new(TEMP), order.iter().position(|o| o == f).unwrap_or(usize::MAX)));
     let kids = |out: &mut Vec<Row<'a>>, id: &str| {
         for f in tree.kids.get(id).into_iter().flatten() {
@@ -184,7 +186,7 @@ pub fn grouped<'a>(subs: &Subs<'a>, list: &[&'a Agent], rest: &[(&'a Path, Vec<&
     };
     let mut out = Vec::new();
     for f in folders {
-        let (group, old) = (&chats[f], olds.get(f).copied().unwrap_or_default());
+        let (group, old) = (&chats[f.as_os_str()], olds.get(f.as_os_str()).copied().unwrap_or_default());
         let total = group.len() + old.len();
         let shut = collapsed.contains(f);
         out.push(Row::Group(f, total, shut));
@@ -577,10 +579,10 @@ impl Sessions {
         let count = list.len() + rest.iter().map(|g| g.1.len()).sum::<usize>() + kin.len();
         let none = list.is_empty();
         let tree = if nested { nest::arrange(&olds, &mut list, &mut rest, kin) } else { Tree::default() };
-        let (mut folds, mut shut): (HashMap<&Path, f32>, HashSet<&Path>) = Default::default();
+        let (mut folds, mut shut): (HashMap<&OsStr, f32>, HashSet<&Path>) = Default::default();
         let (collapsed, mut key) = (self.collapsed.iter().map(PathBuf::as_path).collect::<HashSet<_>>(), String::new());
         for f in list.iter().filter(|_| nested).map(|a| tree.place(a)).chain(rest.iter().map(|g| g.0)) {
-            if !folds.contains_key(f) {
+            if !folds.contains_key(f.as_os_str()) {
                 let closed = collapsed.contains(f);
                 key.clear();
                 key.extend(["fold:", &f.to_string_lossy()]);
@@ -588,7 +590,7 @@ impl Sessions {
                 if closed && t <= 0.0 {
                     shut.insert(f);
                 }
-                folds.insert(f, smooth(t));
+                folds.insert(f.as_os_str(), smooth(t));
             }
         }
         let subs = subs(store);
@@ -704,7 +706,8 @@ impl Sessions {
         ui.alpha *= fold;
         let group = Rect::new(field.x + field.w + ui.px(S4), field.y, tall, tall);
         let shelf = if docked { group } else { Rect { x: group.x + tall + ui.px(S4), ..group } };
-        let archived = store.agents.iter().filter(|a| config.archived.contains(&a.id)).count();
+        let put_away: HashSet<&str> = config.archived.iter().map(String::as_str).collect();
+        let archived = store.agents.iter().filter(|a| put_away.contains(a.id.as_str())).count();
         let toggles = [
             (group, FOLDER, config.group_sessions || docked, "sessions-group", "Group by project".to_string(), "Group the sessions under their project folders".to_string()),
             (shelf, VIEW, self.show_archived, "sessions-archived", if self.show_archived { format!("Hide archived sessions ({archived})") } else { format!("Show archived sessions ({archived})") }, format!("{} the {} in the list and the scene", if self.show_archived { "Hide" } else { "Show" }, plural(archived, "archived session"))),
@@ -843,7 +846,7 @@ impl Sessions {
                 Row::Group(f, _, closed) => {
                     *closed = collapsed.contains(*f);
                     let key = f.to_str().unwrap_or_default();
-                    (fold, nth) = (folds.get(*f).copied().unwrap_or(1.0), 0);
+                    (fold, nth) = (folds.get(f.as_os_str()).copied().unwrap_or(1.0), 0);
                     more = if self.unfolded.iter().any(|u| u == key) { lit(key, true) } else { 1.0 };
                     1.0
                 }

@@ -364,11 +364,16 @@ impl Watcher {
     }
 
     fn recent(&mut self, store: &mut Store, live: &[String]) {
-        match &self.scans {
-            Some(scans) => self.recent = scans.try_iter().last().unwrap_or(std::mem::take(&mut self.recent)),
-            None => self.recent = scan(&self.home, &mut Folders::new(), None),
-        }
+        let news = match &self.scans {
+            Some(scans) => scans.try_iter().last(),
+            None => Some(scan(&self.home, &mut Folders::new(), None)),
+        };
+        let quiet = news.is_none();
+        self.recent = news.unwrap_or(std::mem::take(&mut self.recent));
         let finished: Vec<_> = self.loader.iter().flat_map(|l| l.1.try_iter()).collect();
+        if quiet && finished.is_empty() {
+            return;
+        }
         for (path, found) in finished {
             self.loading.remove(&path);
             if let Some(found) = found {
