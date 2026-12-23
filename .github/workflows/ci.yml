@@ -108,6 +108,10 @@ jobs:
       - name: List, look, launch, swipe and tap
         timeout-minutes: 5
         run: cargo test --locked a_real_simulator -- --ignored --nocapture
+      - name: Say why AXe refused
+        if: failure()
+        timeout-minutes: 2
+        run: axe swipe --start-x 200 --start-y 600 --end-x 200 --end-y 300 --udid "$UDID" --verbose
 
   release:
     # a failed macOS or Linux build leaves its archive out but does not hold back the Windows release

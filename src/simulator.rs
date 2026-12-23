@@ -27,6 +27,8 @@ const SLOW: Duration = Duration::from_secs(120);
 const BOOT: Duration = Duration::from_secs(45);
 const SETTLE: Duration = Duration::from_millis(700);
 const OPENING: Duration = Duration::from_millis(2000);
+const TRIES: u32 = 3;
+const RETRY: Duration = Duration::from_secs(1);
 const SIDE: u32 = 1600;
 const MOST_TEXT: usize = 2000;
 
@@ -195,7 +197,17 @@ fn axe(list: &[String], input: Option<&str>) -> Result<String, String> {
     static HANDS: Mutex<()> = Mutex::new(());
     let program = helper().ok_or_else(|| format!("Tapping and typing need AXe, a free command-line tool. Ask the user to install it: {INSTALL}"))?;
     let _one = HANDS.lock().unwrap_or_else(|e| e.into_inner());
-    exec(program, list, input, QUICK)
+    unsent(RETRY, || exec(program, list, input, QUICK))
+}
+
+fn unsent(wait: Duration, mut send: impl FnMut() -> Result<String, String>) -> Result<String, String> {
+    for _ in 1..TRIES {
+        match send() {
+            Err(e) if e.ends_with("No input was sent.") => std::thread::sleep(wait),
+            said => return said,
+        }
+    }
+    send()
 }
 
 fn touch(udid: &str, shape: [u32; 2], from: [f64; 2], to: Option<[f64; 2]>, secs: f64) -> Result<(), String> {
@@ -576,6 +588,23 @@ mod tests {
 Unable to boot device
 "), "An error was encountered Unable to boot device");
         assert_eq!(failure(r#"{"didError": true, "error": {"code": "notBooted", "message": "It is shut down"}}"#, "noise"), "It is shut down");
+    }
+
+    #[test]
+    fn only_a_command_that_sent_nothing_is_tried_again() {
+        let tried = |said: &[Result<&str, &str>]| {
+            let mut n = 0;
+            let end = unsent(Duration::ZERO, || {
+                n += 1;
+                said[n - 1].map(String::from).map_err(String::from)
+            });
+            (n, end.is_ok())
+        };
+        let refused = Err("Error: The input was refused. No input was sent.");
+        assert_eq!(tried(&[Ok("done")]), (1, true));
+        assert_eq!(tried(&[refused, Ok("done")]), (2, true));
+        assert_eq!(tried(&[refused, refused, refused]), (3, false));
+        assert_eq!(tried(&[Err("Some input may have been sent; it was not repeated.")]), (1, false));
     }
 
     #[test]
