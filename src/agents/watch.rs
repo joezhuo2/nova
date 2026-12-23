@@ -554,8 +554,7 @@ mod tests {
         watcher.poll(&mut store);
         assert!(watcher.missing.contains(SESSION) && store.get(SESSION).is_some());
         fs::write(project.join(format!("{SESSION}.jsonl")), include_str!("fixtures/transcript.jsonl")).unwrap();
-        watcher.poll(&mut store);
-        assert!(store.get(SESSION).unwrap().messages.is_empty(), "the known miss is not searched for again");
+        assert!(watcher.transcript(SESSION).is_none(), "the known miss is not searched for again");
         watcher.poll(&mut store);
         assert!(!store.get(SESSION).unwrap().messages.is_empty() && watcher.missing.is_empty(), "the scan brings it");
         fs::remove_dir_all(&home).unwrap();
