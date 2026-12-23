@@ -23,7 +23,7 @@
   never put on a command line; `ssh` gets it from Nova over a local
   connection that only answers with a per-run token.
 - Each chat Nova starts on this PC gets Nova's own tools: the preview's
-  six, and the chat-to-chat ones while Chats can call other chats is on or the
+  seven, and the chat-to-chat ones while Chats can call other chats is on or the
   chat is a project's coordinator.
   They reach Nova over a connection on this PC only (127.0.0.1) with a token
   for that chat alone, which ends when the chat does. A chat started with the
@@ -41,6 +41,9 @@
   on a site you signed in to. For that reason Nova asks before an agent reads
   a website for the first time in a chat, and before every click or typed text
   on one. Local addresses and files do not ask.
+- In your own preview tabs Nova remembers which text box you last clicked, only
+  in that page, so that Insert on a draft can fill it. What the box holds is
+  not sent anywhere, and the agent is not told what you insert.
 - Dictation and voice chat turn speech into text with a Whisper model that
   runs on this PC; no audio leaves it. The model is downloaded once from
   huggingface.co. The microphone is open only while the mic button shows the

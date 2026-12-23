@@ -2018,6 +2018,13 @@ impl State {
             self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, &chat));
         }
         let said = match c.tool.as_str() {
+            preview::DRAFT => match self.denied(&c) {
+                Some(why) => Err(why),
+                None => preview::draft(&c.args).map(|text| {
+                    self.store.apply(&c.caller, AgentEvent::Text(Message { text, draft: true, ..Default::default() }));
+                    "The user sees the draft as a card with Copy and Insert. Nothing was posted: they do that themselves".into()
+                }),
+            },
             _ if c.tool.starts_with("preview_") => match self.denied(&c) {
                 Some(why) => Err(why),
                 None => {

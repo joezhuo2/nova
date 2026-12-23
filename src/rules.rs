@@ -726,7 +726,7 @@ pub fn screen(rules: &[Rule], asked: &Value, folder: &Path) -> Screen {
             Screen::Deny(r.pattern.clone(), what)
         }
         Some((Verdict::Allow, r)) => Screen::Allow(r.pattern.clone()),
-        None if asked["nova_auto"] == true || crate::calls::only_time(asked) => Screen::Pass,
+        None if asked["nova_auto"] == true || crate::calls::harmless(asked) => Screen::Pass,
         _ => Screen::Show(req.filter(|_| acp.is_some() && asked["permission_suggestions"].is_null()).and_then(|r| suggest(&r, folder)).map(|p| offer(&p))),
     }
 }

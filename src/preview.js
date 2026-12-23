@@ -269,7 +269,14 @@ async function (op, input) {
 
   const send = (el, name, init) => el.dispatchEvent(new (name === "input" ? InputEvent : Event)(name, { bubbles: true, composed: name === "input", ...init }));
   const press = (el) => ["keydown", "keypress", "keyup"].forEach((k) => el.dispatchEvent(new KeyboardEvent(k, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true })));
-  const fill = (el) => {
+  const paste = async (el, text) => {
+    await new Promise((done) => setTimeout(done, 50));
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    if (el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true, composed: true }))) el.ownerDocument.execCommand("insertText", false, text);
+    await new Promise((done) => setTimeout(done, 50));
+  };
+  const fill = async (el) => {
     const value = args.value;
     const text = value === undefined || value === null ? fail("Pass a value to fill in") : String(value);
     usable(el);
@@ -307,7 +314,8 @@ async function (op, input) {
       const doc = el.ownerDocument;
       el.focus();
       doc.defaultView.getSelection().selectAllChildren(el);
-      doc.execCommand(text ? "insertText" : "delete", false, text);
+      if (text) await paste(el, text);
+      else doc.execCommand("delete");
       if (squash(el.textContent) !== squash(text) && squash(el.innerText) !== squash(text)) said += `; it now holds ${quoted(el.innerText, 200)}`;
     } else if (type(el) === "file") fail(`Only the user can pick a file for the ${name}`);
     else fail(`The ${name} is not a field: use preview_click`);
@@ -326,6 +334,32 @@ async function (op, input) {
     return { said };
   };
 
+  const insert = async () => {
+    const box = nova.box?.deref();
+    if (!box?.isConnected || !box.ownerDocument.defaultView || !visible(box)) fail("Click a text box first");
+    if (secret(box) || !(typed(box) || box.isContentEditable) || off(box) || box.readOnly) fail("The box you clicked last takes no text");
+    const [doc, root] = [box.ownerDocument, box.getRootNode()];
+    const held = () => (typed(box) ? box.value : box.innerText).replace(/\s+/g, "");
+    const [before, want] = [held(), args.text.replace(/\s+/g, "")];
+    if (!box.contains(root.activeElement)) box.focus({ preventScroll: true });
+    if (!typed(box)) {
+      const at = root.getSelection?.() ?? doc.getSelection();
+      if (!at.rangeCount || !box.contains(at.anchorNode)) {
+        at.selectAllChildren(box);
+        at.collapseToEnd();
+      }
+    }
+    mark(box);
+    if (typed(box)) doc.execCommand("insertText", false, args.text);
+    else await paste(box, args.text);
+    for (let i = 0; i < 20; i++) {
+      await new Promise((done) => setTimeout(done, 50));
+      const now = held();
+      if (now !== before && now.includes(want)) return {};
+    }
+    fail("The box did not take the whole draft: check it, or use Copy");
+  };
+
   if (document.readyState === "loading") await new Promise((done) => document.addEventListener("DOMContentLoaded", done, { once: true }));
   try {
     if (args.host !== undefined && location.host !== args.host) fail("The page went on to another site meanwhile, so nothing was read or done there: try again");
@@ -333,7 +367,8 @@ async function (op, input) {
     if (op === "look") return look(find());
     if (op === "read") return { said: read(args.ref || args.selector ? find() : document.body) };
     if (op === "aim") return aim(find());
-    if (op === "fill") return fill(find());
+    if (op === "fill") return await fill(find());
+    if (op === "insert") return await insert();
     await new Promise((done) => setTimeout(done, 150));
     return { hit: nova.hit, missed: nova.missed };
   } catch (e) {

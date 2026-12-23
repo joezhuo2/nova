@@ -7754,6 +7754,7 @@ impl Shell {
                     if self.sash.is_some() || self.divide.is_some() || self.sessions.drag.is_some() {
                         ui.laid = ui.lay_budget;
                     }
+                    ui.drafts.live = focused && !p.finding;
                     let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
                     ui.text_room = f32::INFINITY;
                     ui.find.clear();
@@ -7797,6 +7798,12 @@ impl Shell {
                 }
                 if let Some((path, line)) = ui.preview.take() {
                     self.previews.open_file(&a.id, &path, line);
+                }
+                if let Some(text) = ui.drafts.insert.take() {
+                    self.previews.insert(&a.id, text);
+                }
+                if let Some(told) = self.previews.inserted.borrow_mut().take() {
+                    ui.drafts.told = Some((told, ui.time));
                 }
                 ui.alpha = seen;
                 y += history;
@@ -8141,7 +8148,7 @@ impl Shell {
             action = self.strip(ui, p, Rect::new(x, input_y - strip + ui.px(3.0), inner_w, ui.px(24.0)), &chips, &here).or(action);
         }
         let asking = agent.is_some_and(|a| self.rewind_menu.as_ref().is_some_and(|m| m.0 == a.id && m.4.is_some() && !m.3.closing));
-        let typing = focused && blocked.is_none() && !asking && !p.finding && !p.file.as_ref().is_some_and(|f| f.focus) && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion")));
+        let typing = focused && !ui.drafting() && blocked.is_none() && !asking && !p.finding && !p.file.as_ref().is_some_and(|f| f.focus) && !(self.asked.typing && agent.is_some_and(|a| a.pending_permission.as_ref().is_some_and(|q| q.tool == "AskUserQuestion")));
         if field.is_some() {
             let keyed = typing && ui.input.keys.iter().any(|k| matches!(k, Key::Text(_) | Key::Preedit(_)) || *k == Key::Shortcut("Ctrl+V".into()));
             self.compose |= keyed || self.dictation.iter().chain(&self.ending).any(|d| d.0 == p.input) || (focused && self.drop.is_some()) || p.editing.is_some() || p.comment_on.is_some();
@@ -14401,6 +14408,42 @@ mod tests {
             assert!(shell.previews.shows("a"));
             step(&mut ui, &mut shell, 560.0, "Ctrl+6", None, false);
             assert!(!shell.previews.shows("a"), "{layout}: the same key closes it");
+        }
+    }
+
+    #[test]
+    fn a_draft_shows_once_as_a_card_that_edits_in_place_and_inserts_the_edited_text() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+        let draft = || AgentEvent::Text(crate::agents::Message { text: "Nice work".into(), draft: true, ..Default::default() });
+        store.apply("a", draft());
+        store.apply("a", draft());
+        assert_eq!(store.get("a").unwrap().messages.len(), 1, "the tool call and the transcript name the same draft");
+        shell.open_aimed(&mut ui, "a".into());
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let press = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            let r = ui.access.iter().find(|a| a.key.split('@').next() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect;
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w - 2.0, r.y + r.h - 2.0)), true);
+            frame_with(ui, shell, Vec::new(), &store, true);
+            ui.input.pressed = false;
+        };
+        press(&mut ui, &mut shell, "draft-text:0");
+        frame_with(&mut ui, &mut shell, vec![Key::Text(", Ada".into()), Key::Named(NamedKey::Enter), Key::Text("Joe".into())], &store, true);
+        assert!(ui.inputs[shell.top().input].text().is_empty() && ui.drafting(), "the message box stays empty");
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
+        assert!(!ui.drafting() && !shell.top().closing, "Escape only ends the edit");
+        frame_with(&mut ui, &mut shell, vec![Key::Text("hi".into())], &store, true);
+        assert_eq!(ui.inputs[shell.top().input].text(), "hi", "then typing goes to the message box again");
+        #[cfg(windows)]
+        {
+            let page = shell.previews.page("a");
+            page.open = true;
+            page.tab().state.borrow_mut().url = "http://localhost:1/".into();
+            (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+            press(&mut ui, &mut shell, "draft-insert:0");
+            assert_eq!(shell.previews.page("a").tab().queued_text(), Some("Nice work, Ada\nJoe".into()));
         }
     }
 

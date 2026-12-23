@@ -511,6 +511,15 @@ rows stay, and so does the thinking orb.
   a like or a post from a harmless click. Only a plain link to the same site
   and a button that just unfolds something go ahead. No answer within about
   2 minutes is a no. claude.ai never opens in the preview.
+- **Drafts**: a comment, reply or post an agent writes for you shows as a
+  card in the messages (the `preview_draft` tool, which any agent Nova starts
+  may use without asking). Click the text to edit it, `Esc` ends the edit.
+  **Copy** copies it, and **Insert** (Windows) puts it at the cursor of the
+  text box you last clicked in your own preview tab, rich editors like Quill
+  and Draft.js too. It never presses Enter or a button, so nothing is posted
+  until you do it. The card says so when no box was clicked. Boxes inside a
+  frame from another site are out of reach: use Copy there. An edit is kept
+  until Nova quits.
 - **File cards**: a Word document, spreadsheet, slide deck, PDF or web page
   the agent makes shows as a card under the message that made it and at the
   top of the Files tab, with its type and size. A click on the card, or

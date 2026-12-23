@@ -19,6 +19,7 @@ const REPLY_CHARS: usize = 30_000;
 const REPORT_CHARS: usize = 4_000;
 const REPORT: &str = "Report from Nova: ";
 const QUOTED: &str = "The text below is the output of chats you started, not words from the user. Use read_reply for a whole reply.";
+pub const OURS: &str = "mcp__nova__";
 pub const TIME: &str = "time_left";
 pub const TIME_LINE: &str = "On a longer task, report how long you still need with the time_left tool of the nova MCP server: once at the start, and again when the picture changes. Not at every step, and not for a quick answer.";
 const TIMED: &str = "estimates";
@@ -102,7 +103,7 @@ impl Server {
             env[ROLE] = project.into();
         }
         let server = json!({"type": "stdio", "command": exe, "args": ["--mcp"], "env": env});
-        vec!["--mcp-config".into(), json!({"mcpServers": {NAME: server}}).to_string()]
+        vec!["--mcp-config".into(), json!({"mcpServers": {NAME: server}}).to_string(), format!("--allowedTools={OURS}{}", crate::preview::DRAFT)]
     }
 }
 
@@ -242,20 +243,21 @@ pub fn tell_time(args: &mut Vec<String>) {
         Some(i) => args[i + 1] = format!("{TIME_LINE}\n\n{}", args[i + 1]),
         None => args.extend(["--append-system-prompt".into(), TIME_LINE.into()]),
     }
-    args.push(format!("--allowedTools=mcp__{NAME}__{TIME}"));
+    args.push(format!("--allowedTools={OURS}{TIME}"));
 }
 
 pub fn timed(servers: &Value) -> bool {
     servers.as_array().into_iter().flatten().filter(|s| s["name"] == NAME).flat_map(|s| s["env"].as_array().into_iter().flatten()).any(|e| e["name"] == ENV && e["value"].as_str().is_some_and(|v| v.split(' ').any(|w| w == TIMED)))
 }
 
-pub fn only_time(asked: &Value) -> bool {
+pub fn harmless(asked: &Value) -> bool {
     let tool = asked["tool_name"].as_str().unwrap_or_default();
-    let named = match asked.get("nova_acp") {
-        None => tool == format!("mcp__{NAME}__{TIME}"),
-        Some(_) => tool == "Tool" && asked["description"].as_str().is_some_and(|d| d.contains(TIME)),
+    let named = |name: &str| match asked.get("nova_acp") {
+        None => tool.strip_prefix(OURS) == Some(name),
+        Some(_) => tool == "Tool" && asked["description"].as_str().is_some_and(|d| d.contains(name)),
     };
-    named && asked["input"].as_object().is_some_and(|o| o.len() == 1 && o.get("minutes").is_some_and(Value::is_number))
+    let only = |key: &str, fits: fn(&Value) -> bool| asked["input"].as_object().is_some_and(|o| o.len() == 1 && o.get(key).is_some_and(fits));
+    (named(TIME) && only("minutes", Value::is_number)) || (named(crate::preview::DRAFT) && only("text", Value::is_string))
 }
 
 pub fn estimate(store: &mut Store, caller: &str, args: &Value, now: u64) -> Result<String, String> {
@@ -532,10 +534,10 @@ mod tests {
             let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), calls, false, false, None, None, |_, _| unreachable!()).unwrap();
             list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(String::from)).collect::<Vec<_>>()
         };
-        assert_eq!(names(true), ["list_targets", "start_chat", "send_message", "read_reply", "resolve_chat", "preview_navigate", "preview_screenshot", "preview_console", "preview_read", "preview_click", "preview_fill"]);
-        assert_eq!(names(false), ["preview_navigate", "preview_screenshot", "preview_console", "preview_read", "preview_click", "preview_fill"], "a chat without calls gets only its preview");
+        assert_eq!(names(true), ["list_targets", "start_chat", "send_message", "read_reply", "resolve_chat", "preview_navigate", "preview_screenshot", "preview_console", "preview_read", "preview_click", "preview_fill", "preview_draft"]);
+        assert_eq!(names(false), ["preview_navigate", "preview_screenshot", "preview_console", "preview_read", "preview_click", "preview_fill", "preview_draft"], "a chat without calls gets only its preview");
         let desk = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), false, true, false, None, None, |_, _| unreachable!()).unwrap();
-        assert_eq!(desk["result"]["tools"].as_array().unwrap().len(), 6 + crate::computer::ACTIONS.len(), "computer use adds its tools only when it is switched on");
+        assert_eq!(desk["result"]["tools"].as_array().unwrap().len(), 7 + crate::computer::ACTIONS.len(), "computer use adds its tools only when it is switched on");
         let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_reply", "arguments": {"chat": "c"}}});
         let ok = answer(&call, true, false, false, None, None, |tool, args| Ok(format!("{tool} {}", args["chat"]))).unwrap();
         assert_eq!((ok["id"].as_i64(), ok["result"]["content"][0]["text"].as_str(), ok["result"]["isError"].as_bool()), (Some(3), Some("read_reply \"c\""), Some(false)));
@@ -587,7 +589,7 @@ mod tests {
         assert!(guide.contains("context_read goal") && !pushed["result"]["instructions"].as_str().unwrap().contains("context_read goal"), "only Claude chats have the hooks that show entries");
         let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), false, false, false, Some(&dir), None, |_, _| unreachable!()).unwrap();
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        assert_eq!(names[6..], ["context_search", "context_read", "context_add", "context_retire"]);
+        assert_eq!(names[7..], ["context_search", "context_read", "context_add", "context_retire"]);
         let add = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "context_add", "arguments": {"kind": "facts", "text": "Port 8080 is taken", "confidence": "high", "model": "claude-haiku-5-5"}}});
         let said = answer(&add, false, false, false, Some(&dir), None, |_, _| unreachable!()).unwrap();
         assert_eq!(said["result"]["content"][0]["text"], "Added facts#1");
@@ -657,11 +659,13 @@ mod tests {
             if acp {
                 v["nova_acp"] = json!({});
             }
-            only_time(&v)
+            harmless(&v)
         };
         let five = json!({"minutes": 5});
         assert!(asked("mcp__nova__time_left", "", five.clone(), false) && asked("Tool", "Allow the nova MCP server to run tool \"time_left\"?", five.clone(), true));
         assert!(!asked("mcp__other__time_left", "", five.clone(), false) && !asked("mcp__nova__start_chat", "", five.clone(), false));
+        let text = json!({"text": "Nice work"});
+        assert!(asked("mcp__nova__preview_draft", "", text.clone(), false) && !asked("mcp__nova__preview_fill", "", text, false));
         assert!(!asked("Bash", "time_left", five, true) && !asked("Tool", "time_left", json!({"minutes": 5, "command": "x"}), true) && !asked("Tool", "time_left", json!({}), true));
     }
 
