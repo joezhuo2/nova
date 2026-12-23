@@ -636,6 +636,24 @@ rows stay, and so does the thinking orb.
   no preview is open. Closed, it stays closed for that chat until `Ctrl+6` or
   the globe opens it. It is view only: a click on the picture brings your
   Chrome (or Edge) window to the front on Windows and macOS.
+- **iOS Simulator** (macOS with Xcode only; checked by a test on GitHub's Mac,
+  never by hand): the area beside the messages gets a **Simulator** side with
+  the live screen of Apple's virtual iPhone or iPad. Click its name to choose
+  another one, **Start** and **Stop** turn it on and off, and **Home** goes
+  to the home screen. A click on the picture is a tap and a drag is a swipe.
+  Open it with `Ctrl+6` or the globe. Nova takes about two pictures a second,
+  only while the view is on screen. Taps need
+  [AXe](https://github.com/cameroncooke/AXe), a free tool, because Apple's own
+  command line cannot tap: `brew install cameroncooke/axe/axe`. The view shows
+  that line while AXe is missing, and what to do when Xcode is.
+  Agents get eight tools: `simulator_list`, `simulator_boot`,
+  `simulator_install` (the `.app` folder the agent built with `xcodebuild`),
+  `simulator_launch`, `simulator_screenshot`, `simulator_tap`,
+  `simulator_swipe` and `simulator_type`. Those that act answer with a new
+  picture. They ask like any other tool, and rules hold for them, such as
+  `mcp__nova__simulator_*`, or a `Read` rule for the app to install. The view
+  opens by itself the first time an agent uses a simulator, when the card has
+  room for both. A turned or folded screen can be seen but may refuse taps.
 - **Computer use** (Settings > New agents, off by default, Windows only) gives
   new chats on any provider tools to see your main screen and to click, move,
   drag, scroll, type and press keys in your apps. A chat has the tools from

@@ -33,7 +33,13 @@
   something you have can make pictures or video.
   They reach Nova over a connection on this PC only (127.0.0.1) with a token
   for that chat alone, which ends when the chat does. A chat started with the
-  switch off can only use the preview tools and those two.
+  switch off can only use the preview tools and those two. On a Mac with Xcode every chat also
+  gets eight iOS Simulator tools.
+- The iOS Simulator view reads the simulator's screen, never your Mac's, and
+  only while it is on screen. A picture an agent takes there is sent to the model
+  like any image and deleted from your temp folder. Taps and typed text go
+  through AXe, a program on your Mac that you install yourself; Nova passes it
+  the text over standard input, not on the command line.
 - The preview is an Edge WebView2 with its own profile in
   `%APPDATA%\nova\webview`, separate from your browser. A web link you click in a
   chat loads there unless you turn that off in Settings; claude.ai, claude.com

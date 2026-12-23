@@ -227,6 +227,7 @@ pub struct Page {
     pub open: bool,
     pub offered: bool,
     pub chrome: crate::ui::chrome_view::Side,
+    pub phone: crate::ui::simulator_view::Side,
     pub started: bool,
     pub asked: f32,
     pub tabs: Vec<Tab>,
@@ -327,6 +328,7 @@ type Look = (Job, String, String, Result<Value, String>);
 #[derive(Default)]
 pub struct Previews {
     pub pages: HashMap<String, Page>,
+    pub phones: crate::simulator::Simulators,
     asks: Vec<Ask>,
     asked: u64,
     granted: HashSet<(String, String)>,

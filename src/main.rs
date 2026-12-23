@@ -18,6 +18,7 @@ mod quick;
 mod schedule;
 mod scene;
 mod setup;
+mod simulator;
 mod sites;
 mod memory;
 mod instructions;
@@ -2043,7 +2044,7 @@ impl State {
     fn denied(&self, c: &calls::Call) -> Option<String> {
         let folder = self.store.get(&c.caller).map(|a| a.folder.clone()).unwrap_or_default();
         let asked = serde_json::json!({"tool_name": format!("mcp__{}__{}", calls::NAME, c.tool), "input": c.args, "nova_app": computer::app(&c.tool, &c.args)});
-        let read = self.shell.previews.reads(&c.caller, &c.tool, &c.args).map(|path| serde_json::json!({"tool_name": "Read", "input": {"file_path": path}}));
+        let read = self.shell.previews.reads(&c.caller, &c.tool, &c.args).or_else(|| simulator::reads(&c.tool, &c.args).map(String::from)).map(|path| serde_json::json!({"tool_name": "Read", "input": {"file_path": path}}));
         [Some(asked), read].into_iter().flatten().find_map(|asked| match rules::screen(&self.shell.rules, &asked, &folder) {
             rules::Screen::Deny(rule, _) => Some(format!("Denied by the Nova rule {rule}.")),
             _ => None,
@@ -2100,6 +2101,15 @@ impl State {
             make::IMAGE | make::VIDEO => match self.denied(&c) {
                 Some(why) => Err(why),
                 None => return self.make(c),
+            },
+            t if t.starts_with(simulator::PREFIX) => match self.denied(&c) {
+                Some(why) => Err(why),
+                None => {
+                    let folder = self.store.get(&c.caller).map(|a| a.folder.clone()).unwrap_or_default();
+                    self.shell.previews.page(&c.caller).phone.called(&c.tool, &c.args);
+                    std::thread::spawn(move || _ = c.reply.send(simulator::run(&c.tool, &c.args, &folder)));
+                    return;
+                }
             },
             _ if sends && self.shell.config.paused(&c.caller) => Err("The user paused this project: stop here until they resume it".into()),
             "list_targets" => Ok(self.targets(&c.caller)),
@@ -3531,6 +3541,7 @@ impl State {
                 self.await_reset(&id);
                 self.on_limit(&id);
             }
+            "simulator" if self.demo => self.shell.previews.phones.demo(std::path::Path::new(arg)),
             "reset" if self.demo => {
                 for r in &mut self.resets {
                     self.store.apply(&r.0, AgentEvent::Limited(Some(1)));
@@ -3838,6 +3849,7 @@ impl ApplicationHandler<UserEvent> for App {
         shell.lit = shell.config.light(shell.system_light);
         let proxy = self.proxy.clone();
         shell.previews.attach(&window, move || _ = proxy.send_event(UserEvent::Lines));
+        shell.previews.phones.on = cfg!(target_os = "macos") && !self.args.demo;
         if self.args.demo {
             shell.repos.demo = Some(agents::demo::repo());
             shell.config.remotes = agents::demo::remotes();

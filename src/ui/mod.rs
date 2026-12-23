@@ -11,6 +11,7 @@ mod math;
 mod artifacts;
 mod preview_tab;
 pub mod chrome_view;
+pub mod simulator_view;
 pub mod media;
 pub mod render;
 mod nest;

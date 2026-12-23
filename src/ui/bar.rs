@@ -2629,8 +2629,14 @@ impl Shell {
     }
 
     fn aside(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, a: &Agent, touched: &Touched, mut view: Rect, focused: bool) -> Option<Action> {
-        if let Some(web) = a.web.as_ref().filter(|_| chrome_view::switch(ui, self.previews.page(&a.id), &mut view)) {
-            return self.chrome_side(ui, v, a, web, view);
+        let side = chrome_view::switch(ui, self.previews.pages.entry(a.id.clone()).or_default(), a.web.is_some(), &self.previews.phones, &mut view);
+        match (side, &a.web) {
+            (chrome_view::Show::Chrome, Some(web)) => return self.chrome_side(ui, v, a, web, view),
+            (chrome_view::Show::Simulator, _) => {
+                self.simulator_side(ui, a, view);
+                return None;
+            }
+            _ => {}
         }
         let mut action = None;
         let fresh = !self.previews.page(&a.id).started;
@@ -4084,7 +4090,7 @@ impl Shell {
             if let (Some(path), Some(p)) = (path, self.panels.last_mut()) {
                 p.expanded = true;
                 self.previews.open_file(&id, &path, 0);
-                self.previews.page(&id).chrome.on = Some(false);
+                self.previews.page(&id).chrome.on = Some(chrome_view::Show::Page);
             }
         }
         if std::mem::take(&mut self.importing.2) {
@@ -7358,12 +7364,15 @@ impl Shell {
             let page = self.previews.page(&a.id);
             page.offered = false;
             if !page.open {
-                page.chrome.on = Some(false);
+                page.chrome.on = Some(chrome_view::Show::Page);
             }
             page.open |= !solo && p.expanded;
         }
         if let Some(a) = agent.filter(|a| v.store.browsing(a)) {
             chrome_view::offer(self.previews.page(&a.id), !solo && p.expanded);
+        }
+        if let Some(page) = agent.and_then(|a| self.previews.pages.get_mut(&a.id)) {
+            super::simulator_view::offer(page, !solo && p.expanded);
         }
         let solo = solo && shown;
         p.tab_pos = p.tab_glide.toward(place(p.tab) as f32, motion);
@@ -7542,7 +7551,7 @@ impl Shell {
             }
             ui.describe("card-more", Role::Button, tip, more);
             let mut right = more.x - ui.px(S12);
-            if cfg!(windows) || a.web.is_some() {
+            if cfg!(windows) || a.web.is_some() || self.previews.phones.ready() {
                 let globe = Rect { x: more.x - ui.px(32.0), ..more };
                 if ui.button(globe) {
                     p.flip_preview(&mut self.previews);
@@ -7703,8 +7712,13 @@ impl Shell {
                         }
                     }
                 } else if nav > 0.0 {
-                    let chrome = solo && a.web.is_some() && chrome_view::shown(self.previews.page(&a.id));
-                    let (name, shown) = (if chrome { "Chrome" } else { names[if solo { PREVIEW_TAB } else { p.tab }] }, ui.alpha);
+                    let side = self.previews.pages.get(&a.id).filter(|_| solo).map(|page| chrome_view::shown(page, a.web.is_some(), &self.previews.phones));
+                    let name = match side {
+                        Some(chrome_view::Show::Chrome) => "Chrome",
+                        Some(chrome_view::Show::Simulator) => "Simulator",
+                        _ => names[if solo { PREVIEW_TAB } else { p.tab }],
+                    };
+                    let shown = ui.alpha;
                     ui.alpha *= nav / tabs;
                     let back = Rect::new(x - ui.px(S8), y, ui.px(S32 + S8) + ui.measure(name, small, Font::Text), tabs - ui.px(S8)).intersect(&Rect { x: x - ui.px(S8), h: nav, ..area });
                     if ui.button(back) {
@@ -7913,11 +7927,11 @@ impl Shell {
                 let (inside, held) = (std::mem::take(&mut ui.inside), ui.input.mods.control_key());
                 if let Some(url) = ui.link.take_if(|l| inside && !held && crate::preview::takes(l)) {
                     self.previews.open_url(&a.id, url);
-                    self.previews.page(&a.id).chrome.on = Some(false);
+                    self.previews.page(&a.id).chrome.on = Some(chrome_view::Show::Page);
                 }
                 if let Some((path, line)) = ui.preview.take() {
                     self.previews.open_file(&a.id, &path, line);
-                    self.previews.page(&a.id).chrome.on = Some(false);
+                    self.previews.page(&a.id).chrome.on = Some(chrome_view::Show::Page);
                 }
                 if let Some(text) = ui.drafts.insert.take() {
                     self.previews.insert(&a.id, text);
@@ -14753,6 +14767,54 @@ mod tests {
             step(&mut ui, &mut shell, &store, 560.0, "", "");
             assert!(!shell.previews.shows("a") && has(&ui, "row:0"), "{layout}: no room for both");
         }
+    }
+
+    #[test]
+    fn the_simulator_view_shows_its_screen_beside_the_messages_and_lists_the_simulators() {
+        let picture = std::env::temp_dir().join(format!("nova-phone-{}.png", std::process::id()));
+        image::RgbImage::from_fn(60, 130, |x, y| image::Rgb([x as u8, y as u8, 90])).save(&picture).unwrap();
+        for layout in ["orbit", "console"] {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { layout: layout.into(), ..Config::default() });
+            let mut store = Store::default();
+            store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+            store.apply("a", AgentEvent::Text(Message { text: "Hello".into(), ..Default::default() }));
+            shell.open_aimed(&mut ui, "a".into());
+            shell.panels.last_mut().unwrap().expanded = true;
+            shell.previews.phones.demo(&picture);
+            let at = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key.split('@').next() == Some(key)).map(|a| a.rect);
+            let step = |ui: &mut Ui, shell: &mut Shell, key: &str, press: &str, wanted: &str| {
+                let spot = (!press.is_empty()).then(|| at(ui, press).map(|r| Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)).unwrap_or_else(|| panic!("{layout}: {press} is not on screen")));
+                for i in 0..400 {
+                    ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+                    ui.input.keys = if i == 0 && !key.is_empty() { vec![Key::Shortcut(key.into())] } else { Vec::new() };
+                    (ui.input.cursor, ui.input.pressed) = (spot, spot.is_some() && i == 0);
+                    shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                    ui.end();
+                    if i > 40 && at(ui, wanted).is_some() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(if i > 40 { 5 } else { 0 }));
+                }
+                panic!("{layout}: {wanted} never came");
+            };
+            step(&mut ui, &mut shell, "", "", "card-preview");
+            step(&mut ui, &mut shell, "Ctrl+6", "", "simulator-screen");
+            let (screen, words) = (at(&ui, "simulator-screen").unwrap(), at(&ui, "row:0").expect("the messages stay"));
+            assert!(words.x + words.w < screen.x && (screen.w / screen.h - 60.0 / 130.0).abs() < 0.01, "{layout}: {screen:?}");
+            assert!(at(&ui, "simulator-home").is_some() && at(&ui, "simulator-off").is_some() && at(&ui, "chrome-site").is_none());
+            step(&mut ui, &mut shell, "", "simulator-pick", "simulator:00000002-0000-0000-0000-000000000000");
+            assert!(at(&ui, "simulator-screen").is_none(), "{layout}: the list takes the picture's place");
+            step(&mut ui, &mut shell, "", "simulator:00000002-0000-0000-0000-000000000000", "simulator-start");
+            assert!(at(&ui, "simulator-home").is_none(), "{layout}: nothing to press on one that is off");
+            step(&mut ui, &mut shell, "", "simulator-start", "simulator-pick");
+            assert!(at(&ui, "simulator-start").is_none(), "{layout}: it is starting");
+            step(&mut ui, &mut shell, "", "aside:Preview", "preview-address");
+            step(&mut ui, &mut shell, "", "aside:Simulator", "simulator-pick");
+            step(&mut ui, &mut shell, "", "simulator-close", "row:0");
+            assert!(!shell.previews.shows("a"));
+        }
+        _ = std::fs::remove_file(&picture);
     }
 
     #[test]
