@@ -246,12 +246,14 @@ struct Seen {
 
 type Source = (String, String, String);
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum Ask {
     Status(String),
     Page(Source),
     Call(String, Value),
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 struct App {
     root: String,
     chat: String,

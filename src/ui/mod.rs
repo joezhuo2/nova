@@ -792,7 +792,7 @@ impl Ui {
         self.natives.push((key.into(), rect, self.quads.len(), self.alpha));
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub fn covered(&self, rect: Rect, since: usize) -> bool {
         self.quads.iter().skip(since).any(|q| Rect::new(q.rect[0], q.rect[1], q.rect[2], q.rect[3]).overlaps(&rect))
     }
