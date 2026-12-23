@@ -1309,7 +1309,8 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   coordinator. It keeps its messages and restarts in place once its turn and
   background tasks end. It uses the project that holds its folder, or makes one
   named after the folder, and takes over the threads of an earlier coordinator
-  as **New** does. A chat you did not name is titled after the project. Threads,
+  as **New** does. A chat with a long history is read in the background first,
+  and a notice says so. A chat you did not name is titled after the project. Threads,
   subagents, cloud sessions and chats over SSH or WSL do not offer it.
 
 ### Pause
