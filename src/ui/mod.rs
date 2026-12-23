@@ -1184,6 +1184,9 @@ impl Ui {
         let extent = if table { self.columns(text, None, size, None) } else { self.cached(text, size, Font::Text, wrap).1 };
         let (w, h) = (extent.x + pad.x * 2.0, extent.y + pad.y * 2.0);
         let rect = hint_rect(self.size, anchor, Vec2::new(w, h), side, self.px(8.0), pad.y);
+        let free = |r: &Rect| r.y >= 0.0 && r.y + r.h <= self.size.y && !self.embeds.iter().any(|e| e.clip.overlaps(r));
+        let gap = self.px(4.0);
+        let rect = [rect.y, anchor.y - h - gap, anchor.y + anchor.h + gap].map(|y| Rect::new(rect.x, y, w, h)).into_iter().find(free).unwrap_or(rect);
         self.occlude(rect);
         self.shadow(rect, self.px(ROUND_TIP), shown);
         let border = if self.contrast { [1.0; 4] } else { POPUP_EDGE };
