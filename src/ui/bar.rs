@@ -728,6 +728,7 @@ pub struct Shell {
     terms: HashMap<String, Result<crate::term::Term, String>>,
     shelved: HashMap<String, Vec<crate::term::Term>>,
     pub previews: crate::preview::Previews,
+    pub apps: crate::apps::Apps,
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
     env_seen: (f32, usize),
@@ -2085,6 +2086,7 @@ impl Shell {
             terms: HashMap::new(),
             shelved: HashMap::new(),
             previews: Default::default(),
+            apps: Default::default(),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
             tip_card: None,
@@ -7890,6 +7892,7 @@ impl Shell {
                         ui.laid = ui.lay_budget;
                     }
                     ui.drafts.live = focused && !p.finding;
+                    p.scroll.target += ui.px(-self.apps.wheels.remove(&a.id).unwrap_or(0.0));
                     let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
                     ui.text_room = f32::INFINITY;
                     ui.find.clear();
@@ -7923,6 +7926,13 @@ impl Shell {
                         }
                         None => {}
                     }
+                }
+                if let Some(text) = self.apps.drafts.remove(&a.id) {
+                    let old = ui.inputs[p.input].text();
+                    ui.set_input(p.input, &if old.trim().is_empty() { text } else { format!("{}\n{text}", old.trim_end()) });
+                }
+                if let Some(url) = self.apps.links.remove(&a.id) {
+                    ui.link = Some(url);
                 }
                 let (inside, held) = (std::mem::take(&mut ui.inside), ui.input.mods.control_key());
                 if let Some(url) = ui.link.take_if(|l| inside && !held && crate::preview::takes(l)) {

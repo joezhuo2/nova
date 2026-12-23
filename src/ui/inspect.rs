@@ -1367,8 +1367,11 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let before = run_h.first().copied().unwrap_or(0.0);
     let (tile, tile_gap) = (ui.px(96.0), ui.px(8.0));
     let seen: Vec<Vec<std::path::PathBuf>> = if tab == 0 && !a.shots.is_empty() { (0..a.messages.len()).map(|i| a.shots.iter().filter(|s| s.0 == a.past.len() + i + 1).map(|s| s.1.clone()).collect()).collect() } else { Vec::new() };
+    let pages = if tab == 0 { super::app_view::of(ui, a) } else { Vec::new() };
+    let page_h: Vec<f32> = pages.iter().map(|p| super::app_view::height(ui, &p.1) + gap).collect();
+    let paged = |i: usize| pages.iter().zip(&page_h).filter(|(p, _)| p.0 == i).map(|p| p.1).sum::<f32>();
     let shot_h = |i: usize| if seen.get(i).is_some_and(|s| !s.is_empty()) { tile + gap } else { 0.0 };
-    let extra = |i: usize| run_h.get(i + 1).copied().unwrap_or(0.0) + shot_h(i) + if tab == 0 { attach.iter().filter(|&&j| j == i).count() as f32 * (card_h + gap) } else { 0.0 };
+    let extra = |i: usize| run_h.get(i + 1).copied().unwrap_or(0.0) + shot_h(i) + paged(i) + if tab == 0 { attach.iter().filter(|&&j| j == i).count() as f32 * (card_h + gap) } else { 0.0 };
     let made = if tab == 2 { cards.len() as f32 * (card_h + gap) } else { 0.0 };
     if rows.is_empty() && made + before == 0.0 {
         scroll.content = (size * LINE).round();
@@ -1440,7 +1443,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         let files = steps().filter(|s| s.1.change.is_some()).count();
         let pictures: usize = seen.iter().enumerate().filter(|s| inside(s.0)).map(|s| s.1.len()).sum();
         let notes = (start..next).filter(|&i| a.messages[i].note).count();
-        let counts = [(next - start - notes, "thought"), (notes, "hook note"), (steps().count() - files, "tool call"), (files, "file change"), (pictures, "picture"), (attach.iter().filter(|&&i| inside(i)).count(), "document")];
+        let counts = [(next - start - notes, "thought"), (notes, "hook note"), (steps().count() - files, "tool call"), (files, "file change"), (pictures, "picture"), (pages.iter().filter(|p| inside(p.0)).count(), "page"), (attach.iter().filter(|&&i| inside(i)).count(), "document")];
         let folds = counts.iter().map(|c| c.0).sum::<usize>() > 1;
         let (id, top) = (stretch_id(a, start), end);
         let body = top + if folds { (size * LINE).round() + gap } else { 0.0 };
@@ -1706,6 +1709,10 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                     }
                 }
                 top += tile + gap;
+            }
+            for ((_, p), h) in pages.iter().zip(&page_h).filter(|(p, _)| p.0 == i) {
+                super::app_view::draw(ui, p, Vec2::new(x, top), whole.w - ui_pad, view);
+                top += h;
             }
             for (k, c) in cards.iter().enumerate().filter(|(k, _)| attach[*k] == i) {
                 super::artifacts::card(ui, c, Rect::new(x, top, card_w, card_h), view, &format!("made:{k}"));

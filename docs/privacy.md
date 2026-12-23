@@ -56,6 +56,11 @@
 - In your own preview tabs Nova remembers which text box you last clicked, only
   in that page, so that Insert on a draft can fill it. What the box holds is
   not sent anywhere, and the agent is not told what you insert.
+- A page an MCP server shows in a chat runs in a private WebView2 profile that
+  shares nothing with the preview or your browser and is not kept. It can load
+  from and send to only the sites its server declares; with none declared it has
+  no network. It gets the tool's input and result, Nova's version, the light or
+  dark look and how tall it may be, and no camera, microphone, location or clipboard.
 - Dictation and voice chat turn speech into text with a Whisper model that
   runs on this PC; no audio leaves it. The model is downloaded once from
   huggingface.co. The microphone is open only while the mic button shows the
