@@ -363,6 +363,7 @@ fn standing(p: &Permission) -> Option<String> {
     let list = |key: &str, name: &dyn Fn(&serde_json::Value) -> String| first[key].as_array().into_iter().flatten().map(name).collect::<Vec<_>>().join(", ");
     let rule = |r: &serde_json::Value| match (r["toolName"].as_str().unwrap_or_default(), r["ruleContent"].as_str()) {
         (crate::agents::SITE_RULE, Some(site)) => site.to_string(),
+        (crate::rules::PAGE, Some(site)) => format!("reading {site}"),
         (tool, Some(content)) => format!("{tool}({content})"),
         (tool, None) => tool.to_string(),
     };

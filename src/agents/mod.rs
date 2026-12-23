@@ -193,7 +193,7 @@ impl Permission {
 
     pub fn site(&self) -> Option<&str> {
         let rules = self.suggestions.as_array()?.iter().flat_map(|s| s["rules"].as_array().into_iter().flatten());
-        rules.filter(|r| r["toolName"] == SITE_RULE).find_map(|r| r["ruleContent"].as_str()).filter(|s| !s.is_empty())
+        rules.filter(|r| r["toolName"] == SITE_RULE || r["toolName"] == crate::rules::PAGE).find_map(|r| r["ruleContent"].as_str()).filter(|s| !s.is_empty())
     }
 }
 

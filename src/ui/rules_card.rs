@@ -61,7 +61,7 @@ impl Shell {
                 ];
                 Row { chips, field: true, ..line("rules-new", "Rule", TEXT) }
             }
-            None => Row { chips: vec![("Add".into(), Do::New, "Type a pattern like Bash(cargo test:*), Edit(src/**) or WebFetch(domain:example.com)")], ..line("rules-add", "Add a rule", TEXT) },
+            None => Row { chips: vec![("Add".into(), Do::New, "Type a pattern like Bash(cargo test:*), Edit(src/**), WebFetch(domain:example.com) or Preview(example.com)")], ..line("rules-add", "Add a rule", TEXT) },
         });
         for (g, verdict) in Verdict::ALL.into_iter().enumerate() {
             let mine: Vec<(usize, &Rule)> = self.rules.iter().enumerate().filter(|(_, r)| r.verdict == verdict).collect();
