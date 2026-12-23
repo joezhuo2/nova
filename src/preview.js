@@ -107,6 +107,33 @@ async function (op, input) {
   const usable = (el) => {
     if (!visible(el)) fail(`The ${told(el)} is hidden: something on the page must show it first`);
     if (off(el)) fail(`The ${told(el)} is disabled`);
+    if (args.expect !== undefined && told(el) !== args.expect) fail(`The user agreed to the ${args.expect}, but it is now the ${told(el)}: nothing was done`);
+  };
+  const mark = (el, ms = 5000) => {
+    nova.mark?.remove();
+    const at = el.getBoundingClientRect();
+    const box = (nova.mark = el.ownerDocument.createElement("div"));
+    box.style.cssText = `all:initial;position:fixed;box-sizing:border-box;pointer-events:none;z-index:2147483647;left:${at.left - 4}px;top:${at.top - 4}px;width:${at.width + 8}px;height:${at.height + 8}px;border:2px solid ${args.ring};border-radius:8px;`;
+    el.ownerDocument.documentElement.append(box);
+    box.animate([{ opacity: 1 }, { opacity: 1, offset: 0.8 }, { opacity: 0 }], ms).onfinish = () => box.remove();
+  };
+  const plain = (el) => {
+    if (el.localName !== "a" || !el.href || el.hasAttribute("download") || !["", "link"].includes(el.getAttribute("role") ?? "")) return false;
+    const to = new URL(el.href);
+    const here = to.pathname === location.pathname && to.search === location.search;
+    return ["http:", "https:"].includes(to.protocol) && to.host === location.host && !(here && el.getAttribute("href").includes("#"));
+  };
+  const folds = (el) => {
+    if (el.querySelector(CONTROL) || el.closest("a[href]") || el.hasAttribute("aria-pressed") || el.hasAttribute("aria-checked")) return false;
+    if (el.localName === "summary") return el.parentElement?.localName === "details";
+    return el.matches("button,[role=button]") && el.hasAttribute("aria-expanded") && !(el.form && el.type !== "button");
+  };
+  const look = (el) => {
+    usable(el);
+    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    mark(el, 180000);
+    const click = args.act === "click";
+    return { label: told(el), go: click && plain(el) ? el.href : null, fold: click && folds(el) };
   };
 
   const read = (root) => {
@@ -213,6 +240,7 @@ async function (op, input) {
     if (el.localName === "select" || el.localName === "option") fail(`Choose an option of the ${told(el.closest("select") ?? el)} with preview_fill`);
     if (type(el) === "file") fail(`Only the user can pick a file for the ${told(el)}`);
     usable(el);
+    if (args.fold && !folds(el)) fail(`The ${told(el)} changed: nothing was clicked`);
     el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
     const r = [...el.getClientRects()].find((r) => r.width >= 1 && r.height >= 1);
     if (!r) fail(`The ${told(el)} has no size on the page, so it cannot be clicked`);
@@ -221,9 +249,17 @@ async function (op, input) {
     let [x, y] = [mid(r.left, r.right, view.innerWidth), mid(r.top, r.bottom, view.innerHeight)];
     const hit = el.getRootNode().elementFromPoint(x, y);
     if (!hit) fail(`The ${told(el)} is outside the page's visible area and cannot be scrolled to`);
-    if (!el.contains(hit) && !hit.contains(el) && hit.closest("label")?.control !== el) fail(`The ${told(el)} is covered by ${short(`<${hit.localName}${hit.id ? ` id=${hit.id}` : ""}> ${words(hit)}`)}`);
-    nova.hit = false;
-    for (const k of ["pointerdown", "mousedown", "mouseup", "click"]) view.addEventListener(k, () => (nova.hit = true), { capture: true, once: true });
+    if (!el.contains(hit) && (args.site || !hit.contains(el)) && hit.closest("label")?.control !== el) fail(`The ${told(el)} is covered by ${short(`<${hit.localName}${hit.id ? ` id=${hit.id}` : ""}> ${words(hit)}`)}`);
+    mark(el);
+    [nova.hit, nova.missed] = [false, false];
+    const land = (e) => {
+      nova.hit = true;
+      if (!args.site || [el, ...(el.labels ?? [])].some((t) => e.composedPath().includes(t))) return;
+      nova.missed = true;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    for (const k of ["pointerdown", "mousedown", "mouseup", "click"]) view.addEventListener(k, land, { capture: true, once: true });
     for (let f = view.frameElement; f; f = f.ownerDocument.defaultView.frameElement) {
       const at = f.getBoundingClientRect();
       (x += at.left + f.clientLeft), (y += at.top + f.clientTop);
@@ -241,6 +277,7 @@ async function (op, input) {
     const name = told(el);
     let said = `Filled the ${name}`;
     el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    mark(el);
     if (ticks(el)) {
       if (!["true", "false"].includes(text)) fail(`The ${name} takes true or false`);
       if (el.checked !== (text === "true")) el.click();
@@ -291,11 +328,14 @@ async function (op, input) {
 
   if (document.readyState === "loading") await new Promise((done) => document.addEventListener("DOMContentLoaded", done, { once: true }));
   try {
+    if (args.host !== undefined && location.host !== args.host) fail("The page went on to another site meanwhile, so nothing was read or done there: try again");
+    if (op === "clear") return void nova.mark?.remove() ?? {};
+    if (op === "look") return look(find());
     if (op === "read") return { said: read(args.ref || args.selector ? find() : document.body) };
     if (op === "aim") return aim(find());
     if (op === "fill") return fill(find());
     await new Promise((done) => setTimeout(done, 150));
-    return { hit: nova.hit };
+    return { hit: nova.hit, missed: nova.missed };
   } catch (e) {
     return { why: e?.why ?? String(e) };
   }

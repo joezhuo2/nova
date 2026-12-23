@@ -34,8 +34,13 @@
   and sign-in links open in your browser. A screenshot the agent
   takes is saved in your temp folder and sent to the model like any image.
   A page an agent reads there is sent to the model as text, without password
-  values. An agent acts with your sign-in on a site you signed in to in the
-  preview.
+  values, and marked as data from a web page. Sign-ins stay in that profile
+  until you sign out on the site or delete the folder.
+- An agent has its own tab there and cannot see yours unless you share one
+  with the eye button. It uses the same profile, so it acts with your sign-in
+  on a site you signed in to. For that reason Nova asks before an agent reads
+  a website for the first time in a chat, and before every click or typed text
+  on one. Local addresses and files do not ask.
 - Dictation and voice chat turn speech into text with a Whisper model that
   runs on this PC; no audio leaves it. The model is downloaded once from
   huggingface.co. The microphone is open only while the mic button shows the

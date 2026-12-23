@@ -7793,8 +7793,7 @@ impl Shell {
                 }
                 let (inside, held) = (std::mem::take(&mut ui.inside), ui.input.mods.control_key());
                 if let Some(url) = ui.link.take_if(|l| inside && !held && crate::preview::takes(l)) {
-                    self.previews.page(&a.id).open = true;
-                    self.previews.go(&a.id, crate::preview::Go::Url(url));
+                    self.previews.open_url(&a.id, url);
                 }
                 if let Some((path, line)) = ui.preview.take() {
                     self.previews.open_file(&a.id, &path, line);
@@ -11316,7 +11315,7 @@ mod tests {
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         ui.input.pressed = false;
         assert!(shell.previews.shows("a") && shell.top().tab == 0 && ui.link.is_none(), "it opens beside the messages, not in the editor");
-        let page = shell.previews.page("a");
+        let page = shell.previews.page("a").tab();
         assert_eq!((page.file.clone(), page.line), (Some(dir.join("src").join("a.rs")), 2));
         _ = std::fs::remove_dir_all(&dir);
     }
@@ -12018,7 +12017,7 @@ mod tests {
             frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
             assert!(!ui.access.iter().any(|a| a.key.starts_with("made:gone")), "a chat that is gone takes its cards along");
             press(&mut ui, &mut shell, &store, "made:a:0:card");
-            let file = shell.previews.page("a").file.clone();
+            let file = shell.previews.page("a").tab().file.clone();
             assert_eq!((shell.showing(), shell.previews.shows("a"), file.as_deref()), (Some("a"), true, Some(doc.as_path())), "{layout}");
         }
         _ = std::fs::remove_file(&doc);
@@ -14407,6 +14406,44 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_new_preview_tab_takes_the_typing_and_the_strip_switches_closes_and_shares() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        shell.panels.last_mut().unwrap().expanded = true;
+        let page = shell.previews.page("a");
+        (page.open, page.started) = (true, true);
+        page.tab().state.borrow_mut().url = "https://example.com/first".into();
+        let first = page.tab().id;
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let press = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            let r = ui.access.iter().find(|a| a.key.split('@').next() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect;
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            frame_with(ui, shell, Vec::new(), &store, true);
+            ui.input.pressed = false;
+            frame_with(ui, shell, Vec::new(), &store, true);
+        };
+        press(&mut ui, &mut shell, "preview-share");
+        assert_eq!(shell.previews.page("a").shared, Some(first));
+        press(&mut ui, &mut shell, "preview-tab-new");
+        frame_with(&mut ui, &mut shell, vec![Key::Text("localhost:1".into())], &store, true);
+        let prompt = ui.inputs[shell.top().input].text();
+        let page = shell.previews.page("a");
+        assert!(page.tabs.len() == 2 && page.tab().editing && prompt.is_empty(), "{prompt:?}");
+        let (second, input) = (page.tab().id, page.tab().input.unwrap());
+        assert_eq!(ui.inputs[input].text(), "localhost:1");
+        press(&mut ui, &mut shell, &format!("preview-tab:{first}"));
+        assert_eq!((shell.previews.page("a").tab().id, shell.previews.page("a").shared), (first, Some(first)));
+        press(&mut ui, &mut shell, "preview-share");
+        press(&mut ui, &mut shell, &format!("preview-tab-close:{first}"));
+        let page = shell.previews.page("a");
+        assert_eq!((page.tab().id, page.tabs.len(), page.shared), (second, 1, None));
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn a_web_link_in_a_message_opens_in_the_preview_and_ctrl_or_the_switch_leaves_it_to_the_browser() {
         let click = |url: &str, ctrl: bool, inside: bool| {
             let mut store = Store::default();
@@ -14421,7 +14458,7 @@ mod tests {
             (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + 10.0, r.y + 8.0)), true);
             ui.input.mods = if ctrl { winit::keyboard::ModifiersState::CONTROL } else { Default::default() };
             frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
-            let url = shell.previews.page("a").state.borrow().url.clone();
+            let url = shell.previews.page("a").tab().url();
             (ui.link.take(), shell.previews.shows("a").then_some(url))
         };
         let (site, own) = ("https://example.com/a", "https://claude.ai/code");

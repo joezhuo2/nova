@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -32,7 +32,12 @@ pub struct Call {
     pub tool: String,
     pub args: Value,
     pub reply: Reply,
+    pub gate: Arc<AtomicU8>,
 }
+
+pub const ASKING: u8 = 1;
+pub const GONE: u8 = 2;
+const ASK_ROUNDS: u32 = 8;
 
 pub struct Report {
     pub caller: String,
@@ -122,10 +127,13 @@ fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, (String, bool)>>, tx:
         return;
     };
     let ask = |args: Value, within: u64| {
-        let (reply, answer) = mpsc::channel();
-        tx.send(Call { caller: caller.clone(), tool: tool.clone(), args, reply }).map_err(|_| "Nova is closing".to_string())?;
+        let ((reply, answer), gate) = (mpsc::channel(), Arc::new(AtomicU8::new(0)));
+        tx.send(Call { caller: caller.clone(), tool: tool.clone(), args, reply, gate: gate.clone() }).map_err(|_| "Nova is closing".to_string())?;
         wake();
-        answer.recv_timeout(Duration::from_secs(within)).map_err(|_| "Nova did not answer in time".to_string())?
+        settle(&answer, &gate, Duration::from_secs(within)).unwrap_or_else(|| {
+            wake();
+            Err("The user did not answer in time, so the answer is no. Do not repeat it: ask them in the chat".into())
+        })
     };
     let wait = if tool == "read_reply" { wait_of(&args) } else { 0 };
     let mut said = ask(args.clone(), if wait > 0 { wait } else { 15 });
@@ -141,6 +149,26 @@ fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, (String, bool)>>, tx:
         Ok(text) => json!({"text": text}),
         Err(e) => json!({"error": e}),
     });
+}
+
+fn settle(answer: &mpsc::Receiver<Result<String, String>>, gate: &AtomicU8, within: Duration) -> Option<Result<String, String>> {
+    let (mut asked, mut rounds) = (false, 0);
+    loop {
+        match answer.recv_timeout(within) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let asking = gate.load(Ordering::SeqCst) == ASKING;
+                rounds += asking as u32;
+                if rounds > ASK_ROUNDS && gate.compare_exchange(ASKING, GONE, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                    return None;
+                }
+                if !asking && !std::mem::take(&mut asked) {
+                    return Some(Err("Nova did not answer in time".into()));
+                }
+                asked |= asking;
+            }
+            said => return Some(said.unwrap_or_else(|_| Err("Nova did not answer in time".into()))),
+        }
+    }
 }
 
 pub fn wait_of(args: &Value) -> u64 {
@@ -668,5 +696,23 @@ mod tests {
         let viewer = s.token();
         s.bind(viewer.clone(), "viewer", false);
         assert_eq!(forward(s.port, &viewer, "start_chat", &json!({})).unwrap_err(), "This chat can no longer call other chats", "preview-only chats call no chats");
+    }
+
+    #[test]
+    fn a_call_waits_while_the_user_is_asked_and_then_ends_as_a_no() {
+        let (gate, step) = (AtomicU8::new(0), Duration::from_millis(5));
+        let (tx, rx) = mpsc::channel::<Result<String, String>>();
+        assert!(settle(&rx, &gate, step).unwrap().unwrap_err().starts_with("Nova did not answer"));
+        gate.store(ASKING, Ordering::SeqCst);
+        assert!(settle(&rx, &gate, step).is_none() && gate.load(Ordering::SeqCst) == GONE, "a later yes finds the call gone");
+        gate.store(ASKING, Ordering::SeqCst);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(step * 3);
+                gate.store(0, Ordering::SeqCst);
+                tx.send(Ok("done".into())).unwrap();
+            });
+            assert_eq!(settle(&rx, &gate, step), Some(Ok("done".into())));
+        });
     }
 }
