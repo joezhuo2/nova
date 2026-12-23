@@ -61,6 +61,8 @@ These flags exist in the installed CLI (2.1.337). Stdin stays open so further me
 
 **Slash commands.** The session init message lists available commands and skills. Nova caches that list per folder for autocomplete.
 
+**Image and video chats.** A model id that starts with `make:` is a chat with Nova itself: `agents/acp.rs` starts `nova --maker`, which speaks ACP on stdio, so stop, resume and history work as in any other provider's chat. `make.rs` then either runs the provider's CLI once in an empty folder and allows only its image and video tools, or calls a ComfyUI or `/v1/images` server through `curl`. The `make_image` and `make_video` tools call the same `make::run` on a thread.
+
 ## Scene
 
 - **Strand simulation (CPU).** Each strand is about 48 points. Rest shape: a curve from the nucleus along its cluster direction with slow noise drift. Each frame a critically damped spring pulls points to the rest shape. Points near the cursor ray are pushed sideways with a smooth falloff. Dozens of strands cost almost nothing.

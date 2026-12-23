@@ -283,6 +283,38 @@ rows stay, and so does the thinking orb.
     the local model judge its own actions. You can still switch in the chat.
   - Remote control and usage limits do not apply, and Usage history counts
     these chats under Local models. Chats in SSH and WSL folders cannot use them.
+- **Images and video.** The model list ends with an **Images and video** group:
+  pick one, describe a picture or a short clip, and it shows in the chat. The
+  next message changes the last picture ("make it darker"), and a picture you
+  attach is the starting point. Files are kept in `%LOCALAPPDATA%/nova/made`.
+  - With your plans, through the provider's own CLI and with no API key:
+
+    | Provider | Pictures | Video |
+    |---|---|---|
+    | Codex | Yes, not on ChatGPT Free | No |
+    | Grok | Yes, needs a Grok subscription or credits | Yes, the same |
+    | Antigravity | Yes | No |
+
+    A provider must be on in Settings > Providers. One that ran out says **no
+    credits left** beside its name for a day, or until it works again. The other
+    providers have no image or video tool.
+  - With your own computer, from a server you add in Settings > Providers >
+    **Local models**:
+    - **ComfyUI** (`localhost:8188`): each checkpoint makes pictures as it is. For
+      other models and for video, export a workflow with **Export (API)** and put
+      the file in ComfyUI's `user/default/workflows` folder. Your words replace
+      `{prompt}` in it, or else the text that leads to the sampler. A workflow
+      saved the normal way is not listed. A workflow with a Load Image node gets
+      your picture.
+    - **Any server with `/v1/images/generations`**, such as LocalAI: models with
+      a known image model's name (flux, sdxl, stable-diffusion, image and so on)
+      are listed here instead of among the chat models. Pictures only, and a
+      follow-up message makes a new picture unless you attach one.
+  - Agents can do it too: chats in Nova get the tools `make_image` and
+    `make_video` when something you have can make one, so Claude can ask for a
+    picture in the middle of a task. They ask first in the chat's permission
+    mode, because they use your plan's quota.
+  - Pictures a Codex chat makes by itself show in that chat as well.
 - Settings > New agents > Chats can call other chats (off by default) lets the
   agent in a new chat call a chat on any other account, provider or model:
   a Claude chat on your subscription can ask an API-key account, Codex or

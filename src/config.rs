@@ -885,6 +885,10 @@ impl Config {
         self.model_rows().into_iter().filter(|m| m.2).map(|m| (m.0, m.1)).collect()
     }
 
+    pub fn picks(&self) -> Vec<(String, String)> {
+        self.model_choices().into_iter().chain(crate::make::choices(&self.providers)).collect()
+    }
+
     /// Adds the Claude models the CLI offers that the list lacks, after the other Claude models.
     pub fn add_claude_models(&mut self, found: &[(String, String)]) -> bool {
         let before = self.models.len();

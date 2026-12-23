@@ -92,6 +92,7 @@ pub fn locked(model: &str) -> Option<String> {
     let kept = PLAN.read().unwrap();
     let (plan, whose) = match crate::agents::acp::provider(model) {
         None if crate::local::is(model) => return None,
+        Some(_) if crate::make::is(model) => return crate::make::plan_lacks(kept.1.as_deref(), model).then(|| "Not on your ChatGPT Free plan".into()),
         None => (kept.0.as_deref()?, "Claude"),
         Some((p, _)) if p.id == "codex" => (kept.1.as_deref()?, "ChatGPT"),
         Some(_) => return None,
@@ -553,6 +554,18 @@ pub enum Pick {
 }
 
 impl Pick {
+    fn makers(self) -> Option<usize> {
+        self.choices().iter().position(|c| self == Pick::Model && crate::make::is(c.1))
+    }
+
+    fn row(self, i: usize) -> usize {
+        i + self.makers().is_some_and(|m| i >= m) as usize
+    }
+
+    fn at(self, row: usize) -> usize {
+        row - self.makers().is_some_and(|m| row > m) as usize
+    }
+
     fn choices(self) -> &'static Choices {
         match self {
             Pick::Model => models(),
@@ -1214,7 +1227,7 @@ fn shrink(a: f32, b: f32, over: f32) -> f32 {
 pub fn model_label(id: &str) -> String {
     // a model the plan hides still has its name on an old chat
     let named = |id: &str| if models().iter().any(|c| c.1 == id) { label(models(), id) } else { label(CLAUDE_MODELS, id) };
-    if let Some(own) = crate::local::label(id).filter(|_| !models().iter().any(|c| c.1 == id)) {
+    if let Some(own) = crate::local::label(id).or_else(|| crate::make::label(id)).filter(|_| !models().iter().any(|c| c.1 == id)) {
         return own;
     }
     match id.strip_suffix("[1m]") {
@@ -6627,7 +6640,7 @@ impl Shell {
             if pick == Pick::Model {
                 crate::local::refresh();
             }
-            self.pick = Some((pick, stops[f].1, Menu { sel: index, ..Menu::default() }));
+            self.pick = Some((pick, stops[f].1, Menu { sel: pick.row(index), ..Menu::default() }));
         }
         None
     }
@@ -6674,8 +6687,12 @@ impl Shell {
                 other => {
                     let now = self.setting(other, target);
                     let now = now.trim_end_matches("[1m]");
-                    menu.locked = other.choices().iter().enumerate().filter(|(_, c)| other == Pick::Model && locked(c.1).is_some()).map(|(i, _)| i).collect();
-                    other.choices().iter().map(|c| format!("{}{}{}{}", c.0, if c.1 == "max" { format!(" {MAX_WARNING}") } else { String::new() }, if c.1 == now { format!(" {CHECK}") } else { String::new() }, locked(c.1).filter(|_| other == Pick::Model).map_or(String::new(), |why| format!("\t{why}")))).collect()
+                    menu.locked = other.choices().iter().enumerate().filter(|(_, c)| other == Pick::Model && locked(c.1).is_some()).map(|(i, _)| other.row(i)).collect();
+                    let mut rows: Vec<String> = other.choices().iter().map(|c| format!("{}{}{}{}", c.0, if c.1 == "max" { format!(" {MAX_WARNING}") } else { String::new() }, if c.1 == now { format!(" {CHECK}") } else { String::new() }, locked(c.1).filter(|_| other == Pick::Model).map_or(String::new(), |why| format!("\t{why}")))).collect();
+                    if let Some(m) = other.makers() {
+                        rows.insert(m, format!("{}{}", super::HEAD, crate::make::HEAD));
+                    }
+                    rows
                 }
             };
             let size = ui.px(13.0);
@@ -6697,7 +6714,7 @@ impl Shell {
                         self.config.set_folder(folder);
                         self.config.save();
                     }
-                    other => action = self.choose(other, other.choices()[i].1, target).or(action),
+                    other => action = self.choose(other, other.choices()[other.at(i)].1, target).or(action),
                 }
                 menu.closing = true;
             } else if !menu.closing && ui.key(NamedKey::Escape) {
@@ -7040,7 +7057,7 @@ impl Shell {
                         if kind == Pick::Model {
                             crate::local::refresh();
                         }
-                        self.pick = Some((kind, seg, Menu { sel: index, ..Menu::default() }));
+                        self.pick = Some((kind, seg, Menu { sel: kind.row(index), ..Menu::default() }));
                     }
                 }
             }
@@ -9725,7 +9742,7 @@ impl Shell {
         }
         if edited {
             self.config.save();
-            set_models(self.config.model_choices());
+            set_models(self.config.picks());
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         let chooser = p.menu.as_ref().and_then(|m| away.get(m.0.checked_sub(limits + 6)?)).copied();

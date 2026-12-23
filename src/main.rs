@@ -22,6 +22,7 @@ mod sites;
 mod memory;
 mod instructions;
 mod local;
+mod make;
 mod modes;
 #[cfg(windows)]
 mod splash;
@@ -471,7 +472,7 @@ impl State {
         scene::live::set_max_strands(c.max_strands);
         scene::live::set_model_colors(&c.strand_colors);
         local::set_servers(&c.servers);
-        ui::bar::set_models(c.model_choices());
+        ui::bar::set_models(c.picks());
         platform::NOTIFY.store(c.notifications, Relaxed);
         platform::set_quiet(&c.quiet_hours);
         remote::set_hosts(&c.remotes);
@@ -971,7 +972,7 @@ impl State {
         if self.shell.config.sync_local() {
             self.shell.config.save();
         }
-        ui::bar::set_models(self.shell.config.model_choices());
+        ui::bar::set_models(self.shell.config.picks());
         for d in self.drivers.iter_mut().filter(|d| d.window > 0) {
             let Some(a) = self.store.agents.iter_mut().find(|a| a.id == d.id) else { continue };
             let Some(real) = local::told(&a.model).filter(|n| *n != d.window) else { continue };
@@ -1953,7 +1954,7 @@ impl State {
         let home = config::home_of(&folder);
         let dirs = c.dirs_for(&home);
         let c = Config { add_dirs: dirs, ..c };
-        let (mut args, sent) = (c.launch_args(Some(&folder)), c.with_pins(&home, prompt));
+        let (mut args, sent) = (c.launch_args(Some(&folder)), if make::is(&c.model) { prompt.into() } else { c.with_pins(&home, prompt) });
         let token = if tools { self.call_args(&folder, None, &mut args, c.ultracode.then_some(c.model.as_str())) } else { None };
         let effort = c.modes().effort(&c.model, &c.effort);
         let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes() };
@@ -1994,9 +1995,11 @@ impl State {
         let on = self.shell.config.shared_memory || own.is_some() || ultra.is_some();
         let known = own.or_else(|| from.and_then(|f| self.store.task(f).cloned()));
         let task = context::pick(on, known, folder, from);
-        let s = self.calls.as_ref()?;
+        let s = self.calls.as_mut()?;
         let token = s.token();
         let timed = self.shell.config.estimates;
+        let on = |video| !make::usable(&self.shell.config.providers, video).is_empty();
+        s.makes = [(make::IMAGE, on(false)), (make::VIDEO, on(true))].iter().filter(|m| m.1).map(|m| m.0).collect::<Vec<_>>().join(" ");
         args.extend(s.args(&token, calls, self.shell.config.computer && cfg!(windows) && !self.demo, timed, task.as_deref(), role.as_deref()));
         if timed {
             calls::tell_time(args);
@@ -2057,6 +2060,19 @@ impl State {
         std::thread::spawn(move || _ = c.reply.send(computer::run(&c.tool, &c.args)));
     }
 
+    fn make(&mut self, c: calls::Call) {
+        let video = c.tool == make::VIDEO;
+        let picked = make::pick(c.args["model"].as_str(), &make::usable(&self.shell.config.providers, video), if video { "a video" } else { "a picture" });
+        let folder = self.store.get(&c.caller).map(|a| a.folder.clone()).unwrap_or_default();
+        std::thread::spawn(move || {
+            let prompt = c.args["prompt"].as_str().map(str::trim).filter(|p| !p.is_empty()).ok_or_else(|| "The prompt is empty".to_string());
+            let from = c.args["from"].as_str().filter(|f| !f.is_empty()).map(|f| folder.join(f));
+            let into = make::folder(&c.caller);
+            let made = prompt.and_then(|prompt| make::run(&picked?, &make::Ask { prompt, from: from.as_deref(), must: from.is_some(), into: &into }, &make::Stop::default()));
+            _ = c.reply.send(made.map(|files| make::told(&files)));
+        });
+    }
+
     fn call(&mut self, c: calls::Call) {
         let chat = c.args["chat"].as_str().unwrap_or_default().to_string();
         let mine = self.store.called.get(&chat).is_some_and(|by| *by == c.caller);
@@ -2081,6 +2097,10 @@ impl State {
                 }
             },
             t if t.starts_with(computer::PREFIX) => return self.steer(c),
+            make::IMAGE | make::VIDEO => match self.denied(&c) {
+                Some(why) => Err(why),
+                None => return self.make(c),
+            },
             _ if sends && self.shell.config.paused(&c.caller) => Err("The user paused this project: stop here until they resume it".into()),
             "list_targets" => Ok(self.targets(&c.caller)),
             calls::TIME => calls::estimate(&mut self.store, &c.caller, &c.args, context::now()),
@@ -2276,7 +2296,7 @@ impl State {
                 line.iter().for_each(modes::learn_claude);
                 if self.shell.config.add_claude_models(&line.as_ref().map(agents::parse::claude_models).unwrap_or_default()) {
                     self.shell.config.save();
-                    ui::bar::set_models(self.shell.config.model_choices());
+                    ui::bar::set_models(self.shell.config.picks());
                 }
                 self.learn_commands(folder, line.as_ref().and_then(agents::parse::commands).unwrap_or_default());
                 continue;
@@ -2286,7 +2306,7 @@ impl State {
                 let whole = line.as_ref().is_some_and(|l| l["whole"] == true);
                 if self.shell.config.add_models(&ids) | (whole && self.shell.config.drop_models(&ids)) {
                     self.shell.config.save();
-                    ui::bar::set_models(self.shell.config.model_choices());
+                    ui::bar::set_models(self.shell.config.picks());
                 }
                 continue;
             }
@@ -4145,6 +4165,10 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
         std::process::exit(calls::mcp());
+    }
+    if std::env::args().nth(1).as_deref() == Some(make::FLAG) {
+        platform::end_children_with_nova();
+        std::process::exit(make::agent());
     }
     let hidden = std::env::args().any(|a| a == "--hidden");
     let toast = std::env::args().skip_while(|a| a != "--toast").nth(1);

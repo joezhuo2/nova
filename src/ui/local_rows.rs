@@ -4,13 +4,15 @@ use crate::local::{self, Found, Server};
 pub(super) const FIELD: usize = 100;
 pub(super) const HEAD: &str = "Local models";
 const ADD: &str = "Add a server by its address…";
-const ADD_TIP: &str = "Any server that speaks the Anthropic Messages API: LM Studio, llama.cpp, vLLM, LiteLLM, or Ollama on another computer";
+const ADD_TIP: &str = "Any server that speaks the Anthropic Messages API: LM Studio, llama.cpp, vLLM, LiteLLM, or Ollama on another computer. For pictures and video: ComfyUI, or any server with /v1/images/generations";
 const GHOST: &str = "localhost:1234   or   Name http://192.168.1.20:8000";
 
 fn state(name: &str) -> String {
     match local::found(name) {
-        Some(Found::Up(list)) if list.len() == 1 => "1 model".into(),
-        Some(Found::Up(list)) => format!("{} models", list.len()),
+        Some(Found::Up(list)) => match list.len() + local::media().iter().filter(|m| m.0 == name).count() {
+            1 => "1 model".into(),
+            n => format!("{n} models"),
+        },
         Some(Found::Down(why)) => why,
         None if crate::config::DEMO.load(std::sync::atomic::Ordering::Relaxed) => "Not running".into(),
         None => "Checking…".into(),
@@ -20,7 +22,7 @@ fn state(name: &str) -> String {
 pub(super) fn words(servers: &[Server], k: usize) -> String {
     match servers.get(k) {
         Some(s) => format!("{}\t{} local model server", s.name, s.url),
-        None => format!("{ADD}\tlocal model server Ollama LM Studio llama.cpp vLLM LiteLLM"),
+        None => format!("{ADD}\tlocal model server Ollama LM Studio llama.cpp vLLM LiteLLM ComfyUI image video"),
     }
 }
 
@@ -29,7 +31,7 @@ impl Shell {
         local::set_servers(&self.config.servers);
         self.config.sync_local();
         self.config.save();
-        set_models(self.config.model_choices());
+        set_models(self.config.picks());
         local::refresh();
     }
 

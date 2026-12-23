@@ -26,6 +26,7 @@ build-essential`); no other development packages.
 | `--idle` | Fake strands rest instead of working |
 | `--agents` | Print live agent state with no window |
 | `--mcp` | Serve the chat-calling tools over stdio; Nova starts this itself for its chats |
+| `--maker` | Run an image or video chat as an ACP agent over stdio; Nova starts this itself |
 
 `--agents` takes these options:
 

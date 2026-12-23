@@ -17,6 +17,11 @@
   you set goes to that server alone and is kept with your API keys, not in
   `config.toml`. `%APPDATA%/nova/local-chats.json` notes which chats ran on
   which local model.
+- A picture or video you ask for goes to the provider or server you picked, with
+  the picture it starts from. Nova keeps the files it gets back in
+  `%LOCALAPPDATA%/nova/made` until you delete them. While a provider's CLI
+  makes one, Nova refuses everything it asks to do except use its image and
+  video tools.
 - Settings live in `%APPDATA%/nova/config.toml`.
 - An SSH password you type stays in Nova's memory until Nova quits or the
   server refuses it. It is never written to `config.toml`, logs or notices and
@@ -24,10 +29,11 @@
   connection that only answers with a per-run token.
 - Each chat Nova starts on this PC gets Nova's own tools: the preview's
   seven, and the chat-to-chat ones while Chats can call other chats is on or the
-  chat is a project's coordinator.
+  chat is a project's coordinator. `make_image` and `make_video` are added when
+  something you have can make pictures or video.
   They reach Nova over a connection on this PC only (127.0.0.1) with a token
   for that chat alone, which ends when the chat does. A chat started with the
-  switch off can only use the preview tools.
+  switch off can only use the preview tools and those two.
 - The preview is an Edge WebView2 with its own profile in
   `%APPDATA%\nova\webview`, separate from your browser. A web link you click in a
   chat loads there unless you turn that off in Settings; claude.ai, claude.com
