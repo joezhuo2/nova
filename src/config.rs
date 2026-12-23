@@ -1144,9 +1144,30 @@ pub fn covers(listed: &Path, folder: &Path) -> bool {
     key(folder).starts_with(&listed) || key(&home_of(folder)).starts_with(&listed)
 }
 
+pub fn in_wsl(folder: &Path) -> bool {
+    let f = folder.to_string_lossy().replace('\\', "/").to_lowercase();
+    ["//wsl.localhost/", "//wsl$/", "//?/unc/wsl"].iter().any(|s| f.starts_with(s))
+}
+
+fn on_disk(folder: &Path) -> bool {
+    folder.is_absolute() && !in_wsl(folder)
+}
+
+fn spelled(folder: &Path) -> PathBuf {
+    let fold = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let read = || {
+        let (known, real) = folder.ancestors().find_map(|d| Some((d, d.canonicalize().ok()?)))?;
+        let real = real.to_string_lossy();
+        let real = real.strip_prefix(r"\\?\UNC\").map(|r| format!(r"\\{r}")).or(real.strip_prefix(r"\\?\").map(String::from))?;
+        let all: PathBuf = Path::new(&real).components().chain(folder.strip_prefix(known).ok()?.components()).collect();
+        (fold(&all) == fold(folder)).then_some(all)
+    };
+    Some(folder).filter(|f| cfg!(windows) && on_disk(f)).and_then(|_| read()).unwrap_or_else(|| folder.into())
+}
+
 fn linked(folder: &Path) -> Option<(PathBuf, PathBuf)> {
     let checked = || {
-        let tree = folder.ancestors().filter(|_| folder.is_absolute()).find(|d| d.join(".git").exists()).filter(|d| d.join(".git").is_file())?;
+        let tree = folder.ancestors().filter(|_| on_disk(folder)).find(|d| d.join(".git").exists()).filter(|d| d.join(".git").is_file())?;
         let main = crate::memory::repo_root(tree).components().fold(PathBuf::new(), |mut p, c| {
             if c == std::path::Component::ParentDir {
                 p.pop();
@@ -1155,7 +1176,7 @@ fn linked(folder: &Path) -> Option<(PathBuf, PathBuf)> {
             }
             p
         });
-        (main != tree && main.join(".git").exists()).then(|| (tree.to_path_buf(), main))
+        (main != tree && main.join(".git").exists()).then(|| (tree.to_path_buf(), spelled(&main)))
     };
     let named = || {
         let trees = folder.ancestors().filter(|d| d.ends_with(".claude/worktrees")).last()?;
@@ -1166,13 +1187,28 @@ fn linked(folder: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 pub fn home_of(folder: &Path) -> PathBuf {
+    let folder = &spelled(folder);
     let Some((tree, main)) = linked(folder) else { return folder.into() };
     let inner = folder.strip_prefix(&tree).ok().filter(|r| !r.as_os_str().is_empty()).map(|r| main.join(r));
     inner.filter(|d| d.is_dir()).unwrap_or(main)
 }
 
+pub fn owner_of(home: &Path) -> Option<PathBuf> {
+    const TOOLS: [&str; 7] = ["target", "node_modules", "dist", "build", ".claude", ".git", ".nova"];
+    let repo = |d: &&Path| d.join(".git").exists();
+    let dirs: Vec<&Path> = home.ancestors().filter(|_| on_disk(home)).collect();
+    let tool = dirs.iter().rev().filter(|d| d.file_name().is_some_and(|n| TOOLS.iter().any(|t| n == *t)));
+    let below = || tool.filter_map(|d| d.parent()?.ancestors().find(repo)).next().map(Path::to_path_buf);
+    let removed = || {
+        let gone = dirs.iter().take_while(|d| !d.exists()).last()?;
+        let name = gone.file_name()?.to_str()?;
+        name.rmatch_indices('-').map(|(i, _)| gone.with_file_name(&name[..i])).find(|d| d.join(".git").exists())
+    };
+    below().or_else(removed)
+}
+
 pub fn carried_to(folder: &Path, home: &Path) -> PathBuf {
-    let Some((tree, main)) = linked(folder).filter(|l| l.0.is_dir() || crate::remote::split(folder).is_some()) else { return home.into() };
+    let Some((tree, main)) = linked(&spelled(folder)).filter(|l| l.0.is_dir() || crate::remote::split(folder).is_some()) else { return home.into() };
     let inner = home.strip_prefix(&main).ok().filter(|r| !r.as_os_str().is_empty()).map(|r| tree.join(r));
     inner.filter(|d| d.is_dir()).unwrap_or(tree)
 }
@@ -1334,6 +1370,22 @@ bad line
     }
 
     #[test]
+    fn a_removed_sibling_worktree_and_a_build_folder_belong_to_their_repo() {
+        let root = std::env::temp_dir().join(format!("nova-owner-of-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&root);
+        for d in ["api/.git", "api/src", "api/target/check/work/.git", "api-web/.git", "api-notes", "plain"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let of = |f: &str| owner_of(&root.join(f)).map(|o| o.strip_prefix(&root).unwrap().to_str().unwrap().to_string());
+        let (api, web) = (Some("api".to_string()), Some("api-web".to_string()));
+        assert_eq!(["api-fix", "api-wt/mail", "api-web-fix"].map(of), [api.clone(), api.clone(), web], "the longest name wins");
+        assert_eq!(["api/target/check/work", "api/.nova/x", "api/node_modules"].map(of), [(); 3].map(|_| api.clone()));
+        assert_eq!(["api", "api/src", "api/gone", "api-web", "api-notes", "plain", "plain-old", "plain/target/x", "other"].map(of), [(); 9].map(|_| None));
+        _ = std::fs::remove_dir_all(&root);
+        assert_eq!(owner_of(Path::new("//wsl.localhost/None/api/target/x")), None, "a look at a WSL folder would start WSL");
+    }
+
+    #[test]
     fn a_worktree_is_listed_under_its_main_folder_and_a_handoff_stays_in_it() {
         let root = std::env::temp_dir().join(format!("nova-home-of-{}", std::process::id()));
         _ = std::fs::remove_dir_all(&root);
@@ -1354,6 +1406,11 @@ bad line
         assert_eq!(carried_to(&near.join("src"), &api), near, "the new chat works at the top of the worktree");
         assert_eq!(carried_to(&near, &api.join("src")), near.join("src"));
         assert_eq!(carried_to(&far, &root), far);
+        if cfg!(windows) {
+            let odd = PathBuf::from(api.join("src").to_string_lossy().to_uppercase());
+            assert_eq!([home_of(&odd), home_of(&odd.join("Gone"))], [api.join("src"), api.join("src").join("Gone")], "one folder in two spellings is one folder");
+            assert_eq!(home_of(Path::new("//wsl.localhost/None/Srv")), Path::new("//wsl.localhost/None/Srv"));
+        }
         assert_eq!([carried_to(&gone, &api), carried_to(&api.join("target"), &api)], [api.clone(), api.clone()], "a removed worktree or a cd elsewhere goes back to the chat's folder");
         _ = std::fs::remove_dir_all(&root);
     }

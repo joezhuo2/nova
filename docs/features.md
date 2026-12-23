@@ -105,7 +105,14 @@ rows stay, and so does the thinking orb.
   as a test or temporary folder, sits under the session that started it, in a
   row with the folder's name and its count of chats that a click unfolds. When
   Nova cannot tell which session started it, it goes in one **Temporary
-  folders** group at the end, with the chats from temporary and scratch folders. Nova
+  folders** group at the end, with the chats from temporary and scratch folders.
+  Unless you picked the folder in Nova, chats in a repository's build or tool
+  folder (such as `target` or `node_modules`) are listed under the repository,
+  and so are those of a removed folder beside it whose name starts with the
+  repository's name and a dash, as worktrees are often named. Nova does not look
+  inside WSL folders for this, because that would start WSL, so there it goes by
+  the names of the folders in the list alone. On Windows, two spellings of one
+  folder are one group. Nova
   reads each session's folder and first message once and keeps them while it
   runs: the first read starts when Nova starts, in either layout, and rows
   come in as each project is read, under a **Loading past sessions…** row

@@ -1,6 +1,6 @@
-use crate::agents::import::Old;
+use crate::agents::import::{Old, owner};
 use crate::agents::{Agent, Source, Store};
-use crate::config::{Config, folder_name, home_of};
+use crate::config::{Config, folder_name, home_of, in_wsl};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -20,6 +20,7 @@ pub struct Nest {
     pub kin: Vec<Old>,
     pub under: HashMap<String, Seat>,
     pub loose: HashSet<String>,
+    pub moved: HashMap<PathBuf, PathBuf>,
 }
 
 pub struct Folder<'a> {
@@ -31,12 +32,13 @@ pub struct Folder<'a> {
 #[derive(Default)]
 pub struct Tree<'a> {
     pub loose: HashSet<&'a str>,
+    pub moved: Option<&'a HashMap<PathBuf, PathBuf>>,
     pub kids: HashMap<&'a str, Vec<Folder<'a>>>,
 }
 
 impl<'a> Tree<'a> {
     pub fn place(&self, a: &'a Agent) -> &'a Path {
-        if self.loose.contains(a.id.as_str()) { Path::new(TEMP) } else { &a.home }
+        if self.loose.contains(a.id.as_str()) { Path::new(TEMP) } else { self.moved.and_then(|m| m.get(&a.home)).unwrap_or(&a.home) }
     }
 
     fn folder(&mut self, seat: &'a Seat) -> &mut Folder<'a> {
@@ -50,7 +52,7 @@ impl<'a> Tree<'a> {
 }
 
 pub fn arrange<'a>(nest: &'a Nest, list: &mut Vec<&'a Agent>, rest: &mut Vec<(&'a Path, Vec<&'a Old>)>, kin: Vec<&'a Old>) -> Tree<'a> {
-    let mut tree = Tree { loose: nest.loose.iter().map(String::as_str).collect(), ..Tree::default() };
+    let mut tree = Tree { loose: nest.loose.iter().map(String::as_str).collect(), moved: Some(&nest.moved), ..Tree::default() };
     let hosts: HashSet<&str> = nest.under.values().map(|s| s.parent.as_str()).collect();
     let shown: HashSet<&str> = list.iter().map(|a| a.id.as_str()).chain(rest.iter().flat_map(|g| &g.1).map(|o| o.id.as_str())).filter(|id| hosts.contains(id)).collect();
     let seat = |id: &str| nest.under.get(id).filter(|s| shown.contains(s.parent.as_str()));
@@ -120,8 +122,16 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
         all.insert(&a.id, One { home: &a.home, by, hand });
     }
     let projects: HashSet<PathBuf> = config.projects.iter().flat_map(|p| std::iter::once(&p.folder).chain(&p.folders)).map(|f| home_of(f)).collect();
-    let chosen = config.folder.iter().chain(&config.recent).map(|f| home_of(f)).chain(used.iter().cloned());
-    let own: HashSet<PathBuf> = chosen.chain(all.values().filter(|o| o.hand && o.by.is_none()).map(|o| o.home.to_path_buf())).filter(|f| !crate::usage::placed(&f.to_string_lossy())).collect();
+    let chosen: HashSet<PathBuf> = config.folder.iter().chain(&config.recent).map(|f| home_of(f)).chain(used.iter().cloned()).collect();
+    let homes: HashSet<&Path> = all.values().map(|o| o.home).collect();
+    let beside = |f: &Path| {
+        let name = f.file_name()?.to_str()?;
+        name.rmatch_indices('-').map(|(i, _)| f.with_file_name(&name[..i])).find(|d| homes.contains(d.as_path()))
+    };
+    let mine = homes.iter().filter(|f| !projects.contains(**f) && !chosen.contains(**f));
+    let moved: HashMap<PathBuf, PathBuf> = mine.filter_map(|f| Some((f.to_path_buf(), if in_wsl(f) { beside(f) } else { owner(f) }?))).collect();
+    let row = |f: &Path| moved.get(f).cloned().unwrap_or_else(|| f.into());
+    let own: HashSet<PathBuf> = chosen.into_iter().chain(all.values().filter(|o| o.hand && o.by.is_none()).map(|o| row(o.home))).filter(|f| !crate::usage::placed(&f.to_string_lossy())).collect();
     let top = |f: &Path| f.as_os_str().is_empty() || projects.contains(f) || own.contains(f);
 
     let mut owners: HashMap<&Path, Option<&str>> = HashMap::new();
@@ -152,6 +162,7 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
                 let name = folder_name(o.home).unwrap_or_else(|| "Scratch folder".into());
                 _ = out.under.insert(id.to_string(), Seat { parent: p.into(), key: format!("{p}/{name}"), name });
             }
+            None if top(&row(o.home)) => {}
             None => _ = out.loose.insert(id.to_string()),
         }
     }
@@ -161,7 +172,7 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
             out.kin.push(o.clone());
             continue;
         }
-        let f = if out.loose.contains(&o.id) { Path::new(TEMP) } else { &o.home };
+        let f = if out.loose.contains(&o.id) { Path::new(TEMP) } else { moved.get(&o.home).unwrap_or(&o.home) };
         let i = *at.entry(f).or_insert_with(|| {
             out.groups.push((f.into(), Vec::new()));
             out.groups.len() - 1
@@ -169,6 +180,7 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
         out.groups[i].1.push(o.clone());
     }
     out.groups.sort_by_key(|g| g.0 == Path::new(TEMP));
+    out.moved = moved;
     out
 }
 
@@ -243,5 +255,24 @@ mod tests {
         let tree = arrange(&n, &mut list, &mut rest, n.kin.iter().collect());
         assert!(list.len() == 2 && list.iter().all(|&a| tree.place(a) == Path::new(TEMP)), "a search or an archived parent still leaves them findable");
         assert_eq!(rest.iter().map(|g| (g.0, g.1.len())).collect::<Vec<_>>(), [(Path::new(TEMP), 1)]);
+    }
+
+    #[test]
+    fn a_build_folder_and_a_former_sibling_worktree_join_their_repo_unless_chosen() {
+        let repo = home_of(Path::new(env!("CARGO_MANIFEST_DIR"))).to_string_lossy().replace('\\', "/");
+        let (work, picked) = (format!("{repo}/target/none/work"), format!("{repo}/target/none/picked"));
+        let code = "//wsl.localhost/None/code";
+        let (api, fix, notes) = (format!("{code}/api"), format!("{code}/api-fix"), format!("{code}/notes-old"));
+        let olds = [old("r", &repo, None, true), old("w", &work, None, true), old("s", &work, None, false), old("kid", &work, Some("r"), false), old("p", &picked, None, true), old("a", &api, None, true), old("f", &fix, None, true), old("n", &notes, None, true)];
+        let config = Config { recent: vec![picked.clone().into()], ..Config::default() };
+        let n = settled(&olds, &config);
+        assert_eq!(groups(&n), [(repo.as_str(), vec!["r", "w", "s"]), (picked.as_str(), vec!["p"]), (api.as_str(), vec!["a", "f"]), (notes.as_str(), vec!["n"])]);
+        assert_eq!(seat(&n, "kid"), Some(("r", "work")));
+        let mut store = Store::default();
+        store.apply("live", AgentEvent::Init { source: Source::Spawned, folder: fix.clone().into(), model: String::new(), mode: String::new() });
+        let mut list: Vec<&Agent> = store.agents.iter().collect();
+        let n = nest(&store, &olds, &config, &HashMap::new(), &[]);
+        let tree = arrange(&n, &mut list, &mut Vec::new(), Vec::new());
+        assert_eq!(tree.place(list[0]), Path::new(&api), "a live chat sits in the group of the saved ones");
     }
 }

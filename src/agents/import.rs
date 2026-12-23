@@ -1,5 +1,5 @@
 use super::{AgentEvent, Message, Source, Status, Store};
-use crate::config::home_of;
+use crate::config::{home_of, owner_of};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -31,6 +31,17 @@ pub type Growing = Arc<Mutex<(Option<Vec<Old>>, bool)>>;
 type Heads = HashMap<PathBuf, (SystemTime, Option<Old>)>;
 
 static HEADS: LazyLock<Mutex<Heads>> = LazyLock::new(Mutex::default);
+
+static OWNERS: LazyLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> = LazyLock::new(Mutex::default);
+
+pub fn owner(home: &Path) -> Option<PathBuf> {
+    let known = OWNERS.lock().unwrap_or_else(|e| e.into_inner()).get(home).cloned();
+    known.unwrap_or_else(|| {
+        let found = owner_of(home);
+        OWNERS.lock().unwrap_or_else(|e| e.into_inner()).insert(home.into(), found.clone());
+        found
+    })
+}
 
 fn kept(path: PathBuf, read: impl FnOnce(&Path, SystemTime) -> Option<Old>) -> Option<Old> {
     let when = modified(&path)?;
@@ -194,12 +205,16 @@ pub fn every(claude_roots: Vec<PathBuf>, providers: Vec<String>) -> Growing {
     std::thread::spawn(move || {
         let mut got: Vec<Old> = Vec::new();
         for dir in claude_roots.iter().flat_map(|r| projects(r)) {
-            got.extend(claude_project(&dir));
+            let new = claude_project(&dir);
+            new.iter().for_each(|o| _ = owner(&o.home));
+            got.extend(new);
             let mut sofar = got.clone();
             sofar.sort_by(|a, b| b.when.cmp(&a.when));
             out.lock().unwrap_or_else(|e| e.into_inner()).0 = Some(sofar);
         }
-        *out.lock().unwrap_or_else(|e| e.into_inner()) = (Some(finish(got, &providers)), true);
+        let all = finish(got, &providers);
+        all.iter().for_each(|o| _ = owner(&o.home));
+        *out.lock().unwrap_or_else(|e| e.into_inner()) = (Some(all), true);
     });
     found
 }
