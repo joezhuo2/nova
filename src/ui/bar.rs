@@ -2601,8 +2601,15 @@ impl Shell {
             }
             return;
         };
-        match moved(&self.grid, &id, &target, z) {
-            Ok(grid) => self.grid = grid,
+        let shown: Vec<Vec<String>> = self.grid.iter().map(|c| c.iter().filter(|x| !self.restore.contains(x)).cloned().collect()).collect();
+        let full = moved(&self.grid, &id, &target, z).is_err();
+        match moved(if full { &shown } else { &self.grid }, &id, &target, z) {
+            Ok(grid) => {
+                self.grid = grid;
+                if full {
+                    self.restore.clear();
+                }
+            }
             Err(e) => {
                 if !e.is_empty() {
                     (self.notice_ok, self.notice) = (false, Some(e));
@@ -14262,6 +14269,9 @@ mod tests {
         step(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::Escape)], None, false, false);
         rest(&mut ui, &mut shell, &store);
         assert!(shell.grid == [["b"], ["a"]] && empty(&shell) == 0, "Esc gives the room back: {:?}", shell.grid);
+        (shell.grid, shell.restore, shell.grid_wait) = (vec![vec!["gone".into()], vec!["b".into()], vec!["a".into()]], vec!["gone".into()], 30.0);
+        drag(&mut ui, &mut shell, &store, 0.95);
+        assert!(shell.grid == [["b"], ["a"], [FRESH]] && shell.restore.is_empty(), "a saved chat that has not come back leaves its room: {:?}", shell.grid);
     }
 
     #[test]
