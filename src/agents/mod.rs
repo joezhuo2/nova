@@ -300,6 +300,7 @@ pub struct Agent {
     pub steps: VecDeque<Step>,
     pub diffs: VecDeque<Diff>,
     pub steps_total: u32,
+    pub tools: BTreeMap<String, u32>,
     pub messages: VecDeque<Message>,
     pub past: Vec<Message>,
     pub todos: Vec<Todo>,
@@ -392,6 +393,7 @@ impl Agent {
             steps: VecDeque::new(),
             diffs: VecDeque::new(),
             steps_total: 0,
+            tools: BTreeMap::new(),
             messages: VecDeque::new(),
             past: Vec::new(),
             todos: Vec::new(),
@@ -578,6 +580,7 @@ impl Agent {
                     s.rule = self.ruled.swap_remove(k).1;
                 }
                 s.after = self.past.len() + self.messages.len();
+                *self.tools.entry(s.tool.clone()).or_default() += 1;
                 self.steps.push_back(s);
                 self.steps_total += 1;
             }
@@ -653,6 +656,7 @@ impl Agent {
                     None => {
                         self.apply(AgentEvent::Step(Step { tool: "Edit".into(), arg: path.clone(), change, ..Default::default() }));
                         self.steps_total -= 1;
+                        self.tools.entry("Edit".into()).and_modify(|n| *n -= 1);
                     }
                 }
                 let mut left = DIFF_LINES;
@@ -920,7 +924,7 @@ impl Store {
         let Some(mut a) = self.get(from).cloned() else { return };
         (a.id, a.source, a.status, a.since, a.ended, a.pending_permission, a.left) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None, None);
         a.messages.truncate(keep);
-        (a.steps, a.diffs, a.files, a.todos, a.old_todos, a.tasks, a.steps_total) = Default::default();
+        (a.steps, a.diffs, a.files, a.todos, a.old_todos, a.tasks, a.steps_total, a.tools) = Default::default();
         a.shots.clear();
         a.web = None;
         self.agents.push(a);
@@ -1226,6 +1230,7 @@ mod tests {
         let got: Vec<_> = a.steps.iter().map(|s| (s.tool.as_str(), s.change.as_ref().map(|c| (c.path.as_str(), c.stat.added, c.line)))).collect();
         assert_eq!(got, [("Edit", Some(("C:\\work\\a.rs", 1, 5))), ("Read", None), ("Edit", Some(("C:\\work\\b.rs", 1, 5)))]);
         assert_eq!(a.steps_total, 2, "a change no call reported is not counted as a call");
+        assert_eq!(a.tools, [("Edit".to_string(), 1), ("Read".to_string(), 1)].into(), "nor under its tool");
     }
 
     #[test]

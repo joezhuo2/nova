@@ -587,7 +587,9 @@ rows stay, and so does the thinking orb.
   characters. A deny rule here always holds, whatever the permission mode. It
   sees only the main screen, cannot act on windows that run as administrator,
   and a screenshot still shows apps a rule denies.
-- The small ring by a chat's "% ctx" fills with the context used, out of the
+- Rest the cursor on the number of tool calls in a chat's stats row to see how
+  often it used each tool.
+- The small ring by a chat's context percentage fills with the context used, out of the
   size at which Claude Code compacts that chat, such as 400K of a 1M window. Nova
   asks Claude Code for it at the start and end of every turn. Click it for
   a popup with each part's tokens and what is left. The parts show for running
