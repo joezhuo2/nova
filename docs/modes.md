@@ -166,7 +166,7 @@ Your effort setting stays as it is.
 > checks its work less, and there one missed problem can cost more than the mode
 > saves.
 
-[How Eco was measured](modes/eco.md)
+[How Eco was measured](modes/eco.md), and [what each of its rules saves](modes/eco-rules.md)
 
 ## Feather
 

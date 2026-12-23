@@ -5,7 +5,8 @@ effort setting stays as it is. Across 63 runs in Eco mode and 63 without it,
 it cost **33% less** and finished **42% sooner**, and quality stayed level
 (97.3% without, 98.1% with).
 
-[When to use it](../modes.md), and when not to.
+[When to use it](../modes.md), and when not to. A later test shows
+[which of its rules saves the most](eco-rules.md).
 
 ## By model
 
@@ -56,3 +57,6 @@ it cost **33% less** and finished **42% sooner**, and quality stayed level
   mode.
 - Codex, Kiro, opencode and Antigravity were only checked to run in Eco mode, not
   measured.
+- These runs worked inside the user's home folder, where Claude Code loads the
+  personal `CLAUDE.md` even with user settings off. Runs with and without the
+  mode probably both had it.
