@@ -2,7 +2,6 @@ use super::*;
 
 const ROWS: f32 = 6.0;
 const DWELL: f32 = 0.12;
-const LINGER: f32 = 0.2;
 
 pub(super) struct FilesCard {
     pub(super) id: String,
@@ -10,7 +9,6 @@ pub(super) struct FilesCard {
     pub(super) menu: Menu,
     scroll: Scroll,
     rested: f32,
-    away: f32,
 }
 
 impl Shell {
@@ -24,10 +22,10 @@ impl Shell {
             Some(c) if c.id == a.id => {
                 c.anchor = anchor;
                 if over && (ui.input.moved || !c.menu.closing) {
-                    (c.away, c.menu.closing) = (0.0, false);
+                    c.menu.closing = false;
                 }
             }
-            _ if over && ui.input.moved => self.files_card = Some(FilesCard { id: a.id.clone(), anchor, menu: Menu::default(), scroll: Scroll::default(), rested: 0.0, away: 0.0 }),
+            _ if over && ui.input.moved => self.files_card = Some(FilesCard { id: a.id.clone(), anchor, menu: Menu::default(), scroll: Scroll::default(), rested: 0.0 }),
             _ => {}
         }
     }
@@ -50,15 +48,15 @@ impl Shell {
         let (row, edge, pad, gap, size) = (ui.px(ROW_LIST), ui.px(S8), ui.px(S8), ui.px(S8), ui.px(13.0));
         let reach = Rect { y: c.menu.rect.y - gap, h: c.menu.rect.h + gap * 2.0, ..c.menu.rect };
         let near = ui.input.cursor.is_some_and(|p| (!hidden && c.anchor.contains(p)) || (c.menu.t > 0.0 && reach.contains(p)));
-        c.away = if near { 0.0 } else { c.away + ui.dt };
         c.rested += ui.dt;
         if c.rested < DWELL {
             if near {
+                ui.unsettled = true;
                 self.files_card = Some(c);
             }
             return;
         }
-        c.menu.closing |= c.away > LINGER;
+        c.menu.closing |= !near;
         let live = !c.menu.closing;
         c.menu.t = (c.menu.t + ui.motion_dt() / if live { BASE } else { -FAST }).clamp(0.0, 1.0);
         if c.menu.done() {

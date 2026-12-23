@@ -42,6 +42,7 @@ const CARD_GLASS: f32 = 4.0;
 const HINT_DELAY: f32 = 0.45;
 /// How long after a tooltip hides the next one shows at once, without its delay and fade.
 const HINT_WARM: f32 = 0.5;
+const HINT_FADE: f32 = 0.12;
 const FADE_STEPS: usize = 8;
 const FREED: usize = 16;
 const FREE_BUDGET: std::time::Duration = std::time::Duration::from_millis(1);
@@ -370,6 +371,8 @@ pub struct Ui {
     hint: Option<(Rect, String)>,
     hint_side: bool,
     hint_from: Option<(Rect, f32)>,
+    hint_last: Option<(Rect, String, bool)>,
+    hint_lit: f32,
     hint_warm: f32,
     hint_quiet: Option<Rect>,
     hint_down: bool,
@@ -596,6 +599,8 @@ impl Ui {
             hint: None,
             hint_side: false,
             hint_from: None,
+            hint_last: None,
+            hint_lit: 0.0,
             hint_warm: f32::NEG_INFINITY,
             hint_quiet: None,
             hint_down: false,
@@ -1134,29 +1139,40 @@ impl Ui {
         let in_menu = |r: &Rect| self.menus.is_empty() || self.menus.iter().any(|m| m.contains(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)));
         let Some((anchor, text)) = pending.filter(|h| !self.input.down && quiet.is_none() && in_menu(&h.0)) else {
             self.hint_from = None;
+            self.hint_lit = if self.reduced || self.input.down { 0.0 } else { self.hint_lit - self.dt / HINT_FADE };
+            if let Some((anchor, text, side)) = self.hint_last.take_if(|_| self.hint_lit <= 0.0).is_none().then(|| self.hint_last.clone()).flatten() {
+                self.tip(anchor, &text, side, self.hint_lit);
+                self.unsettled = true;
+            }
             return;
         };
         let fresh = if self.time - self.hint_warm < HINT_WARM { self.time - HINT_DELAY - 1.0 } else { self.time };
         let from = self.hint_from.filter(|h| h.0 == anchor).map_or(fresh, |h| h.1);
         self.hint_from = Some((anchor, from));
-        let shown = if self.reduced { 1.0 } else { ((self.time - from - HINT_DELAY) / 0.12).min(1.0) };
         if self.time - from < HINT_DELAY {
+            (self.hint_last, self.unsettled) = (None, true);
             return;
         }
+        self.hint_lit = if self.reduced { 1.0 } else { ((self.time - from - HINT_DELAY) / HINT_FADE).min(1.0) };
         self.hint_warm = self.time;
+        self.tip(anchor, &text, self.hint_side, self.hint_lit);
+        self.hint_last = Some((anchor, text, self.hint_side));
+    }
+
+    fn tip(&mut self, anchor: Rect, text: &str, side: bool, shown: f32) {
         let (size, pad) = (self.px(12.0), Vec2::new(self.px(S8), self.px(S4)));
         let table = text.contains('\t');
         // a tooltip beside its row wraps to the wider side's room, so it does not fall back to covering the rows above
         let beside = (self.size.x - anchor.x - anchor.w).max(anchor.x) - self.px(12.0) - pad.x * 2.0;
-        let most = match self.hint_side {
+        let most = match side {
             true if beside >= self.px(120.0) => self.px(380.0).min(beside),
             true => (anchor.w - self.px(16.0) - pad.x * 2.0).max(self.px(120.0)),
             false => self.px(380.0),
         };
-        let wrap = if !table && self.measure(&text, size, Font::Text) > most { most } else { 0.0 };
-        let extent = if table { self.columns(&text, None, size, None) } else { self.cached(&text, size, Font::Text, wrap).1 };
+        let wrap = if !table && self.measure(text, size, Font::Text) > most { most } else { 0.0 };
+        let extent = if table { self.columns(text, None, size, None) } else { self.cached(text, size, Font::Text, wrap).1 };
         let (w, h) = (extent.x + pad.x * 2.0, extent.y + pad.y * 2.0);
-        let rect = hint_rect(self.size, anchor, Vec2::new(w, h), self.hint_side, self.px(8.0), pad.y);
+        let rect = hint_rect(self.size, anchor, Vec2::new(w, h), side, self.px(8.0), pad.y);
         self.occlude(rect);
         self.shadow(rect, self.px(ROUND_TIP), shown);
         let border = if self.contrast { [1.0; 4] } else { POPUP_EDGE };
@@ -1164,9 +1180,9 @@ impl Ui {
         let alpha = std::mem::replace(&mut self.alpha, shown);
         let at = Vec2::new(rect.x + pad.x, rect.y + pad.y);
         if table {
-            self.columns(&text, Some(at), size, None);
+            self.columns(text, Some(at), size, None);
         } else {
-            self.wrapped(&text, at, size, TEXT, Font::Text, wrap, None);
+            self.wrapped(text, at, size, TEXT, Font::Text, wrap, None);
         }
         self.alpha = alpha;
     }
