@@ -272,16 +272,19 @@ impl Ui {
     }
 
     pub fn held(&mut self, owner: &str, (key, data): &(u64, std::sync::Arc<str>)) -> Look {
+        self.newest(owner, *key, || {
+            let data = data.clone();
+            Box::new(move || decode(&crate::agents::acp::unbase64(&data)))
+        })
+    }
+
+    pub fn newest(&mut self, owner: &str, key: u64, job: impl FnOnce() -> Job) -> Look {
         let mut hasher = DefaultHasher::new();
         ("held", owner).hash(&mut hasher);
         let family = hasher.finish();
-        let job = || -> Job {
-            let data = data.clone();
-            Box::new(move || decode(&crate::agents::acp::unbase64(&data)))
-        };
-        let look = self.media.look(*key, family, self.time, 0.0, false, job);
-        if matches!(look, Look::Ready(tex) if tex.key == *key) {
-            self.media.only(family, *key);
+        let look = self.media.look(key, family, self.time, 0.0, false, job);
+        if matches!(look, Look::Ready(tex) if tex.key == key) {
+            self.media.only(family, key);
         }
         look
     }

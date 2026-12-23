@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.7] - 2026-12-23
+
+- **Images and video.** The model list has an **Images and video** group: pick one, describe what you want, and the picture or clip shows in the chat; the next message changes the last picture. It uses your own plans (Codex, Grok, Antigravity) with no API key, or your own computer through ComfyUI or any server with `/v1/images/generations`. Agents get `make_image` and `make_video`, which ask first, and pictures Codex makes in its chats show there too (#332).
+- **Interactive pages from MCP servers** (Windows, Claude chats). A tool that comes with a page, such as a form, a chart or a map, shows it under its tool call, and you can use it there. The page runs in a sandbox: it reaches only the sites its server declares, and every tool it calls goes through the chat's permission mode (#333).
+- **iOS Simulator** (macOS with Xcode). Apple's virtual iPhone in a pane beside the chat: pick a device, start it, and click or drag on its screen to tap and swipe. Agents can install the app they built, open it, tap through it and see the result. Tapping needs the free AXe tool, and Nova shows the command. Tested only on GitHub's Mac, not by hand (#334).
+- **Back, forward and reopen in Console.** `Ctrl+←` and `Ctrl+→` go through the chats you had open, and `Ctrl+Shift+T` reopens the one you closed last. Each has a button at the top left, beside the session list button, and you can change the keys in Settings (#368).
+- Long prompts of yours show their first 8 lines, with **Show more** for the rest (#369).
+
 ## [0.6.6] - 2026-12-23
 
 - The preview opens beside the messages instead of over them. Drag the divider to share the room; `Ctrl+6` or the globe opens and closes it (#354).

@@ -8,7 +8,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 55] = [
+pub const HOTKEYS: [(&str, &str, &str); 58] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -54,6 +54,9 @@ pub const HOTKEYS: [(&str, &str, &str); 55] = [
     ("zoom_in", "Zoom in (Console)", "Ctrl+="),
     ("zoom_out", "Zoom out (Console)", "Ctrl+-"),
     ("zoom_reset", "Zoom back to 100% (Console)", "Ctrl+0"),
+    ("back", "Previous chat you had open (Console)", "Ctrl+Left"),
+    ("forward", "Next chat you had open (Console)", "Ctrl+Right"),
+    ("reopen", "Reopen the chat you closed last (Console)", "Ctrl+Shift+T"),
     ("show", "Show or hide Nova from anywhere", "Ctrl+Alt+N"),
     ("quick", "Start a chat from anywhere", "Ctrl+Alt+Space"),
     ("auto_fix", "Auto-fix CI on or off", "Alt+Shift+F"),
@@ -883,6 +886,10 @@ impl Config {
 
     pub fn model_choices(&self) -> Vec<(String, String)> {
         self.model_rows().into_iter().filter(|m| m.2).map(|m| (m.0, m.1)).collect()
+    }
+
+    pub fn picks(&self) -> Vec<(String, String)> {
+        self.model_choices().into_iter().chain(crate::make::choices(&self.providers)).collect()
     }
 
     /// Adds the Claude models the CLI offers that the list lacks, after the other Claude models.

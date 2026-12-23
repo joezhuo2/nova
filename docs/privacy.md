@@ -17,6 +17,11 @@
   you set goes to that server alone and is kept with your API keys, not in
   `config.toml`. `%APPDATA%/nova/local-chats.json` notes which chats ran on
   which local model.
+- A picture or video you ask for goes to the provider or server you picked, with
+  the picture it starts from. Nova keeps the files it gets back in
+  `%LOCALAPPDATA%/nova/made` until you delete them. While a provider's CLI
+  makes one, Nova refuses everything it asks to do except use its image and
+  video tools.
 - Settings live in `%APPDATA%/nova/config.toml`.
 - An SSH password you type stays in Nova's memory until Nova quits or the
   server refuses it. It is never written to `config.toml`, logs or notices and
@@ -24,10 +29,17 @@
   connection that only answers with a per-run token.
 - Each chat Nova starts on this PC gets Nova's own tools: the preview's
   seven, and the chat-to-chat ones while Chats can call other chats is on or the
-  chat is a project's coordinator.
+  chat is a project's coordinator. `make_image` and `make_video` are added when
+  something you have can make pictures or video.
   They reach Nova over a connection on this PC only (127.0.0.1) with a token
   for that chat alone, which ends when the chat does. A chat started with the
-  switch off can only use the preview tools.
+  switch off can only use the preview tools and those two. On a Mac with Xcode every chat also
+  gets eight iOS Simulator tools.
+- The iOS Simulator view reads the simulator's screen, never your Mac's, and
+  only while it is on screen. A picture an agent takes there is sent to the model
+  like any image and deleted from your temp folder. Taps and typed text go
+  through AXe, a program on your Mac that you install yourself; Nova passes it
+  the text over standard input, not on the command line.
 - The preview is an Edge WebView2 with its own profile in
   `%APPDATA%\nova\webview`, separate from your browser. A web link you click in a
   chat loads there unless you turn that off in Settings; claude.ai, claude.com
@@ -44,6 +56,11 @@
 - In your own preview tabs Nova remembers which text box you last clicked, only
   in that page, so that Insert on a draft can fill it. What the box holds is
   not sent anywhere, and the agent is not told what you insert.
+- A page an MCP server shows in a chat runs in a private WebView2 profile that
+  shares nothing with the preview or your browser and is not kept. It can load
+  from and send to only the sites its server declares; with none declared it has
+  no network. It gets the tool's input and result, Nova's version, the light or
+  dark look and how tall it may be, and no camera, microphone, location or clipboard.
 - Dictation and voice chat turn speech into text with a Whisper model that
   runs on this PC; no audio leaves it. The model is downloaded once from
   huggingface.co. The microphone is open only while the mic button shows the

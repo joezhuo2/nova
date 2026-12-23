@@ -22,6 +22,9 @@ What is different there:
   stays.
 - The terminal tab runs your `$SHELL` in a pseudo-terminal. Dictation, voice
   chat and the preview are Windows only.
+- The iOS Simulator view and its agent tools are macOS only and need Xcode;
+  tapping also needs AXe (`brew install cameroncooke/axe/axe`). A test on
+  GitHub's Mac covers them; nobody has tried them by hand.
 - Updates are found as on Windows; installing one opens its release page.
 - Shortcuts use Ctrl on macOS too.
 - Children of Nova end when it quits, not when it crashes or is killed.

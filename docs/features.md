@@ -123,6 +123,12 @@ rows stay, and so does the thinking orb.
   clicked. The `+` at the right end of a folder row starts a new chat in that folder;
   drag it onto the panes to choose where the chat goes. `Ctrl+B` or
   the button at the left of the caption strip hides and shows the whole list.
+- **Back, forward and reopen**: three buttons beside the session list button.
+  The first two (`Ctrl+←` and `Ctrl+→`) go to the chat you had open before and
+  after this one, up to 50 back; the third (`Ctrl+Shift+T`) reopens the chat you
+  closed last, beside the open ones, up to 20 back. A button with nowhere to go
+  is dim. While the text box has text, the arrow keys move by word there. Both
+  lists start empty with each start of Nova. Change the keys in Settings > Hotkeys.
 - **Chats**: a click on a session opens it as a pane in place of the pane in
   use. Drag a session from the list onto a pane to split the view: the left,
   right, top or bottom edge of the pane makes room for it there, and the middle
@@ -283,6 +289,38 @@ rows stay, and so does the thinking orb.
     the local model judge its own actions. You can still switch in the chat.
   - Remote control and usage limits do not apply, and Usage history counts
     these chats under Local models. Chats in SSH and WSL folders cannot use them.
+- **Images and video.** The model list ends with an **Images and video** group:
+  pick one, describe a picture or a short clip, and it shows in the chat. The
+  next message changes the last picture ("make it darker"), and a picture you
+  attach is the starting point. Files are kept in `%LOCALAPPDATA%/nova/made`.
+  - With your plans, through the provider's own CLI and with no API key:
+
+    | Provider | Pictures | Video |
+    |---|---|---|
+    | Codex | Yes, not on ChatGPT Free | No |
+    | Grok | Yes, needs a Grok subscription or credits | Yes, the same |
+    | Antigravity | Yes | No |
+
+    A provider must be on in Settings > Providers. One that ran out says **no
+    credits left** beside its name for a day, or until it works again. The other
+    providers have no image or video tool.
+  - With your own computer, from a server you add in Settings > Providers >
+    **Local models**:
+    - **ComfyUI** (`localhost:8188`): each checkpoint makes pictures as it is. For
+      other models and for video, export a workflow with **Export (API)** and put
+      the file in ComfyUI's `user/default/workflows` folder. Your words replace
+      `{prompt}` in it, or else the text that leads to the sampler. A workflow
+      saved the normal way is not listed. A workflow with a Load Image node gets
+      your picture.
+    - **Any server with `/v1/images/generations`**, such as LocalAI: models with
+      a known image model's name (flux, sdxl, stable-diffusion, image and so on)
+      are listed here instead of among the chat models. Pictures only, and a
+      follow-up message makes a new picture unless you attach one.
+  - Agents can do it too: chats in Nova get the tools `make_image` and
+    `make_video` when something you have can make one, so Claude can ask for a
+    picture in the middle of a task. They ask first in the chat's permission
+    mode, because they use your plan's quota.
+  - Pictures a Codex chat makes by itself show in that chat as well.
 - Settings > New agents > Chats can call other chats (off by default) lets the
   agent in a new chat call a chat on any other account, provider or model:
   a Claude chat on your subscription can ask an API-key account, Codex or
@@ -369,6 +407,9 @@ rows stay, and so does the thinking orb.
 - Rest the cursor on the `+x −y` or the file count in a chat's bottom line for
   the changed files and how much each changed. Click one to open it at its
   latest change.
+- A message of yours longer than 11 lines shows its first 8 lines with **Show
+  more** under them; a click shows all of it, **Show less** folds it again, and a
+  search match inside opens it.
 - What happened between two messages (thinking, tool calls, file changes,
   hook notes, pictures and documents) has one line above it that counts it,
   with a caret. Click the line to hide or show all of it. A hook's note, such
@@ -604,6 +645,38 @@ rows stay, and so does the thinking orb.
   no preview is open. Closed, it stays closed for that chat until `Ctrl+6` or
   the globe opens it. It is view only: a click on the picture brings your
   Chrome (or Edge) window to the front on Windows and macOS.
+- **iOS Simulator** (macOS with Xcode only; checked by a test on GitHub's Mac,
+  never by hand): the area beside the messages gets a **Simulator** side with
+  the live screen of Apple's virtual iPhone or iPad. Click its name to choose
+  another one, **Start** and **Stop** turn it on and off, and **Home** goes
+  to the home screen. A click on the picture is a tap and a drag is a swipe.
+  Open it with `Ctrl+6` or the globe. Nova takes about two pictures a second,
+  only while the view is on screen. Taps need
+  [AXe](https://github.com/cameroncooke/AXe), a free tool, because Apple's own
+  command line cannot tap: `brew install cameroncooke/axe/axe`. The view shows
+  that line while AXe is missing, and what to do when Xcode is.
+  Agents get eight tools: `simulator_list`, `simulator_boot`,
+  `simulator_install` (the `.app` folder the agent built with `xcodebuild`),
+  `simulator_launch`, `simulator_screenshot`, `simulator_tap`,
+  `simulator_swipe` and `simulator_type`. Those that act answer with a new
+  picture. They ask like any other tool, and rules hold for them, such as
+  `mcp__nova__simulator_*`, or a `Read` rule for the app to install. The view
+  opens by itself the first time an agent uses a simulator, when the card has
+  room for both. A turned or folded screen can be seen but may refuse taps.
+- **Interactive pages from MCP servers** (MCP Apps, Windows, Claude chats): a
+  tool that comes with a page (a form, a chart, a map) shows it in the
+  messages, under the tool call, once the tool has finished. The page follows
+  Nova's light or dark look and asks for its own height, up to 600 px. It runs
+  in a sandbox: it reaches only the sites its server declares, and none of your
+  files, sign-ins or the rest of Nova. It can call only tools of the same
+  server that allow pages, and each call goes through the chat's permission
+  mode and rules; a card that comes from a page says so. If one of your
+  `PreToolUse` hooks fails, the page's call is not run. A link you click in it
+  opens the way links in a chat do, and a message it suggests lands in the
+  message box unsent. Folding the messages, a menu or a card over the page hides
+  it. Pages far off screen are closed and load again when you scroll back, so
+  what you typed in one can be lost. A chat reopened after a restart shows the
+  tool's text, as macOS and Linux do.
 - **Computer use** (Settings > New agents, off by default, Windows only) gives
   new chats on any provider tools to see your main screen and to click, move,
   drag, scroll, type and press keys in your apps. A chat has the tools from

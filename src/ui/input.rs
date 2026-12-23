@@ -704,6 +704,7 @@ impl Ui {
         }
         let block = inp.vim && inp.normal;
         if let Some((x, y)) = inp.editor.cursor_position().filter(|_| caret) {
+            self.writing |= inp.buffer().lines.iter().any(|l| !l.text().is_empty());
             self.caret = Some(Rect::new(rect.x + x as f32, rect.y + y as f32 - scroll, 1.0, line));
             let (w, color) = if block { ((size * 0.55).round(), super::veil(super::CARET, 0.45)) } else { (self.caret_w(), super::CARET) };
             if self.typing.is_none() && (block || self.caret_lit()) {

@@ -2,6 +2,7 @@
 
 mod accounts;
 mod agents;
+mod apps;
 mod artifacts;
 mod calls;
 mod computer;
@@ -18,10 +19,12 @@ mod quick;
 mod schedule;
 mod scene;
 mod setup;
+mod simulator;
 mod sites;
 mod memory;
 mod instructions;
 mod local;
+mod make;
 mod modes;
 #[cfg(windows)]
 mod splash;
@@ -471,7 +474,7 @@ impl State {
         scene::live::set_max_strands(c.max_strands);
         scene::live::set_model_colors(&c.strand_colors);
         local::set_servers(&c.servers);
-        ui::bar::set_models(c.model_choices());
+        ui::bar::set_models(c.picks());
         platform::NOTIFY.store(c.notifications, Relaxed);
         platform::set_quiet(&c.quiet_hours);
         remote::set_hosts(&c.remotes);
@@ -952,6 +955,8 @@ impl State {
         let store = &self.store;
         self.drivers.retain(|d| store.get(&d.id).is_some());
         self.shell.previews.keep(|id| store.get(id).map(Agent::busy));
+        self.shell.apps.keep(|id| store.get(id).is_some());
+        self.ui.slots = self.shell.apps.slots();
         if let Some(s) = &self.calls {
             s.keep(|caller| self.drivers.iter().any(|d| d.id == caller));
         }
@@ -971,7 +976,7 @@ impl State {
         if self.shell.config.sync_local() {
             self.shell.config.save();
         }
-        ui::bar::set_models(self.shell.config.model_choices());
+        ui::bar::set_models(self.shell.config.picks());
         for d in self.drivers.iter_mut().filter(|d| d.window > 0) {
             let Some(a) = self.store.agents.iter_mut().find(|a| a.id == d.id) else { continue };
             let Some(real) = local::told(&a.model).filter(|n| *n != d.window) else { continue };
@@ -1781,11 +1786,10 @@ impl State {
         let mode = response["updatedPermissions"][0]["mode"].as_str().map(str::to_string);
         match self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.respond(&permission.request_id, response)) {
             Some(Ok(())) => {
-                self.store.apply(id, AgentEvent::Permission(None));
                 if let Some(mode) = mode {
                     self.store.apply(id, AgentEvent::Mode(mode));
                 }
-                self.scene.sync(&self.store);
+                self.close_ask(id);
             }
             Some(Err(e)) => self.shell.notice = Some(format!("Could not answer: {e}")),
             None if self.demo => {
@@ -1802,6 +1806,37 @@ impl State {
             self.store.apply(id, AgentEvent::Status(Status::Waiting));
         }
         self.scene.sync(&self.store);
+    }
+
+    fn ask_pages(&mut self) {
+        let store = &self.store;
+        let free = |root: &str| store.agents.iter().all(|a| a.pending_permission.is_none() || root_of(store, &a.id) != root);
+        for (root, request, ask) in self.shell.apps.asks(free) {
+            match self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.ask(request)) {
+                Some(Ok(id)) => self.shell.apps.sent(root, id, ask),
+                Some(Err(e)) => self.shell.apps.take(&root, ask, Err(e.to_string())),
+                None => self.shell.apps.take(&root, ask, Err("the chat is not running, send it a message first".into())),
+            }
+        }
+    }
+
+    fn page_asks(&mut self, id: &str, line: &mut Value) -> bool {
+        let page = line["request"]["tool_use_id"].as_str().is_some_and(apps::asked_by_page);
+        let waiting = self.store.get(id).and_then(|a| a.pending_permission.as_ref()).map(|p| apps::asked_by_page(&p.tool_use));
+        match (page, waiting) {
+            (true, Some(_)) => {
+                let request = line["request_id"].as_str().unwrap_or_default();
+                let no = serde_json::json!({"behavior": "deny", "message": "Another question is open in Nova. Try again after it is answered."});
+                if let Some(d) = self.drivers.iter_mut().find(|d| d.id == id) {
+                    _ = d.respond(request, no);
+                }
+                return true;
+            }
+            (true, None) => line["request"]["description"] = "asked by the page in this chat, not by Claude".into(),
+            (false, Some(true)) => self.answer(id, false, None),
+            _ => {}
+        }
+        false
     }
 
     fn ask_sites(&mut self) {
@@ -1953,7 +1988,7 @@ impl State {
         let home = config::home_of(&folder);
         let dirs = c.dirs_for(&home);
         let c = Config { add_dirs: dirs, ..c };
-        let (mut args, sent) = (c.launch_args(Some(&folder)), c.with_pins(&home, prompt));
+        let (mut args, sent) = (c.launch_args(Some(&folder)), if make::is(&c.model) { prompt.into() } else { c.with_pins(&home, prompt) });
         let token = if tools { self.call_args(&folder, None, &mut args, c.ultracode.then_some(c.model.as_str())) } else { None };
         let effort = c.modes().effort(&c.model, &c.effort);
         let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes() };
@@ -1994,9 +2029,11 @@ impl State {
         let on = self.shell.config.shared_memory || own.is_some() || ultra.is_some();
         let known = own.or_else(|| from.and_then(|f| self.store.task(f).cloned()));
         let task = context::pick(on, known, folder, from);
-        let s = self.calls.as_ref()?;
+        let s = self.calls.as_mut()?;
         let token = s.token();
         let timed = self.shell.config.estimates;
+        let on = |video| !make::usable(&self.shell.config.providers, video).is_empty();
+        s.makes = [(make::IMAGE, on(false)), (make::VIDEO, on(true))].iter().filter(|m| m.1).map(|m| m.0).collect::<Vec<_>>().join(" ");
         args.extend(s.args(&token, calls, self.shell.config.computer && cfg!(windows) && !self.demo, timed, task.as_deref(), role.as_deref()));
         if timed {
             calls::tell_time(args);
@@ -2040,7 +2077,7 @@ impl State {
     fn denied(&self, c: &calls::Call) -> Option<String> {
         let folder = self.store.get(&c.caller).map(|a| a.folder.clone()).unwrap_or_default();
         let asked = serde_json::json!({"tool_name": format!("mcp__{}__{}", calls::NAME, c.tool), "input": c.args, "nova_app": computer::app(&c.tool, &c.args)});
-        let read = self.shell.previews.reads(&c.caller, &c.tool, &c.args).map(|path| serde_json::json!({"tool_name": "Read", "input": {"file_path": path}}));
+        let read = self.shell.previews.reads(&c.caller, &c.tool, &c.args).or_else(|| simulator::reads(&c.tool, &c.args).map(String::from)).map(|path| serde_json::json!({"tool_name": "Read", "input": {"file_path": path}}));
         [Some(asked), read].into_iter().flatten().find_map(|asked| match rules::screen(&self.shell.rules, &asked, &folder) {
             rules::Screen::Deny(rule, _) => Some(format!("Denied by the Nova rule {rule}.")),
             _ => None,
@@ -2055,6 +2092,19 @@ impl State {
         }
         self.steered.insert(c.caller.clone(), Instant::now());
         std::thread::spawn(move || _ = c.reply.send(computer::run(&c.tool, &c.args)));
+    }
+
+    fn make(&mut self, c: calls::Call) {
+        let video = c.tool == make::VIDEO;
+        let picked = make::pick(c.args["model"].as_str(), &make::usable(&self.shell.config.providers, video), if video { "a video" } else { "a picture" });
+        let folder = self.store.get(&c.caller).map(|a| a.folder.clone()).unwrap_or_default();
+        std::thread::spawn(move || {
+            let prompt = c.args["prompt"].as_str().map(str::trim).filter(|p| !p.is_empty()).ok_or_else(|| "The prompt is empty".to_string());
+            let from = c.args["from"].as_str().filter(|f| !f.is_empty()).map(|f| folder.join(f));
+            let into = make::folder(&c.caller);
+            let made = prompt.and_then(|prompt| make::run(&picked?, &make::Ask { prompt, from: from.as_deref(), must: from.is_some(), into: &into }, &make::Stop::default()));
+            _ = c.reply.send(made.map(|files| make::told(&files)));
+        });
     }
 
     fn call(&mut self, c: calls::Call) {
@@ -2081,6 +2131,19 @@ impl State {
                 }
             },
             t if t.starts_with(computer::PREFIX) => return self.steer(c),
+            make::IMAGE | make::VIDEO => match self.denied(&c) {
+                Some(why) => Err(why),
+                None => return self.make(c),
+            },
+            t if t.starts_with(simulator::PREFIX) => match self.denied(&c) {
+                Some(why) => Err(why),
+                None => {
+                    let folder = self.store.get(&c.caller).map(|a| a.folder.clone()).unwrap_or_default();
+                    self.shell.previews.page(&c.caller).phone.called(&c.tool, &c.args);
+                    std::thread::spawn(move || _ = c.reply.send(simulator::run(&c.tool, &c.args, &folder)));
+                    return;
+                }
+            },
             _ if sends && self.shell.config.paused(&c.caller) => Err("The user paused this project: stop here until they resume it".into()),
             "list_targets" => Ok(self.targets(&c.caller)),
             calls::TIME => calls::estimate(&mut self.store, &c.caller, &c.args, context::now()),
@@ -2276,7 +2339,7 @@ impl State {
                 line.iter().for_each(modes::learn_claude);
                 if self.shell.config.add_claude_models(&line.as_ref().map(agents::parse::claude_models).unwrap_or_default()) {
                     self.shell.config.save();
-                    ui::bar::set_models(self.shell.config.model_choices());
+                    ui::bar::set_models(self.shell.config.picks());
                 }
                 self.learn_commands(folder, line.as_ref().and_then(agents::parse::commands).unwrap_or_default());
                 continue;
@@ -2286,7 +2349,7 @@ impl State {
                 let whole = line.as_ref().is_some_and(|l| l["whole"] == true);
                 if self.shell.config.add_models(&ids) | (whole && self.shell.config.drop_models(&ids)) {
                     self.shell.config.save();
-                    ui::bar::set_models(self.shell.config.model_choices());
+                    ui::bar::set_models(self.shell.config.picks());
                 }
                 continue;
             }
@@ -2357,6 +2420,7 @@ impl State {
                 self.store.apply(&id, AgentEvent::Exited);
                 self.log_failure(&id, was);
                 self.drivers.retain(|d| d.id != id);
+                self.shell.apps.ended(&id);
                 if let Some(k) = self.restarts.iter().position(|r| *r == id) {
                     self.restarts.swap_remove(k);
                     self.resume(&id, "");
@@ -2368,6 +2432,7 @@ impl State {
             }
             if line["type"] == "control_response" {
                 let reply = &line["response"];
+                self.shell.apps.answered(&id, reply);
                 match reply["request_id"].as_str().and_then(|r| self.asked.remove(&(id.clone(), r.to_string()))) {
                     Some((_, name, task)) if name == "task_output" => {
                         if let Some(out) = reply["response"]["output"].as_str() {
@@ -2426,6 +2491,9 @@ impl State {
                 }
             }
             if line["type"] == "control_request" && line["request"]["subtype"] == "can_use_tool" {
+                if self.page_asks(&id, &mut line) {
+                    continue;
+                }
                 let folder = self.store.get(&id).map(|a| a.folder.clone()).unwrap_or_default();
                 let desk = line["request"]["tool_name"].as_str().and_then(|t| t.strip_prefix("mcp__")?.strip_prefix(calls::NAME)?.strip_prefix("__")).filter(|t| t.starts_with(computer::PREFIX));
                 if let Some(app) = desk.and_then(|t| computer::app(t, &line["request"]["input"])) {
@@ -2454,7 +2522,26 @@ impl State {
             }
             let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
             let was = self.store.get(&id).map(|a| a.status);
+            let asked = self.store.get(&id).and_then(|a| a.pending_permission.clone()).filter(|p| apps::asked_by_page(&p.tool_use));
             self.store.apply_live(&id, &line);
+            if cfg!(windows) && self.store.get(&id).is_some_and(|a| agents::acp::provider(&a.model).is_none()) {
+                self.shell.apps.hear(&id, &line);
+            }
+            let now = self.store.get(&id).and_then(|a| a.pending_permission.as_ref()).map(|p| apps::asked_by_page(&p.tool_use));
+            match (asked, now) {
+                (None, Some(true)) => {
+                    if !was.is_some_and(|s| s == Status::Working) {
+                        self.idle_asks.insert(id.clone());
+                    }
+                    self.shell.previews.refocus();
+                }
+                (Some(ask), None) if line["type"] == "result" => {
+                    self.store.apply(&id, AgentEvent::Permission(Some(ask)));
+                    self.idle_asks.insert(id.clone());
+                }
+                (Some(_), None) if line["type"] == "control_cancel_request" => self.close_ask(&id),
+                _ => {}
+            }
             if let Some(w) = self.persisting.get_mut(&id) {
                 w.hear(&line);
             }
@@ -2502,6 +2589,8 @@ impl State {
             self.call(c);
         }
         self.shell.previews.tick();
+        self.shell.apps.tick();
+        self.ask_pages();
         self.ask_sites();
         let (store, mut read) = (&self.store, Vec::new());
         self.waits.retain(|(id, reply)| match store.get(id) {
@@ -3511,6 +3600,7 @@ impl State {
                 self.await_reset(&id);
                 self.on_limit(&id);
             }
+            "simulator" if self.demo => self.shell.previews.phones.demo(std::path::Path::new(arg)),
             "reset" if self.demo => {
                 for r in &mut self.resets {
                     self.store.apply(&r.0, AgentEvent::Limited(Some(1)));
@@ -3695,6 +3785,8 @@ impl State {
             platform::frame_color(platform::hwnd(&self.window), self.framed);
         }
         self.shell.previews.place(&self.ui);
+        self.shell.apps.place(&self.ui, &self.shell.previews);
+        self.ask_pages();
         self.act(action);
         if let Some(folder) = self.shell.want.take() {
             match self.shell.repos.demo.is_some() {
@@ -3818,6 +3910,7 @@ impl ApplicationHandler<UserEvent> for App {
         shell.lit = shell.config.light(shell.system_light);
         let proxy = self.proxy.clone();
         shell.previews.attach(&window, move || _ = proxy.send_event(UserEvent::Lines));
+        shell.previews.phones.on = cfg!(target_os = "macos") && !self.args.demo;
         if self.args.demo {
             shell.repos.demo = Some(agents::demo::repo());
             shell.config.remotes = agents::demo::remotes();
@@ -4145,6 +4238,10 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
         std::process::exit(calls::mcp());
+    }
+    if std::env::args().nth(1).as_deref() == Some(make::FLAG) {
+        platform::end_children_with_nova();
+        std::process::exit(make::agent());
     }
     let hidden = std::env::args().any(|a| a == "--hidden");
     let toast = std::env::args().skip_while(|a| a != "--toast").nth(1);

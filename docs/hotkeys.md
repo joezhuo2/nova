@@ -68,6 +68,8 @@ camera to its strand; a message opens at the words you searched for.
 | Switch between the Orbit and Console layouts | `Alt+Shift+O` |
 | Console in light or dark | `Alt+Shift+T` |
 | Console zoom in, zoom out, back to 100% | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` |
+| Previous chat, next chat you had open (Console; with text in the box, the arrows move by word) | `Ctrl+←`, `Ctrl+→` |
+| Reopen the chat you closed last (Console) | `Ctrl+Shift+T` |
 | Session list | `Ctrl+B` |
 | Rename or delete the selected session in the list | `F2`, `Delete` twice |
 | Background tasks | `Ctrl+J` |

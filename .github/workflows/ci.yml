@@ -79,6 +79,36 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  simulator:
+    name: iOS Simulator check (does not hold back a release)
+    runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: Start an iPhone simulator
+        timeout-minutes: 3
+        run: |
+          udid=$(xcrun simctl list devices available --json | jq -er '
+            [.devices | to_entries | map(select(.key | contains(".iOS-"))) | sort_by(.key) | last
+            | .value[] | select(.name | startswith("iPhone"))] | first | .udid')
+          xcrun simctl boot "$udid"
+          echo "UDID=$udid" >> "$GITHUB_ENV"
+      - name: Install AXe, without it the test skips taps
+        continue-on-error: true
+        timeout-minutes: 5
+        run: brew install cameroncooke/axe/axe
+      - name: Build the tests
+        timeout-minutes: 20
+        run: cargo test --locked --no-run
+      - name: Wait for the simulator
+        timeout-minutes: 5
+        run: xcrun simctl bootstatus "$UDID" -b
+      - name: List, look, launch, swipe and tap
+        timeout-minutes: 12
+        run: cargo test --locked a_real_simulator -- --ignored --nocapture
+
   release:
     # a failed macOS or Linux build leaves its archive out but does not hold back the Windows release
     if: always() && needs.build.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build.outputs.unreleased == 'true'

@@ -32,6 +32,8 @@ pub const PROVIDERS: [Provider; 8] = [
     Provider { id: "grok", name: "Grok", cmd: "grok", args: &["agent", "stdio"], list: &["models"], install: "irm https://x.ai/cli/install.ps1 | iex", login: &["login"], pkg: "", check: &["update", "--check", "--json"], update: &["update"] },
 ];
 
+static MAKER: Provider = Provider { id: crate::make::ID, name: crate::make::HEAD, cmd: "", args: &[crate::make::FLAG], list: &[], install: "", login: &[], pkg: "", check: &[], update: &[] };
+
 static SESSIONS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 static WINDOWS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 static LOADS: Mutex<Option<HashMap<&'static str, bool>>> = Mutex::new(None);
@@ -44,7 +46,7 @@ pub enum Msg {
 
 pub fn provider(model: &str) -> Option<(&'static Provider, &str)> {
     let (id, bare) = model.split_once(':')?;
-    PROVIDERS.iter().find(|p| p.id == id).map(|p| (p, bare))
+    PROVIDERS.iter().chain([&MAKER]).find(|p| p.id == id).map(|p| (p, bare))
 }
 
 pub fn find(cmd: &str) -> Option<PathBuf> {
@@ -470,6 +472,10 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 let out = json!([{"type": "content", "content": {"type": "text", "text": item["aggregatedOutput"].as_str().unwrap_or_default()}}]);
                 update(json!({"sessionUpdate": "tool_call_update", "toolCallId": item["id"], "kind": tool, "title": title, "status": status, "rawInput": input, "content": out}))
             }
+            ("item/completed", "imageGeneration") => match item["savedPath"].as_str() {
+                Some(path) => update(json!({"sessionUpdate": "agent_message_chunk", "content": {"text": format!("\n\n{}\n\n", crate::make::shown(&[path.into()], item["revisedPrompt"].as_str().unwrap_or("Picture")))}})),
+                None => Vec::new(),
+            },
             ("thread/tokenUsage/updated", _) => update(json!({"sessionUpdate": "usage_update", "used": p["tokenUsage"]["last"]["inputTokens"], "size": p["tokenUsage"]["modelContextWindow"]})),
             ("turn/completed", _) => match p["turn"]["error"]["message"].as_str() {
                 Some(e) => vec![json!({"id": self.prompt_rpc, "error": {"message": e}})],
@@ -549,7 +555,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         let images = content.as_array().into_iter().flatten().filter(|b| self.images && b["type"] == "image");
         prompt.extend(images.map(|b| json!({"type": "image", "mimeType": b["source"]["media_type"], "data": b["source"]["data"]})));
         let told = self.told();
-        if self.turns == 0 && self.p.id != "codex" && !told.is_empty() {
+        if self.turns == 0 && self.p.id != "codex" && self.p.id != MAKER.id && !told.is_empty() {
             prompt.insert(0, json!({"type": "text", "text": told}));
         }
         (self.busy, self.turn, self.turns) = (true, Instant::now(), self.turns + 1);
@@ -904,7 +910,8 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
 }
 
 pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), modes: Modes, resume: Option<&str>, mcp: Value, early: Option<super::compact::Early>, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
-    let exe = find(p.cmd).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} is not installed", p.cmd)))?;
+    let own = std::env::current_exe().ok().filter(|_| p.id == MAKER.id);
+    let exe = own.or_else(|| find(p.cmd)).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} is not installed", p.cmd)))?;
     let (home, nova) = (std::env::home_dir().unwrap_or_default(), crate::config::dir().unwrap_or_else(std::env::temp_dir));
     let (env, early) = super::compact::env_for(p.id, early, &home, &nova, &|k| std::env::var(k).ok());
     let mut child = hidden(Command::new(exe).args(p.args).envs(env).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).spawn()?;

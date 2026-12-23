@@ -1,3 +1,4 @@
+use crate::make::{self, Media};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{Error, Write};
@@ -11,7 +12,7 @@ use std::time::Duration;
 pub const ID: &str = "local";
 pub const OLLAMA: &str = "Ollama";
 const OLLAMA_URL: &str = "http://127.0.0.1:11434";
-const PRESETS: [(u16, &str); 5] = [(11434, OLLAMA), (1234, "LM Studio"), (9931, "llama.cpp"), (8000, "vLLM"), (4000, "LiteLLM")];
+const PRESETS: [(u16, &str); 6] = [(11434, OLLAMA), (1234, "LM Studio"), (9931, "llama.cpp"), (8000, "vLLM"), (4000, "LiteLLM"), (8188, "ComfyUI")];
 const KEY: &str = "nova/server/";
 const WINDOW: u64 = 64_000;
 const LEAST: u64 = 16_000;
@@ -31,6 +32,7 @@ pub enum Found {
 
 static SERVERS: RwLock<Vec<Server>> = RwLock::new(Vec::new());
 static FOUND: Mutex<Option<HashMap<String, Found>>> = Mutex::new(None);
+static MEDIA: Mutex<Vec<(String, Media)>> = Mutex::new(Vec::new());
 static CHATS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static AGAIN: AtomicBool = AtomicBool::new(false);
@@ -110,11 +112,16 @@ fn models(text: &str) -> Option<Vec<(String, Option<u64>)>> {
     Some(list.iter().filter_map(|m| m["model"].as_str().or(m["id"].as_str()).or(m["name"].as_str()).filter(|id| !id.is_empty() && !id.chars().any(char::is_control) && !embeds(m, id)).map(|id| (id.to_string(), window(m)))).collect())
 }
 
-fn get(url: &str, key: Option<&str>) -> Result<String, String> {
+pub fn curl() -> Command {
     let exe = if cfg!(windows) { std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32").join("curl.exe")).unwrap_or("curl".into()) } else { "curl".into() };
     let mut cmd = Command::new(exe);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    cmd
+}
+
+fn get(url: &str, key: Option<&str>) -> Result<String, String> {
+    let mut cmd = curl();
     cmd.args(["-sS", "--connect-timeout", "2", "--max-time", "4", "--max-filesize", "4000000", "--proto", "=http,https", "--noproxy", "*", "-w", "\n%{http_code}", "-H", "@-", url]);
     let silent = || "Not running".to_string();
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| silent())?;
@@ -128,6 +135,32 @@ fn get(url: &str, key: Option<&str>) -> Result<String, String> {
         Some((_, "401" | "403")) => Err("Needs a key".into()),
         Some((_, code)) if out.status.success() => Err(format!("Answered {code}")),
         _ => Err(silent()),
+    }
+}
+
+pub fn media() -> Vec<(String, Media)> {
+    MEDIA.lock().unwrap().clone()
+}
+
+pub fn server(name: &str) -> Option<Server> {
+    SERVERS.read().unwrap().iter().find(|s| s.name == name).cloned()
+}
+
+fn sorted(found: Found) -> (Found, Vec<Media>) {
+    let Found::Up(list) = found else { return (found, Vec::new()) };
+    let (draw, chat): (Vec<_>, Vec<_>) = list.into_iter().partition(|m| make::draws(&m.0));
+    (Found::Up(chat), draw.into_iter().map(|m| Media { name: m.0, video: false }).collect())
+}
+
+fn survey(s: &Server, key: Option<&str>) -> (Found, Vec<Media>) {
+    let ollama = s.name.eq_ignore_ascii_case(OLLAMA) || host(&s.url).is_some_and(|h| h.1 == 11434);
+    match look(s, key) {
+        Found::Down(why) if why != "Not running" && !ollama => match make::comfy(&s.url, &|u| get(u, key)) {
+            Some(all) => (Found::Up(Vec::new()), all),
+            None => (Found::Down(why), Vec::new()),
+        },
+        found if ollama => (found, Vec::new()),
+        found => sorted(found),
     }
 }
 
@@ -158,9 +191,11 @@ pub fn refresh() {
             AGAIN.store(false, Relaxed);
             let servers = SERVERS.read().unwrap().clone();
             let found = std::thread::scope(|t| {
-                let jobs: Vec<_> = servers.iter().map(|s| t.spawn(|| (s.name.clone(), look(s, key(&s.name).as_deref())))).collect();
-                jobs.into_iter().filter_map(|j| j.join().ok()).collect()
+                let jobs: Vec<_> = servers.iter().map(|s| t.spawn(|| (s.name.clone(), survey(s, key(&s.name).as_deref())))).collect();
+                jobs.into_iter().filter_map(|j| j.join().ok()).collect::<Vec<_>>()
             });
+            let (found, media): (HashMap<_, _>, Vec<_>) = found.into_iter().map(|(n, (f, m))| ((n.clone(), f), (n, m))).unzip();
+            *MEDIA.lock().unwrap() = media.into_iter().flat_map(|(n, all)| all.into_iter().map(move |m| (n.clone(), m))).collect();
             *FOUND.lock().unwrap() = Some(found);
             FRESH.store(true, Relaxed);
             if !AGAIN.load(Relaxed) {

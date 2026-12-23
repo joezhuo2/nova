@@ -50,6 +50,8 @@ These flags exist in the installed CLI (2.1.337). Stdin stays open so further me
 
 **External sessions.** Once a second Nova reads the live-session registry `~/.claude/sessions/<pid>.json` (never the `.key` files), drops entries whose pid is gone, and tails each live session's `<session>.jsonl` and its `subagents/` files from the last read offset. New lines are parsed with the same event mapping. The registry's `busy` or `idle` sets the status and its `name` the title. Headless sessions that are not in the registry are picked up in M5. Session ids Nova spawned are skipped so nothing shows twice. Resuming an idle external session runs `claude -p --resume <id> --fork-session ...`, which leaves the original transcript untouched. An ended session is lean: `Watcher::rest` drops all but its last question, answer and step, and `Watcher::whole` reads it back when a chat opens it or before a resume, hand-off or rewind. The eight opened last stay whole. The folder scan relists a folder only when it changed, holds a file written in the last ten minutes, or on every tenth pass.
 
+**Pages from MCP servers.** `apps.rs` hosts MCP Apps (spec 2026-01-26) in spawned Claude chats on Windows. `mcp_status` tells which tools have a `ui://` page, `mcp_read_resource` fetches it, and a page's `tools/call` becomes `mcp_call` with `check_permissions: true`, all through `Driver::ask`. The page sits in a sandboxed iframe with its own made-up origin, inside a shell page from another origin that only passes messages; both are served from memory with a real `Content-Security-Policy` header, which `policy` builds from `_meta.ui.csp`. `heard` checks every message before anything acts on it. The view is a child window that clips it to the visible part of the messages. At most two pages off screen stay loaded.
+
 **Per-strand numbers.**
 - Context %: input plus cache tokens of the latest assistant message, over the model's window. The window comes from the turn result (`modelUsage.<model>.contextWindow`); transcripts never state it, so external sessions assume 200k until the context outgrows that.
 - Files and lines: from Edit and Write tool calls and their results.
@@ -60,6 +62,8 @@ These flags exist in the installed CLI (2.1.337). Stdin stays open so further me
 **Usage (5h and 7d).** Source chosen in M0, tried in this order: rate-limit events in the stream output; a status line hook that writes its input JSON to a file Nova reads; the OAuth usage endpoint using the local Claude credentials. Whichever is used, the token is never logged or sent anywhere but Anthropic.
 
 **Slash commands.** The session init message lists available commands and skills. Nova caches that list per folder for autocomplete.
+
+**Image and video chats.** A model id that starts with `make:` is a chat with Nova itself: `agents/acp.rs` starts `nova --maker`, which speaks ACP on stdio, so stop, resume and history work as in any other provider's chat. `make.rs` then either runs the provider's CLI once in an empty folder and allows only its image and video tools, or calls a ComfyUI or `/v1/images` server through `curl`. The `make_image` and `make_video` tools call the same `make::run` on a thread.
 
 ## Scene
 

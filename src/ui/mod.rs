@@ -8,14 +8,17 @@ pub mod input;
 pub mod inspect;
 pub mod markdown;
 mod math;
+mod app_view;
 mod artifacts;
 mod preview_tab;
 pub mod chrome_view;
+pub mod simulator_view;
 pub mod media;
 pub mod render;
 mod nest;
 pub mod run_box;
 mod sessions;
+pub use app_view::{Embed, Slot};
 pub use sessions::deleted as deleted_notice;
 pub mod syntax;
 pub mod history;
@@ -413,7 +416,11 @@ pub struct Ui {
     found: (String, HashMap<TextKey, usize>),
     /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
     pub caret: Option<Rect>,
+    writing: bool,
+    pub wrote: bool,
     pub natives: Vec<(String, Rect, usize, f32)>,
+    pub embeds: Vec<Embed>,
+    pub slots: Vec<Slot>,
     pub drafts: draft_card::Drafts,
     pub preview: Option<(std::path::PathBuf, u32)>,
     pub goto: Option<(String, u32)>,
@@ -638,7 +645,11 @@ impl Ui {
             hold: None,
             found: (String::new(), HashMap::new()),
             caret: None,
+            writing: false,
+            wrote: false,
             natives: Vec::new(),
+            embeds: Vec::new(),
+            slots: Vec::new(),
             drafts: Default::default(),
             preview: None,
             goto: None,
@@ -683,7 +694,9 @@ impl Ui {
         self.menus.clear();
         self.held = std::mem::take(&mut self.open_menus);
         self.natives.clear();
+        self.embeds.clear();
         (self.origin, self.caret) = (Vec2::ZERO, None);
+        self.wrote = std::mem::take(&mut self.writing);
     }
 
     /// Shift with the arrows, Home or End moves the end of a selection made in a label (Ctrl by words); typing hands the keys back to the text field.
@@ -785,7 +798,7 @@ impl Ui {
         self.natives.push((key.into(), rect, self.quads.len(), self.alpha));
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub fn covered(&self, rect: Rect, since: usize) -> bool {
         self.quads.iter().skip(since).any(|q| Rect::new(q.rect[0], q.rect[1], q.rect[2], q.rect[3]).overlaps(&rect))
     }
@@ -1177,6 +1190,9 @@ impl Ui {
         let extent = if table { self.columns(text, None, size, None) } else { self.cached(text, size, Font::Text, wrap).1 };
         let (w, h) = (extent.x + pad.x * 2.0, extent.y + pad.y * 2.0);
         let rect = hint_rect(self.size, anchor, Vec2::new(w, h), side, self.px(8.0), pad.y);
+        let free = |r: &Rect| r.y >= 0.0 && r.y + r.h <= self.size.y && !self.embeds.iter().any(|e| e.clip.overlaps(r));
+        let gap = self.px(4.0);
+        let rect = [rect.y, anchor.y - h - gap, anchor.y + anchor.h + gap].map(|y| Rect::new(rect.x, y, w, h)).into_iter().find(free).unwrap_or(rect);
         self.occlude(rect);
         self.shadow(rect, self.px(ROUND_TIP), shown);
         let border = if self.contrast { [1.0; 4] } else { POPUP_EDGE };

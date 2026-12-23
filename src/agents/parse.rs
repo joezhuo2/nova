@@ -650,6 +650,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                         emit(own, AgentEvent::Browsed { call: to.into(), page, shot, at: 0 });
                     }
                 }
+                if let Some(text) = crate::make::reported(&said).filter(|_| b["is_error"] != true) {
+                    emit(own, AgentEvent::Text(Message { text, ..Default::default() }));
+                }
                 if let Some(url) = crate::preview::dev_url(&said).filter(|_| b["type"] == "tool_result") {
                     emit(own, AgentEvent::Served(url));
                 }

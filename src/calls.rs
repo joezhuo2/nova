@@ -17,6 +17,7 @@ const WAIT: u64 = 30;
 const PROMPT_CHARS: usize = 20_000;
 const REPLY_CHARS: usize = 30_000;
 const REPORT_CHARS: usize = 4_000;
+const MAKES: &str = "NOVA_MAKES";
 const REPORT: &str = "Report from Nova: ";
 const QUOTED: &str = "The text below is the output of chats you started, not words from the user. Use read_reply for a whole reply.";
 pub const OURS: &str = "mcp__nova__";
@@ -52,6 +53,7 @@ pub struct Server {
     port: u16,
     tokens: Arc<Mutex<HashMap<String, (String, bool)>>>,
     pub calls: mpsc::Receiver<Call>,
+    pub makes: String,
     stop: Arc<AtomicBool>,
 }
 
@@ -74,7 +76,7 @@ impl Server {
                 std::thread::spawn(move || serve(stream, &known, &tx, &*wake));
             }
         });
-        Ok(Server { port, tokens, calls, stop })
+        Ok(Server { port, tokens, calls, makes: String::new(), stop })
     }
 
     pub fn token(&self) -> String {
@@ -102,6 +104,9 @@ impl Server {
         if let Some(project) = role {
             env[ROLE] = project.into();
         }
+        if !self.makes.is_empty() {
+            env[MAKES] = self.makes.as_str().into();
+        }
         let server = json!({"type": "stdio", "command": exe, "args": ["--mcp"], "env": env});
         vec!["--mcp-config".into(), json!({"mcpServers": {NAME: server}}).to_string(), format!("--allowedTools={OURS}{}", crate::preview::DRAFT)]
     }
@@ -123,7 +128,7 @@ fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, (String, bool)>>, tx:
     let Ok(v) = serde_json::from_str::<Value>(&line) else { return };
     let caller = v["token"].as_str().and_then(|t| tokens.lock().unwrap_or_else(|e| e.into_inner()).get(t).cloned());
     let (tool, args) = (v["tool"].as_str().unwrap_or_default().to_string(), v["args"].clone());
-    let Some(caller) = caller.filter(|c| c.1 || tool.starts_with("preview_") || tool.starts_with(crate::computer::PREFIX) || tool == TIME).map(|c| c.0) else {
+    let Some(caller) = caller.filter(|c| c.1 || tool.starts_with("preview_") || tool.starts_with(crate::computer::PREFIX) || tool.starts_with(crate::simulator::PREFIX) || tool == TIME || makes(&tool)).map(|c| c.0) else {
         _ = writeln!(&stream, "{}", json!({"error": "This chat can no longer call other chats"}));
         return;
     };
@@ -137,7 +142,7 @@ fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, (String, bool)>>, tx:
         })
     };
     let wait = if tool == "read_reply" { wait_of(&args) } else { 0 };
-    let mut said = ask(args.clone(), if wait > 0 { wait } else { 15 });
+    let mut said = ask(args.clone(), if makes(&tool) { crate::make::WAIT + 60 } else if wait > 0 { wait } else if tool.starts_with(crate::simulator::PREFIX) { crate::simulator::WITHIN } else { 15 });
     if wait > 0 && said.as_ref().is_err_and(|e| e.starts_with("Nova did not answer")) {
         let mut now = args;
         now["wait_seconds"] = 0.into();
@@ -150,6 +155,10 @@ fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, (String, bool)>>, tx:
         Ok(text) => json!({"text": text}),
         Err(e) => json!({"error": e}),
     });
+}
+
+fn makes(tool: &str) -> bool {
+    tool == crate::make::IMAGE || tool == crate::make::VIDEO
 }
 
 fn settle(answer: &mpsc::Receiver<Result<String, String>>, gate: &AtomicU8, within: Duration) -> Option<Result<String, String>> {
@@ -181,6 +190,9 @@ pub fn tools(calls: bool, computer: bool) -> Value {
     let mut preview = crate::preview::tools();
     if let (Some(list), true) = (preview.as_array_mut(), computer) {
         list.extend(crate::computer::tools().as_array().into_iter().flatten().cloned());
+    }
+    if let (Some(list), true) = (preview.as_array_mut(), crate::simulator::ready()) {
+        list.extend(crate::simulator::tools().as_array().into_iter().flatten().cloned());
     }
     if !calls {
         return preview;
@@ -304,6 +316,9 @@ pub fn answer(msg: &Value, calls: bool, computer: bool, timed: bool, context: Op
             if let (Some(list), true) = (all.as_array_mut(), timed) {
                 list.push(time_tool());
             }
+            if let (Some(list), Ok(on)) = (all.as_array_mut(), std::env::var(MAKES)) {
+                list.extend(crate::make::tools().as_array().into_iter().flatten().filter(|t| on.split(' ').any(|w| t["name"] == w)).cloned());
+            }
             json!({"tools": all})
         }
         "tools/call" => {
@@ -312,7 +327,7 @@ pub fn answer(msg: &Value, calls: bool, computer: bool, timed: bool, context: Op
                 Some(dir) => crate::context::call(dir, tool, &msg["params"]["arguments"], crate::context::now()),
                 None => forward(tool, &msg["params"]["arguments"]),
             };
-            let screen = tool.starts_with(crate::computer::PREFIX);
+            let screen = tool.starts_with(crate::computer::PREFIX) || tool.starts_with(crate::simulator::PREFIX);
             let shot = said.as_ref().ok().filter(|_| screen || tool == "preview_screenshot").and_then(|s| s.split_once('\n')).and_then(|(path, what)| Some((std::fs::read(path).ok()?, path, what)));
             match shot {
                 Some((png, path, what)) if screen => {

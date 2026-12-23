@@ -92,6 +92,7 @@ pub fn locked(model: &str) -> Option<String> {
     let kept = PLAN.read().unwrap();
     let (plan, whose) = match crate::agents::acp::provider(model) {
         None if crate::local::is(model) => return None,
+        Some(_) if crate::make::is(model) => return crate::make::plan_lacks(kept.1.as_deref(), model).then(|| "Not on your ChatGPT Free plan".into()),
         None => (kept.0.as_deref()?, "Claude"),
         Some((p, _)) if p.id == "codex" => (kept.1.as_deref()?, "ChatGPT"),
         Some(_) => return None,
@@ -365,6 +366,9 @@ pub(super) const CHEVRON_UP: &str = "\u{E70E}";
 pub(super) const CHEVRON_DOWN: &str = "\u{E70D}";
 const CHEVRON_RIGHT: &str = "\u{E76C}";
 const CHEVRON_LEFT: &str = "\u{E76B}";
+const REOPEN: &str = "\u{E7A7}";
+const TRAIL: usize = 50;
+const SHUT: usize = 20;
 const LOCK: &str = "\u{E72E}";
 const LOG: &str = "\u{E8A5}";
 const TO_TOP: &str = "\u{E898}";
@@ -553,6 +557,18 @@ pub enum Pick {
 }
 
 impl Pick {
+    fn makers(self) -> Option<usize> {
+        self.choices().iter().position(|c| self == Pick::Model && crate::make::is(c.1))
+    }
+
+    fn row(self, i: usize) -> usize {
+        i + self.makers().is_some_and(|m| i >= m) as usize
+    }
+
+    fn at(self, row: usize) -> usize {
+        row - self.makers().is_some_and(|m| row > m) as usize
+    }
+
     fn choices(self) -> &'static Choices {
         match self {
             Pick::Model => models(),
@@ -715,6 +731,7 @@ pub struct Shell {
     terms: HashMap<String, Result<crate::term::Term, String>>,
     shelved: HashMap<String, Vec<crate::term::Term>>,
     pub previews: crate::preview::Previews,
+    pub apps: crate::apps::Apps,
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
     env_seen: (f32, usize),
@@ -752,6 +769,10 @@ pub struct Shell {
     sown: f32,
     grid_wait: f32,
     adopt: bool,
+    regain: Option<String>,
+    trail: Vec<String>,
+    trail_at: usize,
+    shut: Vec<String>,
     pane: Option<String>,
     low_h: f32,
     berths: HashMap<String, Berth>,
@@ -1214,7 +1235,7 @@ fn shrink(a: f32, b: f32, over: f32) -> f32 {
 pub fn model_label(id: &str) -> String {
     // a model the plan hides still has its name on an old chat
     let named = |id: &str| if models().iter().any(|c| c.1 == id) { label(models(), id) } else { label(CLAUDE_MODELS, id) };
-    if let Some(own) = crate::local::label(id).filter(|_| !models().iter().any(|c| c.1 == id)) {
+    if let Some(own) = crate::local::label(id).or_else(|| crate::make::label(id)).filter(|_| !models().iter().any(|c| c.1 == id)) {
         return own;
     }
     match id.strip_suffix("[1m]") {
@@ -1520,8 +1541,20 @@ fn fuzzy(files: &[String], q: &str) -> Vec<String> {
     hits.into_iter().take(MENU_FILES).map(|f| format!("@{f}")).collect()
 }
 
+fn arrow(ui: &Ui, key: &Key) -> Option<String> {
+    let name = match key {
+        Key::Named(NamedKey::ArrowLeft) => "Left",
+        Key::Named(NamedKey::ArrowRight) => "Right",
+        Key::Named(NamedKey::ArrowUp) => "Up",
+        Key::Named(NamedKey::ArrowDown) => "Down",
+        _ => return None,
+    };
+    let mods = ui.input.mods;
+    (mods.control_key() || mods.alt_key()).then(|| super::chord(mods, name))
+}
+
 pub(super) fn shortcut(ui: &mut Ui, c: &str) -> bool {
-    let found = ui.input.keys.iter().position(|k| *k == Key::Shortcut(c.into()));
+    let found = ui.input.keys.iter().position(|k| *k == Key::Shortcut(c.into()) || (!ui.wrote && arrow(ui, k).is_some_and(|a| a == c)));
     found.map(|i| ui.input.keys.remove(i)).is_some()
 }
 
@@ -2072,6 +2105,7 @@ impl Shell {
             terms: HashMap::new(),
             shelved: HashMap::new(),
             previews: Default::default(),
+            apps: Default::default(),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
             tip_card: None,
@@ -2099,6 +2133,10 @@ impl Shell {
             sown: 0.0,
             grid_wait: 0.0,
             adopt: false,
+            regain: None,
+            trail: Vec::new(),
+            trail_at: 0,
+            shut: Vec::new(),
             pane: None,
             low_h: 0.0,
             berths: HashMap::new(),
@@ -2388,11 +2426,17 @@ impl Shell {
         }
         let (open, waiting) = (chats(self), self.restore.clone());
         let sown = self.sown > 0.0;
+        for id in self.grid.iter().flatten().filter(|id| *id != FRESH && !open.contains(id) && !waiting.contains(id)) {
+            self.shut.retain(|x| x != id);
+            self.shut.push(id.clone());
+        }
+        self.shut.drain(..self.shut.len().saturating_sub(SHUT));
         self.grid.iter_mut().for_each(|c| c.retain(|id| open.contains(id) || waiting.contains(id) || (sown && id == FRESH)));
         self.grid.retain(|c| !c.is_empty());
         let known: Vec<String> = self.grid.iter().flatten().cloned().collect();
         let adopt = std::mem::take(&mut self.adopt);
         for id in open.iter().filter(|id| !known.contains(id)) {
+            let adopt = adopt || self.regain.take_if(|r| r == id).is_some();
             let seat = self.pane.clone().filter(|_| !adopt).and_then(|a| self.grid.iter().enumerate().find_map(|(c, col)| Some((c, col.iter().position(|x| *x == a)?))));
             let out = match seat {
                 Some((c, r)) => Some(std::mem::replace(&mut self.grid[c][r], id.clone())),
@@ -2405,6 +2449,12 @@ impl Shell {
         }
         let ids: Vec<String> = self.grid.iter().flatten().cloned().collect();
         self.pane = self.panels.iter().rev().filter(|p| !p.closing && !p.card()).filter_map(|p| p.spot().map(String::from)).find(|id| ids.contains(id));
+        if let Some(id) = self.pane.clone().filter(|id| id != FRESH && self.restore.is_empty() && self.trail.get(self.trail_at) != Some(id)) {
+            self.trail.truncate(self.trail_at + 1);
+            self.trail.push(id);
+            self.trail.drain(..self.trail.len().saturating_sub(TRAIL));
+            self.trail_at = self.trail.len() - 1;
+        }
         let chats: Vec<Vec<String>> = self.grid.iter().map(|c| c.iter().filter(|id| *id != FRESH).cloned().collect()).filter(|c: &Vec<String>| !c.is_empty()).collect();
         self.sessions.keep_grid(&chats);
         if self.console_t >= 1.0 && self.restore.is_empty() && !self.config.first_run && self.panels.iter().all(|p| p.closing) {
@@ -2417,6 +2467,40 @@ impl Shell {
                 self.open = true;
             }
         }
+    }
+
+    fn pages(&self, back: bool) -> Vec<usize> {
+        let here = self.pane.as_ref() == self.trail.get(self.trail_at);
+        let all: Vec<usize> = if back { (0..self.trail.len().min(self.trail_at + !here as usize)).rev().collect() } else { (self.trail_at + 1..self.trail.len()).collect() };
+        all.into_iter().filter(|&i| self.pane.as_ref() != Some(&self.trail[i])).collect()
+    }
+
+    fn page(&mut self, ui: &mut Ui, store: &Store, back: bool) -> Option<Action> {
+        let to = self.pages(back).into_iter().find(|&i| self.kept(store, &self.trail[i]))?;
+        self.trail_at = to;
+        self.bring(ui, store, self.trail[to].clone())
+    }
+
+    fn reopen(&mut self, ui: &mut Ui, store: &Store) -> Option<Action> {
+        while let Some(id) = self.shut.pop() {
+            if !self.grid.iter().flatten().any(|x| *x == id) && self.kept(store, &id) {
+                self.regain = self.pane.as_ref().filter(|p| *p != FRESH).map(|_| id.clone());
+                return self.bring(ui, store, id);
+            }
+        }
+        None
+    }
+
+    fn kept(&self, store: &Store, id: &str) -> bool {
+        store.get(id).is_some() || (!self.pilot.demo && crate::agents::chats::get(id).is_some())
+    }
+
+    fn bring(&mut self, ui: &mut Ui, store: &Store, id: String) -> Option<Action> {
+        if store.get(&id).is_none() {
+            return Some(Action::Open(id));
+        }
+        self.open_aimed(ui, id);
+        None
     }
 
     fn dock(&mut self, ui: &mut Ui, store: &Store) {
@@ -2616,8 +2700,14 @@ impl Shell {
     }
 
     fn aside(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, a: &Agent, touched: &Touched, mut view: Rect, focused: bool) -> Option<Action> {
-        if let Some(web) = a.web.as_ref().filter(|_| chrome_view::switch(ui, self.previews.page(&a.id), &mut view)) {
-            return self.chrome_side(ui, v, a, web, view);
+        let side = chrome_view::switch(ui, self.previews.pages.entry(a.id.clone()).or_default(), a.web.is_some(), &self.previews.phones, &mut view);
+        match (side, &a.web) {
+            (chrome_view::Show::Chrome, Some(web)) => return self.chrome_side(ui, v, a, web, view),
+            (chrome_view::Show::Simulator, _) => {
+                self.simulator_side(ui, a, view);
+                return None;
+            }
+            _ => {}
         }
         let mut action = None;
         let fresh = !self.previews.page(&a.id).started;
@@ -3846,7 +3936,8 @@ impl Shell {
         }
         self.flash = self.flash.filter(|f| f.1 > 0.0);
         if let Some(id) = self.binding {
-            let typed = ui.input.keys.iter().position(|k| matches!(k, Key::Shortcut(_))).map(|i| ui.input.keys.remove(i));
+            let typed = ui.input.keys.iter().position(|k| matches!(k, Key::Shortcut(_)) || arrow(ui, k).is_some()).map(|i| ui.input.keys.remove(i));
+            let typed = typed.map(|k| arrow(ui, &k).map_or(k, Key::Shortcut));
             match typed {
                 Some(Key::Shortcut(chord)) if EDITING.contains(&chord.as_str()) => self.notice = Some(format!("{chord} stays for editing text")),
                 Some(Key::Shortcut(chord)) => {
@@ -3861,6 +3952,16 @@ impl Shell {
         let terminal = self.panels.last().is_some_and(|p| self.open && !p.closing && p.aim.is_some() && p.expanded && (p.tab == TERMINAL_TAB || ui.typing.is_some()));
         if !terminal && !self.leaving() && self.palette.as_ref().is_none_or(|m| m.closing) && shortcut(ui, self.config.key("palette")) {
             self.open_palette(ui);
+        }
+        if self.console() && !terminal && !self.leaving() && !self.config.first_run && self.palette.as_ref().is_none_or(|m| m.closing) {
+            for back in [true, false] {
+                if shortcut(ui, self.config.key(if back { "back" } else { "forward" })) {
+                    action = self.page(ui, v.store, back).or(action);
+                }
+            }
+            if shortcut(ui, self.config.key("reopen")) {
+                action = self.reopen(ui, v.store).or(action);
+            }
         }
         let held = (self.leaving() || self.palette.as_ref().is_some_and(|m| !m.closing)).then(|| (std::mem::take(&mut ui.input.keys), ui.input.cursor.take(), std::mem::take(&mut ui.input.pressed), std::mem::take(&mut ui.input.scroll)));
         let focus = if self.open { self.panels.last().and_then(|p| p.aim.as_deref()) } else { v.hover.map(|h| h.0) }.and_then(|id| v.store.get(id));
@@ -3998,7 +4099,7 @@ impl Shell {
             let [r, g, b] = super::GROUND.map(|c| c * ui.flat);
             ui.fill(Rect::new(0.0, 0.0, ui.size.x, ui.size.y), 0.0, [r, g, b, bezier(EASE, self.zoom_t)]);
         }
-        action = self.chrome(ui, v.maximized).or(action);
+        action = self.chrome(ui, v.store, v.maximized).or(action);
         let listed = self.sessions.open;
         let roots = if self.pilot.demo { Vec::new() } else { self.roots.clone() };
         if shortcut(ui, self.config.key("sessions")) {
@@ -4071,7 +4172,7 @@ impl Shell {
             if let (Some(path), Some(p)) = (path, self.panels.last_mut()) {
                 p.expanded = true;
                 self.previews.open_file(&id, &path, 0);
-                self.previews.page(&id).chrome.on = Some(false);
+                self.previews.page(&id).chrome.on = Some(chrome_view::Show::Page);
             }
         }
         if std::mem::take(&mut self.importing.2) {
@@ -6254,7 +6355,7 @@ impl Shell {
         self.labels.iter().find(|l| l.0.contains(p)).map(|l| l.1.clone())
     }
 
-    fn chrome(&mut self, ui: &mut Ui, maximized: bool) -> Option<Action> {
+    fn chrome(&mut self, ui: &mut Ui, store: &Store, maximized: bool) -> Option<Action> {
         let (w, h, size) = (ui.px(46.0), ui.px(super::CAPTION), ui.px(10.0));
         let controls = [(MINIMIZE, "Minimise"), (if maximized { RESTORE } else { MAXIMIZE }, if maximized { "Restore" } else { "Maximise" }), (CLOSE, if cfg!(windows) { "Close to tray" } else { "Close" })];
         let mut action = None;
@@ -6273,6 +6374,31 @@ impl Shell {
             ui.describe("chrome:sidebar", Role::Button, said, r);
             if ui.clicked(r) {
                 self.sessions.toggle(ui);
+            }
+            let can = [!self.pages(true).is_empty(), !self.pages(false).is_empty(), self.shut.iter().any(|id| !self.grid.iter().flatten().any(|x| x == id))];
+            let named = [("back", CHEVRON_LEFT, "Previous chat"), ("forward", CHEVRON_RIGHT, "Next chat"), ("reopen", REOPEN, "Reopen the chat closed last")];
+            for (i, ((id, icon, name), can)) in named.into_iter().zip(can).enumerate() {
+                let r = Rect::new(w * (i + 1) as f32, 0.0, w, h);
+                ui.hits.push(r);
+                let hovered = can && ui.hovered(r);
+                if hovered {
+                    ui.fill(r, 0.0, HOVER);
+                }
+                let iw = ui.measure(icon, big, Font::Icon);
+                let alpha = ui.alpha;
+                ui.alpha *= if can { 1.0 } else { 0.4 };
+                ui.text_in(icon, Rect { x: (r.x + (w - iw) * 0.5).round(), ..r }, big, if hovered { TEXT } else { DIM }, Font::Icon, None);
+                ui.alpha = alpha;
+                let key = self.config.key(id);
+                let said = if key.is_empty() { name.to_string() } else { format!("{name} · {key}") };
+                ui.hint(r, &said);
+                ui.describe(format!("chrome:{id}"), Role::Button, said, r);
+                if can && ui.clicked(r) {
+                    action = match id {
+                        "reopen" => self.reopen(ui, store),
+                        _ => self.page(ui, store, id == "back"),
+                    };
+                }
             }
         }
         for (i, (icon, name)) in controls.into_iter().enumerate() {
@@ -6627,7 +6753,7 @@ impl Shell {
             if pick == Pick::Model {
                 crate::local::refresh();
             }
-            self.pick = Some((pick, stops[f].1, Menu { sel: index, ..Menu::default() }));
+            self.pick = Some((pick, stops[f].1, Menu { sel: pick.row(index), ..Menu::default() }));
         }
         None
     }
@@ -6674,8 +6800,12 @@ impl Shell {
                 other => {
                     let now = self.setting(other, target);
                     let now = now.trim_end_matches("[1m]");
-                    menu.locked = other.choices().iter().enumerate().filter(|(_, c)| other == Pick::Model && locked(c.1).is_some()).map(|(i, _)| i).collect();
-                    other.choices().iter().map(|c| format!("{}{}{}{}", c.0, if c.1 == "max" { format!(" {MAX_WARNING}") } else { String::new() }, if c.1 == now { format!(" {CHECK}") } else { String::new() }, locked(c.1).filter(|_| other == Pick::Model).map_or(String::new(), |why| format!("\t{why}")))).collect()
+                    menu.locked = other.choices().iter().enumerate().filter(|(_, c)| other == Pick::Model && locked(c.1).is_some()).map(|(i, _)| other.row(i)).collect();
+                    let mut rows: Vec<String> = other.choices().iter().map(|c| format!("{}{}{}{}", c.0, if c.1 == "max" { format!(" {MAX_WARNING}") } else { String::new() }, if c.1 == now { format!(" {CHECK}") } else { String::new() }, locked(c.1).filter(|_| other == Pick::Model).map_or(String::new(), |why| format!("\t{why}")))).collect();
+                    if let Some(m) = other.makers() {
+                        rows.insert(m, format!("{}{}", super::HEAD, crate::make::HEAD));
+                    }
+                    rows
                 }
             };
             let size = ui.px(13.0);
@@ -6697,7 +6827,7 @@ impl Shell {
                         self.config.set_folder(folder);
                         self.config.save();
                     }
-                    other => action = self.choose(other, other.choices()[i].1, target).or(action),
+                    other => action = self.choose(other, other.choices()[other.at(i)].1, target).or(action),
                 }
                 menu.closing = true;
             } else if !menu.closing && ui.key(NamedKey::Escape) {
@@ -7040,7 +7170,7 @@ impl Shell {
                         if kind == Pick::Model {
                             crate::local::refresh();
                         }
-                        self.pick = Some((kind, seg, Menu { sel: index, ..Menu::default() }));
+                        self.pick = Some((kind, seg, Menu { sel: kind.row(index), ..Menu::default() }));
                     }
                 }
             }
@@ -7341,12 +7471,15 @@ impl Shell {
             let page = self.previews.page(&a.id);
             page.offered = false;
             if !page.open {
-                page.chrome.on = Some(false);
+                page.chrome.on = Some(chrome_view::Show::Page);
             }
             page.open |= !solo && p.expanded;
         }
         if let Some(a) = agent.filter(|a| v.store.browsing(a)) {
             chrome_view::offer(self.previews.page(&a.id), !solo && p.expanded);
+        }
+        if let Some(page) = agent.and_then(|a| self.previews.pages.get_mut(&a.id)) {
+            super::simulator_view::offer(page, !solo && p.expanded);
         }
         let solo = solo && shown;
         p.tab_pos = p.tab_glide.toward(place(p.tab) as f32, motion);
@@ -7525,7 +7658,7 @@ impl Shell {
             }
             ui.describe("card-more", Role::Button, tip, more);
             let mut right = more.x - ui.px(S12);
-            if cfg!(windows) || a.web.is_some() {
+            if cfg!(windows) || a.web.is_some() || self.previews.phones.ready() {
                 let globe = Rect { x: more.x - ui.px(32.0), ..more };
                 if ui.button(globe) {
                     p.flip_preview(&mut self.previews);
@@ -7686,8 +7819,13 @@ impl Shell {
                         }
                     }
                 } else if nav > 0.0 {
-                    let chrome = solo && a.web.is_some() && chrome_view::shown(self.previews.page(&a.id));
-                    let (name, shown) = (if chrome { "Chrome" } else { names[if solo { PREVIEW_TAB } else { p.tab }] }, ui.alpha);
+                    let side = self.previews.pages.get(&a.id).filter(|_| solo).map(|page| chrome_view::shown(page, a.web.is_some(), &self.previews.phones));
+                    let name = match side {
+                        Some(chrome_view::Show::Chrome) => "Chrome",
+                        Some(chrome_view::Show::Simulator) => "Simulator",
+                        _ => names[if solo { PREVIEW_TAB } else { p.tab }],
+                    };
+                    let shown = ui.alpha;
                     ui.alpha *= nav / tabs;
                     let back = Rect::new(x - ui.px(S8), y, ui.px(S32 + S8) + ui.measure(name, small, Font::Text), tabs - ui.px(S8)).intersect(&Rect { x: x - ui.px(S8), h: nav, ..area });
                     if ui.button(back) {
@@ -7859,6 +7997,7 @@ impl Shell {
                         ui.laid = ui.lay_budget;
                     }
                     ui.drafts.live = focused && !p.finding;
+                    p.scroll.target += ui.px(-self.apps.wheels.remove(&a.id).unwrap_or(0.0));
                     let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
                     ui.text_room = f32::INFINITY;
                     ui.find.clear();
@@ -7893,14 +8032,21 @@ impl Shell {
                         None => {}
                     }
                 }
+                if let Some(text) = self.apps.drafts.remove(&a.id) {
+                    let old = ui.inputs[p.input].text();
+                    ui.set_input(p.input, &if old.trim().is_empty() { text } else { format!("{}\n{text}", old.trim_end()) });
+                }
+                if let Some(url) = self.apps.links.remove(&a.id) {
+                    ui.link = Some(url);
+                }
                 let (inside, held) = (std::mem::take(&mut ui.inside), ui.input.mods.control_key());
                 if let Some(url) = ui.link.take_if(|l| inside && !held && crate::preview::takes(l)) {
                     self.previews.open_url(&a.id, url);
-                    self.previews.page(&a.id).chrome.on = Some(false);
+                    self.previews.page(&a.id).chrome.on = Some(chrome_view::Show::Page);
                 }
                 if let Some((path, line)) = ui.preview.take() {
                     self.previews.open_file(&a.id, &path, line);
-                    self.previews.page(&a.id).chrome.on = Some(false);
+                    self.previews.page(&a.id).chrome.on = Some(chrome_view::Show::Page);
                 }
                 if let Some(text) = ui.drafts.insert.take() {
                     self.previews.insert(&a.id, text);
@@ -9725,7 +9871,7 @@ impl Shell {
         }
         if edited {
             self.config.save();
-            set_models(self.config.model_choices());
+            set_models(self.config.picks());
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
         let chooser = p.menu.as_ref().and_then(|m| away.get(m.0.checked_sub(limits + 6)?)).copied();
@@ -14236,6 +14382,60 @@ mod tests {
     }
 
     #[test]
+    fn console_goes_back_and_forward_through_chats_and_reopens_a_closed_one() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        for id in ["a", "b", "c"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/work/api".into(), model: "m".into(), mode: "manual".into() });
+        }
+        let step = |ui: &mut Ui, shell: &mut Shell, mods: winit::keyboard::ModifiersState, key: Option<Key>| {
+            ui.input.mods = mods;
+            frame_with(ui, shell, key.into_iter().collect(), &store, true);
+            ui.input.mods = winit::keyboard::ModifiersState::empty();
+            (0..40).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+        };
+        let (none, ctrl, alt) = (winit::keyboard::ModifiersState::empty(), winit::keyboard::ModifiersState::CONTROL, winit::keyboard::ModifiersState::ALT);
+        step(&mut ui, &mut shell, none, None);
+        for id in ["a", "b", "c"] {
+            shell.open_aimed(&mut ui, id.into());
+            step(&mut ui, &mut shell, none, None);
+        }
+        assert_eq!((shell.pane.as_deref(), shell.trail.join("")), (Some("c"), "abc".into()));
+        let (left, right) = (Key::Named(NamedKey::ArrowLeft), Key::Named(NamedKey::ArrowRight));
+        step(&mut ui, &mut shell, ctrl, Some(left.clone()));
+        step(&mut ui, &mut shell, ctrl, Some(left.clone()));
+        assert_eq!(shell.pane.as_deref(), Some("a"));
+        step(&mut ui, &mut shell, ctrl, Some(right.clone()));
+        assert_eq!((shell.pane.as_deref(), shell.trail.len()), (Some("b"), 3), "moving through the trail adds nothing to it");
+        step(&mut ui, &mut shell, none, Some(Key::Text("two words".into())));
+        step(&mut ui, &mut shell, ctrl, Some(right));
+        assert_eq!(shell.pane.as_deref(), Some("b"), "with text in the box the arrows move by word");
+        let button = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| (a.label.clone(), a.rect)).unwrap();
+        let (said, r) = button(&ui, "chrome:forward");
+        assert_eq!(said, "Next chat · Ctrl+Right");
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        ui.input.pressed = false;
+        step(&mut ui, &mut shell, none, None);
+        assert_eq!(shell.pane.as_deref(), Some("c"), "the button goes there all the same");
+        shell.adopt = true;
+        shell.open_aimed(&mut ui, "a".into());
+        step(&mut ui, &mut shell, none, None);
+        assert_eq!(shell.grid.concat(), ["c", "a"]);
+        shell.panels.iter_mut().filter(|p| p.aim.as_deref() == Some("a")).for_each(|p| p.closing = true);
+        step(&mut ui, &mut shell, none, None);
+        assert_eq!((shell.grid.concat(), shell.shut.concat()), (vec!["c".to_string()], "a".into()));
+        step(&mut ui, &mut shell, none, Some(Key::Shortcut("Ctrl+Shift+T".into())));
+        assert_eq!((shell.grid.concat(), shell.shut.len()), (vec!["c".to_string(), "a".into()], 0), "it comes back beside the open chat");
+        shell.binding = Some("back");
+        shell.panels.push(Panel { settings: true, ..Panel::default() });
+        shell.open = true;
+        step(&mut ui, &mut shell, alt, Some(left));
+        assert_eq!(shell.config.key("back"), "Alt+Left", "and a chord with an arrow can be set in Settings");
+    }
+
+    #[test]
     fn a_folder_row_in_the_docked_list_starts_a_new_chat_in_that_folder() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
@@ -14736,6 +14936,54 @@ mod tests {
             step(&mut ui, &mut shell, &store, 560.0, "", "");
             assert!(!shell.previews.shows("a") && has(&ui, "row:0"), "{layout}: no room for both");
         }
+    }
+
+    #[test]
+    fn the_simulator_view_shows_its_screen_beside_the_messages_and_lists_the_simulators() {
+        let picture = std::env::temp_dir().join(format!("nova-phone-{}.png", std::process::id()));
+        image::RgbImage::from_fn(60, 130, |x, y| image::Rgb([x as u8, y as u8, 90])).save(&picture).unwrap();
+        for layout in ["orbit", "console"] {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { layout: layout.into(), ..Config::default() });
+            let mut store = Store::default();
+            store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+            store.apply("a", AgentEvent::Text(Message { text: "Hello".into(), ..Default::default() }));
+            shell.open_aimed(&mut ui, "a".into());
+            shell.panels.last_mut().unwrap().expanded = true;
+            shell.previews.phones.demo(&picture);
+            let at = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key.split('@').next() == Some(key)).map(|a| a.rect);
+            let step = |ui: &mut Ui, shell: &mut Shell, key: &str, press: &str, wanted: &str| {
+                let spot = (!press.is_empty()).then(|| at(ui, press).map(|r| Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)).unwrap_or_else(|| panic!("{layout}: {press} is not on screen")));
+                for i in 0..400 {
+                    ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+                    ui.input.keys = if i == 0 && !key.is_empty() { vec![Key::Shortcut(key.into())] } else { Vec::new() };
+                    (ui.input.cursor, ui.input.pressed) = (spot, spot.is_some() && i == 0);
+                    shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                    ui.end();
+                    if i > 40 && at(ui, wanted).is_some() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(if i > 40 { 5 } else { 0 }));
+                }
+                panic!("{layout}: {wanted} never came");
+            };
+            step(&mut ui, &mut shell, "", "", "card-preview");
+            step(&mut ui, &mut shell, "Ctrl+6", "", "simulator-screen");
+            let (screen, words) = (at(&ui, "simulator-screen").unwrap(), at(&ui, "row:0").expect("the messages stay"));
+            assert!(words.x + words.w < screen.x && (screen.w / screen.h - 60.0 / 130.0).abs() < 0.01, "{layout}: {screen:?}");
+            assert!(at(&ui, "simulator-home").is_some() && at(&ui, "simulator-off").is_some() && at(&ui, "chrome-site").is_none());
+            step(&mut ui, &mut shell, "", "simulator-pick", "simulator:00000002-0000-0000-0000-000000000000");
+            assert!(at(&ui, "simulator-screen").is_none(), "{layout}: the list takes the picture's place");
+            step(&mut ui, &mut shell, "", "simulator:00000002-0000-0000-0000-000000000000", "simulator-start");
+            assert!(at(&ui, "simulator-home").is_none(), "{layout}: nothing to press on one that is off");
+            step(&mut ui, &mut shell, "", "simulator-start", "simulator-pick");
+            assert!(at(&ui, "simulator-start").is_none(), "{layout}: it is starting");
+            step(&mut ui, &mut shell, "", "aside:Preview", "preview-address");
+            step(&mut ui, &mut shell, "", "aside:Simulator", "simulator-pick");
+            step(&mut ui, &mut shell, "", "simulator-close", "row:0");
+            assert!(!shell.previews.shows("a"));
+        }
+        _ = std::fs::remove_file(&picture);
     }
 
     #[test]
