@@ -90,7 +90,7 @@ pub(super) fn from_afar(line: &Value) -> Option<Message> {
         return None;
     }
     let text = content.as_str().or_else(|| content.as_array()?.iter().find_map(|b| b["text"].as_str())).map(tidy).filter(|t| !t.is_empty())?;
-    Some(Message { user: true, text, id: id.as_str().map(Into::into), ..Default::default() })
+    Some(Message { user: true, text, id: id.as_str().map(Into::into), at: line["timestamp"].as_str().and_then(instant).unwrap_or(0), ..Default::default() })
 }
 
 pub(super) fn tidy(text: &str) -> String {

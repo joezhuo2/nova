@@ -490,6 +490,27 @@ impl Agent {
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs(at))
     }
 
+    pub fn slot(&mut self, m: Message) {
+        let i = self.messages.iter().rposition(|o| o.at < m.at || (o.at == m.at && o.user)).map_or(0, |i| i + 1);
+        let here = self.past.len() + i;
+        let after = |s: &Step| s.after == here && s.at >= m.at;
+        let beside = self.steps.iter().any(after);
+        if m.at == 0 || (i == self.messages.len() && !beside) {
+            return self.say(m);
+        }
+        let late = |k: &mut usize| *k += (*k > here || (*k == here && beside)) as usize;
+        self.steps.iter_mut().filter(|s| s.after > here || after(s)).for_each(|s| s.after += 1);
+        self.shots.iter_mut().for_each(|s| late(&mut s.0));
+        self.todos.iter_mut().chain(self.old_todos.iter_mut().flatten()).filter_map(|t| t.at.as_mut()).for_each(late);
+        if self.asked.is_empty() {
+            self.asked = named(&m.text);
+        }
+        self.messages.insert(i, m);
+        if self.messages.len() > MESSAGES {
+            self.past.extend(self.messages.pop_front());
+        }
+    }
+
     fn say(&mut self, mut m: Message) {
         if m.at == 0 {
             m.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
