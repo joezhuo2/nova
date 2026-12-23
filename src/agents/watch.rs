@@ -63,6 +63,8 @@ fn alive(_pid: u32) -> bool {
     true
 }
 
+const SHORT: u64 = 2 << 20;
+
 fn first_ask(a: &Agent) -> String {
     a.asked.clone()
 }
@@ -175,6 +177,10 @@ impl Watcher {
             if !alive(pid as u32) || store.get(id).is_some_and(|a| a.source == Source::Spawned) || self.skip.iter().any(|s| s == id) {
                 continue;
             }
+            if store.get(id).is_none() && self.behind(id) {
+                live.push(id.to_string());
+                continue;
+            }
             if store.get(id).is_none() {
                 self.admit(store, id, session["cwd"].as_str().unwrap_or_default().into());
                 if session["entrypoint"].as_str().is_some_and(|e| e.starts_with("sdk")) {
@@ -199,6 +205,16 @@ impl Watcher {
         }
     }
 
+    fn behind(&mut self, id: &str) -> bool {
+        let Some(path) = self.transcript(id).filter(|_| self.loader.is_some()) else { return false };
+        let long = || !self.quiet.contains_key(&path) && fs::metadata(&path).is_ok_and(|m| m.len() > SHORT);
+        if self.loading.contains(&path) || !long() {
+            return self.loading.contains(&path);
+        }
+        self.quiet.insert(path.clone(), 0);
+        self.loader.as_ref().is_some_and(|l| l.0.send((path.clone(), true)).is_ok()) && self.loading.insert(path)
+    }
+
     fn rest(&self, store: &mut Store) {
         let root = |a: &Agent| a.parent.clone().unwrap_or_else(|| a.id.clone());
         let busy: HashSet<String> = store.agents.iter().filter(|a| a.ended.is_none() || a.source == Source::Spawned || a.remote.is_some() || a.diffs.iter().any(|d| d.undone)).map(root).collect();
@@ -212,7 +228,6 @@ impl Watcher {
     }
 
     pub fn whole(&mut self, store: &mut Store, id: &str, now: bool) {
-        const SHORT: u64 = 2 << 20;
         let id = crate::root_of(store, id).to_string();
         if store.get(&id).is_none_or(|a| a.source == Source::Spawned) {
             return;

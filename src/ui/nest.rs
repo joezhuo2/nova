@@ -1,6 +1,6 @@
 use crate::agents::import::{Old, home, owner};
 use crate::agents::{Agent, Source, Store};
-use crate::config::{Config, folder_name, home_of, in_wsl};
+use crate::config::{Config, folder_name, in_wsl};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -34,6 +34,7 @@ pub struct Tree<'a> {
     pub loose: HashSet<&'a str>,
     pub moved: Option<&'a HashMap<PathBuf, PathBuf>>,
     pub kids: HashMap<&'a str, Vec<Folder<'a>>>,
+    at: HashMap<&'a str, usize>,
 }
 
 impl<'a> Tree<'a> {
@@ -43,7 +44,7 @@ impl<'a> Tree<'a> {
 
     fn folder(&mut self, seat: &'a Seat) -> &mut Folder<'a> {
         let list = self.kids.entry(&seat.parent).or_default();
-        let i = list.iter().position(|f| f.seat.key == seat.key).unwrap_or_else(|| {
+        let i = *self.at.entry(&seat.key).or_insert_with(|| {
             list.push(Folder { seat, chats: Vec::new(), olds: Vec::new() });
             list.len() - 1
         });
@@ -188,6 +189,7 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
 mod tests {
     use super::*;
     use crate::agents::AgentEvent;
+    use crate::config::home_of;
     use std::time::SystemTime;
 
     fn old(id: &str, folder: &str, by: Option<&str>, hand: bool) -> Old {

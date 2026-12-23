@@ -162,7 +162,7 @@ pub fn shelved<'a>(mut list: Vec<&'a Agent>, starred: &[String], hidden: &[Strin
     list
 }
 
-pub fn grouped<'a>(subs: &Subs<'a>, list: &[&'a Agent], rest: &[(&'a Path, Vec<&'a Old>)], tree: &Tree<'a>, query: &str, unfolded: &[String], collapsed: &[PathBuf], cap: Option<usize>, order: &[PathBuf]) -> Vec<Row<'a>> {
+pub fn grouped<'a>(subs: &Subs<'a>, list: &[&'a Agent], rest: &[(&'a Path, Vec<&'a Old>)], tree: &Tree<'a>, query: &str, unfolded: &[String], collapsed: &HashSet<&Path>, cap: Option<usize>, order: &[PathBuf]) -> Vec<Row<'a>> {
     let (mut folders, mut chats): (Vec<&Path>, HashMap<&Path, Vec<&Agent>>) = Default::default();
     for (f, a) in list.iter().map(|a| (tree.place(a), Some(*a))).chain(rest.iter().map(|g| (g.0, None))) {
         chats.entry(f).or_insert_with(|| {
@@ -186,7 +186,7 @@ pub fn grouped<'a>(subs: &Subs<'a>, list: &[&'a Agent], rest: &[(&'a Path, Vec<&
     for f in folders {
         let (group, old) = (&chats[f], olds.get(f).copied().unwrap_or_default());
         let total = group.len() + old.len();
-        let shut = collapsed.iter().any(|c| c == f);
+        let shut = collapsed.contains(f);
         out.push(Row::Group(f, total, shut));
         if !shut {
             let key = f.to_str().unwrap_or_default();
@@ -577,13 +577,16 @@ impl Sessions {
         let count = list.len() + rest.iter().map(|g| g.1.len()).sum::<usize>() + kin.len();
         let none = list.is_empty();
         let tree = if nested { nest::arrange(&olds, &mut list, &mut rest, kin) } else { Tree::default() };
-        let (mut folds, mut shut): (HashMap<&Path, f32>, Vec<PathBuf>) = (HashMap::new(), Vec::new());
+        let (mut folds, mut shut): (HashMap<&Path, f32>, HashSet<&Path>) = Default::default();
+        let (collapsed, mut key) = (self.collapsed.iter().map(PathBuf::as_path).collect::<HashSet<_>>(), String::new());
         for f in list.iter().filter(|_| nested).map(|a| tree.place(a)).chain(rest.iter().map(|g| g.0)) {
             if !folds.contains_key(f) {
-                let closed = self.collapsed.iter().any(|c| c == f);
-                let t = ui.transition(&format!("fold:{}", f.display()), !closed, super::anim::BASE);
+                let closed = collapsed.contains(f);
+                key.clear();
+                key.extend(["fold:", &f.to_string_lossy()]);
+                let t = ui.transition(&key, !closed, super::anim::BASE);
                 if closed && t <= 0.0 {
-                    shut.push(f.to_path_buf());
+                    shut.insert(f);
                 }
                 folds.insert(f, smooth(t));
             }
@@ -809,6 +812,7 @@ impl Sessions {
         let (ctrl, shift) = (ui.input.mods.control_key(), ui.input.mods.shift_key());
         let row_alpha = ui.alpha;
         let side = ui.px(28.0);
+        let collapsed: HashSet<&Path> = self.collapsed.iter().map(PathBuf::as_path).collect();
         let mut grow = Vec::with_capacity(items.len());
         let mut deep = vec![false; items.len()];
         let (mut left, mut opening, mut host) = (0, 1.0, 1.0);
@@ -837,7 +841,7 @@ impl Sessions {
                     chat
                 }
                 Row::Group(f, _, closed) => {
-                    *closed = self.collapsed.iter().any(|c| c == *f);
+                    *closed = collapsed.contains(*f);
                     let key = f.to_str().unwrap_or_default();
                     (fold, nth) = (folds.get(*f).copied().unwrap_or(1.0), 0);
                     more = if self.unfolded.iter().any(|u| u == key) { lit(key, true) } else { 1.0 };
@@ -1454,9 +1458,9 @@ mod tests {
         let nova = "work/nova";
         let store = folders(&[("a", nova), ("b", nova), ("c", nova)]);
         let list = listed(&store, "", 2, SystemTime::now());
-        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &[], Some(2), &[])), [format!("[{nova}] 3"), "a".into(), "b".into(), format!("  {nova}+1")]);
-        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[nova.into()], &[], Some(2), &[])).len(), 4, "Show more lists the whole group");
-        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "c", &[], &[], Some(2), &[])).len(), 4, "a search is never cut short");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &HashSet::new(), Some(2), &[])), [format!("[{nova}] 3"), "a".into(), "b".into(), format!("  {nova}+1")]);
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[nova.into()], &HashSet::new(), Some(2), &[])).len(), 4, "Show more lists the whole group");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "c", &[], &HashSet::new(), Some(2), &[])).len(), 4, "a search is never cut short");
     }
 
     fn grouped_olds(olds: Vec<Old>) -> Vec<(PathBuf, Vec<Old>)> {
@@ -1476,7 +1480,7 @@ mod tests {
         assert_eq!(all.iter().map(|g| (g.0.to_str().unwrap(), g.1.len())).collect::<Vec<_>>(), [(nova, 2), (halo, 1), (TEMP, 2)]);
         let rest: Vec<(&Path, Vec<&Old>)> = all.iter().map(|g| (g.0.as_path(), g.1.iter().collect())).collect();
         let want = [format!("[{nova}] 3"), "a".into(), "old:x".into(), format!("  {nova}+1"), format!("[{halo}] 1"), "old:y".into(), format!("[{TEMP}] 2"), "old:t".into(), "old:u".into()];
-        assert_eq!(shape(&grouped(&subs(&store), &list, &rest, &Tree::default(), "", &[], &[], Some(2), &[])), want);
+        assert_eq!(shape(&grouped(&subs(&store), &list, &rest, &Tree::default(), "", &[], &HashSet::new(), Some(2), &[])), want);
     }
 
     #[test]
@@ -1826,9 +1830,9 @@ mod tests {
         assert_eq!(ids(&store, &["c"], &[]), ["c", "a", "b", "d"], "a starred session comes first");
         assert_eq!(ids(&store, &[], &["a"]), ["b", "c", "d"], "an archived one is left out");
         let list = shelved(listed(&store, "", 2, now), &["d".into()], &[]);
-        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &[], None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2"), "a".into(), "c".into()], "groups in the order of their first session, the star first within its group");
-        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &[PathBuf::from(nova)], None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2 shut")], "a folded group keeps only its header");
-        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &[], None, &[PathBuf::from(nova)]))[0], format!("[{nova}] 2"), "a folder dragged to the top stays there");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &HashSet::new(), None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2"), "a".into(), "c".into()], "groups in the order of their first session, the star first within its group");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &HashSet::from([Path::new(nova)]), None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2 shut")], "a folded group keeps only its header");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &HashSet::new(), None, &[PathBuf::from(nova)]))[0], format!("[{nova}] 2"), "a folder dragged to the top stays there");
         store.apply("b", AgentEvent::Status(Status::NeedsPermission));
         assert_eq!(ids(&store, &["c"], &[]), ["b", "c", "a", "d"], "a permission request still leads the star");
         store.apply("a", AgentEvent::Status(Status::Error));
@@ -1845,7 +1849,7 @@ mod tests {
         let all = grouped_olds(vec![old("x", tree), old("y", nova)]);
         assert_eq!(all.iter().map(|g| (g.0.as_path(), g.1.len())).collect::<Vec<_>>(), [(Path::new(nova), 2)]);
         let rest: Vec<(&Path, Vec<&Old>)> = all.iter().map(|g| (g.0.as_path(), g.1.iter().collect())).collect();
-        assert_eq!(shape(&grouped(&subs(&store), &list, &rest, &Tree::default(), "", &[], &[], None, &[])).iter().filter(|r| r.starts_with('[')).collect::<Vec<_>>(), ["[work/nova] 5", "[work/tickr] 1"]);
+        assert_eq!(shape(&grouped(&subs(&store), &list, &rest, &Tree::default(), "", &[], &HashSet::new(), None, &[])).iter().filter(|r| r.starts_with('[')).collect::<Vec<_>>(), ["[work/nova] 5", "[work/tickr] 1"]);
     }
 
     #[test]
