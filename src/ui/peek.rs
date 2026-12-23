@@ -54,7 +54,9 @@ impl Shell {
         ui.text_in(status, Rect { x: inner.x + inner.w - sw, ..inner }, ui.px(12.0), DIM, Font::Text, Some(inner));
         let view = Rect::new(inner.x, r.y + head, inner.w, body);
         ui.pins = self.config.pins_said(&a.home);
+        let slots = std::mem::take(&mut ui.slots);
         inspect::history(ui, a, &Touched::of(a), 0, self.config.tools_in_messages, v.now, &mut k.scroll, &mut k.open, &mut None, view, 0.0, None);
+        ui.slots = slots;
         ui.pins.clear();
         ui.access.truncate(first);
         (ui.alpha, ui.input.cursor) = (alpha, cursor);

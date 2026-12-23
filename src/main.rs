@@ -2,6 +2,7 @@
 
 mod accounts;
 mod agents;
+mod apps;
 mod artifacts;
 mod calls;
 mod computer;
@@ -952,6 +953,8 @@ impl State {
         let store = &self.store;
         self.drivers.retain(|d| store.get(&d.id).is_some());
         self.shell.previews.keep(|id| store.get(id).map(Agent::busy));
+        self.shell.apps.keep(|id| store.get(id).is_some());
+        self.ui.slots = self.shell.apps.slots();
         if let Some(s) = &self.calls {
             s.keep(|caller| self.drivers.iter().any(|d| d.id == caller));
         }
@@ -1781,11 +1784,10 @@ impl State {
         let mode = response["updatedPermissions"][0]["mode"].as_str().map(str::to_string);
         match self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.respond(&permission.request_id, response)) {
             Some(Ok(())) => {
-                self.store.apply(id, AgentEvent::Permission(None));
                 if let Some(mode) = mode {
                     self.store.apply(id, AgentEvent::Mode(mode));
                 }
-                self.scene.sync(&self.store);
+                self.close_ask(id);
             }
             Some(Err(e)) => self.shell.notice = Some(format!("Could not answer: {e}")),
             None if self.demo => {
@@ -1802,6 +1804,37 @@ impl State {
             self.store.apply(id, AgentEvent::Status(Status::Waiting));
         }
         self.scene.sync(&self.store);
+    }
+
+    fn ask_pages(&mut self) {
+        let store = &self.store;
+        let free = |root: &str| store.agents.iter().all(|a| a.pending_permission.is_none() || root_of(store, &a.id) != root);
+        for (root, request, ask) in self.shell.apps.asks(free) {
+            match self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.ask(request)) {
+                Some(Ok(id)) => self.shell.apps.sent(root, id, ask),
+                Some(Err(e)) => self.shell.apps.take(&root, ask, Err(e.to_string())),
+                None => self.shell.apps.take(&root, ask, Err("the chat is not running, send it a message first".into())),
+            }
+        }
+    }
+
+    fn page_asks(&mut self, id: &str, line: &mut Value) -> bool {
+        let page = line["request"]["tool_use_id"].as_str().is_some_and(apps::asked_by_page);
+        let waiting = self.store.get(id).and_then(|a| a.pending_permission.as_ref()).map(|p| apps::asked_by_page(&p.tool_use));
+        match (page, waiting) {
+            (true, Some(_)) => {
+                let request = line["request_id"].as_str().unwrap_or_default();
+                let no = serde_json::json!({"behavior": "deny", "message": "Another question is open in Nova. Try again after it is answered."});
+                if let Some(d) = self.drivers.iter_mut().find(|d| d.id == id) {
+                    _ = d.respond(request, no);
+                }
+                return true;
+            }
+            (true, None) => line["request"]["description"] = "asked by the page in this chat, not by Claude".into(),
+            (false, Some(true)) => self.answer(id, false, None),
+            _ => {}
+        }
+        false
     }
 
     fn ask_sites(&mut self) {
@@ -2357,6 +2390,7 @@ impl State {
                 self.store.apply(&id, AgentEvent::Exited);
                 self.log_failure(&id, was);
                 self.drivers.retain(|d| d.id != id);
+                self.shell.apps.ended(&id);
                 if let Some(k) = self.restarts.iter().position(|r| *r == id) {
                     self.restarts.swap_remove(k);
                     self.resume(&id, "");
@@ -2368,6 +2402,7 @@ impl State {
             }
             if line["type"] == "control_response" {
                 let reply = &line["response"];
+                self.shell.apps.answered(&id, reply);
                 match reply["request_id"].as_str().and_then(|r| self.asked.remove(&(id.clone(), r.to_string()))) {
                     Some((_, name, task)) if name == "task_output" => {
                         if let Some(out) = reply["response"]["output"].as_str() {
@@ -2426,6 +2461,9 @@ impl State {
                 }
             }
             if line["type"] == "control_request" && line["request"]["subtype"] == "can_use_tool" {
+                if self.page_asks(&id, &mut line) {
+                    continue;
+                }
                 let folder = self.store.get(&id).map(|a| a.folder.clone()).unwrap_or_default();
                 let desk = line["request"]["tool_name"].as_str().and_then(|t| t.strip_prefix("mcp__")?.strip_prefix(calls::NAME)?.strip_prefix("__")).filter(|t| t.starts_with(computer::PREFIX));
                 if let Some(app) = desk.and_then(|t| computer::app(t, &line["request"]["input"])) {
@@ -2454,7 +2492,26 @@ impl State {
             }
             let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
             let was = self.store.get(&id).map(|a| a.status);
+            let asked = self.store.get(&id).and_then(|a| a.pending_permission.clone()).filter(|p| apps::asked_by_page(&p.tool_use));
             self.store.apply_live(&id, &line);
+            if cfg!(windows) && self.store.get(&id).is_some_and(|a| agents::acp::provider(&a.model).is_none()) {
+                self.shell.apps.hear(&id, &line);
+            }
+            let now = self.store.get(&id).and_then(|a| a.pending_permission.as_ref()).map(|p| apps::asked_by_page(&p.tool_use));
+            match (asked, now) {
+                (None, Some(true)) => {
+                    if !was.is_some_and(|s| s == Status::Working) {
+                        self.idle_asks.insert(id.clone());
+                    }
+                    self.shell.previews.refocus();
+                }
+                (Some(ask), None) if line["type"] == "result" => {
+                    self.store.apply(&id, AgentEvent::Permission(Some(ask)));
+                    self.idle_asks.insert(id.clone());
+                }
+                (Some(_), None) if line["type"] == "control_cancel_request" => self.close_ask(&id),
+                _ => {}
+            }
             if let Some(w) = self.persisting.get_mut(&id) {
                 w.hear(&line);
             }
@@ -2502,6 +2559,8 @@ impl State {
             self.call(c);
         }
         self.shell.previews.tick();
+        self.shell.apps.tick();
+        self.ask_pages();
         self.ask_sites();
         let (store, mut read) = (&self.store, Vec::new());
         self.waits.retain(|(id, reply)| match store.get(id) {
@@ -3695,6 +3754,8 @@ impl State {
             platform::frame_color(platform::hwnd(&self.window), self.framed);
         }
         self.shell.previews.place(&self.ui);
+        self.shell.apps.place(&self.ui, &self.shell.previews);
+        self.ask_pages();
         self.act(action);
         if let Some(folder) = self.shell.want.take() {
             match self.shell.repos.demo.is_some() {

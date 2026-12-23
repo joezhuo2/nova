@@ -8,6 +8,7 @@ pub mod input;
 pub mod inspect;
 pub mod markdown;
 mod math;
+mod app_view;
 mod artifacts;
 mod preview_tab;
 pub mod chrome_view;
@@ -16,6 +17,7 @@ pub mod render;
 mod nest;
 pub mod run_box;
 mod sessions;
+pub use app_view::{Embed, Slot};
 pub use sessions::deleted as deleted_notice;
 pub mod syntax;
 pub mod history;
@@ -414,6 +416,8 @@ pub struct Ui {
     /// Where the focused field's caret was drawn this frame, for the input method's candidate window.
     pub caret: Option<Rect>,
     pub natives: Vec<(String, Rect, usize, f32)>,
+    pub embeds: Vec<Embed>,
+    pub slots: Vec<Slot>,
     pub drafts: draft_card::Drafts,
     pub preview: Option<(std::path::PathBuf, u32)>,
     pub goto: Option<(String, u32)>,
@@ -639,6 +643,8 @@ impl Ui {
             found: (String::new(), HashMap::new()),
             caret: None,
             natives: Vec::new(),
+            embeds: Vec::new(),
+            slots: Vec::new(),
             drafts: Default::default(),
             preview: None,
             goto: None,
@@ -683,6 +689,7 @@ impl Ui {
         self.menus.clear();
         self.held = std::mem::take(&mut self.open_menus);
         self.natives.clear();
+        self.embeds.clear();
         (self.origin, self.caret) = (Vec2::ZERO, None);
     }
 
