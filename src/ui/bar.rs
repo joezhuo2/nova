@@ -8410,7 +8410,8 @@ impl Shell {
             if field.is_some() {
                 (ui.alpha, ui.input.cursor) = (seen, held);
             }
-            let b = Rect::new(x + inner_w - tail - mic + ui.px(S8), inner.y + ((line - ui.px(24.0)) * 0.5).round(), mic - ui.px(S8), ui.px(24.0));
+            let sunk = field.map_or(0.0, |f| (lines - 1) as f32 * line * (1.0 - f.2) * docked).round();
+            let b = Rect::new(x + inner_w - tail - mic + ui.px(S8), inner.y + sunk + ((line - ui.px(24.0)) * 0.5).round(), mic - ui.px(S8), ui.px(24.0));
             if ui.button(b) {
                 self.dictate(p.input, hint(agent, &text));
             }
@@ -14157,6 +14158,13 @@ mod tests {
         assert!(!shell.compose && at(&ui, "bar:0").is_some(), "a click elsewhere closes it");
         run(&mut ui, &mut shell, vec![Key::Text("h".into())]);
         assert!(shell.compose && ui.inputs[shell.panels.last().unwrap().input].text() == "h", "and typing opens it again with the key kept");
+        let closed = at(&ui, "dictate").unwrap();
+        run(&mut ui, &mut shell, vec![Key::Text("a long draft ".repeat(40))]);
+        assert!(at(&ui, "dictate").unwrap().y < closed.y, "in the open box it stays on the first line");
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(700.0, 100.0)), true);
+        run(&mut ui, &mut shell, Vec::new());
+        let (bar, mic) = (shell.field.unwrap().0, at(&ui, "dictate").unwrap());
+        assert!(!shell.compose && mic.y > bar.y && mic.y + mic.h < bar.y + bar.h, "a draft of many lines leaves the microphone in the closed bar: {mic:?} {bar:?}");
     }
 
     #[test]
