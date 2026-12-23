@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.7] - 2026-12-23
+
+- **Images and video.** The model list has an **Images and video** group: pick one, describe what you want, and the picture or clip shows in the chat; the next message changes the last picture. It uses your own plans (Codex, Grok, Antigravity) with no API key, or your own computer through ComfyUI or any server with `/v1/images/generations`. Agents get `make_image` and `make_video`, which ask first, and pictures Codex makes in its chats show there too (#332).
+
 ## [0.6.6] - 2026-12-23
 
 - The preview opens beside the messages instead of over them. Drag the divider to share the room; `Ctrl+6` or the globe opens and closes it (#354).
