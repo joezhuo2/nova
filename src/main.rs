@@ -1598,7 +1598,7 @@ impl State {
             self.input_seen = (tick, Instant::now());
         }
         let working = self.shell.unsaved() || self.drivers.iter().any(|d| self.store.get(&d.id).is_some_and(|a| a.busy() || !a.tasks.is_empty()));
-        if update::install_when_idle(true, true, working, self.input_seen.1.elapsed().min(self.last_input.elapsed())) && !self.shell.terminal_busy() {
+        if update::install_when_idle(true, true, working, self.input_seen.1.elapsed().min(self.last_input.elapsed())) && !self.shell.terminal_busy() && !self.ui.runs_busy() {
             self.install_update(true);
         }
     }

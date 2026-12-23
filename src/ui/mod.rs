@@ -13,12 +13,14 @@ mod preview_tab;
 pub mod media;
 pub mod render;
 mod nest;
+pub mod run_box;
 mod sessions;
 pub use sessions::deleted as deleted_notice;
 pub mod syntax;
 pub mod history;
 mod draft;
 mod timeline;
+mod term_view;
 mod theme;
 pub mod tint;
 
@@ -381,7 +383,11 @@ pub struct Ui {
     pub unsettled: bool,
     /// The address of a link that was clicked, for the shell to open.
     pub link: Option<String>,
-    pub run: Option<String>,
+    pub run: Option<run_box::Ask>,
+    pub runs: Vec<run_box::RunBox>,
+    pub wish: Option<run_box::Wish>,
+    pub typing: Option<u64>,
+    pub place: u64,
     pub runnable: bool,
     pub text_room: f32,
     /// The picture a click enlarged, shown over everything.
@@ -601,6 +607,10 @@ impl Ui {
             unsettled: false,
             link: None,
             run: None,
+            runs: Vec::new(),
+            wish: None,
+            typing: None,
+            place: 0,
             runnable: false,
             text_room: f32::INFINITY,
             viewer: None,
@@ -907,8 +917,11 @@ impl Ui {
                 }
             }
         }
-        let range = self.grid.as_ref().filter(|g| g.key == key && g.anchor != g.head).map(|g| (g.anchor.min(g.head), g.anchor.max(g.head)));
-        (range, tapped)
+        (self.grid_range(key), tapped)
+    }
+
+    pub fn grid_range(&self, key: &str) -> Option<((usize, usize), (usize, usize))> {
+        self.grid.as_ref().filter(|g| g.key == key && g.anchor != g.head).map(|g| (g.anchor.min(g.head), g.anchor.max(g.head)))
     }
 
     pub fn new_input(&mut self) -> usize {
@@ -961,7 +974,8 @@ impl Ui {
 
     pub fn tall(&mut self, text: &str, size: f32, wrap: f32, rich: bool, near: bool) -> f32 {
         let text_key = hash_of((text, rich, &self.folder, size.to_bits(), self.scale.to_bits()));
-        let memo = hash_of((text_key, wrap.to_bits(), self.lit(), self.media.changed));
+        let marks = if rich { self.run_marks() } else { Vec::new() };
+        let memo = hash_of((text_key, wrap.to_bits(), self.lit(), self.media.changed, marks));
         if let Some(h) = self.remembered(memo) {
             return h;
         }

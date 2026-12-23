@@ -467,11 +467,13 @@ rows stay, and so does the thinking orb.
   file you close stay until the chat closes. Files over 1 MB and binary files
   only get the open buttons.
 - **Terminal tab**: a PowerShell in the agent's folder, with a coloured prompt,
-  coloured commands as you type them, and the colours your programs print.
+  coloured commands as you type them, and the colours your programs print. A
+  command moved here from a message covers the shell until it ends; `Enter`
+  then goes back to the shell.
 - **Preview tab** (`Ctrl+6`, Windows): a live browser inside the chat, the
   Edge WebView2 that ships with Windows. It opens the chat's dev server by
   itself the first time, taking the newest `localhost` address the Terminal
-  tab, a background task or a tool call printed, and you can type any
+  tab, a command run in the messages, a background task or a tool call printed, and you can type any
   address. Back, reload and open-in-browser sit beside the address. The agent
   gets six tools for it, so it can check its own work: `preview_navigate`
   opens or reloads a page and waits for it to load, `preview_screenshot`
@@ -597,9 +599,19 @@ rows stay, and so does the thinking orb.
   engine.
 - A shell code block (`bash`, `sh`, `powershell`, `cmd` and the like, or a
   plain block that starts with `$ ` or a common command) has a Run button
-  beside Copy. It opens the chat's Terminal tab and types the block's lines
-  there, one Enter each, with any leading `$ ` dropped, so the command runs in
-  plain sight. It is not shown on other code blocks.
+  beside Copy. It runs the block at once, with any leading `$ ` dropped, in a
+  small terminal that opens right under it: in the chat's folder and the shell
+  from Settings > General > Terminal shell, on the remote machine for an SSH or
+  WSL chat. The output is live and in colour, and the box grows with it to 14
+  lines, then scrolls inside. Click it to type, so a yes or no question can be
+  answered; `Esc` or a click outside gives the keyboard back to the message
+  box. The row on top shows the command and `Running`, `Stopped` or the exit
+  code, with buttons to stop it, run it again, move it to the Terminal tab and
+  close it. Stop sends `Ctrl+C` and ends the command if it still runs 1.5
+  seconds later. Several can be open at once. They keep running while you
+  scroll or read another chat, end with the chat or Nova, and are not saved.
+  Nova's own update waits for them. The button is not shown on other code
+  blocks.
 - A path, link or image in a reply that points at a video file (`mp4`, `webm`,
   `mov`, `mkv`, `avi`, `m4v`) is followed by a card: a frame from the video
   when `ffmpeg` is on the PATH, otherwise the file name, with a play mark. A

@@ -3,6 +3,7 @@ use super::ask::{self, Asked, Step};
 use super::draft::{self, Draft, Outside};
 use super::editor::{self, FileView};
 use super::inspect::{self, Tip};
+use super::{run_box, term_view};
 use super::{ACTION_FILL, CLOSE_HOVER, DIM, Font, HOVER, KEY_HOVER, Key, LINE, Menu, PALETTE, RED, Rect, SELECTED, Scroll, TEXT, Ui, veil, blend, ease, CONTENT_W, ROUND, ROUND_CARD, ROUND_TIP, ROW, ROW_HEAD, ROW_LIST, S12, S16, S24, S32, S4, S8};
 use accesskit::Role;
 use crate::agents::diff::{self, Hunk};
@@ -379,7 +380,6 @@ const SECRET: usize = 11;
 const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
 const TAB_KEYS: [&str; 7] = ["messages", "tools", "files", "diff", "terminal", "preview", "context"];
 const TERMINAL: &str = "\u{E756}";
-const TERMINAL_BACK: u8 = 90;
 const TERMINAL_TAB: usize = 4;
 const PREVIEW_TAB: usize = 5;
 const SETTINGS_TABS: [&str; 7] = ["General", "Visual", "New agents", "Hotkeys", "Accounts", "Providers", "Notifications"];
@@ -701,7 +701,7 @@ pub struct Shell {
     claude_page: usize,
     claude_pill: Rubber,
     terms: HashMap<String, Result<crate::term::Term, String>>,
-    runs: HashMap<String, String>,
+    shelved: HashMap<String, Vec<crate::term::Term>>,
     pub previews: crate::preview::Previews,
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
@@ -2042,7 +2042,7 @@ impl Shell {
             claude_page: 0,
             claude_pill: Rubber::default(),
             terms: HashMap::new(),
-            runs: HashMap::new(),
+            shelved: HashMap::new(),
             previews: Default::default(),
             statuslines: if cfg!(test) { Default::default() } else { crate::agents::statusline::Statuslines::new(&std::env::home_dir().unwrap_or_default()) },
             card: None,
@@ -3690,6 +3690,7 @@ impl Shell {
             }
         }
         self.open &= self.panels.last().is_some_and(|p| !p.closing);
+        ui.runs.retain(|b| v.store.get(&b.chat).is_some());
         if self.card_menus().iter().any(|m| !m.1.closing) && ui.key(NamedKey::Escape) {
             self.card_menus().into_iter().for_each(|m| m.1.closing = true);
         }
@@ -3714,7 +3715,7 @@ impl Shell {
                 _ => {}
             }
         }
-        let terminal = self.panels.last().is_some_and(|p| self.open && !p.closing && p.aim.is_some() && p.expanded && p.tab == TERMINAL_TAB);
+        let terminal = self.panels.last().is_some_and(|p| self.open && !p.closing && p.aim.is_some() && p.expanded && (p.tab == TERMINAL_TAB || ui.typing.is_some()));
         if !terminal && !self.leaving() && self.palette.as_ref().is_none_or(|m| m.closing) && shortcut(ui, self.config.key("palette")) {
             self.open_palette(ui);
         }
@@ -4228,15 +4229,42 @@ impl Shell {
         }
     }
 
+    fn run_events(&mut self, ui: &mut Ui, p: &mut Panel, a: &Agent) {
+        let (ask, wish) = (ui.run.take(), ui.wish.take());
+        if ask.is_none() && wish.is_none() {
+            return;
+        }
+        let demo = self.repos.demo.is_some();
+        let folder = if demo { crate::agents::demo::folder(&a.folder).unwrap_or_default() } else { a.folder.clone() };
+        let there = folder.is_dir() || (!demo && crate::remote::split(&folder).is_some());
+        let place = if there { Ok(folder.as_path()) } else if demo { Err("The demo starts no shell".to_string()) } else { Err(format!("{} was not found, so nothing ran", a.folder.display())) };
+        let shell = &self.config.terminal_shell;
+        if let Some(ask) = ask {
+            ui.open_run(&a.id, &ask, place.clone(), shell);
+        }
+        match wish {
+            Some(run_box::Wish::Again(id)) => ui.run_again(id, place, shell),
+            Some(run_box::Wish::Open(id)) => {
+                if let Some(t) = ui.take_run(id) {
+                    if let Some(Ok(old)) = self.terms.insert(a.id.clone(), Ok(t)).filter(|o| o.as_ref().is_ok_and(crate::term::Term::alive)) {
+                        self.shelved.entry(a.id.clone()).or_default().push(old);
+                    }
+                    p.show(TERMINAL_TAB);
+                }
+            }
+            None => {}
+        }
+    }
+
     fn terminal(&mut self, ui: &mut Ui, a: &Agent, view: Rect, focused: bool, scroll: &mut Scroll) {
         let (size, pad) = (ui.px(12.5), ui.px(S8));
         let (cw, lh) = (ui.measure("M", size, Font::Mono).max(1.0), (size * LINE).round());
         let mut view = ui.well(view);
-        if self.repos.demo.is_some() {
+        if self.repos.demo.is_some() && !self.terms.contains_key(&a.id) {
             ui.text_in("The demo starts no shell", Rect { x: view.x + pad, h: lh, ..view }, size, DIM, Font::Text, Some(view));
             return;
         }
-        if !a.folder.is_dir() && crate::remote::split(&a.folder).is_none() {
+        if self.repos.demo.is_none() && !a.folder.is_dir() && crate::remote::split(&a.folder).is_none() {
             let name = a.folder.file_name().map_or(a.folder.display().to_string(), |n| n.to_string_lossy().into_owned());
             let cwd = std::env::current_dir().map_or(String::new(), |d| d.display().to_string());
             ui.text_in(&format!("{name} was not found, so this shell started in {cwd}"), Rect { x: view.x + pad, h: lh, ..view }, size, super::AMBER, Font::Text, Some(view));
@@ -4244,10 +4272,17 @@ impl Shell {
         }
         let (cols, rows) = (((view.w - pad * 2.0) / cw).floor().max(10.0) as usize, (view.h / lh).floor().max(2.0) as usize);
         let restart = focused && self.terms.get(&a.id).is_some_and(|t| t.as_ref().is_ok_and(|t| !t.alive()) || t.is_err()) && ui.key(NamedKey::Enter);
+        let mut before = self.shelved.remove(&a.id).unwrap_or_default();
         if restart {
             self.terms.remove(&a.id);
+            if let Some(t) = before.pop() {
+                self.terms.insert(a.id.clone(), Ok(t));
+            }
         }
-        let queued = self.runs.remove(&a.id);
+        let under = !before.is_empty();
+        if under {
+            self.shelved.insert(a.id.clone(), before);
+        }
         let entry = self.terms.entry(a.id.clone()).or_insert_with(|| if cfg!(test) { Err("no terminal in tests".into()) } else { crate::term::Term::spawn(&a.folder, cols, rows, &self.config.terminal_shell).map_err(|e| e.to_string()) });
         let t = match entry {
             Ok(t) => t,
@@ -4261,116 +4296,26 @@ impl Shell {
         if !fits {
             t.resize(cols, rows);
         }
-        if let Some(line) = queued {
-            t.write(line.as_bytes());
-        }
         let alive = t.alive();
         let screen = t.screen.clone();
         let top = {
             let lines = screen.lock().unwrap().lines.len();
             ui.scroll(scroll, view, lines as f32 * lh + pad)
         };
-        let (sel, _) = ui.grid_select(&format!("term:{}", a.id), view, Vec2::new(view.x + pad, top), Vec2::new(cw, lh));
-        if let Some((from, to)) = sel.filter(|_| focused && ui.copy_key()) {
-            let s = screen.lock().unwrap();
-            let picked: Vec<String> = (from.0..=to.0.min(s.lines.len().saturating_sub(1)))
-                .map(|r| {
-                    let line = &s.lines[r];
-                    let (start, end) = (if r == from.0 { from.1 } else { 0 }, if r == to.0 { to.1 } else { line.len() });
-                    line[start.min(line.len())..end.min(line.len())].iter().map(|c| c.ch).collect::<String>().trim_end().to_string()
-                })
-                .collect();
-            Ui::copy(picked.join("\n"));
-            ui.grid = None;
-        }
-        if focused && alive {
-            let mut kept = Vec::new();
-            let mut typed = false;
-            let mods = ui.input.mods;
-            let m = 1 + mods.shift_key() as u8 + 2 * mods.alt_key() as u8 + 4 * mods.control_key() as u8;
-            let csi = |end: char| if m > 1 { format!("\x1b[1;{m}{end}") } else { format!("\x1b[{end}") }.into_bytes();
-            let tilde = |n: u8| if m > 1 { format!("\x1b[{n};{m}~") } else { format!("\x1b[{n}~") }.into_bytes();
-            for k in std::mem::take(&mut ui.input.keys) {
-                let bytes: Option<Vec<u8>> = match &k {
-                    Key::Preedit(_) => None,
-                    Key::Text(s) => Some(s.as_bytes().to_vec()),
-                    Key::Named(n) => match n {
-                        NamedKey::Enter => Some(b"\r".to_vec()),
-                        NamedKey::Backspace if mods.control_key() => Some(b"\x1b[8;14;127;1;8;1_\x1b[8;14;127;0;8;1_".to_vec()),
-                        NamedKey::Backspace => Some(vec![0x7f]),
-                        NamedKey::Tab if ui.input.mods.shift_key() => Some(b"\x1b[Z".to_vec()),
-                        NamedKey::Tab => Some(b"\t".to_vec()),
-                        NamedKey::Escape => Some(vec![0x1b]),
-                        NamedKey::Space => Some(b" ".to_vec()),
-                        NamedKey::ArrowUp => Some(csi('A')),
-                        NamedKey::ArrowDown => Some(csi('B')),
-                        NamedKey::ArrowRight => Some(csi('C')),
-                        NamedKey::ArrowLeft => Some(csi('D')),
-                        NamedKey::Home => Some(csi('H')),
-                        NamedKey::End => Some(csi('F')),
-                        NamedKey::Delete => Some(tilde(3)),
-                        NamedKey::PageUp => Some(tilde(5)),
-                        NamedKey::PageDown => Some(tilde(6)),
-                        _ => None,
-                    },
-                    Key::Shortcut(c) if c == "Ctrl+V" || c == "Ctrl+Shift+V" => arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok().map(|s| s.replace("\r\n", "\r").replace('\n', "\r").into_bytes()),
-                    Key::Shortcut(c) => match c.strip_prefix("Ctrl+").map(str::as_bytes) {
-                        Some(&[l]) if l.is_ascii_uppercase() => Some(vec![l - b'A' + 1]),
-                        _ => None,
-                    },
-                };
-                match bytes {
-                    Some(b) => {
-                        t.write(&b);
-                        typed = true;
-                    }
-                    None => kept.push(k),
-                }
-            }
-            ui.input.keys = kept;
-            if typed {
+        let key = format!("term:{}", a.id);
+        ui.grid_select(&key, view, Vec2::new(view.x + pad, top), Vec2::new(cw, lh));
+        if focused {
+            term_view::copied(ui, &key, &screen);
+            if alive && term_view::typed(ui, t) {
                 *scroll = Scroll::default();
-                ui.typed_at = ui.time;
-                ui.grid = None;
             }
         }
         let s = screen.lock().unwrap();
-        let first = ((view.y - top) / lh).floor().max(0.0) as usize;
-        let x0 = view.x + pad;
-        let look = |c: &crate::term::Cell| (c.inverse, c.bg, if c.faint { DIM } else { c.fg.map_or(TEXT, |f| [f[0], f[1], f[2], 255]) });
-        for (i, line) in s.lines.iter().enumerate().skip(first).take(rows + 2) {
-            let y = top + i as f32 * lh;
-            if let Some((from, to)) = sel.filter(|(f, t)| (f.0..=t.0).contains(&i)) {
-                let (c0, c1) = (if i == from.0 { from.1 } else { 0 }, if i == to.0 { to.1 } else { line.len() });
-                if c1 > c0 {
-                    ui.fill(Rect::new(x0 + c0 as f32 * cw, y, (c1 - c0) as f32 * cw, lh).intersect(&view), 0.0, super::MARKED);
-                }
-            }
-            let mut start = 0;
-            while start < line.len() {
-                let (inverse, bg, color) = look(&line[start]);
-                let end = line[start..].iter().position(|c| look(c) != (inverse, bg, color)).map_or(line.len(), |n| start + n);
-                let back = if inverse { Some(super::MARKED) } else { bg.map(|[r, g, b]| inspect::linear([r, g, b, TERMINAL_BACK]).map(|c| c as f32 / 255.0)) };
-                if let Some(back) = back {
-                    ui.fill(Rect::new(x0 + start as f32 * cw, y, (end - start) as f32 * cw, lh).intersect(&view), 0.0, back);
-                }
-                let run: String = line[start..end].iter().map(|c| c.ch).collect();
-                if !run.trim().is_empty() {
-                    ui.text(&run, Vec2::new(x0 + start as f32 * cw, y), size, color, Font::Mono, Some(view));
-                }
-                start = end;
-            }
-        }
-        if alive && focused && s.show_cursor && ui.caret_lit() {
-            let (row, col) = s.cursor;
-            let at = Rect::new(x0 + col as f32 * cw, top + (s.top() + row) as f32 * lh, (ui.scale * 1.5).round().max(1.0), lh).intersect(&view);
-            ui.fill(at, 0.0, super::CARET);
-        }
-        let tail: Vec<String> = s.lines.iter().rev().take(rows).rev().map(|l| l.iter().map(|c| c.ch).collect::<String>().trim_end().to_string()).collect();
+        term_view::paint(ui, &key, &s, view, view, top, &term_view::Look { size, cell: Vec2::new(cw, lh), pad, rows, lit: alive && focused });
+        ui.describe("terminal", Role::Terminal, term_view::tail(&s, rows), view);
         drop(s);
-        ui.describe("terminal", Role::Terminal, tail.join("\n").trim().to_string(), view);
         if !alive {
-            let note = "The shell exited. Press Enter to start a new one.";
+            let note = if under { "The command ended. Press Enter to go back to the shell." } else { "The shell exited. Press Enter to start a new one." };
             ui.text_in(note, Rect { x: view.x + pad, y: view.y + view.h - lh - pad, h: lh, ..view }, size, DIM, Font::Text, Some(view));
         }
     }
@@ -7626,7 +7571,8 @@ impl Shell {
                     self.terminal(ui, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, &mut p.scroll);
                 } else if p.tab == PREVIEW_TAB {
                     let fresh = !self.previews.page(&a.id).started;
-                    let term = self.terms.get(&a.id).and_then(|t| t.as_ref().ok()).filter(|_| fresh).and_then(|t| t.screen.lock().ok().map(|s| s.lines.iter().map(|l| l.iter().map(|c| c.ch).collect::<String>()).collect::<Vec<_>>().join("\n")));
+                    let boxed = ui.runs.iter().filter(|b| fresh && b.chat == a.id).map(run_box::RunBox::text);
+                    let term = self.terms.get(&a.id).and_then(|t| t.as_ref().ok()).filter(|_| fresh).map(crate::term::Term::text).into_iter().chain(boxed).reduce(|a, b| a + "\n" + &b);
                     let shells: Vec<&crate::agents::Task> = a.tasks.iter().filter(|t| t.kind.contains("bash") || t.kind.contains("shell")).collect();
                     let found = term.as_deref().and_then(crate::preview::dev_url).or_else(|| shells.iter().rev().find_map(|t| self.task_output.get(&t.id).and_then(|o| crate::preview::dev_url(o)))).or_else(|| a.served.clone()).filter(|_| fresh);
                     let page = self.previews.page(&a.id);
@@ -7653,6 +7599,9 @@ impl Shell {
                     self.file_tab(ui, p, a, &touched, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused);
                 } else {
                     let (find_input, mut view) = (self.find_input, view);
+                    if p.tab < 2 {
+                        ui.tend_runs(&a.id, focused, view, &mut p.scroll);
+                    }
                     if p.tab == 0 && focused && shortcut(ui, "Ctrl+F") {
                         (p.finding, p.find_sel) = (true, 0);
                         ui.set_input(find_input, "");
@@ -7685,10 +7634,7 @@ impl Shell {
                     ui.folder = None;
                     ui.pins.clear();
                     ui.runnable = false;
-                    if let Some(line) = ui.run.take() {
-                        p.show(TERMINAL_TAB);
-                        self.runs.insert(a.id.clone(), line);
-                    }
+                    self.run_events(ui, p, a);
                     p.goto = ui.goto.take();
                     if let Some((path, line, _)) = ui.link.as_deref().filter(|_| cfg!(windows)).and_then(|l| l.strip_prefix(super::markdown::LOCAL)).and_then(super::markdown::file_ref) {
                         ui.preview = Some((path.into(), line));
@@ -14400,6 +14346,44 @@ mod tests {
         assert_eq!(press(&mut shell, &mut ui), Some("/work/api".into()));
         shell.open_aimed(&mut ui, "a".into());
         assert_eq!(press(&mut shell, &mut ui), Some("/work/web".into()), "the open chat's project wins over the bar's folder");
+    }
+
+    #[test]
+    fn running_a_shell_block_opens_a_terminal_in_the_messages_and_leaves_the_reader_where_they_were() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: std::env::temp_dir(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        let say = |store: &mut Store, text: String| store.apply("a", AgentEvent::Text(Message { user: false, text, ..Default::default() }));
+        say(&mut store, "word\n\n".repeat(40));
+        say(&mut store, "Try it:\n\n```sh\nnpm test\n```\n\nThen say how it went.".into());
+        say(&mut store, "word\n\n".repeat(30));
+        shell.open_aimed(&mut ui, "a".into());
+        shell.panels.last_mut().unwrap().expanded = true;
+        let settle = |ui: &mut Ui, shell: &mut Shell, store: &Store| (0..60).for_each(|_| drop(frame_with(ui, shell, Vec::new(), store, true)));
+        settle(&mut ui, &mut shell, &store);
+        let find = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key.starts_with(key)).map(|a| a.rect);
+        for _ in 0..200 {
+            if find(&ui, "run:").is_some_and(|r| r.y > 200.0) {
+                break;
+            }
+            let row = find(&ui, "row:").unwrap();
+            (ui.input.cursor, ui.input.scroll) = (Some(Vec2::new(row.x + 20.0, row.y + row.h * 0.5)), 1.0);
+            settle(&mut ui, &mut shell, &store);
+        }
+        let run = find(&ui, "run:").expect("the block can be run");
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(run.x + 5.0, run.y + 5.0)), true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        settle(&mut ui, &mut shell, &store);
+        assert_eq!(shell.top().tab, 0, "the messages stay open");
+        assert_eq!(ui.runs.len(), 1);
+        assert!(find(&ui, "run-head").is_some_and(|h| h.y > run.y));
+        assert!((find(&ui, "run:").unwrap().y - run.y).abs() < 1.5, "the block does not move: {} to {}", run.y, find(&ui, "run:").unwrap().y);
+        say(&mut store, "more".into());
+        settle(&mut ui, &mut shell, &store);
+        assert!((find(&ui, "run:").unwrap().y - run.y).abs() < 1.5 && ui.runs.len() == 1, "a new message moves nothing either");
+        settle(&mut ui, &mut shell, &Store::default());
+        assert!(ui.runs.is_empty(), "it ends with its chat");
     }
 
     #[test]
