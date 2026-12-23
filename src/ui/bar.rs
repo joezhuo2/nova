@@ -704,6 +704,7 @@ pub struct Shell {
     context_card: Option<context_card::ContextCard>,
     files_card: Option<files_card::FilesCard>,
     peeked: Option<peek::Peek>,
+    palette_chats: Option<((String, usize), f32, Vec<Command>)>,
     palette_said: Option<(String, Vec<search::Hit>, Arc<Mutex<search::Found>>)>,
     pub fly: Option<(String, Instant)>,
     task_asked: f32,
@@ -2061,6 +2062,7 @@ impl Shell {
             context_card: None,
             files_card: None,
             peeked: None,
+            palette_chats: None,
             palette_said: None,
             fly: None,
             task_asked: f32::MIN,
@@ -6371,7 +6373,7 @@ impl Shell {
 
     fn open_palette(&mut self, ui: &mut Ui) {
         ui.set_input(self.palette_input, "");
-        self.palette_said = None;
+        (self.palette_chats, self.palette_said) = (None, None);
         self.more.iter_mut().chain(&mut self.speed).for_each(|m| m.closing = true);
         if let Some(p) = &mut self.pick {
             p.2.closing = true;
@@ -6401,7 +6403,11 @@ impl Shell {
             let key = hotkey(id);
             all.push(("More", Command { text: trim(text, &key), id: format!("more:{id}"), key, run: Some(Run::More(id)), off: false }));
         }
-        for (n, a) in self.sessions.list(v.store, &self.config).into_iter().enumerate() {
+        let asked = (query.trim().to_string(), v.store.agents.len());
+        let kept = self.palette_chats.take().filter(|k| k.0 == asked && ui.time - k.1 < 0.5);
+        let mut chats = kept.as_ref().map_or(Vec::new(), |k| k.2.clone());
+        let list = if kept.is_some() { Vec::new() } else { self.sessions.list(v.store, &self.config) };
+        for (n, a) in list.into_iter().enumerate() {
             let title = if a.title.is_empty() { "Untitled agent" } else { a.title.as_str() };
             let about = format!("{} · {}", crate::config::folder_name(&a.home).unwrap_or_default(), a.status.label());
             let shown = match query.trim().is_empty() {
@@ -6412,8 +6418,10 @@ impl Shell {
                 continue;
             }
             let text = format!("{} {title}\t{about}", inspect::status_icon(a.status));
-            all.push(("Sessions", Command { text, key: String::new(), id: format!("chat:{}", a.id), run: Some(Run::Chat(a.id.clone())), off: false }));
+            chats.push(Command { text, key: String::new(), id: format!("chat:{}", a.id), run: Some(Run::Chat(a.id.clone())), off: false });
         }
+        self.palette_chats = Some((asked, kept.map_or(ui.time, |k| k.1), chats.clone()));
+        all.extend(chats.into_iter().map(|c| ("Sessions", c)));
         let asking = v.store.agents.iter().any(|a| a.pending_permission.is_some());
         let mut group = "";
         for (i, &(id, name, _)) in HOTKEYS.iter().enumerate() {

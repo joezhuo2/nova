@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel}
 use std::time::{Duration, Instant, SystemTime};
 
 type Recent = Vec<(PathBuf, SystemTime, u64)>;
+type Scan = (Recent, Vec<Value>);
 type Folders = HashMap<PathBuf, (Option<SystemTime>, Recent)>;
 type Tails = HashMap<PathBuf, (String, u64)>;
 type Loaded = (Vec<Agent>, Tails);
@@ -26,7 +27,9 @@ pub struct Watcher {
     pub home: PathBuf,
     tails: Tails,
     live: Vec<String>,
-    scans: Option<Receiver<Recent>>,
+    scans: Option<Receiver<Scan>>,
+    running: Vec<Value>,
+    turn: usize,
     recent: Recent,
     pub skip: Vec<String>,
     /// Most agents worth rebuilding from transcripts, 0 for all: the scene shows no more than this.
@@ -79,6 +82,12 @@ fn cwd_of(path: &Path) -> Option<PathBuf> {
     lines.filter_map(cwd).next()
 }
 
+fn running(home: &Path) -> Vec<Value> {
+    let files = fs::read_dir(home.join("sessions")).into_iter().flatten().flatten().map(|e| e.path());
+    let read = files.filter(|p| p.extension().is_some_and(|e| e == "json")).filter_map(|p| read_json(&p));
+    read.filter(|s| s["pid"].as_u64().is_some_and(|pid| alive(pid as u32))).collect()
+}
+
 fn transcripts(dir: &Path) -> Recent {
     let files = fs::read_dir(dir).into_iter().flatten().flatten();
     let found = files.filter_map(|file| {
@@ -120,7 +129,7 @@ fn load(path: &Path) -> Option<Loaded> {
 
 impl Watcher {
     pub fn new(home: PathBuf) -> Self {
-        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new(), missing: HashSet::new(), used: Vec::new(), afar: HashMap::new() }
+        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, running: Vec::new(), turn: 0, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new(), missing: HashSet::new(), used: Vec::new(), afar: HashMap::new() }
     }
 
     /// Walks the project folders and reads old transcripts on threads of its own: a walk of hundreds of folders costs
@@ -131,7 +140,7 @@ impl Watcher {
         std::thread::spawn(move || {
             let mut seen = Folders::new();
             for n in 0.. {
-                if tx.send(scan(&dir, &mut seen, Some(n))).is_err() {
+                if tx.send((scan(&dir, &mut seen, Some(n)), running(&dir))).is_err() {
                     break;
                 }
                 std::thread::sleep(Duration::from_secs(1));
@@ -167,14 +176,19 @@ impl Watcher {
 
     pub fn poll(&mut self, store: &mut Store) {
         let mut live = Vec::new();
-        for entry in fs::read_dir(self.home.join("sessions")).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|e| e != "json") {
-                continue;
-            }
-            let Some(session) = read_json(&path) else { continue };
-            let (Some(id), Some(pid)) = (session["sessionId"].as_str(), session["pid"].as_u64()) else { continue };
-            if !alive(pid as u32) || store.get(id).is_some_and(|a| a.source == Source::Spawned) || self.skip.iter().any(|s| s == id) {
+        let news = match &self.scans {
+            Some(scans) => scans.try_iter().last(),
+            None => Some((scan(&self.home, &mut Folders::new(), None), running(&self.home))),
+        };
+        let scanned = news.is_some();
+        if let Some(news) = news {
+            (self.recent, self.running) = news;
+        }
+        self.turn += 1;
+        let running = std::mem::take(&mut self.running);
+        for session in &running {
+            let Some(id) = session["sessionId"].as_str() else { continue };
+            if store.get(id).is_some_and(|a| a.source == Source::Spawned) || self.skip.iter().any(|s| s == id) {
                 continue;
             }
             if store.get(id).is_none() && self.behind(id) {
@@ -194,10 +208,11 @@ impl Watcher {
             store.apply(id, AgentEvent::Status(if session["status"] == "busy" { Status::Working } else { Status::Waiting }));
             live.push(id.to_string());
         }
+        self.running = running;
         for id in self.live.iter().filter(|id| !live.contains(id)) {
             store.apply(id, AgentEvent::Status(Status::Done));
         }
-        self.recent(store, &live);
+        self.recent(store, &live, scanned);
         self.live = live;
         self.from_afar(store);
         if self.loader.is_some() {
@@ -363,15 +378,9 @@ impl Watcher {
         }
     }
 
-    fn recent(&mut self, store: &mut Store, live: &[String]) {
-        let news = match &self.scans {
-            Some(scans) => scans.try_iter().last(),
-            None => Some(scan(&self.home, &mut Folders::new(), None)),
-        };
-        let quiet = news.is_none();
-        self.recent = news.unwrap_or(std::mem::take(&mut self.recent));
+    fn recent(&mut self, store: &mut Store, live: &[String], scanned: bool) {
         let finished: Vec<_> = self.loader.iter().flat_map(|l| l.1.try_iter()).collect();
-        if quiet && finished.is_empty() {
+        if !scanned && finished.is_empty() {
             return;
         }
         for (path, found) in finished {
@@ -423,11 +432,13 @@ impl Watcher {
             }
         }
         for i in grown {
-            let (path, written, _) = self.recent[i].clone();
+            let (path, written, len) = self.recent[i].clone();
             let Some(id) = path.file_stem().and_then(|n| n.to_str()) else { continue };
             let age = now.duration_since(written).unwrap_or_default();
-            self.tails.entry(path.clone()).or_insert((id.into(), 0));
-            self.tail_session(store, id);
+            if age < STALL || self.tails.get(&path).is_none_or(|t| len > t.1) {
+                self.tails.entry(path.clone()).or_insert((id.into(), 0));
+                self.tail_session(store, id);
+            }
             let Some(a) = store.agents.iter_mut().find(|a| a.id == id) else { continue };
             if a.title.is_empty() {
                 a.title = first_ask(a);
@@ -468,6 +479,9 @@ impl Watcher {
             let path = PathBuf::from(format!("{stem}.jsonl"));
             let known = self.tails.get(&path).map(|tail| tail.0.clone());
             let open = known.as_ref().is_none_or(|id| store.get(id).is_some_and(|a| a.ended.is_none()));
+            if !open && self.scans.is_some() && !self.turn.is_multiple_of(5) {
+                continue;
+            }
             let info = if open { read_json(&meta) } else { None };
             let Some(child) = known.or_else(|| Some(info.as_ref()?["toolUseId"].as_str()?.to_string())) else { continue };
             self.tails.entry(path.clone()).or_insert((child.clone(), 0));
