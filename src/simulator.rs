@@ -495,9 +495,7 @@ fn work(live: &Mutex<Live>) {
             let all = (!missing).then(listed);
             let mut l = lock(live);
             (l.missing, l.helper, read) = (missing, helper().is_some(), Some(Instant::now()));
-            if all.is_some() {
-                l.devices = all;
-            }
+            l.devices = all;
         }
         for udid in wanted {
             if !lock(live).device(Some(&udid)).is_some_and(|d| d.udid == udid && d.booted()) {

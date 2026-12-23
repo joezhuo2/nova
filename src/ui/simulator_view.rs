@@ -1,7 +1,7 @@
 use super::bar::{CHEVRON_DOWN, Shell};
 use super::chrome_view::Show;
 use super::media::Look;
-use super::{AMBER, BORDER, DIM, Font, HOVER, IN_USE, LINE, ROUND, ROW_LIST, Rect, S4, S8, S12, S16, SELECTED, Scroll, TEXT, Ui, ask, preview_tab};
+use super::{AMBER, BORDER, DIM, Font, HOVER, IN_USE, LINE, ROUND, ROW, ROW_LIST, Rect, S4, S8, S12, S16, SELECTED, Scroll, TEXT, Ui, ask, preview_tab};
 use crate::agents::Agent;
 use crate::preview::Page;
 use crate::simulator::{Act, DOWNLOAD, Device, INSTALL, NO_XCODE, SELECT};
@@ -65,8 +65,8 @@ impl Shell {
         let previews = &mut self.previews;
         let page = previews.pages.entry(a.id.clone()).or_default();
         let (mut live, device) = previews.phones.look(page.phone.udid.as_deref());
-        let head = Rect { h: row, ..view };
-        let shut = Rect::new(head.x + head.w - row, head.y, row, row);
+        let head = Rect { h: ui.px(ROW), ..view };
+        let shut = Rect { x: head.x + head.w - row, w: row, ..head };
         if preview_tab::icon(ui, shut, "\u{E711}", &format!("Close the simulator view ({key})"), "simulator-close", true) {
             page.open = false;
         }
@@ -74,7 +74,8 @@ impl Shell {
         let mut end = shut.x - gap;
         let on = device.as_ref().filter(|d| d.booted() && !live.busy.contains_key(&d.udid));
         if let Some(d) = on {
-            let (off, clicked) = ask::button(ui, end, head.y, "Shut down", false, "simulator-off");
+            let (off, clicked) = ask::button(ui, end, head.y, "Stop", false, "simulator-off");
+            ui.hint(off, &format!("Shut down {}", d.name));
             if clicked {
                 act = Some(Act::Shutdown);
             }
@@ -99,10 +100,10 @@ impl Shell {
             }
             ui.text_in(&said, Rect { x: pick.x + gap, ..pick }, size, TEXT, Font::Title, Some(head));
             ui.text_in(CHEVRON_DOWN, Rect { x: pick.x + pick.w - ui.px(S16 + S4), ..pick }, ui.px(10.0), DIM, Font::Icon, Some(head));
-            ui.hint(pick, "Choose a simulator");
+            ui.hint(pick, &device.as_ref().map_or("Choose a simulator".into(), |d| format!("{}, {}\nChoose another simulator", d.name, d.system)));
             ui.describe("simulator-pick", Role::Button, format!("{name}. Choose a simulator"), pick);
         }
-        let mut room = Rect { y: head.y + ui.px(super::ROW) + gap, h: (view.h - ui.px(super::ROW) - gap).max(0.0), ..view };
+        let mut room = Rect { y: head.y + head.h + gap, h: (view.h - head.h - gap).max(0.0), ..view };
         let line = Rect { h: (size * LINE).round(), ..room };
         let device = match (live.missing, &live.devices, device) {
             (true, ..) => {

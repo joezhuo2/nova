@@ -607,7 +607,7 @@ rows stay, and so does the thinking orb.
 - **iOS Simulator** (macOS with Xcode only; checked by a test on GitHub's Mac,
   never by hand): the area beside the messages gets a **Simulator** side with
   the live screen of Apple's virtual iPhone or iPad. Click its name to choose
-  another one, **Start** and **Shut down** turn it on and off, and **Home** goes
+  another one, **Start** and **Stop** turn it on and off, and **Home** goes
   to the home screen. A click on the picture is a tap and a drag is a swipe.
   Open it with `Ctrl+6` or the globe. Nova takes about two pictures a second,
   only while the view is on screen. Taps need
