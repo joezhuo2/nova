@@ -335,7 +335,7 @@ pub struct Previews {
     #[cfg(windows)]
     clock: u64,
     #[cfg(windows)]
-    host: win::Host,
+    pub host: win::Host,
 }
 
 impl Previews {
@@ -343,6 +343,11 @@ impl Previews {
     pub fn attach(&mut self, window: &winit::window::Window, wake: impl Fn() + 'static) {
         #[cfg(windows)]
         self.host.attach(crate::platform::hwnd(window), Box::new(wake));
+    }
+
+    pub fn refocus(&self) {
+        #[cfg(windows)]
+        self.host.refocus();
     }
 
     pub fn page(&mut self, id: &str) -> &mut Page {
@@ -891,7 +896,7 @@ pub fn console_line(event: &str, p: &Value) -> String {
 }
 
 #[cfg(windows)]
-mod win {
+pub mod win {
     use super::{DATA, Go, State, console_line};
     use crate::calls::Reply;
     use crate::ui::Rect;
@@ -955,7 +960,7 @@ mod win {
 
     #[derive(Default)]
     pub struct Host {
-        hwnd: Option<HWND>,
+        pub hwnd: Option<HWND>,
         wake: Option<Rc<dyn Fn()>>,
         env: Rc<RefCell<Env>>,
     }
@@ -980,11 +985,11 @@ mod win {
         }
     }
 
-    fn wide(s: &str) -> Vec<u16> {
+    pub fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
     }
 
-    fn take(read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> String {
+    pub fn take(read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> String {
         let mut p = PWSTR::null();
         if read(&mut p).is_err() || p.is_null() {
             return String::new();
@@ -1004,7 +1009,7 @@ mod win {
         (s.title, s.back) = (title, back.as_bool());
     }
 
-    fn missing(e: &windows::core::Error) -> String {
+    pub fn missing(e: &windows::core::Error) -> String {
         match e.code().0 as u32 {
             0x8007_0002 => "The Microsoft Edge WebView2 runtime is not installed".into(),
             0x8007_007E => "WebView2Loader.dll is missing next to nova.exe".into(),
@@ -1046,7 +1051,7 @@ mod win {
             (self.hwnd, self.wake) = (Some(HWND(hwnd)), Some(Rc::from(wake)));
         }
 
-        fn wake(&self) -> impl Fn() + Clone + 'static {
+        pub fn wake(&self) -> impl Fn() + Clone + 'static {
             let wake = self.wake.clone();
             move || {
                 if let Some(w) = &wake {
@@ -1087,25 +1092,33 @@ mod win {
             }
         }
 
+        pub fn env(&self) -> Option<Result<ICoreWebView2Environment, String>> {
+            if matches!(*self.env.borrow(), Env::Idle) {
+                self.start();
+            }
+            match &*self.env.borrow() {
+                Env::Ready(e) => Some(Ok(e.clone())),
+                Env::Failed(e) => Some(Err(e.clone())),
+                _ => None,
+            }
+        }
+
         pub fn tick(&self, v: &mut View, s: &Rc<RefCell<State>>) {
             let Some(hwnd) = self.hwnd else { return };
             if v.live.is_none() && v.todo.is_empty() {
                 return;
             }
-            if matches!(*self.env.borrow(), Env::Idle) {
-                self.start();
-            }
-            let env = match &*self.env.borrow() {
-                Env::Ready(e) => e.clone(),
-                Env::Failed(e) => {
+            let env = match self.env() {
+                Some(Ok(e)) => e,
+                Some(Err(e)) => {
                     let mut st = s.borrow_mut();
                     (st.broken, st.loading) = (Some(e.clone()), false);
-                    st.fail(e);
+                    st.fail(&e);
                     drop(st);
-                    fail(&mut v.todo, e);
+                    fail(&mut v.todo, &e);
                     return;
                 }
-                _ => return,
+                None => return,
             };
             if !v.asked {
                 v.asked = true;
