@@ -1657,16 +1657,16 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                     ui.markdown(d, Vec2::new(x + indent, y + line + gap), size, TEXT, wrap, view);
                 }
             }
-            let since = copied.filter(|c| a.messages.get(i).is_some_and(|m| c.0 == key(&m.text))).map(|c| ui.time - c.1).filter(|t| *t < COPIED_SECS);
+            let spot = format!("{}:{i}", a.id);
+            let since = copied.filter(|c| tab == 0 && c.0 == key(&spot)).map(|c| ui.time - c.1).filter(|t| *t < COPIED_SECS);
             if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.live && !m.marker && !m.draft) {
-                let k = key(&m.text);
                 let chip = Vec2::new(ui.px(28.0), ui.px(24.0));
                 let edge = if total > view.h { ui.px(S8) } else { 0.0 };
                 let top = (row.y + ui.px(2.0)).min(view.y + view.h - chip.y - edge).max(view.y + edge);
                 let copy = Rect::new(view.x + view.w - chip.x, top, chip.x, chip.y);
                 let back = Rect { x: copy.x - chip.x - ui.px(4.0), ..copy };
                 let edit = Rect { x: back.x - chip.x - ui.px(4.0), ..back };
-                let fade = ui.transition(&format!("copy:{k}"), ui.hovered(row) || ui.hovered(copy) || (rewindable(i) && (ui.hovered(back) || ui.hovered(edit))) || since.is_some(), super::anim::FAST);
+                let fade = ui.transition(&format!("copy:{spot}"), ui.hovered(row) || ui.hovered(copy) || (rewindable(i) && (ui.hovered(back) || ui.hovered(edit))) || since.is_some(), super::anim::FAST);
                 let shown = fade > 0.0 && view.h >= chip.y;
                 if shown {
                     let alpha = ui.alpha;
@@ -1675,7 +1675,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                     if ui.hovered(copy) {
                         ui.fill(copy, ui.px(ROUND), KEY);
                     }
-                    ui.morph(&format!("copy-icon:{k}"), (COPY, TEXT), (status_icon(Status::Done), TEXT), since.is_some(), copy, ui.px(13.0));
+                    ui.morph(&format!("copy-icon:{spot}"), (COPY, TEXT), (status_icon(Status::Done), TEXT), since.is_some(), copy, ui.px(13.0));
                     ui.alpha = alpha;
                     ui.hint(copy, if since.is_some() { "Copied" } else { "Copy message" });
                     ui.describe(format!("copy:{i}"), accesskit::Role::Button, "Copy message", copy);
@@ -1707,7 +1707,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 if shown && fade > 0.5 && ui.clicked(copy) {
                     if let Some(mut clip) = super::input::clipboard() {
                         let _ = clip.set_text(m.text.clone());
-                        *copied = Some((key(&m.text), ui.time));
+                        *copied = Some((key(&spot), ui.time));
                     }
                 }
             }
@@ -2211,6 +2211,27 @@ mod tests {
         assert!(tall > shut);
         assert!(draw(Some("step:6"), true).1 > tall, "a cut call opens to all of its text");
         assert_eq!(draw(Some("step:6"), true).1, tall, "and closes again");
+    }
+
+    #[test]
+    fn the_copy_button_holds_still_over_one_of_two_equal_notes() {
+        let note = || AgentEvent::Text(Message { text: "**Hook changed** `Bash` before it ran".into(), note: true, ..Default::default() });
+        let store = agent(vec![note(), AgentEvent::Text(Message { text: "between".into(), ..Default::default() }), note()]);
+        let a = store.get("a").unwrap();
+        let (mut ui, mut scroll) = (ui_at(Vec2::ZERO, false), Scroll::default());
+        let mut draw = |cursor| {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+            ui.input.cursor = cursor;
+            history(&mut ui, a, &Touched::of(a), 0, false, NOW, &mut scroll, &mut HashSet::new(), &mut None, Rect::new(0.0, 0.0, 500.0, 400.0), 0.0, None);
+            let find = |k: &str| ui.access.iter().find(|n| n.key == k).map(|n| n.rect);
+            let ink = |k: &str| find(k).and_then(|r| ui.quads.iter().find(|q| q.color == FLOAT && q.rect == [r.x, r.y, r.w, r.h])).map(|q| q.params[3]);
+            (find("row:0"), ink("copy:0"), ink("copy:2"))
+        };
+        let row = draw(None).0.unwrap();
+        let over = Some(Vec2::new(row.x + 20.0, row.y + row.h * 0.5));
+        (0..30).for_each(|_| _ = draw(over));
+        let (_, own, other) = draw(over);
+        assert_eq!((own, other), (Some(1.0), None), "the note under the pointer has its button in full, the other has none");
     }
 
     #[test]
