@@ -3,6 +3,7 @@
 ## [0.6.7] - 2026-12-23
 
 - **Images and video.** The model list has an **Images and video** group: pick one, describe what you want, and the picture or clip shows in the chat; the next message changes the last picture. It uses your own plans (Codex, Grok, Antigravity) with no API key, or your own computer through ComfyUI or any server with `/v1/images/generations`. Agents get `make_image` and `make_video`, which ask first, and pictures Codex makes in its chats show there too (#332).
+- **iOS Simulator** (macOS with Xcode). Apple's virtual iPhone in a pane beside the chat: pick a device, start it, and click or drag on its screen to tap and swipe. Agents can install the app they built, open it, tap through it and see the result. Tapping needs the free AXe tool, and Nova shows the command. Tested only on GitHub's Mac, not by hand (#334).
 
 ## [0.6.6] - 2026-12-23
 
