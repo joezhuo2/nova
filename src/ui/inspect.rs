@@ -1122,6 +1122,10 @@ fn step_text(s: &Step) -> Cow<'_, str> {
     if s.rule.is_empty() { s.arg.as_str().into() } else { format!("{} · allowed by the Nova rule {}", s.arg, s.rule).into() }
 }
 
+fn step_place(s: &Step) -> u64 {
+    hash_of(("step", &s.id, s.at, &s.arg))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn tool_runs(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open: &mut HashSet<u64>, folds: &mut HashMap<u64, f32>, at: Rect, view: Option<Rect>, now: u64) -> f32 {
     let (files, tools): (Vec<_>, Vec<_>) = steps.iter().copied().partition(|s| s.1.change.is_some());
@@ -1157,6 +1161,7 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
             if grown == 0.0 || s.change.is_some() {
                 return row;
             }
+            ui.place = step_place(s);
             let detail = if s.detail.is_empty() { 0.0 } else { gap + ui.markdown_height(&s.detail, size, room) };
             let (name, said) = (if *cut { ui.wrapped_height(&s.tool, size, full) } else { 0.0 }, step_text(s));
             let body = if *cut && said.is_empty() { 0.0 } else { ui.wrapped_height(&said, size, room) };
@@ -1235,6 +1240,7 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
             }
             let end = name + if cut[n] && text.is_empty() { 0.0 } else { ui.selectable(&text, Vec2::new(text_x, top + name), size, DIM, Font::Text, room, Some(mine)).y };
             if !s.detail.is_empty() {
+                ui.place = step_place(s);
                 ui.markdown(&s.detail, Vec2::new(text_x, top + end + gap), size, TEXT, room, mine);
             }
         } else {
@@ -1370,6 +1376,10 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let mine = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.user && !m.thinking);
     let rich = |i: usize, color: [u8; 4]| tab == 0 && color == TEXT && !mine(i);
     let detail = |i: usize| a.steps.get(i).filter(|s| tab == 1 && !s.detail.is_empty()).map(|s| s.detail.as_str());
+    let place = |i: usize| match a.steps.get(i).filter(|_| tab == 1) {
+        Some(s) => step_place(s),
+        None => hash_of(("message", &a.id, a.past.len() + i)),
+    };
     let folds: Vec<f32> = if tab == 0 { a.messages.iter().map(|m| if m.thinking { ui.collapse(&format!("thinking-fold:{}", key(&m.text)), open.contains(&key(&m.text))) } else { 0.0 }).collect() } else { Vec::new() };
     let mut own = vec![0.0; rows.len()];
     let (list, past) = (hash_of(("rows", &a.id, tab)), if tab == 0 { a.past.len() } else { 0 });
@@ -1379,6 +1389,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         let mut room = view.h;
         for i in order {
             let ((text, color), wrap, near) = (&rows[i], wrap_at(i), room > 0.0);
+            ui.place = place(i);
             own[i] = gap + match a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
                 Some(m) => ui.wrapped_height("Thinking", size, 0.0) + if folds[i] > 0.0 { ui.tall(&m.text, size, wrap, false, near) * folds[i] } else { 0.0 },
                 None if rich(i, *color) => ui.tall(text, size, wrap, true, near),
@@ -1489,6 +1500,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         let (wrap, h, y) = (wrap_at(i), own[i], y + tops[i]);
         let view = if a.messages.get(i).is_some_and(|m| tab == 0 && (m.thinking || m.note)) { clip(i) } else { whole };
         if y + h > view.y && y < view.y + view.h {
+            ui.place = place(i);
             let said = match counts.get(i) {
                 Some((added, removed)) => format!("{added} {removed} {text}{}", files.get(i).and_then(|f| t.whose(a, f)).map_or(String::new(), |by| format!(", {by}"))),
                 None if unread(i) => format!("You, not read yet: {text}"),

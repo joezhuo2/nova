@@ -90,7 +90,7 @@ pub(super) fn from_afar(line: &Value) -> Option<Message> {
         return None;
     }
     let text = content.as_str().or_else(|| content.as_array()?.iter().find_map(|b| b["text"].as_str())).map(tidy).filter(|t| !t.is_empty())?;
-    Some(Message { user: true, text, id: id.as_str().map(Into::into), ..Default::default() })
+    Some(Message { user: true, text, id: id.as_str().map(Into::into), at: line["timestamp"].as_str().and_then(instant).unwrap_or(0), ..Default::default() })
 }
 
 pub(super) fn tidy(text: &str) -> String {
@@ -448,7 +448,10 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             }
         }
         ("ai-title", _) => emit(own, AgentEvent::Title(text(&line["aiTitle"]))),
-        ("custom-title", _) => emit(own, AgentEvent::Title(text(&line["customTitle"]))),
+        ("custom-title", _) => {
+            emit(own, AgentEvent::Title(text(&line["customTitle"])));
+            emit(own, AgentEvent::Named);
+        }
         ("prompt_suggestion", _) => emit(own, AgentEvent::Suggest(line["suggestion"].as_str().map(|s| s.trim().chars().filter(|c| !c.is_control()).take(300).collect()).filter(|s: &String| !s.is_empty()))),
         ("rate_limit_event", _) => {
             let info = &line["rate_limit_info"];
@@ -809,6 +812,8 @@ mod tests {
     fn titles_and_local_commands() {
         let title = parse(&json!({"type": "ai-title", "aiTitle": "Fix the bar"}), "s");
         assert_eq!(title, [("s".to_string(), AgentEvent::Title("Fix the bar".into()))]);
+        let own = parse(&json!({"type": "custom-title", "customTitle": "My bar"}), "s");
+        assert_eq!(own, [("s".to_string(), AgentEvent::Title("My bar".into())), ("s".to_string(), AgentEvent::Named)], "a name the user gave is marked");
         let local = json!({"type": "user", "message": {"content": "<local-command-stdout>Set model</local-command-stdout>"}});
         assert!(parse(&local, "s").is_empty());
     }

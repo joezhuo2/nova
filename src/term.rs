@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 use vte::{Params, Perform};
 
 const SCROLLBACK: usize = 3000;
+const SCRIPT: &str = "NOVA_RUN";
+const LOGIN: &str = "exec \"${SHELL:-sh}\" -l -i -c \"$0\"";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cell {
@@ -49,6 +51,11 @@ pub struct Screen {
 }
 
 impl Screen {
+    pub fn used(&self) -> usize {
+        let inked = |c: &Cell| c.ch != ' ' || c.bg.is_some() || c.inverse;
+        self.lines.iter().rposition(|l| l.iter().any(inked)).map_or(0, |i| i + 1)
+    }
+
     pub fn new(cols: usize, rows: usize) -> Self {
         Screen { cols, rows, lines: vec![Vec::new(); rows], cursor: (0, 0), show_cursor: true, pen: BLANK, wrap: false }
     }
@@ -323,7 +330,40 @@ fn shell(saved: &str) -> (String, Vec<(String, String)>) {
     let bash: Option<std::path::PathBuf> = None;
     command(id, bash.as_deref())
 }
+
+#[cfg(windows)]
+fn once(id: &str, bash: Option<&Path>, script: &str) -> (String, Vec<(String, String)>) {
+    let env = vec![(SCRIPT.to_string(), script.to_string())];
+    let power = |exe: &str| format!("{exe} -NoLogo -Command \"Invoke-Expression ($env:{SCRIPT} + [char]10 + '$novaOk = $?'); if ($novaOk) {{ exit 0 }}; if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}; exit 1\"");
+    match (id, bash) {
+        ("pwsh", _) => (power("pwsh.exe"), env),
+        ("cmd", _) => (format!("cmd.exe /s /c \"{}\"", script.lines().collect::<Vec<_>>().join(" & ")), Vec::new()),
+        ("bash", Some(bash)) => (format!("\"{}\" --login -i -c \"eval \\\"$NOVA_RUN\\\"\"", bash.display()), env.into_iter().chain([("CHERE_INVOKING".into(), "1".into())]).collect()),
+        ("wsl", _) => (["wsl.exe", "--exec", "sh", "-c", LOGIN, script].map(crate::remote::win_quote).join(" "), Vec::new()),
+        _ => (power("powershell.exe"), env),
+    }
+}
+
+#[cfg(unix)]
+fn once(id: &str, _: Option<&Path>, script: &str) -> (String, Vec<(String, String)>) {
+    let shell = SHELLS.iter().find(|s| s.1 == id && id != "login").map_or("\"${SHELL:-/bin/sh}\"", |s| s.1);
+    (format!("exec {shell} -l -i -c \"$NOVA_RUN\""), vec![(SCRIPT.into(), script.into())])
+}
+
 impl Term {
+    pub fn once(folder: &Path, cols: usize, rows: usize, saved: &str, script: &str) -> io::Result<Term> {
+        if let Some((line, env)) = crate::remote::shell_line(folder, Some(&["sh", "-c", LOGIN, script])) {
+            return Term::run(Path::new(""), cols, rows, &line, &env);
+        }
+        let id = chosen(saved);
+        #[cfg(windows)]
+        let bash = if id == "bash" { git_bash() } else { None };
+        #[cfg(unix)]
+        let bash: Option<std::path::PathBuf> = None;
+        let (line, env) = once(id, bash.as_deref(), script);
+        Term::run(folder, cols, rows, &line, &env)
+    }
+
     pub fn spawn(folder: &Path, cols: usize, rows: usize, saved: &str) -> io::Result<Term> {
         match crate::remote::shell_line(folder, None) {
             Some((line, env)) => Term::run(Path::new(""), cols, rows, &line, &env),
@@ -399,6 +439,12 @@ impl Term {
         self.screen.lock().unwrap().resize(cols, rows);
         let size = libc::winsize { ws_row: rows as u16, ws_col: cols as u16, ws_xpixel: 0, ws_ypixel: 0 };
         unsafe { libc::ioctl(self.input.as_raw_fd(), libc::TIOCSWINSZ as _, &size as *const libc::winsize) };
+    }
+
+    pub fn end(&mut self) {
+        if self.alive() {
+            unsafe { libc::kill(-(self.child.lock().unwrap().id() as libc::pid_t), libc::SIGKILL) };
+        }
     }
 
     pub fn alive(&self) -> bool {
@@ -492,7 +538,16 @@ impl Term {
     pub fn resize(&mut self, cols: usize, rows: usize) {
         use windows_sys::Win32::System::Console::{COORD, ResizePseudoConsole};
         self.screen.lock().unwrap().resize(cols, rows);
-        unsafe { ResizePseudoConsole(self.pty, COORD { X: cols as i16, Y: rows as i16 }) };
+        if self.pty != 0 {
+            unsafe { ResizePseudoConsole(self.pty, COORD { X: cols as i16, Y: rows as i16 }) };
+        }
+    }
+
+    pub fn end(&mut self) {
+        let pty = std::mem::take(&mut self.pty);
+        if pty != 0 {
+            unsafe { windows_sys::Win32::System::Console::ClosePseudoConsole(pty) };
+        }
     }
 
     pub fn alive(&self) -> bool {
@@ -531,10 +586,8 @@ impl Term {
 #[cfg(windows)]
 impl Drop for Term {
     fn drop(&mut self) {
-        unsafe {
-            windows_sys::Win32::System::Console::ClosePseudoConsole(self.pty);
-            windows_sys::Win32::Foundation::CloseHandle(self.process);
-        }
+        self.end();
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.process) };
     }
 }
 
@@ -592,6 +645,41 @@ mod tests {
         let bash = Path::new(r"C:\Program Files\Git\bin\bash.exe");
         assert_eq!(command("bash", Some(bash)), (r#""C:\Program Files\Git\bin\bash.exe" --login -i"#.to_string(), vec![("CHERE_INVOKING".to_string(), "1".to_string())]));
         assert!(command("bash", None).0.starts_with("powershell.exe"), "Git Bash that went away falls back to PowerShell");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_script_runs_in_each_windows_shell_and_says_how_it_ended() {
+        let bash = git_bash();
+        let mut cases = vec![("cmd", "echo one\nexit 3", 3), ("powershell", "echo \"one two\"\ncmd /c exit 3", 3), ("powershell", "echo one\necho 'done'", 0), ("powershell", "Get-Item nowhere-at-all", 1)];
+        if bash.is_some() {
+            cases.extend([("bash", "echo \"one\" 'two'\n(exit 3)", 3), ("bash", "for i in one two; do\necho $i\ndone", 0)]);
+        }
+        for (id, script, code) in cases {
+            let (line, env) = once(id, bash.as_deref(), script);
+            let t = Term::run(&std::env::temp_dir(), 80, 14, &line, &env).unwrap();
+            let done = (0..600).find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                t.exit_code()
+            });
+            assert_eq!(done, Some(code), "{id}: {script}: {}", t.text());
+            assert!(!script.contains("one") || t.text().contains("one"), "{id}: {}", t.text());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_ended_terminal_keeps_its_words_and_stops_its_command() {
+        let mut t = Term::run(&std::env::temp_dir(), 80, 14, "cmd.exe /s /c \"echo here & %SystemRoot%\\System32\\ping.exe -n 60 127.0.0.1\"", &[]).unwrap();
+        let until = |t: &Term, ok: &dyn Fn(&Term) -> bool| (0..400).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            ok(t)
+        });
+        assert!(until(&t, &|t| t.text().contains("here")));
+        t.end();
+        assert!(until(&t, &|t| !t.alive()) && t.text().contains("here"));
+        let s = t.screen.lock().unwrap();
+        assert_eq!(s.used(), s.lines.iter().rposition(|l| l.iter().any(|c| c.ch != ' ')).unwrap() + 1);
     }
 
     #[cfg(windows)]

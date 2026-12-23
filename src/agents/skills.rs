@@ -13,6 +13,7 @@ pub struct Skill {
     pub scope: String,
     pub error: Option<String>,
     pub files: Vec<PathBuf>,
+    pub edited: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -86,7 +87,8 @@ pub fn read(dir: &Path, scope: &str) -> Skill {
         Ok((name, about)) => (if name.is_empty() { folder } else { name }, about, None),
         Err(e) => (folder, String::new(), Some(e)),
     };
-    Skill { name, description, dir: dir.to_path_buf(), scope: scope.to_string(), error, files: files(dir) }
+    let edited = fs::metadata(dir.join("SKILL.md")).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    Skill { name, description, dir: dir.to_path_buf(), scope: scope.to_string(), error, files: files(dir), edited }
 }
 
 pub fn list(dir: &Path, scope: &str) -> Vec<Skill> {

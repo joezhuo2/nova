@@ -296,7 +296,7 @@ fn runnable(lang: &str, text: &str) -> bool {
 }
 
 pub fn shell_input(text: &str) -> String {
-    shell_lines(text).iter().map(|l| format!("{l}\r")).collect()
+    shell_lines(text).join("\n")
 }
 
 /// The pieces of a message and the addresses its links point at.
@@ -795,7 +795,7 @@ impl Ui {
                     let fit = picture.map_or(1.0, |t| ((wrap - pad * 2.0) / t.w as f32).min(1.0));
                     let extent = picture.map_or(extent, |t| Vec2::new((t.w as f32 * fit).round(), (t.h as f32 * fit).round()));
                     let card = Rect::new(pos.x, y, wrap, head + extent.y + pad);
-                    y += card.h;
+                    y = self.run_at(i, card, draw);
                     let Some(clip) = draw.filter(|clip| card.overlaps(clip)) else {
                         if draw.is_some() && !self.find.is_empty() && !pictured {
                             let n = text.lines().map(|l| super::find_spans(l, &self.find).len()).sum::<usize>();
@@ -825,10 +825,10 @@ impl Ui {
                         let swap = Rect { x: copy.x - copy.w - self.px(4.0), ..copy };
                         if self.runnable && runnable(lang, text) {
                             if self.button(swap) {
-                                self.run = Some(shell_input(text));
+                                self.run = Some(super::run_box::Ask { place: self.place, piece: i, script: shell_input(text), card });
                             }
-                            self.hint(swap, "Run in the terminal");
-                            self.describe(format!("run:{key}"), accesskit::Role::Button, "Run in the terminal", swap);
+                            self.hint(swap, "Run it here");
+                            self.describe(format!("run:{key}"), accesskit::Role::Button, "Run it here", swap);
                             let tone = if self.hovered(swap) { TEXT } else { DIM };
                             let w = self.measure(RUN, small, Font::Icon);
                             self.text_in(RUN, Rect { x: (swap.x + (swap.w - w) * 0.5).round(), ..swap }, small, tone, Font::Icon, Some(clip));
@@ -1056,7 +1056,7 @@ mod tests {
     fn only_shell_blocks_can_be_run_and_prompts_are_dropped() {
         assert!(runnable("bash", "ls") && runnable("PowerShell", "dir") && runnable("ps1", "dir") && runnable("", "$ ls") && runnable("", "cargo test"));
         assert!(!runnable("rust", "fn main() {}") && !runnable("", "just some words") && !runnable("bash", "  \n"));
-        assert_eq!(shell_input("$ cd app\n\nnpm test\n"), "cd app\rnpm test\r");
+        assert_eq!(shell_input("$ cd app\n\nnpm test\n"), "cd app\nnpm test");
     }
 
     #[test]

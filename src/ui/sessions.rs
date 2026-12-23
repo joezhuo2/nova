@@ -1,4 +1,4 @@
-use super::bar::{Action, CARD_GLASS, CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, edge_at, model_label, shortcut};
+use super::bar::{Action, CARD_GLASS, CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, FRESH, edge_at, model_label, shortcut};
 use super::inspect::{ago, duration, mark, plural, status_word};
 use super::nest::{self, Nest, TEMP, Tree};
 use super::{DIM, Font, HOVER, KEY, LINE, Menu, RED, Rect, SELECTED, Scroll, TEXT, Ui, ROUND, ROUND_CARD, ROW, ROW_HEAD, ROW_LIST, S12, S16, S24, S32, S4, S8};
@@ -71,12 +71,14 @@ pub struct Sessions {
     pub dock: Option<Rect>,
     pub shown: f32,
     pub fresh: Option<PathBuf>,
+    pub plus: Option<PathBuf>,
     press: Option<(String, Vec2)>,
     pub drag: Option<String>,
     pub dropped: Option<String>,
     group_press: Option<(PathBuf, Vec2)>,
     group_drag: Option<PathBuf>,
     group_menu: Option<(PathBuf, Rect, Menu)>,
+    pub menu: Option<(String, Rect)>,
     olds: Arc<Vec<Old>>,
     nest: (u64, Arc<Nest>),
     scan: Option<import::Growing>,
@@ -333,6 +335,7 @@ impl Sessions {
             dock: None,
             shown: 0.0,
             fresh: None,
+            plus: None,
             press: None,
             drag: None,
             dropped: None,
@@ -344,6 +347,7 @@ impl Sessions {
             group_press: None,
             group_drag: None,
             group_menu: None,
+            menu: None,
             import: None,
             cards: json!({}),
         }
@@ -991,7 +995,7 @@ impl Sessions {
                     if adds {
                         let w = ui.measure("+", ui.px(17.0), Font::Text);
                         ui.text_in("+", Rect { x: (add.x + (add.w - w) * 0.5).round(), ..add }, ui.px(17.0), if adding { TEXT } else { DIM }, Font::Text, Some(view));
-                        ui.hint(add.intersect(&view), &format!("New chat in {name}"));
+                        ui.hint(add.intersect(&view), &format!("New chat in {name}. Drag it onto the panes to place it"));
                         ui.describe(format!("group-new:{}", f.display()), Role::Button, format!("New chat in {name}"), add.intersect(&view));
                     }
                     heads.push((f.to_path_buf(), shown));
@@ -1000,7 +1004,7 @@ impl Sessions {
                         self.group_menu = Some((f.to_path_buf(), Rect::new(at.x, at.y, 1.0, 1.0), Menu::default()));
                     }
                     if picked && adding {
-                        self.fresh = Some(f.to_path_buf());
+                        (self.press, self.plus) = (ui.input.cursor.map(|c| (FRESH.to_string(), c)), Some(f.to_path_buf()));
                     } else if picked {
                         self.group_press = ui.input.cursor.map(|c| (f.to_path_buf(), c));
                     }
@@ -1129,6 +1133,10 @@ impl Sessions {
                 let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
                 ui.text_in(&place, at, small, DIM, Font::Text, Some(at.intersect(&view)));
             }
+            if ui.input.secondary && hot {
+                let at = ui.input.cursor.unwrap_or(Vec2::new(shown.x, shown.y));
+                self.menu = Some((a.id.clone(), Rect::new(at.x, at.y, 1.0, 1.0)));
+            }
             let on_tool = tools && [star, shelve, edit, erase].iter().any(|t| ui.hovered(*t));
             let state = if a.cloud.is_some() { "Cloud session".into() } else { status_word(a.status) };
             let marks = [(starred, ", starred"), (shelved, ", archived"), (chosen, ", selected")].iter().filter(|m| m.0).map(|m| m.1).collect::<String>();
@@ -1152,6 +1160,7 @@ impl Sessions {
                 self.press = None;
                 match self.drag.take() {
                     Some(id) => self.dropped = Some(id),
+                    None if id == FRESH => self.fresh = self.plus.take(),
                     None => {
                         (self.picked, self.bulk, self.anchor) = (Vec::new(), None, Some(id.clone()));
                         opened = Some(id);

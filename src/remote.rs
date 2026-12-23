@@ -276,7 +276,7 @@ pub fn command(folder: &Path, argv: &[&str], env: &[(String, String)]) -> Comman
     }
 }
 
-fn win_quote(a: &str) -> String {
+pub fn win_quote(a: &str) -> String {
     if !a.is_empty() && !a.contains([' ', '\t', '"']) {
         return a.into();
     }

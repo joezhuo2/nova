@@ -1033,6 +1033,15 @@ impl Config {
         self.projects.iter().find(|p| p.has(id))
     }
 
+    pub fn project_at(&self, folder: &Path) -> Option<usize> {
+        let own = self.projects.iter().position(|p| p.folder == folder || p.folders.iter().any(|f| f == folder));
+        own.or_else(|| (0..self.projects.len()).filter(|&i| folder.starts_with(&self.projects[i].folder)).max_by_key(|&i| self.projects[i].folder.components().count()))
+    }
+
+    pub fn lead(&mut self, i: usize, id: &str) {
+        (self.projects[i].coordinator, self.projects[i].paused) = (id.into(), false);
+    }
+
     pub fn paused(&self, id: &str) -> bool {
         self.project_of(id).is_some_and(|p| p.paused)
     }
@@ -1566,6 +1575,12 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         c.projects[0].paused = true;
         assert!(c.paused("t0b") && c.paused("lead2") && !c.paused("stranger"));
         assert_eq!((c.dirs_for(&work), c.dirs_for(Path::new("else"))), (vec!["shared".into(), "web".into()], vec![PathBuf::from("shared")]), "only the project's main folder brings its other folders");
+        c.projects.push(Project { folder: work.join("deep"), ..Project::default() });
+        assert_eq!([work.join("tree"), "web".into(), work.join("deep").join("x")].map(|f| c.project_at(&f)), [Some(0), Some(0), Some(2)], "a folder inside a project belongs to the closest one");
+        c.projects.remove(1);
+        assert_eq!(c.project_at(Path::new("else")), None);
+        c.lead(0, "lead3");
+        assert!(c.projects[0].coordinator == "lead3" && !c.paused("t0b") && c.relink("lead3", "lead2"));
         assert!(c.forget(&["lead2", "t0b"]) && !c.forget(&["lead2"]));
         assert!(c.projects[0].coordinator.is_empty() && c.project_of("t0b").is_none());
     }

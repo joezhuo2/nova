@@ -275,7 +275,7 @@ impl Watcher {
                 *offset += line.len() as u64;
                 let said = serde_json::from_slice::<Value>(&line).ok().and_then(|v| super::parse::from_afar(&v));
                 if let Some(m) = said.filter(|m| m.id.is_none() || !a.messages.iter().any(|o| o.id == m.id)) {
-                    a.apply(AgentEvent::Text(m));
+                    a.slot(m);
                 }
                 line.clear();
             }
@@ -559,6 +559,37 @@ mod tests {
     }
 
     #[test]
+    fn messages_from_the_phone_go_before_the_replies_that_came_in_first() {
+        let home = std::env::temp_dir().join(format!("nova-watch-phone-{}", std::process::id()));
+        let project = home.join("projects").join("work");
+        fs::create_dir_all(&project).unwrap();
+        let file = project.join(format!("{SESSION}.jsonl"));
+        fs::write(&file, "").unwrap();
+        let time = |s: u64| format!("2026-12-22T01:42:{s:02}.000Z");
+        let base = super::super::parse::instant(&time(0)).unwrap();
+        let phone = |id: &str, s: u64| json!({"type": "user", "uuid": id, "timestamp": time(s), "origin": {"kind": "human"}, "message": {"role": "user", "content": [{"type": "text", "text": id}]}}).to_string() + "\n";
+        let (mut store, mut watcher) = (Store::default(), Watcher::new(home.clone()));
+        store.apply(SESSION, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: String::new(), mode: String::new() });
+        store.apply(SESSION, AgentEvent::Remote(Some("https://claude.ai/code/session_1".into())));
+        watcher.poll(&mut store);
+        let say = |store: &mut Store, text: &str, thinking: bool, s: u64| store.apply(SESSION, AgentEvent::Text(super::super::Message { text: text.into(), thinking, at: base + s, ..Default::default() }));
+        let step = |store: &mut Store, tool: &str, s: u64| store.apply(SESSION, AgentEvent::Step(super::super::Step { tool: tool.into(), at: base + s, ..Default::default() }));
+        say(&mut store, "before", false, 1);
+        step(&mut store, "Old", 2);
+        step(&mut store, "Bash", 11);
+        say(&mut store, "thought", true, 12);
+        say(&mut store, "answer one", false, 13);
+        say(&mut store, "answer two", false, 21);
+        step(&mut store, "Read", 22);
+        fs::write(&file, phone("one", 10) + &phone("two", 20) + &phone("three", 30)).unwrap();
+        (0..3).for_each(|_| watcher.poll(&mut store));
+        let a = store.get(SESSION).unwrap();
+        assert_eq!(a.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["before", "one", "thought", "answer one", "two", "answer two", "three"]);
+        assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.after)).collect::<Vec<_>>(), [("Old", 1), ("Bash", 2), ("Read", 6)], "tool calls stay in the turn they ran in");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
     fn a_finished_session_keeps_only_its_end_until_it_is_opened() {
         let home = std::env::temp_dir().join(format!("nova-watch-lean-{}", std::process::id()));
         let project = home.join("projects").join("C--work");
@@ -569,7 +600,7 @@ mod tests {
         fs::write(subagents.join("agent-a1.meta.json"), include_str!("fixtures/subagent.meta.json")).unwrap();
         let (mut store, mut watcher) = (Store::default(), Watcher::new(home.clone()));
         watcher.poll(&mut store);
-        let shape = |store: &Store| store.agents.iter().map(|a| (a.id.clone(), a.status, a.messages.clone(), a.steps.len(), a.diffs.len(), a.files.clone(), a.lean)).collect::<Vec<_>>();
+        let shape = |store: &Store| store.agents.iter().map(|a| (a.id.clone(), a.status, a.messages.iter().map(|m| crate::agents::Message { at: 0, ..m.clone() }).collect::<Vec<_>>(), a.steps.len(), a.diffs.len(), a.files.clone(), a.lean)).collect::<Vec<_>>();
         let full = shape(&store);
         assert!(full.len() == 2 && full[0].3 > 1);
         let (ended, reply) = (store.get(SESSION).unwrap().ended, crate::calls::reply(store.get(SESSION).unwrap()));

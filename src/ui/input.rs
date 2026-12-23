@@ -702,7 +702,7 @@ impl Ui {
         if let Some((x, y)) = inp.editor.cursor_position().filter(|_| caret) {
             self.caret = Some(Rect::new(rect.x + x as f32, rect.y + y as f32 - scroll, 1.0, line));
             let (w, color) = if block { ((size * 0.55).round(), super::veil(super::CARET, 0.45)) } else { (self.caret_w(), super::CARET) };
-            if block || self.caret_lit() {
+            if self.typing.is_none() && (block || self.caret_lit()) {
                 self.quads.extend(quad(x as f32, y as f32, w, color));
             }
         }

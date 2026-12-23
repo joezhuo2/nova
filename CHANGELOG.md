@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.5] - 2026-12-22
+
+- Make a Claude chat you already have its project's coordinator: from its ⋯ menu, a right click in the session list, or `Ctrl+K`. It keeps its messages and takes over the threads of an earlier coordinator (#346).
+- Running a command block opens a small terminal under it, with live output, typing, stop, run again, and a button to move it to the Terminal tab (#351).
+- Drag the **+** of a folder in the session list onto the Console panes to place a new chat where you want it (#350).
+- The Library has a search box for everything in it, or for only the open tab (#353).
+- Every Library list can be sorted: by name, newest, type, status, or the ones that are on first. Plugins turn on and off with a switch, as in Settings.
+- Fixed: for half a minute after a start, dropping a chat on the Console panes could fail with "Split view holds 3 columns" because of saved chats that had not come back.
+- Fixed: messages sent from your phone could show below the replies, thinking and tool calls that answered them. Each reply sits under its own message.
+
 ## [0.6.4] - 2026-12-22
 
 - Every message box has an orange send button. It does what Enter does and is dim while there is nothing to send (#345).

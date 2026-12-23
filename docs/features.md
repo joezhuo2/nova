@@ -120,13 +120,19 @@ rows stay, and so does the thinking orb.
   number beside **Sessions** counts every session in the list. Subagents stay folded
   under their chat as **Show N subagents** until you click that row. Rows slide
   open and shut when a folder, **Show N more** or **Show N subagents** is
-  clicked. The `+` at the right end of a folder row starts a new chat in that folder. `Ctrl+B` or
+  clicked. The `+` at the right end of a folder row starts a new chat in that folder;
+  drag it onto the panes to choose where the chat goes. `Ctrl+B` or
   the button at the left of the caption strip hides and shows the whole list.
 - **Chats**: a click on a session opens it as a pane in place of the pane in
   use. Drag a session from the list onto a pane to split the view: the left,
   right, top or bottom edge of the pane makes room for it there, and the middle
   replaces the chat there. Drag an open pane by its title to move it the same way;
-  dropped on the middle of another pane, the two trade places. While you drag, an empty outline of a card shows the
+  dropped on the middle of another pane, the two trade places. Drag the `+` of a
+  folder row the same way for an empty new-chat pane beside the open chats: the
+  message box and the bar's folder, model, effort and mode apply to it while it is
+  the pane in use, and sending turns it into the chat in the same place. `Esc` or
+  its cross removes it. There is one such pane at a time; a second drop moves it.
+  While you drag, an empty outline of a card shows the
   place the chat will take and the open panes slide aside for it. The view
   holds up to 3 columns of 2 chats, and says so when a drop would pass that. The cross on a pane closes it. Open panes come back
   the next time Nova starts.
@@ -461,11 +467,13 @@ rows stay, and so does the thinking orb.
   file you close stay until the chat closes. Files over 1 MB and binary files
   only get the open buttons.
 - **Terminal tab**: a PowerShell in the agent's folder, with a coloured prompt,
-  coloured commands as you type them, and the colours your programs print.
+  coloured commands as you type them, and the colours your programs print. A
+  command moved here from a message covers the shell until it ends; `Enter`
+  then goes back to the shell.
 - **Preview tab** (`Ctrl+6`, Windows): a live browser inside the chat, the
   Edge WebView2 that ships with Windows. It opens the chat's dev server by
   itself the first time, taking the newest `localhost` address the Terminal
-  tab, a background task or a tool call printed, and you can type any
+  tab, a command run in the messages, a background task or a tool call printed, and you can type any
   address. Back, reload and open-in-browser sit beside the address. The agent
   gets six tools for it, so it can check its own work: `preview_navigate`
   opens or reloads a page and waits for it to load, `preview_screenshot`
@@ -591,9 +599,19 @@ rows stay, and so does the thinking orb.
   engine.
 - A shell code block (`bash`, `sh`, `powershell`, `cmd` and the like, or a
   plain block that starts with `$ ` or a common command) has a Run button
-  beside Copy. It opens the chat's Terminal tab and types the block's lines
-  there, one Enter each, with any leading `$ ` dropped, so the command runs in
-  plain sight. It is not shown on other code blocks.
+  beside Copy. It runs the block at once, with any leading `$ ` dropped, in a
+  small terminal that opens right under it: in the chat's folder and the shell
+  from Settings > General > Terminal shell, on the remote machine for an SSH or
+  WSL chat. The output is live and in colour, and the box grows with it to 14
+  lines, then scrolls inside. Click it to type, so a yes or no question can be
+  answered; `Esc` or a click outside gives the keyboard back to the message
+  box. The row on top shows the command and `Running`, `Stopped` or the exit
+  code, with buttons to stop it, run it again, move it to the Terminal tab and
+  close it. Stop sends `Ctrl+C` and ends the command if it still runs 1.5
+  seconds later. Several can be open at once. They keep running while you
+  scroll or read another chat, end with the chat or Nova, and are not saved.
+  Nova's own update waits for them. The button is not shown on other code
+  blocks.
 - A path, link or image in a reply that points at a video file (`mp4`, `webm`,
   `mov`, `mkv`, `avi`, `m4v`) is followed by a card: a frame from the video
   when `ffmpeg` is on the PATH, otherwise the file name, with a play mark. A
@@ -682,6 +700,22 @@ rows stay, and so does the thinking orb.
   its group on the tab you used last; hotkeys, slash commands, `Ctrl+K` and
   pins open their tab directly. What you typed in a tab stays while you look at
   another.
+- The search box at the top of the **Library** card (`Ctrl+F`) matches names and
+  descriptions. The switch beside it says where it looks: **All** four tabs, or
+  only the open one; `Ctrl+F` again flips it. Results are grouped by tab with a
+  count, and lists that are still loading join when they arrive. Click a tab's
+  name to go there with the same words. A document opens, a plugin turns on or
+  off, **Install** and **Add** work from the row, and a skill, marketplace, hook
+  or server opens in its own list. The last rows search skills.sh or the MCP
+  registry for the words, and only a click on them sends anything. `Esc` clears
+  the box.
+- The button right of the **Library** search box shows the order of the open
+  list; click it for the next one. Artifacts sort by newest, name or type;
+  Skills by source, name or last edit; Plugins by when they were added, name or
+  the ones that are on first; Connectors as listed, by name, on first or by
+  status with the ones that need you on top. Browse, Marketplaces and Hooks have
+  their own orders. A row you switch stays in place until the pointer leaves the
+  list. The orders last until Nova closes.
 - **Artifacts**, a tab of the **Library** card, lists the documents your agents
   made and the pages they published to claude.ai, by chat, newest first. Click
   a document to open it in its chat's Preview tab, or a chat's title to open
@@ -978,13 +1012,16 @@ rows stay, and so does the thinking orb.
   hyphens), writes `<name>/SKILL.md` with a starter body in the scope its chip
   shows (User or Project) and opens it. **Delete this skill** asks once more,
   then moves the whole folder to the Recycle Bin. **Browse** opens on the most
-  installed public skills on [skills.sh](https://skills.sh); its search row
-  finds skills there and plugins in your marketplaces. **Install** on a skill
+  installed public skills on [skills.sh](https://skills.sh); type in the card's
+  search box and pick **Search skills.sh** to find skills there and plugins in
+  your marketplaces. **Install** on a skill
   copies it into your skills folder with `npx skills add` (needs Node.js), and
   on a plugin runs `claude plugin install` for you. A skill you already have
   says Installed. Read a public skill before you use it: it runs with the
-  agent's permissions. **Plugins** switches each
-  plugin on, off or back to not set at user, project or local level, searches
+  agent's permissions. **Plugins** has a switch
+  for each plugin at user, project or local level: a plugin that is not set at a
+  level shows what the level below says, and switching it back to that removes
+  the setting again. It searches
   the marketplaces to install one, and has **Update** and **Uninstall** (asks
   once more) on each installed plugin and **Update all plugins**; they run
   `claude plugin` hidden and show progress and errors on the row.
@@ -1136,6 +1173,13 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   coordinator a message to carry on; it can reopen its threads itself.
 - **New**, or `Alt+L` again, starts a fresh coordinator that takes over the threads. The old chat
   stays in the session list.
+- **Make coordinator**, in a chat's ⋯ menu, on a right click of its row in the
+  session list and in `Ctrl+K`, turns a Claude chat you already have into the
+  coordinator. It keeps its messages and restarts in place once its turn and
+  background tasks end. It uses the project that holds its folder, or makes one
+  named after the folder, and takes over the threads of an earlier coordinator
+  as **New** does. A chat you did not name is titled after the project. Threads,
+  subagents, cloud sessions and chats over SSH or WSL do not offer it.
 
 ### Pause
 
