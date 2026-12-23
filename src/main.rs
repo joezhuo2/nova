@@ -73,6 +73,7 @@ const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 // while another window has focus, working strands animate at 30 fps and the idle scene at 10 fps, so a Nova left open costs half the GPU
 const BACKGROUND_ANIMATED: Duration = Duration::from_millis(33);
 const BACKGROUND_AMBIENT: Duration = Duration::from_millis(100);
+const CALM_FRAME: Duration = Duration::from_millis(250);
 const ANIMATED_FRAME: Duration = Duration::from_millis(16);
 const CROWD: usize = 3000;
 const INPUT_ACTIVE: Duration = Duration::from_millis(1500);
@@ -85,6 +86,7 @@ const POLL: Duration = Duration::from_secs(1);
 const HIDDEN_CHECK: Duration = Duration::from_secs(20);
 const TRIM_SETTLED: Duration = Duration::from_secs(8);
 const TRIM_UNFOCUSED: Duration = Duration::from_secs(30);
+const TRIM_IDLE: Duration = Duration::from_secs(60);
 const ROOTS_EVERY: Duration = Duration::from_secs(10);
 const MODELS_EVERY: Duration = Duration::from_secs(6 * 3600);
 const OPEN_WAIT: Duration = Duration::from_secs(30);
@@ -2522,6 +2524,9 @@ impl State {
         self.scene.sync(&self.store);
         self.alert();
         self.window.request_redraw();
+        if self.hidden {
+            self.trim_at.get_or_insert(Instant::now() + TRIM_SETTLED);
+        }
     }
 
     fn log_failure(&self, id: &str, was: Option<Status>) {
@@ -4054,14 +4059,16 @@ impl ApplicationHandler<UserEvent> for App {
         s.idle_update();
         let used = s.last_input.elapsed() < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping;
         if s.trim_at.is_some_and(|t| t <= Instant::now()) && (s.hidden || !used) {
-            s.trim_at = None;
+            s.trim_at = (!s.hidden).then(|| Instant::now() + TRIM_IDLE);
             platform::trim_working_set();
         }
         if s.hidden {
             // no frames are drawn while hidden, so wake for the next schedule
             s.run_schedules(true);
             s.release();
-            el.set_control_flow(if s.shell.config.schedules.is_empty() && s.held.is_empty() && !(s.installs_updates() && update::ready()) { ControlFlow::Wait } else { ControlFlow::WaitUntil(Instant::now() + HIDDEN_CHECK) });
+            let idle = s.shell.config.schedules.is_empty() && s.held.is_empty() && !(s.installs_updates() && update::ready());
+            let next = s.trim_at.into_iter().chain((!idle).then(|| Instant::now() + HIDDEN_CHECK)).min();
+            el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
             s.quick.pace(el);
             return;
         }
@@ -4072,6 +4079,7 @@ impl ApplicationHandler<UserEvent> for App {
             (Some(_), ..) => s.due,
             (None, true, _) => s.last_frame + s.display_frame,
             (None, false, true) => s.last_frame + if s.focused && s.scene.strands.len() < CROWD { ANIMATED_FRAME.max(s.display_frame) } else { BACKGROUND_ANIMATED },
+            (None, false, false) if s.renderer.calm() => s.last_frame + CALM_FRAME,
             (None, false, false) => s.last_frame + if s.focused { AMBIENT_FRAME } else { BACKGROUND_AMBIENT },
         };
         if next <= now {

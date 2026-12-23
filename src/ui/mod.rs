@@ -1614,6 +1614,30 @@ impl Ui {
         picked
     }
 
+    pub fn signature(&self) -> Option<u64> {
+        if self.snap || self.wipe.is_some() || !self.media.uploads.is_empty() || !self.media.dropped.is_empty() || !self.thumbs.pending.is_empty() {
+            return None;
+        }
+        let mut h = DefaultHasher::new();
+        [self.size.x, self.size.y, self.scale, self.flat, self.light].map(f32::to_bits).hash(&mut h);
+        h.write(bytemuck::cast_slice(&self.quads));
+        self.textured.hash(&mut h);
+        for t in &self.texts {
+            [t.pos.x, t.pos.y, t.clip.x, t.clip.y, t.clip.w, t.clip.h].map(f32::to_bits).hash(&mut h);
+            t.color.hash(&mut h);
+            match t.src {
+                Src::Label(key) => key.hash(&mut h),
+                Src::Input(i) => {
+                    let b = self.inputs[i].buffer();
+                    let (s, (w, tall)) = (b.scroll(), b.size());
+                    (i, s.line, s.vertical.to_bits(), s.horizontal.to_bits(), w.map(f32::to_bits), tall.map(f32::to_bits)).hash(&mut h);
+                    b.lines.iter().for_each(|l| l.text().hash(&mut h));
+                }
+            }
+        }
+        Some(h.finish())
+    }
+
     pub fn text_areas(&mut self) -> (&mut FontSystem, &mut SwashCache, Vec<TextArea<'_>>) {
         let Ui { fonts, swash, texts, cache, inputs, .. } = self;
         let areas = texts
@@ -1642,6 +1666,25 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_that_looks_the_same_has_the_same_signature() {
+        let mut ui = Ui::new();
+        let mut look = |text: &str, x: f32, light: f32| {
+            ui.begin(Vec2::new(400.0, 300.0), 1.0, 0.016);
+            ui.light = light;
+            ui.fill(Rect::new(x, 10.0, 40.0, 20.0), 4.0, HOVER);
+            ui.text(text, Vec2::new(20.0, 40.0), 13.0, TEXT, Font::Text, None);
+            let look = ui.signature().unwrap();
+            ui.end();
+            look
+        };
+        let first = look("7s ago", 10.0, 0.0);
+        assert_eq!(first, look("7s ago", 10.0, 0.0));
+        assert!([look("8s ago", 10.0, 0.0), look("7s ago", 11.0, 0.0), look("7s ago", 10.0, 1.0)].iter().all(|l| *l != first));
+        ui.wipe = Some((Vec2::ZERO, 1.0));
+        assert_eq!(ui.signature(), None, "a frame with more to it than quads and text is always drawn");
+    }
 
     #[test]
     fn a_row_tip_sits_beside_its_row_and_clear_of_the_rows_around_it() {

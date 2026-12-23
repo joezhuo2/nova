@@ -16,7 +16,8 @@ const STALL: Duration = Duration::from_secs(300);
 // most transcripts handed to the loader thread at once, so little is read past a strand limit
 const IN_FLIGHT: usize = 64;
 const ACTIVE: Duration = Duration::from_secs(600);
-const FULL_SCAN: usize = 10;
+const FULL_SCAN: usize = 30;
+const QUIET_SCAN: usize = 10;
 const KEPT_WHOLE: usize = 8;
 // how long one poll may spend reading transcripts it has not seen when no loader thread does it
 const ADMIT_BUDGET: Duration = Duration::from_millis(30);
@@ -87,18 +88,17 @@ fn transcripts(dir: &Path) -> Recent {
     found.collect()
 }
 
-fn scan(home: &Path, seen: &mut Folders, all: bool) -> Recent {
+fn scan(home: &Path, seen: &mut Folders, turn: Option<usize>) -> Recent {
     let now = SystemTime::now();
     let age = |t: &SystemTime| now.duration_since(*t).unwrap_or_default();
     let mut folders = Folders::new();
-    for dir in fs::read_dir(home.join("projects")).into_iter().flatten().flatten() {
+    for (i, dir) in fs::read_dir(home.join("projects")).into_iter().flatten().flatten().enumerate() {
         let path = dir.path();
-        let changed = fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let files = match seen.remove(&path) {
-            Some((at, files)) if !all && at == changed && files.iter().all(|f| age(&f.1) > ACTIVE) => files,
-            _ => transcripts(&path),
-        };
-        folders.insert(path, (changed, files));
+        let due = |every: usize| turn.is_none_or(|n| i % every == n % every);
+        let changed = || fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let known = seen.remove(&path).filter(|(at, files)| !due(FULL_SCAN) && files.iter().all(|f| age(&f.1) > ACTIVE) && (!due(QUIET_SCAN) || *at == changed()));
+        let found = known.unwrap_or_else(|| (changed(), transcripts(&path)));
+        folders.insert(path, found);
     }
     *seen = folders;
     let mut recent: Recent = seen.values().flat_map(|f| &f.1).filter(|f| age(&f.1) < fade_time()).cloned().collect();
@@ -129,7 +129,7 @@ impl Watcher {
         std::thread::spawn(move || {
             let mut seen = Folders::new();
             for n in 0.. {
-                if tx.send(scan(&dir, &mut seen, n % FULL_SCAN == 0)).is_err() {
+                if tx.send(scan(&dir, &mut seen, Some(n))).is_err() {
                     break;
                 }
                 std::thread::sleep(Duration::from_secs(1));
@@ -351,7 +351,7 @@ impl Watcher {
     fn recent(&mut self, store: &mut Store, live: &[String]) {
         match &self.scans {
             Some(scans) => self.recent = scans.try_iter().last().unwrap_or(std::mem::take(&mut self.recent)),
-            None => self.recent = scan(&self.home, &mut Folders::new(), true),
+            None => self.recent = scan(&self.home, &mut Folders::new(), None),
         }
         let finished: Vec<_> = self.loader.iter().flat_map(|l| l.1.try_iter()).collect();
         for (path, found) in finished {
@@ -623,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_folder_is_listed_again_when_it_gets_a_file_or_on_a_full_scan() {
+    fn a_quiet_folder_is_looked_at_in_turn_and_listed_again_when_it_gets_a_file() {
         let home = std::env::temp_dir().join(format!("nova-watch-scan-{}", std::process::id()));
         let project = home.join("projects").join("old");
         fs::create_dir_all(&project).unwrap();
@@ -634,19 +634,24 @@ mod tests {
         };
         write("a.jsonl", "1", 5000);
         let mut seen = Folders::new();
-        let mut sizes = |all| {
-            scan(&home, &mut seen, all);
+        let mut sizes = |turn| {
+            scan(&home, &mut seen, turn);
             let mut sizes: Vec<u64> = seen.values().flat_map(|f| &f.1).map(|f| f.2).collect();
             sizes.sort();
             sizes
         };
-        assert_eq!(sizes(true), [1]);
+        assert_eq!(sizes(Some(1)), [1], "a folder not seen before is read at once");
         write("a.jsonl", "22", 4000);
-        assert_eq!(sizes(false), [1], "a write to an old file waits for the full scan");
-        assert_eq!(sizes(true), [2]);
+        assert_eq!(sizes(Some(QUIET_SCAN)), [1], "a write to an old file waits for the full scan");
+        assert_eq!(sizes(Some(FULL_SCAN)), [2]);
         std::thread::sleep(Duration::from_millis(50));
         write("b.jsonl", "333", 3000);
-        assert_eq!(sizes(false), [2, 3], "a new file is seen at once");
+        assert_eq!(sizes(Some(FULL_SCAN + 1)), [2], "between its turns a quiet folder is left alone");
+        assert_eq!(sizes(Some(FULL_SCAN + QUIET_SCAN)), [2, 3], "a new file is seen on the next turn");
+        write("b.jsonl", "4444", 5);
+        assert_eq!(sizes(Some(FULL_SCAN * 2)), [2, 4]);
+        write("b.jsonl", "55555", 5);
+        assert_eq!(sizes(Some(1)), [2, 5], "a folder in use is read every time");
         fs::remove_dir_all(&home).unwrap();
     }
 
