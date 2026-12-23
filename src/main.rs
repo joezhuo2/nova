@@ -4001,7 +4001,8 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(s) = &mut self.state else { return };
         s.idle_update();
-        if s.trim_at.is_some_and(|t| t <= Instant::now()) {
+        let used = s.last_input.elapsed() < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping;
+        if s.trim_at.is_some_and(|t| t <= Instant::now()) && (s.hidden || !used) {
             s.trim_at = None;
             platform::trim_working_set();
         }
@@ -4015,7 +4016,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let now = Instant::now();
         let close = s.scene.camera.home_ratio() < CLOSE_UP && !s.scene.reduced;
-        let active = now - s.last_input < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping || close;
+        let active = used || close;
         let next = match (s.shell.config.frame_cap(), active, (s.scene.animating() && !s.shell.covers_scene()) || s.ui.counting() || s.ui.breathing || s.ui.unsettled) {
             (Some(_), ..) => s.due,
             (None, true, _) => s.last_frame + s.display_frame,
