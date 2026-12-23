@@ -3,9 +3,9 @@
 ## [0.6.4] - 2026-12-22
 
 - Every message box has an orange send button. It does what Enter does and is dim while there is nothing to send (#345).
-- The Sessions list shows only folders you use. A folder an agent made for tests or temporary work sits folded under the session that made it, or under one **Temporary folders** group when that session is not known (#348).
+- The Sessions list shows only folders you use. A folder an agent made for tests or temporary work sits folded under the session that made it, or under one **Temporary folders** group when that session is not known. Build folders and removed worktrees are listed under their repository (#348).
 - When an agent cannot reach Chrome, the chat says why and what to check, and its ⋯ menu has **Connect Chrome**, which opens the extension's page in Chrome (#358).
-- Fixed: opening, closing, resizing and dragging cards stuttered in Console with long chats open. Nova wraps only the messages near the ones you see right away and the rest in spare moments (#342).
+- Fixed: hiding the session list, opening, closing and resizing cards, and dragging them could freeze for up to half a second in Console with long chats open. Nova wraps the messages in view first and the rest in spare moments (#342).
 - Fixed: a chat moved to another folder in the Sessions list when its agent started working in a git worktree. It stays under its project folder (#348).
 - Fixed: a handed-off chat landed in a new folder. It stays beside the chat it came from and keeps working in the same place (#349).
 - Fixed: after a usage limit, the buttons ran out of a narrow chat. They wrap onto more lines (#347).

@@ -177,6 +177,9 @@ impl Watcher {
             }
             if store.get(id).is_none() {
                 self.admit(store, id, session["cwd"].as_str().unwrap_or_default().into());
+                if session["entrypoint"].as_str().is_some_and(|e| e.starts_with("sdk")) {
+                    store.apply(id, AgentEvent::Scripted(true));
+                }
             }
             self.tail_session(store, id);
             if let Some(name) = session["name"].as_str() {
@@ -660,6 +663,19 @@ mod tests {
         fs::remove_file(&registry).unwrap();
         watcher.poll(&mut store);
         assert_eq!(store.get(SESSION).unwrap().status, Status::Done);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_running_scripted_session_without_a_transcript_is_known_as_scripted() {
+        let home = std::env::temp_dir().join(format!("nova-live-sdk-{}", std::process::id()));
+        fs::create_dir_all(home.join("sessions")).unwrap();
+        for (id, from) in [("script", "sdk-cli"), ("typed", "cli")] {
+            fs::write(home.join("sessions").join(format!("{id}.json")), json!({"pid": std::process::id(), "sessionId": id, "cwd": "/bench/work", "entrypoint": from}).to_string()).unwrap();
+        }
+        let mut store = Store::default();
+        Watcher::new(home.clone()).poll(&mut store);
+        assert_eq!(["script", "typed"].map(|id| store.get(id).unwrap().scripted), [true, false]);
         fs::remove_dir_all(&home).unwrap();
     }
 
