@@ -63,6 +63,13 @@ pub fn browse(url: &str) {
     }
 }
 
+pub fn browse_chrome(url: &str) {
+    let done = unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("chrome.exe").as_ptr(), wide(url).as_ptr(), null(), 1) };
+    if done as isize <= 32 {
+        browse(url);
+    }
+}
+
 pub fn open(path: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
     std::process::Command::new("explorer").arg(path).spawn().map(drop)
 }

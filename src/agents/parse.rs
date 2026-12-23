@@ -64,6 +64,14 @@ fn blocked(content: &str) -> Option<String> {
     Some(format!("**{event} hook blocked** `{tool}`: {reason}"))
 }
 
+pub(super) fn browser_away(tool: &str, said: &str) -> Option<&'static str> {
+    let away = said.starts_with("Browser extension is not connected") || said.starts_with("No browsers are connected") || (tool == "list_connected_browsers" && said.trim() == "[]");
+    away.then_some(match said.contains("third-party provider") {
+        true => "**Claude in Chrome does not work in this chat:** it needs a claude.ai sign-in, and this chat runs through another provider.",
+        false => "**Chrome is not connected.** Open Chrome in the profile that has the Claude extension, and sign in to the extension with the same claude.ai account and organization as Claude Code. **Connect Chrome** in this chat's ⋯ menu opens the extension's page. Then send your message again.",
+    })
+}
+
 pub(super) fn typed(content: &Value) -> Option<&str> {
     match content {
         Value::String(s) => Some(s),
@@ -308,6 +316,11 @@ fn elicitation(r: &Value) -> Value {
         questions.push(json!({"question": message, "header": server, "kind": "confirm", "options": [{"label": "Accept"}, {"label": "Decline"}]}));
     }
     json!({ "questions": questions })
+}
+
+pub fn maker(line: &Value) -> Option<&str> {
+    let from = line["sessions"].as_array().filter(|_| line["type"] == "derived-from")?;
+    from.iter().find(|s| s["via"] == "subprocess")?["id"].as_str()
 }
 
 pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
@@ -567,7 +580,12 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             emit(own, AgentEvent::Status(if m["stop_reason"] == "end_turn" { Status::Waiting } else { Status::Working }));
         }
         ("attachment", _) => from_afar(line).into_iter().for_each(|m| emit(own, AgentEvent::Text(m))),
-        ("derived-from", _) if line["sessions"].as_array().into_iter().flatten().any(|s| s["via"] == "subprocess") => emit(own, AgentEvent::Scripted(true)),
+        ("derived-from", _) => {
+            if let Some(by) = maker(line) {
+                emit(own, AgentEvent::Scripted(true));
+                emit(own, AgentEvent::MadeBy(by.into()));
+            }
+        }
         ("user", _) => {
             let content = &line["message"]["content"];
             if line["promptSource"] == "typed" {
@@ -614,6 +632,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                         emit(own, AgentEvent::Shot { call: to.into(), path });
                     }
                 }
+                if !to.is_empty() {
+                    emit(own, AgentEvent::Browser { call: to.into(), said: said.chars().take(200).collect(), failed: b["is_error"] == true, at: 0 });
+                }
                 if let Some(url) = crate::preview::dev_url(&said).filter(|_| b["type"] == "tool_result") {
                     emit(own, AgentEvent::Served(url));
                 }
@@ -649,6 +670,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             AgentEvent::Step(s) => s.at = at,
             AgentEvent::Mail(m) => m.at = at,
             AgentEvent::Made(m) => m.at = at,
+            AgentEvent::Browser { at: a, .. } => *a = at,
             _ => {}
         }
     }
@@ -822,6 +844,30 @@ mod tests {
         ]});
         let list = commands(&line).unwrap();
         assert_eq!(list, [("tiny:greet (MCP)".to_string(), "tiny · Write a greeting".to_string()), ("plugin:x:db:plain (MCP)".to_string(), "plugin:x:db".to_string())]);
+    }
+
+    #[test]
+    fn a_missing_chrome_extension_is_said_once_until_the_browser_answers() {
+        let mut store = super::super::Store::default();
+        store.apply_line("s", &json!({"type": "system", "subtype": "init", "cwd": "work", "mcp_servers": [{"name": "claude-in-chrome", "status": "pending"}]}));
+        let mut call = |id: &str, tool: &str, said: &str, failed: bool| {
+            store.apply_line("s", &json!({"type": "assistant", "message": {"id": id, "content": [{"type": "tool_use", "id": id, "name": tool, "input": {}}]}}));
+            store.apply_line("s", &json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": failed, "content": [{"type": "text", "text": said}]}]}}));
+            let a = store.get("s").unwrap();
+            (a.chrome_away, a.messages.iter().filter(|m| m.text.contains("Chrome")).count())
+        };
+        let (list, tabs) = ("mcp__claude-in-chrome__list_connected_browsers", "mcp__claude-in-chrome__tabs_context_mcp");
+        let lost = "Browser extension is not connected. Please ensure the Claude browser extension is installed and running";
+        assert_eq!(call("t1", "Bash", lost, false), (false, 0), "only the browser tools count");
+        assert_eq!(call("t2", tabs, "[]", false), (false, 0), "an empty answer of another browser tool is not a lost browser");
+        assert_eq!(call("t3", list, "[]", false), (true, 1));
+        assert_eq!(call("t4", tabs, lost, true), (true, 1), "said once");
+        assert_eq!(call("t5", tabs, "The user refused", true), (true, 1), "a refused call says nothing about the browser");
+        assert_eq!(call("t6", list, r#"[{"deviceId": "d"}]"#, false), (false, 1));
+        assert_eq!(call("t7", tabs, lost, false), (true, 2));
+        store.apply("s", AgentEvent::Chrome(false));
+        assert!(!store.get("s").unwrap().chrome_away, "switching it starts afresh");
+        assert!(browser_away("navigate", "Browser extension is not connected. Claude in Chrome is not available when Claude Code uses a third-party provider").unwrap().contains("another provider"));
     }
 
     #[test]

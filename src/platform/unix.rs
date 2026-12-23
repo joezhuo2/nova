@@ -41,6 +41,14 @@ pub fn browse(url: &str) {
     }
 }
 
+pub fn browse_chrome(url: &str) {
+    let script = match cfg!(target_os = "macos") {
+        true => "open -a 'Google Chrome' \"$0\" || open \"$0\"",
+        false => "command -v google-chrome >/dev/null && exec google-chrome \"$0\"; exec xdg-open \"$0\"",
+    };
+    _ = detach(Command::new("sh").args(["-c", script, url]));
+}
+
 pub fn open(path: impl AsRef<std::ffi::OsStr>) -> io::Result<()> {
     detach(Command::new(opener()).arg(path))
 }

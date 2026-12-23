@@ -12,6 +12,7 @@ mod artifacts;
 mod preview_tab;
 pub mod media;
 pub mod render;
+mod nest;
 mod sessions;
 pub use sessions::deleted as deleted_notice;
 pub mod syntax;
@@ -38,6 +39,8 @@ const HINT_DELAY: f32 = 0.45;
 /// How long after a tooltip hides the next one shows at once, without its delay and fade.
 const HINT_WARM: f32 = 0.5;
 const FADE_STEPS: usize = 8;
+const FREED: usize = 16;
+const FREE_BUDGET: std::time::Duration = std::time::Duration::from_millis(1);
 const SCROLL_RATE: f32 = 5.0;
 pub const LINE: f32 = 1.3;
 pub const CAPTION: f32 = 32.0;
@@ -259,6 +262,13 @@ struct Cached {
     used: bool,
 }
 
+struct Tall {
+    h: f32,
+    keys: Vec<TextKey>,
+    doc: Option<TextKey>,
+    used: bool,
+}
+
 #[derive(Clone, Copy)]
 enum Src {
     Label(TextKey),
@@ -363,7 +373,11 @@ pub struct Ui {
     open_menus: Vec<Rect>,
     held: Vec<Rect>,
     docs: HashMap<TextKey, (std::rc::Rc<(Vec<markdown::Piece>, Vec<String>)>, bool)>,
-    heights: HashMap<TextKey, (f32, Vec<TextKey>, bool)>,
+    heights: HashMap<TextKey, Tall>,
+    last: HashMap<TextKey, TextKey>,
+    laid: std::time::Duration,
+    lay_budget: std::time::Duration,
+    pub unsettled: bool,
     /// The address of a link that was clicked, for the shell to open.
     pub link: Option<String>,
     pub run: Option<String>,
@@ -471,6 +485,12 @@ fn find_spans(text: &str, query: &str) -> Vec<(usize, usize)> {
     spans
 }
 
+fn hash_of(what: impl Hash) -> TextKey {
+    let mut hasher = DefaultHasher::new();
+    what.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn extent(buffer: &Buffer, line: f32) -> Vec2 {
     buffer.layout_runs().fold(Vec2::new(0.0, line), |e, r| Vec2::new(e.x.max(r.line_w), e.y.max(r.line_top + r.line_height)))
 }
@@ -574,6 +594,10 @@ impl Ui {
             held: Vec::new(),
             docs: HashMap::new(),
             heights: HashMap::new(),
+            last: HashMap::new(),
+            laid: std::time::Duration::ZERO,
+            lay_budget: if cfg!(test) { std::time::Duration::MAX } else { std::time::Duration::from_millis(2) },
+            unsettled: false,
             link: None,
             run: None,
             runnable: false,
@@ -617,6 +641,7 @@ impl Ui {
         (self.size, self.scale, self.dt) = (size, scale, dt);
         self.time += dt;
         self.breathing = false;
+        (self.unsettled, self.laid) = (false, std::time::Duration::ZERO);
         if self.input.pressed {
             self.selection = None;
             self.grid = None;
@@ -782,9 +807,18 @@ impl Ui {
     }
 
     pub fn end(&mut self) {
-        self.cache.retain(|_, c| std::mem::take(&mut c.used));
+        let start = std::time::Instant::now();
+        let mut freed = 0;
+        self.cache.retain(|_, c| {
+            let keep = std::mem::take(&mut c.used) || freed >= FREED && start.elapsed() >= FREE_BUDGET;
+            freed += !keep as usize;
+            keep
+        });
         self.docs.retain(|_, d| std::mem::take(&mut d.1));
-        self.heights.retain(|_, h| std::mem::take(&mut h.2));
+        self.heights.retain(|_, h| std::mem::take(&mut h.used));
+        if self.last.len() > (self.cache.len() + self.heights.len()) * 2 {
+            self.last.retain(|_, k| self.cache.contains_key(k) || self.heights.contains_key(k));
+        }
         self.tweens.retain(|_, t| std::mem::take(&mut t.1));
         self.counts.retain(|_, c| std::mem::take(&mut c.used));
         self.media.trim(self.time);
@@ -892,20 +926,60 @@ impl Ui {
 
     // shortcut: a 64-bit hash stands in for the text, key by the text itself if two labels ever collide
     fn cached(&mut self, text: &str, size: f32, font: Font, wrap: f32) -> (TextKey, Vec2) {
-        let mut hasher = DefaultHasher::new();
-        (text, (size * 16.0) as u32, font, wrap as u32).hash(&mut hasher);
-        let key = hasher.finish();
-        let fonts = &mut self.fonts;
-        let c = self.cache.entry(key).or_insert_with(|| {
-            let line = (size * LINE).round();
+        let line = (size * LINE).round();
+        self.shaped(hash_of((text, (size * 16.0) as u32, font)), wrap, line, |fonts| {
             let mut buffer = Buffer::new(fonts, Metrics::new(size, line));
-            buffer.set_size((wrap > 0.0).then_some(wrap), None);
             buffer.set_rich_text(runs(text, font), &attrs(font), Shaping::Advanced, None);
-            buffer.shape_until_scroll(fonts, false);
-            Cached { size: extent(&buffer, line), buffer, used: true }
-        });
-        c.used = true;
-        (key, c.size)
+            buffer
+        })
+    }
+
+    fn shaped(&mut self, text: TextKey, wrap: f32, line: f32, make: impl FnOnce(&mut FontSystem) -> Buffer) -> (TextKey, Vec2) {
+        let key = hash_of((text, wrap as u32));
+        if let Some(c) = self.cache.get_mut(&key) {
+            c.used = true;
+            return (key, c.size);
+        }
+        let old = if wrap > 0.0 { self.last.insert(text, key) } else { None };
+        let old = old.filter(|k| self.cache.get(k).is_some_and(|c| !c.used)).and_then(|k| self.cache.remove(&k));
+        let mut buffer = old.map_or_else(|| make(&mut self.fonts), |c| c.buffer);
+        buffer.set_size((wrap > 0.0).then_some(wrap), None);
+        buffer.shape_until_scroll(&mut self.fonts, false);
+        let size = extent(&buffer, line);
+        self.cache.insert(key, Cached { size, buffer, used: true });
+        (key, size)
+    }
+
+    fn remembered(&mut self, memo: TextKey) -> Option<f32> {
+        let t = self.heights.get_mut(&memo)?;
+        t.used = true;
+        t.keys.iter().for_each(|k| _ = self.cache.get_mut(k).map(|c| c.used = true));
+        t.doc.and_then(|d| self.docs.get_mut(&d)).into_iter().for_each(|d| d.1 = true);
+        Some(t.h)
+    }
+
+    pub fn tall(&mut self, text: &str, size: f32, wrap: f32, rich: bool, near: bool) -> f32 {
+        let text_key = hash_of((text, rich, &self.folder, size.to_bits(), self.scale.to_bits()));
+        let memo = hash_of((text_key, wrap.to_bits(), self.lit(), self.media.changed));
+        if let Some(h) = self.remembered(memo) {
+            return h;
+        }
+        if !near && self.laid >= self.lay_budget {
+            self.unsettled = true;
+            let old = self.last.get(&text_key).copied().and_then(|k| self.remembered(k));
+            return old.unwrap_or_else(|| text.lines().map(|l| (l.len() as f32 * size * 0.5 / wrap.max(size)).ceil().max(1.0)).sum::<f32>() * (size * LINE).round());
+        }
+        let start = std::time::Instant::now();
+        let (h, keys, doc) = if rich {
+            self.lay(text, Vec2::ZERO, size, TEXT, wrap, None)
+        } else {
+            let (key, extent) = self.cached(text, size, Font::Text, wrap);
+            (extent.y, vec![key], None)
+        };
+        self.laid = self.laid.saturating_add(start.elapsed());
+        self.heights.insert(memo, Tall { h, keys, doc, used: true });
+        self.last.insert(text_key, memo);
+        h
     }
 
     pub fn measure(&mut self, text: &str, size: f32, font: Font) -> f32 {

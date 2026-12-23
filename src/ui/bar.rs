@@ -950,6 +950,7 @@ struct Panel {
     seated: bool,
     text_w: f32,
     low: Rect,
+    send: Rect,
     settings: bool,
     input: usize,
     closing: bool,
@@ -1281,7 +1282,7 @@ fn needing(store: &Store) -> Vec<(String, String)> {
                 (Status::NeedsPermission, None) => "permission".to_string(),
                 _ => return None,
             };
-            let title = if a.title.is_empty() { crate::config::folder_name(&a.folder).unwrap_or_default() } else { a.title.clone() };
+            let title = if a.title.is_empty() { crate::config::folder_name(&a.home).unwrap_or_default() } else { a.title.clone() };
             Some((a.id.clone(), format!("{title}: {why}")))
         })
         .collect()
@@ -2116,7 +2117,11 @@ impl Shell {
     }
 
     pub fn wants_keys(&self) -> bool {
-        self.config.first_run || self.leaving() || self.open || self.usage_open || self.sessions.searching() || self.focus.is_some() || self.bar_menu().is_some()
+        self.open || self.sessions.searching() || self.focus.is_some() || self.blocks_hover()
+    }
+
+    pub fn blocks_hover(&self) -> bool {
+        self.config.first_run || self.leaving() || self.usage_open || self.bar_menu().is_some()
             || [self.more.as_ref(), self.speed.as_ref(), self.palette.as_ref()].into_iter().flatten().any(|m| !m.closing)
     }
 
@@ -3525,7 +3530,8 @@ impl Shell {
         let pinned: Vec<&str> = self.panels.iter().filter(|p| p.pinned && !p.closing).filter_map(|p| p.aim.as_deref()).chain(wait.iter().map(String::as_str)).collect();
         self.sessions.keep_pinned(&pinned);
         self.reopen = Some((wait, left - ui.dt));
-        (self.card, self.resize) = (None, Vec2::ZERO);
+        let tip = self.card.take();
+        self.resize = Vec2::ZERO;
         let kept = self.keep_for_menu(ui);
         // the card under an open card menu would take the wheel before the menu is drawn
         let wheel = self.card_menus().iter().any(|m| ui.input.cursor.is_some_and(|c| m.1.rect.contains(c))).then(|| std::mem::take(&mut ui.input.scroll));
@@ -3570,7 +3576,7 @@ impl Shell {
         self.spare.extend(gone.iter().flat_map(Panel::all).flat_map(|p| [p.input].into_iter().chain(p.file.iter().chain(&p.kept).map(|f| f.input))));
         self.panels = keep;
         self.keep_drafts(ui);
-        if let Some(c) = ui.input.cursor.filter(|_| ui.input.pressed) {
+        if let Some(c) = ui.input.cursor.filter(|c| ui.input.pressed && !tip.is_some_and(|t| t.contains(*c))) {
             let under = self.panels.iter().any(|p| !p.closing && p.rect.contains(c));
             if self.sessions.rect.is_some_and(|r| r.contains(c)) && (self.sessions_top || !under) {
                 self.sessions_top = true;
@@ -3820,32 +3826,6 @@ impl Shell {
             p.2.closing = true;
         }
         self.sessions_top |= self.sessions.open && !listed;
-        let live = v.hover.filter(|_| !self.open && self.config.hover_tips && self.peeking().is_none()).and_then(|(id, at)| Some((v.store.get(id)?, at)));
-        match (live, &mut self.tip_card) {
-            (Some((a, at)), Some(c)) => (c.0, c.1) = (a.id.clone(), at),
-            (Some((a, at)), None) => self.tip_card = Some((a.id.clone(), at, 0.0)),
-            _ => {}
-        }
-        if let Some((id, anchor, t)) = self.tip_card.take() {
-            let t = (t + ui.motion_dt() / if live.is_some() { FAST } else { -FAST }).clamp(0.0, 1.0);
-            if let Some(a) = v.store.get(&id).filter(|_| t > 0.0) {
-                let subagents = v.store.agents.iter().filter(|s| s.parent.as_deref() == Some(a.id.as_str())).count();
-                let (cursor, first) = (ui.input.cursor, ui.access.len());
-                if live.is_none() {
-                    ui.input.cursor = None;
-                }
-                ui.alpha = t;
-                let (rect, answer) = inspect::card(ui, a, &v.store.touched(a, self.config.threads_of(&a.id)), subagents, anchor, self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")], &mut self.always);
-                (ui.alpha, ui.input.cursor) = (1.0, cursor);
-                if live.is_some() {
-                    self.card = Some(rect);
-                    self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
-                } else {
-                    ui.access.truncate(first);
-                }
-                self.tip_card = Some((id, anchor, t));
-            }
-        }
         let menu_keys = self.handoff_keys(ui);
         if self.config.switch_on_limit {
             self.refresh_providers(ui);
@@ -3861,7 +3841,7 @@ impl Shell {
             let focused = self.open && i + 1 == self.panels.len() && !(over.is_some() && self.sessions.searching());
             let popup = self.context_card.as_ref().filter(|c| !c.menu.closing).map(|c| c.menu.rect);
             let files = self.files_card.as_ref().filter(|c| !c.menu.closing).map(|c| c.menu.rect);
-            ui.cover = self.panels[i + 1..].iter().map(|q| q.rect).chain(over).chain(popup).chain(files).collect();
+            ui.cover = self.panels[i + 1..].iter().map(|q| q.rect).chain(over).chain(popup).chain(files).chain(tip).collect();
             let cursor = ui.input.cursor;
             let veiled = self.veil > 0.5 && p.aim.is_some() && !p.card();
             if p.closing || veiled || cursor.is_some_and(|c| ui.cover.iter().any(|r| r.contains(c))) {
@@ -3895,6 +3875,35 @@ impl Shell {
                 ui.access[first..].iter_mut().for_each(|a| a.key = format!("{}@{aim}", a.key));
             }
             self.panels[i] = p;
+        }
+        let shown = |id: &str| self.panels.iter().any(|p| !p.closing && p.aim.as_deref() == Some(id));
+        let live = v.hover.filter(|h| !shown(h.0) && self.config.hover_tips && self.peeking().is_none()).and_then(|(id, at)| Some((v.store.get(id)?, at)));
+        match (live, &mut self.tip_card) {
+            (Some((a, at)), Some(c)) => (c.0, c.1) = (a.id.clone(), at),
+            (Some((a, at)), None) => self.tip_card = Some((a.id.clone(), at, 0.0)),
+            _ => {}
+        }
+        if let Some((id, anchor, t)) = self.tip_card.take() {
+            let t = (t + ui.motion_dt() / if live.is_some() { FAST } else { -FAST }).clamp(0.0, 1.0);
+            if let Some(a) = v.store.get(&id).filter(|_| t > 0.0) {
+                let subagents = v.store.agents.iter().filter(|s| s.parent.as_deref() == Some(a.id.as_str())).count();
+                let (cursor, first) = (ui.input.cursor, ui.access.len());
+                let over = self.sessions.rect.filter(|_| self.sessions_top);
+                if live.is_none() || cursor.is_some_and(|c| over.is_some_and(|r| r.contains(c))) {
+                    ui.input.cursor = None;
+                }
+                ui.alpha = t;
+                ui.cover = self.panels.iter().map(|p| p.rect).collect();
+                let (rect, answer) = inspect::card(ui, a, &v.store.touched(a, self.config.threads_of(&a.id)), subagents, anchor, self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")], &mut self.always);
+                (ui.alpha, ui.input.cursor) = (1.0, cursor);
+                if live.is_some() {
+                    self.card = Some(rect);
+                    self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
+                } else {
+                    ui.access.truncate(first);
+                }
+                self.tip_card = Some((id, anchor, t));
+            }
         }
         ui.cover.clear();
         action = self.notices(ui).or(action);
@@ -3934,7 +3943,9 @@ impl Shell {
             None => {}
         }
         let owner =self.panels.last().filter(|p| self.open && !p.closing).and_then(|p| p.aim.clone());
+        let files = self.files_card.take();
         self.card_menus().into_iter().filter(|m| Some(m.0) != owner.as_deref()).for_each(|m| m.1.closing = true);
+        self.files_card = files;
         let prompted = self.prompted.lock().unwrap().take();
         match prompted {
             Some(Ok(Some(name))) => self.use_account(Some(name)),
@@ -5608,7 +5619,7 @@ impl Shell {
 
     fn card_items(&mut self, v: &View, a: &Agent, context: bool) -> Vec<(String, &'static str)> {
         let id = a.id.clone();
-        let place = crate::config::folder_name(&a.folder).unwrap_or("this folder".into());
+        let place = crate::config::folder_name(&a.home).unwrap_or("this folder".into());
         let mut items: Vec<(String, &str)> = Vec::new();
         let names = inspect::tabs(a, context);
         for (i, name) in names.iter().enumerate().filter(|(i, _)| *i > 0 && !(*i == 1 && self.config.tools_in_messages)) {
@@ -5675,7 +5686,14 @@ impl Shell {
         }
         if ((v.live)(&id) || self.repos.demo.is_some()) && crate::agents::acp::provider(&a.model).is_none() {
             let (on, key) = (a.chrome.unwrap_or(self.config.chrome), self.config.key("chrome"));
-            let (state, turn) = if on { ("on", "Turn it off") } else { ("off", "Turn it on") };
+            let (state, turn) = match (on, a.chrome_away) {
+                (true, true) => ("on, not connected", "Turn it off"),
+                (true, false) => ("on", "Turn it off"),
+                _ => ("off", "Turn it on"),
+            };
+            if on && a.chrome_away {
+                chat.push((format!("{PLUG} Connect Chrome\tOpens claude.ai/chrome in Chrome. The extension must be on in that profile and signed in to the same claude.ai account as Claude Code"), "connect"));
+            }
             chat.push((format!("{GLOBE} Claude in Chrome: {state}\tLets Claude use your Chrome browser. {turn}; the chat's session restarts · {key}"), "chrome"));
         }
         chat.push((format!("{CODE} Claude Code settings\tPermissions, hooks, plugins and environment variables in settings.json for {place}"), "claude"));
@@ -5715,6 +5733,8 @@ impl Shell {
             "claude" => self.claude_for = Some(a.folder.clone()),
             "remote" => action = Some(Action::Remote(id.clone())),
             "chrome" => action = Some(Action::Chrome(id.clone())),
+            "connect" if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some("The demo opens nothing".into())),
+            "connect" => crate::platform::browse_chrome("https://claude.ai/chrome"),
             "add-dir" => action = Some(Action::Slash(Some(id.clone()), "add-dir".into(), String::new())),
             "dir" => {
                 let gone = i - items.iter().position(|x| x.1 == "dir").unwrap_or(i);
@@ -6190,7 +6210,7 @@ impl Shell {
         }
         for a in self.sessions.list(v.store, &self.config) {
             let title = if a.title.is_empty() { "Untitled agent" } else { a.title.as_str() };
-            let text = format!("{} {title}\t{} · {}", inspect::status_icon(a.status), crate::config::folder_name(&a.folder).unwrap_or_default(), a.status.label());
+            let text = format!("{} {title}\t{} · {}", inspect::status_icon(a.status), crate::config::folder_name(&a.home).unwrap_or_default(), a.status.label());
             all.push(("Sessions", Command { text, key: String::new(), id: format!("chat:{}", a.id), run: Some(Run::Chat(a.id.clone())), off: false }));
         }
         let asking = v.store.agents.iter().any(|a| a.pending_permission.is_some());
@@ -6636,7 +6656,7 @@ impl Shell {
         if !drawn.iter().any(|s| s.0 == self.usage_at) {
             self.usage_at = drawn[0].0;
         }
-        let folder = target.map(|a| Some(a.folder.clone())).unwrap_or(self.config.folder.clone());
+        let folder = target.map(|a| Some(a.home.clone())).unwrap_or(self.config.folder.clone());
         let folder = folder.as_deref().and_then(crate::config::folder_name);
         let current = |what: Pick| {
             let id = self.setting(what, target);
@@ -7002,6 +7022,8 @@ impl Shell {
         let (size, small, pad) = (ui.px(13.0), ui.px(13.0), ui.px(S24) - ui.px(CARD_GLASS).round());
         let line = (size * LINE).round();
         let agent = p.aim.as_deref().and_then(|id| v.store.get(id));
+        let send = std::mem::take(&mut p.send);
+        let mut sending = focused && send.w > 0.0 && ui.clicked(send);
         let base_y = (ui.size.y * 0.58).round();
         let plain = Vec2::new(ui.px(640.0).min(ui.size.x - ui.px(48.0)), ui.px(240.0).min(base_y - ui.px(150.0)).max(0.0));
         let least = plain.min(Vec2::new(ui.px(360.0), ui.px(80.0)));
@@ -7116,11 +7138,14 @@ impl Shell {
             self.asked = Asked { request, ..Asked::default() };
             ui.set_input(self.other_input, "");
         }
+        let failed = |a: &Agent| a.status == crate::agents::Status::Error && a.pending_permission.is_none() && blocked.is_none();
+        let fixes = agent.filter(|a| failed(a)).map_or(Vec::new(), |a| self.fixes(ui, v.store, a, v.now));
+        let across = if r.w > 0.0 { r.w - g * 2.0 } else { w } - pad * 2.0;
         let ask = match card {
+            _ if !fixes.is_empty() => handoff_ui::fix_spots(ui, &fixes, across).2,
             Some(q) => ask::height(ui, q, &self.asked, w - pad * 2.0, list) + ui.px(8.0),
             None => agent.and_then(|a| a.pending_permission.as_ref()).map_or(ask, |p| inspect::ask_height(ui, p, ask)),
         };
-        let failed = |a: &Agent| a.status == crate::agents::Status::Error && a.pending_permission.is_none() && blocked.is_none();
         let body = if p.card() { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() || failed(a) { ask } else { 0.0 }) };
         let here = p.aim.clone().unwrap_or_default();
         let chips = if p.card() { Vec::new() } else { draft::chips(&ui.inputs[p.input].text(), &p.pastes) };
@@ -7162,7 +7187,7 @@ impl Shell {
             (_, Some(b)) if self.console() => b.rest - g * 2.0,
             _ => w,
         };
-        let extra = (if docked > 0.0 { (full.h - height).max(-history) } else { (full.h - height).max(0.0) } * zoom).round();
+        let extra = (if docked > 0.0 { (full.h - height).max(-history) } else { (full.h - height).min(0.0).max(-history) + (full.h - height).max(0.0) * zoom }).round();
         let (history, above, height) = (history + extra, above + extra, height + extra);
         let w = (w + (full.w - w) * zoom).round();
         p.text_w = if self.sash.is_some() {
@@ -7541,7 +7566,7 @@ impl Shell {
                         (Some(_), None) => crate::agents::demo::folder(&a.folder),
                         (None, None) => Some(a.folder.clone()),
                     };
-                    ui.pins = self.config.pins_said(&a.folder);
+                    ui.pins = self.config.pins_said(&a.home);
                     if p.tab == 0 && p.finding {
                         let bar = Rect { x: view.x + slide * ui.px(28.0), h: ui.px(28.0), ..view };
                         let older;
@@ -7553,6 +7578,9 @@ impl Shell {
                     }
                     ui.runnable = true;
                     ui.text_room = (view.w - (w - p.text_w).max(0.0)).max(0.0);
+                    if self.sash.is_some() || self.sessions.drag.is_some() {
+                        ui.laid = ui.lay_budget;
+                    }
                     let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
                     ui.text_room = f32::INFINITY;
                     ui.find.clear();
@@ -7599,7 +7627,8 @@ impl Shell {
             }
             if let Some(q) = a.pending_permission.as_ref().filter(|q| ask::is_card(q)) {
                 let typed = ui.inputs[p.input].text();
-                let enter = focused && q.tool == "ExitPlanMode" && !typed.trim().is_empty() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter);
+                let enter = focused && q.tool == "ExitPlanMode" && !typed.trim().is_empty() && !ui.input.mods.shift_key() && (sending || ui.key(NamedKey::Enter));
+                sending &= !enter;
                 let mut step = ask::card(ui, q, &mut self.asked, Rect::new(x, y, inner_w, ask - ui.px(8.0)), self.other_input, focused);
                 if enter && step.is_none() {
                     step = Some(Step::Keep);
@@ -7611,38 +7640,34 @@ impl Shell {
                 let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask), self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")], &mut self.always);
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             } else if failed(a) {
-                let (size, h, gap) = (ui.px(13.0), ui.px(28.0), ui.px(8.0));
-                let again = a.messages.iter().rev().find(|m| m.user && !m.thinking).map(|m| m.text.clone());
-                let mut right = x + inner_w;
+                let size = ui.px(13.0);
                 let said = a.error.clone().unwrap_or_else(|| "The last turn ended with an error".into()).split_whitespace().collect::<Vec<_>>().join(" ");
-                for (label, key, tip) in [("Show log", "error-log", "Opens Nova's error log at this chat's error, or shows its transcript when the log has none"), ("Retry last message", "error-retry", "Sends your last message again")] {
-                    if key == "error-retry" && again.is_none() {
+                let (line, spots, _) = handoff_ui::fix_spots(ui, &fixes, inner_w);
+                for (f, r) in fixes.into_iter().zip(spots) {
+                    let r = Rect { x: x + r.x, y: y + r.y, ..r };
+                    ui.fill(r, ui.px(ROUND), if ui.hovered(r) { KEY_HOVER } else { super::KEY });
+                    let shown = ui.fit(&f.label, size, Font::Text, r.w - ui.px(S24) + 1.0);
+                    ui.text_in(&shown, Rect { x: r.x + ui.px(S12), ..r }, size, TEXT, Font::Text, Some(r));
+                    ui.hint(r, &if shown == f.label { f.tip.clone() } else { format!("{}\n{}", f.label, f.tip) });
+                    ui.describe(f.key.clone(), Role::Button, format!("{}. {}", f.label, f.tip), r);
+                    if !ui.clicked(r) {
                         continue;
                     }
-                    let w = ui.measure(label, size, Font::Text) + ui.px(S24);
-                    let r = Rect::new(right - w, y + ((ask - h) * 0.5).round(), w, h);
-                    ui.fill(r, ui.px(ROUND), if ui.hovered(r) { KEY_HOVER } else { super::KEY });
-                    ui.text_in(label, Rect { x: r.x + ui.px(S12), ..r }, size, TEXT, Font::Text, Some(r));
-                    ui.hint(r, tip);
-                    ui.describe(key, Role::Button, label, r);
-                    if ui.clicked(r) {
-                        if key == "error-retry" {
-                            action = again.clone().map(|t| Action::Send(a.id.clone(), t));
-                        } else if let Some((path, line)) = crate::crash::find(&a.id).filter(|_| self.repos.demo.is_none()) {
-                            if let editor::Event::Notice(ok, said) = editor::open_at(&format!("{}:{line}", path.display())) {
-                                (self.notice_ok, self.notice) = (ok, Some(said));
-                            }
-                        } else if let Some(path) = self.transcript_paths.get(&a.id, Duration::MAX, || None).flatten() {
-                            _ = crate::platform::reveal(&path);
-                        } else {
-                            (self.notice_ok, self.notice) = (false, Some("There is no log for this chat yet".into()));
+                    if let Some(to) = f.to {
+                        action = self.hand_to(&a.id, Some(to));
+                    } else if f.key == "error-retry" {
+                        action = a.messages.iter().rev().find(|m| m.user && !m.thinking).map(|m| Action::Send(a.id.clone(), m.text.clone()));
+                    } else if let Some((path, line)) = crate::crash::find(&a.id).filter(|_| self.repos.demo.is_none()) {
+                        if let editor::Event::Notice(ok, said) = editor::open_at(&format!("{}:{line}", path.display())) {
+                            (self.notice_ok, self.notice) = (ok, Some(said));
                         }
+                    } else if let Some(path) = self.transcript_paths.get(&a.id, Duration::MAX, || None).flatten() {
+                        _ = crate::platform::reveal(&path);
+                    } else {
+                        (self.notice_ok, self.notice) = (false, Some("There is no log for this chat yet".into()));
                     }
-                    right = r.x - gap;
                 }
-                let (left, chip) = self.limit_chips(ui, v.store, a, v.now, right, y, ask);
-                (right, action) = (left, chip.or(action));
-                let line = Rect::new(x, y, (right - x).max(0.0), ask);
+                let line = Rect { x, y, ..line };
                 let shown = ui.fit(&said, size, Font::Text, line.w);
                 ui.text_in(&shown, line, size, TEXT, Font::Text, Some(line));
                 if shown != said {
@@ -7917,6 +7942,9 @@ impl Shell {
             let keyed = typing && ui.input.keys.iter().any(|k| matches!(k, Key::Text(_) | Key::Preedit(_)) || *k == Key::Shortcut("Ctrl+V".into()));
             self.compose |= keyed || self.dictation.iter().chain(&self.ending).any(|d| d.0 == p.input) || (focused && self.drop.is_some()) || p.editing.is_some() || p.comment_on.is_some();
         }
+        if sending && !asking {
+            ui.input.keys.push(Key::Named(NamedKey::Enter));
+        }
         if typing {
             let paste = ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+V".into()));
             if let Some((k, (kept, found))) = paste.and_then(|k| Some((k, take_images(&super::input::pasted()?)))) {
@@ -8147,14 +8175,37 @@ impl Shell {
         }
         let text = ui.inputs[p.input].text();
         let mic = if blocked.is_none() { ui.px(S32) } else { 0.0 };
-        let inner = Rect::new(x, input_y + pad - dip, inner_w - mic, PROMPT_LINES as f32 * line);
+        let tail = (mic * fade).round();
+        let inner = Rect::new(x, input_y + pad - dip, inner_w - mic - tail, PROMPT_LINES as f32 * line);
         let dictate_key = self.config.key("dictate").to_string();
+        if blocked.is_none() && !hidden {
+            let b = Rect::new(x + inner_w - ui.px(24.0), inner.y + ((line - ui.px(24.0)) * 0.5).round(), ui.px(24.0), ui.px(24.0));
+            let ready = !text.trim().is_empty() || (!p.images.is_empty() && p.comment_on.is_none());
+            ui.fill(b, ui.px(ROUND), if ready { ACTION_FILL } else { super::KEY });
+            if ready {
+                ui.button(b);
+                p.send = b;
+            }
+            let w = ui.measure(super::sessions::MESSAGE, small, Font::Icon);
+            ui.text_in(super::sessions::MESSAGE, Rect { x: (b.x + (b.w - w) * 0.5).round(), ..b }, small, if ready { TEXT } else { super::FAINT }, Font::Icon, None);
+            let tip = match agent {
+                _ if p.comment_on.is_some() => "Add the comment (Enter)",
+                _ if p.editing.is_some() => "Resend (Enter)",
+                Some(_) if waits => "Send when it is idle (Enter)",
+                Some(a) if a.busy() && sub.is_none() => "Send when this turn ends (Enter), or now (Ctrl+Enter)",
+                _ => "Send (Enter)",
+            };
+            ui.hint(b, tip);
+            let node = ui.access.len();
+            ui.describe("send", Role::Button, tip, b);
+            ui.access[node].value = (!ready).then(|| "nothing to send".into());
+        }
         if blocked.is_none() {
             let dimmed = (ui.alpha, ui.input.cursor);
             if field.is_some() {
                 (ui.alpha, ui.input.cursor) = (seen, held);
             }
-            let b = Rect::new(x + inner_w - mic + ui.px(S8), inner.y + ((line - ui.px(24.0)) * 0.5).round(), mic - ui.px(S8), ui.px(24.0));
+            let b = Rect::new(x + inner_w - tail - mic + ui.px(S8), inner.y + ((line - ui.px(24.0)) * 0.5).round(), mic - ui.px(S8), ui.px(24.0));
             if ui.button(b) {
                 self.dictate(p.input, hint(agent, &text));
             }
@@ -10715,6 +10766,31 @@ mod tests {
     }
 
     #[test]
+    fn rows_off_screen_wait_for_a_spare_moment_and_never_move_the_ones_in_view() {
+        let rows = |budget: std::time::Duration, widths: &[f32]| {
+            let (mut ui, mut shell, mut store) = long_chat();
+            for i in 0..80 {
+                store.apply("s", AgentEvent::Text(Message { text: format!("Reply {i}. {}", "Words that wrap onto more lines. ".repeat(4 + i % 9)), ..Default::default() }));
+            }
+            ui.lay_budget = budget;
+            for w in widths {
+                for _ in 0..90 {
+                    ui.begin(Vec2::new(*w, 800.0), 1.0, 0.016);
+                    shell.build(&mut ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                    ui.end();
+                }
+            }
+            let seen: Vec<_> = ui.access.iter().filter(|n| n.key.starts_with("row:")).map(|n| (n.key.clone(), n.rect.y, n.rect.h)).collect();
+            (seen, ui.unsettled)
+        };
+        let widths = [1280.0, 700.0, 1000.0];
+        let (whole, settled) = (rows(std::time::Duration::MAX, &widths), rows(std::time::Duration::MAX, &widths[2..]));
+        let hurried = rows(std::time::Duration::ZERO, &widths);
+        assert!(whole.0.len() > 1 && !whole.1 && hurried.1, "only the hurried chat still has rows to wrap");
+        assert!(whole.0 == hurried.0 && whole.0 == settled.0, "{:?} {:?} {:?}", whole.0, hurried.0, settled.0);
+    }
+
+    #[test]
     fn find_reaches_a_match_older_than_the_loaded_messages_and_loads_it() {
         let (mut ui, mut shell, mut store) = long_chat();
         let found = |ui: &Ui| ui.access.iter().find(|n| n.key == "find-field").and_then(|n| n.value.clone());
@@ -11214,6 +11290,56 @@ mod tests {
     }
 
     #[test]
+    fn hover_info_shows_on_every_visible_card_whatever_has_the_focus() {
+        let mut store = Store::default();
+        for id in ["a", "b"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: "manual".into() });
+        }
+        store.apply("a", AgentEvent::File { path: "/work/a.rs".into(), added: 1, removed: 0, hunks: Vec::new() });
+        let run = |ui: &mut Ui, shell: &mut Shell, at: Option<Vec2>, strand: Option<&str>| (0..60).for_each(|_| {
+            ui.begin(Vec2::new(1800.0, 900.0), 1.0, 0.016);
+            (ui.input.cursor, ui.input.moved) = (at, true);
+            let hover = strand.map(|id| (id, Vec2::new(20.0, 100.0)));
+            shell.build(ui, View { store: &store, now: 0, hover, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+            ui.end();
+        });
+        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        let spot = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key.split('@').next() == Some(key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5)).unwrap_or_else(|| panic!("{key} is not on screen"));
+
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        shell.open_aimed(&mut ui, "a".into());
+        run(&mut ui, &mut shell, None, None);
+        shell.toggle_history(&mut ui);
+        run(&mut ui, &mut shell, None, None);
+        assert!(shell.open && shell.top().history && has(&ui, "changed-files@a"), "the usage history has the focus beside the chat");
+        let files = spot(&ui, "changed-files");
+        run(&mut ui, &mut shell, Some(files), None);
+        assert!(has(&ui, "changed-file:0") && shell.top().history, "the chat's file list shows without taking the focus");
+        let more = spot(&ui, "card-more");
+        run(&mut ui, &mut shell, Some(more), None);
+        assert!(!has(&ui, "changed-file:0") && ui.hint_from.is_some(), "it goes when the pointer leaves, and tooltips work there too");
+
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.open_aimed(&mut ui, "a".into());
+        run(&mut ui, &mut shell, None, Some("b"));
+        assert!(has(&ui, "card:0"), "another strand shows its hover card while a chat is open");
+        run(&mut ui, &mut shell, None, Some("a"));
+        assert!(!has(&ui, "card:0"), "the open chat's own strand does not repeat it");
+        shell.config.hover_tips = false;
+        run(&mut ui, &mut shell, None, Some("b"));
+        assert!(!has(&ui, "card:0"), "Hover tooltips off hides it");
+        let files = spot(&ui, "changed-files");
+        run(&mut ui, &mut shell, Some(files), None);
+        assert!(has(&ui, "changed-file:0"));
+        shell.toggle_settings(&mut ui);
+        run(&mut ui, &mut shell, None, None);
+        run(&mut ui, &mut shell, Some(files), None);
+        assert!(shell.top().rect.contains(files) && !has(&ui, "changed-file:0"), "a card on top covers the control under it");
+    }
+
+    #[test]
     fn a_narrow_chat_card_keeps_every_tab_inside_it() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), tools_in_messages: false, ..Config::default() });
@@ -11374,7 +11500,7 @@ mod tests {
         assert!(shell.top().imports && said(&ui) == "No older sessions to import", "with no transcripts the card says so");
         assert!(!ui.access.iter().any(|a| a.key == "import-all"), "nothing to import, no Import all");
 
-        let old = |i: usize| crate::agents::import::Old { id: format!("old-{i}"), provider: "codex", title: format!("Session {i}"), folder: "C:\\work".into(), model: String::new(), when: std::time::SystemTime::now(), path: PathBuf::new() };
+        let old = |i: usize| crate::agents::import::Old { id: format!("old-{i}"), provider: "codex", title: format!("Session {i}"), folder: "C:\\work".into(), home: "C:\\work".into(), by: None, hand: true, model: String::new(), when: std::time::SystemTime::now(), path: PathBuf::new() };
         shell.import = Some(Arc::new(Mutex::new(Some((0..10).map(old).collect()))));
         settle(&mut ui, &mut shell);
         assert_eq!(said(&ui), "10 older sessions");
@@ -12812,6 +12938,39 @@ mod tests {
     }
 
     #[test]
+    fn the_buttons_after_a_usage_limit_wrap_inside_the_card_at_any_width_and_zoom() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-fable-5-2".into(), mode: String::new() });
+        for i in 0..40 {
+            store.apply("a", AgentEvent::Text(Message { user: i % 2 == 0, text: "A line of the chat".into(), ..Default::default() }));
+        }
+        for e in [AgentEvent::Limited(Some(99)), AgentEvent::Failed("API error: you have reached your usage limit".into()), AgentEvent::TurnEnd { duration_ms: 0, windows: Vec::new(), error: true }] {
+            store.apply("a", e);
+        }
+        for (layout, w, h, scale) in [("orbit", 1280.0, 800.0, 1.0), ("orbit", 420.0, 700.0, 1.0), ("orbit", 1280.0, 1200.0, 2.0), ("console", 1280.0, 800.0, 1.0), ("console", 640.0, 800.0, 1.0), ("console", 900.0, 1400.0, 2.0)] {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { layout: layout.into(), providers: vec!["codex".into(), "antigravity".into()], ..Config::default() });
+            *shell.signed.1.lock().unwrap() = [true; PROVIDERS.len()];
+            shell.open_aimed(&mut ui, "a".into());
+            shell.panels.last_mut().unwrap().expanded = true;
+            for _ in 0..120 {
+                ui.begin(Vec2::new(w, h), scale, 0.016);
+                shell.build(&mut ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            }
+            let at = |key: &str| ui.access.iter().filter(|a| a.key.starts_with(key)).map(|a| a.rect).collect::<Vec<_>>();
+            let (card, buttons) = (shell.top().rect, [at("limit-continue:"), at("error-retry"), at("error-log")].concat());
+            assert_eq!(buttons.len(), 4, "{layout} {w} {scale}");
+            let floor = [at("context-ring"), at("prompt").into_iter().filter(|_| layout == "orbit").collect()].concat().iter().map(|r| r.y).fold(card.y + card.h, f32::min);
+            assert!(card.y >= 0.0 && card.y + card.h <= h, "{layout} {w} {scale}: {card:?}");
+            for (i, r) in buttons.iter().enumerate() {
+                assert!(r.x >= card.x && r.x + r.w <= card.x + card.w && r.y >= card.y && r.y + r.h <= floor, "{layout} {w} {scale}: {r:?} in {card:?} above {floor}");
+                assert!(buttons[..i].iter().chain(&at("error").into_iter().filter(|e| e.w > r.w && !buttons.contains(e)).collect::<Vec<_>>()).all(|b| !b.overlaps(r)), "{layout} {w} {scale}: {r:?} overlaps in {buttons:?}");
+            }
+        }
+    }
+
+    #[test]
     fn providers_settings_lists_ollama_and_takes_other_servers_by_web_address_only() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
@@ -12952,6 +13111,24 @@ mod tests {
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         press(&mut ui, &mut shell, "card-more");
         assert!(matches!(press(&mut ui, &mut shell, "Claude in Chrome: on"), Some(Action::Chrome(id)) if id == "a"), "the menu says its state and flips it");
+    }
+
+    #[test]
+    fn a_chat_that_found_no_browser_says_so_in_its_menu_and_offers_to_connect() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { chrome: true, ..Config::default() });
+        shell.repos.demo = Some(crate::agents::demo::repo());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-opus-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Step(crate::agents::Step { tool: "mcp__claude-in-chrome__navigate".into(), id: "t".into(), ..Default::default() }));
+        store.apply("a", AgentEvent::Browser { call: "t".into(), said: "Browser extension is not connected.".into(), failed: true, at: 1 });
+        let a = store.get("a").unwrap();
+        let view = View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None };
+        let items = shell.card_items(&view, a, false);
+        assert!(items.iter().any(|i| i.0.contains("Claude in Chrome: on, not connected")));
+        let i = items.iter().position(|i| i.0.contains("Connect Chrome")).expect("one action to fix it");
+        shell.card_run(&mut ui, a, Rect::default(), &items, i);
+        assert_eq!(shell.notice.as_deref(), Some("The demo opens nothing"));
     }
 
     #[test]
@@ -13665,12 +13842,47 @@ mod tests {
         run(&mut ui, &mut shell, Vec::new());
         let (wide, mic) = (shell.field.unwrap().0, at(&ui, "dictate").unwrap());
         assert!(shell.compose && at(&ui, "bar:0").is_none() && at(&ui, "compose").is_none() && wide.w > bar.w + 100.0, "a click opens it over the whole bar");
-        assert!(mic.x + mic.w < wide.x + wide.w && mic.x > wide.x + wide.w - 60.0, "and the microphone rides its right end");
+        assert!(mic.x + mic.w < wide.x + wide.w && mic.x > wide.x + wide.w - 90.0, "and the microphone rides its right end");
+        let send = at(&ui, "send").unwrap();
+        assert!(send.x >= mic.x + mic.w && send.x + send.w < wide.x + wide.w, "with the send button after it: {mic:?} {send:?} {wide:?}");
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(700.0, 300.0)), true);
         run(&mut ui, &mut shell, Vec::new());
         assert!(!shell.compose && at(&ui, "bar:0").is_some(), "a click elsewhere closes it");
         run(&mut ui, &mut shell, vec![Key::Text("h".into())]);
         assert!(shell.compose && ui.inputs[shell.panels.last().unwrap().input].text() == "h", "and typing opens it again with the key kept");
+    }
+
+    #[test]
+    fn the_send_button_does_what_enter_does_in_every_message_box() {
+        for layout in ["orbit", "console"] {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { layout: layout.into(), ..Config::default() });
+            let mut store = Store::default();
+            store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+            store.apply("a", AgentEvent::Status(crate::agents::Status::Waiting));
+            let run = |ui: &mut Ui, shell: &mut Shell, store: &Store, keys: Vec<Key>| (0..40).map(|i| frame_with(ui, shell, if i == 0 { keys.clone() } else { Vec::new() }, store, true)).fold(None, Option::or);
+            let press = |ui: &mut Ui, shell: &mut Shell, store: &Store| {
+                let r = ui.access.iter().find(|a| a.key == "send").expect("the box has a send button").rect;
+                (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+                run(ui, shell, store, Vec::new())
+            };
+            let state = |ui: &Ui| ui.access.iter().find(|a| a.key == "send").map(|a| (a.label.clone(), a.value.is_some()));
+            shell.open_aimed(&mut ui, "a".into());
+            run(&mut ui, &mut shell, &store, vec![Key::Text("x".into())]);
+            run(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::Backspace)]);
+            assert_eq!(state(&ui), Some(("Send (Enter)".into(), true)), "{layout}: nothing to send yet");
+            assert!(press(&mut ui, &mut shell, &store).is_none() && shell.prompt_open(), "{layout}: so a click does nothing");
+            run(&mut ui, &mut shell, &store, vec![Key::Text("fix it".into())]);
+            assert!(matches!(press(&mut ui, &mut shell, &store), Some(Action::Send(id, text)) if id == "a" && text == "fix it"), "{layout}");
+            assert!(ui.inputs[shell.top().input].text().is_empty() && shell.open, "{layout}: the box is empty and keeps the focus");
+            store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
+            run(&mut ui, &mut shell, &store, vec![Key::Text("then this".into())]);
+            assert!(state(&ui).unwrap().0.starts_with("Send when this turn ends"), "{layout}");
+            assert!(press(&mut ui, &mut shell, &store).is_none() && shell.has_queued("a"), "{layout}: a busy chat holds it, as Enter does");
+            shell.open_prompt(&mut ui, "");
+            run(&mut ui, &mut shell, &store, vec![Key::Text("a new one".into())]);
+            assert!(matches!(press(&mut ui, &mut shell, &store), Some(Action::Launch(text)) if text == "a new one"), "{layout}");
+        }
     }
 
     #[test]

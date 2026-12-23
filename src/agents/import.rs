@@ -1,4 +1,5 @@
 use super::{AgentEvent, Message, Source, Status, Store};
+use crate::config::{home_of, owner_of};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -16,6 +17,9 @@ pub struct Old {
     pub provider: &'static str,
     pub title: String,
     pub folder: PathBuf,
+    pub home: PathBuf,
+    pub by: Option<String>,
+    pub hand: bool,
     pub model: String,
     pub when: SystemTime,
     pub path: PathBuf,
@@ -27,6 +31,17 @@ pub type Growing = Arc<Mutex<(Option<Vec<Old>>, bool)>>;
 type Heads = HashMap<PathBuf, (SystemTime, Option<Old>)>;
 
 static HEADS: LazyLock<Mutex<Heads>> = LazyLock::new(Mutex::default);
+
+static OWNERS: LazyLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> = LazyLock::new(Mutex::default);
+
+pub fn owner(home: &Path) -> Option<PathBuf> {
+    let known = OWNERS.lock().unwrap_or_else(|e| e.into_inner()).get(home).cloned();
+    known.unwrap_or_else(|| {
+        let found = owner_of(home);
+        OWNERS.lock().unwrap_or_else(|e| e.into_inner()).insert(home.into(), found.clone());
+        found
+    })
+}
 
 fn kept(path: PathBuf, read: impl FnOnce(&Path, SystemTime) -> Option<Old>) -> Option<Old> {
     let when = modified(&path)?;
@@ -79,8 +94,10 @@ fn claude_project(dir: &Path) -> Vec<Old> {
     let files = fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path());
     let one = |path: &Path, when| {
         let id = path.file_name()?.to_str()?.strip_suffix(".jsonl").filter(|n| !n.starts_with("agent-"))?.to_string();
-        let (mut folder, mut title) = (None, None);
+        let (mut folder, mut title, mut by, mut sdk) = (None, None, None, None);
         for v in head(path) {
+            by = by.or(super::parse::maker(&v).map(String::from));
+            sdk = sdk.or(v["entrypoint"].as_str().map(|e| e.starts_with("sdk")));
             folder = folder.or(v["cwd"].as_str().map(PathBuf::from));
             if title.is_none() && v["type"] == "user" && v["isMeta"] != true {
                 title = said(&v["message"]["content"]);
@@ -89,7 +106,7 @@ fn claude_project(dir: &Path) -> Vec<Old> {
                 break;
             }
         }
-        Some(Old { id, provider: "claude", title: title.unwrap_or_default(), folder: folder?, model: String::new(), when, path: path.into() })
+        Some(Old { id, provider: "claude", title: title.unwrap_or_default(), home: home_of(folder.as_deref()?), folder: folder?, hand: by.is_none() && sdk != Some(true), by, model: String::new(), when, path: path.into() })
     };
     files.filter_map(|f| kept(f, one)).collect()
 }
@@ -109,11 +126,11 @@ fn codex(home: &Path) -> Vec<Old> {
     let mut files = Vec::new();
     rollouts(&home.join("sessions"), &mut files);
     let one = |path: &Path, when| {
-        let (mut id, mut folder, mut title, mut model) = (None, None, None, String::new());
+        let (mut id, mut folder, mut title, mut model, mut hand) = (None, None, None, String::new(), true);
         for v in head(path) {
             let p = &v["payload"];
             match v["type"].as_str() {
-                Some("session_meta") => (id, folder) = (p["id"].as_str().map(String::from), p["cwd"].as_str().map(PathBuf::from)),
+                Some("session_meta") => (id, folder, hand) = (p["id"].as_str().map(String::from), p["cwd"].as_str().map(PathBuf::from), p["source"] != "exec"),
                 Some("turn_context") if model.is_empty() => model = p["model"].as_str().unwrap_or_default().to_string(),
                 Some("response_item") if title.is_none() && p["type"] == "message" && p["role"] == "user" => title = said(&p["content"]),
                 _ => {}
@@ -122,14 +139,15 @@ fn codex(home: &Path) -> Vec<Old> {
                 break;
             }
         }
-        Some(Old { id: id?, provider: "codex", title: title.unwrap_or_default(), folder: folder?, model: format!("codex:{model}"), when, path: path.into() })
+        Some(Old { id: id?, provider: "codex", title: title.unwrap_or_default(), home: home_of(folder.as_deref()?), folder: folder?, by: None, hand, model: format!("codex:{model}"), when, path: path.into() })
     };
     files.into_iter().filter_map(|f| kept(f, one)).collect()
 }
 
 fn kiro(home: &Path) -> Vec<Old> {
     let one = |(id, title, folder, model, dir): (String, String, PathBuf, String, PathBuf)| {
-        Some(Old { id, provider: "kiro", title, folder, model, when: modified(&dir.join("messages.jsonl")).or(modified(&dir))?, path: dir })
+        let lease = fs::read_to_string(home.join("session-leases").join(dir.file_name()?).with_extension("lease"));
+        Some(Old { id, provider: "kiro", title, home: home_of(&folder), folder, by: None, hand: !lease.is_ok_and(|l| l.contains("(non-interactive)")), model, when: modified(&dir.join("messages.jsonl")).or(modified(&dir))?, path: dir })
     };
     super::kiro::saved(home).into_iter().filter_map(one).collect()
 }
@@ -151,7 +169,7 @@ fn finish(mut all: Vec<Old>, providers: &[String]) -> Vec<Old> {
     let ours = |c: super::chats::Chat| {
         let p = super::acp::provider(&c.model).filter(|p| providers.iter().any(|x| x == p.0.id))?.0;
         let when = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(c.when);
-        Some(Old { id: c.id, provider: p.id, title: c.title, folder: c.folder, model: c.model, when, path: c.history.unwrap_or_default() })
+        Some(Old { id: c.id, provider: p.id, title: c.title, home: home_of(&c.folder), folder: c.folder, by: None, hand: true, model: c.model, when, path: c.history.unwrap_or_default() })
     };
     all.extend(kept.into_iter().filter_map(ours));
     all.sort_by(|a, b| b.when.cmp(&a.when));
@@ -187,12 +205,16 @@ pub fn every(claude_roots: Vec<PathBuf>, providers: Vec<String>) -> Growing {
     std::thread::spawn(move || {
         let mut got: Vec<Old> = Vec::new();
         for dir in claude_roots.iter().flat_map(|r| projects(r)) {
-            got.extend(claude_project(&dir));
+            let new = claude_project(&dir);
+            new.iter().for_each(|o| _ = owner(&o.home));
+            got.extend(new);
             let mut sofar = got.clone();
             sofar.sort_by(|a, b| b.when.cmp(&a.when));
             out.lock().unwrap_or_else(|e| e.into_inner()).0 = Some(sofar);
         }
-        *out.lock().unwrap_or_else(|e| e.into_inner()) = (Some(finish(got, &providers)), true);
+        let all = finish(got, &providers);
+        all.iter().for_each(|o| _ = owner(&o.home));
+        *out.lock().unwrap_or_else(|e| e.into_inner()) = (Some(all), true);
     });
     found
 }
@@ -270,5 +292,24 @@ mod tests {
         assert_eq!(a.messages.iter().map(|m| (m.user, m.text.as_str())).collect::<Vec<_>>(), [(true, "Add a test"), (false, "Done.")]);
         assert_eq!(a.messages.back().unwrap().at, 1_767_225_609, "a message keeps the time it was said");
         assert_eq!((a.title.as_str(), a.status, a.model.as_str()), ("Add a test", Status::Done, "codex:gpt-6-luna"));
+    }
+
+    #[test]
+    fn a_scripted_kiro_run_is_not_a_chat_the_user_started() {
+        let home = std::env::temp_dir().join(format!("nova-import-kiro-{}", std::process::id()));
+        _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("session-leases")).unwrap();
+        for (id, client) in [("sess_a", Some("Kiro CLI (non-interactive)")), ("sess_b", Some("Nova")), ("sess_c", None)] {
+            let dir = home.join("sessions").join("x").join(id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("session.json"), format!(r#"{{"id":"{id}","title":"T","workspacePaths":["/w"]}}"#)).unwrap();
+            if let Some(c) = client {
+                fs::write(home.join("session-leases").join(format!("{id}.lease")), format!(r#"{{"clientName":"{c}"}}"#)).unwrap();
+            }
+        }
+        let mut found: Vec<_> = kiro(&home).into_iter().map(|o| (o.id, o.hand)).collect();
+        found.sort();
+        _ = fs::remove_dir_all(&home);
+        assert_eq!(found, [("sess_a".into(), false), ("sess_b".into(), true), ("sess_c".into(), true)]);
     }
 }

@@ -177,6 +177,9 @@ impl Watcher {
             }
             if store.get(id).is_none() {
                 self.admit(store, id, session["cwd"].as_str().unwrap_or_default().into());
+                if session["entrypoint"].as_str().is_some_and(|e| e.starts_with("sdk")) {
+                    store.apply(id, AgentEvent::Scripted(true));
+                }
             }
             self.tail_session(store, id);
             if let Some(name) = session["name"].as_str() {
@@ -242,7 +245,7 @@ impl Watcher {
             match store.agents.iter_mut().find(|a| a.id == new.id && a.parent == new.parent) {
                 Some(a) if a.lean => {
                     (new.status, new.started, new.since, new.ended, new.remote, new.cloud, new.chrome) = (a.status, a.started, a.since, a.ended, a.remote.take(), a.cloud.take(), a.chrome);
-                    new.dirs = std::mem::take(&mut a.dirs);
+                    (new.dirs, new.home) = (std::mem::take(&mut a.dirs), std::mem::take(&mut a.home));
                     if !a.title.is_empty() {
                         new.title = std::mem::take(&mut a.title);
                     }
@@ -664,6 +667,19 @@ mod tests {
     }
 
     #[test]
+    fn a_running_scripted_session_without_a_transcript_is_known_as_scripted() {
+        let home = std::env::temp_dir().join(format!("nova-live-sdk-{}", std::process::id()));
+        fs::create_dir_all(home.join("sessions")).unwrap();
+        for (id, from) in [("script", "sdk-cli"), ("typed", "cli")] {
+            fs::write(home.join("sessions").join(format!("{id}.json")), json!({"pid": std::process::id(), "sessionId": id, "cwd": "/bench/work", "entrypoint": from}).to_string()).unwrap();
+        }
+        let mut store = Store::default();
+        Watcher::new(home.clone()).poll(&mut store);
+        assert_eq!(["script", "typed"].map(|id| store.get(id).unwrap().scripted), [true, false]);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
     fn rebuilds_recent_sessions_that_are_not_registered() {
         let home = std::env::temp_dir().join(format!("nova-recent-{}", std::process::id()));
         let project = home.join("projects").join("C--work");
@@ -744,6 +760,22 @@ mod tests {
         let a = store.get(SESSION).unwrap();
         assert!(a.messages.len() == crate::agents::MESSAGES && a.messages.iter().all(|m| !m.user), "the first prompt is past the messages a chat keeps");
         assert_eq!(a.title, "Plan the release");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_transcript_that_moves_between_worktrees_is_listed_where_it_started() {
+        let home = std::env::temp_dir().join(format!("nova-moved-{}", std::process::id()));
+        let project = home.join("projects").join("work");
+        fs::create_dir_all(&project).unwrap();
+        let repo = home.join("api");
+        let tree = |name: &str| repo.join(".claude").join("worktrees").join(name);
+        for (id, places) in [("moved", [repo.clone(), tree("a")]), ("inside", [tree("a"), tree("b")])] {
+            let line = |cwd: &PathBuf| json!({"type": "user", "cwd": cwd, "message": {"role": "user", "content": "Go"}}).to_string();
+            fs::write(project.join(format!("{id}.jsonl")), places.each_ref().map(line).join("\n") + "\n").unwrap();
+        }
+        let at = |id: &str| load(&project.join(format!("{id}.jsonl"))).map(|l| (l.0[0].folder.clone(), l.0[0].home.clone()));
+        assert_eq!([at("moved"), at("inside")], [Some((repo.clone(), repo.clone())), Some((tree("a"), repo.clone()))]);
         fs::remove_dir_all(&home).unwrap();
     }
 

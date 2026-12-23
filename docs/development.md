@@ -95,8 +95,14 @@ the render targets, which the processor never reads after start-up.
   to the tray. Pages it still uses come straight back.
 - **Clears**: a pass that draws over every pixel of its target does not clear
   the target first. The picture is the same, pixel for pixel.
+- **Text**: a message that changes width wraps its shaped text again instead
+  of shaping it from scratch. Rows out of view keep their old height until a
+  frame has 2 ms to spare for them, and text no longer shown is freed over
+  several frames.
 - **Measure it yourself**: `nova --stats --strands 8` prints frames per second
-  and CPU time per frame each second.
+  and CPU time per frame (mean, 95th percentile and worst) each second. With
+  `--script`, the step `stats:<name>` prints one named line for the frames
+  since the last one, so each move of a script is timed on its own.
 
 ## Project layout
 

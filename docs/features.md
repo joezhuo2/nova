@@ -89,15 +89,30 @@ rows stay, and so does the thinking orb.
   the bottom; the bar sits beside it, or under it when the window is too
   narrow for both. Chats are grouped by project folder, with the folder names
   in semibold and the chats indented under them,
-  and a click on a folder's row folds it. Drag a folder's row up or down to
+  and a click on a folder's row folds it. A chat stays under the folder it
+  started in when its agent moves to a git worktree or another folder, and a
+  session started in a worktree is listed under the main repository's folder.
+  Its tooltip shows the folder it works in now. Drag a folder's row up or down to
   reorder the folders (the order is saved), or right-click it for **New chat
   here**, **Open the folder**, **Copy its path**, **Fold it**, **Move up** and
   **Move down**. Each folder lists its 5 newest main
   chats, then **Show N more**. The list holds every saved session, not only
   the ones in the scene: **Finished strands fade after** and **Most strands in
   scene** do not apply to it. A session that is no longer in the scene shows
-  how long ago it was last used and opens on a click; sessions from temporary
-  and scratch folders share one **Temporary folders** group at the end. Nova
+  how long ago it was last used and opens on a click. Only folders you use get
+  a group: ones you picked or added in Nova, and ones where you started a
+  session yourself. A session that an agent started in a folder of its own, such
+  as a test or temporary folder, sits under the session that started it, in a
+  row with the folder's name and its count of chats that a click unfolds. When
+  Nova cannot tell which session started it, it goes in one **Temporary
+  folders** group at the end, with the chats from temporary and scratch folders.
+  Unless you picked the folder in Nova, chats in a repository's build or tool
+  folder (such as `target` or `node_modules`) are listed under the repository,
+  and so are those of a removed folder beside it whose name starts with the
+  repository's name and a dash, as worktrees are often named. Nova does not look
+  inside WSL folders for this, because that would start WSL, so there it goes by
+  the names of the folders in the list alone. On Windows, two spellings of one
+  folder are one group. Nova
   reads each session's folder and first message once and keeps them while it
   runs: the first read starts when Nova starts, in either layout, and rows
   come in as each project is read, under a **Loading past sessions…** row
@@ -301,7 +316,7 @@ rows stay, and so does the thinking orb.
   and tells it to carry on. Settings > Providers > **Continue on another
   provider when one runs out** (off by default) does that by itself, in the
   order of the list under the switch. Only Claude tells Nova that a limit was
-  reached.
+  reached. In a narrow chat the row's buttons wrap onto more lines.
 - Settings > New agents > **Continue a chat when its usage limit resets** (off
   by default) tells a chat that stopped on a usage limit to carry on about a
   minute after the limit resets, if it is still open in this run of Nova and
@@ -323,6 +338,9 @@ rows stay, and so does the thinking orb.
 
 - Hover a strand for its card: model, effort, folder, status, context, tokens,
   duration, files changed with lines added and removed, and the latest message.
+  It works while a card is open too, except for the strand of an open chat.
+- Hover information (tooltips, the changed files list) shows for whatever is
+  under the pointer; its card does not need the focus.
 - Hold `Space` on a hovered or selected strand to peek at its chat. The wheel
   scrolls it, and letting go closes it. The key can be changed in Settings >
   Hotkeys.
@@ -404,7 +422,9 @@ rows stay, and so does the thinking orb.
 - **Handoff**: the row in a chat's ⋯ menu, or `Alt+G`, opens a list of every
   signed-in provider and model with the chat's own model picked, so `Enter`
   keeps it. Nova then asks the chat for a summary and starts a fresh chat from
-  it on that model, in the same folder with the same effort and mode. Use it
+  it on that model, in the same folder with the same effort and mode. A chat
+  that worked in a git worktree carries on in that worktree, and the new chat
+  stays in the same folder group. Use it
   when a chat is near its context limit or to move the work to another
   provider. The chat has to be running in Nova, so send a reopened chat a
   message first; `Esc` or Stop cancels it.
@@ -521,7 +541,12 @@ rows stay, and so does the thinking orb.
   on with its messages, and a line in the chat says so. When an agent asks to
   act on a website, the card shows the site with Allow once, Always allow this
   site (saved as `ClaudeInChromeDomain(site)` in the folder's
-  `.claude/settings.local.json`) and Deny.
+  `.claude/settings.local.json`) and Deny. When a browser tool answers that no
+  browser is connected, the chat says so once, with what to check, and its ⋯
+  menu shows "on, not connected" and **Connect Chrome**, which opens
+  `claude.ai/chrome` in Chrome. The extension must be on in the Chrome profile
+  you have open, and signed in to the same claude.ai account and organization as
+  Claude Code.
 - **Computer use** (Settings > New agents, off by default, Windows only) gives
   new chats on any provider tools to see your main screen and to click, move,
   drag, scroll, type and press keys in your apps. A chat has the tools from
@@ -617,6 +642,8 @@ rows stay, and so does the thinking orb.
   and shows as a thumbnail above the message box. More thumbnails than fit
   stay in one row inside the card: the mouse wheel, or a sideways swipe on a
   touchpad, over the row scrolls it, and a new image scrolls it to the end.
+- The orange button at the right end of every message box sends, exactly as
+  `Enter` does. It is dim while there is nothing to send.
 - In the message box, `Shift+Enter` starts a new line and continues a `- ` or
   `* ` list. Text you are composing with an input method shows underlined at
   the caret. Settings > General can turn on Vim keys there. `Up` in an empty box brings back your last prompt, also after a

@@ -1,4 +1,4 @@
-use super::{Cached, DIM, Font, LINE, Rect, Src, TEXT, TextKey, Ui, attrs, diagram, extent, input, math, media, syntax, ROUND, ROW_LIST, S12, S16, S8};
+use super::{DIM, Font, LINE, Rect, Src, TEXT, TextKey, Ui, attrs, diagram, input, math, media, syntax, ROUND, ROW_LIST, S12, S16, S8};
 use glam::Vec2;
 use glyphon::{Attrs, Buffer, Color, Metrics, Shaping, Weight};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -574,15 +574,12 @@ impl Ui {
     /// Each math run is one invisible `SLOT` as wide as its picture in `maths`, tagged with its place, and a line tall enough for it.
     fn rich(&mut self, seed: (TextKey, usize), runs: &[(String, Style)], maths: &[media::Tex], size: f32, wrap: f32) -> (TextKey, Vec2) {
         let mut hasher = DefaultHasher::new();
-        (seed, (size * 16.0) as u32, wrap as u32).hash(&mut hasher);
+        (seed, (size * 16.0) as u32).hash(&mut hasher);
         maths.iter().for_each(|t| t.key.hash(&mut hasher));
-        let key = hasher.finish();
         let slot = if maths.is_empty() { 0.0 } else { self.measure(SLOT, size, Font::Text) / size };
-        let fonts = &mut self.fonts;
-        let c = self.cache.entry(key).or_insert_with(|| {
-            let line = (size * PROSE).round();
+        let line = (size * PROSE).round();
+        self.shaped(hasher.finish(), wrap, line, |fonts| {
             let mut buffer = Buffer::new(fonts, Metrics::new(size, line));
-            buffer.set_size(Some(wrap), None);
             let mut n = 0;
             let spans = runs.iter().map(|(t, s)| {
                 let a = s.attrs(size);
@@ -596,11 +593,8 @@ impl Ui {
                 (t.as_str(), a)
             });
             buffer.set_rich_text(spans, &attrs(Font::Text), Shaping::Advanced, None);
-            buffer.shape_until_scroll(fonts, false);
-            Cached { size: extent(&buffer, line), buffer, used: true }
-        });
-        c.used = true;
-        (key, c.size)
+            buffer
+        })
     }
 
     fn code(&mut self, text: &str, lang: &str, size: f32, wrap: f32) -> (TextKey, Vec2) {
@@ -608,26 +602,17 @@ impl Ui {
         if self.alpha < 0.99 {
             return self.cached(text, size, Font::Mono, wrap);
         }
-        let mut hasher = DefaultHasher::new();
-        let light = self.lit();
-        (text, lang, (size * 16.0) as u32, wrap as u32, "code", light).hash(&mut hasher);
-        let key = hasher.finish();
-        let fonts = &mut self.fonts;
-        let c = self.cache.entry(key).or_insert_with(|| {
-            let line = (size * LINE).round();
+        let (light, line) = (self.lit(), (size * LINE).round());
+        self.shaped(super::hash_of((text, lang, (size * 16.0) as u32, "code", light)), wrap, line, |fonts| {
             let mut buffer = Buffer::new(fonts, Metrics::new(size, line));
-            buffer.set_size((wrap > 0.0).then_some(wrap), None);
             let mut at = 0;
             let runs = syntax::spans(text, lang).into_iter().map(|(end, tone)| {
                 let run = &text[std::mem::replace(&mut at, end)..end];
                 (run, tone.color().map(|c| if light { super::tint::text(c) } else { c }).map_or(attrs(Font::Mono), |c| attrs(Font::Mono).color(Color::rgba(c[0], c[1], c[2], c[3]))))
             });
             buffer.set_rich_text(runs, &attrs(Font::Mono), Shaping::Advanced, None);
-            buffer.shape_until_scroll(fonts, false);
-            Cached { size: extent(&buffer, line), buffer, used: true }
-        });
-        c.used = true;
-        (key, c.size)
+            buffer
+        })
     }
 
     /// One line of code in the colours of `lang`, a fence label or a file extension.
@@ -700,25 +685,20 @@ impl Ui {
     }
 
     pub fn markdown_height(&mut self, text: &str, size: f32, wrap: f32) -> f32 {
-        self.lay(text, Vec2::ZERO, size, TEXT, wrap, None)
+        self.tall(text, size, wrap, true, true)
     }
 
     /// A message drawn from its Markdown: styled, selectable text and code blocks with a copy button.
     pub fn markdown(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], wrap: f32, clip: Rect) -> f32 {
-        self.lay(text, pos, size, color, wrap, Some(clip))
+        self.lay(text, pos, size, color, wrap, Some(clip)).0
     }
 
     // shortcut: wrapped list lines start at the margin and a table wider than the message keeps its narrow columns whole and cuts the wide ones to one line ending in …, give those their own layout if it reads badly
-    fn lay(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], wrap: f32, draw: Option<Rect>) -> f32 {
+    pub(super) fn lay(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], wrap: f32, draw: Option<Rect>) -> (f32, Vec<TextKey>, Option<TextKey>) {
         let (doc_key, doc) = self.doc(text);
-        let mut hasher = DefaultHasher::new();
-        (doc_key, size.to_bits(), wrap.to_bits(), self.scale.to_bits(), self.alpha >= 0.99, self.lit(), self.media.changed).hash(&mut hasher);
-        let memo = hasher.finish();
-        // a remembered height still marks its shaped pieces used, so a row scrolling into view finds them shaped
-        if let Some(h) = self.heights.get_mut(&memo).filter(|_| draw.is_none()) {
-            h.2 = true;
-            h.1.iter().for_each(|k| _ = self.cache.get_mut(k).map(|c| c.used = true));
-            return h.0;
+        let alpha = self.alpha;
+        if draw.is_none() {
+            self.alpha = 1.0;
         }
         let mut keys = Vec::new();
         let (small, pad, head, gap) = (self.px(12.0), self.px(S12), self.px(ROW_LIST), self.px(S8));
@@ -1016,10 +996,8 @@ impl Ui {
                 },
             }
         }
-        if draw.is_none() {
-            self.heights.insert(memo, (y - pos.y, keys, true));
-        }
-        y - pos.y
+        self.alpha = alpha;
+        (y - pos.y, keys, Some(doc_key))
     }
 
     /// A drag from one table cell into another selects the cells between them in reading order; Ctrl+C copies them as tab-separated rows.
@@ -1411,6 +1389,30 @@ mod tests {
         ui.end();
         ui.end();
         assert!(ui.heights.is_empty() && ui.cache.is_empty(), "an unused height and its shaped text are dropped");
+    }
+
+    #[test]
+    fn a_new_width_wraps_the_shaped_text_again_and_a_hurried_frame_keeps_the_old_height() {
+        let long = format!("{}\n\n```rs\nlet a = 1; // {}\n```", "a sentence that wraps when the message is narrow ".repeat(6), "a long comment ".repeat(9));
+        let fresh = |wrap: f32| {
+            let mut ui = Ui::new();
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.markdown_height(&long, 13.0, wrap)
+        };
+        let mut ui = Ui::new();
+        let at = |ui: &mut Ui, wrap: f32, budget| {
+            ui.lay_budget = budget;
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            let h = ui.tall(&long, 13.0, wrap, true, false);
+            let shaped = ui.cache.len();
+            ui.end();
+            (h, shaped, ui.unsettled)
+        };
+        let (none, all) = (std::time::Duration::ZERO, std::time::Duration::MAX);
+        let wide = at(&mut ui, 600.0, all);
+        assert_eq!(wide.0, fresh(600.0));
+        assert_eq!(at(&mut ui, 200.0, none), (wide.0, wide.1, true), "no time left: the old height stands in");
+        assert_eq!(at(&mut ui, 200.0, all), (fresh(200.0), wide.1, false), "the shaped text moved to the new width instead of being shaped twice");
     }
 
     #[test]

@@ -246,6 +246,15 @@ struct Stats {
     frames: u32,
     work: Duration,
     parts: [Duration; 4],
+    each: Vec<[f32; 2]>,
+}
+
+impl Stats {
+    fn spread(&mut self, k: usize) -> String {
+        self.each.sort_unstable_by(|a, b| a[k].total_cmp(&b[k]));
+        let at = |share: f32| self.each.get((self.each.len() as f32 * share) as usize).or(self.each.last()).map_or(0.0, |e| e[k]);
+        format!("p95 {:.2}, worst {:.2}", at(0.95), at(1.0))
+    }
 }
 
 type Line = (String, Option<Value>);
@@ -402,7 +411,7 @@ impl State {
     }
 
     fn update_hover(&mut self, dt: f32) {
-        if self.dragging || self.shell.wants_keys() {
+        if self.dragging || self.shell.blocks_hover() {
             self.hover = None;
             return;
         }
@@ -416,7 +425,7 @@ impl State {
                 self.hover_out = 0.0;
             }
             None if on_card => self.hover_out = 0.0,
-            None if self.selected.is_some() => {
+            None if self.selected.is_some() && !self.shell.wants_keys() => {
                 let id = self.selected.clone().unwrap_or_default();
                 let tip = self.scene.strands.iter().find(|s| s.id == id).and_then(|s| self.scene.camera.project(s.pts[POINTS - 1], self.renderer.size()));
                 match tip {
@@ -565,7 +574,7 @@ impl State {
 
     fn args_for(&self, a: &agents::Agent) -> Vec<String> {
         let c = &self.config_of(&a.id);
-        Config { model: a.model.clone(), chrome: a.chrome.unwrap_or(c.chrome), add_dirs: c.dirs_for(&a.folder), ..c.clone() }.launch_args(None)
+        Config { model: a.model.clone(), chrome: a.chrome.unwrap_or(c.chrome), add_dirs: c.dirs_for(&a.home), ..c.clone() }.launch_args(None)
     }
 
     fn resume(&mut self, from: &str, text: &str) {
@@ -587,7 +596,7 @@ impl State {
         }
         let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
         let fork = a.source == Source::External && a.ended.is_none();
-        let mut launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.shell.config.agent_env(), modes: self.config_of(from).modes() };
+        let mut launch = Launch { folder: a.here(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.shell.config.agent_env(), modes: self.config_of(from).modes() };
         let ultra = launch.modes.ultracode.then(|| launch.model.clone().unwrap_or_default());
         let token = self.call_args(&launch.folder, Some(from), &mut launch.args, ultra.as_deref());
         let Some((id, _)) = self.start(&launch, "") else {
@@ -808,8 +817,9 @@ impl State {
         args.extend(parent.iter().flat_map(|p| ["--resume-session-at".to_string(), p.clone()]));
         let resume = parent.as_ref().map(|_| from.to_string());
         let ultra = self.ultra(from).then_some(a.model.as_str());
-        let token = self.call_args(&a.folder, Some(from), &mut args, ultra);
-        let launch = Launch { folder: a.folder.clone(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env, modes: self.config_of(from).modes() };
+        let folder = a.here();
+        let token = self.call_args(&folder, Some(from), &mut args, ultra);
+        let launch = Launch { folder, model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env, modes: self.config_of(from).modes() };
         let Some((id, _)) = self.start(&launch, "") else { return };
         self.took_calls(&id, Some(from), token);
         self.store.fork_at(from, &id, keep);
@@ -977,6 +987,7 @@ impl State {
         for a in self.store.agents.iter_mut().filter(|a| a.folder.to_str().is_some_and(|f| f.starts_with('/'))) {
             if let Some(f) = remote::adopt(&a.folder, hosts) {
                 a.folder = f;
+                a.home = remote::adopt(&a.home, hosts).map_or_else(|| config::home_of(&a.folder), |h| config::home_of(&h));
             }
         }
         if self.watch && self.listed.1.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
@@ -1141,6 +1152,7 @@ impl State {
             return;
         }
         self.hear(from);
+        self.store.house(from, to);
         if let Some(caller) = self.store.called.get(from).cloned() {
             self.store.called.insert(to.into(), caller);
         }
@@ -1819,7 +1831,7 @@ impl State {
         let Some(a) = self.store.get(id).cloned() else { return };
         let Some(r) = workflows::routed(&self.shell.config, act, text).filter(|r| r.model != a.model.trim_end_matches("[1m]") && !self.shell.config.paused(id)).cloned() else { return self.send(id, text) };
         let c = &self.shell.config;
-        let config = Config { folder: Some(a.folder.clone()), effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: if a.mode.is_empty() { c.mode.clone() } else { a.mode.clone() }, ..c.clone() };
+        let config = Config { folder: Some(config::carried_to(&a.folder, &a.home)), worktree: false, effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: if a.mode.is_empty() { c.mode.clone() } else { a.mode.clone() }, ..c.clone() };
         let prompt = workflows::prompt_for(&r.model, text);
         let new = match self.demo {
             true => Some(self.pretend(workflows::apply(config, Some(&r)), &prompt)),
@@ -1858,9 +1870,10 @@ impl State {
                 return None;
             }
         };
-        let dirs = c.dirs_for(&folder);
+        let home = config::home_of(&folder);
+        let dirs = c.dirs_for(&home);
         let c = Config { add_dirs: dirs, ..c };
-        let (mut args, sent) = (c.launch_args(Some(&folder)), c.with_pins(&folder, prompt));
+        let (mut args, sent) = (c.launch_args(Some(&folder)), c.with_pins(&home, prompt));
         let token = if tools { self.call_args(&folder, None, &mut args, c.ultracode.then_some(c.model.as_str())) } else { None };
         let effort = c.modes().effort(&c.model, &c.effort);
         let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes() };
@@ -3006,7 +3019,7 @@ impl State {
             Some(d) => (d.model, d.account.or_else(|| c.account.clone())),
             None => (given(&a.model, &c.model), c.account.clone()),
         };
-        Config { folder: Some(a.folder.clone()), model, account, effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: given(&a.mode, &c.mode), chrome: a.chrome.unwrap_or(c.chrome), ..c.clone() }
+        Config { folder: Some(config::carried_to(&a.folder, &a.home)), worktree: false, model, account, effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: given(&a.mode, &c.mode), chrome: a.chrome.unwrap_or(c.chrome), ..c.clone() }
     }
 
     fn finish_handoff(&mut self, id: &str, line: &Value) {
@@ -3080,7 +3093,7 @@ impl State {
             },
             "cloud" => self.cloud(folder, args),
             "clear" => {
-                self.shell.config.set_folder(Some(folder));
+                self.shell.config.set_folder(Some(a.map_or(folder, |a| config::carried_to(&a.folder, &a.home))));
                 self.shell.config.save();
                 self.shell.open_prompt(&mut self.ui, "");
             }
@@ -3408,6 +3421,7 @@ impl State {
                 }
             }
             "blur" => self.focused = false,
+            "stats" => self.print_stats(arg),
             "toast" => self.toasted(arg, true),
             "hoverfile" => self.dropping = true,
             "leavefile" => {
@@ -3485,7 +3499,8 @@ impl State {
 
     fn frame(&mut self, report: bool) {
         let start = Instant::now();
-        let dt = (start - self.last_frame).as_secs_f32().min(0.1);
+        let gap = (start - self.last_frame).as_secs_f32();
+        let dt = gap.min(0.1);
         self.last_frame = start;
         if let Some(cap) = self.shell.config.frame_cap() {
             // frames start on a vsync after their due time, so pacing from due times rather than from the last frame keeps the average at the cap
@@ -3538,11 +3553,11 @@ impl State {
         for s in &self.scene.strands {
             let Some(a) = agent_of(s) else { continue };
             drawn += 1;
-            if s.branch.is_none() && seen.insert(a.folder.as_os_str()) {
-                if !self.places.contains_key(a.folder.as_os_str()) {
-                    self.places.insert(a.folder.as_os_str().into(), (config::folder_name(&a.folder).unwrap_or("no folder".into()), folder_dir(&a.folder)));
+            if s.branch.is_none() && seen.insert(a.home.as_os_str()) {
+                if !self.places.contains_key(a.home.as_os_str()) {
+                    self.places.insert(a.home.as_os_str().into(), (config::folder_name(&a.home).unwrap_or("no folder".into()), folder_dir(&a.home)));
                 }
-                let (name, dir) = self.places[a.folder.as_os_str()].clone();
+                let (name, dir) = self.places[a.home.as_os_str()].clone();
                 let reach = longest.iter().find(|s| s.1.dot(dir) > 0.8).map_or(0.0, |s| s.0) + FOLDER_LABEL_GAP;
                 if let Some((pos, _)) = project(dir * reach) {
                     folders.push((pos, name));
@@ -3558,7 +3573,7 @@ impl State {
             if pos.x < -400.0 * scale || pos.x > size.x + r || pos.y < -r || pos.y > size.y + r {
                 continue;
             }
-            tips.push(Tip { id: &a.id, pos, depth, fade: s.fade, title: &a.title, mode: self.shell.moded.get(&a.id).map_or("", |m| ui::bar::mode_icon(m)), status: a.status, selected: self.selected.as_ref() == Some(&a.id), sub: s.branch.is_some(), hover: self.hover.as_ref().is_some_and(|h| h.0 == a.id), folder: &a.folder });
+            tips.push(Tip { id: &a.id, pos, depth, fade: s.fade, title: &a.title, mode: self.shell.moded.get(&a.id).map_or("", |m| ui::bar::mode_icon(m)), status: a.status, selected: self.selected.as_ref() == Some(&a.id), sub: s.branch.is_some(), hover: self.hover.as_ref().is_some_and(|h| h.0 == a.id), folder: &a.home });
         }
         let hidden = self.store.agents.len().saturating_sub(drawn) + self.watchers.iter().map(|w| w.waiting).sum::<usize>();
         if hidden > 0 {
@@ -3631,20 +3646,27 @@ impl State {
             return;
         }
         let s = &mut self.stats;
-        let since = *s.since.get_or_insert(start);
+        s.since.get_or_insert(start);
         s.frames += 1;
-        s.work += start.elapsed().saturating_sub(waited);
+        let work = start.elapsed().saturating_sub(waited);
+        s.work += work;
+        s.each.push([work.as_secs_f32() * 1000.0, gap * 1000.0]);
         for (part, spent) in s.parts.iter_mut().zip([polled - start, simulated - polled, built - simulated, built.elapsed().saturating_sub(waited)]) {
             *part += spent;
         }
-        let elapsed = start.duration_since(since);
-        if elapsed >= Duration::from_secs(1) {
-            let fps = s.frames as f64 / elapsed.as_secs_f64();
-            let ms = s.work.as_secs_f64() * 1000.0 / s.frames as f64;
-            let [poll, scene, ui, render] = s.parts.map(|p| p.as_secs_f64() * 1000.0 / s.frames as f64);
-            println!("fps {fps:.1}  cpu/frame {ms:.2} ms (poll {poll:.2}, scene {scene:.2}, ui {ui:.2}, render {render:.2})  strands {}  agents {}", self.scene.strands.len(), self.store.agents.len());
-            *s = Stats { since: Some(start), ..Default::default() };
+        if !self.script.iter().any(|s| s.starts_with("stats:")) && self.stats.since.is_some_and(|s| start - s >= Duration::from_secs(1)) {
+            self.print_stats("");
         }
+    }
+
+    fn print_stats(&mut self, name: &str) {
+        let mut s = std::mem::take(&mut self.stats);
+        let (Some(since), frames) = (s.since, s.frames as f64) else { return };
+        let fps = frames / since.elapsed().as_secs_f64();
+        let ms = s.work.as_secs_f64() * 1000.0 / frames;
+        let [poll, scene, ui, render] = s.parts.map(|p| p.as_secs_f64() * 1000.0 / frames);
+        let (work, gaps) = (s.spread(0), s.spread(1));
+        println!("{name}{}fps {fps:.1}  cpu/frame {ms:.2} ms ({work}; poll {poll:.2}, scene {scene:.2}, ui {ui:.2}, render {render:.2})  gap ms ({gaps})  strands {}  agents {}", if name.is_empty() { "" } else { "  " }, self.scene.strands.len(), self.store.agents.len());
     }
 }
 
@@ -3983,7 +4005,8 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(s) = &mut self.state else { return };
         s.idle_update();
-        if s.trim_at.is_some_and(|t| t <= Instant::now()) {
+        let used = s.last_input.elapsed() < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping;
+        if s.trim_at.is_some_and(|t| t <= Instant::now()) && (s.hidden || !used) {
             s.trim_at = None;
             platform::trim_working_set();
         }
@@ -3997,8 +4020,8 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let now = Instant::now();
         let close = s.scene.camera.home_ratio() < CLOSE_UP && !s.scene.reduced;
-        let active = now - s.last_input < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping || close;
-        let next = match (s.shell.config.frame_cap(), active, (s.scene.animating() && !s.shell.covers_scene()) || s.ui.counting() || s.ui.breathing) {
+        let active = used || close;
+        let next = match (s.shell.config.frame_cap(), active, (s.scene.animating() && !s.shell.covers_scene()) || s.ui.counting() || s.ui.breathing || s.ui.unsettled) {
             (Some(_), ..) => s.due,
             (None, true, _) => s.last_frame + s.display_frame,
             (None, false, true) => s.last_frame + if s.focused && s.scene.strands.len() < CROWD { ANIMATED_FRAME.max(s.display_frame) } else { BACKGROUND_ANIMATED },

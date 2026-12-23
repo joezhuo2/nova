@@ -43,10 +43,13 @@ impl Shell {
         if t.files.is_empty() {
             return;
         }
-        let Some(p) = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(a.id.as_str()) && !p.closing) else { return };
+        let Some(k) = self.panels.iter().rposition(|p| p.aim.as_deref() == Some(a.id.as_str()) && !p.closing) else { return };
+        let over = self.sessions.rect.filter(|_| self.sessions_top);
+        let hidden = self.veil > 0.5 || ui.input.cursor.is_some_and(|c| self.panels[k + 1..].iter().map(|q| q.rect).chain(over).any(|r| r.contains(c)));
+        let p = &mut self.panels[k];
         let (row, edge, pad, gap, size) = (ui.px(ROW_LIST), ui.px(S8), ui.px(S8), ui.px(S8), ui.px(13.0));
         let reach = Rect { y: c.menu.rect.y - gap, h: c.menu.rect.h + gap * 2.0, ..c.menu.rect };
-        let near = ui.input.cursor.is_some_and(|p| c.anchor.contains(p) || (c.menu.t > 0.0 && reach.contains(p)));
+        let near = ui.input.cursor.is_some_and(|p| (!hidden && c.anchor.contains(p)) || (c.menu.t > 0.0 && reach.contains(p)));
         c.away = if near { 0.0 } else { c.away + ui.dt };
         c.rested += ui.dt;
         if c.rested < DWELL {
