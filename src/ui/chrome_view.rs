@@ -5,33 +5,54 @@ use super::{DIM, Font, LINE, LINK_LINE, ROUND, ROW_LIST, Rect, S4, S8, TEXT, Ui,
 use crate::agents::Agent;
 use crate::agents::chrome::Web;
 use crate::preview::Page;
+use crate::simulator::Simulators;
 use accesskit::Role;
 use glam::Vec2;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Show {
+    Page,
+    Chrome,
+    Simulator,
+}
+
 #[derive(Default)]
 pub struct Side {
-    pub on: Option<bool>,
+    pub on: Option<Show>,
     seen: bool,
     glide: Option<Rubber>,
 }
 
-pub(super) fn shown(page: &Page) -> bool {
-    page.chrome.on.unwrap_or(!page.started)
+pub(super) fn shown(page: &Page, web: bool, phones: &Simulators) -> Show {
+    match page.chrome.on {
+        Some(Show::Chrome) if web => Show::Chrome,
+        Some(Show::Simulator) if phones.on => Show::Simulator,
+        None if web && !page.started => Show::Chrome,
+        None if phones.ready() && !page.started => Show::Simulator,
+        _ => Show::Page,
+    }
 }
 
 pub(super) fn offer(page: &mut Page, room: bool) {
     if !std::mem::replace(&mut page.chrome.seen, true) && !page.open {
-        (page.chrome.on, page.open) = (Some(true), room);
+        (page.chrome.on, page.open) = (Some(Show::Chrome), room);
     }
 }
 
-pub(super) fn switch(ui: &mut Ui, page: &mut Page, view: &mut Rect) -> bool {
-    let on = shown(page);
-    let pos = page.chrome.glide.get_or_insert(Rubber::new(on as u8 as f32)).toward(on as u8 as f32, ui.motion_dt());
-    let tips = ["The live page Nova holds for this chat", "What the agent is doing in Chrome"].map(String::from);
+pub(super) fn switch(ui: &mut Ui, page: &mut Page, web: bool, phones: &Simulators, view: &mut Rect) -> Show {
+    let on = shown(page, web, phones);
+    let mut sides = vec![(Show::Page, "Preview", "The live page Nova holds for this chat")];
+    sides.extend(web.then_some((Show::Chrome, "Chrome", "What the agent is doing in Chrome")));
+    sides.extend(phones.on.then_some((Show::Simulator, "Simulator", "Apple's virtual iPhone on this Mac")));
+    if sides.len() == 1 {
+        return on;
+    }
+    let at = sides.iter().position(|s| s.0 == on).unwrap_or(0);
+    let pos = page.chrome.glide.get_or_insert(Rubber::new(at as f32)).toward(at as f32, ui.motion_dt());
+    let (names, tips): (Vec<&str>, Vec<String>) = sides.iter().map(|s| (s.1, s.2.to_string())).unzip();
     let row = Rect { h: ui.px(ROW_LIST), ..*view };
-    if let Some(i) = pills(ui, &["Preview", "Chrome"], on as usize, pos, row, "aside", &tips) {
-        page.chrome.on = Some(i == 1);
+    if let Some(i) = pills(ui, &names, at, pos, row, "aside", &tips) {
+        page.chrome.on = Some(sides[i].0);
     }
     let used = row.h + ui.px(S8);
     (view.y, view.h) = (view.y + used, (view.h - used).max(0.0));
