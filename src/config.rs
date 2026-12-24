@@ -164,8 +164,8 @@ pub struct Config {
     pub build_standards: bool,
     pub thread_eco: bool,
     pub standards_off: Vec<String>,
-    pub idle_cpu: u32,
-    pub idle_memory: u32,
+    pub idle_cpu: f64,
+    pub idle_memory: f64,
     pub last_mode: String,
     pub role: String,
     pub bar_pins: Vec<String>,
@@ -329,7 +329,7 @@ impl Default for Config {
             thread_eco: true,
             standards_off: Vec::new(),
             idle_cpu: IDLE_CPU,
-            idle_memory: 0,
+            idle_memory: 0.0,
             last_mode: String::new(),
             role: String::new(),
             bar_pins: Vec::new(),
@@ -397,7 +397,7 @@ impl Default for Config {
 pub const COMPACT_AT: u64 = 400_000;
 pub const WORK_MODES: [(&str, &str); 5] = [("Fast", "fast"), ("Persistent", "persistent"), ("Eco", "eco"), ("Feather", "feather"), ("Ultracode", crate::modes::ULTRACODE)];
 pub const RUN_SIZE: u32 = 10;
-pub const IDLE_CPU: u32 = 1;
+pub const IDLE_CPU: f64 = 1.0;
 pub const REMOTE_SCOPES: [(&str, &str); 3] = [("All folders", "all"), ("Only these", "only"), ("All except these", "except")];
 pub const NO_MODE: &str = "none";
 
@@ -475,7 +475,8 @@ fn parse(text: &str) -> Config {
     c.build_standards = flag("build_standards", false);
     c.thread_eco = flag("thread_eco", true);
     c.standards_off = t.get("standards_off").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-    (c.idle_cpu, c.idle_memory) = (if t.contains_key("idle_cpu") { count("idle_cpu") } else { IDLE_CPU }, count("idle_memory"));
+    let target = |k: &str| t.get(k).and_then(|v| v.as_float().or(v.as_integer().map(|n| n as f64))).and_then(crate::standards::sane).unwrap_or(0.0);
+    (c.idle_cpu, c.idle_memory) = (if t.contains_key("idle_cpu") { target("idle_cpu").min(100.0) } else { IDLE_CPU }, target("idle_memory"));
     c.append_prompt = t.get("append_prompt").and_then(Value::as_str).unwrap_or_default().to_string();
     if let Some(list) = t.get("add_dirs").and_then(Value::as_array) {
         c.add_dirs = list.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
@@ -656,8 +657,9 @@ pub fn render(c: &Config) -> String {
     t.insert("build_standards".into(), Value::Boolean(c.build_standards));
     t.insert("thread_eco".into(), Value::Boolean(c.thread_eco));
     t.insert("standards_off".into(), Value::Array(c.standards_off.iter().cloned().map(Value::String).collect()));
-    t.insert("idle_cpu".into(), Value::Integer(c.idle_cpu.into()));
-    t.insert("idle_memory".into(), Value::Integer(c.idle_memory.into()));
+    for (k, n) in [("idle_cpu", c.idle_cpu), ("idle_memory", c.idle_memory)] {
+        t.insert(k.into(), if n.fract() == 0.0 { Value::Integer(n as i64) } else { Value::Float(n) });
+    }
     t.insert("run_size".into(), Value::Integer(c.run_size.into()));
     t.insert("last_mode".into(), Value::String(c.last_mode.clone()));
     t.insert("chrome".into(), Value::Boolean(c.chrome));
@@ -1524,9 +1526,13 @@ hidden_models = [\"claude-fable-5-2\"]");
         };
         assert_eq!((lead(""), lead("thread_eco = false")), (crate::calls::LEAD.to_string(), String::new()));
         assert!(lead("append_prompt = \"Answer in French.\"").starts_with("Answer in French.\n\n# Threads"));
-        let strict = Config { build_standards: true, standards_off: crate::standards::GROUPS.iter().map(|g| g.id.to_string()).filter(|id| id != "performance").collect(), idle_cpu: 0, idle_memory: 300, ..Config::default() };
+        let small = parse("idle_cpu = 0.3\nidle_memory = 2");
+        assert_eq!((small.idle_cpu, small.idle_memory, parse(&render(&small)) == small), (0.3, 2.0, true));
+        assert!(render(&small).contains("idle_cpu = 0.3\n") && render(&small).contains("idle_memory = 2\n"), "whole numbers stay whole for older versions");
+        assert_eq!((parse("idle_cpu = -4").idle_cpu, parse("idle_cpu = nan").idle_cpu, parse("idle_cpu = 900").idle_cpu), (0.0, 0.0, 100.0));
+        let strict = Config { build_standards: true, standards_off: crate::standards::GROUPS.iter().map(|g| g.id.to_string()).filter(|id| id != "performance").collect(), idle_cpu: 0.0, idle_memory: 300.0, ..Config::default() };
         let strict = parse(&render(&strict));
-        assert!((strict.idle_cpu, strict.idle_memory) == (0, 300) && strict.launch_args(None)[1] == "--append-system-prompt" && strict.launch_args(None)[2] == strict.standards());
+        assert!((strict.idle_cpu, strict.idle_memory) == (0.0, 300.0) && strict.launch_args(None)[1] == "--append-system-prompt" && strict.launch_args(None)[2] == strict.standards());
         assert!(!strict.standards().contains("Reliability:") && strict.standards().starts_with("# Build standards"));
         for (chosen, size) in [(true, "400k"), (false, "1M")] {
             let early = Config { compact_early: Some(chosen), ..Config::default() };

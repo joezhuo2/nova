@@ -9657,8 +9657,8 @@ impl Shell {
             } else if let Some(which) = [fade_row, fade_row + 1, limits, limits + 1, limits + 2, quiet_row, limits + 3, zoom_row, cpu_row, memory_row].iter().position(|&x| x == i) {
                 let [name, tip] = NUMBERS[which];
                 let c = &self.config;
-                let (n, zero, unit) = [(c.fade_minutes, "Never", " min"), (c.max_strands, "No limit", ""), (c.max_turns, "No limit", " turns"), (c.max_budget, "No cap", " USD"), (0, "None", ""), (0, "Off", ""), (c.run_size, "No limit", " agents"), (c.zoom, "", "%"), (c.idle_cpu, "Measure only", "%"), (c.idle_memory, "Measure only", " MB")][which];
-                let (words, hours) = (which == 4 || which == 5, which == 5);
+                let (n, zero, unit) = [(c.fade_minutes.into(), "Never", " min"), (c.max_strands.into(), "No limit", ""), (c.max_turns.into(), "No limit", " turns"), (c.max_budget.into(), "No cap", " USD"), (0.0, "None", ""), (0.0, "Off", ""), (c.run_size.into(), "No limit", " agents"), (f64::from(c.zoom), "", "%"), (c.idle_cpu, "Measure only", "%"), (c.idle_memory, "Measure only", " MB")][which];
+                let (words, hours, target) = (which == 4 || which == 5, which == 5, which >= 8);
                 if ui.hovered(shown) || p.typing == Some(i) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
@@ -9679,7 +9679,7 @@ impl Shell {
                         ui.input_text(p.input, field);
                     }
                     let typed = ui.inputs[p.input].text();
-                    let digits: String = if words { typed.clone() } else { typed.chars().filter(char::is_ascii_digit).take(6).collect() };
+                    let digits: String = if words { typed.clone() } else if target { typed.chars().filter(|c| c.is_ascii_digit() || ".,".contains(*c)).take(8).collect() } else { typed.chars().filter(char::is_ascii_digit).take(6).collect() };
                     if digits != typed {
                         ui.set_input(p.input, &digits);
                     }
@@ -9692,8 +9692,11 @@ impl Shell {
                         p.typing = None;
                     } else if enter && hours && !digits.trim().is_empty() && crate::toast::hours(&digits).is_none() {
                         (self.notice_ok, self.notice) = (false, Some("Type quiet hours like 22-7 or 22:30-07:00".into()));
+                    } else if enter && target && crate::standards::target(&digits).is_none() {
+                        (self.notice_ok, self.notice) = (false, Some("Type a number like 2 or 0.3".into()));
                     } else if enter {
                         let n = digits.parse().unwrap_or(0);
+                        let aim = crate::standards::target(&digits).unwrap_or(0.0);
                         match which {
                             0 => {
                                 self.config.fade_minutes = n;
@@ -9708,8 +9711,8 @@ impl Shell {
                             4 => self.config.append_prompt = digits.trim().to_string(),
                             6 => self.config.run_size = n,
                             7 => self.set_zoom(n.into()),
-                            8 => self.config.idle_cpu = n.min(100),
-                            9 => self.config.idle_memory = n,
+                            8 => self.config.idle_cpu = aim.min(100.0),
+                            9 => self.config.idle_memory = aim,
                             _ => {
                                 self.config.quiet_hours = crate::toast::hours(&digits).map(|(a, b)| format!("{:02}:{:02}-{:02}:{:02}", a / 60, a % 60, b / 60, b % 60)).unwrap_or_default();
                                 crate::platform::set_quiet(&self.config.quiet_hours);
@@ -9726,7 +9729,7 @@ impl Shell {
                     let said = if hours { self.config.quiet_hours.clone() } else { self.config.append_prompt.clone() };
                     let value = match (words && !said.is_empty(), n) {
                         (true, _) => ui.fit(&said, small, Font::Text, label.w * 0.5),
-                        (false, 0) => zero.to_string(),
+                        (false, 0.0) => zero.to_string(),
                         (false, n) => format!("{n}{unit}"),
                     };
                     let cw = ui.measure(&value, small, Font::Text) + ui.px(16.0);
@@ -14413,8 +14416,19 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Text("250".into())]);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
-        assert_eq!(shell.config.idle_memory, 250);
+        assert_eq!(shell.config.idle_memory, 250.0);
         assert!(shell.config.standards().contains("250 MB of memory"));
+        for (typed, saved) in [("0.3", 0.3), (",", 0.3), ("-1,5x", 1.5)] {
+            settle(&mut ui, &mut shell);
+            if !has(&ui, "number-field") {
+                click(&mut ui, &mut shell, &row);
+                settle(&mut ui, &mut shell);
+            }
+            ui.set_input(shell.panels.iter().find(|p| p.typing.is_some()).expect("the field").input, "");
+            frame(&mut ui, &mut shell, vec![Key::Text(typed.into())]);
+            frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+            assert_eq!(shell.config.idle_memory, saved, "{typed}");
+        }
     }
 
     #[test]

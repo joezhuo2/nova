@@ -217,8 +217,8 @@ rows stay, and so does the thinking orb.
   spacing and text, states, reliability and performance. Each has its own
   switch. **Edit** opens a group's rules in your editor (they are kept in
   `standards/` in Nova's settings folder), and **Reset** goes back to Nova's
-  own. **Idle CPU target** and **Memory target** are the numbers agents aim for;
-  0 means they only measure. A project's own written standards win. In Eco and
+  own. **Idle CPU target** and **Memory target** are the numbers agents aim for,
+  decimals such as 0.3 included; 0 means they only measure. A project's own written standards win. In Eco and
   Feather mode the checks at the end of each group are left out. The rules cost
   time: small test apps took over twice as long and used about half again as
   many tokens. In Eco mode the difference was small.
