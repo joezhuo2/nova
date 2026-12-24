@@ -1322,9 +1322,14 @@ rows stay, and so does the thinking orb.
 - **Dashboard**, in the bar's `☰` menu, shows the most important lines of the
   other cards in one place: your plan limits with today's tokens, agents that
   need you, background tasks, the next scheduled prompts, working agents, how
-  busy the computer is and what this version changed. Click a line to open that chat or task, or a
+  busy the computer is, which agent CLIs have an update and what this version
+  changed. The **System** section shows the four rings of the System card in one
+  row. Click a line to open that chat or task, or a
   heading to open its full card. **Edit** switches sections on and off and
-  moves them up or down (`Shift`+`↑` and `Shift`+`↓`). While it is open, today's
+  moves them up or down (`Shift`+`↑` and `Shift`+`↓`). Three sections start off:
+  **Recent artifacts**, **Pull requests and issues** (open ones first) and
+  **Worktrees**; a click opens the document, the page on GitHub or the folder. They
+  use what their full cards load, no more often than those do. While it is open, today's
   tokens are counted again every 10 minutes.
 - **Usage history**, in the bar's `☰` menu and opened by `/stats`, charts
   the tokens of every Claude Code session on this computer: per day for the
@@ -1361,6 +1366,22 @@ rows stay, and so does the thinking orb.
   graphics ring needs an AMD card, and only Windows gives graphics use per
   chat. macOS gives no reads and writes per chat. On Windows, reads and writes
   include pipes and the network.
+  The **Detailed** switch under the rings, off by default (`system_details` in
+  `config.toml`), adds the load of each processor thread, clock speeds,
+  temperatures, power, fan speeds, disk and network throughput, and more about
+  a ring when the pointer rests on it. Nova asks for no administrator rights and
+  installs no driver, so a figure the system does not give is left out:
+
+  | | Windows | Linux | macOS |
+  |---|---|---|---|
+  | Processor | load per thread, clock, power (where Windows has an energy meter), model, processes, running time | load per thread, clock, temperature, model, load average, processes, running time | model, load average, processes, running time |
+  | Memory | type, speed, committed | swap | swap |
+  | Home disk | read and write, busy time, temperature | read and write, busy time, temperature with a single drive | – |
+  | Graphics, per card | load, clock, temperature, fan, share of full power, memory | AMD: load, clock, temperature, fan, power, memory; Intel: clock | load, memory |
+  | Network, battery | throughput; battery power | throughput; battery power; case fans | throughput |
+
+  Windows gives ordinary programs no processor temperature, so Nova shows none
+  there.
 - **Create insights report** in the Usage history card, or `/insights`, runs Claude Code's
   own `/insights` in the background (`claude -p /insights`) and opens the
   report it writes under `~/.claude/usage-data` in your browser. It uses

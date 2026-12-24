@@ -1,3 +1,7 @@
+mod extra;
+
+pub use extra::Details;
+use extra::Extra;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -31,6 +35,7 @@ pub struct Snapshot {
     pub ready: bool,
     pub totals: Totals,
     pub chats: Vec<Use>,
+    pub details: Option<Details>,
 }
 
 #[derive(Default)]
@@ -39,6 +44,7 @@ struct Watch {
     running: bool,
     chats: Vec<(String, Option<u32>)>,
     homes: Vec<PathBuf>,
+    detailed: bool,
     shown: Arc<Snapshot>,
 }
 
@@ -46,9 +52,9 @@ struct Watch {
 pub struct Monitor(Arc<Mutex<Watch>>);
 
 impl Monitor {
-    pub fn watch(&self, chats: Vec<(String, Option<u32>)>, homes: &[PathBuf]) -> Arc<Snapshot> {
+    pub fn watch(&self, chats: Vec<(String, Option<u32>)>, homes: &[PathBuf], detailed: bool) -> Arc<Snapshot> {
         let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        (w.seen, w.chats, w.homes) = (Some(Instant::now()), chats, homes.to_vec());
+        (w.seen, w.chats, w.homes, w.detailed) = (Some(Instant::now()), chats, homes.to_vec(), detailed);
         if !w.running && !cfg!(test) {
             w.running = true;
             let monitor = self.clone();
@@ -61,18 +67,18 @@ impl Monitor {
         let (mut source, mut before): (Source, Option<Raw>) = (Source::default(), None);
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
         loop {
-            let (chats, homes) = {
+            let (chats, homes, detailed) = {
                 let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());
                 if w.seen.is_none_or(|t| t.elapsed() > UNSEEN) {
                     (w.running, w.shown) = (false, Arc::default());
                     return;
                 }
-                (w.chats.clone(), w.homes.clone())
+                (w.chats.clone(), w.homes.clone(), w.detailed)
             };
-            let now = source.read();
+            let now = source.read(detailed);
             let shown = measure(before.as_ref(), &now, &roots(&chats, &homes), cores);
             self.0.lock().unwrap_or_else(|e| e.into_inner()).shown = Arc::new(shown);
-            std::thread::sleep(if before.is_some() { EVERY } else { FIRST });
+            std::thread::sleep(if before.as_ref().is_some_and(|b| b.extra.is_some() == detailed) { EVERY } else { FIRST });
             before = Some(now);
         }
     }
@@ -107,6 +113,7 @@ struct Raw {
     memory: Option<[u64; 2]>,
     disk: Option<[u64; 2]>,
     gpu: Option<Vec<(u32, String, f32)>>,
+    extra: Option<Extra>,
 }
 
 fn owners(procs: &[Proc], roots: &[Root]) -> HashMap<u32, String> {
@@ -159,7 +166,7 @@ fn measure(before: Option<&Raw>, now: &Raw, roots: &[Root], cores: f64) -> Snaps
         _ => (!now.procs.is_empty()).then(|| share(now.procs.iter().map(|p| since(p).0.max(0.0)).sum())),
     });
     let totals = Totals { cpu, memory: now.memory, disk: now.disk, gpu: now.gpu.as_ref().map(|g| busiest(g.iter())) };
-    Snapshot { ready: before.is_some(), totals, chats: chats.collect() }
+    Snapshot { ready: before.is_some(), totals, chats: chats.collect(), details: extra::details(before, now) }
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -230,7 +237,7 @@ fn home_disk() -> Option<[u64; 2]> {
 
 #[cfg(target_os = "linux")]
 impl Source {
-    fn read(&mut self) -> Raw {
+    fn read(&mut self, detailed: bool) -> Raw {
         let text = |p: String| std::fs::read_to_string(p).ok();
         let (stat, info) = (text("/proc/stat".into()).unwrap_or_default(), text("/proc/meminfo".into()).unwrap_or_default());
         let (ticks, page) = unsafe { (libc::sysconf(libc::_SC_CLK_TCK).max(1) as f64, libc::sysconf(libc::_SC_PAGESIZE).max(1) as u64) };
@@ -243,7 +250,7 @@ impl Source {
         let cards = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten();
         let gpu = cards.filter_map(|c| std::fs::read_to_string(c.path().join("device/gpu_busy_percent")).ok()?.trim().parse::<f32>().ok()).reduce(f32::max);
         let memory = field(&info, "MemTotal").zip(field(&info, "MemAvailable")).map(|(all, free)| [all.saturating_sub(free) * 1024, all * 1024]);
-        Raw { at: Instant::now(), procs: procs.collect(), busy: cpu_line(&stat), memory, disk: home_disk(), gpu: gpu.map(whole) }
+        Raw { at: Instant::now(), procs: procs.collect(), busy: cpu_line(&stat), memory, disk: home_disk(), gpu: gpu.map(whole), extra: detailed.then(|| extra::read(&stat, &info)) }
     }
 }
 
@@ -254,15 +261,16 @@ fn whole(percent: f32) -> Vec<(u32, String, f32)> {
 
 #[cfg(target_os = "macos")]
 impl Source {
-    fn read(&mut self) -> Raw {
+    fn read(&mut self, detailed: bool) -> Raw {
         let run = |cmd: &str, args: &[&str]| std::process::Command::new(cmd).args(args).stderr(std::process::Stdio::null()).output().map_or(String::new(), |o| String::from_utf8_lossy(&o.stdout).into_owned());
         let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         let procs = run("ps", &["-axo", "pid=,ppid=,etime=,time=,rss="]).lines().filter_map(|l| ps_line(l, epoch)).collect();
         let at = Instant::now();
         let all = run("sysctl", &["-n", "hw.memsize"]).trim().parse::<u64>().ok();
         let memory = vm_stat(&run("vm_stat", &[])).zip(all).map(|(used, all)| [used.min(all), all]);
-        let gpu = ioreg_gpu(&run("ioreg", &["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"])).map(|g| whole(g * 100.0));
-        Raw { at, procs, busy: None, memory, disk: home_disk(), gpu }
+        let ioreg = run("ioreg", &["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]);
+        let gpu = ioreg_gpu(&ioreg).map(|g| whole(g * 100.0));
+        Raw { at, procs, busy: None, memory, disk: home_disk(), gpu, extra: detailed.then(|| extra::read(run, &ioreg, epoch)) }
     }
 }
 
@@ -271,6 +279,7 @@ use win::Source;
 
 #[cfg(windows)]
 mod win {
+    use super::extra::More;
     use super::{Proc, Raw, engine};
     use std::time::Instant;
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
@@ -280,52 +289,72 @@ mod win {
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows_sys::Win32::System::Threading::{GetProcessIoCounters, GetProcessTimes, GetSystemTimes, IO_COUNTERS, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::core::PCWSTR;
     use windows_sys::w;
 
     const EPOCH: f64 = 11_644_473_600.0;
+    const PDH_FMT_NOCAP100: u32 = 0x8000;
 
     #[derive(Default)]
     pub struct Source {
-        gpu: Option<Option<Gpu>>,
+        gpu: Option<Option<Counters<1>>>,
+        more: Option<More>,
     }
 
-    struct Gpu(PDH_HQUERY, PDH_HCOUNTER);
+    pub struct Counters<const N: usize>(PDH_HQUERY, [PDH_HCOUNTER; N]);
 
-    impl Drop for Gpu {
+    impl<const N: usize> Drop for Counters<N> {
         fn drop(&mut self) {
             unsafe { PdhCloseQuery(self.0) };
         }
     }
 
-    impl Gpu {
-        fn open() -> Option<Self> {
-            let mut g = Gpu(std::ptr::null_mut(), std::ptr::null_mut());
+    impl<const N: usize> Counters<N> {
+        pub fn open(paths: [PCWSTR; N]) -> Option<Self> {
+            let mut c = Counters(std::ptr::null_mut(), [std::ptr::null_mut(); N]);
             unsafe {
-                if PdhOpenQueryW(std::ptr::null(), 0, &mut g.0) != 0 {
+                if PdhOpenQueryW(std::ptr::null(), 0, &mut c.0) != 0 {
                     return None;
                 }
-                (PdhAddEnglishCounterW(g.0, w!("\\GPU Engine(*)\\Utilization Percentage"), 0, &mut g.1) == 0).then_some(g)
+                let mut added = false;
+                for (path, at) in paths.iter().zip(&mut c.1) {
+                    added |= PdhAddEnglishCounterW(c.0, *path, 0, at) == 0;
+                }
+                added.then_some(c)
             }
         }
 
-        fn read(&self) -> Option<Vec<(u32, String, f32)>> {
+        pub fn collect(&self) -> bool {
+            unsafe { PdhCollectQueryData(self.0) == 0 }
+        }
+
+        pub fn read(&self, i: usize) -> Option<Vec<(String, f64)>> {
+            let counter = self.1[i];
             unsafe {
                 let (mut bytes, mut count) = (0, 0);
-                if PdhCollectQueryData(self.0) != 0 || PdhGetFormattedCounterArrayW(self.1, PDH_FMT_DOUBLE, &mut bytes, &mut count, std::ptr::null_mut()) != PDH_MORE_DATA {
+                if counter.is_null() || PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, &mut bytes, &mut count, std::ptr::null_mut()) != PDH_MORE_DATA {
                     return None;
                 }
                 let mut items = vec![PDH_FMT_COUNTERVALUE_ITEM_W::default(); bytes as usize / size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>() + 1];
-                if PdhGetFormattedCounterArrayW(self.1, PDH_FMT_DOUBLE, &mut bytes, &mut count, items.as_mut_ptr()) != 0 {
+                if PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, &mut bytes, &mut count, items.as_mut_ptr()) != 0 {
                     return None;
                 }
-                let used = items[..count as usize].iter().filter(|i| i.FmtValue.CStatus <= 1).filter_map(|i| {
+                let used = items[..count as usize].iter().filter(|i| i.FmtValue.CStatus <= 1).map(|i| {
                     let len = (0..).take_while(|&n| *i.szName.add(n) != 0).count();
-                    let (pid, engine) = engine(&String::from_utf16_lossy(std::slice::from_raw_parts(i.szName, len)))?;
-                    Some((pid, engine, (i.FmtValue.Anonymous.doubleValue / 100.0) as f32))
+                    (String::from_utf16_lossy(std::slice::from_raw_parts(i.szName, len)), i.FmtValue.Anonymous.doubleValue)
                 });
                 Some(used.collect())
             }
         }
+    }
+
+    pub fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
+    }
+
+    fn engines(c: &Counters<1>) -> Option<Vec<(u32, String, f32)>> {
+        let all = if c.collect() { c.read(0)? } else { return None };
+        Some(all.into_iter().filter_map(|(name, used)| engine(&name).map(|(pid, engine)| (pid, engine, (used / 100.0) as f32))).collect())
     }
 
     fn secs(t: FILETIME) -> f64 {
@@ -367,20 +396,24 @@ mod win {
     }
 
     impl Source {
-        pub fn read(&mut self) -> Raw {
+        pub fn read(&mut self, detailed: bool) -> Raw {
             let [mut idle, mut kernel, mut user] = [FILETIME::default(); 3];
             let mut memory = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
             let (mut free, mut all) = (0, 0);
-            let home: Vec<u16> = std::env::home_dir().unwrap_or_default().to_string_lossy().encode_utf16().chain([0]).collect();
+            let home: Vec<u16> = wide(&std::env::home_dir().unwrap_or_default().to_string_lossy());
             let (timed, sized, room) = unsafe { (GetSystemTimes(&mut idle, &mut kernel, &mut user) != 0, GlobalMemoryStatusEx(&mut memory) != 0, GetDiskFreeSpaceExW(home.as_ptr(), std::ptr::null_mut(), &mut all, &mut free) != 0) };
             let whole = secs(kernel) + secs(user);
+            if !detailed {
+                self.more = None;
+            }
             Raw {
                 at: Instant::now(),
                 procs: processes(),
                 busy: timed.then(|| [whole - secs(idle), whole]),
                 memory: sized.then(|| [memory.ullTotalPhys - memory.ullAvailPhys, memory.ullTotalPhys]),
                 disk: room.then(|| [all - free, all]),
-                gpu: self.gpu.get_or_insert_with(Gpu::open).as_ref().and_then(Gpu::read),
+                gpu: self.gpu.get_or_insert_with(|| Counters::open([w!("\\GPU Engine(*)\\Utilization Percentage")])).as_ref().and_then(engines),
+                extra: detailed.then(|| self.more.get_or_insert_default().read(sized.then_some(&memory))),
             }
         }
     }
@@ -399,7 +432,7 @@ mod tests {
     }
 
     fn raw(at: Instant, procs: Vec<Proc>) -> Raw {
-        Raw { at, procs, busy: None, memory: None, disk: None, gpu: None }
+        Raw { at, procs, busy: None, memory: None, disk: None, gpu: None, extra: None }
     }
 
     #[test]
@@ -448,11 +481,13 @@ mod tests {
     #[test]
     fn this_computer_answers_with_this_process() {
         let mut source = Source::default();
-        let old = source.read();
+        let old = source.read(true);
         std::thread::sleep(Duration::from_millis(50));
-        let s = measure(Some(&old), &source.read(), &[root("me", std::process::id())], 1.0);
+        let s = measure(Some(&old), &source.read(true), &[root("me", std::process::id())], 1.0);
         assert!(s.chats.len() == 1 && s.chats[0].memory > 0 && s.chats[0].processes > 0, "{s:?}");
         let sane = |v: Option<[u64; 2]>| v.is_some_and(|[used, all]| used > 0 && used <= all);
         assert!(sane(s.totals.memory) && sane(s.totals.disk) && s.totals.cpu.is_some(), "{s:?}");
+        assert!(s.details.as_ref().is_some_and(|d| !d.more[0].is_empty()), "{s:?}");
+        assert!(measure(Some(&old), &source.read(false), &[], 1.0).details.is_none());
     }
 }
