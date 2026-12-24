@@ -310,6 +310,11 @@ impl Ui {
         let mut hasher = DefaultHasher::new();
         text.hash(&mut hasher);
         let find = || {
+            if let Some((said, pictures)) = crate::marks::shown(text) {
+                let (kept, mut found) = super::bar::take_images(&said);
+                found.extend(pictures.iter().flat_map(|p| super::bar::take_images(p).1));
+                return Some(std::rc::Rc::new((kept.trim_end().to_string(), found)));
+            }
             let (kept, found) = super::bar::take_images(text);
             (!found.is_empty()).then(|| std::rc::Rc::new((kept.trim_end().to_string(), found)))
         };

@@ -36,6 +36,9 @@ pub const RING: [f32; 4] = veil(HERE, 0.85);
 pub const IN_USE: [f32; 4] = veil(HERE, 0.9);
 #[cfg(windows)]
 pub const PAGE_RING: &str = "rgb(59 130 246)";
+#[cfg(windows)]
+pub const PAGE_PIN: &str = "rgb(37 99 235)";
+pub const PIN_FILL: [f32; 4] = [0.0185, 0.1248, 0.8308, 1.0];
 pub const DROP: [f32; 4] = veil(HERE, 0.8);
 
 pub const AMBER: [u8; 4] = [255, 200, 87, 255];

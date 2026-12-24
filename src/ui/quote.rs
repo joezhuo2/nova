@@ -1,4 +1,5 @@
 use super::bar::CROSS;
+use crate::marks::Mark;
 use super::draft::Draft;
 use super::markdown::{GAP, LOCAL, Piece, RULE, Style, latex, paragraphs, plain};
 use super::{Cursor, DIM, FLOAT, Font, KEY, Key, LINE, MARKED, ROUND, ROW_LIST, Rect, S12, S4, S8, Scroll, Selection, TEXT, TextKey, Ui, anim, hash_of, inspect, veil};
@@ -216,8 +217,11 @@ pub fn split(text: &str) -> (Vec<String>, &str) {
     }
 }
 
-pub fn before(said: &str, draft: Draft) -> Draft {
-    let (mut quotes, rest) = split(said);
+pub fn before(said: &str, mut draft: Draft, known: &[Mark]) -> Draft {
+    let (said, mut marks) = crate::marks::split(said, known);
+    marks.append(&mut draft.marks);
+    draft.marks = marks;
+    let (mut quotes, rest) = split(&said);
     let typed = if draft.text.trim().is_empty() { "" } else { draft.text.as_str() };
     if rest.trim().is_empty() {
         quotes.extend(draft.quotes);
@@ -306,17 +310,19 @@ pub fn sent(ui: &mut Ui, quotes: &[Part], id: u64, at: Vec2, size: f32, wrap: f3
     (ui.place, ui.spot, ui.runnable) = (place, spot, runnable);
 }
 
-pub fn chips(ui: &mut Ui, quotes: &mut Vec<String>, scroll: &mut Scroll, view: Rect) {
-    let (small, pad, cross, gap) = (ui.px(12.0), ui.px(S12), ui.px(24.0), ui.px(S8));
-    let room = ui.px(CHIP) - pad - cross - ui.px(S4);
-    let labels: Vec<(String, f32)> = quotes.iter().map(|q| {
+pub fn labels(ui: &mut Ui, quotes: &[String]) -> Vec<(String, f32)> {
+    let (small, rest) = (ui.px(12.0), ui.px(S12 + 24.0 + S4));
+    let room = ui.px(CHIP) - rest;
+    quotes.iter().map(|q| {
         let head: String = plain(&q.chars().take(200).collect::<String>()).split_whitespace().collect::<Vec<_>>().join(" ");
         let label = ui.fit(&format!("“{head}”"), small, Font::Text, room);
-        let w = ui.measure(&label, small, Font::Text) + pad + cross + ui.px(S4);
+        let w = ui.measure(&label, small, Font::Text) + rest;
         (label, w)
-    }).collect();
-    let all = labels.iter().map(|l| l.1 + gap).sum::<f32>() - gap;
-    let mut x = view.x - ui.sideways(scroll, view, all);
+    }).collect()
+}
+
+pub fn chips(ui: &mut Ui, quotes: &mut Vec<String>, labels: &[(String, f32)], view: Rect, mut x: f32) -> f32 {
+    let (small, pad, cross, gap) = (ui.px(12.0), ui.px(S12), ui.px(24.0), ui.px(S8));
     let mut removed = None;
     for (k, (label, w)) in labels.iter().enumerate() {
         let whole = Rect::new(x, view.y, *w, view.h);
@@ -344,6 +350,7 @@ pub fn chips(ui: &mut Ui, quotes: &mut Vec<String>, scroll: &mut Scroll, view: R
     if let Some(k) = removed {
         quotes.remove(k);
     }
+    x
 }
 
 pub struct Messages<'a> {
@@ -523,8 +530,8 @@ impl Ui {
     pub(super) fn sideways(&mut self, s: &mut Scroll, view: Rect, all: f32) -> f32 {
         let over = (all - view.w).max(0.0);
         let wheel = if over > 0.0 && self.hovered(view) { std::mem::take(&mut self.input.scroll) + std::mem::take(&mut self.input.pan) } else { 0.0 };
-        s.target = if all > s.content { over } else { super::wheeled(s.pos, s.target, -wheel * self.px(60.0)).clamp(0.0, over) };
-        s.content = all;
+        s.target = if all > s.content || view.w < s.wide { over } else { super::wheeled(s.pos, s.target, -wheel * self.px(60.0)).clamp(0.0, over) };
+        (s.content, s.wide) = (all, view.w);
         super::ease(&mut s.pos, s.target, super::SCROLL_RATE, self.dt);
         s.pos.min(over).round()
     }
@@ -591,10 +598,10 @@ mod tests {
     #[test]
     fn a_message_put_back_keeps_its_place_before_what_is_in_the_box() {
         let draft = |text: &str, quotes: &[&str]| Draft { text: text.into(), quotes: quotes.iter().map(|q| q.to_string()).collect(), ..Draft::default() };
-        assert_eq!(before("> q1\n\nfirst", draft("", &[])), draft("first", &["q1"]));
-        assert_eq!(before("> q1\n\nfirst", draft("third", &["q3"])), draft("first\n\n> q3\n\nthird", &["q1"]));
-        assert_eq!(before("> q1", draft("third", &["q3"])), draft("third", &["q1", "q3"]));
-        assert_eq!(before("first", draft("third", &[])), draft("first\n\nthird", &[]));
+        assert_eq!(before("> q1\n\nfirst", draft("", &[]), &[]), draft("first", &["q1"]));
+        assert_eq!(before("> q1\n\nfirst", draft("third", &["q3"]), &[]), draft("first\n\n> q3\n\nthird", &["q1"]));
+        assert_eq!(before("> q1", draft("third", &["q3"]), &[]), draft("third", &["q1", "q3"]));
+        assert_eq!(before("first", draft("third", &[]), &[]), draft("first\n\nthird", &[]));
     }
 
     #[test]
@@ -603,6 +610,26 @@ mod tests {
         assert_eq!(parts("> q1\n\nfirst\n\n> q2\n>\n> more\n\nsecond"), (vec![part(true, "q1"), part(false, "first"), part(true, "q2\n\nmore")], "second"));
         assert_eq!(parts("run\n> npm test\n\n>_<"), (Vec::new(), "run\n> npm test\n\n>_<"), "only a paragraph of its own is a quote");
         assert_eq!(parts("first\n\n> last"), (vec![part(false, "first"), part(true, "last")], ""));
+    }
+
+    #[test]
+    fn quotes_text_and_notes_of_one_message_come_back_as_they_went() {
+        let quotes = vec!["first one".to_string(), "- a list\n- of two".to_string()];
+        let marks = crate::marks::load(&serde_json::json!([{"id": "a", "note": "smaller", "name": "button", "lines": ["Selector: #a"]}, {"id": "b", "note": "> bold", "name": "p", "lines": ["Selector: p"]}]));
+        let sent = crate::marks::join(&lead(&quotes, "do these"), &marks, std::path::Path::new("."));
+        let at = |s: &str| sent.find(s).unwrap();
+        assert!(at("> first one") < at("> - a list") && at("> - a list") < at("do these") && at("do these") < at("Note 1: "));
+        let back = before(&sent, Draft::default(), &marks);
+        assert_eq!((back.quotes, back.text.as_str()), (quotes, "do these"));
+        assert_eq!(back.marks.iter().map(|m| m.note.as_str()).collect::<Vec<_>>(), ["smaller", "> bold"]);
+    }
+
+    #[test]
+    fn the_newest_chip_stays_in_view_when_the_row_gets_narrower() {
+        let (mut ui, mut s) = (Ui::new(), super::super::Scroll::default());
+        ui.dt = 1.0;
+        let mut rest = |w: f32| (0..60).map(|_| ui.sideways(&mut s, Rect::new(0.0, 0.0, w, 24.0), 300.0)).last();
+        assert_eq!((rest(400.0), rest(200.0), rest(400.0)), (Some(0.0), Some(100.0), Some(0.0)));
     }
 
     #[test]

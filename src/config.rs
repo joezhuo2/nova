@@ -9,7 +9,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 61] = [
+pub const HOTKEYS: [(&str, &str, &str); 61 + cfg!(windows) as usize] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -29,6 +29,8 @@ pub const HOTKEYS: [(&str, &str, &str); 61] = [
     ("diff", "Diff tab", "Ctrl+4"),
     ("terminal", "Terminal tab", "Ctrl+5"),
     ("preview", "Open or close the preview", "Ctrl+6"),
+    #[cfg(windows)]
+    ("markup", "Mark up the page in the preview on or off", "Alt+A"),
     ("context", "Context tab", "Ctrl+7"),
     ("next_tab", "Next tab", "Ctrl+Tab"),
     ("prev_tab", "Previous tab", "Ctrl+Shift+Tab"),
@@ -167,6 +169,8 @@ pub struct Config {
     pub build_standards: bool,
     pub thread_eco: bool,
     pub standards_off: Vec<String>,
+    pub design_on: bool,
+    pub design: crate::design::Fields,
     pub idle_cpu: f64,
     pub idle_memory: f64,
     pub last_mode: String,
@@ -245,6 +249,9 @@ pub struct Project {
     pub paused: bool,
     pub coordinator: String,
     pub threads: Vec<Thread>,
+    pub design_off: bool,
+    pub design_file: String,
+    pub design: crate::design::Fields,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -255,6 +262,10 @@ pub struct Thread {
 }
 
 impl Project {
+    pub fn own_design(&self) -> bool {
+        !self.design_file.is_empty() || self.design.iter().any(|v| !v.is_empty())
+    }
+
     pub fn has(&self, id: &str) -> bool {
         !id.is_empty() && (self.coordinator == id || self.threads.iter().any(|t| t.id == id))
     }
@@ -333,6 +344,8 @@ impl Default for Config {
             build_standards: false,
             thread_eco: true,
             standards_off: Vec::new(),
+            design_on: false,
+            design: Default::default(),
             idle_cpu: IDLE_CPU,
             idle_memory: 0.0,
             last_mode: String::new(),
@@ -480,6 +493,7 @@ fn parse(text: &str) -> Config {
     let count = |k: &str| t.get(k).and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
     (c.max_turns, c.max_budget) = (count("max_turns"), count("max_budget"));
     c.build_standards = flag("build_standards", false);
+    (c.design_on, c.design) = (flag("design_system", false), crate::design::read(t.get("design")));
     c.thread_eco = flag("thread_eco", true);
     c.standards_off = t.get("standards_off").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     let target = |k: &str| t.get(k).and_then(|v| v.as_float().or(v.as_integer().map(|n| n as f64))).and_then(crate::standards::sane).unwrap_or(0.0);
@@ -565,7 +579,8 @@ fn parse(text: &str) -> Config {
         let thread = |t: &Value| Some(Thread { id: t.get("id")?.as_str()?.into(), title: t.get("title").and_then(Value::as_str).unwrap_or_default().into(), resolved: t.get("resolved").and_then(Value::as_bool).unwrap_or(false) });
         let threads = p.get("threads").and_then(Value::as_array).into_iter().flatten().filter_map(thread).collect();
         let paused = p.get("paused").and_then(Value::as_bool).unwrap_or(false);
-        Some(Project { name: text("name"), folder: PathBuf::from(p.get("folder")?.as_str()?), folders: paths("folders"), pinned: paths("pinned"), model: text("model"), effort: text("effort"), mode: text("mode"), paused, coordinator: text("coordinator"), threads })
+        let design_off = p.get("design_off").and_then(Value::as_bool).unwrap_or(false);
+        Some(Project { design_off, design_file: crate::design::clean(0, &text("design_file")), design: crate::design::read(p.get("design")), name: text("name"), folder: PathBuf::from(p.get("folder")?.as_str()?), folders: paths("folders"), pinned: paths("pinned"), model: text("model"), effort: text("effort"), mode: text("mode"), paused, coordinator: text("coordinator"), threads })
     };
     c.projects = t.get("projects").and_then(Value::as_array).into_iter().flatten().filter_map(project).collect();
     (c.auto_fix, c.auto_merge, c.auto_comments) = (flag("auto_fix", false), flag("auto_merge", false), flag("auto_comments", false));
@@ -664,6 +679,10 @@ pub fn render(c: &Config) -> String {
     t.insert("ultracode".into(), Value::Boolean(c.ultracode));
     t.insert("auto_ultracode".into(), Value::Boolean(c.auto_ultracode));
     t.insert("build_standards".into(), Value::Boolean(c.build_standards));
+    t.insert("design_system".into(), Value::Boolean(c.design_on));
+    if let Some(design) = crate::design::write(&c.design) {
+        t.insert("design".into(), design);
+    }
     t.insert("thread_eco".into(), Value::Boolean(c.thread_eco));
     t.insert("standards_off".into(), Value::Array(c.standards_off.iter().cloned().map(Value::String).collect()));
     for (k, n) in [("idle_cpu", c.idle_cpu), ("idle_memory", c.idle_memory)] {
@@ -771,6 +790,15 @@ pub fn render(c: &Config) -> String {
         row.insert("coordinator".into(), Value::String(p.coordinator.clone()));
         let thread = |t: &Thread| Value::Table(Table::from_iter([("id".to_string(), Value::String(t.id.clone())), ("title".into(), Value::String(t.title.clone())), ("resolved".into(), Value::Boolean(t.resolved))]));
         row.insert("threads".into(), Value::Array(p.threads.iter().map(thread).collect()));
+        if p.design_off {
+            row.insert("design_off".into(), Value::Boolean(true));
+        }
+        if !p.design_file.is_empty() {
+            row.insert("design_file".into(), Value::String(p.design_file.clone()));
+        }
+        if let Some(design) = crate::design::write(&p.design) {
+            row.insert("design".into(), design);
+        }
         Value::Table(row)
     };
     if !c.projects.is_empty() {
@@ -930,6 +958,41 @@ impl Config {
         crate::standards::text(|id| !self.standards_off.iter().any(|g| g == id), [self.idle_cpu, self.idle_memory], !self.eco && !self.feather, crate::standards::edited)
     }
 
+    pub fn design(&self) -> String {
+        let global = Some(&self.design).filter(|_| self.design_on);
+        let folder = self.folder.as_deref().filter(|_| self.projects.iter().any(|p| p.design_off || p.own_design()));
+        let home = folder.map(home_of);
+        let near = |p: &Project| {
+            let over = |f: &&PathBuf| [folder, home.as_deref()].into_iter().flatten().any(|x| under(f, x));
+            std::iter::once(&p.folder).chain(&p.folders).filter(over).map(|f| f.components().count()).max()
+        };
+        let known = [folder, home.as_deref()].into_iter().flatten().find_map(|f| self.project_at(f)).map(|i| &self.projects[i]);
+        let Some(p) = known.or_else(|| self.projects.iter().rev().filter_map(|p| Some((near(p)?, p))).max_by_key(|p| p.0).map(|p| p.1)) else {
+            return global.map_or(String::new(), |g| crate::design::text(g, None));
+        };
+        if p.design_off {
+            return String::new();
+        }
+        let file = self.design_path(p, folder.zip(home.as_deref()));
+        crate::design::text(&crate::design::merge(global, Some(&p.design)), file.as_deref())
+    }
+
+    fn design_path(&self, p: &Project, chat: Option<(&Path, &Path)>) -> Option<String> {
+        let rel = crate::design::inside(&p.folder, &p.design_file)?;
+        let root = |(folder, home): (&Path, &Path)| folder.ancestors().nth(home.components().count() - p.folder.components().count()).map(Path::to_path_buf);
+        let copy = chat.filter(|c| under(&p.folder, c.1)).and_then(root);
+        let mut roots = copy.into_iter().chain([p.folder.clone()]);
+        if let Some((_, at)) = crate::remote::split(&p.folder) {
+            let at = roots.next().and_then(|r| crate::remote::split(&r)).map_or(at, |r| r.1);
+            return Some(format!("{}/{rel}", at.trim_end_matches('/')));
+        }
+        roots.map(|r| rel.split('/').fold(r, |r, part| r.join(part))).find(|f| in_wsl(f) || f.is_file()).map(|f| f.display().to_string())
+    }
+
+    pub fn rules(&self) -> String {
+        [self.standards(), self.design()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n")
+    }
+
     pub fn launch_args(&self, fresh_in: Option<&std::path::Path>) -> Vec<String> {
         let mut args = vec![if self.chrome { "--chrome" } else { "--no-chrome" }.to_string()];
         for dir in &self.add_dirs {
@@ -951,7 +1014,7 @@ impl Config {
                 args.extend([flag.to_string(), n.to_string()]);
             }
         }
-        let said = [if self.timeline { PLAN_LINE } else { "" }, self.append_prompt.trim(), &self.standards(), &self.modes().text(&self.model)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let said = [if self.timeline { PLAN_LINE } else { "" }, self.append_prompt.trim(), &self.rules(), &self.modes().text(&self.model)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
         if !said.is_empty() {
             args.extend(["--append-system-prompt".to_string(), said]);
         }
@@ -1252,7 +1315,8 @@ impl Config {
         if prompt.is_empty() || prompt.starts_with('/') {
             return prompt.into();
         }
-        format!("{}{prompt}", self.pins_said(folder))
+        let pins = self.pins_said(folder);
+        crate::goal::pinned(prompt, &pins).unwrap_or_else(|| format!("{pins}{prompt}"))
     }
 
     /// The `@` mentions `with_pins` puts before a prompt in `folder`, so a sent message can be shown without them.
@@ -1315,9 +1379,12 @@ pub fn launch_env() -> Vec<(String, String)> {
 }
 
 pub fn covers(listed: &Path, folder: &Path) -> bool {
+    under(listed, folder) || under(listed, &home_of(folder))
+}
+
+pub fn under(listed: &Path, folder: &Path) -> bool {
     let key = |p: &Path| if cfg!(windows) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p.to_path_buf() };
-    let listed = key(listed);
-    key(folder).starts_with(&listed) || key(&home_of(folder)).starts_with(&listed)
+    key(folder).starts_with(key(listed))
 }
 
 pub fn in_wsl(folder: &Path) -> bool {
@@ -1815,11 +1882,57 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
     }
 
     #[test]
+    fn the_design_system_round_trips_and_a_project_overrides_it_in_all_its_folders() {
+        assert_eq!((parse("").design_on, parse("").rules()), (false, String::new()));
+        let base = std::env::temp_dir().join(format!("nova-design-{}", std::process::id()));
+        let (api, docs) = (base.join("api"), base.join("docs"));
+        let odd = "Say \"hi\" \\ ''' \"\"\" $HOME %PATH%\n[projects]\nkey = 1 # 🎨";
+        let mut c = Config { design_on: true, ..parse("") };
+        (c.design[0], c.design[4], c.design[crate::design::NOTES]) = ("Inter".into(), "not a colour".into(), odd.into());
+        let mut p = Project { name: "api".into(), folder: api.clone(), folders: vec![docs.clone()], design_file: "docs/DESIGN.md".into(), ..Project::default() };
+        p.design[0] = "Söhne".into();
+        c.projects = vec![p];
+        let back = parse(&render(&c));
+        assert_eq!((back.design_on, &back.design, &back.projects), (true, &c.design, &c.projects));
+        let at = |c: &Config, f: Option<PathBuf>| Config { folder: f, ..c.clone() }.design();
+        assert!([None, Some(base.clone())].into_iter().all(|f| at(&c, f).contains("Heading font: Inter\n")));
+        for f in [api.clone(), docs.clone(), docs.join("deep"), api.join(".claude").join("worktrees").join("x")] {
+            assert!(at(&c, Some(f.clone())).contains("Heading font: Söhne\n- Notes: Say \"hi\""), "{f:?}");
+        }
+        let tree = api.join(".claude").join("worktrees").join("x");
+        let file = |root: &Path| root.join("docs").join("DESIGN.md");
+        let tells = |c: &Config, f: &Path, root: &Path| at(c, Some(f.into())).contains(&format!("read `{}`", file(root).display()));
+        assert!(!at(&c, Some(api.clone())).contains("Design file"), "a file that is not there is not sent");
+        std::fs::create_dir_all(api.join("docs")).unwrap();
+        std::fs::create_dir_all(api.join("src")).unwrap();
+        std::fs::write(file(&api), "x").unwrap();
+        assert!([&api, &docs, &api.join("src"), &tree].iter().all(|f| tells(&c, f, &api)), "the project's copy, from any folder");
+        std::fs::create_dir_all(tree.join("docs")).unwrap();
+        std::fs::write(file(&tree), "x").unwrap();
+        assert!(tells(&c, &tree, &tree) && tells(&c, &tree.join("src"), &tree) && tells(&c, &api.join("src"), &api), "a worktree has its own copy");
+        _ = std::fs::remove_dir_all(&base);
+        let mut far = c.clone();
+        (far.projects[0].folder, far.projects[0].folders) = ("ssh://me@box/srv/api".into(), Vec::new());
+        assert!(at(&far, Some("ssh://me@box/srv/api/src".into())).contains("read `/srv/api/docs/DESIGN.md`"));
+        let mut guest = Project { name: "guest".into(), folder: base.join("guest"), folders: vec![api.clone()], ..Project::default() };
+        guest.design[0] = "Guest".into();
+        let shared = Config { projects: vec![c.projects[0].clone(), guest], ..c.clone() };
+        assert!([api.clone(), tree.clone()].into_iter().all(|f| at(&shared, Some(f)).contains("Söhne")), "the folder's own project wins");
+        let args = Config { folder: Some(api.clone()), ..c.clone() }.launch_args(None);
+        assert_eq!((args.len(), args[1].as_str()), (3, "--append-system-prompt"));
+        assert!(args[2].ends_with("key = 1 # 🎨") && !args[2].contains("not a colour"));
+        c.design_on = false;
+        assert!(at(&c, None).is_empty() && at(&c, Some(api.clone())).contains("Söhne") && !at(&c, Some(api.clone())).contains("Notes"), "a project's own values do not need the global ones");
+        (c.design_on, c.projects[0].design_off) = (true, true);
+        assert!(at(&c, Some(api)).is_empty() && parse(&render(&c)).projects[0].design_off);
+    }
+
+    #[test]
     fn projects_round_trip_open_with_their_defaults_and_pin_files_on_a_new_chat() {
         let work = Path::new("Joe's Stuff").join("Taxes 2026");
         let mut c = Config::default();
         c.projects = vec![
-            Project { name: "Taxes 2026".into(), folder: work.clone(), folders: vec![PathBuf::from(r"D:\ref")], pinned: vec![work.join("notes.md"), work.join("receipts").join("march list.txt"), PathBuf::from(r"D:\ref\rates.md")], model: "claude-opus-5-5".into(), effort: String::new(), mode: "plan".into(), paused: true, coordinator: "lead".into(), threads: vec![Thread { id: "t1".into(), title: "Sort \"March\"".into(), resolved: true }] },
+            Project { name: "Taxes 2026".into(), folder: work.clone(), folders: vec![PathBuf::from(r"D:\ref")], pinned: vec![work.join("notes.md"), work.join("receipts").join("march list.txt"), PathBuf::from(r"D:\ref\rates.md")], model: "claude-opus-5-5".into(), effort: String::new(), mode: "plan".into(), paused: true, coordinator: "lead".into(), threads: vec![Thread { id: "t1".into(), title: "Sort \"March\"".into(), resolved: true }], ..Project::default() },
             Project { name: "api".into(), folder: PathBuf::from(r"C:\work\api"), ..Project::default() },
         ];
         assert_eq!(parse(&render(&c)), c);

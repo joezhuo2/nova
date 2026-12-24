@@ -1,5 +1,6 @@
 use super::{AMBER, DIM, FAINT, RED, Rect, TEXT, Ui};
 use crate::agents::{Agent, Status};
+use crate::goal::{Goal, State, Verdict};
 use accesskit::Role;
 
 const DOT: f32 = 9.0;
@@ -23,6 +24,7 @@ pub struct Item {
     pub active: String,
     pub at: Option<usize>,
     pub key: String,
+    pub goal: Option<String>,
 }
 
 pub fn dot(status: &str, chat: Status) -> Dot {
@@ -35,13 +37,36 @@ pub fn dot(status: &str, chat: Status) -> Dot {
     }
 }
 
-pub fn items(a: &Agent) -> Vec<Item> {
+pub fn items(a: &Agent, goal: Option<&Goal>) -> Vec<Item> {
     let lists = a.old_todos.iter().chain(std::iter::once(&a.todos)).filter(|l| !l.is_empty());
     let mut out = Vec::new();
     for (list, todos) in lists.enumerate() {
         for (i, t) in todos.iter().enumerate() {
             let chat = if a.pending_permission.is_some() { Status::NeedsPermission } else { a.status };
-            out.push(Item { list, dot: dot(&t.status, chat), text: t.text.clone(), active: t.active.clone(), at: t.at, key: format!("tl:{}:{list}:{i}", a.id) });
+            out.push(Item { list, dot: dot(&t.status, chat), text: t.text.clone(), active: t.active.clone(), at: t.at, key: format!("tl:{}:{list}:{i}", a.id), goal: None });
+        }
+    }
+    if let Some(g) = goal {
+        let list = out.last().map_or(0, |i| i.list + 1);
+        let clip = |t: &str| super::inspect::short(&t.split_whitespace().collect::<Vec<_>>().join(" "), 300);
+        let mut add = |i: usize, dot: Dot, head: String, text: &str, at: Option<usize>| out.push(Item { list, dot, text: clip(text), active: String::new(), at, key: format!("tl:{}:goal:{i}", a.id), goal: Some(head) });
+        for (i, r) in g.rounds.iter().enumerate() {
+            let said = match r.verdict {
+                Verdict::Met => "goal met",
+                Verdict::Left => "goal not met yet",
+                Verdict::Asks => "the goal needed you",
+            };
+            let dot = if r.verdict == Verdict::Asks && i + 1 == g.rounds.len() && g.state == State::Asks { Dot::Waiting } else { Dot::Done };
+            add(i, dot, format!("Round {}, {said}", i + 1), &r.text, r.at);
+        }
+        let now = match g.state {
+            State::Working if a.pending_permission.is_some() => Some((Dot::Waiting, "waiting for you")),
+            State::Working => Some((Dot::Active, "in progress")),
+            State::Paused => Some((Dot::Pending, "paused")),
+            State::Met | State::Asks => None,
+        };
+        if let Some((dot, said)) = now {
+            add(g.rounds.len(), dot, format!("Goal round {}, {said}", g.round()), if g.state == State::Paused { &g.why } else { &g.text }, g.at);
         }
     }
     out
@@ -102,8 +127,8 @@ fn state_name(d: Dot) -> &'static str {
     }
 }
 
-pub fn draw(ui: &mut Ui, a: &Agent, row: Rect, open: &mut bool) -> Option<usize> {
-    let all = items(a);
+pub fn draw(ui: &mut Ui, a: &Agent, goal: Option<&Goal>, row: Rect, open: &mut bool) -> Option<usize> {
+    let all = items(a, goal);
     if all.is_empty() || row.h < 1.0 {
         return None;
     }
@@ -137,9 +162,9 @@ pub fn draw(ui: &mut Ui, a: &Agent, row: Rect, open: &mut bool) -> Option<usize>
     let last = all.last().map_or(0, |i| i.list);
     let alpha = ui.alpha;
     ui.alpha *= t;
-    let total = all.len();
+    let total = all.iter().filter(|i| i.goal.is_none()).count();
     let working = a.status == Status::Working;
-    let mut centres = Vec::with_capacity(total);
+    let mut centres = Vec::with_capacity(all.len());
     let mut before: Option<(f32, f32, usize, Dot)> = None;
     for (i, item) in all.iter().enumerate() {
         let x = ui.count(&format!("{}:x", item.key), xs[i] as f64) as f32;
@@ -181,7 +206,8 @@ pub fn draw(ui: &mut Ui, a: &Agent, row: Rect, open: &mut bool) -> Option<usize>
             ui.fill(rect, size * 0.5, [colour[0], colour[1], colour[2], colour[3] * filled]);
         }
         let hit = Rect::new(c.0 - d, row.y, d * 2.0, row.h);
-        let mut tip = format!("Step {} of {}, {}\n{}", i + 1, total, state_name(item.dot), item.text);
+        let head = item.goal.clone().unwrap_or_else(|| format!("Step {} of {total}, {}", i + 1, state_name(item.dot)));
+        let mut tip = format!("{head}\n{}", item.text);
         if !item.active.is_empty() && item.active != item.text {
             tip.push_str(&format!("\n{}", item.active));
         }
@@ -208,7 +234,7 @@ mod tests {
         lists
             .iter()
             .enumerate()
-            .flat_map(|(l, v)| v.iter().enumerate().map(move |(i, s)| Item { list: l, dot: dot(s, Status::Working), text: String::new(), active: String::new(), at: None, key: format!("{l}{i}") }))
+            .flat_map(|(l, v)| v.iter().enumerate().map(move |(i, s)| Item { list: l, dot: dot(s, Status::Working), text: String::new(), active: String::new(), at: None, key: format!("{l}{i}"), goal: None }))
             .collect()
     }
 
@@ -225,10 +251,26 @@ mod tests {
     fn no_todos_means_no_items_and_each_status_maps_to_its_dot() {
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: crate::agents::Source::Spawned, folder: "work".into(), model: "m".into(), mode: "auto".into() });
-        assert!(items(store.get("a").unwrap()).is_empty());
+        assert!(items(store.get("a").unwrap(), None).is_empty());
         store.apply("a", AgentEvent::Todos(vec![todo("One", "completed"), todo("Two", "in_progress"), todo("Three", "pending")]));
         let a = store.get("a").unwrap();
-        assert_eq!(items(a).iter().map(|i| i.dot).collect::<Vec<_>>(), [Dot::Done, Dot::Active, Dot::Pending]);
+        assert_eq!(items(a, None).iter().map(|i| i.dot).collect::<Vec<_>>(), [Dot::Done, Dot::Active, Dot::Pending]);
+    }
+
+    #[test]
+    fn a_goal_adds_its_rounds_after_the_todos_as_their_own_list() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: crate::agents::Source::Spawned, folder: "work".into(), model: "m".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Todos(vec![todo("One", "completed")]));
+        let mut g = crate::goal::Goal::new("tests pass");
+        g.rounds.push(crate::goal::Round { verdict: Verdict::Left, text: "docs".into(), at: Some(1) });
+        let shape = |g: &Goal| items(store.get("a").unwrap(), Some(g)).iter().map(|i| (i.list, i.dot)).collect::<Vec<_>>();
+        assert_eq!(shape(&g), [(0, Dot::Done), (1, Dot::Done), (1, Dot::Active)]);
+        g.halt("you stopped it");
+        assert_eq!(shape(&g)[2], (1, Dot::Pending));
+        g.state = State::Asks;
+        g.rounds[0].verdict = Verdict::Asks;
+        assert_eq!(shape(&g), [(0, Dot::Done), (1, Dot::Waiting)]);
     }
 
     #[test]
@@ -288,9 +330,9 @@ mod tests {
         store.apply("a", AgentEvent::Todos(vec![todo("Three", "in_progress"), todo("Four", "pending")]));
         let a = store.get("a").unwrap();
         assert_eq!(a.old_todos.len(), 1);
-        let all = items(a);
+        let all = items(a, None);
         assert_eq!(all.iter().map(|i| i.list).collect::<Vec<_>>(), [0, 0, 1, 1]);
         store.apply("a", AgentEvent::Todos(vec![todo("Three", "completed")]));
-        assert_eq!(items(store.get("a").unwrap()).len(), 3);
+        assert_eq!(items(store.get("a").unwrap(), None).len(), 3);
     }
 }

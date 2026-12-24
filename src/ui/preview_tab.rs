@@ -11,6 +11,7 @@ const OPEN: &str = "\u{E8A7}";
 const CLOSE: &str = "\u{E711}";
 const ADD: &str = "\u{E710}";
 const SHARE: &str = "\u{E890}";
+const MARK: &str = "\u{E90A}";
 
 fn strip(ui: &mut Ui, page: &mut Page, row: Rect) {
     let (size, gap, inset) = (ui.px(12.0), ui.px(2.0), ui.px(S8));
@@ -88,7 +89,7 @@ pub(super) fn icon(ui: &mut Ui, r: Rect, glyph: &str, tip: &str, key: &str, on: 
     hit
 }
 
-pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, view: Rect, focused: bool, found: Option<String>, close: &str, notice: &mut Option<(bool, String)>) -> Option<String> {
+pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, view: Rect, focused: bool, found: Option<String>, close: &str, mark: &str, notice: &mut Option<(bool, String)>) -> Option<String> {
     let (size, row, gap) = (ui.px(12.5), ui.px(ROW_LIST), ui.px(S8));
     let started = previews.page(&a.id).started;
     if let Some(url) = found.filter(|_| !started) {
@@ -152,6 +153,24 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
             crate::platform::browse(&url);
         } else {
             _ = crate::platform::open(&url);
+        }
+    }
+    if cfg!(windows) {
+        end -= row + ui.px(2.0);
+        let r = Rect { x: end, ..shut };
+        let tab = previews.page(&a.id).tab();
+        let (on, can) = (tab.marking(), tab.markable());
+        let t = ui.transition(&format!("preview-mark:{}", a.id), on, 0.12);
+        if t > 0.0 {
+            ui.fill(r, ui.px(ROUND), super::veil(SELECTED, SELECTED[3] * t));
+        }
+        let tip = if let Some(why) = tab.unfit().filter(|_| !on) { why } else if on { format!("Stop marking up the page ({mark} or Esc)") } else { format!("Mark up the page: click an element and write a note on it ({mark})") };
+        let node = ui.access.len();
+        if icon(ui, r, MARK, &tip, "preview-mark", can) {
+            previews.page(&a.id).tab().mark(!on);
+        }
+        if let Some(n) = ui.access.get_mut(node) {
+            n.value = Some(if on { "on" } else { "off" }.into());
         }
     }
     let field = Rect::new(x, head.y, (end - gap - x).max(0.0), row);

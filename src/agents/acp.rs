@@ -740,7 +740,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 let usage = json!({"input_tokens": used, "output_tokens": r["usage"]["outputTokens"].as_u64().unwrap_or(0)});
                 self.line(json!({"type": "assistant", "message": {"id": format!("acp-{}", self.turns), "content": [], "usage": usage, "stop_reason": "end_turn"}}));
                 let ms = self.turn.elapsed().as_millis() as u64;
-                self.line(json!({"type": "result", "duration_ms": ms, "is_error": error.is_some(), "modelUsage": {(self.shown()): {"contextWindow": self.size}}}));
+                self.line(json!({"type": "result", "duration_ms": ms, "is_error": error.is_some(), "queued_turn_count": self.queued.len(), "modelUsage": {(self.shown()): {"contextWindow": self.size}}}));
                 self.busy = false;
                 if error.is_some() || !self.squeeze() {
                     self.pump();

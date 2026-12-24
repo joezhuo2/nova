@@ -24,12 +24,15 @@ pub mod syntax;
 pub mod history;
 mod draft;
 mod draft_card;
+mod marks;
 mod quote;
 mod timeline;
+mod goal_row;
 mod term_view;
 mod theme;
 pub mod tint;
 
+pub use input::path_text;
 pub use theme::*;
 
 use glam::Vec2;
@@ -317,6 +320,7 @@ pub struct Scroll {
     pos: f32,
     target: f32,
     content: f32,
+    wide: f32,
     anchor: Option<(u64, usize, f32)>,
 }
 
@@ -359,6 +363,7 @@ pub struct Ui {
     pub inputs: Vec<TextInput>,
     pub access: Vec<Access>,
     pub ring: Option<String>,
+    pub ring_held: Option<String>,
     corners: Vec<(Rect, f32)>,
     pub spare_tab: bool,
     scope: Option<std::ops::Range<usize>>,
@@ -597,6 +602,7 @@ impl Ui {
             inputs: Vec::new(),
             access: Vec::new(),
             ring: None,
+            ring_held: None,
             corners: Vec::new(),
             spare_tab: false,
             scope: None,
@@ -751,6 +757,17 @@ impl Ui {
         let Some(scope) = self.scope.clone() else { return Vec::new() };
         let stops: Vec<&Access> = self.access[scope].iter().filter(|a| a.rect.w > 0.0 && a.rect.h > 0.0 && TAB_STOPS.contains(&a.role)).collect();
         reading_order(&stops.iter().map(|a| a.rect).collect::<Vec<_>>()).into_iter().map(|i| stops[i]).collect()
+    }
+
+    pub fn hold_ring(&mut self) {
+        let has = |ui: &Ui, k: &str| ui.access.iter().any(|a| a.key == k);
+        if has(self, "number-field") {
+            if self.ring.as_ref().is_some_and(|k| !has(self, k)) {
+                self.ring_held = self.ring.take();
+            }
+        } else if let Some(held) = self.ring_held.take().filter(|k| self.ring.is_none() && has(self, k)) {
+            self.ring = Some(held);
+        }
     }
 
     pub fn tab_from(&self, at: Option<&str>, back: bool) -> Option<&Access> {
