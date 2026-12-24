@@ -151,7 +151,7 @@ impl Shell {
     }
 
     pub(super) fn login_row(&mut self, ui: &mut Ui, p: &mut Panel, at: Row, (i, label, r, view): (usize, Rect, Rect, Rect), (focused, hit, picked): (bool, bool, bool)) -> Option<Action> {
-        let (size, node) = (ui.px(14.0), ui.access.len());
+        let node = ui.access.len();
         let shown = r.intersect(&view);
         let sign_line = |k: usize| std::iter::once(PROVIDERS[k].cmd).chain(PROVIDERS[k].login.iter().copied()).collect::<Vec<_>>().join(" ");
         let sign_tip = |k: usize| if PROVIDERS[k].login.is_empty() { format!("Opens {} in a console window, where it asks you to sign in", sign_line(k)) } else { format!("Opens {} in a console window", sign_line(k)) };
@@ -203,16 +203,16 @@ impl Shell {
             }
             Row::Single(k) => {
                 let (provider, signed) = (&PROVIDERS[k], self.signed.1.lock().unwrap()[k]);
-                ui.text_in(provider.name, label, size, TEXT, Font::Text, Some(view));
                 let words = plan_words(provider.name, signed, &self.login_state(provider.id).unwrap_or_default());
-                word_chip(ui, &words, label.x + label.w, r, view);
+                let chip = word_chip(ui, &words, label.x + label.w, r, view);
+                row_name(ui, provider.name, label, chip.x, TEXT, view);
                 ui.hint(shown, &format!("{}. {ONE_LOGIN_TIP}", sign_tip(k)));
                 ui.describe(format!("signin:{}", PROVIDERS[k].id), Role::Button, format!("Sign in to {}", provider.name), shown);
                 ui.access[node].value = signed_words(&words);
                 picked.then(|| Action::SignIn(PROVIDERS[k].id, None))
             }
             Row::Folder => {
-                ui.text_in("Open the accounts folder…", label, size, TEXT, Font::Text, Some(view));
+                row_name(ui, "Open the accounts folder…", label, f32::INFINITY, TEXT, view);
                 ui.hint(shown, "Each account is a .env file of variables: edit one to change it");
                 ui.describe("accounts-folder", Role::Button, "Open the accounts folder", shown);
                 if let Some(dir) = accounts::folder().filter(|_| picked) {

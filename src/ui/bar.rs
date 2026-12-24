@@ -2017,6 +2017,22 @@ fn current_step(a: &Agent, kind: &str) -> Option<String> {
     Some(text.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty())
 }
 
+pub(super) fn row_name(ui: &mut Ui, name: &str, label: Rect, until: f32, color: [u8; 4], view: Rect) -> f32 {
+    let (size, right) = (ui.px(14.0), (until - ui.px(S12)).min(label.x + label.w));
+    let words = ui.fit(name, size, Font::Text, (right - label.x).max(0.0));
+    if words != name {
+        ui.hint(label.intersect(&view), name);
+    }
+    ui.text_in(&words, label, size, color, Font::Text, Some(view))
+}
+
+pub(super) fn row_note(ui: &mut Ui, note: &str, after: f32, until: f32, label: Rect, view: Rect) {
+    let (x, small) = (label.x + after + ui.px(S8), ui.px(12.0));
+    if x + ui.measure(note, small, Font::Text) + ui.px(S12) <= until {
+        ui.text_in(note, Rect { x, ..label }, small, DIM, Font::Text, Some(view));
+    }
+}
+
 fn choice_chip(ui: &mut Ui, value: &str, label: Rect, r: Rect, view: Rect) -> Rect {
     let small = ui.px(12.0);
     let cw = ui.measure(value, small, Font::Text) + ui.px(S8 * 3.0 + 10.0);
@@ -9660,12 +9676,12 @@ impl Shell {
                 if let Some(f) = self.flash.filter(|f| f.0 == id) {
                     ui.fill(shown, ui.px(ROUND), veil(super::MARKED, super::MARKED[3] * f.1));
                 }
-                ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                 let cap = if capturing { "Press keys" } else { chord.as_str() };
                 let cw = ui.measure(cap, small, Font::Text) + ui.px(16.0);
                 let key = Rect::new(label.x + label.w - cw, r.y + ui.px(S4), cw, row - ui.px(S8));
                 ui.fill(key.intersect(&view), ui.px(ROUND), super::KEY);
                 ui.text_in(cap, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+                row_name(ui, name, label, key.x, TEXT, view);
                 if !capturing {
                     ui.hint(shown, "Click, then press the new keys");
                 }
@@ -9679,7 +9695,7 @@ impl Shell {
                 if changed && ui.hovered(shown) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                ui.text_in("Restore default hotkeys", label, size, if changed { TEXT } else { DIM }, Font::Text, Some(view));
+                row_name(ui, "Restore default hotkeys", label, f32::INFINITY, if changed { TEXT } else { DIM }, view);
                 ui.describe(item_key(i, color_rows.len()), Role::Button, if changed { "Restore default hotkeys" } else { "Hotkeys are at their defaults" }, shown);
                 if picked && changed {
                     self.config.hotkeys.clear();
@@ -9693,14 +9709,25 @@ impl Shell {
                 if ui.hovered(shown) || p.typing == Some(i) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                let named = ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
+                let said = if hours { self.config.quiet_hours.clone() } else { self.config.append_prompt.clone() };
+                let value = match (words && !said.is_empty(), n) {
+                    (true, _) => ui.fit(&said, small, Font::Text, label.w * 0.5),
+                    (false, 0.0) => zero.to_string(),
+                    (false, n) => format!("{n}{unit}"),
+                };
+                let w = match p.typing == Some(i) {
+                    true if hours => ui.px(110.0),
+                    true if words => (label.w * 0.62).round(),
+                    true => ui.px(84.0),
+                    false => ui.measure(&value, small, Font::Text) + ui.px(16.0),
+                };
+                let key = Rect::new(label.x + label.w - w, r.y + ui.px(S4), w, row - ui.px(S8));
+                let named = row_name(ui, name, label, key.x, TEXT, view);
                 if i == zoom_row && !self.console() {
-                    ui.text_in(CONSOLE_ONLY, Rect { x: label.x + named + ui.px(8.0), ..label }, small, DIM, Font::Text, Some(view));
+                    row_note(ui, CONSOLE_ONLY, named, key.x, label, view);
                 }
                 if p.typing == Some(i) {
                     let enter = focused && ui.key(NamedKey::Enter);
-                    let w = if hours { ui.px(110.0) } else if words { (label.w * 0.62).round() } else { ui.px(84.0) };
-                    let key = Rect::new(label.x + label.w - w, r.y + ui.px(S4), w, row - ui.px(S8));
                     ui.fill(key.intersect(&view), ui.px(ROUND), super::KEY);
                     let h = (small * LINE).round();
                     let field = Rect::new(key.x + ui.px(8.0), key.y + ((key.h - h) * 0.5).round(), w - ui.px(16.0), h);
@@ -9757,14 +9784,6 @@ impl Shell {
                         ui.set_input(p.input, "");
                     }
                 } else {
-                    let said = if hours { self.config.quiet_hours.clone() } else { self.config.append_prompt.clone() };
-                    let value = match (words && !said.is_empty(), n) {
-                        (true, _) => ui.fit(&said, small, Font::Text, label.w * 0.5),
-                        (false, 0.0) => zero.to_string(),
-                        (false, n) => format!("{n}{unit}"),
-                    };
-                    let cw = ui.measure(&value, small, Font::Text) + ui.px(16.0);
-                    let key = Rect::new(label.x + label.w - cw, r.y + ui.px(S4), cw, row - ui.px(S8));
                     ui.fill(key.intersect(&view), ui.px(ROUND), super::KEY);
                     ui.text_in(&value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
                     ui.hint(shown, tip);
@@ -9779,9 +9798,8 @@ impl Shell {
                 if ui.hovered(shown) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
-                let (tw, th) = (ui.px(30.0), ui.px(16.0));
-                let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+                let track = switch_track(ui, label.x + label.w, r);
+                row_name(ui, name, label, track.x, TEXT, view);
                 if track.within(&view) {
                     ui.switch(&format!("switch:{name}"), track, self.config.auto_ultracode, super::KEY);
                 }
@@ -9796,13 +9814,13 @@ impl Shell {
                 if ui.hovered(shown) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                ui.text_in("Remotes", label, size, TEXT, Font::Text, Some(view));
                 let names: Vec<&str> = self.config.remotes.iter().map(|h| h.name.as_str()).collect();
                 let value = if names.is_empty() { "None".to_string() } else { ui.fit(&names.join(", "), small, Font::Text, label.w * 0.5) };
                 let cw = ui.measure(&value, small, Font::Text) + ui.px(16.0);
                 let key = Rect::new(label.x + label.w - cw, r.y + ui.px(S4), cw, row - ui.px(S8));
                 ui.fill(key.intersect(&view), ui.px(ROUND), super::KEY);
                 ui.text_in(&value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+                row_name(ui, "Remotes", label, key.x, TEXT, view);
                 ui.hint(shown, "SSH machines and WSL distros agents can run on");
                 ui.describe("settings-remotes", Role::Button, format!("Remotes {value}, click to add or change them"), shown);
                 self.want_remotes |= picked;
@@ -9816,11 +9834,11 @@ impl Shell {
                 if ui.hovered(shown) || busy {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                let named = ui.text_in(head[0], label, size, TEXT, Font::Text, Some(view));
-                if i == theme_row && !self.console() {
-                    ui.text_in(CONSOLE_ONLY, Rect { x: label.x + named + ui.px(8.0), ..label }, small, DIM, Font::Text, Some(view));
-                }
                 let anchor = choice_chip(ui, list[at].0, label, r, view);
+                let named = row_name(ui, head[0], label, anchor.x, TEXT, view);
+                if i == theme_row && !self.console() {
+                    row_note(ui, CONSOLE_ONLY, named, anchor.x, label, view);
+                }
                 if !busy {
                     ui.hint(shown, head[1]);
                 }
@@ -9842,8 +9860,8 @@ impl Shell {
                 if ui.hovered(shown) || busy {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                ui.text_in(RINGS_ROW[0], label, size, TEXT, Font::Text, Some(view));
                 let anchor = choice_chip(ui, RINGS[at].0, label, r, view);
+                row_name(ui, RINGS_ROW[0], label, anchor.x, TEXT, view);
                 if !busy {
                     ui.hint(shown, RINGS_ROW[1]);
                 }
@@ -9892,7 +9910,7 @@ impl Shell {
                             ui.set_input(p.input, "");
                         }
                     } else {
-                        ui.text_in(&name, label, size, if on { TEXT } else { DIM }, Font::Text, Some(view));
+                        row_name(ui, &name, label, label.x + label.w - ui.px(30.0 + S8 + 48.0), if on { TEXT } else { DIM }, view);
                         ui.describe(format!("model:{id}"), Role::Button, format!("{name}, click to rename"), shown);
                         ui.access[node].value = Some(if on { "on" } else { "off" }.into());
                         let (tw, th, side) = (ui.px(30.0), ui.px(16.0), ui.px(24.0));
@@ -9952,9 +9970,9 @@ impl Shell {
                 if ui.hovered(shown) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                ui.text_in(provider.name, label, size, TEXT, Font::Text, Some(view));
+                let cw = if installed { ui.px(30.0) } else { ui.measure("Download", small, Font::Text) + ui.px(16.0) };
+                row_name(ui, provider.name, label, label.x + label.w - cw, TEXT, view);
                 let state = if !installed {
-                    let cw = ui.measure("Download", small, Font::Text) + ui.px(16.0);
                     let key = Rect::new(label.x + label.w - cw, r.y + ui.px(S4), cw, row - ui.px(S8));
                     ui.fill(key.intersect(&view), ui.px(ROUND), super::KEY);
                     ui.text_in("Download", Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
@@ -10024,7 +10042,7 @@ impl Shell {
                         }
                     } else {
                         if text == CHANGE_PLAN {
-                            ui.text_in(text, label, size, TEXT, Font::Text, Some(view));
+                            row_name(ui, text, label, f32::INFINITY, TEXT, view);
                         } else {
                             add_row(ui, text, text, label, r, view);
                         }
@@ -10051,8 +10069,8 @@ impl Shell {
                 if k == MERGE_ROW {
                     let (methods, (name, tip)) = (crate::pr::METHODS, LAUNCH[k]);
                     let at = methods.iter().position(|m| m.1 == self.config.merge_method).unwrap_or(0);
-                    ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let anchor = choice_chip(ui, methods[at].0, label, r, view);
+                    row_name(ui, name, label, anchor.x, TEXT, view);
                     if !busy {
                         ui.hint(shown, tip);
                     }
@@ -10071,9 +10089,8 @@ impl Shell {
                     let (mut tip, own) = (Cow::Borrowed(tip), self.own_compaction(ui.time).clone());
                     let c = &self.config;
                     let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer, c.timeline, c.estimates][k];
-                    ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
-                    let (tw, th) = (ui.px(30.0), ui.px(16.0));
-                    let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+                    let track = switch_track(ui, label.x + label.w, r);
+                    let mut until = track.x;
                     if k == COMPACT_ROW {
                         let said = own.said();
                         tip = match c.compact_early {
@@ -10083,8 +10100,10 @@ impl Shell {
                         let from = if c.compact_early.is_some() { "Set in Nova" } else { said.as_str() };
                         let from = ui.fit(from, small, Font::Text, label.w * 0.5);
                         let w = ui.measure(&from, small, Font::Text);
-                        ui.text_in(&from, Rect { x: track.x - w - ui.px(S12), ..label }, small, DIM, Font::Text, Some(view));
+                        until = track.x - w - ui.px(S12);
+                        ui.text_in(&from, Rect { x: until, ..label }, small, DIM, Font::Text, Some(view));
                     }
+                    row_name(ui, name, label, until, TEXT, view);
                     if track.within(&view) {
                         ui.switch(&format!("switch:{name}"), track, on, super::KEY);
                     }
@@ -10130,7 +10149,7 @@ impl Shell {
                         self.removed(format!("Removed the extra folder {path}"), Undo::Folder(k - LAUNCH.len(), dir));
                     }
                 } else if k == LAUNCH.len() + dirs {
-                    ui.text_in("Add a folder agents can use…", label, size, TEXT, Font::Text, Some(view));
+                    row_name(ui, "Add a folder agents can use…", label, f32::INFINITY, TEXT, view);
                     ui.hint(shown, "New agents get this folder with --add-dir");
                     ui.describe(item_key(i, color_rows.len()), Role::Button, "Add a folder agents can use", shown);
                     if picked {
@@ -10141,11 +10160,11 @@ impl Shell {
                         self.env_seen = (ui.time, crate::config::launch_env().len());
                     }
                     let value = format!("{} set", self.env_seen.1);
-                    ui.text_in("Environment variables", label, size, TEXT, Font::Text, Some(view));
                     let cw = ui.measure(&value, small, Font::Text) + ui.px(16.0);
                     let key = Rect::new(label.x + label.w - cw, r.y + ui.px(S4), cw, row - ui.px(S8));
                     ui.fill(key.intersect(&view), ui.px(ROUND), super::KEY);
                     ui.text_in(&value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+                    row_name(ui, "Environment variables", label, key.x, TEXT, view);
                     ui.hint(shown, "Opens env.txt: one KEY=value per line for every new agent");
                     ui.describe(item_key(i, color_rows.len()), Role::Button, format!("Environment variables, {value}"), shown);
                     if let Some(path) = crate::config::env_path().filter(|_| picked) {
@@ -10235,9 +10254,8 @@ impl Shell {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
                 let muted = !self.config.notifications && alert_kind(event);
-                ui.text_in(name, label, size, if muted { DIM } else { TEXT }, Font::Text, Some(view));
-                let (tw, th) = (ui.px(30.0), ui.px(16.0));
-                let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+                let track = switch_track(ui, label.x + label.w, r);
+                row_name(ui, name, label, track.x, if muted { DIM } else { TEXT }, view);
                 if track.within(&view) {
                     ui.switch(&format!("switch:{name}"), track, on, super::KEY);
                 }
@@ -11010,6 +11028,18 @@ mod tests {
 
     fn frame(ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>) -> Option<Action> {
         frame_with(ui, shell, keys, &Store::default(), true)
+    }
+
+    #[test]
+    fn a_settings_name_too_long_for_its_row_ends_before_the_control() {
+        let mut ui = Ui::new();
+        ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+        let label = Rect::new(10.0, 0.0, 300.0, 32.0);
+        let mut width = |name: &str, until: f32| row_name(&mut ui, name, label, until, TEXT, label);
+        let longest = TOGGLES.iter().map(|t| t.0).max_by_key(|n| n.len()).unwrap();
+        assert!(width(longest, 160.0) <= 138.0 && width(longest, 160.0) > 100.0);
+        assert!(width(longest, f32::INFINITY) <= label.w);
+        assert_eq!(width("Zoom", 160.0), width("Zoom", f32::INFINITY));
     }
 
     #[test]

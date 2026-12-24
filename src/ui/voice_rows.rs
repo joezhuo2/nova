@@ -66,7 +66,6 @@ impl Shell {
         if ui.hovered(shown) {
             ui.fill(shown, ui.px(ROUND), HOVER);
         }
-        let used = ui.text_in(name, label, ui.px(14.0), TEXT, Font::Text, Some(view));
         if !busy {
             ui.hint(shown, tip);
         }
@@ -77,6 +76,7 @@ impl Shell {
             let key = Rect::new(label.x + label.w - w, r.y + ui.px(S4), w, r.h - ui.px(S8));
             ui.fill(key.intersect(&view), ui.px(ROUND), super::super::KEY);
             ui.text_in(said, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+            row_name(ui, name, label, key.x, TEXT, view);
             ui.describe(KEYS[which], Role::Button, format!("{said}: {name}"), shown);
             if picked && self.sample.take().is_none() {
                 self.sample = Some(Speech::say(SAMPLE.into(), self.config.voice.clone()));
@@ -84,8 +84,10 @@ impl Shell {
             return;
         }
         let (names, sel) = self.voice_choices(which, crate::voice::found().as_ref());
+        let used = ui.measure(name, ui.px(14.0), Font::Text).min(label.w * 0.5);
         let value = ui.fit(&names[sel], ui.px(12.0), Font::Text, label.w - used - ui.px(48.0));
         let anchor = choice_chip(ui, &value, label, r, view);
+        row_name(ui, name, label, anchor.x, TEXT, view);
         ui.describe(KEYS[which], Role::ComboBox, name, shown);
         ui.access[node].value = Some(names[sel].clone());
         if picked && !busy && (which == 0 || which == 2) {

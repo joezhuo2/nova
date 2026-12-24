@@ -195,9 +195,8 @@ impl Shell {
                 0 => (LOGIN_ROW, "login", &mut self.config.switch_login),
                 _ => (LIMIT_ROW, "limit", &mut self.config.switch_on_limit),
             };
-            ui.text_in(words[0], label, size, TEXT, Font::Text, Some(view));
-            let (tw, th) = (ui.px(30.0), ui.px(16.0));
-            let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+            let track = switch_track(ui, label.x + label.w, r);
+            row_name(ui, words[0], label, track.x, TEXT, view);
             if track.within(&view) {
                 ui.switch(&format!("switch:{id}"), track, *on, super::super::KEY);
             }
