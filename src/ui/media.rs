@@ -310,18 +310,27 @@ impl Ui {
         let mut hasher = DefaultHasher::new();
         text.hash(&mut hasher);
         let find = || {
-            let (mut kept, mut found, mut own) = (String::new(), Vec::new(), String::new());
-            for line in text.split_inclusive('\n').chain([">"]) {
-                if !line.trim_start().starts_with('>') {
-                    own.push_str(line);
-                    continue;
+            let own = |text: &str| {
+                let (mut kept, mut found, mut own) = (String::new(), Vec::new(), String::new());
+                for line in text.split_inclusive('\n').chain([">"]) {
+                    if !line.trim_start().starts_with('>') {
+                        own.push_str(line);
+                        continue;
+                    }
+                    let (rest, images) = super::bar::take_images(&std::mem::take(&mut own));
+                    kept.push_str(&rest);
+                    kept.push_str(line);
+                    found.extend(images);
                 }
-                let (rest, images) = super::bar::take_images(&std::mem::take(&mut own));
-                kept.push_str(&rest);
-                kept.push_str(line);
-                found.extend(images);
+                kept.pop();
+                (kept, found)
+            };
+            if let Some((said, pictures)) = crate::marks::shown(text) {
+                let (kept, mut found) = own(&said);
+                found.extend(pictures.iter().flat_map(|p| super::bar::take_images(p).1));
+                return Some(std::rc::Rc::new((kept.trim_end().to_string(), found)));
             }
-            kept.pop();
+            let (kept, found) = own(text);
             (!found.is_empty()).then(|| std::rc::Rc::new((kept.trim_end().to_string(), found)))
         };
         self.media.attached.entry(hasher.finish()).or_insert_with(find).clone()

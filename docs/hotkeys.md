@@ -25,6 +25,7 @@ camera to its strand; a message opens at the words you searched for.
 | Move through a card's controls | `Tab` and `Shift+Tab` (or `F6` first); `Enter` or `Space` presses, `Esc` leaves |
 | Expand the card | Chevron, or `Alt+Z` |
 | Messages, Tool calls, Files, Diff, Terminal, Preview or Chrome view (opens or closes), Context (`Ctrl+2` opens Messages while it holds the tool calls) | `Ctrl+1` to `Ctrl+7` |
+| Mark up the page in the preview on or off (Windows); `Esc` also leaves | `Alt+A` |
 | Next or previous tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
 | Send | `Enter` |
 | Send to a working agent at once instead of holding it until its turn ends | `Ctrl+Enter` |

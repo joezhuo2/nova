@@ -18,8 +18,9 @@ pub fn expand(mut line: Value) -> Value {
 pub fn content(text: &str) -> Value {
     let mut blocks = vec![json!({"type": "text", "text": text})];
     let (mut images, mut total) = (0, 0);
-    let ours: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with('>')).collect();
-    for path in paths(&ours.join("\n")) {
+    let (words, notes) = crate::marks::split(text, &[]);
+    let ours: Vec<&str> = words.lines().filter(|l| !l.trim_start().starts_with('>')).collect();
+    for path in paths(&ours.join("\n")).into_iter().chain(notes.into_iter().filter_map(|m| m.picture)) {
         let Some(size) = std::fs::metadata(&path).ok().filter(|m| m.is_file()).map(|m| m.len()) else { continue };
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
         let pdf = ext == "pdf";
@@ -98,7 +99,7 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
-fn shots_dir() -> PathBuf {
+pub fn shots_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").filter(|_| !cfg!(test)).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("nova").join("shots")
 }
@@ -184,6 +185,22 @@ mod tests {
         std::fs::write(&thick, bytes).unwrap();
         let text = format!("{} {} {} {} {} {}", quoted(&big), quoted(&heavy), quoted(&fake), quoted(&long), quoted(&thick), quoted(&dir.join("gone.png")));
         assert_eq!(content(&text), json!(text), "oversized, broken and missing files go as paths only");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_page_can_not_attach_a_file_through_a_note() {
+        let dir = std::env::temp_dir().join(format!("nova-note-attach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [secret, crop] = ["secret.png", "crop.png"].map(|n| dir.join(n));
+        for (p, side) in [(&secret, 2), (&crop, 3)] {
+            image::RgbaImage::new(side, side).save(p).unwrap();
+        }
+        let page = [format!("Text: {}", secret.display()), format!("Text: {}", json!(secret))];
+        let note = crate::marks::Mark { id: "a".into(), note: "smaller".into(), lines: page.to_vec(), picture: Some(crop.clone()), ..Default::default() };
+        let text = crate::marks::join("fix this", &[note], Path::new("/work"));
+        let blocks = content(&text);
+        assert_eq!((blocks.as_array().unwrap().len(), blocks[1]["source"]["data"].as_str()), (2, Some(base64(&std::fs::read(&crop).unwrap()).as_str())), "only the picture Nova took");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

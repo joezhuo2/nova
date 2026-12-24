@@ -20,6 +20,7 @@ pub struct TextInput {
     pending: Option<char>,
     count: usize,
     pre: usize,
+    most: usize,
     reg: (String, bool),
     visual: Option<(Cursor, bool)>,
     /// The text an input method is still composing, from its start to its end.
@@ -58,7 +59,7 @@ pub(super) fn pasted() -> Option<String> {
 
 impl TextInput {
     pub fn new(fonts: &mut FontSystem) -> Self {
-        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, count: 0, pre: 0, reg: (String::new(), false), visual: None, marked: None, file: None, font: Font::Text, light: false, undo: Vec::new(), redo: Vec::new(), group: 0 }
+        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, count: 0, pre: 0, most: 0, reg: (String::new(), false), visual: None, marked: None, file: None, font: Font::Text, light: false, undo: Vec::new(), redo: Vec::new(), group: 0 }
     }
 
     pub fn scroll(&self) -> f32 {
@@ -157,7 +158,7 @@ impl TextInput {
 
     pub fn set_text(&mut self, fonts: &mut FontSystem, text: &str, font: Font) {
         self.editor.with_buffer_mut(|b| b.set_text(text, &attrs(font), Shaping::Advanced, None));
-        (self.file, self.font, self.visual, self.marked) = (None, font, None, None);
+        (self.file, self.font, self.visual, self.marked, self.most) = (None, font, None, None, 0);
         self.forget();
         let b = self.buffer();
         let end = Cursor::new(b.lines.len().saturating_sub(1), b.lines.last().map_or(0, |l| l.text().len()));
@@ -491,6 +492,9 @@ impl TextInput {
         if edits {
             self.marked = None;
         }
+        if self.most > 0 && self.marked.is_none() {
+            self.trim();
+        }
         match before {
             Some(b) if b.0 != self.text() => {
                 self.remember(b);
@@ -500,6 +504,22 @@ impl TextInput {
             None if !matches!(key, Key::Preedit(_)) => self.group = kind,
             None => {}
         }
+    }
+
+    pub(super) fn limit(&mut self, most: usize) {
+        self.most = most;
+    }
+
+    fn trim(&mut self) {
+        let (text, c) = self.snapshot();
+        let over = text.chars().count().saturating_sub(self.most);
+        let at = text.split('\n').take(c.line).map(|l| l.len() + 1).sum::<usize>() + c.index;
+        let (Some(head), Some(tail)) = (text.get(..at), text.get(at..)) else { return };
+        let Some((cut, _)) = over.checked_sub(1).and_then(|n| head.char_indices().rev().nth(n)) else { return };
+        let (kept, font) = (&head[..cut], attrs(self.font));
+        self.editor.with_buffer_mut(|b| b.set_text(&format!("{kept}{tail}"), &font, Shaping::Advanced, None));
+        self.editor.set_cursor(Cursor::new(kept.matches('\n').count(), cut - kept.rfind('\n').map_or(0, |i| i + 1)));
+        self.editor.set_selection(Selection::None);
     }
 
     fn act(&mut self, fonts: &mut FontSystem, key: &Key, shift: bool, ctrl: bool) {
@@ -751,6 +771,24 @@ mod tests {
     fn paths_are_quoted_only_when_they_hold_spaces() {
         assert_eq!(path_text(Path::new("C:\\clips\\a.mp4")), "C:\\clips\\a.mp4 ");
         assert_eq!(path_text(Path::new("C:\\my clips\\a.png")), "\"C:\\my clips\\a.png\" ");
+    }
+
+    #[test]
+    fn a_full_field_refuses_new_letters_and_keeps_its_end() {
+        let mut ui = Ui::new();
+        let input = ui.new_input();
+        ui.set_input(input, "héad\ntail");
+        let Ui { inputs, fonts, .. } = &mut ui;
+        let field = &mut inputs[input];
+        field.limit(11);
+        field.editor.set_cursor(Cursor::new(0, 3));
+        for text in ["x", "yz\nlong", "q"] {
+            field.key(fonts, &Key::Text(text.into()), false, false);
+        }
+        assert_eq!(field.text(), "héxyad\ntail");
+        assert_eq!(field.editor.cursor().index, 5);
+        field.key(fonts, &Key::Shortcut("Ctrl+Z".into()), false, false);
+        assert_eq!(field.text(), "héxad\ntail");
     }
 
     #[test]

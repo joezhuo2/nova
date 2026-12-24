@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.15] - 2026-12-24
+
+- **Goals.** `/goal all tests pass and the page loads in under 1 second` tells an agent what "done" means. It then checks its own work after each turn and keeps going until the condition is met, with evidence, or it needs you. A row in the chat shows the state and lets you edit, pause, go on or end the goal, and the progress timeline shows its rounds. A goal pauses by itself when you stop it, on an error or a usage limit, when no progress is made, after 25 rounds, and when Nova restarts (#410, #418).
+- **Mark up a page** (`Alt+A`, Windows). In a chat's preview, click any part of the page and type a note, such as "make this smaller". Notes stay as numbered pins on the page and as chips in the message box until you send them. The agent gets each note with the exact element, its styles and, where possible, a picture (#417).
+- **Design system.** Settings > Behaviour takes the fonts, colours, spacing, components and motion you like, and agents use them when they design something. Each project has a **Design** tab (**Code** > Projects) with values of its own, a design file agents should read, and an off switch (#401).
+- Fixed: a message to a chat that was working in another program was dropped, and a coordinator was told it had been sent. The sender is now told, and what you typed stays in the box.
+
 ## [0.6.14] - 2026-12-24
 
 - **Quote part of a reply.** Select text in an agent's message and press **Reply**, right-click it or press `Alt+Q`: the quote sits above your next message as a chip and goes out with it. A selection can now run across paragraphs, code, tables and several messages (#414).
@@ -10,6 +17,10 @@
 - The idle CPU and memory targets of the quality rules take decimal numbers, such as 0.3 (#402).
 - Messages waiting for a chat now also go out while Nova is hidden in the tray.
 - Fixed: the window froze for a moment when several chats started at once, such as a coordinator's threads.
+- Fixed: when a chat could not start, what you had typed for it could be lost. The chat now stays in the list with your text in its box, and Enter starts it again.
+- Fixed: **Retry last message** could send a message that had already been answered.
+- Fixed: a message Nova could not send goes back to the message box, above what you typed since, and no longer replaces it.
+- Fixed: **Edit and resend**, rename and export could wait until something else happened in Nova.
 - Fixed: a coordinator that had changed folder with `cd` could not start threads in a worktree. `start_chat` now uses the chat's own folder.
 
 ## [0.6.13] - 2026-12-24

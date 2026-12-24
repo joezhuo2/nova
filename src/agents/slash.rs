@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
 
 /// Commands Nova answers itself, because the CLI only runs them in its interactive terminal.
-pub const NATIVE: [(&str, &str); 28] = [
+pub const NATIVE: [(&str, &str); 29] = [
     ("clear", "Start a new agent in this folder"),
+    ("goal", "Keep working until a condition is met: /goal CONDITION, /goal to edit it, /goal clear"),
     ("context", "Show what fills the context window"),
     ("status", "Show the session, account and environment"),
     ("cost", "Show this session's cost and time"),
