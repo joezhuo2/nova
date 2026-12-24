@@ -289,6 +289,17 @@ mod tests {
     }
 
     #[test]
+    fn a_sent_prompt_is_traced_back_to_the_schedule_that_queued_it() {
+        let mut list = vec![one(Some("a"), None)];
+        let prompt = list[0].prompt.clone();
+        let more = format!("{prompt}\n\nand mine");
+        assert!(behind(&list, "a", &prompt).is_some() && behind(&list, "b", &prompt).is_none());
+        assert!(behind(&list, "a", &more).is_none(), "nothing of it was queued");
+        list[0].queued = true;
+        assert!(behind(&list, "a", &more).is_some() && behind(&list, "a", "mine").is_none());
+    }
+
+    #[test]
     fn due_schedules_fire_once_and_move_past_now() {
         let at = |when, next| Schedule { when, prompt: "go".into(), folder: None, model: "m".into(), effort: "high".into(), mode: "auto".into(), next, chat: None, title: String::new(), failed: None, waiting: None, queued: false, stall: None };
         // 1970-01-02 08:00 UTC, in a zone two hours ahead of UTC: 10:00 local

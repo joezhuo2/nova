@@ -910,8 +910,13 @@ impl State {
         if let Some(name) = remote::name(&a.folder).filter(|_| self.demo) {
             return (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("The demo starts nothing on {name}")));
         }
-        let Some(keep) = a.messages.iter().position(|m| m.id.as_deref() == Some(at)) else { return };
+        let Some(keep) = a.messages.iter().position(|m| m.id.as_deref() == Some(at)) else {
+            return if let Some(text) = resend { self.shell.set_draft(&mut self.ui, from.into(), &text) };
+        };
         if restore && a.busy() {
+            if let Some(text) = resend {
+                self.shell.set_draft(&mut self.ui, from.into(), &text);
+            }
             return (self.shell.notice_ok, self.shell.notice) = (false, Some("Stop the agent before restoring files".into()));
         }
         let env = self.config_of(from).agent_env();
@@ -919,7 +924,7 @@ impl State {
             Some(parent) => parent,
             None => {
                 let (tx, rx) = channel();
-                let (folder, from, at, roots) = (a.folder.clone(), from.to_string(), at.to_string(), self.shell.roots.clone());
+                let (folder, from, at, roots, proxy) = (a.folder.clone(), from.to_string(), at.to_string(), self.shell.roots.clone(), self.proxy.clone());
                 std::thread::spawn(move || {
                     let found = if remote::split(&folder).is_some() {
                         remote::parent(&folder, &from, &at).map_err(|e| e.to_string())
@@ -927,6 +932,7 @@ impl State {
                         roots.iter().find_map(|r| agents::export::find_in(r, &from)).map(|t| agents::export::parent_of(&t, &at)).ok_or_else(|| "This session has no transcript to rewind".to_string())
                     };
                     _ = tx.send((from, at, restore, resend, found));
+                    _ = proxy.send_event(UserEvent::Lines);
                 });
                 self.looked = Some(rx);
                 return if let Some(name) = remote::name(&a.folder) { (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Reading this session on {name}…"))) };
@@ -934,7 +940,7 @@ impl State {
         };
         if restore {
             let mut cmd = remote::command(&a.folder, &["claude", "-p", "--resume", from, "--rewind-files", at], &agents::driver::checkpoints(env.clone()));
-            let ((tx, rx), folder) = (channel(), a.folder.clone());
+            let ((tx, rx), folder, proxy) = (channel(), a.folder.clone(), self.proxy.clone());
             self.rewound = Some(rx);
             std::thread::spawn(move || {
                 _ = tx.send(match cmd.output() {
@@ -945,6 +951,7 @@ impl State {
                     }
                     Err(e) => Err(format!("Could not restore files: {e}")),
                 });
+                _ = proxy.send_event(UserEvent::Lines);
             });
         }
         let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
@@ -3342,8 +3349,11 @@ impl State {
             Some(Action::Rewind(id, at, restore, resend)) => self.rewind(&id, &at, restore, resend, None),
             Some(Action::Undone(id, turns, paths, back)) => self.store.undo_turn(&id, &turns, &paths, back),
             Some(Action::Export(id, title)) => {
-                let (tx, home, roots) = (self.exported.0.clone(), std::env::home_dir().unwrap_or_default(), self.shell.roots.clone());
-                std::thread::spawn(move || _ = tx.send(agents::export::save(&home, &roots, &id, &title)));
+                let (tx, home, roots, proxy) = (self.exported.0.clone(), std::env::home_dir().unwrap_or_default(), self.shell.roots.clone(), self.proxy.clone());
+                std::thread::spawn(move || {
+                    _ = tx.send(agents::export::save(&home, &roots, &id, &title));
+                    _ = proxy.send_event(UserEvent::Lines);
+                });
             }
             Some(Action::Remote(id)) => self.remote(&id),
             Some(Action::Chrome(id)) => self.browser(&id),
@@ -3995,10 +4005,11 @@ impl State {
             _ if name.is_empty() => Err("Type the new name after /rename".to_string()),
             Some(asked) => asked.map_err(|e| format!("Could not rename: {e}")),
             None => {
-                let (tx, roots, id, name) = (self.renamed.0.clone(), self.shell.roots.clone(), id.to_string(), name);
+                let (tx, roots, id, name, proxy) = (self.renamed.0.clone(), self.shell.roots.clone(), id.to_string(), name, self.proxy.clone());
                 std::thread::spawn(move || {
                     let done = roots.iter().find_map(|r| agents::export::find_in(r, &id)).ok_or("That session has no transcript to rename".to_string()).and_then(|path| agents::export::retitle(&path, &id, &name).map_err(|e| format!("Could not rename: {e}")));
                     _ = tx.send((id, name, done));
+                    _ = proxy.send_event(UserEvent::Lines);
                 });
                 return;
             }

@@ -188,6 +188,17 @@ mod tests {
     }
 
     #[test]
+    fn a_queue_handed_back_holds_only_what_the_user_typed() {
+        let mut queue = "nightly run".to_string();
+        enqueue(&mut queue, "and this");
+        enqueue_once(&mut queue, "nightly check");
+        enqueue_once(&mut queue, &format!("{LEAD}Echo helper\nmore"));
+        assert_eq!(typed_only("mine", &["nightly run"]), "mine");
+        assert_eq!(typed_only("nightly run", &["nightly run"]), "");
+        assert!(typed_only(&queue, &["nightly run", "nightly check"]).starts_with("and this\n\n"));
+    }
+
+    #[test]
     fn the_menu_filters_subagents_as_you_type_and_the_row_box_sends_the_same_relay() {
         let mut store = store();
         let root = store.get("a").unwrap();
