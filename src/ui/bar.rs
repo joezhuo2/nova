@@ -1193,6 +1193,12 @@ struct Zoom {
 }
 
 impl Panel {
+    fn stop_typing(&mut self, ui: &mut Ui) {
+        if self.typing.take().is_some() {
+            ui.set_input(self.input, "");
+        }
+    }
+
     fn fresh(&self) -> bool {
         self.aim.is_none() && !self.card()
     }
@@ -3888,7 +3894,7 @@ impl Shell {
                 "Put back the project".into()
             }
             Undo::Design(folder, old) => {
-                self.design_restore(&folder, *old);
+                self.design_restore(ui, &folder, *old);
                 "Put back the project's design system".into()
             }
             Undo::Workflow(i, r) => {
@@ -7271,7 +7277,8 @@ impl Shell {
             let iw = if loading { ui.px(22.0) } else { ui.measure(icon, size, Font::Icon) + ui.px(8.0) };
             let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
             let uw = if undo { ui.measure("Undo", size, Font::Label) + ui.px(16.0) } else { 0.0 };
-            let w = ui.measure(&notice, size, Font::Text) + iw;
+            let said = ui.fit(&notice, size, Font::Text, (self.span - iw - uw - ui.px(S24) * 2.0).max(0.0));
+            let w = ui.measure(&said, size, Font::Text) + iw;
             let at = Rect::new(((self.span - w - uw) * 0.5).round(), lift - ui.px(28.0), w, (size * LINE).round());
             let a = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * fade) as u8];
             if ui.flat > 0.0 {
@@ -7287,7 +7294,10 @@ impl Shell {
             } else {
                 ui.text(icon, Vec2::new(at.x, at.y + ui.px(2.0)), size, a(tone), Font::Icon, None);
             }
-            ui.text(&notice, Vec2::new(at.x + iw, at.y), size, a(if self.notice_ok { TEXT } else { RED }), Font::Text, None);
+            if said != notice {
+                ui.hint(at, &notice);
+            }
+            ui.text(&said, Vec2::new(at.x + iw, at.y), size, a(if self.notice_ok { TEXT } else { RED }), Font::Text, None);
             ui.describe("notice", Role::Alert, notice.clone(), at);
             if undo {
                 let r = Rect::new(at.x + w + ui.px(4.0), at.y - ui.px(2.0), uw, at.h + ui.px(4.0));
@@ -9613,8 +9623,7 @@ impl Shell {
         }
         if p.typing.is_some() && focused && ui.key(NamedKey::Escape) {
             self.design_undo();
-            p.typing = None;
-            ui.set_input(p.input, "");
+            p.stop_typing(ui);
         }
         let query = ui.inputs[self.search_input].text();
         if (focused && shortcut(ui, "Ctrl+F")) || (ui.input.pressed && ui.hovered(field)) {
@@ -9637,7 +9646,8 @@ impl Shell {
             tab = Some(cycle(self.settings_tab, step, SETTINGS_TABS.len()));
         }
         if let Some(i) = tab {
-            (self.settings_tab, self.row, p.scroll, p.typing) = (i, None, Scroll::default(), None);
+            (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
+            p.stop_typing(ui);
             ui.set_input(self.search_input, "");
         }
         let pill = self.settings_pill.toward(self.settings_tab as f32, ui.motion_dt());
@@ -9652,7 +9662,8 @@ impl Shell {
         ui.alpha *= if searching { 0.5 } else { 1.0 };
         let step = rail_fit(ui, side.h, stops.len());
         if let Some(i) = rail(ui, &stops, if searching { usize::MAX } else { self.settings_tab }, pill, (side.y, step), side) {
-            (self.settings_tab, self.row, p.scroll, p.typing) = (i, None, Scroll::default(), None);
+            (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
+            p.stop_typing(ui);
             ui.set_input(self.search_input, "");
         }
         ui.alpha = alpha;
@@ -9678,6 +9689,9 @@ impl Shell {
             self.row = Some(rows[k]);
             p.scroll.target = p.scroll.target.clamp((top_of(k) + heights[k] - view.h).min(top_of(k) - head_h[k]), top_of(k) - head_h[k]);
         }
+        if let Some(k) = p.typing.filter(|_| focused && !ui.input.keys.is_empty()).and_then(|t| rows.iter().position(|&x| x == t)) {
+            p.scroll.target = p.scroll.target.clamp((top_of(k) + heights[k] - view.h).min(top_of(k) - head_h[k]), top_of(k) - head_h[k]);
+        }
         let space = keyed && !p.finding && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
         let activate = keyed && (space || ui.key(NamedKey::Enter));
         let y0 = ui.scroll_top(&mut p.scroll, wide, tall.max(row) + inset);
@@ -9695,7 +9709,7 @@ impl Shell {
                 ui.describe(format!("heading:{name}"), Role::Label, name, head.intersect(&view));
             }
             let shown = r.intersect(&view);
-            if shown.h < 1.0 {
+            if shown.h < 1.0 && (p.typing != Some(i) || !(design_at..design_at + designs.len()).contains(&i)) {
                 continue;
             }
             let hit = ui.clicked(shown) && !over_picker && (!busy || p.menu.as_ref().is_some_and(|m| m.0 == i));
@@ -10393,6 +10407,8 @@ impl Shell {
     fn color_picker(&mut self, ui: &mut Ui, view: Rect, focused: bool) {
         let Some(mut k) = self.picker.take().filter(|k| k.seen) else { return };
         k.seen = false;
+        let (opened, slot) = (k.t <= 0.0, design_rows::slot_of(&k.key));
+        let floor = if slot.is_some() { 0.0 } else { 0.05 };
         k.t = (k.t + ui.motion_dt() / if k.closing { -FAST } else { FAST }).clamp(0.0, 1.0);
         if k.closing && k.t <= 0.0 {
             return;
@@ -10402,13 +10418,14 @@ impl Shell {
         let (below, above) = (k.anchor.y + k.anchor.h + ui.px(2.0), k.anchor.y - ui.px(2.0) - h);
         let y = if below + h > view.y + view.h && above >= view.y { above } else { below.min(ui.size.y - h - pad) };
         let x = (k.anchor.x + k.anchor.w - w).min(view.x + view.w - w).max(view.x);
+        let (right, left) = (k.anchor.x + k.anchor.w + ui.px(2.0), k.anchor.x - ui.px(2.0) - w);
+        let x = if y >= below || y + h <= k.anchor.y { x } else if right + w <= view.x + view.w || left < view.x { right } else { left };
         let rect = Rect::new(x.round(), y.round(), w, h);
         k.rect = rect;
         let sv = Rect::new(rect.x + pad, rect.y + pad, w - pad * 2.0, field);
         let bar = Rect::new(sv.x, sv.y + field + gap, sv.w, bar_h);
         if !k.closing {
-        let (opened, slot) = (k.t <= 0.0, design_rows::slot_of(&k.key));
-        let floor = if slot.is_some() { 0.0 } else { 0.05 };
+            ui.hint = None;
             match (k.drag, ui.input.cursor) {
                 (None, Some(c)) if ui.input.pressed && !opened && (sv.contains(c) || bar.contains(c)) => k.drag = Some(bar.contains(c)),
                 (Some(_), _) if !ui.input.down => {
@@ -10418,14 +10435,11 @@ impl Shell {
                 _ => {}
             }
             if let (Some(on_bar), Some(c)) = (k.drag, ui.input.cursor) {
-        let (right, left) = (k.anchor.x + k.anchor.w + ui.px(2.0), k.anchor.x - ui.px(2.0) - w);
-        let x = if y >= below || y + h <= k.anchor.y { x } else if right + w <= view.x + view.w || left < view.x { right } else { left };
                 let across = ((c.x - sv.x) / sv.w).clamp(0.0, 1.0);
                 // a strand is never black: 0 is how the config says "the default colour"
                 let hsv = if on_bar { [across.min(0.999), k.hsv[1], k.hsv[2]] } else { [k.hsv[0], across, (1.0 - (c.y - sv.y) / sv.h).clamp(floor, 1.0)] };
                 if hsv != k.hsv {
                     k.hsv = hsv;
-            ui.hint = None;
                     self.paint(&k, Some(from_hsv(hsv)));
                 }
             }
@@ -10443,6 +10457,12 @@ impl Shell {
                 k.hsv = to_hsv(k.start);
                 self.paint(&k, None);
             }
+            if let (true, Some((who, field))) = (accept, slot) {
+                let now = self.design_slot(who, field).and_then(|s| crate::design::colours(field, s).first()?.1);
+                if now.map(|c| from_hsv(to_hsv(c))) != Some(from_hsv(k.hsv)) {
+                    self.paint(&k, Some(from_hsv(k.hsv)));
+                }
+            }
             if accept || cancel {
                 self.config.save();
             }
@@ -10457,12 +10477,6 @@ impl Shell {
         ui.spectrum(bar, bar_h, None);
         ui.knob(Vec2::new(sv.x + k.hsv[1] * sv.w, sv.y + (1.0 - k.hsv[2]) * sv.h));
         ui.knob(Vec2::new(bar.x + k.hsv[0] * bar.w, bar.y + bar_h * 0.5));
-            if let (true, Some((who, field))) = (accept, slot) {
-                let now = self.design_slot(who, field).and_then(|s| crate::design::colours(field, s).first()?.1);
-                if now.map(|c| from_hsv(to_hsv(c))) != Some(from_hsv(k.hsv)) {
-                    self.paint(&k, Some(from_hsv(k.hsv)));
-                }
-            }
         let (rgb, dot) = (from_hsv(k.hsv), ui.px(10.0));
         let row = Rect::new(sv.x, bar.y + bar_h + gap, sv.w, foot);
         ui.swatch(Rect::new(row.x, row.y + ((foot - dot) * 0.5).round(), dot, dot), crate::scene::srgb(rgb).extend(1.0).to_array());
@@ -14780,19 +14794,80 @@ mod tests {
     }
 
     #[test]
-    fn the_design_system_is_typed_in_settings_and_a_project_overrides_and_resets_it() {
-        use crate::design::NOTES;
+    fn typing_in_a_design_field_survives_keys_scrolling_tabs_and_reset() {
         let mut ui = Ui::new();
-        let project = crate::config::Project { name: "api".into(), folder: std::env::temp_dir().join("nova-design-card"), ..Default::default() };
+        let project = crate::config::Project { name: "api ".repeat(60), folder: std::env::temp_dir().join("nova-design-typing"), ..Default::default() };
+        let folder = project.folder.clone();
         let mut shell = Shell::new(&mut ui, Config { projects: vec![project], ..Config::default() });
-        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
-        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
-        let value = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).and_then(|a| a.value.clone()).unwrap_or_default();
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..60).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        let key = |ui: &mut Ui, shell: &mut Shell, k: Key| drop(frame(ui, shell, vec![k]));
+        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key && a.rect.h > 0.0);
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        ui.set_input(shell.search_input, "body font");
         settle(&mut ui, &mut shell);
-        ui.set_input(shell.search_input, "design system");
+        assert!(!has(&ui, "design-field:body_font") && has(&ui, "design"), "the search shows the switch while it is off");
+        shell.config.design_on = true;
+        shell.config.design[0] = "Inter".into();
+        shell.toggle_projects(&mut ui);
+        shell.panels.last_mut().unwrap().folder = Some(folder);
         settle(&mut ui, &mut shell);
-        assert!(has(&ui, "design") && !has(&ui, "design-field:body_font"), "off shows only the switch");
+        click(&mut ui, &mut shell, "project-tab:Design");
+        settle(&mut ui, &mut shell);
+
+        let row = Some("design-field:body_font".to_string());
+        ui.ring = row.clone();
+        click(&mut ui, &mut shell, "design-field:body_font");
+        frame(&mut ui, &mut shell, Vec::new());
+        ui.hold_ring();
+        assert_eq!(ui.ring, None, "the ring waits while its row is typed in");
+        key(&mut ui, &mut shell, Key::Named(NamedKey::Backspace));
+        ui.hold_ring();
+        assert_eq!(ui.ring, None);
+        key(&mut ui, &mut shell, Key::Named(NamedKey::Enter));
+        frame(&mut ui, &mut shell, Vec::new());
+        ui.hold_ring();
+        assert_eq!(ui.ring, row, "and comes back to it");
+
+        click(&mut ui, &mut shell, "design-field:heading_font");
+        settle(&mut ui, &mut shell);
+        key(&mut ui, &mut shell, Key::Text("Lora".into()));
+        shell.panels.last_mut().unwrap().scroll = Scroll { pos: 900.0, target: 900.0, ..Scroll::default() };
+        settle(&mut ui, &mut shell);
+        assert!(!has(&ui, "number-field") && shell.config.projects[0].design[0] == "Lora");
+        key(&mut ui, &mut shell, Key::Named(NamedKey::Escape));
+        settle(&mut ui, &mut shell);
+        assert!(shell.config.projects[0].design[0].is_empty() && has(&ui, "design-field:heading_font"), "Esc takes the typing back and shows the row");
+        shell.panels.last_mut().unwrap().scroll = Scroll::default();
+        settle(&mut ui, &mut shell);
+
+        click(&mut ui, &mut shell, "design-field:heading_font");
+        settle(&mut ui, &mut shell);
+        key(&mut ui, &mut shell, Key::Text("Lora".into()));
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "project-design-reset");
+        settle(&mut ui, &mut shell);
+        assert!(!shell.config.projects[0].own_design(), "the open field does not write its text back");
+        let undo = ui.access.iter().find(|a| a.key == "undo").expect("Undo").rect;
+        assert!(undo.x + undo.w <= ui.size.x, "a long name leaves Undo on screen");
+        click(&mut ui, &mut shell, "design-field:heading_font");
+        settle(&mut ui, &mut shell);
+        key(&mut ui, &mut shell, Key::Shortcut("Ctrl+Z".into()));
+        settle(&mut ui, &mut shell);
+        assert_eq!(shell.config.projects[0].design[0], "Lora");
+
+        click(&mut ui, &mut shell, "design-field:heading_font");
+        settle(&mut ui, &mut shell);
+        key(&mut ui, &mut shell, Key::Text(" x".into()));
+        for tab in ["Threads", "Design"] {
+            click(&mut ui, &mut shell, &format!("project-tab:{tab}"));
+            settle(&mut ui, &mut shell);
+        }
+        click(&mut ui, &mut shell, "project-design-reset");
+        settle(&mut ui, &mut shell);
+        key(&mut ui, &mut shell, Key::Shortcut("Ctrl+Z".into()));
+        assert_eq!(shell.config.projects[0].design[0], "Lora x", "typing left on another tab does not hold Ctrl+Z");
+    }
+
     #[test]
     fn a_design_colour_is_kept_with_enter_and_never_by_the_click_that_opens_the_picker() {
         let mut ui = Ui::new();
@@ -14823,6 +14898,20 @@ mod tests {
         assert_eq!(shell.config.design[4], "hsl(24 100% 55%)", "Enter keeps the text when the colour is the same");
     }
 
+    #[test]
+    fn the_design_system_is_typed_in_settings_and_a_project_overrides_and_resets_it() {
+        use crate::design::NOTES;
+        let mut ui = Ui::new();
+        let project = crate::config::Project { name: "api".into(), folder: std::env::temp_dir().join("nova-design-card"), ..Default::default() };
+        let mut shell = Shell::new(&mut ui, Config { projects: vec![project], ..Config::default() });
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        let value = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).and_then(|a| a.value.clone()).unwrap_or_default();
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        settle(&mut ui, &mut shell);
+        ui.set_input(shell.search_input, "design system");
+        settle(&mut ui, &mut shell);
+        assert!(has(&ui, "design") && !has(&ui, "design-field:body_font"), "off shows only the switch");
         click(&mut ui, &mut shell, "design");
         settle(&mut ui, &mut shell);
         shell.config.design[4] = "sunset".into();
@@ -14867,7 +14956,7 @@ mod tests {
         }
         assert_eq!((value(&ui, "design-field:heading_font").as_str(), value(&ui, "design-field:file").as_str()), ("Lora", "DESIGN.md, Not found"));
         let said = Config { folder: Some(folder), ..shell.config.clone() }.design();
-        assert!(said.contains("Heading font: Lora") && said.contains("`DESIGN.md`"));
+        assert!(said.contains("Heading font: Lora") && !said.contains("Design file"));
         click(&mut ui, &mut shell, "project-design-reset");
         settle(&mut ui, &mut shell);
         assert!(!shell.config.projects[0].own_design() && !shell.config.projects[0].design_off && value(&ui, "design-field:heading_font") == "Inter, Global");

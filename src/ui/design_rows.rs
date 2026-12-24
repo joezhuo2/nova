@@ -49,6 +49,19 @@ pub(super) fn slot_of(key: &str) -> Option<(Option<usize>, usize)> {
     Some((who.parse().ok(), k.parse().ok()?))
 }
 
+fn words_in(ui: &mut Ui, words: &str, area: Rect, field: Option<Rect>, tone: [u8; 4], view: Rect) -> bool {
+    let small = ui.px(12.0);
+    let said = match field {
+        Some(f) => cut(ui, words, small, f.w, f.h),
+        None => ui.fit(words, small, Font::Text, area.w),
+    };
+    match field {
+        Some(f) => _ = ui.wrapped(&said, Vec2::new(f.x, f.y), small, tone, Font::Text, f.w, Some(f.intersect(&view))),
+        None => _ = ui.text_in(&said, area, small, tone, Font::Text, Some(view)),
+    }
+    said == words
+}
+
 fn cut(ui: &mut Ui, text: &str, size: f32, wrap: f32, most: f32) -> String {
     let mut n = text.chars().count();
     let mut said = text.to_string();
@@ -69,7 +82,10 @@ impl Shell {
 
     pub(super) fn design_words(&self, row: Row) -> String {
         match row {
-            Row::All => format!("{}\t{} style theme", ALL[0], ALL[1]),
+            Row::All => {
+                let hidden = FIELDS.iter().filter(|_| !self.config.design_on).map(|f| f.name).collect::<Vec<_>>().join(" ");
+                format!("{}\t{} style theme {hidden}", ALL[0], ALL[1])
+            }
             Row::Field(k) => format!("{}\tdesign system {}", FIELDS[k].name, self.config.design[k]),
         }
     }
@@ -97,7 +113,9 @@ impl Shell {
         }
     }
 
-    pub(super) fn design_restore(&mut self, folder: &Path, (fields, file, off): (Fields, String, bool)) {
+    pub(super) fn design_restore(&mut self, ui: &mut Ui, folder: &Path, (fields, file, off): (Fields, String, bool)) {
+        self.panels.iter_mut().filter(|p| p.projects).for_each(|p| p.stop_typing(ui));
+        self.design_edit = None;
         if let Some(p) = self.config.projects.iter_mut().find(|p| p.folder == folder) {
             (p.design, p.design_file, p.design_off) = (fields, file, off);
         }
@@ -119,12 +137,12 @@ impl Shell {
 
     pub(super) fn design_row(&mut self, ui: &mut Ui, p: &mut Panel, row: Row, c: Cell) {
         match row {
-            Row::All => self.design_switch(ui, c),
+            Row::All => self.design_switch(ui, p, c),
             Row::Field(k) => self.design_field(ui, p, k, c),
         }
     }
 
-    fn design_switch(&mut self, ui: &mut Ui, c: Cell) {
+    fn design_switch(&mut self, ui: &mut Ui, p: &mut Panel, c: Cell) {
         let ([name, tip], on) = match c.who {
             None => (ALL, self.config.design_on),
             Some(i) => (OWN, !self.config.projects[i].design_off),
@@ -139,21 +157,22 @@ impl Shell {
         let node = ui.access.len();
         ui.describe(if c.who.is_some() { "project-design" } else { "design" }, Role::CheckBox, name, c.shown);
         ui.access[node].value = Some(if on { "on" } else { "off" }.into());
-        let (mut said, mut reset, mut right) = (tip, false, track.x - ui.px(S12));
+        let (mut said, mut reset, mut until) = (tip, false, track.x);
         if let Some(i) = c.who.filter(|&i| self.config.projects[i].own_design()) {
-            let chip = word_chip(ui, "Reset", right, c.r, c.view);
+            let chip = word_chip(ui, "Reset", until - ui.px(S12), c.r, c.view);
             ui.describe("project-design-reset", Role::Button, format!("Reset the design of {}", self.config.projects[i].name), chip.intersect(&c.view));
             if ui.hovered(chip.intersect(&c.view)) {
                 (said, reset) = ("Clears this project's own values and design file, so it uses the ones in Settings", true);
             }
-            right = chip.x - ui.px(S8);
+            until = chip.x;
         }
-        let named = ui.fit(name, ui.px(14.0), Font::Text, right - c.label.x);
-        ui.text_in(&named, c.label, ui.px(14.0), TEXT, Font::Text, Some(c.view));
+        row_name(ui, name, c.label, until, TEXT, c.view);
         ui.hint(c.shown, said);
         match c.who {
             _ if !c.picked => return,
             Some(i) if reset && ui.input.pressed => {
+                p.stop_typing(ui);
+                self.design_edit = None;
                 let pr = &mut self.config.projects[i];
                 let old = (std::mem::take(&mut pr.design), std::mem::take(&mut pr.design_file), pr.design_off);
                 let (name, folder) = (pr.name.clone(), pr.folder.clone());
@@ -178,9 +197,8 @@ impl Shell {
         }
         let first = Rect { h: ui.px(ROW), ..label };
         let w = (label.w * 0.62).round();
-        let title = ui.fit(name, ui.px(14.0), Font::Text, label.w - w - ui.px(S12));
-        ui.text_in(&title, first, ui.px(14.0), TEXT, Font::Text, Some(view));
         let key = Rect::new(label.x + label.w - w, r.y + ui.px(S4), w, r.h - ui.px(S8));
+        row_name(ui, name, first, key.x, TEXT, view);
         ui.fill(key.intersect(&view), ui.px(ROUND), super::super::KEY);
         let value = global.as_ref().unwrap_or(&own);
         let marks = design::colours(k, value);
@@ -223,6 +241,21 @@ impl Shell {
         let mut area = Rect::new(x, key.y, key.x + key.w - ui.px(S8) - x, key.h);
         let notes = k == NOTES;
         let inner = |a: Rect| if notes { Rect { y: a.y + ui_pad(line, a.h, LINES), h: line * LINES, ..a } } else { Rect { y: a.y + ((a.h - line) * 0.5).round(), h: line, ..a } };
+        let bad = marks.iter().any(|m| m.1.is_none());
+        let state = if k == FILE && !own.is_empty() && !typing { self.file_state(ui.time, who.unwrap_or(0)) } else { bad.then_some("Not a colour") };
+        let note = state.map(|s| (s, RED)).or(global.as_ref().map(|_| ("Global", DIM)));
+        let full = area;
+        if let Some((said, tone)) = note.filter(|_| !typing || own.is_empty()) {
+            let nw = ui.measure(said, small, Font::Text);
+            ui.text_in(said, Rect { x: area.x + area.w - nw, w: nw, h: ui.px(ROW - S8), ..area }, small, tone, Font::Text, Some(view));
+            area.w = (area.w - nw - ui.px(S12)).max(0.0);
+        }
+        let (words, tone) = match value.is_empty() {
+            true if notes => (ghost.to_string(), DIM),
+            true => (format!("e.g. {ghost}"), DIM),
+            false => (value.clone(), if global.is_some() { DIM } else { TEXT }),
+        };
+        let lines = notes.then(|| inner(area));
         if typing {
             if self.design_edit.as_ref().is_none_or(|e| (e.who, e.k) != (who, k)) {
                 self.config.save();
@@ -235,19 +268,15 @@ impl Shell {
                 self.design_undo();
                 typing = false;
             } else {
-                let field = inner(area);
+                let field = if shown.h < 1.0 { Rect { x: -ui.size.x - full.w, ..inner(full) } } else { inner(full) };
                 if focused {
                     ui.input_field(p.input, field, small);
                 } else {
                     ui.input_text(p.input, field);
                 }
                 let typed = ui.inputs[p.input].text();
-                if typed.is_empty() {
-                    ui.text_in(global.as_deref().unwrap_or(ghost), Rect { x: field.x + ui.caret_room(), h: line, ..field }, small, DIM, Font::Text, Some(key.intersect(&view)));
-                }
-                if typed.chars().count() > design::most(k) {
-                    let kept: String = typed.chars().take(design::most(k)).collect();
-                    ui.set_input(p.input, &kept);
+                if typed.is_empty() && own.is_empty() {
+                    words_in(ui, &words, area, lines, tone, view);
                 }
                 let value = design::clean(k, &typed);
                 if let Some(slot) = self.design_slot(who, k).filter(|s| **s != value) {
@@ -256,32 +285,12 @@ impl Shell {
                 typing = !done && !(ui.input.pressed && !ui.hovered(shown));
             }
             if !typing {
-                p.typing = None;
-                ui.set_input(p.input, "");
+                p.stop_typing(ui);
             }
             ui.describe("number-field", Role::TextInput, format!("{name}, Enter saves, Esc cancels{}", if notes { ", Shift+Enter starts a new line" } else { "" }), shown);
             return;
         }
-        let bad = marks.iter().any(|m| m.1.is_none());
-        let state = if k == FILE && !own.is_empty() { self.file_state(ui.time, who.unwrap_or(0)) } else { bad.then_some("Not a colour") };
-        let note = state.map(|s| (s, RED)).or(global.as_ref().map(|_| ("Global", DIM)));
-        if let Some((said, tone)) = note {
-            let nw = ui.measure(said, small, Font::Text);
-            ui.text_in(said, Rect { x: area.x + area.w - nw, w: nw, h: ui.px(ROW - S8), ..area }, small, tone, Font::Text, Some(view));
-            area.w = (area.w - nw - ui.px(S12)).max(0.0);
-        }
-        let (words, tone) = if value.is_empty() { (format!("e.g. {ghost}"), DIM) } else { (value.clone(), if global.is_some() { DIM } else { TEXT }) };
-        let words = if notes && value.is_empty() { ghost.to_string() } else { words };
-        let whole = if notes {
-            let field = inner(area);
-            let said = cut(ui, &words, small, field.w, field.h);
-            ui.wrapped(&said, Vec2::new(field.x, field.y), small, tone, Font::Text, field.w, Some(field.intersect(&view)));
-            said == words
-        } else {
-            let said = ui.fit(&words, small, Font::Text, area.w);
-            ui.text_in(&said, area, small, tone, Font::Text, Some(view));
-            said == words
-        };
+        let whole = words_in(ui, &words, area, lines, tone, view);
         let tip = match state {
             _ if over_dot => "Pick a colour".to_string(),
             Some("Not a colour") => {
@@ -289,7 +298,7 @@ impl Shell {
                 format!("Agents are not told \"{}\". Write a colour like #FF7A1A, rgb(255, 122, 26) or hsl(25, 100%, 55%)", wrong.join(", "))
             }
             Some("Not in this project") => "Write a path inside the project's folder, like docs/DESIGN.md. Agents are not told about this one".into(),
-            Some(_) => "There is no such file in the project's folder yet".into(),
+            Some(_) => "There is no such file in the project's folder yet, so agents are not told about it".into(),
             None if k == FILE => "Agents read this file first, and it wins over the values below".into(),
             None if whole => String::new(),
             None => value.chars().take(TIP).collect(),
@@ -303,6 +312,7 @@ impl Shell {
         if picked && !over_dot {
             p.typing = Some(i);
             ui.set_input(p.input, &own);
+            ui.inputs[p.input].limit(design::most(k).max(own.chars().count()));
         }
     }
 
@@ -328,6 +338,9 @@ impl Shell {
             p.row = Some(next);
             p.scroll.target = p.scroll.target.clamp((tops[next] + tall(ui, rows[next]) - list.h).min(tops[next]), if next == 0 { 0.0 } else { tops[next] });
         }
+        if let Some(n) = p.typing.filter(|&n| focused && n < rows.len() && !ui.input.keys.is_empty()) {
+            p.scroll.target = p.scroll.target.clamp((tops[n] + tall(ui, rows[n]) - list.h).min(tops[n]), tops[n]);
+        }
         let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
         let activate = keyed && (space || ui.key(NamedKey::Enter));
         let y0 = ui.scroll_top(&mut p.scroll, list, total);
@@ -341,7 +354,7 @@ impl Shell {
                 ui.describe(format!("heading:{name}"), Role::Label, name, above.intersect(&list));
             }
             let shown = r.intersect(&list);
-            if shown.h < 1.0 {
+            if shown.h < 1.0 && p.typing != Some(n) {
                 continue;
             }
             let hit = ui.clicked(shown) && !over;

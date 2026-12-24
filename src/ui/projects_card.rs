@@ -222,7 +222,7 @@ impl Shell {
         let reading = matches!(p.tab, 1 | 2) && (p.file.as_ref().is_some_and(|f| f.focus && !f.locked) || p.adding.is_some());
         let mut viewing = false;
         if p.tab != DESIGN || open.is_none() {
-            p.typing = None;
+            p.stop_typing(ui);
         }
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
         if let Some(i) = open {

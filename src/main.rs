@@ -1953,9 +1953,10 @@ impl State {
     }
 
     fn draw_ring(&mut self) {
+        self.ui.hold_ring();
         let tab = self.ui.spare_tab || self.ui.input.keys.contains(&Key::Named(NamedKey::Tab));
         if self.ui.ring.is_none() && tab && self.shell.wants_keys() {
-            self.ui.ring = self.ui.tab_from(None, self.ui.input.mods.shift_key()).map(|a| a.key.clone());
+            self.ui.ring = self.ui.tab_from(self.shell.focus_key().filter(|k| k == "number-field").as_deref(), self.ui.input.mods.shift_key()).map(|a| a.key.clone());
         }
         let Some(at) = self.ui.ring.clone() else { return };
         let stops = self.ui.tab_stops();
@@ -3976,7 +3977,7 @@ impl State {
         let strip = if self.shell.console() { DRAG_STRIP * self.ui.scale } else { DRAG_STRIP * self.window.scale_factor() as f32 };
         let caption = free && !self.scripted && self.cursor.is_some_and(|p| p.y < strip && !self.over_nucleus(p) && self.strand_at(p).is_none() && self.shell.label_at(p).is_none());
         if pressed && !std::mem::take(&mut self.ring_press) {
-            self.ui.ring = None;
+            (self.ui.ring, self.ui.ring_held) = (None, None);
         }
         let i = &mut self.ui.input;
         if pressed {
