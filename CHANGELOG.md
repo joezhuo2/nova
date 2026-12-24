@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.14] - 2026-12-24
+
+- **Quote part of a reply.** Select text in an agent's message and press **Reply**, right-click it or press `Alt+Q`: the quote sits above your next message as a chip and goes out with it. A selection can now run across paragraphs, code, tables and several messages (#414).
+- **Scheduled prompts that continue a chat.** `/schedule every 30m PROMPT` in a chat now continues that chat, with its context, model and folder; `/schedule new` starts a new chat each time, as before. A menu on each row in Scheduled prompts changes it, or keeps one chat for all runs. A run that could not start stays listed with the reason and **Try again** (#407).
+- **Cost estimate.** A new switch in Settings > Behaviour, off by default, shows what a Claude or Codex chat would cost at API prices, right of its token count. A model whose price Nova does not know shows no number (#416).
+- **Expand thoughts, tool calls and hook notes.** A new switch in Settings > Behaviour, on by default. Off folds everything between two messages into one row; questions, permission requests and errors stay in sight (#404).
+- **Settings > Accounts** shows every login's plan in the same box on the right, for all providers, and the rows that add a login end in an orange plus button (#403).
+- The idle CPU and memory targets of the quality rules take decimal numbers, such as 0.3 (#402).
+- Messages waiting for a chat now also go out while Nova is hidden in the tray.
+- Fixed: the window froze for a moment when several chats started at once, such as a coordinator's threads.
+- Fixed: a coordinator that had changed folder with `cd` could not start threads in a worktree. `start_chat` now uses the chat's own folder.
+
 ## [0.6.13] - 2026-12-24
 
 - **Shared memory for a whole project.** With shared memory on, all chats of a project now share facts, failed attempts and blockers, so one chat's warning reaches the next. Goals and decisions stay with each task. A new goal strikes the agents' older ones, never yours.

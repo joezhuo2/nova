@@ -15,17 +15,25 @@ pub struct Draft {
     pub text: String,
     pub pastes: Vec<String>,
     pub images: Vec<PathBuf>,
+    pub quotes: Vec<String>,
 }
 
 impl Draft {
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.images.is_empty()
+        self.text.trim().is_empty() && self.images.is_empty() && self.quotes.is_empty()
     }
 }
 
-pub fn kept(id: &str, text: String, pastes: Vec<String>) -> Option<(String, Draft)> {
-    let size = text.len() + pastes.iter().map(String::len).sum::<usize>();
-    (!text.trim().is_empty() && size <= KEEP_BYTES).then(|| (id.into(), Draft { text, pastes, images: Vec::new() }))
+pub fn kept(id: &str, draft: Draft) -> Option<(String, Draft)> {
+    let mut draft = Draft { images: Vec::new(), ..draft };
+    let size = draft.text.len() + draft.pastes.iter().map(String::len).sum::<usize>();
+    let mut quoted = size;
+    draft.quotes.retain(|q| {
+        let fits = quoted + q.len() <= KEEP_BYTES;
+        quoted += if fits { q.len() } else { 0 };
+        fits
+    });
+    (!draft.is_empty() && size <= KEEP_BYTES).then(|| (id.into(), draft))
 }
 
 pub fn merge(old: &[(String, Draft)], now: Vec<(String, Draft)>) -> Vec<(String, Draft)> {
@@ -41,15 +49,15 @@ pub fn read(path: &Path) -> Vec<(String, Draft)> {
         .iter()
         .filter_map(|v| {
             let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-            let pastes = v.get("pastes").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
-            kept(&text("id")?, text("text")?, pastes)
+            let list = |k: &str| v.get(k).and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+            kept(&text("id")?, Draft { text: text("text")?, pastes: list("pastes"), quotes: list("quotes"), ..Draft::default() })
         })
         .collect();
     merge(&[], all)
 }
 
 pub fn write(path: &Path, list: &[(String, Draft)]) -> std::io::Result<()> {
-    let body = Value::Array(list.iter().map(|(id, d)| json!({"id": id, "text": d.text, "pastes": d.pastes})).collect());
+    let body = Value::Array(list.iter().map(|(id, d)| json!({"id": id, "text": d.text, "pastes": d.pastes, "quotes": d.quotes})).collect());
     let tmp = path.with_extension("json.tmp");
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -190,6 +198,10 @@ mod tests {
         assert!(!path.exists());
     }
 
+    fn kept(id: &str, text: String, pastes: Vec<String>) -> Option<(String, Draft)> {
+        super::kept(id, Draft { text, pastes, ..Draft::default() })
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("nova-drafts-test-{}-{name}", std::process::id()));
         _ = std::fs::remove_dir_all(&dir);
@@ -200,7 +212,7 @@ mod tests {
     fn drafts_come_back_from_disk_without_the_text_that_was_sent_or_emptied() {
         let file = scratch("round");
         let a = kept("a", "half a thought".into(), vec!["pasted".into()]).unwrap();
-        let b = kept("b", "other chat".into(), Vec::new()).unwrap();
+        let b = super::kept("b", Draft { quotes: vec!["first".into(), "two\nlines".into()], ..Draft::default() }).unwrap();
         assert!(kept("c", "  \n".into(), Vec::new()).is_none(), "an empty box is no draft");
         write(&file, &[a.clone(), b.clone()]).unwrap();
         assert_eq!(read(&file), [a.clone(), b.clone()]);
@@ -228,6 +240,9 @@ mod tests {
     fn the_file_is_capped_in_chats_and_in_bytes_per_draft() {
         assert!(kept("big", "x".repeat(KEEP_BYTES + 1), Vec::new()).is_none());
         assert!(kept("big", "x".into(), vec!["y".repeat(KEEP_BYTES)]).is_none(), "pastes count toward the cap");
+        let quotes = vec!["q".repeat(KEEP_BYTES + 1), "short".into()];
+        let (_, long) = super::kept("quoted", Draft { text: "typed".into(), quotes, ..Draft::default() }).unwrap();
+        assert_eq!((long.text.as_str(), long.quotes), ("typed", vec!["short".to_string()]), "a quote too long to save never takes the typed text with it");
         assert!(kept("ok", "x".repeat(KEEP_BYTES), Vec::new()).is_some());
         let many: Vec<_> = (0..KEEP_CHATS + 5).map(|i| kept(&i.to_string(), format!("t{i}"), Vec::new()).unwrap()).collect();
         let merged = merge(&[], many.clone());

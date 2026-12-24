@@ -88,6 +88,20 @@ pub fn enqueue(queue: &mut String, said: &str) {
     *queue = format!("{queue}{}{said}", if queue.is_empty() { "" } else if alone { "\u{C}" } else { "\n\n" });
 }
 
+pub fn leads(part: &str, said: &str) -> bool {
+    part.strip_prefix(said).is_some_and(|rest| rest.is_empty() || rest.starts_with("\n\n"))
+}
+
+pub fn holds(queue: &str, said: &str) -> bool {
+    queue.split(BREAK).any(|part| leads(part, said))
+}
+
+pub fn enqueue_once(queue: &mut String, said: &str) {
+    if !holds(queue, said) {
+        *queue = format!("{queue}{}{said}", if queue.is_empty() { "" } else { "\u{C}" });
+    }
+}
+
 pub fn dequeue(queue: &str) -> (&str, &str) {
     queue.split_once(BREAK).unwrap_or((queue, ""))
 }
@@ -123,6 +137,18 @@ mod tests {
         assert!(to(&store, root, "@Echo helper say hi").is_none(), "a name with spaces needs its hyphens");
         assert!(to(&store, root, "@Echo-helper   ").is_none(), "no text, no relay");
         assert!(to(&store, root, "@Write-tests go").unwrap().is_err(), "a subagent without an agent id says so");
+    }
+
+    #[test]
+    fn a_scheduled_prompt_waits_in_the_queue_once_and_apart() {
+        let mut q = String::new();
+        enqueue(&mut q, "typed go");
+        enqueue_once(&mut q, "go");
+        assert_eq!(dequeue(&q), ("typed go", "go"), "typed text that ends the same is another prompt");
+        enqueue_once(&mut q, "go");
+        enqueue(&mut q, "and more");
+        enqueue_once(&mut q, "go");
+        assert_eq!(dequeue(&q), ("typed go", "go\n\nand more"), "later runs add nothing");
     }
 
     #[test]

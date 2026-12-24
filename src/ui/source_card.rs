@@ -172,7 +172,7 @@ pub(super) fn since(now: u64, at: u64) -> String {
     }
 }
 
-pub(super) fn title(a: &Agent) -> String {
+pub fn title(a: &Agent) -> String {
     a.title.lines().next().filter(|t| !t.is_empty()).unwrap_or("Untitled agent").to_string()
 }
 

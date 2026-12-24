@@ -229,6 +229,17 @@ impl Watcher {
         }
     }
 
+    pub fn check(&mut self, store: &mut Store, id: &str) -> bool {
+        let held = processes(&self.home).iter().any(|p| p.0 == id);
+        let Some(over) = store.get(id).filter(|a| a.source == Source::External).map(|a| a.ended.is_some()) else { return held };
+        self.tail_session(store, id);
+        if !held && (over || self.live.iter().any(|l| l == id)) {
+            self.live.retain(|l| l != id);
+            store.apply(id, AgentEvent::Status(Status::Done));
+        }
+        held
+    }
+
     fn behind(&mut self, id: &str) -> bool {
         let Some(path) = self.transcript(id).filter(|_| self.loader.is_some()) else { return false };
         let long = || !self.quiet.contains_key(&path) && fs::metadata(&path).is_ok_and(|m| m.len() > SHORT);
@@ -823,6 +834,26 @@ mod tests {
         watcher.poll(&mut store);
         let a = store.get(SESSION).unwrap();
         assert_eq!((a.ended, a.steps.len()), (touched, 3), "a second poll neither replays nor resets the fade");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_check_sees_a_chat_opened_elsewhere_without_a_poll() {
+        let home = std::env::temp_dir().join(format!("nova-check-{}", std::process::id()));
+        let project = home.join("projects").join("C--work");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(home.join("sessions")).unwrap();
+        fs::write(project.join(format!("{SESSION}.jsonl")), include_str!("fixtures/transcript.jsonl")).unwrap();
+        let (mut store, mut watcher) = (Store::default(), Watcher::new(home.clone()));
+        watcher.want(&mut store, SESSION);
+        assert!(!watcher.check(&mut store, SESSION) && store.get(SESSION).unwrap().ended.is_some());
+        let open = home.join("sessions").join("1.json");
+        fs::write(&open, format!(r#"{{"pid":{},"sessionId":"{SESSION}","cwd":"/work","status":"idle"}}"#, std::process::id())).unwrap();
+        assert!(watcher.check(&mut store, SESSION), "another program has it now");
+        watcher.poll(&mut store);
+        assert!(store.get(SESSION).unwrap().ended.is_none());
+        fs::remove_file(&open).unwrap();
+        assert!(!watcher.check(&mut store, SESSION) && store.get(SESSION).unwrap().ended.is_some(), "closed there, so it can be resumed in place");
         fs::remove_dir_all(&home).unwrap();
     }
 

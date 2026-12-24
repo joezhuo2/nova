@@ -1,6 +1,7 @@
 use super::bar::{effort_label, model_label, remaining, CLOCK, REPAIR};
 use super::markdown;
 use super::anim::{bezier, EASE, FAST};
+use super::quote;
 use super::{ADD_BG, ADD_ON, ADDED, AMBER, DEL_BG, DEL_ON, DIM, FAINT, FLOAT, Font, HAIR, HOVER, KEY, LINE, MINE, NOTE, RED, REMOVED, Rect, Scroll, TEXT, Ui, veil, ROUND, ROUND_CARD, ROW_LIST, S12, S16, S24, S32, S4, S8};
 use crate::agents::diff::Hunk;
 use crate::agents::{Agent, Permission, Status, Step, Touched};
@@ -72,7 +73,7 @@ pub(super) const EDIT: &str = "\u{E70F}";
 const CHEVRON_UP: &str = "\u{E70E}";
 const CHEVRON_DOWN: &str = "\u{E70D}";
 const COPIED_SECS: f32 = 1.5;
-const PEEK_LINES: f32 = 8.0;
+pub(super) const PEEK_LINES: f32 = 8.0;
 const SPARE_LINES: f32 = 3.0;
 const PENDING: &str = "\u{EA3A}";
 
@@ -505,7 +506,9 @@ pub fn ci_label(ci: crate::agents::git::Ci, asking: bool) -> Part {
     (text.into(), if asking { DIM } else { tone })
 }
 
-pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>, open: [bool; 2], left: Option<(u64, u64)>, spare: f32) -> (f32, [Rect; 2]) {
+const COST_TIP: &str = "An estimate at API prices for this chat and its subagents, not what a subscription is charged";
+
+pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>, open: [bool; 2], left: Option<(u64, u64)>, cost: Option<f64>, spare: f32) -> (f32, [Rect; 2]) {
     let size = ui.px(12.0);
     let trouble = match (&a.retry, a.limited_until) {
         (_, Some(u64::MAX)) => Some(("Reached the spend cap".to_string(), RED)),
@@ -522,8 +525,10 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
     }
     let estimate = left.map(|(secs, at)| (format!("~{} left", remaining(secs)), format!("Updated {} ago", ago(now.saturating_sub(at)))));
     let beside = |parts: &[Part]| parts.iter().position(|p| p.0.starts_with(CLOCK)).or_else(|| parts.iter().position(|p| p.0.starts_with(METER)).map(|i| i + 1)).map_or(0, |i| i + 1);
-    let build = |nums: [f64; 6], full: bool, calls: bool, timed: bool| {
+    let price = cost.map(crate::cost::words);
+    let build = |nums: [f64; 6], full: bool, calls: bool, timed: bool, priced: bool| {
         let mut parts = stat_parts(a, nums, full, calls, now, ci);
+        parts.splice(2..2, price.clone().filter(|_| priced).map(|p| (p, DIM)));
         if let Some((said, _)) = estimate.as_ref().filter(|_| timed) {
             parts.insert(beside(&parts), (said.clone(), DIM));
         }
@@ -533,12 +538,13 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
     };
     let (mut full, mut calls) = (true, true);
     for narrower in [(false, true), (false, false)] {
-        if spaced_width(ui, &build(goal, full, calls, false), size, STAT_GAP) > row.w {
+        if spaced_width(ui, &build(goal, full, calls, false, true), size, STAT_GAP) > row.w {
             (full, calls) = narrower;
         }
     }
-    let timed = estimate.is_some() && spaced_width(ui, &build(goal, full, calls, true), size, STAT_GAP) + spare <= row.w;
-    let mut parts = build(nums, full, calls, timed);
+    let priced = price.is_some() && spaced_width(ui, &build(goal, full, calls, false, true), size, STAT_GAP) + spare <= row.w;
+    let timed = estimate.is_some() && spaced_width(ui, &build(goal, full, calls, true, priced), size, STAT_GAP) + spare <= row.w;
+    let mut parts = build(nums, full, calls, timed, priced);
     let at = parts.iter().position(|p| p.0.starts_with(METER)).unwrap_or(0);
     let space = ui.measure("a a", size, Font::Text) - ui.measure("aa", size, Font::Text);
     let x = row.x + if at > 0 { spaced_width(ui, &parts[..at], size, STAT_GAP) + space * STAT_GAP } else { 0.0 };
@@ -559,12 +565,17 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
     if ring.w > wide {
         ui.arc(Vec2::new(x + wide * 0.5, row.y + row.h * 0.5), wide * 0.5, ui.px(2.0), nums[0] as f32 / 100.0, linear(tone), super::RING_TRACK, None);
     }
-    ui.describe("stats", accesskit::Role::Label, join(&build(goal, full, calls, timed)), row);
+    ui.describe("stats", accesskit::Role::Label, join(&build(goal, full, calls, timed, priced)), row);
     let place = |ui: &mut Ui, i: usize| Rect { x: row.x + spaced_width(ui, &parts[..i], size, STAT_GAP) + space * STAT_GAP, w: spaced_width(ui, &parts[i..=i], size, STAT_GAP), ..row };
     if let Some(i) = parts.iter().position(|p| p.0.starts_with(REPAIR)).filter(|_| a.steps_total > 0) {
         let (at, table) = (place(ui, i), tool_table(a));
         ui.hint(at, &table);
         ui.describe("tool-counts", accesskit::Role::Label, format!("Tool calls: {}", table.replace('\t', " ").replace('\n', ", ")), at);
+    }
+    if let Some(i) = price.as_ref().filter(|_| priced).and_then(|p| parts.iter().position(|x| x.0 == *p)) {
+        let at = place(ui, i);
+        ui.hint(at, COST_TIP);
+        ui.describe("cost", accesskit::Role::Label, format!("{}. {COST_TIP}", parts[i].0), at);
     }
     if let Some((said, when)) = estimate.as_ref().filter(|_| timed) {
         let at = place(ui, beside(&parts));
@@ -572,7 +583,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
         ui.describe("time-left", accesskit::Role::Label, format!("{said}. {when}"), at);
     }
     spaced(ui, &parts, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row, STAT_GAP);
-    (spaced_width(ui, &build(goal, full, calls, timed), size, STAT_GAP), [ring, changes])
+    (spaced_width(ui, &build(goal, full, calls, timed, priced), size, STAT_GAP), [ring, changes])
 }
 
 fn state_parts(a: &Agent, tone: [u8; 4], pct: f32, tokens: u64) -> Vec<Part> {
@@ -1351,11 +1362,20 @@ fn stretch_id(a: &Agent, start: usize) -> u64 {
     hash_of(("stretch", &a.id, a.past.len() + start))
 }
 
+fn unfolded(open: &HashSet<u64>, id: u64, shut: bool) -> bool {
+    open.contains(&!id) || !shut && !open.contains(&id)
+}
+
+fn fold(open: &mut HashSet<u64>, id: u64, show: bool) {
+    open.remove(&if show { id } else { !id });
+    open.insert(if show { !id } else { id });
+}
+
 fn stretch_head(ui: &mut Ui, s: &Stretch, k: usize, open: &mut HashSet<u64>, at: Rect, view: Rect) {
     if at.y + at.h <= view.y || at.y >= view.y + view.h {
         return;
     }
-    let (size, shown) = (ui.px(13.0), !open.contains(&s.id));
+    let (size, shown) = (ui.px(13.0), unfolded(open, s.id, ui.steps_shut));
     let label = ui.fit(&s.said, size, Font::Text, (at.w - ui.px(S16)).max(1.0));
     let chevron = Rect { x: at.x + ui.measure(&label, size, Font::Text) + ui.px(4.0), w: ui.px(14.0), ..at };
     let button = ui.reach(Rect { w: chevron.x + chevron.w - at.x, ..at }).intersect(&view);
@@ -1368,9 +1388,7 @@ fn stretch_head(ui: &mut Ui, s: &Stretch, k: usize, open: &mut HashSet<u64>, at:
     ui.hint(button, &format!("{act} what happened between the messages"));
     ui.describe(format!("stretch:{k}"), accesskit::Role::Button, format!("{act} {}", s.said), button);
     if ui.clicked(button) {
-        if !open.remove(&s.id) {
-            open.insert(s.id);
-        }
+        fold(open, s.id, !shown);
         ui.hold = Some((s.id, s.h));
     }
 }
@@ -1392,7 +1410,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     };
     if let Some((i, m)) = mark.filter(|m| m.2).and_then(|m| Some((m.0, a.messages.get(m.0)?))).filter(|m| m.1.thinking || m.1.note) {
         open.insert(key(&m.text));
-        open.remove(&stretch_id(a, (0..i).rev().find(|&k| !a.messages[k].thinking && !a.messages[k].note).map_or(0, |k| k + 1)));
+        fold(open, stretch_id(a, (0..i).rev().find(|&k| !a.messages[k].thinking && !a.messages[k].note).map_or(0, |k| k + 1)), true);
     }
     let prompt_id = |i: usize| hash_of(("prompt", &a.id, a.past.len() + i));
     if let Some((i, ..)) = mark.filter(|m| m.2 && tab == 0) {
@@ -1403,11 +1421,23 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     };
     let pins = ui.pins.clone();
     let sent: Vec<_> = a.messages.iter().map(|m| if tab == 0 && m.user { ui.attached(shown_text(m, &pins)) } else { None }).collect();
-    let rows: Vec<(Cow<str>, [u8; 4])> = match tab {
+    let mut rows: Vec<(Cow<str>, [u8; 4])> = match tab {
         0 => a.messages.iter().zip(&sent).map(|(m, s)| if let Some(s) = s { (Cow::from(s.0.as_str()), TEXT) } else if m.thinking { (thought(m), DIM) } else { (Cow::from(shown_text(m, &pins)), if m.marker { DIM } else { TEXT }) }).collect(),
         1 => a.steps.iter().map(|s| (step_text(s), DIM)).collect(),
         _ => t.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
+    let said_by = |i: usize| a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.marker && !m.note && !m.draft).map(|m| !m.user);
+    let quotes: Vec<Vec<quote::Part>> = rows.iter_mut().enumerate().map(|(i, r)| {
+        if said_by(i) != Some(false) {
+            return Vec::new();
+        }
+        let (quotes, rest) = quote::parts(&r.0);
+        if !quotes.is_empty() {
+            r.0 = rest.to_string().into();
+        }
+        quotes
+    }).collect();
+    let quoted = |i: usize| quotes.get(i).filter(|q| !q.is_empty());
     let cards = if tab == 0 || tab == 2 { ui.cards(a) } else { Vec::new() };
     let card_h = super::artifacts::height(ui);
     let attach: Vec<usize> = cards.iter().map(|c| a.messages.iter().rposition(|m| m.at <= c.at).unwrap_or(0)).collect();
@@ -1464,6 +1494,9 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let mut own = vec![0.0; rows.len()];
     let mut cuts: Vec<Option<f32>> = vec![None; rows.len()];
     let (list, past) = (hash_of(("rows", &a.id, tab)), if tab == 0 { a.past.len() } else { 0 });
+    if tab == 0 {
+        ui.follow(list, &a.slid);
+    }
     let at = scroll.anchor.filter(|k| k.0 == list).and_then(|k| k.1.checked_sub(past)).or(mark.map(|m| m.0)).map_or(rows.len(), |i| i.min(rows.len()));
     let order: [Box<dyn Iterator<Item = usize>>; 2] = [Box::new(at..rows.len()), Box::new((0..at).rev())];
     for order in order {
@@ -1484,9 +1517,13 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 None if rich(i, *color) => ui.tall(text, size, wrap, true, near),
                 None => match tiles(ui, i, text, near, cuts[i]) {
                     Some(h) => h,
+                    None if text.is_empty() && quoted(i).is_some() => -gap,
                     None => said_h(ui, i, text, near, cuts[i]) + detail(i).map_or(0.0, |d| gap + ui.tall(d, size, wrap, true, near)),
                 },
             };
+            if let Some(q) = quoted(i) {
+                own[i] += quote::sent_height(ui, q, prompt_id(i), size, wrap, open, near);
+            }
             if tab > 0 || !a.messages[i].thinking && !a.messages[i].note {
                 room -= own[i];
             }
@@ -1511,10 +1548,11 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         let pictures: usize = seen.iter().enumerate().filter(|s| inside(s.0)).map(|s| s.1.len()).sum();
         let notes = (start..next).filter(|&i| a.messages[i].note).count();
         let counts = [(next - start - notes, "thought"), (notes, "hook note"), (steps().count() - files, "tool call"), (files, "file change"), (pictures, "picture"), (pages.iter().filter(|p| inside(p.0)).count(), "page"), (attach.iter().filter(|&&i| inside(i)).count(), "document")];
-        let folds = counts.iter().map(|c| c.0).sum::<usize>() > 1;
-        let (id, top) = (stretch_id(a, start), end);
+        let (n, id, top) = (counts.iter().map(|c| c.0).sum::<usize>(), stretch_id(a, start), end);
+        let shown = if n > 0 { ui.collapse(&format!("stretch:{id}"), n == 1 && !ui.steps_shut || unfolded(open, id, ui.steps_shut)) } else { 1.0 };
+        let folds = n > 1 || n == 1 && (ui.steps_shut || shown < 1.0);
         let body = top + if folds { (size * LINE).round() + gap } else { 0.0 };
-        let h = if folds { natural * ui.collapse(&format!("stretch:{id}"), !open.contains(&id)) } else { natural };
+        let h = natural * shown;
         let mut at = body + lead;
         if start > 0 {
             extras[start - 1] = body;
@@ -1590,10 +1628,11 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         let view = if a.messages.get(i).is_some_and(|m| tab == 0 && (m.thinking || m.note)) { clip(i) } else { whole };
         if y + h > view.y && y < view.y + view.h {
             ui.place = place(i);
+            ui.spot = said_by(i).map(|_| quote::Spot { chat: list, msg: past + i, piece: 0, part: 0, cell: false });
             let said = match counts.get(i) {
                 Some((added, removed)) => format!("{added} {removed} {text}{}", files.get(i).and_then(|f| t.whose(a, f)).map_or(String::new(), |by| format!(", {by}"))),
                 None if unread(i) => format!("You, not read yet: {text}"),
-                None if mine(i) => format!("You: {text}"),
+                None if mine(i) => format!("You: {}{text}", quoted(i).map_or(String::new(), |q| q.iter().map(|(quote, t)| format!("{}{t}: ", if *quote { "quoting " } else { "" })).collect())),
                 None if tab == 1 => format!("{} {text}", a.steps[i].tool),
                 None => text.to_string(),
             };
@@ -1669,33 +1708,23 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 ui.markdown(text, Vec2::new(x + indent, y), size, *color, wrap, view);
             } else {
                 let tone = if unread(i) { DIM } else { *color };
+                let (top, id) = (y, prompt_id(i));
+                let y = y + quoted(i).map_or(0.0, |q| quote::sent_height(ui, q, id, size, wrap, open, true));
                 let body = cuts[i].map_or(view, |c| Rect::new(view.x, y, view.w, c).intersect(&view));
                 let said = ui.selectable(text, Vec2::new(x + indent, y), size, tone, Font::Text, wrap, Some(body));
                 let line = said.y;
                 if mine(i) {
                     let (side, lift) = (ui.px(8.0), ui.px(4.0));
                     let tiled = sent.get(i).and_then(|s| s.as_ref()).map_or(0.0, |s| s.1.len().min(across(i)) as f32 * (tile + tile_gap) - tile_gap);
+                    let tiled = quoted(i).map_or(tiled, |q| tiled.max(quote::sent_width(ui, q, size, wrap)));
                     let room = Rect { x: view.x - side, w: view.w + side * 2.0, ..view };
-                    ui.fill(Rect::new(x - side, y - lift, said.x.max(tiled) + side * 2.0, h - gap + lift * 2.0).intersect(&room), ui.px(ROUND), MINE);
+                    ui.fill(Rect::new(x - side, top - lift, said.x.max(tiled) + side * 2.0, h - gap + lift * 2.0).intersect(&room), ui.px(ROUND), MINE);
+                }
+                if let Some(q) = quoted(i) {
+                    quote::sent(ui, q, id, Vec2::new(x + indent, top), size, wrap, view, open);
                 }
                 if let Some(c) = cuts[i] {
-                    let id = prompt_id(i);
-                    let shown = open.contains(&id);
-                    let head = if shown { "Show less" } else { "Show more" };
-                    let chevron = Rect::new(x + indent + ui.measure(head, size, Font::Text) + ui.px(4.0), y + c, ui.px(14.0), row_h);
-                    let button = ui.reach(Rect::new(x + indent, y + c, chevron.x + chevron.w - x - indent, row_h)).intersect(&view);
-                    let tone = if ui.hovered(button) { TEXT } else { DIM };
-                    ui.text(head, Vec2::new(x + indent, y + c), size, tone, Font::Text, Some(view));
-                    if chevron.within(&view) {
-                        ui.morph(&format!("prompt-icon:{id}"), (CHEVRON_DOWN, tone), (CHEVRON_UP, tone), shown, chevron, ui.px(10.0));
-                    }
-                    if button.h > 0.0 {
-                        let said = if shown { "Show less of this message" } else { "Show the whole message" };
-                        ui.describe(format!("prompt:{i}"), accesskit::Role::Button, said, button);
-                        if ui.clicked(button) && !open.remove(&id) {
-                            open.insert(id);
-                        }
-                    }
+                    show_more(ui, id, &format!("prompt:{i}"), "message", Vec2::new(x + indent, y + c), size, view, open);
                 }
                 if let Some(s) = sent.get(i).and_then(|s| s.as_ref()) {
                     let (top, n) = (y + words(ui, i, text, true, cuts[i]), across(i));
@@ -1765,6 +1794,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
             if let Some(s) = a.steps.get(i).filter(|_| tab == 1) {
                 ui.text(&s.tool, Vec2::new(x, y), size, TEXT, Font::Text, Some(Rect::new(x, y, tools, h).intersect(&view)));
             }
+            ui.spot = None;
         }
         if let Some(s) = begins(i + 1) {
             stretch_head(ui, s, i + 1, open, Rect::new(x, base + s.top, whole.w - ui_pad, line), whole);
@@ -1823,7 +1853,30 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         _ => {}
     }
     ui.soften(view, total - view.h - scroll.pos, scroll.pos);
+    if tab == 0 {
+        let under = ui.input.cursor.filter(|_| ui.input.secondary).and_then(|p| (0..rows.len()).find(|&i| p.y >= y + tops[i] && p.y < y + tops[i] + own[i]));
+        quote::Messages { chat: list, past, rows: &rows, theirs: &said_by, under, size, view }.finish(ui);
+    }
     rewind
+}
+
+pub(super) fn show_more(ui: &mut Ui, id: u64, key: &str, noun: &str, at: Vec2, size: f32, view: Rect, open: &mut HashSet<u64>) {
+    let (shown, row_h) = (open.contains(&id), (size * LINE).round());
+    let head = if shown { "Show less" } else { "Show more" };
+    let chevron = Rect::new(at.x + ui.measure(head, size, Font::Text) + ui.px(4.0), at.y, ui.px(14.0), row_h);
+    let button = ui.reach(Rect::new(at.x, at.y, chevron.x + chevron.w - at.x, row_h)).intersect(&view);
+    let tone = if ui.hovered(button) { TEXT } else { DIM };
+    ui.text(head, at, size, tone, Font::Text, Some(view));
+    if chevron.within(&view) {
+        ui.morph(&format!("{noun}-icon:{id}"), (CHEVRON_DOWN, tone), (CHEVRON_UP, tone), shown, chevron, ui.px(10.0));
+    }
+    if button.h > 0.0 {
+        let said = if shown { format!("Show less of this {noun}") } else { format!("Show the whole {noun}") };
+        ui.describe(key, accesskit::Role::Button, said, button);
+        if ui.clicked(button) && !open.remove(&id) {
+            open.insert(id);
+        }
+    }
 }
 
 pub fn activity(a: &Agent) -> String {
@@ -2166,7 +2219,7 @@ mod tests {
         let a = store.get("a").unwrap();
         assert_eq!(tool_table(a), "Bash\t3\ntime_left (nova)\t2\nRead\t1");
         let mut ui = ui_at(Vec2::ZERO, false);
-        stats(&mut ui, a, &Touched::of(a), Rect::new(0.0, 0.0, 900.0, 20.0), 0, None, [false; 2], None, 0.0);
+        stats(&mut ui, a, &Touched::of(a), Rect::new(0.0, 0.0, 900.0, 20.0), 0, None, [false; 2], None, None, 0.0);
         assert_eq!(ui.access.iter().find(|n| n.key == "tool-counts").unwrap().label, "Tool calls: Bash 3, time_left (nova) 2, Read 1");
         let many = agent((0..15).flat_map(|i| calls(&format!("T{i:02}"), 1)).collect());
         let table = tool_table(many.get("a").unwrap());
@@ -2178,14 +2231,14 @@ mod tests {
         let store = agent(vec![AgentEvent::Status(Status::Working), AgentEvent::Retry { attempt: 1, max: 10, at: 105, error: "server_error".into() }]);
         let said = |now| {
             let mut ui = ui_at(Vec2::ZERO, false);
-            stats(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), Rect::new(0.0, 0.0, 900.0, 20.0), now, None, [false; 2], None, 0.0);
+            stats(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), Rect::new(0.0, 0.0, 900.0, 20.0), now, None, [false; 2], None, None, 0.0);
             ui.access.iter().find(|n| n.key == "stats").unwrap().label.clone()
         };
         assert!(said(100).starts_with("API error, retry 1 of 10 in 5s"));
         let timed = |w: f32, left: Option<(u64, u64)>, spare: f32| {
             let mut ui = ui_at(Vec2::ZERO, false);
             let a = store.get("a").unwrap();
-            let used = stats(&mut ui, a, &Touched::of(a), Rect::new(0.0, 0.0, w, 20.0), 5000, None, [false; 2], left, spare).0;
+            let used = stats(&mut ui, a, &Touched::of(a), Rect::new(0.0, 0.0, w, 20.0), 5000, None, [false; 2], left, None, spare).0;
             let label = |key: &str| ui.access.iter().find(|n| n.key == key).map(|n| (n.label.clone(), n.rect));
             (used, label("stats").unwrap().0, label("time-left"))
         };
@@ -2198,6 +2251,16 @@ mod tests {
         for (w, spare) in [(plain.ceil(), 0.0), (wide - 1.0, 0.0), (wide + 10.0, 60.0)] {
             assert_eq!(timed(w, Some((1500, 4820)), spare).1, line, "at {w} the estimate gives way and the rest stays as it was");
         }
+        let priced = |w: f32| {
+            let mut ui = ui_at(Vec2::ZERO, false);
+            let a = store.get("a").unwrap();
+            let used = stats(&mut ui, a, &Touched::of(a), Rect::new(0.0, 0.0, w, 20.0), 5000, None, [false; 2], None, Some(0.42), 0.0).0;
+            let label = |key: &str| ui.access.iter().find(|n| n.key == key).map(|n| n.label.clone());
+            (used, label("stats").unwrap(), label("cost"))
+        };
+        let (used, stats_line, tip) = priced(900.0);
+        assert!(used > plain && stats_line.contains("~$0.42") && tip.unwrap().starts_with("~$0.42. An estimate at API prices"));
+        assert!(!priced(60.0).1.contains('$') && priced(60.0).2.is_none(), "a narrow row leaves it out");
         assert!(!said(105).contains("retry") && !said(160).contains("retry"), "once the retry is sent the agent is just working");
     }
 
@@ -2372,6 +2435,37 @@ mod tests {
         }
         assert!(up.pos > 400.0 && end.pos == 0.0);
         assert!(draw(&store, &mut end).iter().any(|r| r.0.starts_with("new 4")), "at the end the newest message shows");
+    }
+
+    #[test]
+    fn with_expanding_off_everything_between_messages_starts_as_one_row_and_a_row_opened_by_hand_stays_open() {
+        let said = |thinking, text: &str| AgentEvent::Text(Message { thinking, text: text.into(), ..Default::default() });
+        let step = |n: usize| AgentEvent::Step(Step { tool: "Bash".into(), arg: format!("run {n}"), id: format!("t{n}"), ..Default::default() });
+        let mut store = agent(vec![said(false, "first"), said(true, "hmm"), step(0), said(false, "second"), step(1)]);
+        let (mut ui, mut open, view) = (ui_at(Vec2::ZERO, false), HashSet::new(), Rect::new(0.0, 0.0, 500.0, 700.0));
+        ui.steps_shut = true;
+        let mut draw = |store: &Store, shut: bool, click: Option<&str>| {
+            let at = click.map(|l| ui.access.iter().find(|n| n.label == l).unwrap_or_else(|| panic!("no {l}")).rect);
+            ui.steps_shut = shut;
+            for press in std::iter::once(at.map(|r| Vec2::new(r.x + 4.0, r.y + 4.0))).chain((0..60).map(|_| None)) {
+                ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+                (ui.input.cursor, ui.input.pressed) = (press, press.is_some());
+                let a = store.get("a").unwrap();
+                history(&mut ui, a, &Touched::of(a), 0, true, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
+            }
+            let heads: Vec<String> = ui.access.iter().filter(|n| n.key.starts_with("stretch:")).map(|n| n.label.clone()).collect();
+            (heads, ui.access.iter().filter(|n| n.key.starts_with("step:")).count())
+        };
+        let (one, two) = ("Show 1 thought, 1 tool call", "Show 1 tool call");
+        assert_eq!(draw(&store, true, None), (vec![one.into(), two.into()], 0), "a single call folds too");
+        assert_eq!(draw(&store, true, Some(two)), (vec![one.into(), "Hide 1 tool call".into()], 1));
+        store.apply("a", step(2));
+        store.apply("a", said(false, "third"));
+        store.apply("a", step(3));
+        assert_eq!(draw(&store, true, None), (vec![one.into(), "Hide 2 tool calls".into(), two.into()], 2), "the row opened by hand stays open, a new one starts shut");
+        assert_eq!(draw(&store, false, None), (vec!["Hide 1 thought, 1 tool call".into(), "Hide 2 tool calls".into()], 4), "the switch reaches an open chat at once");
+        draw(&store, false, Some("Hide 2 tool calls"));
+        assert_eq!(draw(&store, true, None).0[1], "Show 2 tool calls", "one shut by hand stays shut");
     }
 
     #[test]
