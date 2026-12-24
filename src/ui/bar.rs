@@ -839,6 +839,7 @@ pub struct Shell {
     complete: Menu,
     shown: Vec<String>,
     queued: HashMap<String, String>,
+    noted: Vec<crate::marks::Mark>,
     drafts: HashMap<String, Draft>,
     drafts_file: Option<PathBuf>,
     drafts_saved: Vec<(String, Draft)>,
@@ -2278,6 +2279,7 @@ impl Shell {
             complete: Menu::default(),
             shown: Vec::new(),
             queued: HashMap::new(),
+            noted: Vec::new(),
             drafts: HashMap::new(),
             drafts_file: None,
             drafts_saved: Vec::new(),
@@ -8357,6 +8359,9 @@ impl Shell {
                         Some((at, button, true)) => {
                             let said = a.messages.iter().find(|m| m.id.as_ref() == Some(&at)).map_or(String::new(), |m| m.text.clone());
                             let draft = p.editing.take().map_or_else(|| ui.inputs[p.input].text(), |e| e.1);
+                            let (said, back) = crate::marks::split(&said, &[]);
+                            p.marks.retain(|m| !m.id.starts_with(crate::marks::BACK));
+                            p.marks.extend(back);
                             ui.set_input(p.input, &said);
                             p.editing = Some((at, draft, button));
                         }
@@ -8492,6 +8497,7 @@ impl Shell {
                 if ui.clicked(cancel) {
                     let draft = std::mem::take(&mut e.1);
                     ui.set_input(p.input, &draft);
+                    p.marks.retain(|m| !m.id.starts_with(crate::marks::BACK));
                     p.editing = None;
                 }
                 row.w -= cw + ui.px(8.0);
@@ -8896,6 +8902,7 @@ impl Shell {
             } else if ui.vim_escape(p.input, self.config.vim && blocked.is_none()) {
             } else if p.editing.is_some() && ui.key(NamedKey::Escape) {
                 let draft = p.editing.take().map(|e| e.1).unwrap_or_default();
+                p.marks.retain(|m| !m.id.starts_with(crate::marks::BACK));
                 ui.set_input(p.input, &draft);
             } else if let Some(((at, anchor), a)) = resend.zip(agent).filter(|_| ui.key(NamedKey::Enter)) {
                 self.rewind_menu = Some((a.id.clone(), at, anchor, Menu { right: true, ..Menu::default() }, Some(crate::marks::join(&attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder), &p.marks, &folder)), None));
@@ -8983,11 +8990,15 @@ impl Shell {
                     (self.notice_ok, self.notice) = (false, Some(e));
                 } else {
                     let prompt = agent.and_then(|a| crate::agents::relay::to(v.store, a, &whole)).and_then(Result::ok).map_or(whole, |r| r.1);
-                    p.marks.clear();
+                    let noted = std::mem::take(&mut p.marks);
                     match agent {
                         Some(a) if waits || (a.busy() && !ui.input.mods.control_key()) => {
                             ui.set_input(p.input, "");
                             crate::agents::relay::enqueue(self.queued.entry(a.id.clone()).or_default(), &prompt);
+                            if self.queued.len() == 1 && self.queued[&a.id] == prompt {
+                                self.noted.clear();
+                            }
+                            self.noted.extend(noted);
                         }
                         Some(a) => {
                             ui.set_input(p.input, "");
@@ -9004,7 +9015,9 @@ impl Shell {
                     }
                 }
             } else if text.is_empty() && agent.is_some_and(|a| self.queued.contains_key(&a.id)) && ui.key(NamedKey::Backspace) {
-                ui.set_input(p.input, &agent.and_then(|a| self.queued.remove(&a.id)).map(|q| crate::agents::relay::queued(&q, crate::agents::relay::typed, "\n\n")).unwrap_or_default());
+                if let Some(q) = agent.and_then(|a| self.queued.remove(&a.id)) {
+                    self.unhold(ui, p, &q);
+                }
             }
             if let Some(id) = p.aim.as_ref().filter(|_| sent && noted && p.marks.is_empty()) {
                 self.previews.page(id).unmark();
@@ -9237,6 +9250,15 @@ impl Shell {
         }
     }
 
+    fn unhold(&self, ui: &mut Ui, p: &mut Panel, queue: &str) {
+        let (back, mut marks) = crate::marks::split(&crate::agents::relay::queued(queue, crate::agents::relay::typed, "\n\n"), &self.noted);
+        marks.append(&mut p.marks);
+        p.marks = marks;
+        let typed = ui.inputs[p.input].text();
+        let words: Vec<&str> = [back.as_str(), typed.as_str()].into_iter().filter(|t| !t.trim().is_empty()).collect();
+        ui.set_input(p.input, &words.join("\n\n"));
+    }
+
     fn strip(&mut self, ui: &mut Ui, p: &mut Panel, row: Rect, chips: &[(usize, usize, usize)], here: &str) -> Option<Action> {
         let small = ui.px(12.0);
         let mut tx = row.x;
@@ -9262,10 +9284,8 @@ impl Shell {
                 ui.hint(b, about);
                 ui.describe(format!("held:{word}"), Role::Button, about, b);
                 if hit && word == "Edit" {
-                    let typed = ui.inputs[p.input].text();
-                    let back = crate::agents::relay::queued(&q, crate::agents::relay::typed, "\n\n");
                     self.queued.remove(here);
-                    ui.set_input(p.input, &if typed.trim().is_empty() { back } else { format!("{back}\n\n{typed}") });
+                    self.unhold(ui, p, &q);
                 } else if hit {
                     let (first, rest) = crate::agents::relay::dequeue(&q);
                     action = Some(Action::Send(here.to_string(), first.to_string()));
@@ -11228,6 +11248,26 @@ mod tests {
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         assert!(shell.top().handle.x >= 0.0 && shell.top().handle.y >= 0.0, "the panel stays in the window");
+    }
+
+    #[test]
+    fn editing_a_held_message_brings_its_chips_back() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "C:\\work".into(), model: "m".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
+        shell.open_aimed(&mut ui, "a".into());
+        let mark = crate::marks::Mark { id: "m".into(), note: "smaller".into(), name: "#save".into(), lines: vec!["Selector: #save".into()], tab: 7, doc: 1, ..Default::default() };
+        for word in ["first", "second"] {
+            shell.panels.last_mut().unwrap().marks = vec![crate::marks::Mark { id: word.into(), note: word.into(), ..mark.clone() }];
+            frame_with(&mut ui, &mut shell, vec![Key::Text(word.into())], &store, true);
+            frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true);
+        }
+        assert!(shell.top().marks.is_empty() && shell.queued["a"].contains("Selector: #save"));
+        frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Backspace)], &store, true);
+        let back: Vec<(&str, u32)> = shell.top().marks.iter().map(|m| (m.id.as_str(), m.tab)).collect();
+        assert_eq!((back, ui.inputs[shell.top().input].text()), (vec![("first", 7), ("second", 7)], "first\n\nsecond".into()), "chips with their pins, and no page data in the box");
     }
 
     #[test]
