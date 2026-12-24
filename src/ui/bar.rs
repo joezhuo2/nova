@@ -3381,7 +3381,7 @@ impl Shell {
     }
 
     pub fn next_queued(&mut self, store: &Store) -> Option<Action> {
-        let due = self.queued.keys().find(|id| store.get(id).is_none_or(|a| !a.busy())).cloned();
+        let due = self.queued.keys().find(|id| !self.config.paused(id) && store.get(id).is_none_or(|a| !a.busy())).cloned();
         let (id, text) = self.queued.remove_entry(&due?)?;
         let (first, rest) = crate::agents::relay::dequeue(&text);
         store.get(&id)?;
@@ -3393,6 +3393,10 @@ impl Shell {
 
     pub fn queue_once(&mut self, id: &str, text: &str) {
         crate::agents::relay::enqueue_once(self.queued.entry(id.into()).or_default(), text);
+    }
+
+    pub fn queue_holds(&self, id: &str, text: &str) -> bool {
+        self.queued.get(id).is_some_and(|q| crate::agents::relay::holds(q, text))
     }
 
     pub fn relink_undo(&mut self, from: &str, to: &str) {
@@ -12974,7 +12978,7 @@ mod tests {
         click(&mut ui, &mut shell, "group-tab:schedules");
         settle(&mut ui, &mut shell);
         assert!(shell.top().schedules && ui.access.iter().any(|a| a.key == "schedules-none"));
-        let at = |prompt: &str, next| crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: prompt.into(), folder: None, model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next, chat: None, title: String::new(), failed: None, waiting: None };
+        let at = |prompt: &str, next| crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: prompt.into(), folder: None, model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next, chat: None, title: String::new(), failed: None, waiting: None, queued: false, stall: None };
         shell.config.schedules = vec![at("later", u64::MAX), at("sooner", 0)];
         settle(&mut ui, &mut shell);
         let rows: Vec<&str> = ui.access.iter().filter(|a| a.key.starts_with("schedule:")).map(|a| a.key.as_str()).collect();
@@ -13005,6 +13009,20 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_chat_keeps_its_queue_until_it_is_resumed() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Status(Status::Waiting));
+        shell.config.projects = vec![crate::config::Project { coordinator: "a".into(), paused: true, ..Default::default() }];
+        shell.queue_once("a", "go");
+        assert!(shell.next_queued(&store).is_none() && shell.has_queued("a"));
+        shell.config.projects[0].paused = false;
+        assert!(matches!(shell.next_queued(&store), Some(Action::Send(_, text)) if text == "go"));
+    }
+
+    #[test]
     fn a_schedule_picks_its_chat_from_a_menu_and_opens_it() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
@@ -13012,7 +13030,7 @@ mod tests {
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-haiku-5-5".into(), mode: "auto".into() });
         store.apply("a", AgentEvent::Title("Fix the build".into()));
         store.apply("a", AgentEvent::Status(Status::Waiting));
-        shell.config.schedules = vec![crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: "go".into(), folder: None, model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: u64::MAX, chat: None, title: String::new(), failed: None, waiting: None }];
+        shell.config.schedules = vec![crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: "go".into(), folder: None, model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: u64::MAX, chat: None, title: String::new(), failed: None, waiting: None, queued: false, stall: None }];
         shell.open_aimed(&mut ui, "a".into());
         let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
         settle(&mut ui, &mut shell);
@@ -13035,8 +13053,23 @@ mod tests {
         press(&mut ui, &mut shell, "schedule-chat:0");
         press(&mut ui, &mut shell, "menu:1:Keep one chat");
         assert_eq!((shell.config.schedules[0].chat.as_deref(), shell.config.schedules[0].bound()), (Some(""), None), "the next run starts the chat it keeps");
+        shell.config.schedules[0].aim(Some(("a".into(), "Fix the build".into())));
+        shell.config.schedules[0].failed = Some("gone".into());
+        settle(&mut ui, &mut shell);
+        let r = ui.access.iter().find(|a| a.key == "retry-schedule:0").unwrap().rect;
+        for n in 1..=2 {
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            assert!(frame_with(&mut ui, &mut shell, Vec::new(), &store, true).is_none() && shell.config.schedules[0].failed.is_none(), "click {n} on Try again opens nothing");
+            ui.input.pressed = false;
+        }
+        press(&mut ui, &mut shell, "remove-schedule:0");
+        shell.relink_undo("b", "c");
+        shell.relink_undo("a", "a2");
+        shell.take_back(&mut ui);
+        assert_eq!(shell.config.schedules[0].bound(), Some("a2"), "Undo after a rewind follows the chat");
         shell.queue_once("a", "go");
         shell.queue_once("a", "go");
+        assert!(shell.queue_holds("a", "go"));
         assert!(matches!(shell.next_queued(&store), Some(Action::Send(id, text)) if id == "a" && text == "go") && !shell.has_queued("a"), "sent once");
     }
 

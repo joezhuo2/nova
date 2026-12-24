@@ -2056,67 +2056,107 @@ impl State {
     /// Starts every schedule that is due as a new agent with the settings it was made with; `fire` false only moves them on.
     fn run_schedules(&mut self, fire: bool) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        if !self.shell.config.schedules.iter().any(|s| s.next <= now) {
-            return self.continue_chats(now);
+        if self.shell.config.schedules.iter().any(|s| s.next <= now) {
+            let due = schedule::due(&mut self.shell.config.schedules, now, platform::utc_offset());
+            for i in due.into_iter().filter(|_| fire && self.schedules) {
+                if !self.schedule_paused(&self.shell.config.schedules[i]) {
+                    self.shell.config.schedules[i].waiting.get_or_insert(now);
+                }
+            }
+            self.shell.config.save();
         }
-        let due = schedule::due(&mut self.shell.config.schedules, now, platform::utc_offset());
-        self.shell.config.save();
-        let fire = fire && self.schedules;
-        let held: Vec<PathBuf> = self.shell.config.projects.iter().filter(|p| p.paused).flat_map(|p| std::iter::once(&p.folder).chain(&p.folders)).cloned().collect();
-        for i in due.into_iter().filter(|_| fire) {
-            let s = self.shell.config.schedules[i].clone();
-            if s.folder.as_ref().is_some_and(|f| held.contains(f)) || s.bound().is_some_and(|c| self.shell.config.paused(c)) {
-                continue;
-            }
-            if s.bound().is_some() {
-                self.shell.config.schedules[i].waiting.get_or_insert(now);
-                continue;
-            }
-            let c = Config { folder: s.folder, model: s.model, effort: s.effort, mode: s.mode, ..self.shell.config.clone() };
-            let rule = workflows::routed(&c, workflows::Act::Scheduled, &s.prompt).cloned();
-            let new = self.launch_ruled(c, &s.prompt, rule);
-            if let Some(id) = new.filter(|_| s.chat.is_some()) {
-                let title = self.store.get(&id).map(ui::bar::source_card::title).unwrap_or_default();
-                self.shell.config.schedules[i].aim(Some((id, title)));
-                self.shell.config.save();
+        for i in 0..self.shell.config.schedules.len() {
+            if self.shell.config.schedules[i].waiting.is_some() {
+                self.run_schedule(i, now);
             }
         }
-        self.continue_chats(now);
     }
 
-    fn continue_chats(&mut self, now: u64) {
-        for i in 0..self.shell.config.schedules.len() {
-            let s = &self.shell.config.schedules[i];
-            let (Some(since), Some(chat), prompt) = (s.waiting, s.bound().map(String::from), s.prompt.clone()) else { continue };
-            let live = self.demo || self.drivers.iter().any(|d| d.id == chat);
-            let hold = self.restarts.contains(&chat) || self.shell.handoff.as_deref() == Some(chat.as_str());
-            let failed = match schedule::step(self.store.get(&chat), live, hold, self.stuck(&chat), now.saturating_sub(since), now) {
-                schedule::Step::Wait => {
-                    if self.store.get(&chat).is_none() && !self.bring_in(&chat) {
-                        self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, &chat));
-                    }
-                    continue;
+    fn schedule_paused(&self, s: &schedule::Schedule) -> bool {
+        let c = &self.shell.config;
+        let inside = |f: &PathBuf| c.projects.iter().any(|p| p.paused && (p.folder == *f || p.folders.contains(f)));
+        s.folder.as_ref().is_some_and(inside) || s.bound().is_some_and(|id| c.paused(id))
+    }
+
+    fn run_schedule(&mut self, i: usize, now: u64) {
+        let s = self.shell.config.schedules[i].clone();
+        if s.queued {
+            if !s.bound().is_some_and(|c| self.shell.queue_holds(c, &s.prompt)) {
+                self.schedule_ran(i, None);
+            }
+            return;
+        }
+        if self.schedule_paused(&s) {
+            return self.schedule_ran(i, Some(schedule::PAUSED.into()));
+        }
+        let Some(chat) = s.bound().map(String::from) else { return self.launch_scheduled(i, s) };
+        let live = self.demo || self.drivers.iter().any(|d| d.id == chat);
+        let hold = self.restarts.contains(&chat) || self.shell.handoff.as_deref() == Some(chat.as_str());
+        let mut step = schedule::step(self.store.get(&chat), live, hold, false, self.stuck(&chat), now);
+        if !live && self.store.get(&chat).is_some() && matches!(step, schedule::Step::Send | schedule::Step::Seek(_)) {
+            let held = self.watchers.iter_mut().fold(false, |held, w| w.check(&mut self.store, &chat) || held);
+            step = schedule::step(self.store.get(&chat), live, hold, held, self.stuck(&chat), now);
+        }
+        match self.shell.config.schedules[i].patience(step, now) {
+            schedule::Step::Wait => {}
+            schedule::Step::Seek(_) => {
+                if self.store.get(&chat).is_none() && !self.bring_in(&chat) {
+                    self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, &chat));
                 }
-                schedule::Step::Queue => {
-                    self.shell.queue_once(&chat, &prompt);
-                    None
-                }
-                schedule::Step::Send => self.send_scheduled(&chat, prompt),
-                schedule::Step::Fail(why) => Some(why),
-            };
-            let title = self.store.get(&chat).map(ui::bar::source_card::title);
-            let s = &mut self.shell.config.schedules[i];
-            let new = failed.clone().filter(|_| s.failed != failed);
-            s.waiting = None;
-            let title = title.unwrap_or_else(|| s.title.clone());
-            if (&s.failed, &s.title) != (&failed, &title) {
-                (s.failed, s.title) = (failed, title);
+            }
+            schedule::Step::Queue => {
+                self.shell.queue_once(&chat, &s.prompt);
+                self.shell.config.schedules[i].queued = true;
+            }
+            schedule::Step::Send => {
+                self.shell.config.schedules[i].rest();
                 self.shell.config.save();
+                let failed = self.send_scheduled(&chat, s.prompt);
+                self.schedule_ran(i, failed);
             }
-            if let Some(why) = new {
-                (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("A scheduled prompt did not run: {why}. Fix it in Manage > Scheduled prompts")));
-                _ = self.notify(toast::note(toast::Kind::Failed, "A scheduled prompt did not run", &why));
+            schedule::Step::Fail(why) => self.schedule_ran(i, Some(why)),
+        }
+    }
+
+    fn launch_scheduled(&mut self, i: usize, s: schedule::Schedule) {
+        if let Some(why) = schedule::lost(s.folder.as_deref()).filter(|_| !self.demo) {
+            return self.schedule_ran(i, Some(why));
+        }
+        self.shell.config.schedules[i].rest();
+        self.shell.config.save();
+        let c = Config { folder: s.folder, model: s.model, effort: s.effort, mode: s.mode, ..self.shell.config.clone() };
+        let rule = workflows::routed(&c, workflows::Act::Scheduled, &s.prompt).cloned();
+        let before = self.shell.notice.take();
+        let new = match self.demo {
+            true => Some(self.pretend(workflows::apply(c, rule.as_ref()), &s.prompt)),
+            false => self.launch_ruled(c, &s.prompt, rule),
+        };
+        let failed = match new {
+            Some(id) => {
+                self.shell.notice = self.shell.notice.take().or(before);
+                if s.chat.is_some() {
+                    let title = self.store.get(&id).map(ui::bar::source_card::title).unwrap_or_default();
+                    self.shell.config.schedules[i].aim(Some((id, title)));
+                }
+                None
             }
+            None => Some(self.shell.notice.take().unwrap_or_else(|| "The chat could not be started".into())),
+        };
+        self.schedule_ran(i, failed);
+    }
+
+    fn schedule_ran(&mut self, i: usize, failed: Option<String>) {
+        let s = &mut self.shell.config.schedules[i];
+        if let Some(a) = s.bound().and_then(|c| self.store.get(c)) {
+            s.title = ui::bar::source_card::title(a);
+        }
+        let new = failed.clone().filter(|_| s.failed != failed);
+        s.failed = failed;
+        s.rest();
+        self.shell.config.save();
+        if let Some(why) = new {
+            (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("A scheduled prompt did not run: {why}. Fix it in Manage > Scheduled prompts")));
+            _ = self.notify(toast::note(toast::Kind::Failed, "A scheduled prompt did not run", &why));
         }
     }
 
@@ -3031,7 +3071,12 @@ impl State {
         };
         match action {
             Some(Action::Launch(prompt)) => self.launch(&prompt),
-            Some(Action::Send(id, text)) => self.send(&id, &text),
+            Some(Action::Send(id, text)) => {
+                if schedule::sent(&mut self.shell.config.schedules, &id, &text) {
+                    self.shell.config.save();
+                }
+                self.send(&id, &text);
+            }
             Some(Action::Work(id, text, act)) => self.work(&id, &text, act),
             Some(Action::Answer(id, allow, input)) => self.answer(&id, allow, input),
             Some(Action::Change(id, what, value)) => self.change(&id, what, &value),
@@ -3572,7 +3617,7 @@ impl State {
                     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
                     let (next, folder) = (when.after(now, now, platform::utc_offset()), a.map(|a| a.folder.clone()));
                     let c = &mut self.shell.config;
-                    c.schedules.push(schedule::Schedule { when, prompt: prompt.into(), folder: folder.or_else(|| c.folder.clone()), model: c.model.clone(), effort: c.effort.clone(), mode: c.mode.clone(), next, chat: root.clone(), title, failed: None, waiting: None });
+                    c.schedules.push(schedule::Schedule { when, prompt: prompt.into(), folder: folder.or_else(|| c.folder.clone()), model: c.model.clone(), effort: c.effort.clone(), mode: c.mode.clone(), next, chat: root.clone(), title, failed: None, waiting: None, queued: false, stall: None });
                     c.save();
                     notice(&mut self.shell, true, format!("Scheduled {} in {}: {}", when.label(), if root.is_some() { "this chat" } else { "a new chat each time" }, ui::inspect::short(prompt, 48)));
                 }
@@ -4352,6 +4397,11 @@ impl ApplicationHandler<UserEvent> for App {
             }
             s.store.called = s.shell.config.projects.iter().filter(|p| !p.coordinator.is_empty()).flat_map(|p| p.threads.iter().map(|t| (t.id.clone(), p.coordinator.clone()))).collect();
             s.refresh_cli();
+            match s.schedules {
+                true if schedule::reopen(&mut s.shell.config.schedules, s.shell.config.catch_up) => s.shell.config.save(),
+                true => {}
+                false => s.shell.config.schedules.iter_mut().for_each(schedule::Schedule::rest),
+            }
             s.run_schedules(s.shell.config.catch_up);
             if s.schedules || s.demo {
                 s.shell.serve_phone(false);
@@ -4514,7 +4564,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         if s.hidden {
             // no frames are drawn while hidden, so wake for the next schedule
-            match s.shell.config.schedules.iter().any(|x| x.waiting.is_some()) {
+            match s.polled.is_none_or(|t| t.elapsed() >= HIDDEN_CHECK) && s.shell.config.schedules.iter().any(|x| x.waiting.is_some() && !x.queued) {
                 true => s.poll(),
                 false => s.run_schedules(true),
             }
