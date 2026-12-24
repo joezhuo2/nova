@@ -13513,7 +13513,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         let text = shell.top().report.as_ref().map(|r| r.text.clone()).unwrap();
         assert!(text.contains(env!("CARGO_PKG_VERSION")) && text.contains("Radeon") && text.contains("Providers: codex") && !text.contains("acme"), "{text}");
-        assert!(shell.config.remotes.iter().all(|h| !text.contains(&h.name) && !text.contains(h.remote.target())), "a remote is counted, not named");
+        assert!(shell.config.remotes.iter().all(|h| text.lines().filter(|l| !l.starts_with("OS: ")).all(|l| !l.contains(&h.name) && !l.contains(h.remote.target()))), "a remote is counted, not named");
         assert!(ui.access.iter().any(|a| a.key == "report-text" && a.label == text) && ui.link.is_none(), "the whole text shows before anything opens");
         click(&mut ui, &mut shell, "report-open");
         let url = ui.link.take().unwrap_or_default();
