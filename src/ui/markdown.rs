@@ -307,7 +307,7 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut code: Option<(String, String)> = None;
     let mut image: Option<(String, String)> = None;
-    let mut quotes = 0;
+    let (mut quotes, mut listed) = (0, 0);
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_MATH;
     for (event, at) in Parser::new_ext(&src, options).into_offset_iter() {
         match event {
@@ -361,7 +361,7 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
                 Tag::Strong => style.bold = true,
                 Tag::Emphasis => style.italic = true,
                 Tag::BlockQuote(_) => (quotes, style.italic) = (quotes + 1, true),
-                Tag::Paragraph if quotes > 0 => b.push("▎ ", style),
+                Tag::Paragraph if quotes > 0 && (listed < quotes || b.runs.is_empty() || b.pending > 0) => b.push("▎ ", style),
                 Tag::List(first) => {
                     b.end(if lists.is_empty() { 0 } else { 1 });
                     lists.push(first);
@@ -375,7 +375,8 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
                         }
                         _ => "• ".into(),
                     };
-                    b.push(&format!("{depth}{mark}"), style);
+                    listed = quotes;
+                    b.push(&format!("{}{depth}{mark}", if quotes > 0 { "▎ " } else { "" }), style);
                 }
                 Tag::Table(_) => {
                     b.flush();

@@ -91,7 +91,9 @@ fn opening(body: &str) -> (String, &str) {
     let mut rest = body.trim_start_matches(' ');
     let mut lead = body[..body.len() - rest.len()].to_string();
     for (mark, source) in [("▎ ", "> "), ("• ", "- "), ("☑ ", "[x] "), ("☐ ", "[ ] ")] {
-        if let Some(r) = rest.strip_prefix(mark) {
+        let inner = rest.trim_start_matches(' ');
+        if let Some(r) = inner.strip_prefix(mark) {
+            lead.push_str(&rest[..rest.len() - inner.len()]);
             rest = r;
             lead.push_str(source);
         }
@@ -118,7 +120,7 @@ fn marked(body: &str, s: Style, links: &[String], quoted: bool) -> String {
 
 fn styled(shown: &[(String, Style)], source: &[(String, Style)], links: &[String], from: (usize, usize), to: (usize, usize), rich: bool) -> String {
     let full: String = shown.iter().map(|r| r.0.as_str()).collect();
-    let quoted: Vec<bool> = full.split('\n').map(|l| l.trim_start().starts_with('▎')).collect();
+    let quoted: Vec<bool> = full.split('\n').map(|l| l.trim_start_matches([' ', '•']).starts_with('▎')).collect();
     let (mut out, mut line, mut column) = (String::new(), 0, 0);
     for ((text, s), (tex, whole)) in shown.iter().zip(source) {
         for (k, part) in text.split('\n').enumerate() {
@@ -141,7 +143,11 @@ fn styled(shown: &[(String, Style)], source: &[(String, Style)], links: &[String
             } else if !rich {
                 out.push_str(body);
             } else {
-                let (lead, rest) = if start + lo == 0 { opening(body) } else { (String::new(), body) };
+                let (lead, rest) = match body.strip_prefix("▎ ") {
+                    _ if start + lo == 0 => opening(body),
+                    Some(inner) if lo == 0 => ("> ".into(), inner),
+                    _ => (String::new(), body),
+                };
                 if start + lo == 0 && (1..=3).contains(&s.level) {
                     out.push_str(&"#".repeat(4 - s.level as usize));
                     out.push(' ');
