@@ -43,7 +43,7 @@ impl Shell {
     }
 
     pub(super) fn local_row(&mut self, ui: &mut Ui, p: &mut Panel, k: usize, (i, label, r, shown, view): (usize, Rect, Rect, Rect, Rect), (focused, hit, picked): (bool, bool, bool)) {
-        let (size, small, node) = (ui.px(14.0), ui.px(12.0), ui.access.len());
+        let (small, node) = (ui.px(12.0), ui.access.len());
         if ui.hovered(shown) || (p.adding == Some(FIELD) && k == local::all(&self.config.servers).len()) {
             ui.fill(shown, ui.px(ROUND), HOVER);
         }
@@ -55,7 +55,7 @@ impl Shell {
                 }
                 return;
             }
-            ui.text_in(ADD, label, size, TEXT, Font::Text, Some(view));
+            add_row(ui, ADD, "server-add", label, r, view);
             ui.hint(shown, ADD_TIP);
             ui.describe("server-add", Role::Button, ADD.trim_end_matches('…'), shown);
             if picked {
@@ -71,10 +71,10 @@ impl Shell {
         let on_cross = added.is_some() && ui.hovered(cross);
         let said = state(&s.name);
         if confirm {
-            ui.text_in(&format!("Click × again to remove {}", s.name), label, size, RED, Font::Text, Some(view));
+            row_name(ui, &format!("Click × again to remove {}", s.name), label, cross.x + ui.px(S12), RED, view);
         } else {
-            let w = ui.text_in(&s.name, label, size, TEXT, Font::Text, Some(view));
             let right = label.x + label.w - if added.is_some() { ui.px(S32) } else { 0.0 };
+            let w = row_name(ui, &s.name, label, right, TEXT, view);
             let fitted = ui.fit(&said, small, Font::Text, (right - label.x - w - ui.px(S16)).max(0.0));
             let sw = ui.measure(&fitted, small, Font::Text);
             ui.text_in(&fitted, Rect { x: right - sw, ..label }, small, DIM, Font::Text, Some(view));

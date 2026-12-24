@@ -96,7 +96,7 @@ pub fn run(mut args: impl Iterator<Item = String>) {
     let mut store = Store::default();
     let mut driver = prompt.map(|prompt| {
         let lines = tx.clone();
-        let mut d = Driver::spawn(&launch, move |id, line| drop(lines.send(Msg::Line(id.into(), line)))).expect("start claude");
+        let mut d = Driver::spawn(launch.id(), &launch, || (), move |id, line| drop(lines.send(Msg::Line(id.into(), line))));
         let init = AgentEvent::Init {
             source: Source::Spawned,
             folder: launch.folder.clone(),
@@ -126,6 +126,10 @@ pub fn run(mut args: impl Iterator<Item = String>) {
     let mut polled: Option<Instant> = None;
     loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(Msg::Line(_, Some(line))) if line["type"] == super::driver::FAILED => {
+                eprintln!("start claude: {}", line["said"].as_str().unwrap_or_default());
+                break;
+            }
             Ok(Msg::Line(id, Some(line))) => {
                 store.apply_live(&id, &line);
                 if once && (line["type"] == "result" || line["type"] == "assistant") {

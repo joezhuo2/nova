@@ -77,7 +77,7 @@ pub fn parse_codex(mut read: impl BufRead, key: &str) -> Transcript {
                     let u = &p["info"]["total_token_usage"];
                     let n = |k: &str| u[k].as_u64().unwrap_or(0);
                     let cached = n("cached_input_tokens");
-                    let now = Tokens { input: n("input_tokens").saturating_sub(cached), output: n("output_tokens"), write: n("cache_write_input_tokens"), read: cached };
+                    let now = Tokens { input: n("input_tokens").saturating_sub(cached + n("cache_write_input_tokens")), output: n("output_tokens"), write: n("cache_write_input_tokens"), read: cached };
                     let base = if now.counted() + now.read < last.counted() + last.read { Tokens::default() } else { last };
                     let grew = Tokens { input: now.input.saturating_sub(base.input), output: now.output.saturating_sub(base.output), write: now.write.saturating_sub(base.write), read: now.read.saturating_sub(base.read) };
                     last = now;

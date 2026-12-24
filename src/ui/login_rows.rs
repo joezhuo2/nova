@@ -35,6 +35,25 @@ pub fn provider_name(id: &str) -> &'static str {
     PROVIDERS.iter().find(|p| p.id == id).map_or("Claude", |p| p.name)
 }
 
+pub(super) fn claude_words(said: Option<String>, state: accounts::State) -> (String, bool) {
+    let signed = state.signed || said.is_some();
+    let pays = state.pays.filter(|_| said.is_none());
+    (plan_words("Claude", signed, &accounts::State { pays, plan: said.or(state.plan), signed }), signed)
+}
+
+fn plan_words(name: &str, signed: bool, state: &accounts::State) -> String {
+    match &state.plan {
+        _ if !signed => "Sign in".into(),
+        _ if state.pays == Some(true) => "API key".into(),
+        Some(plan) => format!("{name} {}", crate::config::plan_name(plan)),
+        None => "Signed in".into(),
+    }
+}
+
+fn signed_words(chip: &str) -> Option<String> {
+    Some(chip.to_lowercase()).filter(|c| c != "sign in").map(|c| if c == "signed in" { c } else { format!("signed in, {c}") })
+}
+
 impl Shell {
     pub(super) fn login_rows(&self, known: usize) -> Vec<Row> {
         let extras = |k: usize| (known..self.accounts.1.len()).filter(move |&i| self.accounts.1[i].provider() == PROVIDERS[k].id);
@@ -111,7 +130,7 @@ impl Shell {
         ui.access[node].value = Some(if line.active { "in use" } else { "not in use" }.into());
         if let Some((key, _)) = line.sign.filter(|_| !confirm) {
             ui.describe(key, Role::Button, format!("Sign in to {}", line.name), chip.intersect(&view));
-            ui.access[node + 1].value = Some(line.chip.to_lowercase()).filter(|c| c != "sign in").map(|c| if c == "signed in" { c } else { format!("signed in, {c}") });
+            ui.access[node + 1].value = signed_words(line.chip);
         }
         if hit && on_cross && confirm && ui.input.double {
             return Did::Nothing;
@@ -132,7 +151,7 @@ impl Shell {
     }
 
     pub(super) fn login_row(&mut self, ui: &mut Ui, p: &mut Panel, at: Row, (i, label, r, view): (usize, Rect, Rect, Rect), (focused, hit, picked): (bool, bool, bool)) -> Option<Action> {
-        let (size, small, node) = (ui.px(14.0), ui.px(12.0), ui.access.len());
+        let node = ui.access.len();
         let shown = r.intersect(&view);
         let sign_line = |k: usize| std::iter::once(PROVIDERS[k].cmd).chain(PROVIDERS[k].login.iter().copied()).collect::<Vec<_>>().join(" ");
         let sign_tip = |k: usize| if PROVIDERS[k].login.is_empty() { format!("Opens {} in a console window, where it asks you to sign in", sign_line(k)) } else { format!("Opens {} in a console window", sign_line(k)) };
@@ -147,10 +166,7 @@ impl Shell {
                 let key = accounts::join(provider.id, name.as_deref());
                 let state = self.login_state(&key).unwrap_or_default();
                 let signed = if name.is_some() { state.signed } else { self.signed.1.lock().unwrap()[k] };
-                let chip = match state.plan.filter(|_| signed) {
-                    Some(plan) => format!("{} plan", crate::config::plan_name(&plan)),
-                    None => if signed { "Signed in" } else { "Sign in" }.into(),
-                };
+                let chip = plan_words(provider.name, signed, &state);
                 let shown_name = name.clone().unwrap_or_else(|| accounts::main_name(provider.id));
                 let whose = format!("{} chats", provider.name);
                 let line = Line { name: &shown_name, chip: &chip, sign: Some((format!("signin:{key}"), sign_tip(k))), active: self.default_key(provider.id) == key, removable: name.is_some(), whose: &whose };
@@ -176,7 +192,7 @@ impl Shell {
             }
             Row::Add(k) => {
                 let name = PROVIDERS[k].name;
-                ui.text_in(&format!("Add a {name} login…"), label, size, TEXT, Font::Text, Some(view));
+                add_row(ui, &format!("Add a {name} login…"), &format!("login-add:{}", PROVIDERS[k].id), label, r, view);
                 ui.hint(shown, &format!("Another {name} sign-in with its own folder. It takes over your {name} settings and instructions; the sign-in opens next"));
                 ui.describe(format!("login-add:{}", PROVIDERS[k].id), Role::Button, format!("Add a {name} login"), shown);
                 if picked {
@@ -186,19 +202,17 @@ impl Shell {
                 None
             }
             Row::Single(k) => {
-                let text = format!("Sign in to {}…", PROVIDERS[k].name);
-                let w = ui.text_in(&text, label, size, TEXT, Font::Text, Some(view));
-                let signed = self.signed.1.lock().unwrap()[k];
-                if signed {
-                    ui.text_in("Signed in", Rect { x: label.x + w + ui.px(S12), w: (label.w - w - ui.px(S12)).max(0.0), ..label }, small, DIM, Font::Text, Some(view));
-                }
+                let (provider, signed) = (&PROVIDERS[k], self.signed.1.lock().unwrap()[k]);
+                let words = plan_words(provider.name, signed, &self.login_state(provider.id).unwrap_or_default());
+                let chip = word_chip(ui, &words, label.x + label.w, r, view);
+                row_name(ui, provider.name, label, chip.x, TEXT, view);
                 ui.hint(shown, &format!("{}. {ONE_LOGIN_TIP}", sign_tip(k)));
-                ui.describe(format!("signin:{}", PROVIDERS[k].id), Role::Button, text.trim_end_matches('…'), shown);
-                ui.access[node].value = signed.then(|| "signed in".into());
+                ui.describe(format!("signin:{}", PROVIDERS[k].id), Role::Button, format!("Sign in to {}", provider.name), shown);
+                ui.access[node].value = signed_words(&words);
                 picked.then(|| Action::SignIn(PROVIDERS[k].id, None))
             }
             Row::Folder => {
-                ui.text_in("Open the accounts folder…", label, size, TEXT, Font::Text, Some(view));
+                row_name(ui, "Open the accounts folder…", label, f32::INFINITY, TEXT, view);
                 ui.hint(shown, "Each account is a .env file of variables: edit one to change it");
                 ui.describe("accounts-folder", Role::Button, "Open the accounts folder", shown);
                 if let Some(dir) = accounts::folder().filter(|_| picked) {

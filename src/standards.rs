@@ -72,15 +72,31 @@ pub fn editable(k: usize) -> Option<PathBuf> {
     Some(path)
 }
 
-pub fn part(k: usize, [cpu, memory]: [u32; 2], checks: bool, own: impl Fn(usize) -> Option<String>) -> String {
-    let limits = [(cpu > 0).then(|| format!("{cpu}% CPU of the whole computer")), (memory > 0).then(|| format!("{memory} MB of memory"))];
+fn thousands(text: &str) -> bool {
+    let whole = text.split('.').next().unwrap_or(text);
+    let mut groups = whole.split(',');
+    let first = groups.next().is_some_and(|g| (1..=3).contains(&g.len()) && !g.starts_with('0'));
+    first && whole.contains(',') && groups.all(|g| g.len() == 3)
+}
+
+pub fn target(text: &str, memory: bool) -> Option<f64> {
+    let text = text.trim();
+    text.replace(',', if memory && thousands(text) { "" } else { "." }).parse().ok().and_then(sane)
+}
+
+pub fn sane(n: f64) -> Option<f64> {
+    (n.is_finite() && n >= 0.0).then(|| ((n * 100.0).round() / 100.0).clamp(if n > 0.0 { 0.01 } else { 0.0 }, 999_999.0))
+}
+
+pub fn part(k: usize, [cpu, memory]: [f64; 2], checks: bool, own: impl Fn(usize) -> Option<String>) -> String {
+    let limits = [(cpu > 0.0).then(|| format!("{cpu}% CPU of the whole computer")), (memory > 0.0).then(|| format!("{memory} MB of memory"))];
     let limits: Vec<String> = limits.into_iter().flatten().collect();
     let targets = if limits.is_empty() { String::new() } else { format!(" Aim for at most {}, child processes included.", limits.join(" and ")) };
     let text = own(k).unwrap_or_else(|| GROUPS[k].text.into()).replace(TARGETS, &targets);
     text.lines().filter(|l| checks || !l.trim_start().starts_with(CHECK)).collect::<Vec<_>>().join("\n")
 }
 
-pub fn text(on: impl Fn(&str) -> bool, targets: [u32; 2], checks: bool, own: impl Fn(usize) -> Option<String>) -> String {
+pub fn text(on: impl Fn(&str) -> bool, targets: [f64; 2], checks: bool, own: impl Fn(usize) -> Option<String>) -> String {
     let parts: Vec<String> = (0..GROUPS.len()).filter(|&k| on(GROUPS[k].id)).map(|k| part(k, targets, checks, &own)).collect();
     if parts.is_empty() { String::new() } else { format!("{HEAD}\n\n{}", parts.join("\n\n")) }
 }
@@ -90,16 +106,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_comma_before_three_digits_groups_thousands_in_the_memory_target_only() {
+        let memory = ["1,500", "12,000", "1,500.5", "0,3", "1,5", "0,300", "1.500", "1,50,000", "1,5000"].map(|t| target(t, true));
+        assert_eq!(memory, [Some(1500.0), Some(12_000.0), Some(1500.5), Some(0.3), Some(1.5), Some(0.3), Some(1.5), None, Some(1.5)]);
+        assert_eq!(target("1,500", false), Some(1.5));
+    }
+
+    #[test]
     fn the_text_has_the_groups_that_are_on_the_targets_and_the_users_own_rules() {
-        let all = text(|_| true, [1, 200], true, |_| None);
+        let all = text(|_| true, [1.0, 200.0], true, |_| None);
         assert!(all.starts_with(HEAD) && GROUPS.iter().all(|g| all.contains(&format!("\n\n{}:\n", g.name))), "{all}");
         assert!(all.ends_with("report both. Aim for at most 1% CPU of the whole computer and 200 MB of memory, child processes included."), "{all}");
-        assert!(text(|_| true, [0, 200], true, |_| None).ends_with("Aim for at most 200 MB of memory, child processes included."));
-        assert!(text(|_| true, [0; 2], true, |_| None).ends_with("report both."), "0 only measures");
-        let quiet = text(|_| true, [1, 200], false, |_| None);
+        assert!(text(|_| true, [0.0, 200.0], true, |_| None).ends_with("Aim for at most 200 MB of memory, child processes included."));
+        assert!(text(|_| true, [0.0; 2], true, |_| None).ends_with("report both."), "0 only measures");
+        let quiet = text(|_| true, [1.0, 200.0], false, |_| None);
         assert!(!quiet.contains("Before you finish") && !quiet.contains(TARGETS) && quiet.contains("no polling"), "Eco and Feather add no checks: {quiet}");
-        let own = text(|id| id == "states", [1, 0], true, |k| (k == 1).then(|| "Mine:\n- Dark only.".into()));
+        let own = text(|id| id == "states", [1.0, 0.0], true, |k| (k == 1).then(|| "Mine:\n- Dark only.".into()));
         assert_eq!(own, format!("{HEAD}\n\nMine:\n- Dark only."));
-        assert_eq!(text(|_| false, [1, 200], true, |_| None), "", "nothing on, nothing said");
+        assert_eq!(text(|_| false, [1.0, 200.0], true, |_| None), "", "nothing on, nothing said");
+        assert!(text(|_| true, [0.3, 12.5], true, |_| None).contains("0.3% CPU of the whole computer and 12.5 MB of memory"));
+    }
+
+    #[test]
+    fn a_target_takes_decimals_and_refuses_what_is_no_number() {
+        assert_eq!(["0.3", "0,3", "2", "2.0", "1.", ".5", " 7 ", "0", "0.001"].map(|t| target(t, false)), [0.3, 0.3, 2.0, 2.0, 1.0, 0.5, 7.0, 0.0, 0.01].map(Some));
+        assert_eq!(["", ",", ".", "1.2.3", "-1", "nan", "inf", "x"].map(|t| target(t, false)), [None; 8]);
+        assert_eq!((target("99999999999999999999", false), target("2.0", false).map(|n| n.to_string())), (Some(999_999.0), Some("2".into())));
     }
 }

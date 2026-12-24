@@ -34,7 +34,7 @@ pub struct TextInput {
 }
 
 pub(super) fn clipboard() -> Option<arboard::Clipboard> {
-    arboard::Clipboard::new().ok()
+    if cfg!(test) { None } else { arboard::Clipboard::new().ok() }
 }
 
 pub fn path_text(path: &Path) -> String {
@@ -145,6 +145,14 @@ impl TextInput {
         let line = lines.get(at.line).map_or("", |l| l.text());
         let (head, tail) = line.split_at(at.index.min(line.len()));
         (head.chars().next_back().or((at.line > 0).then_some('\n')), tail.chars().next().or((at.line + 1 < lines.len()).then_some('\n')))
+    }
+
+    pub(super) fn selected(&self) -> bool {
+        self.editor.copy_selection().is_some_and(|t| !t.is_empty())
+    }
+
+    pub(super) fn deselect(&mut self) {
+        self.editor.set_selection(Selection::None);
     }
 
     pub fn set_text(&mut self, fonts: &mut FontSystem, text: &str, font: Font) {

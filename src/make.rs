@@ -250,7 +250,8 @@ fn with_plan(provider: &str, video: bool, ask: &Ask, stop: &Stop) -> Result<Vec<
     };
     let ask = &Ask { from: from.as_deref(), ..*ask };
     let (tx, lines) = mpsc::channel();
-    let (child, agent) = acp::spawn(p, &crate::agents::driver::uuid(), &work, ("", "manual", false), Default::default(), None, json!([]), None, crate::accounts::env(crate::config::Config::load().login_of(p.id)), move |_, line| _ = tx.send(line)).map_err(|e| e.to_string())?;
+    let (agent, heard) = mpsc::channel();
+    let child = acp::spawn(p, &crate::agents::driver::uuid(), &work, ("", "manual", false), Default::default(), None, json!([]), None, crate::accounts::env(crate::config::Config::load().login_of(p.id)), (agent.clone(), heard), move |_, line| _ = tx.send(line)).map_err(|e| e.to_string())?;
     stop.holds(child);
     let said = agent.send(Msg::Nova(json!({"type": "user", "message": {"role": "user", "content": wish(ask, video)}})));
     said.map_err(|_| format!("{} stopped", p.name))?;

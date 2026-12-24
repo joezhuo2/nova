@@ -201,7 +201,8 @@ fn claude(known: &Value, token: &Value) -> State {
         Some(kind) => Some(!kind.starts_with("claude_")),
         None => set(&token["claudeAiOauth"]["subscriptionType"]).then_some(false),
     };
-    State { signed: account.is_object(), pays, plan: None }
+    let said = token["claudeAiOauth"]["subscriptionType"].as_str().or_else(|| account["organizationType"].as_str()?.strip_prefix("claude_"));
+    State { signed: account.is_object(), pays, plan: said.filter(|p| !p.is_empty() && pays != Some(true)).map(str::to_lowercase) }
 }
 
 fn claude_at(vars: &[(String, String)]) -> State {
@@ -215,21 +216,52 @@ fn claude_at(vars: &[(String, String)]) -> State {
 fn state(a: &Account) -> State {
     let vars = env(Some(&a.name));
     match PROVIDERS.iter().find(|p| p.id == a.provider()) {
-        Some(p) => base(p.id, &a.name).map_or(State::default(), |b| State { pays: Some(paid(&vars) || acp::pays(p, &b)), ..of(p, &b) }),
+        Some(p) => base(p.id, &a.name).map_or(State::default(), |b| State { pays: Some(paid(&vars) || acp::pays(p, &b)), ..of(p, &b, &plans()) }),
         None if a.name == DEFAULT => claude_at(&std::env::var("CLAUDE_CONFIG_DIR").ok().map(|d| ("CLAUDE_CONFIG_DIR".to_string(), d)).into_iter().chain(crate::config::launch_env()).collect::<Vec<_>>()),
         None if a.kind == KINDS[0] => claude_at(&vars),
         None => State { signed: true, pays: Some(true), plan: None },
     }
 }
 
-fn of(p: &Provider, base: &Path) -> State {
-    State { signed: acp::signed_at(p, base), pays: Some(acp::pays(p, base)), plan: (p.id == "codex").then(|| acp::codex_plan(base)).flatten() }
+fn of(p: &Provider, base: &Path, plans: &Value) -> State {
+    State { signed: acp::signed_at(p, base), pays: Some(acp::pays(p, base)), plan: if p.id == "codex" { acp::codex_plan(base) } else { plans[p.id].as_str().map(String::from) } }
+}
+
+fn mains(home: &Path, plans: &Value) -> HashMap<String, State> {
+    let main = |p: &Provider| match main_base(p.id, home) {
+        Some(base) => of(p, &base, plans),
+        None => State { pays: None, ..of(p, Path::new(""), plans) },
+    };
+    PROVIDERS.iter().map(|p| (p.id.to_string(), main(p))).collect()
+}
+
+fn plans_file() -> Option<PathBuf> {
+    crate::config::dir().map(|d| d.join("plans.json"))
+}
+
+fn plans() -> Value {
+    plans_file().map_or(Value::Null, |f| json(&f))
+}
+
+fn plan_said(provider: &str, said: &str) -> Option<String> {
+    let said = said.trim().to_lowercase();
+    let plan = said.strip_prefix(provider).unwrap_or(&said).trim();
+    (!plan.is_empty() && plan.len() <= 24 && plan.chars().all(|c| c.is_ascii_alphanumeric() || " +-_".contains(c))).then(|| plan.into())
+}
+
+pub fn heard_plan(provider: &str, said: &str) {
+    let (Some(plan), Some(file), known) = (plan_said(provider, said), plans_file(), plans()) else { return };
+    if known[provider] == plan.as_str() {
+        return;
+    }
+    let mut all = known.as_object().cloned().unwrap_or_default();
+    all.insert(provider.into(), plan.into());
+    _ = std::fs::write(file, Value::Object(all).to_string());
 }
 
 pub fn states() -> HashMap<String, State> {
     let home = std::env::home_dir().unwrap_or_default();
-    let mains = PROVIDERS.iter().filter_map(|p| Some((p.id.to_string(), of(p, &main_base(p.id, &home)?))));
-    let mut all: HashMap<String, State> = list().iter().map(|a| (a.key(), state(a))).chain(mains).collect();
+    let mut all: HashMap<String, State> = list().iter().map(|a| (a.key(), state(a))).chain(mains(&home, &plans())).collect();
     let set: Vec<_> = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"].iter().filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?))).chain(crate::config::launch_env()).collect();
     if paid(&set) {
         all.iter_mut().filter(|s| split(s.0).0 == CLAUDE).for_each(|s| (s.1.signed, s.1.pays) = (true, Some(true)));
@@ -630,6 +662,20 @@ mod tests {
         assert_eq!((of(serde_json::json!({"oauthAccount": {}}), plan), of(serde_json::json!({"oauthAccount": {}}), Value::Null)), ((true, Some(false)), (true, None)), "nothing known is said to be unknown");
         assert_eq!(of(serde_json::json!({"primaryApiKey": "x", "oauthAccount": {"organizationType": "claude_pro"}}), Value::Null), (true, Some(true)));
         assert!(!of(Value::Null, Value::Null).0);
+        let named = |known: Value, token: Value| claude(&known, &token).plan;
+        let sub = serde_json::json!({"claudeAiOauth": {"subscriptionType": "Max"}});
+        assert_eq!([named(kind("claude_pro"), Value::Null), named(kind("claude_pro"), sub.clone()), named(kind("api"), sub), named(Value::Null, Value::Null)], [Some("pro".into()), Some("max".into()), None, None]);
+    }
+
+    #[test]
+    fn a_saved_plan_is_read_for_a_provider_without_its_own_login_folder() {
+        let all = mains(&std::env::temp_dir().join("nova-no-such-home"), &serde_json::json!({"kiro": "student"}));
+        assert_eq!((all["kiro"].plan.as_deref(), all["kiro"].pays, all.len()), (Some("student"), None, PROVIDERS.len()));
+    }
+
+    #[test]
+    fn a_plan_a_cli_names_loses_the_name_of_its_provider() {
+        assert_eq!([plan_said("kiro", "KIRO STUDENT"), plan_said("kiro", "Kiro Pro+"), plan_said("kiro", "KIRO"), plan_said("kiro", "<b>")], [Some("student".into()), Some("pro+".into()), None, None]);
     }
 
     #[test]
