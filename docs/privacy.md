@@ -23,6 +23,13 @@
   makes one, Nova refuses everything it asks to do except use its image and
   video tools.
 - Settings live in `%APPDATA%/nova/config.toml`.
+- Privacy mode changes only what Nova draws, says to screen readers and puts in
+  notifications; saved files and what agents get stay as they are. For **When
+  sharing**, Windows tells Nova when a window opens or closes, and Nova reads
+  that window's title, kind and program name to know a sharing bar, and waits
+  for the title of one that has none yet. It keeps
+  and sends none of it, and never looks unless When sharing is chosen while it
+  runs.
 - An extra login of Codex, opencode, Copilot, Gemini, Qwen or Grok has its own
   folder in `%APPDATA%/nova/accounts`, where the CLI itself keeps the sign-in.
   Nova copies your settings and instruction files for that CLI into it and links
@@ -147,6 +154,14 @@
   chat's title. While the tab is open, the GitHub CLI (`gh`) asks GitHub for
   their titles and states with your own sign-in. Worktrees only runs `git` on
   this PC.
+- A pull request you open is read through `gh` with your own sign-in. Comments
+  you have not sent and your viewed marks stay in `%APPDATA%/nova/reviews.json`.
+  Only **Submit review** sends them to GitHub. **Review with an agent** gives the
+  pull request's title and description to the model of the new chat.
+- The New issue form reads your repositories' labels, people, milestones and
+  templates through `gh`. Its draft stays in `%APPDATA%/nova/issue.json` until
+  **Create issue** sends it to GitHub. If one of these two files is damaged, a
+  copy stays next to it as `reviews.json.bad` or `issue.json.bad`.
 - Release notes download Claude Code's public changelog and send nothing about
   you. Feedback only opens a link in your browser; nothing is sent until you
   submit the issue on GitHub.

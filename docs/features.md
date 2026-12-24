@@ -1179,6 +1179,38 @@ rows stay, and so does the thinking orb.
   - The fade time of finished strands, the most strands in the scene, the
     current step line, and a strand colour for each model.
 - **General**:
+  - **Privacy mode** hides who you are and what you work on, for when others
+    can see your screen. **When sharing** (the default on Windows) hides while
+    Nova sees a screen share, **Always** hides all the time, **Off** never does.
+    `Alt+Shift+P`, the tray menu and the palette switch between **Always** and
+    the default.
+    - Hidden everywhere Nova draws them, in notifications and for screen
+      readers: chat titles, project and folder names, paths, email addresses,
+      accounts and organisations, plan names, SSH servers and WSL distros,
+      branches, pull request titles, repositories and authors, your user name,
+      keys, passwords and tokens. Each name gets a stand-in such as "Chat 3" or
+      "Project 2", the same one until you quit, also after a rename. A file name
+      at the end of a path stays, and so do shared branch names such as `main`.
+    - Messages stay readable. In them only email addresses, keys, passwords,
+      account names and the user name in a path turn into `*`. The same goes for
+      the terminal, where names you have in Nova are starred too.
+    - A rename starts with an empty field; `Enter` on it keeps the old name. A
+      draft that Nova puts back in a box has its names starred until you click
+      in the box or press a key.
+    - Copy gives the real text (part of a stand-in copies nothing), search still finds real names, and nothing
+      saved or sent to an agent changes.
+    - An eye with a line through it, left of the window buttons, shows while
+      it hides. Point at it for the reason, click it for the setting.
+    - Not hidden: a name written in a message, what you type, files open in the
+      editor, pictures, web pages in the preview, and Windows' own dialogs.
+    - **When sharing** sees Chrome, Edge and other Chromium browsers sharing a
+      screen or a window, which covers calls made in them, and OBS while it is
+      open, recording or not. It also looks for the sharing bars of Zoom, Teams
+      and Firefox, but those were never tested. It cannot see the Discord app,
+      Snipping Tool, or other programs that show no sharing bar: use
+      **Always** for those.
+    - Nova cannot see screen shares on macOS and Linux, so there the choices are
+      **Always** and **Off** (the default).
   - **Auto update** and **Launch at login**, which starts Nova in the tray when
     you sign in to Windows.
   - **Vim keys in the message box**: `Esc` leaves insert mode, and normal
@@ -1337,10 +1369,37 @@ rows stay, and so does the thinking orb.
 - **Source control**, a tab of the **Code** card, lists the GitHub pull requests
   and issues your agents made, commented on, viewed, closed or merged, with the
   title, state, project, chat and time of each. Click **Time**, **Project** or
-  **Number** to sort, and again to turn the order around. A row opens the page
-  in your browser, and its button opens the chat. Nova finds them in `gh`
-  commands and links in the chats it shows, and keeps the newest 500. Titles
+  **Number** to sort, and again to turn the order around. A pull request
+  opens in Nova and an issue in your browser; the buttons open the chat or
+  GitHub. Nova finds them in `gh` commands and links in the chats it shows, and keeps the newest 500. Titles
   and states come from the GitHub CLI (`gh`) while the tab is open.
+- **Pull request review** opens from Source control, the Dashboard, a chat's
+  branch menu or **Open pull request** in its `...` menu. It shows the
+  description, state, branches, checks and reviews, and the changed files with
+  added and removed lines. Mark a file **Viewed**; the mark goes away when the
+  file changes. Click a line to comment on it, or drag over several. Existing
+  review threads stand under their lines, and resolved ones are folded. Your
+  comments stay on this PC, also after a restart, until **Finish review** sends
+  them as one review: Comment, Approve or Request changes. You can only comment
+  on your own pull request. If the branch got new commits, Nova says so before
+  it sends anything, and your comments move with their lines. A comment whose
+  line is not certain any more asks for a new place: **Place it**, then the
+  line's number. You can close the card or open another pull request while a
+  review is sent: a notice tells how it ended, and what you typed meanwhile
+  stays. When GitHub does not answer, the card keeps saying that the review may
+  or may not be there until **Send again** gets through or you choose **It is
+  there**. A comment you began in one file stays in that file when you begin
+  another one in a second file. If the saved reviews cannot be read, Nova keeps
+  a copy of the file and says where. **Review with an agent** starts a chat with the Review specialization that gives its findings
+  there and posts nothing. It needs the GitHub CLI (`gh`), signed in.
+- **New issue** in Source control or the command palette, or `/issue TITLE`,
+  opens a form: repository (your projects, the current one
+  first), title, Markdown description, labels, assignees and milestone. **Template**
+  fills in one of the repository's Markdown templates and keeps text you wrote.
+  Labels, assignees and milestone need the right to sort issues there. The
+  draft stays after a restart until **Create issue** sends it or you clear it.
+  When GitHub does not answer, the form keeps asking until **Create again** gets
+  through or you choose **It is there**, which keeps what you wrote after it.
 - **Worktrees**, a tab of the **Code** card, lists the extra git worktrees of
   your projects and of the folders your chats run in: branch, changes that are
   not committed, last change and the chat that works there. Sort by **Time** or

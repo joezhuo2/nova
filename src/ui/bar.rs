@@ -13,6 +13,7 @@ use crate::agents::git::{self, Cache, Ci, DiffSource, Files, Refs};
 use crate::agents::{Agent, Permission, Source, Status, Store, Touched, Usage, Window};
 use crate::config::{Config, HOTKEYS, WORK_MODES};
 use crate::platform::TrayEvent;
+use crate::privacy;
 use crate::agents::acp::PROVIDERS;
 use crate::agents::compact;
 use crate::agents::limits::Limits;
@@ -88,6 +89,12 @@ mod system_card;
 mod cloud_card;
 #[path = "source_card.rs"]
 pub mod source_card;
+#[path = "privacy_ui.rs"]
+mod privacy_ui;
+#[path = "issue_card.rs"]
+mod issue_card;
+#[path = "review_card.rs"]
+mod review_card;
 #[path = "worktrees_card.rs"]
 mod worktrees_card;
 
@@ -197,7 +204,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 39] = [
+const TOGGLES: [(&str, TrayEvent); 40] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -224,6 +231,7 @@ const TOGGLES: [(&str, TrayEvent); 39] = [
     ("Star density", TrayEvent::StarDensity),
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
     ("Provider letters on the bar", TrayEvent::UsageLetters),
+    ("Privacy mode", TrayEvent::Privacy),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Install updates automatically", TrayEvent::InstallUpdates),
     ("Launch at login", TrayEvent::Login),
@@ -240,7 +248,7 @@ const TOGGLES: [(&str, TrayEvent); 39] = [
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 34] = [
+const TOGGLES: [(&str, TrayEvent); 35] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -265,6 +273,7 @@ const TOGGLES: [(&str, TrayEvent); 34] = [
     ("Star density", TrayEvent::StarDensity),
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
     ("Provider letters on the bar", TrayEvent::UsageLetters),
+    ("Privacy mode", TrayEvent::Privacy),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
@@ -331,6 +340,7 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits, rules]:
         Some(TrayEvent::AlertSubagents) => Some("Which agents"),
         Some(TrayEvent::AlertSound) => Some("Sound and quiet times"),
         Some(TrayEvent::HoverTips) => Some("Scene and bar"),
+        Some(TrayEvent::Privacy) => Some("Privacy"),
         Some(TrayEvent::AutoUpdate) => Some("App"),
         Some(_) => None,
         None if i == fade_row => Some("Strands"),
@@ -506,6 +516,7 @@ struct SettingRows {
     rate_row: usize,
     density_row: usize,
     quiet_row: usize,
+    privacy_row: usize,
     theme_row: usize,
     zoom_row: usize,
     colors: usize,
@@ -681,6 +692,7 @@ pub enum Action {
     Older(String, usize),
     Trim(String),
     Unmode(String),
+    Task(PathBuf, String, crate::workflows::Act),
     Goal(String, crate::goal::Do),
 }
 
@@ -825,6 +837,8 @@ pub struct Shell {
     zoom_t: f32,
     console_t: f32,
     pub system_light: bool,
+    pub sharing: Option<String>,
+    learned: u64,
     pub adapter: String,
     room: Vec2,
     pub lit: bool,
@@ -1184,6 +1198,8 @@ struct Panel {
     plugins: bool,
     cloud: bool,
     source: bool,
+    pull: bool,
+    issue: bool,
     worktrees: bool,
     parked: Vec<Panel>,
     rail: Rubber,
@@ -1269,6 +1285,8 @@ impl Panel {
             (self.report.is_some(), "report"),
             (self.notes, "notes"),
             (self.dashboard, "dashboard"),
+            (self.pull, "pull"),
+            (self.issue, "issue"),
         ];
         kinds.into_iter().find(|k| k.0).map_or("", |k| k.1)
     }
@@ -1287,7 +1305,7 @@ impl Panel {
     }
 
     fn sized(&self) -> bool {
-        self.settings || self.notes || self.dashboard || self.group().is_some()
+        self.settings || self.notes || self.dashboard || self.pull || self.issue || self.group().is_some()
     }
 
     fn same(&self, new: &Panel) -> bool {
@@ -1355,7 +1373,7 @@ fn label(choices: &[(&str, &str)], id: &str) -> String {
 }
 
 pub fn new_agent(c: &Config) -> (String, String) {
-    let place = c.folder.as_ref().and_then(|f| f.file_name()).map_or("a scratch folder".into(), |n| n.to_string_lossy().into_owned());
+    let place = c.folder.as_ref().filter(|f| f.file_name().is_some()).map_or("a scratch folder".into(), |f| privacy::dir(f));
     (format!("New agent in {place}"), format!("{} · {} · {}", label(models(), &c.model), label(EFFORTS, &c.effort), label(MODES, &c.mode)))
 }
 
@@ -1471,7 +1489,7 @@ fn needing(store: &Store) -> Vec<(String, String)> {
                 (Status::NeedsPermission, None) => "permission".to_string(),
                 _ => return None,
             };
-            let title = if a.title.is_empty() { crate::config::folder_name(&a.home).unwrap_or_default() } else { a.title.clone() };
+            let title = if a.title.is_empty() { crate::config::folder_shown(&a.home).unwrap_or_default() } else { privacy::agent(a).into_owned() };
             Some((a.id.clone(), format!("{title}: {why}")))
         })
         .collect()
@@ -1551,7 +1569,11 @@ pub(super) fn take_images(text: &str) -> (String, Vec<PathBuf>) {
 
 fn attach(text: &str, images: &[PathBuf], folder: &Path) -> String {
     let paths: String = images.iter().filter_map(|p| crate::remote::seen(folder, p)).map(|p| super::input::path_text(&p)).collect();
-    format!("{text} {paths}").trim().to_string()
+    format!("{text}{}{paths}", below(text)).trim().to_string()
+}
+
+fn below(text: &str) -> &'static str {
+    if text.lines().last().is_some_and(|l| l.trim_start().starts_with('>')) { "\n\n" } else { " " }
 }
 
 fn update_offer() -> Option<(String, bool)> {
@@ -2016,7 +2038,7 @@ pub(super) fn search_bar(ui: &mut Ui, input: usize, field: Rect, typing: bool, g
     if typing {
         ui.input_field(input, text, size);
     } else {
-        ui.input_text(input, text);
+        ui.input_text(input, text, size);
     }
     let query = ui.inputs[input].text();
     if query.is_empty() {
@@ -2151,11 +2173,11 @@ fn connector_field(ui: &mut Ui, input: usize, (area, r, view): (Rect, Rect, Rect
     }
     ui.describe(key, Role::TextInput, what, r.intersect(&view));
     let node = ui.access.len() - 1;
-    ui.access[node].value = Some(text);
+    ui.access[node].value = Some(ui.spoken(input));
     if focused {
         ui.input_field(input, field, size);
     } else {
-        ui.input_text(input, field);
+        ui.input_text(input, field, size);
     }
 }
 
@@ -2317,6 +2339,8 @@ impl Shell {
             zoom_t: 0.0,
             console_t,
             system_light: false,
+            sharing: None,
+            learned: 0,
             room: Vec2::INFINITY,
             lit,
             turning: false,
@@ -2581,6 +2605,8 @@ impl Shell {
                 Some(p) if p.settings && p.finding => "settings-search".into(),
                 Some(p) if self.library.typing && p.group().is_some_and(|g| g.0 == library_card::LIBRARY) => "library-search".into(),
                 Some(p) if p.notes && p.finding => "notes-search".into(),
+                Some(p) if p.issue => self.code.issue.focus_key().into(),
+                Some(p) if p.pull && self.code.review.typing_key().is_some() => self.code.review.typing_key().unwrap_or_default().into(),
                 Some(p) if p.settings => item_key(self.row.unwrap_or(0), self.color_rows().len()),
                 Some(p) if p.claude && p.adding.is_some() => "claude-field".into(),
                 Some(p) if p.claude => format!("claude:{}", p.row.unwrap_or(0)),
@@ -3056,8 +3082,8 @@ impl Shell {
             return;
         }
         let title = match store.get(&id) {
-            Some(a) => a.title.clone(),
-            None if id == FRESH => self.sessions.plus.as_ref().or(folder.as_ref()).and_then(|f| crate::config::folder_name(f)).map_or("New chat".into(), |f| format!("New chat in {f}")),
+            Some(a) => privacy::agent(a).into_owned(),
+            None if id == FRESH => self.sessions.plus.as_ref().or(folder.as_ref()).and_then(|f| crate::config::folder_shown(f)).map_or("New chat".into(), |f| format!("New chat in {f}")),
             None => String::new(),
         };
         let title = ui.fit(if title.is_empty() { "Untitled session" } else { &title }, ui.px(12.0), Font::Text, ui.px(220.0));
@@ -3275,7 +3301,7 @@ impl Shell {
                 }
                 let new = self.seat(ui, text, new);
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
-                let grow = if new.sized() { let [w, h] = if new.dashboard { [COLUMN, WIDE_CARD[1]] } else { WIDE_CARD }; Vec2::new(ui.px(w - 640.0), ui.px(h - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
+                let grow = if new.sized() { let [w, h] = if new.dashboard { [COLUMN, WIDE_CARD[1]] } else if new.pull { review_card::SIZE } else if new.issue { issue_card::SIZE } else { WIDE_CARD }; Vec2::new(ui.px(w - 640.0), ui.px(h - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
                 self.panels.push(Panel { dock_t: self.console_t.round(), expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), rail: Rubber::new(group.map_or(0, |g| g.1) as f32), from, ..new });
             }
         }
@@ -3620,7 +3646,7 @@ impl Shell {
                 self.serve_phone(true);
                 let name = match self.config.dispatch_all {
                     true => inspect::plural(self.dispatch.len(), "project"),
-                    false => self.config.dispatch.as_deref().and_then(crate::config::folder_name).unwrap_or_default(),
+                    false => self.config.dispatch.as_deref().and_then(crate::config::folder_shown).unwrap_or_default(),
                 };
                 say(self, true, format!("Starting Dispatch from phone in {name}…"));
             }
@@ -3958,7 +3984,7 @@ impl Shell {
     }
 
     fn write_turn(&mut self, id: String, folder: PathBuf, turns: Vec<String>, back: bool, write: impl FnOnce() -> Undone + Send + 'static) -> Option<Action> {
-        let Some(name) = crate::remote::name(&folder) else {
+        let Some(name) = crate::remote::name(&folder).map(|n| privacy::server(&n).into_owned()) else {
             let done = write();
             return Some(self.undone(id, folder, turns, back, done));
         };
@@ -4080,7 +4106,7 @@ impl Shell {
     pub fn drop_text(&self, ui: &Ui, path: &Path) -> String {
         let typed = self.panels.last().map_or(String::new(), |p| ui.inputs[p.input].text());
         let glued = !typed.is_empty() && !typed.ends_with(char::is_whitespace);
-        format!("{}{}", if glued { " " } else { "" }, super::input::path_text(path))
+        format!("{}{}", if glued { below(&typed) } else { "" }, super::input::path_text(path))
     }
 
     pub fn load_drafts(&mut self, file: Option<PathBuf>) {
@@ -4133,6 +4159,8 @@ impl Shell {
     }
 
     pub fn save_drafts(&mut self, ui: &Ui) {
+        self.code.review.flush(ui, self.repos.demo.is_some());
+        self.code.issue.flush(ui, self.repos.demo.is_some());
         let Some(file) = self.drafts_file.clone() else { return };
         if let Some(job) = self.drafts_job.take() {
             _ = job.join();
@@ -4240,6 +4268,7 @@ impl Shell {
     }
 
     pub fn build(&mut self, ui: &mut Ui, mut v: View) -> Option<Action> {
+        self.guard(v.store);
         let mut action = None;
         let asked = (self.config.first_run || ui.viewer.is_some()).then(|| (std::mem::take(&mut ui.input.keys), ui.input.cursor.take(), std::mem::take(&mut ui.input.pressed)));
         if let Some((id, allow, t)) = self.pressed.take() {
@@ -4288,6 +4317,8 @@ impl Shell {
         }
         self.serve_projects();
         self.note_code(ui.time, v.store);
+        self.tend_pull(ui);
+        self.tend_issue(ui);
         let news = self.dispatch.iter().find_map(|d| {
             let mut d = crate::dispatch::lock(d);
             d.news.take().map(|n| (n, d.url.clone().filter(|_| d.up())))
@@ -4485,6 +4516,9 @@ impl Shell {
         }
         if shortcut(ui, self.config.key("layout")) {
             action = Some(Action::Tray(TrayEvent::Console));
+        }
+        if shortcut(ui, self.config.key("privacy")) {
+            self.turn_privacy();
         }
         if shortcut(ui, self.config.key("theme")) {
             let light = self.config.light(self.system_light);
@@ -4900,7 +4934,7 @@ impl Shell {
         let demo = self.repos.demo.is_some();
         let folder = if demo { crate::agents::demo::folder(&a.folder).unwrap_or_default() } else { a.folder.clone() };
         let there = folder.is_dir() || (!demo && crate::remote::split(&folder).is_some());
-        let place = if there { Ok(folder.as_path()) } else if demo { Err("The demo starts no shell".to_string()) } else { Err(format!("{} was not found, so nothing ran", a.folder.display())) };
+        let place = if there { Ok(folder.as_path()) } else if demo { Err("The demo starts no shell".to_string()) } else { Err(format!("{} was not found, so nothing ran", privacy::place(&a.folder))) };
         let shell = &self.config.terminal_shell;
         if let Some(ask) = ask {
             ui.open_run(&a.id, &ask, place.clone(), shell);
@@ -4928,8 +4962,8 @@ impl Shell {
             return;
         }
         if self.repos.demo.is_none() && !a.folder.is_dir() && crate::remote::split(&a.folder).is_none() {
-            let name = a.folder.file_name().map_or(a.folder.display().to_string(), |n| n.to_string_lossy().into_owned());
-            let cwd = std::env::current_dir().map_or(String::new(), |d| d.display().to_string());
+            let name = privacy::dir(&a.folder);
+            let cwd = std::env::current_dir().map_or(String::new(), |d| privacy::place(&d));
             ui.text_in(&format!("{name} was not found, so this shell started in {cwd}"), Rect { x: view.x + pad, h: lh, ..view }, size, super::AMBER, Font::Text, Some(view));
             view = Rect { y: view.y + lh, h: (view.h - lh).max(0.0), ..view };
         }
@@ -5019,7 +5053,7 @@ impl Shell {
             let at = Rect { x: r.x + ui.px(8.0), w: r.w - ui.px(46.0), ..r };
             ui.text_in(icon, at, small, DIM, Font::Icon, Some(shown));
             let elapsed = inspect::duration(now_ms.saturating_sub(t.started_ms));
-            let (owner, mut cut) = (inspect::short(&a.title, 28), a.title.clone());
+            let (owner, mut cut) = (inspect::short(&privacy::agent(a), 28), privacy::agent(a).into_owned());
             let mut side = format!("{owner} · {elapsed}");
             while ui.measure(&side, small, Font::Text) > at.w * 0.45 && cut.pop().is_some() {
                 side = format!("{}… · {elapsed}", cut.trim_end());
@@ -5032,7 +5066,7 @@ impl Shell {
             ui.text_in(&side, tail, small, DIM, Font::Text, Some(tail.intersect(&shown)));
             let what = if icon == TERMINAL { "Shell" } else { "Agent" };
             let whole: String = t.description.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(600).collect();
-            ui.hint(Rect { w: kill.x - shown.x, ..shown }, &format!("{whole}\n{what} started by {}, running {elapsed}", inspect::short(&a.title, 80)));
+            ui.hint(Rect { w: kill.x - shown.x, ..shown }, &format!("{whole}\n{what} started by {}, running {elapsed}", inspect::short(&privacy::agent(a), 80)));
             ui.describe(format!("task:{}", t.id), Role::Button, format!("{}, from {owner}, running {elapsed}", t.description), shown);
             ui.button(kill);
             if ui.clicked(ui.reach(kill)) {
@@ -5418,8 +5452,8 @@ impl Shell {
         let mut rows: Vec<Row> = Vec::new();
         let question = remote::question();
         if let Some(q) = &question {
-            let name = self.config.remotes.iter().find(|h| h.remote.target() == q.target).map_or(q.target.clone(), |h| h.name.clone());
-            rows.push(line("ask-head", &format!("{name} ({}) asks:", q.target), TEXT, Vec::new()));
+            let name = self.config.remotes.iter().find(|h| h.remote.target() == q.target).map_or(privacy::server(&q.target).into_owned(), |h| privacy::server(&h.name).into_owned());
+            rows.push(line("ask-head", &format!("{name} ({}) asks:", privacy::server(&q.target)), TEXT, Vec::new()));
             let (width, mut lines) = (view.w - ui.px(16.0), Vec::new());
             // wrapped at spaces, never cut, so the whole fingerprint shows
             for l in q.prompt.lines().filter(|l| !l.trim().is_empty()) {
@@ -5442,28 +5476,28 @@ impl Shell {
                 false => line("ask-trust", "Trust it only if the fingerprint matches", TEXT, vec![("Trust", Some(Do::Send(q.id)), "Answers yes: ssh remembers the key in known_hosts".into()), ("Don't trust", Some(Do::Refuse(q.id)), "Answers no: ssh stops and nothing is saved".into())]),
             });
         } else if let Some(h) = self.remote_for.and_then(|i| self.config.remotes.get(i)) {
-            rows.push(Row { field: Some(FOLDER), ..line("remote-folder", &format!("Folder on {}", h.name), TEXT, vec![("Open", Some(Do::Open), format!("New agents start in this folder on {}", h.remote.label()))]) });
+            rows.push(Row { field: Some(FOLDER), ..line("remote-folder", &format!("Folder on {}", privacy::server(&h.name)), TEXT, vec![("Open", Some(Do::Open), format!("New agents start in this folder on {}", h.remote.shown()))]) });
             rows.push(line("remote-folder-note", "A path there, like ~/project. Enter opens it, Esc goes back", DIM, Vec::new()));
         } else if let Some((_, d)) = &self.remote_draft {
             let tip = |t: &str| t.to_string();
-            rows.push(Row { field: Some(0), side: d.name.clone(), ..line("draft-name", "Name", TEXT, Vec::new()) });
+            rows.push(Row { field: Some(0), side: privacy::server(&d.name).into_owned(), ..line("draft-name", "Name", TEXT, Vec::new()) });
             let kind = if matches!(d.remote, Remote::Ssh { .. }) { "SSH" } else { "WSL" };
             rows.push(Row { side: kind.into(), ..line("draft-kind", "Kind", TEXT, vec![("Switch", Some(Do::Kind), tip("SSH reaches another machine, WSL a Linux distro on this PC"))]) });
             match &d.remote {
                 Remote::Ssh { target, port } => {
-                    rows.push(Row { field: Some(1), side: target.clone(), ..line("draft-target", "Target, user@host", TEXT, Vec::new()) });
+                    rows.push(Row { field: Some(1), side: privacy::server(target).into_owned(), ..line("draft-target", "Target, user@host", TEXT, Vec::new()) });
                     rows.push(Row { field: Some(2), side: port.map_or("22".into(), |p| p.to_string()), ..line("draft-port", "Port", TEXT, Vec::new()) });
                     let on = if d.password { "on" } else { "off: keys only" };
                     rows.push(Row { side: on.into(), ..line("draft-password", "Ask for a password", TEXT, vec![("Switch", Some(Do::Password), tip("Keys are the recommended way. With this on, Nova asks once per run and never saves the password"))]) });
                 }
-                Remote::Wsl { distro } => rows.push(Row { field: Some(1), side: distro.clone(), ..line("draft-target", "Distro", TEXT, vec![("Next", Some(Do::Distro), tip("Picks the next distro wsl.exe lists"))]) }),
+                Remote::Wsl { distro } => rows.push(Row { field: Some(1), side: privacy::server(distro).into_owned(), ..line("draft-target", "Distro", TEXT, vec![("Next", Some(Do::Distro), tip("Picks the next distro wsl.exe lists"))]) }),
             }
-            rows.push(Row { field: Some(3), side: d.folder.clone(), ..line("draft-folder", "Default folder", TEXT, Vec::new()) });
+            rows.push(Row { field: Some(3), side: privacy::place(Path::new(&d.folder)), ..line("draft-folder", "Default folder", TEXT, Vec::new()) });
             rows.push(line("draft-save", "Click a row to change it", DIM, vec![("Save", Some(Do::Keep), tip("Keeps this remote in config.toml, with no password")), ("Cancel", Some(Do::Drop), tip("Drops the changes"))]));
         } else {
             for (i, h) in self.config.remotes.iter().enumerate() {
-                let chips = vec![("Use", Some(Do::Use(i)), format!("Pick a folder on {} for new agents", h.name)), ("Edit", Some(Do::Edit(i)), "Change this remote".into()), ("Remove", Some(Do::Remove(i)), "Forget this remote".into())];
-                rows.push(Row { side: format!("{} · {}{}", h.remote.label(), h.folder, if h.password { " · password" } else { "" }), ..line(&format!("remote:{i}"), &h.name, TEXT, chips) });
+                let chips = vec![("Use", Some(Do::Use(i)), format!("Pick a folder on {} for new agents", privacy::server(&h.name))), ("Edit", Some(Do::Edit(i)), "Change this remote".into()), ("Remove", Some(Do::Remove(i)), "Forget this remote".into())];
+                rows.push(Row { side: format!("{} · {}{}", h.remote.shown(), privacy::place(Path::new(&h.folder)), if h.password { " · password" } else { "" }), ..line(&format!("remote:{i}"), &privacy::server(&h.name), TEXT, chips) });
             }
             if rows.is_empty() {
                 rows.push(line("remotes-none", "No remotes yet. Agents, git, the terminal and files then run on that machine", DIM, Vec::new()));
@@ -5597,7 +5631,7 @@ impl Shell {
                 let h = self.config.remotes.remove(i);
                 self.config.save();
                 remote::set_hosts(&self.config.remotes);
-                self.removed(format!("Removed {}", h.name), Undo::Remote(i, h));
+                self.removed(format!("Removed {}", privacy::server(&h.name)), Undo::Remote(i, h));
             }
             Some(Do::Use(i)) => {
                 self.remote_for = Some(i);
@@ -5666,7 +5700,7 @@ impl Shell {
                             remote::retry(h.remote.target());
                             self.check_remote(folder);
                         }
-                        notice(self, true, &format!("New agents start in {text} on {}", h.name));
+                        notice(self, true, &format!("New agents start in {} on {}", privacy::place(Path::new(&text)), privacy::server(&h.name)));
                         (p.closing, self.open) = (true, false);
                     }
                     Some(_) => notice(self, false, "A folder there starts with / or ~/"),
@@ -6202,7 +6236,7 @@ impl Shell {
         ui.text_in(&subbed, Rect { x: title.x + tw, w: (title.w - tw).max(0.0), ..title }, small, DIM, Font::Text, None);
         ui.describe("mcp-logs-title", Role::Heading, format!("{name} logs, {sub}"), title);
         let dir = crate::agents::mcp::log_dir(p.folder.as_deref(), name);
-        ui.hint(chip, &dir.as_ref().map_or("The CLI's cache folder was not found".to_string(), |d| format!("Opens {}", d.display())));
+        ui.hint(chip, &dir.as_ref().map_or("The CLI's cache folder was not found".to_string(), |d| format!("Opens {}", privacy::place(d))));
         ui.describe("mcp-logs-folder", Role::Button, "Show the log folder in Explorer", chip);
         if ui.clicked(chip) {
             match dir.filter(|d| d.is_dir()) {
@@ -6271,7 +6305,7 @@ impl Shell {
 
     fn card_items(&mut self, v: &View, a: &Agent, context: bool) -> Vec<(String, &'static str)> {
         let id = a.id.clone();
-        let place = crate::config::folder_name(&a.home).unwrap_or("this folder".into());
+        let place = crate::config::folder_shown(&a.home).unwrap_or("this folder".into());
         let mut items: Vec<(String, &str)> = Vec::new();
         let names = inspect::tabs(a, context);
         let shown = self.panels.iter().any(|p| p.aim.as_deref() == Some(id.as_str()));
@@ -6295,7 +6329,7 @@ impl Shell {
                 0 => "no changes".to_string(),
                 n => inspect::plural(n, "changed file"),
             };
-            git.push((format!("{BRANCH} Git\t{}, {changes}: commit, push, switch branch or open a pull request", r.branch), "git"));
+            git.push((format!("{BRANCH} Git\t{}, {changes}: commit, push, switch branch or open a pull request", privacy::branch(&r.branch)), "git"));
             if let Some(pr) = r.pr.as_ref().filter(|p| p.open && p.ci == Some(Ci::Failing)) {
                 git.push((format!("{REPAIR} Fix CI\tHave the agent read and fix the failing checks on PR #{}", pr.number), "ci"));
             }
@@ -6315,6 +6349,7 @@ impl Shell {
                 }
             }
             if let Some(pr) = repo.and_then(|r| r.pr.filter(|p| p.open)) {
+                git.push((format!("{HANDOFF} Open pull request\tRead PR #{}, comment on lines and review it here", pr.number), "pull"));
                 git.push((format!("{CHATS} Address review comments\tPull new review comments on PR #{} into the chat · {}", pr.number, self.config.key("comments")), "comments"));
             }
             git.push((format!("{VIEW} Review\tSend /review so the agent reviews the changes · {}", self.config.key("review")), "review"));
@@ -6359,7 +6394,7 @@ impl Shell {
         }
         if a.parent.is_none() && crate::agents::acp::provider(&a.model).is_none() {
             chat.push((format!("{NEW_FOLDER} Add a folder\tLet this chat read and edit another folder too · /add-dir"), "add-dir"));
-            chat.extend(a.dirs.iter().map(|d| (format!("{REMOVE} Remove {}\tAn extra folder of this chat: {}", crate::config::folder_name(d).unwrap_or_default(), d.display()), "dir")));
+            chat.extend(a.dirs.iter().map(|d| (format!("{REMOVE} Remove {}\tAn extra folder of this chat: {}", crate::config::folder_shown(d).unwrap_or_default(), privacy::place(d)), "dir")));
         }
         for part in [git, chat].into_iter().filter(|p| !p.is_empty()) {
             if !items.is_empty() {
@@ -6411,6 +6446,10 @@ impl Shell {
                 Ui::copy(a.remote.clone().unwrap_or_default());
                 (self.notice_ok, self.notice) = (true, Some("Copied the remote control link".into()));
             }
+            "pull" => {
+                let pr = self.repos.get(&a.folder).and_then(|r| r.pr);
+                self.went = pr.and_then(|p| crate::pulls::links(&p.url).pop()).map(|t| dashboard::Go::Pull(t.repo, t.number, a.home.clone()));
+            }
             w @ ("auto_fix" | "auto_merge" | "auto_comments" | "comments" | "review" | "security") => action = self.pr_do(a, w),
             _ => action = Some(Action::Export(id.clone(), a.title.clone())),
         }
@@ -6451,25 +6490,25 @@ impl Shell {
             items.push((format!("Commit changes\tCommit the {} with a message the agent writes", inspect::plural(r.changed, "changed file")), send(COMMIT.into())));
         }
         if r.branch == r.main_branch {
-            items.push((format!("New branch\tMove this work off {} to a branch the agent names", r.branch), send(NEW_BRANCH.into())));
+            items.push((format!("New branch\tMove this work off {} to a branch the agent names", privacy::branch(&r.branch)), send(NEW_BRANCH.into())));
         }
         match r.pr.as_ref().filter(|p| p.open) {
-            None if r.branch != r.main_branch => items.push((format!("Create PR\tPush {} and open a pull request", r.branch), send(CREATE_PR.into()))),
+            None if r.branch != r.main_branch => items.push((format!("Create PR\tPush {} and open a pull request", privacy::branch(&r.branch)), send(CREATE_PR.into()))),
             None => {}
             Some(pr) => {
                 if pr.ci == Some(Ci::Failing) {
                     items.push(("Fix failing CI\tHave the agent read the failing checks and push a fix".into(), Some(Action::Work(id.clone(), FIX_CI.into(), crate::workflows::Act::FixCi))));
                 }
-                items.push((format!("Open PR #{}\t{}", pr.number, pr.url), None));
+                items.push((format!("Open PR #{}\tRead it, comment on lines and review it here", pr.number), None));
                 let merge = format!("Merge pull request #{0} with `gh pr merge {0} --squash --delete-branch`, then switch to {1} and pull.", pr.number, r.main_branch);
-                items.push((format!("Merge PR #{}\tSquash-merge it and delete {}", pr.number, r.branch), send(merge)));
+                items.push((format!("Merge PR #{}\tSquash-merge it and delete {}", pr.number, privacy::branch(&r.branch)), send(merge)));
             }
         }
         if let Some(root) = &r.main_root {
             items.push(("Remove worktree\tDelete this worktree folder; git refuses while it has changes".into(), Some(Action::RemoveWorktree(id.clone(), root.clone(), a.folder.clone()))));
         }
         if items.is_empty() {
-            items.push((format!("{} is up to date", r.branch), None));
+            items.push((format!("{} is up to date", privacy::branch(&r.branch)), None));
         }
         let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
         let size = ui.px(13.0);
@@ -6482,7 +6521,7 @@ impl Shell {
                 if act.is_some() {
                     self.repos.refresh(&a.folder);
                 } else if let Some(pr) = r.pr.as_ref().filter(|_| label.starts_with("Open PR")) {
-                    crate::platform::browse(&pr.url);
+                    self.went = crate::pulls::links(&pr.url).pop().map(|t| dashboard::Go::Pull(t.repo, t.number, a.home.clone()));
                 }
                 action = act;
             }
@@ -6710,9 +6749,9 @@ impl Shell {
             }
             (_, None) => vec![(format!("{}Loading…", super::orb::ORB), None)],
             (_, Some(None)) => vec![("Not a git repository".into(), None)],
-            (Chip::Base, Some(Some(r))) => r.branches.iter().map(|b| (b.clone(), Some(DiffSource::Branches { base: b.clone(), head: head.clone() }))).collect(),
+            (Chip::Base, Some(Some(r))) => r.branches.iter().map(|b| (privacy::branch(b).into_owned(), Some(DiffSource::Branches { base: b.clone(), head: head.clone() }))).collect(),
             (Chip::Head, Some(Some(r))) => std::iter::once(("Working tree\tCommitted and uncommitted changes".into(), Some(DiffSource::Branches { base: base.clone(), head: None })))
-                .chain(r.branches.iter().map(|b| (b.clone(), Some(DiffSource::Branches { base: base.clone(), head: Some(b.clone()) }))))
+                .chain(r.branches.iter().map(|b| (privacy::branch(b).into_owned(), Some(DiffSource::Branches { base: base.clone(), head: Some(b.clone()) }))))
                 .collect(),
             (Chip::Commit, Some(Some(r))) => r.commits.iter().map(|c| (format!("{}  {}", c.0, inspect::short(&c.1, 60)), Some(DiffSource::Commit(c.0.clone())))).collect(),
         };
@@ -6791,6 +6830,7 @@ impl Shell {
                 }
             }
         }
+        self.privacy_sign(ui, Rect::new(ui.size.x - w * 4.0, 0.0, w, h));
         for (i, (icon, name)) in controls.into_iter().enumerate() {
             let r = Rect::new(ui.size.x - w * (3 - i) as f32, 0.0, w, h);
             ui.hits.push(r);
@@ -6897,6 +6937,7 @@ impl Shell {
             ("update", _) => return Some(Action::Tray(TrayEvent::Update)),
             ("feedback", _) => self.feedback(ui, ""),
             ("report", _) => self.report(ui, ""),
+            ("issue", _) => self.open_issue(ui, "", folder),
             ("about", _) => self.toggle_about(ui),
             _ => {}
         }
@@ -6923,7 +6964,7 @@ impl Shell {
     }
 
     fn commands(&mut self, ui: &Ui, v: &View, tasks: usize, card: &[(String, &'static str)], chat: bool, query: &str) -> Vec<Command> {
-        let more: Vec<(String, &'static str)> = self.more_items(tasks).into_iter().chain(self.tab_items(tasks)).collect();
+        let more: Vec<(String, &'static str)> = self.more_items(tasks).into_iter().chain(self.tab_items(tasks)).chain([(format!("{FEEDBACK} New issue\tWrite a GitHub issue for one of your projects"), "issue")]).collect();
         let taken: Vec<&str> = more.iter().chain(card).map(|m| m.1).collect();
         let hotkey = |id: &str| HOTKEYS.iter().find(|h| h.0 == id).map_or(String::new(), |h| self.config.key(h.0).to_string());
         let trim = |text: &str, key: &str| text.strip_suffix(&format!(" · {key}")).filter(|_| !key.is_empty()).unwrap_or(text).to_string();
@@ -6941,11 +6982,12 @@ impl Shell {
         let mut chats = kept.as_ref().map_or(Vec::new(), |k| k.2.clone());
         let list = if kept.is_some() { Vec::new() } else { self.sessions.list(v.store, &self.config) };
         for (n, a) in list.into_iter().enumerate() {
-            let title = if a.title.is_empty() { "Untitled agent" } else { a.title.as_str() };
-            let about = format!("{} · {}", crate::config::folder_name(&a.home).unwrap_or_default(), a.status.label());
+            let named = privacy::agent(a);
+            let title = if a.title.is_empty() { "Untitled agent" } else { &*named };
+            let about = format!("{} · {}", crate::config::folder_shown(&a.home).unwrap_or_default(), a.status.label());
             let shown = match query.trim().is_empty() {
                 true => n < PALETTE_SESSIONS || self.palette_recent.iter().any(|r| r.strip_prefix("chat:") == Some(&a.id)),
-                false => rank(title, &about, query).is_some(),
+                false => rank(&privacy::unmasked(title), &privacy::unmasked(&about), query).is_some(),
             };
             if !shown {
                 continue;
@@ -7004,7 +7046,8 @@ impl Shell {
         let mut hits: Vec<(u8, bool, Command)> = all
             .into_iter()
             .filter_map(|(_, c)| {
-                let (name, about) = c.text.split_once('\t').unwrap_or((c.text.as_str(), ""));
+                let text = privacy::unmasked(&c.text);
+                let (name, about) = text.split_once('\t').unwrap_or((&text, ""));
                 let hit = rank(name.trim_start_matches(|ch: char| ('\u{E000}'..='\u{F8FF}').contains(&ch)).trim_start(), about, query)?;
                 Some((hit, c.off, c))
             })
@@ -7020,7 +7063,7 @@ impl Shell {
             out.push(heading("In messages"));
         }
         out.extend(said.into_iter().map(|h| {
-            let title = h.title.lines().next().filter(|t| !t.is_empty()).unwrap_or("Untitled agent").to_string();
+            let title = h.title.lines().next().filter(|t| !t.is_empty()).map_or("Untitled agent".into(), |t| privacy::chat(&h.id, t).into_owned());
             Command { text: format!("{FIND} {title}\t{}", h.line), key: String::new(), id: format!("chat:{}", h.id), run: Some(Run::Said(h.id, query.trim().to_lowercase())), off: false }
         }));
         if !done {
@@ -7085,7 +7128,7 @@ impl Shell {
             ui.input.keys.retain(|k| !matches!(k, Key::Named(NamedKey::Enter | NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown)));
             ui.input_field(self.palette_input, text, size);
         } else {
-            ui.input_text(self.palette_input, text);
+            ui.input_text(self.palette_input, text, size);
         }
         if ui.inputs[self.palette_input].text().is_empty() {
             ui.text_in("Search sessions, messages, actions and settings", Rect { x: text.x + ui.caret_room(), ..text }, size, DIM, Font::Text, Some(field));
@@ -7193,8 +7236,8 @@ impl Shell {
         let mut action = None;
         let (speed, role, at, rolled) = self.bar_at;
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
-            let name = |p: &PathBuf| crate::config::folder_name(p).unwrap_or_else(|| p.display().to_string());
-            let hosts = self.config.remotes.iter().map(|h| format!("On {}…\t{}", h.name, h.remote.label()));
+            let name = |p: &PathBuf| crate::config::folder_shown(p).unwrap_or_else(|| privacy::place(p));
+            let hosts = self.config.remotes.iter().map(|h| format!("On {}…\t{}", privacy::server(&h.name), h.remote.shown()));
             let items: Vec<String> = match kind {
                 Pick::Folder => {
                     let here = self.config.folder.as_ref();
@@ -7222,7 +7265,7 @@ impl Shell {
                 ui.hint(menu.rect, MAX_TIP);
             }
             if let Some(path) = menu.sel.checked_sub(2).and_then(|i| self.config.recent.get(i)).filter(|_| kind == Pick::Folder && ui.hovered(menu.rect)) {
-                ui.hint(menu.rect, &path.display().to_string());
+                ui.hint(menu.rect, &privacy::place(path));
             }
             if let Some(i) = picked {
                 match kind {
@@ -7322,9 +7365,10 @@ impl Shell {
             let iw = if loading { ui.px(22.0) } else { ui.measure(icon, size, Font::Icon) + ui.px(8.0) };
             let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
             let uw = if undo { ui.measure("Undo", size, Font::Label) + ui.px(16.0) } else { 0.0 };
-            let said = ui.fit(&notice, size, Font::Text, (self.span - iw - uw - ui.px(S24) * 2.0).max(0.0));
-            let w = ui.measure(&said, size, Font::Text) + iw;
-            let at = Rect::new(((self.span - w - uw) * 0.5).round(), lift - ui.px(28.0), w, (size * LINE).round());
+            let (line, room) = ((size * LINE).round(), (self.span - uw - iw - ui.px(S32) * 2.0).max(1.0));
+            let wide = ui.measure(&notice, size, Font::Text);
+            let (w, h) = if wide > room { (room + iw, ui.wrapped_height(&notice, size, room).max(line)) } else { (wide + iw, line) };
+            let at = Rect::new(((self.span - w - uw) * 0.5).round(), lift - ui.px(28.0) - (h - line), w, h);
             let a = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * fade) as u8];
             if ui.flat > 0.0 {
                 let pill = Rect::new(at.x - ui.px(S12), at.y - ui.px(4.0), w + uw + ui.px(S24), at.h + ui.px(8.0));
@@ -7339,10 +7383,12 @@ impl Shell {
             } else {
                 ui.text(icon, Vec2::new(at.x, at.y + ui.px(2.0)), size, a(tone), Font::Icon, None);
             }
-            if said != notice {
-                ui.hint(at, &notice);
+            let (from, color) = (Vec2::new(at.x + iw, at.y), a(if self.notice_ok { TEXT } else { RED }));
+            if wide > room {
+                ui.wrapped(&notice, from, size, color, Font::Text, room, None);
+            } else {
+                ui.text(&notice, from, size, color, Font::Text, None);
             }
-            ui.text(&said, Vec2::new(at.x + iw, at.y), size, a(if self.notice_ok { TEXT } else { RED }), Font::Text, None);
             ui.describe("notice", Role::Alert, notice.clone(), at);
             if undo {
                 let r = Rect::new(at.x + w + ui.px(4.0), at.y - ui.px(2.0), uw, at.h + ui.px(4.0));
@@ -7410,7 +7456,7 @@ impl Shell {
             self.usage_at = drawn[0].0;
         }
         let folder = target.map(|a| Some(a.home.clone())).unwrap_or(self.config.folder.clone());
-        let folder = folder.as_deref().and_then(crate::config::folder_name);
+        let folder = folder.as_deref().and_then(crate::config::folder_shown);
         let current = |what: Pick| {
             let id = self.setting(what, target);
             let shown = match what {
@@ -8119,7 +8165,7 @@ impl Shell {
             let status_x = right - if working { orb } else { ui.measure(status, small, Font::Icon) };
             let title = Rect { x, w: status_x - ui.px(S16) - x, ..row };
             let big = ui.px(14.0);
-            let full = a.title.lines().next().unwrap_or_default();
+            let full = &*privacy::chat(&a.id, a.title.lines().next().unwrap_or_default());
             let shown = ui.fit(full, big, Font::Title, if folded { title.w * 0.45 } else { title.w });
             ui.text_in(&shown, title, big, TEXT, Font::Title, Some(title));
             if shown != full {
@@ -8366,7 +8412,7 @@ impl Shell {
                         }
                     }
                     ease(&mut p.file_t, 1.0, 10.0, ui.motion_dt());
-                    let d = inspect::Diffs { files: &files, folder: &a.folder, accepted, split: self.config.diff_split, notes, commenting: p.comment_on.as_ref().map(|c| (c.0.as_str(), c.1, c.2)), unfolded: &p.unfolded, texts: &p.texts, foldable: &foldable, whose: &|f| touched.whose(a, f), empty };
+                    let d = inspect::Diffs { files: &files, folder: &a.folder, accepted, split: self.config.diff_split, notes, commenting: p.comment_on.as_ref().map(|c| (c.0.as_str(), c.1, c.2)), unfolded: &p.unfolded, texts: &p.texts, foldable: &foldable, whose: &|f| touched.whose(a, f), empty, slots: None };
                     let alpha = ui.alpha;
                     ui.alpha *= p.file_t.clamp(0.0, 1.0);
                     let picked = inspect::diffs(ui, &d, &mut p.scroll, area, slide * ui.px(28.0) + (1.0 - p.file_t) * ui.px(24.0));
@@ -8388,7 +8434,7 @@ impl Shell {
                         Some(inspect::DiffPick::Refold(path, start)) => {
                             p.unfolded.remove(&(path, start));
                         }
-                        None => {}
+                        Some(inspect::DiffPick::Reach(..)) | None => {}
                     }
                 } else if p.tab == TERMINAL_TAB {
                     self.terminal(ui, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, &mut p.scroll);
@@ -8668,17 +8714,20 @@ impl Shell {
                 (_, "dashboard") => (VIEW, "Dashboard", "dashboard", "dashboard-title"),
                 (_, "doctor") => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
                 (_, "report") => (MAX_WARNING, "Report a bug", "report", "report-title"),
+                (_, "issue") => (FEEDBACK, "New issue", "new issue", "issue-head"),
+                (_, "pull") => (HANDOFF, "Pull request", "pull request", "pull-title"),
                 (_, "about") => (help::ABOUT, "About Nova", "about", "about-title"),
                 _ => (help::NOTES, "Release notes", "release notes", "notes-title"),
             };
             let place = match p.folder.as_deref().filter(|_| p.setup).and_then(crate::remote::name) {
                 Some(n) => Some(format!("{name} · {n}")),
-                None => p.folder.as_deref().filter(|_| p.claude || p.connectors || p.memory || p.skills || p.plugins || p.projects).and_then(crate::config::folder_name).map(|n| format!("{name} · {n}")),
+                None if p.pull => Some(self.code.review.title()),
+                None => p.folder.as_deref().filter(|_| p.claude || p.connectors || p.memory || p.skills || p.plugins || p.projects).and_then(crate::config::folder_shown).map(|n| format!("{name} · {n}")),
             };
             let name = place.as_deref().unwrap_or(name);
             let row = Rect::new(x, rect.y, inner_w, head);
             let pin = self.header_buttons(ui, p, row, focused, "panel", body);
-            let pin = if p.dashboard { self.arrange_chip(ui, p, row, pin) } else { pin };
+            let pin = if p.dashboard { self.arrange_chip(ui, p, row, pin) } else if p.pull { self.pull_chips(ui, row, pin) } else if p.source { self.issue_chip(ui, row, pin) } else { pin };
             ui.text_in(icon, row, small, DIM, Font::Icon, None);
             let title = Rect { x: x + ui.px(S24), w: pin.x - x - ui.px(S32), ..row };
             ui.text_in(name, title, ui.px(14.0), TEXT, Font::Title, Some(title));
@@ -8748,6 +8797,10 @@ impl Shell {
                 self.devices_card(ui, p, area, focused);
             } else if history > 1.0 && p.workflows {
                 self.workflows_card(ui, p, area, focused);
+            } else if history > 1.0 && p.issue {
+                self.issue_card(ui, p, below_line(ui, area), focused);
+            } else if history > 1.0 && p.pull {
+                action = self.pull_card(ui, below_line(ui, area), focused);
             } else if history > 1.0 && p.source {
                 action = self.source_card(ui, v, p, area, focused);
             } else if history > 1.0 && p.worktrees {
@@ -8803,7 +8856,7 @@ impl Shell {
                 Some(i) => {
                     let mut c = self.config.clone();
                     c.use_project(i);
-                    (format!("New coordinator of {}", c.projects[i].name), new_agent(&c).1)
+                    (format!("New coordinator of {}", privacy::project(&c.projects[i].name)), new_agent(&c).1)
                 }
                 None => new_agent(&self.config),
             };
@@ -9095,7 +9148,7 @@ impl Shell {
                     let added = far.map_or_else(|| std::fs::OpenOptions::new().create(true).append(true).open(&file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("\n- {line}\n").as_bytes())), Err);
                     self.notice_ok = added.is_ok();
                     self.notice = Some(match added {
-                        Ok(()) => format!("Added to {}", file.display()),
+                        Ok(()) => format!("Added to {}", privacy::place(&file)),
                         Err(e) => format!("Could not add to CLAUDE.md: {e}"),
                     });
                 } else if let Some(id) = agent.map(|a| &a.id).filter(|id| prompt == "/goal" && self.goals.contains_key(*id)) {
@@ -9238,7 +9291,7 @@ impl Shell {
         let suggested = ghost.filter(|_| !dropping).map(|g| format!("{g}   Tab takes it"));
         let shows = format!("Message this agent, {} shows its history", self.config.key("fold"));
         let steers = format!("Enter holds it until this turn ends, Ctrl+Enter sends it now, {} stops", self.config.key("stop"));
-        let passes = sub.map_or(String::new(), |s| format!("Message {}, the main agent passes it on", crate::agents::relay::name(s)));
+        let passes = sub.map_or(String::new(), |s| format!("Message {}, the main agent passes it on", privacy::chat(&s.id, &crate::agents::relay::name(s))));
         let hint = blocked.or(commenting.as_deref()).or(editing).or(suggested.as_deref()).unwrap_or(match agent {
             _ if dropping => "Drop the files to add them to this message",
             Some(_) if sub.is_some() => &passes,
@@ -9265,7 +9318,7 @@ impl Shell {
         }
         let access = ui.access.len();
         ui.describe("prompt", if blocked.is_some() { Role::Label } else { Role::MultilineTextInput }, hint, Rect { h: lines as f32 * line, ..inner });
-        ui.access[access].value = Some(text);
+        ui.access[access].value = Some(ui.spoken(p.input));
         match (blocked, focused) {
             (Some(_), true) => ui.input.keys.clear(),
             (None, true) if typing => {
@@ -9350,7 +9403,7 @@ impl Shell {
                 }
                 ui.field(p.input, inner, size, !hidden)
             }
-            (None, _) => ui.input_text(p.input, inner),
+            (None, _) => ui.input_text(p.input, inner, size),
             (Some(_), false) => {}
         }
         if hidden {
@@ -9681,7 +9734,7 @@ impl Shell {
         let shell_row = step_row + 1;
         let editor_row = shell_row + 1;
         let toggle_at = |e: TrayEvent| HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == e).unwrap_or(0);
-        let [rate_row, density_row, quiet_row, theme_row, zoom_row] = [TrayEvent::FrameRate, TrayEvent::StarDensity, TrayEvent::QuietHours, TrayEvent::Theme, TrayEvent::Zoom].map(toggle_at);
+        let [rate_row, density_row, quiet_row, theme_row, zoom_row, privacy_row] = [TrayEvent::FrameRate, TrayEvent::StarDensity, TrayEvent::QuietHours, TrayEvent::Theme, TrayEvent::Zoom, TrayEvent::Privacy].map(toggle_at);
         let voice_row = editor_row + 1;
         let colors = voice_row + voice_rows::ROWS.len();
         let color_rows = self.color_rows();
@@ -9713,7 +9766,7 @@ impl Shell {
         let behaviour = (pulls..launch + MERGE_ROW + 3).chain(chat).chain(launch + MERGE_ROW + 3..folders).chain(standards..items).collect();
         let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, visual, agents, behaviour, (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts, (voice_row..colors).collect()];
-        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, designs, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
+        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, privacy_row, colors, color_rows, launch, dirs, limits, away, rules, designs, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
@@ -9722,7 +9775,7 @@ impl Shell {
         let field = Rect { x: view.x + across, w: (view.w - across).max(0.0), h: ui.px(ROW), ..view };
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
-        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, designs, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
+        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, privacy_row, colors, color_rows, launch, dirs, limits, away, rules, designs, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
         let rule_at = |row| rules.iter().position(|r| *r == row).map_or(usize::MAX, |j| limits + 6 + away.len() + j);
         let (cpu_row, memory_row) = (rule_at(standard_rows::Row::Cpu), rule_at(standard_rows::Row::Memory));
         let design_at = limits + 6 + away.len() + rules.len();
@@ -9927,7 +9980,7 @@ impl Shell {
                     if focused {
                         ui.input_field(p.input, field, small);
                     } else {
-                        ui.input_text(p.input, field);
+                        ui.input_text(p.input, field, small);
                     }
                     let typed = ui.inputs[p.input].text();
                     let digits: String = if words { typed.clone() } else if target { typed.chars().filter(|c| c.is_ascii_digit() || ".,".contains(*c)).take(8).collect() } else { typed.chars().filter(char::is_ascii_digit).take(6).collect() };
@@ -10007,7 +10060,7 @@ impl Shell {
                 if ui.hovered(shown) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                let names: Vec<&str> = self.config.remotes.iter().map(|h| h.name.as_str()).collect();
+                let names: Vec<_> = self.config.remotes.iter().map(|h| privacy::server(&h.name)).collect();
                 let value = if names.is_empty() { "None".to_string() } else { ui.fit(&names.join(", "), small, Font::Text, label.w * 0.5) };
                 let cw = ui.measure(&value, small, Font::Text) + ui.px(16.0);
                 let key = Rect::new(label.x + label.w - cw, r.y + ui.px(S4), cw, row - ui.px(S8));
@@ -10023,8 +10076,8 @@ impl Shell {
                 self.standard_row(ui, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored });
             } else if let Some(&which) = i.checked_sub(design_at).and_then(|j| designs.get(j)) {
                 self.design_row(ui, p, which, design_rows::Cell { who: None, i, label, r, shown, view, picked, focused });
-            } else if i == step_row || i == rate_row || i == density_row || i == shell_row || i == editor_row || i == theme_row {
-                let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else if i == editor_row { (EDITOR_ROW, editor::editors(), editor::chosen(&self.config.file_editor)) } else if i == density_row { (DENSITY_ROW, &crate::config::STAR_DENSITIES, &self.config.star_density) } else if i == theme_row { (THEME_ROW, &crate::config::THEMES, &self.config.theme) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
+            } else if i == step_row || i == rate_row || i == density_row || i == shell_row || i == editor_row || i == theme_row || i == privacy_row {
+                let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else if i == editor_row { (EDITOR_ROW, editor::editors(), editor::chosen(&self.config.file_editor)) } else if i == density_row { (DENSITY_ROW, &crate::config::STAR_DENSITIES, &self.config.star_density) } else if i == privacy_row { (privacy_ui::ROW, privacy::MODES, &self.config.privacy) } else if i == theme_row { (THEME_ROW, &crate::config::THEMES, &self.config.theme) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
                 let at = list.iter().position(|c| c.1 == now).unwrap_or(0);
                 if ui.hovered(shown) || busy {
                     ui.fill(shown, ui.px(ROUND), HOVER);
@@ -10034,8 +10087,11 @@ impl Shell {
                 if i == theme_row && !self.console() {
                     row_note(ui, CONSOLE_ONLY, named, anchor.x, label, view);
                 }
+                if i == privacy_row && now == privacy::SHARING {
+                    row_note(ui, privacy_ui::SEES, named, anchor.x, label, view);
+                }
                 if !busy {
-                    ui.hint(shown, head[1]);
+                    ui.hint(shown, if i == privacy_row { privacy_ui::tip(now) } else { head[1] });
                 }
                 ui.describe(item_key(i, color_rows.len()), Role::ComboBox, head[0], shown);
                 ui.access[node].value = Some(list[at].0.into());
@@ -10088,11 +10144,11 @@ impl Shell {
                         if focused {
                             ui.input_field(p.input, field, size);
                         } else {
-                            ui.input_text(p.input, field);
+                            ui.input_text(p.input, field, size);
                         }
                         let typed = ui.inputs[p.input].text();
                         ui.describe("model-field", Role::TextInput, format!("Name for {name}, Enter saves, Esc cancels"), shown);
-                        ui.access[node].value = Some(typed.clone());
+                        ui.access[node].value = Some(ui.spoken(p.input));
                         if enter {
                             if !typed.trim().is_empty() {
                                 self.config.rename_model(&id, typed.trim());
@@ -10229,11 +10285,11 @@ impl Shell {
                             ui.text_in(["Name for this login", "", "Name for this Bedrock profile", "Name for this Vertex profile"][j], Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, Font::Text, Some(view));
                         }
                         ui.describe("account-field", Role::TextInput, format!("{}, Enter adds it, Esc cancels", text.trim_end_matches('…')), shown);
-                        ui.access[node].value = Some(typed);
+                        ui.access[node].value = Some(ui.spoken(p.input));
                         if focused {
                             ui.input_field(p.input, field, size);
                         } else {
-                            ui.input_text(p.input, field);
+                            ui.input_text(p.input, field, size);
                         }
                     } else {
                         if text == CHANGE_PLAN {
@@ -10331,7 +10387,7 @@ impl Shell {
                         c.save();
                     }
                 } else if let Some(dir) = self.config.add_dirs.get(k - LAUNCH.len()).cloned() {
-                    let path = dir.display().to_string();
+                    let path = privacy::place(&dir);
                     let fitted = ui.fit(&path, size, Font::Text, label.w - ui.px(24.0));
                     ui.text_in(&fitted, label, size, TEXT, Font::Text, Some(view));
                     let w = ui.measure(CROSS, small, Font::Icon);
@@ -10489,7 +10545,7 @@ impl Shell {
         } else if let Some(which) = p.menu.as_ref().and_then(|m| m.0.checked_sub(voice_row)).filter(|&w| w < voice_rows::ROWS.len()) {
             self.voice_menu(ui, p, which, focused && anchored, view);
         } else if let Some((c, anchor, mut menu)) = p.menu.take() {
-            let list: &Choices = if c == step_row { STEP_TEXTS } else if c == shell_row { crate::term::shells() } else if c == editor_row { editor::editors() } else if c == rate_row { &crate::config::FRAME_RATES } else if c == density_row { &crate::config::STAR_DENSITIES } else if c == theme_row { &crate::config::THEMES } else if c == rings_row { RINGS } else { &crate::pr::METHODS };
+            let list: &Choices = if c == step_row { STEP_TEXTS } else if c == shell_row { crate::term::shells() } else if c == editor_row { editor::editors() } else if c == rate_row { &crate::config::FRAME_RATES } else if c == density_row { &crate::config::STAR_DENSITIES } else if c == privacy_row { privacy::MODES } else if c == theme_row { &crate::config::THEMES } else if c == rings_row { RINGS } else { &crate::pr::METHODS };
             let items: Vec<String> = list.iter().map(|c| c.0.to_string()).collect();
             let widest = items.iter().map(|i| ui.measure(i, ui.px(13.0), Font::Text)).fold(0.0, f32::max);
             match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(S32), &items) {
@@ -10497,7 +10553,7 @@ impl Shell {
                     menu.closing = true;
                     let at = Vec2::new(anchor.x + anchor.w * 0.5, anchor.y + anchor.h * 0.5);
                     self.wipe_from = Some(ui.input.cursor.filter(|_| ui.input.pressed).unwrap_or(at));
-                    *if c == step_row { &mut self.config.step_text } else if c == shell_row { &mut self.config.terminal_shell } else if c == editor_row { &mut self.config.file_editor } else if c == rate_row { &mut self.config.frame_rate } else if c == density_row { &mut self.config.star_density } else if c == theme_row { &mut self.config.theme } else if c == rings_row { &mut self.config.usage_rings } else { &mut self.config.merge_method } = list[k].1.into();
+                    *if c == step_row { &mut self.config.step_text } else if c == shell_row { &mut self.config.terminal_shell } else if c == editor_row { &mut self.config.file_editor } else if c == rate_row { &mut self.config.frame_rate } else if c == density_row { &mut self.config.star_density } else if c == privacy_row { &mut self.config.privacy } else if c == theme_row { &mut self.config.theme } else if c == rings_row { &mut self.config.usage_rings } else { &mut self.config.merge_method } = list[k].1.into();
                     self.config.save();
                     editor::set_editor(&self.config.file_editor);
                 }
@@ -10645,6 +10701,7 @@ impl Shell {
             None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::QuietHours => NUMBERS[5].join("\t"),
             None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Zoom => format!("{} size scale bigger smaller", NUMBERS[7].join("\t")),
             None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Theme => format!("{} {} mode", THEME_ROW.join("\t"), crate::config::THEMES.map(|c| c.0).join(" ")),
+            None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Privacy => format!("{} {} screen share stream", privacy_ui::ROW.join("\t"), privacy::MODES.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
             None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::StarDensity => format!("{} {}", DENSITY_ROW.join("\t"), crate::config::STAR_DENSITIES.map(|c| c.0).join(" ")),
             None if i < voice - 5 => match TOGGLES[i - HOTKEYS.len() - 1] {
                 (name, e) if alert_kind(e) && e != TrayEvent::UsageAlerts => format!("Notifications: {name}"),
@@ -10658,7 +10715,7 @@ impl Shell {
             None if i < launch => format!("{} colour", color_rows[i - colors].1),
             None if i < items => match LAUNCH.get(k) {
                 Some(l) => format!("{}\t{}", l.0, l.1),
-                None if k < LAUNCH.len() + dirs => format!("{}\textra folder", self.config.add_dirs[k - LAUNCH.len()].display()),
+                None if k < LAUNCH.len() + dirs => format!("{}\textra folder", privacy::place(&self.config.add_dirs[k - LAUNCH.len()])),
                 None if k == LAUNCH.len() + dirs => "Add a folder\tagents can use --add-dir".into(),
                 None if k == LAUNCH.len() + dirs + 1 => "Environment variables\tenv.txt".into(),
                 None if k == LAUNCH.len() + dirs + 5 => NUMBERS[6].join("\t"),
@@ -10769,7 +10826,7 @@ impl Shell {
         let user = if only.is_some() { self.skills_root() } else { self.config_dir.clone() };
         let Some(paths) = (0..levels).map(|l| cs::path(l, p.folder.as_deref(), user.as_deref())).collect::<Option<Vec<_>>>() else { return };
         p.tab = p.tab.min(paths.len() - 1);
-        let tips: Vec<String> = paths.iter().zip(LEVELS).map(|(path, name)| format!("{name}: {}", path.display())).collect();
+        let tips: Vec<String> = paths.iter().zip(LEVELS).map(|(path, name)| format!("{name}: {}", privacy::place(path))).collect();
         let arrows = |ui: &mut Ui| Some(ui.key(NamedKey::ArrowRight) as isize - ui.key(NamedKey::ArrowLeft) as isize).filter(|s| *s != 0);
         let mut levels_at = view;
         if only.is_none() {
@@ -10987,11 +11044,11 @@ impl Shell {
                     ui.text_in(ghost, Rect { x: field.x + ui.caret_room(), ..field }, size, DIM, font, Some(view));
                 }
                 ui.describe("claude-field", Role::TextInput, format!("{what}, Enter saves it, Esc cancels"), shown);
-                ui.access[node].value = Some(text);
+                ui.access[node].value = Some(ui.spoken(p.input));
                 if focused {
                     ui.input_field(p.input, field, size);
                 } else {
-                    ui.input_text(p.input, field);
+                    ui.input_text(p.input, field, size);
                 }
                 continue;
             }
@@ -11129,7 +11186,7 @@ impl Shell {
                         (true, true) => (format!("Click again to delete {}.md", a.name), RED),
                     };
                     ui.text_in(&said, nested, size, tone, Font::Text, Some(view));
-                    ui.hint(shown, &if removes { format!("Deletes {}", a.path.display()) } else { format!("Opens {} in your editor", a.path.display()) });
+                    ui.hint(shown, &if removes { format!("Deletes {}", privacy::place(&a.path)) } else { format!("Opens {} in your editor", privacy::place(&a.path)) });
                     ui.describe(key, Role::Button, format!("{said} {}", a.name), shown);
                     match (picked, removes, confirm) {
                         (true, false, _) => _ = crate::platform::open(&a.path),
@@ -11178,8 +11235,8 @@ impl Shell {
                 Line::All => self.update_all_row(ui, &ex.installs, (label, shown, view), picked, p.folder.clone()),
                 Line::Open => {
                     ui.text_in("Open the file…", label, size, TEXT, Font::Text, Some(view));
-                    ui.hint(shown, &format!("Other keys stay as they are. {}", path.display()));
-                    ui.describe(key, Role::Button, format!("Open {}", path.display()), shown);
+                    ui.hint(shown, &format!("Other keys stay as they are. {}", privacy::place(&path)));
+                    ui.describe(key, Role::Button, format!("Open {}", privacy::place(&path)), shown);
                     if picked {
                         if !path.exists() && !demo {
                             _ = path.parent().map(std::fs::create_dir_all);
@@ -11583,6 +11640,10 @@ mod tests {
         };
         let (busy, done) = (dots("Signing in to linear in your browser…"), dots("Signed in to linear"));
         assert!(busy > done + 50, "a notice still under way shows the orb: {busy} {done}");
+        (shell.notice_ok, shell.notice) = (false, Some("A long reason that needs room ".repeat(12)));
+        drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
+        let at = ui.access.iter().find(|n| n.key == "notice").unwrap().rect;
+        assert!(at.x >= 16.0 && at.x + at.w <= ui.size.x - 16.0 && at.h > 30.0, "a long one wraps inside the window");
     }
 
     #[test]
@@ -12268,6 +12329,25 @@ mod tests {
         }
         assert_eq!(attach("fix it", &found, Path::new("C:\\dev")), format!("fix it \"{}\"", shot.display()), "paths go back into the prompt when it is sent");
         let wsl = crate::remote::Remote::Wsl { distro: "Ubuntu".into() }.path("/home/u");
+        let ui_images = |text: &str| Ui::new().attached(text).map_or(Vec::new(), |a| a.1.clone());
+        image::RgbaImage::new(4, 4).save(&shot).unwrap();
+        let other = dir.join("quoted.png");
+        image::RgbaImage::new(5, 5).save(&other).unwrap();
+        let blocks = |quotes: &[String], typed: &str, images: &[PathBuf]| {
+            let text = quote::lead(quotes, &attach(typed, images, Path::new("C:\\dev")));
+            let sent = crate::agents::attach::content(&text);
+            (sent.as_array().map_or(0, |b| b.len() - 1), text)
+        };
+        let said = vec![format!("look at \"{}\"", other.display()), "second\n\nquote".to_string()];
+        let typed = format!("and \"{}\" too", shot.display());
+        for (quotes, typed, images) in [(&[][..], "> my own quote", &found[..]), (&[], "fix\n  > this", &found), (&said, "", &found), (&said, "> mine", &found), (&said, "why?", &found), (&said, typed.as_str(), &[])] {
+            let (n, text) = blocks(quotes, typed, images);
+            assert_eq!(n, 1, "what was attached or typed is sent, what a quote names is not: {text}");
+            let shown = ui_images(&text);
+            assert_eq!(shown, [shot.clone()], "the bubble shows what was sent: {text}");
+            assert_eq!(quote::parts(&text).0.iter().filter(|q| q.0).count(), quotes.len() + typed.starts_with('>') as usize);
+        }
+        assert_eq!(blocks(&said, "no picture", &[]).0, 0);
         assert_eq!(attach("see", &[PathBuf::from("C:\\Users\\Me\\a b.png")], &wsl), "see \"/mnt/c/Users/Me/a b.png\"", "a WSL agent reads the image through /mnt");
         assert_eq!(crate::remote::seen(&crate::remote::Remote::Ssh { target: "u@h".into(), port: None }.path("/srv"), &shot), None, "an SSH machine cannot see it");
         _ = std::fs::remove_dir_all(dir);
@@ -12931,7 +13011,7 @@ mod tests {
             (ui.input.cursor, ui.input.pressed) = (None, false);
             action
         };
-        let listed = |ui: &Ui, what: &str| ui.access.iter().filter(|a| a.key.starts_with(what) && !a.key.ends_with("-open-chat")).map(|a| a.key.clone()).collect::<Vec<_>>();
+        let listed = |ui: &Ui, what: &str| ui.access.iter().filter(|a| a.key.starts_with(what) && !a.key.ends_with("-open-chat") && !a.key.ends_with("-open-on-github")).map(|a| a.key.clone()).collect::<Vec<_>>();
         shell.toggle_source(&mut ui);
         settle(&mut ui, &mut shell, &store);
         assert!(ui.access.iter().any(|a| a.key == "source-none"));
@@ -12946,7 +13026,11 @@ mod tests {
         settle(&mut ui, &mut shell, &store);
         assert_eq!(listed(&ui, "pull:"), ["pull:joe/api#3", "pull:joe/web#9"], "a second click turns it around");
         press(&mut ui, &mut shell, &store, "pull:joe/api#3");
-        assert_eq!(ui.link.take().as_deref(), Some("https://github.com/joe/api/pull/3"));
+        assert!(ui.link.is_none() && shell.top().pull && shell.code.review.title() == "joe/api #3", "a pull request opens in Nova");
+        settle(&mut ui, &mut shell, &store);
+        assert!(["review-over", "review-title", "review-file:src/limits.rs", "review-agent", "review-finish"].iter().all(|k| ui.access.iter().any(|a| a.key == *k)));
+        shell.toggle_source(&mut ui);
+        settle(&mut ui, &mut shell, &store);
         assert!(matches!(press(&mut ui, &mut shell, &store, "pull:joe/web#9-open-chat"), Some(Action::Open(id)) if id == "gone"));
         shell.repos.demo = Some(crate::agents::demo::repo());
         shell.toggle_worktrees(&mut ui);
@@ -14586,7 +14670,7 @@ mod tests {
         let url = ui.link.take().unwrap_or_default();
         assert!(url.starts_with("https://github.com/joezhuo2/nova/issues/new?body=") && url.ends_with("&title=Paste%20%26%20crash"), "{url}");
         assert!(!url.contains("Users") && !url.contains("%5C"), "no paths go into the link: {url}");
-        for name in ["doctor", "logout", "release-notes", "feedback", "bug"] {
+        for name in ["doctor", "logout", "release-notes", "feedback", "bug", "issue"] {
             shell.open_prompt(&mut ui, &format!("/{name}"));
             let action = frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
             assert!(matches!(action, Some(Action::Slash(None, ref n, _)) if n == name), "/{name} is Nova's own");
@@ -14667,7 +14751,8 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:20", "launch:11"], "rows from New agents, Behaviour, then Hotkeys, by label or tip, any case");
+        let privacy = format!("toggle:{}", TOGGLES.iter().position(|t| t.1 == TrayEvent::Privacy).unwrap());
+        assert_eq!(keys[..4], [privacy.as_str(), "launch:1", "launch:20", "launch:11"], "rows from General, New agents, Behaviour, then Hotkeys, by label or tip, any case");
         ui.set_input(shell.search_input, "compact at");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "launch:15");
@@ -14693,7 +14778,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let heads = |ui: &Ui| ui.access.iter().filter_map(|a| a.key.strip_prefix("heading:").map(String::from)).collect::<Vec<_>>();
-        assert_eq!(heads(&ui)[0], "App", "General is grouped under subheadings");
+        assert_eq!(heads(&ui)[..2], ["Privacy", "App"], "General is grouped under subheadings");
         let alerts: Vec<String> = TOGGLES.iter().enumerate().filter(|t| alert_row(t.1.1)).map(|(i, _)| format!("toggle:{i}")).collect();
         assert!(!ui.access.iter().any(|a| alerts.contains(&a.key)), "General holds no notification row");
         assert!(shell.setting_rows(&ui).sections[0].iter().all(|i| TOGGLES.get(i - HOTKEYS.len() - 1).is_none_or(|t| !alert_row(t.1))));
@@ -17796,5 +17881,273 @@ mod tests {
         ui.end();
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(ui.viewer.is_none(), "and so does a click beside the picture");
+    }
+
+    const NAMES: [&str; 22] = [
+        "Zebrine Shop", "zebrine-shop", "axolotl-tools", "Quokka ledger rework", "Walrus thread", "Marmoset questions", "gibbon-lab", "Narwhal probe notes", "pangolin box", "pemberton@pangolin.lan", "heron", "Heron-24.04",
+        "wombat-team", "ocelot-news", "My Ibex Files", "lemur-lane", "okapi-org", "tapir-web", "Cache the vicuna pages", "numbat-dev", "dingo", "Bongo drum",
+    ];
+    const ODD: [&str; 22] = [
+        "Project 5 layoffs", "2027", "Chat 2 with Dr Smith", "192.168.4.20", "\u{1F389}", "X", "Memory", "Auto", "agents", "qqword", "Projects", "High",
+        "Chat 3", "7", "Folder 1", "\u{4F60}", "Server", "tokens", "42", "Settings", "Opus", "10.0.0.7",
+    ];
+
+    fn private_shell(ui: &mut Ui, layout: &str, mode: &str, names: [&str; 22], talk: &str) -> (Shell, Store) {
+        let [project, shop, tools, ledger, walrus, marmoset, lab, probe, server, host, wsl, distro, _, news, extra, lane, owner, repo, pull, _, code, late] = names;
+        let at = |root: &str, name: &str| PathBuf::from(format!("{root}/{name}"));
+        let project = crate::config::Project { name: project.into(), folder: at("/work", shop), folders: vec![at("/work", tools)], design_file: format!("{code}/DESIGN.md"), threads: vec![crate::config::Thread { id: "b".into(), title: walrus.into(), resolved: false }], ..Default::default() };
+        let plan = |folder: &str, chat: Option<&str>, title: &str, failed: Option<String>| crate::schedule::Schedule { when: crate::schedule::When::Daily(540), prompt: "Say hello".into(), folder: Some(at("/work", folder)), model: String::new(), effort: String::new(), mode: String::new(), next: 9, chat: chat.map(Into::into), title: title.into(), failed, waiting: None, queued: false, stall: None };
+        let there = |name: &str, remote| crate::remote::Host { name: name.into(), remote, folder: "~".into(), password: false };
+        let config = Config {
+            layout: layout.into(),
+            privacy: mode.into(),
+            folder: Some(at("/home/pemberton", shop)),
+            recent: vec![at("/home/pemberton", tools)],
+            add_dirs: vec![at("/home/pemberton", extra)],
+            projects: vec![project],
+            schedules: vec![plan(news, None, "", None), plan(news, Some("b"), walrus, Some(format!("Its folder {news} is gone")))],
+            remotes: vec![there(server, crate::remote::Remote::Ssh { target: host.into(), port: None }), there(wsl, crate::remote::Remote::Wsl { distro: distro.into() })],
+            ..Config::default()
+        };
+        let mut shell = Shell::new(ui, config);
+        let slug = format!("{owner}/{repo}");
+        crate::pulls::lock(&shell.code.pulls).rows = vec![crate::pulls::Row { repo: slug.clone(), number: 3, title: pull.into(), chat: "a".into(), chat_title: ledger.into(), home: at("/work", shop), ..Default::default() }];
+        worktrees_card::lock(&shell.code.trees).list = vec![git::Tree { root: at("/work", shop), path: at(&format!("/work/{shop}/.claude/worktrees"), lane), branch: format!("worktree-{lane}"), at: 5, changed: Some(2), locked: false, gone: false }];
+        {
+            let mut s = crate::setup::lock(&shell.setup);
+            (s.signed_in, s.account, s.plan) = (true, Some("pemberton@capybara.io".into()), Some("max".into()));
+        }
+        let mut store = Store::default();
+        for (id, title, root, home) in [("a", ledger, "/work", shop), ("b", walrus, "/work", tools), ("c", marmoset, "/tmp", lab), ("d", late, "/tmp", lab)] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: at(root, home), model: "claude-opus-5-6".into(), mode: "auto".into() });
+            store.apply(id, AgentEvent::Title(title.into()));
+        }
+        store.apply("a", AgentEvent::Subagent { id: "kid".into(), title: probe.into(), model: None });
+        store.apply("d", AgentEvent::Failed("Could not start the agent".into()));
+        store.apply("d", AgentEvent::Status(crate::agents::Status::Error));
+        store.agents.iter_mut().find(|a| a.id == "d").unwrap().unsent = Some(vec![("2".into(), format!("Waiting: {talk}"))]);
+        shell.set_draft(ui, "d".into(), &format!("Half typed: {talk}"));
+        shell.goals.insert("a".into(), crate::goal::Goal::new(&format!("Finish {talk}")));
+        let a = store.agents.iter_mut().find(|a| a.id == "a").unwrap();
+        a.messages.push_back(Message { user: true, text: "Look at the weasel in /home/pemberton/x, mail pemberton@capybara.io".into(), ..Default::default() });
+        (shell, store)
+    }
+
+    const TALK: &str = "Quokka ledger rework for zebrine-shop";
+
+    const PRIVATE: [&str; 25] = [
+        "pangolin", "quokka", "ledger", "walrus", "narwhal", "marmoset", "zebrine", "axolotl", "ocelot", "gibbon", "lemur", "ibex", "pemberton", "wombat", "capybara", "okapi", "tapir", "claude max", "probe notes", "heron", "vicuna", "numbat", "dingo", "bongo", "drum",
+    ];
+
+    fn said(ui: &Ui) -> Vec<String> {
+        let spoken = ui.access.iter().flat_map(|a| std::iter::once(a.label.clone()).chain(a.value.clone()));
+        ui.drawn().into_iter().chain(spoken).collect()
+    }
+
+    fn leaks(all: Vec<String>) -> Vec<String> {
+        all.into_iter().filter(|t| PRIVATE.iter().any(|p| t.to_lowercase().contains(p))).collect()
+    }
+
+    fn private_views(layout: &str, mode: &str, names: [&str; 22], talk: &str) -> Vec<(String, Vec<String>)> {
+        let mut ui = Ui::new();
+        let (mut shell, store) = private_shell(&mut ui, layout, mode, names, talk);
+        let mut found = Vec::new();
+        fn draw(ui: &mut Ui, shell: &mut Shell, store: &Store, keys: Vec<Key>) {
+            ui.begin(Vec2::new(1400.0, 1000.0), 1.0, 0.05);
+            ui.input.keys = keys;
+            let tips = store.agents.iter().map(|a| Tip { id: &a.id, pos: Vec2::new(700.0, 300.0), depth: 0.0, fade: 1.0, title: &a.title, mode: "", status: a.status, selected: a.id == "a", sub: a.parent.is_some(), hover: a.id == "a", folder: &a.home }).collect();
+            let view = View { store, now: 0, hover: Some(("a", Vec2::new(700.0, 300.0))), live: &|_| true, tips, folders: Vec::new(), maximized: false, nucleus: None };
+            shell.build(ui, view);
+            ui.end();
+        }
+        let press = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            let r = ui.access.iter().find(|a| a.key == key).unwrap_or_else(|| panic!("{key} is not on screen")).rect;
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            draw(ui, shell, &store, Vec::new());
+            (ui.input.cursor, ui.input.pressed) = (None, false);
+        };
+        let mut look = |name: &str, ui: &mut Ui, shell: &mut Shell| {
+            (0..25).for_each(|_| draw(ui, shell, &store, Vec::new()));
+            found.push((name.to_string(), said(ui)));
+        };
+        look("start", &mut ui, &mut shell);
+        if let Some(r) = ui.access.iter().find(|a| a.key == "subagents-more:a").map(|a| a.rect) {
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            look("subagents", &mut ui, &mut shell);
+            ui.input.cursor = None;
+        }
+        shell.sessions.toggle(&mut ui);
+        look("sessions", &mut ui, &mut shell);
+        for tab in GROUPS.iter().flat_map(|g| g.tabs).map(|t| t.0).chain(["dashboard"]) {
+            shell.more_run(&mut ui, tab, None);
+            look(tab, &mut ui, &mut shell);
+            let row = ui.access.iter().find(|a| a.rect.w > 100.0 && ["schedule:", "pull:", "tree:", "project:"].iter().any(|k| a.key.starts_with(k))).map(|a| a.rect);
+            if let Some(r) = row {
+                ui.input.cursor = Some(Vec2::new(r.x + r.w * 0.3, r.y + r.h * 0.3));
+                look(&format!("{tab} row"), &mut ui, &mut shell);
+                ui.input.cursor = None;
+            }
+            shell.more_run(&mut ui, tab, None);
+        }
+        shell.toggle_settings(&mut ui);
+        for tab in 0..SETTINGS_TABS.len() {
+            shell.settings_tab = tab;
+            look("settings", &mut ui, &mut shell);
+            if !shell.accounts.1.iter().any(|a| a.name == names[12]) {
+                shell.accounts.1.push(crate::accounts::Account { name: names[12].into(), kind: "Subscription".into() });
+            }
+            look(SETTINGS_TABS[tab], &mut ui, &mut shell);
+        }
+        shell.toggle_settings(&mut ui);
+        shell.want_remotes = true;
+        look("remotes", &mut ui, &mut shell);
+        shell.open_aimed(&mut ui, "a".into());
+        for tab in 0..6 {
+            shell.panels.last_mut().unwrap().tab = tab;
+            look(&format!("chat {tab}"), &mut ui, &mut shell);
+        }
+        {
+            let p = shell.panels.last_mut().unwrap();
+            (p.tab, p.quotes) = (0, vec![format!("Quoted: {talk}")]);
+            p.marks = vec![crate::marks::Mark { id: "m".into(), note: format!("Noted: {talk}"), name: "Save".into(), lines: Vec::new(), source: None, picture: None, tab: 0, doc: 0 }];
+        }
+        look("chips", &mut ui, &mut shell);
+        for i in 0..ui.access.len() {
+            let r = ui.access[i].rect;
+            if ["quote:", "mark:", "goal"].iter().any(|k| ui.access[i].key.starts_with(k)) {
+                ui.input.cursor = Some(Vec2::new(r.x + r.w * 0.3, r.y + r.h * 0.5));
+                look("chip tooltip", &mut ui, &mut shell);
+            }
+        }
+        ui.input.cursor = None;
+        shell.open_aimed(&mut ui, "d".into());
+        look("failed chat", &mut ui, &mut shell);
+        let slug = format!("{}/{}", names[16], names[17]);
+        shell.repos.demo = Some(Default::default());
+        shell.open_pull(&mut ui, &slug, 3, PathBuf::from("/work").join(names[1]));
+        shell.repos.demo = None;
+        look("review", &mut ui, &mut shell);
+        {
+            let mut hub = crate::review::lock(&shell.code.review.hub);
+            let mut p = crate::review::Pull::clone(hub.pull.as_ref().unwrap());
+            (p.title, p.author, p.head, p.base) = (names[18].into(), names[19].into(), format!("{}-next", names[15]), names[15].into());
+            p.files.iter_mut().for_each(|f| f.path = format!("{}/{}", names[20], f.path.rsplit('/').next().unwrap()));
+            p.threads.iter_mut().for_each(|t| t.path = format!("{}/limits.rs", names[20]));
+            p.threads.iter_mut().flat_map(|t| &mut t.said).chain(p.reviews.iter_mut().map(|r| &mut r.1)).for_each(|s| s.author = names[19].into());
+            hub.pull = Some(p.into());
+        }
+        look("review", &mut ui, &mut shell);
+        let files: Vec<Rect> = ui.access.iter().filter(|a| a.key.starts_with("review-file:")).map(|a| a.rect).collect();
+        for r in files {
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            look("review file", &mut ui, &mut shell);
+        }
+        ui.input.cursor = None;
+        shell.code.issue.form = Some(crate::issue::Form { repo: slug.clone(), title: "A cache".into(), ..Default::default() });
+        shell.open_issue(&mut ui, "", Some(PathBuf::from("/work").join(names[1])));
+        crate::issue::lock(&shell.code.issue.hub).places = vec![crate::issue::Place { repo: slug.clone(), folder: PathBuf::from("/work").join(names[1]) }];
+        look("issue", &mut ui, &mut shell);
+        {
+            let mut hub = crate::issue::lock(&shell.code.issue.hub);
+            (hub.sent, hub.news) = (crate::issue::Sent::Failed("No answer".into()), true);
+        }
+        look("issue failed", &mut ui, &mut shell);
+        shell.toggle_projects(&mut ui);
+        shell.panels.last_mut().unwrap().folder = Some(PathBuf::from("/work").join(names[1]));
+        look("project", &mut ui, &mut shell);
+        for tab in ["Instructions", "Pinned files", "Memory", "Settings", "Design", "Threads"] {
+            press(&mut ui, &mut shell, &format!("project-tab:{tab}"));
+            look(tab, &mut ui, &mut shell);
+        }
+        shell.panels.last_mut().unwrap().folder = None;
+        look("projects", &mut ui, &mut shell);
+        for _ in 0..2 {
+            press(&mut ui, &mut shell, "project:0-remove");
+            look("removing", &mut ui, &mut shell);
+        }
+        shell.notice = Some(format!("Deleted {talk}"));
+        look("notice", &mut ui, &mut shell);
+        shell.open_palette(&mut ui);
+        look("palette", &mut ui, &mut shell);
+        for i in 0..ui.access.len() {
+            let r = ui.access[i].rect;
+            if r.w > 0.0 {
+                ui.input.cursor = Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5));
+                (0..12).for_each(|_| draw(&mut ui, &mut shell, &store, Vec::new()));
+                found.push(("tooltip".into(), said(&ui)));
+            }
+            if i > 40 {
+                break;
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn no_private_name_reaches_the_screen_or_the_accessibility_tree() {
+        let _one = crate::remote::ASKING.lock().unwrap_or_else(|e| e.into_inner());
+        for layout in ["orbit", "console"] {
+            let bad: Vec<_> = private_views(layout, privacy::ALWAYS, NAMES, TALK).into_iter().map(|v| (v.0, leaks(v.1))).filter(|v| !v.1.is_empty()).collect();
+            let mut said: Vec<_> = bad.iter().flat_map(|(view, texts)| texts.iter().map(move |t| (t, view))).collect();
+            said.sort();
+            said.dedup_by_key(|s| s.0);
+            assert!(said.is_empty(), "{layout}: {said:#?}");
+        }
+        let open: Vec<_> = private_views("console", "off", NAMES, TALK).into_iter().map(|v| (v.0, leaks(v.1))).collect();
+        let seen = |word: &str| open.iter().any(|v| v.1.iter().any(|t| t.to_lowercase().contains(word)));
+        let unseen: Vec<_> = PRIVATE.iter().filter(|p| !seen(p)).collect();
+        assert!(unseen.is_empty(), "the views never draw {unseen:?}, so the test proves nothing about them");
+    }
+
+    #[test]
+    fn the_palette_finds_a_chat_by_its_real_name_and_shows_its_stand_in() {
+        let mut ui = Ui::new();
+        let (mut shell, store) = private_shell(&mut ui, "console", privacy::ALWAYS, NAMES, TALK);
+        shell.open_palette(&mut ui);
+        for keys in [vec![], vec![Key::Text("marmoset".into())], vec![], vec![]] {
+            ui.begin(Vec2::new(1400.0, 1000.0), 1.0, 0.5);
+            ui.input.keys = keys;
+            shell.build(&mut ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+            ui.end();
+        }
+        let rows: Vec<&str> = ui.access.iter().filter(|a| a.key.starts_with("menu:")).map(|a| a.label.as_str()).collect();
+        assert!(rows.first().is_some_and(|r| r.starts_with("Chat\u{A0}")) && !rows.iter().any(|r| r.contains("Marmoset")), "{rows:?}");
+    }
+
+    #[test]
+    fn a_masked_window_looks_the_same_whatever_the_names_are() {
+        let _one = crate::remote::ASKING.lock().unwrap_or_else(|e| e.into_inner());
+        fn seen(layout: &str, names: [&str; 22]) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+            let mut all = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+            for (view, texts) in private_views(layout, privacy::ALWAYS, names, "nothing") {
+                all.entry(view).or_default().extend(texts.iter().filter(|t| !t.starts_with("Loading") && !t.starts_with("Could not list the servers")).map(|t| {
+                    let mut parts = t.split('\u{A0}');
+                    let first = parts.next().unwrap_or_default().to_string();
+                    let all = parts.fold(first, |s, p| s + "#" + p.trim_start_matches(|c: char| c.is_ascii_digit()));
+                    all.split(' ').map(|w| if w.trim_end_matches(['.', ',']).strip_suffix(['s', 'm']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) { "time" } else { w }).collect::<Vec<_>>().join(" ").replace("time time", "time")
+                }));
+            }
+            all
+        }
+        let turned = |by: usize| std::array::from_fn(|i| ODD[(i + by) % ODD.len()]);
+        type Seen = std::collections::BTreeMap<String, std::collections::BTreeSet<String>>;
+        let apart = |a: &Seen, b: &Seen| a.iter().flat_map(|(view, texts)| texts.symmetric_difference(&b[view]).map(move |t| (t.clone(), view.clone()))).collect::<std::collections::BTreeSet<_>>();
+        std::thread::scope(|s| {
+            for layout in ["orbit", "console"] {
+                let plain = s.spawn(move || seen(layout, NAMES));
+                let odd: Vec<_> = [0, 5, 11, 16].map(|by| (by, s.spawn(move || seen(layout, turned(by))))).into_iter().collect();
+                let plain = plain.join().unwrap();
+                for (by, o) in odd {
+                    let mut differs = apart(&plain, &o.join().unwrap());
+                    for _ in 0..3 {
+                        if !differs.is_empty() {
+                            let again = apart(&seen(layout, NAMES), &seen(layout, turned(by)));
+                            differs.retain(|d| again.contains(d));
+                        }
+                    }
+                    assert!(differs.is_empty(), "{layout}: {differs:#?}");
+                }
+            }
+        });
     }
 }

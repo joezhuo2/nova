@@ -1,3 +1,4 @@
+use crate::privacy::{Kind, Name};
 use super::source_card::{Line, Press, listed, since, title};
 use super::*;
 use crate::agents::git::{self, Tree};
@@ -9,11 +10,20 @@ const EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub struct Trees {
-    list: Vec<Tree>,
+    pub(super) list: Vec<Tree>,
     busy: bool,
     asked: Option<Instant>,
     removing: HashSet<PathBuf>,
     pub said: Vec<(bool, String)>,
+}
+
+impl Trees {
+    pub fn names(&self, each: &mut dyn FnMut(Name)) {
+        for t in &self.list {
+            [&t.root, &t.path].into_iter().for_each(|f| each(Name::Dir(f)));
+            each(Name::Text(Kind::Branch, "", &t.branch));
+        }
+    }
 }
 
 pub type Hub = Arc<Mutex<Trees>>;
@@ -64,7 +74,7 @@ fn remove(hub: &Hub, tree: Tree) {
             t.list.retain(|o| o.path != tree.path);
         }
         t.said.push(match done {
-            Ok(()) => (true, format!("Removed the worktree {}; the branch {} stays", tree.path.display(), tree.branch)),
+            Ok(()) => (true, format!("Removed the worktree {}; the branch {} stays", crate::privacy::place(&tree.path), crate::privacy::branch(&tree.branch))),
             Err(e) => (false, format!("Could not remove the worktree: {}", crate::pr::clean(e.trim_start_matches("fatal: "), 300))),
         });
     });
@@ -106,7 +116,8 @@ impl Shell {
             refresh(&self.code.trees, folders);
         }
         let t = lock(&self.code.trees);
-        (if is_demo { demo() } else { t.list.clone() }, t.busy, t.asked.is_some() || cfg!(test) || is_demo)
+        let list = if is_demo { demo() } else { t.list.clone() };
+        (list, t.busy, t.asked.is_some() || cfg!(test) || is_demo)
     }
 
     pub(super) fn worktrees_card(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, area: Rect, focused: bool) {
@@ -120,16 +131,16 @@ impl Shell {
         let mut lines = Vec::new();
         for t in &trees {
             let project = super::super::sessions::group_name(&self.config, &t.root);
-            let name = t.path.file_name().map_or(t.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+            let name = crate::privacy::dir(&t.path);
             let sort = (t.at, project.clone(), 0);
             if self.removing.as_ref().is_some_and(|(k, at)| *k == key(t) && ui.time - at < CONFIRM_SECS) {
                 let chips = vec![(CHECK, "Remove", "Deletes the folder; git refuses while it has changes"), (CROSS, "Keep", "Leaves the worktree as it is")];
-                lines.push(Line { key: key(t), text: format!("Remove {name}?"), about: format!("The branch {} stays. Files git ignores, such as builds, are deleted with the folder", t.branch), warn: true, chips, sort, ..Line::default() });
+                lines.push(Line { key: key(t), text: format!("Remove {name}?"), about: format!("The branch {} stays. Files git ignores, such as builds, are deleted with the folder", crate::privacy::branch(&t.branch)), warn: true, chips, sort, ..Line::default() });
                 continue;
             }
             let gone = removing.contains(&t.path);
             let used = chat(t).map(title).unwrap_or_default();
-            let about = [state(t, gone).as_str(), &project, &t.branch, if t.locked { "Locked" } else { "" }, &used].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            let about = [state(t, gone).as_str(), &project, &crate::privacy::branch(&t.branch), if t.locked { "Locked" } else { "" }, &used].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
             let mut chips = Vec::new();
             if !t.gone && !gone {
                 chips.push((FOLDER_ICON, "Open folder", "Shows the worktree's folder"));
@@ -138,7 +149,7 @@ impl Shell {
             if !gone {
                 chips.push((CROSS, "Remove worktree", "Deletes the worktree's folder after you confirm; its branch stays"));
             }
-            lines.push(Line { key: key(t), text: name, about, side: since(now, t.at), tip: t.path.display().to_string(), chips, sort, ..Line::default() });
+            lines.push(Line { key: key(t), text: name, about, side: since(now, t.at), tip: crate::privacy::place(&t.path), chips, sort, ..Line::default() });
         }
         let note = if trees.is_empty() { "Worktrees".to_string() } else { inspect::plural(trees.len(), "worktree") };
         let none = if asked && !busy { NONE } else { "Looking for worktrees…" };
@@ -157,7 +168,7 @@ impl Shell {
             _ => {
                 self.removing = None;
                 match v.store.agents.iter().find(|a| a.folder.starts_with(&t.path) && (a.busy() || (v.live)(&a.id))) {
-                    Some(a) => (self.notice_ok, self.notice) = (false, Some(format!("Could not remove the worktree: stop {} first, it works there", title(a)))),
+                    Some(a) => (self.notice_ok, self.notice) = (false, Some(format!("Could not remove the worktree: stop {} first, it works there", super::source_card::shown(a)))),
                     None => remove(&self.code.trees, t),
                 }
             }

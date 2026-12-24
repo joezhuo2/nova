@@ -1,4 +1,5 @@
 use super::{Font, Key, Rect, Src, Ui, attrs};
+use crate::privacy;
 use glam::Vec2;
 use glyphon::cosmic_text::{BufferRef, Motion, Selection};
 use glyphon::{Action, AttrsList, Buffer, Color, Cursor, Edit, Editor, FontSystem, Metrics, Shaping};
@@ -11,6 +12,7 @@ const UNDO_STEPS: usize = 200;
 const COUNT_MAX: usize = 9999;
 
 pub struct TextInput {
+    pub(super) given: bool,
     editor: Editor<'static>,
     dragging: bool,
     scroll: f32,
@@ -59,7 +61,7 @@ pub(super) fn pasted() -> Option<String> {
 
 impl TextInput {
     pub fn new(fonts: &mut FontSystem) -> Self {
-        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, count: 0, pre: 0, most: 0, reg: (String::new(), false), visual: None, marked: None, file: None, font: Font::Text, light: false, undo: Vec::new(), redo: Vec::new(), group: 0 }
+        TextInput { given: false, editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, count: 0, pre: 0, most: 0, reg: (String::new(), false), visual: None, marked: None, file: None, font: Font::Text, light: false, undo: Vec::new(), redo: Vec::new(), group: 0 }
     }
 
     pub fn scroll(&self) -> f32 {
@@ -158,7 +160,7 @@ impl TextInput {
 
     pub fn set_text(&mut self, fonts: &mut FontSystem, text: &str, font: Font) {
         self.editor.with_buffer_mut(|b| b.set_text(text, &attrs(font), Shaping::Advanced, None));
-        (self.file, self.font, self.visual, self.marked, self.most) = (None, font, None, None, 0);
+        (self.file, self.font, self.visual, self.marked, self.most, self.given) = (None, font, None, None, 0, true);
         self.forget();
         let b = self.buffer();
         let end = Cursor::new(b.lines.len().saturating_sub(1), b.lines.last().map_or(0, |l| l.text().len()));
@@ -195,6 +197,7 @@ impl TextInput {
     }
 
     pub fn replace(&mut self, fonts: &mut FontSystem, text: &str) {
+        self.given = true;
         let (before, kept) = (self.snapshot(), std::mem::take(&mut self.undo));
         self.set_text(fonts, text, self.font);
         self.undo = kept;
@@ -637,6 +640,7 @@ impl Ui {
         let (shift, ctrl) = (self.input.mods.shift_key(), self.input.mods.control_key());
         for key in &typed {
             self.inputs[input].key(&mut self.fonts, key, shift, ctrl);
+            self.inputs[input].given = false;
         }
         if !typed.is_empty() {
             self.typed_at = self.time;
@@ -679,12 +683,13 @@ impl Ui {
         for key in std::mem::take(&mut self.input.keys) {
             self.spare_tab |= key == Key::Named(NamedKey::Tab);
             inp.key(&mut self.fonts, &key, shift, ctrl);
+            inp.given = false;
         }
         let hovered = self.input.cursor.is_some_and(|p| rect.contains(p));
         if let Some(p) = self.input.cursor {
             let (x, y) = ((p.x - rect.x) as i32, (p.y - rect.y + inp.scroll) as i32);
             if self.input.pressed && rect.contains(p) {
-                (inp.dragging, inp.group) = (true, 0);
+                (inp.dragging, inp.group, inp.given) = (true, 0, false);
                 let action = if self.input.double { Action::DoubleClick { x, y } } else { Action::Click { x, y } };
                 inp.editor.action(&mut self.fonts, action);
             } else if inp.dragging && self.input.down && self.input.moved {
@@ -741,7 +746,8 @@ impl Ui {
         }
         self.scroll_cue(scroll, over + rect.h, rect);
         let color = self.faded(super::TEXT);
-        self.push_text(Src::Input(input), Vec2::new(rect.x, rect.y - scroll), rect, color);
+        let src = self.input_src(input, rect.w);
+        self.push_text(src, Vec2::new(rect.x, rect.y - scroll), rect, color);
     }
 
     fn caret_w(&self) -> f32 {
@@ -756,10 +762,33 @@ impl Ui {
         self.reduced || ((self.time - self.typed_at) / BLINK_SECONDS) as u32 % 2 == 0
     }
 
-    pub fn input_text(&mut self, input: usize, rect: Rect) {
+    pub fn input_text(&mut self, input: usize, rect: Rect, size: f32) {
         let color = self.faded(super::DIM);
+        self.inputs[input].editor.with_buffer_mut(|b| {
+            b.set_metrics(Metrics::new(size, (size * super::LINE).round()));
+            b.set_size(Some(rect.w), None);
+        });
+        self.inputs[input].shape(&mut self.fonts);
         let scroll = self.inputs[input].scroll.round();
-        self.push_text(Src::Input(input), Vec2::new(rect.x, rect.y - scroll), rect, color);
+        let src = self.input_src(input, rect.w);
+        self.push_text(src, Vec2::new(rect.x, rect.y - scroll), rect, color);
+    }
+
+    pub fn spoken(&self, input: usize) -> String {
+        let text = self.inputs[input].text();
+        if self.inputs[input].given { privacy::held(&text).into_owned() } else { text }
+    }
+
+    fn input_src(&mut self, input: usize, w: f32) -> Src {
+        let i = &self.inputs[input];
+        if !i.given || !privacy::on() {
+            return Src::Input(input);
+        }
+        let (text, size, font) = (i.text(), i.buffer().metrics().font_size, i.font);
+        match privacy::held(&text) {
+            std::borrow::Cow::Borrowed(_) => Src::Input(input),
+            std::borrow::Cow::Owned(kept) => Src::Label(self.cached_as(&kept, size, font, w).0),
+        }
     }
 }
 

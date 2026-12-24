@@ -48,6 +48,11 @@ camera to its strand; a message opens at the words you searched for.
 | Remove an empty new-chat pane (Console) | `Esc` |
 | Close the card in focus (in a focused terminal the key goes to the shell) | `Ctrl+W` |
 | Close every open card | `Ctrl+Shift+W` |
+| Pull request: next or previous file, scroll | `Up`, `Down`, `PageUp`, `PageDown` |
+| Pull request: mark the file viewed, comment on its first change | `V`, `C` |
+| Pull request: move the comment's line, or take more or fewer lines | `Alt+Up`, `Alt+Down`, with `Shift` for the selection |
+| Pull request: add the comment, or submit the review | `Ctrl+Enter` |
+| New issue: next or previous field, create it | `Tab`, `Shift+Tab`, `Ctrl+Enter` |
 | Allow a permission | `Ctrl+Y` while one is asked |
 | Deny a permission | `Ctrl+N` |
 | Stop a working agent | `Ctrl+.` |
@@ -69,6 +74,7 @@ camera to its strand; a message opens at the words you searched for.
 | Next model, effort, permission mode | `Alt+M`, `Alt+E`, `Alt+P` |
 | Next recent folder | `Alt+F` |
 | Hover tooltips on or off | `Alt+H` |
+| Always hide private details, or go back to the default | `Alt+Shift+P` |
 | Switch between the Orbit and Console layouts | `Alt+Shift+O` |
 | Console in light or dark | `Alt+Shift+T` |
 | Console zoom in, zoom out, back to 100% | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` |

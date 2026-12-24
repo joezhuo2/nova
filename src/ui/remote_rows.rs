@@ -43,7 +43,7 @@ impl Shell {
         match row {
             Row::Default => format!("{}\t{} phone", DEFAULT[0], DEFAULT[1]),
             Row::Scope => format!("Remote control: which folders\t{} {}", SCOPE[1], REMOTE_SCOPES.map(|s| s.0).join(" ")),
-            Row::Folder(k) => format!("{}\tRemote control folder", self.config.remote_folders[k].display()),
+            Row::Folder(k) => format!("{}\tRemote control folder", crate::privacy::place(&self.config.remote_folders[k])),
             Row::Add => "Remote control: add a folder to the list\tproject".into(),
             Row::Dispatch => format!("{DISPATCH}\t{}", self.dispatch_words().1),
             Row::Reach => format!("{}\t{} {}", REACH[0], REACH[1], REACHES.join(" ")),
@@ -52,7 +52,7 @@ impl Shell {
 
     pub(super) fn dispatch_words(&self) -> (String, String) {
         let all: Vec<_> = self.dispatch.iter().map(|d| crate::dispatch::lock(d).clone()).collect();
-        let place = |f: Option<&Path>| f.and_then(crate::config::folder_name).unwrap_or("the bar's folder".into());
+        let place = |f: Option<&Path>| f.and_then(crate::config::folder_shown).unwrap_or("the bar's folder".into());
         let key = self.config.key("dispatch");
         let keyed = |about: String| if key.is_empty() { about } else { format!("{about} · {key}") };
         if self.config.dispatch_all && self.config.dispatch.is_some() {
@@ -103,7 +103,7 @@ impl Shell {
         match row {
             Row::Scope => Some(REMOTE_SCOPES.map(|s| s.0.to_string()).to_vec()),
             Row::Reach => Some(REACHES.map(String::from).to_vec()),
-            Row::Add => Some(self.remote_offers().iter().map(|f| format!("{}\t{}", crate::config::folder_name(f).unwrap_or_else(|| f.display().to_string()), f.display())).chain([PICK.to_string()]).collect()),
+            Row::Add => Some(self.remote_offers().iter().map(|f| format!("{}\t{}", crate::config::folder_shown(f).unwrap_or_else(|| crate::privacy::place(f)), crate::privacy::place(f))).chain([PICK.to_string()]).collect()),
             _ => None,
         }
     }
@@ -178,7 +178,7 @@ impl Shell {
             }
             Row::Folder(k) => {
                 let folder = self.config.remote_folders.get(k).cloned()?;
-                let path = folder.display().to_string();
+                let path = crate::privacy::place(&folder);
                 let fitted = ui.fit(&path, size, Font::Text, label.w - ui.px(24.0));
                 ui.text_in(&fitted, label, size, TEXT, Font::Text, Some(view));
                 let w = ui.measure(CROSS, small, Font::Icon);

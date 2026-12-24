@@ -1,4 +1,5 @@
 use crate::agents::{Agent, Store, Window};
+use crate::privacy;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 
@@ -272,12 +273,17 @@ pub fn digest(mut held: Vec<Toast>) -> Toast {
     if held.len() == 1 {
         return held.remove(0);
     }
-    let said: Vec<String> = held.iter().map(|t| t.lines.iter().take(2).map(String::as_str).collect::<Vec<_>>().join(": ")).collect();
+    let said: Vec<String> = held.iter().map(|t| faces(t).into_iter().take(2).collect::<Vec<_>>().join(": ")).collect();
     note(Kind::Asked, &format!("{} notifications while quiet", held.len()), &crate::ui::inspect::short(&said.join(" \u{B7} "), 240))
 }
 
+fn faces(t: &Toast) -> Vec<String> {
+    let chat = matches!(t.tag, "permission" | "finished" | "failed") && t.lines.first().is_some_and(|l| l != "Nova");
+    t.lines.iter().enumerate().map(|(i, l)| if i == 0 && chat { privacy::chat(&t.group, l) } else { privacy::shown(l) }.into_owned()).collect()
+}
+
 pub fn xml(t: &Toast, silent: bool) -> String {
-    let texts: String = t.lines.iter().map(|l| format!("<text>{}</text>", escape(l))).collect();
+    let texts: String = faces(t).iter().map(|l| format!("<text>{}</text>", escape(l))).collect();
     let button = |label: &str, allow: bool, (chat, request): &(String, String)| {
         let act = Act::Answer { chat: chat.clone(), request: request.clone(), allow };
         format!(r#"<action content="{label}" activationType="protocol" arguments="{}"/>"#, escape(&uri(&act)))
@@ -297,6 +303,7 @@ enum Job {
     Show(String, &'static str, String),
     Remove(&'static str, String),
     Clear(String),
+    Sweep,
 }
 
 #[cfg(not(test))]
@@ -320,11 +327,15 @@ pub fn show(t: &Toast, silent: bool) {
     #[cfg(windows)]
     post(Job::Show(xml(t, silent), t.tag, t.group.clone()));
     #[cfg(unix)]
-    post(Job::Show(t.lines.join("\n"), if silent { "" } else { "sound" }, t.group.clone()));
+    post(Job::Show(faces(t).join("\n"), if silent { "" } else { "sound" }, t.group.clone()));
 }
 
 pub fn remove(tag: &'static str, group: &str) {
     post(Job::Remove(tag, group.into()));
+}
+
+pub fn sweep() {
+    post(Job::Sweep);
 }
 
 pub fn clear(group: &str) {
@@ -379,6 +390,7 @@ fn run(job: Job) {
         })(),
         Job::Remove(tag, group) => ToastNotificationManager::History().and_then(|h| h.RemoveGroupedTagWithId(&HSTRING::from(tag), &HSTRING::from(group), &id)),
         Job::Clear(group) => ToastNotificationManager::History().and_then(|h| h.RemoveGroupWithId(&HSTRING::from(group), &id)),
+        Job::Sweep => ToastNotificationManager::History().and_then(|h| h.ClearWithId(&id)),
     };
     if let Err(e) = done {
         eprintln!("toast: {e}");
@@ -582,6 +594,17 @@ mod tests {
         let t = w.alerts(&store, 0).remove(0);
         assert_eq!((t.tag, t.group.as_str(), t.lines[1].as_str()), ("usage", "usage-Claude-Fable", "Fable limit"));
         assert_eq!(usage("Kiro", "Credits", 90, 100, 200).lines, ["Kiro usage at 90%", "Credits limit"]);
+    }
+
+    #[test]
+    fn a_title_of_any_shape_is_masked_in_a_notification_and_in_the_digest() {
+        privacy::set(privacy::ALWAYS, None);
+        for title in ["Project 5 layoffs", "Chat 2 with Dr Smith", "2027", "\u{1F389}", "qqword", "Auto", "192.168.4.20"] {
+            let one = || Toast { kind: Kind::Finished, tag: "finished", group: "c1".into(), lines: vec![title.into(), "Done".into()], launch: uri(&Act::Show), answer: None, install: false };
+            assert_eq!(faces(&one()), ["Chat\u{A0}1", "Done"]);
+            assert!(!xml(&one(), false).contains(title) && !digest(vec![one(), one()]).lines.iter().any(|l| l.contains(title)), "{title}");
+        }
+        privacy::set("off", None);
     }
 
     #[test]

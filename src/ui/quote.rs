@@ -279,7 +279,7 @@ pub fn sent_width(ui: &mut Ui, quotes: &[Part], size: f32, wrap: f32) -> f32 {
     let inset = ui.px(S12);
     quotes.iter().map(|(quote, q)| {
         let inset = if *quote { inset } else { 0.0 };
-        if *quote && (q.contains("```") || q.contains('|')) { wrap } else { (ui.cached(q, size, Font::Text, wrap - inset).1.x + inset).min(wrap) }
+        if *quote && (q.contains("```") || q.contains('|')) { wrap } else { (ui.cached_read(q, size, Font::Text, wrap - inset).1.x + inset).min(wrap) }
     }).fold(0.0, f32::max)
 }
 

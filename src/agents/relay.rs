@@ -28,7 +28,7 @@ pub fn able(store: &Store, sub: &Agent) -> Result<(), String> {
     match sub.parent.as_deref().and_then(|p| store.get(p)) {
         Some(root) if !runs(root) => Err("Only chats Nova runs with Claude can pass messages to their subagents".into()),
         None => Err("Its chat is gone".into()),
-        _ if !id_ok(&sub.agent_id) => Err(format!("{} cannot take messages: Claude has not said its agent id", name(sub))),
+        _ if !id_ok(&sub.agent_id) => Err(format!("{} cannot take messages: Claude has not said its agent id", crate::privacy::chat(&sub.id, &name(sub)))),
         _ => Ok(()),
     }
 }

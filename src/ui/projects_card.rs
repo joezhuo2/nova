@@ -124,23 +124,23 @@ impl Shell {
     pub fn add_project(&mut self, folder: PathBuf) {
         let name = folder.file_name().map_or(folder.display().to_string(), |n| n.to_string_lossy().into_owned());
         if self.config.projects.iter().any(|p| p.folder == folder) {
-            return (self.notice_ok, self.notice) = (false, Some(format!("{name} is already a project")));
+            return (self.notice_ok, self.notice) = (false, Some(format!("{} is already a project", crate::privacy::project(&name))));
         }
         self.config.projects.push(Project { name: name.clone(), folder, ..Project::default() });
         self.config.save();
-        (self.notice_ok, self.notice) = (true, Some(format!("Added the project {name}")));
+        (self.notice_ok, self.notice) = (true, Some(format!("Added the project {}", crate::privacy::project(&name))));
     }
 
     pub fn add_project_folder(&mut self, folder: &Path, dir: PathBuf) {
         let Some(p) = self.config.projects.iter_mut().find(|p| p.folder == folder) else { return };
         let machine = |f: &Path| crate::remote::split(f).map(|s| s.0);
         let said = if machine(folder) != machine(&dir) {
-            (false, format!("{} is not on the machine {} runs on", dir.display(), p.name))
+            (false, format!("{} is not on the machine {} runs on", crate::privacy::place(&dir), crate::privacy::project(&p.name)))
         } else if p.folder == dir || p.folders.contains(&dir) {
-            (false, format!("{} is already in {}", dir.display(), p.name))
+            (false, format!("{} is already in {}", crate::privacy::place(&dir), crate::privacy::project(&p.name)))
         } else {
             p.folders.push(dir.clone());
-            (true, format!("Added {}: new chats in {} can read and edit it", dir.display(), p.name))
+            (true, format!("Added {}: new chats in {} can read and edit it", crate::privacy::place(&dir), crate::privacy::project(&p.name)))
         };
         self.config.save();
         (self.notice_ok, self.notice) = (said.0, Some(said.1));
@@ -170,7 +170,7 @@ impl Shell {
             let k = group(t, status(&t.id), pull.as_ref(), merging);
             let side = [chat.map(|a| model_label(&a.model)), pull.map(|p| format!("PR #{}", p.number))].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
             let chip = if t.resolved { ("Reopen", Do::Resolve(t.id.clone(), false), "Moves the thread back to Idle") } else { ("Resolve", Do::Resolve(t.id.clone(), true), "Marks the thread as done and ends its process; a message opens it again") };
-            groups[k].push(Row { side, tip: "Opens the thread".into(), click: Some(Do::Load(t.id.clone())), chips: vec![chip], ..line(format!("project-thread:{}", t.id), t.title.clone(), TEXT) });
+            groups[k].push(Row { side, tip: "Opens the thread".into(), click: Some(Do::Load(t.id.clone())), chips: vec![chip], ..line(format!("project-thread:{}", t.id), crate::privacy::chat(&t.id, &t.title), TEXT) });
         }
         for (name, list) in GROUPS.iter().zip(groups).filter(|g| !g.1.is_empty()) {
             rows.push(line(format!("project-group:{name}"), format!("{name} ({})", list.len()), DIM));
@@ -182,7 +182,7 @@ impl Shell {
         }
         for a in &chats {
             let side = [a.status.label().to_string(), model_label(&a.model)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-            rows.push(Row { side, tip: "Opens the chat".into(), click: Some(Do::Session(a.id.clone())), ..line(format!("project-chat:{}", a.id), a.title.lines().next().unwrap_or_default(), TEXT) });
+            rows.push(Row { side, tip: "Opens the chat".into(), click: Some(Do::Session(a.id.clone())), ..line(format!("project-chat:{}", a.id), crate::privacy::chat(&a.id, a.title.lines().next().unwrap_or_default()), TEXT) });
         }
         rows
     }
@@ -199,7 +199,7 @@ impl Shell {
     fn project_file(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) -> Option<bool> {
         let f = p.file.as_mut()?;
         let home = std::env::home_dir().unwrap_or_default();
-        let title = f.path.strip_prefix(&home).map_or(f.path.display().to_string(), |r| format!("~{}{}", std::path::MAIN_SEPARATOR, r.display()));
+        let title = f.path.strip_prefix(&home).map_or(crate::privacy::place(&f.path), |r| crate::privacy::place(&Path::new("~").join(r)));
         match f.draw(ui, area, &title, focused, self.config.key("save"), self.config.vim, self.repos.demo.is_some()) {
             Some(editor::Event::Close) => return Some(true),
             Some(editor::Event::Notice(ok, said)) => {
@@ -246,7 +246,7 @@ impl Shell {
                 (p.tab, p.row, p.scroll, p.menu, p.adding) = (t, None, Scroll::default(), None, None);
             }
             let back = word_chip(ui, "All projects", area.x + area.w, Rect { y: area.y - ui.px(S4), h: ui.px(36.0), ..area }, area);
-            ui.hint(back, &format!("Back to the list (Esc). This project is {}", pr.folder.display()));
+            ui.hint(back, &format!("Back to the list (Esc). This project is {}", crate::privacy::place(&pr.folder)));
             ui.describe("project-back", Role::Button, "All projects", back);
             if ui.clicked(back) {
                 did = Some(Do::Back);
@@ -283,7 +283,7 @@ impl Shell {
                         let dir = f.parent().map(|d| d.strip_prefix(&pr.folder).unwrap_or(d).display().to_string()).unwrap_or_default();
                         let chips = vec![("Unpin", Do::Unpin(k), "Stops sending it with new chats; the file stays")];
                         let on = viewing && p.file.as_ref().is_some_and(|v| v.path == *f);
-                        rows.push(Row { side: if viewing { String::new() } else { dir }, tip: format!("Read or edit {}", f.display()), click: Some(Do::File(f.clone())), chips, on, ..line(format!("project-pin:{k}"), name, TEXT) });
+                        rows.push(Row { side: if viewing { String::new() } else { dir }, tip: format!("Read or edit {}", crate::privacy::place(f)), click: Some(Do::File(f.clone())), chips, on, ..line(format!("project-pin:{k}"), name, TEXT) });
                     }
                     if pr.pinned.is_empty() {
                         rows.push(line("project-pins-none", "No pinned files yet", DIM));
@@ -305,10 +305,10 @@ impl Shell {
                         rows.push(Row { choice: Some(value), click: Some(Do::Pick(c)), ..line(format!("project-default:{c}"), *name, TEXT) });
                     }
                     rows.push(line("project-defaults-note", "Opening the project sets these on the bar; Bar's choice leaves the bar's as it is", DIM));
-                    rows.push(Row { side: "main folder".into(), ..line("project-folder", pr.folder.display().to_string(), TEXT) });
+                    rows.push(Row { side: "main folder".into(), ..line("project-folder", crate::privacy::place(&pr.folder), TEXT) });
                     for (k, f) in pr.folders.iter().enumerate() {
                         let chips = vec![("Remove", Do::Unfolder(k), "Takes the folder out of the project; its files stay")];
-                        rows.push(Row { chips, ..line(format!("project-folder:{k}"), f.display().to_string(), TEXT) });
+                        rows.push(Row { chips, ..line(format!("project-folder:{k}"), crate::privacy::place(f), TEXT) });
                     }
                     let chips = vec![("Add", Do::Folder, "Pick another folder that new chats in this project can read and edit")];
                     rows.push(Row { chips, ..line("project-folder-add", "Add a folder to this project…", TEXT) });
@@ -321,18 +321,18 @@ impl Shell {
                 let asked = format!("project:{}", pr.folder.display());
                 if self.removing.as_ref().is_some_and(|(n, t)| *n == asked && ui.time - t < CONFIRM_SECS) {
                     let chips = vec![("Remove", Do::Forget(i), "Forgets the project in Nova; its folder and files stay"), ("Keep", Do::Keep, "Leaves the project as it is")];
-                    rows.push(Row { chips, ..line(format!("project:{i}"), format!("Remove {}? Its folder and files stay", pr.name), RED) });
+                    rows.push(Row { chips, ..line(format!("project:{i}"), format!("Remove {}? Its folder and files stay", crate::privacy::project(&pr.name)), RED) });
                     continue;
                 }
                 let chips = vec![("Remove", Do::Remove(i), "Forgets the project in Nova after you confirm; its folder and files stay")];
                 let paused = if pr.paused { "Paused · " } else { "" };
-                rows.push(Row { side: format!("{paused}{}", pr.folder.display()), tip: "Opens the project: new chats start in its folder with its defaults".into(), click: Some(Do::Open(i)), chips, ..line(format!("project:{i}"), pr.name.clone(), TEXT) });
+                rows.push(Row { side: format!("{paused}{}", crate::privacy::place(&pr.folder)), tip: "Opens the project: new chats start in its folder with its defaults".into(), click: Some(Do::Open(i)), chips, ..line(format!("project:{i}"), crate::privacy::project(&pr.name), TEXT) });
             }
             if rows.is_empty() {
                 rows.push(line("projects-none", "No projects yet: a project is a folder with its own instructions, pinned files, defaults and chats", DIM));
             }
             let make = if p.adding.is_some() { ("Create", Do::Name, "Makes the folder and adds the project") } else { ("New", Do::New, "Type a name; Nova makes a folder with it") };
-            let side = self.config.projects_parent.as_ref().map_or(format!("in Documents{}Nova", std::path::MAIN_SEPARATOR), |d| format!("in {}", d.display()));
+            let side = self.config.projects_parent.as_ref().map_or(format!("in Documents{}Nova", std::path::MAIN_SEPARATOR), |d| format!("in {}", crate::privacy::place(d)));
             let folder = ("Folder", Do::Parent, "Pick the folder new projects are made in");
             rows.push(Row { field: true, side, chips: vec![make, folder], ..line("project-new", "New project", TEXT) });
             rows.push(Row { chips: vec![("Add", Do::Add, "Pick a folder you already have")], ..line("project-add", "Add a folder as a project", TEXT) });
@@ -431,7 +431,7 @@ impl Shell {
                 self.config.use_project(i);
                 self.config.save();
                 let pr = self.config.projects[i].clone();
-                say(self, true, format!("New chats start in {}", pr.name));
+                say(self, true, format!("New chats start in {}", crate::privacy::project(&pr.name)));
                 let tab = if pr.coordinator.is_empty() { 0 } else { THREADS };
                 (p.folder, p.tab, p.tab_glide, p.row, p.scroll) = (Some(pr.folder), tab, Rubber::new(tab as f32), None, Scroll::default());
             }
@@ -441,7 +441,7 @@ impl Shell {
                 self.removing = None;
                 let gone = self.config.projects.remove(i);
                 self.config.save();
-                self.removed(format!("Removed the project {}; its folder stays", gone.name), Undo::Project(i, gone));
+                self.removed(format!("Removed the project {}; its folder stays", crate::privacy::project(&gone.name)), Undo::Project(i, gone));
             }
             Some(Do::New) => {
                 (p.adding, p.row) = (Some(0), rows.iter().position(|r| r.field));
@@ -504,7 +504,7 @@ impl Shell {
                 if let Some(i) = open {
                     let gone = self.config.projects[i].folders.remove(k);
                     self.config.save();
-                    say(self, true, format!("Took {} out of the project; its files stay", gone.display()));
+                    say(self, true, format!("Took {} out of the project; its files stay", crate::privacy::place(&gone)));
                 }
             }
             None => {}

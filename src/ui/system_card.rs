@@ -158,14 +158,14 @@ impl Shell {
         let (size_, small, row, line) = (ui.px(13.0), ui.px(12.0), ui.px(ROW), ui.px(18.0));
         let view = Rect { x: area.x, w: area.w, ..ui.well(area) };
         let project = |a: &Agent| match self.config.project_at(&a.home) {
-            Some(i) => (self.config.projects[i].name.clone(), self.config.projects[i].folder.clone()),
-            None => (crate::config::folder_name(&a.home).unwrap_or_else(|| "No folder".into()), a.home.clone()),
+            Some(i) => (crate::privacy::project(&self.config.projects[i].name).into_owned(), self.config.projects[i].folder.clone()),
+            None => (crate::config::folder_shown(&a.home).unwrap_or_else(|| "No folder".into()), a.home.clone()),
         };
         let by_project = self.system.by_project;
         let rows = merged(s.chats.iter().filter_map(|u| {
             let a = store.get(&u.id)?;
             let (name, folder) = project(a);
-            let title = if a.title.is_empty() { name.clone() } else { a.title.lines().next().unwrap_or_default().to_string() };
+            let title = if a.title.is_empty() { name.clone() } else { crate::privacy::chat(&a.id, a.title.lines().next().unwrap_or_default()).into_owned() };
             Some(if by_project { (name, Use { id: folder.to_string_lossy().into_owned(), ..u.clone() }) } else { (title, u.clone()) })
         }).collect());
         let missing = store.agents.iter().filter(|a| a.parent.is_none() && a.busy() && !s.chats.iter().any(|u| u.id == a.id)).count();

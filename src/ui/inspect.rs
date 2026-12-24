@@ -201,7 +201,8 @@ pub fn labels(ui: &mut Ui, tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<
             *dropped.entry(t.folder.as_os_str()).or_default() += 1;
             continue;
         }
-        let title = if t.title.len() <= 32 && !t.title.contains('\n') { std::borrow::Cow::Borrowed(t.title) } else { short(t.title, 32).into() };
+        let named = crate::privacy::chat(t.id, t.title);
+            let title = if named.len() <= 32 && !named.contains('\n') { std::borrow::Cow::Borrowed(&*named) } else { short(&named, 32).into() };
         let (status, working) = (status_icon(t.status), t.status == Status::Working);
         let tone = status_color(t.status);
         let tw = ui.measure(&title, size, Font::Title);
@@ -249,7 +250,7 @@ pub fn labels(ui: &mut Ui, tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<
     let small = ui.px(10.5);
     let mut hidden: HashMap<String, usize> = HashMap::new();
     for (folder, n) in dropped {
-        *hidden.entry(crate::config::folder_name(std::path::Path::new(folder)).unwrap_or("no folder".into())).or_default() += n;
+        *hidden.entry(crate::config::folder_shown(std::path::Path::new(folder)).unwrap_or("no folder".into())).or_default() += n;
     }
     for (pos, name) in folders {
         let middle = Rect::new(pos.x - 1.0, pos.y - small * 0.6, 2.0, (small * LINE).round());
@@ -533,7 +534,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
             parts.insert(beside(&parts), (said.clone(), DIM));
         }
         parts.splice(0..0, trouble.clone());
-        parts.splice(0..0, crate::remote::name(&a.folder).map(|n| (format!("on {n}"), TEXT)));
+        parts.splice(0..0, crate::remote::name(&a.folder).map(|n| (format!("on {}", crate::privacy::server(&n)), TEXT)));
         parts
     };
     let (mut full, mut calls) = (true, true);
@@ -606,13 +607,13 @@ fn state_parts(a: &Agent, tone: [u8; 4], pct: f32, tokens: u64) -> Vec<Part> {
 
 pub fn card(ui: &mut Ui, a: &Agent, t: &Touched, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>, keys: [&str; 2], always: &mut bool) -> (Rect, Option<bool>) {
     let (title, size, small, pad, margin) = (ui.px(15.0), ui.px(13.0), ui.px(12.0), ui.px(20.0), ui.px(12.0));
-    let folder = crate::config::folder_name(&a.home).unwrap_or("none".into());
+    let folder = crate::config::folder_shown(&a.home).unwrap_or("none".into());
     let effort = a.effort.as_deref().map_or(String::new(), |e| format!(" · {}", effort_label(e)));
     let (tone, pct) = (status_color(a.status), ui.count(&format!("card:{}:ctx", a.id), a.context_pct() as f64) as f32);
     let tokens = ui.count(&format!("card:{}:tokens", a.id), a.tokens as f64).round() as u64;
     let state = state_parts(a, tone, pct, tokens);
     let mut rows = vec![
-        (short(&a.title, 60), TEXT),
+        (short(&crate::privacy::agent(a), 60), TEXT),
         (format!("{}{effort} · {folder}", model_label(&a.model)), DIM),
         (join(&state), tone),
     ];
@@ -698,14 +699,23 @@ enum Row<'a> {
     Fold { file: usize, start: u32, count: u32, open: bool },
     Line(usize, Side<'a>, Side<'a>),
     Note(String),
+    Slot,
 }
 
 pub enum DiffPick {
     Hunk(usize, bool),
     Line(String, u32, char),
+    Reach(u32, char),
     /// The run of unmodified lines that starts at this new-side line.
     Unfold(String, u32),
     Refold(String, u32),
+}
+
+#[derive(Default)]
+pub struct Slots {
+    pub rows: Vec<(Option<(u32, bool)>, f32)>,
+    pub range: Option<(u32, u32, bool)>,
+    pub out: std::cell::RefCell<Vec<(usize, Rect)>>,
 }
 
 pub struct Diffs<'a> {
@@ -723,6 +733,7 @@ pub struct Diffs<'a> {
     pub foldable: &'a [bool],
     pub whose: &'a dyn Fn(&str) -> Option<String>,
     pub empty: &'a str,
+    pub slots: Option<&'a Slots>,
 }
 
 /// Rows for `count` unmodified new-side lines from `start`, as a fold or, once opened, as context lines.
@@ -839,7 +850,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
         return None;
     }
     let whole = |f: usize, path: &str| d.texts.get(path).filter(|t| !t.is_empty() && d.foldable.get(f).copied().unwrap_or(false)).map(Vec::as_slice);
-    let cells: Vec<Option<Vec<Hunk>>> = d.files.iter().enumerate().map(|(f, (path, hunks))| accepted.is_none().then(|| notebook_hunks(path, hunks, whole(f, path))).flatten()).collect();
+    let cells: Vec<Option<Vec<Hunk>>> = d.files.iter().enumerate().map(|(f, (path, hunks))| (accepted.is_none() && d.slots.is_none()).then(|| notebook_hunks(path, hunks, whole(f, path))).flatten()).collect();
     let files: Vec<(&str, &[Hunk])> = d.files.iter().zip(&cells).map(|(f, c)| (f.0, c.as_deref().unwrap_or(f.1))).collect();
     let mut rows = Vec::new();
     let mut folds = Vec::new();
@@ -850,7 +861,9 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
             if f > 0 && accepted.is_none() {
                 rows.push(Row::Space);
             }
-            rows.push(Row::File(Path::new(path).strip_prefix(folder).map_or(path.to_string(), |p| p.display().to_string()), path));
+            if d.slots.is_none() {
+                rows.push(Row::File(Path::new(path).strip_prefix(folder).map_or(path.to_string(), |p| p.display().to_string()), path));
+            }
         }
         let text = whole(f, path).filter(|_| cells[f].is_none());
         let open = |ui: &mut Ui, start: u32| {
@@ -902,9 +915,30 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
     let mut placed = Vec::with_capacity(rows.len());
     let mut whose = Vec::with_capacity(rows.len());
     let mut part = Vec::with_capacity(rows.len());
+    let mut beds: Vec<(usize, usize, usize)> = Vec::new();
+    let mut spots: HashMap<(u32, bool), Vec<(usize, usize)>> = HashMap::new();
+    for (k, (at, h)) in d.slots.iter().flat_map(|s| s.rows.iter().enumerate()) {
+        let n = (h / lh).ceil().max(1.0) as usize;
+        match at {
+            Some(at) => spots.entry(*at).or_default().push((k, n)),
+            None => {
+                beds.push((k, placed.len(), n));
+                placed.extend((0..n).map(|_| Row::Slot));
+            }
+        }
+    }
+    whose.resize(placed.len(), 0);
+    part.resize(placed.len(), 1.0);
     for ((row, f), e) in rows.into_iter().zip(owner).zip(folds) {
+        let below: Vec<(usize, usize)> = match &row {
+            Row::Line(_, l, r) if !spots.is_empty() => {
+                let sides = [l, r].into_iter().enumerate().filter_map(|(j, s)| s.as_ref().filter(|s| !(split && j == 0 && s.0 == ' ')));
+                sides.filter_map(|s| spots.remove(&(s.2, s.0 == '-'))).flatten().collect()
+            }
+            _ => Vec::new(),
+        };
         let lines = match row {
-            Row::Line(k, l, r) if files[f].0.ends_with(".ipynb") => wrapped(k, l, r, fits),
+            Row::Line(k, l, r) if d.slots.is_some() || files[f].0.ends_with(".ipynb") => wrapped(k, l, r, fits),
             row => vec![row],
         };
         for row in lines {
@@ -922,6 +956,12 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                 part.push(e);
             }
         }
+        for (k, n) in below {
+            beds.push((k, placed.len(), n));
+            placed.extend((0..n).map(|_| Row::Slot));
+            whose.resize(placed.len(), f);
+            part.resize(placed.len(), e);
+        }
     }
     let rows = placed;
     let (tops, tall) = super::bar::fold_tops(&part, lh);
@@ -936,7 +976,8 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
     let mut sel = None;
     for j in 0..1 + split as usize {
         let area = Rect { x: x + j as f32 * (half + gap), w: half, ..view }.intersect(&view);
-        let (range, _) = ui.grid_select(&format!("diff:{j}"), area, Vec2::new(text_x(j), top), Vec2::new(cw, lh));
+        let off = d.slots.is_some() && ui.input.pressed && ui.input.cursor.is_some_and(|c| c.x < text_x(j) || matches!(rows.get(((c.y - top) / lh).max(0.0) as usize), Some(Row::Slot)));
+        let (range, _) = ui.grid_select(&format!("diff:{j}"), if off { Rect::default() } else { area }, Vec2::new(text_x(j), top), Vec2::new(cw, lh));
         sel = sel.or(range.map(|r| (j, r)));
     }
     if let Some((j, (from, to))) = sel.filter(|_| ui.copy_key()) {
@@ -957,7 +998,7 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
             continue;
         }
         match row {
-            Row::Space => {}
+            Row::Space | Row::Slot => {}
             Row::File(path, key) => {
                 let (w, shown) = (ui.text_in(path, r, ui.px(13.0), TEXT, Font::Mono, Some(view)), r.intersect(&view));
                 let whose = (d.whose)(key);
@@ -974,9 +1015,11 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                 ui.fill(clip, ui.px(4.0), HOVER);
                 let tone = if hot { TEXT } else { DIM };
                 let at = Rect { x: r.x + number + gap, ..r };
-                ui.text_in(if *open { CHEVRON_DOWN } else { CHEVRON }, Rect { y: r.y + ui.px(1.0), ..at }, ui.px(10.0), tone, Font::Icon, Some(clip));
+                if live {
+                    ui.text_in(if *open { CHEVRON_DOWN } else { CHEVRON }, Rect { y: r.y + ui.px(1.0), ..at }, ui.px(10.0), tone, Font::Icon, Some(clip));
+                }
                 let label = plural(*count as usize, "unmodified line");
-                ui.text_in(&label, Rect { x: at.x + ui.px(16.0), ..r }, size, tone, Font::Text, Some(clip));
+                ui.text_in(&label, Rect { x: at.x + if live { ui.px(16.0) } else { 0.0 }, ..r }, size, tone, Font::Text, Some(clip));
                 if live {
                     let (hint, verb) = if *open { ("Click to hide these lines", "Hide") } else { ("Click to show these lines", "Show") };
                     ui.hint(clip, hint);
@@ -1028,7 +1071,9 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                         }
                     }
                     let num = Rect { w: number + gap * 0.5, ..cell }.intersect(&clip);
-                    let marked = d.commenting == Some((files[whose[i]].0, *no, *sign));
+                    let at = right.filter(|_| d.slots.is_some() && *sign == ' ').map_or(*no, |r| r.2);
+                    let chosen = d.slots.and_then(|s| s.range).is_some_and(|(a, b, left)| *no > 0 && (a..=b).contains(&at) && left == (*sign == '-') && !(split && j == 0 && *sign == ' '));
+                    let marked = chosen || d.commenting == Some((files[whose[i]].0, *no, *sign));
                     if marked {
                         ui.fill(clip, 0.0, NOTE);
                     }
@@ -1041,15 +1086,18 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                         ui.text_in(COMMENT, Rect { x: num.x + (num.w - iw) * 0.5, y: cell.y + ui.px(2.0), ..cell }, size, AMBER, Font::Icon, Some(clip));
                     }
                     if hot {
-                        ui.hint(num, "Comment on this line");
+                        ui.hint(num, if d.slots.is_some() { "Comment on this line. Drag to take more lines" } else { "Comment on this line" });
                         ui.describe(format!("comment:{i}:{j}"), accesskit::Role::Button, format!("Comment on line {no}"), num);
                         if ui.clicked(num) {
-                            picked = Some(DiffPick::Line(files[whose[i]].0.to_string(), *no, *sign));
+                            picked = Some(DiffPick::Line(files[whose[i]].0.to_string(), at, *sign));
                         }
                     } else if !marked && *no > 0 {
                         let no = no.to_string();
                         let nx = cell.x + number - ui.measure(&no, size, Font::Mono);
                         ui.text_in(&no, Rect { x: nx, ..cell }, size, DIM, Font::Mono, Some(clip));
+                    }
+                    if d.slots.is_some() && *no > 0 && ui.input.down && !ui.input.pressed && ui.hovered(clip) {
+                        picked = Some(DiffPick::Reach(at, *sign));
                     }
                     let mark = match sign {
                         '+' => ADDED,
@@ -1081,6 +1129,10 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
     }
     ui.alpha = solid;
     ui.soften(view, scroll.pos, scroll.content - view.h - scroll.pos);
+    if let Some(s) = d.slots {
+        let beds = beds.into_iter().map(|(k, i, n)| (k, Rect::new(x + number + gap, top + tops[i].0, view.w - number - gap, n as f32 * lh)));
+        s.out.replace(beds.collect());
+    }
     picked
 }
 
@@ -1269,7 +1321,7 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
             if !cut[n] {
                 ui.text(&s.tool, Vec2::new(x, top), size, TEXT, Font::Text, Some(mine));
             }
-            let end = name + if cut[n] && text.is_empty() { 0.0 } else { ui.selectable(&text, Vec2::new(text_x, top + name), size, DIM, Font::Text, room, Some(mine)).y };
+            let end = name + if cut[n] && text.is_empty() { 0.0 } else { ui.prose(&text, Vec2::new(text_x, top + name), size, DIM, Font::Text, room, Some(mine)).y };
             if !s.detail.is_empty() {
                 ui.place = step_place(s);
                 ui.markdown(&s.detail, Vec2::new(text_x, top + end + gap), size, TEXT, room, mine);
@@ -1635,7 +1687,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 if body.h > 0.5 {
                     let at = Vec2::new(x + indent, y + line);
                     if shown {
-                        ui.selectable(&m.text, at, size, DIM, Font::Text, wrap, Some(body));
+                        ui.prose(&m.text, at, size, DIM, Font::Text, wrap, Some(body));
                     } else {
                         ui.wrapped(&m.text, at, size, DIM, Font::Text, wrap, Some(body));
                     }
@@ -1660,7 +1712,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 let (top, id) = (y, prompt_id(i));
                 let y = y + quoted(i).map_or(0.0, |q| quote::sent_height(ui, q, id, size, wrap, open, true));
                 let body = cuts[i].map_or(view, |c| Rect::new(view.x, y, view.w, c).intersect(&view));
-                let said = ui.selectable(text, Vec2::new(x + indent, y), size, tone, Font::Text, wrap, Some(body));
+                let said = ui.prose(text, Vec2::new(x + indent, y), size, tone, Font::Text, wrap, Some(body));
                 let line = said.y;
                 if mine(i) {
                     let (side, lift) = (ui.px(8.0), ui.px(4.0));
@@ -2015,10 +2067,10 @@ pub fn team(ui: &mut Ui, a: &Agent, agents: &[Agent], now: u64, scroll: &mut Scr
                 let lead = mark(ui, m.status, label, clip);
                 let model = model_label(&m.model);
                 let mw = right(ui, &model, label);
-                let fitted = ui.fit(m.known_as(), size, Font::Text, (label.w - lead - mw).max(0.0));
+                let fitted = ui.fit(&crate::privacy::chat(&m.id, m.known_as()), size, Font::Text, (label.w - lead - mw).max(0.0));
                 ui.text_in(&fitted, Rect { x: label.x + lead, ..label }, size, TEXT, Font::Text, Some(clip));
-                ui.hint(shown, &format!("{}: {}. Click to open its chat", m.known_as(), m.status.label()));
-                ui.describe(format!("mate:{c}"), accesskit::Role::Button, format!("{}, {model}, {}, opens its chat", m.known_as(), m.status.label()), shown);
+                ui.hint(shown, &format!("{}: {}. Click to open its chat", crate::privacy::chat(&m.id, m.known_as()), m.status.label()));
+                ui.describe(format!("mate:{c}"), accesskit::Role::Button, format!("{}, {model}, {}, opens its chat", crate::privacy::chat(&m.id, m.known_as()), m.status.label()), shown);
                 if ui.clicked(shown) {
                     picked = Some(m.id.clone());
                 }
@@ -2032,7 +2084,7 @@ pub fn team(ui: &mut Ui, a: &Agent, agents: &[Agent], now: u64, scroll: &mut Scr
             let r = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
             let (from, to) = (named(&m.from), named(&m.to));
             ui.text(&format!("{from} → {to}"), Vec2::new(x + inset, y), small, DIM, Font::Text, Some(view));
-            ui.selectable(&m.text, Vec2::new(x + inset, y + who_h), size, TEXT, Font::Text, wrap, Some(view));
+            ui.prose(&m.text, Vec2::new(x + inset, y + who_h), size, TEXT, Font::Text, wrap, Some(view));
             if m.at > 0 {
                 ui.hint(r, &format!("{} ago", ago(now.saturating_sub(m.at))));
             }
@@ -2124,7 +2176,7 @@ mod tests {
         let card = Rect::new(0.0, 0.0, 600.0, 700.0);
         let draw = |unfolded: &HashSet<(String, u32)>, foldable: bool| {
             let mut ui = ui_at(Vec2::ZERO, false);
-            let d = Diffs { files: &files, folder: Path::new("C:\\work"), accepted: None, split: false, notes: &[], commenting: None, unfolded, texts: &texts, whose: &|_| None, foldable: &[foldable], empty: "" };
+            let d = Diffs { files: &files, folder: Path::new("C:\\work"), accepted: None, split: false, notes: &[], commenting: None, unfolded, texts: &texts, whose: &|_| None, foldable: &[foldable], empty: "", slots: None };
             diffs(&mut ui, &d, &mut Scroll::default(), card, 0.0);
             ui.access.iter().filter(|a| a.key.starts_with("fold:")).map(|a| a.label.clone()).collect::<Vec<_>>()
         };
@@ -2135,7 +2187,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut tall = |unfolded: &HashSet<(String, u32)>| {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.05);
-            let d = Diffs { files: &files, folder: Path::new("C:\\work"), accepted: None, split: false, notes: &[], commenting: None, unfolded, texts: &texts, whose: &|_| None, foldable: &[true], empty: "" };
+            let d = Diffs { files: &files, folder: Path::new("C:\\work"), accepted: None, split: false, notes: &[], commenting: None, unfolded, texts: &texts, whose: &|_| None, foldable: &[true], empty: "", slots: None };
             let mut scroll = Scroll::default();
             diffs(&mut ui, &d, &mut scroll, card, 0.0);
             scroll.content

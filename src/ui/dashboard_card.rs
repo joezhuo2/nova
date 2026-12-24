@@ -45,6 +45,8 @@ pub(super) enum Go {
     Task(String, String),
     Made(String, Card),
     Link(String),
+    Pull(String, u64, PathBuf),
+    Issue,
     Folder(PathBuf),
 }
 
@@ -67,7 +69,7 @@ impl Shell {
 
     fn dashboard_lines(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, id: &'static str) -> (Vec<Line>, &'static str) {
         let line = |key: String, text: String, side: String, go: Go| Line { key, text, side, tone: DIM, go: Some(go) };
-        let title = |a: &Agent| if a.title.is_empty() { "Untitled agent".to_string() } else { inspect::short(&a.title, 200) };
+        let title = |a: &Agent| if a.title.is_empty() { "Untitled agent".to_string() } else { inspect::short(&crate::privacy::agent(a), 200) };
         let mut rows = Vec::new();
         let none = match id {
             "usage" => {
@@ -114,7 +116,7 @@ impl Shell {
             }
             "agents" => {
                 let working = super::super::sessions::listed(v.store, "", 0, std::time::SystemTime::now()).into_iter().filter(|a| a.status == Status::Working);
-                rows.extend(working.map(|a| line(a.id.clone(), title(a), crate::config::folder_name(&a.home).unwrap_or_default(), Go::Chat(a.id.clone()))));
+                rows.extend(working.map(|a| line(a.id.clone(), title(a), crate::config::folder_shown(&a.home).unwrap_or_default(), Go::Chat(a.id.clone()))));
                 "No agents working"
             }
             "system" => {
@@ -130,17 +132,17 @@ impl Shell {
                 self.read_made(ui, v.store);
                 let mut all: Vec<_> = self.made.1.iter().flat_map(|m| m.cards.iter().filter(|c| artifacts::press(c).is_some()).map(move |c| (m, c))).collect();
                 all.sort_by_key(|(_, c)| Reverse(c.at));
-                rows.extend(all.into_iter().map(|(m, c)| line(format!("{}:{}", m.id, c.path.display()), c.name.clone(), inspect::short(&m.title, 40), Go::Made(m.id.clone(), c.clone()))));
+                rows.extend(all.into_iter().map(|(m, c)| line(format!("{}:{}", m.id, c.path.display()), c.name.clone(), inspect::short(&crate::privacy::chat(&m.id, &m.title), 40), Go::Made(m.id.clone(), c.clone()))));
                 if self.made.0 == f32::MIN { "Looking for documents…" } else { "No artifacts yet" }
             }
             "source" => {
                 let (mut all, _, _, loaded) = self.known_pulls();
                 all.sort_by_key(|r| (matches!(r.state.as_str(), "Merged" | "Closed"), Reverse(r.at)));
                 rows.extend(all.iter().map(|r| {
-                    let title = if !r.title.is_empty() { &r.title } else if r.issue { "Issue" } else { "Pull request" };
+                    let title = if !r.title.is_empty() { crate::privacy::title(&r.title) } else if r.issue { "Issue".into() } else { "Pull request".into() };
                     let project = super::super::sessions::group_name(&self.config, &r.home);
                     let side = [r.state.as_str(), &project].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                    line(format!("{}#{}", r.repo, r.number), format!("#{} {title}", r.number), side, Go::Link(source_card::url(r)))
+                    line(format!("{}#{}", r.repo, r.number), format!("#{} {title}", r.number), side, source_card::to(r))
                 }));
                 if loaded { "No pull requests or issues yet" } else { "Looking for pull requests and issues…" }
             }
@@ -149,7 +151,7 @@ impl Shell {
                 all.retain(|t| !t.gone);
                 all.sort_by_key(|t| Reverse(t.at));
                 rows.extend(all.iter().map(|t| {
-                    let name = t.path.file_name().map_or(t.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                    let name = crate::privacy::dir(&t.path);
                     let changes = t.changed.map(|n| if n == 0 { "No changes".to_string() } else { inspect::plural(n, "change") });
                     let side = changes.into_iter().chain([super::super::sessions::group_name(&self.config, &t.root)]).collect::<Vec<_>>().join(" · ");
                     line(t.path.display().to_string(), name, side, Go::Folder(t.path.clone()))
@@ -380,6 +382,8 @@ impl Shell {
             }
             Go::Link(to) if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some(format!("The demo opens nothing: {to}"))),
             Go::Link(to) => ui.link = Some(to),
+            Go::Pull(repo, number, home) => self.open_pull(ui, &repo, number, home),
+            Go::Issue => self.open_issue(ui, "", None),
             Go::Folder(_) if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some("The demo opens and removes nothing".into())),
             Go::Folder(path) => _ = crate::platform::open(&path),
             Go::Section("updates") => self.open_setup(ui),

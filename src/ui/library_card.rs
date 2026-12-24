@@ -245,7 +245,7 @@ impl Shell {
             self.library.skills = Some((dirs, skills));
         }
         self.read_made(ui, v.store);
-        let pages = self.made.1.iter().flat_map(|m| m.cards.iter().map(|c| Hit { name: c.name.clone(), about: format!("{} · {}", artifacts::about(c).0, m.title), act: Act::Page(m.id.clone(), c.clone()) }));
+        let pages = self.made.1.iter().flat_map(|m| m.cards.iter().map(|c| Hit { name: c.name.clone(), about: format!("{} · {}", artifacts::about(c).0, crate::privacy::chat(&m.id, &m.title)), act: Act::Page(m.id.clone(), c.clone()) }));
         let pages = found(pages, q, by[0], |_, n| n);
         let skills = self.library.skills.iter().flat_map(|s| &s.1).map(|s| {
             let act = s.scope.split_once('@').map_or_else(|| Act::Skill(s.dir.clone(), s.edited), |(plugin, _)| Act::Bundled(plugin.into(), s.edited));

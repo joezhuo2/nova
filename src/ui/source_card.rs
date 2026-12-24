@@ -8,9 +8,26 @@ const SYNC_SECS: f32 = 3.0;
 #[derive(Default)]
 pub struct Code {
     pub pulls: pulls::Hub,
+    pub(super) review: review_card::Card,
+    pub(super) issue: issue_card::Card,
     pub(super) trees: worktrees_card::Hub,
     pub(super) sorts: [Sort; 2],
     synced: Option<(f32, usize, u64)>,
+}
+
+impl Code {
+    pub fn names(&self, each: &mut dyn FnMut(crate::privacy::Name)) {
+        use crate::privacy::{Kind, Name};
+        worktrees_card::lock(&self.trees).names(each);
+        for r in &pulls::lock(&self.pulls).rows {
+            if let Some((owner, name)) = r.repo.split_once('/') {
+                each(Name::Text(Kind::Account, "", owner));
+                each(Name::Text(Kind::Project, "", name));
+            }
+            each(Name::Text(Kind::Chat, &r.chat, &r.chat_title));
+            each(Name::Dir(&r.home));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -170,12 +187,20 @@ pub(super) fn since(now: u64, at: u64) -> String {
     }
 }
 
+pub fn shown(a: &Agent) -> String {
+    a.title.lines().next().filter(|t| !t.is_empty()).map_or("Untitled agent".into(), |t| crate::privacy::chat(&a.id, t).into_owned())
+}
+
 pub fn title(a: &Agent) -> String {
     a.title.lines().next().filter(|t| !t.is_empty()).unwrap_or("Untitled agent").to_string()
 }
 
 pub(super) fn url(r: &Pull) -> String {
     format!("https://github.com/{}/{}/{}", r.repo, if r.issue { "issues" } else { "pull" }, r.number)
+}
+
+pub(super) fn to(r: &Pull) -> dashboard::Go {
+    if r.issue { dashboard::Go::Link(url(r)) } else { dashboard::Go::Pull(r.repo.clone(), r.number, r.home.clone()) }
 }
 
 impl Shell {
@@ -227,11 +252,12 @@ impl Shell {
             .iter()
             .map(|r| {
                 let project = super::super::sessions::group_name(&self.config, &r.home);
-                let chat = v.store.get(&r.chat).map_or(r.chat_title.clone(), title);
+                let chat = v.store.get(&r.chat).map_or_else(|| crate::privacy::chat(&r.chat, &r.chat_title).into_owned(), shown);
                 let what = if r.issue { "Issue" } else { "Pull request" };
                 let about = [r.state.as_str(), &project, &r.did, &chat].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                let chips = if r.chat.is_empty() { Vec::new() } else { vec![(CHATS, "Open chat", "Opens the chat that last worked on it")] };
-                Line { key: format!("pull:{}#{}", r.repo, r.number), text: format!("#{} {}", r.number, if r.title.is_empty() { what } else { &r.title }), about, side: since(now, r.at), tip: format!("{what} in {}. Opens it on GitHub", r.repo), click: true, chips, sort: (r.at, project, r.number), ..Line::default() }
+                let chat = (!r.chat.is_empty()).then_some((CHATS, "Open chat", "Opens the chat that last worked on it"));
+                let chips = chat.into_iter().chain((!r.issue).then_some((GLOBE, "Open on GitHub", "Opens it in your browser"))).collect();
+                Line { key: format!("pull:{}#{}", r.repo, r.number), text: format!("#{} {}", r.number, if r.title.is_empty() { what.into() } else { crate::privacy::title(&r.title) }), about, side: since(now, r.at), tip: format!("{what} in {}. {}", crate::privacy::repo(&r.repo), if r.issue { "Opens it on GitHub" } else { "Opens it here to read and review" }), click: true, chips, sort: (r.at, project, r.number), ..Line::default() }
             })
             .collect();
         let note = match &error {
@@ -241,8 +267,9 @@ impl Shell {
         let none = if loaded { NONE } else { "Looking for pull requests and issues…" };
         let note = if rows.is_empty() { "Pull requests and issues" } else { &note };
         match listed(ui, p, area, focused, "source", (note, busy), &HEADS, &mut self.code.sorts[0], &lines, none)? {
-            Press::Row(i) if demo => (self.notice_ok, self.notice) = (true, Some(format!("The demo opens nothing: {}", url(&rows[i])))),
-            Press::Row(i) => ui.link = Some(url(&rows[i])),
+            Press::Row(i) if !rows[i].issue => self.went = Some(to(&rows[i])),
+            Press::Row(i) | Press::Chip(i, "Open on GitHub") if demo => (self.notice_ok, self.notice) = (true, Some(format!("The demo opens nothing: {}", url(&rows[i])))),
+            Press::Row(i) | Press::Chip(i, "Open on GitHub") => ui.link = Some(url(&rows[i])),
             Press::Chip(i, _) => {
                 let id = rows[i].chat.clone();
                 p.closing = !p.pinned;

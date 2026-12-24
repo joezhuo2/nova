@@ -38,6 +38,7 @@ pub use theme::*;
 use glam::Vec2;
 use glyphon::cosmic_text::{Feature, FeatureTag, FontFeatures, Motion};
 use glyphon::{Attrs,Buffer, Color, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache, TextArea, TextBounds, Weight};
+use crate::privacy;
 use input::TextInput;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -465,13 +466,31 @@ impl Menu {
     }
 }
 
-fn selected_text(buffer: &Buffer, a: (usize, usize), b: (usize, usize)) -> String {
+fn line_of<'a>(real: Option<&'a str>, i: usize, drawn: &'a str) -> &'a str {
+    real.filter(|_| privacy::on()).and_then(|r| r.lines().nth(i)).filter(|l| l.len() == drawn.len()).unwrap_or(drawn)
+}
+
+fn part_of(real: Option<&str>, i: usize, drawn: &str, from: usize, to: usize) -> String {
+    let part = drawn.get(from..to).unwrap_or_default();
+    match real.filter(|_| privacy::on()).and_then(|r| r.lines().nth(i)) {
+        Some(l) if l != drawn && l.len() == drawn.len() => l.get(from..to).unwrap_or_default().into(),
+        Some(l) if l != drawn && (privacy::unmasked(drawn) != l || privacy::splits(drawn, from) || privacy::splits(drawn, to)) => String::new(),
+        Some(l) if l != drawn => privacy::unmasked(part),
+        _ => part.into(),
+    }
+}
+
+fn selected_text(buffer: &Buffer, a: (usize, usize), b: (usize, usize), real: Option<&str>) -> String {
+    let end = buffer.lines.last().map_or((0, 0), |l| (buffer.lines.len() - 1, l.text().len()));
+    if let Some(real) = real.filter(|_| privacy::on() && a == (0, 0) && b == end) {
+        return real.into();
+    }
     let mut out = String::new();
     for (i, l) in buffer.lines.iter().enumerate().skip(a.0).take(b.0 + 1 - a.0) {
         let t = l.text();
         let from = if i == a.0 { a.1.min(t.len()) } else { 0 };
         let to = if i == b.0 { b.1.min(t.len()) } else { t.len() };
-        out.push_str(t.get(from..to).unwrap_or_default());
+        out.push_str(&part_of(real, i, t, from, to));
         if i != b.0 {
             out.push('\n');
         }
@@ -744,7 +763,12 @@ impl Ui {
     }
 
     pub fn describe(&mut self, key: impl Into<String>, role: accesskit::Role, label: impl Into<String>, rect: Rect) {
-        self.access.push(Access { key: key.into(), role, label: label.into(), value: None, rect });
+        let label = label.into();
+        let label = match privacy::shown(&label) {
+            std::borrow::Cow::Owned(hidden) => hidden,
+            _ => label,
+        };
+        self.access.push(Access { key: key.into(), role, label, value: None, rect });
     }
 
     pub fn scope(&mut self, from: usize, top: bool) {
@@ -881,6 +905,14 @@ impl Ui {
             freed += !keep as usize;
             keep
         });
+        if privacy::on() {
+            for a in &mut self.access {
+                let hidden = a.value.as_deref().map(|v| if a.role == accesskit::Role::MultilineTextInput { privacy::read(v) } else { privacy::shown(v) });
+                if let Some(std::borrow::Cow::Owned(hidden)) = hidden {
+                    a.value = Some(hidden);
+                }
+            }
+        }
         self.docs.retain(|_, d| std::mem::take(&mut d.1));
         self.heights.retain(|_, h| std::mem::take(&mut h.used));
         if self.last.len() > (self.cache.len() + self.heights.len()) * 2 {
@@ -998,6 +1030,14 @@ impl Ui {
 
     // shortcut: a 64-bit hash stands in for the text, key by the text itself if two labels ever collide
     fn cached(&mut self, text: &str, size: f32, font: Font, wrap: f32) -> (TextKey, Vec2) {
+        self.cached_as(&privacy::shown(text), size, font, wrap)
+    }
+
+    fn cached_read(&mut self, text: &str, size: f32, font: Font, wrap: f32) -> (TextKey, Vec2) {
+        self.cached_as(&privacy::read(text), size, font, wrap)
+    }
+
+    fn cached_as(&mut self, text: &str, size: f32, font: Font, wrap: f32) -> (TextKey, Vec2) {
         let line = (size * LINE).round();
         self.shaped(hash_of((text, (size * 16.0) as u32, font)), wrap, line, |fonts| {
             let mut buffer = Buffer::new(fonts, Metrics::new(size, line));
@@ -1033,7 +1073,7 @@ impl Ui {
     pub fn tall(&mut self, text: &str, size: f32, wrap: f32, rich: bool, near: bool) -> f32 {
         let text_key = hash_of((text, rich, &self.folder, size.to_bits(), self.scale.to_bits()));
         let marks = if rich { self.run_marks() } else { Vec::new() };
-        let memo = hash_of((text_key, wrap.to_bits(), self.lit(), marks));
+        let memo = hash_of((text_key, wrap.to_bits(), self.lit(), marks, privacy::stamp()));
         if self.heights.get(&memo).is_some_and(|t| t.pictured.is_none_or(|at| at == self.media.changed)) {
             return self.remembered(memo).unwrap_or_default();
         }
@@ -1047,7 +1087,7 @@ impl Ui {
         let (h, keys, doc) = if rich {
             self.lay(text, Vec2::ZERO, size, TEXT, wrap, None)
         } else {
-            let (key, extent) = self.cached(text, size, Font::Text, wrap);
+            let (key, extent) = self.cached_read(text, size, Font::Text, wrap);
             (extent.y, vec![key], None)
         };
         self.laid = self.laid.saturating_add(start.elapsed());
@@ -1076,15 +1116,29 @@ impl Ui {
         extent
     }
 
+    pub fn text_as(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], font: Font, clip: Option<Rect>) {
+        let key = self.cached_as(text, size, font, 0.0).0;
+        let clip = clip.unwrap_or(Rect::new(0.0, 0.0, self.size.x, self.size.y));
+        let color = self.faded(color);
+        self.push_text(Src::Label(key), pos, clip, color);
+    }
+
     /// A label whose text can be selected by dragging and copied with Ctrl+C.
     pub fn selectable(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], font: Font, wrap: f32, clip: Option<Rect>) -> Vec2 {
         let (key, extent) = self.cached(text, size, font, wrap);
         let clip = clip.unwrap_or(Rect::new(0.0, 0.0, self.size.x, self.size.y));
-        self.select(key, extent, pos, color, clip);
+        self.select(key, extent, pos, color, clip, Some(&privacy::unmasked(text)));
         extent
     }
 
-    fn select(&mut self, key: TextKey, extent: Vec2, pos: Vec2, color: [u8; 4], clip: Rect) {
+    pub fn prose(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], font: Font, wrap: f32, clip: Option<Rect>) -> Vec2 {
+        let (key, extent) = self.cached_read(text, size, font, wrap);
+        let clip = clip.unwrap_or(Rect::new(0.0, 0.0, self.size.x, self.size.y));
+        self.select(key, extent, pos, color, clip, Some(text));
+        extent
+    }
+
+    fn select(&mut self, key: TextKey, extent: Vec2, pos: Vec2, color: [u8; 4], clip: Rect, real: Option<&str>) {
         let area = Rect::new(pos.x, pos.y, extent.x.max(1.0), extent.y).intersect(&clip);
         let at = ((pos.x - self.origin.x).round() as i32, (pos.y - self.origin.y).round() as i32);
         let (spot, reach) = (self.spot, self.px(S8));
@@ -1092,7 +1146,7 @@ impl Ui {
         if !self.find.is_empty() {
             let runs: Vec<_> = buffer.layout_runs().collect();
             for (i, line) in buffer.lines.iter().enumerate() {
-                for (s, e) in find_spans(line.text(), &self.find) {
+                for (s, e) in find_spans(line_of(real, i, line.text()), &self.find) {
                     let now = self.find_now == Some(self.find_seen);
                     self.find_seen += 1;
                     let tone = if now { FOUND_NOW } else { FOUND };
@@ -1153,7 +1207,7 @@ impl Ui {
             if spot.is_some() {
             } else if let Some(i) = self.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+C".into())) {
                 self.input.keys.remove(i);
-                let picked = selected_text(buffer, at(a), at(b));
+                let picked = selected_text(buffer, at(a), at(b), real);
                 if let Some(mut clip) = input::clipboard() {
                     let _ = clip.set_text(picked);
                 }
@@ -1391,12 +1445,13 @@ impl Ui {
         if self.measure(text, size, font) <= room {
             return text.into();
         }
+        let text = privacy::shown(text);
         let chars: Vec<char> = text.chars().collect();
         let cut = |n: usize| chars[..n].iter().collect::<String>().trim_end().to_string() + "…";
         let (mut lo, mut hi) = (0, chars.len());
         while lo < hi {
             let mid = (lo + hi).div_ceil(2);
-            if self.measure(&cut(mid), size, font) <= room {
+            if self.cached_as(&cut(mid), size, font, 0.0).1.x <= room {
                 lo = mid;
             } else {
                 hi = mid - 1;
@@ -1715,6 +1770,15 @@ impl Ui {
         Some(h.finish())
     }
 
+    #[cfg(test)]
+    pub fn drawn(&self) -> Vec<String> {
+        let whole = |b: &Buffer| b.lines.iter().map(|l| l.text()).collect::<Vec<_>>().join("\n");
+        self.texts.iter().filter_map(|t| match t.src {
+            Src::Label(key) => self.cache.get(&key).map(|c| whole(&c.buffer)),
+            Src::Input(i) => Some(whole(self.inputs[i].buffer())),
+        }).collect()
+    }
+
     pub fn text_areas(&mut self) -> (&mut FontSystem, &mut SwashCache, Vec<TextArea<'_>>) {
         let Ui { fonts, swash, texts, cache, inputs, .. } = self;
         let areas = texts
@@ -1966,9 +2030,9 @@ mod tests {
         let extent = draw(&mut ui, 100.0, true, true);
         draw(&mut ui, 100.0 + extent.x + 20.0, false, true);
         let s = ui.selection.as_ref().unwrap();
-        let picked = selected_text(&ui.cache[&s.key].buffer, (s.anchor.line, s.anchor.index), (s.head.line, s.head.index));
+        let picked = selected_text(&ui.cache[&s.key].buffer, (s.anchor.line, s.anchor.index), (s.head.line, s.head.index), None);
         assert_eq!(picked, "hello world");
-        assert_eq!(selected_text(&ui.cache[&s.key].buffer, (0, 6), (1, 6)), "world\nsecond");
+        assert_eq!(selected_text(&ui.cache[&s.key].buffer, (0, 6), (1, 6), None), "world\nsecond");
         assert_eq!(ui.quads.len(), 1, "one highlight for the selected line");
         draw(&mut ui, 5.0, true, true);
         assert!(ui.selection.is_none(), "a press elsewhere clears it");

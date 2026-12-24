@@ -102,6 +102,7 @@ ICONS = [
     (0xEBE8, "BUG", "bug"),
     (0xEC4A, "SPEED", "top_speed"),
     (0xED15, "FEEDBACK", "person_feedback"),
+    (0xED1A, "HIDE", "eye_off"),
     (0xF003, "BRANCH", "branch_fork"),
 ]
 

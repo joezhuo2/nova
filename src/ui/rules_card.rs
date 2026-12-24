@@ -33,7 +33,7 @@ fn line(key: impl Into<String>, text: impl Into<String>, tone: [u8; 4]) -> Row {
 }
 
 fn scope(folder: Option<&Path>) -> String {
-    folder.map_or("Everywhere".into(), |f| format!("In {}", crate::config::folder_name(f).unwrap_or_else(|| f.display().to_string())))
+    folder.map_or("Everywhere".into(), |f| format!("In {}", crate::config::folder_shown(f).unwrap_or_else(|| crate::privacy::place(f))))
 }
 
 impl Shell {
@@ -73,7 +73,7 @@ impl Shell {
                     Ok(()) => scope(r.folder.as_deref()),
                     Err(_) => "Not used".into(),
                 };
-                let tip = used.err().unwrap_or_else(|| format!("{} {}", GROUPS[g], r.folder.as_ref().map_or("in every folder".into(), |f| format!("in {}", f.display()))));
+                let tip = used.err().unwrap_or_else(|| format!("{} {}", GROUPS[g], r.folder.as_ref().map_or("in every folder".into(), |f| format!("in {}", crate::privacy::place(f)))));
                 let chips = vec![("Edit".into(), Do::Edit(i), "Change the pattern, the verdict or where it applies"), ("Delete".into(), Do::Delete(i), "Deletes the rule; Undo puts it back")];
                 rows.push(Row { side, tip, chips, ..line(format!("rule:{i}"), format!("    {}", r.pattern), TEXT) });
             }

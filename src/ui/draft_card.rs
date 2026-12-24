@@ -85,7 +85,7 @@ pub(super) fn card(ui: &mut Ui, chat: &str, text: &str, at: Vec2, wrap: f32, cli
             ui.drafts.seen = ui.time;
         }
         None => {
-            ui.selectable(&now, Vec2::new(body.x, body.y), size, TEXT, Font::Text, body.w, Some(shown));
+            ui.prose(&now, Vec2::new(body.x, body.y), size, TEXT, Font::Text, body.w, Some(shown));
         }
     }
     ui.describe(format!("draft-text:{key}"), Role::MultilineTextInput, format!("Draft, click to edit: {now}"), shown);

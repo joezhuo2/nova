@@ -248,7 +248,7 @@ fn failed(c: &Value) -> bool {
     ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"].iter().any(|w| word(c, "conclusion") == *w || word(c, "state") == *w)
 }
 
-fn ci(checks: &[Value]) -> Option<Ci> {
+pub fn ci(checks: &[Value]) -> Option<Ci> {
     let waiting = |c: &Value| if c.get("state").is_some_and(|s| !s.is_null()) { ["PENDING", "EXPECTED"].contains(&word(c, "state").as_str()) } else { word(c, "status") != "COMPLETED" };
     match checks {
         [] => None,

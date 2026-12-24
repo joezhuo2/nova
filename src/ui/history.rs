@@ -115,7 +115,7 @@ fn provider_tip(p: &usage::Provider, share: f32) -> String {
 }
 
 fn project_tip(p: &usage::Project, share: f32) -> String {
-    let place = if p.path.is_empty() { &p.name } else { &p.path };
+    let place = if p.path.is_empty() { crate::privacy::folder(&p.name).into_owned() } else { crate::privacy::place(std::path::Path::new(&p.path)) };
     format!("{place}\nSessions\t{}\nTokens\t{} ({:.0}%)\n{}", exact(p.sessions as u64), exact(p.tokens.counted()), share * 100.0, split(&p.tokens))
 }
 
@@ -148,6 +148,13 @@ fn split(t: &Tokens) -> String {
 }
 
 impl Card {
+    pub fn names(&self, each: &mut dyn FnMut(crate::privacy::Name)) {
+        for p in self.shown.iter().flat_map(|s| &s.3.projects) {
+            each(crate::privacy::Name::Dir(std::path::Path::new(&p.path)));
+            each(crate::privacy::Name::Text(crate::privacy::Kind::Folder, "", &p.name));
+        }
+    }
+
     pub fn today(&mut self) -> Option<u64> {
         let (files, version) = {
             let h = usage::lock(&self.hub);
@@ -264,7 +271,7 @@ impl Card {
             if let (Some(word), Ok(path)) = (chip, r) {
                 let c = super::bar::word_chip(ui, word, label.x + label.w, at, view).intersect(&view);
                 room = c.x - label.x - ui.px(8.0);
-                ui.hint(c, &path.display().to_string());
+                ui.hint(c, &crate::privacy::place(path));
                 ui.describe("usage-report-open", Role::Button, "Open the insights report again", c);
                 if ui.clicked(c) {
                     event = Some(Event::Open(path.clone()));
@@ -393,7 +400,7 @@ impl Card {
         let total = if by_project { s.tokens.counted() } else { s.providers.iter().map(|p| p.sessions as u64).sum() };
         let of = |n: u64| n as f32 / total.max(1) as f32;
         let parts = match by_project {
-            true => s.projects.iter().map(|p| Part { name: p.name.clone(), value: p.tokens.counted(), tip: project_tip(p, of(p.tokens.counted())), bands: colours(&p.by) }).collect(),
+            true => s.projects.iter().map(|p| Part { name: crate::privacy::folder(&p.name).into_owned(), value: p.tokens.counted(), tip: project_tip(p, of(p.tokens.counted())), bands: colours(&p.by) }).collect(),
             false => s.providers.iter().map(|p| Part { name: p.name().to_string(), value: p.sessions as u64, tip: provider_tip(p, of(p.sessions as u64)), bands: colours(&p.by) }).collect(),
         };
         let parts = slices(parts, total, unit, &colours(&s.temporary));
@@ -539,7 +546,7 @@ impl Card {
                 }
                 let share = p.tokens.counted() as f32 / total;
                 let name = Rect { w: name_w, ..r };
-                let fitted = ui.fit(&p.name, size, Font::Text, name_w);
+                let fitted = ui.fit(&crate::privacy::folder(&p.name), size, Font::Text, name_w);
                 ui.text_in(&fitted, name, size, TEXT, Font::Text, Some(view));
                 if bar_r > bar_x {
                     let track = Rect::new(bar_x, r.y + ((prow - ui.px(6.0)) * 0.5).round(), bar_r - bar_x, ui.px(6.0));
@@ -548,12 +555,12 @@ impl Card {
                         share_bar(ui, Rect { w: (track.w * share).max(ui.px(2.0)), ..track }, &p.by);
                     }
                 }
-                let place = if p.path.is_empty() { &p.name } else { &p.path };
+                let place = if p.path.is_empty() { crate::privacy::folder(&p.name).into_owned() } else { crate::privacy::place(std::path::Path::new(&p.path)) };
                 let (sessions, tokens) = (roll(ui, &format!("{place}:sessions"), p.sessions as u64), roll(ui, &format!("{place}:tokens"), p.tokens.counted()));
                 right(ui, &sessions.to_string(), sessions_r, r, DIM);
                 right(ui, &count(tokens), tokens_r, r, TEXT);
                 ui.hint(shown, &project_tip(p, share));
-                ui.describe(format!("usage-project:{i}"), Role::Label, format!("{}: {}, {} tokens, {:.0}% of the total", p.name, plural(p.sessions, "session"), count(p.tokens.counted()), share * 100.0), shown);
+                ui.describe(format!("usage-project:{i}"), Role::Label, format!("{}: {}, {} tokens, {:.0}% of the total", crate::privacy::folder(&p.name), plural(p.sessions, "session"), count(p.tokens.counted()), share * 100.0), shown);
             }
         }
         ui.scroll_cue(scroll.pos, scroll.content, ui.bleed(view));

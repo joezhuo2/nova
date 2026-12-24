@@ -5,6 +5,7 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
+use crate::privacy;
 use std::rc::Rc;
 
 const COPY: &str = "\u{E8C8}";
@@ -299,6 +300,42 @@ pub fn shell_input(text: &str) -> String {
     shell_lines(text).join("\n")
 }
 
+const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH).union(Options::ENABLE_TASKLISTS).union(Options::ENABLE_MATH);
+
+pub fn harmless(text: &str) -> String {
+    let mut text = text.to_string();
+    for _ in 0..8 {
+        let mut cuts: Vec<std::ops::Range<usize>> = Vec::new();
+        for (event, at) in Parser::new_ext(&text, OPTIONS).into_offset_iter() {
+            match event {
+                Event::Start(Tag::Image { .. }) => cuts.push(at.start..at.start + 1),
+                Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
+                    let mut from = at.start;
+                    while let Some(i) = text[from..at.end.max(from)].find("<!--").map(|i| from + i) {
+                        from = text[i..].find("-->").map_or(text.len(), |e| i + e + 3);
+                        cuts.push(i..from);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if cuts.is_empty() {
+            break;
+        }
+        cuts.sort_by_key(|c| c.start);
+        let (mut out, mut at) = (String::new(), 0);
+        for c in cuts.into_iter().filter(|c| !c.is_empty()) {
+            if c.start >= at {
+                out.push_str(&text[at..c.start]);
+                at = c.end;
+            }
+        }
+        text = out + &text[at..];
+    }
+    let shows = parse_links(&text).0.iter().any(|p| matches!(p, Piece::Image { src, .. } if !media::video(src)));
+    if shows { text.replace("![", "[") } else { text }
+}
+
 /// The pieces of a message and the addresses its links point at.
 pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
     let src = math_delimiters(src);
@@ -308,8 +345,7 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
     let mut code: Option<(String, String)> = None;
     let mut image: Option<(String, String)> = None;
     let (mut quotes, mut listed) = (0, 0);
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_MATH;
-    for (event, at) in Parser::new_ext(&src, options).into_offset_iter() {
+    for (event, at) in Parser::new_ext(&src, OPTIONS).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(kind)) => {
                 let lang = match kind {
@@ -575,23 +611,24 @@ impl Ui {
     /// Each math run is one invisible `SLOT` as wide as its picture in `maths`, tagged with its place, and a line tall enough for it.
     fn rich(&mut self, seed: (TextKey, usize), runs: &[(String, Style)], maths: &[media::Tex], size: f32, wrap: f32) -> (TextKey, Vec2) {
         let mut hasher = DefaultHasher::new();
-        (seed, (size * 16.0) as u32).hash(&mut hasher);
+        (seed, (size * 16.0) as u32, privacy::stamp()).hash(&mut hasher);
         maths.iter().for_each(|t| t.key.hash(&mut hasher));
         let slot = if maths.is_empty() { 0.0 } else { self.measure(SLOT, size, Font::Text) / size };
         let line = (size * PROSE).round();
         self.shaped(hasher.finish(), wrap, line, |fonts| {
             let mut buffer = Buffer::new(fonts, Metrics::new(size, line));
             let mut n = 0;
-            let spans = runs.iter().map(|(t, s)| {
+            let said: Vec<_> = runs.iter().map(|(t, s)| (privacy::read(t), s)).collect();
+            let spans = said.iter().map(|(t, s)| {
                 let a = s.attrs(size);
-                let Some(tex) = maths.get(n).filter(|_| s.math) else { return (t.as_str(), a) };
+                let Some(tex) = maths.get(n).filter(|_| s.math) else { return (&**t, a) };
                 n += 1;
                 let (z, pad) = (s.size(size), tex.meta[1]);
                 let (up, down) = (tex.meta[0] - pad, tex.h as f32 - tex.meta[0] - pad);
                 // the baseline sits about 0.4 em below a line's middle, so the line grows only as far as the maths reaches past it
                 let tall = (if s.level > 0 { (z * LINE).round() } else { line }).max(2.0 * up - 0.8 * z).max(2.0 * down + 0.8 * z).ceil();
                 let a = a.color(Color::rgba(0, 0, 0, 0)).metadata(n).letter_spacing((tex.w as f32 - pad * 2.0) / z - slot).metrics(Metrics::new(z, tall));
-                (t.as_str(), a)
+                (&**t, a)
             });
             buffer.set_rich_text(spans, &attrs(Font::Text), Shaping::Advanced, None);
             buffer
@@ -601,8 +638,9 @@ impl Ui {
     fn code(&mut self, text: &str, lang: &str, size: f32, wrap: f32) -> (TextKey, Vec2) {
         // glyph colours do not fade with the card, so a fading card draws its code plain
         if self.alpha < 0.99 {
-            return self.cached(text, size, Font::Mono, wrap);
+            return self.cached_read(text, size, Font::Mono, wrap);
         }
+        let text = &*privacy::read(text);
         let (light, line) = (self.lit(), (size * LINE).round());
         self.shaped(super::hash_of((text, lang, (size * 16.0) as u32, "code", light)), wrap, line, |fonts| {
             let mut buffer = Buffer::new(fonts, Metrics::new(size, line));
@@ -763,7 +801,8 @@ impl Ui {
                                 }
                             }
                             self.underline(key, Vec2::new(pos.x, y), clip);
-                            self.select(key, extent, Vec2::new(pos.x, y), color, clip);
+                            let real = privacy::on().then(|| runs.iter().map(|r| r.0.as_str()).collect::<String>());
+                            self.select(key, extent, Vec2::new(pos.x, y), color, clip, real.as_deref());
                             let slots: Vec<(usize, f32, f32)> = self.cache[&key].buffer.layout_runs().flat_map(|r| r.glyphs.iter().filter(|g| (1..LINK).contains(&g.metadata)).map(move |g| (g.metadata - 1, g.x, r.line_y))).collect();
                             for (n, x, base) in slots {
                                 let tex = maths[n];
@@ -786,10 +825,10 @@ impl Ui {
                     }
                     look => {
                         let text = if look == media::Look::Pending { latex(tex) } else { format!("$${tex}$$") };
-                        let (key, extent) = self.cached(&text, size, Font::Text, wrap);
+                        let (key, extent) = self.cached_read(&text, size, Font::Text, wrap);
                         keys.push(key);
                         if let Some(clip) = draw {
-                            self.select(key, extent, Vec2::new(pos.x, y), color, clip);
+                            self.select(key, extent, Vec2::new(pos.x, y), color, clip, Some(&text));
                         }
                         y += extent.y;
                     }
@@ -864,7 +903,7 @@ impl Ui {
                         Some(tex) => self.texture(&tex, Rect::new(card.x + pad, card.y + head, extent.x, extent.y), clip, [1.0; 4], 0.0),
                         None => {
                             let find = pictured.then(|| std::mem::take(&mut self.find));
-                            self.select(key, extent, Vec2::new(card.x + pad, card.y + head), color, clip);
+                            self.select(key, extent, Vec2::new(card.x + pad, card.y + head), color, clip, Some(text));
                             if let Some(find) = find {
                                 self.find = find;
                             }
@@ -878,7 +917,7 @@ impl Ui {
                     for (r, row) in rows.iter().enumerate() {
                         widths.resize(widths.len().max(row.len()), 0.0);
                         for (c, cell) in row.iter().enumerate() {
-                            let (key, extent) = self.cached(cell, size, font(r), 0.0);
+                            let (key, extent) = self.cached_read(cell, size, font(r), 0.0);
                             keys.push(key);
                             widths[c] = widths[c].max(extent.x.ceil());
                         }
@@ -899,7 +938,7 @@ impl Ui {
                             let mut x = pos.x;
                             for (c, cell) in row.iter().enumerate() {
                                 let w = widths[c];
-                                let (key, extent) = self.cached(cell, size, font(r), 0.0);
+                                let (key, extent) = self.cached_read(cell, size, font(r), 0.0);
                                 let at = Vec2::new(x, y + ((row_h - extent.y) * 0.5).round());
                                 let tone = if r == 0 { DIM } else { color };
                                 let whole = Rect::new(x, y, w, row_h).intersect(&clip);
@@ -915,7 +954,7 @@ impl Ui {
                                     w
                                 };
                                 self.spot_at(i, r * super::quote::COLUMNS + c, true);
-                                self.select(key, extent, at, tone, Rect::new(x, y, shown, row_h).intersect(&clip));
+                                self.select(key, extent, at, tone, Rect::new(x, y, shown, row_h).intersect(&clip), Some(cell));
                                 self.mark_cell(Rect::new(x - space * 0.5, y, w + space, row_h).intersect(&clip));
                                 if cut {
                                     self.text(ELLIPSIS, Vec2::new(x + shown, at.y), size, tone, font(r), Some(whole));
@@ -994,7 +1033,7 @@ impl Ui {
                     }
                     (_, look) => {
                         let text = if alt.is_empty() { src } else { alt };
-                        let (key, extent) = self.cached(text, size, Font::Text, wrap);
+                        let (key, extent) = self.cached_read(text, size, Font::Text, wrap);
                         keys.push(key);
                         let Some(clip) = draw else {
                             y += extent.y;
@@ -1003,7 +1042,7 @@ impl Ui {
                         if look == media::Look::Pending {
                             self.loading(text, Rect::new(pos.x, y, wrap, (size * LINE).round()), size, DIM, Some(clip));
                         } else {
-                            self.select(key, extent, Vec2::new(pos.x, y), DIM, clip);
+                            self.select(key, extent, Vec2::new(pos.x, y), DIM, clip, Some(text));
                         }
                         y += extent.y;
                     }

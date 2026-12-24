@@ -23,6 +23,10 @@ pub(super) struct Line<'a> {
     pub whose: &'a str,
 }
 
+fn own(name: &str) -> std::borrow::Cow<'_, str> {
+    if name == accounts::DEFAULT || PROVIDERS.iter().any(|p| p.name == name) { name.into() } else { crate::privacy::account(name) }
+}
+
 #[derive(PartialEq)]
 pub(super) enum Did {
     Nothing,
@@ -101,7 +105,7 @@ impl Shell {
         let mut on_chip = false;
         let mut chip = Rect::default();
         if confirm {
-            let words = ui.fit(&format!("Click × again to remove {}", line.name), size, Font::Text, label.w - ui.px(S32));
+            let words = ui.fit(&format!("Click × again to remove {}", own(line.name)), size, Font::Text, label.w - ui.px(S32));
             ui.text_in(&words, label, size, RED, Font::Text, Some(view));
         } else {
             let right = label.x + label.w - if line.removable { ui.px(S32) } else { 0.0 };
@@ -110,7 +114,7 @@ impl Shell {
             on_chip = line.sign.is_some() && ui.hovered(chip.intersect(&view));
             ui.fill(chip.intersect(&view), ui.px(ROUND), if on_chip { KEY_HOVER } else { super::super::KEY });
             ui.text_in(line.chip, Rect { x: chip.x + ui.px(S8), ..chip }, small, TEXT, Font::Text, Some(view));
-            let name = ui.fit(line.name, size, Font::Text, chip.x - label.x - ui.px(S32));
+            let name = ui.fit(&own(line.name), size, Font::Text, chip.x - label.x - ui.px(S32));
             let w = ui.text_in(&name, label, size, TEXT, Font::Text, Some(view));
             if line.active {
                 ui.text_in(CHECK, Rect { x: label.x + w + ui.px(S8), ..label }, small, TEXT, Font::Icon, Some(view));
@@ -126,10 +130,10 @@ impl Shell {
             Some((_, tip)) if on_chip => tip,
             _ => &use_it,
         });
-        ui.describe(key, Role::RadioButton, format!("{}, {}", line.name, line.chip), shown);
+        ui.describe(key, Role::RadioButton, format!("{}, {}", own(line.name), line.chip), shown);
         ui.access[node].value = Some(if line.active { "in use" } else { "not in use" }.into());
         if let Some((key, _)) = line.sign.filter(|_| !confirm) {
-            ui.describe(key, Role::Button, format!("Sign in to {}", line.name), chip.intersect(&view));
+            ui.describe(key, Role::Button, format!("Sign in to {}", own(line.name)), chip.intersect(&view));
             ui.access[node + 1].value = signed_words(line.chip);
         }
         if hit && on_cross && confirm && ui.input.double {

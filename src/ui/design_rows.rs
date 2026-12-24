@@ -160,7 +160,7 @@ impl Shell {
         let (mut said, mut reset, mut until) = (tip, false, track.x);
         if let Some(i) = c.who.filter(|&i| self.config.projects[i].own_design()) {
             let chip = word_chip(ui, "Reset", until - ui.px(S12), c.r, c.view);
-            ui.describe("project-design-reset", Role::Button, format!("Reset the design of {}", self.config.projects[i].name), chip.intersect(&c.view));
+            ui.describe("project-design-reset", Role::Button, format!("Reset the design of {}", crate::privacy::project(&self.config.projects[i].name)), chip.intersect(&c.view));
             if ui.hovered(chip.intersect(&c.view)) {
                 (said, reset) = ("Clears this project's own values and design file, so it uses the ones in Settings", true);
             }
@@ -176,7 +176,7 @@ impl Shell {
                 let pr = &mut self.config.projects[i];
                 let old = (std::mem::take(&mut pr.design), std::mem::take(&mut pr.design_file), pr.design_off);
                 let (name, folder) = (pr.name.clone(), pr.folder.clone());
-                self.removed(format!("{name} uses the design system from Settings"), Undo::Design(folder, Box::new(old)));
+                self.removed(format!("{} uses the design system from Settings", crate::privacy::project(&name)), Undo::Design(folder, Box::new(old)));
             }
             Some(i) => self.config.projects[i].design_off ^= true,
             None => self.config.design_on ^= true,
@@ -253,7 +253,7 @@ impl Shell {
         let (words, tone) = match value.is_empty() {
             true if notes => (ghost.to_string(), DIM),
             true => (format!("e.g. {ghost}"), DIM),
-            false => (value.clone(), if global.is_some() { DIM } else { TEXT }),
+            false => (if k == FILE { crate::privacy::file(&value) } else { value.clone() }, if global.is_some() { DIM } else { TEXT }),
         };
         let lines = notes.then(|| inner(area));
         if typing {
@@ -272,7 +272,7 @@ impl Shell {
                 if focused {
                     ui.input_field(p.input, field, small);
                 } else {
-                    ui.input_text(p.input, field);
+                    ui.input_text(p.input, field, small);
                 }
                 let typed = ui.inputs[p.input].text();
                 if typed.is_empty() && own.is_empty() {
@@ -308,7 +308,7 @@ impl Shell {
         }
         let node = ui.access.len();
         ui.describe(format!("design-field:{}", FIELDS.get(k).map_or("file", |f| f.id)), Role::Button, format!("{name}, click to change"), shown);
-        ui.access[node].value = Some([value.as_str(), note.map_or("", |n| n.0)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ")).filter(|v| !v.is_empty());
+        ui.access[node].value = Some([if k == FILE { crate::privacy::file(&value) } else { value.clone() }.as_str(), note.map_or("", |n| n.0)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ")).filter(|v| !v.is_empty());
         if picked && !over_dot {
             p.typing = Some(i);
             ui.set_input(p.input, &own);

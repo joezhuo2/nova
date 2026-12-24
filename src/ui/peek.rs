@@ -48,7 +48,7 @@ impl Shell {
         let inner = Rect::new(r.x + pad, r.y, r.w - pad * 2.0, head);
         let status = a.status.label();
         let sw = ui.measure(status, ui.px(12.0), Font::Text);
-        let title = a.title.lines().next().filter(|t| !t.is_empty()).unwrap_or("Untitled agent");
+        let title = &*a.title.lines().next().filter(|t| !t.is_empty()).map_or("Untitled agent".into(), |t| crate::privacy::chat(&a.id, t));
         let shown = ui.fit(title, big, Font::Title, (inner.w - sw - pad).max(1.0));
         ui.text_in(&shown, inner, big, TEXT, Font::Title, Some(inner));
         ui.text_in(status, Rect { x: inner.x + inner.w - sw, ..inner }, ui.px(12.0), DIM, Font::Text, Some(inner));

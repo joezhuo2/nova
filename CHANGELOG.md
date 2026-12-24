@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.16] - 2026-12-24
+
+- **Review pull requests in Nova.** Open one from Source control, the Dashboard or a chat's menu: read the diff, comment on lines, mark files as viewed, and send it all as one review with Comment, Approve or Request changes. Drafts stay on this PC until you send them. **Review with an agent** starts a chat that looks for faults and posts nothing. Needs the GitHub CLI (#408).
+- **New issue** in Source control, the palette or with `/issue TITLE` writes a GitHub issue: repository, template, title, description, labels, assignees and milestone. The draft survives a restart (#409).
+- **Privacy mode** (Settings > General, `Alt+Shift+P`) shows stand-ins such as "Chat 3" for chat titles, projects, folders, accounts, servers and branches, and stars out email addresses, keys and passwords. **When sharing**, the default on Windows, does it while Nova sees a screen share; **Always** and **Off** are the other choices. Nova cannot see every sharing program, such as the Discord app: use **Always** there (#415).
+- A long notice wraps in a small window, and a long folder name ends in "…".
+
 ## [0.6.15] - 2026-12-24
 
 - **Goals.** `/goal all tests pass and the page loads in under 1 second` tells an agent what "done" means. It then checks its own work after each turn and keeps going until the condition is met, with evidence, or it needs you. A row in the chat shows the state and lets you edit, pause, go on or end the goal, and the progress timeline shows its rounds. A goal pauses by itself when you stop it, on an error or a usage limit, when no progress is made, after 25 rounds, and when Nova restarts (#410, #418).
