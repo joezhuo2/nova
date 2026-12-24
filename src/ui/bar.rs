@@ -681,6 +681,10 @@ pub struct Shell {
     field_h: f32,
     bar_mark: usize,
     widths: [f32; 2],
+    stack: Vec<(&'static str, f32)>,
+    stack_cells: Vec<Rect>,
+    stack_room: usize,
+    stack_back: bool,
     shares: Vec<(f32, Vec<f32>)>,
     sash: Option<((u8, usize, usize), Vec2, [f32; 2])>,
     lift: Option<(String, Vec2)>,
@@ -932,6 +936,9 @@ struct Extras {
 
 const SIDEBAR: f32 = 288.0;
 const COLUMN: f32 = 480.0;
+const SIDES: usize = 3;
+pub(super) const SIDE_KINDS: [&str; 2] = ["history", "notes"];
+const SIDE_LOW: f32 = 220.0;
 const GRID: [usize; 2] = [3, 2];
 pub(super) const FRESH: &str = "new-chat";
 const SOWN: f32 = 30.0;
@@ -2072,6 +2079,10 @@ impl Shell {
             field_h: 0.0,
             bar_mark: 0,
             widths: [SIDEBAR, COLUMN],
+            stack: Vec::new(),
+            stack_cells: Vec::new(),
+            stack_room: SIDES,
+            stack_back: true,
             shares: Vec::new(),
             sash: None,
             lift: None,
@@ -2482,7 +2493,7 @@ impl Shell {
         }
         let chats: Vec<Vec<String>> = self.grid.iter().map(|c| c.iter().filter(|id| *id != FRESH).cloned().collect()).filter(|c: &Vec<String>| !c.is_empty()).collect();
         self.sessions.keep_grid(&chats);
-        if self.console_t >= 1.0 && self.restore.is_empty() && !self.config.first_run && self.panels.iter().all(|p| p.closing) {
+        if self.console_t >= 1.0 && self.restore.is_empty() && !self.config.first_run && self.panels.iter().all(|p| p.closing || p.side()) {
             self.open_prompt(ui, "");
         }
         if !self.open {
@@ -2558,8 +2569,9 @@ impl Shell {
             let away = std::mem::take(&mut self.away);
             if console {
                 self.restore.extend(away.into_iter().map(|a| a.0));
-                self.grid_wait = 30.0;
+                (self.grid_wait, self.stack_back) = (30.0, true);
             } else {
+                self.trim_sides(1, "");
                 let back = away.into_iter().filter(|a| a.1).map(|a| a.0);
                 self.reopen = Some((self.reopen.take().map_or(Vec::new(), |r| r.0).into_iter().chain(back).collect(), 30.0));
             }
@@ -2575,6 +2587,9 @@ impl Shell {
         self.sessions.dock = Some(side);
         self.span = ui.size.x + if beside { left * ui.flat } else { 0.0 };
         let mut main = Rect::new(edge + left, top, ui.size.x - edge * 2.0 - left, bottom - top);
+        if console {
+            self.stack_sides(ui, if beside { side.h } else { main.h });
+        }
         let swap = self.panels.iter().any(|p| p.side() && p.closing) && self.panels.iter().any(|p| p.side() && !p.closing);
         let column = if swap { 1.0 } else { self.panels.iter().filter(|p| p.side()).map(|p| p.open_t).fold(0.0, f32::max) };
         let mut sashes = Vec::new();
@@ -2596,6 +2611,18 @@ impl Shell {
             }
             if column >= 0.99 {
                 sashes.push(((1, 0, 0), Rect::new(cell.x - gap - ui.px(3.0), cell.y, gap + ui.px(6.0), cell.h), [self.widths[1], 0.0]));
+            }
+            if !self.stack.is_empty() {
+                let (down, all) = (cell.h - gap * (self.stack.len() - 1) as f32, self.stack.iter().map(|s| s.1).sum::<f32>());
+                let mut y = cell.y;
+                self.stack_cells = self.stack.iter().map(|s| {
+                    let (h, at) = (down * s.1 / all, y);
+                    y += h + gap;
+                    Rect { y: at.round(), h: h.round(), ..cell }
+                }).collect();
+                for (i, pair) in self.stack_cells.windows(2).enumerate() {
+                    sashes.push(((4, i, 0), Rect::new(cell.x, pair[0].y + pair[0].h - ui.px(3.0), cell.w, gap + ui.px(6.0)), [down * self.stack[i].1 / all, down * self.stack[i + 1].1 / all]));
+                }
             }
         }
         self.main = Some(main);
@@ -2671,7 +2698,7 @@ impl Shell {
             }
         }
         if self.veil > 0.5 {
-            sashes.retain(|s| s.0.0 < 2);
+            sashes.retain(|s| s.0.0 < 2 || s.0.0 == 4);
         }
         let busy = ui.flat < 1.0 || self.zoomed() || self.config.first_run || self.sessions.drag.is_some() || self.panels.iter().any(|p| p.card() && !p.side() && !p.closing);
         let Some(at) = ui.input.cursor.filter(|_| !busy) else {
@@ -2681,6 +2708,7 @@ impl Shell {
         if self.sash.is_some() && !ui.input.down {
             self.sash = None;
             self.sessions.keep_widths(self.widths);
+            self.sessions.keep_sides(&self.stack);
         }
         if self.sash.is_none() && ui.input.pressed {
             if let Some((key, _, from)) = sashes.iter().find(|s| s.1.contains(at)) {
@@ -2692,6 +2720,9 @@ impl Shell {
                     let down = area.h - gap * (cols[key.1].len() - 1) as f32;
                     let rows: f32 = self.shares[key.1].1.iter().sum();
                     self.shares[key.1].1.iter_mut().for_each(|s| *s *= down / rows);
+                } else if key.0 == 4 {
+                    let scale = from[0] / self.stack[key.1].1;
+                    self.stack.iter_mut().for_each(|s| s.1 *= scale);
                 }
             }
         }
@@ -2706,6 +2737,11 @@ impl Shell {
                     let w = between(moved.x, ui.px(240.0));
                     (self.shares[c].0, self.shares[c + 1].0) = (w, a + b - w);
                 }
+                4 if c + 1 < self.stack.len() => {
+                    let h = between(moved.y, ui.px(140.0));
+                    (self.stack[c].1, self.stack[c + 1].1) = (h, a + b - h);
+                }
+                4 => {}
                 _ => {
                     let h = between(moved.y, ui.px(140.0));
                     (self.shares[c].1[r], self.shares[c].1[r + 1]) = (h, a + b - h);
@@ -2713,8 +2749,63 @@ impl Shell {
             }
         }
         if let Some((key, r, _)) = sashes.iter().find(|s| held.map_or(s.1.contains(at), |h| h == s.0)) {
-            self.sash_line(ui, *r, key.0 != 3, held.is_some());
+            self.sash_line(ui, *r, key.0 < 3, held.is_some());
         }
+    }
+
+    fn trim_sides(&mut self, room: usize, but: &str) {
+        let mut open: Vec<usize> = (0..self.panels.len()).filter(|&i| self.panels[i].side() && !self.panels[i].closing && self.panels[i].kind() != but).collect();
+        open.sort_by_key(|&i| self.stack.iter().position(|s| s.0 == self.panels[i].kind()).unwrap_or(SIDES));
+        while open.len() > room {
+            let out = open.remove(open.iter().position(|&i| !self.panels[i].pinned).unwrap_or(0));
+            self.panels[out].closing = true;
+            self.open &= out + 1 != self.panels.len();
+        }
+    }
+
+    fn stack_sides(&mut self, ui: &mut Ui, tall: f32) {
+        let gap = ui.px(8.0);
+        self.stack_room = (((tall + gap) / (ui.px(SIDE_LOW) + gap)) as usize).clamp(1, SIDES);
+        if std::mem::take(&mut self.stack_back) {
+            let (closing, open) = (self.panels.iter().map(|p| p.closing).collect::<Vec<_>>(), self.open);
+            self.stack = self.sessions.sides();
+            for (kind, _) in self.stack.clone() {
+                if !self.panels.iter().any(|p| p.kind() == kind && !p.closing) {
+                    match kind {
+                        "history" => self.open_history(ui),
+                        _ => self.open_notes(ui),
+                    }
+                }
+            }
+            self.panels.iter_mut().zip(&closing).filter(|(p, _)| !p.side()).for_each(|(p, c)| p.closing = *c);
+            if !closing.is_empty() {
+                self.panels.rotate_left(closing.len());
+                self.open = open;
+            }
+        }
+        self.trim_sides(self.stack_room, "");
+        let was: Vec<&str> = self.stack.iter().map(|s| s.0).collect();
+        let open: Vec<&'static str> = self.panels.iter().filter(|p| p.side() && !p.closing).map(|p| p.kind()).collect();
+        let mut stack = self.stack.clone();
+        stack.retain(|s| open.contains(&s.0));
+        for kind in open {
+            if !stack.iter().any(|s| s.0 == kind) {
+                let share = if stack.is_empty() { 1.0 } else { stack.iter().map(|s| s.1).sum::<f32>() / stack.len() as f32 };
+                stack.push((kind, share));
+            }
+        }
+        if !was.iter().eq(stack.iter().map(|s| &s.0)) {
+            if !was.is_empty() && !stack.is_empty() {
+                self.shift = 0.5;
+            }
+            self.sash = self.sash.take().filter(|s| s.0.0 != 4);
+            self.stack = stack;
+            self.sessions.keep_sides(&self.stack);
+        }
+    }
+
+    fn side_cell(&self, kind: &str) -> Option<Rect> {
+        self.stack.iter().position(|s| s.0 == kind).and_then(|i| self.stack_cells.get(i)).copied()
     }
 
     fn sash_line(&mut self, ui: &mut Ui, r: Rect, upright: bool, held: bool) {
@@ -2945,10 +3036,14 @@ impl Shell {
 
     fn focus_on(&mut self, ui: &mut Ui, text: &str, new: Panel) {
         let from = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.clone().or(p.from.clone()));
+        let beside = self.panels.iter().position(|p| new.side() && self.console() && self.grid.is_empty() && p.fresh() && !p.sent && !p.closing);
         self.dismiss();
+        if let Some(i) = beside {
+            self.panels[i].closing = false;
+        }
         self.away.retain(|a| new.aim.as_ref() != Some(&a.0));
         if new.side() {
-            self.panels.iter_mut().filter(|p| p.side()).for_each(|p| p.closing = true);
+            self.trim_sides(if self.console() { self.stack_room - 1 } else { 0 }, new.kind());
         }
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown, self.accounts.0) = (Menu::default(), Vec::new(), true);
@@ -7457,7 +7552,7 @@ impl Shell {
         let lines = if blocked.is_some() { 1 } else { ui.inputs[p.input].lines().min(PROMPT_LINES) };
         let found = match p.spot() {
             Some(id) if !p.card() => self.berths.get(id).copied(),
-            None if p.side() => self.column.map(|cell| Berth { cell, slot: None, rest: cell.w }),
+            None if p.side() => self.side_cell(p.kind()).or(self.column.filter(|_| self.stack.is_empty())).map(|cell| Berth { cell, slot: None, rest: cell.w }),
             _ => None,
         };
         if found.is_some() || !p.closing {
@@ -7470,7 +7565,7 @@ impl Shell {
         let field = self.field.filter(|_| berth.is_some_and(|b| b.slot.is_some()));
         let dip = if field.is_some() { ui.px(4.0) * dock } else { 0.0 };
         let heir = berth.filter(|_| p.closing && self.console()).and_then(|b| {
-            let takes = |q: &&Panel| !q.closing && if p.side() { q.side() } else { q.spot().and_then(|id| self.berths.get(id)).is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y) };
+            let takes = |q: &&Panel| !q.closing && if p.side() { q.side() && q.open_t < 1.0 && self.side_cell(q.kind()).is_some_and(|c| (c.x, c.y) == (b.cell.x, b.cell.y)) } else { q.spot().and_then(|id| self.berths.get(id)).is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y) };
             self.panels.iter().find(takes).map(|q| q.open_t)
         });
         match heir {
@@ -7600,7 +7695,7 @@ impl Shell {
             p.text_w.min(col_goal)
         };
         let at = (at + (Vec2::new(full.x, full.y) - at) * zoom).round();
-        let shared = berth.is_some_and(|b| self.panels.iter().any(|q| q.berth.is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y)));
+        let shared = berth.is_some_and(|b| self.panels.iter().any(|q| !(q.side() && q.open_t >= 1.0) && q.berth.is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y)));
         p.seated |= shared && docked > 0.0;
         let seen = p.open_t * if docked > 0.0 && agent.is_some() { 1.0 - self.veil } else { 1.0 };
         let settle = (1.0 - p.open_t) * (1.0 - ui.flat);
@@ -14556,6 +14651,50 @@ mod tests {
         assert!((span - total) * 0.5 > 308.0 && (span + total) * 0.5 < x, "and the bar sits between the list and the card: {span} {total} {x}");
         let narrow = ends(1000.0);
         assert!(narrow.0 < 740.0, "a narrow one ends it above the bar: {narrow:?}");
+    }
+
+    #[test]
+    fn side_cards_stack_drag_their_gap_and_come_back_after_orbit() {
+        let store = Store::default();
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut step = |ui: &mut Ui, shell: &mut Shell, tall: f32, at: Option<Vec2>, pressed: bool, down: bool| {
+            ui.begin(Vec2::new(1600.0, tall), 1.0, 0.016);
+            (ui.input.cursor, ui.input.pressed, ui.input.down) = (at, pressed, down);
+            shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+            ui.end();
+        };
+        let open = |shell: &Shell| shell.panels.iter().filter(|p| p.side() && !p.closing).count();
+        (0..40).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        shell.toggle_history(&mut ui);
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        assert!(shell.panels.iter().any(|p| p.fresh() && !p.closing), "the new chat prompt stays beside the card");
+        let alone = shell.side_cell("history").unwrap();
+        shell.toggle_notes(&mut ui);
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        let cells = |shell: &Shell| (shell.side_cell("history").unwrap(), shell.side_cell("notes").unwrap());
+        let (a, b) = cells(&shell);
+        assert!(open(&shell) == 2 && a.y == alone.y && (a.h - b.h).abs() <= 1.0 && b.y == a.y + a.h + 8.0 && b.y + b.h == alone.y + alone.h, "a second card goes below: {a:?} {b:?}");
+        assert!(shell.panels.iter().filter(|p| p.side()).all(|p| p.rect.h <= a.h + 1.0));
+        let gap = Vec2::new(a.x + 100.0, a.y + a.h + 4.0);
+        step(&mut ui, &mut shell, 900.0, Some(gap), true, true);
+        step(&mut ui, &mut shell, 900.0, Some(gap + Vec2::new(0.0, 90.0)), false, true);
+        assert_eq!(shell.resize, Vec2::Y);
+        step(&mut ui, &mut shell, 900.0, Some(gap + Vec2::new(0.0, 90.0)), false, false);
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        let (c, d) = cells(&shell);
+        assert!((c.h - a.h - 90.0).abs() <= 1.0 && (b.h - d.h - 90.0).abs() <= 1.0, "the gap drags: {c:?} {d:?}");
+        assert_eq!(shell.sessions.sides(), shell.stack, "and the heights are kept");
+        shell.config.layout = "orbit".into();
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        assert_eq!(open(&shell), 1, "Orbit floats one of them");
+        shell.config.layout = "console".into();
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        assert_eq!((open(&shell), cells(&shell)), (2, (c, d)));
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 420.0, None, false, false));
+        assert_eq!((open(&shell), shell.side_cell("notes").is_some()), (1, true), "a short window keeps the newest");
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        assert_eq!(shell.side_cell("notes").unwrap(), alone, "which takes the whole column");
     }
 
     #[test]

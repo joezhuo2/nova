@@ -149,8 +149,8 @@ rows stay, and so does the thinking orb.
   place the chat will take and the open panes slide aside for it. The view
   holds up to 3 columns of 2 chats, and says so when a drop would pass that. The cross on a pane closes it. Open panes come back
   the next time Nova starts.
-- **Resizing**: drag the gap beside the session list, between two panes or
-  beside the right column to resize the cards on either side. The widths of
+- **Resizing**: drag the gap beside the session list, between two panes,
+  beside the right column or between its cards to resize the cards on either side. The widths of
   the session list and the right column are kept for the next start; pane
   sizes last until the split changes.
 - **Message box**: it lives in the bar and writes to the pane in use. Closed,
@@ -170,7 +170,10 @@ rows stay, and so does the thinking orb.
 - **Bar**: one outlined pill, centred in the space between the session list
   and the right column.
 - **Cards**: Notes and Usage history open in a column on the right, beside the
-  chats, one at a time; opening another fades it in where the first was. The
+  chats, up to three one above the other. A new card goes below the others,
+  and when the column is full it takes the place of the oldest one. Drag the
+  gap between two cards to share out the height; the open cards and their
+  heights come back at the next start. A short window holds fewer cards. The
   column runs to the bottom of the window when the bar fits beside it, and ends
   above the bar when it does not. Settings, Library, Setup, Manage and the
   other cards open over a dimmed window.

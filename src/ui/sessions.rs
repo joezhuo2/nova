@@ -442,6 +442,24 @@ impl Sessions {
         }
     }
 
+    pub fn sides(&self) -> Vec<(&'static str, f32)> {
+        let mut found: Vec<(&'static str, f32)> = Vec::new();
+        for v in self.cards["sides"].as_array().into_iter().flatten() {
+            let share = v[1].as_f64().unwrap_or(1.0) as f32;
+            if let Some(kind) = super::bar::SIDE_KINDS.into_iter().find(|k| v[0] == *k && !found.iter().any(|f| f.0 == *k)) {
+                found.push((kind, if share.is_finite() && share > 0.0 { share } else { 1.0 }));
+            }
+        }
+        found
+    }
+
+    pub fn keep_sides(&mut self, sides: &[(&'static str, f32)]) {
+        if self.sides() != sides {
+            self.cards["sides"] = json!(sides);
+            save_cards(&self.cards);
+        }
+    }
+
     pub fn keep_chat_size(&mut self, id: &str, grow: Vec2) {
         let mut list = self.cards["chats"].as_array().cloned().unwrap_or_default();
         list.retain(|c| c[0] != id);
