@@ -1269,7 +1269,7 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
             if !cut[n] {
                 ui.text(&s.tool, Vec2::new(x, top), size, TEXT, Font::Text, Some(mine));
             }
-            let end = name + if cut[n] && text.is_empty() { 0.0 } else { ui.selectable(&text, Vec2::new(text_x, top + name), size, DIM, Font::Text, room, Some(mine)).y };
+            let end = name + if cut[n] && text.is_empty() { 0.0 } else { ui.prose(&text, Vec2::new(text_x, top + name), size, DIM, Font::Text, room, Some(mine)).y };
             if !s.detail.is_empty() {
                 ui.place = step_place(s);
                 ui.markdown(&s.detail, Vec2::new(text_x, top + end + gap), size, TEXT, room, mine);
@@ -1629,7 +1629,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 if body.h > 0.5 {
                     let at = Vec2::new(x + indent, y + line);
                     if shown {
-                        ui.selectable(&m.text, at, size, DIM, Font::Text, wrap, Some(body));
+                        ui.prose(&m.text, at, size, DIM, Font::Text, wrap, Some(body));
                     } else {
                         ui.wrapped(&m.text, at, size, DIM, Font::Text, wrap, Some(body));
                     }
@@ -1654,7 +1654,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 let (top, id) = (y, prompt_id(i));
                 let y = y + quoted(i).map_or(0.0, |q| quote::sent_height(ui, q, id, size, wrap, open, true));
                 let body = cuts[i].map_or(view, |c| Rect::new(view.x, y, view.w, c).intersect(&view));
-                let said = ui.selectable(text, Vec2::new(x + indent, y), size, tone, Font::Text, wrap, Some(body));
+                let said = ui.prose(text, Vec2::new(x + indent, y), size, tone, Font::Text, wrap, Some(body));
                 let line = said.y;
                 if mine(i) {
                     let (side, lift) = (ui.px(8.0), ui.px(4.0));
@@ -2026,7 +2026,7 @@ pub fn team(ui: &mut Ui, a: &Agent, agents: &[Agent], now: u64, scroll: &mut Scr
             let r = Rect::new(view.x, y, view.w, h - gap).intersect(&view);
             let (from, to) = (named(&m.from), named(&m.to));
             ui.text(&format!("{from} → {to}"), Vec2::new(x + inset, y), small, DIM, Font::Text, Some(view));
-            ui.selectable(&m.text, Vec2::new(x + inset, y + who_h), size, TEXT, Font::Text, wrap, Some(view));
+            ui.prose(&m.text, Vec2::new(x + inset, y + who_h), size, TEXT, Font::Text, wrap, Some(view));
             if m.at > 0 {
                 ui.hint(r, &format!("{} ago", ago(now.saturating_sub(m.at))));
             }

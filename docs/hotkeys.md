@@ -68,6 +68,7 @@ camera to its strand; a message opens at the words you searched for.
 | Next model, effort, permission mode | `Alt+M`, `Alt+E`, `Alt+P` |
 | Next recent folder | `Alt+F` |
 | Hover tooltips on or off | `Alt+H` |
+| Always hide private details, or go back to the default | `Alt+Shift+P` |
 | Switch between the Orbit and Console layouts | `Alt+Shift+O` |
 | Console in light or dark | `Alt+Shift+T` |
 | Console zoom in, zoom out, back to 100% | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` |

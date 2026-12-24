@@ -4,9 +4,13 @@ use std::sync::{Mutex, OnceLock};
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
+mod sharing;
+#[cfg(windows)]
 mod windows;
 #[cfg(unix)]
 pub use self::unix::*;
+#[cfg(windows)]
+pub use self::sharing::watch_sharing;
 #[cfg(windows)]
 pub use self::windows::*;
 
@@ -40,6 +44,7 @@ pub enum TrayEvent {
     Theme,
     Zoom,
     StarDensity,
+    Privacy,
     UsageNumbers,
     UsageLetters,
     UsageAlerts,

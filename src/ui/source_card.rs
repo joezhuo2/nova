@@ -13,6 +13,21 @@ pub struct Code {
     synced: Option<(f32, usize, u64)>,
 }
 
+impl Code {
+    pub fn learn(&self) {
+        use crate::privacy::{Kind, learn, learn_folder};
+        worktrees_card::lock(&self.trees).learn();
+        for r in &pulls::lock(&self.pulls).rows {
+            if let Some((owner, name)) = r.repo.split_once('/') {
+                learn(Kind::Account, owner);
+                learn(Kind::Project, name);
+            }
+            learn(Kind::Chat, &r.chat_title);
+            learn_folder(Kind::Folder, &r.home);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Sort {
     by: usize,

@@ -230,7 +230,7 @@ pub fn sent_height(ui: &mut Ui, quotes: &[String], id: u64, size: f32, wrap: f32
 
 pub fn sent_width(ui: &mut Ui, quotes: &[String], size: f32, wrap: f32) -> f32 {
     let inset = ui.px(S12);
-    quotes.iter().map(|q| if q.contains("```") || q.contains('|') { wrap } else { (ui.cached(q, size, Font::Text, wrap - inset).1.x + inset).min(wrap) }).fold(0.0, f32::max)
+    quotes.iter().map(|q| if q.contains("```") || q.contains('|') { wrap } else { (ui.cached_read(q, size, Font::Text, wrap - inset).1.x + inset).min(wrap) }).fold(0.0, f32::max)
 }
 
 pub fn sent(ui: &mut Ui, quotes: &[String], id: u64, at: Vec2, size: f32, wrap: f32, view: Rect, open: &mut HashSet<u64>) {

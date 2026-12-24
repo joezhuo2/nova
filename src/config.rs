@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use crate::privacy;
 use crate::remote::{Host, Remote};
 use crate::schedule::Schedule;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 61] = [
+pub const HOTKEYS: [(&str, &str, &str); 62] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -52,6 +53,7 @@ pub const HOTKEYS: [(&str, &str, &str); 61] = [
     ("tips", "Hover tooltips on or off", "Alt+H"),
     ("layout", "Switch between the Orbit and Console layouts", "Alt+Shift+O"),
     ("theme", "Switch Console between dark and light", "Alt+Shift+T"),
+    ("privacy", "Hide private details always, or not", "Alt+Shift+P"),
     ("zoom_in", "Zoom in (Console)", "Ctrl+="),
     ("zoom_out", "Zoom out (Console)", "Ctrl+-"),
     ("zoom_reset", "Zoom back to 100% (Console)", "Ctrl+0"),
@@ -85,6 +87,9 @@ pub fn plan_allows(plan: Option<&str>, model: &str) -> bool {
 }
 
 pub fn plan_name(plan: &str) -> String {
+    if privacy::on() {
+        return privacy::HIDDEN.into();
+    }
     match plan {
         "prolite" => "Pro".into(),
         "promax" => "Pro Max".into(),
@@ -146,6 +151,7 @@ pub struct Config {
     pub preview_share: f32,
     pub blinking_stars: bool,
     pub star_density: String,
+    pub privacy: String,
     pub keep_awake: bool,
     pub quiet_fullscreen: bool,
     pub quiet_hours: String,
@@ -312,6 +318,7 @@ impl Default for Config {
             preview_share: 0.5,
             blinking_stars: true,
             star_density: "medium".into(),
+            privacy: privacy::DEFAULT.into(),
             keep_awake: false,
             quiet_fullscreen: false,
             quiet_hours: String::new(),
@@ -466,6 +473,7 @@ fn parse(text: &str) -> Config {
     c.star_density = text_of("star_density").filter(|d| STAR_DENSITIES.iter().any(|x| x.1 == d)).unwrap_or(c.star_density);
     c.keep_awake = flag("keep_awake", false);
     c.quiet_fullscreen = flag("quiet_fullscreen", false);
+    c.privacy = text_of("privacy").filter(|m| privacy::MODES.iter().any(|x| x.1 == m)).unwrap_or(c.privacy);
     (c.alert_subagents, c.alert_scripted) = (flag("alert_subagents", true), flag("alert_scripted", true));
     [c.quiet_hours, c.quiet_kept] = ["quiet_hours", "quiet_kept"].map(|k| text_of(k).filter(|h| crate::toast::hours(h).is_some()).unwrap_or_default());
     c.window = numbers.and_then(|n| n.try_into().ok());
@@ -646,6 +654,7 @@ pub fn render(c: &Config) -> String {
     t.insert("open_on_send".into(), Value::Boolean(c.open_on_send));
     t.insert("blinking_stars".into(), Value::Boolean(c.blinking_stars));
     t.insert("star_density".into(), Value::String(c.star_density.clone()));
+    t.insert("privacy".into(), Value::String(c.privacy.clone()));
     t.insert("keep_awake".into(), Value::Boolean(c.keep_awake));
     t.insert("quiet_fullscreen".into(), Value::Boolean(c.quiet_fullscreen));
     t.insert("quiet_hours".into(), Value::String(c.quiet_hours.clone()));
@@ -1392,6 +1401,7 @@ pub fn carried_to(folder: &Path, home: &Path) -> PathBuf {
 pub fn folder_name(folder: &Path) -> Option<String> {
     let scratch = folder.parent().is_some_and(|p| p.ends_with("nova/scratch"));
     let name = folder.file_name().filter(|_| !scratch).map(|n| n.to_string_lossy().into_owned())?;
+    privacy::learn(privacy::Kind::Folder, &name);
     Some(crate::remote::name(folder).map_or(name.clone(), |r| format!("{name} ({r})")))
 }
 
@@ -1734,7 +1744,7 @@ bad line
         (c.alert_subagents, c.alert_scripted, c.artifacts, c.computer) = (false, false, true, true);
         (c.diff_split, c.fade_minutes, c.account, c.step_text) = (true, 0, Some("Work key".into()), "error".into());
         (c.empty_hint, c.max_strands, c.cursor_trail, c.chrome) = (false, 12, false, true);
-        (c.blinking_stars, c.star_density) = (false, "high".into());
+        (c.blinking_stars, c.star_density, c.privacy) = (false, "high".into(), "always".into());
         (c.theme, c.zoom, c.preview_share, c.links_in_preview) = ("system".into(), 130, 0.625, false);
         (c.bend_space, c.bend_strands, c.open_on_send) = (false, false, false);
         (c.keep_awake, c.quiet_fullscreen, c.quiet_hours, c.quiet_kept) = (true, true, "22:30-07:00".into(), "23:00-06:00".into());

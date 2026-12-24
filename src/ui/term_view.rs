@@ -95,6 +95,7 @@ pub fn paint(ui: &mut Ui, key: &str, s: &Screen, view: Rect, clip: Rect, top: f3
                 ui.fill(Rect::new(x0 + c0 as f32 * cw, y, (c1 - c0) as f32 * cw, lh).intersect(&clip), 0.0, MARKED);
             }
         }
+        let hidden: Option<Vec<char>> = crate::privacy::on().then(|| crate::privacy::grid(&line.iter().map(|c| c.ch).collect::<String>()).chars().collect());
         let mut start = 0;
         while start < line.len() {
             let (inverse, bg, color) = tone(&line[start]);
@@ -103,9 +104,9 @@ pub fn paint(ui: &mut Ui, key: &str, s: &Screen, view: Rect, clip: Rect, top: f3
             if let Some(back) = back {
                 ui.fill(Rect::new(x0 + start as f32 * cw, y, (end - start) as f32 * cw, lh).intersect(&clip), 0.0, back);
             }
-            let run: String = line[start..end].iter().map(|c| c.ch).collect();
+            let run: String = hidden.as_ref().and_then(|h| h.get(start..end)).map_or_else(|| line[start..end].iter().map(|c| c.ch).collect(), |h| h.iter().collect());
             if !run.trim().is_empty() {
-                ui.text(&run, Vec2::new(x0 + start as f32 * cw, y), size, color, Font::Mono, Some(clip));
+                ui.text_as(&run, Vec2::new(x0 + start as f32 * cw, y), size, color, Font::Mono, Some(clip));
             }
             start = end;
         }

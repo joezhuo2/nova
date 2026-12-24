@@ -23,6 +23,12 @@
   makes one, Nova refuses everything it asks to do except use its image and
   video tools.
 - Settings live in `%APPDATA%/nova/config.toml`.
+- Privacy mode changes only what Nova draws, says to screen readers and puts in
+  notifications; saved files and what agents get stay as they are. For **When
+  sharing**, Windows tells Nova when a window opens or closes, and Nova reads
+  that window's title, kind and program name to know a sharing bar. It keeps
+  and sends none of it, and never looks unless When sharing is chosen while it
+  runs.
 - An extra login of Codex, opencode, Copilot, Gemini, Qwen or Grok has its own
   folder in `%APPDATA%/nova/accounts`, where the CLI itself keeps the sign-in.
   Nova copies your settings and instruction files for that CLI into it and links

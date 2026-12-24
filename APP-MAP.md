@@ -26,6 +26,8 @@ Orientation: `ui/bar.rs` owns `Shell`, which builds nearly every panel. `Shell::
 |---|---|---|---|
 | A | Top strip that drags the window (height `CAPTION`) | `main.rs` | `DRAG_STRIP`, `fn pointer`, `fn button` |
 | B | Minimise / maximise / close buttons, top-right | `ui/bar.rs` | `fn chrome` |
+| B sign | Eye with a line through it, left of the window buttons, only while privacy mode hides; tooltip says why, a click opens its setting | `ui/privacy_ui.rs` | `fn privacy_sign` (`chrome:privacy`), `Shell::guard` |
+| everywhere | Stand-ins for names, paths, accounts and keys in all drawn text, tooltips, notifications and screen reader labels while privacy mode hides | `privacy.rs`, `ui/mod.rs`, `platform/sharing.rs` | `fn shown` (interface), `fn read` (message text), `fn grid` (terminal), `fn learn`; `Ui::cached`, `Ui::describe`, `Ui::prose`; `fn watch_sharing` |
 | C | Sessions list card | `ui/sessions.rs` | `Sessions::build` (see 5) |
 | D | Space scene | `scene/render.rs`, `scene/scene.wgsl` | see 2 |
 | E | Strand tip labels | `ui/inspect.rs` | `fn labels` |
@@ -240,6 +242,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Section list on the left | One row per section with its icon, closer together in a low window; lines under the header and beside the list | `ui/bar.rs` | `fn rail`, `fn rail_fit`, `fn split_lines`, `SETTINGS_TABS`, `SETTINGS_ICONS` |
 | Settings search, above the rows | Matching rows from every section | `ui/bar.rs` | `fn search_bar`, `fn settings`, `fn setting_words` |
 | Notifications tab | The switch for all notifications, then one per kind (dimmed while the first is off), subagents, agents you did not start, alert sound, full screen and quiet hours | `ui/bar.rs`, `toast.rs`, `config.rs` | `TOGGLES`, `fn alert_row`, `fn alert_kind`; `enum Kind`; `Config::tells` |
+| Privacy mode (General tab dropdown) | When sharing (Windows only), Always, Off, with a dim note on which programs are seen | `ui/bar.rs`, `ui/privacy_ui.rs`, `privacy.rs`, `config.rs` | `struct SettingRows`; `ROW`, `SEES`, `fn tip`; `MODES`; `Config::privacy` |
 | Terminal shell and Editor for file links (General tab dropdowns) | Shells and editors found on this machine; a file link opens at its line in the picked editor | `ui/bar.rs`, `term.rs`, `ui/editor.rs` | `fn settings`; `fn shells`, `fn chosen` in `term.rs`; `fn editors`, `fn args`, `fn open_at` in `ui/editor.rs` |
 | Voice tab (last section; not shown on macOS and Linux) | Microphone, Pause that ends a phrase, Reading voice, Reading speed, Reading volume and Try the voice; Windows only | `ui/voice_rows.rs`, `voice.rs`, `config.rs` | `ROWS`, `Shell::voice_row`, `Shell::voice_menu`; `Setup`, `fn list`, `fn look`; `Config::voice` |
 | Accounts tab actions | Claude accounts, Change Claude plan (opens the browser), accounts folder | `ui/bar.rs`, `ui/login_rows.rs` | `fn refresh_accounts`, `fn use_account`, `fn plan_page`; `Shell::account_row` |

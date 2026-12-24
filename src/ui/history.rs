@@ -148,6 +148,13 @@ fn split(t: &Tokens) -> String {
 }
 
 impl Card {
+    pub fn learn(&self) {
+        for p in self.shown.iter().flat_map(|s| &s.3.projects) {
+            crate::privacy::learn(crate::privacy::Kind::Folder, &p.name);
+            crate::privacy::learn_folder(crate::privacy::Kind::Folder, std::path::Path::new(&p.path));
+        }
+    }
+
     pub fn today(&mut self) -> Option<u64> {
         let (files, version) = {
             let h = usage::lock(&self.hub);

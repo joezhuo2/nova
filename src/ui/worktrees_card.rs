@@ -9,11 +9,23 @@ const EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub struct Trees {
-    list: Vec<Tree>,
+    pub(super) list: Vec<Tree>,
     busy: bool,
     asked: Option<Instant>,
     removing: HashSet<PathBuf>,
     pub said: Vec<(bool, String)>,
+}
+
+impl Trees {
+    pub fn learn(&self) {
+        learn(&self.list);
+    }
+}
+
+fn learn(list: &[Tree]) {
+    for t in list {
+        [&t.root, &t.path].into_iter().for_each(|f| crate::privacy::learn_folder(crate::privacy::Kind::Folder, f));
+    }
 }
 
 pub type Hub = Arc<Mutex<Trees>>;
@@ -106,7 +118,9 @@ impl Shell {
             refresh(&self.code.trees, folders);
         }
         let t = lock(&self.code.trees);
-        (if is_demo { demo() } else { t.list.clone() }, t.busy, t.asked.is_some() || cfg!(test) || is_demo)
+        let list = if is_demo { demo() } else { t.list.clone() };
+        learn(&list);
+        (list, t.busy, t.asked.is_some() || cfg!(test) || is_demo)
     }
 
     pub(super) fn worktrees_card(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, area: Rect, focused: bool) {

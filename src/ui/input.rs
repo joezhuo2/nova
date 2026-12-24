@@ -1,4 +1,5 @@
 use super::{Font, Key, Rect, Src, Ui, attrs};
+use crate::privacy;
 use glam::Vec2;
 use glyphon::cosmic_text::{BufferRef, Motion, Selection};
 use glyphon::{Action, AttrsList, Buffer, Color, Cursor, Edit, Editor, FontSystem, Metrics, Shaping};
@@ -11,6 +12,7 @@ const UNDO_STEPS: usize = 200;
 const COUNT_MAX: usize = 9999;
 
 pub struct TextInput {
+    pub given: String,
     editor: Editor<'static>,
     dragging: bool,
     scroll: f32,
@@ -58,7 +60,7 @@ pub(super) fn pasted() -> Option<String> {
 
 impl TextInput {
     pub fn new(fonts: &mut FontSystem) -> Self {
-        TextInput { editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, count: 0, pre: 0, reg: (String::new(), false), visual: None, marked: None, file: None, font: Font::Text, light: false, undo: Vec::new(), redo: Vec::new(), group: 0 }
+        TextInput { given: String::new(), editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, count: 0, pre: 0, reg: (String::new(), false), visual: None, marked: None, file: None, font: Font::Text, light: false, undo: Vec::new(), redo: Vec::new(), group: 0 }
     }
 
     pub fn scroll(&self) -> f32 {
@@ -628,7 +630,24 @@ impl Ui {
     }
 
     pub fn input_field(&mut self, input: usize, rect: Rect, size: f32) {
+        let from = self.texts.len();
         self.field(input, rect, size, true);
+        if privacy::on() {
+            self.hide_given(input, from, size);
+        }
+    }
+
+    fn hide_given(&mut self, input: usize, from: usize, size: f32) {
+        let given = &self.inputs[input].given;
+        let text = self.inputs[input].text();
+        let alike = |a: &mut dyn Iterator<Item = char>, b: &mut dyn Iterator<Item = char>| a.zip(b).take_while(|(x, y)| x == y).count() > 1;
+        let kept = alike(&mut given.chars(), &mut text.chars()) || alike(&mut given.chars().rev(), &mut text.chars().rev());
+        if !kept || privacy::shown(given) == given.as_str() {
+            return;
+        }
+        let key = self.cached_as(&"\u{2022}".repeat(text.chars().count()), size, Font::Text, 0.0).0;
+        self.texts[from..].iter_mut().filter(|t| matches!(t.src, Src::Input(i) if i == input)).for_each(|t| t.src = Src::Label(key));
+        self.kept_back.push(text);
     }
 
     pub fn field(&mut self, input: usize, rect: Rect, size: f32, caret: bool) {

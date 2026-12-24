@@ -13,6 +13,7 @@ use crate::agents::git::{self, Cache, Ci, DiffSource, Files, Refs};
 use crate::agents::{Agent, Permission, Source, Status, Store, Touched, Usage, Window};
 use crate::config::{Config, HOTKEYS, WORK_MODES};
 use crate::platform::TrayEvent;
+use crate::privacy;
 use crate::agents::acp::PROVIDERS;
 use crate::agents::compact;
 use crate::agents::limits::Limits;
@@ -86,6 +87,8 @@ mod system_card;
 mod cloud_card;
 #[path = "source_card.rs"]
 pub mod source_card;
+#[path = "privacy_ui.rs"]
+mod privacy_ui;
 #[path = "worktrees_card.rs"]
 mod worktrees_card;
 
@@ -194,7 +197,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 39] = [
+const TOGGLES: [(&str, TrayEvent); 40] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -221,6 +224,7 @@ const TOGGLES: [(&str, TrayEvent); 39] = [
     ("Star density", TrayEvent::StarDensity),
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
     ("Provider letters on the bar", TrayEvent::UsageLetters),
+    ("Privacy mode", TrayEvent::Privacy),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Install updates automatically", TrayEvent::InstallUpdates),
     ("Launch at login", TrayEvent::Login),
@@ -237,7 +241,7 @@ const TOGGLES: [(&str, TrayEvent); 39] = [
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 34] = [
+const TOGGLES: [(&str, TrayEvent); 35] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -262,6 +266,7 @@ const TOGGLES: [(&str, TrayEvent); 34] = [
     ("Star density", TrayEvent::StarDensity),
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
     ("Provider letters on the bar", TrayEvent::UsageLetters),
+    ("Privacy mode", TrayEvent::Privacy),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
@@ -328,6 +333,7 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits, rules]:
         Some(TrayEvent::AlertSubagents) => Some("Which agents"),
         Some(TrayEvent::AlertSound) => Some("Sound and quiet times"),
         Some(TrayEvent::HoverTips) => Some("Scene and bar"),
+        Some(TrayEvent::Privacy) => Some("Privacy"),
         Some(TrayEvent::AutoUpdate) => Some("App"),
         Some(_) => None,
         None if i == fade_row => Some("Strands"),
@@ -502,6 +508,7 @@ struct SettingRows {
     rate_row: usize,
     density_row: usize,
     quiet_row: usize,
+    privacy_row: usize,
     theme_row: usize,
     zoom_row: usize,
     colors: usize,
@@ -816,6 +823,7 @@ pub struct Shell {
     zoom_t: f32,
     console_t: f32,
     pub system_light: bool,
+    pub sharing: Option<String>,
     pub adapter: String,
     room: Vec2,
     pub lit: bool,
@@ -2274,6 +2282,7 @@ impl Shell {
             zoom_t: 0.0,
             console_t,
             system_light: false,
+            sharing: None,
             room: Vec2::INFINITY,
             lit,
             turning: false,
@@ -4137,6 +4146,7 @@ impl Shell {
     }
 
     pub fn build(&mut self, ui: &mut Ui, mut v: View) -> Option<Action> {
+        self.guard(v.store);
         let mut action = None;
         let asked = (self.config.first_run || ui.viewer.is_some()).then(|| (std::mem::take(&mut ui.input.keys), ui.input.cursor.take(), std::mem::take(&mut ui.input.pressed)));
         if let Some((id, allow, t)) = self.pressed.take() {
@@ -4381,6 +4391,9 @@ impl Shell {
         }
         if shortcut(ui, self.config.key("layout")) {
             action = Some(Action::Tray(TrayEvent::Console));
+        }
+        if shortcut(ui, self.config.key("privacy")) {
+            self.turn_privacy();
         }
         if shortcut(ui, self.config.key("theme")) {
             let light = self.config.light(self.system_light);
@@ -6688,6 +6701,7 @@ impl Shell {
                 }
             }
         }
+        self.privacy_sign(ui, Rect::new(ui.size.x - w * 4.0, 0.0, w, h));
         for (i, (icon, name)) in controls.into_iter().enumerate() {
             let r = Rect::new(ui.size.x - w * (3 - i) as f32, 0.0, w, h);
             ui.hits.push(r);
@@ -9483,7 +9497,7 @@ impl Shell {
         let shell_row = step_row + 1;
         let editor_row = shell_row + 1;
         let toggle_at = |e: TrayEvent| HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == e).unwrap_or(0);
-        let [rate_row, density_row, quiet_row, theme_row, zoom_row] = [TrayEvent::FrameRate, TrayEvent::StarDensity, TrayEvent::QuietHours, TrayEvent::Theme, TrayEvent::Zoom].map(toggle_at);
+        let [rate_row, density_row, quiet_row, theme_row, zoom_row, privacy_row] = [TrayEvent::FrameRate, TrayEvent::StarDensity, TrayEvent::QuietHours, TrayEvent::Theme, TrayEvent::Zoom, TrayEvent::Privacy].map(toggle_at);
         let voice_row = editor_row + 1;
         let colors = voice_row + voice_rows::ROWS.len();
         let color_rows = self.color_rows();
@@ -9514,7 +9528,7 @@ impl Shell {
         let behaviour = (pulls..launch + MERGE_ROW + 3).chain(chat).chain(launch + MERGE_ROW + 3..folders).chain(standards..items).collect();
         let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, visual, agents, behaviour, (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts, (voice_row..colors).collect()];
-        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
+        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, privacy_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
@@ -9523,7 +9537,7 @@ impl Shell {
         let field = Rect { x: view.x + across, w: (view.w - across).max(0.0), h: ui.px(ROW), ..view };
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
-        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
+        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, privacy_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
         let rule_at = |row| rules.iter().position(|r| *r == row).map_or(usize::MAX, |j| limits + 6 + away.len() + j);
         let (cpu_row, memory_row) = (rule_at(standard_rows::Row::Cpu), rule_at(standard_rows::Row::Memory));
         let mut edited = false;
@@ -9812,8 +9826,8 @@ impl Shell {
                 action = self.remote_row(ui, p, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored }).or(action);
             } else if let Some(&which) = i.checked_sub(limits + 6 + away.len()).and_then(|j| rules.get(j)) {
                 self.standard_row(ui, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored });
-            } else if i == step_row || i == rate_row || i == density_row || i == shell_row || i == editor_row || i == theme_row {
-                let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else if i == editor_row { (EDITOR_ROW, editor::editors(), editor::chosen(&self.config.file_editor)) } else if i == density_row { (DENSITY_ROW, &crate::config::STAR_DENSITIES, &self.config.star_density) } else if i == theme_row { (THEME_ROW, &crate::config::THEMES, &self.config.theme) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
+            } else if i == step_row || i == rate_row || i == density_row || i == shell_row || i == editor_row || i == theme_row || i == privacy_row {
+                let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else if i == editor_row { (EDITOR_ROW, editor::editors(), editor::chosen(&self.config.file_editor)) } else if i == density_row { (DENSITY_ROW, &crate::config::STAR_DENSITIES, &self.config.star_density) } else if i == privacy_row { (privacy_ui::ROW, privacy::MODES, &self.config.privacy) } else if i == theme_row { (THEME_ROW, &crate::config::THEMES, &self.config.theme) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
                 let at = list.iter().position(|c| c.1 == now).unwrap_or(0);
                 if ui.hovered(shown) || busy {
                     ui.fill(shown, ui.px(ROUND), HOVER);
@@ -9823,8 +9837,13 @@ impl Shell {
                     ui.text_in(CONSOLE_ONLY, Rect { x: label.x + named + ui.px(8.0), ..label }, small, DIM, Font::Text, Some(view));
                 }
                 let anchor = choice_chip(ui, list[at].0, label, r, view);
+                if i == privacy_row && now == privacy::SHARING {
+                    let x = label.x + named + ui.px(S8);
+                    let note = ui.fit(privacy_ui::SEES, small, Font::Text, anchor.x - x - ui.px(S8));
+                    ui.text_in(&note, Rect { x, ..label }, small, DIM, Font::Text, Some(view));
+                }
                 if !busy {
-                    ui.hint(shown, head[1]);
+                    ui.hint(shown, if i == privacy_row { privacy_ui::tip(now) } else { head[1] });
                 }
                 ui.describe(item_key(i, color_rows.len()), Role::ComboBox, head[0], shown);
                 ui.access[node].value = Some(list[at].0.into());
@@ -10273,7 +10292,7 @@ impl Shell {
         } else if let Some(which) = p.menu.as_ref().and_then(|m| m.0.checked_sub(voice_row)).filter(|&w| w < voice_rows::ROWS.len()) {
             self.voice_menu(ui, p, which, focused && anchored, view);
         } else if let Some((c, anchor, mut menu)) = p.menu.take() {
-            let list: &Choices = if c == step_row { STEP_TEXTS } else if c == shell_row { crate::term::shells() } else if c == editor_row { editor::editors() } else if c == rate_row { &crate::config::FRAME_RATES } else if c == density_row { &crate::config::STAR_DENSITIES } else if c == theme_row { &crate::config::THEMES } else if c == rings_row { RINGS } else { &crate::pr::METHODS };
+            let list: &Choices = if c == step_row { STEP_TEXTS } else if c == shell_row { crate::term::shells() } else if c == editor_row { editor::editors() } else if c == rate_row { &crate::config::FRAME_RATES } else if c == density_row { &crate::config::STAR_DENSITIES } else if c == privacy_row { privacy::MODES } else if c == theme_row { &crate::config::THEMES } else if c == rings_row { RINGS } else { &crate::pr::METHODS };
             let items: Vec<String> = list.iter().map(|c| c.0.to_string()).collect();
             let widest = items.iter().map(|i| ui.measure(i, ui.px(13.0), Font::Text)).fold(0.0, f32::max);
             match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(S32), &items) {
@@ -10281,7 +10300,7 @@ impl Shell {
                     menu.closing = true;
                     let at = Vec2::new(anchor.x + anchor.w * 0.5, anchor.y + anchor.h * 0.5);
                     self.wipe_from = Some(ui.input.cursor.filter(|_| ui.input.pressed).unwrap_or(at));
-                    *if c == step_row { &mut self.config.step_text } else if c == shell_row { &mut self.config.terminal_shell } else if c == editor_row { &mut self.config.file_editor } else if c == rate_row { &mut self.config.frame_rate } else if c == density_row { &mut self.config.star_density } else if c == theme_row { &mut self.config.theme } else if c == rings_row { &mut self.config.usage_rings } else { &mut self.config.merge_method } = list[k].1.into();
+                    *if c == step_row { &mut self.config.step_text } else if c == shell_row { &mut self.config.terminal_shell } else if c == editor_row { &mut self.config.file_editor } else if c == rate_row { &mut self.config.frame_rate } else if c == density_row { &mut self.config.star_density } else if c == privacy_row { &mut self.config.privacy } else if c == theme_row { &mut self.config.theme } else if c == rings_row { &mut self.config.usage_rings } else { &mut self.config.merge_method } = list[k].1.into();
                     self.config.save();
                     editor::set_editor(&self.config.file_editor);
                 }
@@ -10407,6 +10426,7 @@ impl Shell {
             None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::QuietHours => NUMBERS[5].join("\t"),
             None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Zoom => format!("{} size scale bigger smaller", NUMBERS[7].join("\t")),
             None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Theme => format!("{} {} mode", THEME_ROW.join("\t"), crate::config::THEMES.map(|c| c.0).join(" ")),
+            None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Privacy => format!("{} {} screen share stream", privacy_ui::ROW.join("\t"), privacy::MODES.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
             None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::StarDensity => format!("{} {}", DENSITY_ROW.join("\t"), crate::config::STAR_DENSITIES.map(|c| c.0).join(" ")),
             None if i < voice - 5 => match TOGGLES[i - HOTKEYS.len() - 1] {
                 (name, e) if alert_kind(e) && e != TrayEvent::UsageAlerts => format!("Notifications: {name}"),
@@ -14027,7 +14047,8 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:20", "launch:11"], "rows from New agents, Behaviour, then Hotkeys, by label or tip, any case");
+        let privacy = format!("toggle:{}", TOGGLES.iter().position(|t| t.1 == TrayEvent::Privacy).unwrap());
+        assert_eq!(keys[..4], [privacy.as_str(), "launch:1", "launch:20", "launch:11"], "rows from General, New agents, Behaviour, then Hotkeys, by label or tip, any case");
         ui.set_input(shell.search_input, "compact at");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "launch:15");
@@ -14053,7 +14074,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let heads = |ui: &Ui| ui.access.iter().filter_map(|a| a.key.strip_prefix("heading:").map(String::from)).collect::<Vec<_>>();
-        assert_eq!(heads(&ui)[0], "App", "General is grouped under subheadings");
+        assert_eq!(heads(&ui)[..2], ["Privacy", "App"], "General is grouped under subheadings");
         let alerts: Vec<String> = TOGGLES.iter().enumerate().filter(|t| alert_row(t.1.1)).map(|(i, _)| format!("toggle:{i}")).collect();
         assert!(!ui.access.iter().any(|a| alerts.contains(&a.key)), "General holds no notification row");
         assert!(shell.setting_rows(&ui).sections[0].iter().all(|i| TOGGLES.get(i - HOTKEYS.len() - 1).is_none_or(|t| !alert_row(t.1))));
@@ -16870,5 +16891,129 @@ mod tests {
         ui.end();
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(ui.viewer.is_none(), "and so does a click beside the picture");
+    }
+
+    fn private_shell(ui: &mut Ui, layout: &str, mode: &str) -> (Shell, Store) {
+        let project = crate::config::Project { name: "Zebrine Shop".into(), folder: "/work/zebrine-shop".into(), folders: vec!["/work/axolotl-tools".into()], threads: vec![crate::config::Thread { id: "b".into(), title: "Walrus thread".into(), resolved: false }], ..Default::default() };
+        let schedule = crate::schedule::Schedule { when: crate::schedule::When::Daily(540), prompt: "Say hello".into(), folder: Some("/work/ocelot-news".into()), model: String::new(), effort: String::new(), mode: String::new(), next: 9, chat: None, title: String::new(), failed: None, waiting: None };
+        let config = Config {
+            layout: layout.into(),
+            privacy: mode.into(),
+            folder: Some("/home/pemberton/zebrine-shop".into()),
+            recent: vec!["/home/pemberton/axolotl-tools".into()],
+            add_dirs: vec!["/home/pemberton/My Ibex Files".into()],
+            projects: vec![project],
+            schedules: vec![schedule],
+            remotes: vec![crate::remote::Host { name: "pangolin box".into(), remote: crate::remote::Remote::Ssh { target: "pemberton@pangolin.lan".into(), port: None }, folder: "~".into(), password: false }],
+            ..Config::default()
+        };
+        let shell = Shell::new(ui, config);
+        crate::pulls::lock(&shell.code.pulls).rows = vec![crate::pulls::Row { repo: "okapi-org/tapir-web".into(), number: 3, title: "Add a cache".into(), chat: "a".into(), chat_title: "Quokka ledger rework".into(), home: "/work/zebrine-shop".into(), ..Default::default() }];
+        worktrees_card::lock(&shell.code.trees).list = vec![git::Tree { root: "/work/zebrine-shop".into(), path: "/work/zebrine-shop/.claude/worktrees/lemur-lane".into(), branch: "worktree-lemur-lane".into(), at: 5, changed: Some(2), locked: false, gone: false }];
+        {
+            let mut s = crate::setup::lock(&shell.setup);
+            (s.signed_in, s.account, s.plan) = (true, Some("pemberton@capybara.io".into()), Some("max".into()));
+        }
+        let mut store = Store::default();
+        for (id, title, home) in [("a", "Quokka ledger rework", "/work/zebrine-shop"), ("b", "Walrus thread", "/work/axolotl-tools"), ("c", "Marmoset questions", "/tmp/gibbon-lab")] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: home.into(), model: "claude-opus-5-6".into(), mode: "auto".into() });
+            store.apply(id, AgentEvent::Title(title.into()));
+        }
+        store.apply("a", AgentEvent::Subagent { id: "kid".into(), title: "Narwhal probe notes".into(), model: None });
+        let a = store.agents.iter_mut().find(|a| a.id == "a").unwrap();
+        a.messages.push_back(Message { user: true, text: "Look at the weasel in /home/pemberton/x, mail pemberton@capybara.io".into(), ..Default::default() });
+        (shell, store)
+    }
+
+    const PRIVATE: [&str; 19] = ["pangolin", "quokka", "ledger", "walrus", "narwhal", "marmoset", "zebrine", "axolotl", "ocelot", "gibbon", "lemur", "ibex", "pemberton", "wombat", "capybara", "okapi", "tapir", "claude max", "probe notes"];
+
+    fn leaks(ui: &Ui) -> Vec<String> {
+        let said = ui.access.iter().flat_map(|a| std::iter::once(a.label.clone()).chain(a.value.clone()));
+        ui.drawn().into_iter().chain(said).filter(|t| PRIVATE.iter().any(|p| t.to_lowercase().contains(p))).collect()
+    }
+
+    fn private_views(layout: &str, mode: &str) -> Vec<(String, Vec<String>)> {
+        let mut ui = Ui::new();
+        let (mut shell, store) = private_shell(&mut ui, layout, mode);
+        let mut found = Vec::new();
+        fn draw(ui: &mut Ui, shell: &mut Shell, store: &Store, keys: Vec<Key>) {
+            ui.begin(Vec2::new(1400.0, 1000.0), 1.0, 0.05);
+            ui.input.keys = keys;
+            let tips = store.agents.iter().map(|a| Tip { id: &a.id, pos: Vec2::new(700.0, 300.0), depth: 0.0, fade: 1.0, title: &a.title, mode: "", status: a.status, selected: a.id == "a", sub: a.parent.is_some(), hover: a.id == "a", folder: &a.home }).collect();
+            let view = View { store, now: 0, hover: Some(("a", Vec2::new(700.0, 300.0))), live: &|_| true, tips, folders: Vec::new(), maximized: false, nucleus: None };
+            shell.build(ui, view);
+            ui.end();
+        }
+        let mut look = |name: &str, ui: &mut Ui, shell: &mut Shell| {
+            (0..25).for_each(|_| draw(ui, shell, &store, Vec::new()));
+            found.push((name.to_string(), leaks(ui)));
+        };
+        look("start", &mut ui, &mut shell);
+        if let Some(r) = ui.access.iter().find(|a| a.key == "subagents-more:a").map(|a| a.rect) {
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            look("subagents", &mut ui, &mut shell);
+            ui.input.cursor = None;
+        }
+        shell.sessions.toggle(&mut ui);
+        look("sessions", &mut ui, &mut shell);
+        for tab in GROUPS.iter().flat_map(|g| g.tabs).map(|t| t.0).chain(["dashboard"]) {
+            shell.more_run(&mut ui, tab, None);
+            look(tab, &mut ui, &mut shell);
+            let row = ui.access.iter().find(|a| a.rect.w > 100.0 && ["schedule:", "pull:", "tree:", "project:"].iter().any(|k| a.key.starts_with(k))).map(|a| a.rect);
+            if let Some(r) = row {
+                ui.input.cursor = Some(Vec2::new(r.x + r.w * 0.3, r.y + r.h * 0.3));
+                look(&format!("{tab} row"), &mut ui, &mut shell);
+                ui.input.cursor = None;
+            }
+            shell.more_run(&mut ui, tab, None);
+        }
+        shell.toggle_settings(&mut ui);
+        for tab in 0..SETTINGS_TABS.len() {
+            shell.settings_tab = tab;
+            look("settings", &mut ui, &mut shell);
+            if !shell.accounts.1.iter().any(|a| a.name == "wombat-team") {
+                shell.accounts.1.push(crate::accounts::Account { name: "wombat-team".into(), kind: "Subscription".into() });
+            }
+            look(SETTINGS_TABS[tab], &mut ui, &mut shell);
+        }
+        shell.toggle_settings(&mut ui);
+        shell.want_remotes = true;
+        look("remotes", &mut ui, &mut shell);
+        shell.open_aimed(&mut ui, "a".into());
+        for tab in 0..6 {
+            shell.panels.last_mut().unwrap().tab = tab;
+            look(&format!("chat {tab}"), &mut ui, &mut shell);
+        }
+        shell.notice = Some("Deleted Quokka ledger rework from /work/zebrine-shop".into());
+        look("notice", &mut ui, &mut shell);
+        shell.open_palette(&mut ui);
+        look("palette", &mut ui, &mut shell);
+        for i in 0..ui.access.len() {
+            let r = ui.access[i].rect;
+            if r.w > 0.0 {
+                ui.input.cursor = Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5));
+                (0..12).for_each(|_| draw(&mut ui, &mut shell, &store, Vec::new()));
+                found.push(("tooltip".into(), leaks(&ui)));
+            }
+            if i > 40 {
+                break;
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn no_private_name_reaches_the_screen_or_the_accessibility_tree() {
+        for layout in ["orbit", "console"] {
+            let bad: Vec<_> = private_views(layout, privacy::ALWAYS).into_iter().filter(|v| !v.1.is_empty()).collect();
+            let mut said: Vec<_> = bad.iter().flat_map(|(view, texts)| texts.iter().map(move |t| (t, view))).collect();
+            said.sort();
+            said.dedup_by_key(|s| s.0);
+            assert!(said.is_empty(), "{layout}: {said:#?}");
+        }
+        let open = private_views("console", "off");
+        let seen = |word: &str| open.iter().any(|v| v.1.iter().any(|t| t.to_lowercase().contains(word)));
+        let unseen: Vec<_> = PRIVATE.iter().filter(|p| !seen(p)).collect();
+        assert!(unseen.is_empty(), "the views never draw {unseen:?}, so the test proves nothing about them");
     }
 }

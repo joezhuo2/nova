@@ -114,6 +114,12 @@ src/
   ui/        glass panels, text, lists, popups, bars, hover card
   platform/  window chrome, tray, toasts, taskbar flash, paths
   main.rs    event loop, app state, frame pacing
+  privacy.rs what privacy mode hides, and the stand-in names
 docs/        features, hotkeys, privacy, design, architecture
 assets/fonts Inter and Literata (SIL OFL), Nova Icons (a subset of Fluent UI System Icons, MIT); licences beside them
 ```
+
+Privacy mode masks inside `Ui`, so new views are covered: `text`, `fit`,
+`measure`, `wrapped`, tips and `describe` all show stand-ins. A view that lists
+names which are not in the config or the store calls `privacy::learn` for them.
+Use `prose` only for the text of a message, which stays readable.

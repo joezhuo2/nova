@@ -1133,6 +1133,34 @@ rows stay, and so does the thinking orb.
   - The fade time of finished strands, the most strands in the scene, the
     current step line, and a strand colour for each model.
 - **General**:
+  - **Privacy mode** hides who you are and what you work on, for when others
+    can see your screen. **When sharing** (the default on Windows) hides while
+    Nova sees a screen share, **Always** hides all the time, **Off** never does.
+    `Alt+Shift+P`, the tray menu and the palette switch between **Always** and
+    the default.
+    - Hidden everywhere Nova draws them, in notifications and for screen
+      readers: chat titles, project and folder names, paths, email addresses,
+      accounts and organisations, plan names, SSH servers, your user name, keys
+      and tokens. Each name gets a stand-in such as "Chat 3" or "Project 2", the
+      same one until you quit. A file name at the end of a path stays, and a
+      chat title of one plain lowercase word only turns where it stands alone.
+    - Messages stay readable. In them only email addresses, keys, account names
+      and the user name in a path turn into `*`. The same goes for the
+      terminal, where names you have in Nova are starred too.
+    - Copy gives the real text, search still finds real names, and nothing
+      saved or sent to an agent changes.
+    - An eye with a line through it, left of the window buttons, shows while
+      it hides. Point at it for the reason, click it for the setting.
+    - Not hidden: a name written in a message, what you type, files open in the
+      editor, pictures, web pages in the preview, and Windows' own dialogs.
+    - **When sharing** sees Chrome, Edge and other Chromium browsers sharing a
+      screen or a window, which covers calls made in them, and OBS while it is
+      open, recording or not. It also looks for the sharing bars of Zoom, Teams
+      and Firefox, but those were never tested. It cannot see the Discord app,
+      Snipping Tool, or other programs that show no sharing bar: use
+      **Always** for those.
+    - Nova cannot see screen shares on macOS and Linux, so there the choices are
+      **Always** and **Off** (the default).
   - **Auto update** and **Launch at login**, which starts Nova in the tray when
     you sign in to Windows.
   - **Vim keys in the message box**: `Esc` leaves insert mode, and normal

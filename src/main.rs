@@ -15,6 +15,7 @@ mod dispatch;
 mod system;
 mod platform;
 mod preview;
+mod privacy;
 mod remote;
 mod report;
 mod roles;
@@ -122,6 +123,8 @@ enum UserEvent {
     Lines,
     Tray(TrayEvent),
     Access(accesskit_winit::Event),
+    #[cfg(windows)]
+    Sharing(Option<String>),
 }
 
 impl From<accesskit_winit::Event> for UserEvent {
@@ -362,6 +365,8 @@ struct State {
     dropping: bool,
     stats: Stats,
     read_aloud: bool,
+    #[cfg(windows)]
+    watching: bool,
     ring_back: Option<String>,
     ring_press: bool,
     calls: Option<calls::Server>,
@@ -1418,6 +1423,7 @@ impl State {
     }
 
     fn toast(&self, t: &toast::Toast) {
+        self.shell.guard(&self.store);
         let silent = !self.shell.config.alert_sound;
         if self.demo || self.scripted {
             eprintln!("toast\t{}", toast::xml(t, silent));
@@ -1600,7 +1606,7 @@ impl State {
                     _ = self.notify(toast::note(toast::Kind::Update, "Update found", &format!("Nova v{version} is ready. Install it from the More menu.")));
                 }
             }
-            TrayEvent::FrameRate | TrayEvent::StarDensity | TrayEvent::Theme | TrayEvent::Zoom | TrayEvent::Quick => {}
+            TrayEvent::FrameRate | TrayEvent::StarDensity | TrayEvent::Privacy | TrayEvent::Theme | TrayEvent::Zoom | TrayEvent::Quick => {}
             TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note(toast::Kind::Asked, "Update failed", "The download did not finish. Try again from the More menu.")),
             TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BendSpace | TrayEvent::BendStrands | TrayEvent::OpenOnSend | TrayEvent::LinksInPreview | TrayEvent::BlinkingStars | TrayEvent::Console | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::ExpandSteps | TrayEvent::CostEstimate | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::AlertPermission | TrayEvent::AlertQuestion | TrayEvent::AlertPlan | TrayEvent::AlertFinished | TrayEvent::AlertFailed | TrayEvent::AlertLimit | TrayEvent::AlertUpdates | TrayEvent::AlertRunning | TrayEvent::QuietHours | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
@@ -3990,8 +3996,19 @@ impl State {
         }
     }
 
+    #[cfg(windows)]
+    fn watch_sharing(&mut self) {
+        if !self.watching && self.shell.config.privacy == privacy::SHARING {
+            let proxy = self.proxy.clone();
+            self.watching = true;
+            self.shell.sharing = platform::watch_sharing(move |who| _ = proxy.send_event(UserEvent::Sharing(who)));
+        }
+    }
+
     fn frame(&mut self, report: bool) {
         let start = Instant::now();
+        #[cfg(windows)]
+        self.watch_sharing();
         let gap = (start - self.last_frame).as_secs_f32();
         let dt = gap.min(0.1);
         self.last_frame = start;
@@ -4317,6 +4334,8 @@ impl ApplicationHandler<UserEvent> for App {
             hidden: false,
             dropping: false,
             stats: Stats::default(),
+            #[cfg(windows)]
+            watching: false,
             read_aloud: false,
             ring_back: None,
             ring_press: false,
@@ -4337,6 +4356,8 @@ impl ApplicationHandler<UserEvent> for App {
             resuming: None,
             restoring: None,
         });
+        #[cfg(windows)]
+        self.state.iter_mut().for_each(State::watch_sharing);
         if let Some(s) = &mut self.state {
             if Args::plain() {
                 platform::login_starts_hidden();
@@ -4405,6 +4426,12 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Tray(e) if s.tray_event(e) => el.exit(),
             UserEvent::Tray(_) => {}
             UserEvent::Access(e) => s.access_event(e.window_event),
+            #[cfg(windows)]
+            UserEvent::Sharing(who) => {
+                s.shell.sharing = who;
+                s.shell.guard(&s.store);
+                s.window.request_redraw();
+            }
         }
     }
 

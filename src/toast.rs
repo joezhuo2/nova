@@ -1,4 +1,5 @@
 use crate::agents::{Agent, Store, Window};
+use crate::privacy;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 
@@ -277,7 +278,7 @@ pub fn digest(mut held: Vec<Toast>) -> Toast {
 }
 
 pub fn xml(t: &Toast, silent: bool) -> String {
-    let texts: String = t.lines.iter().map(|l| format!("<text>{}</text>", escape(l))).collect();
+    let texts: String = t.lines.iter().map(|l| format!("<text>{}</text>", escape(&privacy::shown(l)))).collect();
     let button = |label: &str, allow: bool, (chat, request): &(String, String)| {
         let act = Act::Answer { chat: chat.clone(), request: request.clone(), allow };
         format!(r#"<action content="{label}" activationType="protocol" arguments="{}"/>"#, escape(&uri(&act)))
@@ -297,6 +298,7 @@ enum Job {
     Show(String, &'static str, String),
     Remove(&'static str, String),
     Clear(String),
+    Sweep,
 }
 
 #[cfg(not(test))]
@@ -320,11 +322,15 @@ pub fn show(t: &Toast, silent: bool) {
     #[cfg(windows)]
     post(Job::Show(xml(t, silent), t.tag, t.group.clone()));
     #[cfg(unix)]
-    post(Job::Show(t.lines.join("\n"), if silent { "" } else { "sound" }, t.group.clone()));
+    post(Job::Show(t.lines.iter().map(|l| privacy::shown(l)).collect::<Vec<_>>().join("\n"), if silent { "" } else { "sound" }, t.group.clone()));
 }
 
 pub fn remove(tag: &'static str, group: &str) {
     post(Job::Remove(tag, group.into()));
+}
+
+pub fn sweep() {
+    post(Job::Sweep);
 }
 
 pub fn clear(group: &str) {
@@ -379,6 +385,7 @@ fn run(job: Job) {
         })(),
         Job::Remove(tag, group) => ToastNotificationManager::History().and_then(|h| h.RemoveGroupedTagWithId(&HSTRING::from(tag), &HSTRING::from(group), &id)),
         Job::Clear(group) => ToastNotificationManager::History().and_then(|h| h.RemoveGroupWithId(&HSTRING::from(group), &id)),
+        Job::Sweep => ToastNotificationManager::History().and_then(|h| h.ClearWithId(&id)),
     };
     if let Err(e) = done {
         eprintln!("toast: {e}");

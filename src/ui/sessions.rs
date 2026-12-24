@@ -316,7 +316,24 @@ pub fn listed<'a>(store: &'a Store, query: &str, sort: usize, now: SystemTime) -
     list
 }
 
+pub fn learn_old(o: &Old) {
+    use crate::privacy::{Kind, learn, learn_folder};
+    learn(Kind::Chat, &o.title);
+    [&o.home, &o.folder].into_iter().for_each(|f| learn_folder(Kind::Folder, f));
+}
+
+fn learn_hit(h: &Hit) {
+    crate::privacy::learn(crate::privacy::Kind::Chat, &h.title);
+    crate::privacy::learn_folder(crate::privacy::Kind::Folder, &h.folder);
+}
+
 impl Sessions {
+    pub fn learn(&self) {
+        self.olds.iter().for_each(learn_old);
+        self.kept.iter().for_each(learn_hit);
+        self.found.iter().for_each(|f| f.lock().unwrap_or_else(|e| e.into_inner()).hits.iter().for_each(learn_hit));
+    }
+
     pub fn new(ui: &mut Ui) -> Self {
         Sessions {
             open: false,
@@ -1248,6 +1265,7 @@ impl Sessions {
                 }
             } else {
                 let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
+                let place = ui.fit(&place, small, Font::Text, at.w);
                 ui.text_in(&place, at, small, DIM, Font::Text, Some(at.intersect(&view)));
             }
             if ui.input.secondary && hot {
