@@ -46,6 +46,10 @@ camera to its strand; a message opens at the words you searched for.
 | Remove an empty new-chat pane (Console) | `Esc` |
 | Close the card in focus (in a focused terminal the key goes to the shell) | `Ctrl+W` |
 | Close every open card | `Ctrl+Shift+W` |
+| Pull request: next or previous file, scroll | `Up`, `Down`, `PageUp`, `PageDown` |
+| Pull request: mark the file viewed, comment on its first change | `V`, `C` |
+| Pull request: move the comment's line, or widen it to more lines | `Alt+Up`, `Alt+Down`, with `Shift` to widen |
+| Pull request: add the comment, or submit the review | `Ctrl+Enter` |
 | Allow a permission | `Ctrl+Y` while one is asked |
 | Deny a permission | `Ctrl+N` |
 | Stop a working agent | `Ctrl+.` |

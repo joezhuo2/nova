@@ -83,6 +83,8 @@ mod system_card;
 mod cloud_card;
 #[path = "source_card.rs"]
 pub mod source_card;
+#[path = "review_card.rs"]
+mod review_card;
 #[path = "worktrees_card.rs"]
 mod worktrees_card;
 
@@ -669,6 +671,7 @@ pub enum Action {
     Older(String, usize),
     Trim(String),
     Unmode(String),
+    Task(PathBuf, String, crate::workflows::Act),
 }
 
 pub struct View<'a> {
@@ -1160,6 +1163,7 @@ struct Panel {
     plugins: bool,
     cloud: bool,
     source: bool,
+    pull: bool,
     worktrees: bool,
     parked: Vec<Panel>,
     rail: Rubber,
@@ -1226,6 +1230,7 @@ impl Panel {
             (self.report.is_some(), "report"),
             (self.notes, "notes"),
             (self.dashboard, "dashboard"),
+            (self.pull, "pull"),
         ];
         kinds.into_iter().find(|k| k.0).map_or("", |k| k.1)
     }
@@ -1244,7 +1249,7 @@ impl Panel {
     }
 
     fn sized(&self) -> bool {
-        self.settings || self.notes || self.dashboard || self.group().is_some()
+        self.settings || self.notes || self.dashboard || self.pull || self.group().is_some()
     }
 
     fn same(&self, new: &Panel) -> bool {
@@ -2502,6 +2507,7 @@ impl Shell {
                 Some(p) if p.settings && p.finding => "settings-search".into(),
                 Some(p) if self.library.typing && p.group().is_some_and(|g| g.0 == library_card::LIBRARY) => "library-search".into(),
                 Some(p) if p.notes && p.finding => "notes-search".into(),
+                Some(p) if p.pull && self.code.review.typing_key().is_some() => self.code.review.typing_key().unwrap_or_default().into(),
                 Some(p) if p.settings => item_key(self.row.unwrap_or(0), self.color_rows().len()),
                 Some(p) if p.claude && p.adding.is_some() => "claude-field".into(),
                 Some(p) if p.claude => format!("claude:{}", p.row.unwrap_or(0)),
@@ -3185,7 +3191,7 @@ impl Shell {
                 }
                 let new = self.seat(ui, text, new);
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
-                let grow = if new.sized() { let [w, h] = if new.dashboard { [COLUMN, WIDE_CARD[1]] } else { WIDE_CARD }; Vec2::new(ui.px(w - 640.0), ui.px(h - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
+                let grow = if new.sized() { let [w, h] = if new.dashboard { [COLUMN, WIDE_CARD[1]] } else if new.pull { review_card::SIZE } else { WIDE_CARD }; Vec2::new(ui.px(w - 640.0), ui.px(h - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
                 self.panels.push(Panel { dock_t: self.console_t.round(), expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), rail: Rubber::new(group.map_or(0, |g| g.1) as f32), from, ..new });
             }
         }
@@ -3992,6 +3998,7 @@ impl Shell {
     }
 
     pub fn save_drafts(&mut self, ui: &Ui) {
+        self.code.review.flush(ui, self.repos.demo.is_some());
         let Some(file) = self.drafts_file.clone() else { return };
         if let Some(job) = self.drafts_job.take() {
             _ = job.join();
@@ -4136,6 +4143,7 @@ impl Shell {
         }
         self.serve_projects();
         self.note_code(ui.time, v.store);
+        self.tend_pull(ui);
         let news = self.dispatch.iter().find_map(|d| {
             let mut d = crate::dispatch::lock(d);
             d.news.take().map(|n| (n, d.url.clone().filter(|_| d.up())))
@@ -6220,6 +6228,7 @@ impl Shell {
                 }
             }
             if let Some(pr) = repo.and_then(|r| r.pr.filter(|p| p.open)) {
+                git.push((format!("{HANDOFF} Open pull request\tRead PR #{}, comment on lines and review it here", pr.number), "pull"));
                 git.push((format!("{CHATS} Address review comments\tPull new review comments on PR #{} into the chat · {}", pr.number, self.config.key("comments")), "comments"));
             }
             git.push((format!("{VIEW} Review\tSend /review so the agent reviews the changes · {}", self.config.key("review")), "review"));
@@ -6316,6 +6325,10 @@ impl Shell {
                 Ui::copy(a.remote.clone().unwrap_or_default());
                 (self.notice_ok, self.notice) = (true, Some("Copied the remote control link".into()));
             }
+            "pull" => {
+                let pr = self.repos.get(&a.folder).and_then(|r| r.pr);
+                self.went = pr.and_then(|p| crate::pulls::links(&p.url).pop()).map(|t| dashboard::Go::Pull(t.repo, t.number, a.home.clone()));
+            }
             w @ ("auto_fix" | "auto_merge" | "auto_comments" | "comments" | "review" | "security") => action = self.pr_do(a, w),
             _ => action = Some(Action::Export(id.clone(), a.title.clone())),
         }
@@ -6365,7 +6378,7 @@ impl Shell {
                 if pr.ci == Some(Ci::Failing) {
                     items.push(("Fix failing CI\tHave the agent read the failing checks and push a fix".into(), Some(Action::Work(id.clone(), FIX_CI.into(), crate::workflows::Act::FixCi))));
                 }
-                items.push((format!("Open PR #{}\t{}", pr.number, pr.url), None));
+                items.push((format!("Open PR #{}\tRead it, comment on lines and review it here", pr.number), None));
                 let merge = format!("Merge pull request #{0} with `gh pr merge {0} --squash --delete-branch`, then switch to {1} and pull.", pr.number, r.main_branch);
                 items.push((format!("Merge PR #{}\tSquash-merge it and delete {}", pr.number, r.branch), send(merge)));
             }
@@ -6387,7 +6400,7 @@ impl Shell {
                 if act.is_some() {
                     self.repos.refresh(&a.folder);
                 } else if let Some(pr) = r.pr.as_ref().filter(|_| label.starts_with("Open PR")) {
-                    crate::platform::browse(&pr.url);
+                    self.went = crate::pulls::links(&pr.url).pop().map(|t| dashboard::Go::Pull(t.repo, t.number, a.home.clone()));
                 }
                 action = act;
             }
@@ -8244,7 +8257,7 @@ impl Shell {
                         }
                     }
                     ease(&mut p.file_t, 1.0, 10.0, ui.motion_dt());
-                    let d = inspect::Diffs { files: &files, folder: &a.folder, accepted, split: self.config.diff_split, notes, commenting: p.comment_on.as_ref().map(|c| (c.0.as_str(), c.1, c.2)), unfolded: &p.unfolded, texts: &p.texts, foldable: &foldable, whose: &|f| touched.whose(a, f), empty };
+                    let d = inspect::Diffs { files: &files, folder: &a.folder, accepted, split: self.config.diff_split, notes, commenting: p.comment_on.as_ref().map(|c| (c.0.as_str(), c.1, c.2)), unfolded: &p.unfolded, texts: &p.texts, foldable: &foldable, whose: &|f| touched.whose(a, f), empty, slots: None };
                     let alpha = ui.alpha;
                     ui.alpha *= p.file_t.clamp(0.0, 1.0);
                     let picked = inspect::diffs(ui, &d, &mut p.scroll, area, slide * ui.px(28.0) + (1.0 - p.file_t) * ui.px(24.0));
@@ -8266,7 +8279,7 @@ impl Shell {
                         Some(inspect::DiffPick::Refold(path, start)) => {
                             p.unfolded.remove(&(path, start));
                         }
-                        None => {}
+                        Some(inspect::DiffPick::Reach(..)) | None => {}
                     }
                 } else if p.tab == TERMINAL_TAB {
                     self.terminal(ui, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, &mut p.scroll);
@@ -8519,17 +8532,19 @@ impl Shell {
                 (_, "dashboard") => (VIEW, "Dashboard", "dashboard", "dashboard-title"),
                 (_, "doctor") => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
                 (_, "report") => (MAX_WARNING, "Report a bug", "report", "report-title"),
+                (_, "pull") => (HANDOFF, "Pull request", "pull request", "pull-title"),
                 (_, "about") => (help::ABOUT, "About Nova", "about", "about-title"),
                 _ => (help::NOTES, "Release notes", "release notes", "notes-title"),
             };
             let place = match p.folder.as_deref().filter(|_| p.setup).and_then(crate::remote::name) {
                 Some(n) => Some(format!("{name} · {n}")),
+                None if p.pull => Some(self.code.review.title()),
                 None => p.folder.as_deref().filter(|_| p.claude || p.connectors || p.memory || p.skills || p.plugins || p.projects).and_then(crate::config::folder_name).map(|n| format!("{name} · {n}")),
             };
             let name = place.as_deref().unwrap_or(name);
             let row = Rect::new(x, rect.y, inner_w, head);
             let pin = self.header_buttons(ui, p, row, focused, "panel", body);
-            let pin = if p.dashboard { self.arrange_chip(ui, p, row, pin) } else { pin };
+            let pin = if p.dashboard { self.arrange_chip(ui, p, row, pin) } else if p.pull { self.pull_chips(ui, row, pin) } else { pin };
             ui.text_in(icon, row, small, DIM, Font::Icon, None);
             let title = Rect { x: x + ui.px(S24), w: pin.x - x - ui.px(S32), ..row };
             ui.text_in(name, title, ui.px(14.0), TEXT, Font::Title, Some(title));
@@ -8599,6 +8614,8 @@ impl Shell {
                 self.devices_card(ui, p, area, focused);
             } else if history > 1.0 && p.workflows {
                 self.workflows_card(ui, p, area, focused);
+            } else if history > 1.0 && p.pull {
+                action = self.pull_card(ui, below_line(ui, area), focused);
             } else if history > 1.0 && p.source {
                 action = self.source_card(ui, v, p, area, focused);
             } else if history > 1.0 && p.worktrees {
@@ -12590,7 +12607,7 @@ mod tests {
             (ui.input.cursor, ui.input.pressed) = (None, false);
             action
         };
-        let listed = |ui: &Ui, what: &str| ui.access.iter().filter(|a| a.key.starts_with(what) && !a.key.ends_with("-open-chat")).map(|a| a.key.clone()).collect::<Vec<_>>();
+        let listed = |ui: &Ui, what: &str| ui.access.iter().filter(|a| a.key.starts_with(what) && !a.key.ends_with("-open-chat") && !a.key.ends_with("-open-on-github")).map(|a| a.key.clone()).collect::<Vec<_>>();
         shell.toggle_source(&mut ui);
         settle(&mut ui, &mut shell, &store);
         assert!(ui.access.iter().any(|a| a.key == "source-none"));
@@ -12605,7 +12622,11 @@ mod tests {
         settle(&mut ui, &mut shell, &store);
         assert_eq!(listed(&ui, "pull:"), ["pull:joe/api#3", "pull:joe/web#9"], "a second click turns it around");
         press(&mut ui, &mut shell, &store, "pull:joe/api#3");
-        assert_eq!(ui.link.take().as_deref(), Some("https://github.com/joe/api/pull/3"));
+        assert!(ui.link.is_none() && shell.top().pull && shell.code.review.title() == "joe/api #3", "a pull request opens in Nova");
+        settle(&mut ui, &mut shell, &store);
+        assert!(["review-over", "review-title", "review-file:src/limits.rs", "review-agent", "review-finish"].iter().all(|k| ui.access.iter().any(|a| a.key == *k)));
+        shell.toggle_source(&mut ui);
+        settle(&mut ui, &mut shell, &store);
         assert!(matches!(press(&mut ui, &mut shell, &store, "pull:joe/web#9-open-chat"), Some(Action::Open(id)) if id == "gone"));
         shell.repos.demo = Some(crate::agents::demo::repo());
         shell.toggle_worktrees(&mut ui);

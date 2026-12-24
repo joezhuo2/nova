@@ -136,6 +136,10 @@
   chat's title. While the tab is open, the GitHub CLI (`gh`) asks GitHub for
   their titles and states with your own sign-in. Worktrees only runs `git` on
   this PC.
+- A pull request you open is read through `gh` with your own sign-in. Comments
+  you have not sent and your viewed marks stay in `%APPDATA%/nova/reviews.json`.
+  Only **Submit review** sends them to GitHub. **Review with an agent** gives the
+  pull request's title and description to the model of the new chat.
 - Release notes download Claude Code's public changelog and send nothing about
   you. Feedback only opens a link in your browser; nothing is sent until you
   submit the issue on GitHub.

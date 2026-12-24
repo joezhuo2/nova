@@ -45,6 +45,7 @@ pub(super) enum Go {
     Task(String, String),
     Made(String, Card),
     Link(String),
+    Pull(String, u64, PathBuf),
     Folder(PathBuf),
 }
 
@@ -136,7 +137,7 @@ impl Shell {
                     let title = if !r.title.is_empty() { &r.title } else if r.issue { "Issue" } else { "Pull request" };
                     let project = super::super::sessions::group_name(&self.config, &r.home);
                     let side = [r.state.as_str(), &project].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                    line(format!("{}#{}", r.repo, r.number), format!("#{} {title}", r.number), side, Go::Link(source_card::url(r)))
+                    line(format!("{}#{}", r.repo, r.number), format!("#{} {title}", r.number), side, source_card::to(r))
                 }));
                 if loaded { "No pull requests or issues yet" } else { "Looking for pull requests and issues…" }
             }
@@ -376,6 +377,7 @@ impl Shell {
             }
             Go::Link(to) if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some(format!("The demo opens nothing: {to}"))),
             Go::Link(to) => ui.link = Some(to),
+            Go::Pull(repo, number, home) => self.open_pull(ui, &repo, number, home),
             Go::Folder(_) if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some("The demo opens and removes nothing".into())),
             Go::Folder(path) => _ = crate::platform::open(&path),
             Go::Section("updates") => self.open_setup(ui),

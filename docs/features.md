@@ -1261,10 +1261,22 @@ rows stay, and so does the thinking orb.
 - **Source control**, a tab of the **Code** card, lists the GitHub pull requests
   and issues your agents made, commented on, viewed, closed or merged, with the
   title, state, project, chat and time of each. Click **Time**, **Project** or
-  **Number** to sort, and again to turn the order around. A row opens the page
-  in your browser, and its button opens the chat. Nova finds them in `gh`
-  commands and links in the chats it shows, and keeps the newest 500. Titles
+  **Number** to sort, and again to turn the order around. A pull request
+  opens in Nova and an issue in your browser; the buttons open the chat or
+  GitHub. Nova finds them in `gh` commands and links in the chats it shows, and keeps the newest 500. Titles
   and states come from the GitHub CLI (`gh`) while the tab is open.
+- **Pull request review** opens from Source control, the Dashboard, a chat's
+  branch menu or **Open pull request** in its `...` menu. It shows the
+  description, state, branches, checks and reviews, and the changed files with
+  added and removed lines. Mark a file **Viewed**; the mark goes away when the
+  file changes. Click a line to comment on it, or drag over several. Existing
+  review threads stand under their lines, and resolved ones are folded. Your
+  comments stay on this PC, also after a restart, until **Finish review** sends
+  them as one review: Comment, Approve or Request changes. You can only comment
+  on your own pull request. If the branch got new commits, Nova says so before
+  it sends anything, and your comments move with their lines. **Review with an
+  agent** starts a chat with the Review specialization that gives its findings
+  there and posts nothing. It needs the GitHub CLI (`gh`), signed in.
 - **Worktrees**, a tab of the **Code** card, lists the extra git worktrees of
   your projects and of the folders your chats run in: branch, changes that are
   not committed, last change and the chat that works there. Sort by **Time** or

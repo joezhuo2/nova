@@ -15,6 +15,7 @@ mod system;
 mod platform;
 mod preview;
 mod remote;
+mod review;
 mod report;
 mod roles;
 mod rules;
@@ -2023,6 +2024,17 @@ impl State {
         }
     }
 
+    fn task(&mut self, folder: PathBuf, prompt: &str, act: workflows::Act) {
+        let rule = workflows::routed(&self.shell.config, act, prompt).cloned();
+        let here = remote::split(&folder).is_some() || folder.is_dir();
+        let role = std::mem::take(&mut self.shell.next_role);
+        let c = Config { folder: here.then_some(folder), role, ..self.shell.config.clone() };
+        if let Some(id) = self.launch_ruled(c, prompt, rule) {
+            self.scene.sync(&self.store);
+            self.shell.open_aimed_with(&mut self.ui, id, "");
+        }
+    }
+
     fn launch_ruled(&mut self, c: Config, prompt: &str, rule: Option<workflows::Rule>) -> Option<String> {
         let id = self.launch_as(workflows::apply(c, rule.as_ref()), prompt, true)?;
         if let Some(r) = &rule {
@@ -2939,6 +2951,7 @@ impl State {
         };
         match action {
             Some(Action::Launch(prompt)) => self.launch(&prompt),
+            Some(Action::Task(folder, prompt, act)) => self.task(folder, &prompt, act),
             Some(Action::Send(id, text)) => self.send(&id, &text),
             Some(Action::Work(id, text, act)) => self.work(&id, &text, act),
             Some(Action::Answer(id, allow, input)) => self.answer(&id, allow, input),
