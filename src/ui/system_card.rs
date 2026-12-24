@@ -1,10 +1,11 @@
 use super::*;
 use crate::artifacts::size;
-use crate::system::{Monitor, Snapshot, Totals, Use};
+use crate::system::{Details, Monitor, Snapshot, Totals, Use};
 use std::sync::Arc;
 
 const VIEWS: [&str; 2] = ["By agent", "By project"];
 const GB: u64 = 1 << 30;
+const NARROW: f32 = 340.0;
 
 #[derive(Default)]
 pub struct Card {
@@ -12,15 +13,103 @@ pub struct Card {
     monitor: Monitor,
     by_project: bool,
     pill: Rubber,
+    last: Arc<Snapshot>,
 }
 
-fn demo(ids: Vec<String>) -> Snapshot {
+fn demo_details() -> Details {
+    let told = |all: &[(&str, &str)]| all.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+    Details {
+        cores: (0..16).map(|i| [0.62, 0.35, 0.18, 0.41, 0.09, 0.27, 0.55, 0.12][i % 8] / (1 + i / 8) as f32).collect(),
+        rows: told(&[
+            ("Processor", "3.9 GHz · 61 °C · 24 W"),
+            ("Radeon 890M", "800 MHz · 52 °C"),
+            ("RTX 5060", "1.5 GHz · 48 °C · 1400 rpm"),
+            ("Disk", "12.4 MB/s read · 3.1 MB/s write · 41 °C"),
+            ("Network", "1.2 MB/s down · 84 KB/s up"),
+            ("Battery", "Charging at 38 W"),
+        ]),
+        more: [
+            told(&[("Model", "Ryzen AI 9 HX 370"), ("Processes", "312"), ("Running for", "3d")]),
+            told(&[("Type", "LPDDR5"), ("Speed", "7500 MT/s"), ("Committed", "28.0 GB of 48.0 GB")]),
+            told(&[("Busy", "4% of the time")]),
+            told(&[("Radeon 890M", "12% · 300.0 MB of 512.0 MB · 1.9 GB shared"), ("RTX 5060", "0% · 95.4 MB of 7.9 GB")]),
+        ],
+    }
+}
+
+fn demo(ids: Vec<String>, detailed: bool) -> Snapshot {
     let totals = Totals { cpu: Some(0.34), memory: Some([19 * GB, 32 * GB]), disk: Some([612 * GB, 954 * GB]), gpu: Some(0.12) };
     let row = |(i, id): (usize, String)| {
         let k = i as u64 + 1;
         Use { id, processes: 9 / (i + 1) + 1, cpu: 0.18 / k as f32, memory: 1200 * (GB >> 10) / k, disk: Some((3_400_000 / k) * (i % 3 != 1) as u64), gpu: Some(if i == 0 { 0.06 } else { 0.0 }) }
     };
-    Snapshot { ready: true, totals, chats: ids.into_iter().take(6).enumerate().map(row).collect() }
+    Snapshot { ready: true, totals, chats: ids.into_iter().take(6).enumerate().map(row).collect(), details: detailed.then(demo_details) }
+}
+
+pub(super) fn rings_height(ui: &Ui) -> f32 {
+    ui.px(104.0)
+}
+
+pub(super) fn rings(ui: &mut Ui, s: &Snapshot, at: Rect, view: Rect, key: &str, opens: bool) {
+    let (size_, small, line) = (ui.px(13.0), ui.px(12.0), ui.px(18.0));
+    let of = |v: Option<[u64; 2]>| v.map(|[used, all]| (used as f32 / all.max(1) as f32, format!("{} of {}, {} free", size(used), size(all), size(all - used))));
+    let plain = |v: Option<f32>| v.map(|v| (v, format!("{:.1}% in use", v * 100.0)));
+    let t = &s.totals;
+    let rings = [("CPU", "Processor", plain(t.cpu)), ("Memory", "Memory", of(t.memory)), ("Disk", "The disk of your home folder", of(t.disk)), ("GPU", "Graphics, its busiest engine", plain(t.gpu))];
+    let cell = at.w / rings.len() as f32;
+    for (i, (name, about, value)) in rings.into_iter().enumerate() {
+        let r = Rect { x: at.x + cell * i as f32, w: cell, ..at };
+        let seen = r.intersect(&view);
+        if seen.h < 1.0 {
+            continue;
+        }
+        if opens && ui.hovered(seen) {
+            ui.fill(seen, ui.px(ROUND), HOVER);
+        }
+        let (radius, thick) = (ui.px(28.0).min(cell * 0.5 - ui.px(4.0)).max(ui.px(8.0)), ui.px(4.0));
+        let centre = Vec2::new((r.x + cell * 0.5).round(), r.y + ui.px(36.0));
+        let share = value.as_ref().map_or(0.0, |v| v.0);
+        let shown = ui.count(&format!("{key}:{name}"), share as f64) as f32;
+        if (Rect::new(centre.x - radius, centre.y - radius, radius * 2.0, radius * 2.0)).within(&view) {
+            ui.arc(centre, radius, thick, shown, inspect::linear(usage_color(share as f64)), crate::ui::RING_TRACK);
+        }
+        let head = if value.is_some() { percent(shown) } else { "–".into() };
+        for (text, big, tone, top) in [(head.as_str(), size_.min(radius * 0.47), TEXT, r.y + ui.px(27.0)), (name, small, DIM, r.y + ui.px(72.0))] {
+            let text = ui.fit(text, big, Font::Text, cell);
+            let w = ui.measure(&text, big, Font::Text);
+            ui.text_in(&text, Rect::new((centre.x - w * 0.5).round(), top, w, line), big, tone, Font::Text, Some(view));
+        }
+        let mut said = match &value {
+            Some((_, exact)) => format!("{about}\n{exact}"),
+            None if s.ready => format!("{about}\nNot available on this computer"),
+            None => format!("{about}\nMeasuring…"),
+        };
+        let mut told = said.replace('\n', ": ");
+        for (name, value) in s.details.iter().flat_map(|d| &d.more[i]) {
+            said += &format!("\n{name}\t{value}");
+            told += &format!(", {name}: {value}");
+        }
+        ui.hint(seen, &said);
+        ui.describe(format!("{key}:{name}"), if opens { Role::Button } else { Role::Label }, told, seen);
+    }
+}
+
+fn bars(ui: &mut Ui, cores: &[f32], at: Rect, clip: Rect) {
+    let gap = ui.px(2.0);
+    let each = cores.len().div_ceil(((at.w / ui.px(5.0)) as usize).max(1));
+    let sets: Vec<&[f32]> = cores.chunks(each.max(1)).collect();
+    let w = (at.w + gap) / sets.len() as f32 - gap;
+    for (i, set) in sets.iter().enumerate() {
+        let used = set.iter().sum::<f32>() / set.len() as f32;
+        let shown = ui.count(&format!("system-core:{i}"), used as f64) as f32;
+        let r = Rect { x: at.x + (w + gap) * i as f32, w, ..at };
+        ui.fill(r.intersect(&clip), ui.px(1.5), crate::ui::TRACK);
+        let h = (r.h * shown.clamp(0.0, 1.0)).max(ui.px(1.0));
+        ui.fill(Rect { y: r.y + r.h - h, h, ..r }.intersect(&clip), ui.px(1.5).min(h * 0.5), inspect::linear(usage_color(used as f64)).map(|c| c as f32 / 255.0));
+        let first = i * each + 1;
+        let name = if set.len() > 1 { format!("Threads {first} to {}", first + set.len() - 1) } else { format!("Thread {first}") };
+        ui.hint(Rect { w: w + gap, ..r }.intersect(&clip), &format!("{name}\t{}", percent(used)));
+    }
 }
 
 fn merged(rows: Vec<(String, Use)>) -> Vec<(String, Use)> {
@@ -58,10 +147,10 @@ impl Shell {
     pub fn system_use(&self, store: &Store) -> Arc<Snapshot> {
         let chats = store.agents.iter().filter(|a| a.parent.is_none() && crate::remote::split(&a.folder).is_none());
         if self.repos.demo.is_some() {
-            return Arc::new(demo(chats.filter(|a| a.busy()).map(|a| a.id.clone()).collect()));
+            return Arc::new(demo(chats.filter(|a| a.busy()).map(|a| a.id.clone()).collect(), self.config.system_details));
         }
         let pid = |id: &str| self.system.pids.iter().find(|p| p.0 == id).map(|p| p.1);
-        self.system.monitor.watch(chats.map(|a| (a.id.clone(), pid(&a.id))).collect(), &self.roots)
+        self.system.monitor.watch(chats.map(|a| (a.id.clone(), pid(&a.id))).collect(), &self.roots, self.config.system_details)
     }
 
     pub(super) fn system_card(&mut self, ui: &mut Ui, store: &Store, p: &mut Panel, area: Rect, focused: bool) {
@@ -86,45 +175,87 @@ impl Shell {
             (_, 0, false) => String::new(),
             (_, n, _) => format!("Left out: {}, running elsewhere or with no process Nova can see", inspect::plural(n, "working chat")),
         };
-        let (rings_h, each) = (ui.px(104.0), line * 2.0 + ui.px(S12 + 4.0));
+        let (rings_h, each) = (rings_height(ui), line * 2.0 + ui.px(S12 + 4.0));
+        if s.details.is_some() {
+            self.system.last = s.clone();
+        }
+        let on = self.config.system_details;
+        let open = ui.collapse("fold:system-details", on && s.details.is_some());
+        let last = self.system.last.clone();
+        let told = last.details.as_ref().filter(|_| open > 0.0);
+        let stacked = view.w < ui.px(NARROW);
+        let fact = if stacked { line * 2.0 + ui.px(S8) } else { ui.px(S24) };
+        let facts_h = told.map_or(0.0, |d| ((!d.cores.is_empty()) as usize + d.rows.len()) as f32 * fact + ui.px(S8));
         let note_h = if note.is_empty() { 0.0 } else { ui.wrapped_height(&note, small, view.w) + ui.px(S8) };
-        let content = rings_h + row + ui.px(S8) + rows.len() as f32 * each + note_h;
+        let content = rings_h + row + facts_h * open + ui.px(S8) + row + ui.px(S8) + rows.len() as f32 * each + note_h;
         if focused {
             let step = ui.key(NamedKey::ArrowRight) as i32 - ui.key(NamedKey::ArrowLeft) as i32;
             self.system.by_project = if step == 0 { by_project } else { step > 0 };
             p.scroll.target += (ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32) as f32 * ui.px(60.0);
         }
         let mut y = ui.scroll_top(&mut p.scroll, view, content);
-
-        let of = |v: Option<[u64; 2]>| v.map(|[used, all]| (used as f32 / all.max(1) as f32, format!("{} of {}, {} free", size(used), size(all), size(all - used))));
-        let plain = |v: Option<f32>| v.map(|v| (v, format!("{:.1}% in use", v * 100.0)));
-        let t = &s.totals;
-        let rings = [("CPU", "Processor", plain(t.cpu)), ("Memory", "Memory", of(t.memory)), ("Disk", "The disk of your home folder", of(t.disk)), ("GPU", "Graphics, its busiest engine", plain(t.gpu))];
-        let cell = view.w / rings.len() as f32;
-        for (i, (name, about, value)) in rings.into_iter().enumerate() {
-            let at = Rect::new(view.x + cell * i as f32, y, cell, rings_h);
-            let seen = at.intersect(&view);
-            let (radius, thick) = (ui.px(28.0).min(cell * 0.5 - ui.px(4.0)), ui.px(4.0));
-            let centre = Vec2::new((at.x + cell * 0.5).round(), y + ui.px(36.0));
-            let share = value.as_ref().map_or(0.0, |v| v.0);
-            let shown = ui.count(&format!("system:{name}"), share as f64) as f32;
-            if (Rect::new(centre.x - radius, centre.y - radius, radius * 2.0, radius * 2.0)).within(&view) {
-                ui.arc(centre, radius, thick, shown, inspect::linear(usage_color(share as f64)), crate::ui::RING_TRACK);
-            }
-            let head = if value.is_some() { percent(shown) } else { "–".into() };
-            for (text, big, tone, top) in [(head.as_str(), size_, TEXT, y + ui.px(27.0)), (name, small, DIM, y + ui.px(72.0))] {
-                let w = ui.measure(text, big, Font::Text);
-                ui.text_in(text, Rect::new((centre.x - w * 0.5).round(), top, w, line), big, tone, Font::Text, Some(view));
-            }
-            let said = match &value {
-                Some((_, exact)) => format!("{about}\n{exact}"),
-                None if s.ready => format!("{about}\nNot available on this computer"),
-                None => format!("{about}\nMeasuring…"),
-            };
-            ui.hint(seen, &said);
-            ui.describe(format!("system-ring:{name}"), Role::Label, said.replace('\n', ": "), seen);
-        }
+        rings(ui, &s, Rect::new(view.x, y, view.w, rings_h), view, "system-ring", false);
         y += rings_h;
+
+        let r = Rect::new(view.x, y, view.w, row);
+        let hit = r.intersect(&view);
+        if hit.h >= 1.0 {
+            if ui.hovered(hit) {
+                ui.fill(ui.bleed(r).intersect(&ui.bleed(view)), ui.px(ROUND), HOVER);
+            }
+            let track = switch_track(ui, r.x + r.w, r);
+            if track.within(&view) {
+                ui.switch("switch:system-details", track, on, super::super::KEY);
+            }
+            let mut room = Rect { w: track.x - r.x - ui.px(S12), ..r };
+            let name = ui.fit("Detailed", size_, Font::Text, room.w);
+            let w = ui.text_in(&name, room, size_, TEXT, Font::Text, Some(view)) + ui.px(S12);
+            if on && s.details.is_none() {
+                (room.x, room.w) = (room.x + w, (room.w - w).max(0.0));
+                let wait = ui.fit("Measuring…", small, Font::Text, room.w);
+                ui.text_in(&wait, room, small, DIM, Font::Text, Some(view));
+            }
+            ui.hint(hit, "Temperatures, clock speeds, throughput and power, as far as this computer gives them");
+            let node = ui.access.len();
+            ui.describe("system-details", Role::CheckBox, "Detailed: temperatures, clock speeds, throughput and power", hit);
+            ui.access[node].value = Some(if on { "on" } else { "off" }.into());
+            if ui.clicked(hit) {
+                self.config.system_details = !on;
+                self.config.save();
+            }
+        }
+        y += row;
+        if let Some(d) = told {
+            let clip = Rect::new(view.x, y, view.w, facts_h * open).intersect(&view);
+            let threads = (!d.cores.is_empty()).then(|| (inspect::plural(d.cores.len(), "thread"), String::new()));
+            for (i, (name, value)) in threads.iter().chain(&d.rows).enumerate() {
+                let r = Rect::new(view.x, y + fact * i as f32, view.w, fact);
+                let seen = r.intersect(&clip);
+                if seen.h < 1.0 {
+                    continue;
+                }
+                let head = Rect { h: if stacked { line } else { fact }, ..r };
+                let label = ui.fit(name, small, Font::Text, if stacked { r.w } else { r.w * 0.34 });
+                ui.text_in(&label, head, small, DIM, Font::Text, Some(clip));
+                let left = if stacked { 0.0 } else { r.w * 0.34 + ui.px(S12) };
+                let body = Rect { x: r.x + left, y: if stacked { r.y + line } else { r.y }, w: r.w - left, h: head.h };
+                let spoken = if value.is_empty() {
+                    let h = ui.px(S12);
+                    bars(ui, &d.cores, Rect { y: (body.y + (body.h - h) * 0.5).round(), h, ..body }, clip);
+                    format!("{name}, the busiest at {}", percent(d.cores.iter().copied().fold(0.0, f32::max)))
+                } else {
+                    let shown = ui.fit(value, small, Font::Text, body.w);
+                    let w = ui.measure(&shown, small, Font::Text);
+                    ui.text_in(&shown, if stacked { body } else { Rect { x: body.x + body.w - w, w, ..body } }, small, TEXT, Font::Text, Some(clip));
+                    if label != *name || shown != *value {
+                        ui.hint(seen, &format!("{name}\n{value}"));
+                    }
+                    format!("{name}: {value}")
+                };
+                ui.describe(format!("system-fact:{i}"), Role::Label, spoken, seen);
+            }
+        }
+        y += facts_h * open + ui.px(S8);
 
         let nav = Rect::new(view.x, y, view.w, row);
         y += row + ui.px(S8);
@@ -207,6 +338,11 @@ mod tests {
         frame(&mut ui, &mut shell, Some(Vec2::new(tab.x + 5.0, tab.y + 5.0)));
         (0..60).for_each(|_| frame(&mut ui, &mut shell, None));
         assert!(shell.system.by_project && count(&ui) > 0 && said(&ui, &format!("system-row:{id}")).is_empty());
+        assert!(said(&ui, "system-fact:0").is_empty(), "the extra figures are off at first");
+        let switch = ui.access.iter().find(|a| a.key == "system-details").unwrap().rect;
+        frame(&mut ui, &mut shell, Some(Vec2::new(switch.x + 5.0, switch.y + 5.0)));
+        (0..60).for_each(|_| frame(&mut ui, &mut shell, None));
+        assert!(shell.config.system_details && said(&ui, "system-fact:0").starts_with("16 threads") && said(&ui, "system-ring:Memory").contains("Speed: 7500 MT/s"));
         shell.more_run(&mut ui, "system", None);
         assert!(!shell.open, "the same row closes it");
     }

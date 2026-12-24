@@ -1361,6 +1361,22 @@ rows stay, and so does the thinking orb.
   graphics ring needs an AMD card, and only Windows gives graphics use per
   chat. macOS gives no reads and writes per chat. On Windows, reads and writes
   include pipes and the network.
+  The **Detailed** switch under the rings, off by default (`system_details` in
+  `config.toml`), adds the load of each processor thread, clock speeds,
+  temperatures, power, fan speeds, disk and network throughput, and more about
+  a ring when the pointer rests on it. Nova asks for no administrator rights and
+  installs no driver, so a figure the system does not give is left out:
+
+  | | Windows | Linux | macOS |
+  |---|---|---|---|
+  | Processor | load per thread, clock, power (where Windows has an energy meter), model, processes, running time | load per thread, clock, temperature, model, load average, processes, running time | model, load average, processes, running time |
+  | Memory | type, speed, committed | swap | swap |
+  | Home disk | read and write, busy time, temperature | read and write, busy time, temperature with a single drive | – |
+  | Graphics, per card | load, clock, temperature, fan, share of full power, memory | AMD: load, clock, temperature, fan, power, memory; Intel: clock | load, memory |
+  | Network, battery | throughput; battery power | throughput; battery power; case fans | throughput |
+
+  Windows gives ordinary programs no processor temperature, so Nova shows none
+  there.
 - **Create insights report** in the Usage history card, or `/insights`, runs Claude Code's
   own `/insights` in the background (`claude -p /insights`) and opens the
   report it writes under `~/.claude/usage-data` in your browser. It uses

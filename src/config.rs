@@ -168,6 +168,7 @@ pub struct Config {
     pub role: String,
     pub bar_pins: Vec<String>,
     pub dashboard: Vec<String>,
+    pub system_details: bool,
     pub chrome: bool,
     pub wide_context: bool,
     pub compact_early: Option<bool>,
@@ -329,6 +330,7 @@ impl Default for Config {
             role: String::new(),
             bar_pins: Vec::new(),
             dashboard: crate::ui::bar::dashboard::every(),
+            system_details: false,
             chrome: false,
             wide_context: true,
             compact_early: None,
@@ -485,6 +487,7 @@ fn parse(text: &str) -> Config {
     if let Some(list) = t.get("dashboard").and_then(Value::as_array) {
         c.dashboard = crate::ui::bar::dashboard::known(list.iter().filter_map(Value::as_str).map(str::to_owned).collect());
     }
+    c.system_details = flag("system_details", false);
     c.remote_default = flag("remote_default", false);
     c.group_sessions = flag("group_sessions", false);
     c.layout = text_of("layout").filter(|l| l == "console").unwrap_or(c.layout);
@@ -573,6 +576,7 @@ pub fn render(c: &Config) -> String {
     t.insert("archived".into(), Value::Array(c.archived.iter().cloned().map(Value::String).collect()));
     t.insert("archived_folders".into(), Value::Array(c.archived_folders.iter().map(|(f, at)| Value::Array(vec![path(f), Value::Integer(*at as i64)])).collect()));
     t.insert("bar_pins".into(), Value::Array(c.bar_pins.iter().cloned().map(Value::String).collect()));
+    t.insert("system_details".into(), Value::Boolean(c.system_details));
     t.insert("dashboard".into(), Value::Array(c.dashboard.iter().cloned().map(Value::String).collect()));
     t.insert("group_sessions".into(), Value::Boolean(c.group_sessions));
     t.insert("layout".into(), Value::String(c.layout.clone()));
