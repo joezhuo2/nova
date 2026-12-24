@@ -89,7 +89,10 @@ rows stay, and so does the thinking orb.
   the bottom; the bar sits beside it, or under it when the window is too
   narrow for both. Chats are grouped by project folder, with the folder names
   in semibold and the chats indented under them,
-  and a click on a folder's row folds it. A chat stays under the folder it
+  and a click on a folder's row folds it. **Active work** at the top lists the
+  chats that are running now, or waiting on you in the middle of a turn, with
+  their folder's name at the right. A chat goes back under its own folder a few
+  seconds after it stops. Orbit's list has this group too while it groups by project. A chat stays under the folder it
   started in when its agent moves to a git worktree or another folder, and a
   session started in a worktree is listed under the main repository's folder.
   Its tooltip shows the folder it works in now. Drag a folder's row up or down to
