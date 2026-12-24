@@ -167,6 +167,23 @@ fn hears(c: &Config, a: &Agent, root: &Agent, called: bool) -> bool {
     (c.alert_subagents || a.parent.is_none()) && (c.alert_scripted || !scripted)
 }
 
+fn goals_fired(goals: &HashMap<String, goal::Goal>, fired: &mut Vec<(String, Alert)>) {
+    fired.retain(|(id, kind)| *kind != Alert::Finished || !goals.get(id).is_some_and(goal::Goal::working));
+    let late: Vec<_> = goals.iter().filter(|(id, g)| g.loud() && !fired.iter().any(|f| f.0 == **id)).map(|(id, _)| (id.clone(), Alert::Finished)).collect();
+    fired.extend(late);
+}
+
+fn turn_ahead(a: &Agent, line: &serde_json::Value, tasks: usize) -> Option<bool> {
+    let read = |id: &Option<String>| line["user_message_uuids"].as_array().is_some_and(|u| u.iter().any(|u| u.as_str() == id.as_deref()));
+    match (line["type"].as_str()?, line["subtype"].as_str().unwrap_or_default()) {
+        ("system", "init") => Some(false),
+        ("system", "status") if line["status"] == "requesting" => Some(false),
+        ("system", "background_tasks_changed") if line["tasks"].as_array().is_some_and(|t| t.len() < tasks) => Some(true),
+        ("result", _) if a.messages.iter().any(|m| m.user && m.unread && !read(&m.id)) => Some(true),
+        _ => None,
+    }
+}
+
 fn usage_in_app(seen: bool, c: &Config) -> bool {
     seen || !c.notifications
 }
@@ -657,6 +674,7 @@ impl State {
             return;
         };
         self.took_calls(&id, Some(from), token);
+        self.move_goal(from, &id);
         self.store.fork(from, &id);
         self.watch_over(&id, &launch);
         self.shell.carry_role(from, &id, true);
@@ -674,7 +692,6 @@ impl State {
             self.store.apply(id, AgentEvent::Doing("Starting Claude".into()));
         }
     }
-        self.move_goal(from, &id);
 
     fn carry_on(&mut self, c: &agents::chats::Chat, text: &str) {
         self.carry(&c.id, text, None, &agents::chats::why(c));
@@ -696,6 +713,7 @@ impl State {
         self.joining = None;
         let new = new?;
         self.relink(id, &new);
+        self.move_goal(id, &new);
         self.store.apply(&new, AgentEvent::Title(title));
         self.scene.sync(&self.store);
         self.shell.follow(&mut self.ui, id, &new);
@@ -713,7 +731,6 @@ impl State {
         }
     }
 
-        self.move_goal(id, &new);
     fn set_dirs(&mut self, id: &str, dirs: Vec<PathBuf>) {
         let Some(a) = self.store.agents.iter().find(|a| a.id == id) else { return };
         let said = match (dirs.iter().find(|d| !a.dirs.contains(d)), a.dirs.iter().find(|d| !dirs.contains(d))) {
@@ -1125,7 +1142,7 @@ impl State {
                 self.held.retain(|t| t.group != chat);
             }
         }
-        fired.retain(|(id, kind)| *kind != Alert::Finished || !self.shell.goals.get(id).is_some_and(goal::Goal::working));
+        goals_fired(&self.shell.goals, &mut fired);
         let told = self.report(&fired);
         let news: HashMap<String, (toast::Kind, [String; 2])> = fired.iter().filter_map(|(id, _)| self.shell.goals.get_mut(id)?.news().map(|(kind, what, why)| (id.clone(), (kind, [what.into(), toast::clean(why, 2, 180)])))).collect();
         let (c, now) = (&self.shell.config, SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
@@ -1250,6 +1267,13 @@ impl State {
         }
     }
 
+    fn move_goal(&mut self, from: &str, to: &str) {
+        if goal::follow(&mut self.shell.goals, from, to) {
+            self.shell.save_goal(from);
+            self.shell.save_goal(to);
+        }
+    }
+
     fn resolve(&mut self, id: &str, on: bool) {
         if let Some(t) = self.shell.config.thread(id) {
             t.resolved = on;
@@ -1267,13 +1291,6 @@ impl State {
         c.use_project(i);
         c.worktree = false;
         c.as_lead();
-    fn move_goal(&mut self, from: &str, to: &str) {
-        if goal::follow(&mut self.shell.goals, from, to) {
-            self.shell.save_goal(from);
-            self.shell.save_goal(to);
-        }
-    }
-
         let Some((p, _)) = agents::acp::provider(&c.model) else { return Some(c) };
         (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{}: pick a Claude model on the project's Settings tab", ui::bar::projects::not_claude(p.name))));
         None
@@ -2035,7 +2052,7 @@ impl State {
         let role = c.role.clone();
         let Some(id) = self.launch_ruled(c, prompt, rule) else {
             self.shell.next_role = role;
-            if local {
+            if local || goal::asked(prompt).is_some() {
                 self.shell.open_prompt(&mut self.ui, prompt);
             }
             return self.shell.unsown();
@@ -2094,6 +2111,10 @@ impl State {
         let pursued = goal::asked(prompt);
         if pursued.is_some() && make::is(&c.model) {
             (self.shell.notice_ok, self.shell.notice) = (false, Some(NO_GOAL.into()));
+            return None;
+        }
+        if pursued.as_deref().and_then(goal::of).is_some_and(goal::long) {
+            (self.shell.notice_ok, self.shell.notice) = (false, Some(goal::LONG.into()));
             return None;
         }
         let prompt = pursued.as_deref().unwrap_or(prompt);
@@ -2714,6 +2735,13 @@ impl State {
             let was = self.store.get(&id).map(|a| a.status);
             let filled = self.store.get(&id).map_or(0, |a| a.context_tokens);
             let asked = self.store.get(&id).and_then(|a| a.pending_permission.clone()).filter(|p| apps::asked_by_page(&p.tool_use));
+            let ahead = self.store.get(&id).and_then(|a| turn_ahead(a, &line, a.tasks.len()));
+            if let Some((g, ahead)) = self.shell.goals.get_mut(&id).zip(ahead) {
+                match ahead {
+                    true => g.expect(),
+                    false => g.took(),
+                }
+            }
             self.store.apply_live(&id, &line);
             let shrunk = self.store.get(&id).is_some_and(|a| agents::acp::provider(&a.model).is_some() && filled > 20_000 && a.context_tokens < filled / 2);
             if shrunk || (line["subtype"] == "compact_boundary" && line["parent_tool_use_id"].is_null()) {
@@ -3388,6 +3416,9 @@ impl State {
     }
 
     fn goal(&mut self, id: &str, what: goal::Do) {
+        if matches!(what, goal::Do::Pause | goal::Do::Resume) && !self.shell.goals.get_mut(id).is_some_and(goal::Goal::press) {
+            return;
+        }
         match what {
             goal::Do::Edit => return,
             goal::Do::Pause => return self.halt_goal(id, "you paused it"),
@@ -3410,7 +3441,8 @@ impl State {
             Some(a) if !live && a.busy() => Some("Another program is running this session: set the goal when it is idle"),
             _ => None,
         };
-        if let Some(why) = why {
+        if let Some(why) = why.or_else(|| goal::long(text).then_some(goal::LONG)) {
+            self.shell.set_draft(&mut self.ui, id.into(), &format!("/goal {text}"));
             return (self.shell.notice_ok, self.shell.notice) = (false, Some(why.into()));
         }
         self.shell.goals.entry(id.into()).or_insert_with(|| goal::Goal::new(text)).edit(text);
@@ -3433,7 +3465,7 @@ impl State {
         let due: Vec<String> = self.shell.goals.iter().filter(|(_, g)| g.is_due()).map(|(id, _)| id.clone()).collect();
         for id in due {
             let Some(a) = self.store.get(&id) else { continue };
-            let until = a.limited_until.filter(|u| *u > context::now());
+            let limit = goal::Limit::of(a.limited_until, a.status == Status::Error, self.resets.iter().any(|r| r.0 == id), context::now());
             let mine = |x: &&Agent| x.id == id || root_of(&self.store, &x.id) == id;
             let helps = |t: &agents::Task| t.kind.contains("agent") || t.kind.contains("workflow");
             let seen = goal::Seen {
@@ -3444,8 +3476,8 @@ impl State {
                 queued: self.shell.has_queued(&id),
                 held: self.shell.config.paused(&id),
                 failed: a.status == Status::Error,
-                limited: until.is_some(),
-                resets: until.is_some_and(|u| u != u64::MAX) && (self.shell.config.continue_on_reset || self.persisting.contains_key(&id)),
+                limited: limit.is_some(),
+                resets: limit == Some(goal::Limit::Resets) && (self.shell.config.continue_on_reset || self.persisting.contains_key(&id)),
             };
             let reply = a.messages.iter().rev().take_while(|m| !m.user).find(|m| !m.thinking && !m.note && !m.text.trim().is_empty()).map(|m| m.text.clone()).unwrap_or_default();
             let next = match self.shell.goals.get_mut(&id) {
@@ -3580,6 +3612,7 @@ impl State {
                 self.joining = None;
                 let Some(new) = new else { return };
                 self.relink(id, &new);
+                self.move_goal(id, &new);
                 self.took_over(id, &new);
                 self.store.apply(&new, AgentEvent::Title(agents::handoff::titled(&title)));
                 self.scene.sync(&self.store);
@@ -3612,7 +3645,6 @@ impl State {
         let root = root_of(&self.store, &agent).to_string();
         let request = serde_json::json!({"subtype": if name == "stop_task" { "stop_task" } else { "get_task_output" }, "task_id": task});
         if let Some(Ok(id)) = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.ask(request)) {
-                self.move_goal(id, &new);
             self.asked.insert((root, id), (agent, name.into(), task));
         }
     }
@@ -4582,7 +4614,11 @@ impl ApplicationHandler<UserEvent> for App {
             // no frames are drawn while hidden, so wake for the next schedule
             s.run_schedules(true);
             s.release();
+            s.continue_reset();
             s.advance();
+            if s.shell.goals.values().any(goal::Goal::loud) {
+                s.alert();
+            }
             let idle = !s.shell.goals.values().any(goal::Goal::is_due) && s.shell.config.schedules.is_empty() && s.held.is_empty() && !(s.installs_updates() && update::ready());
             let next = s.trim_at.into_iter().chain((!idle).then(|| Instant::now() + HIDDEN_CHECK)).min();
             el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
@@ -4717,6 +4753,39 @@ mod tests {
                 assert_eq!(told(skip, *alert, tool), *skip != cases[i].2, "{tool} {i} {k}");
             }
         }
+    }
+
+    #[test]
+    fn a_goal_that_ends_late_is_told_then_and_not_on_a_later_turn() {
+        let mut g = goal::Goal::new("tests pass");
+        let mut fired = vec![("a".to_string(), Alert::Finished)];
+        goals_fired(&HashMap::from([("a".to_string(), g.clone())]), &mut fired);
+        assert!(fired.is_empty(), "a round stays quiet");
+        g.lapse();
+        let mut goals = HashMap::from([("a".to_string(), g)]);
+        goals_fired(&goals, &mut fired);
+        assert!(fired == [("a".to_string(), Alert::Finished)], "the pause is told without a new turn");
+        assert!(goals.get_mut("a").unwrap().news().is_some());
+        fired.clear();
+        goals_fired(&goals, &mut fired);
+        assert!(fired.is_empty());
+    }
+
+    #[test]
+    fn a_task_that_ended_or_a_waiting_message_means_another_turn() {
+        use serde_json::json;
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+        store.apply("a", AgentEvent::Text(Message { user: true, text: "fix the typo".into(), id: Some("u1".into()), unread: true, ..Default::default() }));
+        let ahead = |store: &Store, line: serde_json::Value, tasks| turn_ahead(store.get("a").unwrap(), &line, tasks);
+        let result = json!({"type": "result", "subtype": "success"});
+        assert_eq!(ahead(&store, result.clone(), 0), Some(true));
+        assert_eq!(ahead(&store, json!({"type": "result", "subtype": "success", "user_message_uuids": ["u1"]}), 0), None, "this turn answered it");
+        let tasks = |n: usize| json!({"type": "system", "subtype": "background_tasks_changed", "tasks": vec![json!({}); n]});
+        assert_eq!((ahead(&store, tasks(0), 1), ahead(&store, tasks(2), 1)), (Some(true), None));
+        assert_eq!(ahead(&store, json!({"type": "system", "subtype": "init"}), 0), Some(false));
+        store.apply("a", AgentEvent::Read(Vec::new()));
+        assert_eq!(ahead(&store, result, 0), None);
     }
 
     #[test]

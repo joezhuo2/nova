@@ -50,13 +50,14 @@ When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `Task
 `/goal all tests pass and the page loads in under 1 second` tells an agent what done means. It works in a chat, or as the first message of a new one, with every provider. The agent checks its work against the goal before it ends a turn, and Nova sends it on until the goal is met or it needs a decision from you.
 
 - The goal has one row above the timeline: the text, its state (working with the round, met, needs you, or paused with the reason), and buttons to edit it, pause or go on, and end it. Rest the cursor on it for the full text and what proved it.
-- `/goal` alone, or the pencil, puts the goal back in the message box to change it; a draft you had there is stashed and comes back. An edit counts from the next check, and Nova tells the agent what changed. `/goal clear` ends the goal.
-- The agent reports through a `goal_report` tool Nova gives each chat: met with the evidence, not met with what is left, or a question for you. A chat that cannot have the tool, such as one on another machine, ends its reply with a `NOVA GOAL:` line instead.
+- `/goal` alone, or the pencil, puts the goal back in the message box to change it; a draft you had there is stashed and comes back. An edit counts from the next check, and Nova tells the agent what changed. `/goal clear` ends the goal. A goal can have at most 4,000 characters.
+- The agent reports through a `goal_report` tool Nova gives each chat: met with the evidence, not met with what is left, or a question for you. A chat that cannot have the tool, such as one on another machine, ends its reply with a `NOVA GOAL` line instead.
 - It pauses when you press stop, on an error or a usage limit, when the agent ends two turns without a report, when the same work is left three rounds in a row, and after 25 rounds. The play button goes on. With **Continue a chat when its usage limit resets** on, a limit only makes it wait.
 - While a permission, question or plan card is open, or subagents or background tasks run, it waits. A task that never ends, such as a dev server, holds it for ten minutes at most.
 - A message you send is answered first, then the goal goes on. When the goal needs you, your next message is the answer.
+- A fork starts without the goal; the chat it came from keeps it.
 - A goal is saved with its chat. After a restart it is paused until you press play.
-- You are notified once, when the goal is met or needs you, under the notification settings for finished chats and questions. Rounds stay quiet.
+- You are notified once, when the goal is met, pauses by itself or needs you, under the notification settings for finished chats and questions. Rounds stay quiet.
 - The progress timeline shows each round as a dot after the todos, with what was left in its tooltip.
 
 ### Time estimates
