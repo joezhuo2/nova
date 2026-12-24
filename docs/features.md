@@ -217,8 +217,8 @@ rows stay, and so does the thinking orb.
   spacing and text, states, reliability and performance. Each has its own
   switch. **Edit** opens a group's rules in your editor (they are kept in
   `standards/` in Nova's settings folder), and **Reset** goes back to Nova's
-  own. **Idle CPU target** and **Memory target** are the numbers agents aim for;
-  0 means they only measure. A project's own written standards win. In Eco and
+  own. **Idle CPU target** and **Memory target** are the numbers agents aim for,
+  decimals such as 0.3 included, and 1,500 MB is fifteen hundred; 0 means they only measure. A project's own written standards win. In Eco and
   Feather mode the checks at the end of each group are left out. The rules cost
   time: small test apps took over twice as long and used about half again as
   many tokens. In Eco mode the difference was small.
@@ -320,8 +320,9 @@ rows stay, and so does the thinking orb.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows
   Credential Manager) and Bedrock and Vertex profiles. New agents use the
   account you pick. A sign-in button shows on the bar when you are signed out.
-  The account in use shows its Claude plan, and **Change Claude plan** opens
-  the plan and billing page in your browser.
+  Each login shows its plan in a box at the right end of its row: Claude, Codex
+  and Kiro name theirs, and the others say whether they are signed in or use an
+  API key. **Change Claude plan** opens the plan and billing page in your browser.
 - **Several logins of one provider**: under the provider's name in Settings >
   Accounts, **Add a Codex login…** adds another Codex subscription, and the same
   works for opencode, Copilot, Gemini, Qwen and Grok. Give it a name and sign in
@@ -918,12 +919,21 @@ rows stay, and so does the thinking orb.
   above it. The whole paste is sent in its place. `Backspace` after the chip
   or its ✕ removes it, its chevron expands it into the text, and a chat's
   draft keeps its chips when you close the chat.
+- **Reply to a part of a message.** Drag over an agent's words, on through its
+  code, lists and tables and into its next messages, and click **Reply** at the
+  end of the selection. `Alt+Q` and a right click on the message do the same;
+  with nothing selected the right click takes the whole message. The quote
+  becomes a chip above the message box: rest the pointer on it to read it, ✕
+  removes it, and several keep their order. It is sent before your text as
+  Markdown quote lines (`> `), and the sent message shows it as a quote, a long
+  one cut over **Show more**. Quotes stay with their chat's draft, also after a
+  restart. A selection that crosses your own messages quotes only the agent's.
 - `Ctrl+G` opens the message in your default app for `.md` files. Each time
   you save there, the text comes back into the box; the row above it says
   **Editing in your editor**, with **Done** to take the text and stop and
   **Cancel** to put back what you had. Sending or closing the chat stops it
   and deletes the temporary file.
-- `Ctrl+Shift+S` puts the draft (text, chips and images) aside and empties the
+- `Ctrl+Shift+S` puts the draft (text, chips, quotes and images) aside and empties the
   box; **1 stashed draft** shows above it. The same keys bring it back, and it
   comes back by itself after your next message is sent. Each chat keeps its own.
 - Every text field, the file editor included, has undo and redo: `Ctrl+Z`,
@@ -1012,13 +1022,26 @@ rows stay, and so does the thinking orb.
 - **Background tasks** (`Ctrl+J`, a tab of the **Manage** card) lists each agent's
   running tasks, with their live output and a button to stop them.
 - **Scheduled prompts**: `/schedule every 30m PROMPT`, `/schedule 2h PROMPT`
-  or `/schedule daily 09:00 PROMPT` starts a new agent with that prompt on a
-  timer, in the folder and with the model, effort and permission mode in use
-  when you set it. The clock on the bar, or `/schedule` alone, lists them
-  soonest first, each with a button to remove it. They run while Nova is
-  open, the tray included. A run missed while Nova was closed is skipped,
+  or `/schedule daily 09:00 PROMPT` runs that prompt on a timer. Typed in a
+  chat it continues that chat, which keeps its context, model, effort,
+  permission mode, folder and login; an ended chat is resumed. Typed anywhere
+  else, or as `/schedule new every 30m PROMPT`, it starts a new chat each
+  time, in the folder and with the settings in use when you set it.
+  `/schedule here every 30m PROMPT` always means the open chat. If the chat
+  is working or waits for you, the prompt waits in its queue, once, however
+  many runs pass. If the chat is gone, cannot be resumed or is open in
+  another program, or a new chat cannot start, the schedule stays and shows
+  why, with **Try again**.
+  `/schedule` alone, or the **Scheduled prompts** tab of the **Manage** card,
+  lists them soonest first. Each has a menu for **New chat each time**,
+  **Keep one chat** (the next run starts a chat and later runs continue it)
+  or **Continue this chat** (the chat the card was opened from), and a button
+  to remove it; clicking one that continues a chat opens the chat. They run
+  while Nova is open, the tray included. A run missed while Nova was closed is skipped,
   unless **Run missed schedules** is on under Settings > New agents: then it
-  runs once when Nova opens.
+  runs once when Nova opens. A run that was still waiting for its chat when
+  Nova closed follows the same setting: it runs once, or its row says it did
+  not run.
 
 ## External sessions
 
@@ -1135,6 +1158,16 @@ rows stay, and so does the thinking orb.
   - **Keep the PC awake while agents work** stops the computer from going to
     sleep for as long as an agent is working; the screen can still turn off.
     macOS runs `caffeinate` for it and Linux `systemd-inhibit`.
+  - **Expand thoughts, tool calls and hook notes** (Behaviour, on by default).
+    Off folds everything between two messages into one row, such as "2
+    thoughts, 5 tool calls", in every chat at once. A row you open or close
+    yourself stays that way until Nova closes. Requests that wait for you are never folded.
+  - **Cost estimate** (Behaviour, off by default) shows what a Claude or Codex
+    chat would cost at API prices, like ~$0.42, after its token count. It counts
+    input, output, cache reads and cache writes by model, subagents included,
+    from the whole transcript, so a resumed chat keeps its total. It is not what
+    a subscription is charged. A chat that used a model without a known price
+    or service tier shows no number.
 - **Voice** (Windows only), the last section, for dictation and voice chat.
   **Microphone** is the system default or one you pick; if that one is not
   connected, Nova says so and listens to the default. **Pause that ends a

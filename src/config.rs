@@ -9,7 +9,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 60] = [
+pub const HOTKEYS: [(&str, &str, &str); 61] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -70,6 +70,7 @@ pub const HOTKEYS: [(&str, &str, &str); 60] = [
     ("security", "Security review (/security-review)", "Alt+Shift+S"),
     ("editor", "Write the message in your editor", "Ctrl+G"),
     ("stash", "Put the draft aside or bring it back", "Ctrl+Shift+S"),
+    ("quote", "Reply to the selected text of a message", "Alt+Q"),
 ];
 
 pub const CLAUDE_MODELS: [(&str, &str); 4] = [("Fable 5.2", "claude-fable-5-2"), ("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Haiku 5.5", "claude-haiku-5-5")];
@@ -133,6 +134,8 @@ pub struct Config {
     pub diff_split: bool,
     pub vim: bool,
     pub tools_in_messages: bool,
+    pub expand_steps: bool,
+    pub cost_estimate: bool,
     pub fade_minutes: u32,
     pub empty_hint: bool,
     pub cursor_trail: bool,
@@ -166,8 +169,8 @@ pub struct Config {
     pub standards_off: Vec<String>,
     pub design_on: bool,
     pub design: crate::design::Fields,
-    pub idle_cpu: u32,
-    pub idle_memory: u32,
+    pub idle_cpu: f64,
+    pub idle_memory: f64,
     pub last_mode: String,
     pub role: String,
     pub bar_pins: Vec<String>,
@@ -306,6 +309,8 @@ impl Default for Config {
             diff_split: false,
             vim: false,
             tools_in_messages: true,
+            expand_steps: true,
+            cost_estimate: false,
             fade_minutes: 10,
             empty_hint: true,
             cursor_trail: true,
@@ -340,7 +345,7 @@ impl Default for Config {
             design_on: false,
             design: Default::default(),
             idle_cpu: IDLE_CPU,
-            idle_memory: 0,
+            idle_memory: 0.0,
             last_mode: String::new(),
             role: String::new(),
             bar_pins: Vec::new(),
@@ -408,7 +413,7 @@ impl Default for Config {
 pub const COMPACT_AT: u64 = 400_000;
 pub const WORK_MODES: [(&str, &str); 5] = [("Fast", "fast"), ("Persistent", "persistent"), ("Eco", "eco"), ("Feather", "feather"), ("Ultracode", crate::modes::ULTRACODE)];
 pub const RUN_SIZE: u32 = 10;
-pub const IDLE_CPU: u32 = 1;
+pub const IDLE_CPU: f64 = 1.0;
 pub const REMOTE_SCOPES: [(&str, &str); 3] = [("All folders", "all"), ("Only these", "only"), ("All except these", "except")];
 pub const NO_MODE: &str = "none";
 
@@ -461,6 +466,8 @@ fn parse(text: &str) -> Config {
     (c.auto_update, c.hover_tips, c.diff_split, c.vim) = (flag("auto_update", true), flag("hover_tips", true), flag("diff_split", false), flag("vim_keys", false));
     c.install_updates = flag("install_updates", true);
     c.tools_in_messages = flag("tools_in_messages", true);
+    c.expand_steps = flag("expand_steps", true);
+    c.cost_estimate = flag("cost_estimate", false);
     let numbers: Option<Vec<i32>> = t.get("window").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_integer()?.try_into().ok()).collect());
     c.fade_minutes = t.get("fade_minutes").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(c.fade_minutes);
     c.max_strands = t.get("max_strands").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
@@ -487,7 +494,8 @@ fn parse(text: &str) -> Config {
     (c.design_on, c.design) = (flag("design_system", false), crate::design::read(t.get("design")));
     c.thread_eco = flag("thread_eco", true);
     c.standards_off = t.get("standards_off").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-    (c.idle_cpu, c.idle_memory) = (if t.contains_key("idle_cpu") { count("idle_cpu") } else { IDLE_CPU }, count("idle_memory"));
+    let target = |k: &str| t.get(k).and_then(|v| v.as_float().or(v.as_integer().map(|n| n as f64))).and_then(crate::standards::sane).unwrap_or(0.0);
+    (c.idle_cpu, c.idle_memory) = (if t.contains_key("idle_cpu") { target("idle_cpu").min(100.0) } else { IDLE_CPU }, target("idle_memory"));
     c.append_prompt = t.get("append_prompt").and_then(Value::as_str).unwrap_or_default().to_string();
     if let Some(list) = t.get("add_dirs").and_then(Value::as_array) {
         c.add_dirs = list.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
@@ -547,7 +555,7 @@ fn parse(text: &str) -> Config {
     let schedule = |s: &Value| {
         let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_owned);
         let when = crate::schedule::parse(&text("when")?)?.0;
-        Some(Schedule { when, prompt: text("prompt")?, folder: text("folder").map(PathBuf::from), model: text("model")?, effort: text("effort")?, mode: text("mode")?, next: s.get("next")?.as_integer()?.try_into().ok()? })
+        Some(Schedule { when, prompt: text("prompt")?, folder: text("folder").map(PathBuf::from), model: text("model")?, effort: text("effort")?, mode: text("mode")?, next: s.get("next")?.as_integer()?.try_into().ok()?, chat: text("chat"), title: text("chat_title").unwrap_or_default(), failed: text("failed"), waiting: s.get("waiting").and_then(Value::as_integer).and_then(|w| w.try_into().ok()), queued: false, stall: None })
     };
     c.schedules = t.get("schedules").and_then(Value::as_array).into_iter().flatten().filter_map(schedule).collect();
     let remote = |r: &Value| {
@@ -641,6 +649,8 @@ pub fn render(c: &Config) -> String {
     t.insert("diff_split".into(), Value::Boolean(c.diff_split));
     t.insert("vim_keys".into(), Value::Boolean(c.vim));
     t.insert("tools_in_messages".into(), Value::Boolean(c.tools_in_messages));
+    t.insert("expand_steps".into(), Value::Boolean(c.expand_steps));
+    t.insert("cost_estimate".into(), Value::Boolean(c.cost_estimate));
     t.insert("fade_minutes".into(), Value::Integer(c.fade_minutes.into()));
     t.insert("empty_hint".into(), Value::Boolean(c.empty_hint));
     t.insert("cursor_trail".into(), Value::Boolean(c.cursor_trail));
@@ -673,8 +683,9 @@ pub fn render(c: &Config) -> String {
     }
     t.insert("thread_eco".into(), Value::Boolean(c.thread_eco));
     t.insert("standards_off".into(), Value::Array(c.standards_off.iter().cloned().map(Value::String).collect()));
-    t.insert("idle_cpu".into(), Value::Integer(c.idle_cpu.into()));
-    t.insert("idle_memory".into(), Value::Integer(c.idle_memory.into()));
+    for (k, n) in [("idle_cpu", c.idle_cpu), ("idle_memory", c.idle_memory)] {
+        t.insert(k.into(), if n.fract() == 0.0 { Value::Integer(n as i64) } else { Value::Float(n) });
+    }
     t.insert("run_size".into(), Value::Integer(c.run_size.into()));
     t.insert("last_mode".into(), Value::String(c.last_mode.clone()));
     t.insert("chrome".into(), Value::Boolean(c.chrome));
@@ -728,7 +739,11 @@ pub fn render(c: &Config) -> String {
         if let Some(f) = &s.folder {
             row.insert("folder".into(), path(f));
         }
+        for (k, v) in [("chat", s.chat.as_ref()), ("chat_title", Some(&s.title).filter(|t| !t.is_empty())), ("failed", s.failed.as_ref())] {
+            v.map(|v| row.insert(k.into(), Value::String(v.clone())));
+        }
         row.insert("next".into(), Value::Integer(s.next as i64));
+        s.waiting.map(|w| row.insert("waiting".into(), Value::Integer(w as i64)));
         Value::Table(row)
     };
     if !c.schedules.is_empty() {
@@ -1248,7 +1263,11 @@ impl Config {
     }
 
     pub fn relink(&mut self, from: &str, to: &str) -> bool {
-        let Some(p) = self.projects.iter_mut().find(|p| p.has(from)) else { return false };
+        let mut moved = false;
+        for s in self.schedules.iter_mut().filter(|s| s.chat.as_deref() == Some(from)) {
+            (s.chat, moved) = (Some(to.into()), true);
+        }
+        let Some(p) = self.projects.iter_mut().find(|p| p.has(from)) else { return moved };
         if p.coordinator == from {
             p.coordinator = to.into();
         }
@@ -1544,6 +1563,8 @@ hidden_models = [\"claude-fable-5-2\"]");
         let c = parse(&render(&c));
         assert!(c.fast_mode && !c.persistent, "one mode at a time, also from an older config");
         assert_eq!(c.launch_args(None), ["--chrome", "--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#, "--append-system-prompt", PLAN_LINE]);
+        assert!(!parse("").cost_estimate && parse(&render(&Config { cost_estimate: true, ..Config::default() })).cost_estimate);
+        assert!(parse("").expand_steps && !parse(&render(&Config { expand_steps: false, ..Config::default() })).expand_steps);
         assert!(parse("").tools_in_messages && !parse(&render(&Config { tools_in_messages: false, ..Config::default() })).tools_in_messages);
         let pinned = Config { bar_pins: vec!["tasks".into(), "notes".into()], ..Config::default() };
         assert_eq!((parse(&render(&pinned)).bar_pins, parse("").bar_pins), (pinned.bar_pins, Vec::<String>::new()));
@@ -1576,9 +1597,13 @@ hidden_models = [\"claude-fable-5-2\"]");
         };
         assert_eq!((lead(""), lead("thread_eco = false")), (crate::calls::LEAD.to_string(), String::new()));
         assert!(lead("append_prompt = \"Answer in French.\"").starts_with("Answer in French.\n\n# Threads"));
-        let strict = Config { build_standards: true, standards_off: crate::standards::GROUPS.iter().map(|g| g.id.to_string()).filter(|id| id != "performance").collect(), idle_cpu: 0, idle_memory: 300, ..Config::default() };
+        let small = parse("idle_cpu = 0.3\nidle_memory = 2");
+        assert_eq!((small.idle_cpu, small.idle_memory, parse(&render(&small)) == small), (0.3, 2.0, true));
+        assert!(render(&small).contains("idle_cpu = 0.3\n") && render(&small).contains("idle_memory = 2\n"), "whole numbers stay whole for older versions");
+        assert_eq!((parse("idle_cpu = -4").idle_cpu, parse("idle_cpu = nan").idle_cpu, parse("idle_cpu = 900").idle_cpu), (0.0, 0.0, 100.0));
+        let strict = Config { build_standards: true, standards_off: crate::standards::GROUPS.iter().map(|g| g.id.to_string()).filter(|id| id != "performance").collect(), idle_cpu: 0.0, idle_memory: 300.0, ..Config::default() };
         let strict = parse(&render(&strict));
-        assert!((strict.idle_cpu, strict.idle_memory) == (0, 300) && strict.launch_args(None)[1] == "--append-system-prompt" && strict.launch_args(None)[2] == strict.standards());
+        assert!((strict.idle_cpu, strict.idle_memory) == (0.0, 300.0) && strict.launch_args(None)[1] == "--append-system-prompt" && strict.launch_args(None)[2] == strict.standards());
         assert!(!strict.standards().contains("Reliability:") && strict.standards().starts_with("# Build standards"));
         for (chosen, size) in [(true, "400k"), (false, "1M")] {
             let early = Config { compact_early: Some(chosen), ..Config::default() };
@@ -1768,8 +1793,9 @@ bad line
         (c.keep_awake, c.quiet_fullscreen, c.quiet_hours, c.quiet_kept) = (true, true, "22:30-07:00".into(), "23:00-06:00".into());
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
         c.strand_colors.insert("opus".into(), 0x7FE3C4);
-        let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000 };
-        c.schedules = vec![every.clone(), Schedule { when: crate::schedule::When::Daily(545), folder: None, ..every }];
+        let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000, chat: None, title: String::new(), failed: None, waiting: None, queued: false, stall: None };
+        let kept = Schedule { chat: Some("s-1".into()), title: "Fix \"it\"".into(), failed: Some(crate::schedule::NOT_FOUND.into()), waiting: Some(1_800_000_001), ..every.clone() };
+        c.schedules = vec![every.clone(), kept, Schedule { chat: Some(String::new()), ..every.clone() }, Schedule { when: crate::schedule::When::Daily(545), folder: None, ..every }];
         (c.catch_up, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset) = (true, true, true, true, true, true);
         assert!(!parse("").artifacts && !Config::default().agent_env().iter().any(|v| v.0 == "CLAUDE_CODE_ARTIFACT"), "Claude Artifacts are off until switched on");
         assert_eq!(c.agent_env()[0], ("CLAUDE_CODE_ARTIFACT".into(), "1".into()));
