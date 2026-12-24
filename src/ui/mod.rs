@@ -1251,10 +1251,11 @@ impl Ui {
     }
 
     /// A ring round `centre` in `track`, filled with `fill` clockwise from the top over `share` of it.
-    pub fn arc(&mut self, centre: Vec2, radius: f32, thick: f32, share: f32, fill: [u8; 4], track: [f32; 4]) {
+    pub fn arc(&mut self, centre: Vec2, radius: f32, thick: f32, share: f32, fill: [u8; 4], track: [f32; 4], clip: Option<Rect>) {
+        let [top, bottom] = clip.map_or([0.0; 2], |c| [c.y, c.y + c.h]);
         let fill = fill.map(|c| c as f32 / 255.0);
         let rect = [centre.x - radius, centre.y - radius, radius * 2.0, radius * 2.0];
-        self.quads.push(Quad { rect, color: fill, border: track, params: [radius, thick, 0.0, self.alpha], extra: [4.0, share.clamp(0.0, 1.0), 0.0, 0.0] });
+        self.quads.push(Quad { rect, color: fill, border: track, params: [radius, thick, top, self.alpha], extra: [4.0, share.clamp(0.0, 1.0), bottom, 0.0] });
     }
 
     pub fn slice(&mut self, centre: Vec2, radius: f32, thick: f32, [from, to]: [f32; 2], color: [f32; 4], clip: Option<Rect>) {

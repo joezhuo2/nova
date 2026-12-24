@@ -70,8 +70,8 @@ pub(super) fn rings(ui: &mut Ui, s: &Snapshot, at: Rect, view: Rect, key: &str, 
         let centre = Vec2::new((r.x + cell * 0.5).round(), r.y + ui.px(36.0));
         let share = value.as_ref().map_or(0.0, |v| v.0);
         let shown = ui.count(&format!("{key}:{name}"), share as f64) as f32;
-        if (Rect::new(centre.x - radius, centre.y - radius, radius * 2.0, radius * 2.0)).within(&view) {
-            ui.arc(centre, radius, thick, shown, inspect::linear(usage_color(share as f64)), crate::ui::RING_TRACK);
+        if Rect::new(centre.x - radius, centre.y - radius, radius * 2.0, radius * 2.0).overlaps(&view) {
+            ui.arc(centre, radius, thick, shown, inspect::linear(usage_color(share as f64)), crate::ui::RING_TRACK, Some(view));
         }
         let head = if value.is_some() { percent(shown) } else { "–".into() };
         for (text, big, tone, top) in [(head.as_str(), size_.min(radius * 0.47), TEXT, r.y + ui.px(27.0)), (name, small, DIM, r.y + ui.px(72.0))] {

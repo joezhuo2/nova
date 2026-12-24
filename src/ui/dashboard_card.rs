@@ -248,11 +248,12 @@ impl Shell {
             if *kind != 1 {
                 at = Rect { x: at.x + ui.px(S24), w: at.w - ui.px(S24), ..at };
             }
-            let side = ui.fit(&l.side, small, Font::Text, at.w * 0.5);
+            let (font, tone) = if *kind == 0 { (Font::Label, TEXT) } else if l.go.is_none() { (Font::Text, DIM) } else { (Font::Text, TEXT) };
+            let spare = at.w - ui.measure(&l.text, size, font) - ui.px(S12);
+            let side = ui.fit(&l.side, small, Font::Text, spare.max(at.w * 0.5));
             let sw = ui.measure(&side, small, Font::Text);
             ui.text_in(&side, Rect { x: at.x + at.w - sw, w: sw, ..at }, small, l.tone, Font::Text, Some(view));
             let room = (at.w - if sw > 0.0 { sw + ui.px(S12) } else { 0.0 }).max(0.0);
-            let (font, tone) = if *kind == 0 { (Font::Label, TEXT) } else if l.go.is_none() { (Font::Text, DIM) } else { (Font::Text, TEXT) };
             let fitted = ui.fit(&l.text, size, font, room);
             ui.text_in(&fitted, Rect { w: room, ..at }, size, tone, font, Some(view));
             if fitted != l.text || side != l.side {

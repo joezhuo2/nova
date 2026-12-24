@@ -109,7 +109,7 @@ impl Shell {
         let centre = Vec2::new(r.x + pad + dial * 0.5, r.y + pad + dial * 0.5);
         let thick = ui.px(6.0);
         let [pr, pg, pb, pa] = inspect::linear(inspect::context_color(pct * 100.0, TEXT));
-        ui.arc(centre, dial * 0.5, thick, pct * (1.0 - grown).ceil(), [pr, pg, pb, (pa as f32 * (1.0 - grown)) as u8], TRACK);
+        ui.arc(centre, dial * 0.5, thick, pct * (1.0 - grown).ceil(), [pr, pg, pb, (pa as f32 * (1.0 - grown)) as u8], TRACK, None);
         let single = over.filter(|&i| parts[i].slot.is_some());
         let mut from = 0.0;
         for (i, p) in parts.iter().enumerate().filter(|p| p.1.slot.is_some()) {
