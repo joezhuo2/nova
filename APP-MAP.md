@@ -105,7 +105,7 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 
 ```
 +--------------------------------------------------------------------------+
-| [gear] [rings] | [folder] | [model] | [effort] | [mode] | [bolt] [pins] [more] |
+| [gear] [rings] | [folder] | [model] | [effort] | [mode] | [bolt] [role] [pins] [more] |
 +--------------------------------------------------------------------------+
    ^ settings    ^ usage      ^ each opens a picker menu above      ^ More menu
  [Undo / notice pill above the bar]
@@ -116,12 +116,13 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 | Whole bar layout and widths | Glass pill along the bottom | `ui/bar.rs` | `fn bar` |
 | Undo / notice pill and the resume prompt | Drawn after the cards, on a dark plate in Console | `ui/bar.rs` | `fn notices` |
 | Settings gear | Opens Settings | `ui/bar.rs` | `fn bar` (the `list` rect) |
-| Pinned buttons (right of the mode button, only as many as fit) | The More rows the user pinned; a click runs the row | `ui/bar.rs`, `config.rs` | `fn bar` (`pins`), `fn more_run`, `fn shows`; `Config::bar_pins` |
+| Pinned buttons (right of the specialization button, only as many as fit) | The More rows the user pinned; a click runs the row | `ui/bar.rs`, `config.rs` | `fn bar` (`pins`), `fn more_run`, `fn shows`; `Config::bar_pins` |
 | Usage rings | 5h / 7d / provider rings | `ui/bar.rs` | `fn usage_rings`, `fn ring_sets`, `fn next_ring`, `fn ring_click` |
 | Usage popover (hover rings) | Percent and reset times | `ui/bar.rs` | `fn bar`, `fn usage_lines`, `fn usage_text` |
 | Folder, Model, Effort, Mode segments | Four labelled segments | `ui/bar.rs` | `fn bar` (the `segments` array), `enum Pick` |
 | Picker menu (folder, model, effort, mode) | Dropdown opening above the segment; the model list ends with an Images and video group (`make.rs`) | `ui/bar.rs` | `fn bar_menus` (drawn after the cards), `Pick::makers`, `fn keep_for_menu`, `struct Picker` |
-| Mode button (left of More) and menu | The icon of the mode that is on, else the last one used, else a bolt; fast, persistent, eco, feather and ultracode toggles for new agents; with an ultracode chat's card open, the Ultracode icon turns it off for that chat; picking Ultracode shows an amber one-line warning notice | `ui/bar.rs` | `fn bar`, `fn bar_menus` (`self.speed`, `ULTRA_TIP`, `ULTRA_WARN`, `Action::Unmode`), `Modes` in `modes.rs`; `fn unmode` in `main.rs` |
+| Mode button (right of the segments) and menu | The icon of the mode that is on, else the last one used, else a bolt; fast, persistent, eco, feather and ultracode toggles for new agents; with an ultracode chat's card open, the Ultracode icon turns it off for that chat; picking Ultracode shows an amber one-line warning notice | `ui/bar.rs` | `fn bar`, `fn bar_menus` (`self.speed`, `ULTRA_TIP`, `ULTRA_WARN`, `Action::Unmode`), `Modes` in `modes.rs`; `fn unmode` in `main.rs` |
+| Specialization button (right of the mode button) and menu | The icon of the open chat's specialization, or of the one the next new chat starts with, in the model's colour, else a dim graduation cap; a row of icons like the mode menu: UI review, Bug hunt, Performance, Review, Security review, Ideas only, Ship, and Make coordinator (New coordinator with no chat open), which is dimmed with the reason when it cannot run | `ui/role_menu.rs`, `ui/bar.rs`, `roles.rs`, `main.rs` | `fn role_button`, `fn role_menu`, `fn seat_role`, `fn icon_menu`; `ROLES`, `fn note`, `fn typed`; `fn deliver_text`, `fn launch_as` |
 | More button (hamburger, count badge while tasks run; the menu repeats the count on its Manage row) and menu | Two groups split by rules (`RULE` in `ui/mod.rs`), each row with a pin icon that puts it on the bar: session list, Library, Setup, Manage, usage history / release notes, updates, feedback; Ctrl+K also lists every tab of the three groups | `ui/bar.rs` | `fn more_items`, `fn tab_items`, `fn bar_menus` (`self.more`); `Menu::pins` in `ui/mod.rs` |
 | Import previous sessions (tab of the Setup card) | Older Claude, Codex and Kiro sessions and the other providers' chats Nova kept, newest first; a click opens one, the icon button at the top right imports all a few per frame | `ui/import_card.rs`, `agents/import.rs`, `agents/watch.rs`, `main.rs` | `Shell::imports_card`, `fn toggle_imports`, `fn import_chunk`; `import::find`, `import::load`; `Watcher::want_at`; `Action::ImportSome` |
 | Needs you pill (bell and count, right of More; hidden at 0 or when no room) | Agents waiting on a permission, question or plan; hover lists them, click or Alt+U cycles | `ui/bar.rs` | `fn needing`, `fn next_needing`, `fn bar` |

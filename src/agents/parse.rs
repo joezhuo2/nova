@@ -94,6 +94,7 @@ pub(super) fn from_afar(line: &Value) -> Option<Message> {
 }
 
 pub(super) fn tidy(text: &str) -> String {
+    let text = crate::roles::typed(text);
     if let Some(shown) = super::relay::shown(text) {
         return shown;
     }
@@ -707,6 +708,8 @@ mod tests {
         assert_eq!(tidy("<command-name>/compact</command-name><command-message>compact</command-message><command-args>keep tests</command-args>"), "/compact keep tests");
         assert_eq!(tidy("fix it<system-reminder>ignore</system-reminder>"), "fix it");
         assert_eq!(tidy("<system-reminder>only</system-reminder>"), "");
+        let told = crate::roles::note("bugs", "", "try it", |_| "rules".into()).unwrap();
+        assert_eq!(tidy(&format!("try it{told}")), "try it", "a specialization's text stays out of the chat");
     }
 
     #[test]

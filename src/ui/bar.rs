@@ -40,6 +40,8 @@ mod import_card;
 mod devices_card;
 #[path = "projects_card.rs"]
 pub mod projects;
+#[path = "role_menu.rs"]
+mod role_menu;
 #[path = "context_card.rs"]
 mod context_card;
 #[path = "files_card.rs"]
@@ -709,7 +711,7 @@ pub struct Shell {
     more: Option<Menu>,
     /// The bar's bolt menu: fast mode and persistent mode for new agents.
     speed: Option<Menu>,
-    bar_at: (Rect, Rect, usize),
+    bar_at: (Rect, Rect, Rect, usize),
     bar_stops: Vec<String>,
     palette: Option<Menu>,
     leave: Option<leave_card::Leave>,
@@ -731,6 +733,10 @@ pub struct Shell {
     notes: inspect::Notes,
     pub task_output: HashMap<String, String>,
     pub moded: HashMap<String, String>,
+    pub roled: HashMap<String, (String, String)>,
+    pub next_role: String,
+    roles_menu: Option<Menu>,
+    wearer: role_menu::Wearer,
     pub context_use: HashMap<String, Result<crate::agents::slash::ContextUse, String>>,
     context_card: Option<context_card::ContextCard>,
     files_card: Option<files_card::FilesCard>,
@@ -1486,7 +1492,7 @@ fn hint(agent: Option<&Agent>, typed: &str) -> String {
     crate::voice::context(typed, &said[said.len().saturating_sub(6)..])
 }
 
-fn icon_menu(ui: &mut Ui, m: &mut Menu, anchor: Rect, items: &[(&str, &str, &str, bool)]) -> Option<usize> {
+fn icon_menu(ui: &mut Ui, m: &mut Menu, anchor: Rect, items: &[(&str, &str, &str, Option<bool>)]) -> Option<usize> {
     let (cell, pad, size) = (ui.px(ROW), ui.px(S8), ui.px(16.0));
     let live = !m.closing;
     m.t = (m.t + ui.motion_dt() / if live { super::anim::BASE } else { -super::anim::FAST }).clamp(0.0, 1.0);
@@ -1522,16 +1528,18 @@ fn icon_menu(ui: &mut Ui, m: &mut Menu, anchor: Rect, items: &[(&str, &str, &str
                 picked = Some(i);
             }
         }
-        let color = if on || i == m.sel { TEXT } else { DIM };
+        let off = m.locked.contains(&i);
+        let color = if !off && (on == Some(true) || i == m.sel) { TEXT } else { DIM };
         let mark = ui.measure(icon, size, Font::Icon);
-        ui.text_in(icon, Rect { x: (r.x + (cell - mark) * 0.5).round(), ..r }, size, [color[0], color[1], color[2], (color[3] as f32 * m.t) as u8], Font::Icon, Some(seen));
+        ui.text_in(icon, Rect { x: (r.x + (cell - mark) * 0.5).round(), ..r }, size, [color[0], color[1], color[2], (color[3] as f32 * m.t * if off { 0.4 } else { 1.0 }) as u8], Font::Icon, Some(seen));
         if live {
-            let state = if on { "on" } else { "off" };
-            ui.describe(format!("menu:{i}:{name}"), Role::MenuItem, format!("{name}, {state}, {about}"), seen);
-            ui.hint(r, &format!("{name}: {state}\n{about}"));
+            let state = on.map_or("", |on| if on { "on" } else { "off" });
+            let [spoken, shown] = if state.is_empty() { [String::new(), String::new()] } else { [format!(", {state}"), format!(": {state}")] };
+            ui.describe(format!("menu:{i}:{name}"), Role::MenuItem, format!("{name}{spoken}, {about}"), seen);
+            ui.hint(r, &format!("{name}{shown}\n{about}"));
         }
     }
-    picked
+    picked.filter(|i| !m.locked.contains(i))
 }
 
 fn strayed(ui: &Ui, menu: &Menu, anchor: Rect) -> bool {
@@ -2049,7 +2057,7 @@ fn look_up_versions(out: &Mutex<[(Option<String>, Option<String>); PROVIDERS.len
 impl Shell {
     pub fn new(ui: &mut Ui, config: Config) -> Self {
         let sessions = super::sessions::Sessions::new(ui);
-        let moded = sessions.modes();
+        let (moded, roled) = (sessions.modes(), sessions.roles());
         let (accounts, config_dir) = (crate::accounts::list(), claude_dir(&config));
         let console_t = (config.layout == "console") as u8 as f32;
         let lit = config.light(false);
@@ -2124,6 +2132,10 @@ impl Shell {
             notes: inspect::load_notes(),
             task_output: HashMap::new(),
             moded,
+            roled,
+            next_role: String::new(),
+            roles_menu: None,
+            wearer: Default::default(),
             context_use: HashMap::new(),
             context_card: None,
             files_card: None,
@@ -2266,7 +2278,7 @@ impl Shell {
 
     pub fn blocks_hover(&self) -> bool {
         self.config.first_run || self.leaving() || self.usage_open || self.bar_menu().is_some()
-            || [self.more.as_ref(), self.speed.as_ref(), self.palette.as_ref()].into_iter().flatten().any(|m| !m.closing)
+            || [self.more.as_ref(), self.speed.as_ref(), self.roles_menu.as_ref(), self.palette.as_ref()].into_iter().flatten().any(|m| !m.closing)
     }
 
     pub fn keep_mode(&mut self, id: &str, mode: &str) {
@@ -3847,7 +3859,7 @@ impl Shell {
     }
 
     fn bar_menu(&self) -> Option<&Menu> {
-        self.pick.as_ref().map(|p| &p.2).into_iter().chain(&self.speed).chain(&self.more).find(|m| !m.closing)
+        self.pick.as_ref().map(|p| &p.2).into_iter().chain(&self.speed).chain(&self.roles_menu).chain(&self.more).find(|m| !m.closing)
     }
 
     fn keep_for_menu(&mut self, ui: &mut Ui) -> Option<(Vec<Key>, Option<(Vec2, bool, f32)>)> {
@@ -3855,7 +3867,7 @@ impl Shell {
             return None;
         }
         let menu = self.bar_menu()?;
-        let (sideways, pins) = (self.speed.is_some(), !menu.pins.is_empty());
+        let (sideways, pins) = (self.speed.is_some() || self.roles_menu.is_some(), !menu.pins.is_empty());
         let own = |k: &Key| match k {
             Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight) => sideways,
             Key::Text(t) => pins && t.eq_ignore_ascii_case("p"),
@@ -4187,6 +4199,7 @@ impl Shell {
         }
         let (alpha, cursor) = (ui.alpha, ui.input.cursor);
         let mute = self.pane.as_deref().and_then(|id| v.store.get(id)).is_some_and(|a| a.cloud.is_some() || (a.parent.is_some() && crate::agents::relay::able(v.store, a).is_err()));
+        self.seat_role(v.store);
         action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, (target, ran, mute), v.store.signed_out, tasks, &needs).or(action);
         self.lane = None;
         (ui.alpha, ui.input.cursor) = (alpha, cursor);
@@ -6544,7 +6557,7 @@ impl Shell {
     fn open_palette(&mut self, ui: &mut Ui) {
         ui.set_input(self.palette_input, "");
         (self.palette_chats, self.palette_said) = (None, None);
-        self.more.iter_mut().chain(&mut self.speed).for_each(|m| m.closing = true);
+        self.more.iter_mut().chain(&mut self.speed).chain(&mut self.roles_menu).for_each(|m| m.closing = true);
         if let Some(p) = &mut self.pick {
             p.2.closing = true;
         }
@@ -6829,7 +6842,7 @@ impl Shell {
 
     fn bar_menus(&mut self, ui: &mut Ui, target: Option<&Agent>, tasks: usize) -> Option<Action> {
         let mut action = None;
-        let (speed, at, rolled) = self.bar_at;
+        let (speed, role, at, rolled) = self.bar_at;
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
             let name = |p: &PathBuf| crate::config::folder_name(p).unwrap_or_else(|| p.display().to_string());
             let hosts = self.config.remotes.iter().map(|h| format!("On {}…\t{}", h.name, h.remote.label()));
@@ -6883,11 +6896,11 @@ impl Shell {
         if let Some(mut menu) = self.speed.take() {
             let ultra = target.filter(|a| self.moded.get(&a.id).is_some_and(|m| m == crate::modes::ULTRACODE)).map(|a| a.id.clone());
             let items = [
-                (MODE_ICONS[0], "Fast mode", "New Claude chats answer sooner on models that have a fast mode, at its higher price.", self.config.fast_mode),
-                (MODE_ICONS[1], "Persistent mode", "New Codex chats keep working on one task for up to 24 hours, on models that offer it: GPT-6.3 Astra with Codex 0.177.3 or newer.", self.config.persistent),
-                (MODE_ICONS[2], "Eco mode", "New chats use fewer tokens through smaller reads, fewer steps and shorter replies. Keeps your effort setting.", self.config.eco),
-                (MODE_ICONS[3], "Feather mode", "New chats save the most tokens by also running at low effort. Good for clear tasks; plans, audits and hard problems can miss more.", self.config.feather),
-                (MODE_ICONS[4], "Ultracode", ULTRA_TIP, self.config.ultracode || ultra.is_some()),
+                (MODE_ICONS[0], "Fast mode", "New Claude chats answer sooner on models that have a fast mode, at its higher price.", Some(self.config.fast_mode)),
+                (MODE_ICONS[1], "Persistent mode", "New Codex chats keep working on one task for up to 24 hours, on models that offer it: GPT-6.3 Astra with Codex 0.177.3 or newer.", Some(self.config.persistent)),
+                (MODE_ICONS[2], "Eco mode", "New chats use fewer tokens through smaller reads, fewer steps and shorter replies. Keeps your effort setting.", Some(self.config.eco)),
+                (MODE_ICONS[3], "Feather mode", "New chats save the most tokens by also running at low effort. Good for clear tasks; plans, audits and hard problems can miss more.", Some(self.config.feather)),
+                (MODE_ICONS[4], "Ultracode", ULTRA_TIP, Some(self.config.ultracode || ultra.is_some())),
             ];
             match icon_menu(ui, &mut menu, speed, &items) {
                 Some(4) if ultra.is_some() => {
@@ -6911,6 +6924,7 @@ impl Shell {
                 self.speed = Some(menu);
             }
         }
+        action = self.role_menu(ui, role).or(action);
         if let Some(mut menu) = self.more.take() {
             let more = self.more_items(tasks);
             menu.badge = more.iter().position(|m| m.1 == GROUPS[MANAGE].id).filter(|_| tasks > 0).map(|k| (k, rolled));
@@ -7067,7 +7081,7 @@ impl Shell {
         let tail = gear_w + if mute { gap } else { ui.px(38.0) };
         let tail_t = bezier(EASE, ui.transition("bar:compose", pane, BASE));
         let k = bezier(EASE, ui.transition("bar:field", pane && self.compose, BASE));
-        let room = ui.size.x - ui.px(36.0) - (texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + gap * (segments.len() + 2) as f32) - if pane { tail } else { 0.0 };
+        let room = ui.size.x - ui.px(36.0) - (texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w * 2.0 + gap * (segments.len() + 3) as f32) - if pane { tail } else { 0.0 };
         let count = (ui.count("bar:needs", needs.len() as f64).round() as usize).to_string();
         let pill_w = ui.measure(NEEDS, size, Font::Icon) + ui.measure(&count, size, Font::Label) + ui.px(S8) + pad * 2.0;
         let pill_w = if !needs.is_empty() && extras + pill_w + gap <= room { pill_w } else { 0.0 };
@@ -7126,7 +7140,7 @@ impl Shell {
         };
         let widths: Vec<f32> = widths.into_iter().zip(&mut self.bar_w).map(|(w, g)| glide(g, w)).collect();
         let extra = glide(&mut self.bar_w[4], settled) + slots.round();
-        let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32 + (tail * tail_t).round();
+        let total = widths.iter().sum::<f32>() + gear_w * 2.0 + extra + gap * (segments.len() + 3) as f32 + (tail * tail_t).round();
         self.bar_total = total;
         let bar = Rect::new(((self.span - total) * 0.5).min(ui.size.x - total - ui.px(8.0)).max(ui.px(8.0)).round(), ui.size.y - h - ui.px(S16), total, h);
         ui.floor = bar.y;
@@ -7255,8 +7269,10 @@ impl Shell {
             ui.hint(speed, &tip);
         }
         ui.describe("speed", Role::Button, tip, speed);
-        let mut stops: Vec<(String, Rect)> = [("settings", list), ("usage:rings", rings), ("bar:0", segs[0]), ("bar:1", segs[1]), ("bar:2", segs[2]), ("bar:3", segs[3]), ("speed", speed)].map(|s| (s.0.to_string(), s.1)).into();
-        let mut at = Rect { x: speed.x + gear_w + gap, ..speed };
+        let role = Rect { x: speed.x + gear_w + gap, ..speed };
+        let role_clicked = self.role_button(ui, role, (size, round), target);
+        let mut stops: Vec<(String, Rect)> = [("settings", list), ("usage:rings", rings), ("bar:0", segs[0]), ("bar:1", segs[1]), ("bar:2", segs[2]), ("bar:3", segs[3]), ("speed", speed), ("role", role)].map(|s| (s.0.to_string(), s.1)).into();
+        let mut at = Rect { x: role.x + gear_w + gap, ..role };
         let rolled = ui.count("bar:tasks", tasks as f64).round() as usize;
         let badge = |ui: &mut Ui, icon: &str, at: Rect| {
             let spot = Vec2::new(at.x + pad + ui.measure(icon, size, Font::Icon) - ui.px(5.0), at.y + ui.px(3.0));
@@ -7368,6 +7384,9 @@ impl Shell {
                 None => self.speed = Some(Menu { tips: true, ..Menu::default() }),
             }
         }
+        if role_clicked || keyed == Some("role") {
+            self.role_flip();
+        }
         if jump || keyed == Some("needs") {
             self.next_needing(ui, needs);
         }
@@ -7377,7 +7396,7 @@ impl Shell {
                 None => self.more = Some(Menu { right: true, tips: true, ..Menu::default() }),
             }
         }
-        self.bar_at = (speed, at, rolled);
+        self.bar_at = (speed, role, at, rolled);
         at.x += gear_w + gap;
         if pill_w > 0.0 {
             at.x += pill_w + gap;
@@ -12170,14 +12189,14 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         settle(&mut ui, &mut shell);
         let x = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect.x).unwrap();
-        assert!(x(&ui, "speed") < x(&ui, "pinned:sessions") && x(&ui, "pinned:sessions") < x(&ui, "pinned:configure") && x(&ui, "pinned:configure") < x(&ui, "more"));
+        assert!(x(&ui, "speed") < x(&ui, "role") && x(&ui, "role") < x(&ui, "pinned:sessions") && x(&ui, "pinned:sessions") < x(&ui, "pinned:configure") && x(&ui, "pinned:configure") < x(&ui, "more"));
         click(&mut ui, &mut shell, "pinned:sessions");
         assert!(shell.sessions.open);
         click(&mut ui, &mut shell, "pinned:sessions");
         assert!(!shell.sessions.open);
         settle(&mut ui, &mut shell);
         shell.focus_bar();
-        (0..6).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowRight)])));
+        (0..7).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowRight)])));
         assert_eq!(shell.focus_key().as_deref(), Some("pinned:configure"));
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         settle(&mut ui, &mut shell);
@@ -12479,6 +12498,93 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         settle(&mut ui, &mut shell);
         assert!(shell.speed.is_none(), "Escape closes it");
+    }
+
+    #[test]
+    fn the_specialization_button_sets_the_next_new_chat_and_starts_a_coordinator() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        settle(&mut ui, &mut shell);
+        let x = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).unwrap().rect.x;
+        assert!(x(&ui, "speed") < x(&ui, "role") && x(&ui, "role") < x(&ui, "more"));
+        let said = |ui: &Ui| ui.access.iter().find(|a| a.key == "role").unwrap().label.clone();
+        assert!(said(&ui).ends_with(": none"), "{}", said(&ui));
+        click(&mut ui, &mut shell, "role");
+        settle(&mut ui, &mut shell);
+        for (i, r) in crate::roles::ROLES.iter().enumerate() {
+            click(&mut ui, &mut shell, &format!("menu:{i}:{}", r.name));
+            settle(&mut ui, &mut shell);
+            assert_eq!(shell.next_role, r.id, "one at a time, beside any mode");
+        }
+        assert_eq!(said(&ui), "The next new chat starts with the specialization Ship");
+        click(&mut ui, &mut shell, "menu:6:Ship");
+        assert!(shell.next_role.is_empty() && shell.config.mode_on().is_none(), "a second click turns it off");
+        assert!(click(&mut ui, &mut shell, "menu:7:New coordinator").is_none(), "no project, no coordinator");
+        assert!(ui.access.iter().any(|a| a.key == "menu:7:New coordinator" && a.label.contains("works in a project")), "the row says why");
+        shell.config.folder = Some("/api".into());
+        shell.config.projects = vec![crate::config::Project { folder: "/api".into(), ..Default::default() }];
+        settle(&mut ui, &mut shell);
+        assert!(matches!(click(&mut ui, &mut shell, "menu:7:New coordinator"), Some(Action::Coordinate(f)) if f == Path::new("/api")));
+        settle(&mut ui, &mut shell);
+        assert!(shell.roles_menu.is_none(), "starting one closes the menu");
+    }
+
+    #[test]
+    fn an_open_chat_wears_its_own_specialization_and_is_told_with_the_next_message() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { projects: vec![crate::config::Project { name: "api".into(), folder: "/w".into(), coordinator: "lead".into(), ..Default::default() }], ..Config::default() });
+        let mut store = Store::default();
+        for (id, model) in [("a", "claude-opus-5-6"), ("lead", "claude-opus-5-6"), ("codex", "codex:gpt-6.3")] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/w".into(), model: model.into(), mode: String::new() });
+        }
+        store.apply("a", AgentEvent::Subagent { id: "sub".into(), title: "Helper".into(), model: None });
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, false)));
+        let at = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            let r = ui.access.iter().find(|a| a.key == key).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            let action = frame_with(ui, shell, Vec::new(), &store, false);
+            ui.input.pressed = false;
+            settle(ui, shell);
+            action
+        };
+        let said = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).unwrap().label.clone();
+        shell.open_aimed(&mut ui, "a".into());
+        settle(&mut ui, &mut shell);
+        assert!(said(&ui, "role").starts_with("This chat has no specialization"));
+        at(&mut ui, &mut shell, "role");
+        at(&mut ui, &mut shell, "menu:1:Bug hunt");
+        assert!(shell.role_of("a") == "bugs" && shell.next_role.is_empty(), "it is the open chat's, though the chat is not running");
+        assert!(shell.role_due("a", "/compact").is_none(), "a command goes out unchanged");
+        assert!(shell.role_due("a", "try it").is_some_and(|n| n.contains("Bug hunt") && n.contains("impatient user")));
+        shell.role_told("a");
+        assert!(shell.role_due("a", "more").is_none(), "told once");
+        shell.role_lost("a");
+        assert!(shell.role_due("a", "more").is_some(), "and again after a compaction");
+        shell.role_told("a");
+        shell.carry_role("a", "fork", true);
+        shell.carry_role("a", "cut", false);
+        assert!(shell.role_due("fork", "x").is_none() && shell.role_due("cut", "x").is_some());
+        at(&mut ui, &mut shell, "menu:1:Bug hunt");
+        assert!(shell.role_due("a", "x").is_some_and(|n| n.contains("ended the Bug hunt")));
+        shell.open_aimed(&mut ui, "sub".into());
+        settle(&mut ui, &mut shell);
+        at(&mut ui, &mut shell, "menu:0:UI review");
+        assert_eq!(shell.role_of("a"), "ui", "a subagent's pane sets its chat");
+        let r = ui.access.iter().find(|a| a.key == "role").unwrap().rect;
+        let [_, red, green, blue] = model_rgb("claude-opus-5-6").to_be_bytes();
+        assert!(ui.texts.iter().any(|t| r.contains(t.pos) && t.color == [red, green, blue, 255]), "lit in the chat's model colour, as the mode button is");
+        shell.open_aimed(&mut ui, "a".into());
+        settle(&mut ui, &mut shell);
+        assert!(matches!(at(&mut ui, &mut shell, "menu:7:Make coordinator"), Some(Action::Promote(id)) if id == "a"));
+        for (id, why) in [("lead", "already coordinates api"), ("codex", "runs on Claude")] {
+            shell.open_aimed(&mut ui, id.into());
+            settle(&mut ui, &mut shell);
+            if shell.roles_menu.is_none() {
+                at(&mut ui, &mut shell, "role");
+            }
+            assert!(at(&mut ui, &mut shell, "menu:7:Make coordinator").is_none() && said(&ui, "menu:7:Make coordinator").contains(why), "{id}");
+        }
     }
 
     #[test]

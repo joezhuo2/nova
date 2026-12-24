@@ -72,15 +72,16 @@ pub fn editable(k: usize) -> Option<PathBuf> {
     Some(path)
 }
 
-pub fn text(on: impl Fn(&str) -> bool, [cpu, memory]: [u32; 2], checks: bool, own: impl Fn(usize) -> Option<String>) -> String {
+pub fn part(k: usize, [cpu, memory]: [u32; 2], checks: bool, own: impl Fn(usize) -> Option<String>) -> String {
     let limits = [(cpu > 0).then(|| format!("{cpu}% CPU of the whole computer")), (memory > 0).then(|| format!("{memory} MB of memory"))];
     let limits: Vec<String> = limits.into_iter().flatten().collect();
     let targets = if limits.is_empty() { String::new() } else { format!(" Aim for at most {}, child processes included.", limits.join(" and ")) };
-    let part = |k: usize| {
-        let text = own(k).unwrap_or_else(|| GROUPS[k].text.into()).replace(TARGETS, &targets);
-        text.lines().filter(|l| checks || !l.trim_start().starts_with(CHECK)).collect::<Vec<_>>().join("\n")
-    };
-    let parts: Vec<String> = (0..GROUPS.len()).filter(|&k| on(GROUPS[k].id)).map(part).collect();
+    let text = own(k).unwrap_or_else(|| GROUPS[k].text.into()).replace(TARGETS, &targets);
+    text.lines().filter(|l| checks || !l.trim_start().starts_with(CHECK)).collect::<Vec<_>>().join("\n")
+}
+
+pub fn text(on: impl Fn(&str) -> bool, targets: [u32; 2], checks: bool, own: impl Fn(usize) -> Option<String>) -> String {
+    let parts: Vec<String> = (0..GROUPS.len()).filter(|&k| on(GROUPS[k].id)).map(|k| part(k, targets, checks, &own)).collect();
     if parts.is_empty() { String::new() } else { format!("{HEAD}\n\n{}", parts.join("\n\n")) }
 }
 

@@ -14,6 +14,7 @@ mod dispatch;
 mod platform;
 mod preview;
 mod remote;
+mod roles;
 mod rules;
 mod pr;
 mod quick;
@@ -541,9 +542,16 @@ impl State {
 
     fn deliver_text(&mut self, id: &str, text: &str) {
         let told = if self.unmoded.remove(id) { format!("{}\n\n{text}", modes::ULTRA_OFF) } else { text.to_string() };
+        let note = self.shell.role_due(id, text).filter(|_| !self.store.get(id).is_some_and(|a| make::is(&a.model)));
+        let told = format!("{told}{}", note.as_deref().unwrap_or_default());
         let sent = self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.prompt(&told));
         match sent {
-            Some(Ok(uuid)) => self.said(id, text, Some(uuid)),
+            Some(Ok(uuid)) => {
+                if note.is_some() {
+                    self.shell.role_told(id);
+                }
+                self.said(id, text, Some(uuid));
+            }
             Some(Err(e)) => self.shell.notice = Some(format!("Could not send: {e}")),
             None if self.demo => self.said(id, text, None),
             None if self.restarts.iter().any(|r| r == id) => (self.shell.notice_ok, self.shell.notice) = (false, Some("The session is restarting: send again in a moment".into())),
@@ -618,6 +626,7 @@ impl State {
         self.took_calls(&id, Some(from), token);
         self.store.fork(from, &id);
         self.watch_over(&id, &launch);
+        self.shell.carry_role(from, &id, true);
         self.remote_by_default(from, &id);
         self.carry_dirs(&id);
         if !text.is_empty() {
@@ -834,6 +843,7 @@ impl State {
         self.took_calls(&id, Some(from), token);
         self.store.fork_at(from, &id, keep);
         self.watch_over(&id, &launch);
+        self.shell.carry_role(from, &id, false);
         self.remote_by_default(from, &id);
         self.carry_dirs(&id);
         self.scene.sync(&self.store);
@@ -1941,7 +1951,10 @@ impl State {
             (self.shell.notice_ok, self.shell.notice) = (true, Some(ui::bar::AUTO_ULTRA.into()));
         }
         let local = local::is(&c.model);
+        c.role = std::mem::take(&mut self.shell.next_role);
+        let role = c.role.clone();
         let Some(id) = self.launch_ruled(c, prompt, rule) else {
+            self.shell.next_role = role;
             if local {
                 self.shell.open_prompt(&mut self.ui, prompt);
             }
@@ -2012,10 +2025,12 @@ impl State {
         let token = if tools { self.call_args(&folder, None, &mut args, c.ultracode.then_some(c.model.as_str())) } else { None };
         let effort = c.modes().effort(&c.model, &c.effort);
         let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes(), standards: c.standards() };
-        let (id, uuid) = self.start(&launch, &sent)?;
+        let note = self.shell.role_note((&c.role, ""), &sent).filter(|_| !sent.is_empty() && !make::is(&c.model));
+        let (id, uuid) = self.start(&launch, &format!("{sent}{}", note.as_deref().unwrap_or_default()))?;
         if self.shell.config.bring_back(&home) {
             self.shell.config.save();
         }
+        self.shell.keep_role(&id, &c.role, if note.is_some() { &c.role } else { "" });
         self.took_calls(&id, None, token);
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: launch.folder.clone(), model: c.model, mode: c.mode });
         self.watch_over(&id, &launch);
@@ -2273,6 +2288,7 @@ impl State {
 
     fn pretend(&mut self, c: Config, prompt: &str) -> String {
         let id = (self.store.called.len() + 1..).map(|n| format!("demo-call-{n}")).find(|id| self.store.get(id).is_none()).unwrap_or_default();
+        self.shell.keep_role(&id, &c.role, &c.role);
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: c.folder.unwrap_or_default(), model: c.model, mode: c.mode });
         self.said(&id, prompt, None);
         let text = "The demo starts nothing, so this chat is pretend.".to_string();
@@ -2545,8 +2561,13 @@ impl State {
             }
             let turned = line["type"] == "result" || (line["type"] == "system" && line["subtype"] == "init");
             let was = self.store.get(&id).map(|a| a.status);
+            let filled = self.store.get(&id).map_or(0, |a| a.context_tokens);
             let asked = self.store.get(&id).and_then(|a| a.pending_permission.clone()).filter(|p| apps::asked_by_page(&p.tool_use));
             self.store.apply_live(&id, &line);
+            let shrunk = self.store.get(&id).is_some_and(|a| agents::acp::provider(&a.model).is_some() && filled > 20_000 && a.context_tokens < filled / 2);
+            if shrunk || (line["subtype"] == "compact_boundary" && line["parent_tool_use_id"].is_null()) {
+                self.shell.role_lost(&id);
+            }
             if cfg!(windows) && self.store.get(&id).is_some_and(|a| agents::acp::provider(&a.model).is_none()) {
                 self.shell.apps.hear(&id, &line);
             }
@@ -3227,7 +3248,7 @@ impl State {
             Some(d) => (d.model, d.account.or_else(|| c.account.clone())),
             None => (given(&a.model, &c.model), c.account.clone()),
         };
-        Config { folder: Some(config::carried_to(&a.folder, &a.home)), worktree: false, model, account, effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: given(&a.mode, &c.mode), chrome: a.chrome.unwrap_or(c.chrome), ..c.clone() }
+        Config { folder: Some(config::carried_to(&a.folder, &a.home)), worktree: false, model, account, effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: given(&a.mode, &c.mode), chrome: a.chrome.unwrap_or(c.chrome), role: self.shell.role_of(&a.id).into(), ..c.clone() }
     }
 
     fn finish_handoff(&mut self, id: &str, line: &Value) {

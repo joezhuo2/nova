@@ -3,7 +3,8 @@
 ## [Unreleased]
 
 - **Build standards** (Settings > New agents). One switch tells agents on every provider to keep spacing even, check every state, lose nothing you typed and do no work while idle whenever they build an app or page, without you asking. Each group of rules has its own switch and can be edited, and you can set an idle CPU and a memory target.
-- A chat's ⋯ menu is shorter: Preview (the globe beside it), Review, Security review and Make coordinator left it. Preview keeps `Ctrl+6`, the other three are on a right click of the chat's row, and all four are in `Ctrl+K`.
+- **Specializations.** A new button beside the mode button gives a chat one job on top of any mode: UI review, Bug hunt, Performance, Review, Security review, Ideas only or Ship. Change it at any point in a chat, on any provider; it applies from your next message. Make coordinator is there too.
+- A chat's ⋯ menu is shorter: Preview (the globe beside it), Review, Security review and Make coordinator left it. Preview keeps `Ctrl+6`, the other three are in the specialization menu and on a right click of the chat's row, and all four are in `Ctrl+K`.
 
 ## [0.6.9] - 2026-12-23
 

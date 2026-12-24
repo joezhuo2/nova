@@ -209,7 +209,9 @@ rows stay, and so does the thinking orb.
   `standards/` in Nova's settings folder), and **Reset** goes back to Nova's
   own. **Idle CPU target** and **Memory target** are the numbers agents aim for;
   0 means they only measure. A project's own written standards win. In Eco and
-  Feather mode the checks at the end of each group are left out.
+  Feather mode the checks at the end of each group are left out. The rules cost
+  time: small test apps took over twice as long and used about half again as
+  many tokens. In Eco mode the difference was small.
 - **Compact at 40% of a 1M context** (Settings > New agents) shows what will
   really happen: until you click it, it follows Claude Code's own auto-compact
   window (its `settings.json`, the folder's, or its environment variables), and
@@ -259,6 +261,34 @@ rows stay, and so does the thinking orb.
     agents one run uses at once, and **Auto ultracode** (off by default,
     `auto_ultracode`) starts a new chat in ultracode when its task looks large,
     with a notice.
+- The **specialization** button, right of the mode button, gives a chat one job
+  on top of any mode. With a chat open it sets that chat, at any point, from your
+  next message on; with no chat open it sets the next new chat only. One is on
+  at a time, and a click on the lit icon turns it off. It works on every
+  provider and comes back after a restart, a fork and a handoff.
+  - **UI review**: holds what it builds to the Spacing and States rules. Asked to
+    check, it goes through every view, state and window size in the running app
+    and reports what is off, with numbers.
+  - **Bug hunt**: uses the running app like an impatient user, tries to break it,
+    and reports each bug with the steps that show it. It fixes nothing unless
+    you ask.
+  - **Performance**: measures first, then removes the biggest cost, with the
+    look and feel unchanged.
+  - **Review** and **Security review**: look through the changes, with the
+    provider's own review command if it has one. `Alt+Shift+R` and `Alt+Shift+S`
+    still send one review at once.
+  - **Ideas only**: reads the code and lists options with a recommendation, and
+    changes nothing.
+  - **Ship**: finishes and tests the work, updates the changelog and follows the
+    project's release steps. It releases only when you ask.
+  - **Make coordinator** (**New coordinator** with no chat open) is a shortcut,
+    not a specialization. It is dimmed, with the reason, when it cannot run.
+
+  Nova adds the text to the end of your next message and does not show it in the
+  chat; other apps that open the session do show it. A message that starts with
+  `/` goes out unchanged, and the text waits for the one after it. After a
+  compaction it is sent again. UI review, Bug hunt and Performance use the rules
+  from **Build standards**, with your edits, even when that switch is off.
 - **Import previous sessions**, a tab of the **Setup** card, lists older Claude, Codex
   and Kiro sessions, newest first; pick one to read or continue it in Nova.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows
@@ -1338,8 +1368,8 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   coordinator a message to carry on; it can reopen its threads itself.
 - **New**, or `Alt+L` again, starts a fresh coordinator that takes over the threads. The old chat
   stays in the session list.
-- **Make coordinator**, on a right click of a chat's row in the session list and
-  in `Ctrl+K`, turns a Claude chat you already have into the
+- **Make coordinator**, in the specialization menu on the bar, on a right click of
+  a chat's row in the session list and in `Ctrl+K`, turns a Claude chat you already have into the
   coordinator. It keeps its messages and restarts in place once its turn and
   background tasks end. It uses the project that holds its folder, or makes one
   named after the folder, and takes over the threads of an earlier coordinator
