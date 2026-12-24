@@ -910,12 +910,21 @@ rows stay, and so does the thinking orb.
   above it. The whole paste is sent in its place. `Backspace` after the chip
   or its ✕ removes it, its chevron expands it into the text, and a chat's
   draft keeps its chips when you close the chat.
+- **Reply to a part of a message.** Drag over an agent's words, on through its
+  code, lists and tables and into its next messages, and click **Reply** at the
+  end of the selection. `Alt+Q` and a right click on the message do the same;
+  with nothing selected the right click takes the whole message. The quote
+  becomes a chip above the message box: rest the pointer on it to read it, ✕
+  removes it, and several keep their order. It is sent before your text as
+  Markdown quote lines (`> `), and the sent message shows it as a quote, a long
+  one cut over **Show more**. Quotes stay with their chat's draft, also after a
+  restart. A selection that crosses your own messages quotes only the agent's.
 - `Ctrl+G` opens the message in your default app for `.md` files. Each time
   you save there, the text comes back into the box; the row above it says
   **Editing in your editor**, with **Done** to take the text and stop and
   **Cancel** to put back what you had. Sending or closing the chat stops it
   and deletes the temporary file.
-- `Ctrl+Shift+S` puts the draft (text, chips and images) aside and empties the
+- `Ctrl+Shift+S` puts the draft (text, chips, quotes and images) aside and empties the
   box; **1 stashed draft** shows above it. The same keys bring it back, and it
   comes back by itself after your next message is sent. Each chat keeps its own.
 - Every text field, the file editor included, has undo and redo: `Ctrl+Z`,

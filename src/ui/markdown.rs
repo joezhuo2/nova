@@ -14,9 +14,9 @@ const PICTURE: &str = "\u{E91B}";
 const PLAY: &str = "\u{E76C}";
 const RUN: &str = "\u{E756}";
 const COPIED_SECONDS: f32 = 1.5;
-const RULE: &str = "────────────────";
-const GAP: u8 = 4;
-const PROSE: f32 = 1.5;
+pub(super) const RULE: &str = "────────────────";
+pub(super) const GAP: u8 = 4;
+pub(super) const PROSE: f32 = 1.5;
 const PARAGRAPHS: usize = 2000;
 const SCALES: [f32; 5] = [1.0, 1.08, 1.2, 1.38, 0.45];
 const IMAGE_HEIGHT: f32 = 360.0;
@@ -154,7 +154,7 @@ fn ink(c: [u8; 4]) -> [f32; 4] {
     crate::scene::srgb(u32::from_be_bytes([0, c[0], c[1], c[2]])).extend(c[3] as f32 / 255.0).to_array()
 }
 
-fn paragraphs(runs: &[(String, Style)]) -> Vec<Cow<'_, [(String, Style)]>> {
+pub(super) fn paragraphs(runs: &[(String, Style)]) -> Vec<Cow<'_, [(String, Style)]>> {
     let mut cuts = Vec::new();
     let mut len = 0;
     for (i, r) in runs.iter().enumerate() {
@@ -542,7 +542,7 @@ fn diagram_id(lang: &str, text: &str) -> Option<u64> {
 }
 
 impl Ui {
-    fn doc(&mut self, text: &str) -> (TextKey, Rc<(Vec<Piece>, Vec<String>)>) {
+    pub(super) fn doc(&mut self, text: &str) -> (TextKey, Rc<(Vec<Piece>, Vec<String>)>) {
         let mut hasher = DefaultHasher::new();
         (text, &self.folder).hash(&mut hasher);
         let key = hasher.finish();
@@ -693,6 +693,27 @@ impl Ui {
         self.lay(text, pos, size, color, wrap, Some(clip)).0
     }
 
+    pub(super) fn typeset<'a>(&mut self, runs: &'a [(String, Style)], size: f32) -> (Cow<'a, [(String, Style)]>, Vec<media::Tex>) {
+        let mut maths = Vec::new();
+        if !runs.iter().any(|r| r.1.math) {
+            return (runs.into(), maths);
+        }
+        let shown = runs.iter().map(|(t, s)| match s.math.then(|| self.math(t, false, s.size(size))) {
+            None => (t.clone(), *s),
+            Some(media::Look::Ready(tex)) => {
+                maths.push(tex);
+                (SLOT.into(), *s)
+            }
+            Some(media::Look::Pending) => (latex(t), Style { italic: true, math: false, ..*s }),
+            Some(media::Look::Failed) => (format!("${t}$"), Style { math: false, ..*s }),
+        });
+        (shown.collect::<Vec<_>>().into(), maths)
+    }
+
+    fn spot_at(&mut self, piece: usize, part: usize, cell: bool) {
+        self.spot.iter_mut().for_each(|s| (s.piece, s.part, s.cell) = (piece, part, cell));
+    }
+
     // shortcut: wrapped list lines start at the margin and a table wider than the message keeps its narrow columns whole and cuts the wide ones to one line ending in …, give those their own layout if it reads badly
     pub(super) fn lay(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], wrap: f32, draw: Option<Rect>) -> (f32, Vec<TextKey>, Option<TextKey>) {
         let (doc_key, doc) = self.doc(text);
@@ -705,23 +726,12 @@ impl Ui {
         let mut y = pos.y;
         for (i, piece) in doc.0.iter().enumerate() {
             y += if i > 0 { gap } else { 0.0 };
+            self.spot_at(i, 0, false);
             match piece {
                 Piece::Text(runs) => {
-                    for runs in paragraphs(runs) {
-                        let mut maths = Vec::new();
-                        let runs: Cow<[(String, Style)]> = if runs.iter().any(|r| r.1.math) {
-                            runs.iter().map(|(t, s)| match s.math.then(|| self.math(t, false, s.size(size))) {
-                                None => (t.clone(), *s),
-                                Some(media::Look::Ready(tex)) => {
-                                    maths.push(tex);
-                                    (SLOT.into(), *s)
-                                }
-                                Some(media::Look::Pending) => (latex(t), Style { italic: true, math: false, ..*s }),
-                                Some(media::Look::Failed) => (format!("${t}$"), Style { math: false, ..*s }),
-                            }).collect::<Vec<_>>().into()
-                        } else {
-                            runs
-                        };
+                    for (n, runs) in paragraphs(runs).iter().enumerate() {
+                        self.spot_at(i, n, false);
+                        let (runs, maths) = self.typeset(runs, size);
                         let mut hasher = DefaultHasher::new();
                         runs.hash(&mut hasher);
                         let (key, extent) = self.rich((hasher.finish(), 0), &runs, &maths, size, wrap);
@@ -882,7 +892,7 @@ impl Ui {
                     }
                     let tops: Vec<f32> = rows.iter().enumerate().scan(y, |t, (r, _)| Some(std::mem::replace(t, *t + row_h + if r == 0 { self.px(7.0) } else { 0.0 }))).collect();
                     let lefts: Vec<f32> = widths.iter().scan(pos.x, |x, w| Some(std::mem::replace(x, *x + w + space))).collect();
-                    let picked = draw.and_then(|clip| self.table_select(&format!("table:{doc_key}:{i}"), rows, &tops, &lefts, Rect::new(pos.x, y, wrap, tops.last().map_or(0.0, |t| t + row_h) - y).intersect(&clip), space));
+                    let picked = draw.filter(|_| self.spot.is_none()).and_then(|clip| self.table_select(&format!("table:{doc_key}:{i}"), rows, &tops, &lefts, Rect::new(pos.x, y, wrap, tops.last().map_or(0.0, |t| t + row_h) - y).intersect(&clip), space));
                     for (r, row) in rows.iter().enumerate() {
                         if let Some(clip) = draw {
                             let mut x = pos.x;
@@ -903,7 +913,9 @@ impl Ui {
                                 } else {
                                     w
                                 };
+                                self.spot_at(i, r * super::quote::COLUMNS + c, true);
                                 self.select(key, extent, at, tone, Rect::new(x, y, shown, row_h).intersect(&clip));
+                                self.mark_cell(Rect::new(x - space * 0.5, y, w + space, row_h).intersect(&clip));
                                 if cut {
                                     self.text(ELLIPSIS, Vec2::new(x + shown, at.y), size, tone, font(r), Some(whole));
                                     self.hint(whole, cell);

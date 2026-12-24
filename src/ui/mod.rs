@@ -24,6 +24,7 @@ pub mod syntax;
 pub mod history;
 mod draft;
 mod draft_card;
+mod quote;
 mod timeline;
 mod term_view;
 mod theme;
@@ -300,6 +301,8 @@ struct Grid {
 }
 
 struct Selection {
+    span: Option<(quote::Spot, quote::Spot)>,
+    placed: bool,
     key: TextKey,
     at: (i32, i32),
     anchor: Cursor,
@@ -429,6 +432,8 @@ pub struct Ui {
     copied: Option<(TextKey, f32)>,
     typed_at: f32,
     selection: Option<Selection>,
+    spot: Option<quote::Spot>,
+    pub quoting: quote::Quoting,
     origin: Vec2,
     grid: Option<Grid>,
     fonts: FontSystem,
@@ -658,6 +663,8 @@ impl Ui {
             copied: None,
             typed_at: 0.0,
             selection: None,
+            spot: None,
+            quoting: quote::Quoting::default(),
             origin: Vec2::ZERO,
             grid: None,
             fonts,
@@ -678,10 +685,11 @@ impl Ui {
         self.time += dt;
         self.breathing = false;
         (self.unsettled, self.laid) = (false, std::time::Duration::ZERO);
-        if self.input.pressed {
+        if self.input.pressed && !self.input.cursor.is_some_and(|p| self.open_menus.iter().any(|m| m.contains(p))) {
             self.selection = None;
             self.grid = None;
         }
+        self.selection.iter_mut().for_each(|s| s.placed = false);
         self.selection_keys();
         self.media.poll(self.time);
         self.quads.clear();
@@ -1056,6 +1064,7 @@ impl Ui {
     fn select(&mut self, key: TextKey, extent: Vec2, pos: Vec2, color: [u8; 4], clip: Rect) {
         let area = Rect::new(pos.x, pos.y, extent.x.max(1.0), extent.y).intersect(&clip);
         let at = ((pos.x - self.origin.x).round() as i32, (pos.y - self.origin.y).round() as i32);
+        let (spot, reach) = (self.spot, self.px(S8));
         let buffer = &self.cache[&key].buffer;
         if !self.find.is_empty() {
             let runs: Vec<_> = buffer.layout_runs().collect();
@@ -1085,36 +1094,41 @@ impl Ui {
                 let (a, b) = word_at(l.text(), c.index);
                 (Cursor::new(c.line, a), Cursor::new(c.line, b))
             });
-            if self.input.pressed && area.contains(p) {
+            if self.input.pressed && area.contains(p) && !self.held.iter().any(|m| m.contains(p)) {
                 let double = self.input.double;
                 self.selection = hit.map(|c| {
                     let (anchor, head) = if double { word(c) } else { (c, c) };
-                    Selection { key, at, anchor, head, dragging: true, word: double.then_some((anchor, head)) }
+                    Selection { span: spot.map(|s| (s, s)), placed: true, key, at, anchor, head, dragging: true, word: double.then_some((anchor, head)) }
                 });
-            } else if let Some(s) = self.selection.as_mut().filter(|s| s.dragging && s.key == key && s.at == at) {
+            } else if let Some(s) = self.selection.as_mut().filter(|s| s.dragging && s.takes(key, at, spot, p, pos, reach)) {
                 s.dragging = self.input.down;
-                match (hit.filter(|_| self.input.down), s.word) {
-                    (Some(c), Some((from, to))) => {
-                        let (a, b) = word(c);
-                        (s.anchor, s.head) = if (c.line, c.index) < (from.line, from.index) { (to, a) } else { (from, b) };
+                if let Some(c) = hit.filter(|_| self.input.down) {
+                    (s.placed, s.key) = (true, key);
+                    let start = s.span.map(|a| a.0);
+                    s.span = start.zip(spot);
+                    match s.word {
+                        Some((from, to)) => {
+                            let (a, b) = word(c);
+                            (s.anchor, s.head) = if (spot, c.line, c.index) < (start, from.line, from.index) { (to, a) } else { (from, b) };
+                        }
+                        None => s.head = c,
                     }
-                    (Some(c), None) => s.head = c,
-                    _ => {}
                 }
             }
         }
-        if let Some(s) = self.selection.as_ref().filter(|s| s.key == key && s.at == at && s.anchor != s.head) {
+        if let Some((a, b)) = self.selection.as_ref().and_then(|s| s.within(key, at, spot, buffer)) {
             let at = |c: Cursor| (c.line, c.index);
-            let (a, b) = if at(s.anchor) <= at(s.head) { (s.anchor, s.head) } else { (s.head, s.anchor) };
             for run in buffer.layout_runs() {
                 for (x, w) in run.highlight(a, b) {
                     let r = Rect::new(pos.x + x, pos.y + run.line_top, w, run.line_height).intersect(&clip);
                     if r.w > 0.0 && r.h > 0.0 && run.line_i >= a.line && run.line_i <= b.line {
                         self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], color: MARKED, border: [0.0; 4], params: [0.0, 0.0, 0.0, 1.0], extra: [0.0; 4] });
+                        self.quoting.marks.extend(spot.map(|_| r));
                     }
                 }
             }
-            if let Some(i) = self.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+C".into())) {
+            if spot.is_some() {
+            } else if let Some(i) = self.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+C".into())) {
                 self.input.keys.remove(i);
                 let picked = selected_text(buffer, at(a), at(b));
                 if let Some(mut clip) = input::clipboard() {

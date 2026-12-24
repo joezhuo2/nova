@@ -3744,6 +3744,7 @@ impl State {
             }
             "down" => self.button(true),
             "up" => self.button(false),
+            "secondary" => self.ui.input.secondary = true,
             "release" => self.shell.unpeek(),
             "wheel" => self.wheel(arg.parse().unwrap_or(0.0)),
             "wait" => self.hold = arg.parse().unwrap_or(0),
