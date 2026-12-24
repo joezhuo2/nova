@@ -2,7 +2,7 @@
 
 A mode changes how a new agent works: sooner, longer or cheaper. Click the
 mode button on the bar (a bolt until you use a mode) and pick one. Rest the pointer
-on an icon for its name and what it does. A rule in More > Manage > Workflows can pick a mode
+on an icon for its name and what it does. A rule in More > Code > Workflows can pick a mode
 for the chats it starts, and a coordinator can pick one for each chat it starts.
 
 | Mode | What it does | Works on | Measured result |

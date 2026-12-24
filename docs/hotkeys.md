@@ -3,7 +3,7 @@
 Every shortcut with a row in Settings > Hotkeys can be changed there.
 
 `Ctrl+K` opens the command palette: one search box over every More menu row and
-every tab of the Library, Setup and Manage cards,
+every tab of the Library, Setup, Manage and Code cards,
 the open chat's own menu, every setting, hotkey and session. Type a few
 letters, pick with the arrow keys and press Enter; it runs the same thing the
 menu row, hotkey or setting would. With nothing typed it lists what you ran
@@ -34,7 +34,7 @@ camera to its strand; a message opens at the words you searched for.
 | Undo, redo in a text field | `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z` |
 | Undo a removal while its notice shows | `Ctrl+Z`, or **Undo** on the notice |
 | Take the suggested next prompt | `Tab` or `Right` in the empty box |
-| Go to a tab of the Library, Setup or Manage card | `Ctrl+1` to `Ctrl+6` |
+| Go to a tab of the Library, Setup, Manage or Code card | `Ctrl+1` to `Ctrl+6` |
 | Go to a section of Settings (General, Visual, New agents, Hotkeys, Accounts, Providers, Notifications) | `Ctrl+1` to `Ctrl+7` |
 | Search the chat | `Ctrl+F` in the Messages tab |
 | Search Settings or the release notes | `Ctrl+F` in the card |

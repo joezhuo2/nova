@@ -74,6 +74,10 @@ mod library_card;
 mod system_card;
 #[path = "cloud_card.rs"]
 mod cloud_card;
+#[path = "source_card.rs"]
+pub mod source_card;
+#[path = "worktrees_card.rs"]
+mod worktrees_card;
 
 type Choices = [(&'static str, &'static str)];
 const CLAUDE_MODELS: &Choices = &crate::config::CLAUDE_MODELS;
@@ -405,7 +409,8 @@ const SETTINGS_ICONS: [&str; 7] = [GEAR, VIEW, rules_card::ADD, TERMINAL, LOGIN,
 const LIBRARY: usize = 0;
 const SETUP: usize = 1;
 const MANAGE: usize = 2;
-const GROUPS: [Group; 3] = [
+const CODING: usize = 3;
+const GROUPS: [Group; 4] = [
     Group {
         id: "library",
         icon: skills::PUZZLE,
@@ -423,12 +428,21 @@ const GROUPS: [Group; 3] = [
         icon: ACTIVITY,
         name: "Manage",
         tabs: &[
-            ("memory", memory_card::NOTES, "Memory"),
             ("tasks", ACTIVITY, "Background tasks"),
             ("schedules", CLOCK, "Scheduled prompts"),
             ("cloud", CLOUD, "Cloud session"),
+        ],
+    },
+    Group {
+        id: "code",
+        icon: CODE,
+        name: "Code",
+        tabs: &[
             ("projects", projects::PROJECTS, "Projects"),
+            ("source", HANDOFF, "Source control"),
+            ("worktrees", RESTORE, "Worktrees"),
             ("workflows", BRANCH, "Workflows"),
+            ("memory", memory_card::NOTES, "Memory"),
         ],
     },
 ];
@@ -722,6 +736,7 @@ pub struct Shell {
     devices: crate::devices::Hub,
     importing: (Vec<crate::agents::import::Old>, usize, bool),
     group_at: [usize; GROUPS.len()],
+    pub code: source_card::Code,
     turn_to: Option<&'static str>,
     went: Option<dashboard::Go>,
     usage_read: f32,
@@ -1117,6 +1132,8 @@ struct Panel {
     artifacts: bool,
     plugins: bool,
     cloud: bool,
+    source: bool,
+    worktrees: bool,
     parked: Vec<Panel>,
     rail: Rubber,
     from: Option<String>,
@@ -1172,6 +1189,8 @@ impl Panel {
             (self.cloud, "cloud"),
             (self.projects, "projects"),
             (self.workflows, "workflows"),
+            (self.source, "source"),
+            (self.worktrees, "worktrees"),
             (self.remotes, "remotes"),
             (self.history, "history"),
             (self.system, "system"),
@@ -2129,6 +2148,7 @@ impl Shell {
             devices: Default::default(),
             importing: (Vec::new(), 0, false),
             group_at: [0; GROUPS.len()],
+            code: source_card::Code::default(),
             turn_to: None,
             went: None,
             usage_read: f32::MIN,
@@ -4025,6 +4045,7 @@ impl Shell {
             }
         }
         self.serve_projects();
+        self.note_code(ui.time, v.store);
         let news = self.dispatch.iter().find_map(|d| {
             let mut d = crate::dispatch::lock(d);
             d.news.take().map(|n| (n, d.url.clone().filter(|_| d.up())))
@@ -6578,7 +6599,8 @@ impl Shell {
             (format!("{} Session list\tEvery chat Nova knows: search, group, star and archive them · {}", super::sessions::TOGGLE, self.config.key("sessions")), "sessions"),
             group(LIBRARY, "Skills and plugins, connectors, and the documents and pages your agents made"),
             group(SETUP, &format!("Permission rules, Claude Code settings, installation, older sessions to import and your devices · {}", crate::setup::lock(&self.setup).hint())),
-            group(MANAGE, &format!("Memory, background tasks, scheduled prompts, cloud sessions, projects and workflows{running}")),
+            group(MANAGE, &format!("Background tasks, scheduled prompts and cloud sessions{running}")),
+            group(CODING, "Projects, the pull requests and issues your agents worked on, worktrees, workflows and memory"),
             (format!("{VIEW} Dashboard\tUsage, agents that need you, background tasks, scheduled prompts and more at a glance"), "dashboard"),
             (format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"), "history"),
             (format!("{} System\tProcessor, memory, disk and GPU use, and which chats and projects use them", help::HEALTH), "system"),
@@ -6605,6 +6627,8 @@ impl Shell {
             "schedules" => format!("Prompts that start a new agent on a timer; add one with /schedule · {}", if self.config.schedules.is_empty() { "None scheduled".into() } else { format!("{} scheduled", self.config.schedules.len()) }),
             "cloud" => format!("Send a prompt to a new session on claude.ai/code that runs in Anthropic's cloud; teleport it here later · {}", self.config.key("cloud")),
             "projects" => "Folders with their own instructions, pinned files, memory, coordinator and threads".into(),
+            "source" => "Pull requests and issues your agents made, commented on, viewed or merged on GitHub".into(),
+            "worktrees" => "The extra git worktrees of your projects, with their branch, changes and chat: open or remove them".into(),
             _ => format!("Rules that pick the provider and model for review, design, security and other work · {}", workflows_card::count(&self.config)),
         };
         GROUPS.iter().flat_map(|g| g.tabs).map(|&(id, icon, name)| (format!("{icon} {name}\t{}", about(id)), id)).collect()
@@ -6638,6 +6662,8 @@ impl Shell {
             ("cloud", _) => self.cloud_prompt(ui),
             ("projects", _) => self.toggle_projects(ui),
             ("workflows", _) => self.toggle_workflows(ui),
+            ("source", _) => self.toggle_source(ui),
+            ("worktrees", _) => self.toggle_worktrees(ui),
             ("import", _) => self.importing.2 = true,
             ("devices", _) => self.toggle_devices(ui),
             ("history", _) => self.toggle_history(ui),
@@ -7407,7 +7433,7 @@ impl Shell {
             badge(ui, MENU, at);
         }
         let tip = match tasks {
-            0 => "More: session list, library, setup, manage, dashboard, usage history, system, release notes, updates and feedback".to_string(),
+            0 => "More: session list, library, setup, manage, code, dashboard, usage history, system, release notes, updates and feedback".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
@@ -8447,6 +8473,10 @@ impl Shell {
                 self.devices_card(ui, p, area, focused);
             } else if history > 1.0 && p.workflows {
                 self.workflows_card(ui, p, area, focused);
+            } else if history > 1.0 && p.source {
+                action = self.source_card(ui, v, p, area, focused);
+            } else if history > 1.0 && p.worktrees {
+                self.worktrees_card(ui, v, p, area, focused);
             } else if history > 1.0 && p.rules {
                 self.rules_card(ui, p, area, focused);
             } else if history > 1.0 {
@@ -12375,7 +12405,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
-        let old = [("Artifacts", "artifacts"), ("Skills", "skills"), ("Plugins", "plugins"), ("Connectors", "connectors"), ("Permission rules", "rules"), ("Claude Code settings", "claude"), ("Installation", "setup"), ("Import previous sessions", "import"), ("Devices", "devices"), ("Memory", "memory"), ("Background tasks", "tasks"), ("Scheduled prompts", "schedules"), ("Cloud session", "cloud"), ("Projects", "projects"), ("Workflows", "workflows")];
+        let old = [("Artifacts", "artifacts"), ("Skills", "skills"), ("Plugins", "plugins"), ("Connectors", "connectors"), ("Permission rules", "rules"), ("Claude Code settings", "claude"), ("Installation", "setup"), ("Import previous sessions", "import"), ("Devices", "devices"), ("Memory", "memory"), ("Background tasks", "tasks"), ("Scheduled prompts", "schedules"), ("Cloud session", "cloud"), ("Projects", "projects"), ("Workflows", "workflows"), ("Source control", "source"), ("Worktrees", "worktrees")];
         for (name, kind) in old {
             frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+K".into())]);
             settle(&mut ui, &mut shell);
@@ -12407,6 +12437,49 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         settle(&mut ui, &mut shell);
         assert!(has(&ui, "device-fact:here:0"), "the keyboard opens it too");
+    }
+
+    #[test]
+    fn source_control_lists_pulls_opens_their_page_and_chat_and_worktrees_ask_before_removing() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work/api".into(), model: "m".into(), mode: "manual".into() });
+        let settle = |ui: &mut Ui, shell: &mut Shell, store: &Store| (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), store, true)));
+        let press = |ui: &mut Ui, shell: &mut Shell, store: &Store, key: &str| {
+            let r = ui.access.iter().find(|a| a.key == key).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            let action = frame_with(ui, shell, Vec::new(), store, true);
+            (ui.input.cursor, ui.input.pressed) = (None, false);
+            action
+        };
+        let listed = |ui: &Ui, what: &str| ui.access.iter().filter(|a| a.key.starts_with(what) && !a.key.ends_with("-open-chat")).map(|a| a.key.clone()).collect::<Vec<_>>();
+        shell.toggle_source(&mut ui);
+        settle(&mut ui, &mut shell, &store);
+        assert!(ui.access.iter().any(|a| a.key == "source-none"));
+        let row = |repo: &str, number, at, chat: &str, state: &str| crate::pulls::Row { repo: repo.into(), number, at, chat: chat.into(), state: state.into(), home: "/work/api".into(), ..Default::default() };
+        crate::pulls::lock(&shell.code.pulls).rows = vec![row("joe/api", 3, 50, "a", "Open"), row("joe/web", 9, 20, "gone", "Merged"), row("joe/web", 4, 10, "", crate::pulls::GONE)];
+        settle(&mut ui, &mut shell, &store);
+        assert_eq!(listed(&ui, "pull:"), ["pull:joe/api#3", "pull:joe/web#9"], "one GitHub does not know is left out");
+        press(&mut ui, &mut shell, &store, "source-sort:number");
+        settle(&mut ui, &mut shell, &store);
+        assert_eq!(listed(&ui, "pull:"), ["pull:joe/web#9", "pull:joe/api#3"]);
+        press(&mut ui, &mut shell, &store, "source-sort:number");
+        settle(&mut ui, &mut shell, &store);
+        assert_eq!(listed(&ui, "pull:"), ["pull:joe/api#3", "pull:joe/web#9"], "a second click turns it around");
+        press(&mut ui, &mut shell, &store, "pull:joe/api#3");
+        assert_eq!(ui.link.take().as_deref(), Some("https://github.com/joe/api/pull/3"));
+        assert!(matches!(press(&mut ui, &mut shell, &store, "pull:joe/web#9-open-chat"), Some(Action::Open(id)) if id == "gone"));
+        shell.repos.demo = Some(crate::agents::demo::repo());
+        shell.toggle_worktrees(&mut ui);
+        settle(&mut ui, &mut shell, &store);
+        let first = listed(&ui, "worktree:").into_iter().find(|k| k.ends_with("rate-limit")).unwrap();
+        press(&mut ui, &mut shell, &store, &format!("{first}-remove-worktree"));
+        settle(&mut ui, &mut shell, &store);
+        assert!(ui.access.iter().any(|a| a.key == first && a.label.starts_with("Remove rate-limit?")), "the first click only asks");
+        press(&mut ui, &mut shell, &store, &format!("{first}-keep"));
+        settle(&mut ui, &mut shell, &store);
+        assert!(ui.access.iter().any(|a| a.key == first && a.label.starts_with("rate-limit, 4 changes not committed")));
     }
 
     #[test]
@@ -13046,7 +13119,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:3:Manage");
+        click(&mut ui, &mut shell, "menu:4:Code");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "group-tab:memory");
         settle(&mut ui, &mut shell);
@@ -13160,7 +13233,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:3:Manage");
+        click(&mut ui, &mut shell, "menu:4:Code");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "group-tab:projects");
         settle(&mut ui, &mut shell);
@@ -13343,12 +13416,12 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        for _ in 0..7 {
+        for _ in 0..8 {
             frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
         }
-        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(8));
+        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(9));
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
-        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(6));
+        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(7));
     }
 
     #[test]

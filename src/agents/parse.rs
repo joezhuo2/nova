@@ -557,6 +557,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 if let Some(title) = crate::artifacts::publishes(name, input) {
                     emit(own, AgentEvent::Made(crate::artifacts::Made { call: text(&b["id"]), title, ..Default::default() }));
                 }
+                for t in crate::pulls::called(input, &text(&b["id"])) {
+                    emit(own, AgentEvent::Pull(t));
+                }
                 let todo = |t: &Value| Todo { id: text(&t["taskId"]), text: text(t.get("content").unwrap_or(&t["subject"])), active: text(&t["activeForm"]), status: t["status"].as_str().unwrap_or("pending").into(), at: None };
                 match name {
                     "TodoWrite" => emit(own, AgentEvent::Todos(input["todos"].as_array().into_iter().flatten().map(todo).collect())),
@@ -656,6 +659,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 if let Some(url) = crate::preview::dev_url(&said).filter(|_| b["type"] == "tool_result") {
                     emit(own, AgentEvent::Served(url));
                 }
+                if let Some(t) = crate::pulls::answered(&said, to).filter(|_| !to.is_empty() && b["is_error"] != true) {
+                    emit(own, AgentEvent::Pull(t));
+                }
                 if let Some(url) = crate::artifacts::published(result["url"].as_str().unwrap_or(&said)).filter(|_| !to.is_empty() && b["is_error"] != true) {
                     emit(own, AgentEvent::Linked { call: to.into(), url, title: text(&result["title"]) });
                 }
@@ -688,6 +694,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             AgentEvent::Step(s) => s.at = at,
             AgentEvent::Mail(m) => m.at = at,
             AgentEvent::Made(m) => m.at = at,
+            AgentEvent::Pull(t) => t.at = at,
             AgentEvent::Browser { at: a, .. } | AgentEvent::Browsing { at: a, .. } | AgentEvent::Browsed { at: a, .. } => *a = at,
             _ => {}
         }

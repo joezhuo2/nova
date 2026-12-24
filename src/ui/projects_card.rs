@@ -114,7 +114,7 @@ impl Shell {
         };
         let project = folder.and_then(|f| self.config.projects.iter().find(|p| p.folder == f || p.folders.contains(&f)));
         if project.is_none() {
-            (self.notice_ok, self.notice) = (false, Some("A coordinator works in a project: pick a project's folder on the bar, or add one in More > Manage > Projects".into()));
+            (self.notice_ok, self.notice) = (false, Some("A coordinator works in a project: pick a project's folder on the bar, or add one in More > Code > Projects".into()));
         }
         project.map(|p| Action::Coordinate(p.folder.clone()))
     }

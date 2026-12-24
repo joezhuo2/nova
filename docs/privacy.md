@@ -121,6 +121,11 @@
   skills.sh or the MCP registry only when you pick the row that searches there. Install
   runs `npx skills add`, which downloads that skill from GitHub, with its
   telemetry switched off.
+- Source control keeps its list of GitHub pull requests and issues in
+  `%APPDATA%/nova/pulls.json`: number, title, state, project folder and the
+  chat's title. While the tab is open, the GitHub CLI (`gh`) asks GitHub for
+  their titles and states with your own sign-in. Worktrees only runs `git` on
+  this PC.
 - Release notes download Claude Code's public changelog and send nothing about
   you. Feedback only opens a link in your browser; nothing is sent until you
   submit the issue on GitHub.

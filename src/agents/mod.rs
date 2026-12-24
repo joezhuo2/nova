@@ -266,6 +266,7 @@ pub enum AgentEvent {
     Mail(Mail),
     Served(String),
     Made(crate::artifacts::Made),
+    Pull(crate::pulls::Touch),
     Linked { call: String, url: String, title: String },
     Shot { call: String, path: PathBuf },
     Scripted(bool),
@@ -326,6 +327,7 @@ pub struct Agent {
     pub mail: VecDeque<Mail>,
     pub served: Option<String>,
     pub made: Vec<crate::artifacts::Made>,
+    pub pulls: Vec<crate::pulls::Touch>,
     /// Pictures tools sent back, each with the count of messages said before its call.
     pub shots: Vec<(usize, PathBuf)>,
     pub scripted: bool,
@@ -419,6 +421,7 @@ impl Agent {
             mail: VecDeque::new(),
             served: None,
             made: Vec::new(),
+            pulls: Vec::new(),
             shots: Vec::new(),
             scripted: false,
             made_by: None,
@@ -621,6 +624,12 @@ impl Agent {
                     self.made.remove(self.made.iter().position(|o| o.path.is_empty()).unwrap_or(0));
                 }
                 self.made.push(m);
+            }
+            AgentEvent::Pull(mut t) => {
+                if t.at == 0 {
+                    t.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                }
+                crate::pulls::note(&mut self.pulls, t, STEPS);
             }
             AgentEvent::Linked { call, url, title } => {
                 let Some(i) = self.made.iter().position(|m| m.call == call) else { return };
