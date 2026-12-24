@@ -43,11 +43,11 @@ When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `Task
 - Hover a dot for the step number, its state and its full text. Click it to scroll the messages to where that step went in progress.
 - Dots slide, change colour and fade in and out as the list changes, and always share the same width. When an agent starts a fresh list after finishing one, the finished list squeezes together to leave room for the current one.
 - The small icon at the left end folds the row into itself and brings it back. Reduce motion in Settings jumps instead of animating and stops the breathing.
-- **Plan timeline** in Settings > New agents, off by default, makes new Claude chats write a plan: Nova turns on Claude Code's todo tool, which newer models do not get by themselves, and adds a line to the system prompt asking for a plan in `TodoWrite` for any task of more than two steps. An agent that keeps a todo list on its own shows the timeline either way.
+- **Plan timeline** in Settings > Behaviour, off by default, makes new Claude chats write a plan: Nova turns on Claude Code's todo tool, which newer models do not get by themselves, and adds a line to the system prompt asking for a plan in `TodoWrite` for any task of more than two steps. An agent that keeps a todo list on its own shows the timeline either way.
 
 ### Time estimates
 
-**Time estimates** in Settings > New agents, off by default, lets an agent say how much working time it still needs for everything you asked. The chat shows it on its stats row, right after the time of the last message, like `~25m left`; rest the cursor on it to see when it was last updated.
+**Time estimates** in Settings > Behaviour, off by default, lets an agent say how much working time it still needs for everything you asked. The chat shows it on its stats row, right after the time of the last message, like `~25m left`; rest the cursor on it to see when it was last updated.
 
 - Nova gives the chat a `time_left` tool and adds a line to its prompt that asks for an estimate at the start of a longer task and when the picture changes. A quick answer gets none, and the tool never asks for permission unless one of your permission rules says so.
 - The number is the agent's own working time, with the subagents it runs itself. A chat that started other chats shows one total: its own estimate plus the latest one of each of those chats that still works.
@@ -169,13 +169,14 @@ rows stay, and so does the thinking orb.
   when it closes or the chat starts. With no chat open it is always there.
 - **Bar**: one outlined pill, centred in the space between the session list
   and the right column.
-- **Cards**: Dashboard, Release notes, Usage history and System open in a column on the right, beside the
-  chats, up to three one above the other. A new card goes below the others,
-  and when the column is full it takes the place of the oldest one. Drag the
+- **Cards**: Dashboard and Release notes open in a column on the right, beside the
+  chats, one above the other when both are open. Drag the
   gap between two cards to share out the height; the open cards and their
-  heights come back at the next start. A short window holds fewer cards. The
+  heights come back at the next start. A short window holds fewer cards. In a
+  window too narrow for the session list, a chat and a card, the list steps
+  aside and comes back when there is room; opening it closes the card. The
   column runs to the bottom of the window when the bar fits beside it, and ends
-  above the bar when it does not. Settings, Library, Setup, Manage, Code and the
+  above the bar when it does not. Settings, Library, Manage, Code and the
   other cards open over a dimmed window.
 - **Reading width**: messages keep to a column 760 px wide in the middle of a
   wide pane, and the message box lines up with it. Files, diffs and the terminal use the whole pane. While a single chat has its preview open, the message box sits under the messages.
@@ -202,12 +203,15 @@ rows stay, and so does the thinking orb.
   output, and `#` adds a line to the folder's `CLAUDE.md`. `Ctrl+R` searches
   earlier prompts.
 - Settings > New agents sets how agents start: a git worktree per session,
-  the 1M context window on Sonnet, compacting a chat early, Thinking lines, Claude in Chrome,
-  pull request automation defaults and the merge method, next prompt suggestions,
-  Claude Artifacts, Computer use, extra folders
+  the 1M context window on Sonnet, Thinking lines, Claude in Chrome, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
-  message, a spend cap for each agent and text added to the system prompt.
-- **Build standards** (Settings > New agents, off by default) tell every new and
+  message, a spend cap for each agent, text added to the system prompt, Ultracode,
+  other machines and Remote Control.
+- Settings > Behaviour sets how chats act: pull request automation and the merge
+  method, next prompt suggestions, compacting a chat early, Claude Artifacts,
+  Computer use, chats that call other chats, shared memory, what every CLI
+  shares, and the quality rules below.
+- **Give agents these quality rules** (Settings > Behaviour, off by default) tells every new and
   resumed chat, on any provider, to hold to basic quality rules while it builds
   or changes an app or page, without being asked. There are four groups:
   spacing and text, states, reliability and performance. Each has its own
@@ -218,15 +222,15 @@ rows stay, and so does the thinking orb.
   Feather mode the checks at the end of each group are left out. The rules cost
   time: small test apps took over twice as long and used about half again as
   many tokens. In Eco mode the difference was small.
-- **Coordinators use Eco mode with these rules** (Settings > New agents, on by
-  default) starts a coordinator's threads in Eco mode with the build standards,
-  even while **Build standards** is off: in tests that cost less than a plain
+- **Give a coordinator's threads Eco mode and these rules** (Settings > Behaviour, on by
+  default) starts a coordinator's threads in Eco mode with the quality rules,
+  even while the switch above is off: in tests that cost less than a plain
   chat and left fewer faults. A mode on the bar, a workflow rule's mode or one
   the coordinator picks wins, and other chats are not changed. The coordinator
   also gives a thread a specialization that fits, and has another thread check
   changes you can see or that run in the background. A coordinator that is
   already running follows a change here once it restarts.
-- **Compact at 40% of a 1M context** (Settings > New agents) shows what will
+- **Compact at 40% of a 1M context** (Settings > Behaviour) shows what will
   really happen: until you click it, it follows Claude Code's own auto-compact
   window (its `settings.json`, the folder's, or its environment variables), and
   the row says where that comes from, such as "Set in Claude Code: 400K". On
@@ -302,14 +306,34 @@ rows stay, and so does the thinking orb.
   chat; other apps that open the session do show it. A message that starts with
   `/` goes out unchanged, and the text waits for the one after it. After a
   compaction it is sent again. UI review, Bug hunt and Performance use the rules
-  from **Build standards**, with your edits, even when that switch is off.
-- **Import previous sessions**, a tab of the **Setup** card, lists older Claude, Codex
+  from the quality rules in Settings > Behaviour, with your edits, even when that switch is off.
+- **Import sessions**, a tab of the **Code** card, lists older Claude, Codex
   and Kiro sessions, newest first; pick one to read or continue it in Nova.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows
   Credential Manager) and Bedrock and Vertex profiles. New agents use the
   account you pick. A sign-in button shows on the bar when you are signed out.
   The account in use shows its Claude plan, and **Change Claude plan** opens
   the plan and billing page in your browser.
+- **Several logins of one provider**: under the provider's name in Settings >
+  Accounts, **Add a Codex login…** adds another Codex subscription, and the same
+  works for opencode, Copilot, Gemini, Qwen and Grok. Give it a name and sign in
+  in the console window that opens. Click a login to use it for new chats, click
+  its chip to sign in again, and × twice to remove it (its folder stays). Kiro
+  and Antigravity keep one login for the whole computer, so they are listed under
+  **One login only**.
+  - Each login has its own folder in `%APPDATA%\nova\accounts`. When a chat
+    starts there, Nova copies the CLI's settings and instruction files, such as
+    Codex's `config.toml` and `AGENTS.md`, if yours are newer. Skills, commands
+    and similar folders are linked, so they are always the same. Sign-ins are
+    never copied. opencode keeps its settings outside the login folder, so all
+    its logins share them.
+  - A chat stays on its login, also after a restart. **Hand off** lists the other
+    logins under **Same model, another login**. If you remove a login, its chats
+    carry on in a new chat on the login you use now.
+  - The usage rings, their details and the usage alerts are kept for each login.
+    The bar shows the open chat's login, or the one new chats use, and names it
+    when you have more than one. The model list follows the same login: models
+    that only another login has are greyed out.
 - Settings > Providers turns on Codex, opencode, Kiro, GitHub Copilot, Gemini,
   Qwen, Antigravity (Google's `agy` CLI, with its effort levels as separate
   models) and Grok (xAI's `grok` CLI). Each runs through its own CLI and
@@ -317,7 +341,7 @@ rows stay, and so does the thinking orb.
   reorder them and switch each one on or off. A model its provider stops
   listing leaves the list. Hold `Shift` on a move button to send a model to the top or the bottom.
   A provider whose CLI is missing has a Download button, and Settings >
-  Accounts has a sign-in row for each provider CLI that is installed.
+  Accounts has the logins of each provider CLI that is installed.
 - **Local models** run on your own computer through Claude Code, with no Claude
   account and no cost. With Ollama running at its usual address, each model
   it has is in the model list as `name (Ollama)`; there is nothing to set up.
@@ -380,7 +404,7 @@ rows stay, and so does the thinking orb.
     picture in the middle of a task. They ask first in the chat's permission
     mode, because they use your plan's quota.
   - Pictures a Codex chat makes by itself show in that chat as well.
-- Settings > New agents > Chats can call other chats (off by default) lets the
+- Settings > Behaviour > Chats can call other chats (off by default) lets the
   agent in a new chat call a chat on any other account, provider or model:
   a Claude chat on your subscription can ask an API-key account, Codex or
   Kiro, and back. Nova gives the agent five tools: `list_targets`,
@@ -405,7 +429,7 @@ rows stay, and so does the thinking orb.
   The prompt bar shows the rule it will use as a chip, and `Alt+W` uses the
   bar's model for that chat. A Handoff rule only picks the model the handoff
   picker starts on. Rules live in `config.toml` as `[[workflows]]`.
-- Settings > New agents > **Shared memory for a chat and its subagents** (off
+- Settings > Behaviour > **Shared memory for a chat and its subagents** (off
   by default) gives a new chat and the agents it starts one memory for the
   task: its goal, decisions, facts, failed attempts, tests and blockers, kept
   as markdown files in `.nova/context/<task>` in the chat's folder. The agents
@@ -421,9 +445,18 @@ rows stay, and so does the thinking orb.
   have usage. A click starts a fresh chat there with the conversation so far
   and tells it to carry on. Settings > Providers > **Continue on another
   provider when one runs out** (off by default) does that by itself, in the
-  order of the list under the switch. Only Claude tells Nova that a limit was
-  reached. In a narrow chat the row's buttons wrap onto more lines.
-- Settings > New agents > **Continue a chat when its usage limit resets** (off
+  order of the list under the switch. In a narrow chat the row's buttons wrap onto more lines.
+- Settings > Providers > **Continue on another login when one runs out** (off by
+  default) moves a chat that stopped on a usage limit to the next login of the
+  same provider that is signed in and has usage left, Claude included, and keeps
+  its model. It starts a new chat with the conversation so far, and a line in
+  both chats names the login. When no login has usage left, Nova says so once
+  and the chat waits for its reset. By itself, Nova never moves a chat from a
+  subscription to an API key, Bedrock or Vertex, with this switch or the one
+  for other providers; the **Continue on** chips still offer those. Codex says
+  exactly when a limit is reached; for the other CLIs Nova reads it from the
+  error message, and assumes an hour when no reset time is given.
+- Settings > Behaviour > **Continue a chat when its usage limit resets** (off
   by default) tells a chat that stopped on a usage limit to carry on about a
   minute after the limit resets, if it is still open in this run of Nova and
   has not continued somewhere else.
@@ -503,10 +536,10 @@ rows stay, and so does the thinking orb.
 - `Alt+Shift+V` starts voice chat with the open chat: Nova sends what you say
   when you pause, reads the reply aloud without its code blocks, then listens
   again. What the microphone hears while the agent works or Nova speaks is
-  thrown away. Settings > General > **Voice** sets the microphone, the pause and
+  thrown away. Settings > **Voice** sets the microphone, the pause and
   the voice that reads.
   `Esc`, `Alt+Shift+V` or `Alt+V` ends it.
-- `/cloud PROMPT`, the **Cloud session** tab of the **Manage** card or `Alt+K` sends a
+- `/cloud PROMPT`, the **Cloud session** tab of the **Code** card or `Alt+K` sends a
   prompt to a new cloud session on claude.ai/code. It shows in the session
   list with a cloud icon and its link. **Teleport** in its ⋯ menu, or `Alt+T`,
   brings it into a local chat. Nova lists only the cloud sessions it started,
@@ -642,7 +675,7 @@ rows stay, and so does the thinking orb.
   branch, open a PR; send failing CI to the agent), the terminal, Claude
   settings and transcript export to Markdown in Downloads.
 - **Pull request automation** in a chat's ⋯ menu, for chats Nova runs in a git
-  folder, each switch starting from its default under Settings > New agents:
+  folder, each switch starting from its default under Settings > Behaviour:
   - **Auto-fix CI**: when the checks on the chat's pull request fail and the
     agent is idle, Nova sends it a prompt naming the failing checks with the end
     of the failed log (`gh run view --log-failed`). One try per commit, at most
@@ -739,7 +772,7 @@ rows stay, and so does the thinking orb.
   it. Pages far off screen are closed and load again when you scroll back, so
   what you typed in one can be lost. A chat reopened after a restart shows the
   tool's text, as macOS and Linux do.
-- **Computer use** (Settings > New agents, off by default, Windows only) gives
+- **Computer use** (Settings > Behaviour, off by default, Windows only) gives
   new chats on any provider tools to see your main screen and to click, move,
   drag, scroll, type and press keys in your apps. A chat has the tools from
   its start and uses them only when its task needs the desktop; a chat that
@@ -879,21 +912,21 @@ rows stay, and so does the thinking orb.
   change in Claude Code settings (a rule, a hook, an extra folder there), shows a
   notice with **Undo** for a few seconds; `Ctrl+Z` does the same while no text
   field has anything to undo.
-- With **Next prompt suggestions** on (Settings > New agents), Claude Code
+- With **Next prompt suggestions** on (Settings > Behaviour), Claude Code
   guesses your next message after each turn from the second one on, and it
   shows dimmed in the empty message box. `Tab` or `Right` takes it into the
   box; it is never sent by itself. Claude Code spends a few tokens on each guess.
-- The bar's `☰` menu keeps most cards in four groups, each one card with its
-  tabs on the left like Settings. **Library** has Artifacts, Skills, Plugins
-  and Connectors. **Setup** has Permission rules, Claude Code settings,
-  Installation, Import previous sessions and Devices. **Manage** has Background
-  tasks, Scheduled prompts and Cloud session. **Code** has Projects, Source
-  control, Worktrees, Workflows and Memory. A row opens
+- The bar's `☰` menu keeps most cards in three groups, each one card with its
+  tabs on the left like Settings. **Library** has Artifacts, Skills, Plugins,
+  Connectors, Permission rules and Claude Code settings. **Manage** has Background
+  tasks, Scheduled prompts, Usage history, System, Installation and Devices.
+  **Code** has Projects, Source control, Worktrees, Workflows, Memory, Cloud
+  session and Import sessions. A row opens
   its group on the tab you used last; hotkeys, slash commands, `Ctrl+K` and
   pins open their tab directly. What you typed in a tab stays while you look at
   another.
 - The search box at the top of the **Library** card (`Ctrl+F`) matches names and
-  descriptions. The switch beside it says where it looks: **All** four tabs, or
+  descriptions. The switch beside it says where it looks: **All** of the first four tabs, or
   only the open one; `Ctrl+F` again flips it. Results are grouped by tab with a
   count, and lists that are still loading join when they arrive. Click a tab's
   name to go there with the same words. A document opens, a plugin turns on or
@@ -1080,13 +1113,13 @@ rows stay, and so does the thinking orb.
   - **Keep the PC awake while agents work** stops the computer from going to
     sleep for as long as an agent is working; the screen can still turn off.
     macOS runs `caffeinate` for it and Linux `systemd-inhibit`.
-  - **Voice** (Windows only), for dictation and voice chat. **Microphone** is
-    the system default or one you pick; if that one is not connected, Nova says
-    so and listens to the default. **Pause that ends a phrase** (0.5 to 3
-    seconds, 0.8 at first) is also when voice chat sends what you said.
-    **Reading voice**, **Reading speed** and **Reading volume** set how replies
-    are read aloud, and **Try the voice** plays a sentence with them.
-- **Notifications**, the last section:
+- **Voice** (Windows only), the last section, for dictation and voice chat.
+  **Microphone** is the system default or one you pick; if that one is not
+  connected, Nova says so and listens to the default. **Pause that ends a
+  phrase** (0.5 to 3 seconds, 0.8 at first) is also when voice chat sends what
+  you said. **Reading voice**, **Reading speed** and **Reading volume** set how
+  replies are read aloud, and **Try the voice** plays a sentence with them.
+- **Notifications**:
   - **Notifications** is the switch for every toast and taskbar flash, with one
     switch for each kind under it (see [Alerts](#alerts)). All are on by
     default. **Alert sound** plays the Windows sound with each toast.
@@ -1101,12 +1134,12 @@ rows stay, and so does the thinking orb.
     opened or a request you answered in the meantime is dropped.
 - **Hotkeys**: click a row and press new keys to rebind it. The `[hotkeys]`
   table in `config.toml` can set them too.
-- **Claude Code settings**, a tab of the **Setup** card, edits
+- **Claude Code settings**, a tab of the **Library** card, edits
   `settings.json` at user, project and local level. Its pages: **General**
   (model, effort, permission mode, output style, the command sandbox),
   **Permissions** (allow, ask and deny rules), **Environment** (variables) and
   **Subagents** (create and edit them).
-- **Permission rules**, a tab of the **Setup** card, holds Nova's own deny, ask and
+- **Permission rules**, a tab of the **Library** card, holds Nova's own deny, ask and
   allow rules, checked against every provider's permission requests before one
   reaches you. Deny wins over ask, and ask over allow. A deny answers the
   provider and leaves a line in the chat that names the rule; an allow answers
@@ -1139,14 +1172,13 @@ rows stay, and so does the thinking orb.
   server in this folder (`%LOCALAPPDATA%\claude-cli-nodejs\Cache\<folder>\mcp-logs-<server>\`),
   refreshed while open, with **Show folder** to open it in Explorer. Switches
   and logs are off for SSH and WSL folders.
-  With Settings > New agents > **Share MCP servers and skills with every CLI**
+  With Settings > Behaviour > **Share MCP servers and skills with every CLI**
   on (off by default), a user server's row gets a **Share** chip that writes
   it into the config file of each other provider CLI that is on (Codex,
   opencode, Kiro, Copilot, Gemini, Qwen, Antigravity), leaving the rest of the
   file as it was, and shows how many CLIs have it. **Take back** removes only
   what Nova added, and never an entry you changed since.
-- **Installation**, a tab of the **Setup** card (the Setup row in the bar's `☰`
-  menu shows the installed CLI version), walks through Install, Sign in and Done. **Install** runs
+- **Installation**, a tab of the **Manage** card, walks through Install, Sign in and Done. **Install** runs
   Anthropic's installer (`irm https://claude.ai/install.ps1 | iex`) in a
   hidden PowerShell and shows its last lines; a failure shows the error and
   **Retry**. **Sign in** runs `claude auth login` with no console window: your
@@ -1174,7 +1206,7 @@ rows stay, and so does the thinking orb.
   sign-in and sign-out wait for it. **Download** says whether it opened a
   console or a page; the row shows the new version by itself once the CLI is
   found. **Check again** looks all of them up again.
-- **Devices**, a tab of the **Setup** card, lists this computer, the SSH and WSL
+- **Devices**, a tab of the **Manage** card, lists this computer, the SSH and WSL
   machines you added under **Remotes**, your phones and tablets, and your
   simulators and emulators, and says which are on. Click one for its details,
   as far as it can tell: system, processor, memory, free disk, graphics,
@@ -1198,7 +1230,7 @@ rows stay, and so does the thinking orb.
   have **New file**. Rules and notes can be deleted (click twice; the file
   goes to the Recycle Bin); `CLAUDE.md` files cannot. `/memory` opens the
   card with the chat's `CLAUDE.md` selected.
-  With Settings > New agents > **One instructions file for every CLI
+  With Settings > Behaviour > **One instructions file for every CLI
   (NOVA.md)** on (off by default), the User and Project levels start with a
   `NOVA.md` row. **Adopt** makes it from the instruction files already there
   without changing a byte of them. From then on a save of `NOVA.md` writes
@@ -1322,13 +1354,18 @@ rows stay, and so does the thinking orb.
 - **Dashboard**, in the bar's `☰` menu, shows the most important lines of the
   other cards in one place: your plan limits with today's tokens, agents that
   need you, background tasks, the next scheduled prompts, working agents, how
-  busy the computer is and what this version changed. Click a line to open that chat or task, or a
+  busy the computer is, which agent CLIs have an update and what this version
+  changed. The **System** section shows the four rings of the System card in one
+  row. Click a line to open that chat or task, or a
   heading to open its full card. **Edit** switches sections on and off and
-  moves them up or down (`Shift`+`↑` and `Shift`+`↓`). While it is open, today's
+  moves them up or down (`Shift`+`↑` and `Shift`+`↓`). Three sections start off:
+  **Recent artifacts**, **Pull requests and issues** (open ones first) and
+  **Worktrees**; a click opens the document, the page on GitHub or the folder. They
+  use what their full cards load, no more often than those do. While it is open, today's
   tokens are counted again every 10 minutes.
-- **Usage history**, in the bar's `☰` menu and opened by `/stats`, charts
-  the tokens of every Claude Code session on this computer: per day for the
-  last 7 or 30 days, or all time per week or month, stacked by model. Below
+- **Usage history**, a tab of the **Manage** card and opened by `/stats`, charts
+  the tokens of every Claude Code session on this computer: per hour for today,
+  per day for the last 7 or 30 days, or all time per week or month, stacked by model. Below
   are the session and message totals and a table of projects (folder name,
   sessions, tokens, share), busiest first. Hover a bar or a row for exact
   numbers. Tokens are input, output and cache writes; cache reads are counted
@@ -1349,7 +1386,7 @@ rows stay, and so does the thinking orb.
   to bring it forward and see the same details as its row. The ring and the
   share bars use the strand colours: each share is split into bands by the
   models behind it, so a colour means the same model everywhere.
-- **System**, in the bar's `☰` menu, shows how busy this computer is: rings for
+- **System**, a tab of the **Manage** card, shows how busy this computer is: rings for
   the processor, memory, the disk of your home folder and the graphics card,
   with exact figures on hover. Below them is what each chat uses, counting its
   CLI and everything that CLI started: processor, memory, reads and writes per
@@ -1361,6 +1398,22 @@ rows stay, and so does the thinking orb.
   graphics ring needs an AMD card, and only Windows gives graphics use per
   chat. macOS gives no reads and writes per chat. On Windows, reads and writes
   include pipes and the network.
+  The **Detailed** switch under the rings, off by default (`system_details` in
+  `config.toml`), adds the load of each processor thread, clock speeds,
+  temperatures, power, fan speeds, disk and network throughput, and more about
+  a ring when the pointer rests on it. Nova asks for no administrator rights and
+  installs no driver, so a figure the system does not give is left out:
+
+  | | Windows | Linux | macOS |
+  |---|---|---|---|
+  | Processor | load per thread, clock, power (where Windows has an energy meter), model, processes, running time | load per thread, clock, temperature, model, load average, processes, running time | model, load average, processes, running time |
+  | Memory | type, speed, committed | swap | swap |
+  | Home disk | read and write, busy time, temperature | read and write, busy time, temperature with a single drive | – |
+  | Graphics, per card | load, clock, temperature, fan, share of full power, memory | AMD: load, clock, temperature, fan, power, memory; Intel: clock | load, memory |
+  | Network, battery | throughput; battery power | throughput; battery power; case fans | throughput |
+
+  Windows gives ordinary programs no processor temperature, so Nova shows none
+  there.
 - **Create insights report** in the Usage history card, or `/insights`, runs Claude Code's
   own `/insights` in the background (`claude -p /insights`) and opens the
   report it writes under `~/.claude/usage-data` in your browser. It uses
@@ -1403,7 +1456,8 @@ forgets the project (with Undo) and never touches its folder.
 ### Coordinator and threads
 
 **Start** on the Threads tab, or `Alt+L` with the project's folder on the bar or
-one of its chats open, opens a coordinator: a Claude chat that splits what
+one of its chats open, opens the prompt with **New coordinator of** and the
+project's name. Your first message starts it: a Claude chat that splits what
 you ask into threads, each a normal chat of its own. Tell it the goal and it
 starts the threads, reviews what they report and posts an update when one
 finishes, fails or needs you. Ask it in the chat for more or fewer updates.
@@ -1412,13 +1466,13 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   once, on any model, account or folder Nova knows. It must itself run on a
   Claude model.
 - Threads that edit one repository at the same time can each get a git worktree.
-- Threads start in Eco mode with the build standards unless another mode is on
+- Threads start in Eco mode with the quality rules unless another mode is on
   or picked, and with a specialization that fits. Once a thread changed something
   you can see or that runs in the background, the coordinator starts a thread
   titled `Check: <thread>` in the same folder or worktree. It changes nothing,
   and clear faults go back to the first thread. Nova reminds the coordinator
   once when a thread changed files other than docs and has no check. **Settings >
-  New agents > Coordinators use Eco mode with these rules** turns all of this off.
+  Behaviour > Give a coordinator's threads Eco mode and these rules** turns all of this off.
 - Threads are grouped as **Ready for review** (an open pull request), **Waiting
   on you** (a question, a permission or a failure), **Working**, **Landing** (a
   pull request with auto-merge on), **Idle** and **Resolved**.

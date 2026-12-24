@@ -138,6 +138,12 @@ fn cached_usage() -> Option<agents::Usage> {
     agents::parse::load_usage(&serde_json::from_str(&text).ok()?)
 }
 
+fn cached_usages() -> std::collections::BTreeMap<String, Option<agents::Usage>> {
+    let text = usage_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let all: Value = serde_json::from_str(&text).unwrap_or_default();
+    all["logins"].as_object().into_iter().flatten().map(|(k, u)| (k.clone(), agents::parse::load_usage(u))).collect()
+}
+
 fn cached_limits() -> Option<std::collections::BTreeMap<String, agents::limits::Limits>> {
     let text = std::fs::read_to_string(usage_path()?.with_file_name("limits.json")).ok()?;
     Some(agents::limits::load_all(&serde_json::from_str(&text).ok()?))
@@ -293,8 +299,8 @@ struct State {
     rooted: Option<Instant>,
     polled: Option<Instant>,
     models_at: Instant,
-    usage_asked: HashMap<&'static str, Instant>,
-    usage_due: HashSet<&'static str>,
+    usage_asked: HashMap<String, Instant>,
+    usage_due: HashSet<String>,
     asked: HashMap<(String, String), (String, String, String)>,
     remote_chosen: HashMap<String, bool>,
     remote_failed: Option<String>,
@@ -573,6 +579,10 @@ impl State {
             Some(false) => c.as_thread(true),
             None => {}
         }
+        if let Some(key) = self.store.logins.get(id) {
+            let (provider, name) = accounts::split(key);
+            c.use_login(provider, name);
+        }
         c
     }
 
@@ -610,6 +620,15 @@ impl State {
             return self.carry_on(&c, text);
         }
         let Some(a) = self.store.get(from).filter(|a| a.parent.is_none() && !(a.source == Source::External && a.busy())) else { return };
+        let gone = self.store.logins.get(from).map(|k| accounts::split(k)).and_then(|(p, n)| Some((p.to_string(), n.filter(|n| !accounts::exists(n))?.to_string())));
+        if let Some((provider, name)) = gone {
+            let to = agents::handoff::Dest { model: a.model.clone(), account: Some(self.shell.config.login_of(&provider).filter(|n| accounts::exists(n)).map_or_else(|| accounts::main_name(&provider), Into::into)) };
+            let on = agents::handoff::login_label(&accounts::join(&provider, to.account.as_deref()));
+            if self.carry(from, text, Some(to), "").is_some() {
+                (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("The login {name} was removed, so this chat carries on in a new chat on {on}")));
+            }
+            return;
+        }
         if a.cloud.is_some() {
             let said = format!("This is a cloud session: teleport it ({}) to send it messages here", self.shell.config.key("teleport"));
             return (self.shell.notice_ok, self.shell.notice) = (false, Some(said));
@@ -623,7 +642,7 @@ impl State {
         }
         let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
         let fork = a.source == Source::External && a.ended.is_none();
-        let mut launch = Launch { folder: a.here(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.shell.config.agent_env(), modes: self.config_of(from).modes(), standards: self.config_of(from).standards() };
+        let mut launch = Launch { folder: a.here(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.config_of(from).agent_env(), modes: self.config_of(from).modes(), standards: self.config_of(from).standards(), login: self.config_of(from).login_key(&a.model) };
         let ultra = launch.modes.ultracode.then(|| launch.model.clone().unwrap_or_default());
         let token = self.call_args(&launch.folder, Some(from), &mut launch.args, ultra.as_deref());
         let Some((id, _)) = self.start(&launch, "") else {
@@ -658,7 +677,7 @@ impl State {
     fn carry(&mut self, id: &str, text: &str, to: Option<agents::handoff::Dest>, skip: &str) -> Option<String> {
         self.whole(id);
         let a = self.store.get(id).filter(|_| !text.is_empty())?;
-        let said: Vec<(bool, &str)> = a.messages.iter().filter(|m| !m.thinking && m.text != skip).map(|m| (m.user, m.text.as_str())).collect();
+        let said: Vec<(bool, &str)> = a.messages.iter().filter(|m| !m.thinking && m.text != skip && !m.text.starts_with(agents::handoff::MOVED)).map(|m| (m.user, m.text.as_str())).collect();
         let name = agents::acp::provider(&a.model).map_or("Claude", |p| p.0.name);
         let (prompt, title) = (agents::handoff::carried(&a.title, name, &said, text), a.title.clone());
         let config = self.handoff_config(a, to);
@@ -807,7 +826,7 @@ impl State {
         if restore && a.busy() {
             return (self.shell.notice_ok, self.shell.notice) = (false, Some("Stop the agent before restoring files".into()));
         }
-        let env = self.shell.config.agent_env();
+        let env = self.config_of(from).agent_env();
         let parent = match found {
             Some(parent) => parent,
             None => {
@@ -847,7 +866,7 @@ impl State {
         let ultra = self.ultra(from).then_some(a.model.as_str());
         let folder = a.here();
         let token = self.call_args(&folder, Some(from), &mut args, ultra);
-        let launch = Launch { folder, model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env, modes: self.config_of(from).modes(), standards: self.config_of(from).standards() };
+        let launch = Launch { folder, model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env, modes: self.config_of(from).modes(), standards: self.config_of(from).standards(), login: self.config_of(from).login_key(&a.model) };
         let Some((id, _)) = self.start(&launch, "") else { return };
         self.took_calls(&id, Some(from), token);
         self.store.fork_at(from, &id, keep);
@@ -895,7 +914,7 @@ impl State {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && launch.model.as_deref().and_then(agents::acp::provider).is_none() => {
                 crash::log(&format!("Could not start claude in {}: {e}", launch.folder.display()));
                 self.shell.open_setup(&mut self.ui);
-                (self.shell.notice_ok, self.shell.notice) = (false, Some("Claude Code is not installed: install it in the Setup card".into()));
+                (self.shell.notice_ok, self.shell.notice) = (false, Some("Claude Code is not installed: install it in Manage > Installation".into()));
                 None
             }
             Err(e) => {
@@ -916,7 +935,7 @@ impl State {
         if !self.demo && self.models_at.elapsed() >= MODELS_EVERY {
             self.models_at = Instant::now();
             for p in agents::acp::PROVIDERS.iter().filter(|p| self.shell.config.providers.iter().any(|x| x == p.id)) {
-                self.discover(p);
+                self.discover(p, self.shell.config.login_of(p.id).map(String::from));
             }
         }
         if local::fresh() {
@@ -1043,11 +1062,11 @@ impl State {
     fn refresh_usage(&mut self) {
         for d in &mut self.drivers {
             let Some(a) = self.store.get(&d.id).filter(|a| a.parent.is_none() && !local::is(&a.model)) else { continue };
-            let source = agents::acp::provider(&a.model).map_or("claude", |p| p.0.id);
-            let stale = self.usage_asked.get(source).is_none_or(|t| t.elapsed() >= USAGE_EVERY);
-            if stale && (a.busy() || self.usage_due.contains(source)) && d.usage().is_ok() {
+            let source = self.shell.own_key(&self.store, a);
+            let stale = self.usage_asked.get(&source).is_none_or(|t| t.elapsed() >= USAGE_EVERY);
+            if stale && (a.busy() || self.usage_due.contains(&source)) && d.usage().is_ok() {
+                self.usage_due.remove(&source);
                 self.usage_asked.insert(source, Instant::now());
-                self.usage_due.remove(source);
             }
         }
     }
@@ -1223,24 +1242,44 @@ impl State {
         }
     }
 
-    fn coordinate(&mut self, folder: &std::path::Path) {
-        let Some(i) = self.shell.config.projects.iter().position(|p| p.folder == folder) else { return };
-        if self.demo {
-            return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo starts no coordinator".into()));
-        }
+    fn lead_config(&mut self, i: usize) -> Option<Config> {
         let mut c = self.shell.config.clone();
         c.use_project(i);
         c.worktree = false;
         c.as_lead();
-        if let Some((p, _)) = agents::acp::provider(&c.model) {
-            return (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{}: pick a Claude model on the project's Settings tab", ui::bar::projects::not_claude(p.name))));
+        let Some((p, _)) = agents::acp::provider(&c.model) else { return Some(c) };
+        (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{}: pick a Claude model on the project's Settings tab", ui::bar::projects::not_claude(p.name))));
+        None
+    }
+
+    fn coordinate(&mut self, folder: &std::path::Path) {
+        let Some(i) = self.shell.config.projects.iter().position(|p| p.folder == folder) else { return };
+        if self.lead_config(i).is_some() {
+            self.shell.open_lead(&mut self.ui, folder, "");
         }
+    }
+
+    fn lead(&mut self, folder: &std::path::Path, prompt: &str) {
+        let Some(i) = self.shell.config.projects.iter().position(|p| p.folder == folder) else { return self.shell.open_prompt(&mut self.ui, prompt) };
+        if self.demo {
+            self.shell.open_lead(&mut self.ui, folder, prompt);
+            return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo starts no coordinator".into()));
+        }
+        let Some(mut c) = self.lead_config(i) else { return self.shell.unsown() };
+        c.role = std::mem::take(&mut self.shell.next_role);
+        let role = c.role.clone();
         let p = &self.shell.config.projects[i];
         let (name, old) = (p.name.clone(), p.coordinator.clone());
         self.joining = Some(Join { task: Some(context::project(folder)), called: false, role: Some(name.clone()) });
-        let id = self.launch_as(c, "", true);
+        let id = self.launch_as(c, prompt, true);
         self.joining = None;
-        let Some(id) = id else { return };
+        let Some(id) = id else {
+            let said = self.shell.notice.take();
+            self.shell.next_role = role;
+            self.shell.open_lead(&mut self.ui, folder, prompt);
+            self.shell.notice = said;
+            return;
+        };
         self.store.apply(&id, AgentEvent::Title(format!("Coordinator: {name}").chars().take(60).collect()));
         if !old.is_empty() {
             self.relink(&old, &id);
@@ -2038,7 +2077,7 @@ impl State {
         let (mut args, sent) = (c.launch_args(Some(&folder)), if make::is(&c.model) { prompt.into() } else { c.with_pins(&home, prompt) });
         let token = if tools { self.call_args(&folder, None, &mut args, c.ultracode.then_some(c.model.as_str())) } else { None };
         let effort = c.modes().effort(&c.model, &c.effort);
-        let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes(), standards: c.standards() };
+        let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes(), standards: c.standards(), login: c.login_key(&c.model) };
         let note = self.shell.role_note((&c.role, ""), &sent).filter(|_| !sent.is_empty() && !make::is(&c.model));
         let (id, uuid) = self.start(&launch, &format!("{sent}{}", note.as_deref().unwrap_or_default()))?;
         if self.shell.config.bring_back(&home) {
@@ -2137,7 +2176,7 @@ impl State {
     }
 
     fn steer(&mut self, c: calls::Call) {
-        let off = (!self.shell.config.computer).then(|| "Computer use is switched off in Nova: the user turns it on in Settings, under New agents".to_string());
+        let off = (!self.shell.config.computer).then(|| "Computer use is switched off in Nova: the user turns it on in Settings, under Behaviour".to_string());
         if let Some(why) = off.or_else(|| self.denied(&c)) {
             _ = c.reply.send(Err(why));
             return;
@@ -2271,10 +2310,14 @@ impl State {
             Some(m) => calls::pick(m, &c.model_choices()).ok_or_else(|| format!("{m} is not a model you can use: pick one from list_targets"))?.1.clone(),
             None => c.model.clone(),
         };
-        let account = match given("account") {
-            Some(n) => Some(accounts::list().into_iter().find(|x| x.name.eq_ignore_ascii_case(n)).ok_or_else(|| format!("{n} is not an account in Nova"))?.name),
-            None => c.account.clone(),
-        };
+        let mut c = c;
+        if let Some(n) = given("account") {
+            let (provider, name) = accounts::find(n).ok_or_else(|| format!("{n} is not an account in Nova"))?;
+            if local::is(&model) || agents::acp::provider(&model).map_or(accounts::CLAUDE, |p| p.0.id) != provider {
+                return Err(format!("{name} cannot run {model}: pick a {} model from list_targets", ui::bar::provider_name(provider)));
+            }
+            c.use_login(provider, Some(&name));
+        }
         let mode = calls::mode(given("mode"), &a.mode, &c.mode)?;
         let folder = match checked {
             Some(t) => t.here(),
@@ -2289,7 +2332,7 @@ impl State {
         }
         let about = checked.map(|t| calls::check_title(self.shell.config.project_of(&t.id).and_then(|p| p.threads.iter().find(|x| x.id == t.id)).map_or(&t.title, |x| &x.title)));
         let role = role.unwrap_or(if checked.is_some() { "review" } else { "" });
-        let config = Config { folder: Some(folder.clone()), model: model.clone(), mode: mode.clone(), account, worktree: worktree.unwrap_or(c.worktree), role: role.into(), ..c };
+        let config = Config { folder: Some(folder.clone()), model: model.clone(), mode: mode.clone(), worktree: worktree.unwrap_or(c.worktree), role: role.into(), ..c };
         let id = match self.demo {
             true => self.pretend(config, &text),
             false => {
@@ -2343,7 +2386,12 @@ impl State {
         let c = &self.shell.config;
         let own = self.store.get(caller).map(|a| (a.folder.clone(), a.mode.clone())).unwrap_or_default();
         let models: Vec<String> = c.model_choices().into_iter().map(|(name, id)| format!("- {name}: {id}")).collect();
-        let accounts: Vec<String> = accounts::list().into_iter().map(|a| format!("- {} ({})", a.name, a.kind)).collect();
+        let listed = accounts::list();
+        let mains = agents::acp::PROVIDERS.iter().filter(|p| c.providers.iter().any(|x| x == p.id) && accounts::login(p.id).is_some()).map(|p| (p.id, accounts::main_name(p.id), accounts::login_kind(p)));
+        let accounts: Vec<String> = listed.iter().map(|a| (a.provider(), a.name.clone(), a.kind.clone())).chain(mains).map(|(p, name, kind)| {
+            let now = c.login_of(p).map_or_else(|| accounts::main_name(p), Into::into) == name;
+            format!("- {name} ({kind}{})", if now { ", default" } else { "" })
+        }).collect();
         let mut folders = vec![format!("- {} (yours, the default)", own.0.display())];
         folders.extend(self.folders().iter().filter(|f| **f != own.0).map(|f| format!("- {}", f.display())));
         folders.dedup();
@@ -2356,10 +2404,9 @@ impl State {
         let mode = calls::mode(None, &own.1, &c.mode).unwrap_or_default();
         let working = c.mode_on().map_or(config::NO_MODE, |i| config::WORK_MODES[i].1);
         format!(
-            "Models (default {}):\n{}\n\nAccounts, for Claude models only (default {}):\n{}\n\nFolders:\n{}\n\nChats you started ({} open, at most {}):\n{}\n\nModes for work_mode (default {working}): fast, persistent, eco, feather, none\n\nA chat you start gets permission mode {mode} at most and cannot call other chats.",
+            "Models (default {}):\n{}\n\nAccounts, each for its own provider's models only:\n{}\n\nFolders:\n{}\n\nChats you started ({} open, at most {}):\n{}\n\nModes for work_mode (default {working}): fast, persistent, eco, feather, none\n\nA chat you start gets permission mode {mode} at most and cannot call other chats.",
             c.model,
             models.join("\n"),
-            c.account.as_deref().unwrap_or(accounts::DEFAULT),
             accounts.join("\n"),
             folders.join("\n"),
             self.open_calls(caller),
@@ -2396,6 +2443,13 @@ impl State {
         }
     }
 
+    fn save_usage(&self) {
+        let Some(path) = usage_path() else { return };
+        let mut all = self.store.usage.as_ref().map_or_else(|| serde_json::json!({}), agents::parse::save_usage);
+        all["logins"] = self.store.usages.iter().filter_map(|(k, u)| Some((k.clone(), agents::parse::save_usage(u.as_ref()?)))).collect::<serde_json::Map<_, _>>().into();
+        _ = std::fs::write(path, all.to_string());
+    }
+
     fn learn_commands(&mut self, folder: PathBuf, list: Vec<(String, String)>) {
         if !list.is_empty() {
             self.shell.latest_commands = list.clone();
@@ -2405,7 +2459,8 @@ impl State {
 
     fn pump(&mut self) {
         self.take_restored();
-        let (before, limits) = (self.store.usage, self.store.limits.clone());
+        self.store.claude_login.clone_from(&self.shell.config.account);
+        let (before, limits) = ((self.store.usage, self.store.usages.clone()), self.store.limits.clone());
         while let Ok((id, line)) = self.lines.1.try_recv() {
             if let Some(folder) = self.probes.remove(&id) {
                 line.iter().for_each(modes::learn_claude);
@@ -2419,7 +2474,14 @@ impl State {
             if let Some(models) = line.as_ref().filter(|l| l["type"] == "nova_models").and_then(|l| l["models"].as_array()) {
                 let ids: Vec<String> = models.iter().filter_map(|m| m.as_str().map(Into::into)).collect();
                 let whole = line.as_ref().is_some_and(|l| l["whole"] == true);
-                if self.shell.config.add_models(&ids) | (whole && self.shell.config.drop_models(&ids)) {
+                let asked = line.as_ref().and_then(|l| l["login"].as_str()).or(self.store.logins.get(&id).map(String::as_str)).map(String::from);
+                if let Some(key) = &asked {
+                    self.shell.learn_login(key, &ids, whole);
+                }
+                let usual = asked.as_deref().is_some_and(|k| { let (p, name) = accounts::split(k); self.shell.config.login_of(p) == name });
+                let dropped = whole && usual && self.shell.config.drop_models(&ids);
+                let others = asked.map_or(Vec::new(), |k| self.shell.known_models(accounts::split(&k).0));
+                if self.shell.config.add_models(&ids) | self.shell.config.add_models(&others) | dropped {
                     self.shell.config.save();
                     ui::bar::set_models(self.shell.config.picks());
                 }
@@ -2440,7 +2502,8 @@ impl State {
             }
             if let Some(l) = line.as_ref().filter(|l| l["type"] == "nova_limits") {
                 if let (Some(p), Some(windows)) = (l["provider"].as_str(), agents::limits::load(&l["windows"])) {
-                    self.store.limits.insert(p.into(), windows);
+                    let key = self.store.logins.get(&id).filter(|k| accounts::split(k).0 == p).cloned().unwrap_or_else(|| p.into());
+                    self.store.limits.insert(key, windows);
                 }
                 continue;
             }
@@ -2656,9 +2719,10 @@ impl State {
                 local::refresh();
             }
             if turned && !local {
-                self.usage_due.insert(source);
-                if self.usage_asked.get(source).is_none_or(|t| t.elapsed() >= USAGE_EVERY) && self.drivers.iter_mut().find(|d| d.id == id).is_some_and(|d| d.usage().is_ok()) {
-                    self.usage_asked.insert(source, Instant::now());
+                let login = self.store.get(&id).map_or(source.into(), |a| self.shell.own_key(&self.store, a));
+                self.usage_due.insert(login.clone());
+                if self.usage_asked.get(&login).is_none_or(|t| t.elapsed() >= USAGE_EVERY) && self.drivers.iter_mut().find(|d| d.id == id).is_some_and(|d| d.usage().is_ok()) {
+                    self.usage_asked.insert(login, Instant::now());
                 }
             }
         }
@@ -2722,12 +2786,10 @@ impl State {
             self.store.signed_out = false;
             (self.shell.notice_ok, self.shell.notice) = (true, Some("Signed in to Claude".into()));
         }
-        if self.store.usage != before && !self.demo {
-            if let (Some(path), Some(u)) = (usage_path(), &self.store.usage) {
-                _ = std::fs::write(path, agents::parse::save_usage(u).to_string());
-            }
+        if (self.store.usage, &self.store.usages) != (before.0, &before.1) && !self.demo {
+            self.save_usage();
         }
-        modes::CREDITS.store(self.store.usage.is_some_and(|u| u.credits.is_some()), std::sync::atomic::Ordering::Relaxed);
+        modes::CREDITS.store(self.store.usage_of(&agents::handoff::join(accounts::CLAUDE, self.shell.config.account.as_deref())).is_some_and(|u| u.credits.is_some()), std::sync::atomic::Ordering::Relaxed);
         if self.store.limits != limits && !self.demo {
             self.save_limits();
         }
@@ -2834,7 +2896,7 @@ impl State {
         let folder = match action {
             Action::Launch(_) => self.shell.config.folder.clone(),
             Action::Send(id, _) | Action::Work(id, ..) if !self.drivers.iter().any(|d| d.id == *id) => self.store.get(id).map(|a| a.folder.clone()),
-            Action::Coordinate(folder) => Some(folder.clone()),
+            Action::Lead(folder, _) => Some(folder.clone()),
             _ => None,
         }?;
         remote::distro_of(&folder).filter(|d| self.woken.get(d).is_none_or(|t| t.elapsed() > WOKEN))
@@ -2887,7 +2949,8 @@ impl State {
             Some(Action::Teleport(id)) => self.teleport(&id),
             Some(Action::Handoff(id, to)) => self.handoff(&id, to),
             Some(Action::Provider(id)) => self.provider(id),
-            Some(Action::SignIn(id)) => self.sign_in(id),
+            Some(Action::SignIn(id, login)) => self.sign_in(id, login),
+            Some(Action::UseLogin(id, name)) => self.use_login(id, name),
             Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
             Some(Action::ContextUse(id)) => self.ask_context(id),
             Some(Action::TaskOutput(agent, task)) => self.ask_task(agent, "task_output", task),
@@ -2956,6 +3019,7 @@ impl State {
                 (self.ui.input.down, self.dragging) = (false, false);
             }
             Some(Action::Coordinate(folder)) => self.coordinate(&folder),
+            Some(Action::Lead(folder, prompt)) => self.lead(&folder, &prompt),
             Some(Action::Promote(id)) => self.promote(&id),
             Some(Action::Pause(folder)) => self.pause(&folder),
             Some(Action::Resolve(id, on)) => self.resolve(&id, on),
@@ -3031,10 +3095,12 @@ impl State {
         self.scene.sync(&self.store);
     }
 
-    fn discover(&self, p: &'static agents::acp::Provider) {
+    fn discover(&self, p: &'static agents::acp::Provider, login: Option<String>) {
         let (tx, proxy) = (self.lines.0.clone(), self.proxy.clone());
+        let key = accounts::join(p.id, login.as_deref());
         std::thread::spawn(move || {
-            let _ = tx.send((String::new(), Some(serde_json::json!({"type": "nova_models", "models": agents::acp::models(p), "whole": true}))));
+            let env = accounts::env(login.as_deref());
+            let _ = tx.send((String::new(), Some(serde_json::json!({"type": "nova_models", "models": agents::acp::models(p, env), "whole": true, "login": key}))));
             let _ = proxy.send_event(UserEvent::Lines);
         });
     }
@@ -3042,7 +3108,7 @@ impl State {
     fn provider(&mut self, id: &str) {
         let Some(p) = agents::acp::PROVIDERS.iter().find(|p| p.id == id) else { return };
         if agents::acp::find(p.cmd).is_none() {
-            let started = if p.install.starts_with("http") { platform::open(p.install) } else { platform::console(p.install, p.install.starts_with("irm ")) };
+            let started = if p.install.starts_with("http") { platform::open(p.install) } else { platform::console(p.install, p.install.starts_with("irm "), &[]) };
             (self.shell.notice_ok, self.shell.notice) = match started {
                 Ok(_) => {
                     setup::note(&self.shell.cli_jobs, p.id, if p.install.starts_with("http") { "Opened its download page in your browser; click Check again once it is installed".into() } else { "Opened its installer in a console window; click Check again once it finishes".into() });
@@ -3066,15 +3132,25 @@ impl State {
         let on = c.providers.iter().any(|x| x == id);
         self.apply_settings();
         if on {
-            self.discover(p);
+            self.discover(p, self.shell.config.login_of(p.id).map(String::from));
         }
     }
 
-    fn sign_in(&mut self, id: &str) {
+    fn use_login(&mut self, id: &str, name: Option<String>) {
+        self.shell.use_login(id, name);
+        if let Some(p) = agents::acp::PROVIDERS.iter().find(|p| p.id == id && !self.demo && self.shell.config.providers.iter().any(|x| x == p.id)) {
+            self.discover(p, self.shell.config.login_of(p.id).map(String::from));
+        }
+    }
+
+    fn sign_in(&mut self, id: &str, login: Option<String>) {
+        if self.demo {
+            return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo opens no sign-in".into()));
+        }
         let Some(p) = agents::acp::PROVIDERS.iter().find(|p| p.id == id) else { return };
         let line = std::iter::once(p.cmd).chain(p.login.iter().copied()).collect::<Vec<_>>().join(" ");
-        (self.shell.notice_ok, self.shell.notice) = match platform::console(&line, false) {
-            Ok(_) => (true, Some(format!("Sign in to {} in the console window that opened", p.name))),
+        (self.shell.notice_ok, self.shell.notice) = match platform::console(&line, false, &accounts::env(login.as_deref())) {
+            Ok(_) => (true, Some(format!("Sign in to {} in the console window that opened", login.as_deref().unwrap_or(p.name)))),
             Err(e) => (false, Some(format!("Could not open the sign-in: {e}"))),
         };
     }
@@ -3161,7 +3237,7 @@ impl State {
         args.extend(["--teleport".to_string(), agents::cloud::id(&url).unwrap_or_default().to_string()]);
         let token = self.call_args(&folder, None, &mut args, c.ultracode.then_some(c.model.as_str()));
         let effort = c.modes().effort(&c.model, &c.effort);
-        let launch = Launch { folder, model: model.clone(), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes(), standards: c.standards() };
+        let launch = Launch { folder, model: model.clone(), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes(), standards: c.standards(), login: agents::handoff::join(accounts::CLAUDE, c.account.as_deref()) };
         let Some((id, _)) = self.start(&launch, "") else { return };
         self.took_calls(&id, None, token);
         self.store.fork(from, &id);
@@ -3185,7 +3261,7 @@ impl State {
         if !self.store.get(id).is_some_and(|a| self.shell.can_answer(&self.store, a, now)) {
             self.shell.handoff = None;
             if let Some(new) = self.carry(id, agents::handoff::CARRY_ON, to.clone(), "") {
-                self.took_over(id, &new, to.as_ref());
+                self.took_over(id, &new);
                 self.shell.open_aimed(&mut self.ui, new);
             }
             return;
@@ -3201,6 +3277,12 @@ impl State {
 
     fn watch_over(&mut self, id: &str, launch: &Launch) {
         self.shell.keep_mode(id, launch.modes.id());
+        self.shell.keep_login(&mut self.store, id, &launch.login);
+        let (provider, login) = accounts::split(&launch.login);
+        if let Some(p) = agents::acp::PROVIDERS.iter().find(|p| p.id == provider && login.is_some() && !self.demo && !self.shell.knows_login(&launch.login)) {
+            self.shell.learn_login(&launch.login, &[], true);
+            self.discover(p, login.map(String::from));
+        }
         let model = launch.model.as_deref().unwrap_or_default();
         let cap = match agents::compact::asked(&launch.args) {
             _ if !local::claude(model) => 0,
@@ -3242,33 +3324,40 @@ impl State {
         }
     }
 
-    fn took_over(&mut self, from: &str, new: &str, to: Option<&agents::handoff::Dest>) {
+    fn took_over(&mut self, from: &str, new: &str) {
         self.resets.retain(|r| r.0 != from);
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = context::now();
         let Some(a) = self.store.get(from) else { return };
-        let own = self.shell.own_key(a);
-        let ran_out = a.limited_until.is_some_and(|u| u > now);
-        let key = to.map_or(own.clone(), |d| agents::handoff::key(&d.model, d.account.as_deref().or(self.shell.config.account.as_deref())));
-        let tried = self.shell.handoffs.tried(from, Some(own.as_str()).filter(|_| ran_out));
-        self.shell.handoffs.started(new, key, tried);
+        let own = self.shell.own_key(&self.store, a);
+        let tried = self.shell.handoffs.tried(from, a.limited_until.filter(|u| *u > now).map(|u| (own.as_str(), u)), now);
+        self.shell.handoffs.started(new, tried);
     }
 
     fn on_limit(&mut self, id: &str) {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = context::now();
         let Some(a) = self.store.get(id).filter(|a| a.parent.is_none() && !a.busy() && a.pending_permission.is_none()).cloned() else { return };
         let Some(until) = a.limited_until.filter(|u| *u > now) else { return };
-        if !self.shell.config.switch_on_limit || !self.shell.handoffs.first(id, until) {
+        let (logins, providers) = (self.shell.config.switch_login, self.shell.config.switch_on_limit);
+        if !(logins || providers) || !self.shell.handoffs.first(id, until) {
             return;
         }
-        let from = agents::handoff::label(&self.shell.own_key(&a));
-        let why = if until == u64::MAX { "reached the spend cap" } else { "reached its usage limit" };
-        let said = match self.shell.continue_on(&self.store, &a, now).into_iter().next() {
-            None => format!("{from} {why} and no other provider has usage left, so this chat waits for the limit to reset"),
-            Some((key, _)) if self.demo => format!("{from} {why}: outside the demo this chat would continue on {}", agents::handoff::label(&key)),
+        if !self.demo {
+            self.shell.look_at_logins();
+        }
+        let own = self.shell.own_key(&self.store, &a);
+        let why = format!("{} {}", agents::handoff::login_label(&own), if until == u64::MAX { "reached the spend cap" } else { "reached its usage limit" });
+        let said = match self.shell.moves_to(&self.store, &a, now) {
+            None if !providers && !self.shell.has_spare(&own) => return,
+            None => format!("{why} and no other {} has usage left, so this chat waits for the limit to reset", if providers { "provider".into() } else { format!("{} login", ui::bar::provider_name(accounts::split(&own).0)) }),
+            Some((key, _)) if self.demo => format!("{why}: outside the demo this chat would continue on {}", agents::handoff::login_label(&key)),
             Some((key, to)) => {
-                let Some(new) = self.carry(id, agents::handoff::CARRY_ON, Some(to.clone()), "") else { return };
-                self.took_over(id, &new, Some(&to));
-                format!("{from} {why}, so this chat carries on in a new chat on {}", agents::handoff::label(&key))
+                let Some(new) = self.carry(id, agents::handoff::CARRY_ON, Some(to), "") else { return };
+                self.took_over(id, &new);
+                let on = agents::handoff::login_label(&key);
+                for chat in [id, new.as_str()] {
+                    self.store.apply(chat, AgentEvent::Text(Message { user: false, text: format!("{}{on}:** {why}.", agents::handoff::MOVED), ..Default::default() }));
+                }
+                format!("{why}, so this chat carries on in a new chat on {on}")
             }
         };
         (self.shell.notice_ok, self.shell.notice) = (false, Some(said.clone()));
@@ -3276,13 +3365,13 @@ impl State {
     }
 
     fn handoff_config(&self, a: &agents::Agent, to: Option<agents::handoff::Dest>) -> Config {
-        let c = &self.config_of(&a.id);
+        let mut c = self.config_of(&a.id);
         let given = |s: &str, or: &str| if s.is_empty() { or.to_string() } else { s.to_string() };
-        let (model, account) = match to {
-            Some(d) => (d.model, d.account.or_else(|| c.account.clone())),
-            None => (given(&a.model, &c.model), c.account.clone()),
-        };
-        Config { folder: Some(config::carried_to(&a.folder, &a.home)), worktree: false, model, account, effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: given(&a.mode, &c.mode), chrome: a.chrome.unwrap_or(c.chrome), role: self.shell.role_of(&a.id).into(), ..c.clone() }
+        let model = to.as_ref().map_or_else(|| given(&a.model, &c.model), |d| d.model.clone());
+        if let Some(name) = to.and_then(|d| d.account) {
+            c.use_login(agents::acp::provider(&model).map_or(accounts::CLAUDE, |p| p.0.id), Some(&name));
+        }
+        Config { folder: Some(config::carried_to(&a.folder, &a.home)), worktree: false, model, effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: given(&a.mode, &c.mode), chrome: a.chrome.unwrap_or(c.chrome), role: self.shell.role_of(&a.id).into(), ..c }
     }
 
     fn finish_handoff(&mut self, id: &str, line: &Value) {
@@ -3300,7 +3389,7 @@ impl State {
                 self.joining = None;
                 let Some(new) = new else { return };
                 self.relink(id, &new);
-                self.took_over(id, &new, to.as_ref());
+                self.took_over(id, &new);
                 self.store.apply(&new, AgentEvent::Title(format!("Handoff: {title}").chars().take(60).collect()));
                 self.scene.sync(&self.store);
                 self.shell.open_aimed(&mut self.ui, new);
@@ -4006,7 +4095,7 @@ impl ApplicationHandler<UserEvent> for App {
             let _ = proxy.lock().map(|p| p.send_event(UserEvent::Tray(e)));
         });
         let now = Instant::now();
-        let store = if self.args.demo { agents::demo::store() } else { Store { usage: cached_usage(), limits: cached_limits().unwrap_or_default(), ..Store::default() } };
+        let store = if self.args.demo { agents::demo::store() } else { Store { logins: shell.saved_logins(), usages: cached_usages(), usage: cached_usage(), limits: cached_limits().unwrap_or_default(), ..Store::default() } };
         self.state = Some(State {
             window,
             renderer,
@@ -4142,7 +4231,7 @@ impl ApplicationHandler<UserEvent> for App {
                 s.restoring = Some(rx);
             }
             for p in agents::acp::PROVIDERS.iter().filter(|p| !s.demo && s.shell.config.providers.iter().any(|x| x == p.id)) {
-                s.discover(p);
+                s.discover(p, s.shell.config.login_of(p.id).map(String::from));
             }
             local::refresh();
             s.track_window();

@@ -145,16 +145,20 @@ fn fs_quad(i: VOut) -> @location(0) vec4<f32> {
     }
     if (q.extra.x > 3.5) {
         let mid = half.x - w * 0.5;
-        let band = abs(length(i.local) - mid) - w * 0.5;
+        var band = abs(length(i.local) - mid) - w * 0.5;
         var turn = atan2(i.local.x, -i.local.y);
         if (turn < 0.0) {
             turn = turn + 6.2831853;
         }
         let end = q.extra.y * 6.2831853;
+        if (q.extra.w < 0.5 && q.extra.z > 0.0) {
+            band = max(band, max(q.params.z - i.pos.y, i.pos.y - q.extra.z));
+        }
         var arc = band;
         if (turn > end) {
             let tip = vec2<f32>(sin(end), -cos(end)) * mid;
             arc = min(length(i.local - vec2<f32>(0.0, -mid)), length(i.local - tip)) - w * 0.5;
+            arc = max(arc, band);
         }
         if (q.extra.w > 0.5) {
             arc = max(band, max(q.extra.z * 6.2831853 - turn, turn - end) * length(i.local));

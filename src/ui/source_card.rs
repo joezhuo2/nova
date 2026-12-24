@@ -174,7 +174,7 @@ pub(super) fn title(a: &Agent) -> String {
     a.title.lines().next().filter(|t| !t.is_empty()).unwrap_or("Untitled agent").to_string()
 }
 
-fn url(r: &Pull) -> String {
+pub(super) fn url(r: &Pull) -> String {
     format!("https://github.com/{}/{}/{}", r.repo, if r.issue { "issues" } else { "pull" }, r.number)
 }
 
@@ -210,15 +210,18 @@ impl Shell {
         pulls::sync(&self.code.pulls, found.collect());
     }
 
-    pub(super) fn source_card(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, area: Rect, focused: bool) -> Option<Action> {
+    pub(super) fn known_pulls(&self) -> (Vec<Pull>, bool, Option<String>, bool) {
         let demo = self.repos.demo.is_some();
         if !demo {
             pulls::refresh(&self.code.pulls);
         }
-        let (rows, busy, error, loaded) = {
-            let l = pulls::lock(&self.code.pulls);
-            (if demo { pulls::demo() } else { l.rows.iter().filter(|r| r.state != pulls::GONE).cloned().collect() }, l.busy, l.error.clone(), l.loaded || demo || cfg!(test))
-        };
+        let l = pulls::lock(&self.code.pulls);
+        (if demo { pulls::demo() } else { l.rows.iter().filter(|r| r.state != pulls::GONE).cloned().collect() }, l.busy, l.error.clone(), l.loaded || demo || cfg!(test))
+    }
+
+    pub(super) fn source_card(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, area: Rect, focused: bool) -> Option<Action> {
+        let demo = self.repos.demo.is_some();
+        let (rows, busy, error, loaded) = self.known_pulls();
         let now = crate::context::now();
         let lines: Vec<Line> = rows
             .iter()

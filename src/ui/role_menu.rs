@@ -4,7 +4,7 @@ use crate::roles::{self, ROLES};
 const ROLE: &str = "\u{E7BE}";
 const ICONS: [&str; ROLES.len()] = ["\u{EB3C}", "\u{EBE8}", "\u{EC4A}", VIEW, SHIELD, "\u{EA80}", "\u{E709}"];
 const LEAD_TIP: &str = "Splits what you ask into threads and keeps you updated.";
-const NO_PROJECT: &str = "A coordinator works in a project: pick a project's folder on the bar, or add one in More > Manage > Projects";
+const NO_PROJECT: &str = "A coordinator works in a project: pick a project's folder on the bar, or add one in More > Code > Projects";
 
 #[derive(Default)]
 pub(super) struct Wearer {

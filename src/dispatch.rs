@@ -82,7 +82,7 @@ fn serve(hub: &Hub, run: u64, folder: &Path, mode: &str, env: &[(String, String)
     let spawned = crate::remote::command(folder, &argv, env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let mut child = match spawned {
         Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return fail(hub, run, "the Claude CLI was not found: install it from More > Setup > Installation".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return fail(hub, run, "the Claude CLI was not found: install it from More > Manage > Installation".into()),
         Err(e) => return fail(hub, run, format!("could not start claude remote-control: {e}")),
     };
     let (Some(mut stdin), Some(mut out), Some(mut err)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else { return false };

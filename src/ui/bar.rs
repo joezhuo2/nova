@@ -66,6 +66,9 @@ mod standard_rows;
 mod voice_rows;
 #[path = "handoff_ui.rs"]
 mod handoff_ui;
+#[path = "login_rows.rs"]
+mod login_rows;
+pub use login_rows::provider_name;
 #[path = "rules_card.rs"]
 mod rules_card;
 #[path = "leave_card.rs"]
@@ -322,7 +325,8 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits, rules]:
         Some(_) => None,
         None if i == fade_row => Some("Strands"),
         None if i == fade_row + 3 => Some("Terminal and editor"),
-        None if i == fade_row + 5 && !voice_rows::ROWS.is_empty() => Some("Voice"),
+        None if i == fade_row + 5 && !voice_rows::ROWS.is_empty() => Some("Listening"),
+        None if i == fade_row + 7 && !voice_rows::ROWS.is_empty() => Some("Reading aloud"),
         None if i == colors && colors < launch => Some("Strand colours"),
         None if launch == 0 => None,
         None if i == launch => Some("Agents"),
@@ -361,9 +365,8 @@ const PALETTE_RECENT: usize = 5;
 const PALETTE_SAID: usize = 20;
 const LOOSE: u8 = 4;
 pub(super) const CARD_GLASS: f32 = 10.0;
-const WIDE_CARD: [f32; 2] = [760.0, 440.0];
+const WIDE_CARD: [f32; 2] = [760.0, 452.0];
 pub(super) const RAIL_W: f32 = 164.0;
-const CARD_SIZE: [f32; 2] = [576.0, 300.0];
 const PR_SWITCHES: [(&str, &str); 3] = [("Auto-fix CI", "auto_fix"), ("Auto-merge when green", "auto_merge"), ("Auto-send review comments", "auto_comments")];
 const MERGE_ROW: usize = 8;
 const COMPACT_ROW: usize = 15;
@@ -412,24 +415,18 @@ const NOT_IN_CARD_MENU: [&str; 4] = ["preview", "review", "security", "coordinat
 const SIDE_LEAST: f32 = 260.0;
 const SIDE_GAP: f32 = 40.0;
 const SIDE_ROOM: [f32; 2] = [560.0, 160.0];
-const SETTINGS_TABS: [&str; 7] = ["General", "Visual", "New agents", "Hotkeys", "Accounts", "Providers", "Notifications"];
-const SETTINGS_ICONS: [&str; 7] = [GEAR, VIEW, rules_card::ADD, TERMINAL, LOGIN, CLOUD, NEEDS];
+const SETTINGS_TABS: &[&str] = if voice_rows::ROWS.is_empty() { ALL_SETTINGS.split_at(ALL_SETTINGS.len() - 1).0 } else { &ALL_SETTINGS };
+const ALL_SETTINGS: [&str; 9] = ["General", "Visual", "New agents", "Behaviour", "Hotkeys", "Accounts", "Providers", "Notifications", "Voice"];
+const SETTINGS_ICONS: [&str; 9] = [GEAR, VIEW, rules_card::ADD, REPAIR, TERMINAL, LOGIN, CLOUD, NEEDS, MIC];
 const LIBRARY: usize = 0;
-const SETUP: usize = 1;
-const MANAGE: usize = 2;
-const CODING: usize = 3;
-const GROUPS: [Group; 4] = [
+const MANAGE: usize = 1;
+const CODING: usize = 2;
+const GROUPS: [Group; 3] = [
     Group {
         id: "library",
         icon: skills::PUZZLE,
         name: "Library",
-        tabs: &[("artifacts", LOG, "Artifacts"), ("skills", skills::PUZZLE, "Skills"), ("plugins", BOLT, "Plugins"), ("connectors", PLUG, "Connectors")],
-    },
-    Group {
-        id: "configure",
-        icon: REPAIR,
-        name: "Setup",
-        tabs: &[("rules", SHIELD, "Permission rules"), ("claude", CODE, "Claude Code settings"), ("setup", EXPORT, "Installation"), ("import", CHATS, "Import previous sessions"), ("devices", PHONE, "Devices")],
+        tabs: &[("artifacts", LOG, "Artifacts"), ("skills", skills::PUZZLE, "Skills"), ("plugins", BOLT, "Plugins"), ("connectors", PLUG, "Connectors"), ("rules", SHIELD, "Permission rules"), ("claude", CODE, "Claude Code settings")],
     },
     Group {
         id: "manage",
@@ -438,7 +435,10 @@ const GROUPS: [Group; 4] = [
         tabs: &[
             ("tasks", ACTIVITY, "Background tasks"),
             ("schedules", CLOCK, "Scheduled prompts"),
-            ("cloud", CLOUD, "Cloud session"),
+            ("history", CHART, "Usage history"),
+            ("system", help::HEALTH, "System"),
+            ("setup", EXPORT, "Installation"),
+            ("devices", PHONE, "Devices"),
         ],
     },
     Group {
@@ -451,6 +451,8 @@ const GROUPS: [Group; 4] = [
             ("worktrees", RESTORE, "Worktrees"),
             ("workflows", BRANCH, "Workflows"),
             ("memory", memory_card::NOTES, "Memory"),
+            ("cloud", CLOUD, "Cloud session"),
+            ("import", CHATS, "Import sessions"),
         ],
     },
 ];
@@ -504,7 +506,7 @@ struct SettingRows {
     rules: Vec<standard_rows::Row>,
     items: usize,
     known: usize,
-    logins: Vec<usize>,
+    logins: Vec<login_rows::Row>,
     accounts_end: usize,
     rings_row: usize,
     switch_row: usize,
@@ -512,7 +514,7 @@ struct SettingRows {
     models_at: usize,
     servers_at: usize,
     model_rows: Vec<(String, String, bool)>,
-    sections: [Vec<usize>; 7],
+    sections: [Vec<usize>; 9],
 }
 
 #[derive(Clone)]
@@ -634,7 +636,8 @@ pub enum Action {
     Teleport(String),
     Handoff(String, Option<crate::agents::handoff::Dest>),
     Provider(&'static str),
-    SignIn(&'static str),
+    SignIn(&'static str, Option<String>),
+    UseLogin(&'static str, Option<String>),
     ChooseFolder,
     AddDir,
     AddRemoteFolder,
@@ -642,6 +645,7 @@ pub enum Action {
     ProjectParent,
     ProjectFolder(PathBuf),
     Coordinate(PathBuf),
+    Lead(PathBuf, String),
     Promote(String),
     Pause(PathBuf),
     Resolve(String, bool),
@@ -713,6 +717,7 @@ pub struct Shell {
     stack_room: usize,
     stack_back: bool,
     cramped: bool,
+    tucked: bool,
     shares: Vec<(f32, Vec<f32>)>,
     sash: Option<((u8, usize, usize), Vec2, [f32; 2])>,
     lift: Option<(String, Vec2)>,
@@ -862,6 +867,8 @@ pub struct Shell {
     account_slot: Arc<Mutex<Option<(Vec<crate::accounts::Account>, Option<PathBuf>)>>>,
     clis: (f32, [bool; PROVIDERS.len()]),
     signed: (f32, Arc<Mutex<[bool; PROVIDERS.len()]>>),
+    login_states: Arc<Mutex<HashMap<String, crate::accounts::State>>>,
+    login_models: HashMap<String, HashSet<String>>,
     versions: (bool, Arc<Mutex<[(Option<String>, Option<String>); PROVIDERS.len()]>>),
     pub cli_jobs: crate::setup::Clis,
     removing: Option<(String, f32)>,
@@ -974,12 +981,13 @@ struct Extras {
 
 const SIDEBAR: f32 = 288.0;
 const COLUMN: f32 = 480.0;
-const SIDES: usize = 3;
-pub(super) const SIDE_KINDS: [&str; 4] = ["history", "notes", "dashboard", "system"];
+const SIDES: usize = SIDE_KINDS.len();
+pub(super) const SIDE_KINDS: [&str; 2] = ["notes", "dashboard"];
 const SIDE_LOW: f32 = 220.0;
 const GRID: [usize; 2] = [3, 2];
 pub(super) const FRESH: &str = "new-chat";
 const SOWN: f32 = 30.0;
+const LEAD_GREETING: &str = "What should we coordinate?";
 const GREETINGS: [&str; 8] = [
     "What are we building?",
     "What's next?",
@@ -1051,6 +1059,7 @@ struct Group {
 #[derive(Default)]
 struct Panel {
     aim: Option<String>,
+    lead: Option<PathBuf>,
     slotted: bool,
     greeting: usize,
     dock_t: f32,
@@ -1231,11 +1240,11 @@ impl Panel {
     }
 
     fn side(&self) -> bool {
-        self.notes || self.history || self.system || self.dashboard
+        self.notes || self.dashboard
     }
 
     fn sized(&self) -> bool {
-        self.settings || self.history || self.system || self.notes || self.dashboard || self.group().is_some()
+        self.settings || self.notes || self.dashboard || self.group().is_some()
     }
 
     fn same(&self, new: &Panel) -> bool {
@@ -1436,7 +1445,7 @@ fn usage_rings(ui: &mut Ui, (id, name, windows, tip): &RingSet, (first, mark, cy
     let centre = Vec2::new(at.x + mark + (at.w - mark - shown) * 0.5, at.y + at.h * 0.5);
     let (outer, thick) = (ui.px(11.0) * squeeze, ui.px(2.5).max(2.0) * squeeze);
     for (k, w) in windows.iter().enumerate() {
-        ui.arc(centre, outer - k as f32 * (thick + ui.px(2.0) * squeeze), thick, w.used as f32, inspect::linear(usage_color(w.used)), super::RING_TRACK);
+        ui.arc(centre, outer - k as f32 * (thick + ui.px(2.0) * squeeze), thick, w.used as f32, inspect::linear(usage_color(w.used)), super::RING_TRACK, None);
     }
     if let Some((text, color, w)) = number {
         let size = ui.px(12.0);
@@ -1900,8 +1909,12 @@ pub(super) fn rail_step(ui: &Ui) -> f32 {
     ui.px(ROW)
 }
 
-pub(super) fn rail(ui: &mut Ui, rows: &[RailRow], at: usize, [l, r]: [f32; 2], top: f32, view: Rect) -> Option<usize> {
-    let (step, h, size, small, pad) = (rail_step(ui), ui.px(ROW), ui.px(13.0), ui.px(11.0), ui.px(S12));
+fn rail_fit(ui: &Ui, room: f32, rows: usize) -> f32 {
+    (room / rows as f32).floor().clamp(ui.px(22.0), rail_step(ui))
+}
+
+pub(super) fn rail(ui: &mut Ui, rows: &[RailRow], at: usize, [l, r]: [f32; 2], (top, step): (f32, f32), view: Rect) -> Option<usize> {
+    let (h, size, small, pad) = (step, ui.px(13.0), ui.px(11.0), ui.px(S12));
     if at < rows.len() {
         let pill = Rect::new(view.x, top + l * step, view.w, (r - l) * step + h);
         ui.fill(pill.intersect(&view), ui.px(ROUND), SELECTED);
@@ -2075,6 +2088,18 @@ fn connector_field(ui: &mut Ui, input: usize, (area, r, view): (Rect, Rect, Rect
     }
 }
 
+fn below_line(ui: &Ui, r: Rect) -> Rect {
+    let gap = ui.px(S12);
+    Rect { y: r.y + gap, h: (r.h - gap).max(0.0), ..r }
+}
+
+fn split_lines(ui: &mut Ui, card: Rect, top: f32, content: f32) {
+    let one = ui.px(1.0).round().max(1.0);
+    ui.fill(Rect::new(card.x, top.round(), card.w, one), 0.0, super::HAIR);
+    let y = top.round() + one;
+    ui.fill(Rect::new((content - ui.px(S24)).round(), y, one, (card.y + card.h - y).max(0.0)), 0.0, super::HAIR);
+}
+
 fn pins_row(pin: &str, row: &str) -> bool {
     pin == row || GROUPS.iter().any(|g| g.id == row && g.tabs.iter().any(|t| t.0 == pin))
 }
@@ -2137,6 +2162,7 @@ impl Shell {
             stack_room: SIDES,
             stack_back: true,
             cramped: false,
+            tucked: false,
             shares: Vec::new(),
             sash: None,
             lift: None,
@@ -2275,6 +2301,8 @@ impl Shell {
             sample: None,
             clis: (f32::MIN, [false; PROVIDERS.len()]),
             signed: (f32::MIN, Arc::default()),
+            login_states: Arc::default(),
+            login_models: HashMap::new(),
             versions: (false, Arc::default()),
             cli_jobs: Default::default(),
             removing: None,
@@ -2657,8 +2685,22 @@ impl Shell {
         let swap = self.panels.iter().any(|p| p.side() && p.closing) && self.panels.iter().any(|p| p.side() && !p.closing);
         let column = if swap { 1.0 } else { self.panels.iter().filter(|p| p.side()).map(|p| p.open_t).fold(0.0, f32::max) };
         let mut sashes = Vec::new();
-        let mut rest = ui.size.x - edge * 2.0 - if self.sessions.open { (side.w + gap).round() } else { 0.0 };
-        let taken = (ui.px(self.widths[1]).min(rest * 0.6).max(ui.px(300.0)).round() + gap).round();
+        let least = ui.px(300.0);
+        let column_w = |room: f32| ui.px(self.widths[1]).min(room * 0.6).min(room - least - gap).max(ui.px(240.0)).round();
+        let across = ui.size.x - edge * 2.0;
+        let listed = across - (side.w + gap).round();
+        let both = console && self.panels.iter().any(|p| p.side() && !p.closing) && self.panels.iter().any(|p| p.spot().is_some() && !p.card() && !p.closing);
+        let tight = both && listed - column_w(listed) - gap < least;
+        if self.tucked && self.sessions.open {
+            self.tucked = false;
+            self.panels.iter_mut().filter(|p| tight && p.side()).for_each(|p| p.closing = true);
+        } else if tight && self.sessions.open {
+            (self.tucked, self.sessions.open) = (true, false);
+        } else if self.tucked && !tight {
+            (self.tucked, self.sessions.open) = (false, console);
+        }
+        let mut rest = if self.sessions.open { listed } else { across };
+        let taken = column_w(rest) + gap;
         self.cramped = rest - taken < ui.px(300.0);
         if self.panels.iter().any(|p| p.side() && !p.closing) {
             rest -= taken;
@@ -2667,7 +2709,7 @@ impl Shell {
             sashes.push(((0, 0, 0), Rect::new(side.x + side.w - ui.px(3.0), side.y, gap + ui.px(6.0), side.h), [self.widths[0], 0.0]));
         }
         if column > 0.0 {
-            let w = ui.px(self.widths[1]).min(main.w * 0.6).max(ui.px(300.0)).round();
+            let w = column_w(main.w);
             let drop = beside && main.w - w - gap >= self.bar_total;
             let cell = Rect::new(main.x + main.w - (w * column).round(), main.y, w, if drop { ui.size.y - top - edge } else { main.h });
             self.column = Some(cell);
@@ -2838,9 +2880,7 @@ impl Shell {
             for (kind, _) in self.stack.clone() {
                 if !self.panels.iter().any(|p| p.kind() == kind && !p.closing) {
                     match kind {
-                        "history" => self.open_history(ui),
                         "dashboard" => self.toggle_dashboard(ui),
-                        "system" => self.toggle_system(ui),
                         _ => self.open_notes(ui),
                     }
                 }
@@ -3145,7 +3185,7 @@ impl Shell {
                 }
                 let new = self.seat(ui, text, new);
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
-                let grow = if new.sized() { let [w, h] = if new.history || new.system { CARD_SIZE } else if new.dashboard { [COLUMN, WIDE_CARD[1]] } else { WIDE_CARD }; Vec2::new(ui.px(w - 640.0), ui.px(h - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
+                let grow = if new.sized() { let [w, h] = if new.dashboard { [COLUMN, WIDE_CARD[1]] } else { WIDE_CARD }; Vec2::new(ui.px(w - 640.0), ui.px(h - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
                 self.panels.push(Panel { dock_t: self.console_t.round(), expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), rail: Rubber::new(group.map_or(0, |g| g.1) as f32), from, ..new });
             }
         }
@@ -3155,6 +3195,7 @@ impl Shell {
     pub fn open_prompt(&mut self, ui: &mut Ui, text: &str) {
         self.greeted += 1;
         self.focus_on(ui, "", Panel { greeting: self.greeted, ..Panel::default() });
+        self.panels.iter_mut().for_each(|p| p.lead = None);
         let Some(p) = self.panels.last_mut().filter(|_| !text.is_empty()) else { return };
         let draft = Draft { text: ui.inputs[p.input].text(), pastes: p.pastes.clone(), images: p.images.clone() };
         if draft.is_empty() || !text.starts_with('/') {
@@ -3163,6 +3204,13 @@ impl Shell {
             (p.pastes, p.images) = (Vec::new(), Vec::new());
             ui.set_input(p.input, text);
             self.stashes.insert(String::new(), draft);
+        }
+    }
+
+    pub fn open_lead(&mut self, ui: &mut Ui, folder: &Path, text: &str) {
+        self.open_prompt(ui, text);
+        if let Some(p) = self.panels.last_mut() {
+            p.lead = Some(folder.into());
         }
     }
 
@@ -3207,15 +3255,21 @@ impl Shell {
         let side = Rect { w: widest.max(ui.px(RAIL_W)).min(area.w * 0.4).round(), ..area };
         let pill = p.rail.toward(at as f32, ui.motion_dt());
         let sought = g == library_card::LIBRARY && !self.library_query(ui).is_empty();
-        let mut to = rail(ui, &rows, if sought && !self.library.here { usize::MAX } else { at }, pill, side.y, side).filter(|_| p.menu.is_none());
-        self.library.here |= sought && to.is_some();
+        let step = rail_fit(ui, side.h, rows.len());
+        let mut to = rail(ui, &rows, if sought && !self.library.here { usize::MAX } else { at }, pill, (side.y, step), side).filter(|_| p.menu.is_none());
+        if let Some(i) = to.filter(|_| sought) {
+            self.library.here = true;
+            if i >= library_card::SEARCHED {
+                ui.set_input(self.library.input, "");
+            }
+        }
         for (i, key) in TAB_KEYS.iter().take(tabs.len()).enumerate() {
             if focused && shortcut(ui, self.config.key(key)) {
                 to = Some(i);
             }
         }
         self.turn_to = to.filter(|&i| i != at).map(|i| tabs[i].0).or(self.turn_to);
-        let x = side.x + side.w + ui.px(S24);
+        let x = side.x + side.w + ui.px(S32);
         Rect { x, w: area.x + area.w - x, ..area }
     }
 
@@ -3404,7 +3458,7 @@ impl Shell {
         self.focus_on(ui, "", Panel { remotes: true, ..Panel::default() });
     }
 
-    // asks the remote for its claude off the UI thread; the Setup card for it opens if claude is missing or signed out
+    // asks the remote for its claude off the UI thread; the Installation tab for it opens if claude is missing or signed out
     pub fn check_remote(&mut self, folder: PathBuf) {
         let Some(h) = crate::remote::host(&folder) else { return };
         crate::remote::check(self.remote_hubs.entry(h.remote.target().into()).or_default(), folder.clone());
@@ -3429,6 +3483,7 @@ impl Shell {
     pub fn check_cli(&mut self) {
         (self.versions.0, self.clis.0) = (false, f32::MIN);
         if self.repos.demo.is_none() {
+            crate::setup::lock(&self.setup).codex = self.config.logins.get("codex").cloned();
             crate::setup::check(&self.setup, self.config.agent_env());
         }
     }
@@ -3539,7 +3594,7 @@ impl Shell {
 
     fn read_usage(&self) {
         if self.repos.demo.is_none() {
-            let roots = self.roots.iter().cloned().chain(crate::usage::codex_home()).collect();
+            let roots = self.roots.iter().cloned().chain(crate::accounts::bases("codex")).collect();
             return crate::usage::refresh(&self.history.hub, roots, std::env::home_dir(), crate::usage::cache_path());
         }
         crate::usage::show_demo(&self.history.hub);
@@ -4162,6 +4217,16 @@ impl Shell {
                 action = self.reopen(ui, v.store).or(action);
             }
         }
+        if !self.leaving() && self.binding.is_none() && !self.config.first_run && self.palette.as_ref().is_none_or(|m| m.closing) {
+            if shortcut(ui, self.config.key("close_all")) {
+                self.panels.iter_mut().for_each(|p| p.closing = true);
+                self.open = false;
+            } else if !terminal && shortcut(ui, self.config.key("close")) {
+                if let Some(p) = self.panels.iter_mut().rev().find(|p| !p.closing) {
+                    (p.closing, self.open) = (true, false);
+                }
+            }
+        }
         let held = (self.leaving() || self.palette.as_ref().is_some_and(|m| !m.closing)).then(|| (std::mem::take(&mut ui.input.keys), ui.input.cursor.take(), std::mem::take(&mut ui.input.pressed), std::mem::take(&mut ui.input.scroll)));
         let focus = if self.open { self.panels.last().and_then(|p| p.aim.as_deref()) } else { v.hover.map(|h| h.0) }.and_then(|id| v.store.get(id));
         let target = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.as_deref()).and_then(|id| v.store.get(id));
@@ -4253,7 +4318,7 @@ impl Shell {
             if shortcut(ui, self.config.key(hotkey)) {
                 let (list, now) = (what.choices(), self.setting(what, target));
                 let at = list.iter().position(|c| c.1 == now).map_or(list.len() - 1, |i| i);
-                let next = (1..=list.len()).map(|k| (at + k) % list.len()).find(|&i| what != Pick::Model || locked(list[i].1).is_none()).unwrap_or(at);
+                let next = (1..=list.len()).map(|k| (at + k) % list.len()).find(|&i| what != Pick::Model || self.locked_for(target, list[i].1).is_none()).unwrap_or(at);
                 action = self.choose(what, list[next].1, target).or(action);
             }
         }
@@ -4351,7 +4416,8 @@ impl Shell {
         let (alpha, cursor) = (ui.alpha, ui.input.cursor);
         let mute = self.pane.as_deref().and_then(|id| v.store.get(id)).is_some_and(|a| a.cloud.is_some() || (a.parent.is_some() && crate::agents::relay::able(v.store, a).is_err()));
         self.seat_role(v.store);
-        action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, (target, ran, mute), v.store.signed_out, tasks, &needs).or(action);
+        let (usage, limits, names) = self.in_use(v.store, target);
+        action = self.bar(ui, (usage, &limits, &names), v.now, (target, ran, mute), v.store.signed_out, tasks, &needs).or(action);
         self.lane = None;
         (ui.alpha, ui.input.cursor) = (alpha, cursor);
         if self.field.is_some_and(|f| f.2 > 0.5) {
@@ -4383,7 +4449,7 @@ impl Shell {
         }
         self.sessions_top |= self.sessions.open && !listed;
         let menu_keys = self.handoff_keys(ui);
-        if self.config.switch_on_limit {
+        if self.config.switch_on_limit || self.config.switch_login {
             self.refresh_providers(ui);
         }
         let over = self.sessions.rect.filter(|_| self.sessions_top);
@@ -4930,12 +4996,13 @@ impl Shell {
             }
         }
         if ui.time - self.signed.0 > RECHECK_SECS * 4.0 && self.repos.demo.is_none() && !cfg!(test) {
-            let (out, installed, home) = (self.signed.1.clone(), self.clis.1, std::env::home_dir());
+            let (out, installed, home, states) = (self.signed.1.clone(), self.clis.1, std::env::home_dir(), self.login_states.clone());
             self.signed.0 = ui.time;
             std::thread::spawn(move || {
                 let signed: [bool; PROVIDERS.len()] = std::array::from_fn(|k| installed[k] && home.as_deref().is_some_and(|h| crate::agents::acp::signed_in(&PROVIDERS[k], h)));
                 crate::workflows::signed(PROVIDERS.iter().zip(signed).filter(|p| !p.1).map(|p| p.0.id).collect());
                 *out.lock().unwrap() = signed;
+                *states.lock().unwrap() = crate::accounts::states();
             });
         }
         if !self.versions.0 && self.repos.demo.is_none() && !cfg!(test) {
@@ -5196,7 +5263,7 @@ impl Shell {
             Some(Do::Get(id)) if !demo => return Some(Action::Provider(id)),
             Some(Do::Update(id)) if !demo => self.update_cli(id),
             Some(Do::UpdateAll) if !demo => all.into_iter().for_each(|id| self.update_cli(id)),
-            Some(Do::SignIn(id)) if !demo => return Some(Action::SignIn(id)),
+            Some(Do::SignIn(id)) if !demo => return Some(Action::SignIn(id, None)),
             Some(Do::Plan(url)) => self.plan_page(url),
             Some(Do::Open) if !demo => _ = s.url.as_deref().map(crate::platform::browse),
             Some(Do::Paste) if p.adding.is_none() => {
@@ -6637,13 +6704,10 @@ impl Shell {
         };
         vec![
             (format!("{} Session list\tEvery chat Nova knows: search, group, star and archive them · {}", super::sessions::TOGGLE, self.config.key("sessions")), "sessions"),
-            group(LIBRARY, "Skills and plugins, connectors, and the documents and pages your agents made"),
-            group(SETUP, &format!("Permission rules, Claude Code settings, installation, older sessions to import and your devices · {}", crate::setup::lock(&self.setup).hint())),
-            group(MANAGE, &format!("Background tasks, scheduled prompts and cloud sessions{running}")),
-            group(CODING, "Projects, the pull requests and issues your agents worked on, worktrees, workflows and memory"),
+            group(LIBRARY, "Skills, plugins and connectors, the documents and pages your agents made, permission rules and Claude Code settings"),
+            group(MANAGE, &format!("Background tasks, scheduled prompts, usage history, how busy the computer is, installation and your devices · {}{running}", crate::setup::lock(&self.setup).hint())),
+            group(CODING, "Projects, the pull requests and issues your agents worked on, worktrees, workflows, memory, cloud sessions and older sessions to import"),
             (format!("{VIEW} Dashboard\tUsage, agents that need you, background tasks, scheduled prompts and more at a glance"), "dashboard"),
-            (format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"), "history"),
-            (format!("{} System\tProcessor, memory, disk and GPU use, and which chats and projects use them", help::HEALTH), "system"),
             (super::RULE.to_string(), ""),
             (format!("{} Release notes\tWhat changed in each version of Nova and of Claude Code", help::NOTES), "notes"),
             (check, "update"),
@@ -6661,8 +6725,10 @@ impl Shell {
             "connectors" => "MCP servers and claude.ai connectors: add them, sign in and choose their tools".into(),
             "rules" => "Allow, ask and deny rules that every provider's requests are checked against before they reach you".into(),
             "claude" => "Permissions, environment variables and subagents in Claude Code's settings.json".into(),
+            "history" => "Tokens by day and by project, and Claude Code's insights report".into(),
+            "system" => "Processor, memory, disk and GPU use, and which chats and projects use them".into(),
             "setup" => format!("Setup: install, update and sign in to the Claude CLI · {}", crate::setup::lock(&self.setup).hint()),
-            "import" => "Pick older sessions of every provider you have on to bring back into Nova, to read or continue them".into(),
+            "import" => "Import previous sessions: pick older ones of every provider you have on to bring back into Nova, to read or continue them".into(),
             "devices" => "Your other computers, phones and simulators: which are on, and what is in them".into(),
             "memory" => "The CLAUDE.md files and auto memory Claude reads at the start of every chat".into(),
             "tasks" => format!("The shells and agents your chats left running, with their output · {} · {}", if tasks > 0 { format!("{tasks} running") } else { "None running".into() }, self.config.key("tasks")),
@@ -7023,8 +7089,9 @@ impl Shell {
                 other => {
                     let now = self.setting(other, target);
                     let now = now.trim_end_matches("[1m]");
-                    menu.locked = other.choices().iter().enumerate().filter(|(_, c)| other == Pick::Model && locked(c.1).is_some()).map(|(i, _)| other.row(i)).collect();
-                    let mut rows: Vec<String> = other.choices().iter().map(|c| format!("{}{}{}{}", c.0, if c.1 == "max" { format!(" {MAX_WARNING}") } else { String::new() }, if c.1 == now { format!(" {CHECK}") } else { String::new() }, locked(c.1).filter(|_| other == Pick::Model).map_or(String::new(), |why| format!("\t{why}")))).collect();
+                    let whys: Vec<Option<String>> = other.choices().iter().map(|c| self.locked_for(target, c.1).filter(|_| other == Pick::Model)).collect();
+                    menu.locked = whys.iter().enumerate().filter(|w| w.1.is_some()).map(|(i, _)| other.row(i)).collect();
+                    let mut rows: Vec<String> = other.choices().iter().zip(whys).map(|(c, why)| format!("{}{}{}{}", c.0, if c.1 == "max" { format!(" {MAX_WARNING}") } else { String::new() }, if c.1 == now { format!(" {CHECK}") } else { String::new() }, why.map_or(String::new(), |why| format!("\t{why}")))).collect();
                     if let Some(m) = other.makers() {
                         rows.insert(m, format!("{}{}", super::HEAD, crate::make::HEAD));
                     }
@@ -7201,7 +7268,7 @@ impl Shell {
         action
     }
 
-    fn bar(&mut self, ui: &mut Ui, (usage, limits): (Option<Usage>, &BTreeMap<String, Limits>), now: u64, (target, ran, mute): (Option<&Agent>, Option<(String, String)>, bool), signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
+    fn bar(&mut self, ui: &mut Ui, (usage, limits, names): (Option<Usage>, &BTreeMap<String, Limits>, &BTreeMap<String, String>), now: u64, (target, ran, mute): (Option<&Agent>, Option<(String, String)>, bool), signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(ROW_HEAD), ui.px(S8), ui.px(S4));
         let usage = usage.map(|mut u| {
             (u.five_hour.used, u.seven_day.used) = (ui.count("ring:5h", u.five_hour.used), ui.count("ring:7d", u.seven_day.used));
@@ -7213,7 +7280,8 @@ impl Shell {
             windows.iter_mut().for_each(|w| w.1.used = ui.count(&format!("ring:{id}:{}", w.0), w.1.used));
         }
         let limits = &limits;
-        let sets = ring_sets(&self.config.providers, usage, limits, now);
+        let mut sets = ring_sets(&self.config.providers, usage, limits, now);
+        login_rows::name_sets(&mut sets, names);
         let cycle = self.config.usage_rings == "cycle" && sets.len() > 1;
         let shown = sets.iter().position(|s| s.0 == self.config.rings_shown).unwrap_or(0);
         let drawn = if cycle { &sets[shown..=shown] } else { &sets[..] };
@@ -7424,7 +7492,7 @@ impl Shell {
         let (on, lit) = (picked.map(|i| WORK_MODES[i].1), picked.is_some());
         let [_, r, g, b] = crate::scene::live::model_rgb(&ran.as_ref().map_or_else(|| self.setting(Pick::Model, target), |m| m.1.clone())).to_be_bytes();
         let tone = if lit { [r, g, b, 255] } else if self.speed.is_some() { TEXT } else { DIM };
-        ui.press_icon("bar:speed", speed, picked.or(last.filter(|_| ran.is_none())).map_or(BOLT, |i| MODE_ICONS[i]), size, tone);
+        ui.press_icon("bar:speed", speed, picked.or(last).map_or(BOLT, |i| MODE_ICONS[i]), size, tone);
         let tip = match (&ran, on) {
             (Some(_), Some(crate::modes::ULTRACODE)) => "This chat is in ultracode. Click to turn it off, or to pick a mode for new agents".to_string(),
             (Some(_), Some(on)) => format!("This chat is in {on} mode. Click to pick one for new agents"),
@@ -7807,7 +7875,7 @@ impl Shell {
         let outer = Rect::new(rect.x - g, rect.y - g, rect.w + g * 2.0, rect.h - (lower * docked).round() + g * 2.0);
         p.rect = outer;
         let typed = height - above;
-        let (said, big) = (GREETINGS[p.greeting % GREETINGS.len()], ui.px(24.0));
+        let (said, big) = (if p.lead.is_some() { LEAD_GREETING } else { GREETINGS[p.greeting % GREETINGS.len()] }, ui.px(24.0));
         let fit = (rect.w - pad * 2.0) / ui.measure(said, big, Font::Title).max(1.0);
         let big = if p.slotted && fit < 1.0 { (big * fit * 0.98).max(ui.px(16.0)) } else { big };
         let wide = if greets.is_some() || p.slotted { ui.measure(said, big, Font::Title) } else { 0.0 };
@@ -8448,9 +8516,7 @@ impl Shell {
             let (icon, name, body, key) = match (group, p.kind()) {
                 (Some((g, _)), _) => (GROUPS[g].icon, GROUPS[g].name, GROUPS[g].name, "group-title"),
                 (_, "remotes") => (FOLDER_ICON, "Remotes", "remotes", "remotes-title"),
-                (_, "history") => (CHART, "Usage history", "usage history", "history-title"),
                 (_, "dashboard") => (VIEW, "Dashboard", "dashboard", "dashboard-title"),
-                (_, "system") => (help::HEALTH, "System", "system", "system-title"),
                 (_, "doctor") => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
                 (_, "report") => (MAX_WARNING, "Report a bug", "report", "report-title"),
                 (_, "about") => (help::ABOUT, "About Nova", "about", "about-title"),
@@ -8471,18 +8537,20 @@ impl Shell {
             p.handle = Rect { w: pin.x - x, ..row };
             let mut area = Rect::new(x, row.y + head, inner_w, history - ui.px(S8));
             let shelf = group.filter(|g| g.0 == library_card::LIBRARY && history > 1.0).map(|g| g.1);
+            let looking = shelf.is_some() && !self.library_query(ui).is_empty();
+            if let Some(at) = group.filter(|_| history > 1.0) {
+                let alpha = ui.alpha;
+                ui.alpha *= if looking && !self.library.here { 0.5 } else { 1.0 };
+                area = self.group_rail(ui, p, at, below_line(ui, area), v.store.agents.iter().map(|a| a.tasks.len()).sum(), focused);
+                ui.alpha = alpha;
+                split_lines(ui, rect, row.y + head, area.x);
+            }
             let field = shelf.map(|at| {
                 let (field, rest) = self.library_bar(ui, p, at, area, focused);
                 area = rest;
                 field
             });
             let sought = shelf.filter(|_| !self.library_query(ui).is_empty());
-            if let Some(at) = group.filter(|_| history > 1.0) {
-                let alpha = ui.alpha;
-                ui.alpha *= if sought.is_some() && !self.library.here { 0.5 } else { 1.0 };
-                area = self.group_rail(ui, p, at, area, v.store.agents.iter().map(|a| a.tasks.len()).sum(), focused);
-                ui.alpha = alpha;
-            }
             let free = focused && p.adding.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
             let (whole, focused) = (focused, focused && (sought.is_some() || shelf.is_none() || !self.library.typing));
             if let Some(at) = sought {
@@ -8550,6 +8618,7 @@ impl Shell {
             if let Some((field, at)) = field.zip(shelf) {
                 let name = GROUPS[library_card::LIBRARY].tabs[at].2;
                 let (ghost, tip) = match self.library.here {
+                    _ if at >= library_card::SEARCHED => ("Search the library".to_string(), "Searches Artifacts, Skills, Plugins and Connectors (Ctrl+F)".into()),
                     true => (format!("Search {name}"), format!("Searches only {name} (Ctrl+F). Press Ctrl+F again for the whole library")),
                     false => ("Search the library".to_string(), format!("Searches Artifacts, Skills, Plugins and Connectors (Ctrl+F). Press Ctrl+F again for only {name}")),
                 };
@@ -8566,7 +8635,9 @@ impl Shell {
             ui.describe("settings-title", Role::Label, "Settings", title);
             p.handle = Rect { w: pin.x - x, ..row };
             if history > 1.0 {
-                action = self.settings(ui, p, Rect::new(x, row.y + head, inner_w, history), focused);
+                let body = below_line(ui, Rect::new(x, row.y + head, inner_w, history));
+                split_lines(ui, rect, row.y + head, x + ui.px(RAIL_W + S32));
+                action = self.settings(ui, p, body, focused);
             }
             if focused && ui.key(NamedKey::Escape) {
                 (p.closing, self.open) = (true, false);
@@ -8578,10 +8649,23 @@ impl Shell {
             let end = if p.slotted && p.dock_t >= 1.0 { self.header_buttons(ui, p, row, focused, "chat", "new-chat-close").x - ui.px(S8) } else { x + inner_w };
             let row = Rect { w: end - x, ..row };
             p.handle = row;
-            let (target, mut settings) = new_agent(&self.config);
-            let left = self.rule_chip(ui, p, row, focused, &mut settings);
+            let lead = p.lead.as_ref().and_then(|f| self.config.projects.iter().position(|x| x.folder == *f));
+            let (target, mut settings) = match lead {
+                Some(i) => {
+                    let mut c = self.config.clone();
+                    c.use_project(i);
+                    (format!("New coordinator of {}", c.projects[i].name), new_agent(&c).1)
+                }
+                None => new_agent(&self.config),
+            };
+            let left = if lead.is_some() { 0.0 } else { self.rule_chip(ui, p, row, focused, &mut settings) };
             let sw = ui.measure(&settings, small, Font::Text);
-            let fits = !p.slotted || ui.measure(&target, ui.px(14.0), Font::Title) + ui.px(12.0) + sw + left <= row.w;
+            let mut row = row;
+            if lead.is_some() {
+                ui.text_in(projects::PROJECTS, row, small, DIM, Font::Icon, None);
+                row = Rect { x: row.x + ui.px(S24), w: row.w - ui.px(S24), ..row };
+            }
+            let fits = (!p.slotted && lead.is_none()) || ui.measure(&target, ui.px(14.0), Font::Title) + ui.px(12.0) + sw + left <= row.w;
             let title = Rect { w: (row.w - left - if fits { sw + ui.px(12.0) } else { 0.0 }).max(0.0), ..row };
             let shown = ui.fit(&target, ui.px(14.0), Font::Title, title.w);
             ui.text_in(&shown, title, ui.px(14.0), TEXT, Font::Title, Some(title));
@@ -8885,7 +8969,10 @@ impl Shell {
                         None => {
                             (p.closing, p.sent, self.open) = (true, true, false);
                             self.unrouted = self.skip_rule.take().is_some_and(|s| crate::workflows::routed(&self.config, crate::workflows::Act::NewChat, &prompt).is_some_and(|r| r.name == s));
-                            action = Some(Action::Launch(prompt));
+                            action = Some(match p.lead.take() {
+                                Some(folder) => Action::Lead(folder, prompt),
+                                None => Action::Launch(prompt),
+                            });
                         }
                     }
                 }
@@ -8979,6 +9066,7 @@ impl Shell {
             Some(a) if a.pending_permission.is_some() => "Waiting on your answer above, Allow or Deny to continue",
             Some(_) if resumes => "Message to resume this session in Nova",
             Some(_) => &shows,
+            None if p.lead.is_some() => "Tell it what you want done",
             None => "Ask a new agent, or type / for commands",
         });
         let normal = blocked.is_none() && ui.vim_normal(p.input);
@@ -9226,16 +9314,21 @@ impl Shell {
 
     fn header_buttons(&self, ui: &mut Ui, p: &mut Panel, row: Rect, focused: bool, noun: &str, body: &str) -> Rect {
         let small = ui.px(13.0);
+        let cross = |ui: &mut Ui, r: Rect| {
+            let w = ui.measure(CROSS, ui.px(10.0), Font::Icon);
+            ui.text_in(CROSS, Rect { x: (r.x + (r.w - w) * 0.5).round(), ..r }, ui.px(10.0), DIM, Font::Icon, None);
+            ui.hint(r, &format!("Close this {noun} ({})", self.config.key("close")));
+        };
         let chevron = Rect::new(row.x + row.w - ui.px(22.0), row.y + ui.px(4.0), ui.px(30.0), row.h - ui.px(8.0));
+        let shut = chevron;
+        let chevron = if p.card() && p.dock_t < 1.0 { Rect { x: chevron.x - ui.px(32.0), ..chevron } } else { chevron };
         let pin = Rect { x: chevron.x - ui.px(32.0), ..chevron };
         let pin_key = self.config.key("pin");
         if p.dock_t >= 1.0 {
             if ui.button(chevron) {
                 p.closing = true;
             }
-            let w = ui.measure(CROSS, ui.px(10.0), Font::Icon);
-            ui.text_in(CROSS, Rect { x: (chevron.x + (chevron.w - w) * 0.5).round(), ..chevron }, ui.px(10.0), DIM, Font::Icon, None);
-            ui.hint(chevron, &format!("Close this {noun}"));
+            cross(ui, chevron);
             ui.describe(body, Role::Button, format!("Close this {noun}"), chevron);
             return Rect { x: chevron.x + ui.px(4.0), ..chevron };
         }
@@ -9257,6 +9350,11 @@ impl Shell {
         ui.hint(chevron, &format!("{fold} {body} ({fold_key})"));
         let key = format!("fold:{}", p.aim.as_deref().unwrap_or(body));
         ui.morph(&key, (CHEVRON_UP, DIM), (CHEVRON_DOWN, DIM), p.expanded, chevron, small);
+        if p.card() {
+            p.closing |= ui.button(shut);
+            cross(ui, shut);
+            ui.describe("card-close", Role::Button, format!("Close this {noun}, {}", self.config.key("close")), shut);
+        }
         pin
     }
 
@@ -9364,28 +9462,32 @@ impl Shell {
         let rules = self.standard_rows();
         let items = limits + 6 + away.len() + rules.len();
         self.refresh_accounts();
-        let known = self.accounts.1.len();
+        let known = self.accounts.1.iter().filter(|a| a.provider() == crate::accounts::CLAUDE).count();
         self.refresh_providers(ui);
-        let logins: Vec<usize> = (0..PROVIDERS.len()).filter(|&k| self.clis.1[k]).collect();
-        let accounts_end = items + known + ACCOUNT_ADDS.len() + logins.len() + 1;
+        let logins = self.login_rows(known);
+        let accounts_end = items + known + ACCOUNT_ADDS.len() + logins.len();
         let rings_row = accounts_end + PROVIDERS.len();
         let (switch_row, ranks) = (rings_row + 1, self.ranking());
-        let (models_at, model_rows) = (switch_row + 1 + ranks.len(), self.config.model_rows());
+        let (models_at, model_rows) = (switch_row + 2 + ranks.len(), self.config.model_rows());
         let servers_at = models_at + model_rows.len();
         let servers = servers_at..=servers_at + crate::local::all(&self.config.servers).len();
         let bar_rows = [TrayEvent::UsageNumbers, TrayEvent::UsageLetters].map(toggle_at);
         let scene = [TrayEvent::Console, TrayEvent::Theme, TrayEvent::Zoom, TrayEvent::ReduceMotion, TrayEvent::FrameRate, TrayEvent::HoverTips, TrayEvent::EmptyHint, TrayEvent::CursorTrail, TrayEvent::BendSpace, TrayEvent::BendStrands, TrayEvent::BlinkingStars, TrayEvent::StarDensity].map(toggle_at);
         let visual: Vec<usize> = scene.into_iter().chain(fade_row..=step_row).chain(colors..launch).collect();
         let alerts: Vec<usize> = TOGGLES.iter().filter(|t| alert_row(t.1)).map(|t| toggle_at(t.1)).collect();
-        let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i) && !visual.contains(i) && !alerts.contains(i)).collect();
+        let general = (HOTKEYS.len() + 1..voice_row).filter(|i| !bar_rows.contains(i) && !visual.contains(i) && !alerts.contains(i)).collect();
+        let (pulls, folders, standards) = (launch + MERGE_ROW - 3, launch + LAUNCH.len(), limits + 6 + away.len());
+        let agents = (launch..pulls).chain(folders..standards).collect();
+        let behaviour = (pulls..folders).chain(standards..items).collect();
         let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
-        let sections = [general, visual, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts];
+        let sections = [general, visual, agents, behaviour, (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts, (voice_row..colors).collect()];
         SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
         let (size, small, row, inset) = (ui.px(14.0), ui.px(12.0), ui.px(ROW), ui.px(S8));
-        let field = Rect { h: ui.px(ROW), ..view };
+        let across = ui.px(RAIL_W + S32);
+        let field = Rect { x: view.x + across, w: (view.w - across).max(0.0), h: ui.px(ROW), ..view };
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
         let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
@@ -9399,6 +9501,9 @@ impl Shell {
                 let name = ui.inputs[p.input].text();
                 p.adding = None;
                 ui.set_input(p.input, "");
+                if let Some(k) = j.checked_sub(login_rows::ADD) {
+                    return self.add_login(k, &name);
+                }
                 match crate::accounts::KINDS.get(j).map(|kind| crate::accounts::create(kind, &name)) {
                     None => self.add_server(&name),
                     Some(Ok((name, path))) => {
@@ -9445,16 +9550,18 @@ impl Shell {
         let searching = !q.is_empty();
         let top = field.h + ui.px(S12);
         let body = Rect { y: view.y + top, h: (view.h - top).max(0.0), ..view };
-        let side = Rect { x: field.x, w: ui.px(RAIL_W), ..body };
-        let stops: Vec<RailRow> = SETTINGS_TABS.iter().zip(SETTINGS_ICONS).zip(TAB_KEYS).map(|((name, icon), k)| RailRow { icon, name: name.to_string(), tag: String::new(), key: format!("settings-tab:{name}"), tip: format!("{name}, {}", self.config.key(k)) }).collect();
+        let side = Rect { w: ui.px(RAIL_W), ..view };
+        let keys = TAB_KEYS.iter().map(|k| format!(", {}", self.config.key(k))).chain(std::iter::repeat(String::new()));
+        let stops: Vec<RailRow> = SETTINGS_TABS.iter().zip(SETTINGS_ICONS).zip(keys).map(|((name, icon), k)| RailRow { icon, name: name.to_string(), tag: String::new(), key: format!("settings-tab:{name}"), tip: format!("{name}{k}") }).collect();
         let alpha = ui.alpha;
         ui.alpha *= if searching { 0.5 } else { 1.0 };
-        if let Some(i) = rail(ui, &stops, if searching { usize::MAX } else { self.settings_tab }, pill, side.y, side) {
+        let step = rail_fit(ui, side.h, stops.len());
+        if let Some(i) = rail(ui, &stops, if searching { usize::MAX } else { self.settings_tab }, pill, (side.y, step), side) {
             (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
             ui.set_input(self.search_input, "");
         }
         ui.alpha = alpha;
-        let x = side.x + side.w + ui.px(S16);
+        let x = field.x - inset;
         let wide = Rect { x, w: body.x + body.w + inset - x, ..body };
         let view = Rect { w: wide.w.min(ui.px(CONTENT_W) + inset * 2.0), ..wide };
         let rows: Vec<usize> = match searching {
@@ -9463,7 +9570,7 @@ impl Shell {
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
         let (name_h, apart) = (ui.px(S24), ui.px(S16));
-        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 6 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).filter(|_| !searching)).collect();
+        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 6 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).or_else(|| if i == items && logins.len() > 1 { Some("Claude") } else { self.login_head(&logins, i.checked_sub(items + known + ACCOUNT_ADDS.len())?) }).filter(|_| !searching)).collect();
         let mut tall = 0.0;
         let head_h: Vec<f32> = heads.iter().enumerate().map(|(k, h)| h.map_or(0.0, |_| name_h + if k > 0 { apart } else { 0.0 })).collect();
         let tops: Vec<f32> = head_h.iter().map(|h| (tall += h + row, tall - row).1).collect();
@@ -9831,47 +9938,22 @@ impl Shell {
                 if ui.hovered(shown) || k.checked_sub(known).is_some_and(|j| p.adding == Some(j)) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                if let Some(a) = self.accounts.1.get(k).cloned() {
-                    let removable = k > 0;
+                if let Some(a) = self.accounts.1.get(k).filter(|_| k < known).cloned() {
                     let current = self.config.account.as_deref().filter(|n| self.accounts.1.iter().any(|x| x.name == *n)).unwrap_or(crate::accounts::DEFAULT);
                     let active = current == a.name;
-                    let cross = Rect::new(label.x + label.w - ui.px(24.0), r.y, ui.px(24.0), row);
-                    let confirm = self.removing.as_ref().is_some_and(|(n, t)| *n == a.name && ui.time - t < CONFIRM_SECS);
-                    if confirm {
-                        ui.text_in(&format!("Click × again to remove {}", a.name), label, size, RED, Font::Text, Some(view));
-                    } else {
-                        let w = ui.text_in(&a.name, label, size, TEXT, Font::Text, Some(view));
-                        if active {
-                            ui.text_in(CHECK, Rect { x: label.x + w + ui.px(8.0), ..label }, small, TEXT, Font::Icon, Some(view));
+                    let login = active && (a.kind == "Subscription" || a.kind == crate::accounts::KINDS[0]);
+                    let chip = crate::setup::lock(&self.setup).plan.clone().filter(|_| login).map_or(a.kind.clone(), |p| format!("Claude {}", crate::config::plan_name(&p)));
+                    let line = login_rows::Line { name: &a.name, chip: &chip, sign: None, active, removable: k > 0, whose: "agents" };
+                    match self.account_row(ui, line, item_key(i, color_rows.len()), (label, r, view), (hit, picked)) {
+                        login_rows::Did::Remove => {
+                            crate::accounts::remove(&a.name);
+                            if active {
+                                self.use_account(None);
+                            }
+                            self.accounts.0 = true;
                         }
-                        let right = label.x + label.w - if removable { ui.px(S32) } else { 0.0 };
-                        let login = active && (a.kind == "Subscription" || a.kind == crate::accounts::KINDS[0]);
-                        let chip = crate::setup::lock(&self.setup).plan.clone().filter(|_| login).map_or(a.kind.clone(), |p| format!("Claude {}", crate::config::plan_name(&p)));
-                        let cw = ui.measure(&chip, small, Font::Text) + ui.px(16.0);
-                        let key = Rect::new(right - cw, r.y + ui.px(S4), cw, row - ui.px(S8));
-                        ui.fill(key.intersect(&view), ui.px(ROUND), super::KEY);
-                        ui.text_in(&chip, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
-                    }
-                    let on_cross = removable && ui.hovered(cross);
-                    if removable {
-                        let w = ui.measure(CROSS, small, Font::Icon);
-                        ui.text_in(CROSS, Rect { x: cross.x + (cross.w - w) * 0.5, ..cross }, small, if confirm || on_cross { RED } else { DIM }, Font::Icon, Some(view));
-                    }
-                    let tip = if on_cross { "Remove this account" } else if active { "New agents use this account" } else { "Click to use this account for new agents" };
-                    ui.hint(shown, tip);
-                    ui.describe(item_key(i, color_rows.len()), Role::RadioButton, format!("{}, {}", a.name, a.kind), shown);
-                    ui.access[node].value = Some(if active { "in use" } else { "not in use" }.into());
-                    if hit && on_cross && confirm {
-                        crate::accounts::remove(&a.name);
-                        self.removing = None;
-                        if active {
-                            self.use_account(None);
-                        }
-                        self.accounts.0 = true;
-                    } else if hit && on_cross {
-                        self.removing = Some((a.name.clone(), ui.time));
-                    } else if picked && !active {
-                        self.use_account(Some(a.name.clone()));
+                        login_rows::Did::Use => self.use_account(Some(a.name.clone())),
+                        _ => {}
                     }
                 } else if let Some(&(text, tip)) = ACCOUNT_ADDS.get(k - known) {
                     let j = k - known;
@@ -9906,31 +9988,8 @@ impl Shell {
                             ui.set_input(p.input, "");
                         }
                     }
-                } else if let Some(&j) = logins.get(k - known - ACCOUNT_ADDS.len()) {
-                    let provider = &PROVIDERS[j];
-                    let text = format!("Sign in to {}…", provider.name);
-                    let line = std::iter::once(provider.cmd).chain(provider.login.iter().copied()).collect::<Vec<_>>().join(" ");
-                    let w = ui.text_in(&text, label, size, TEXT, Font::Text, Some(view));
-                    let signed = self.signed.1.lock().unwrap()[j];
-                    let plan = crate::setup::lock(&self.setup).codex_plan.clone().filter(|_| provider.id == "codex").map(|p| crate::config::plan_name(&p));
-                    let state = plan.clone().unwrap_or_else(|| "Signed in".into());
-                    if signed {
-                        ui.text_in(&state, Rect { x: label.x + w + ui.px(S12), w: (label.w - w - ui.px(S12)).max(0.0), ..label }, small, DIM, Font::Text, Some(view));
-                    }
-                    ui.hint(shown, &if provider.login.is_empty() { format!("Opens {line} in a console window, where it asks you to sign in") } else { format!("Opens {line} in a console window") });
-                    ui.describe(format!("signin:{}", provider.id), Role::Button, text.trim_end_matches('…'), shown);
-                    ui.access[node].value = signed.then(|| plan.map_or("signed in".into(), |p| format!("signed in, {p} plan")));
-                    if picked {
-                        action = Some(Action::SignIn(provider.id));
-                    }
-                } else {
-                    ui.text_in("Open the accounts folder…", label, size, TEXT, Font::Text, Some(view));
-                    ui.hint(shown, "Each account is a .env file of variables: edit one to change it");
-                    ui.describe(item_key(i, color_rows.len()), Role::Button, "Open the accounts folder", shown);
-                    if let Some(dir) = crate::accounts::folder().filter(|_| picked) {
-                        _ = std::fs::create_dir_all(&dir);
-                        _ = crate::platform::open(&dir);
-                    }
+                } else if let Some(&at) = logins.get(k - known - ACCOUNT_ADDS.len()) {
+                    action = self.login_row(ui, p, at, (i, label, r, view), (focused, hit, picked)).or(action);
                 }
             } else if i >= launch {
                 let k = i - launch;
@@ -10286,10 +10345,10 @@ impl Shell {
         self.picker = Some(k);
     }
 
-    fn setting_words(&self, i: usize, [colors, launch, items]: [usize; 3], color_rows: &[(String, String)], logins: &[usize], models: &[(String, String, bool)]) -> String {
+    fn setting_words(&self, i: usize, [colors, launch, items]: [usize; 3], color_rows: &[(String, String)], logins: &[login_rows::Row], models: &[(String, String, bool)]) -> String {
         let k = i.saturating_sub(launch);
         let dirs = self.config.add_dirs.len();
-        let known = self.accounts.1.len();
+        let known = self.accounts.1.iter().filter(|a| a.provider() == crate::accounts::CLAUDE).count();
         let adds = known + ACCOUNT_ADDS.len();
         let voice = colors - voice_rows::ROWS.len();
         match HOTKEYS.get(i) {
@@ -10330,13 +10389,13 @@ impl Shell {
             None => match i - items {
                 a if a < known => format!("{}\t{}", self.accounts.1[a].name, self.accounts.1[a].kind),
                 a if a < adds => format!("{}\t{}", ACCOUNT_ADDS[a - known].0, ACCOUNT_ADDS[a - known].1),
-                a if a < adds + logins.len() => format!("Sign in to {}\tlogin account", PROVIDERS[logins[a - adds]].name),
-                a if a == adds + logins.len() => "Open the accounts folder".into(),
+                a if a < adds + logins.len() => self.login_row_words(logins[a - adds]),
                 a => {
-                    let (j, ranks) = (a - adds - logins.len() - 1, self.ranking());
-                    match (PROVIDERS.get(j), j.checked_sub(PROVIDERS.len() + 2)) {
+                    let (j, ranks) = (a - adds - logins.len(), self.ranking());
+                    match (PROVIDERS.get(j), j.checked_sub(PROVIDERS.len() + 3)) {
                         (Some(p), _) => format!("{}\tprovider models", p.name),
                         _ if j == PROVIDERS.len() => format!("{}\t{} usage {}", RINGS_ROW[0], RINGS_ROW[1], RINGS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+                        _ if j == PROVIDERS.len() + 1 => self.login_words(),
                         (None, None) => self.limit_words(),
                         (None, Some(k)) => match ranks.get(k) {
                             Some(key) => format!("Continue on {}\tprovider order when one runs out", crate::agents::handoff::label(key)),
@@ -10912,7 +10971,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         shell.toggle_settings(&mut ui);
-        shell.settings_tab = 6;
+        shell.settings_tab = 7;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let quiet = format!("toggle:{}", TOGGLES.iter().position(|t| t.1 == TrayEvent::QuietHours).unwrap());
         shell.panels.last_mut().unwrap().scroll.target = 250.0;
@@ -12259,7 +12318,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:2:Setup");
+        click(&mut ui, &mut shell, "menu:3:Code");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "group-tab:import");
         settle(&mut ui, &mut shell);
@@ -12296,7 +12355,7 @@ mod tests {
         let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
         shell.open_prompt(&mut ui, "hello");
         settle(&mut ui, &mut shell);
-        for (button, row) in [("more", "Setup"), ("bar:1", "Opus 5.5"), ("speed", "Eco mode")] {
+        for (button, row) in [("more", "Library"), ("bar:1", "Opus 5.5"), ("speed", "Eco mode")] {
             shell.open_prompt(&mut ui, "hello");
             settle(&mut ui, &mut shell);
             click(&mut ui, &mut shell, button);
@@ -12308,7 +12367,7 @@ mod tests {
             shell.panels.last_mut().unwrap().rect = Rect::new(at.x - 50.0, at.y - 50.0, at.w + 100.0, at.h + 100.0);
             assert!(click(&mut ui, &mut shell, &key).is_none(), "the card under the menu gets no click");
             settle(&mut ui, &mut shell);
-            assert_eq!(shell.top().rules, button == "more");
+            assert_eq!(shell.top().artifacts, button == "more");
         }
         assert!(shell.config.eco && shell.config.model == "claude-opus-5-5");
         shell.open_prompt(&mut ui, "hello");
@@ -12371,11 +12430,11 @@ mod tests {
         assert!(!shell.sessions.open && shell.more.is_some(), "the pin keeps the menu open and runs nothing");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown), Key::Text("p".into())]);
-        assert_eq!(shell.config.bar_pins, ["sessions", "configure"], "P pins the row the keys are on");
+        assert_eq!(shell.config.bar_pins, ["sessions", "manage"], "P pins the row the keys are on");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         settle(&mut ui, &mut shell);
         let x = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect.x).unwrap();
-        assert!(x(&ui, "speed") < x(&ui, "role") && x(&ui, "role") < x(&ui, "pinned:sessions") && x(&ui, "pinned:sessions") < x(&ui, "pinned:configure") && x(&ui, "pinned:configure") < x(&ui, "more"));
+        assert!(x(&ui, "speed") < x(&ui, "role") && x(&ui, "role") < x(&ui, "pinned:sessions") && x(&ui, "pinned:sessions") < x(&ui, "pinned:manage") && x(&ui, "pinned:manage") < x(&ui, "more"));
         click(&mut ui, &mut shell, "pinned:sessions");
         assert!(shell.sessions.open);
         click(&mut ui, &mut shell, "pinned:sessions");
@@ -12383,10 +12442,10 @@ mod tests {
         settle(&mut ui, &mut shell);
         shell.focus_bar();
         (0..7).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowRight)])));
-        assert_eq!(shell.focus_key().as_deref(), Some("pinned:configure"));
+        assert_eq!(shell.focus_key().as_deref(), Some("pinned:manage"));
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         settle(&mut ui, &mut shell);
-        assert!(shell.top().rules, "a group opens on its first tab, or the one it showed last");
+        assert!(shell.top().tasks, "a group opens on its first tab, or the one it showed last");
         shell.config.bar_pins = shell.more_items(0).iter().map(|m| m.1.to_string()).filter(|id| !id.is_empty()).collect();
         settle(&mut ui, &mut shell);
         let shown = ui.access.iter().filter(|a| a.key.starts_with("pinned:")).count();
@@ -12427,10 +12486,10 @@ mod tests {
             ui.set_input(shell.top().input, "Bash(cargo test:*)");
             shell.panels.last_mut().unwrap().scroll.target = 7.0;
             let size = shell.top().rect;
-            click(&mut ui, &mut shell, "group-tab:setup");
+            click(&mut ui, &mut shell, "group-tab:claude");
             settle(&mut ui, &mut shell);
-            assert!(shell.top().setup && shell.top().adding.is_none() && shell.top().rect == size, "a tab does not move or resize the card");
-            frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+1".into())]);
+            assert!(shell.top().claude && shell.top().adding.is_none() && shell.top().rect == size, "a tab does not move or resize the card");
+            frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
             settle(&mut ui, &mut shell);
             assert!(shell.top().rules && shell.top().adding.is_some() && ui.inputs[shell.top().input].text() == "Bash(cargo test:*)", "what was being typed is still there");
             assert_eq!(shell.top().parked.len(), 1);
@@ -12464,7 +12523,7 @@ mod tests {
         }
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert_eq!(ui.access.iter().filter(|a| a.key.starts_with("pin:") && a.label.starts_with("Unpin")).map(|a| a.key.as_str()).collect::<Vec<_>>(), ["pin:1:Library", "pin:2:Setup"]);
+        assert_eq!(ui.access.iter().filter(|a| a.key.starts_with("pin:") && a.label.starts_with("Unpin")).map(|a| a.key.as_str()).collect::<Vec<_>>(), ["pin:1:Library", "pin:2:Manage"]);
         click(&mut ui, &mut shell, "pin:1:Library");
         assert_eq!(shell.config.bar_pins, ["setup", "gone"]);
         click(&mut ui, &mut shell, "pin:1:Library");
@@ -12476,7 +12535,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
-        let old = [("Artifacts", "artifacts"), ("Skills", "skills"), ("Plugins", "plugins"), ("Connectors", "connectors"), ("Permission rules", "rules"), ("Claude Code settings", "claude"), ("Installation", "setup"), ("Import previous sessions", "import"), ("Devices", "devices"), ("Memory", "memory"), ("Background tasks", "tasks"), ("Scheduled prompts", "schedules"), ("Cloud session", "cloud"), ("Projects", "projects"), ("Workflows", "workflows"), ("Source control", "source"), ("Worktrees", "worktrees")];
+        let old = [("Artifacts", "artifacts"), ("Skills", "skills"), ("Plugins", "plugins"), ("Connectors", "connectors"), ("Permission rules", "rules"), ("Claude Code settings", "claude"), ("Installation", "setup"), ("Import sessions", "import"), ("Devices", "devices"), ("Memory", "memory"), ("Background tasks", "tasks"), ("Scheduled prompts", "schedules"), ("Cloud session", "cloud"), ("Projects", "projects"), ("Workflows", "workflows"), ("Source control", "source"), ("Worktrees", "worktrees")];
         for (name, kind) in old {
             frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+K".into())]);
             settle(&mut ui, &mut shell);
@@ -12676,6 +12735,71 @@ mod tests {
     }
 
     #[test]
+    fn the_close_keys_close_the_card_in_focus_or_every_card() {
+        for layout in ["orbit", "console"] {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { layout: layout.into(), ..Config::default() });
+            let mut store = Store::default();
+            store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/w".into(), model: String::new(), mode: String::new() });
+            let settle = |ui: &mut Ui, shell: &mut Shell| (0..40).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+            let open = |shell: &Shell| shell.panels.iter().filter(|p| !p.closing && !p.fresh()).map(|p| (p.kind(), p.aim.clone().unwrap_or_default())).collect::<Vec<_>>();
+            shell.open_aimed(&mut ui, "a".into());
+            shell.panels.last_mut().unwrap().pinned = true;
+            settle(&mut ui, &mut shell);
+            shell.more_run(&mut ui, "manage", None);
+            settle(&mut ui, &mut shell);
+            assert_eq!(open(&shell), [("", "a".to_string()), ("tasks", String::new())]);
+            frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+W".into())], &store, true);
+            assert_eq!(open(&shell), [("", "a".to_string())], "{layout}: the card on top goes first");
+            shell.more_run(&mut ui, "manage", None);
+            settle(&mut ui, &mut shell);
+            frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Shift+W".into())], &store, true);
+            assert!(open(&shell).is_empty(), "{layout}: a pinned chat closes too");
+        }
+    }
+
+    #[test]
+    fn a_group_card_has_a_close_button_and_lines_beside_its_tabs() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..40).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        for id in ["library", "manage", "code"] {
+            shell.more_run(&mut ui, id, None);
+            settle(&mut ui, &mut shell);
+            let at = |key: &str| ui.access.iter().find(|a| a.key == key).unwrap().rect;
+            let (pin, close, title) = (at("pin"), at("card-close"), at("group-title"));
+            assert!(close.x > pin.x + pin.w && close.x + close.w <= shell.top().rect.x + shell.top().rect.w);
+            let hair = |q: &&crate::ui::Quad| q.color == crate::ui::HAIR;
+            let lines: Vec<[f32; 4]> = ui.quads.iter().filter(hair).map(|q| q.rect).collect();
+            assert!(lines.iter().any(|r| r[3] <= 2.0 && r[1] >= title.y + title.h - 1.0 && r[2] > shell.top().rect.w * 0.9), "{id}: {lines:?}");
+            let rail = ui.access.iter().filter(|a| a.key.starts_with("group-tab:")).map(|a| a.rect.x + a.rect.w).fold(0.0, f32::max);
+            assert!(lines.iter().any(|r| r[2] <= 2.0 && r[0] > rail && r[3] > 100.0), "{id}: {lines:?}");
+            click(&mut ui, &mut shell, "card-close");
+            settle(&mut ui, &mut shell);
+            assert!(!shell.panels.iter().any(Panel::card));
+        }
+    }
+
+    #[test]
+    fn a_new_coordinator_starts_from_the_prompt_and_says_what_it_is() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.add_project("/work/api".into());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..40).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        shell.open_lead(&mut ui, Path::new("/work/api"), "");
+        settle(&mut ui, &mut shell);
+        let target = |ui: &Ui| ui.access.iter().find(|a| a.key == "target").unwrap().label.clone();
+        assert!(target(&ui).starts_with("New coordinator of api"), "{}", target(&ui));
+        ui.set_input(shell.top().input, "ship it");
+        assert!(matches!(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]), Some(Action::Lead(f, p)) if f == Path::new("/work/api") && p == "ship it"));
+        settle(&mut ui, &mut shell);
+        shell.open_lead(&mut ui, Path::new("/work/api"), "");
+        shell.open_prompt(&mut ui, "");
+        settle(&mut ui, &mut shell);
+        assert!(target(&ui).starts_with("New agent in"), "a plain new chat afterwards is a plain one");
+    }
+
+    #[test]
     fn the_mode_button_shows_the_focused_chats_mode() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config { eco: true, last_mode: "eco".into(), ..Config::default() });
@@ -12694,6 +12818,17 @@ mod tests {
             let got = said(&mut ui, &mut shell);
             assert!(got.starts_with(want), "{id}: {got}");
         }
+        shell.config.eco = false;
+        let icon = |ui: &Ui| {
+            let r = ui.access.iter().find(|a| a.key == "speed").unwrap().rect;
+            ui.texts.iter().filter(|t| r.contains(t.pos)).filter_map(|t| if let crate::ui::Src::Label(k) = t.src { Some(k) } else { None }).collect::<Vec<_>>()
+        };
+        shell.open_aimed(&mut ui, "b".into());
+        (0..40).for_each(|_| _ = said(&mut ui, &mut shell));
+        let chat = icon(&ui);
+        shell.more_run(&mut ui, "manage", None);
+        (0..40).for_each(|_| _ = said(&mut ui, &mut shell));
+        assert_eq!(icon(&ui), chat, "a card over a chat in no mode keeps the icon");
         for (id, model) in [("a", "claude-sonnet-5-6"), ("d", "claude-opus-5-6"), ("a", "claude-sonnet-5-6")] {
             shell.open_aimed(&mut ui, id.into());
             said(&mut ui, &mut shell);
@@ -12856,7 +12991,7 @@ mod tests {
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
         assert!(!ui.access.iter().any(|a| a.key.ends_with(":Claude Code settings") || a.key.ends_with(":Background tasks")), "single cards left the menu");
-        click(&mut ui, &mut shell, "menu:3:Manage");
+        click(&mut ui, &mut shell, "menu:2:Manage");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "group-tab:tasks");
         settle(&mut ui, &mut shell);
@@ -13195,8 +13330,8 @@ mod tests {
         *crate::setup::lock(&shell.setup) = crate::setup::demo("done").unwrap();
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(node(&ui, "menu:2:Setup").is_some_and(|l| l.contains("Claude CLI 2.1.330 · update available")), "{:?}", node(&ui, "menu:2:Setup"));
-        click(&mut ui, &mut shell, "menu:2:Setup");
+        assert!(node(&ui, "menu:2:Manage").is_some_and(|l| l.contains("Claude CLI 2.1.330 · update available")), "{:?}", node(&ui, "menu:2:Manage"));
+        click(&mut ui, &mut shell, "menu:2:Manage");
         settle(&mut ui, &mut shell);
         assert!(shell.top().setup && ui.access.iter().any(|a| a.key == "group-tab:setup" && a.value.as_deref() == Some("selected")), "it was the tab shown last");
         assert!(shell.top().setup && node(&ui, "setup-step:2:done").is_some());
@@ -13214,7 +13349,7 @@ mod tests {
         click(&mut ui, &mut shell, "setup-provider:codex-button");
         assert_eq!(shell.notice.take().as_deref(), Some("The demo changes nothing"));
         let demo = shell.repos.demo.take();
-        assert!(matches!(click(&mut ui, &mut shell, "setup-provider:codex-button"), Some(Action::SignIn("codex"))));
+        assert!(matches!(click(&mut ui, &mut shell, "setup-provider:codex-button"), Some(Action::SignIn("codex", None))));
         assert!(matches!(click(&mut ui, &mut shell, "setup-provider:kiro-button"), Some(Action::Provider("kiro"))));
         *shell.signed.1.lock().unwrap() = std::array::from_fn(|k| PROVIDERS[k].id == "codex");
         settle(&mut ui, &mut shell);
@@ -13277,7 +13412,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:4:Code");
+        click(&mut ui, &mut shell, "menu:3:Code");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "group-tab:memory");
         settle(&mut ui, &mut shell);
@@ -13391,7 +13526,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:4:Code");
+        click(&mut ui, &mut shell, "menu:3:Code");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "group-tab:projects");
         settle(&mut ui, &mut shell);
@@ -13574,12 +13709,12 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        for _ in 0..8 {
+        for _ in 0..5 {
             frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
         }
-        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(9));
+        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(6));
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
-        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(7));
+        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(4));
     }
 
     #[test]
@@ -13593,7 +13728,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:9:Release notes");
+        click(&mut ui, &mut shell, "menu:6:Release notes");
         settle(&mut ui, &mut shell);
         assert!(shell.top().notes);
         assert!(ui.access.iter().any(|a| a.key == "notes-section:0:0" && a.label.starts_with(env!("CARGO_PKG_VERSION")) && a.label.ends_with("· running")), "Nova's newest entry comes first and is marked");
@@ -13624,13 +13759,13 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key == "notes-offline") && ui.access.iter().any(|a| a.key == "notes-retry"));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(ui.access.iter().any(|a| a.key == "menu:11:Send feedback") && ui.access.iter().any(|a| a.key == "menu:13:About Nova"), "the whole menu fits without scrolling");
-        assert!(matches!(click(&mut ui, &mut shell, "menu:10:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
+        assert!(ui.access.iter().any(|a| a.key == "menu:8:Send feedback") && ui.access.iter().any(|a| a.key == "menu:10:About Nova"), "the whole menu fits without scrolling");
+        assert!(matches!(click(&mut ui, &mut shell, "menu:7:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:11:Send feedback");
+        click(&mut ui, &mut shell, "menu:8:Send feedback");
         assert_eq!(shell.notice.as_deref(), Some("The demo opens no browser"));
         shell.feedback(&mut ui, "Paste & crash");
         let url = ui.link.take().unwrap_or_default();
@@ -13717,7 +13852,7 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+F".into()), Key::Text("FOLDER".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
-        assert_eq!(keys[..3], ["launch:1", "launch:11", "launch:20"], "rows from New agents then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..3], ["launch:1", "launch:20", "launch:11"], "rows from New agents, Behaviour, then Hotkeys, by label or tip, any case");
         ui.set_input(shell.search_input, "compact at");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "launch:15");
@@ -13750,29 +13885,34 @@ mod tests {
         shell.panels.last_mut().unwrap().scroll.target = 9999.0;
         (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(heads(&ui).iter().any(|h| h == "Terminal and editor"));
-        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+7".into())]);
+        frame(&mut ui, &mut shell, Vec::new());
+        click(&mut ui, &mut shell, "settings-tab:Notifications");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        assert_eq!(heads(&ui)[0], "What to tell you", "Ctrl+7 opens Notifications");
+        assert_eq!(heads(&ui)[0], "What to tell you");
         let toggle = ui.access.iter().find(|a| a.key == "toggle:2").expect("Notifications starts with the switch for all of them");
         assert_eq!(toggle.value.as_deref(), Some("on"), "notifications start on");
         assert!(matches!(click(&mut ui, &mut shell, "toggle:2"), Some(Action::Tray(TrayEvent::Notifications))));
         assert!(matches!(click(&mut ui, &mut shell, "toggle:3"), Some(Action::Tray(TrayEvent::AlertPermission))), "each kind has its own switch");
         assert!(TOGGLES.iter().skip(3).take_while(|t| t.1 != TrayEvent::AlertSubagents).all(|t| alert_kind(t.1)));
         shell.config.hotkeys.insert("model".into(), "Alt+J".into());
-        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+4".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let card = shell.top().rect;
         ui.input.cursor = Some(Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5));
         shell.panels.last_mut().unwrap().scroll.target = 9999.0;
         (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "restore");
-        assert!(shell.config.hotkeys.is_empty(), "Ctrl+4 opens Hotkeys, where restore sits at the end");
+        assert!(shell.config.hotkeys.is_empty(), "Ctrl+5 opens Hotkeys, where restore sits at the end");
         click(&mut ui, &mut shell, "settings-tab:New agents");
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        assert_eq!(heads(&ui)[..2], ["Agents", "Pull requests"], "New agents is grouped under subheadings");
+        assert_eq!(heads(&ui)[..2], ["Agents", "Folders and environment"], "New agents is grouped under subheadings");
         assert!(!ui.access.iter().any(|a| a.label == "Fast mode"), "fast mode lives in the bar's bolt menu only");
         assert!(click(&mut ui, &mut shell, "launch:2").is_none() && !shell.config.wide_context, "launch options flip in the config");
         assert!(click(&mut ui, &mut shell, "launch:4").is_none() && shell.config.chrome, "Claude in Chrome for new agents");
+        assert!(matches!(click(&mut ui, &mut shell, "launch:20"), Some(Action::AddDir)));
+        click(&mut ui, &mut shell, "settings-tab:Behaviour");
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert_eq!(heads(&ui)[..2], ["Pull requests", "Chats"]);
         assert!(click(&mut ui, &mut shell, "launch:6").is_none() && shell.config.auto_merge, "Auto-merge when green for new chats");
         click(&mut ui, &mut shell, "launch:8");
         (0..20).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
@@ -13780,7 +13920,7 @@ mod tests {
         click(&mut ui, &mut shell, &rebase);
         assert_eq!(shell.config.merge_method, "rebase", "the dropdown picks the merge method");
         (0..20).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        shell.panels.last_mut().unwrap().scroll.target = 340.0;
+        shell.panels.last_mut().unwrap().scroll.target = 160.0;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(click(&mut ui, &mut shell, "launch:9").is_none() && shell.config.suggestions, "next prompt suggestions");
         assert!(!shell.config.calls && click(&mut ui, &mut shell, "launch:10").is_none() && shell.config.calls, "chats can call other chats, off until switched on");
@@ -13790,14 +13930,13 @@ mod tests {
         assert!(!shell.config.share && click(&mut ui, &mut shell, "launch:13").is_none() && shell.config.share, "sharing with every CLI, off until switched on");
         assert!(!shell.config.continue_on_reset && click(&mut ui, &mut shell, "launch:14").is_none() && shell.config.continue_on_reset, "carrying on after a limit resets, off until switched on");
         assert!(!shell.config.computer && click(&mut ui, &mut shell, "launch:17").is_none() && shell.config.computer, "computer use, off until switched on");
-        shell.panels.last_mut().unwrap().scroll.target = 440.0;
+        shell.panels.last_mut().unwrap().scroll.target = 260.0;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(!shell.config.timeline && click(&mut ui, &mut shell, "launch:18").is_none() && shell.config.timeline, "the plan timeline, off until switched on");
         assert!(!shell.config.estimates && click(&mut ui, &mut shell, "launch:19").is_none() && shell.config.estimates, "time estimates, off until switched on");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:20"), Some(Action::AddDir)));
-        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+5 opens Accounts with the default first");
+        let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+6 opens Accounts with the default first");
         assert_eq!(default.value.as_deref(), Some("in use"));
         for add in ["Add a Claude login", "Add an API key", "Add a Bedrock profile", "Add a Vertex profile"] {
             assert!(ui.access.iter().any(|a| a.label == add), "{add} is offered");
@@ -13819,7 +13958,7 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key == "color:0" && a.label.starts_with("Fable 5.2 strands")), "Visual lists them");
         shell.config.toggle_model("claude-opus-5-5");
         assert_eq!(rows(&shell).len(), 4, "a model that is off has no colour row");
-        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+7".into())]);
         shell.panels.last_mut().unwrap().scroll.target = 200.0;
         (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(ui.access.iter().any(|a| a.key == "heading:Usage on the bar"), "Providers has subheadings");
@@ -13836,14 +13975,107 @@ mod tests {
         frame(&mut ui, &mut shell, Vec::new());
         assert!(node(&ui, "model-down:claude-fable-5-2").0.ends_with("Move to the bottom"), "Shift turns the move buttons into top and bottom");
         ui.input.mods = winit::keyboard::ModifiersState::empty();
-        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(!ui.access.iter().any(|a| a.key == "signin:gemini"), "a CLI that is not installed has no sign-in row");
         assert_eq!(node(&ui, "signin:codex").1, None, "unknown stays unmarked");
         shell.signed.1.lock().unwrap()[0] = true;
         frame(&mut ui, &mut shell, Vec::new());
         assert_eq!(node(&ui, "signin:codex").1.as_deref(), Some("signed in"));
-        assert!(matches!(click(&mut ui, &mut shell, "signin:codex"), Some(Action::SignIn("codex"))));
+        assert!(matches!(click(&mut ui, &mut shell, "signin:codex"), Some(Action::SignIn("codex", None))));
+    }
+
+    #[test]
+    fn accounts_settings_groups_each_providers_logins_picks_one_and_asks_before_removing() {
+        use crate::accounts::{Account, State};
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { providers: vec!["codex".into()], ..Config::default() });
+        let long = "A login with a very long name that would never fit beside its plan and its remove button";
+        let extra = |n: &str| Account { name: n.into(), kind: "Codex login".into() };
+        let settle = |ui: &mut Ui, shell: &mut Shell| {
+            for _ in 0..12 {
+                shell.accounts = (false, vec![Account { name: crate::accounts::DEFAULT.into(), kind: "Subscription".into() }, extra(long), extra("Work")]);
+                shell.clis = (ui.time, PROVIDERS.each_ref().map(|p| p.id == "codex" || p.id == "kiro"));
+                frame(ui, shell, Vec::new());
+            }
+        };
+        shell.login_states.lock().unwrap().insert("codex/Work".into(), State { signed: true, pays: false, plan: Some("plus".into()) });
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
+        settle(&mut ui, &mut shell);
+        let value = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).unwrap_or_else(|| panic!("{key} is not on screen")).value.clone();
+        let rows = shell.login_rows(1);
+        assert_eq!((rows.len(), shell.login_head(&rows, 5)), (6, Some("One login only")), "Kiro has no way to keep a second login");
+        for head in ["heading:Claude", "heading:Codex"] {
+            assert!(ui.access.iter().any(|a| a.key == head), "{head}");
+        }
+        assert_eq!((value(&ui, "login:codex").as_deref(), value(&ui, "login:codex/Work").as_deref()), (Some("in use"), Some("not in use")));
+        assert_eq!((value(&ui, "signin:codex/Work").as_deref(), value(&ui, &format!("signin:codex/{long}"))), (Some("signed in, plus plan"), None));
+        assert!(matches!(click(&mut ui, &mut shell, "signin:codex/Work"), Some(Action::SignIn("codex", Some(n))) if n == "Work"));
+        settle(&mut ui, &mut shell);
+        let r = ui.access.iter().find(|a| a.key == "login:codex/Work").unwrap().rect;
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + ui.px(40.0), r.y + r.h * 0.5)), true);
+        let action = frame(&mut ui, &mut shell, Vec::new());
+        assert!(matches!(action, Some(Action::UseLogin("codex", Some(n))) if n == "Work"));
+        shell.use_login("codex", Some("Work".into()));
+        settle(&mut ui, &mut shell);
+        assert_eq!((value(&ui, "login:codex/Work").as_deref(), shell.config.login_key("codex:gpt-6").as_str()), (Some("in use"), "codex/Work"));
+        assert_eq!(shell.ranking(), ["claude".to_string(), "codex".into(), format!("codex/{long}"), "codex/Work".into()]);
+    }
+
+    #[test]
+    fn a_chat_on_another_login_is_offered_the_models_of_that_login() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { providers: vec!["codex".into()], ..Config::default() });
+        let ids = |l: &[&str]| l.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+        shell.learn_login("codex", &ids(&["codex:gpt-6"]), true);
+        assert_eq!(shell.locked_on(Some("codex/Work"), "codex:gpt-6"), None, "nothing is locked before the login's models are known");
+        shell.learn_login("codex/Work", &ids(&["codex:gpt-6", "codex:gpt-6-pro"]), true);
+        shell.learn_login("copilot/Work", &ids(&["copilot:"]), true);
+        assert_eq!(shell.locked_on(Some("codex/Work"), "codex:gpt-6-pro"), None);
+        assert_eq!(shell.locked_on(None, "codex:gpt-6-pro").as_deref(), Some("Not on this login"));
+        assert_eq!(shell.locked_on(Some("copilot/Work"), "copilot:gpt-6"), None, "a CLI that lists no models locks none");
+        assert_eq!(shell.known_models("codex").len(), 3);
+    }
+
+    #[test]
+    fn a_used_up_login_moves_the_chat_to_the_next_free_one_and_leaves_the_others_alone() {
+        use crate::accounts::{Account, State};
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { providers: vec!["codex".into()], switch_login: true, ..Config::default() });
+        let kinds = [(crate::accounts::DEFAULT, "Subscription"), ("Home", "Claude login"), ("Key", "API key"), ("Spare", "Codex login"), ("Work", "Codex login")];
+        shell.accounts = (false, kinds.map(|(n, k)| Account { name: n.into(), kind: k.into() }).to_vec());
+        for (key, pays) in [("claude", false), ("claude/Home", false), ("claude/Key", true), ("codex", false), ("codex/Spare", true), ("codex/Work", false)] {
+            shell.login_states.lock().unwrap().insert(key.into(), State { signed: true, pays, plan: None });
+        }
+        let mut store = Store::default();
+        let full = |at| vec![("5h".to_string(), Window { used: 1.0, resets_at: at })];
+        for (id, model, key) in [("a", "codex:gpt-6", "codex"), ("b", "claude-opus-5-5", "claude")] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: model.into(), mode: String::new() });
+            store.logins.insert(id.into(), key.into());
+            store.apply(id, AgentEvent::Limited(Some(900)));
+        }
+        store.limits.insert("codex".into(), full(900));
+        let next = |shell: &mut Shell, store: &Store, id: &str| shell.moves_to(store, store.get(id).unwrap(), 100);
+        let (key, to) = next(&mut shell, &store, "a").unwrap();
+        assert_eq!((key.as_str(), to.model.as_str(), to.account.as_deref()), ("codex/Work", "codex:gpt-6", Some("Work")), "the API key login is passed over");
+        assert_eq!(next(&mut shell, &store, "b").unwrap().0, "claude/Home");
+        let shown = shell.in_use(&store, store.get("a")).1;
+        shell.config.use_login("codex", Some("Work"));
+        assert_eq!((shown["codex"][0].1.used, shell.in_use(&store, None).1.get("codex")), (1.0, None), "the rings follow the login in use");
+        store.limits.insert("codex/Work".into(), full(900));
+        assert!(next(&mut shell, &store, "a").is_none(), "every login is used up, so the chat stops");
+        let logged = |store: &mut Store, id: &str, used: f64| store.apply(id, AgentEvent::Windows(Window { used, resets_at: 900 }, Window { used: 0.1, resets_at: 900 }));
+        store.apply("c", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-opus-5-5".into(), mode: String::new() });
+        store.logins.insert("c".into(), "claude/Home".into());
+        logged(&mut store, "c", 1.0);
+        logged(&mut store, "b", 0.2);
+        assert_eq!((store.usage_of("claude").unwrap().five_hour.used, store.usage_of("claude/Home").unwrap().five_hour.used), (0.2, 1.0));
+        assert!(next(&mut shell, &store, "b").is_none(), "only the API key is left, and Nova never takes that by itself");
+        shell.config.switch_login = false;
+        store.limits.clear();
+        assert!(next(&mut shell, &store, "a").is_none(), "off, nothing moves");
     }
 
     #[test]
@@ -13855,7 +14087,7 @@ mod tests {
         let at = |id: &str| PROVIDERS.iter().position(|p| p.id == id).unwrap();
         shell.clis = (f32::MAX, std::array::from_fn(|k| k == at("antigravity") || k == at("codex")));
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
-        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+7".into())]);
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let value = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).and_then(|a| a.value.clone()).unwrap_or_else(|| panic!("{key} is not on screen"));
         assert_eq!([value(&ui, "provider:antigravity"), value(&ui, "provider:codex"), value(&ui, "provider:qwen"), value(&ui, "provider:grok")], ["on", "off", "not installed", "not installed"]);
@@ -14771,16 +15003,16 @@ mod tests {
             sizes.push(shell.top().rect.h);
         }
         assert!(sizes.iter().all(|h| *h == sizes[0] && *h < 560.0), "a short tab leaves space and a long one scrolls: {sizes:?}");
-        let names = SETTINGS_TABS.map(|t| format!("settings-tab:{t}"));
+        let names = SETTINGS_TABS.iter().map(|t| format!("settings-tab:{t}")).collect::<Vec<_>>();
         for (name, text) in names.iter().zip(SETTINGS_TABS) {
             let shown = ui.access.iter().find(|a| a.key == *name).unwrap().rect.w;
             assert!(shown >= ui.measure(text, ui.px(13.0), Font::Text), "{text} is cut off");
         }
         let spot = |key: &str| ui.access.iter().find(|a| a.key == key).unwrap().rect;
-        let stops = names.each_ref().map(|n| spot(n));
+        let stops: Vec<Rect> = names.iter().map(|n| spot(n)).collect();
         assert!(stops.windows(2).all(|w| w[0].x == w[1].x && w[0].y + w[0].h <= w[1].y), "the sections stand in a column");
         let field = spot("settings-search");
-        assert!(field.y + field.h <= stops[0].y && field.w > shell.top().rect.w * 0.9, "under a search field as wide as the card");
+        assert!(field.y == stops[0].y && field.x > stops[0].x + stops[0].w && field.x + field.w < shell.top().rect.x + shell.top().rect.w, "beside a search field over the rows");
         shell.settings_tab = 1;
         frame(&mut ui, &mut shell, Vec::new());
         let card = shell.top().rect;
@@ -14817,7 +15049,7 @@ mod tests {
         shell.toggle_settings(&mut ui);
         shell.settings_tab = 1;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        shell.panels.last_mut().unwrap().scroll.target = 200.0;
+        shell.panels.last_mut().unwrap().scroll.target = 280.0;
         (0..120).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "step");
         assert!(shell.top().menu.is_some(), "the row opens a menu of choices");
@@ -14959,7 +15191,7 @@ mod tests {
             for i in 0..80 {
                 ui.begin(Vec2::new(width, 800.0), 1.0, 0.016);
                 if i == 40 {
-                    shell.toggle_history(&mut ui);
+                    shell.toggle_dashboard(&mut ui);
                 }
                 shell.build(&mut ui, View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
                 ui.end();
@@ -14982,6 +15214,44 @@ mod tests {
     }
 
     #[test]
+    fn the_session_list_makes_room_for_a_chat_beside_a_side_card_and_comes_back() {
+        let store = crate::agents::demo::store();
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let rest = |ui: &mut Ui, shell: &mut Shell, wide: f32| {
+            for _ in 0..90 {
+                ui.begin(Vec2::new(wide, 800.0), 1.0, 0.016);
+                shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            }
+        };
+        let sides = |shell: &Shell| shell.panels.iter().filter(|p| p.side() && !p.closing).count();
+        rest(&mut ui, &mut shell, 750.0);
+        shell.open_aimed(&mut ui, "demo-0".into());
+        rest(&mut ui, &mut shell, 750.0);
+        assert!(shell.sessions.open);
+        for wide in [640.0, 750.0] {
+            shell.toggle_dashboard(&mut ui);
+            rest(&mut ui, &mut shell, wide);
+            let chat = shell.panels.iter().find(|p| p.aim.is_some()).unwrap().rect;
+            assert!(!shell.sessions.open && sides(&shell) == 1 && chat.w >= 299.0, "{wide}: {chat:?}");
+            assert!(chat.x + chat.w <= shell.side_cell("dashboard").unwrap().x);
+            shell.toggle_dashboard(&mut ui);
+            rest(&mut ui, &mut shell, wide);
+            assert!(shell.sessions.open && sides(&shell) == 0, "the list is back once the card closes");
+        }
+        shell.toggle_dashboard(&mut ui);
+        rest(&mut ui, &mut shell, 750.0);
+        shell.sessions.open = true;
+        rest(&mut ui, &mut shell, 750.0);
+        assert!(shell.sessions.open && sides(&shell) == 0, "asking for the list closes the side card instead");
+        shell.toggle_dashboard(&mut ui);
+        rest(&mut ui, &mut shell, 750.0);
+        rest(&mut ui, &mut shell, 1600.0);
+        assert!(shell.sessions.open && sides(&shell) == 1, "all three show once there is room");
+    }
+
+    #[test]
     fn a_side_card_takes_the_new_chats_place_in_a_window_too_narrow_for_both() {
         let store = Store::default();
         let mut ui = Ui::new();
@@ -14996,16 +15266,16 @@ mod tests {
         let fresh = |shell: &Shell| shell.panels.iter().any(|p| p.fresh() && !p.closing);
         rest(&mut ui, &mut shell, 750.0);
         assert!(fresh(&shell));
-        shell.toggle_history(&mut ui);
+        shell.toggle_dashboard(&mut ui);
         rest(&mut ui, &mut shell, 750.0);
-        assert!(!fresh(&shell) && shell.side_cell("history").is_some());
+        assert!(!fresh(&shell) && shell.side_cell("dashboard").is_some());
         rest(&mut ui, &mut shell, 1600.0);
-        assert!(fresh(&shell) && shell.side_cell("history").is_some(), "both show once there is room");
+        assert!(fresh(&shell) && shell.side_cell("dashboard").is_some(), "both show once there is room");
         rest(&mut ui, &mut shell, 750.0);
-        shell.toggle_history(&mut ui);
+        shell.toggle_dashboard(&mut ui);
         rest(&mut ui, &mut shell, 750.0);
         assert!(!fresh(&shell));
-        shell.toggle_history(&mut ui);
+        shell.toggle_dashboard(&mut ui);
         rest(&mut ui, &mut shell, 750.0);
         assert!(fresh(&shell) && !shell.panels.iter().any(|p| p.side() && !p.closing), "closing the card leaves the new chat");
     }
@@ -15013,7 +15283,7 @@ mod tests {
     #[test]
     fn the_cross_closes_any_stacked_side_card() {
         let store = Store::default();
-        for first in ["dashboard", "history", "notes"] {
+        for first in ["dashboard", "notes"] {
             let mut ui = Ui::new();
             let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
             let step = |ui: &mut Ui, shell: &mut Shell, at: Option<Vec2>, down: bool| {
@@ -15025,8 +15295,6 @@ mod tests {
             (0..40).for_each(|_| step(&mut ui, &mut shell, None, false));
             shell.toggle_dashboard(&mut ui);
             (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
-            shell.toggle_history(&mut ui);
-            (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
             shell.toggle_notes(&mut ui);
             (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
             let cell = shell.side_cell(first).unwrap();
@@ -15036,7 +15304,7 @@ mod tests {
             step(&mut ui, &mut shell, Some(at), true);
             step(&mut ui, &mut shell, Some(at), false);
             (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
-            assert!(shell.side_cell(first).is_none() && shell.stack.len() == 2, "{first} closes: {:?}", shell.stack);
+            assert!(shell.side_cell(first).is_none() && shell.stack.len() == 1, "{first} closes: {:?}", shell.stack);
         }
     }
 
@@ -15045,7 +15313,7 @@ mod tests {
         let store = Store::default();
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
-        let mut step = |ui: &mut Ui, shell: &mut Shell, tall: f32, at: Option<Vec2>, pressed: bool, down: bool| {
+        let step = |ui: &mut Ui, shell: &mut Shell, tall: f32, at: Option<Vec2>, pressed: bool, down: bool| {
             ui.begin(Vec2::new(1600.0, tall), 1.0, 0.016);
             (ui.input.cursor, ui.input.pressed, ui.input.down) = (at, pressed, down);
             shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
@@ -15053,13 +15321,13 @@ mod tests {
         };
         let open = |shell: &Shell| shell.panels.iter().filter(|p| p.side() && !p.closing).count();
         (0..40).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
-        shell.toggle_history(&mut ui);
+        shell.toggle_dashboard(&mut ui);
         (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
         assert!(shell.panels.iter().any(|p| p.fresh() && !p.closing), "the new chat prompt stays beside the card");
-        let alone = shell.side_cell("history").unwrap();
+        let alone = shell.side_cell("dashboard").unwrap();
         shell.toggle_notes(&mut ui);
         (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
-        let cells = |shell: &Shell| (shell.side_cell("history").unwrap(), shell.side_cell("notes").unwrap());
+        let cells = |shell: &Shell| (shell.side_cell("dashboard").unwrap(), shell.side_cell("notes").unwrap());
         let (a, b) = cells(&shell);
         assert!(open(&shell) == 2 && a.y == alone.y && (a.h - b.h).abs() <= 1.0 && b.y == a.y + a.h + 8.0 && b.y + b.h == alone.y + alone.h, "a second card goes below: {a:?} {b:?}");
         assert!(shell.panels.iter().filter(|p| p.side()).all(|p| p.rect.h <= a.h + 1.0));
@@ -15072,13 +15340,6 @@ mod tests {
         let (c, d) = cells(&shell);
         assert!((c.h - a.h - 90.0).abs() <= 1.0 && (b.h - d.h - 90.0).abs() <= 1.0, "the gap drags: {c:?} {d:?}");
         assert_eq!(shell.sessions.sides(), shell.stack, "and the heights are kept");
-        shell.toggle_dashboard(&mut ui);
-        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
-        let third = shell.side_cell("dashboard").unwrap();
-        assert!(open(&shell) == 3 && third.y + third.h == alone.y + alone.h, "a third card fits: {third:?}");
-        shell.toggle_dashboard(&mut ui);
-        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
-        assert_eq!((open(&shell), cells(&shell)), (2, (c, d)), "closing it gives its room back");
         shell.config.layout = "orbit".into();
         (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
         assert_eq!(open(&shell), 1, "Orbit floats one of them");
@@ -15123,7 +15384,7 @@ mod tests {
         step(&mut ui, &mut shell, Vec::new(), Some("dash-show:notes"));
         step(&mut ui, &mut shell, Vec::new(), None);
         step(&mut ui, &mut shell, Vec::new(), Some("dash-up:agents"));
-        assert_eq!(shell.config.dashboard, ["usage", "needs", "tasks", "agents", "schedules", "system"]);
+        assert_eq!(shell.config.dashboard, ["usage", "needs", "tasks", "agents", "schedules", "system", "updates"]);
         step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], None);
         rest(&mut ui, &mut shell);
         assert!(shell.top().dashboard && !shell.top().closing && label(&ui, "dash:notes").is_none(), "Esc leaves the editing, not the card");
@@ -16099,7 +16360,10 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:6:Usage history");
+        click(&mut ui, &mut shell, "menu:2:Manage");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "group-tab:history");
+        settle(&mut ui, &mut shell);
         assert!(shell.top().history && shell.prompt_open());
         settle(&mut ui, &mut shell);
         let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();
@@ -16307,7 +16571,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:2:Setup");
+        click(&mut ui, &mut shell, "menu:1:Library");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "group-tab:rules");
         settle(&mut ui, &mut shell);

@@ -816,6 +816,9 @@ pub struct Store {
     pub usage: Option<Usage>,
     pub signed_out: bool,
     pub limits: BTreeMap<String, limits::Limits>,
+    pub logins: std::collections::HashMap<String, String>,
+    pub usages: BTreeMap<String, Option<Usage>>,
+    pub claude_login: Option<String>,
     pub tasks: std::collections::HashMap<String, (PathBuf, bool)>,
     /// Chats pinned open: they keep their strand whole, past the fade time and the strand limit.
     pub pinned: Vec<String>,
@@ -824,6 +827,17 @@ pub struct Store {
 }
 
 impl Store {
+    fn usage_mut(&mut self, id: &str) -> &mut Option<Usage> {
+        match self.logins.get(id).filter(|k| handoff::split(k).0 == handoff::CLAUDE && k.contains('/')) {
+            Some(k) => self.usages.entry(k.clone()).or_default(),
+            None => &mut self.usage,
+        }
+    }
+
+    pub fn usage_of(&self, key: &str) -> Option<Usage> {
+        if key == handoff::CLAUDE { self.usage } else { self.usages.get(key).copied().flatten() }
+    }
+
     pub fn get(&self, id: &str) -> Option<&Agent> {
         self.agents.iter().find(|a| a.id == id)
     }
@@ -992,10 +1006,11 @@ impl Store {
 
     pub fn apply(&mut self, id: &str, event: AgentEvent) {
         match self.at_home(id, event) {
-            AgentEvent::Usage(u) => self.usage = Some(u),
+            AgentEvent::Usage(u) => *self.usage_mut(id) = Some(u),
             AgentEvent::Windows(five_hour, seven_day) => {
-                let old = self.usage;
-                self.usage = Some(Usage { five_hour, seven_day, fable: old.and_then(|u| u.fable), credits: old.and_then(|u| u.credits) });
+                let slot = self.usage_mut(id);
+                let old = *slot;
+                *slot = Some(Usage { five_hour, seven_day, fable: old.and_then(|u| u.fable), credits: old.and_then(|u| u.credits) });
             }
             AgentEvent::Init { source, folder, model, mode } => {
                 if self.get(id).is_none() {
@@ -1097,7 +1112,7 @@ impl Store {
 
     /// A line from a running agent; only these say whether Claude is signed in now, an old transcript's error does not.
     pub fn apply_live(&mut self, id: &str, line: &Value) {
-        let claude = self.local(id).is_none();
+        let claude = self.local(id).is_none() && self.logins.get(id).is_none_or(|k| *k == handoff::join(handoff::CLAUDE, self.claude_login.as_deref()));
         if claude && line["type"] == "assistant" && ["authentication_failed", "oauth_org_not_allowed"].iter().any(|e| line["error"] == *e) {
             self.signed_out = true;
         } else if claude && line["type"] == "result" && line["is_error"] != true {

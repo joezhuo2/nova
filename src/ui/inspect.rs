@@ -557,7 +557,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
     parts[first..].iter_mut().for_each(|p| p.1 = bright(p.1, lit));
     let wide = ui.measure(CLOCK, size * 0.92, Font::Icon);
     if ring.w > wide {
-        ui.arc(Vec2::new(x + wide * 0.5, row.y + row.h * 0.5), wide * 0.5, ui.px(2.0), nums[0] as f32 / 100.0, linear(tone), super::RING_TRACK);
+        ui.arc(Vec2::new(x + wide * 0.5, row.y + row.h * 0.5), wide * 0.5, ui.px(2.0), nums[0] as f32 / 100.0, linear(tone), super::RING_TRACK, None);
     }
     ui.describe("stats", accesskit::Role::Label, join(&build(goal, full, calls, timed)), row);
     let place = |ui: &mut Ui, i: usize| Rect { x: row.x + spaced_width(ui, &parts[..i], size, STAT_GAP) + space * STAT_GAP, w: spaced_width(ui, &parts[i..=i], size, STAT_GAP), ..row };

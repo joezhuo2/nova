@@ -14,6 +14,7 @@ mod sqlite;
 const HEADER: &str = "nova usage history 3";
 const OLD_HEADER: &str = "nova usage history 2";
 const DAY: i64 = 86_400;
+const HOUR: i64 = 3_600;
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -159,10 +160,6 @@ fn rollout(p: &Path) -> bool {
     jsonl(p) && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rollout-"))
 }
 
-pub fn codex_home() -> Option<PathBuf> {
-    std::env::var_os("CODEX_HOME").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".codex")))
-}
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
     Claude(bool),
@@ -191,6 +188,7 @@ pub fn transcripts(roots: &[PathBuf], home: Option<&Path>, chats: Option<&Path>)
     roots.iter().for_each(|r| crate::agents::import::rollouts(&r.join("sessions"), &mut rollouts));
     found.extend(rollouts.into_iter().filter(|p| rollout(p)).map(|p| (p, Kind::Codex)));
     found.extend(home.map(providers::found).unwrap_or_default());
+    found.extend(home.map(|_| crate::accounts::homes()).into_iter().flatten().flat_map(|h| providers::found(&h)));
     found.extend(chats.map(|p| (p.to_path_buf(), Kind::Chats)));
     found
 }
@@ -312,13 +310,14 @@ pub fn load(text: &str) -> Vec<Transcript> {
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub enum Range {
+    Today,
     Week,
     #[default]
     Month,
     All,
 }
 
-pub const RANGES: [(Range, &str); 3] = [(Range::Week, "7 days"), (Range::Month, "30 days"), (Range::All, "All time")];
+pub const RANGES: [(Range, &str); 4] = [(Range::Today, "Today"), (Range::Week, "7 days"), (Range::Month, "30 days"), (Range::All, "All time")];
 
 #[derive(Default, Debug)]
 pub struct Bucket {
@@ -411,6 +410,9 @@ fn first_of(y: i64, m: usize) -> i64 {
 }
 
 pub fn label(day: i64, step: &str) -> String {
+    if step == "hour" {
+        return format!("{:02}:00", day.rem_euclid(24));
+    }
     let (y, m, d) = civil(day);
     if step == "month" { format!("{} {y}", MONTHS[m - 1]) } else { format!("{} {d}", MONTHS[m - 1]) }
 }
@@ -431,11 +433,13 @@ fn from_chats(f: &Transcript) -> bool {
 }
 
 pub fn summary(files: &[Transcript], outcomes: &[outcomes::Outcome], range: Range, now: u64, offset: i64) -> Summary {
-    let day = |t: u64| (t as i64 + offset).div_euclid(DAY);
-    let today = day(now);
+    let hourly = range == Range::Today;
+    let day = |t: u64| (t as i64 + offset).div_euclid(if hourly { HOUR } else { DAY });
+    let today = if hourly { (now as i64 + offset).div_euclid(DAY) * 24 + 23 } else { day(now) };
     let week = |d: i64| d - (d + 3).rem_euclid(7);
     let first = files.iter().flat_map(|f| f.replies.iter().map(|r| r.at).chain(f.prompts.iter().copied())).filter(|&t| t > 0).min().map_or(today, day).min(today);
     let (step, mut d) = match range {
+        Range::Today => ("hour", today - 23),
         Range::Week => ("day", today - 6),
         Range::Month => ("day", today - 29),
         Range::All if today - first <= 26 * 7 => ("week", week(first)),
@@ -445,7 +449,7 @@ pub fn summary(files: &[Transcript], outcomes: &[outcomes::Outcome], range: Rang
     while d <= today {
         starts.push(d);
         d = match step {
-            "day" => d + 1,
+            "hour" | "day" => d + 1,
             "week" => d + 7,
             _ => first_of(civil(d).0, civil(d).1 + 1),
         };
@@ -466,13 +470,13 @@ pub fn summary(files: &[Transcript], outcomes: &[outcomes::Outcome], range: Rang
             }
         }
         messages += f.prompts.iter().filter(|&&t| slot(t).is_some()).count();
-        let begun = f.session && f.replies.iter().map(|r| r.at).chain(f.prompts.iter().copied()).filter(|&t| t > 0).min().and_then(slot).is_some();
+        let used = f.session && messages > 0;
         s.tokens.add(&tokens);
-        s.sessions += usize::from(begun);
+        s.sessions += usize::from(used);
         s.messages += messages;
-        if begun || messages > 0 {
+        if messages > 0 {
             let row = rows.entry(f.provider.clone()).or_insert_with(|| Provider { id: f.provider.clone(), ..Provider::default() });
-            (row.sessions, row.messages) = (row.sessions + usize::from(begun), row.messages + messages);
+            (row.sessions, row.messages) = (row.sessions + usize::from(used), row.messages + messages);
             row.tokens.add(&tokens);
             mix(&mut row.by, &by);
         }
@@ -489,7 +493,7 @@ pub fn summary(files: &[Transcript], outcomes: &[outcomes::Outcome], range: Rang
         let row = projects.entry(key.to_string()).or_insert_with(|| Project { path, name, ..Project::default() });
         row.tokens.add(&tokens);
         mix(&mut row.by, &by);
-        row.sessions += usize::from(begun);
+        row.sessions += usize::from(used);
     }
     let mut models: HashMap<&String, u64> = HashMap::new();
     s.buckets.iter().flat_map(|b| &b.by).for_each(|(m, t)| *models.entry(m).or_default() += t.counted());
@@ -679,6 +683,18 @@ mod tests {
         assert_eq!(s.models, ["claude-sonnet-5-5", "claude-opus-5", "claude-haiku-5-5"], "models go most tokens first");
         assert_eq!((s.projects.len(), s.projects[0].name.as_str(), s.projects[0].sessions, s.projects[0].tokens.counted()), (1, if cfg!(windows) { "nova" } else { r"C:\work\nova" }, 3, 1153), "a Windows folder is one name on Unix");
         assert_eq!((s.sessions, s.tokens.read), (3, 1000), "a message copied into a resumed transcript counts once");
+    }
+
+    #[test]
+    fn today_counts_by_the_local_hour_and_leaves_yesterday_out() {
+        let t = parse(LINES.as_bytes(), true);
+        let now = crate::agents::parse::instant("2026-12-08T12:00:00Z").unwrap();
+        let s = summary(std::slice::from_ref(&t), &[], Range::Today, now, -5 * 3600);
+        let used: Vec<(&str, u64)> = s.buckets.iter().filter(|b| b.total().counted() > 0).map(|b| (b.label.as_str(), b.total().counted())).collect();
+        assert_eq!((s.step, s.buckets.len(), used), ("hour", 24, vec![("00:00", 3)]), "the evening before is another day in Toronto");
+        assert_eq!((s.sessions, s.messages), (1, 1), "a session begun yesterday and used today counts");
+        let utc = summary(std::slice::from_ref(&t), &[], Range::Today, now, 0);
+        assert_eq!((utc.sessions, utc.buckets[3].total().counted(), utc.buckets[5].total().counted()), (1, 150, 3));
     }
 
     #[test]

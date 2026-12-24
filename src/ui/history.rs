@@ -178,14 +178,14 @@ impl Card {
         let day = (now as i64 + offset).div_euclid(86_400);
         if focused {
             let step = i32::from(ui.key(NamedKey::ArrowRight)) - i32::from(ui.key(NamedKey::ArrowLeft));
-            let at = RANGES.iter().position(|r| r.0 == self.range).unwrap_or(1) as i32;
-            let next = RANGES[(at + step).clamp(0, 2) as usize].0;
+            let at = RANGES.iter().position(|r| r.0 == self.range).unwrap_or(0) as i32;
+            let next = RANGES[(at + step).clamp(0, RANGES.len() as i32 - 1) as usize].0;
             self.switches += u64::from(next != self.range);
             self.range = next;
             self.row = (self.row || ui.key(NamedKey::ArrowDown)) && !ui.key(NamedKey::ArrowUp);
         }
         let range = self.range;
-        let at = RANGES.iter().position(|r| r.0 == range).unwrap_or(1);
+        let at = RANGES.iter().position(|r| r.0 == range).unwrap_or(0);
         if self.shown.is_none() {
             self.pill = super::anim::Rubber::new(at as f32);
         }
@@ -230,12 +230,18 @@ impl Card {
             Some(ms) => format!("Creating the report… {}", duration(ms)),
             None => "Create insights report".to_string(),
         };
+        let tight = view.w < ui.px(430.0);
+        let shown = match running {
+            _ if !tight => word.as_str(),
+            Some(_) => "Creating…",
+            None => "Insights",
+        };
         if focused && self.row && running.is_none() {
-            let w = ui.measure(&word, small, Font::Text) + ui.px(S16);
+            let w = ui.measure(shown, small, Font::Text) + ui.px(S16);
             ui.fill(Rect::new(view.x + view.w - w, top.y + ui.px(S4), w, row - ui.px(S8)), ui.px(ROUND), super::KEY_HOVER);
         }
-        let c = super::bar::word_chip(ui, &word, view.x + view.w, top, top);
-        if running.is_some() {
+        let c = super::bar::word_chip(ui, shown, view.x + view.w, top, top);
+        if running.is_some() && !tight {
             ui.row_orb(Rect { x: c.x - ui.px(24.0), ..c }, Some(top));
         }
         if running.is_none() {
@@ -332,6 +338,7 @@ impl Card {
             ui.hint(shown, &format!("{}\t{} tokens{parts}\nCache reads\t{}", b.label, exact(total.counted()), exact(total.read)));
         }
         let what = match (self.range, s.step) {
+            (Range::Today, _) => "Tokens per hour, today",
             (Range::Week, _) => "Tokens per day, last 7 days",
             (Range::Month, _) => "Tokens per day, last 30 days",
             (_, "week") => "Tokens per week, all time",
@@ -399,6 +406,9 @@ impl Card {
         let over = ui.input.cursor.filter(|_| ui.hovered(reach)).and_then(|c| slice_at(c - centre, outer - thick - ui.px(4.0), outer + ui.px(4.0), &shares));
         let swept = (1.0 - (self.turns as f64 - ui.count("usage:sweep", self.turns as f64))).clamp(0.0, 1.0) as f32;
         let gap = if shares.len() > 1 { ui.px(1.0) / (std::f32::consts::TAU * (outer - thick * 0.5)) } else { 0.0 };
+        if parts.is_empty() {
+            ui.slice(centre, outer, thick, [0.0, 1.0], super::TRACK, Some(view));
+        }
         let mut from = 0.0;
         for (i, (p, share)) in parts.iter().zip(&shares).enumerate() {
             let to = from + share;

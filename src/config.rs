@@ -9,7 +9,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 58] = [
+pub const HOTKEYS: [(&str, &str, &str); 60] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -58,6 +58,8 @@ pub const HOTKEYS: [(&str, &str, &str); 58] = [
     ("back", "Previous chat you had open (Console)", "Ctrl+Left"),
     ("forward", "Next chat you had open (Console)", "Ctrl+Right"),
     ("reopen", "Reopen the chat you closed last (Console)", "Ctrl+Shift+T"),
+    ("close", "Close the card in focus", "Ctrl+W"),
+    ("close_all", "Close every open card", "Ctrl+Shift+W"),
     ("show", "Show or hide Nova from anywhere", "Ctrl+Alt+N"),
     ("quick", "Start a chat from anywhere", "Ctrl+Alt+Space"),
     ("auto_fix", "Auto-fix CI on or off", "Alt+Shift+F"),
@@ -168,6 +170,7 @@ pub struct Config {
     pub role: String,
     pub bar_pins: Vec<String>,
     pub dashboard: Vec<String>,
+    pub system_details: bool,
     pub chrome: bool,
     pub wide_context: bool,
     pub compact_early: Option<bool>,
@@ -176,7 +179,9 @@ pub struct Config {
     pub append_prompt: String,
     pub add_dirs: Vec<PathBuf>,
     pub account: Option<String>,
+    pub logins: BTreeMap<String, String>,
     pub switch_on_limit: bool,
+    pub switch_login: bool,
     pub provider_order: Vec<String>,
     pub step_text: String,
     pub terminal_shell: String,
@@ -329,6 +334,7 @@ impl Default for Config {
             role: String::new(),
             bar_pins: Vec::new(),
             dashboard: crate::ui::bar::dashboard::every(),
+            system_details: false,
             chrome: false,
             wide_context: true,
             compact_early: None,
@@ -337,7 +343,9 @@ impl Default for Config {
             append_prompt: String::new(),
             add_dirs: Vec::new(),
             account: None,
+            logins: BTreeMap::new(),
             switch_on_limit: false,
+            switch_login: false,
             provider_order: Vec::new(),
             step_text: "auto".into(),
             terminal_shell: String::new(),
@@ -473,7 +481,8 @@ fn parse(text: &str) -> Config {
         c.add_dirs = list.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
     }
     c.account = text_of("account");
-    c.switch_on_limit = flag("switch_on_limit", false);
+    c.logins = t.get("logins").and_then(Value::as_table).into_iter().flatten().filter(|(k, _)| crate::accounts::login(k).is_some()).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+    (c.switch_on_limit, c.switch_login) = (flag("switch_on_limit", false), flag("switch_login", false));
     c.provider_order = t.get("provider_order").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.providers = t.get("providers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.hidden_models = t.get("hidden_models").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
@@ -481,10 +490,12 @@ fn parse(text: &str) -> Config {
     c.archived = t.get("archived").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.archived_folders = t.get("archived_folders").and_then(Value::as_array).into_iter().flatten().filter_map(|f| Some((f.get(0)?.as_str().filter(|f| !f.is_empty())?.into(), f.get(1)?.as_integer()?.try_into().ok()?))).collect();
     c.bar_pins = t.get("bar_pins").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-    c.bar_pins.retain(|p| p != "dispatch");
+    c.bar_pins.retain(|p| !["dispatch", "configure", "history", "system"].contains(&p.as_str()));
     if let Some(list) = t.get("dashboard").and_then(Value::as_array) {
-        c.dashboard = crate::ui::bar::dashboard::known(list.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+        let names = |list: &Vec<Value>| list.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        c.dashboard = crate::ui::bar::dashboard::known(names(list), t.get("dashboard_known").and_then(Value::as_array).map(names));
     }
+    c.system_details = flag("system_details", false);
     c.remote_default = flag("remote_default", false);
     c.group_sessions = flag("group_sessions", false);
     c.layout = text_of("layout").filter(|l| l == "console").unwrap_or(c.layout);
@@ -573,6 +584,8 @@ pub fn render(c: &Config) -> String {
     t.insert("archived".into(), Value::Array(c.archived.iter().cloned().map(Value::String).collect()));
     t.insert("archived_folders".into(), Value::Array(c.archived_folders.iter().map(|(f, at)| Value::Array(vec![path(f), Value::Integer(*at as i64)])).collect()));
     t.insert("bar_pins".into(), Value::Array(c.bar_pins.iter().cloned().map(Value::String).collect()));
+    t.insert("system_details".into(), Value::Boolean(c.system_details));
+    t.insert("dashboard_known".into(), Value::Array(crate::ui::bar::dashboard::SECTIONS.iter().map(|s| Value::String(s.0.into())).collect()));
     t.insert("dashboard".into(), Value::Array(c.dashboard.iter().cloned().map(Value::String).collect()));
     t.insert("group_sessions".into(), Value::Boolean(c.group_sessions));
     t.insert("layout".into(), Value::String(c.layout.clone()));
@@ -659,7 +672,11 @@ pub fn render(c: &Config) -> String {
     if let Some(a) = &c.account {
         t.insert("account".into(), Value::String(a.clone()));
     }
+    if !c.logins.is_empty() {
+        t.insert("logins".into(), Value::Table(c.logins.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()));
+    }
     t.insert("switch_on_limit".into(), Value::Boolean(c.switch_on_limit));
+    t.insert("switch_login".into(), Value::Boolean(c.switch_login));
     t.insert("provider_order".into(), Value::Array(c.provider_order.iter().cloned().map(Value::String).collect()));
     t.insert("step_text".into(), Value::String(c.step_text.clone()));
     t.insert("terminal_shell".into(), Value::String(c.terminal_shell.clone()));
@@ -1054,6 +1071,24 @@ impl Config {
         }
     }
 
+    pub fn login_of(&self, provider: &str) -> Option<&str> {
+        if provider == crate::accounts::CLAUDE { self.account.as_deref() } else { self.logins.get(provider).map(String::as_str) }
+    }
+
+    pub fn use_login(&mut self, provider: &str, name: Option<&str>) {
+        let name = name.filter(|n| *n != crate::accounts::main_name(provider)).map(str::to_string);
+        match name {
+            name if provider == crate::accounts::CLAUDE => self.account = name,
+            Some(name) => _ = self.logins.insert(provider.into(), name),
+            None => _ = self.logins.remove(provider),
+        }
+    }
+
+    pub fn login_key(&self, model: &str) -> String {
+        let provider = crate::agents::acp::provider(model).map_or(crate::accounts::CLAUDE, |p| p.0.id);
+        crate::agents::handoff::key(model, self.login_of(provider))
+    }
+
     /// env.txt, then the active account's variables, for every agent Nova starts.
     pub fn agent_env(&self) -> Vec<(String, String)> {
         let mut env: Vec<_> = self.artifacts.then(|| ("CLAUDE_CODE_ARTIFACT".to_string(), "1".to_string())).into_iter().collect();
@@ -1315,8 +1350,8 @@ pub fn owner_of(home: &Path) -> Option<PathBuf> {
 
 pub fn carried_to(folder: &Path, home: &Path) -> PathBuf {
     let Some((tree, main)) = linked(&spelled(folder)).filter(|l| l.0.is_dir() || crate::remote::split(folder).is_some()) else { return home.into() };
-    let inner = home.strip_prefix(&main).ok().filter(|r| !r.as_os_str().is_empty()).map(|r| tree.join(r));
-    inner.filter(|d| d.is_dir()).unwrap_or(tree)
+    let Ok(inner) = home.strip_prefix(&main) else { return home.into() };
+    Some(tree.join(inner)).filter(|d| !inner.as_os_str().is_empty() && d.is_dir()).unwrap_or(tree)
 }
 
 pub fn folder_name(folder: &Path) -> Option<String> {
@@ -1534,7 +1569,8 @@ bad line
 
         assert_eq!(carried_to(&near.join("src"), &api), near, "the new chat works at the top of the worktree");
         assert_eq!(carried_to(&near, &api.join("src")), near.join("src"));
-        assert_eq!(carried_to(&far, &root), far);
+        assert_eq!(carried_to(&far, &api), far);
+        assert_eq!(carried_to(&far, &root), root, "a chat that moved into another project's worktree hands off in its own folder");
         if cfg!(windows) {
             let long = api.canonicalize().unwrap();
             let api = PathBuf::from(long.to_string_lossy().trim_start_matches(r"\\?\"));
@@ -1570,8 +1606,13 @@ bad line
         assert_eq!(on(&c), [true, false, true, true, false], "a worktree's subfolder is the main folder's subfolder");
         assert_eq!(parse(&render(&c)), c);
         assert_eq!(parse("remote_scope = \"x\"").remote_scope, "all");
-        assert_eq!(parse("dashboard = [\"tasks\", \"gone\", 3, \"usage\", \"tasks\"]").dashboard, ["tasks", "usage"], "an unknown section or a second copy is left out");
-        assert_eq!((parse("dashboard = []").dashboard.len(), parse("dashboard = 1").dashboard), (0, Config::default().dashboard));
+        assert_eq!(parse("dashboard = [\"tasks\", \"gone\", 3, \"usage\", \"tasks\"]").dashboard, ["tasks", "usage", "updates"], "an unknown section or a second copy is left out, and a section newer than the list joins it");
+        assert_eq!((parse("dashboard = []").dashboard, parse("dashboard = 1").dashboard), (vec!["updates".to_string()], Config::default().dashboard));
+        let mut chosen = parse("dashboard = [\"worktrees\", \"usage\"]");
+        chosen.dashboard.retain(|s| s != "updates");
+        assert_eq!(parse(&render(&chosen)).dashboard, ["worktrees", "usage"], "a section switched off stays off");
+        chosen.dashboard.clear();
+        assert!(parse(&render(&chosen)).dashboard.is_empty());
         assert_eq!(parse("bar_pins = [\"tasks\", \"dispatch\", \"notes\"]").bar_pins, ["tasks", "notes"], "its More row is gone, so its pin goes too");
         _ = std::fs::remove_dir_all(&root);
     }
@@ -1651,6 +1692,9 @@ bad line
         assert!(!Config::default().estimates && !parse("").estimates && parse(&render(&Config { estimates: true, ..Config::default() })).estimates, "time estimates are off until switched on");
         assert!(!Config::default().unified_instructions && !parse("").unified_instructions, "one instructions file is off until switched on");
         (c.switch_on_limit, c.provider_order) = (true, vec!["codex".into(), "claude/Work key".into(), "claude".into()]);
+        c.switch_login = true;
+        c.use_login("codex", Some("Work"));
+        assert_eq!((c.login_key("codex:gpt-6"), c.login_key("gemini:auto"), c.login_key("claude-opus-5-5")), ("codex/Work".into(), "gemini".into(), "claude/Work key".into()));
         (c.terminal_shell, c.file_editor) = ("cmd".into(), "zed".into());
         c.voice = crate::voice::Setup { mic: "{0.0.1.00000000}.{a1}".into(), voice: "HKEY_LOCAL_MACHINE\\Voices\\DAVID".into(), rate: -3, volume: 50, pause: 2000 };
         assert_eq!(parse("reading_speed = 99\nreading_volume = -5\nspeech_pause_ms = 9000000000").voice, crate::voice::Setup { rate: 10, volume: 10, pause: 3000, ..Default::default() });

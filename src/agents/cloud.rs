@@ -47,7 +47,7 @@ fn created(screen: &str) -> Option<(String, String)> {
 
 pub fn start(folder: &Path, prompt: &str, env: &[(String, String)]) -> Result<(String, String), String> {
     if super::slash::auth_status(env).is_some_and(|s| s["loggedIn"] != true) {
-        return Err("Not signed in to Claude: sign in from More > Setup > Installation, then send it again".into());
+        return Err("Not signed in to Claude: sign in from More > Manage > Installation, then send it again".into());
     }
     let line = format!("claude --cloud {}", quote(prompt));
     let mut t = crate::term::Term::run(folder, 400, 60, &line, env).map_err(|e| format!("Could not run claude: {e}"))?;

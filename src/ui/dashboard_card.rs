@@ -1,29 +1,41 @@
 use super::*;
+use crate::artifacts::Card;
+use crate::ui::artifacts;
+use std::cmp::Reverse;
 
-pub const SECTIONS: [(&str, &str, &str, &str); 7] = [
+pub const SECTIONS: [(&str, &str, &str, &str); 11] = [
     ("usage", CHART, "Usage", "Your plan limits and today's tokens"),
     ("needs", NEEDS, "Needs you", "Agents that wait for an answer"),
     ("tasks", ACTIVITY, "Background tasks", "Shells and agents your chats left running"),
     ("schedules", CLOCK, "Scheduled prompts", "The next prompts that start by themselves"),
     ("agents", CHATS, "Active agents", "Chats that are working now"),
     ("system", help::HEALTH, "System", "Processor, memory, disk and graphics use"),
+    ("updates", EXPORT, "CLI updates", "Newer versions of Claude Code and your other agent CLIs"),
+    ("artifacts", LOG, "Recent artifacts", "The newest documents and pages your agents made"),
+    ("source", HANDOFF, "Pull requests and issues", "What your agents worked on, on GitHub"),
+    ("worktrees", RESTORE, "Worktrees", "The extra git worktrees of your projects"),
     ("notes", help::NOTES, "Release notes", "What this version of Nova changed"),
 ];
+const FIRST: [&str; 7] = ["usage", "needs", "tasks", "schedules", "agents", "system", "notes"];
+const OFF: [&str; 3] = ["artifacts", "source", "worktrees"];
 const MOST: usize = 4;
 const FRESH_USAGE: f32 = 600.0;
 
-pub fn known(names: Vec<String>) -> Vec<String> {
+pub fn known(names: Vec<String>, seen: Option<Vec<String>>) -> Vec<String> {
     let mut kept: Vec<String> = Vec::new();
     for n in names {
         if SECTIONS.iter().any(|s| s.0 == n) && !kept.contains(&n) {
             kept.push(n);
         }
     }
+    let seen = seen.unwrap_or_else(|| FIRST.map(String::from).to_vec());
+    let new = every().into_iter().filter(|n| !seen.contains(n) && !kept.contains(n)).collect::<Vec<_>>();
+    kept.extend(new);
     kept
 }
 
 pub fn every() -> Vec<String> {
-    SECTIONS.map(|s| s.0.to_string()).to_vec()
+    SECTIONS.iter().filter(|s| !OFF.contains(&s.0)).map(|s| s.0.to_string()).collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +43,9 @@ pub(super) enum Go {
     Section(&'static str),
     Chat(String),
     Task(String, String),
+    Made(String, Card),
+    Link(String),
+    Folder(PathBuf),
 }
 
 struct Line {
@@ -50,7 +65,7 @@ impl Shell {
         }
     }
 
-    fn dashboard_lines(&mut self, ui: &Ui, v: &View, p: &mut Panel, id: &'static str) -> (Vec<Line>, &'static str) {
+    fn dashboard_lines(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, id: &'static str) -> (Vec<Line>, &'static str) {
         let line = |key: String, text: String, side: String, go: Go| Line { key, text, side, tone: DIM, go: Some(go) };
         let title = |a: &Agent| if a.title.is_empty() { "Untitled agent".to_string() } else { inspect::short(&a.title, 200) };
         let mut rows = Vec::new();
@@ -60,7 +75,8 @@ impl Shell {
                     self.usage_read = ui.time;
                     self.read_usage();
                 }
-                let sets = ring_sets(&self.config.providers, v.store.usage, &v.store.limits, v.now);
+                let (usage, limits, names) = self.in_use(v.store, None);
+                let sets = ring_sets(&self.config.providers, usage, &limits, v.now);
                 for (provider, name, _, text) in &sets {
                     for (i, l) in text.lines().filter(|l| *l != *name).enumerate() {
                         let mut cells = l.split('\t');
@@ -68,7 +84,7 @@ impl Shell {
                         let cells: Vec<&str> = cells.collect();
                         let used = cells.first().and_then(|c| c.strip_suffix('%')?.parse::<f64>().ok()).unwrap_or(0.0);
                         let side = spoken(&cells.join(" · "));
-                        let text = if sets.len() > 1 { format!("{name} {what}") } else { what.to_string() };
+                        let text = if let Some(login) = names.get(*provider) { format!("{login} {what}") } else if sets.len() > 1 { format!("{name} {what}") } else { what.to_string() };
                         rows.push(Line { tone: usage_color(used / 100.0), ..line(format!("{provider}:{i}"), text, side, Go::Section(id)) });
                     }
                 }
@@ -98,13 +114,43 @@ impl Shell {
                 "No agents working"
             }
             "system" => {
-                let t = self.system_use(v.store).totals.clone();
-                let of = |v: Option<[u64; 2]>| v.map(|[used, all]| used as f32 / all.max(1) as f32);
-                for (name, share) in [("CPU", t.cpu), ("Memory", of(t.memory)), ("Disk", of(t.disk)), ("GPU", t.gpu)] {
-                    let share = share.map(|s| (system_card::percent(s), usage_color(s as f64)));
-                    rows.extend(share.map(|(side, tone)| Line { tone, ..line(name.into(), name.into(), side, Go::Section(id)) }));
-                }
-                "Measuring…"
+                rows.push(line("rings".into(), "System".into(), String::new(), Go::Section(id)));
+                ""
+            }
+            "updates" => {
+                let (found, checking) = self.cli_updates(ui);
+                rows.extend(found.into_iter().map(|(name, have, new)| line(name.into(), name.into(), format!("{have} → {new}"), Go::Section(id))));
+                if checking { "Checking for updates…" } else { "No updates to install" }
+            }
+            "artifacts" => {
+                self.read_made(ui, v.store);
+                let mut all: Vec<_> = self.made.1.iter().flat_map(|m| m.cards.iter().filter(|c| artifacts::press(c).is_some()).map(move |c| (m, c))).collect();
+                all.sort_by_key(|(_, c)| Reverse(c.at));
+                rows.extend(all.into_iter().map(|(m, c)| line(format!("{}:{}", m.id, c.path.display()), c.name.clone(), inspect::short(&m.title, 40), Go::Made(m.id.clone(), c.clone()))));
+                if self.made.0 == f32::MIN { "Looking for documents…" } else { "No artifacts yet" }
+            }
+            "source" => {
+                let (mut all, _, _, loaded) = self.known_pulls();
+                all.sort_by_key(|r| (matches!(r.state.as_str(), "Merged" | "Closed"), Reverse(r.at)));
+                rows.extend(all.iter().map(|r| {
+                    let title = if !r.title.is_empty() { &r.title } else if r.issue { "Issue" } else { "Pull request" };
+                    let project = super::super::sessions::group_name(&self.config, &r.home);
+                    let side = [r.state.as_str(), &project].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                    line(format!("{}#{}", r.repo, r.number), format!("#{} {title}", r.number), side, Go::Link(source_card::url(r)))
+                }));
+                if loaded { "No pull requests or issues yet" } else { "Looking for pull requests and issues…" }
+            }
+            "worktrees" => {
+                let (mut all, busy, asked) = self.known_trees(v.store);
+                all.retain(|t| !t.gone);
+                all.sort_by_key(|t| Reverse(t.at));
+                rows.extend(all.iter().map(|t| {
+                    let name = t.path.file_name().map_or(t.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                    let changes = t.changed.map(|n| if n == 0 { "No changes".to_string() } else { inspect::plural(n, "change") });
+                    let side = changes.into_iter().chain([super::super::sessions::group_name(&self.config, &t.root)]).collect::<Vec<_>>().join(" · ");
+                    line(t.path.display().to_string(), name, side, Go::Folder(t.path.clone()))
+                }));
+                if asked && !busy { "No extra worktrees" } else { "Looking for worktrees…" }
             }
             _ => {
                 let version = env!("CARGO_PKG_VERSION");
@@ -117,6 +163,20 @@ impl Shell {
             }
         };
         (rows, none)
+    }
+
+    fn cli_updates(&mut self, ui: &Ui) -> (Vec<(&'static str, String, String)>, bool) {
+        self.refresh_providers(ui);
+        let demo = self.repos.demo.is_some();
+        let s = if demo { crate::setup::demo("done").unwrap_or_default() } else { crate::setup::lock(&self.setup).clone() };
+        let mut found: Vec<_> = s.update().and_then(|new| Some(("Claude Code", s.version.clone()?, new.to_string()))).into_iter().collect();
+        let versions = self.versions.1.lock().unwrap().clone();
+        for (p, (have, newest)) in PROVIDERS.iter().zip(versions).filter(|(p, _)| self.config.providers.iter().any(|x| x == p.id)) {
+            if let Some((have, new)) = have.zip(newest).filter(|(have, new)| crate::update::numbers(new) > crate::update::numbers(have)) {
+                found.push((p.name, have, new));
+            }
+        }
+        (found, !demo && (!s.checked || s.checking))
     }
 
     pub(super) fn dashboard_card(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, area: Rect, focused: bool) {
@@ -137,7 +197,8 @@ impl Shell {
             if rows.is_empty() {
                 rows.push(Line { key: "none".into(), text: none.into(), side: String::new(), tone: DIM, go: None });
             }
-            lines.extend(rows.into_iter().map(|r| (2, Line { key: format!("dash-{id}:{}", r.key), ..r })));
+            let kind = if id == "system" { 3 } else { 2 };
+            lines.extend(rows.into_iter().map(|r| (kind, Line { key: format!("dash-{id}:{}", r.key), ..r })));
         }
         if lines.is_empty() {
             lines.push((1, Line { key: "dash-empty".into(), text: "Every section is off. Edit turns them on".into(), side: String::new(), tone: DIM, go: None }));
@@ -151,22 +212,34 @@ impl Shell {
         }
         let entered = focused && ui.key(NamedKey::Enter);
         let gap = ui.px(S12);
+        let tall = |kind: usize| if kind == 3 { system_card::rings_height(ui) } else { row };
         let tops: Vec<f32> = lines.iter().enumerate().scan(0.0, |y, (i, l)| {
             *y += if l.0 == 0 && i > 0 { gap } else { 0.0 };
-            Some(std::mem::replace(y, *y + row))
+            Some(std::mem::replace(y, *y + tall(l.0)))
         }).collect();
-        if let Some(top) = p.row.filter(|_| step != 0).map(|r| tops[r]) {
-            p.scroll.target = p.scroll.target.min(top).max(top + row - view.h);
+        if let Some((top, h)) = p.row.filter(|_| step != 0).map(|r| (tops[r], tall(lines[r].0))) {
+            p.scroll.target = p.scroll.target.min(top).max(top + h - view.h);
         }
-        let y0 = ui.scroll_top(&mut p.scroll, view, tops.last().map_or(0.0, |t| t + row));
+        let content = tops.last().zip(lines.last()).map_or(0.0, |(t, l)| t + tall(l.0));
+        let heights: Vec<f32> = lines.iter().map(|l| tall(l.0)).collect();
+        let y0 = ui.scroll_top(&mut p.scroll, view, content);
         for (i, ((kind, l), top)) in lines.iter().zip(&tops).enumerate() {
-            let r = Rect::new(view.x, y0 + top, view.w, row);
+            let r = Rect::new(view.x, y0 + top, view.w, heights[i]);
             let shown = r.intersect(&view);
             if shown.h < 1.0 {
                 continue;
             }
-            if l.go.is_some() && (ui.hovered(shown) || (focused && p.row == Some(i))) {
+            let ringed = *kind == 3;
+            if l.go.is_some() && ((ui.hovered(shown) && !ringed) || (focused && p.row == Some(i))) {
                 ui.fill(shown, ui.px(ROUND), HOVER);
+            }
+            if ringed {
+                let s = self.system_use(v.store);
+                system_card::rings(ui, &s, Rect { y: r.y + ui.px(S4), h: r.h - ui.px(S4), ..r }, view, "dash-system", true);
+                if ui.clicked(shown) || (entered && p.row == Some(i)) {
+                    self.went = l.go.clone();
+                }
+                continue;
             }
             let mut at = Rect { x: r.x + inset, w: r.w - inset * 2.0, ..r };
             if let Some(s) = SECTIONS.iter().find(|s| *kind == 0 && l.go == Some(Go::Section(s.0))) {
@@ -175,11 +248,12 @@ impl Shell {
             if *kind != 1 {
                 at = Rect { x: at.x + ui.px(S24), w: at.w - ui.px(S24), ..at };
             }
-            let side = ui.fit(&l.side, small, Font::Text, at.w * 0.5);
+            let (font, tone) = if *kind == 0 { (Font::Label, TEXT) } else if l.go.is_none() { (Font::Text, DIM) } else { (Font::Text, TEXT) };
+            let spare = at.w - ui.measure(&l.text, size, font) - ui.px(S12);
+            let side = ui.fit(&l.side, small, Font::Text, spare.max(at.w * 0.5));
             let sw = ui.measure(&side, small, Font::Text);
             ui.text_in(&side, Rect { x: at.x + at.w - sw, w: sw, ..at }, small, l.tone, Font::Text, Some(view));
             let room = (at.w - if sw > 0.0 { sw + ui.px(S12) } else { 0.0 }).max(0.0);
-            let (font, tone) = if *kind == 0 { (Font::Label, TEXT) } else if l.go.is_none() { (Font::Text, DIM) } else { (Font::Text, TEXT) };
             let fitted = ui.fit(&l.text, size, font, room);
             ui.text_in(&fitted, Rect { w: room, ..at }, size, tone, font, Some(view));
             if fitted != l.text || side != l.side {
@@ -292,6 +366,19 @@ impl Shell {
                     p.task = Some((agent, task));
                 }
             }
+            Go::Made(chat, c) => {
+                if let Some((what, _)) = artifacts::press(&c) {
+                    artifacts::run(ui, &c, what);
+                }
+                if let Some((path, _)) = ui.preview.take() {
+                    self.reveal = Some((chat, Some(path)));
+                }
+            }
+            Go::Link(to) if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some(format!("The demo opens nothing: {to}"))),
+            Go::Link(to) => ui.link = Some(to),
+            Go::Folder(_) if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some("The demo opens and removes nothing".into())),
+            Go::Folder(path) => _ = crate::platform::open(&path),
+            Go::Section("updates") => self.open_setup(ui),
             Go::Section("usage") => self.open_history(ui),
             Go::Section("system") => self.toggle_system(ui),
             Go::Section("needs") => {
@@ -305,5 +392,54 @@ impl Shell {
             Go::Section(id) => return self.more_run(ui, id, None),
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_new_sections_show_their_lines_and_open_the_right_card() {
+        let opened = || {
+            let mut ui = Ui::new();
+            let dashboard = ["system", "updates", "artifacts", "source", "worktrees"].map(String::from).to_vec();
+            let mut shell = Shell::new(&mut ui, Config { dashboard, layout: "console".into(), ..Config::default() });
+            shell.repos.demo = Some(crate::agents::demo::repo());
+            shell.toggle_dashboard(&mut ui);
+            (ui, shell)
+        };
+        let (mut ui, mut shell) = opened();
+        let store = crate::agents::demo::store();
+        let step = |ui: &mut Ui, shell: &mut Shell, wide: f32, click: Option<&str>| {
+            let at = click.map(|key| ui.access.iter().find(|n| n.key.trim_end_matches('@') == key).unwrap_or_else(|| panic!("no {key}")).rect).map(|r| Vec2::new(r.x + 20.0, r.y + r.h * 0.5));
+            for held in [at.is_some(), false].into_iter().take(1 + at.is_some() as usize) {
+                ui.begin(Vec2::new(wide, 1100.0), 1.0, 0.016);
+                (ui.input.cursor, ui.input.pressed, ui.input.down) = (at, held, held);
+                shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            }
+            (0..60).for_each(|_| {
+                ui.begin(Vec2::new(wide, 1100.0), 1.0, 0.016);
+                shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            });
+        };
+        let label = |ui: &Ui, key: &str| ui.access.iter().find(|n| n.key.starts_with(key)).map(|n| n.label.clone()).unwrap_or_default();
+        for wide in [1600.0, 640.0, 420.0] {
+            step(&mut ui, &mut shell, wide, None);
+            let rings: Vec<Rect> = ui.access.iter().filter(|n| n.key.starts_with("dash-system:")).map(|n| n.rect).collect();
+            assert!(rings.len() == 4 && rings.windows(2).all(|r| r[0].y == r[1].y && r[0].x + r[0].w <= r[1].x + 0.5), "four rings in one row at {wide}: {rings:?}");
+        }
+        step(&mut ui, &mut shell, 1600.0, None);
+        assert_eq!(label(&ui, "dash-updates:Claude Code"), "Claude Code, 2.1.330 → 2.1.340");
+        assert!(label(&ui, "dash-source:").starts_with("#42 ") && label(&ui, "dash-worktrees:").starts_with("rate-limit, 4 changes"));
+        assert_eq!(ui.access.iter().filter(|n| n.key.starts_with("dash-source:")).count(), MOST, "only the first lines");
+        for (key, kind) in [("dash:updates", "setup"), ("dash:artifacts", "artifacts"), ("dash:source", "source"), ("dash:worktrees", "worktrees"), ("dash-system:Memory", "system")] {
+            let (mut ui, mut shell) = opened();
+            step(&mut ui, &mut shell, 1600.0, None);
+            step(&mut ui, &mut shell, 1600.0, Some(key));
+            assert_eq!(shell.top().kind(), kind, "{key}");
+        }
     }
 }

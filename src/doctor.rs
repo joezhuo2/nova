@@ -55,7 +55,7 @@ fn word(v: &Value) -> Option<&str> {
 
 pub fn checks(f: &Found) -> Vec<Check> {
     use Mark::*;
-    const SETUP: &str = "Open Setup in the bar's ⋯ menu";
+    const SETUP: &str = "Open Manage > Installation in the bar's ☰ menu";
     let mut out = vec![match &f.cli {
         Some(v) => check("Claude CLI", Pass, format!("Version {v}"), ""),
         None => check("Claude CLI", Fail, "Not found", format!("{SETUP} to install it")),
@@ -73,7 +73,7 @@ pub fn checks(f: &Found) -> Vec<Check> {
             check("Sign-in", Pass, word(&a["subscriptionType"]).map_or(format!("Signed in with {how}"), |plan| format!("Signed in with {how} ({plan})")), "")
         }
         Some(_) => check("Sign-in", Fail, "Signed out", "Type /login to sign in"),
-        None => check("Sign-in", Warn, "claude auth status did not answer", "Run again, and reinstall the CLI from Setup if it keeps failing"),
+        None => check("Sign-in", Warn, "claude auth status did not answer", "Run again, and reinstall the CLI from Manage > Installation if it keeps failing"),
     });
     for (level, path, parsed) in &f.settings {
         let name = format!("{level} settings");

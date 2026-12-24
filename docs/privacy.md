@@ -23,7 +23,17 @@
   makes one, Nova refuses everything it asks to do except use its image and
   video tools.
 - Settings live in `%APPDATA%/nova/config.toml`.
-- The Devices tab of the Setup card reads the system, processor, memory, disk,
+- An extra login of Codex, opencode, Copilot, Gemini, Qwen or Grok has its own
+  folder in `%APPDATA%/nova/accounts`, where the CLI itself keeps the sign-in.
+  Nova copies your settings and instruction files for that CLI into it and links
+  folders such as skills; a key you wrote into those settings, for example for
+  an MCP server, is copied with them. Nova never copies a sign-in. It reads each
+  login's own files on this PC to see whether it is signed in, on which Codex
+  plan, and whether it is a subscription or an API key, and keeps none of the
+  tokens. For a Claude login it only checks that an account is named in that
+  login's `.claude.json`. Removing a login leaves its folder.
+- `%APPDATA%/nova/cards.json` notes which login each chat runs on.
+- The Devices tab of the Manage card reads the system, processor, memory, disk,
   graphics, uptime and Claude version of this computer and of the remotes you
   added, over the same `ssh` and `wsl.exe` your chats use, and the same kind of
   details from phones through `adb` or Apple's `devicectl`. `adb` leaves its own
@@ -80,15 +90,15 @@
   on) lets the Claude app and claude.ai/code see and continue each chat it
   covers. Nova reads the `.git` file of a chat's folder to tell which project
   a worktree belongs to.
-- With Settings > New agents > Computer use on, a chat can take screenshots of
+- With Settings > Behaviour > Computer use on, a chat can take screenshots of
   your main screen and act in your apps. Each screenshot is sent to that
   chat's model like any image, so whatever is on screen goes with it; the
   file in your temp folder is deleted as soon as it is sent. Nova takes a
   screenshot only when a chat asks for one or has just acted.
-- With Settings > New agents > Claude Artifacts on, Claude Code can upload a page
+- With Settings > Behaviour > Claude Artifacts on, Claude Code can upload a page
   to claude.ai after you allow it. The page is private to you until you share it.
   The switch is off by default.
-- For the compaction switch in Settings > New agents, Nova reads the
+- For the compaction switch in Settings > Behaviour, Nova reads the
   auto-compact window from Claude Code's settings files and the compaction
   limit from Codex's and Grok's `config.toml`. It writes none of them; Gemini
   and Qwen get a small defaults file of Nova's own in `%APPDATA%/nova`.
