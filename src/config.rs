@@ -535,7 +535,7 @@ fn parse(text: &str) -> Config {
     let schedule = |s: &Value| {
         let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_owned);
         let when = crate::schedule::parse(&text("when")?)?.0;
-        Some(Schedule { when, prompt: text("prompt")?, folder: text("folder").map(PathBuf::from), model: text("model")?, effort: text("effort")?, mode: text("mode")?, next: s.get("next")?.as_integer()?.try_into().ok()? })
+        Some(Schedule { when, prompt: text("prompt")?, folder: text("folder").map(PathBuf::from), model: text("model")?, effort: text("effort")?, mode: text("mode")?, next: s.get("next")?.as_integer()?.try_into().ok()?, chat: text("chat"), title: text("chat_title").unwrap_or_default(), failed: text("failed"), waiting: None })
     };
     c.schedules = t.get("schedules").and_then(Value::as_array).into_iter().flatten().filter_map(schedule).collect();
     let remote = |r: &Value| {
@@ -710,6 +710,9 @@ pub fn render(c: &Config) -> String {
         }
         if let Some(f) = &s.folder {
             row.insert("folder".into(), path(f));
+        }
+        for (k, v) in [("chat", s.chat.as_ref()), ("chat_title", Some(&s.title).filter(|t| !t.is_empty())), ("failed", s.failed.as_ref())] {
+            v.map(|v| row.insert(k.into(), Value::String(v.clone())));
         }
         row.insert("next".into(), Value::Integer(s.next as i64));
         Value::Table(row)
@@ -1199,7 +1202,11 @@ impl Config {
     }
 
     pub fn relink(&mut self, from: &str, to: &str) -> bool {
-        let Some(p) = self.projects.iter_mut().find(|p| p.has(from)) else { return false };
+        let mut moved = false;
+        for s in self.schedules.iter_mut().filter(|s| s.chat.as_deref() == Some(from)) {
+            (s.chat, moved) = (Some(to.into()), true);
+        }
+        let Some(p) = self.projects.iter_mut().find(|p| p.has(from)) else { return moved };
         if p.coordinator == from {
             p.coordinator = to.into();
         }
@@ -1716,8 +1723,9 @@ bad line
         (c.keep_awake, c.quiet_fullscreen, c.quiet_hours, c.quiet_kept) = (true, true, "22:30-07:00".into(), "23:00-06:00".into());
         c.hotkeys.insert("model".into(), "Ctrl+Shift+M".into());
         c.strand_colors.insert("opus".into(), 0x7FE3C4);
-        let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000 };
-        c.schedules = vec![every.clone(), Schedule { when: crate::schedule::When::Daily(545), folder: None, ..every }];
+        let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000, chat: None, title: String::new(), failed: None, waiting: None };
+        let kept = Schedule { chat: Some("s-1".into()), title: "Fix \"it\"".into(), failed: Some(crate::schedule::NOT_FOUND.into()), ..every.clone() };
+        c.schedules = vec![every.clone(), kept, Schedule { chat: Some(String::new()), ..every.clone() }, Schedule { when: crate::schedule::When::Daily(545), folder: None, ..every }];
         (c.catch_up, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset) = (true, true, true, true, true, true);
         assert!(!parse("").artifacts && !Config::default().agent_env().iter().any(|v| v.0 == "CLAUDE_CODE_ARTIFACT"), "Claude Artifacts are off until switched on");
         assert_eq!(c.agent_env()[0], ("CLAUDE_CODE_ARTIFACT".into(), "1".into()));

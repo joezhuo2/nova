@@ -1004,11 +1004,21 @@ rows stay, and so does the thinking orb.
 - **Background tasks** (`Ctrl+J`, a tab of the **Manage** card) lists each agent's
   running tasks, with their live output and a button to stop them.
 - **Scheduled prompts**: `/schedule every 30m PROMPT`, `/schedule 2h PROMPT`
-  or `/schedule daily 09:00 PROMPT` starts a new agent with that prompt on a
-  timer, in the folder and with the model, effort and permission mode in use
-  when you set it. The clock on the bar, or `/schedule` alone, lists them
-  soonest first, each with a button to remove it. They run while Nova is
-  open, the tray included. A run missed while Nova was closed is skipped,
+  or `/schedule daily 09:00 PROMPT` runs that prompt on a timer. Typed in a
+  chat it continues that chat, which keeps its context, model, effort,
+  permission mode, folder and login; an ended chat is resumed. Typed anywhere
+  else, or as `/schedule new every 30m PROMPT`, it starts a new chat each
+  time, in the folder and with the settings in use when you set it.
+  `/schedule here every 30m PROMPT` always means the open chat. If the chat
+  is working or waits for you, the prompt waits in its queue, once, however
+  many runs pass. If the chat is gone, cannot be resumed or is open in
+  another program, the schedule stays and shows why, with **Try again**.
+  `/schedule` alone, or the **Scheduled prompts** tab of the **Manage** card,
+  lists them soonest first. Each has a menu for **New chat each time**,
+  **Keep one chat** (the next run starts a chat and later runs continue it)
+  or **Continue this chat** (the chat the card was opened from), and a button
+  to remove it; clicking one that continues a chat opens the chat. They run
+  while Nova is open, the tray included. A run missed while Nova was closed is skipped,
   unless **Run missed schedules** is on under Settings > New agents: then it
   runs once when Nova opens.
 

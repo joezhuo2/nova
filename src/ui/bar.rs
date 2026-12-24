@@ -69,6 +69,8 @@ mod handoff_ui;
 #[path = "login_rows.rs"]
 mod login_rows;
 pub use login_rows::provider_name;
+#[path = "schedules_card.rs"]
+mod schedules_card;
 #[path = "rules_card.rs"]
 mod rules_card;
 #[path = "leave_card.rs"]
@@ -3378,6 +3380,21 @@ impl Shell {
         }
     }
 
+    pub fn next_queued(&mut self, store: &Store) -> Option<Action> {
+        let due = self.queued.keys().find(|id| store.get(id).is_none_or(|a| !a.busy())).cloned();
+        let (id, text) = self.queued.remove_entry(&due?)?;
+        let (first, rest) = crate::agents::relay::dequeue(&text);
+        store.get(&id)?;
+        if !rest.is_empty() {
+            self.queued.insert(id.clone(), rest.into());
+        }
+        Some(Action::Send(id, first.into()))
+    }
+
+    pub fn queue_once(&mut self, id: &str, text: &str) {
+        crate::agents::relay::enqueue_once(self.queued.entry(id.into()).or_default(), text);
+    }
+
     pub fn has_queued(&self, id: &str) -> bool {
         self.queued.contains_key(id)
     }
@@ -4632,14 +4649,7 @@ impl Shell {
                 None => action = action.or(Some(Action::Launch(said))),
             }
         }
-        let due = self.queued.keys().find(|id| v.store.get(id).is_none_or(|a| !a.busy())).cloned();
-        if let Some((id, text)) = due.filter(|_| action.is_none()).and_then(|id| self.queued.remove_entry(&id)) {
-            let (first, rest) = crate::agents::relay::dequeue(&text);
-            if !rest.is_empty() && v.store.get(&id).is_some() {
-                self.queued.insert(id.clone(), rest.into());
-            }
-            action = v.store.get(&id).map(|_| Action::Send(id, first.into()));
-        }
+        action = action.or_else(|| self.next_queued(v.store));
         if let Some((centre, radius)) = v.nucleus.filter(|_| self.panels.is_empty() && self.config.empty_hint && !self.console()) {
             let (text, size) = ("Type to start an agent", ui.px(13.0));
             let w = ui.measure(text, size, Font::Text);
@@ -4920,68 +4930,6 @@ impl Shell {
         }
         ui.describe("task-output", Role::Terminal, lines.iter().rev().take(fit).rev().copied().collect::<Vec<_>>().join("\n"), out);
         action
-    }
-
-    fn schedules_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect) {
-        let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(ROW));
-        let view = ui.well(area);
-        if self.config.schedules.is_empty() {
-            let none = "Nothing scheduled. Type /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT";
-            let inset = ui.px(8.0);
-            let h = ui.wrapped_height(none, size, view.w - inset * 2.0) + inset * 2.0;
-            ui.wrapped(none, Vec2::new(view.x + inset, view.y + inset), size, DIM, Font::Text, view.w - inset * 2.0, Some(view));
-            ui.describe("schedules-none", Role::Label, none, Rect { h, ..view }.intersect(&view));
-            p.scroll.content = h;
-            return;
-        }
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let mut soonest: Vec<usize> = (0..self.config.schedules.len()).collect();
-        soonest.sort_by_key(|&i| self.config.schedules[i].next);
-        let mut removed = None;
-        let mut y = ui.scroll_top(&mut p.scroll, view, soonest.len() as f32 * row);
-        for i in soonest {
-            let s = &self.config.schedules[i];
-            let r = Rect::new(view.x, y, view.w, row);
-            y += row;
-            let shown = r.intersect(&view);
-            if shown.h < 1.0 {
-                continue;
-            }
-            if ui.hovered(shown) {
-                ui.fill(shown, ui.px(ROUND), HOVER);
-            }
-            let kill = Rect::new(r.x + r.w - ui.px(30.0), r.y + ui.px(4.0), ui.px(26.0), row - ui.px(8.0));
-            let at = Rect { x: r.x + ui.px(8.0), w: r.w - ui.px(46.0), ..r };
-            ui.text_in(CLOCK, at, small, DIM, Font::Icon, Some(shown));
-            let (prompt, left) = (inspect::short(&s.prompt, 200), inspect::ago(s.next.saturating_sub(now)));
-            let side = format!("{} · in {left}", s.when.label());
-            let side = ui.fit(&side, small, Font::Text, at.w * 0.45);
-            let sw = ui.measure(&side, small, Font::Text);
-            let name = Rect { x: at.x + ui.px(S24), w: (at.w - ui.px(S32) - sw).max(0.0), ..at };
-            let fitted = ui.fit(&prompt, size, Font::Text, name.w);
-            ui.text_in(&fitted, name, size, TEXT, Font::Text, Some(name.intersect(&shown)));
-            let tail = Rect { x: at.x + at.w - sw, w: sw, ..at };
-            ui.text_in(&side, tail, small, DIM, Font::Text, Some(tail.intersect(&shown)));
-            let place = s.folder.as_deref().and_then(crate::config::folder_name).unwrap_or("a scratch folder".into());
-            let about = format!("{prompt}, {}, next run in {left}, in {place} with {}", s.when.label(), model_label(&s.model));
-            let whole: String = s.prompt.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(600).collect();
-            ui.hint(Rect { w: kill.x - shown.x, ..shown }, &format!("{whole}\n{}, next run in {left}, in {place} with {}", s.when.label(), model_label(&s.model)));
-            ui.describe(format!("schedule:{i}"), Role::Label, about, shown);
-            ui.button(kill);
-            if ui.clicked(ui.reach(kill)) {
-                removed = Some(i);
-            }
-            let w = ui.measure(CROSS, small, Font::Icon);
-            ui.text_in(CROSS, Rect { x: kill.x + (kill.w - w) * 0.5, ..kill }, small, DIM, Font::Icon, Some(shown));
-            ui.hint(ui.reach(kill), "Remove this schedule");
-            ui.describe(format!("remove-schedule:{i}"), Role::Button, format!("Remove the schedule: {prompt}"), ui.reach(kill));
-        }
-        ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
-        if let Some(i) = removed {
-            let s = self.config.schedules.remove(i);
-            self.config.save();
-            self.removed(format!("Removed the schedule: {}", inspect::short(&s.prompt.replace('\n', " "), 40)), Undo::Schedule(i, s));
-        }
     }
 
     fn refresh_providers(&mut self, ui: &Ui) {
@@ -6732,7 +6680,7 @@ impl Shell {
             "devices" => "Your other computers, phones and simulators: which are on, and what is in them".into(),
             "memory" => "The CLAUDE.md files and auto memory Claude reads at the start of every chat".into(),
             "tasks" => format!("The shells and agents your chats left running, with their output · {} · {}", if tasks > 0 { format!("{tasks} running") } else { "None running".into() }, self.config.key("tasks")),
-            "schedules" => format!("Prompts that start a new agent on a timer; add one with /schedule · {}", if self.config.schedules.is_empty() { "None scheduled".into() } else { format!("{} scheduled", self.config.schedules.len()) }),
+            "schedules" => format!("Prompts that run on a timer, in one chat or a new one each time; add one with /schedule · {}", if self.config.schedules.is_empty() { "None scheduled".into() } else { format!("{} scheduled", self.config.schedules.len()) }),
             "cloud" => format!("Send a prompt to a new session on claude.ai/code that runs in Anthropic's cloud; teleport it here later · {}", self.config.key("cloud")),
             "projects" => "Folders with their own instructions, pinned files, memory, coordinator and threads".into(),
             "source" => "Pull requests and issues your agents made, commented on, viewed or merged on GitHub".into(),
@@ -8606,7 +8554,7 @@ impl Shell {
             } else if history > 1.0 && p.rules {
                 self.rules_card(ui, p, area, focused);
             } else if history > 1.0 {
-                self.schedules_card(ui, p, area);
+                action = self.schedules_card(ui, v, p, area, focused);
             }
             if let Some((g, at)) = group.filter(|_| free) {
                 let tabs = GROUPS[g].tabs;
@@ -13009,7 +12957,7 @@ mod tests {
         click(&mut ui, &mut shell, "group-tab:schedules");
         settle(&mut ui, &mut shell);
         assert!(shell.top().schedules && ui.access.iter().any(|a| a.key == "schedules-none"));
-        let at = |prompt: &str, next| crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: prompt.into(), folder: None, model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next };
+        let at = |prompt: &str, next| crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: prompt.into(), folder: None, model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next, chat: None, title: String::new(), failed: None, waiting: None };
         shell.config.schedules = vec![at("later", u64::MAX), at("sooner", 0)];
         settle(&mut ui, &mut shell);
         let rows: Vec<&str> = ui.access.iter().filter(|a| a.key.starts_with("schedule:")).map(|a| a.key.as_str()).collect();
@@ -13023,6 +12971,42 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "undo");
         assert_eq!((shell.config.schedules.len(), shell.notice.as_deref()), (2, Some("Put back the schedule")), "and so does the Undo on its notice");
+    }
+
+    #[test]
+    fn a_schedule_picks_its_chat_from_a_menu_and_opens_it() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-haiku-5-5".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Title("Fix the build".into()));
+        store.apply("a", AgentEvent::Status(Status::Waiting));
+        shell.config.schedules = vec![crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: "go".into(), folder: None, model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: u64::MAX, chat: None, title: String::new(), failed: None, waiting: None }];
+        shell.open_aimed(&mut ui, "a".into());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+        settle(&mut ui, &mut shell);
+        shell.toggle_schedules(&mut ui);
+        let press = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            settle(ui, shell);
+            let r = ui.access.iter().rfind(|a| a.key.starts_with(key)).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            let action = frame_with(ui, shell, Vec::new(), &store, true);
+            ui.input.pressed = false;
+            action
+        };
+        press(&mut ui, &mut shell, "schedule-chat:0");
+        press(&mut ui, &mut shell, "menu:2:Continue this chat");
+        assert_eq!((shell.config.schedules[0].bound(), shell.config.schedules[0].title.as_str()), (Some("a"), "Fix the build"));
+        shell.config.schedules[0].failed = Some("gone".into());
+        press(&mut ui, &mut shell, "retry-schedule:0");
+        assert!(shell.config.schedules[0].failed.is_none() && shell.config.schedules[0].waiting.is_some(), "Try again runs it now");
+        assert!(matches!(press(&mut ui, &mut shell, "schedule:0"), Some(Action::Open(id)) if id == "a"));
+        press(&mut ui, &mut shell, "schedule-chat:0");
+        press(&mut ui, &mut shell, "menu:1:Keep one chat");
+        assert_eq!((shell.config.schedules[0].chat.as_deref(), shell.config.schedules[0].bound()), (Some(""), None), "the next run starts the chat it keeps");
+        shell.queue_once("a", "go");
+        shell.queue_once("a", "go");
+        assert!(matches!(shell.next_queued(&store), Some(Action::Send(id, text)) if id == "a" && text == "go") && !shell.has_queued("a"), "sent once");
     }
 
     #[test]
