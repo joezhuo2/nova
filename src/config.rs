@@ -1315,8 +1315,8 @@ pub fn owner_of(home: &Path) -> Option<PathBuf> {
 
 pub fn carried_to(folder: &Path, home: &Path) -> PathBuf {
     let Some((tree, main)) = linked(&spelled(folder)).filter(|l| l.0.is_dir() || crate::remote::split(folder).is_some()) else { return home.into() };
-    let inner = home.strip_prefix(&main).ok().filter(|r| !r.as_os_str().is_empty()).map(|r| tree.join(r));
-    inner.filter(|d| d.is_dir()).unwrap_or(tree)
+    let Ok(inner) = home.strip_prefix(&main) else { return home.into() };
+    Some(tree.join(inner)).filter(|d| !inner.as_os_str().is_empty() && d.is_dir()).unwrap_or(tree)
 }
 
 pub fn folder_name(folder: &Path) -> Option<String> {
@@ -1534,7 +1534,8 @@ bad line
 
         assert_eq!(carried_to(&near.join("src"), &api), near, "the new chat works at the top of the worktree");
         assert_eq!(carried_to(&near, &api.join("src")), near.join("src"));
-        assert_eq!(carried_to(&far, &root), far);
+        assert_eq!(carried_to(&far, &api), far);
+        assert_eq!(carried_to(&far, &root), root, "a chat that moved into another project's worktree hands off in its own folder");
         if cfg!(windows) {
             let long = api.canonicalize().unwrap();
             let api = PathBuf::from(long.to_string_lossy().trim_start_matches(r"\\?\"));
