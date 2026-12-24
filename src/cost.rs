@@ -124,6 +124,13 @@ struct Ledger {
     read: HashMap<PathBuf, u64>,
     calls: HashMap<String, Call>,
     counted: f64,
+    totals: HashMap<PathBuf, HashSet<String>>,
+}
+
+fn codex_total(line: &[u8]) -> Option<String> {
+    let v: Value = std::str::from_utf8(line).ok().filter(|l| l.contains("\"token_count\"")).and_then(|l| serde_json::from_str(l).ok())?;
+    let total = &v["payload"]["info"]["total_token_usage"];
+    total.is_object().then(|| total.to_string())
 }
 
 impl Ledger {
@@ -170,7 +177,7 @@ impl Ledger {
     }
 
     fn codex(&mut self, main: &Path, sid: &str) {
-        let mut files = vec![main.to_path_buf()];
+        let mut files = vec![(main.to_path_buf(), false)];
         if let Some(root) = main.ancestors().find(|d| d.ends_with("sessions")) {
             let (mut all, mut family) = (Vec::new(), HashSet::from([sid.to_string()]));
             rollouts(root, &mut all);
@@ -183,22 +190,34 @@ impl Ledger {
                 let parent = meta["source"]["subagent"]["thread_spawn"]["parent_thread_id"].as_str();
                 if let Some(id) = meta["id"].as_str().filter(|_| parent.is_some_and(|p| family.contains(p))) {
                     family.insert(id.into());
-                    files.push(f);
+                    files.push((f, meta["history_mode"] != "paginated"));
                 }
             }
         }
-        for file in files {
+        for (k, (file, copies)) in files.iter().enumerate() {
             let Ok(bytes) = std::fs::read(&file) else { continue };
             if self.read.insert(file.clone(), bytes.len() as u64) == Some(bytes.len() as u64) {
                 continue;
             }
+            let (mut own, mut at, mut copied, mut copying) = (HashSet::new(), 0, 0, *copies);
+            for line in bytes.split_inclusive(|b| *b == b'\n') {
+                at += line.len();
+                let Some(total) = codex_total(line) else { continue };
+                copying &= files[..k].iter().filter_map(|f| self.totals.get(&f.0)).any(|t| t.contains(&total));
+                if copying {
+                    copied = at;
+                }
+                own.insert(total);
+            }
+            self.totals.insert(file.clone(), own);
+            let skipped = usage::parse_codex(&bytes[..copied], "").replies.len();
             let tier = |l: &[u8]| {
                 let v: Value = std::str::from_utf8(l).ok().filter(|l| l.contains("\"service_tier\"")).and_then(|l| serde_json::from_str(l).ok())?;
                 let tier = v["payload"]["thread_settings"].get("service_tier")?.as_str().unwrap_or_default();
                 Some((v["timestamp"].as_str().and_then(crate::agents::parse::instant)?, tier.to_string()))
             };
             let tiers: Vec<(u64, String)> = bytes.split(|b| *b == b'\n').filter_map(tier).collect();
-            for (k, r) in usage::parse_codex(&bytes[..], "").replies.into_iter().enumerate() {
+            for (k, r) in usage::parse_codex(&bytes[..], "").replies.into_iter().enumerate().skip(skipped) {
                 let tier = tiers.iter().rev().find(|t| t.0 <= r.at).map(|t| t.1.clone()).unwrap_or_default();
                 self.calls.insert(format!("{}#{k}", file.display()), Call { model: r.model, tokens: r.tokens, tier, at: r.at, ..Call::default() });
             }
@@ -325,7 +344,7 @@ mod tests {
         std::fs::create_dir_all(&day).unwrap();
         let rollout = |name: &str, id: &str, source: Value, tier: &str| {
             let lines = [
-                serde_json::json!({"timestamp": "2026-12-08T03:00:00Z", "type": "session_meta", "payload": {"id": id, "source": source}}),
+                serde_json::json!({"timestamp": "2026-12-08T03:00:00Z", "type": "session_meta", "payload": {"id": id, "source": source, "history_mode": "paginated"}}),
                 serde_json::json!({"timestamp": "2026-12-08T03:00:00Z", "type": "event_msg", "payload": {"type": "thread_settings_applied", "thread_settings": {"service_tier": tier}}}),
                 serde_json::json!({"timestamp": "2026-12-08T03:00:01Z", "type": "turn_context", "payload": {"model": "gpt-6.3-astra"}}),
                 serde_json::json!({"timestamp": "2026-12-08T03:00:05Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 200_000, "cached_input_tokens": 100_000, "cache_write_input_tokens": 100_000, "output_tokens": 0}}}}),
@@ -341,6 +360,32 @@ mod tests {
         l.codex(&main, "m");
         l.codex(&main, "m");
         assert_eq!(l.total().map(|d| (d * 1e6).round() / 1e6), Some(1.04 + 2.08), "written tokens are not counted as input too");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_codex_subagent_that_starts_with_its_parents_lines_counts_only_its_own() {
+        let root = std::env::temp_dir().join(format!("nova-cost-fork-{}", std::process::id()));
+        let day = root.join("sessions").join("2026");
+        std::fs::create_dir_all(&day).unwrap();
+        let meta = |id: &str, parent: &str| serde_json::json!({"type": "session_meta", "payload": {"id": id, "history_mode": "legacy", "source": {"subagent": {"thread_spawn": {"parent_thread_id": parent}}}}});
+        let model = serde_json::json!({"type": "turn_context", "payload": {"model": "gpt-6-sol"}});
+        let used = |n: u64| serde_json::json!({"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": n * 100_000, "output_tokens": 0}}}});
+        let write = |name: &str, lines: &[Value]| {
+            let path = day.join(name);
+            std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+            path
+        };
+        let main = write("rollout-1-m.jsonl", &[meta("m", ""), model.clone(), used(1), used(2), used(3)]);
+        write("rollout-2-k.jsonl", &[meta("k", "m"), meta("m", ""), model.clone(), used(1), used(2), used(4)]);
+        write("rollout-3-g.jsonl", &[meta("g", "k"), model.clone(), used(4), used(5)]);
+        write("rollout-4-f.jsonl", &[meta("f", "m"), model.clone(), used(1), used(2)]);
+        let mut l = Ledger::default();
+        for turn in [0.0, 0.2] {
+            l.codex(&main, "m");
+            assert_eq!(l.total().map(|d| (d * 1e6).round() / 1e6), Some(0.6 + 0.4 + 0.2 + turn));
+            write("rollout-2-k.jsonl", &[meta("k", "m"), meta("m", ""), model.clone(), used(1), used(2), used(4), used(5)]);
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 
