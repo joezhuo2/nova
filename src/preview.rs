@@ -1732,7 +1732,6 @@ mod tests {
         (said, gate)
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_picture_is_cut_to_the_element_at_the_pages_scale() {
         let mut png = std::io::Cursor::new(Vec::new());
@@ -1769,6 +1768,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_console_keeps_its_newest_lines_and_a_read_empties_it() {
         let mut p = Previews::default();
