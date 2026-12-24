@@ -456,7 +456,9 @@ rows stay, and so does the thinking orb.
   and the chat waits for its reset. By itself, Nova never moves a chat from a
   subscription to an API key, Bedrock or Vertex, or to a login it does not know
   to be signed in, with this switch or the one for other providers. A Claude
-  login counts as pay-per-use unless its files name a Claude subscription; the **Continue on** chips still offer those. Codex says
+  login whose files do not name a subscription is left out too; the
+  **Continue on** chips still offer those. A chat you stop or move yourself is
+  not moved again for the same limit. Codex says
   exactly when a limit is reached; for the other CLIs Nova reads it from the
   error message, and assumes an hour when no reset time is given.
 - Settings > Behaviour > **Continue a chat when its usage limit resets** (off

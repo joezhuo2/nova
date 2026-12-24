@@ -80,8 +80,8 @@ pub fn next<'a>(ranked: &'a [String], tried: &[(String, u64)], usable: impl Fn(&
     ranked.iter().filter(move |k| !tried.iter().any(|t| t.0 == **k) && usable(k))
 }
 
-pub fn by_itself(own: &str, key: &str, pays: impl Fn(&str) -> bool) -> bool {
-    !pays(key) || pays(own)
+pub fn by_itself(own: &str, key: &str, pays: impl Fn(&str) -> Option<bool>) -> bool {
+    pays(key) == Some(false) || pays(own) == Some(true)
 }
 
 pub fn dest(key: &str, from: &str, models: &[&str], default: &str) -> Dest {
@@ -105,6 +105,7 @@ pub fn continuation(title: &str, result: &Value, said: Option<&str>) -> Result<S
 
 const CARRIED: usize = 8;
 const CARRIED_CHARS: usize = 600;
+const EARLIER_CHARS: usize = 40_000;
 const EARLIER: &str = "This continues an earlier chat, \"";
 const MESSAGES: &str = " Its last messages follow.\n\n";
 const SUMMARY: &str = " Its handoff summary follows.\n\n";
@@ -119,25 +120,38 @@ pub fn stopped(key: &str, until: u64) -> String {
     format!("{} {}", login_label(key), if until == u64::MAX { "reached the spend cap" } else { "reached its usage limit" })
 }
 
-fn handed(text: &str) -> Option<(&str, &str)> {
-    let rest = text.split_once(EARLIER)?.1;
-    match rest.split_once(MESSAGES) {
-        Some((_, body)) => body.rsplit_once(NEW),
-        None => rest.split_once(SUMMARY).map(|(_, summary)| (summary, "")),
+fn handed(text: &str) -> Option<(String, &str)> {
+    let (before, rest) = text.split_once(EARLIER)?;
+    let (earlier, new) = match rest.split_once(MESSAGES) {
+        Some((_, body)) => body.rsplit_once(NEW)?,
+        None => (rest.split_once(SUMMARY)?.1, ""),
+    };
+    Some((if mentions(before) { earlier.into() } else { format!("User: {}\n\n{earlier}", before.trim()) }, new))
+}
+
+fn mentions(text: &str) -> bool {
+    let mut rest = text.trim_start();
+    while let Some(name) = rest.strip_prefix('@') {
+        let end = match name.strip_prefix('"') {
+            Some(quoted) => quoted.find('"').map_or(name.len(), |k| k + 2),
+            None => name.find(char::is_whitespace).unwrap_or(name.len()),
+        };
+        rest = name[end..].trim_start();
     }
+    rest.is_empty()
 }
 
 pub fn carried(title: &str, provider: &str, why: &str, said: &[(bool, &str)], text: &str) -> String {
-    let (mut earlier, mut said) = ("", said.to_vec());
-    if let Some((k, (before, new))) = said.iter().enumerate().rev().find_map(|(k, m)| Some((k, handed(m.1).filter(|_| m.0)?))) {
-        said.drain(..k);
-        (earlier, said[0].1) = (before, new);
+    let (mut earlier, mut said) = (String::new(), said.to_vec());
+    if let Some((before, new)) = said.iter_mut().find(|m| m.0).and_then(|m| { let (before, new) = handed(m.1)?; m.1 = new; Some((before, new)) }) {
+        earlier = before;
     }
-    said.retain(|(user, t)| !t.trim().is_empty() && !(*user && [CARRY_ON, RESET, PROMPT].iter().any(|own| t.trim().starts_with(own))));
+    said.retain(|(user, t)| !t.trim().is_empty() && !(*user && [CARRY_ON, RESET, PROMPT].iter().any(|own| t.trim() == *own)));
     let (from, asked) = (said.len().saturating_sub(CARRIED), said.iter().rposition(|m| m.0));
     let cut = |t: &str, most: usize| if t.chars().count() > most { t.chars().take(most).chain(['…']).collect() } else { t.to_string() };
     let line = |(k, (user, t)): (usize, &(bool, &str))| format!("{}: {}", if *user { "User" } else { provider }, cut(t.trim(), if asked == Some(k) { usize::MAX } else { CARRIED_CHARS }));
-    let before = cut(earlier, if asked.is_some() { CARRIED * CARRIED_CHARS } else { usize::MAX });
+    let over = earlier.chars().count().saturating_sub(EARLIER_CHARS);
+    let before = if over > 0 && asked.is_some() { ['…'].into_iter().chain(earlier.chars().skip(over)).collect() } else { earlier };
     let lines = said.iter().enumerate().filter(|(k, _)| *k >= from || asked == Some(*k)).map(line);
     let lines: Vec<String> = Some(before).filter(|b| !b.is_empty()).into_iter().chain(lines).collect();
     format!("{EARLIER}{title}\", that {why}.{MESSAGES}{}{NEW}{text}", lines.join("\n\n"))
@@ -189,6 +203,23 @@ mod tests {
     }
 
     #[test]
+    fn moving_on_drops_none_of_the_users_own_words() {
+        let near = format!("{CARRY_ON} Then rename foo to bar");
+        let text = carried("Bar", "Codex", "x", &[(true, "Hello"), (false, "Hi."), (true, near.as_str())], CARRY_ON);
+        assert!(text.contains(&format!("User: {near}")), "{text}");
+        let request = format!("Fix the bar. {}The end.", "All of this matters. ".repeat(500));
+        let first = carried("Bar", "Codex", "x", &[(true, request.as_str()), (false, "Shall I?")], "yes");
+        let second = carried("Bar", "Codex", "x", &[(true, first.as_str()), (false, "Working.")], CARRY_ON);
+        assert!(second.contains(&request) && second.contains("Shall I?") && second.contains("User: yes"), "a short reply cuts nothing before it");
+        let pasted = format!("What does this mean? {first}");
+        let late = carried("Bar", "Codex", "x", &[(true, "Hello"), (false, "Hi."), (true, pasted.as_str())], CARRY_ON);
+        assert!(late.contains("User: Hello") && late.contains("User: What does this mean?"), "a pasted hand-off is the user's own text");
+        let early = carried("Bar", "Codex", "x", &[(true, pasted.as_str())], CARRY_ON);
+        assert!(early.contains("User: What does this mean?\n\nUser: Fix the bar."));
+        assert!(mentions("@notes.md @\"receipts/march list.txt\" ") && !mentions("@notes.md look: ") && mentions(""));
+    }
+
+    #[test]
     fn the_ranking_keeps_the_users_order_and_the_choice_skips_off_signed_out_and_limited_entries() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let ranked = ranked(&s(&["gemini", "codex", "claude/Key", "claude"]), &s(&["kiro", "codex"]), &s(&["claude", "claude/Key", "gemini/Old"]));
@@ -219,7 +250,7 @@ mod tests {
         let logins = ["claude/Home", "claude/Key", "codex/Work", "codex/Spare"].map(String::from);
         let ranked = ranked(&[], &["codex".to_string()], &logins);
         assert_eq!(ranked, ["claude", "claude/Home", "claude/Key", "codex", "codex/Work", "codex/Spare"]);
-        let pays = |k: &str| k == "claude/Key" || k == "codex/Work";
+        let pays = |k: &str| (k != "claude/Gone").then_some(k == "claude/Key" || k == "codex/Work");
         let pick = |own: &str, tried: &[&str]| {
             let tried: Vec<_> = tried.iter().map(|k| (k.to_string(), 9)).collect();
             next(&ranked, &tried, |k| split(k).0 == split(own).0 && by_itself(own, k, pays)).next().cloned()
@@ -227,6 +258,8 @@ mod tests {
         assert_eq!(pick("codex", &["codex"]).as_deref(), Some("codex/Spare"), "the API key login is passed over");
         assert_eq!(pick("codex/Spare", &["codex", "codex/Spare"]), None, "every subscription is used up, so it stops");
         assert_eq!(pick("claude", &["claude", "claude/Home"]), None);
+        assert_eq!(pick("claude/Gone", &["claude", "claude/Home"]), None, "a login nothing is known of never leads to a paid one");
+        assert!(!by_itself("claude", "claude/Gone", pays) && by_itself("claude/Key", "claude/Gone", pays));
         assert_eq!(pick("codex/Work", &["codex/Work", "codex"]).as_deref(), Some("codex/Spare"));
         assert_eq!((login_label("codex").as_str(), login_label("codex/Work").as_str(), login_label("claude").as_str()), ("Codex (main login)", "Codex (Work)", "Claude (subscription)"));
     }

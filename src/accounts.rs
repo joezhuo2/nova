@@ -54,7 +54,7 @@ const SETTINGS: &str = "settings.json";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     pub signed: bool,
-    pub pays: bool,
+    pub pays: Option<bool>,
     pub plan: Option<String>,
 }
 
@@ -88,6 +88,14 @@ pub fn find(name: &str) -> Option<(&'static str, String)> {
 
 pub fn exists(name: &str) -> bool {
     file(name).is_some_and(|f| f.is_file())
+}
+
+pub fn gone(name: &str) -> bool {
+    dir().is_some_and(|d| gone_from(&d, name))
+}
+
+fn gone_from(dir: &Path, name: &str) -> bool {
+    std::fs::read_dir(dir).is_ok() && matches!(dir.join(format!("{name}.env")).try_exists(), Ok(false))
 }
 
 pub fn main_base(provider: &str, home: &Path) -> Option<PathBuf> {
@@ -188,11 +196,12 @@ fn paid(vars: &[(String, String)]) -> bool {
 
 fn claude(known: &Value, token: &Value) -> State {
     let (account, set) = (&known["oauthAccount"], |v: &Value| v.as_str().is_some_and(|s| !s.is_empty()));
-    let subscribed = match account["organizationType"].as_str() {
-        Some(kind) => kind.starts_with("claude_"),
-        None => set(&token["claudeAiOauth"]["subscriptionType"]),
+    let pays = match account["organizationType"].as_str() {
+        _ if set(&known["primaryApiKey"]) => Some(true),
+        Some(kind) => Some(!kind.starts_with("claude_")),
+        None => set(&token["claudeAiOauth"]["subscriptionType"]).then_some(false),
     };
-    State { signed: account.is_object(), pays: set(&known["primaryApiKey"]) || !subscribed, plan: None }
+    State { signed: account.is_object(), pays, plan: None }
 }
 
 fn claude_at(vars: &[(String, String)]) -> State {
@@ -200,21 +209,21 @@ fn claude_at(vars: &[(String, String)]) -> State {
     let home = std::env::home_dir().unwrap_or_default();
     let (known, token) = own.map_or_else(|| (home.clone(), home.join(".claude")), |d| (d.clone(), d));
     let found = claude(&json(&known.join(".claude.json")), &json(&token.join(".credentials.json")));
-    State { pays: found.pays || paid(vars), ..found }
+    State { pays: paid(vars).then_some(true).or(found.pays), ..found }
 }
 
 fn state(a: &Account) -> State {
     let vars = env(Some(&a.name));
     match PROVIDERS.iter().find(|p| p.id == a.provider()) {
-        Some(p) => base(p.id, &a.name).map_or(State::default(), |b| State { pays: paid(&vars) || acp::pays(p, &b), ..of(p, &b) }),
+        Some(p) => base(p.id, &a.name).map_or(State::default(), |b| State { pays: Some(paid(&vars) || acp::pays(p, &b)), ..of(p, &b) }),
         None if a.name == DEFAULT => claude_at(&std::env::var("CLAUDE_CONFIG_DIR").ok().map(|d| ("CLAUDE_CONFIG_DIR".to_string(), d)).into_iter().chain(crate::config::launch_env()).collect::<Vec<_>>()),
         None if a.kind == KINDS[0] => claude_at(&vars),
-        None => State { signed: true, pays: true, plan: None },
+        None => State { signed: true, pays: Some(true), plan: None },
     }
 }
 
 fn of(p: &Provider, base: &Path) -> State {
-    State { signed: acp::signed_at(p, base), pays: acp::pays(p, base), plan: (p.id == "codex").then(|| acp::codex_plan(base)).flatten() }
+    State { signed: acp::signed_at(p, base), pays: Some(acp::pays(p, base)), plan: (p.id == "codex").then(|| acp::codex_plan(base)).flatten() }
 }
 
 pub fn states() -> HashMap<String, State> {
@@ -223,7 +232,7 @@ pub fn states() -> HashMap<String, State> {
     let mut all: HashMap<String, State> = list().iter().map(|a| (a.key(), state(a))).chain(mains).collect();
     let set: Vec<_> = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"].iter().filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?))).chain(crate::config::launch_env()).collect();
     if paid(&set) {
-        all.iter_mut().filter(|s| split(s.0).0 == CLAUDE).for_each(|s| (s.1.signed, s.1.pays) = (true, true));
+        all.iter_mut().filter(|s| split(s.0).0 == CLAUDE).for_each(|s| (s.1.signed, s.1.pays) = (true, Some(true)));
     }
     all
 }
@@ -608,7 +617,7 @@ mod tests {
         let vars = |k: &str, v: &str| paid(&[(k.to_string(), v.to_string())]);
         assert!(vars("ANTHROPIC_API_KEY", "x") && vars("CLAUDE_CODE_USE_BEDROCK", "1") && vars("CLAUDE_CODE_USE_VERTEX", "1") && vars("ANTHROPIC_AUTH_TOKEN", "x"));
         assert!(!vars("CLAUDE_CONFIG_DIR", "/w") && !vars("CODEX_HOME", "/w") && !vars("CLAUDE_CODE_USE_BEDROCK", "0"));
-        let of = |kind: &str| state(&Account { name: "nova-no-such-account".into(), kind: kind.into() }).pays;
+        let of = |kind: &str| state(&Account { name: "nova-no-such-account".into(), kind: kind.into() }).pays == Some(true);
         assert!(of("API key") && of("Bedrock") && of("Vertex") && of("Env profile"));
     }
 
@@ -617,10 +626,21 @@ mod tests {
         let of = |known: Value, token: Value| Some(claude(&known, &token)).map(|s| (s.signed, s.pays)).unwrap();
         let kind = |t: &str| serde_json::json!({"oauthAccount": {"organizationType": t}});
         let plan = serde_json::json!({"claudeAiOauth": {"subscriptionType": "max"}});
-        assert_eq!((of(kind("claude_max"), Value::Null), of(kind("api"), plan.clone())), ((true, false), (true, true)), "a Console organisation pays per use");
-        assert_eq!((of(serde_json::json!({"oauthAccount": {}}), plan), of(serde_json::json!({"oauthAccount": {}}), Value::Null)), ((true, false), (true, true)), "nothing known counts as pay-per-use");
-        assert_eq!(of(serde_json::json!({"primaryApiKey": "x", "oauthAccount": {"organizationType": "claude_pro"}}), Value::Null), (true, true));
+        assert_eq!((of(kind("claude_max"), Value::Null), of(kind("api"), plan.clone())), ((true, Some(false)), (true, Some(true))), "a Console organisation pays per use");
+        assert_eq!((of(serde_json::json!({"oauthAccount": {}}), plan), of(serde_json::json!({"oauthAccount": {}}), Value::Null)), ((true, Some(false)), (true, None)), "nothing known is said to be unknown");
+        assert_eq!(of(serde_json::json!({"primaryApiKey": "x", "oauthAccount": {"organizationType": "claude_pro"}}), Value::Null), (true, Some(true)));
         assert!(!of(Value::Null, Value::Null).0);
+    }
+
+    #[test]
+    fn a_login_is_gone_only_when_its_folder_can_be_read_and_has_no_such_file() {
+        let base = std::env::temp_dir().join(format!("nova-gone-{}", std::process::id()));
+        assert!(!gone_from(&base, "Work"), "a folder that is not there says nothing");
+        std::fs::create_dir_all(&base).unwrap();
+        assert!(gone_from(&base, "Work"));
+        std::fs::write(base.join("Work.env"), "A=1").unwrap();
+        assert!(!gone_from(&base, "Work"));
+        _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

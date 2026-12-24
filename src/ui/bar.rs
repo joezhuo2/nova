@@ -14006,7 +14006,7 @@ mod tests {
                 frame(ui, shell, Vec::new());
             }
         };
-        shell.login_states.lock().unwrap().insert("codex/Work".into(), State { signed: true, pays: false, plan: Some("plus".into()) });
+        shell.login_states.lock().unwrap().insert("codex/Work".into(), State { signed: true, pays: Some(false), plan: Some("plus".into()) });
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
@@ -14077,7 +14077,7 @@ mod tests {
         let kinds = [(crate::accounts::DEFAULT, "Subscription"), ("Home", "Claude login"), ("Key", "API key"), ("Spare", "Codex login"), ("Work", "Codex login")];
         shell.accounts = (false, kinds.map(|(n, k)| Account { name: n.into(), kind: k.into() }).to_vec());
         for (key, pays) in [("claude", false), ("claude/Home", false), ("claude/Key", true), ("codex", false), ("codex/Spare", true), ("codex/Work", false)] {
-            shell.login_states.lock().unwrap().insert(key.into(), State { signed: true, pays, plan: None });
+            shell.login_states.lock().unwrap().insert(key.into(), State { signed: true, pays: Some(pays), plan: None });
         }
         let mut store = Store::default();
         let full = |at| vec![("5h".to_string(), Window { used: 1.0, resets_at: at })];

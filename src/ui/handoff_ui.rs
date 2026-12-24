@@ -61,7 +61,7 @@ impl Shell {
     }
 
     pub fn settle_logins(&mut self) -> Option<String> {
-        let gone = self.config.settle_logins(crate::accounts::exists);
+        let gone = self.config.settle_logins(|n| !crate::accounts::gone(n));
         if gone.is_empty() {
             return None;
         }
@@ -158,7 +158,7 @@ impl Shell {
     pub fn moves_to(&mut self, store: &Store, a: &Agent, now: u64) -> Option<(String, Dest)> {
         let own = self.own_key(store, a);
         let mut all = self.continue_on(store, a, now);
-        let pays = |k: &str| self.login_state(k).map_or(k.contains('/'), |s| s.pays);
+        let pays = |k: &str| self.login_state(k).map_or(self.repos.demo.is_some().then(|| k.contains('/')), |s| s.pays);
         let signed = |k: &str| self.repos.demo.is_some() || self.login_state(k).is_some_and(|s| s.signed);
         all.retain(|(k, _)| signed(k) && handoff::by_itself(&own, k, pays));
         let same = all.iter().position(|(k, _)| self.config.switch_login && handoff::split(k).0 == handoff::split(&own).0);

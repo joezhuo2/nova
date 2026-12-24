@@ -499,14 +499,15 @@ impl State {
     }
 
     fn stop(&mut self, id: &str) {
-        let root = root_of(&self.store, id);
-        if let Some(w) = self.persisting.get_mut(root) {
+        let root = root_of(&self.store, id).to_string();
+        if let Some(w) = self.persisting.get_mut(&root) {
             w.stop();
         }
+        self.limit_seen(&root);
         if let Some(Err(e)) = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.interrupt()) {
             self.shell.notice = Some(format!("Could not stop: {e}"));
         }
-        if self.shell.handoff.as_deref() == Some(root) {
+        if self.shell.handoff.as_deref() == Some(root.as_str()) {
             self.shell.handoff = None;
             (self.shell.notice_ok, self.shell.notice) = (false, Some("Handoff stopped, so no new chat was started".into()));
         }
@@ -2067,7 +2068,9 @@ impl State {
 
     fn launch_as(&mut self, mut c: Config, prompt: &str, tools: bool) -> Option<String> {
         self.settle_logins();
-        c.settle_logins(accounts::exists);
+        for (p, name) in c.settle_logins(accounts::exists).into_iter().filter(|l| !accounts::gone(&l.1)) {
+            (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("The login {name} could not be read, so this chat uses {}", accounts::main_name(&p))));
+        }
         let folder = match c.folder.clone().map_or_else(config::scratch_dir, Ok) {
             Ok(folder) => folder,
             Err(e) => {
@@ -3340,11 +3343,16 @@ impl State {
 
     fn took_over(&mut self, from: &str, new: &str) {
         self.resets.retain(|r| r.0 != from);
+        self.limit_seen(from);
         let now = context::now();
         let Some(a) = self.store.get(from) else { return };
         let own = self.shell.own_key(&self.store, a);
         let tried = self.shell.handoffs.tried(from, a.limited_until.filter(|u| *u > now).map(|u| (own.as_str(), u)), now);
         self.shell.handoffs.started(new, tried);
+    }
+
+    fn limit_seen(&mut self, id: &str) -> bool {
+        self.store.get(id).and_then(|a| a.limited_until).is_some_and(|until| self.shell.handoffs.first(id, until))
     }
 
     fn on_limit(&mut self, id: &str) {
@@ -3365,7 +3373,7 @@ impl State {
         let Some(a) = self.store.get(id).filter(|a| a.parent.is_none() && !a.busy() && a.pending_permission.is_none()).cloned() else { return };
         let Some(until) = a.limited_until.filter(|u| *u > now) else { return };
         let (logins, providers) = (self.shell.config.switch_login, self.shell.config.switch_on_limit);
-        if !(logins || providers) || !self.shell.handoffs.first(id, until) {
+        if !(logins || providers) || !self.limit_seen(id) {
             return;
         }
         let own = self.shell.own_key(&self.store, &a);
