@@ -70,6 +70,8 @@ mod leave_card;
 mod artifacts_card;
 #[path = "library_card.rs"]
 mod library_card;
+#[path = "system_card.rs"]
+mod system_card;
 #[path = "cloud_card.rs"]
 mod cloud_card;
 
@@ -856,6 +858,7 @@ pub struct Shell {
     skills: Arc<Mutex<skills::Hub>>,
     share: Arc<Mutex<share_row::Hub>>,
     pub history: super::history::Card,
+    pub system: system_card::Card,
     stashes: HashMap<String, Draft>,
     doctor: crate::doctor::Hub,
     release: crate::notes::Hub,
@@ -941,7 +944,7 @@ struct Extras {
 const SIDEBAR: f32 = 288.0;
 const COLUMN: f32 = 480.0;
 const SIDES: usize = 3;
-pub(super) const SIDE_KINDS: [&str; 3] = ["history", "notes", "dashboard"];
+pub(super) const SIDE_KINDS: [&str; 4] = ["history", "notes", "dashboard", "system"];
 const SIDE_LOW: f32 = 220.0;
 const GRID: [usize; 2] = [3, 2];
 pub(super) const FRESH: &str = "new-chat";
@@ -1092,6 +1095,7 @@ struct Panel {
     section: usize,
     section_glide: Rubber,
     history: bool,
+    system: bool,
     pastes: Vec<String>,
     outside: Option<Outside>,
     doctor: bool,
@@ -1170,6 +1174,7 @@ impl Panel {
             (self.workflows, "workflows"),
             (self.remotes, "remotes"),
             (self.history, "history"),
+            (self.system, "system"),
             (self.doctor, "doctor"),
             (self.notes, "notes"),
             (self.dashboard, "dashboard"),
@@ -1187,11 +1192,11 @@ impl Panel {
     }
 
     fn side(&self) -> bool {
-        self.notes || self.history || self.dashboard
+        self.notes || self.history || self.system || self.dashboard
     }
 
     fn sized(&self) -> bool {
-        self.settings || self.history || self.notes || self.dashboard || self.group().is_some()
+        self.settings || self.history || self.system || self.notes || self.dashboard || self.group().is_some()
     }
 
     fn same(&self, new: &Panel) -> bool {
@@ -2254,6 +2259,7 @@ impl Shell {
             skills: Arc::default(),
             share: Arc::default(),
             history: Default::default(),
+            system: Default::default(),
             stashes: HashMap::new(),
             doctor: Arc::default(),
             release: Arc::default(),
@@ -2783,6 +2789,7 @@ impl Shell {
                     match kind {
                         "history" => self.open_history(ui),
                         "dashboard" => self.toggle_dashboard(ui),
+                        "system" => self.toggle_system(ui),
                         _ => self.open_notes(ui),
                     }
                 }
@@ -3087,7 +3094,7 @@ impl Shell {
                 }
                 let new = self.seat(ui, text, new);
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
-                let grow = if new.sized() { let [w, h] = if new.history { CARD_SIZE } else if new.dashboard { [COLUMN, WIDE_CARD[1]] } else { WIDE_CARD }; Vec2::new(ui.px(w - 640.0), ui.px(h - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
+                let grow = if new.sized() { let [w, h] = if new.history || new.system { CARD_SIZE } else if new.dashboard { [COLUMN, WIDE_CARD[1]] } else { WIDE_CARD }; Vec2::new(ui.px(w - 640.0), ui.px(h - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
                 self.panels.push(Panel { dock_t: self.console_t.round(), expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), rail: Rubber::new(group.map_or(0, |g| g.1) as f32), from, ..new });
             }
         }
@@ -6574,6 +6581,7 @@ impl Shell {
             group(MANAGE, &format!("Memory, background tasks, scheduled prompts, cloud sessions, projects and workflows{running}")),
             (format!("{VIEW} Dashboard\tUsage, agents that need you, background tasks, scheduled prompts and more at a glance"), "dashboard"),
             (format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"), "history"),
+            (format!("{} System\tProcessor, memory, disk and GPU use, and which chats and projects use them", help::HEALTH), "system"),
             (super::RULE.to_string(), ""),
             (format!("{} Release notes\tWhat changed in each version of Nova and of Claude Code", help::NOTES), "notes"),
             (check, "update"),
@@ -6633,6 +6641,7 @@ impl Shell {
             ("import", _) => self.importing.2 = true,
             ("devices", _) => self.toggle_devices(ui),
             ("history", _) => self.toggle_history(ui),
+            ("system", _) => self.toggle_system(ui),
             ("notes", _) => self.toggle_notes(ui),
             ("dashboard", _) => self.toggle_dashboard(ui),
             ("update", _) => return Some(Action::Tray(TrayEvent::Update)),
@@ -7398,7 +7407,7 @@ impl Shell {
             badge(ui, MENU, at);
         }
         let tip = match tasks {
-            0 => "More: session list, library, setup, manage, dashboard, usage history, release notes, updates and feedback".to_string(),
+            0 => "More: session list, library, setup, manage, dashboard, usage history, system, release notes, updates and feedback".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
@@ -7475,7 +7484,7 @@ impl Shell {
         if more_clicked || keyed == Some("more") {
             match &mut self.more {
                 Some(m) => m.closing = !m.closing,
-                None => self.more = Some(Menu { right: true, tips: true, rows: 12, ..Menu::default() }),
+                None => self.more = Some(Menu { right: true, tips: true, rows: 14, ..Menu::default() }),
             }
         }
         self.bar_at = (speed, at, rolled);
@@ -8363,6 +8372,7 @@ impl Shell {
                 (_, "remotes") => (FOLDER_ICON, "Remotes", "remotes", "remotes-title"),
                 (_, "history") => (CHART, "Usage history", "usage history", "history-title"),
                 (_, "dashboard") => (VIEW, "Dashboard", "dashboard", "dashboard-title"),
+                (_, "system") => (help::HEALTH, "System", "system", "system-title"),
                 (_, "doctor") => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
                 _ => (help::NOTES, "Release notes", "release notes", "notes-title"),
             };
@@ -8423,6 +8433,8 @@ impl Shell {
                     Some(super::history::Event::Open(path)) => _ = crate::platform::open(path),
                     None => {}
                 }
+            } else if history > 1.0 && p.system {
+                self.system_card(ui, v.store, p, area, focused);
             } else if history > 1.0 && p.doctor {
                 self.doctor_card(ui, p, area, focused);
             } else if history > 1.0 && p.dashboard {
@@ -13331,12 +13343,12 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        for _ in 0..6 {
+        for _ in 0..7 {
             frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
         }
-        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(7));
+        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(8));
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
-        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(5));
+        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(6));
     }
 
     #[test]
@@ -13350,7 +13362,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:7:Release notes");
+        click(&mut ui, &mut shell, "menu:8:Release notes");
         settle(&mut ui, &mut shell);
         assert!(shell.top().notes);
         assert!(ui.access.iter().any(|a| a.key == "notes-section:0:0" && a.label.starts_with(env!("CARGO_PKG_VERSION")) && a.label.ends_with("· running")), "Nova's newest entry comes first and is marked");
@@ -13381,13 +13393,13 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key == "notes-offline") && ui.access.iter().any(|a| a.key == "notes-retry"));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(ui.access.iter().any(|a| a.key == "menu:9:Send feedback"), "the whole menu fits without scrolling");
-        assert!(matches!(click(&mut ui, &mut shell, "menu:8:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
+        assert!(ui.access.iter().any(|a| a.key == "menu:10:Send feedback"), "the whole menu fits without scrolling");
+        assert!(matches!(click(&mut ui, &mut shell, "menu:9:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:9:Send feedback");
+        click(&mut ui, &mut shell, "menu:10:Send feedback");
         assert_eq!(shell.notice.as_deref(), Some("The demo opens no browser"));
         shell.feedback(&mut ui, "Paste & crash");
         let url = ui.link.take().unwrap_or_default();
@@ -14759,7 +14771,7 @@ mod tests {
         step(&mut ui, &mut shell, Vec::new(), Some("dash-show:notes"));
         step(&mut ui, &mut shell, Vec::new(), None);
         step(&mut ui, &mut shell, Vec::new(), Some("dash-up:agents"));
-        assert_eq!(shell.config.dashboard, ["usage", "needs", "tasks", "agents", "schedules"]);
+        assert_eq!(shell.config.dashboard, ["usage", "needs", "tasks", "agents", "schedules", "system"]);
         step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], None);
         rest(&mut ui, &mut shell);
         assert!(shell.top().dashboard && !shell.top().closing && label(&ui, "dash:notes").is_none(), "Esc leaves the editing, not the card");

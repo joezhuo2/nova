@@ -11,6 +11,7 @@ mod context;
 mod crash;
 mod devices;
 mod dispatch;
+mod system;
 mod platform;
 mod preview;
 mod remote;
@@ -3800,6 +3801,7 @@ impl State {
             maximized: self.window.is_maximized(),
             nucleus: self.scene.strands.is_empty().then(|| self.nucleus()),
         };
+        self.shell.system.pids = drivers.iter().map(|d| (d.id.clone(), d.pid())).collect();
         let action = self.shell.build(&mut self.ui, view);
         self.draw_ring();
         if self.ui.lit() != self.framed {

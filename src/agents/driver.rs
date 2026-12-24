@@ -226,6 +226,10 @@ impl Driver {
         self.ask(request).map(drop)
     }
 
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn ask(&mut self, request: Value) -> io::Result<String> {
         self.requests += 1;
         let request_id = format!("nova-{}", self.requests);

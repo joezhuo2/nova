@@ -1,11 +1,12 @@
 use super::*;
 
-pub const SECTIONS: [(&str, &str, &str, &str); 6] = [
+pub const SECTIONS: [(&str, &str, &str, &str); 7] = [
     ("usage", CHART, "Usage", "Your plan limits and today's tokens"),
     ("needs", NEEDS, "Needs you", "Agents that wait for an answer"),
     ("tasks", ACTIVITY, "Background tasks", "Shells and agents your chats left running"),
     ("schedules", CLOCK, "Scheduled prompts", "The next prompts that start by themselves"),
     ("agents", CHATS, "Active agents", "Chats that are working now"),
+    ("system", help::HEALTH, "System", "Processor, memory, disk and graphics use"),
     ("notes", help::NOTES, "Release notes", "What this version of Nova changed"),
 ];
 const MOST: usize = 4;
@@ -95,6 +96,15 @@ impl Shell {
                 let working = super::super::sessions::listed(v.store, "", 0, std::time::SystemTime::now()).into_iter().filter(|a| a.status == Status::Working);
                 rows.extend(working.map(|a| line(a.id.clone(), title(a), crate::config::folder_name(&a.home).unwrap_or_default(), Go::Chat(a.id.clone()))));
                 "No agents working"
+            }
+            "system" => {
+                let t = self.system_use(v.store).totals.clone();
+                let of = |v: Option<[u64; 2]>| v.map(|[used, all]| used as f32 / all.max(1) as f32);
+                for (name, share) in [("CPU", t.cpu), ("Memory", of(t.memory)), ("Disk", of(t.disk)), ("GPU", t.gpu)] {
+                    let share = share.map(|s| (system_card::percent(s), usage_color(s as f64)));
+                    rows.extend(share.map(|(side, tone)| Line { tone, ..line(name.into(), name.into(), side, Go::Section(id)) }));
+                }
+                "Measuring…"
             }
             _ => {
                 let version = env!("CARGO_PKG_VERSION");
@@ -283,6 +293,7 @@ impl Shell {
                 }
             }
             Go::Section("usage") => self.open_history(ui),
+            Go::Section("system") => self.toggle_system(ui),
             Go::Section("needs") => {
                 let needs = needing(v.store);
                 if !needs.is_empty() {

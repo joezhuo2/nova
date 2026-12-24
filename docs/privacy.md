@@ -112,6 +112,10 @@
   provider you pick, or to the next one in your list when the switch is on.
 - Usage history reads the session files of the other provider CLIs on this
   PC and sends nothing.
+- The System card reads this computer's load and, for every running process,
+  its number, its parent, when it started and what it uses, to add up what each
+  chat started. It reads no command lines or file names, keeps nothing on disk,
+  sends nothing, and stops when the card closes.
 - The Browse page of the Library card's Skills tab downloads the public skill list from
   skills.sh when you open it. The card's search box looks only at lists on this PC; the words go to
   skills.sh or the MCP registry only when you pick the row that searches there. Install

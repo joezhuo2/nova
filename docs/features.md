@@ -169,7 +169,7 @@ rows stay, and so does the thinking orb.
   when it closes or the chat starts. With no chat open it is always there.
 - **Bar**: one outlined pill, centred in the space between the session list
   and the right column.
-- **Cards**: Dashboard, Release notes and Usage history open in a column on the right, beside the
+- **Cards**: Dashboard, Release notes, Usage history and System open in a column on the right, beside the
   chats, up to three one above the other. A new card goes below the others,
   and when the column is full it takes the place of the oldest one. Drag the
   gap between two cards to share out the height; the open cards and their
@@ -1247,8 +1247,8 @@ rows stay, and so does the thinking orb.
   details of the one shown.
 - **Dashboard**, in the bar's `☰` menu, shows the most important lines of the
   other cards in one place: your plan limits with today's tokens, agents that
-  need you, background tasks, the next scheduled prompts, working agents and
-  what this version changed. Click a line to open that chat or task, or a
+  need you, background tasks, the next scheduled prompts, working agents, how
+  busy the computer is and what this version changed. Click a line to open that chat or task, or a
   heading to open its full card. **Edit** switches sections on and off and
   moves them up or down (`Shift`+`↑` and `Shift`+`↓`). While it is open, today's
   tokens are counted again every 10 minutes.
@@ -1275,7 +1275,19 @@ rows stay, and so does the thinking orb.
   to bring it forward and see the same details as its row. The ring and the
   share bars use the strand colours: each share is split into bands by the
   models behind it, so a colour means the same model everywhere.
-- **Create insights report** in that card, or `/insights`, runs Claude Code's
+- **System**, in the bar's `☰` menu, shows how busy this computer is: rings for
+  the processor, memory, the disk of your home folder and the graphics card,
+  with exact figures on hover. Below them is what each chat uses, counting its
+  CLI and everything that CLI started: processor, memory, reads and writes per
+  second and graphics. **By project** adds up the chats of one project folder.
+  Chats on SSH and WSL machines, cloud sessions, and terminal sessions of
+  other CLIs than Claude Code are left out, and the card says how many working
+  ones that is. Nova measures about every 1.5 seconds, and only while the card
+  is on screen. A ring reads "–" where the system gives no number: on Linux the
+  graphics ring needs an AMD card, and only Windows gives graphics use per
+  chat. macOS gives no reads and writes per chat. On Windows, reads and writes
+  include pipes and the network.
+- **Create insights report** in the Usage history card, or `/insights`, runs Claude Code's
   own `/insights` in the background (`claude -p /insights`) and opens the
   report it writes under `~/.claude/usage-data` in your browser. It uses
   tokens from your plan and can take a few minutes.
