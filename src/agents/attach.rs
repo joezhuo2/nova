@@ -97,7 +97,7 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
-fn shots_dir() -> PathBuf {
+pub fn shots_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").filter(|_| !cfg!(test)).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("nova").join("shots")
 }

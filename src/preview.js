@@ -363,6 +363,7 @@ async function (op, input) {
   if (document.readyState === "loading") await new Promise((done) => document.addEventListener("DOMContentLoaded", done, { once: true }));
   try {
     if (args.host !== undefined && location.host !== args.host) fail("The page went on to another site meanwhile, so nothing was read or done there: try again");
+    if (["look", "aim", "fill"].includes(op) && nova.markup?.on()) fail("The user is marking up this page, so nothing was done there: try again in a moment");
     if (op === "clear") return void nova.mark?.remove() ?? {};
     if (op === "look") return look(find());
     if (op === "read") return { said: read(args.ref || args.selector ? find() : document.body) };

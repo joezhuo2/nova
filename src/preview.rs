@@ -1,5 +1,6 @@
 use crate::agents::Permission;
 use crate::calls::{ASKING, Call, Reply};
+use crate::marks::Mark;
 use crate::rules::{self, Rule, Verdict};
 use crate::sites;
 use crate::ui::Ui;
@@ -50,6 +51,13 @@ pub struct State {
     popups: Vec<win::Popup>,
     #[cfg_attr(not(windows), allow(dead_code))]
     closed: bool,
+    marking: bool,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    doc: u32,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    heard: Vec<(Value, u32)>,
+    #[cfg(windows)]
+    crops: Vec<(String, u32, Receiver<Option<PathBuf>>)>,
 }
 
 impl State {
@@ -59,6 +67,11 @@ impl State {
             self.console.pop_front();
         }
         self.console.push_back(line);
+    }
+
+    #[cfg(windows)]
+    fn turned(&mut self) {
+        (self.marking, self.doc) = (false, self.doc + 1);
     }
 
     fn moved(&mut self, url: String) {
@@ -120,6 +133,8 @@ pub struct Tab {
     pub line: u32,
     pub trail: Vec<(PathBuf, u32)>,
     making: Option<Receiver<Result<String, String>>>,
+    #[cfg(windows)]
+    pinned: (u32, Value),
     pub state: Rc<RefCell<State>>,
     #[cfg(windows)]
     view: win::View,
@@ -139,6 +154,8 @@ impl Tab {
             line: 0,
             trail: Vec::new(),
             making: None,
+            #[cfg(windows)]
+            pinned: (0, Value::Null),
             state: Rc::new(RefCell::new(State { agent, ..State::default() })),
             #[cfg(windows)]
             view: Default::default(),
@@ -151,6 +168,33 @@ impl Tab {
             win::Do::Look("insert", args, _) => args["text"].as_str().map(String::from),
             _ => None,
         })
+    }
+
+    pub fn marking(&self) -> bool {
+        self.state.borrow().marking
+    }
+
+    pub fn markable(&self) -> bool {
+        let s = self.state.borrow();
+        cfg!(windows) && !s.url.is_empty() && s.error.is_none() && s.broken.is_none() && !sites::claude(&s.url)
+    }
+
+    pub fn mark(&mut self, on: bool) {
+        let can = self.markable();
+        self.state.borrow_mut().marking = on && can;
+    }
+
+    #[cfg(windows)]
+    fn pin(&mut self, marks: &[Mark], light: bool) {
+        let (doc, on) = { let s = self.state.borrow(); (s.doc, s.marking) };
+        let pins: Vec<Value> = marks.iter().enumerate().filter(|(_, m)| m.tab == self.id && m.doc == doc).map(|(i, m)| json!({"id": m.id, "n": i + 1, "note": m.note})).collect();
+        let quiet = !on && pins.is_empty();
+        let want = (doc, json!({"on": on, "pins": pins, "light": light, "ring": crate::ui::PAGE_RING, "pin": crate::ui::PAGE_PIN}));
+        if want == self.pinned || (quiet && self.pinned.0 != doc) || self.asleep {
+            return;
+        }
+        self.view.todo.push(win::Do::Look("mark", want.1.clone(), Box::new(|_| {})));
+        self.pinned = want;
     }
 
     pub fn key(&self) -> String {
@@ -251,6 +295,35 @@ impl Page {
         &mut self.tabs[self.at]
     }
 
+    pub fn marks(&mut self, marks: &mut Vec<Mark>, light: bool) -> bool {
+        let before = marks.len();
+        #[cfg(windows)]
+        for tab in &mut self.tabs {
+            let (url, title, heard) = {
+                let mut s = tab.state.borrow_mut();
+                let mut heard = std::mem::take(&mut s.heard);
+                s.crops.retain(|(id, doc, made)| match made.try_recv() {
+                    Ok(path) => {
+                        heard.push((json!({"op": "picture", "id": id, "path": path}), *doc));
+                        false
+                    }
+                    Err(e) => e == std::sync::mpsc::TryRecvError::Empty,
+                });
+                (s.url.clone(), s.title.clone(), heard)
+            };
+            for (said, doc) in heard {
+                crate::marks::heard(marks, &said, &url, &title, tab.id, doc);
+            }
+            tab.pin(marks, light);
+        }
+        let _ = light;
+        marks.len() > before
+    }
+
+    pub fn unmark(&mut self) {
+        self.tabs.iter_mut().for_each(|t| t.mark(false));
+    }
+
     fn for_link(&mut self) -> &mut Tab {
         let fits = |t: &Tab| !t.agent && sites::site(&t.url()).is_none();
         let now = self.tab();
@@ -342,7 +415,7 @@ pub struct Previews {
 
 impl Previews {
     #[cfg_attr(unix, allow(unused_variables))]
-    pub fn attach(&mut self, window: &winit::window::Window, wake: impl Fn() + 'static) {
+    pub fn attach(&mut self, window: &winit::window::Window, wake: impl Fn() + Send + Sync + 'static) {
         #[cfg(windows)]
         self.host.attach(crate::platform::hwnd(window), Box::new(wake));
     }
@@ -466,6 +539,7 @@ impl Previews {
             for (_, id, tab) in resting.drain(..spare) {
                 if let Some(t) = self.page(&id).tabs.iter_mut().find(|t| t.id == tab) {
                     (t.view, t.asleep) = (Default::default(), true);
+                    t.state.borrow_mut().turned();
                 }
             }
             if ui.input.pressed {
@@ -863,6 +937,27 @@ pub fn dev_url(text: &str) -> Option<String> {
 }
 
 #[cfg(any(windows, test))]
+fn crop(png: &[u8], clip: &Value, view: f64) -> Option<PathBuf> {
+    let whole = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
+    let scale = f64::from(whole.width()) / view.max(1.0);
+    let side = |k: &str, most: u32| ((clip[k].as_f64().unwrap_or_default() * scale).round().max(0.0) as u32).min(most);
+    let (x, y) = (side("x", whole.width()), side("y", whole.height()));
+    let (w, h) = (side("w", whole.width() - x), side("h", whole.height() - y));
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    whole.crop_imm(x, y, w, h).write_to(&mut out, image::ImageFormat::Png).ok()?;
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(out.get_ref(), &mut hasher);
+    let dir = crate::agents::attach::shots_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("mark-{:016x}.png", std::hash::Hasher::finish(&hasher)));
+    std::fs::write(&path, out.get_ref()).ok()?;
+    Some(path)
+}
+
+#[cfg(any(windows, test))]
 fn outcome(v: Value) -> Result<Value, String> {
     let said = &v["result"]["value"];
     match (said["why"].as_str(), v["exceptionDetails"].is_object()) {
@@ -907,6 +1002,7 @@ pub mod win {
     use std::path::PathBuf;
     use std::rc::Rc;
     use std::result::Result;
+    use std::sync::Arc;
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::*;
     use windows::Win32::Foundation::{HWND, RECT};
@@ -916,6 +1012,10 @@ pub mod win {
     const TRIES: u8 = 8;
     const SCRIPT: &str = include_str!("preview.js");
     const WATCH: &str = include_str!("preview_watch.js");
+    const MARK: &str = include_str!("preview_mark.js");
+    const SOURCE: &str = include_str!("preview_source.js");
+    const BINDING: &str = "novaMark";
+    const MOST_HEARD: usize = 1 << 16;
     const EVENTS: [&str; 3] = ["Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Log.entryAdded"];
 
     type Said = Box<dyn FnOnce(Result<Value, String>)>;
@@ -963,7 +1063,7 @@ pub mod win {
     #[derive(Default)]
     pub struct Host {
         pub hwnd: Option<HWND>,
-        wake: Option<Rc<dyn Fn()>>,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
         env: Rc<RefCell<Env>>,
     }
 
@@ -977,6 +1077,7 @@ pub mod win {
         live: Option<(ICoreWebView2Controller, ICoreWebView2)>,
         shown: Option<(Rect, bool)>,
         resting: bool,
+        listening: bool,
     }
 
     impl Drop for View {
@@ -1049,11 +1150,11 @@ pub mod win {
     }
 
     impl Host {
-        pub fn attach(&mut self, hwnd: windows_sys::Win32::Foundation::HWND, wake: Box<dyn Fn()>) {
-            (self.hwnd, self.wake) = (Some(HWND(hwnd)), Some(Rc::from(wake)));
+        pub fn attach(&mut self, hwnd: windows_sys::Win32::Foundation::HWND, wake: Box<dyn Fn() + Send + Sync>) {
+            (self.hwnd, self.wake) = (Some(HWND(hwnd)), Some(Arc::from(wake)));
         }
 
-        pub fn wake(&self) -> impl Fn() + Clone + 'static {
+        pub fn wake(&self) -> impl Fn() + Clone + Send + 'static {
             let wake = self.wake.clone();
             move || {
                 if let Some(w) = &wake {
@@ -1177,6 +1278,9 @@ pub mod win {
                     }
                     Do::Look(op, args, then) => {
                         let up = self.wake();
+                        if op == "mark" && !std::mem::replace(&mut v.listening, true) {
+                            _ = listen(&w, s, self.wake());
+                        }
                         ask(&w, op, args, move |said| {
                             then(said);
                             up();
@@ -1244,7 +1348,10 @@ pub mod win {
             })), &mut token)?;
             let (st, up) = (s.clone(), wake.clone());
             w.add_ContentLoading(&ContentLoadingEventHandler::create(Box::new(move |_, _| {
-                st.borrow_mut().arrived = true;
+                let mut s = st.borrow_mut();
+                s.arrived = true;
+                s.turned();
+                drop(s);
                 up();
                 Ok(())
             })), &mut token)?;
@@ -1375,7 +1482,7 @@ pub mod win {
                     Ok(v) => v["executionContextId"].clone(),
                     Err(e) => return then(Err(e)),
                 };
-                let call = json!({"functionDeclaration": SCRIPT, "executionContextId": world, "arguments": [{"value": op}, {"value": args}], "returnByValue": true, "awaitPromise": true, "userGesture": true});
+                let call = json!({"functionDeclaration": if op == "mark" { MARK } else { SCRIPT }, "executionContextId": world, "arguments": if op == "mark" { json!([{"value": args}]) } else { json!([{"value": op}, {"value": args}]) }, "returnByValue": true, "awaitPromise": true, "userGesture": true});
                 cdp(&page, "Runtime.callFunctionOn", call, move |said| then(said.and_then(super::outcome)));
             });
         });
@@ -1420,22 +1527,94 @@ pub mod win {
         _ = reply.send(Ok(format!("{said}. {at}")));
     }
 
-    fn shot(w: &ICoreWebView2, s: &Rc<RefCell<State>>, reply: Reply, path: PathBuf, site: Option<String>) {
+    fn capture(w: &ICoreWebView2, then: impl FnOnce(Result<Vec<u8>, String>) + 'static) {
         let raw = unsafe { windows_sys::Win32::UI::Shell::SHCreateMemStream(std::ptr::null(), 0) };
         if raw.is_null() {
-            return super::answer(reply, Err("Nova could not make room for the screenshot".into()));
+            return then(Err("Nova could not make room for the screenshot".into()));
         }
         let stream = unsafe { IStream::from_raw(raw) };
-        let (keep, st, answer) = (stream.clone(), s.clone(), reply.clone());
+        let keep = stream.clone();
+        let then = Rc::new(RefCell::new(Some(then)));
+        let last = then.clone();
         let done = CapturePreviewCompletedHandler::create(Box::new(move |hr| {
-            let what = st.borrow().whereabouts(&site);
-            let said = hr.map_err(|e| e.message()).and_then(|()| what).and_then(|what| read_all(&keep).map(|png| (what, png))).and_then(|(what, png)| std::fs::write(&path, png).map(|()| what).map_err(|e| e.to_string()));
-            _ = answer.send(said.map(|what| format!("{}\n{what}\n{DATA}", path.display())));
+            if let Some(then) = last.borrow_mut().take() {
+                then(hr.map_err(|e| e.message()).and_then(|()| read_all(&keep)));
+            }
             Ok(())
         }));
         if let Err(e) = unsafe { w.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &done) } {
-            _ = reply.send(Err(e.message()));
+            if let Some(then) = then.borrow_mut().take() {
+                then(Err(e.message()));
+            }
         }
+    }
+
+    fn shot(w: &ICoreWebView2, s: &Rc<RefCell<State>>, reply: Reply, path: PathBuf, site: Option<String>) {
+        let st = s.clone();
+        capture(w, move |png| {
+            let what = st.borrow().whereabouts(&site);
+            let said = png.and_then(|png| what.map(|what| (what, png))).and_then(|(what, png)| std::fs::write(&path, png).map(|()| what).map_err(|e| e.to_string()));
+            _ = reply.send(said.map(|what| format!("{}\n{what}\n{DATA}", path.display())));
+        });
+    }
+
+    fn listen(w: &ICoreWebView2, s: &Rc<RefCell<State>>, wake: impl Fn() + Clone + Send + 'static) -> windows::core::Result<()> {
+        let (st, mut token) = (s.clone(), 0i64);
+        unsafe {
+            let receiver = w.GetDevToolsProtocolEventReceiver(PCWSTR(wide("Runtime.bindingCalled").as_ptr()))?;
+            receiver.add_DevToolsProtocolEventReceived(&DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |sender, args| {
+                let (Some(w), Some(a)) = (sender, args) else { return Ok(()) };
+                let call: Value = serde_json::from_str(&take(|p| a.ParameterObjectAsJson(p))).unwrap_or_default();
+                let told = call["payload"].as_str().filter(|p| call["name"] == BINDING && p.len() <= MOST_HEARD);
+                if let Some(said) = told.and_then(|p| serde_json::from_str::<Value>(p).ok()) {
+                    heard(&w, &st, said, wake.clone());
+                    wake();
+                }
+                Ok(())
+            })), &mut token)?;
+        }
+        cdp(w, "Runtime.addBinding", json!({"name": BINDING, "executionContextName": "nova"}), |_| {});
+        Ok(())
+    }
+
+    fn heard(w: &ICoreWebView2, s: &Rc<RefCell<State>>, said: Value, wake: impl Fn() + Clone + Send + 'static) {
+        let doc = s.borrow().doc;
+        if said["op"] == "off" {
+            s.borrow_mut().marking = false;
+            return;
+        }
+        let id = said["id"].as_str().unwrap_or_default().to_string();
+        let (add, clip, view) = (said["op"] == "add", said["shot"].clone(), said["view"].as_f64().unwrap_or_default());
+        let steps: Vec<Value> = said["steps"].as_array().into_iter().flatten().map(|v| v["css"].clone()).collect();
+        s.borrow_mut().heard.push((said, doc));
+        if !add {
+            return;
+        }
+        let (st, up, key) = (s.clone(), wake.clone(), id.clone());
+        cdp(w, "Runtime.evaluate", json!({"expression": format!("({SOURCE})({})", json!(steps)), "returnByValue": true}), move |r| {
+            if let Some(source) = r.ok().map(|v| v["result"]["value"].clone()).filter(Value::is_object) {
+                st.borrow_mut().heard.push((json!({"op": "source", "id": key, "source": source}), doc));
+                up();
+            }
+        });
+        if !clip.is_object() {
+            return;
+        }
+        let (web, st) = (w.clone(), s.clone());
+        capture(w, move |png| {
+            ask(&web, "mark", json!({"done": id}), move |still| {
+                let (Ok(png), Ok(true)) = (png, still.map(|v| v["same"] == true)) else { return };
+                if st.borrow().doc != doc {
+                    return;
+                }
+                let (tx, rx) = std::sync::mpsc::channel();
+                st.borrow_mut().crops.push((id, doc, rx));
+                std::thread::spawn(move || {
+                    _ = tx.send(super::crop(&png, &clip, view));
+                    wake();
+                });
+            });
+        });
     }
 
     impl View {
@@ -1554,6 +1733,42 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn a_picture_is_cut_to_the_element_at_the_pages_scale() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(200, 100).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let cut = |clip: Value| crop(png.get_ref(), &clip, 100.0);
+        let path = cut(json!({"x": 10, "y": 5, "w": 40, "h": 500})).unwrap();
+        assert_eq!(image::image_dimensions(&path).unwrap(), (80, 90), "it stops at the edge of the page");
+        _ = std::fs::remove_file(path);
+        assert!(cut(json!({"x": 500, "y": 0, "w": 5, "h": 5})).is_none() && cut(Value::Null).is_none() && crop(b"no", &json!({}), 1.0).is_none());
+    }
+
+    #[test]
+    fn a_note_is_heard_in_its_tab_and_pins_follow_the_chips() {
+        let mut page = Page::default();
+        assert!(!page.tab().markable(), "an empty tab has nothing to mark");
+        page.tab().mark(true);
+        assert!(!page.tab().marking());
+        page.tab().state.borrow_mut().url = "https://claude.ai/new".into();
+        assert!(!page.tab().markable());
+        page.tab().state.borrow_mut().url = "http://localhost:5173/".into();
+        page.tab().mark(true);
+        assert_eq!(page.tab().marking(), cfg!(windows));
+        #[cfg(windows)]
+        {
+            let mut marks = Vec::new();
+            let sent = |page: &mut Page| std::mem::take(&mut page.tab().view.todo).into_iter().filter_map(|t| if let win::Do::Look("mark", args, _) = t { Some(args) } else { None }).collect::<Vec<_>>();
+            assert!(!page.marks(&mut marks, false) && sent(&mut page)[0]["on"] == true);
+            assert!(!page.marks(&mut marks, false) && sent(&mut page).is_empty(), "nothing is sent while nothing changes");
+            page.tab().state.borrow_mut().heard.push((json!({"op": "add", "id": "a", "note": "smaller", "steps": []}), 0));
+            assert!(page.marks(&mut marks, false));
+            assert_eq!(sent(&mut page)[0]["pins"], json!([{"id": "a", "n": 1, "note": "smaller"}]));
+            page.tab().state.borrow_mut().turned();
+            assert!(!page.marks(&mut marks, false) && sent(&mut page).is_empty() && marks.len() == 1, "a new page has no pins, the chip stays");
+        }
+    }
+
     #[test]
     fn the_console_keeps_its_newest_lines_and_a_read_empties_it() {
         let mut p = Previews::default();

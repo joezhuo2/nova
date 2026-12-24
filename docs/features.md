@@ -655,6 +655,19 @@ rows stay, and so does the thinking orb.
   tool, and deny rules hold for them: `mcp__nova__preview_click`, or a `Read`
   rule for a file on this PC opened in the preview.
   The page hides while a menu, tooltip or another card is over it.
+- **Mark up a page** (`Alt+A` or the comment icon in the preview's bar,
+  Windows): point at any part of the page, click it, and write what should
+  change. While it is on, links, buttons and forms do nothing. `Enter` adds
+  the note, `Shift+Enter` makes a new line, `Esc` closes the note box and then
+  leaves the mode. Each note is a numbered pin on the page and a chip with the
+  same number in that chat's message box, so you can add words and send them
+  together. Click a pin to change or remove its note. The agent gets each note
+  with the page's address, a CSS selector that finds that one element, its
+  text, HTML, size and main styles, a picture of it, and the component or
+  source file when a React, Vue or Svelte dev build tells it. The picture is
+  left out when a filled-in field, or a frame from another site, would be in
+  it. Pins go when the page loads anew; the chips stay until you send or
+  remove them. In a frame from another site you can only mark the frame itself.
 - **Websites in the preview**: Nova itself asks before an agent uses a page
   that is not a local address or a file, whatever the chat's permission mode.
   Reading a site asks the first time in a chat. **Always allow** saves the

@@ -24,11 +24,13 @@ pub mod syntax;
 pub mod history;
 mod draft;
 mod draft_card;
+mod marks;
 mod timeline;
 mod term_view;
 mod theme;
 pub mod tint;
 
+pub use input::path_text;
 pub use theme::*;
 
 use glam::Vec2;

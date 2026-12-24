@@ -9,7 +9,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 60] = [
+pub const HOTKEYS: [(&str, &str, &str); 60 + cfg!(windows) as usize] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -29,6 +29,8 @@ pub const HOTKEYS: [(&str, &str, &str); 60] = [
     ("diff", "Diff tab", "Ctrl+4"),
     ("terminal", "Terminal tab", "Ctrl+5"),
     ("preview", "Open or close the preview", "Ctrl+6"),
+    #[cfg(windows)]
+    ("markup", "Mark up the page in the preview on or off", "Alt+A"),
     ("context", "Context tab", "Ctrl+7"),
     ("next_tab", "Next tab", "Ctrl+Tab"),
     ("prev_tab", "Previous tab", "Ctrl+Shift+Tab"),
