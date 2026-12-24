@@ -27,7 +27,7 @@ pub struct Schedule {
 
 pub const FIND_SECS: u64 = 30;
 pub const NOT_FOUND: &str = "The chat was not found";
-pub const HELD: &str = "Another program has the chat open";
+pub const HELD: &str = "Open in another program";
 
 #[derive(Debug, PartialEq)]
 pub enum Step {

@@ -8,7 +8,7 @@ const HERE: &str = "Continue this chat";
 impl Shell {
     pub(super) fn schedules_card(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, area: Rect, focused: bool) -> Option<Action> {
         let (size, small, line) = (ui.px(13.0), ui.px(12.0), ui.px(ROW));
-        let row = line * 2.0;
+        let row = line * 2.0 + ui.px(S4);
         let view = ui.well(area);
         if self.config.schedules.is_empty() {
             let none = "Nothing scheduled. Type /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT in a chat to continue it, or /schedule new every 30m PROMPT to start a new chat each time";
@@ -41,7 +41,7 @@ impl Shell {
             if ui.hovered(shown) && !under {
                 ui.fill(shown, ui.px(ROUND), HOVER);
             }
-            let (top, low) = (Rect { h: line, ..r }, Rect { y: r.y + line, h: line, ..r });
+            let (top, low) = (Rect { h: line, ..r }, Rect { y: r.y + line - ui.px(S4), h: line, ..r });
             let kill = Rect::new(r.x + r.w - ui.px(30.0), r.y + ui.px(S4), ui.px(26.0), line - ui.px(S8));
             let at = Rect { x: r.x + ui.px(S8), w: r.w - ui.px(46.0), ..top };
             ui.text_in(CLOCK, at, small, DIM, Font::Icon, Some(shown));
@@ -66,7 +66,7 @@ impl Shell {
             let failed = s.failed.as_ref().map_or(String::new(), |e| format!(". Did not run: {e}"));
             let whole: String = s.prompt.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(600).collect();
             let hit = Rect { w: kill.x - r.x, ..top }.intersect(&view);
-            ui.hint(shown, &format!("{whole}\n{}, {next}, {how}{failed}", s.when.label()));
+            let about = format!("{whole}\n{}, {next}, {how}{failed}", s.when.label());
             ui.describe(format!("schedule:{i}"), if bound.is_some() { Role::Button } else { Role::Label }, format!("{prompt}, {}, {next}, {how}{failed}", s.when.label()), hit);
 
             let value = match bound {
@@ -77,7 +77,9 @@ impl Shell {
             let cw = ui.measure(value, small, Font::Text) + ui.px(S8 * 3.0 + 10.0);
             let chip = choice_chip(ui, value, Rect { x: name.x, w: cw, ..low }, low, view);
             let press = ui.reach(chip).intersect(&view);
-            if ui.hovered(press) && !under {
+            if !ui.hovered(press) {
+                ui.hint(shown, &about);
+            } else if !under {
                 ui.fill(chip.intersect(&view), ui.px(ROUND), HOVER);
             }
             let node = ui.access.len();
@@ -112,7 +114,8 @@ impl Shell {
             }
             let mut x = chip.x + chip.w + ui.px(S8);
             if let Some(t) = &chat {
-                let room = (right - x).max(0.0) * if s.failed.is_some() { 0.4 } else { 1.0 };
+                let left = (right - x).max(0.0);
+                let room = s.failed.as_ref().map_or(left, |e| (left - ui.measure(e, small, Font::Text) - ui.px(S12)).max(left * 0.3));
                 let t = ui.fit(t, small, Font::Text, room);
                 ui.text_in(&t, Rect { x, w: room, ..low }, small, TEXT, Font::Text, Some(view));
                 x += ui.measure(&t, small, Font::Text) + ui.px(S12);
