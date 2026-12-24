@@ -1084,6 +1084,23 @@ impl Config {
         }
     }
 
+    pub fn settle_logins(&mut self, exists: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+        let all = self.account.iter().map(|n| (crate::accounts::CLAUDE.to_string(), n.clone())).chain(self.logins.clone());
+        let gone: Vec<(String, String)> = all.filter(|(_, n)| n != crate::accounts::DEFAULT && !exists(n)).collect();
+        gone.iter().for_each(|(p, _)| self.use_login(p, None));
+        gone
+    }
+
+    pub fn stay_on(&mut self, saved: Option<&str>, model: &str, exists: impl Fn(&str) -> bool) {
+        self.settle_logins(&exists);
+        let main = crate::agents::acp::provider(model).map(|p| p.0.id);
+        match saved.or(main).map(crate::accounts::split) {
+            Some((_, Some(name))) if !exists(name) => {}
+            Some((provider, name)) => self.use_login(provider, name),
+            None => {}
+        }
+    }
+
     pub fn login_key(&self, model: &str) -> String {
         let provider = crate::agents::acp::provider(model).map_or(crate::accounts::CLAUDE, |p| p.0.id);
         crate::agents::handoff::key(model, self.login_of(provider))
@@ -1547,6 +1564,24 @@ bad line
         assert_eq!(["api", "api/src", "api/gone", "api-web", "api-notes", "plain", "plain-old", "plain/target/x", "other"].map(of), [(); 9].map(|_| None));
         _ = std::fs::remove_dir_all(&root);
         assert_eq!(owner_of(Path::new("//wsl.localhost/None/api/target/x")), None, "a look at a WSL folder would start WSL");
+    }
+
+    #[test]
+    fn a_chat_stays_on_the_login_it_was_made_on_and_a_missing_login_falls_back_to_main() {
+        let key = |saved: Option<&str>, model: &str, there: &[&str]| {
+            let mut c = Config { account: Some("Home".into()), logins: [("codex".to_string(), "Work".to_string())].into(), ..Config::default() };
+            c.stay_on(saved, model, |n| there.contains(&n));
+            c.login_key(model)
+        };
+        let all = ["Home", "Work", "Side"];
+        assert_eq!(key(None, "codex:gpt-6", &all), "codex", "a chat from before logins were saved ran on the main login");
+        assert_eq!(key(None, "claude-opus-5-5", &all), "claude/Home", "a Claude chat with none saved uses the account in use, as before");
+        assert_eq!((key(Some("codex/Side"), "codex:gpt-6", &all), key(Some("claude"), "claude-opus-5-5", &all)), ("codex/Side".into(), "claude".into()));
+        assert_eq!(key(Some("codex/Side"), "codex:gpt-6", &["Work"]), "codex/Work", "a removed login gives way to the one in use");
+        assert_eq!(key(Some("codex/Side"), "codex:gpt-6", &[]), "codex");
+        let mut c = Config { account: Some("Home".into()), logins: [("codex".to_string(), "Work".to_string())].into(), ..Config::default() };
+        assert_eq!(c.settle_logins(|n| n == "Home"), [("codex".to_string(), "Work".to_string())]);
+        assert!(c.settle_logins(|n| n == "Home").is_empty() && c.login_key("codex:gpt-6") == "codex" && c.account.as_deref() == Some("Home"), "it says so once");
     }
 
     #[test]
