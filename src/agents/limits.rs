@@ -57,7 +57,7 @@ pub fn save_all(all: &BTreeMap<String, Limits>) -> Value {
 }
 
 pub fn load_all(v: &Value) -> BTreeMap<String, Limits> {
-    v.as_object().into_iter().flatten().filter(|(k, _)| super::acp::PROVIDERS.iter().any(|p| p.id == *k)).filter_map(|(k, l)| Some((k.clone(), load(l)?))).collect()
+    v.as_object().into_iter().flatten().filter(|(k, _)| super::acp::PROVIDERS.iter().any(|p| p.id == crate::accounts::split(k).0)).filter_map(|(k, l)| Some((k.clone(), load(l)?))).collect()
 }
 
 #[cfg(test)]
@@ -84,9 +84,9 @@ mod tests {
 
     #[test]
     fn the_cache_round_trips_and_drops_unknown_providers() {
-        let all = BTreeMap::from([("codex".to_string(), vec![("5h".to_string(), Window { used: 0.5, resets_at: 7 })]), ("nope".to_string(), vec![("x".to_string(), Window { used: 0.1, resets_at: 0 })])]);
+        let all = BTreeMap::from([("codex".to_string(), vec![("5h".to_string(), Window { used: 0.5, resets_at: 7 })]), ("codex/Work".to_string(), vec![("5h".to_string(), Window { used: 1.0, resets_at: 9 })]), ("nope".to_string(), vec![("x".to_string(), Window { used: 0.1, resets_at: 0 })])]);
         let back = load_all(&save_all(&all));
-        assert_eq!(back.keys().collect::<Vec<_>>(), ["codex"]);
+        assert_eq!(back.keys().collect::<Vec<_>>(), ["codex", "codex/Work"], "each login keeps its own numbers");
         assert_eq!(back["codex"], all["codex"]);
     }
 }

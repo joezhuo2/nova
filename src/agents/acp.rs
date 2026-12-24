@@ -166,8 +166,8 @@ pub fn update_line(p: &Provider) -> String {
     if cfg!(windows) { format!("cmd.exe /c \"{run}\"") } else { run }
 }
 
-pub fn models(p: &Provider) -> Vec<String> {
-    let out = find(p.cmd).filter(|_| !p.list.is_empty()).and_then(|exe| hidden(Command::new(exe).args(p.list).stdin(Stdio::null()).stderr(Stdio::null())).output().ok());
+pub fn models(p: &Provider, login: Vec<(String, String)>) -> Vec<String> {
+    let out = find(p.cmd).filter(|_| !p.list.is_empty()).and_then(|exe| hidden(Command::new(exe).args(p.list).envs(login).stdin(Stdio::null()).stderr(Stdio::null())).output().ok());
     let out = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     if let Ok(v) = serde_json::from_str::<Value>(&out) {
         let found = v["models"].as_array().into_iter().flatten().filter_map(|m| Some((format!("{}:{}", p.id, m["model_id"].as_str()?), m["context_window_tokens"].as_u64()?)));
@@ -181,29 +181,47 @@ pub fn models(p: &Provider) -> Vec<String> {
     ids.into_iter().map(|m| format!("{}:{m}", p.id)).collect()
 }
 
+fn filled(v: &Value) -> bool {
+    v.as_object().is_some_and(|o| !o.is_empty()) || v.as_array().is_some_and(|a| !a.is_empty()) || v.as_str().is_some_and(|s| !s.is_empty())
+}
+
 pub fn signed_in(p: &Provider, home: &Path) -> bool {
-    let json = |path: PathBuf| {
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        let kept: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
-        serde_json::from_str::<Value>(&kept.join("\n")).unwrap_or_default()
-    };
-    let filled = |v: &Value| v.as_object().is_some_and(|o| !o.is_empty()) || v.as_array().is_some_and(|a| !a.is_empty()) || v.as_str().is_some_and(|s| !s.is_empty());
+    signed_at(p, &crate::accounts::main_base(p.id, home).unwrap_or_default())
+}
+
+pub fn signed_at(p: &Provider, base: &Path) -> bool {
+    let json = |rel: &str| crate::accounts::json(&base.join(rel));
     match p.id {
         "codex" => {
-            let auth = json(std::env::var_os("CODEX_HOME").map_or(home.join(".codex"), PathBuf::from).join("auth.json"));
+            let auth = json("auth.json");
             filled(&auth["tokens"]) || filled(&auth["OPENAI_API_KEY"])
         }
-        "opencode" => filled(&json(home.join(".local/share/opencode/auth.json"))),
+        "opencode" => filled(&json("opencode/auth.json")),
         "copilot" => {
-            let config = json(home.join(".copilot/config.json"));
+            let config = json("config.json");
             filled(&config["loggedInUsers"]) || filled(&config["logged_in_users"])
         }
-        "gemini" => home.join(".gemini/oauth_creds.json").is_file(),
-        "qwen" => home.join(".qwen/oauth_creds.json").is_file(),
-        "grok" => filled(&json(home.join(".grok/auth.json"))),
+        "gemini" => base.join(".gemini/oauth_creds.json").is_file(),
+        "qwen" => base.join("oauth_creds.json").is_file() || filled(&json("subscription_credentials.json")["tokens"]),
+        "grok" => filled(&json("auth.json")),
         // shortcut: on Linux its keyring entry is filed under "username", which this lookup misses, so it stays unmarked there
         "antigravity" => crate::accounts::has_key(if cfg!(windows) { "gemini:antigravity" } else { "gemini" }, "antigravity"),
         "kiro" => find(p.cmd).and_then(|exe| hidden(Command::new(exe).arg("whoami").stdin(Stdio::null()).stderr(Stdio::null())).output().ok()).is_some_and(|o| o.status.success() && o.stdout.starts_with(b"Logged in")),
+        _ => false,
+    }
+}
+
+pub fn pays(p: &Provider, base: &Path) -> bool {
+    let json = |rel: &str| crate::accounts::json(&base.join(rel));
+    let picked = |rel: &str, free: &[&str]| json(rel)["security"]["auth"]["selectedType"].as_str().is_some_and(|t| !free.contains(&t));
+    match p.id {
+        "codex" => {
+            let auth = json("auth.json");
+            auth["auth_mode"] == "apikey" || (filled(&auth["OPENAI_API_KEY"]) && !filled(&auth["tokens"]))
+        }
+        "gemini" => picked(".gemini/settings.json", &["oauth-personal"]),
+        "qwen" => picked("settings.json", &["qwen-oauth", "qwen-subscription"]),
+        "opencode" => json("opencode/auth.json").as_object().into_iter().flatten().any(|(_, a)| a["type"] != "oauth"),
         _ => false,
     }
 }
@@ -228,8 +246,8 @@ pub fn unbase64(text: &str) -> Vec<u8> {
     out
 }
 
-pub fn codex_plan(home: &Path) -> Option<String> {
-    let auth = std::fs::read_to_string(std::env::var_os("CODEX_HOME").map_or(home.join(".codex"), PathBuf::from).join("auth.json")).ok()?;
+pub fn codex_plan(base: &Path) -> Option<String> {
+    let auth = std::fs::read_to_string(base.join("auth.json")).ok()?;
     let token = serde_json::from_str::<Value>(&auth).ok()?["tokens"]["id_token"].as_str()?.to_string();
     let claims: Value = serde_json::from_slice(&unbase64(token.split('.').nth(1)?)).ok()?;
     let plan = claims["https://api.openai.com/auth"]["chatgpt_plan_type"].as_str()?;
@@ -327,6 +345,19 @@ struct Session<F, W> {
     armed: bool,
     squeezes: bool,
     squeezing: bool,
+    windows: super::limits::Limits,
+    limited: bool,
+}
+
+const LIMIT_SAID: [&str; 4] = ["usage limit", "exhausted your", "quota exceeded", "quota exhausted"];
+
+fn out_of_usage(error: &Value) -> bool {
+    let said = format!("{} {}", error["message"].as_str().unwrap_or_default(), error["data"]).to_lowercase();
+    error["usage"] == true || (!said.contains("disk quota") && LIMIT_SAID.iter().any(|l| said.contains(l)))
+}
+
+fn back_at(windows: &super::limits::Limits, now: u64) -> u64 {
+    windows.iter().filter(|w| w.1.used >= 1.0 && w.1.resets_at > now).map(|w| w.1.resets_at).max().unwrap_or(now + 3600)
 }
 
 fn text(v: &Value) -> String {
@@ -377,6 +408,8 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             armed: true,
             squeezes: p.id == "opencode",
             squeezing: false,
+            windows: Vec::new(),
+            limited: false,
         }
     }
 
@@ -479,8 +512,12 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 None => Vec::new(),
             },
             ("thread/tokenUsage/updated", _) => update(json!({"sessionUpdate": "usage_update", "used": p["tokenUsage"]["last"]["inputTokens"], "size": p["tokenUsage"]["modelContextWindow"]})),
+            ("account/rateLimits/updated", _) => {
+                self.windows = super::limits::read("codex", p).unwrap_or(std::mem::take(&mut self.windows));
+                Vec::new()
+            }
             ("turn/completed", _) => match p["turn"]["error"]["message"].as_str() {
-                Some(e) => vec![json!({"id": self.prompt_rpc, "error": {"message": e}})],
+                Some(e) => vec![json!({"id": self.prompt_rpc, "error": {"message": e, "usage": p["turn"]["error"]["codexErrorInfo"] == "usageLimitExceeded"}})],
                 None => vec![json!({"id": self.prompt_rpc, "result": {"stopReason": p["turn"]["status"]}})],
             },
             ("item/commandExecution/requestApproval" | "item/fileChange/requestApproval", _) if v.get("id").is_some() => {
@@ -691,6 +728,12 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 if let Some(e) = error {
                     self.say(format!("**{} stopped:** {e}", self.p.name));
                 }
+                let out = error.is_some() && out_of_usage(&v["error"]);
+                if out || self.limited {
+                    let info = if out { json!({"status": "rejected", "resetsAt": back_at(&self.windows, crate::context::now())}) } else { json!({"status": "allowed"}) };
+                    self.line(json!({"type": "rate_limit_event", "rate_limit_info": info}));
+                }
+                self.limited = out;
                 let used = if self.used > 0 { self.used } else { r["usage"]["inputTokens"].as_u64().unwrap_or(0) };
                 let usage = json!({"input_tokens": used, "output_tokens": r["usage"]["outputTokens"].as_u64().unwrap_or(0)});
                 self.line(json!({"type": "assistant", "message": {"id": format!("acp-{}", self.turns), "content": [], "usage": usage, "stop_reason": "end_turn"}}));
@@ -714,6 +757,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             ("limits", None) => {
                 if let Some(l) = super::limits::read(self.p.id, r) {
                     self.line(json!({"type": "nova_limits", "provider": self.p.id, "windows": super::limits::save(&l)}));
+                    self.windows = l;
                 }
             }
             _ => {}
@@ -911,12 +955,12 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
     }
 }
 
-pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), (modes, standards): (Modes, String), resume: Option<&str>, mcp: Value, early: Option<super::compact::Early>, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
+pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), (modes, standards): (Modes, String), resume: Option<&str>, mcp: Value, early: Option<super::compact::Early>, login: Vec<(String, String)>, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
     let own = std::env::current_exe().ok().filter(|_| p.id == MAKER.id);
     let exe = own.or_else(|| find(p.cmd)).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} is not installed", p.cmd)))?;
     let (home, nova) = (std::env::home_dir().unwrap_or_default(), crate::config::dir().unwrap_or_else(std::env::temp_dir));
-    let (env, early) = super::compact::env_for(p.id, early, &home, &nova, &|k| std::env::var(k).ok());
-    let mut child = hidden(Command::new(exe).args(p.args).envs(env).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).spawn()?;
+    let (env, early) = super::compact::env_for(p.id, early, &home, &nova, &|k| login.iter().find(|v| v.0 == k).map(|v| v.1.clone()).or_else(|| std::env::var(k).ok()));
+    let mut child = hidden(Command::new(exe).args(p.args).envs(env).envs(login).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).spawn()?;
     let (out, stdout) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
     let (tx, rx) = channel();
     let from_agent = tx.clone();
@@ -1289,9 +1333,9 @@ mod tests {
         std::fs::create_dir_all(home.join(".codex")).unwrap();
         let put = |token: &str| std::fs::write(home.join(".codex/auth.json"), format!(r#"{{"tokens": {{"id_token": "{token}"}}}}"#)).unwrap();
         put("e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOiB7ImNoYXRncHRfcGxhbl90eXBlIjogInBsdXMifX0.sig");
-        let plus = codex_plan(&home);
+        let plus = codex_plan(&home.join(".codex"));
         put("e30.e30.sig");
-        let none = codex_plan(&home);
+        let none = codex_plan(&home.join(".codex"));
         _ = std::fs::remove_dir_all(&home);
         assert_eq!((plus.as_deref(), none), (Some("plus"), None));
     }
@@ -1315,6 +1359,47 @@ mod tests {
         _ = std::fs::remove_dir_all(&home);
         assert_eq!(found, [true, false, false, true, false, false]);
         assert!(copilot, "Copilot writes loggedInUsers");
+    }
+
+    #[test]
+    fn only_a_subscription_login_is_free_to_switch_to() {
+        let base = std::env::temp_dir().join(format!("nova-pays-{}", std::process::id()));
+        let put = |rel: &str, text: &str| {
+            let path = base.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let paid = |id: &str| pays(provider(&format!("{id}:")).unwrap().0, &base);
+        put("auth.json", r#"{"auth_mode": "chatgpt", "OPENAI_API_KEY": null, "tokens": {"access_token": "x"}}"#);
+        put(".gemini/settings.json", r#"{"security": {"auth": {"selectedType": "oauth-personal"}}}"#);
+        put("settings.json", r#"{"security": {"auth": {"selectedType": "qwen-oauth"}}}"#);
+        put("opencode/auth.json", r#"{"anthropic": {"type": "oauth"}}"#);
+        let free = ["codex", "gemini", "qwen", "opencode"].map(paid);
+        put("auth.json", r#"{"auth_mode": "apikey", "OPENAI_API_KEY": "x", "tokens": null}"#);
+        put(".gemini/settings.json", r#"{"security": {"auth": {"selectedType": "vertex-ai"}}}"#);
+        put("settings.json", r#"{"security": {"auth": {"selectedType": "openai"}}}"#);
+        put("opencode/auth.json", r#"{"anthropic": {"type": "oauth"}, "openai": {"type": "api"}}"#);
+        let costs = ["codex", "gemini", "qwen", "opencode"].map(paid);
+        _ = std::fs::remove_dir_all(&base);
+        assert_eq!((free, costs), ([false; 4], [true; 4]));
+    }
+
+    #[test]
+    fn a_used_up_login_stops_the_chat_on_a_limit_until_it_works_again() {
+        let lines = Mutex::new(Vec::new());
+        let mut s = Session::new(provider("codex:").unwrap().0, "a", Vec::new(), |_: &str, l: Option<Value>| lines.lock().unwrap().extend(l), Path::new("/work"), "gpt-6", "manual", None);
+        (s.ready, s.sid) = (true, "t".into());
+        let far = crate::context::now() + 9000;
+        s.nova(&json!({"type": "user", "message": {"content": "hi"}}));
+        s.agent(&json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {"primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": far}, "secondary": null}}}));
+        s.agent(&json!({"method": "turn/completed", "params": {"turn": {"error": {"message": "Stopped", "codexErrorInfo": "usageLimitExceeded"}}}}));
+        s.nova(&json!({"type": "user", "message": {"content": "again"}}));
+        s.agent(&json!({"method": "turn/completed", "params": {"turn": {"status": "completed"}}}));
+        let said: Vec<(Value, Value)> = lines.lock().unwrap().iter().filter(|l| l["type"] == "rate_limit_event").map(|l| (l["rate_limit_info"]["status"].clone(), l["rate_limit_info"]["resetsAt"].clone())).collect();
+        assert_eq!(said, [(json!("rejected"), json!(far)), (json!("allowed"), Value::Null)]);
+        let error = |m: &str| out_of_usage(&json!({"message": m}));
+        assert!(error("You have exhausted your daily quota on this model.") && error("Qwen OAuth quota exceeded: x") && !error("Disk quota exceeded") && !error("Rate limit: slow down"));
+        assert_eq!(back_at(&Vec::new(), 100), 3700, "an unknown reset is tried again in an hour");
     }
 
     #[test]

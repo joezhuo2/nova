@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 pub const PROMPT: &str = "Write a handoff summary of this chat so a fresh chat can carry on from it. Plain text only, no tool calls. Cover: the goal, the decisions made and why, the current state, the files touched, what is left, and the next step.";
+pub const MOVED: &str = "**Moved to ";
 pub const CARRY_ON: &str = "Carry on from where it stopped.";
 pub const RESET: &str = "The usage limit has reset. Carry on from where you stopped.";
 
@@ -20,8 +21,7 @@ pub struct Dest {
 pub struct Handoffs {
     pub to: Option<Dest>,
     seen: HashSet<(String, u64)>,
-    tried: HashMap<String, Vec<String>>,
-    keys: HashMap<String, String>,
+    tried: HashMap<String, Vec<(String, u64)>>,
 }
 
 impl Handoffs {
@@ -29,72 +29,70 @@ impl Handoffs {
         self.seen.insert((id.into(), until))
     }
 
-    pub fn key_of(&self, id: &str) -> Option<&String> {
-        self.keys.get(id)
-    }
-
-    pub fn tried(&self, id: &str, own: Option<&str>) -> Vec<String> {
-        let mut tried = self.tried.get(id).cloned().unwrap_or_default();
-        if let Some(own) = own.filter(|o| !tried.iter().any(|k| k == o)) {
-            tried.push(own.into());
+    pub fn tried(&self, id: &str, own: Option<(&str, u64)>, now: u64) -> Vec<(String, u64)> {
+        let mut tried: Vec<(String, u64)> = self.tried.get(id).into_iter().flatten().filter(|t| t.1 > now).cloned().collect();
+        if let Some((key, until)) = own.filter(|o| !tried.iter().any(|t| t.0 == o.0)) {
+            tried.push((key.into(), until));
         }
         tried
     }
 
-    pub fn started(&mut self, new: &str, key: String, tried: Vec<String>) {
-        self.keys.insert(new.into(), key);
+    pub fn started(&mut self, new: &str, tried: Vec<(String, u64)>) {
         self.tried.insert(new.into(), tried);
     }
 }
 
-pub const CLAUDE: &str = "claude";
+pub use crate::accounts::{CLAUDE, join, split};
 
 pub fn key(model: &str, account: Option<&str>) -> String {
     if crate::local::is(model) {
         return crate::local::ID.into();
     }
-    match (provider(model), account.filter(|a| *a != crate::accounts::DEFAULT)) {
-        (Some((p, _)), _) => p.id.into(),
-        (None, Some(a)) => format!("{CLAUDE}/{a}"),
-        (None, None) => CLAUDE.into(),
-    }
-}
-
-pub fn account(key: &str) -> Option<&str> {
-    match key.strip_prefix(CLAUDE) {
-        Some("") => Some(crate::accounts::DEFAULT),
-        Some(rest) => rest.strip_prefix('/'),
-        None => None,
-    }
+    join(provider(model).map_or(CLAUDE, |p| p.0.id), account)
 }
 
 pub fn label(key: &str) -> String {
-    match account(key) {
-        Some(crate::accounts::DEFAULT) => "Claude (subscription)".into(),
-        Some(a) => format!("Claude ({a})"),
-        None if key == crate::local::ID => "a local model".into(),
-        None => PROVIDERS.iter().find(|p| p.id == key).map_or(key.into(), |p| p.name.into()),
+    let name = |id: &str| PROVIDERS.iter().find(|p| p.id == id).map_or_else(|| if id == CLAUDE { "Claude".into() } else { id.to_string() }, |p| p.name.into());
+    match split(key) {
+        (CLAUDE, None) => "Claude (subscription)".into(),
+        (p, Some(a)) => format!("{} ({a})", name(p)),
+        _ if key == crate::local::ID => "a local model".into(),
+        (p, None) => name(p),
     }
 }
 
-pub fn ranked(order: &[String], providers: &[String], accounts: &[String]) -> Vec<String> {
-    let claude = std::iter::once(CLAUDE.to_string()).chain(accounts.iter().filter(|a| *a != crate::accounts::DEFAULT).map(|a| format!("{CLAUDE}/{a}")));
-    let all: Vec<String> = claude.chain(PROVIDERS.iter().filter(|p| providers.iter().any(|x| x == p.id)).map(|p| p.id.to_string())).collect();
+pub fn login_label(key: &str) -> String {
+    match split(key) {
+        (p, None) if p != CLAUDE && crate::accounts::login(p).is_some() => format!("{} (main login)", label(key)),
+        _ => label(key),
+    }
+}
+
+pub fn ranked(order: &[String], providers: &[String], logins: &[String]) -> Vec<String> {
+    let on = std::iter::once(CLAUDE).chain(PROVIDERS.iter().map(|p| p.id).filter(|p| providers.iter().any(|x| x == p)));
+    let all: Vec<String> = on.flat_map(|p| std::iter::once(p.to_string()).chain(logins.iter().filter(move |l| split(l).0 == p && l.contains('/')).cloned())).collect();
     let mut out: Vec<String> = order.iter().filter(|k| all.contains(k)).cloned().collect();
     out.extend(all.into_iter().filter(|k| !order.contains(k)));
     out
 }
 
-pub fn next<'a>(ranked: &'a [String], tried: &[String], usable: impl Fn(&str) -> bool) -> impl Iterator<Item = &'a String> {
-    ranked.iter().filter(move |k| !tried.contains(k) && usable(k))
+pub fn next<'a>(ranked: &'a [String], tried: &[(String, u64)], usable: impl Fn(&str) -> bool) -> impl Iterator<Item = &'a String> {
+    ranked.iter().filter(move |k| !tried.iter().any(|t| t.0 == **k) && usable(k))
+}
+
+pub fn by_itself(own: &str, key: &str, pays: impl Fn(&str) -> bool) -> bool {
+    !pays(key) || pays(own)
 }
 
 pub fn dest(key: &str, from: &str, models: &[&str], default: &str) -> Dest {
     let first = |pick: &dyn Fn(&str) -> bool| [from, default].into_iter().chain(models.iter().copied()).find(|m| pick(m)).map(str::to_string);
-    match account(key) {
-        Some(a) => Dest { model: first(&crate::local::claude).unwrap_or_else(|| default.into()), account: Some(a.into()) },
-        None => Dest { model: first(&|m| provider(m).is_some_and(|p| p.0.id == key)).unwrap_or_else(|| format!("{key}:")), account: None },
-    }
+    let (p, account) = split(key);
+    let account = Some(account.map_or_else(|| crate::accounts::main_name(p), Into::into));
+    let model = match p {
+        CLAUDE => first(&crate::local::claude).unwrap_or_else(|| default.into()),
+        p => first(&|m| provider(m).is_some_and(|x| x.0.id == p)).unwrap_or_else(|| format!("{p}:")),
+    };
+    Dest { model, account }
 }
 
 pub fn continuation(title: &str, result: &Value, said: Option<&str>) -> Result<String, String> {
@@ -145,12 +143,13 @@ mod tests {
     #[test]
     fn the_ranking_keeps_the_users_order_and_the_choice_skips_off_signed_out_and_limited_entries() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let ranked = ranked(&s(&["gemini", "codex", "claude/Key", "claude"]), &s(&["kiro", "codex"]), &s(&["Claude subscription", "Key"]));
+        let ranked = ranked(&s(&["gemini", "codex", "claude/Key", "claude"]), &s(&["kiro", "codex"]), &s(&["claude", "claude/Key", "gemini/Old"]));
         assert_eq!(ranked, ["codex", "claude/Key", "claude", "kiro"], "a provider that is off drops out; one not ranked yet goes last");
         assert_eq!(ranked.iter().map(|k| label(k)).collect::<Vec<_>>(), ["Codex", "Claude (Key)", "Claude (subscription)", "Kiro"]);
         let usable = |k: &str| k != "codex" && k != "claude/Key";
-        assert_eq!(next(&ranked, &s(&["claude"]), usable).next().map(String::as_str), Some("kiro"), "signed out, limited and the chat's own entry are skipped");
-        assert_eq!(next(&ranked, &s(&["claude", "kiro"]), usable).next(), None);
+        let t = |v: &[&str]| v.iter().map(|x| (x.to_string(), 9)).collect::<Vec<_>>();
+        assert_eq!(next(&ranked, &t(&["claude"]), usable).next().map(String::as_str), Some("kiro"), "signed out, limited and the chat's own entry are skipped");
+        assert_eq!(next(&ranked, &t(&["claude", "kiro"]), usable).next(), None);
     }
 
     #[test]
@@ -158,12 +157,30 @@ mod tests {
         let mut h = Handoffs::default();
         assert!(h.first("a", 99) && !h.first("a", 99), "one switch per limit event");
         assert!(h.first("a", 500), "a later limit is a new event");
-        let tried = h.tried("a", Some("claude"));
-        h.started("b", "codex".into(), tried);
-        assert_eq!(h.key_of("b").map(String::as_str), Some("codex"));
-        assert_eq!(h.tried("b", Some("codex")), ["claude", "codex"], "the chat that took over knows both ran out");
+        let tried = h.tried("a", Some(("claude", 900)), 100);
+        h.started("b", tried);
+        let both = h.tried("b", Some(("codex", 700)), 100);
+        assert_eq!(both, [("claude".to_string(), 900), ("codex".to_string(), 700)], "the chat that took over knows both ran out");
         let ranked = ["claude".to_string(), "codex".to_string()];
-        assert_eq!(next(&ranked, &h.tried("b", Some("codex")), |_| true).next(), None, "so it never switches back");
+        assert_eq!(next(&ranked, &both, |_| true).next(), None, "so it never switches back");
+        assert_eq!(next(&ranked, &h.tried("b", Some(("codex", 2000)), 901), |_| true).next().map(String::as_str), Some("claude"), "until that limit has reset");
+    }
+
+    #[test]
+    fn the_next_login_is_never_a_pay_per_use_one_by_itself() {
+        let logins = ["claude/Home", "claude/Key", "codex/Work", "codex/Spare"].map(String::from);
+        let ranked = ranked(&[], &["codex".to_string()], &logins);
+        assert_eq!(ranked, ["claude", "claude/Home", "claude/Key", "codex", "codex/Work", "codex/Spare"]);
+        let pays = |k: &str| k == "claude/Key" || k == "codex/Work";
+        let pick = |own: &str, tried: &[&str]| {
+            let tried: Vec<_> = tried.iter().map(|k| (k.to_string(), 9)).collect();
+            next(&ranked, &tried, |k| split(k).0 == split(own).0 && by_itself(own, k, pays)).next().cloned()
+        };
+        assert_eq!(pick("codex", &["codex"]).as_deref(), Some("codex/Spare"), "the API key login is passed over");
+        assert_eq!(pick("codex/Spare", &["codex", "codex/Spare"]), None, "every subscription is used up, so it stops");
+        assert_eq!(pick("claude", &["claude", "claude/Home"]), None);
+        assert_eq!(pick("codex/Work", &["codex/Work", "codex"]).as_deref(), Some("codex/Spare"));
+        assert_eq!((login_label("codex").as_str(), login_label("codex/Work").as_str(), login_label("claude").as_str()), ("Codex (main login)", "Codex (Work)", "Claude (subscription)"));
     }
 
     #[test]
@@ -175,7 +192,8 @@ mod tests {
         assert_eq!(dest("qwen", "claude-opus-5-5", &models, "claude-fable-5-2").model, "qwen:", "a provider with no listed model starts on its own default");
         assert_eq!(key("claude-opus-5-5", Some("Key")), "claude/Key");
         assert_eq!(key("claude-opus-5-5", Some(crate::accounts::DEFAULT)), "claude");
-        assert_eq!(key("codex:gpt-6", Some("Key")), "codex");
+        assert_eq!((key("codex:gpt-6", Some("Work")), key("codex:gpt-6", None)), ("codex/Work".into(), "codex".into()));
+        assert_eq!(dest("codex/Work", "codex:gpt-6", &models, "claude-fable-5-2"), Dest { model: "codex:gpt-6".into(), account: Some("Work".into()) }, "another login keeps the model");
     }
 
     #[test]

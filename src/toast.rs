@@ -206,7 +206,7 @@ impl UsageWatch {
     }
 
     pub fn alerts(&mut self, store: &Store, now: u64) -> Vec<Toast> {
-        usage_windows(store).into_iter().filter_map(|(provider, label, w)| self.crossed(&format!("{provider}:{label}"), w).map(|pct| usage(provider, &label, pct, w.resets_at, now))).collect()
+        usage_windows(store).into_iter().filter_map(|(provider, label, w)| self.crossed(&format!("{provider}:{label}"), w).map(|pct| usage(&provider, &label, pct, w.resets_at, now))).collect()
     }
 
     pub fn crossed(&mut self, key: &str, w: Window) -> Option<u8> {
@@ -230,10 +230,11 @@ impl UsageWatch {
     }
 }
 
-pub fn usage_windows(store: &Store) -> Vec<(&'static str, String, Window)> {
-    let claude = store.usage.into_iter().flat_map(|u| [("5h", Some(u.five_hour)), ("7d", Some(u.seven_day)), ("Fable", u.fable)]).filter_map(|(l, w)| Some(("Claude", l.to_string(), w?)));
-    let name = |id: &str| crate::agents::acp::PROVIDERS.iter().find(|p| p.id == id).map(|p| p.name);
-    let others = store.limits.iter().filter_map(|(id, l)| Some((name(id)?, l))).flat_map(|(n, l)| l.iter().map(move |(label, w)| (n, label.clone(), *w)));
+pub fn usage_windows(store: &Store) -> Vec<(String, String, Window)> {
+    let label = |key: &str| if key == "claude" { "Claude".into() } else { crate::agents::handoff::label(key) };
+    let usages = store.usage.map(|u| ("claude", u)).into_iter().chain(store.usages.iter().filter_map(|(k, u)| Some((k.as_str(), (*u)?))));
+    let claude = usages.flat_map(|(k, u)| [("5h", Some(u.five_hour)), ("7d", Some(u.seven_day)), ("Fable", u.fable)].map(|(l, w)| (label(k), l, w))).filter_map(|(n, l, w)| Some((n, l.to_string(), w?)));
+    let others = store.limits.iter().flat_map(|(id, l)| l.iter().map(move |(name, w)| (label(id), name.clone(), *w)));
     claude.chain(others).collect()
 }
 

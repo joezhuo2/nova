@@ -65,7 +65,7 @@ fn input(driver: &mut Driver, store: &mut Store, text: &str) -> io::Result<()> {
 }
 
 pub fn run(mut args: impl Iterator<Item = String>) {
-    let mut launch = Launch { folder: ".".into(), model: None, effort: None, mode: None, resume: None, fork: false, args: Vec::new(), env: Vec::new(), modes: Modes::default(), standards: String::new() };
+    let mut launch = Launch { folder: ".".into(), model: None, effort: None, mode: None, resume: None, fork: false, args: Vec::new(), env: Vec::new(), modes: Modes::default(), standards: String::new(), login: String::new() };
     let (mut prompt, mut once) = (None, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
