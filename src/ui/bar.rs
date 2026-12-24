@@ -845,8 +845,9 @@ pub struct Shell {
     main: Option<Rect>,
     complete: Menu,
     shown: Vec<String>,
-    queued: HashMap<String, String>,
+    pub(crate) queued: HashMap<String, String>,
     drafts: HashMap<String, Draft>,
+    pub(crate) unborn: HashMap<String, crate::Unborn>,
     drafts_file: Option<PathBuf>,
     drafts_saved: Vec<(String, Draft)>,
     drafts_checked: f32,
@@ -2304,6 +2305,7 @@ impl Shell {
             shown: Vec::new(),
             queued: HashMap::new(),
             drafts: HashMap::new(),
+            unborn: HashMap::new(),
             drafts_file: None,
             drafts_saved: Vec::new(),
             drafts_checked: 0.0,
@@ -4034,7 +4036,30 @@ impl Shell {
     fn drafts_now(&self, ui: &Ui) -> Vec<(String, Draft)> {
         let closed = self.drafts.iter().filter_map(|(id, d)| draft::kept(id, d.clone()));
         let open = self.panels.iter().flat_map(Panel::all).filter_map(|p| p.draft_key().and_then(|id| draft::kept(&id, p.draft(ui))));
-        closed.chain(open).collect()
+        let (lost, mut all): (Vec<_>, Vec<_>) = closed.chain(open).partition(|(id, _)| self.unborn.contains_key(id));
+        if !lost.is_empty() {
+            let mut new = all.iter().position(|d| d.0.is_empty()).map(|i| all.remove(i).1).unwrap_or_default();
+            lost.into_iter().for_each(|(_, d)| new.join(d));
+            all.extend(draft::kept("", new));
+        }
+        all
+    }
+
+    pub fn has_draft(&self, ui: &Ui, id: &str) -> bool {
+        self.drafts.get(id).is_some_and(|d| !d.is_empty()) || self.panels.iter().flat_map(Panel::all).any(|p| p.aim.as_deref() == Some(id) && !p.draft(ui).is_empty())
+    }
+
+    pub fn hand_draft(&mut self, ui: &mut Ui, from: &str, to: &str) {
+        let Some(d) = (from != to).then(|| self.drafts.remove(from)).flatten() else { return };
+        match self.panels.iter_mut().find(|p| p.aim.as_deref() == Some(to)) {
+            Some(p) => {
+                let mut now = p.draft(ui);
+                now.join(d);
+                ui.set_input(p.input, &now.text);
+                (p.pastes, p.images, p.quotes) = (now.pastes, now.images, now.quotes);
+            }
+            None => self.drafts.entry(to.into()).or_default().join(d),
+        }
     }
 
     fn keep_drafts(&mut self, ui: &Ui) {

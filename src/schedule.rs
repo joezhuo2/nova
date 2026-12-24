@@ -109,6 +109,10 @@ pub fn sent(list: &mut [Schedule], chat: &str, text: &str) -> bool {
     changed
 }
 
+pub fn behind<'a>(list: &'a [Schedule], chat: &str, text: &str) -> Option<&'a Schedule> {
+    list.iter().find(|s| s.bound() == Some(chat) && (s.prompt == text || (s.queued && crate::agents::relay::leads(text, &s.prompt))))
+}
+
 pub fn unsent(list: &mut [Schedule], run: &Schedule, id: &str) -> Option<usize> {
     let same = |s: &Schedule| (&s.prompt, s.when, &s.folder) == (&run.prompt, run.when, &run.folder) && (s.chat == run.chat || s.bound() == Some(id));
     let i = list.iter().position(same)?;

@@ -110,6 +110,11 @@ pub fn queued(queue: &str, each: fn(&str) -> Option<String>, between: &str) -> S
     queue.split(BREAK).map(|c| each(c).unwrap_or_else(|| c.into())).collect::<Vec<_>>().join(between)
 }
 
+pub fn typed_only(queue: &str, runs: &[&str]) -> String {
+    let own = |part: &str| runs.iter().find(|r| leads(part, r)).map_or(part.to_string(), |r| part[r.len()..].trim_start().to_string());
+    queue.split(BREAK).map(own).filter(|p| !p.is_empty()).map(|p| typed(&p).unwrap_or(p)).collect::<Vec<_>>().join("\n\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

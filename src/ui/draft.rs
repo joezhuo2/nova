@@ -112,6 +112,18 @@ pub fn unfold(text: &str, pastes: &[String]) -> String {
     out + &text[at..]
 }
 
+impl Draft {
+    pub fn join(&mut self, other: Draft) {
+        if self.is_empty() {
+            return *self = other;
+        }
+        let text = unfold(&other.text, &other.pastes);
+        self.text = [self.text.trim_end(), text.trim()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
+        self.images.extend(other.images);
+        self.quotes.extend(other.quotes);
+    }
+}
+
 pub struct Outside {
     path: PathBuf,
     stamp: Option<SystemTime>,
