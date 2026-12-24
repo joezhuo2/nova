@@ -104,13 +104,13 @@ pub fn reveal(path: &std::path::Path) -> std::io::Result<()> {
     cmd.spawn().map(drop)
 }
 
-pub fn console(line: &str, powershell: bool) -> std::io::Result<()> {
+pub fn console(line: &str, powershell: bool, env: &[(String, String)]) -> std::io::Result<()> {
     let mut cmd = std::process::Command::new("cmd");
     match powershell {
         true => cmd.args(["/C", "start", "", "powershell", "-NoExit", "-Command", line]),
         false => cmd.args(["/C", "start", "", "cmd", "/K", line]),
     };
-    cmd.spawn().map(drop)
+    cmd.envs(env.iter().cloned()).spawn().map(drop)
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
