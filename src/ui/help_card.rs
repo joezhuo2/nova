@@ -1,6 +1,7 @@
 use super::*;
 use crate::doctor::{self, Mark};
 use crate::notes::{self, Notes};
+use crate::report;
 
 pub(super) const HEALTH: &str = "\u{E95E}";
 pub(super) const NOTES: &str = "\u{E8A5}";
@@ -9,6 +10,13 @@ const REPO: &str = "https://github.com/joezhuo2/nova";
 const SAID: &str = "A native app for managing AI coding agents from Claude, Codex, Gemini and other providers in one window.";
 pub(super) const SIGN_OUT: &str = "sign-out";
 const TABS: [&str; 2] = ["Nova", "Claude Code"];
+
+#[derive(Default)]
+pub(super) struct Report {
+    title: String,
+    pub text: String,
+    body: String,
+}
 
 fn scroll_keys(ui: &mut Ui, s: &mut Scroll, view: Rect) {
     let step = ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32;
@@ -76,6 +84,87 @@ impl Shell {
         (self.notice_ok, self.notice) = (true, Some(said.into()));
     }
 
+    pub fn report(&mut self, ui: &mut Ui, title: &str) {
+        let c = &self.config;
+        let names = report::names();
+        let pick = |k: Pick, v: &str| k.choices().iter().find(|x| x.1 == v).map_or("custom".to_string(), |x| x.1.to_string());
+        let on = |b: bool| if b { "on" } else { "off" };
+        let count = |n: usize| n.to_string();
+        let known: Vec<_> = crate::agents::acp::PROVIDERS.iter().map(|p| p.id).filter(|id| c.providers.iter().any(|x| x == id)).collect();
+        let versions = self.versions.1.lock().unwrap().clone();
+        let clis = crate::agents::acp::PROVIDERS.iter().zip(versions).filter_map(|(p, v)| Some(format!("{} {}", p.name, v.0?))).collect::<Vec<_>>().join(", ");
+        let facts = [
+            format!("Nova: {}", env!("CARGO_PKG_VERSION")),
+            format!("OS: {}", crate::platform::os_version()),
+            format!("GPU: {}", report::scrub(&self.adapter, &names)),
+            format!("Window: {:.0} x {:.0} at {:.0}%, {}", ui.size.x, ui.size.y, ui.scale * 100.0, if c.layout == "console" { "Console" } else { "Orbit" }),
+            format!("Claude CLI: {}", crate::setup::lock(&self.setup).version.as_deref().unwrap_or("not found")),
+            format!("Other CLIs: {}", if clis.is_empty() { "not checked" } else { &clis }),
+        ];
+        let settings = [
+            format!("Providers: {}", if known.is_empty() { "Claude only".into() } else { known.join(", ") }),
+            format!("Theme: {}, zoom {}%", c.theme, c.zoom),
+            format!("Permission mode: {}, effort: {}", pick(Pick::Mode, &c.mode), pick(Pick::Effort, &c.effort)),
+            format!("Frame rate: {}, reduced motion: {}", c.frame_rate, c.reduced_motion.map_or("system", on)),
+            format!("Strands at most: {}, bent space: {}, bent strands: {}", c.max_strands, on(c.bend_space), on(c.bend_strands)),
+            format!("Hover tips: {}, Vim keys: {}, tools in messages: {}", on(c.hover_tips), on(c.vim), on(c.tools_in_messages)),
+            format!("Worktrees: {}, Chrome: {}, computer use: {}", on(c.worktree), on(c.chrome), on(c.computer)),
+            format!("Shared memory: {}, one instructions file: {}, sharing: {}, chats call chats: {}", on(c.shared_memory), on(c.unified_instructions), on(c.share), on(c.calls)),
+            format!("Remotes: {}, projects: {}, local servers: {}, schedules: {}", count(c.remotes.len()), count(c.projects.len()), count(c.servers.len()), count(c.schedules.len())),
+        ];
+        let log = if self.repos.demo.is_some() || cfg!(test) { String::new() } else { report::read(crate::crash::files()) };
+        let log: Vec<String> = report::log(&log).iter().map(|l| report::scrub(l, &names)).collect();
+        let made = Report { title: title.into(), text: report::full(&facts, &settings, &log), body: report::body(&facts) };
+        self.focus_on(ui, "", Panel { report: Some(Report::default()), ..Panel::default() });
+        if let Some(p) = self.panels.last_mut() {
+            (p.report, p.scroll) = (Some(made), Scroll::default());
+        }
+    }
+
+    pub(super) fn report_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
+        const SAID: &str = "Nothing is sent yet. This is all of it, with paths, names and chat text left out. Open issue copies it and opens GitHub, where you say what happened and submit.";
+        let Some(r) = &p.report else { return };
+        let (small, tall, gap) = (ui.px(12.0), ui.px(32.0), ui.px(8.0));
+        let said = ui.wrapped_height(SAID, small, area.w);
+        ui.wrapped(SAID, Vec2::new(area.x, area.y), small, DIM, Font::Text, area.w, Some(area));
+        ui.describe("report-note", Role::Label, SAID, Rect { h: said, ..area }.intersect(&area));
+        let top = said + gap + tall + gap;
+        let row = Rect { y: area.y + said + gap, h: tall, ..area };
+        let open = word_chip(ui, "Open issue", area.x + area.w, row, area);
+        let copy = word_chip(ui, "Copy", open.x - gap, row, area);
+        ui.hint(open, "Copies the text and opens a new issue in your browser");
+        for (key, name, at) in [("report-open", "Copy the text and open a new issue on GitHub", open), ("report-copy", "Copy the text", copy)] {
+            ui.describe(key, Role::Button, name, at.intersect(&area));
+        }
+        let (opened, copied) = (ui.clicked(open.intersect(&area)), ui.clicked(copy.intersect(&area)));
+        let view = ui.well(Rect { y: area.y + top, h: (area.h - top).max(0.0), ..area });
+        let (x, w) = (view.x + gap, view.w - gap * 2.0);
+        if focused {
+            scroll_keys(ui, &mut p.scroll, view);
+        }
+        let tall = ui.wrapped_height(&r.text, small, w);
+        let y = ui.scroll_top(&mut p.scroll, view, tall);
+        ui.wrapped(&r.text, Vec2::new(x, y), small, TEXT, Font::Text, w, Some(view));
+        ui.describe("report-text", Role::Document, r.text.clone(), view);
+        ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
+        p.scroll.content += top;
+        if (opened || copied) && !cfg!(test) {
+            Ui::copy(r.text.clone());
+        }
+        if opened {
+            ui.link = Some(notes::issue_url(&r.title, &r.body));
+        }
+        if opened || copied {
+            let demo = self.repos.demo.is_some();
+            let said = match opened {
+                true if demo => "The demo opens no browser",
+                true => "Copied the details and opened a new issue: say what happened, paste the details, then submit it",
+                false => "Copied the bug report",
+            };
+            (self.notice_ok, self.notice) = (true, Some(said.into()));
+        }
+    }
+
     pub(super) fn toggle_about(&mut self, ui: &mut Ui) {
         if let Some(p) = self.panels.last_mut().filter(|p| p.about && self.open) {
             (p.closing, self.open) = (true, false);
@@ -111,7 +200,9 @@ impl Shell {
         ui.hint(copy, "Copy the version and system");
         ui.describe("about-copy", Role::Button, "Copy the version and system", copy.intersect(&view));
         if ui.clicked(copy.intersect(&view)) {
-            Ui::copy(format!("Nova {version}"));
+            if !cfg!(test) {
+                Ui::copy(format!("Nova {version}"));
+            }
             (self.notice_ok, self.notice) = (true, Some("Copied the version and system".into()));
         }
         ui.wrapped(SAID, Vec2::new(x, y + head + gap), size, TEXT, Font::Text, w, Some(view));

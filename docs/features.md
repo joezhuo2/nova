@@ -1230,12 +1230,19 @@ rows stay, and so does the thinking orb.
   versions or 120 KB), with the installed version marked. It is downloaded once a day into
   `%APPDATA%\nova\claude-changelog.md`; offline, the saved copy shows, or a
   line with **Retry**. Links open in the browser only when clicked.
-- **Send feedback** in the bar's `☰` menu, `/feedback` or `/bug` opens a new
+- **Send feedback** in the bar's `☰` menu, or `/feedback`, opens a new
   issue on Nova's GitHub page in your browser, filled in with the Nova,
   Windows and Claude CLI versions and an empty "What happened" section; text
   after the command becomes its title. Nothing else goes in the link: no
   paths, folders, session names, account or transcript. You review and submit
   it there.
+- **Report a bug** in the bar's `☰` menu, or `/bug TITLE`, shows the details of
+  your Nova: its version, your system, graphics card and window, the CLI
+  versions it knows, a few settings, and the end of its log with the last
+  crash. Paths, names, chat titles, email addresses and keys are taken out, and
+  an error that may quote a chat is left out. **Copy** copies the text; **Open
+  issue** copies it and opens a new issue on GitHub with the versions filled
+  in, where you paste the rest and submit.
 - **About Nova**, the last row of the bar's `☰` menu, shows the version you have
   and your system, with an icon that copies both, and links to the source,
   releases, privacy page and licence.

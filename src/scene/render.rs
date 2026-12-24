@@ -63,6 +63,7 @@ pub struct Popup {
 }
 
 pub struct Renderer {
+    pub adapter: String,
     instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -290,6 +291,7 @@ impl Renderer {
         let mut ui = UiRenderer::new(&device, &queue, config.format);
         ui.set_backdrop(&device, targets.backdrop(), &targets.hdr);
         Renderer {
+            adapter: format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type),
             instance,
             surface,
             device,

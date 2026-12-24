@@ -789,6 +789,7 @@ pub struct Shell {
     zoom_t: f32,
     console_t: f32,
     pub system_light: bool,
+    pub adapter: String,
     room: Vec2,
     pub lit: bool,
     turning: bool,
@@ -1115,6 +1116,7 @@ struct Panel {
     outside: Option<Outside>,
     doctor: bool,
     about: bool,
+    report: Option<help::Report>,
     notes: bool,
     projects: bool,
     dashboard: bool,
@@ -1197,6 +1199,7 @@ impl Panel {
             (self.system, "system"),
             (self.doctor, "doctor"),
             (self.about, "about"),
+            (self.report.is_some(), "report"),
             (self.notes, "notes"),
             (self.dashboard, "dashboard"),
         ];
@@ -2284,6 +2287,7 @@ impl Shell {
             system: Default::default(),
             stashes: HashMap::new(),
             doctor: Arc::default(),
+            adapter: String::new(),
             release: Arc::default(),
             find: None,
             reopen: None,
@@ -6610,6 +6614,7 @@ impl Shell {
             (format!("{} Release notes\tWhat changed in each version of Nova and of Claude Code", help::NOTES), "notes"),
             (check, "update"),
             (format!("{FEEDBACK} Send feedback\tOpens a new Nova issue on GitHub in your browser, with your Nova, OS and CLI versions filled in"), "feedback"),
+            (format!("{MAX_WARNING} Report a bug\tShows your versions, settings and Nova's log with private details taken out, then opens a new issue on GitHub"), "report"),
             (format!("{} About Nova\tThe version you have, the licence, and links to the source, releases and privacy page", help::ABOUT), "about"),
         ]
     }
@@ -6675,6 +6680,7 @@ impl Shell {
             ("dashboard", _) => self.toggle_dashboard(ui),
             ("update", _) => return Some(Action::Tray(TrayEvent::Update)),
             ("feedback", _) => self.feedback(ui, ""),
+            ("report", _) => self.report(ui, ""),
             ("about", _) => self.toggle_about(ui),
             _ => {}
         }
@@ -7437,7 +7443,7 @@ impl Shell {
             badge(ui, MENU, at);
         }
         let tip = match tasks {
-            0 => "More: session list, library, setup, manage, code, dashboard, usage history, system, release notes, updates, feedback and about".to_string(),
+            0 => "More: session list, library, setup, manage, code, dashboard, usage history, system, release notes, updates, feedback, bug reports and about".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
@@ -8404,6 +8410,7 @@ impl Shell {
                 (_, "dashboard") => (VIEW, "Dashboard", "dashboard", "dashboard-title"),
                 (_, "system") => (help::HEALTH, "System", "system", "system-title"),
                 (_, "doctor") => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
+                (_, "report") => (MAX_WARNING, "Report a bug", "report", "report-title"),
                 (_, "about") => (help::ABOUT, "About Nova", "about", "about-title"),
                 _ => (help::NOTES, "Release notes", "release notes", "notes-title"),
             };
@@ -8472,6 +8479,8 @@ impl Shell {
                 self.dashboard_card(ui, v, p, area, focused);
             } else if history > 1.0 && p.about {
                 self.about_card(ui, p, area);
+            } else if history > 1.0 && p.report.is_some() {
+                self.report_card(ui, p, area, focused);
             } else if history > 1.0 && p.notes {
                 self.notes_card(ui, p, area, focused);
             } else if history > 1.0 && p.imports {
@@ -13442,7 +13451,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:8:Release notes");
+        click(&mut ui, &mut shell, "menu:9:Release notes");
         settle(&mut ui, &mut shell);
         assert!(shell.top().notes);
         assert!(ui.access.iter().any(|a| a.key == "notes-section:0:0" && a.label.starts_with(env!("CARGO_PKG_VERSION")) && a.label.ends_with("· running")), "Nova's newest entry comes first and is marked");
@@ -13473,13 +13482,13 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key == "notes-offline") && ui.access.iter().any(|a| a.key == "notes-retry"));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(ui.access.iter().any(|a| a.key == "menu:10:Send feedback"), "the whole menu fits without scrolling");
-        assert!(matches!(click(&mut ui, &mut shell, "menu:9:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
+        assert!(ui.access.iter().any(|a| a.key == "menu:11:Send feedback") && ui.access.iter().any(|a| a.key == "menu:13:About Nova"), "the whole menu fits without scrolling");
+        assert!(matches!(click(&mut ui, &mut shell, "menu:10:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:10:Send feedback");
+        click(&mut ui, &mut shell, "menu:11:Send feedback");
         assert_eq!(shell.notice.as_deref(), Some("The demo opens no browser"));
         shell.feedback(&mut ui, "Paste & crash");
         let url = ui.link.take().unwrap_or_default();
@@ -13491,6 +13500,19 @@ mod tests {
             assert!(matches!(action, Some(Action::Slash(None, ref n, _)) if n == name), "/{name} is Nova's own");
         }
         ui.link = None;
+        shell.adapter = "Radeon (Dx12, IntegratedGpu)".into();
+        (shell.config.providers, shell.config.mode) = (vec!["codex".into()], "secret mode of acme".into());
+        shell.config.remotes = crate::agents::demo::remotes();
+        shell.report(&mut ui, "Paste & crash");
+        settle(&mut ui, &mut shell);
+        let text = shell.top().report.as_ref().map(|r| r.text.clone()).unwrap();
+        assert!(text.contains(env!("CARGO_PKG_VERSION")) && text.contains("Radeon") && text.contains("Providers: codex") && !text.contains("acme"), "{text}");
+        assert!(shell.config.remotes.iter().all(|h| !text.contains(&h.name) && !text.contains(h.remote.target())), "a remote is counted, not named");
+        assert!(ui.access.iter().any(|a| a.key == "report-text" && a.label == text) && ui.link.is_none(), "the whole text shows before anything opens");
+        click(&mut ui, &mut shell, "report-open");
+        let url = ui.link.take().unwrap_or_default();
+        assert!(url.starts_with("https://github.com/joezhuo2/nova/issues/new?body=") && url.ends_with("&title=Paste%20%26%20crash") && url.len() < 2000, "{url}");
+        assert!(!url.contains("Settings%0A") && url.contains("What%20happened"));
         shell.more_run(&mut ui, "about", None);
         settle(&mut ui, &mut shell);
         assert!(shell.top().about && ui.access.iter().any(|a| a.key == "about-version" && a.label.starts_with(env!("CARGO_PKG_VERSION"))));
@@ -15837,7 +15859,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:5:Usage history");
+        click(&mut ui, &mut shell, "menu:6:Usage history");
         assert!(shell.top().history && shell.prompt_open());
         settle(&mut ui, &mut shell);
         let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();

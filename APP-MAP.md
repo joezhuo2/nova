@@ -122,7 +122,7 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 | Folder, Model, Effort, Mode segments | Four labelled segments | `ui/bar.rs` | `fn bar` (the `segments` array), `enum Pick` |
 | Picker menu (folder, model, effort, mode) | Dropdown opening above the segment; the model list ends with an Images and video group (`make.rs`) | `ui/bar.rs` | `fn bar_menus` (drawn after the cards), `Pick::makers`, `fn keep_for_menu`, `struct Picker` |
 | Mode button (left of More) and menu | The icon of the mode that is on, else the last one used, else a bolt; fast, persistent, eco, feather and ultracode toggles for new agents; with an ultracode chat's card open, the Ultracode icon turns it off for that chat; picking Ultracode shows an amber one-line warning notice | `ui/bar.rs` | `fn bar`, `fn bar_menus` (`self.speed`, `ULTRA_TIP`, `ULTRA_WARN`, `Action::Unmode`), `Modes` in `modes.rs`; `fn unmode` in `main.rs` |
-| More button (hamburger, count badge while tasks run; the menu repeats the count on its Manage row) and menu | Two groups split by rules (`RULE` in `ui/mod.rs`), each row with a pin icon that puts it on the bar: session list, Library, Setup, Manage, Code, dashboard, usage history, System / release notes, updates, feedback, About Nova; Ctrl+K also lists every tab of the four groups | `ui/bar.rs` | `fn more_items`, `fn tab_items`, `fn bar_menus` (`self.more`); `Menu::pins` in `ui/mod.rs` |
+| More button (hamburger, count badge while tasks run; the menu repeats the count on its Manage row) and menu | Two groups split by rules (`RULE` in `ui/mod.rs`), each row with a pin icon that puts it on the bar: session list, Library, Setup, Manage, Code, dashboard, usage history, System / release notes, updates, feedback, Report a bug, About Nova; Ctrl+K also lists every tab of the four groups | `ui/bar.rs` | `fn more_items`, `fn tab_items`, `fn bar_menus` (`self.more`); `Menu::pins` in `ui/mod.rs` |
 | Import previous sessions (tab of the Setup card) | Older Claude, Codex and Kiro sessions and the other providers' chats Nova kept, newest first; a click opens one, the icon button at the top right imports all a few per frame | `ui/import_card.rs`, `agents/import.rs`, `agents/watch.rs`, `main.rs` | `Shell::imports_card`, `fn toggle_imports`, `fn import_chunk`; `import::find`, `import::load`; `Watcher::want_at`; `Action::ImportSome` |
 | Needs you pill (bell and count, right of More; hidden at 0 or when no room) | Agents waiting on a permission, question or plan; hover lists them, click or Alt+U cycles | `ui/bar.rs` | `fn needing`, `fn next_needing`, `fn bar` |
 | Update and sign-in buttons | Extra icons at the bar's right end | `ui/bar.rs` | `fn bar` |
@@ -281,6 +281,7 @@ Library (Artifacts, Skills, Plugins, Connectors), Setup (Permission rules, Claud
 | Dashboard | One line per item under section heads that open the full card: usage and today's tokens, needs you, background tasks, scheduled prompts, active agents, computer load, release notes; **Edit** in the header swaps the sections for switches and up and down arrows | `ui/dashboard_card.rs`, `ui/history.rs` | `SECTIONS`, `Shell::dashboard_card`, `fn dashboard_lines`, `fn dashboard_choice`, `fn arrange_chip`, `fn go`, `fn toggle_dashboard`; `Card::today`; `Config::dashboard` |
 | Release notes | Search field at the top, Nova / Claude Code pills over a list of versions on the left, the notes on the right, back to top button bottom right once scrolled | `ui/help_card.rs`, `notes.rs` | `Shell::notes_card`, `fn rail` and `fn search_bar` in `ui/bar.rs`, `fn toggle_notes`, `BackToTop` in `ui/sessions.rs` |
 | About Nova | Orb, version and system with a copy icon, one sentence, chips to the source, releases, privacy page and licence | `ui/help_card.rs` | `Shell::about_card`, `fn toggle_about` |
+| Report a bug | Note, Copy and Open issue chips, then the exact text that is copied | `ui/help_card.rs`, `report.rs` | `Shell::report_card`, `fn report`; `fn log` (what is kept of the log), `fn scrub` |
 | Sign out, feedback | Commands | `ui/help_card.rs` | `fn sign_out`, `fn feedback` |
 
 ---
@@ -389,7 +390,7 @@ Win32 popup window with the animated composing orb, shown while the main window 
 
 ## 11. Help
 
-Nova has no separate help window. Help-like surfaces are cards in 4c: Doctor, Release notes, About Nova, Feedback (`ui/help_card.rs`), plus hotkey list under Settings > Hotkeys (`fn settings`, `HOTKEYS` in `config.rs`). Hints are tooltips (`Ui::hint`).
+Nova has no separate help window. Help-like surfaces are cards in 4c: Doctor, Release notes, About Nova, Report a bug, Feedback (`ui/help_card.rs`), plus hotkey list under Settings > Hotkeys (`fn settings`, `HOTKEYS` in `config.rs`). Hints are tooltips (`Ui::hint`).
 
 ---
 

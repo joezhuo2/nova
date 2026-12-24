@@ -129,3 +129,8 @@
 - Release notes download Claude Code's public changelog and send nothing about
   you. Feedback only opens a link in your browser; nothing is sent until you
   submit the issue on GitHub.
+- Report a bug shows you its whole text first. Of Nova's log it keeps only the
+  time and kind of an error and where Nova crashed, never chat titles, messages,
+  folders or what an agent printed, and your user name, computer name, paths,
+  email addresses and keys are replaced. **Open issue** copies the text and puts
+  only the versions, system and window size in the link.
