@@ -3827,7 +3827,11 @@ impl Shell {
         if let Some(i) = hit.filter(|i| *i != last || !self.open) {
             let top = self.panels.remove(i);
             if dismiss {
+                let beside = self.panels.iter().position(|p| top.side() && self.console() && p.fresh() && !p.sent && !p.closing);
                 self.dismiss();
+                if let Some(i) = beside {
+                    self.panels[i].closing = false;
+                }
             }
             self.panels.push(top);
             (self.open, self.complete, self.shown) = (true, Menu::default(), Vec::new());
@@ -14719,6 +14723,36 @@ mod tests {
         shell.toggle_history(&mut ui);
         rest(&mut ui, &mut shell, 750.0);
         assert!(fresh(&shell) && !shell.panels.iter().any(|p| p.side() && !p.closing), "closing the card leaves the new chat");
+    }
+
+    #[test]
+    fn the_cross_closes_any_stacked_side_card() {
+        let store = Store::default();
+        for first in ["dashboard", "history", "notes"] {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+            let step = |ui: &mut Ui, shell: &mut Shell, at: Option<Vec2>, down: bool| {
+                ui.begin(Vec2::new(1600.0, 900.0), 1.0, 0.016);
+                (ui.input.cursor, ui.input.pressed, ui.input.down) = (at, down, down);
+                shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            };
+            (0..40).for_each(|_| step(&mut ui, &mut shell, None, false));
+            shell.toggle_dashboard(&mut ui);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
+            shell.toggle_history(&mut ui);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
+            shell.toggle_notes(&mut ui);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
+            let cell = shell.side_cell(first).unwrap();
+            let cross = ui.access.iter().find(|a| a.label.starts_with("Close this") && cell.contains(Vec2::new(a.rect.x + 2.0, a.rect.y + 2.0))).unwrap().rect;
+            let at = Vec2::new(cross.x + cross.w * 0.5, cross.y + cross.h * 0.5);
+            step(&mut ui, &mut shell, Some(at), false);
+            step(&mut ui, &mut shell, Some(at), true);
+            step(&mut ui, &mut shell, Some(at), false);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
+            assert!(shell.side_cell(first).is_none() && shell.stack.len() == 2, "{first} closes: {:?}", shell.stack);
+        }
     }
 
     #[test]
