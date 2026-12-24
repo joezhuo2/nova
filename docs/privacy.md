@@ -28,10 +28,11 @@
   Nova copies your settings and instruction files for that CLI into it and links
   folders such as skills; a key you wrote into those settings, for example for
   an MCP server, is copied with them. Nova never copies a sign-in. It reads each
-  login's own files on this PC to see whether it is signed in, on which Codex
-  plan, and whether it is a subscription or an API key, and keeps none of the
+  login's own files on this PC to see whether it is signed in, on which Claude or
+  Codex plan, and whether it is a subscription or an API key, and keeps none of the
   tokens. For a Claude login it only checks that an account is named in that
-  login's `.claude.json`. Removing a login leaves its folder.
+  login's `.claude.json`. The plan name Kiro gives with its usage is kept in
+  `plans.json` in Nova's settings folder. Removing a login leaves its folder.
 - `%APPDATA%/nova/cards.json` notes which login each chat runs on.
 - The Devices tab of the Manage card reads the system, processor, memory, disk,
   graphics, uptime and Claude version of this computer and of the remotes you

@@ -2022,10 +2022,20 @@ fn choice_chip(ui: &mut Ui, value: &str, label: Rect, r: Rect, view: Rect) -> Re
     key
 }
 
+pub(super) fn add_row(ui: &mut Ui, text: &str, key: &str, label: Rect, r: Rect, view: Rect) {
+    let words = ui.fit(text, ui.px(14.0), Font::Text, label.w - ui.px(30.0 + S12));
+    ui.text_in(&words, label, ui.px(14.0), TEXT, Font::Text, Some(view));
+    filled_chip(ui, &format!("{key}-plus"), rules_card::ADD, label.x + label.w, r, view, [veil(ACTION_FILL, 0.85), ACTION_FILL]);
+}
+
 fn icon_chip(ui: &mut Ui, key: &str, icon: &str, right: f32, r: Rect, view: Rect) -> Rect {
+    filled_chip(ui, key, icon, right, r, view, [super::KEY, KEY_HOVER])
+}
+
+fn filled_chip(ui: &mut Ui, key: &str, icon: &str, right: f32, r: Rect, view: Rect, [rest, hover]: [[f32; 4]; 2]) -> Rect {
     let w = ui.px(30.0);
     let chip = Rect::new(right - w, r.y + ui.px(S4), w, r.h - ui.px(S8));
-    ui.fill(chip.intersect(&view), ui.px(ROUND), if ui.hovered(chip) { KEY_HOVER } else { super::KEY });
+    ui.fill(chip.intersect(&view), ui.px(ROUND), if ui.hovered(chip) { hover } else { rest });
     let size = ui.px(13.0) * ui.squeeze(key, chip);
     let iw = ui.measure(icon, size, Font::Icon);
     ui.text_in(icon, Rect { x: chip.x + (w - iw) * 0.5, ..chip }, size, TEXT, Font::Icon, Some(view));
@@ -9952,7 +9962,9 @@ impl Shell {
                     let current = self.config.account.as_deref().filter(|n| self.accounts.1.iter().any(|x| x.name == *n)).unwrap_or(crate::accounts::DEFAULT);
                     let active = current == a.name;
                     let login = active && (a.kind == "Subscription" || a.kind == crate::accounts::KINDS[0]);
-                    let chip = crate::setup::lock(&self.setup).plan.clone().filter(|_| login).map_or(a.kind.clone(), |p| format!("Claude {}", crate::config::plan_name(&p)));
+                    let own = a.kind == "Subscription" || a.kind == crate::accounts::KINDS[0];
+                    let told = || self.login_state(&a.key()).and_then(|s| s.plan).filter(|_| own);
+                    let chip = crate::setup::lock(&self.setup).plan.clone().filter(|_| login).or_else(told).map_or(a.kind.clone(), |p| format!("Claude {}", crate::config::plan_name(&p)));
                     let line = login_rows::Line { name: &a.name, chip: &chip, sign: None, active, removable: k > 0, whose: "agents" };
                     match self.account_row(ui, line, item_key(i, color_rows.len()), (label, r, view), (hit, picked)) {
                         login_rows::Did::Remove => {
@@ -9985,7 +9997,11 @@ impl Shell {
                             ui.input_text(p.input, field);
                         }
                     } else {
-                        ui.text_in(text, label, size, TEXT, Font::Text, Some(view));
+                        if text == CHANGE_PLAN {
+                            ui.text_in(text, label, size, TEXT, Font::Text, Some(view));
+                        } else {
+                            add_row(ui, text, text, label, r, view);
+                        }
                         ui.hint(shown, tip);
                         ui.describe(item_key(i, color_rows.len()), Role::Button, text.trim_end_matches('…'), shown);
                         if picked && text == CHANGE_PLAN {
@@ -14021,7 +14037,7 @@ mod tests {
             assert!(ui.access.iter().any(|a| a.key == head), "{head}");
         }
         assert_eq!((value(&ui, "login:codex").as_deref(), value(&ui, "login:codex/Work").as_deref()), (Some("in use"), Some("not in use")));
-        assert_eq!((value(&ui, "signin:codex/Work").as_deref(), value(&ui, &format!("signin:codex/{long}"))), (Some("signed in, plus plan"), None));
+        assert_eq!((value(&ui, "signin:codex/Work").as_deref(), value(&ui, &format!("signin:codex/{long}"))), (Some("signed in, codex plus"), None));
         assert!(matches!(click(&mut ui, &mut shell, "signin:codex/Work"), Some(Action::SignIn("codex", Some(n))) if n == "Work"));
         settle(&mut ui, &mut shell);
         let r = ui.access.iter().find(|a| a.key == "login:codex/Work").unwrap().rect;

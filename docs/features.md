@@ -312,8 +312,9 @@ rows stay, and so does the thinking orb.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows
   Credential Manager) and Bedrock and Vertex profiles. New agents use the
   account you pick. A sign-in button shows on the bar when you are signed out.
-  The account in use shows its Claude plan, and **Change Claude plan** opens
-  the plan and billing page in your browser.
+  Each login shows its plan in a box at the right end of its row: Claude, Codex
+  and Kiro name theirs, and the others say whether they are signed in or use an
+  API key. **Change Claude plan** opens the plan and billing page in your browser.
 - **Several logins of one provider**: under the provider's name in Settings >
   Accounts, **Add a Codex login…** adds another Codex subscription, and the same
   works for opencode, Copilot, Gemini, Qwen and Grok. Give it a name and sign in

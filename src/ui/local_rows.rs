@@ -55,7 +55,7 @@ impl Shell {
                 }
                 return;
             }
-            ui.text_in(ADD, label, size, TEXT, Font::Text, Some(view));
+            add_row(ui, ADD, "server-add", label, r, view);
             ui.hint(shown, ADD_TIP);
             ui.describe("server-add", Role::Button, ADD.trim_end_matches('…'), shown);
             if picked {

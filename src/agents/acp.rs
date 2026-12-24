@@ -279,7 +279,9 @@ pub fn kiro_usage(exe: &Path) -> Option<Value> {
     if !sid.is_empty() {
         let _ = hidden(Command::new(exe).args(["chat", "--delete-session", &sid, "--session-source", "v2"]).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).status();
     }
-    Some(said?["result"].clone())
+    let result = said?["result"].clone();
+    crate::accounts::heard_plan("kiro", result["data"]["planName"].as_str().unwrap_or_default());
+    Some(result)
 }
 
 fn tool_name(kind: &str) -> &'static str {

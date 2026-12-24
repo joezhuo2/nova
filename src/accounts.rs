@@ -201,7 +201,8 @@ fn claude(known: &Value, token: &Value) -> State {
         Some(kind) => Some(!kind.starts_with("claude_")),
         None => set(&token["claudeAiOauth"]["subscriptionType"]).then_some(false),
     };
-    State { signed: account.is_object(), pays, plan: None }
+    let said = token["claudeAiOauth"]["subscriptionType"].as_str().or_else(|| account["organizationType"].as_str()?.strip_prefix("claude_"));
+    State { signed: account.is_object(), pays, plan: said.filter(|p| !p.is_empty() && pays != Some(true)).map(str::to_lowercase) }
 }
 
 fn claude_at(vars: &[(String, String)]) -> State {
@@ -223,7 +224,31 @@ fn state(a: &Account) -> State {
 }
 
 fn of(p: &Provider, base: &Path) -> State {
-    State { signed: acp::signed_at(p, base), pays: Some(acp::pays(p, base)), plan: (p.id == "codex").then(|| acp::codex_plan(base)).flatten() }
+    State { signed: acp::signed_at(p, base), pays: Some(acp::pays(p, base)), plan: if p.id == "codex" { acp::codex_plan(base) } else { plans()[p.id].as_str().map(String::from) } }
+}
+
+fn plans_file() -> Option<PathBuf> {
+    crate::config::dir().map(|d| d.join("plans.json"))
+}
+
+fn plans() -> Value {
+    plans_file().map_or(Value::Null, |f| json(&f))
+}
+
+fn plan_said(provider: &str, said: &str) -> Option<String> {
+    let said = said.trim().to_lowercase();
+    let plan = said.strip_prefix(provider).unwrap_or(&said).trim();
+    (!plan.is_empty() && plan.len() <= 24 && plan.chars().all(|c| c.is_ascii_alphanumeric() || " +-_".contains(c))).then(|| plan.into())
+}
+
+pub fn heard_plan(provider: &str, said: &str) {
+    let (Some(plan), Some(file), known) = (plan_said(provider, said), plans_file(), plans()) else { return };
+    if known[provider] == plan.as_str() {
+        return;
+    }
+    let mut all = known.as_object().cloned().unwrap_or_default();
+    all.insert(provider.into(), plan.into());
+    _ = std::fs::write(file, Value::Object(all).to_string());
 }
 
 pub fn states() -> HashMap<String, State> {
@@ -630,6 +655,14 @@ mod tests {
         assert_eq!((of(serde_json::json!({"oauthAccount": {}}), plan), of(serde_json::json!({"oauthAccount": {}}), Value::Null)), ((true, Some(false)), (true, None)), "nothing known is said to be unknown");
         assert_eq!(of(serde_json::json!({"primaryApiKey": "x", "oauthAccount": {"organizationType": "claude_pro"}}), Value::Null), (true, Some(true)));
         assert!(!of(Value::Null, Value::Null).0);
+        let named = |known: Value, token: Value| claude(&known, &token).plan;
+        let sub = serde_json::json!({"claudeAiOauth": {"subscriptionType": "Max"}});
+        assert_eq!([named(kind("claude_pro"), Value::Null), named(kind("claude_pro"), sub.clone()), named(kind("api"), sub), named(Value::Null, Value::Null)], [Some("pro".into()), Some("max".into()), None, None]);
+    }
+
+    #[test]
+    fn a_plan_a_cli_names_loses_the_name_of_its_provider() {
+        assert_eq!([plan_said("kiro", "KIRO STUDENT"), plan_said("kiro", "Kiro Pro+"), plan_said("kiro", "KIRO"), plan_said("kiro", "<b>")], [Some("student".into()), Some("pro+".into()), None, None]);
     }
 
     #[test]
