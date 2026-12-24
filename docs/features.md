@@ -169,7 +169,7 @@ rows stay, and so does the thinking orb.
   when it closes or the chat starts. With no chat open it is always there.
 - **Bar**: one outlined pill, centred in the space between the session list
   and the right column.
-- **Cards**: Notes and Usage history open in a column on the right, beside the
+- **Cards**: Dashboard, Release notes and Usage history open in a column on the right, beside the
   chats, up to three one above the other. A new card goes below the others,
   and when the column is full it takes the place of the oldest one. Drag the
   gap between two cards to share out the height; the open cards and their
@@ -1245,6 +1245,13 @@ rows stay, and so does the thinking orb.
   **Usage rings on the bar** picks side by side (the default) or one set at a
   time, where a click shows the next provider and `Shift`+click opens the
   details of the one shown.
+- **Dashboard**, in the bar's `☰` menu, shows the most important lines of the
+  other cards in one place: your plan limits with today's tokens, agents that
+  need you, background tasks, the next scheduled prompts, working agents and
+  what this version changed. Click a line to open that chat or task, or a
+  heading to open its full card. **Edit** switches sections on and off and
+  moves them up or down (`Shift`+`↑` and `Shift`+`↓`). While it is open, today's
+  tokens are counted again every 10 minutes.
 - **Usage history**, in the bar's `☰` menu and opened by `/stats`, charts
   the tokens of every Claude Code session on this computer: per day for the
   last 7 or 30 days, or all time per week or month, stacked by model. Below

@@ -21,6 +21,7 @@ pub struct Card {
     by_project: bool,
     view_pill: super::anim::Rubber,
     turns: u64,
+    today: Option<(u64, i64, u64)>,
 }
 
 const TOP: usize = 5;
@@ -147,6 +148,24 @@ fn split(t: &Tokens) -> String {
 }
 
 impl Card {
+    pub fn today(&mut self) -> Option<u64> {
+        let (files, version) = {
+            let h = usage::lock(&self.hub);
+            (h.files.clone(), h.version)
+        };
+        if files.is_empty() {
+            return None;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let offset = crate::platform::utc_offset();
+        let day = (now as i64 + offset).div_euclid(86_400);
+        if self.today.is_none_or(|t| (t.0, t.1) != (version, day)) {
+            let tokens = usage::summary(&files, &[], Range::Week, now, offset).buckets.last().map_or(0, |b| b.total().counted());
+            self.today = Some((version, day, tokens));
+        }
+        self.today.map(|t| t.2)
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, scroll: &mut Scroll, area: Rect, focused: bool) -> Option<Event> {
         let (size, small, row, line, prow, ch) = (ui.px(13.0), ui.px(12.0), ui.px(ROW), ui.px(22.0), ui.px(28.0), ui.px(120.0));
         let view = Rect { x: area.x, w: area.w, ..ui.well(area) };

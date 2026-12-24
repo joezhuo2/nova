@@ -161,6 +161,7 @@ pub struct Config {
     pub auto_ultracode: bool,
     pub last_mode: String,
     pub bar_pins: Vec<String>,
+    pub dashboard: Vec<String>,
     pub chrome: bool,
     pub wide_context: bool,
     pub compact_early: Option<bool>,
@@ -315,6 +316,7 @@ impl Default for Config {
             auto_ultracode: false,
             last_mode: String::new(),
             bar_pins: Vec::new(),
+            dashboard: crate::ui::bar::dashboard::every(),
             chrome: false,
             wide_context: true,
             compact_early: None,
@@ -463,6 +465,9 @@ fn parse(text: &str) -> Config {
     c.archived_folders = t.get("archived_folders").and_then(Value::as_array).into_iter().flatten().filter_map(|f| Some((f.get(0)?.as_str().filter(|f| !f.is_empty())?.into(), f.get(1)?.as_integer()?.try_into().ok()?))).collect();
     c.bar_pins = t.get("bar_pins").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.bar_pins.retain(|p| p != "dispatch");
+    if let Some(list) = t.get("dashboard").and_then(Value::as_array) {
+        c.dashboard = crate::ui::bar::dashboard::known(list.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+    }
     c.remote_default = flag("remote_default", false);
     c.group_sessions = flag("group_sessions", false);
     c.layout = text_of("layout").filter(|l| l == "console").unwrap_or(c.layout);
@@ -551,6 +556,7 @@ pub fn render(c: &Config) -> String {
     t.insert("archived".into(), Value::Array(c.archived.iter().cloned().map(Value::String).collect()));
     t.insert("archived_folders".into(), Value::Array(c.archived_folders.iter().map(|(f, at)| Value::Array(vec![path(f), Value::Integer(*at as i64)])).collect()));
     t.insert("bar_pins".into(), Value::Array(c.bar_pins.iter().cloned().map(Value::String).collect()));
+    t.insert("dashboard".into(), Value::Array(c.dashboard.iter().cloned().map(Value::String).collect()));
     t.insert("group_sessions".into(), Value::Boolean(c.group_sessions));
     t.insert("layout".into(), Value::String(c.layout.clone()));
     t.insert("theme".into(), Value::String(c.theme.clone()));
@@ -1500,6 +1506,8 @@ bad line
         assert_eq!(on(&c), [true, false, true, true, false], "a worktree's subfolder is the main folder's subfolder");
         assert_eq!(parse(&render(&c)), c);
         assert_eq!(parse("remote_scope = \"x\"").remote_scope, "all");
+        assert_eq!(parse("dashboard = [\"tasks\", \"gone\", 3, \"usage\", \"tasks\"]").dashboard, ["tasks", "usage"], "an unknown section or a second copy is left out");
+        assert_eq!((parse("dashboard = []").dashboard.len(), parse("dashboard = 1").dashboard), (0, Config::default().dashboard));
         assert_eq!(parse("bar_pins = [\"tasks\", \"dispatch\", \"notes\"]").bar_pins, ["tasks", "notes"], "its More row is gone, so its pin goes too");
         _ = std::fs::remove_dir_all(&root);
     }
