@@ -191,7 +191,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 37] = [
+const TOGGLES: [(&str, TrayEvent); 38] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -223,6 +223,7 @@ const TOGGLES: [(&str, TrayEvent); 37] = [
     ("Launch at login", TrayEvent::Login),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
+    ("Expand thoughts, tool calls and hook notes", TrayEvent::ExpandSteps),
     ("Open a new chat's card when you send it", TrayEvent::OpenOnSend),
     ("Open web links in Nova's preview", TrayEvent::LinksInPreview),
     ("Keep the PC awake while agents work", TrayEvent::KeepAwake),
@@ -232,7 +233,7 @@ const TOGGLES: [(&str, TrayEvent); 37] = [
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 32] = [
+const TOGGLES: [(&str, TrayEvent); 33] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -260,6 +261,7 @@ const TOGGLES: [(&str, TrayEvent); 32] = [
     ("Auto update", TrayEvent::AutoUpdate),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
+    ("Expand thoughts, tool calls and hook notes", TrayEvent::ExpandSteps),
     ("Open a new chat's card when you send it", TrayEvent::OpenOnSend),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
     ("Console layout", TrayEvent::Console),
@@ -4363,6 +4365,7 @@ impl Shell {
         let step = ui.motion_dt() / SLOW;
         self.console_t = (self.console_t + if self.console() { step } else { -step }).clamp(0.0, 1.0);
         ui.flat = bezier(EASE, self.console_t);
+        ui.steps_shut = !self.config.expand_steps;
         self.turn(ui);
         if ui.flat > 0.0 {
             ui.ground(ui.flat);
@@ -9399,6 +9402,7 @@ impl Shell {
             TrayEvent::InstallUpdates => c.install_updates,
             TrayEvent::VimKeys => c.vim,
             TrayEvent::ToolsInMessages => c.tools_in_messages,
+            TrayEvent::ExpandSteps => c.expand_steps,
             TrayEvent::KeepAwake => c.keep_awake,
             TrayEvent::QuietFullscreen => c.quiet_fullscreen,
             TrayEvent::AlertSubagents => c.alert_subagents,
@@ -9485,10 +9489,11 @@ impl Shell {
         let scene = [TrayEvent::Console, TrayEvent::Theme, TrayEvent::Zoom, TrayEvent::ReduceMotion, TrayEvent::FrameRate, TrayEvent::HoverTips, TrayEvent::EmptyHint, TrayEvent::CursorTrail, TrayEvent::BendSpace, TrayEvent::BendStrands, TrayEvent::BlinkingStars, TrayEvent::StarDensity].map(toggle_at);
         let visual: Vec<usize> = scene.into_iter().chain(fade_row..=step_row).chain(colors..launch).collect();
         let alerts: Vec<usize> = TOGGLES.iter().filter(|t| alert_row(t.1)).map(|t| toggle_at(t.1)).collect();
-        let general = (HOTKEYS.len() + 1..voice_row).filter(|i| !bar_rows.contains(i) && !visual.contains(i) && !alerts.contains(i)).collect();
+        let chat = [TrayEvent::ExpandSteps].map(toggle_at);
+        let general = (HOTKEYS.len() + 1..voice_row).filter(|i| !bar_rows.contains(i) && !visual.contains(i) && !alerts.contains(i) && !chat.contains(i)).collect();
         let (pulls, folders, standards) = (launch + MERGE_ROW - 3, launch + LAUNCH.len(), limits + 6 + away.len());
         let agents = (launch..pulls).chain(folders..standards).collect();
-        let behaviour = (pulls..folders).chain(standards..items).collect();
+        let behaviour = (pulls..launch + MERGE_ROW + 3).chain(chat).chain(launch + MERGE_ROW + 3..folders).chain(standards..items).collect();
         let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, visual, agents, behaviour, (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts, (voice_row..colors).collect()];
         SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }

@@ -405,6 +405,7 @@ pub struct Ui {
     pub folder: Option<std::path::PathBuf>,
     /// The pinned-file mentions Nova put before the first prompt of the chat being drawn, left out of its messages.
     pub pins: String,
+    pub steps_shut: bool,
     files: HashMap<std::path::PathBuf, (bool, f32)>,
     pub find: String,
     pub find_now: Option<usize>,
@@ -635,6 +636,7 @@ impl Ui {
             viewer: None,
             folder: None,
             pins: String::new(),
+            steps_shut: false,
             files: HashMap::new(),
             find: String::new(),
             find_now: None,

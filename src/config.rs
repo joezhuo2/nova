@@ -133,6 +133,7 @@ pub struct Config {
     pub diff_split: bool,
     pub vim: bool,
     pub tools_in_messages: bool,
+    pub expand_steps: bool,
     pub fade_minutes: u32,
     pub empty_hint: bool,
     pub cursor_trail: bool,
@@ -297,6 +298,7 @@ impl Default for Config {
             diff_split: false,
             vim: false,
             tools_in_messages: true,
+            expand_steps: true,
             fade_minutes: 10,
             empty_hint: true,
             cursor_trail: true,
@@ -450,6 +452,7 @@ fn parse(text: &str) -> Config {
     (c.auto_update, c.hover_tips, c.diff_split, c.vim) = (flag("auto_update", true), flag("hover_tips", true), flag("diff_split", false), flag("vim_keys", false));
     c.install_updates = flag("install_updates", true);
     c.tools_in_messages = flag("tools_in_messages", true);
+    c.expand_steps = flag("expand_steps", true);
     let numbers: Option<Vec<i32>> = t.get("window").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_integer()?.try_into().ok()).collect());
     c.fade_minutes = t.get("fade_minutes").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(c.fade_minutes);
     c.max_strands = t.get("max_strands").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
@@ -629,6 +632,7 @@ pub fn render(c: &Config) -> String {
     t.insert("diff_split".into(), Value::Boolean(c.diff_split));
     t.insert("vim_keys".into(), Value::Boolean(c.vim));
     t.insert("tools_in_messages".into(), Value::Boolean(c.tools_in_messages));
+    t.insert("expand_steps".into(), Value::Boolean(c.expand_steps));
     t.insert("fade_minutes".into(), Value::Integer(c.fade_minutes.into()));
     t.insert("empty_hint".into(), Value::Boolean(c.empty_hint));
     t.insert("cursor_trail".into(), Value::Boolean(c.cursor_trail));
@@ -1494,6 +1498,7 @@ hidden_models = [\"claude-fable-5-2\"]");
         let c = parse(&render(&c));
         assert!(c.fast_mode && !c.persistent, "one mode at a time, also from an older config");
         assert_eq!(c.launch_args(None), ["--chrome", "--add-dir", r"C:\work", "--settings", r#"{"fastMode":true}"#, "--append-system-prompt", PLAN_LINE]);
+        assert!(parse("").expand_steps && !parse(&render(&Config { expand_steps: false, ..Config::default() })).expand_steps);
         assert!(parse("").tools_in_messages && !parse(&render(&Config { tools_in_messages: false, ..Config::default() })).tools_in_messages);
         let pinned = Config { bar_pins: vec!["tasks".into(), "notes".into()], ..Config::default() };
         assert_eq!((parse(&render(&pinned)).bar_pins, parse("").bar_pins), (pinned.bar_pins, Vec::<String>::new()));

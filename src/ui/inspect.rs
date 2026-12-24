@@ -1300,11 +1300,20 @@ fn stretch_id(a: &Agent, start: usize) -> u64 {
     hash_of(("stretch", &a.id, a.past.len() + start))
 }
 
+fn unfolded(open: &HashSet<u64>, id: u64, shut: bool) -> bool {
+    open.contains(&!id) || !shut && !open.contains(&id)
+}
+
+fn fold(open: &mut HashSet<u64>, id: u64, show: bool) {
+    open.remove(&if show { id } else { !id });
+    open.insert(if show { !id } else { id });
+}
+
 fn stretch_head(ui: &mut Ui, s: &Stretch, k: usize, open: &mut HashSet<u64>, at: Rect, view: Rect) {
     if at.y + at.h <= view.y || at.y >= view.y + view.h {
         return;
     }
-    let (size, shown) = (ui.px(13.0), !open.contains(&s.id));
+    let (size, shown) = (ui.px(13.0), unfolded(open, s.id, ui.steps_shut));
     let label = ui.fit(&s.said, size, Font::Text, (at.w - ui.px(S16)).max(1.0));
     let chevron = Rect { x: at.x + ui.measure(&label, size, Font::Text) + ui.px(4.0), w: ui.px(14.0), ..at };
     let button = ui.reach(Rect { w: chevron.x + chevron.w - at.x, ..at }).intersect(&view);
@@ -1317,9 +1326,7 @@ fn stretch_head(ui: &mut Ui, s: &Stretch, k: usize, open: &mut HashSet<u64>, at:
     ui.hint(button, &format!("{act} what happened between the messages"));
     ui.describe(format!("stretch:{k}"), accesskit::Role::Button, format!("{act} {}", s.said), button);
     if ui.clicked(button) {
-        if !open.remove(&s.id) {
-            open.insert(s.id);
-        }
+        fold(open, s.id, !shown);
         ui.hold = Some((s.id, s.h));
     }
 }
@@ -1341,7 +1348,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     };
     if let Some((i, m)) = mark.filter(|m| m.2).and_then(|m| Some((m.0, a.messages.get(m.0)?))).filter(|m| m.1.thinking || m.1.note) {
         open.insert(key(&m.text));
-        open.remove(&stretch_id(a, (0..i).rev().find(|&k| !a.messages[k].thinking && !a.messages[k].note).map_or(0, |k| k + 1)));
+        fold(open, stretch_id(a, (0..i).rev().find(|&k| !a.messages[k].thinking && !a.messages[k].note).map_or(0, |k| k + 1)), true);
     }
     let prompt_id = |i: usize| hash_of(("prompt", &a.id, a.past.len() + i));
     if let Some((i, ..)) = mark.filter(|m| m.2 && tab == 0) {
@@ -1460,10 +1467,11 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         let pictures: usize = seen.iter().enumerate().filter(|s| inside(s.0)).map(|s| s.1.len()).sum();
         let notes = (start..next).filter(|&i| a.messages[i].note).count();
         let counts = [(next - start - notes, "thought"), (notes, "hook note"), (steps().count() - files, "tool call"), (files, "file change"), (pictures, "picture"), (pages.iter().filter(|p| inside(p.0)).count(), "page"), (attach.iter().filter(|&&i| inside(i)).count(), "document")];
-        let folds = counts.iter().map(|c| c.0).sum::<usize>() > 1;
-        let (id, top) = (stretch_id(a, start), end);
+        let (n, id, top) = (counts.iter().map(|c| c.0).sum::<usize>(), stretch_id(a, start), end);
+        let shown = if n > 0 { ui.collapse(&format!("stretch:{id}"), n == 1 && !ui.steps_shut || unfolded(open, id, ui.steps_shut)) } else { 1.0 };
+        let folds = n > 1 || n == 1 && (ui.steps_shut || shown < 1.0);
         let body = top + if folds { (size * LINE).round() + gap } else { 0.0 };
-        let h = if folds { natural * ui.collapse(&format!("stretch:{id}"), !open.contains(&id)) } else { natural };
+        let h = natural * shown;
         let mut at = body + lead;
         if start > 0 {
             extras[start - 1] = body;
@@ -2321,6 +2329,37 @@ mod tests {
         }
         assert!(up.pos > 400.0 && end.pos == 0.0);
         assert!(draw(&store, &mut end).iter().any(|r| r.0.starts_with("new 4")), "at the end the newest message shows");
+    }
+
+    #[test]
+    fn with_expanding_off_everything_between_messages_starts_as_one_row_and_a_row_opened_by_hand_stays_open() {
+        let said = |thinking, text: &str| AgentEvent::Text(Message { thinking, text: text.into(), ..Default::default() });
+        let step = |n: usize| AgentEvent::Step(Step { tool: "Bash".into(), arg: format!("run {n}"), id: format!("t{n}"), ..Default::default() });
+        let mut store = agent(vec![said(false, "first"), said(true, "hmm"), step(0), said(false, "second"), step(1)]);
+        let (mut ui, mut open, view) = (ui_at(Vec2::ZERO, false), HashSet::new(), Rect::new(0.0, 0.0, 500.0, 700.0));
+        ui.steps_shut = true;
+        let mut draw = |store: &Store, shut: bool, click: Option<&str>| {
+            let at = click.map(|l| ui.access.iter().find(|n| n.label == l).unwrap_or_else(|| panic!("no {l}")).rect);
+            ui.steps_shut = shut;
+            for press in std::iter::once(at.map(|r| Vec2::new(r.x + 4.0, r.y + 4.0))).chain((0..60).map(|_| None)) {
+                ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+                (ui.input.cursor, ui.input.pressed) = (press, press.is_some());
+                let a = store.get("a").unwrap();
+                history(&mut ui, a, &Touched::of(a), 0, true, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
+            }
+            let heads: Vec<String> = ui.access.iter().filter(|n| n.key.starts_with("stretch:")).map(|n| n.label.clone()).collect();
+            (heads, ui.access.iter().filter(|n| n.key.starts_with("step:")).count())
+        };
+        let (one, two) = ("Show 1 thought, 1 tool call", "Show 1 tool call");
+        assert_eq!(draw(&store, true, None), (vec![one.into(), two.into()], 0), "a single call folds too");
+        assert_eq!(draw(&store, true, Some(two)), (vec![one.into(), "Hide 1 tool call".into()], 1));
+        store.apply("a", step(2));
+        store.apply("a", said(false, "third"));
+        store.apply("a", step(3));
+        assert_eq!(draw(&store, true, None), (vec![one.into(), "Hide 2 tool calls".into(), two.into()], 2), "the row opened by hand stays open, a new one starts shut");
+        assert_eq!(draw(&store, false, None), (vec!["Hide 1 thought, 1 tool call".into(), "Hide 2 tool calls".into()], 4), "the switch reaches an open chat at once");
+        draw(&store, false, Some("Hide 2 tool calls"));
+        assert_eq!(draw(&store, true, None).0[1], "Show 2 tool calls", "one shut by hand stays shut");
     }
 
     #[test]

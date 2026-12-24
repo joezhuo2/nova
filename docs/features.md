@@ -1128,6 +1128,10 @@ rows stay, and so does the thinking orb.
   - **Keep the PC awake while agents work** stops the computer from going to
     sleep for as long as an agent is working; the screen can still turn off.
     macOS runs `caffeinate` for it and Linux `systemd-inhibit`.
+  - **Expand thoughts, tool calls and hook notes** (Behaviour, on by default).
+    Off folds everything between two messages into one row, such as "2
+    thoughts, 5 tool calls", in every chat at once. A row you open or close
+    yourself stays that way. Requests that wait for you are never folded.
 - **Voice** (Windows only), the last section, for dictation and voice chat.
   **Microphone** is the system default or one you pick; if that one is not
   connected, Nova says so and listens to the default. **Pause that ends a
