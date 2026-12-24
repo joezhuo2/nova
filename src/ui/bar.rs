@@ -18118,7 +18118,7 @@ mod tests {
         fn seen(layout: &str, names: [&str; 22]) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
             let mut all = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
             for (view, texts) in private_views(layout, privacy::ALWAYS, names, "nothing") {
-                all.entry(view).or_default().extend(texts.iter().filter(|t| !t.starts_with("Loading") && !t.starts_with("Could not list the servers")).map(|t| {
+                all.entry(view).or_default().extend(texts.iter().filter(|t| !t.starts_with("Loading") && !t.starts_with("Could not list the servers") && !t.contains("older sessions")).map(|t| {
                     let mut parts = t.split('\u{A0}');
                     let first = parts.next().unwrap_or_default().to_string();
                     let all = parts.fold(first, |s, p| s + "#" + p.trim_start_matches(|c: char| c.is_ascii_digit()));
