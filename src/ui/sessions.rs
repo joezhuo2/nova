@@ -384,6 +384,22 @@ impl Sessions {
         save_cards(&self.cards);
     }
 
+    pub fn roles(&self) -> std::collections::HashMap<String, (String, String)> {
+        let text = |v: &Value| v.as_str().map(String::from);
+        self.cards["roles"].as_array().into_iter().flatten().filter_map(|r| Some((text(&r[0])?, (text(&r[1])?, text(&r[2])?)))).collect()
+    }
+
+    pub fn keep_role(&mut self, id: &str, role: &str, told: &str) {
+        let mut list = self.cards["roles"].as_array().cloned().unwrap_or_default();
+        list.retain(|r| r[0] != id);
+        if !(role.is_empty() && told.is_empty()) {
+            list.push(json!([id, role, told]));
+        }
+        let over = list.len().saturating_sub(1000);
+        self.cards["roles"] = list.split_off(over).into();
+        save_cards(&self.cards);
+    }
+
     fn restored(mut self, cards: Value) -> Self {
         let v = &cards["sessions"];
         self.offset = pair(&v["offset"]).unwrap_or_default().max(Vec2::ZERO);
@@ -1435,6 +1451,8 @@ mod tests {
         [("a", "eco"), ("b", "none"), ("a", "feather")].iter().for_each(|(id, m)| back.keep_mode(id, m));
         let kept = Sessions::new(&mut ui).restored(back.cards.clone()).modes();
         assert_eq!((kept.len(), kept["a"].as_str(), kept["b"].as_str()), (2, "feather", "none"), "each chat's last mode comes back after a restart");
+        [("a", "ui", ""), ("b", "bugs", "bugs"), ("a", "ui", "ui"), ("b", "", "")].iter().for_each(|(id, r, t)| back.keep_role(id, r, t));
+        assert_eq!(Sessions::new(&mut ui).restored(back.cards.clone()).roles(), [("a".to_string(), ("ui".to_string(), "ui".to_string()))].into(), "each chat's specialization comes back after a restart");
         back.keep_chat_size("a", Vec2::new(40.0, -20.0));
         back.keep_chat_size("a", Vec2::new(80.0, 10.0));
         assert_eq!((back.chat_size("a"), back.chat_size("b")), (Vec2::new(80.0, 10.0), Vec2::ZERO));

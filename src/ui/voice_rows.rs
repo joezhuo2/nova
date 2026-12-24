@@ -142,6 +142,6 @@ mod tests {
         let words = shell.setting_rows(&ui);
         let row = words.voice_row;
         assert!(shell.setting_words(row, [words.colors, words.launch, words.items], &words.color_rows, &words.logins, &words.model_rows).starts_with("Microphone"));
-        assert!(subheading(words.launch, words.fade_row, words.colors, [words.launch, words.limits], [0; 5]) == Some("Agents") && item_key(words.colors, words.color_rows.len()) == "color:0");
+        assert!(subheading(words.launch, words.fade_row, words.colors, [words.launch, words.limits, usize::MAX], [0; 5]) == Some("Agents") && item_key(words.colors, words.color_rows.len()) == "color:0");
     }
 }

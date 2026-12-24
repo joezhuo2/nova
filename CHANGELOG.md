@@ -2,6 +2,10 @@
 
 ## [0.6.9] - 2026-12-23
 
+- **Build standards** (Settings > New agents). One switch tells agents on every provider to keep spacing even, check every state, lose nothing you typed and do no work while idle whenever they build an app or page, without you asking. Each group of rules has its own switch and can be edited, and you can set an idle CPU and a memory target.
+- **Specializations.** A new button beside the mode button gives a chat one job on top of any mode: UI review, Bug hunt, Performance, Review, Security review, Ideas only or Ship. Change it at any point in a chat, on any provider; it applies from your next message. Make coordinator is there too.
+- **Coordinators build in Eco mode with the build standards** by default. In tests that cost less than a plain chat and left fewer faults. They also give each thread a specialization that fits, and have another thread check changes you can see before they call them done. A mode you have on still wins, and Settings > New agents turns it off.
+- A chat's ⋯ menu is shorter: Preview (the globe beside it), Review, Security review and Make coordinator left it. Preview keeps `Ctrl+6`, the other three are in the specialization menu and on a right click of the chat's row, and all four are in `Ctrl+K`.
 - An empty new-chat pane in Console has its message box and microphone in the pane instead of the bar, and the greeting over a new chat changes from one to the next (#373).
 - **Archive a folder.** Rest on a folder in the session list and click **Archive**, or right-click it: the folder, everything under it and its strands are hidden. The eye button shows them again with **Unarchive**, and a new chat there brings the whole folder back (#374).
 - **Voice settings** (Windows). Settings > General > **Voice** picks the microphone, the voice that reads replies aloud, its speed and volume, and how long a pause ends a phrase, with a button to try the voice (#375).
