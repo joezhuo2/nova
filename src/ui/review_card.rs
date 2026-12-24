@@ -50,6 +50,7 @@ pub struct Card {
     dirty: Option<f32>,
     anchor: u32,
     warned: bool,
+    aside: Option<String>,
     tree: Tree,
 }
 
@@ -258,8 +259,11 @@ impl Card {
                         x.body = o.body;
                     }
                 }
-                None if editing.is_none() => d.body = o.body,
-                None => self.mine().drafts.push(o),
+                None if editing.is_none() && o.path == d.path => d.body = o.body,
+                None => {
+                    self.aside = Some(review::safe(&o.path));
+                    self.mine().drafts.push(o);
+                }
             }
         }
         if let Some([comment, _]) = self.inputs {
@@ -382,6 +386,9 @@ impl Shell {
         c.warned = bad.is_some();
         let c = &mut self.code.review;
         if !demo && c.dirty.is_some_and(|t| ui.time - t > SAVE_SECS) {
+        if let Some(path) = c.aside.take() {
+            (self.notice_ok, self.notice) = (true, Some(format!("The comment you began in {path} is kept with your review")));
+        }
             c.save(false);
         }
     }
@@ -441,6 +448,11 @@ impl Shell {
             if c.mine().open.as_ref().is_some_and(|o| o.0.body.trim().is_empty()) {
                 c.change(ui.time, |k| k.open = None);
             }
+        if self.code.review.typing == Some(Typing::Comment) {
+            let c = &mut self.code.review;
+            let of = c.mine().open.as_ref().map(|o| o.0.path.clone());
+            c.typing.take_if(|_| of.is_none_or(|x| review::file(&p, &x).map(|f| &f.path) != c.pick.as_ref()));
+        }
         }
         let list_w = (area.w * 0.26).clamp(ui.px(168.0), ui.px(300.0));
         let gap = ui.px(S32 + S16);
@@ -450,7 +462,7 @@ impl Shell {
         let body = Rect { h: (right.h - foot).max(0.0), ..right };
         let file = self.code.review.pick.clone().and_then(|x| review::file(&p, &x));
         match file {
-            _ if body.h < ui.px(ROW) * 3.0 => {}
+            _ if body.h < ui.px(ROW) * 3.0 => _ = self.code.review.typing.take_if(|t| *t == Typing::Comment),
             Some(f) => self.pull_file(ui, &p, f, body, focused, keyed),
             None => self.pull_over(ui, &p, body, focused, keyed),
         }
@@ -1278,6 +1290,40 @@ mod tests {
         shell.code.review.fill(&mut ui);
         shell.pull_over(&mut ui, &p, Rect::new(0.0, 0.0, 900.0, 3000.0), true, true);
         assert!(ui.access.iter().any(|a| a.key == "review-comment" && a.value.as_deref() == Some("Half")) && ui.access.iter().any(|a| a.key == "review-cancel"));
+    }
+
+    #[test]
+    fn a_second_file_takes_the_keys_and_the_first_comment_stays_in_its_own() {
+        let (mut ui, mut shell) = open();
+        let p = review::lock(&shell.code.review.hub).pull.clone().unwrap();
+        let c = &mut shell.code.review;
+        c.pick = Some("src/limits.rs".into());
+        let mut d = Draft::default();
+        review::aim(review::file(&p, "src/limits.rs").unwrap(), &mut d, None, 9, false);
+        c.compose(&mut ui, d, None);
+        let input = c.inputs.unwrap()[0];
+        ui.set_input(input, "Half");
+        let mut draw = |shell: &mut Shell, keys: Vec<Key>| {
+            ui.begin(Vec2::new(1400.0, 900.0), 1.0, 0.016);
+            ui.input.keys = keys;
+            shell.tend_pull(&mut ui);
+            shell.pull_card(&mut ui, Rect::new(0.0, 0.0, 1300.0, 850.0), true);
+            ui.end();
+            ui.inputs[input].text()
+        };
+        assert_eq!(draw(&mut shell, vec![Key::Text("!".into())]), "Half!");
+        shell.code.review.pick = Some("Cargo.lock".into());
+        draw(&mut shell, Vec::new());
+        assert!(shell.code.review.typing.is_none());
+        let other = review::File { path: "src/two.rs".into(), hunks: review::file(&p, "src/limits.rs").unwrap().hunks.clone(), ..Default::default() };
+        let two = review::Pull { files: p.files.iter().cloned().chain([other]).collect(), ..(*p).clone() };
+        review::lock(&shell.code.review.hub).pull = Some(Arc::new(two));
+        shell.code.review.pick = Some("src/two.rs".into());
+        assert_eq!(draw(&mut shell, vec![Key::Text("c".into())]), "");
+        assert_eq!(draw(&mut shell, vec![Key::Text("Second".into())]), "Second");
+        assert!(shell.notice.as_ref().is_some_and(|n| n.contains("src/limits.rs")));
+        let k = shell.code.review.mine();
+        assert!(k.drafts.len() == 1 && k.drafts[0].path == "src/limits.rs" && k.drafts[0].body == "Half!" && k.open.as_ref().is_some_and(|o| o.0.path == "src/two.rs"));
     }
 
     #[test]
