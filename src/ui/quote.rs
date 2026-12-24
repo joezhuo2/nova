@@ -24,6 +24,12 @@ pub struct Spot {
 }
 
 #[derive(Default)]
+impl Spot {
+    fn pushed(self, at: usize) -> Spot {
+        Spot { msg: self.msg + usize::from(self.msg >= at), ..self }
+    }
+}
+
 pub struct Quoting {
     pub on: bool,
     pub now: bool,
@@ -31,6 +37,9 @@ pub struct Quoting {
     pub picked: Option<String>,
     pub menu: Option<(Vec2, String, String)>,
     pub(super) marks: Vec<Rect>,
+    pub field: Option<usize>,
+    pub tapped: Option<Rect>,
+    pub(super) slid: usize,
     shown: Option<(u64, Rect)>,
 }
 
@@ -332,13 +341,21 @@ impl Messages<'_> {
         let marks = std::mem::take(&mut ui.quoting.marks);
         let held = ui.selection.as_ref().filter(|s| s.span.is_some_and(|x| x.0.chat == self.chat));
         let (ends, dragging) = (held.and_then(Selection::ends), held.is_some_and(|s| s.dragging));
-        if let Some((ends, i)) = ends.zip(ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+C".into()))) {
-            ui.input.keys.remove(i);
-            Ui::copy(self.taken(ui, ends, false));
+        let field = ui.quoting.field.take();
+        if let Some(f) = field.filter(|_| dragging && ui.input.pressed) {
+            ui.inputs[f].deselect();
+        }
+        let elsewhere = field.is_some_and(|f| ui.inputs[f].selected());
+        if let Some((ends, i)) = ends.zip(ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+C".into()))).filter(|_| !elsewhere) {
+            let text = self.taken(ui, ends, false);
+            if !text.is_empty() {
+                ui.input.keys.remove(i);
+                Ui::copy(text);
+            }
         }
         let ready = ends.filter(|e| ui.quoting.on && !dragging && self.quotable(e));
         if ui.quoting.on && ui.input.secondary && ui.hovered(self.view) {
-            let said = match (ends, self.under) {
+            let said = match (ends.filter(|e| self.quotable(e)), self.under) {
                 (Some(e), _) => Some((self.taken(ui, e, true), self.taken(ui, e, false))),
                 (None, Some(i)) if (self.theirs)(i) == Some(true) => Some((self.rows[i].0.trim().to_string(), self.rows[i].0.to_string())),
                 _ => None,
@@ -362,7 +379,9 @@ impl Messages<'_> {
                 ui.fill(r, ui.px(ROUND), FLOAT);
                 ui.fill(r, ui.px(ROUND), KEY);
                 if spot.is_some() {
-                    pick |= ui.button(r);
+                    if ui.button(r) {
+                        (pick, ui.quoting.tapped) = (true, Some(r));
+                    }
                     ui.open_menus.push(r);
                     let tip = format!("Quote this in your next message ({})", ui.quoting.key);
                     ui.hint(r, &tip);
@@ -442,6 +461,25 @@ impl Ui {
             });
         }
         out.retain(|t| !t.trim().is_empty());
+    pub(super) fn pass_double(&mut self) {
+        let i = &mut self.input;
+        if i.pressed && i.double && i.cursor.zip(self.quoting.tapped).is_some_and(|(p, r)| r.contains(p)) {
+            (i.pressed, i.double) = (false, false);
+        }
+        if i.pressed {
+            self.quoting.tapped = None;
+        }
+    }
+
+    pub(super) fn follow(&mut self, chat: u64, slid: &[usize]) {
+        self.quoting.slid = slid.len();
+        let Some(s) = self.selection.as_mut().filter(|s| s.span.is_some_and(|x| x.0.chat == chat)) else { return };
+        for &at in slid.get(s.slid..).unwrap_or_default() {
+            s.span = s.span.map(|(a, b)| (a.pushed(at), b.pushed(at)));
+        }
+        s.slid = slid.len();
+    }
+
         out.join("\n\n")
     }
 
@@ -492,6 +530,11 @@ mod tests {
         assert_eq!(split(&said), (quotes.clone(), "why?"));
         assert_eq!(split(&lead(&quotes, "")), (quotes, ""), "quotes alone");
         assert_eq!(lead(&[], "plain"), "plain");
+#[cfg(test)]
+thread_local! {
+    pub static COPIED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
         assert_eq!(split("\n>_< hi"), (Vec::new(), "\n>_< hi"), "a face is no quote");
     }
 

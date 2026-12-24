@@ -6438,6 +6438,7 @@ impl Shell {
         }
     }
 
+                    ui.quoting.tapped = Some(menu.rect);
     fn rewind_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
         let (id, at, anchor, mut menu, resend, mut plan) = self.rewind_menu.take()?;
         if let Some((_, _, rx)) = self.planning.as_ref().filter(|p| p.0 == id && p.1 == at) {
@@ -8363,6 +8364,7 @@ impl Shell {
                         (p.finding, self.compose) = (false, true);
                     }
                     if let Some((at, quote, copy)) = ui.quoting.menu.take() {
+                    ui.quoting.field = (focused && blocked.is_none()).then_some(if p.finding { find_input } else { p.input });
                         self.quote_menu = Some((a.id.clone(), Rect::new(at.x, at.y, 1.0, 1.0), Menu::default(), quote, copy));
                     }
                     ui.quoting.on = false;

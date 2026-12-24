@@ -302,6 +302,7 @@ struct Grid {
 
 struct Selection {
     span: Option<(quote::Spot, quote::Spot)>,
+    slid: usize,
     placed: bool,
     key: TextKey,
     at: (i32, i32),
@@ -690,6 +691,7 @@ impl Ui {
             self.grid = None;
         }
         self.selection.iter_mut().for_each(|s| s.placed = false);
+        self.pass_double();
         self.selection_keys();
         self.media.poll(self.time);
         self.quads.clear();
@@ -930,6 +932,8 @@ impl Ui {
     }
 
     pub fn copy(text: String) {
+        #[cfg(test)]
+        quote::COPIED.with(|c| *c.borrow_mut() = text.clone());
         if let Some(mut clip) = input::clipboard() {
             let _ = clip.set_text(text);
         }
@@ -1098,7 +1102,7 @@ impl Ui {
                 let double = self.input.double;
                 self.selection = hit.map(|c| {
                     let (anchor, head) = if double { word(c) } else { (c, c) };
-                    Selection { span: spot.map(|s| (s, s)), placed: true, key, at, anchor, head, dragging: true, word: double.then_some((anchor, head)) }
+                    Selection { span: spot.map(|s| (s, s)), slid: self.quoting.slid, placed: true, key, at, anchor, head, dragging: true, word: double.then_some((anchor, head)) }
                 });
             } else if let Some(s) = self.selection.as_mut().filter(|s| s.dragging && s.takes(key, at, spot, p, pos, reach)) {
                 s.dragging = self.input.down;
