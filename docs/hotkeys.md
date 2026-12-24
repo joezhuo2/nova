@@ -3,7 +3,7 @@
 Every shortcut with a row in Settings > Hotkeys can be changed there.
 
 `Ctrl+K` opens the command palette: one search box over every More menu row and
-every tab of the Library, Setup, Manage and Code cards,
+every tab of the Library, Manage and Code cards,
 the open chat's own menu, every setting, hotkey and session. Type a few
 letters, pick with the arrow keys and press Enter; it runs the same thing the
 menu row, hotkey or setting would. With nothing typed it lists what you ran
@@ -34,8 +34,8 @@ camera to its strand; a message opens at the words you searched for.
 | Undo, redo in a text field | `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z` |
 | Undo a removal while its notice shows | `Ctrl+Z`, or **Undo** on the notice |
 | Take the suggested next prompt | `Tab` or `Right` in the empty box |
-| Go to a tab of the Library, Setup, Manage or Code card | `Ctrl+1` to `Ctrl+6` |
-| Go to a section of Settings (General, Visual, New agents, Hotkeys, Accounts, Providers, Notifications) | `Ctrl+1` to `Ctrl+7` |
+| Go to a tab of the Library, Manage or Code card | `Ctrl+1` to `Ctrl+7` |
+| Go to a section of Settings (General, Visual, New agents, Behaviour, Hotkeys, Accounts, Providers; Notifications and Voice have no key) | `Ctrl+1` to `Ctrl+7` |
 | Search the chat | `Ctrl+F` in the Messages tab |
 | Search Settings or the release notes | `Ctrl+F` in the card |
 | Search the Library card; again switches between all tabs and the open one | `Ctrl+F` in the card |
@@ -44,6 +44,8 @@ camera to its strand; a message opens at the words you searched for.
 | Pin or unpin the chat | `Ctrl+P` |
 | Close the chat | `Esc`, or click outside it unless it is pinned |
 | Remove an empty new-chat pane (Console) | `Esc` |
+| Close the card in focus (in a focused terminal the key goes to the shell) | `Ctrl+W` |
+| Close every open card | `Ctrl+Shift+W` |
 | Allow a permission | `Ctrl+Y` while one is asked |
 | Deny a permission | `Ctrl+N` |
 | Stop a working agent | `Ctrl+.` |
@@ -54,7 +56,7 @@ camera to its strand; a message opens at the words you searched for.
 | Claude in Chrome on or off (the open chat, else new agents) | `Alt+B` |
 | Dictate into the message box | `Alt+V` |
 | Voice chat with the open chat on or off | `Alt+Shift+V` |
-| Cloud session tab of the Manage card, or with text in the new-agent prompt, put `/cloud` before it | `Alt+K` |
+| Cloud session tab of the Code card, or with text in the new-agent prompt, put `/cloud` before it | `Alt+K` |
 | Teleport the open cloud session into a local chat | `Alt+T` |
 | Hand the open chat off to a fresh chat with its summary | `Alt+G` |
 | Use the bar's model, not the workflow rule, for the next chat | `Alt+W` |

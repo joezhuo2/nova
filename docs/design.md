@@ -28,7 +28,7 @@ Nova is a native desktop app that shows every working coding agent as a strand o
 | `/` key | Opens the same prompt bar prefilled with `/` and command autocomplete |
 | Strand click | Opens that agent's chat card: messages, tool calls, files, diff and terminal |
 | Permissions | Asked in the agent's chat card and in its hover card; mode picker in the bottom bar |
-| Chats calling chats | A switch in Settings > New agents, off by default, gives a chat tools to start, message and read up to 20 other chats, and a message when one finishes, fails or needs the user |
+| Chats calling chats | A switch in Settings > Behaviour, off by default, gives a chat tools to start, message and read up to 20 other chats, and a message when one finishes, fails or needs the user |
 | Project coordinator | A chat started from a project's Threads tab that splits work into threads; the tab groups them by status and can pause them all |
 | Window | Frameless, tray icon, close hides to tray |
 | Alerts | Toast, taskbar flash and a sound; quiet hours hold them back |
@@ -88,7 +88,7 @@ Sizes have names beside the colours in `ui/theme.rs`. They apply in both layouts
 
 `[settings] (rings) 62% | [folder] halo | Fable 5.2 | High | Auto | [mode] [role] [pins] [more] [bell] 3`
 
-- Settings: General, Visual, New agents, Hotkeys, Accounts, Providers, with a search over all of them.
+- Settings: General, Visual, New agents, Behaviour, Hotkeys, Accounts, Providers, Notifications, Voice, with a search over all of them.
 - Usage: one set of rings per provider that is on; Claude's are its 5h and 7d windows. A ring with no data yet is an empty track. Past 60% the higher percentage is written beside the rings; the other providers' rings carry a letter (C, O, K). Hovering a provider's rings shows its percentages and their time to reset; a click pins that card. Settings > Providers can turn the numbers and the letters off.
 - Folder: monochrome icon and folder name, or `none`. Click opens the native folder picker and a recent-folders list. With no folder, new agents run in a per-agent scratch directory under Nova's data folder.
 - Model: click opens a list of the models that are on, with a tick on the current one.

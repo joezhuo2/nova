@@ -35,7 +35,7 @@
 
 > [!IMPORTANT]
 > Nova drives the Claude Code CLI. If it is missing or signed out, the
-> **Setup** card opens on start and installs it and signs you in, with no
+> **Installation** tab opens on start and installs it and signs you in, with no
 > terminal.
 
 ## Install
