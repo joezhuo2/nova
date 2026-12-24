@@ -5,7 +5,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
 pub struct Provider {
@@ -955,14 +955,13 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
     }
 }
 
-pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), (modes, standards): (Modes, String), resume: Option<&str>, mcp: Value, early: Option<super::compact::Early>, login: Vec<(String, String)>, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
+pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), (modes, standards): (Modes, String), resume: Option<&str>, mcp: Value, early: Option<super::compact::Early>, login: Vec<(String, String)>, (tx, rx): (Sender<Msg>, Receiver<Msg>), emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<Child> {
     let own = std::env::current_exe().ok().filter(|_| p.id == MAKER.id);
     let exe = own.or_else(|| find(p.cmd)).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} is not installed", p.cmd)))?;
     let (home, nova) = (std::env::home_dir().unwrap_or_default(), crate::config::dir().unwrap_or_else(std::env::temp_dir));
     let (env, early) = super::compact::env_for(p.id, early, &home, &nova, &|k| login.iter().find(|v| v.0 == k).map(|v| v.1.clone()).or_else(|| std::env::var(k).ok()));
     let mut child = hidden(Command::new(exe).args(p.args).envs(env).envs(login).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).spawn()?;
     let (out, stdout) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
-    let (tx, rx) = channel();
     let from_agent = tx.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -989,7 +988,7 @@ pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, though
         }
         (s.emit)(&s.id, None);
     });
-    Ok((child, tx))
+    Ok(child)
 }
 
 #[cfg(test)]
