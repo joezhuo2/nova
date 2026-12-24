@@ -102,11 +102,14 @@ impl Server {
         self.tokens.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
-    pub fn args(&self, token: &str, calls: bool, computer: bool, timed: bool, context: Option<&Path>, role: Option<&str>) -> Vec<String> {
+    pub fn args(&self, token: &str, calls: bool, computer: bool, timed: bool, context: Option<(&Path, bool)>, role: Option<&str>) -> Vec<String> {
         let exe = std::env::current_exe().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
         let mut env = json!({ENV: format!("{} {token}{}{}{}", self.port, if calls { "" } else { " preview" }, if computer { " computer" } else { "" }, if timed { format!(" {TIMED}") } else { String::new() })});
-        if let Some(dir) = context {
+        if let Some((dir, helper)) = context {
             env[crate::context::ENV] = dir.display().to_string().into();
+            if helper {
+                env[crate::context::HELPER] = "1".into();
+            }
         }
         if let Some(project) = role {
             env[ROLE] = project.into();
@@ -659,7 +662,8 @@ mod tests {
         assert_eq!(said["result"]["content"][0]["text"], "Added facts#1");
         assert!(std::fs::read_to_string(dir.join("facts.md")).unwrap().contains("claude-haiku-5-5 high: Port 8080 is taken"));
         let s = Server::start(|| {}).unwrap();
-        assert!(s.args("t", true, false, false, Some(&dir), None)[1].contains(crate::context::ENV) && !s.args("t", true, false, false, None, None)[1].contains(crate::context::ENV));
+        assert!(s.args("t", true, false, false, Some((&dir, false)), None)[1].contains(crate::context::ENV) && !s.args("t", true, false, false, None, None)[1].contains(crate::context::ENV));
+        assert!([false, true].map(|h| s.args("t", false, false, false, Some((&dir, h)), None)[1].contains(crate::context::HELPER)) == [false, true], "only a started chat is a helper");
         assert!(s.args("t", true, false, false, None, Some("Orbit"))[1].contains("\"NOVA_PROJECT\":\"Orbit\""));
         let lead = answer(&json!({"jsonrpc": "2.0", "id": 4, "method": "initialize", "params": {}}), true, false, false, Some(&dir), Some("Orbit"), |_, _| unreachable!()).unwrap();
         let both = lead["result"]["instructions"].as_str().unwrap();

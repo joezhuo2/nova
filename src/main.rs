@@ -2122,14 +2122,15 @@ impl State {
         }
         let own = join.task.or_else(|| from.and_then(|f| self.project_memory(f)));
         let on = self.shell.config.shared_memory || own.is_some() || ultra.is_some();
-        let known = own.or_else(|| from.and_then(|f| self.store.task(f).cloned()));
-        let task = context::pick(on, known, folder, from);
+        let known = own.or_else(|| from.and_then(|f| self.store.task(f).cloned().or_else(|| context::find(folder, f))));
+        let home = self.shell.config.project_at(folder).map(|i| self.shell.config.projects[i].folder.clone()).filter(|f| remote::split(f).is_none());
+        let task = context::pick(on, known, home.as_deref().unwrap_or(folder), from);
         let s = self.calls.as_mut()?;
         let token = s.token();
         let timed = self.shell.config.estimates;
         let on = |video| !make::usable(&self.shell.config.providers, video).is_empty();
         s.makes = [(make::IMAGE, on(false)), (make::VIDEO, on(true))].iter().filter(|m| m.1).map(|m| m.0).collect::<Vec<_>>().join(" ");
-        args.extend(s.args(&token, calls, self.shell.config.computer && cfg!(windows) && !self.demo, timed, task.as_deref(), role.as_deref()));
+        args.extend(s.args(&token, calls, self.shell.config.computer && cfg!(windows) && !self.demo, timed, task.as_deref().map(|t| (t, called)), role.as_deref()));
         if timed {
             calls::tell_time(args);
         }
@@ -2158,7 +2159,7 @@ impl State {
         if let (Some(s), Some((token, calls, task))) = (&self.calls, token) {
             s.bind(token, id, calls);
             if let Some((dir, called)) = task {
-                if let Err(e) = context::join(&dir, id) {
+                if let Err(e) = context::join(&dir, id, &self.shell.config.projects) {
                     self.shell.notice = Some(format!("Could not make the shared memory folder {}: {e}", dir.display()));
                 }
                 self.store.tasks.insert(id.into(), (dir, called));

@@ -434,11 +434,20 @@ rows stay, and so does the thinking orb.
 - Settings > Behaviour > **Shared memory for a chat and its subagents** (off
   by default) gives a new chat and the agents it starts one memory for the
   task: its goal, decisions, facts, failed attempts, tests and blockers, kept
-  as markdown files in `.nova/context/<task>` in the chat's folder. The agents
+  as markdown files in `.nova/context/<task>` in the chat's folder. In a Nova
+  project the files are in the project's folder, also for a chat in a worktree,
+  and all its chats share facts, failed attempts and blockers in
+  `.nova/context/project`; goals, decisions and tests stay with the task. When
+  a chat from before v0.6.12 opens again, its facts, failed attempts and
+  blockers are copied there, and the old files are kept as `.md.moved`. The agents
   get four tools to search, read, add to and retire entries. Claude chats and
   their subagents are shown the entries when they start, and new ones from
   other agents after their next tool call; other providers' chats have to read
-  them. Once the chat has
+  them. A start shows at most 6,000 characters: your own entries, then the
+  newest of each kind, blockers and failed attempts first. The rest follows
+  with your next messages. A new goal strikes the agents' goals that are more
+  than 10 minutes older, with the reason; they stay in the file, and your own
+  goals are never struck. Once the chat has
   started a subagent it shows a **Context** tab (`Ctrl+7`), where you read and
   edit the files; lines you change are marked as yours. Nova adds `.nova/` to
   the repository's `.git/info/exclude`, so the files stay out of git.
@@ -1483,6 +1492,8 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   **Reopen**, brings it back. The coordinator can resolve threads too.
 - The coordinator and its threads share one memory for the project, in
   `.nova/context/project`, whether or not shared memory is on for other chats.
+  With it on, the project's other chats share its facts, failed attempts and
+  blockers.
 - When the coordinator resolves a thread, Nova asks it to retire entries that
   are outdated and, once no thread is working, to save what later sessions need
   where your own instructions keep long-term notes. **Resolve** on the Threads
