@@ -14047,6 +14047,8 @@ mod tests {
             }
         };
         shell.login_states.lock().unwrap().insert("codex/Work".into(), State { signed: true, pays: Some(false), plan: Some("plus".into()) });
+        shell.login_states.lock().unwrap().insert("kiro".into(), State { signed: true, pays: None, plan: Some("student".into()) });
+        shell.signed.1.lock().unwrap()[PROVIDERS.iter().position(|p| p.id == "kiro").unwrap()] = true;
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
@@ -14077,6 +14079,9 @@ mod tests {
         };
         assert!(cross(&mut ui, &mut shell, false) && cross(&mut ui, &mut shell, true), "the second click of a double click still asks");
         assert!(!cross(&mut ui, &mut shell, false), "a click of its own removes it");
+        shell.panels.last_mut().unwrap().scroll.target = 9999.0;
+        (0..10).for_each(|_| settle(&mut ui, &mut shell));
+        assert_eq!(value(&ui, "signin:kiro").as_deref(), Some("signed in, kiro student"));
     }
 
     #[test]
