@@ -5,6 +5,7 @@ async function (args) {
 
   const start = () => {
     const say = (op, more) => globalThis.novaMark(JSON.stringify({ op, ...more }));
+    const fits = (more) => new TextEncoder().encode(JSON.stringify(more)).length < 60000;
     const squash = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
     const short = (s, most) => ((s = squash(String(s ?? "").slice(0, most * 20))), s.length > most ? `${s.slice(0, most - 1)}…` : s);
     const styled = (el) => el.ownerDocument.defaultView.getComputedStyle(el);
@@ -141,7 +142,8 @@ async function (args) {
 
     const pins = new Map();
     const elements = new Map();
-    let [on, over, at, open, due, hushed, fights, holding] = [false, null, null, null, 0, 0, [], false];
+    let [on, over, at, open, due, hushed, fights, holding, beaten] = [false, null, null, null, 0, 0, [], false, false];
+    const moving = () => CSS.supports("selector(:active-view-transition)") && document.documentElement.matches(":active-view-transition");
 
     const place = (el) => {
       const r = el.getBoundingClientRect();
@@ -190,8 +192,9 @@ async function (args) {
 
     const steady = (s) => /^[a-z][\w-]{0,59}$/i.test(s) && !/\d{4,}|^(css|sc|jsx|svelte|radix|headlessui|mui|ember)-|_[\w-]*\d[\w-]*$/i.test(s);
     const attr = (s) => `"${s.replace(/["\\]/g, "\\$&")}"`;
+    const kindly = (el) => (el.localName.length > 60 ? "*" : CSS.escape(el.localName));
     const names = (el) => {
-      const [kind, found] = [CSS.escape(el.localName), []];
+      const [kind, found] = [kindly(el), []];
       const id = el.getAttribute("id");
       if (id && steady(id)) found.push(`#${CSS.escape(id)}`);
       for (const k of ["data-testid", "data-test", "data-cy", "data-qa", "name", "aria-label", "placeholder", "alt", "title"]) {
@@ -214,8 +217,9 @@ async function (args) {
           const head = names(up).find((n) => sure(`${n} > ${tail}`));
           if (head) return `${head} > ${tail}`;
         }
-        const alike = [...(up.parentNode?.children ?? [])].filter((e) => e.localName === up.localName);
-        const step = CSS.escape(up.localName) + (alike.length > 1 ? `:nth-of-type(${alike.indexOf(up) + 1})` : "");
+        const kind = kindly(up);
+        const alike = [...(up.parentNode?.children ?? [])].filter((e) => kind === "*" || e.localName === up.localName);
+        const step = kind + (alike.length > 1 ? `:nth-${kind === "*" ? "child" : "of-type"}(${alike.indexOf(up) + 1})` : "");
         tail = tail ? `${step} > ${tail}` : step;
         if (sure(tail)) return tail;
         if (tail.length > 500) return `… > ${tail}`;
@@ -270,13 +274,42 @@ async function (args) {
       if (el.localName === "select" || el.localName === "textarea") return el.value !== "";
       return (el.isContentEditable || /^(textbox|combobox|searchbox|spinbutton)$/.test(el.getAttribute("role"))) && squash(el.textContent) !== "";
     };
+    const spills = (el, area) => {
+      const said = [...el.childNodes].filter((n) => n.nodeType === 3 && n.data.trim());
+      if (!said.length || !(el.isContentEditable || el.closest("[role=textbox],[role=combobox],[role=searchbox],[role=spinbutton]"))) return false;
+      let [l, t, r, b, loose] = [-Infinity, -Infinity, Infinity, Infinity, ""];
+      for (let up = el; up; up = above(up)) {
+        const s = styled(up);
+        if (loose === "absolute" && s.position !== "static") loose = "";
+        if (!loose && !/^(inline|contents|table-(row|column).*)$/.test(s.display) && !["html", "body"].includes(up.localName)) {
+          const c = up.getBoundingClientRect();
+          const cuts = (o) => o !== "visible" && (o !== "clip" || s.overflowClipMargin === "0px");
+          if (cuts(s.overflowX)) [l, r] = [Math.max(l, c.left), Math.min(r, c.right)];
+          if (cuts(s.overflowY)) [t, b] = [Math.max(t, c.top), Math.min(b, c.bottom)];
+        }
+        if (loose !== "fixed" && /^(absolute|fixed)$/.test(s.position)) loose = s.position;
+      }
+      const range = el.ownerDocument.createRange();
+      return said.some((n) => {
+        range.selectNode(n);
+        return [...range.getClientRects()].some((c) => {
+          let [x0, y0, x1, y1] = [Math.max(l, c.left - 4), Math.max(t, c.top - 4), Math.min(r, c.right + 4), Math.min(b, c.bottom + 4)];
+          if (x1 <= x0 || y1 <= y0) return false;
+          for (let view = el.ownerDocument.defaultView; view !== globalThis.top; view = view.parent) {
+            const f = corner(view.frameElement);
+            [x0, y0, x1, y1] = [f.x + x0 * f.kx, f.y + y0 * f.ky, f.x + x1 * f.kx, f.y + y1 * f.ky];
+          }
+          return x0 < area.x + area.w && x1 > area.x && y0 < area.y + area.h && y1 > area.y;
+        });
+      });
+    };
     const bare = (scope, area) => {
       const meets = (el) => {
         const p = place(el);
         return !area || (p.w > 0 && p.h > 0 && p.x < area.x + area.w && p.x + p.w > area.x && p.y < area.y + area.h && p.y + p.h > area.y);
       };
       for (const el of scope.querySelectorAll("*")) {
-        if (holds(el) && meets(el)) return false;
+        if ((holds(el) && meets(el)) || (area && spills(el, area))) return false;
         if (el.shadowRoot && !bare(el.shadowRoot, area)) return false;
         const doc = inner(el);
         if (doc && (!area || meets(el)) && !bare(doc, area && !bent(el) ? area : null)) return false;
@@ -285,6 +318,7 @@ async function (args) {
     };
     const area = (el) => {
       const [p, v] = [place(el), visualViewport];
+      if (moving()) return null;
       for (let up = el.ownerDocument.defaultView.frameElement; up; up = up.ownerDocument.defaultView.frameElement) if (bent(up)) return null;
       for (const pad of [8, 0]) {
         const [x, y] = [Math.max(v.offsetLeft, p.l - pad), Math.max(v.offsetTop, p.t - pad)];
@@ -336,6 +370,7 @@ async function (args) {
       cancelAnimationFrame(due);
       due = 0;
       keep();
+      if (!host.isConnected) return;
       const taken = [];
       for (const pin of pins.values()) {
         if (!pin.el.isConnected) {
@@ -388,12 +423,13 @@ async function (args) {
       }
     };
     const rest = () => {
-      if (on || open || pins.size) return;
+      if (on || open || (pins.size && !beaten)) return;
       sizes.disconnect();
       changes.disconnect();
       for (const doc of seen) for (const k of MOVES) doc.defaultView?.removeEventListener(k, soon, { capture: true });
       seen.clear();
       removeEventListener("keydown", keys, true);
+      for (const k of STRAYS) removeEventListener(k, guard, true);
       document.removeEventListener("toggle", topped, true);
       removeEventListener("focusin", strayed, true);
       visualViewport.removeEventListener("scroll", soon);
@@ -413,7 +449,16 @@ async function (args) {
       hold();
       soon();
     };
-    const covered = () => on && innerWidth > 0 && innerHeight > 0 && document.elementFromPoint(innerWidth / 2, innerHeight / 2) !== host;
+    const STRAYS = ["pointerover", "pointermove", "pointerdown", "pointerup", "mousemove", "mousedown", "mouseup", "click", "dblclick", "auxclick", "contextmenu", "touchstart", "touchend", "wheel", "dragstart"];
+    const pierced = (el) => {
+      const [r, s] = [el.getBoundingClientRect(), shield.getBoundingClientRect()];
+      const spots = [[r.left + r.width / 2, r.top + r.height / 2], ...[r.left + 3, r.right - 3].flatMap((x) => [[x, r.top + 3], [x, r.bottom - 3]])];
+      return spots.some(([x, y]) => {
+        const got = x < s.right && y < s.bottom ? document.elementFromPoint(x, y) : null;
+        return !!got && got !== host;
+      });
+    };
+    const covered = () => on && innerWidth > 0 && innerHeight > 0 && !moving() && (document.elementFromPoint(innerWidth / 2, innerHeight / 2) !== host || [...document.querySelectorAll(":popover-open")].some((el) => el !== host && pierced(el)));
     const modals = (scope) => [...scope.querySelectorAll("*")].flatMap((el) => [...(el.matches(":modal") ? [el] : []), ...(el.shadowRoot ? modals(el.shadowRoot) : [])]);
     const raise = () => {
       const over = document.querySelector(":modal") || covered() ? modals(document).reverse() : [];
@@ -425,28 +470,41 @@ async function (args) {
       }
       if (open && dress()) hold();
       addEventListener("keydown", keys, true);
+      for (const k of STRAYS) addEventListener(k, guard, { capture: true, passive: false });
       document.addEventListener("toggle", topped, true);
       addEventListener("focusin", strayed, true);
       visualViewport.addEventListener("scroll", soon);
       visualViewport.addEventListener("resize", soon);
       watch(document.documentElement);
     };
-    const keep = () => {
-      if (!on && !open && !pins.size) return;
-      const top = host.isConnected && host.matches(":popover-open") && host.checkVisibility();
-      const lost = open && document.activeElement !== host;
-      if (top && !lost && !covered() && (on || !document.querySelector(":modal") || host.parentNode.matches(":modal"))) return;
+    const defend = () => {
       const now = performance.now();
       fights = [...fights.filter((t) => now - t < 2000), now];
       if (fights.length < 20) raise();
-      if (fights.length >= 20 || covered()) {
-        if (open && field.value.trim()) save(false);
-        shut();
-        leave();
-      }
+      if (fights.length < 20 && !covered()) return;
+      beaten = true;
+      if (open && field.value.trim()) save(false);
+      shut();
+      leave("This page keeps covering the notes, so marking up ended. Reload the page to try again");
+      rest();
+    };
+    const keep = () => {
+      if (beaten || (!on && !open && !pins.size)) return;
+      if (moving()) return soon();
+      const top = host.isConnected && host.matches(":popover-open") && host.checkVisibility();
+      const lost = open && document.activeElement !== host;
+      if (!top || lost || covered() || (!on && document.querySelector(":modal") && !host.parentNode.matches(":modal"))) defend();
+    };
+    const guard = (e) => {
+      if (!on || !e.isTrusted || e.composedPath().includes(host)) return;
+      const s = shield.getBoundingClientRect();
+      if (s.width && (e.clientX >= s.right || e.clientY >= s.bottom)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!moving() && document.elementFromPoint(e.clientX, e.clientY) !== host) defend();
     };
     const topped = (e) => {
-      if (e.target !== host && e.newState === "open" && (on || open)) {
+      if (e.target !== host && e.newState === "open" && (on || open) && !moving()) {
         raise();
         keep();
       }
@@ -455,6 +513,7 @@ async function (args) {
     const half = () => {
       const [note, pin] = [field.value.trim(), open?.pin];
       const kept = !open || !note || note === pin?.note ? null : pin ? { op: "edit", id: pin.id, note } : { op: "add", id: open.id, note, ...open.about };
+      if (kept && !fits(kept)) return;
       if (kept || open?.told) say("half", { half: kept });
       if (open) open.told = !!kept;
     };
@@ -490,6 +549,12 @@ async function (args) {
     const save = async (seen = true) => {
       const [note, now] = [field.value.trim(), open];
       if (!note || !now) return;
+      const alive = now.el.isConnected && !!now.el.ownerDocument.defaultView;
+      const told = !now.pin && alive ? about(now.el) : now.about;
+      if (!now.pin && !fits({ note, ...told })) {
+        [full.textContent, full.hidden] = ["This element is too large to describe, so the note was not added", false];
+        return layout();
+      }
       now.told = false;
       if (now.pin) {
         now.pin.note = note;
@@ -499,8 +564,6 @@ async function (args) {
         return shut();
       }
       const id = now.id;
-      const alive = now.el.isConnected && !!now.el.ownerDocument.defaultView;
-      const told = alive ? about(now.el) : now.about;
       const pin = { id, el: now.el, note, n: 0, known: false, css: told.steps.length === 1 && !told.steps[0].css.startsWith("…") ? told.steps[0].css : "", dot: make("button", "pin") };
       pin.dot.hidden = true;
       pin.dot.addEventListener("click", (e) => e.isTrusted && !busy() && show(pin.el, pin));
@@ -530,6 +593,7 @@ async function (args) {
     const turn = (to) => {
       if (on === to) return;
       [on, over, shield.hidden] = [to, null, !to];
+      if (to) [beaten, fights] = [false, []];
       if (to) raise();
       else rest();
       soon();
@@ -630,7 +694,7 @@ async function (args) {
       unhush();
       const pin = elements.get(id);
       const [was, now] = [pin?.shot, pin?.el.isConnected && pin.el.ownerDocument.defaultView ? place(pin.el) : null];
-      return !!was && !!now && ["x", "y", "w", "h"].every((k) => Math.abs(was[k] - now[k]) < 1);
+      return !!was && !!now && !moving() && ["x", "y", "w", "h"].every((k) => Math.abs(was[k] - now[k]) < 1);
     };
     const update = (to) => {
       look = to;
@@ -648,7 +712,7 @@ async function (args) {
         if (!pins.has(id)) {
           pins.set(id, pin);
           spots.append(pin.dot);
-          raise();
+          if (!beaten) raise();
         }
         [pin.known, pin.n, pin.note] = [true, p.n, p.note];
         pin.dot.textContent = p.n;

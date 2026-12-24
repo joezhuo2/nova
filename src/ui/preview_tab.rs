@@ -160,7 +160,7 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
         let r = Rect { x: end, ..shut };
         let tab = previews.page(&a.id).tab();
         let (on, can) = (tab.marking(), tab.markable());
-        let t = ui.transition("preview-mark", on, 0.12);
+        let t = ui.transition(&format!("preview-mark:{}", a.id), on, 0.12);
         if t > 0.0 {
             ui.fill(r, ui.px(ROUND), super::veil(SELECTED, SELECTED[3] * t));
         }
